@@ -9,3 +9,4 @@ coverage/
 .env*
 !.env.example
 incoming_request_stream.json
+.tmp.driveupload/
