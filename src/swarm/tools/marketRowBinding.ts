@@ -2449,7 +2449,24 @@ export function sanitizeRowMismatchedPicks<T extends Record<string, any>>(
       : (typeof pk.id === 'string' && /^R\d+$/i.test(pk.id.trim()) ? pk.id.trim().toUpperCase() : undefined);
     const sideText = extractStructuredPickSideText(pk);
     if (rowId && rowMap.has(rowId)) {
-      if (!checkRowSideBinding(rowId, sideText, rowMap.get(rowId)!, pk.market).valid) return false;
+      const binding = checkRowSideBinding(rowId, sideText, rowMap.get(rowId)!, pk.market);
+      if (!binding.valid) {
+        // Deterministically repair a pure spread sign flip on a valid row (e.g. Purdue -23.5 -> Purdue +23.5 for R1)
+        const pickCheck = checkPickRowSideBinding(pk, rowMap);
+        if (pickCheck.isSignFlipOnly && authoritativeSpreads.size > 0) {
+          for (const sideKey of ['side', 'pick', 'selection'] as const) {
+            if (typeof pk[sideKey] === 'string' && pk[sideKey].trim()) {
+              const repaired = sanitizeSpreadText(pk[sideKey], authoritativeSpreads);
+              if (repaired.changed && repaired.text) {
+                pk[sideKey] = repaired.text;
+              }
+            }
+          }
+          const rechecked = checkRowSideBinding(rowId, extractStructuredPickSideText(pk), rowMap.get(rowId)!, pk.market);
+          if (rechecked.valid) return true;
+        }
+        return false;
+      }
     }
     if (authoritativeSpreads.size > 0 && sideText && findSpreadSideViolationInClause(sideText, authoritativeSpreads)) {
       return false;

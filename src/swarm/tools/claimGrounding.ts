@@ -2976,6 +2976,58 @@ export function sanitizeUngroundedClaims<T extends Record<string, any>>(
   const candidates = buildTeamDescriptors(headers, outInjuries, hasSportsSignal);
   const groundedRecords = extractGroundedRecordsWithSlate(successfulEvidence, slateText, candidates, headers);
   const injuryCoverage = collectSuccessfulInjuryCoverage(successfulEvidence, candidates);
+  const injuryBalances = successfulEvidence
+    ? parseInjuryBalanceFromEvidence(successfulEvidence, headers, allInjuries, candidates)
+    : new Map();
+  const symmetricOrDisadvantagedEventIds = new Set<string>();
+  for (const [evId, bal] of injuryBalances.entries()) {
+    if (
+      bal.healthBalance === 'symmetric' ||
+      bal.healthBalance === 'uncertain_questionable' ||
+      bal.healthBalance === 'home_advantage' ||
+      bal.healthBalance === 'away_advantage' ||
+      bal.healthBalance === 'conditional_home_advantage' ||
+      bal.healthBalance === 'conditional_away_advantage'
+    ) {
+      symmetricOrDisadvantagedEventIds.add(evId);
+    }
+  }
+
+  const findSymmetricHealthAdvantageViolation = (sentence: string, sideHint?: string): boolean => {
+    if (injuryBalances.size === 0 || !HEALTH_ADVANTAGE_CLAIM_REGEX.test(sentence)) return false;
+    if (GENERIC_PILLAR_FRAMEWORK_REGEX.test(sentence)) return false;
+    if (HEALTH_BALANCED_ACK_REGEX.test(sentence) || HEALTH_CLAIM_NEGATION_OR_DISCLAIMER_REGEX.test(sentence)) {
+      return false;
+    }
+    const mentions = findTeamMentionsInText(sentence, candidates);
+    const matchedEvents = new Set<string>();
+    for (const m of mentions) {
+      for (const evId of m.team.eventIds) matchedEvents.add(evId);
+    }
+    if (matchedEvents.size === 0 && sideHint) {
+      for (const m of findTeamMentionsInText(sideHint, candidates)) {
+        for (const evId of m.team.eventIds) matchedEvents.add(evId);
+      }
+    }
+    if (matchedEvents.size === 0 && headers.length === 1 && headers[0]?.eventId) {
+      matchedEvents.add(headers[0].eventId);
+    }
+    for (const evId of matchedEvents) {
+      const bal = injuryBalances.get(evId);
+      if (!bal) continue;
+      if (bal.healthBalance === 'symmetric' || bal.healthBalance === 'uncertain_questionable') {
+        return true;
+      }
+      if (sideHint) {
+        const sideRole = inferPickedRoleAndTeam(sideHint, headers.find(h => h.eventId === evId), candidates, candidates).pickedRole;
+        const isDisadvantaged =
+          (sideRole === 'home' && (bal.healthBalance === 'away_advantage' || bal.healthBalance === 'conditional_away_advantage')) ||
+          (sideRole === 'away' && (bal.healthBalance === 'home_advantage' || bal.healthBalance === 'conditional_home_advantage'));
+        if (isDisadvantaged) return true;
+      }
+    }
+    return false;
+  };
 
   let vetoedTargets = mergeVetoedLegTargets(
     options?.vetoedLegs,
@@ -3007,6 +3059,7 @@ export function sanitizeUngroundedClaims<T extends Record<string, any>>(
         sideHint
       ) ||
       findHealthViolationInClause(sentence, candidates, outInjuries, headers, injuryCoverage, sideHint) ||
+      findSymmetricHealthAdvantageViolation(sentence, sideHint) ||
       findRepeatedVetoedClaimInClause(sentence, vetoedClaims) ||
       hasForbiddenParlayOddsOrMetricClaim(sentence, successfulEvidence) ||
       singleRes.violation ||

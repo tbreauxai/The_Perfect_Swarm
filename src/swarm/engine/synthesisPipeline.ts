@@ -111,7 +111,8 @@ export function fitManagerPromptToProviderCeiling(
     const effectiveMaxChars = prov === 'groq'
         ? Math.min(baseMaxChars, GROQ_CHAT_PROMPT_CHARS, groqMaxCharsByChat)
         : baseMaxChars;
-    const maxTotalTokens = prov === 'groq' ? 6400 : Number.POSITIVE_INFINITY;
+    // Keep Groq combined system+prompt <= 5,800 tokens so 7,000 TPM floor - 800 min completion (6,200) and 8K TPM buckets have headroom
+    const maxTotalTokens = prov === 'groq' ? 5800 : Number.POSITIVE_INFINITY;
 
     let result = promptText;
     const isOverBudget = (txt: string): boolean => {
