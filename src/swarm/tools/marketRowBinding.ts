@@ -1677,7 +1677,8 @@ function findSpreadSideViolationInClause(
         const localPre = favMatch.text.slice(Math.max(0, favMatch.idx - 28), favMatch.idx);
         const isNegated = /\b(?:not|never|hardly|no|isn't|aren't|wasn't|weren't)\b/i.test(localPre);
         const refersToOpponent = /\b(?:against|vs\.?|versus|facing|over|beat(?:ing)?|upset(?:ting)?|to beat)\b/i.test(localPre);
-        if (!isNegated && !refersToOpponent) {
+        const isMoneylineQualifier = /\b(?:ml|moneyline|money\s*line|h2h)\s*$/i.test(localPre);
+        if (!isNegated && !refersToOpponent && !isMoneylineQualifier) {
           return {
             kind: 'role_flip',
             entry,
@@ -1693,7 +1694,8 @@ function findSpreadSideViolationInClause(
         const localPre = dogMatch.text.slice(Math.max(0, dogMatch.idx - 28), dogMatch.idx);
         const isNegated = /\b(?:not|never|hardly|no|isn't|aren't|wasn't|weren't)\b/i.test(localPre);
         const refersToOpponent = /\b(?:against|vs\.?|versus|facing|over|vs)\b/i.test(localPre);
-        if (!isNegated && !refersToOpponent) {
+        const isMoneylineQualifier = /\b(?:ml|moneyline|money\s*line|h2h)\s*$/i.test(localPre);
+        if (!isNegated && !refersToOpponent && !isMoneylineQualifier) {
           return {
             kind: 'role_flip',
             entry,
@@ -2464,6 +2466,23 @@ export function sanitizeRowMismatchedPicks<T extends Record<string, any>>(
           }
           const rechecked = checkRowSideBinding(rowId, extractStructuredPickSideText(pk), rowMap.get(rowId)!, pk.market);
           if (rechecked.valid) return true;
+        }
+        // Deterministically rebind row ID when pick cites a different market row on the same event (e.g. R118 ML vs R70 +1.5 spread)
+        const currentEntry = rowMap.get(rowId)!;
+        const matchingCandidates: string[] = [];
+        for (const [candRowId, candEntry] of rowMap.entries()) {
+          if (candRowId === rowId) continue;
+          if (currentEntry.eventId && candEntry.eventId && candEntry.eventId !== currentEntry.eventId) continue;
+          if (checkRowSideBinding(candRowId, sideText, candEntry, pk.market).valid) {
+            matchingCandidates.push(candRowId);
+          }
+        }
+        if (matchingCandidates.length === 1) {
+          const newRowId = matchingCandidates[0];
+          if (typeof pk.row === 'string' && pk.row.trim().toUpperCase() === rowId) pk.row = newRowId;
+          if (typeof pk.rowId === 'string' && pk.rowId.trim().toUpperCase() === rowId) pk.rowId = newRowId;
+          if (typeof pk.id === 'string' && pk.id.trim().toUpperCase() === rowId) pk.id = newRowId;
+          return true;
         }
         return false;
       }

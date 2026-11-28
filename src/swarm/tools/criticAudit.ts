@@ -785,9 +785,40 @@ export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
   rep.criticApproved = resolvedApproved;
 
   if (!resolvedApproved) {
+    const syncRejectedScorecards = () => {
+      if (!Array.isArray(rep.scorecards)) return;
+      rep.scorecards = rep.scorecards.map((sc: any) => {
+        if (!sc || typeof sc !== 'object') return sc;
+        const seatName = String(sc.seat || sc.role || '').trim();
+        const isCritic = isRiskCriticScorecard(sc);
+        const isCompilerOrManager = /\b(?:godview|compiler|manager|orchestrator|synthesis)\b/i.test(seatName);
+        if (!isCritic && !isCompilerOrManager) return sc;
+        const verdictNorm = String(sc.verdict || '').trim().toLowerCase();
+        if (isCritic) {
+          return {
+            ...sc,
+            seat: sc.seat || 'Risk Critic',
+            verdict: 'veto',
+            criticApproved: false,
+            wageringPass: true
+          };
+        }
+        if (verdictNorm === 'approve' || verdictNorm === 'approved' || sc.criticApproved === true || sc.wageringPass === false) {
+          return {
+            ...sc,
+            verdict: 'pass',
+            criticApproved: false,
+            wageringPass: true
+          };
+        }
+        return sc;
+      });
+    };
+
     if (options?.preserveCleanSubsetPicks === true && currentPicksCount > 0) {
       rep.criticApproved = false;
       rep.wageringPass = true;
+      syncRejectedScorecards();
       return finalAnalysis;
     }
 
@@ -834,6 +865,7 @@ export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
     rep.wageringPass = true;
     rep.pass = true;
     if (!rep.status) rep.status = 'no_play';
+    syncRejectedScorecards();
     stripContradictoryWagerProseOnPass(finalAnalysis);
     return finalAnalysis;
   }

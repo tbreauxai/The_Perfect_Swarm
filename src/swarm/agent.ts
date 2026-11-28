@@ -644,7 +644,7 @@ export class Agent {
                                         ? Math.min(timeoutMs, 20000)
                                         : (isNonGoogleFastTimeoutProvider
                                             ? Math.min(isQuantNvidiaTarget ? Math.min(timeoutMs, 15000) : timeoutMs, 18000)
-                                            : (isProposerGeminiTarget ? Math.min(timeoutMs, 15000) : timeoutMs));
+                                            : (isProposerGeminiTarget ? Math.min(timeoutMs, 20000) : timeoutMs));
                                     const effectiveCallConfig = (() => {
                                         if (currentTarget.provider === 'groq' && isGroqGptOss120b(targetModel) && isManagerSeatRole(this.role, this.id)) {
                                             const cappedEffort = resolveGroqGptOss120bReasoningEffort({
@@ -670,6 +670,9 @@ export class Agent {
                                         if (hasExplicitLevel) return effectiveRuntimeConfig;
                                         if (isQuantRole && String(targetModel || '').toLowerCase().includes('gemini-3.5-flash-lite')) {
                                             return { ...effectiveRuntimeConfig, thinkingLevel: 'medium' };
+                                        }
+                                        if (isProposerGeminiTarget && String(targetModel || '').toLowerCase().includes('gemini-3.8-flash')) {
+                                            return { ...effectiveRuntimeConfig, thinkingLevel: 'low' };
                                         }
                                         if (roleNorm.includes('manager') || isCriticRole || roleNorm.includes('verifier')) {
                                             return { ...effectiveRuntimeConfig, thinkingLevel: 'low' };
