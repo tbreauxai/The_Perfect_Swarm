@@ -1194,7 +1194,7 @@ function textMatchesAliases(text: string, aliases: string[]): boolean {
   });
 }
 
-function pickMatchesVetoedTarget(pk: any, target: VetoedLegTarget): boolean {
+export function pickMatchesVetoedTarget(pk: any, target: VetoedLegTarget): boolean {
   if (!pk) return false;
   if (typeof pk === 'string') {
     return targetMatchesTextSpan(pk, target);

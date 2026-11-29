@@ -5,6 +5,7 @@ import { redactForLog, sanitizeCompilerProposalOddsAndSummary } from './parser/r
 import { groqPromptCharCap, GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from './providers/groq.ts';
 import { estimateTokens } from './providers/limiter.ts';
 import { seatBudget } from './context/promptBudget.ts';
+import { planDeterministicLegRepair, readLegRepairMode } from './engine/legRepair.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat, recordRunDebugDrop, recordRunDebugEdit } from './engine/runDebugRecord.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage, type GameHeader } from './context/gameHeaders.ts';
 import { filterHeadersByEventIds, resolveSelectedGameIds } from './context/selectedGames.ts';
@@ -1473,6 +1474,64 @@ export class AnalysisLifecycle {
                     }
                     verification.pass = true;
                     verification.feedback = `Verified pass after deterministic corrections: ${uniqueCorrections.join('; ')}.`;
+                }
+
+                const legRepairMode = readLegRepairMode();
+                if (
+                    legRepairMode !== 'off' &&
+                    !verification.pass &&
+                    !missingPicksVetoTriggered &&
+                    !hasEmptyPicks &&
+                    currentProposal &&
+                    typeof currentProposal === 'object' &&
+                    Array.isArray((currentProposal as any).picks) &&
+                    (currentProposal as any).picks.length > 0
+                ) {
+                    const combinedRejectedTargets = mergeVetoedLegTargets(
+                        accumulatedVetoedLegs,
+                        marketRowAudit?.vetoedLegs,
+                        groundingAudit?.vetoedLegs,
+                        proposerRowLockAudit?.rejectedTargets
+                    );
+                    if (combinedRejectedTargets.length > 0) {
+                        const repairPlan = planDeterministicLegRepair({
+                            picks: (currentProposal as any).picks,
+                            rejectedTargets: combinedRejectedTargets,
+                            allowedRows: proposerRowLockAudit?.unvetoedRows,
+                            headers: allParsedHeaders
+                        });
+                        if (legRepairMode === 'shadow') {
+                            console.info(
+                                `[SWARM_LEG_REPAIR_DET=shadow] outcome=${repairPlan.outcome} wouldDrop=${repairPlan.droppedPicks.length} surviving=${repairPlan.survivingPicks.length}`
+                            );
+                        } else if (
+                            legRepairMode === 'apply' &&
+                            (repairPlan.outcome === 'drop_to_parlay' || repairPlan.outcome === 'downgrade_single')
+                        ) {
+                            (currentProposal as any).picks = repairPlan.survivingPicks;
+                            (currentProposal as any).wageringPass = false;
+                            if (repairPlan.outcome === 'downgrade_single') {
+                                (currentProposal as any).isParlay = false;
+                                (currentProposal as any).downgradedToSingle = true;
+                            }
+                            sanitizeRowMismatchedPicks(currentProposal, boardSourceForAudit, allParsedHeaders, {
+                                toolEvidenceText: combinedToolSummary,
+                                toolRecords: pulledMarketRecords
+                            });
+                            sanitizeMisattributedPicksAndText(currentProposal, injuryEvidence, injurySlate);
+                            sanitizeUngroundedClaims(currentProposal, combinedToolSummary, boardSourceForAudit, {
+                                headers: allParsedHeaders,
+                                vetoTexts: accumulatedVetoTexts,
+                                vetoedLegs: combinedRejectedTargets,
+                                vetoedClaims: accumulatedVetoedClaims,
+                                stripVetoedLegRecommendations: true
+                            });
+                            if (Array.isArray((currentProposal as any).picks) && (currentProposal as any).picks.length > 0) {
+                                verification.pass = true;
+                                verification.feedback = `Deterministic leg repair applied (${repairPlan.outcome}).`;
+                            }
+                        }
+                    }
                 }
 
                 if (verification.pass) {
