@@ -53,6 +53,7 @@ import {
     auditMissingPicksSchemaViolation,
     buildCriticAuditReprompt,
     detectUncitedBlanketCriticVeto,
+    isHealthOnlyPickReason,
     evaluateCriticAuditCoverage,
     extractProposedPickSummaries,
     isMissingPicksSchemaViolationFeedback,
@@ -1532,6 +1533,21 @@ export class AnalysisLifecycle {
                             }
                         }
                     }
+                }
+
+                if (
+                    process.env.SWARM_REJECT_HEALTH_ONLY_RETRY === '1' &&
+                    attempt > 1 &&
+                    verification.pass &&
+                    currentProposal &&
+                    typeof currentProposal === 'object' &&
+                    Array.isArray((currentProposal as any).picks) &&
+                    (currentProposal as any).picks.length > 0 &&
+                    (currentProposal as any).picks.every((pk: any) => isHealthOnlyPickReason(pk))
+                ) {
+                    verification.pass = false;
+                    verification.feedback =
+                        'Veto (GROUNDING): Retry rejected because all remaining pick reasons are health-only claims without form, steam, or EV rationale.';
                 }
 
                 if (verification.pass) {
