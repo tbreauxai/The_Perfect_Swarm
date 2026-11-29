@@ -902,11 +902,15 @@ export function auditInjuryAttribution(
   const headers = parseGameHeaders(slateText || evidenceText || '');
   const violations: string[] = [];
   const vetoedLegs: InjuryVetoLegTarget[] = [];
-  const checkText = (text: unknown, sideHint?: string, onViolation?: (v: string) => void) => {
+  const checkText = (text: unknown, sideHint?: string, onViolation?: (v: string) => void, eventId?: string) => {
     if (typeof text !== 'string' || !text.trim()) return;
+    const scopedInjuries = eventId
+      ? injuries.filter(inj => !inj.eventId || inj.eventId === eventId)
+      : injuries;
+    if (scopedInjuries.length === 0) return;
     const clauses = text.split(/(?<=[.!?])\s+|\n+|;\s+/);
     for (const c of clauses) {
-      const v = findClauseInjuryMisattribution(c, injuries, sideHint);
+      const v = findClauseInjuryMisattribution(c, scopedInjuries, sideHint);
       if (v) {
         if (!violations.includes(v)) violations.push(v);
         onViolation?.(v);
@@ -939,18 +943,22 @@ export function auditInjuryAttribution(
           continue;
         }
         const sideHint = String(pk.side || pk.pick || pk.selection || pk.team || '');
+        const pkEventId =
+          (typeof pk.event_id === 'string' && pk.event_id.trim()) ||
+          (typeof pk.eventId === 'string' && pk.eventId.trim()) ||
+          undefined;
         const onPickV = (v: string) => {
           const target = buildInjuryVetoTarget(pk, v, headers);
           if (target) vetoedLegs.push(target);
         };
-        checkText(pk.reason, sideHint, onPickV);
-        checkText(pk.rationale, sideHint, onPickV);
-        checkText(pk.edge, sideHint, onPickV);
-        checkText(pk.note, sideHint, onPickV);
-        checkText(pk.description, sideHint, onPickV);
-        checkText(pk.claim, sideHint, onPickV);
+        checkText(pk.reason, sideHint, onPickV, pkEventId);
+        checkText(pk.rationale, sideHint, onPickV, pkEventId);
+        checkText(pk.edge, sideHint, onPickV, pkEventId);
+        checkText(pk.note, sideHint, onPickV, pkEventId);
+        checkText(pk.description, sideHint, onPickV, pkEventId);
+        checkText(pk.claim, sideHint, onPickV, pkEventId);
         if (Array.isArray(pk.reasons)) {
-          for (const r of pk.reasons) checkText(r, sideHint, onPickV);
+          for (const r of pk.reasons) checkText(r, sideHint, onPickV, pkEventId);
         }
       }
     }

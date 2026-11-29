@@ -803,12 +803,17 @@ export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
             wageringPass: true
           };
         }
-        if (verdictNorm === 'approve' || verdictNorm === 'approved' || sc.criticApproved === true || sc.wageringPass === false) {
+        if (verdictNorm === 'approve' || verdictNorm === 'approved' || verdictNorm === 'propose' || sc.criticApproved === true || sc.wageringPass === false) {
+          const prevNotes = typeof sc.notes === 'string' ? sc.notes : '';
+          const hasProposeText = /\b(?:propos|recommend|approv|compil(?:ed|ing)\s+\d+-leg)/i.test(prevNotes);
           return {
             ...sc,
             verdict: 'pass',
             criticApproved: false,
-            wageringPass: true
+            wageringPass: true,
+            ...(hasProposeText || !prevNotes.trim()
+              ? { notes: 'Passed after verification rejection; no wagers recommended.' }
+              : {})
           };
         }
         return sc;

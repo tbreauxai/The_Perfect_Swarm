@@ -273,7 +273,45 @@ export class AnalysisLifecycle {
                 const vetoBlock = vetoLines.length > 0
                     ? `\n\n[VETOED LEGS & CLAIMS — DO NOT INCLUDE]:\n${vetoLines.join('\n')}`
                     : '';
-                const retrySuffix = `\n\n[Previous Verification Critique & Corrections Required (Attempt ${attempt - 1})]:\n${feedbackSummary}${allowedRowsDirective}${vetoBlock}${freshBlock}\n\nCRITICAL RETRY RULES:\n1. Output a clean, standalone final JSON response as if writing it for the first time. NEVER mention "a previous error", "this correction", or prior attempts in your summary or analysis.\n2. Fix any factual misstatements (such as Away vs. Home team status in "Away @ Home" headers, or references to teams not in the selected legs) so they strictly match the Game Slate headers and Analyst Reports.\n3. Do NOT flip an analyst's recommended pick side (keep the analyst's selected row/team/spread) unless the critic identified a fatal injury on that team.\n4. INJURY ATTRIBUTION RULE: Every injury citation must match the team_id or team name in the tool result or board. Never assign a player to the opposing team.\n5. MARKET AND ROW RULES: Cite the exact row ID matching the picked team, market, and line; never assign a row to the opposite team or opposite side.\n6. GROUNDING: Do not cite a score, goals-allowed, or health claim unless it is in a successful tool result. If key players on that team are OUT, do not call the team relatively healthy. When Health Balance is symmetric (0 OUT, 0 Q), NEVER claim a health/injury advantage, "clean health", or "relatively healthy"; omit health-advantage claims or state "symmetric health (0 OUT, 0 Q)". Do not invent records or form. If a tool returned data, do not say fundamentals or market data are missing.\n7. PULL BEFORE PASS: Before saying a game has no fundamentals, injuries, or market data, call the tool for that game.\n8. VETO STICKS: A Critic veto removes that leg permanently. Never put a vetoed leg back into picks. If every leg is vetoed, emit "picks": [] with "wageringPass": true.\n9. SPREAD SIDE: Read the sign from the row or tool (- = favorite, + = underdog); never flip signs.\n10. ${CRITIC_AUDIT_RULE}\n11. PROPOSER ROW LOCK & REAL reasonSource: Assemble picks strictly from ALLOWED_PROPOSER_ROWS (never invent rows or flip sides, and never pass or set criticApproved=false when valid unvetoed rows exist), and set reasonSource on every pick to a real tool field/name (e.g. "matchup_fundamentals", "market_movement") or slate row ID ("<row_id>") — NEVER "n/a", "none", or "".`;
+                const buildRetryGroundingFacts = (): string => {
+                    const sourceText = [
+                        (rawData as any)?.toolResults || '',
+                        lastCombinedToolSummary || '',
+                        (rawData as any)?.fullBoard || '',
+                        (rawData as any)?.rawBoard || '',
+                        proposerPrompt || ''
+                    ].filter(Boolean).join('\n');
+                    const candidateIds = new Set<string>();
+                    const rowMatches = allowedRowsDirective.match(/\bR\d+\b/gi) || [];
+                    for (const rid of rowMatches) {
+                        const rowEntry = initRowMap.get(rid.toUpperCase());
+                        if (rowEntry?.eventId) candidateIds.add(rowEntry.eventId);
+                    }
+                    const targetHeaders = candidateIds.size > 0
+                        ? initHeaders.filter(h => h.eventId && candidateIds.has(h.eventId))
+                        : initHeaders.slice(0, 6);
+                    if (targetHeaders.length === 0) return '';
+                    const lines: string[] = [];
+                    for (const h of targetHeaders.slice(0, 6)) {
+                        const evId = h.eventId;
+                        let healthTag = '';
+                        let signalTag = '';
+                        if (evId && sourceText) {
+                            const evIdx = sourceText.indexOf(evId);
+                            const slice = evIdx >= 0 ? sourceText.slice(evIdx, evIdx + 800) : '';
+                            const hbMatch = slice.match(/Health\s+Balance:\s*(symmetric|home_advantage|away_advantage|conditional_home_advantage|conditional_away_advantage|uncertain_questionable|single_team_only)(?:\s*\([^)]*\))?/i);
+                            if (hbMatch) healthTag = ` | Health Balance: ${hbMatch[1]}`;
+                            const msMatch = slice.match(/model_signal\s*=\s*([a-z_]+)|\bmodel_signal:\s*([a-z_]+)/i);
+                            if (msMatch) signalTag = ` | model_signal=${msMatch[1] || msMatch[2]}`;
+                        }
+                        lines.push(`- ${evId}: AWAY=${h.away} | HOME=${h.home}${healthTag}${signalTag}`);
+                    }
+                    return lines.length > 0
+                        ? `\n\n[AUTHORITATIVE LEG GROUNDING FACTS — DO NOT FLIP HOME/AWAY, HEALTH, OR MODEL_SIGNAL]:\n${lines.join('\n')}`.slice(0, 700)
+                        : '';
+                };
+                const groundingFactsBlock = buildRetryGroundingFacts();
+                const retrySuffix = `\n\n[Previous Verification Critique & Corrections Required (Attempt ${attempt - 1})]:\n${feedbackSummary}${allowedRowsDirective}${groundingFactsBlock}${vetoBlock}${freshBlock}\n\nCRITICAL RETRY RULES:\n1. Output a clean, standalone final JSON response as if writing it for the first time. NEVER mention "a previous error", "this correction", or prior attempts in your summary or analysis.\n2. Fix any factual misstatements (such as Away vs. Home team status in "Away @ Home" headers, or references to teams not in the selected legs) so they strictly match the Game Slate headers and Analyst Reports.\n3. Do NOT flip an analyst's recommended pick side (keep the analyst's selected row/team/spread) unless the critic identified a fatal injury on that team.\n4. INJURY ATTRIBUTION RULE: Every injury citation must match the team_id or team name in the tool result or board. Never assign a player to the opposing team.\n5. MARKET AND ROW RULES: Cite the exact row ID matching the picked team, market, and line; never assign a row to the opposite team or opposite side.\n6. GROUNDING: Do not cite a score, goals-allowed, or health claim unless it is in a successful tool result. If key players on that team are OUT, do not call the team relatively healthy. When Health Balance is symmetric (0 OUT, 0 Q), NEVER claim a health/injury advantage, "clean health", or "relatively healthy"; omit health-advantage claims or state "symmetric health (0 OUT, 0 Q)". When model_signal=none or neutral, NEVER claim model_signal support. Do not invent records or form. If a tool returned data, do not say fundamentals or market data are missing.\n7. PULL BEFORE PASS: Before saying a game has no fundamentals, injuries, or market data, call the tool for that game.\n8. VETO STICKS: A Critic veto removes that leg permanently. Never put a vetoed leg back into picks. If every leg is vetoed, emit "picks": [] with "wageringPass": true.\n9. SPREAD SIDE: Read the sign from the row or tool (- = favorite, + = underdog); never flip signs.\n10. ${CRITIC_AUDIT_RULE}\n11. PROPOSER ROW LOCK & REAL reasonSource: Assemble picks strictly from ALLOWED_PROPOSER_ROWS (never invent rows or flip sides, and never pass or set criticApproved=false when valid unvetoed rows exist), and set reasonSource on every pick to a real tool field/name (e.g. "matchup_fundamentals", "market_movement") or slate row ID ("<row_id>") — NEVER "n/a", "none", or "".`;
                 executePrompt = `${proposerPrompt}${retrySuffix}`;
             } else {
                 executePrompt = proposerPrompt;
@@ -288,25 +326,31 @@ export class AnalysisLifecycle {
                 );
                 const trimToBudget = (text: string, targetPromptLen: number): string => {
                     if (text.length <= targetPromptLen) return text;
-                    const critiqueIdx = text.indexOf('\n\n[Previous Verification Critique');
+                    let pruned = text
+                        .replace(/Cluster Digests:[\s\S]*?(?=\n\n(?:Analyst Reports:|Raw Board:|Tool evidence:|Historical Baselines:|Task:|\[Previous Verification Critique|$))/i, '')
+                        .replace(/Historical Baselines:[\s\S]*?(?=\n\n(?:Analyst Reports:|Raw Board:|Tool evidence:|Task:|\[Previous Verification Critique|$))/i, '');
+                    if (pruned.length <= targetPromptLen) return pruned;
+                    const critiqueIdx = pruned.indexOf('\n\n[Previous Verification Critique');
                     if (critiqueIdx > 400) {
-                        const suffix = text.slice(critiqueIdx);
+                        const suffix = pruned.slice(critiqueIdx);
                         const baseBudget = Math.max(300, targetPromptLen - suffix.length - 30);
                         if (baseBudget >= 300) {
-                            return `${text.slice(0, baseBudget)}\n[context trimmed]${suffix}`;
+                            return `${pruned.slice(0, baseBudget)}\n[context trimmed]${suffix}`;
                         }
                     }
-                    const allowedIdx = text.indexOf('\n\nALLOWED_PROPOSER_ROWS:');
+                    const allowedIdx = pruned.indexOf('\n\nALLOWED_PROPOSER_ROWS:');
                     if (allowedIdx > 200) {
-                        const allowedEnd = text.indexOf('\n\n', allowedIdx + 2);
-                        const allowedBlock = allowedEnd >= 0 ? text.slice(allowedIdx, allowedEnd) : text.slice(allowedIdx);
+                        const allowedEnd = pruned.indexOf('\n\n', allowedIdx + 2);
+                        const allowedBlock = allowedEnd >= 0 ? pruned.slice(allowedIdx, allowedEnd) : pruned.slice(allowedIdx);
                         if (allowedBlock.length < targetPromptLen - 250) {
                             const headBudget = Math.max(200, targetPromptLen - allowedBlock.length - 30);
-                            return `${text.slice(0, headBudget)}\n[context trimmed]${allowedBlock}`;
+                            return `${pruned.slice(0, headBudget)}\n[context trimmed]${allowedBlock}`;
                         }
                     }
-                    return `${text.slice(0, Math.max(200, targetPromptLen - 20))}\n[context trimmed]`;
+                    return `${pruned.slice(0, Math.max(200, targetPromptLen - 20))}\n[context trimmed]`;
                 };
+                const groqMaxCombinedTokens = feedback ? 3800 : 5800;
+                const groqTargetCombinedTokens = feedback ? 3600 : 5600;
                 if (executePrompt.length > safeCharCeiling) {
                     executePrompt = trimToBudget(executePrompt, safeCharCeiling);
                     recordRunDebugDrop((context as any)?.id, 'manager', 'groq lifecycle prompt char ceiling');
@@ -315,8 +359,8 @@ export class AnalysisLifecycle {
                 while (guard++ < 5) {
                     const combined = sysPrefix ? `${sysPrefix}\n${executePrompt}` : executePrompt;
                     const est = estimateTokens(combined);
-                    if (est <= 5800 || executePrompt.length <= 1000) break;
-                    const targetChars = Math.max(800, Math.floor(executePrompt.length * (5600 / Math.max(1, est)) * 0.92));
+                    if (est <= groqMaxCombinedTokens || executePrompt.length <= 1000) break;
+                    const targetChars = Math.max(800, Math.floor(executePrompt.length * (groqTargetCombinedTokens / Math.max(1, est)) * 0.92));
                     executePrompt = trimToBudget(executePrompt, targetChars);
                     recordRunDebugDrop((context as any)?.id, 'manager', 'groq lifecycle token ceiling');
                 }

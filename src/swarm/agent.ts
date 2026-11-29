@@ -671,7 +671,7 @@ export class Agent {
                                         if (isQuantRole && String(targetModel || '').toLowerCase().includes('gemini-3.5-flash-lite')) {
                                             return { ...effectiveRuntimeConfig, thinkingLevel: 'medium' };
                                         }
-                                        if (isProposerGeminiTarget && String(targetModel || '').toLowerCase().includes('gemini-3.8-flash')) {
+                                        if (isProposerGeminiTarget && /gemini-(?:3\.8-flash|4-hydrogen)/i.test(String(targetModel || ''))) {
                                             return { ...effectiveRuntimeConfig, thinkingLevel: 'low' };
                                         }
                                         if (roleNorm.includes('manager') || isCriticRole || roleNorm.includes('verifier')) {

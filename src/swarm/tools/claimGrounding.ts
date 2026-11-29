@@ -2,6 +2,7 @@ import { parseGameHeaders, getEventIdForPick, type GameHeader } from '../context
 import {
   ESPN_TEAMS,
   extractAuthoritativeInjuries,
+  isExplicitNonProSportHint,
   matchTeamByLabel,
   normalizeSportHint,
   type AuthoritativeInjury,
@@ -50,6 +51,7 @@ interface TeamDescriptor {
   key: string;
   label: string;
   abbr?: string;
+  sport?: string;
   nameAliases: string[];
   abbrAliases: string[];
   allAliases: string[];
@@ -690,6 +692,7 @@ function descriptorFromEntry(entry: EspnTeamEntry, eventIds: string[] = []): Tea
     key: `${entry.sport}:${entry.abbr}`.toLowerCase(),
     label: `${entry.name} (${entry.abbr})`,
     abbr: entry.abbr,
+    sport: entry.sport,
     nameAliases,
     abbrAliases,
     allAliases: Array.from(new Set([...nameAliases, entry.abbr.toLowerCase()])),
@@ -716,6 +719,7 @@ function descriptorFromLabel(rawLabel: string, sportHint?: string, eventIds: str
     key: `raw:${lower}`,
     label: clean,
     abbr: abbrMatch ? abbrMatch[1] : undefined,
+    ...(sportHint ? { sport: sportHint.toLowerCase() } : {}),
     nameAliases,
     abbrAliases: abbrMatch ? [abbrMatch[1]] : [],
     allAliases: Array.from(new Set([...nameAliases, ...(abbrMatch ? [abbrMatch[1].toLowerCase()] : [])])),
@@ -753,22 +757,23 @@ function buildTeamDescriptors(
     }
   }
 
-  // Exclude shared single-word tokens across raw/college teams (e.g. "owls" shared by Rice Owls & Temple Owls)
+  // Exclude shared single-word tokens across ALL descriptors (e.g. "panthers" shared by Pittsburgh Panthers & Florida Panthers,
+  // or "pittsburgh" shared by Pittsburgh Panthers & Pittsburgh Penguins, or "owls" shared by Rice Owls & Temple Owls).
   const descriptors = Array.from(map.values());
-  const rawDescriptors = descriptors.filter(d => d.key.startsWith('raw:'));
-  if (rawDescriptors.length > 1) {
+  if (descriptors.length > 1) {
     const tokenCounts = new Map<string, number>();
-    for (const rd of rawDescriptors) {
-      const fullLower = rd.key.slice(4);
-      const singleTokens = new Set(fullLower.split(/\s+/).filter(t => t.length >= 3));
+    for (const d of descriptors) {
+      const singleTokens = new Set(
+        d.nameAliases.filter(a => !a.includes(' ') && a.length >= 3)
+      );
       for (const tok of singleTokens) {
         tokenCounts.set(tok, (tokenCounts.get(tok) || 0) + 1);
       }
     }
-    for (const rd of rawDescriptors) {
-      const fullLower = rd.key.slice(4);
-      rd.nameAliases = rd.nameAliases.filter(a => a === fullLower || (tokenCounts.get(a) || 0) < 2);
-      rd.allAliases = Array.from(new Set([...rd.nameAliases, ...(rd.abbr ? [rd.abbr.toLowerCase()] : [])]));
+    for (const d of descriptors) {
+      const fullLower = d.key.startsWith('raw:') ? d.key.slice(4) : d.label.replace(/\s*\([^)]*\)\s*$/, '').toLowerCase();
+      d.nameAliases = d.nameAliases.filter(a => a === fullLower || a.includes(' ') || (tokenCounts.get(a) || 0) < 2);
+      d.allAliases = Array.from(new Set([...d.nameAliases, ...(d.abbr ? [d.abbr.toLowerCase()] : [])]));
     }
   }
 
@@ -871,10 +876,27 @@ function teamHasInjuryCoverage(
 
 function getOutInjuriesForTeam(team: TeamDescriptor, outInjuries: AuthoritativeInjury[]): AuthoritativeInjury[] {
   return outInjuries.filter(inj => {
-    if (inj.teamEntry && `${inj.teamEntry.sport}:${inj.teamEntry.abbr}`.toLowerCase() === team.key) {
-      return true;
+    // Strictly scope by eventId when both team and injury carry one
+    if (team.eventIds.length > 0 && inj.eventId && !team.eventIds.includes(inj.eventId)) {
+      return false;
     }
-    if (team.abbr && inj.teamEntry?.abbr.toUpperCase() === team.abbr.toUpperCase()) {
+    // Strictly scope by sport when both team and injury carry one
+    if (team.sport && inj.sport) {
+      const normTeamSport = normalizeSportHint(team.sport) || (isExplicitNonProSportHint(team.sport) ? 'nonpro' : undefined);
+      if (normTeamSport && normTeamSport !== inj.sport) {
+        return false;
+      }
+    }
+    if (inj.teamEntry) {
+      if (`${inj.teamEntry.sport}:${inj.teamEntry.abbr}`.toLowerCase() === team.key) {
+        return true;
+      }
+      // Never bleed pro ESPN team injuries into a raw/non-pro team descriptor by bare abbr or shared token
+      if (team.key.startsWith('raw:')) {
+        return false;
+      }
+    }
+    if (team.abbr && inj.teamEntry?.abbr.toUpperCase() === team.abbr.toUpperCase() && !team.key.startsWith('raw:')) {
       return true;
     }
     return inj.teamAliases.some(a => team.allAliases.includes(a));
