@@ -687,6 +687,7 @@ export class ProviderLimiter {
         );
       }
 
+      console.info(`[LimiterWait] provider=${provider} model=${model} waitMs=${Math.ceil(estimatedWaitMs)} kind=slot`);
       let timer: any;
       let waiterResolve: (() => void) | null = null;
       try {
@@ -708,6 +709,7 @@ export class ProviderLimiter {
     const effectiveSpacing = isTest ? 0 : cfg.minSpacingMs;
     const spacingWait = s.lastStartAt + effectiveSpacing - this.now();
     if (effectiveSpacing > 0 && spacingWait > 0) {
+      console.info(`[LimiterWait] provider=${provider} model=${model} waitMs=${Math.ceil(spacingWait)} kind=slot`);
       await this.sleep(spacingWait);
     }
     s.lastStartAt = this.now();
@@ -763,6 +765,7 @@ export class ProviderLimiter {
         );
       }
       if (wait > 0) {
+        console.info(`[LimiterWait] provider=${provider} model=${model} waitMs=${Math.ceil(wait)} kind=TPM`);
         const s = this.state(provider);
         s.activeExpectedFreeAt = this.now() + wait;
         await this.sleep(wait);
