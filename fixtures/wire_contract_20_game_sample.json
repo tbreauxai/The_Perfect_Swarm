@@ -1,0 +1,84 @@
+{
+  "payload": "slim-v1",
+  "task": "20-game slate check",
+  "date": "2026-11-28",
+  "sport": "icehockey_nhl",
+  "eventIds": [
+    "nhl-401900001",
+    "nhl-401900002",
+    "nhl-401900003",
+    "nhl-401900004",
+    "nhl-401900005",
+    "nhl-401900006",
+    "nhl-401900007",
+    "nhl-401900008",
+    "nhl-401900009",
+    "nhl-401900010",
+    "nhl-401900011",
+    "nhl-401900012",
+    "nhl-401900013",
+    "nhl-401900014",
+    "nhl-401900015",
+    "nhl-401900016",
+    "nhl-401900017",
+    "nhl-401900018",
+    "nhl-401900019",
+    "nhl-401900020"
+  ],
+  "retrievalContext": {
+    "version": 1,
+    "purpose": "parlay",
+    "asOf": "2026-11-28T18:00:00Z",
+    "groups": [
+      {
+        "sport": "icehockey_nhl",
+        "date": "2026-11-28",
+        "eventIds": [
+          "nhl-401900001",
+          "nhl-401900002",
+          "nhl-401900003",
+          "nhl-401900004",
+          "nhl-401900005",
+          "nhl-401900006",
+          "nhl-401900007",
+          "nhl-401900008",
+          "nhl-401900009",
+          "nhl-401900010",
+          "nhl-401900011",
+          "nhl-401900012",
+          "nhl-401900013",
+          "nhl-401900014",
+          "nhl-401900015",
+          "nhl-401900016",
+          "nhl-401900017",
+          "nhl-401900018",
+          "nhl-401900019",
+          "nhl-401900020"
+        ]
+      }
+    ]
+  },
+  "snapshotRefs": [
+    {
+      "event_id": "nhl-401900001",
+      "game_date": "2026-11-28",
+      "sport": "icehockey_nhl",
+      "snapshot_id": "snap-1",
+      "content_hash": "199a483276cb27d4ea2988ff0fc3550e5fcd68288a876bd50429581bbb3007c3"
+    },
+    {
+      "event_id": "nhl-401900002",
+      "game_date": "2026-11-28",
+      "sport": "icehockey_nhl",
+      "snapshot_id": "snap-2",
+      "content_hash": "e7b47e617cd701e1db78886c5316f00fbd61c9c0d57364846644777420d3c014"
+    },
+    {
+      "event_id": "nhl-401900003",
+      "game_date": "2026-11-28",
+      "sport": "icehockey_nhl",
+      "snapshot_id": "snap-3",
+      "content_hash": "e7431665fe09d00a8e038555d3272d51b545189cc1023854ee12ce2dc414c03d"
+    }
+  ]
+}

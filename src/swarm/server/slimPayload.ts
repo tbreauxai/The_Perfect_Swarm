@@ -4,15 +4,17 @@
  * Wire body omits `data`. Empty/failed pulls → HTTP 422 { error: "slim_pull_empty"|"slim_pull_failed", payload:"slim-v1" }.
  */
 
-export const SLIM_PAYLOAD_VERSION = 'slim-v1' as const;
+import {
+  SLIM_PAYLOAD_VERSION,
+  SEED_MANIFEST_VERSION,
+  type SlimSwarmRequest,
+  type SeedManifestPricing,
+  type SeedManifestFlags,
+  type SeedManifest
+} from '../contract/wireContract.ts';
 
-export interface SlimSwarmRequest {
-  payload: typeof SLIM_PAYLOAD_VERSION;
-  task: string;
-  date: string;
-  eventIds: string[];
-  sport: string;
-}
+export { SLIM_PAYLOAD_VERSION, SEED_MANIFEST_VERSION };
+export type { SlimSwarmRequest, SeedManifestPricing, SeedManifestFlags, SeedManifest };
 
 export function isSlimSwarmRequest(body: unknown): body is SlimSwarmRequest {
   if (!body || typeof body !== 'object') return false;
@@ -52,35 +54,6 @@ export function slimIdsStubData(body: SlimSwarmRequest): string {
     `sport=${body.sport}`,
     `eventIds=${ids.join(',')}`
   ].join('\n');
-}
-
-export const SEED_MANIFEST_VERSION = 'v2-seed' as const;
-
-export interface SeedManifestPricing {
-  selection: string;
-  book_odds: number;
-  fair_prob: number;
-  line?: number;
-}
-
-export interface SeedManifestFlags {
-  is_dome: boolean;
-  hours_to_kickoff: number;
-  has_active_injury_tags: boolean;
-}
-
-export interface SeedManifest {
-  manifest_version: typeof SEED_MANIFEST_VERSION;
-  candidate_id: string;
-  game_id: string;
-  sport: string;
-  market_type: string;
-  pricing: SeedManifestPricing;
-  flags: SeedManifestFlags;
-  available_tools: string[];
-  task?: string;
-  settings?: Record<string, unknown>;
-  [key: string]: unknown;
 }
 
 export function isSeedManifestRequest(body: unknown): body is SeedManifest {

@@ -231,7 +231,8 @@ export interface VerificationResult {
  * R2-S1: compact analyst scorecard (scorecardMode only, about 150 tokens).
  * Rows are the short ids (R1..Rn) of the caller's pipe tables in `data`.
  */
-export const SCORECARD_ROW_ID = /^R\d+$/;
+import { SCORECARD_ROW_ID } from './contract/wireContract.ts';
+export { SCORECARD_ROW_ID };
 export const ScorecardRowIdSchema = z.string().regex(SCORECARD_ROW_ID, 'row must be a table row id like R12');
 export const AnalystScorecardSchema = z.object({
     seat: z.string().min(1),

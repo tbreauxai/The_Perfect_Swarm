@@ -1,0 +1,67 @@
+{
+  "version": "wire-contract-v1",
+  "rowIdPattern": "^R\\d+$",
+  "payloadVersions": {
+    "slim": "slim-v1",
+    "seedManifest": "v2-seed"
+  },
+  "caps": {
+    "MAX_RETRIEVAL_GROUPS": 4,
+    "MAX_UNIQUE_EVENTS": 20,
+    "MAX_UNIQUE_ENTITIES": 40,
+    "MAX_ENVELOPE_METADATA_BYTES": 4096,
+    "MAX_REQUEST_ID_LENGTH": 128,
+    "MAX_ID_BYTE_LENGTH": 128,
+    "MAX_SPORT_BYTE_LENGTH": 64
+  },
+  "drift": {
+    "hardCap": 4096,
+    "clientBound": 3072,
+    "safe": 2800,
+    "slimSwarmRequestOmits": [
+      "asOf",
+      "purpose",
+      "snapshotRefs"
+    ]
+  },
+  "allowedEnvelopeKeys": [
+    "version",
+    "requestId",
+    "purpose",
+    "asOf",
+    "groups",
+    "requiredContext",
+    "optionalContext",
+    "snapshotRefs"
+  ],
+  "allowedGroupKeys": [
+    "sport",
+    "date",
+    "eventIds",
+    "entityIds"
+  ],
+  "allowedSnapshotRefKeys": [
+    "event_id",
+    "game_date",
+    "sport",
+    "snapshot_id",
+    "content_hash"
+  ],
+  "historyContextSections": [
+    "game",
+    "venue",
+    "form",
+    "h2h",
+    "injuries",
+    "weather",
+    "odds"
+  ],
+  "historyOptionalContext": [
+    "lessons"
+  ],
+  "historyPurposes": [
+    "parlay",
+    "bet-chat",
+    "morning"
+  ]
+}

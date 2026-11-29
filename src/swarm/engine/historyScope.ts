@@ -1,112 +1,54 @@
-export const HISTORY_CONTEXT_SECTIONS = [
-    'game',
-    'venue',
-    'form',
-    'h2h',
-    'injuries',
-    'weather',
-    'odds'
-] as const;
+import {
+    HISTORY_CONTEXT_SECTIONS,
+    HISTORY_OPTIONAL_CONTEXT,
+    HISTORY_PURPOSES,
+    MAX_RETRIEVAL_GROUPS,
+    MAX_UNIQUE_EVENTS,
+    MAX_UNIQUE_ENTITIES,
+    MAX_ENVELOPE_METADATA_BYTES,
+    MAX_REQUEST_ID_LENGTH,
+    MAX_ID_BYTE_LENGTH,
+    MAX_SPORT_BYTE_LENGTH,
+    PUBLIC_DUELODDS_APP_ID,
+    ALLOWED_ENVELOPE_KEYS,
+    ALLOWED_GROUP_KEYS,
+    ALLOWED_SNAPSHOT_REF_KEYS,
+    type HistoryContextSectionKey,
+    type HistoryOptionalContextKey,
+    type HistoryPurpose,
+    type RetrievalContextGroup,
+    type RetrievalContextEnvelope,
+    type SnapshotRef,
+    type TrustedRetrievalScope,
+    type RetrievalScopeValidationResult
+} from '../contract/wireContract.ts';
 
-export const HISTORY_OPTIONAL_CONTEXT = ['lessons'] as const;
-
-export const HISTORY_PURPOSES = ['parlay', 'bet-chat', 'morning'] as const;
-
-export type HistoryContextSectionKey = (typeof HISTORY_CONTEXT_SECTIONS)[number];
-export type HistoryOptionalContextKey = (typeof HISTORY_OPTIONAL_CONTEXT)[number];
-export type HistoryPurpose = (typeof HISTORY_PURPOSES)[number];
-
-export const MAX_RETRIEVAL_GROUPS = 4;
-export const MAX_UNIQUE_EVENTS = 20;
-export const MAX_UNIQUE_ENTITIES = 40;
-export const MAX_ENVELOPE_METADATA_BYTES = 4096;
-export const MAX_REQUEST_ID_LENGTH = 128;
-export const MAX_ID_BYTE_LENGTH = 128;
-export const MAX_SPORT_BYTE_LENGTH = 64;
-export const PUBLIC_DUELODDS_APP_ID = 'duelodds';
-
-export interface RetrievalContextGroup {
-    sport: string;
-    date: string;
-    eventIds: string[];
-    entityIds?: string[];
-}
-
-export interface RetrievalContextEnvelope {
-    version: 1;
-    requestId?: string;
-    purpose?: HistoryPurpose;
-    asOf?: string;
-    groups: RetrievalContextGroup[];
-    requiredContext?: HistoryContextSectionKey[];
-    optionalContext?: HistoryOptionalContextKey[];
-}
-
-export interface SnapshotRef {
-    event_id: string;
-    game_date: string;
-    sport: string;
-    snapshot_id: string;
-    content_hash: string;
-}
-
-export interface TrustedRetrievalScope {
-    callerAppId: string;
-    asOf: string;
-    asOfMs: number;
-    requestReceivedAt: string;
-    requestReceivedAtMs: number;
-    requestId?: string;
-    purpose?: HistoryPurpose;
-    groups: RetrievalContextGroup[];
-    eventIds: string[];
-    entityIds: string[];
-    sport?: string;
-    date?: string;
-    requiredContext: HistoryContextSectionKey[];
-    optionalContext: HistoryOptionalContextKey[];
-    snapshotRefs: SnapshotRef[];
-    hasExplicitRetrievalContext: boolean;
-    usesContextStore: boolean;
-}
-
-export type RetrievalScopeValidationResult =
-    | {
-          ok: true;
-          scope: TrustedRetrievalScope;
-          retrievalContext?: RetrievalContextEnvelope;
-          snapshotRefs?: SnapshotRef[];
-          status?: 400;
-          error?: string;
-          reason?: string;
-      }
-    | {
-          ok: false;
-          status: 400;
-          error: string;
-          reason: string;
-      };
-
-const ALLOWED_ENVELOPE_KEYS = new Set<string>([
-    'version',
-    'requestId',
-    'purpose',
-    'asOf',
-    'groups',
-    'requiredContext',
-    'optionalContext',
-    'snapshotRefs'
-]);
-
-const ALLOWED_GROUP_KEYS = new Set<string>(['sport', 'date', 'eventIds', 'entityIds']);
-
-const ALLOWED_SNAPSHOT_REF_KEYS = new Set<string>([
-    'event_id',
-    'game_date',
-    'sport',
-    'snapshot_id',
-    'content_hash'
-]);
+export {
+    HISTORY_CONTEXT_SECTIONS,
+    HISTORY_OPTIONAL_CONTEXT,
+    HISTORY_PURPOSES,
+    MAX_RETRIEVAL_GROUPS,
+    MAX_UNIQUE_EVENTS,
+    MAX_UNIQUE_ENTITIES,
+    MAX_ENVELOPE_METADATA_BYTES,
+    MAX_REQUEST_ID_LENGTH,
+    MAX_ID_BYTE_LENGTH,
+    MAX_SPORT_BYTE_LENGTH,
+    PUBLIC_DUELODDS_APP_ID,
+    ALLOWED_ENVELOPE_KEYS,
+    ALLOWED_GROUP_KEYS,
+    ALLOWED_SNAPSHOT_REF_KEYS
+};
+export type {
+    HistoryContextSectionKey,
+    HistoryOptionalContextKey,
+    HistoryPurpose,
+    RetrievalContextGroup,
+    RetrievalContextEnvelope,
+    SnapshotRef,
+    TrustedRetrievalScope,
+    RetrievalScopeValidationResult
+};
 
 const SECTION_SET = new Set<string>(HISTORY_CONTEXT_SECTIONS);
 const OPTIONAL_SECTION_SET = new Set<string>(HISTORY_OPTIONAL_CONTEXT);

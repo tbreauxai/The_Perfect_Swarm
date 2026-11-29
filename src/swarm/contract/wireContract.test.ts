@@ -1,0 +1,72 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { describe, it, expect } from 'vitest';
+import {
+  WIRE_CONTRACT_V1_DESCRIPTOR,
+  WIRE_CONTRACT_DRIFT,
+  MAX_RETRIEVAL_GROUPS,
+  MAX_UNIQUE_EVENTS,
+  MAX_UNIQUE_ENTITIES,
+  MAX_ENVELOPE_METADATA_BYTES,
+  ALLOWED_SNAPSHOT_REF_KEYS,
+  SCORECARD_ROW_ID
+} from './wireContract.ts';
+import {
+  MAX_ENVELOPE_METADATA_BYTES as SCOPE_MAX_BYTES,
+  ALLOWED_SNAPSHOT_REF_KEYS as SCOPE_SNAP_KEYS,
+  resolveTrustedRetrievalScope
+} from '../engine/historyScope.ts';
+import {
+  SLIM_PAYLOAD_VERSION,
+  SEED_MANIFEST_VERSION,
+  isSlimSwarmRequest,
+  validateSlimSwarmRequest
+} from '../server/slimPayload.ts';
+
+describe('S1: wireContract v1 & drift pin', () => {
+  it('matches fixtures/wire_contract_v1.json and pins its sha256 hash', () => {
+    const jsonPath = path.resolve(process.cwd(), 'fixtures/wire_contract_v1.json');
+    const shaPath = path.resolve(process.cwd(), 'fixtures/wire_contract_v1.sha256');
+    const rawJson = fs.readFileSync(jsonPath, 'utf8');
+    const rawSha = fs.readFileSync(shaPath, 'utf8').trim().split(/\s+/)[0];
+
+    const computedSha = createHash('sha256').update(rawJson).digest('hex');
+    expect(computedSha).toBe(rawSha);
+    expect(JSON.parse(rawJson)).toEqual(WIRE_CONTRACT_V1_DESCRIPTOR);
+  });
+
+  it('re-exports identical constants through historyScope.ts and slimPayload.ts facades', () => {
+    expect(SCOPE_MAX_BYTES).toBe(MAX_ENVELOPE_METADATA_BYTES);
+    expect(SCOPE_SNAP_KEYS).toBe(ALLOWED_SNAPSHOT_REF_KEYS);
+    expect(MAX_RETRIEVAL_GROUPS).toBe(4);
+    expect(MAX_UNIQUE_EVENTS).toBe(20);
+    expect(MAX_UNIQUE_ENTITIES).toBe(40);
+    expect(MAX_ENVELOPE_METADATA_BYTES).toBe(4096);
+    expect(SLIM_PAYLOAD_VERSION).toBe('slim-v1');
+    expect(SEED_MANIFEST_VERSION).toBe('v2-seed');
+    expect(SCORECARD_ROW_ID.test('R1')).toBe(true);
+    expect(WIRE_CONTRACT_DRIFT).toEqual({
+      hardCap: 4096,
+      clientBound: 3072,
+      safe: 2800,
+      slimSwarmRequestOmits: ['asOf', 'purpose', 'snapshotRefs']
+    });
+  });
+
+  it('validates fixtures/wire_contract_20_game_sample.json against slim-v1 and historyScope', () => {
+    const samplePath = path.resolve(process.cwd(), 'fixtures/wire_contract_20_game_sample.json');
+    const sample = JSON.parse(fs.readFileSync(samplePath, 'utf8'));
+
+    expect(isSlimSwarmRequest(sample)).toBe(true);
+    expect(validateSlimSwarmRequest(sample)).toBeNull();
+    expect(sample.eventIds).toHaveLength(20);
+
+    const scopeRes = resolveTrustedRetrievalScope({ body: sample, callerAppId: 'duelodds' });
+    expect(scopeRes.ok).toBe(true);
+    if (scopeRes.ok) {
+      expect(scopeRes.scope.eventIds).toHaveLength(20);
+      expect(scopeRes.scope.snapshotRefs).toHaveLength(3);
+    }
+  });
+});
