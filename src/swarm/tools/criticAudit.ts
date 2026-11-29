@@ -592,17 +592,85 @@ function isContradictoryManagerVetoScorecard(sc: any, picksCount: number): boole
  * Resolves the authoritative top-level boolean `criticApproved` flag for a final
  * compiled analysis payload, synchronized with Risk Critic's verdict and verification state.
  */
+const HEALTH_ONLY_CLAIM_RX =
+  /\b(?:health|injur(?:y|ies|ed)|roster|availability|out|questionable|healthy|healthier|scratches?|deplet(?:ed|ion))\b/i;
+const NON_HEALTH_RATIONALE_RX =
+  /\b(?:form|l5|l10|net\s*margin|margin|diff(?:erential)?|steam|model[_\s-]?signal|ev\b|expected\s+value|kelly|clv|line\s+move|ppg|goals|pace|split|splits|record|streak|matchup|h2h|edge|price|odds|undervalued|overvalued)\b/i;
+
+export function isHealthOnlyPickReason(pk: any): boolean {
+  if (!pk || typeof pk !== 'object') return false;
+  const parts = [
+    pk.reason,
+    pk.rationale,
+    pk.edge,
+    pk.note,
+    ...(Array.isArray(pk.reasons) ? pk.reasons : [])
+  ]
+    .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    .join(' ')
+    .trim();
+  if (!parts) return false;
+  return HEALTH_ONLY_CLAIM_RX.test(parts) && !NON_HEALTH_RATIONALE_RX.test(parts);
+}
+
+export function isNonPositiveEvSlate(picks: any[]): boolean {
+  if (!Array.isArray(picks) || picks.length === 0) return false;
+  return picks.every((pk) => {
+    if (!pk || typeof pk !== 'object') return false;
+    const evSource = typeof pk.evSource === 'string' ? pk.evSource.trim().toLowerCase() : '';
+    const evVal = typeof pk.ev === 'number'
+      ? pk.ev
+      : (typeof pk.expectedValue === 'number' ? pk.expectedValue : undefined);
+    return evSource === 'none' || (evVal !== undefined && Number.isFinite(evVal) && evVal <= 0);
+  });
+}
+
+export function evaluateCriticEmptyHealthFlags(
+  finalAnalysis: Record<string, any> | null | undefined,
+  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
+): string[] {
+  if (env.SWARM_CRITIC_EMPTY_HEALTH !== '1' || !finalAnalysis || typeof finalAnalysis !== 'object') {
+    return [];
+  }
+  const picks = Array.isArray(finalAnalysis.picks) ? finalAnalysis.picks : [];
+  const added: string[] = [];
+  if (picks.some(isHealthOnlyPickReason)) {
+    added.push('health_only_reason');
+  }
+  if (isNonPositiveEvSlate(picks)) {
+    added.push('non_positive_slate_ev');
+  }
+  if (added.length > 0) {
+    const existing = Array.isArray(finalAnalysis.flags) ? [...finalAnalysis.flags] : [];
+    for (const f of added) {
+      if (!existing.includes(f)) existing.push(f);
+    }
+    finalAnalysis.flags = existing;
+  }
+  return added;
+}
+
 export function resolveFinalCriticApproved(
   finalAnalysis: Record<string, any>,
   options?: {
     criticAuditFailed?: boolean;
     criticVerdictApproved?: boolean;
+    criticPass?: boolean;
     verificationSuccess?: boolean;
     verificationApproved?: boolean;
     hadFullVeto?: boolean;
     hadDeterministicVetoes?: boolean;
   }
 ): boolean {
+  if (process.env.SWARM_CRITIC_EMPTY_HEALTH === '1') {
+    evaluateCriticEmptyHealthFlags(finalAnalysis);
+    if (
+      options?.criticPass === false ||
+      (finalAnalysis?.pass === false && finalAnalysis?.wageringPass !== false)
+    ) {
+      return false;
+    }
+  }
   if (
     options?.criticAuditFailed === true ||
     finalAnalysis?.verified === false ||

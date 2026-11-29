@@ -36,6 +36,15 @@ ${PULL_BEFORE_PASS_RULE}
 
 Output only verdict JSON (no picks): {"criticApproved":boolean,"pass":boolean,"verdict":string,"flags":string[]}`;
 
+export const CRITIC_EMPTY_HEALTH_RULE =
+  `EMPTY/UNAVAILABLE INJURY RULE: Empty or unavailable injury data is NOT healthy—never count it as a health advantage, and do not auto-veto a leg solely for unavailable injury data. Flag any leg whose only reason is a health claim, and flag any slate where every leg has evSource='none' or EV<=0. Whenever pass=false, criticApproved MUST be false.`;
+
+export function getCriticEmptyHealthRule(
+  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
+): string {
+  return env.SWARM_CRITIC_EMPTY_HEALTH === '1' ? CRITIC_EMPTY_HEALTH_RULE : '';
+}
+
 export const COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION = `You are the Swarm Risk Critic. Audit proposed picks for risk, grounding, and row/injury accuracy.
 VETO POLICY: Veto ("criticApproved":false,"pass":false) only for fatal scratch, missing coverage, injury misattribution, row/spread mismatch, ungrounded claim, contra_steam_misread, sharp_contra_steam, symmetric_injury_misread, or model_signal_misread—never for unpicked games. Steam: neutral (0 pts) & Divergence: single_book are valid market results, NEVER missing market data. Every "veto" MUST cite specific row ID(s) + exact contradictory tool field; 0 cited legs is invalid—approve clean legs instead of a blanket veto. Cross-seat agreement is consensus, NOT duplicate_leg (flag only if ONE seat has >=2 legs on same event_id).
 CALIBRATION: Confirmed OUTs are priced in; reserve vetoes for QUESTIONABLE star uncertainty. No fake cutoffs. Approve >=2-pillar legs; wageringPass:true only on unplayable slates.
