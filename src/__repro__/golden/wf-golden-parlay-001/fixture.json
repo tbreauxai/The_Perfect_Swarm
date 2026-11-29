@@ -1,0 +1,119 @@
+{
+  "workflowId": "wf-golden-parlay-001",
+  "slimRequest": {
+    "payload": "slim-v1",
+    "task": "What is the best 2-leg parlay today?",
+    "date": "2026-11-28",
+    "sport": "nba",
+    "eventIds": ["nba-401909601", "nhl-401909602"]
+  },
+  "slate": "event_id=nba-401909601 | sport=basketball_nba | Denver Nuggets @ Los Angeles Lakers | commence=2026-11-28T22:00:00Z | options: R1 away Denver Nuggets -3.5 (-110), R2 home Los Angeles Lakers +3.5 (-110)\nevent_id=nhl-401909602 | sport=icehockey_nhl | Dallas Stars @ Colorado Avalanche | commence=2026-11-28T23:00:00Z | options: R3 away Dallas Stars ML (-115), R4 home Colorado Avalanche ML (-105)",
+  "toolSnippets": {
+    "nba-401909601": {
+      "market": "[MARKET MOVEMENT: nba-401909601 | spread] Current: away Denver Nuggets -3.5 (-110) / home Los Angeles Lakers +3.5 (-110) | Steam: TOWARD away Denver Nuggets (-2.5 -> -3.5, +1.0 pts)",
+      "injury": "[INJURY & ROSTER DELTA: nba-401909601] Summary: Denver Nuggets (0 OUT, 0 Q) vs Los Angeles Lakers (0 OUT, 0 Q) | Health Balance: symmetric"
+    },
+    "nhl-401909602": {
+      "market": "[MARKET MOVEMENT: nhl-401909602 | ml] Current: away Dallas Stars -115 / home Colorado Avalanche -105 | Steam: TOWARD away Dallas Stars (-105 -> -115) | Divergence: single_book",
+      "injury": "[INJURY & ROSTER DELTA: nhl-401909602] Summary: Dallas Stars (0 OUT, 0 Q) vs Colorado Avalanche (0 OUT, 0 Q) | Health Balance: symmetric"
+    }
+  },
+  "cannedResponses": {
+    "a1": {
+      "summary": "Denver Nuggets -3.5 (R1) and Dallas Stars ML (R3) both carry +1.0 pt / ML market steam.",
+      "insights": [
+        "Denver Nuggets -3.5 (R1) moved from -2.5 to -3.5 with symmetric health (0 OUT, 0 Q).",
+        "Dallas Stars ML (R3) moved from -105 to -115 with symmetric health (0 OUT, 0 Q)."
+      ],
+      "anomalies": [],
+      "picks": [
+        {
+          "row": "R1",
+          "event_id": "nba-401909601",
+          "side": "Denver Nuggets -3.5",
+          "market": "spread",
+          "confidence": 74,
+          "reason": "Denver Nuggets -3.5 is backed by +1.0 pt steam (-2.5 -> -3.5).",
+          "reasonSource": "market_movement"
+        },
+        {
+          "row": "R3",
+          "event_id": "nhl-401909602",
+          "side": "Dallas Stars ML",
+          "market": "ml",
+          "confidence": 72,
+          "reason": "Dallas Stars ML (-115) is backed by favorable ML movement (-105 -> -115).",
+          "reasonSource": "market_movement"
+        }
+      ]
+    },
+    "a2": {
+      "summary": "Market steam aligns on away Denver Nuggets -3.5 (R1) and away Dallas Stars ML (R3).",
+      "insights": [
+        "Away Denver Nuggets -3.5 (R1) and away Dallas Stars ML (R3) show consistent directional steam."
+      ],
+      "anomalies": [],
+      "picks": [
+        {
+          "row": "R1",
+          "event_id": "nba-401909601",
+          "side": "Denver Nuggets -3.5",
+          "market": "spread",
+          "confidence": 73,
+          "reason": "Favorable spread steam toward Denver Nuggets -3.5.",
+          "reasonSource": "market_movement"
+        },
+        {
+          "row": "R3",
+          "event_id": "nhl-401909602",
+          "side": "Dallas Stars ML",
+          "market": "ml",
+          "confidence": 71,
+          "reason": "Favorable ML steam toward Dallas Stars (-115).",
+          "reasonSource": "market_movement"
+        }
+      ]
+    },
+    "critic": {
+      "pass": true,
+      "criticApproved": true,
+      "verdict": "approve",
+      "feedback": "Verified R1 (Denver Nuggets -3.5) and R3 (Dallas Stars ML) against market movement and symmetric injury evidence.",
+      "flags": []
+    },
+    "manager": {
+      "ui_title": "2-Leg Parlay Replay",
+      "summary": "Bottom-line call: pair Denver Nuggets -3.5 (R1) with Dallas Stars ML (R3). Both legs carry directional market steam with symmetric health (0 OUT, 0 Q) on each matchup.",
+      "picks": [
+        {
+          "row": "R1",
+          "event_id": "nba-401909601",
+          "side": "Denver Nuggets -3.5",
+          "market": "spread",
+          "confidence": 74,
+          "reason": "Denver Nuggets -3.5 is backed by +1.0 pt steam (-2.5 -> -3.5).",
+          "reasonSource": "market_movement"
+        },
+        {
+          "row": "R3",
+          "event_id": "nhl-401909602",
+          "side": "Dallas Stars ML",
+          "market": "ml",
+          "confidence": 72,
+          "reason": "Dallas Stars ML (-115) is backed by favorable ML movement (-105 -> -115).",
+          "reasonSource": "market_movement"
+        }
+      ],
+      "wageringPass": false,
+      "criticApproved": true,
+      "components": []
+    }
+  },
+  "expected": {
+    "picksCount": 2,
+    "rows": ["R1", "R3"],
+    "criticApproved": true,
+    "verified": true,
+    "attempts": 1
+  }
+}
