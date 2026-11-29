@@ -721,7 +721,109 @@ export interface ReconcileFinalVerdictOptions {
  * - `criticApproved === false` => ALWAYS `picks: []` and `wageringPass: true`
  * - `criticApproved === true && picks.length > 0` => ALWAYS `wageringPass: false`
  */
+export type ScorecardConsistencyMode = 'off' | 'warn' | 'coerce';
+
+export function readScorecardConsistencyMode(
+  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
+): ScorecardConsistencyMode {
+  const raw = String(env.SWARM_SCORECARD_CONSISTENCY || '').trim().toLowerCase();
+  if (raw === '1') return 'coerce';
+  if (raw === 'warn') return 'warn';
+  return 'off';
+}
+
+export function assertScorecardVerdictConsistency<T extends Record<string, any>>(
+  finalAnalysis: T,
+  env?: Record<string, string | undefined>
+): T {
+  const mode = readScorecardConsistencyMode(env);
+  if (mode === 'off' || !finalAnalysis || typeof finalAnalysis !== 'object') {
+    return finalAnalysis;
+  }
+
+  const rep = finalAnalysis as Record<string, any>;
+  if (!Array.isArray(rep.scorecards) || rep.scorecards.length === 0) {
+    return finalAnalysis;
+  }
+
+  const topCriticApproved = rep.criticApproved;
+  const topWageringPass = rep.wageringPass;
+  const picksCount = Array.isArray(rep.picks) ? rep.picks.length : 0;
+  let hadConflict = false;
+
+  const nextScorecards = rep.scorecards.map((sc: any) => {
+    if (!sc || typeof sc !== 'object') return sc;
+    const verdict = String(sc.verdict || '').trim().toLowerCase();
+    const isCritic = isRiskCriticScorecard(sc);
+
+    // Case 1: approve vs criticApproved: false
+    if ((verdict === 'approve' || verdict === 'approved') && topCriticApproved === false) {
+      hadConflict = true;
+      if (mode === 'coerce') {
+        return {
+          ...sc,
+          verdict: isCritic ? 'veto' : 'pass',
+          criticApproved: false,
+          wageringPass: true
+        };
+      }
+      return sc;
+    }
+
+    // Case 2: veto vs wageringPass: false (with surviving picks & criticApproved !== false)
+    if (verdict === 'veto' && topWageringPass === false && picksCount > 0 && topCriticApproved !== false) {
+      hadConflict = true;
+      if (mode === 'coerce') {
+        return {
+          ...sc,
+          verdict: 'approve',
+          criticApproved: true,
+          wageringPass: false
+        };
+      }
+      return sc;
+    }
+
+    // Case 3: pass with picks (wageringPass === false && picksCount > 0 && criticApproved !== false)
+    if (verdict === 'pass' && topWageringPass === false && picksCount > 0 && topCriticApproved !== false) {
+      hadConflict = true;
+      if (mode === 'coerce') {
+        return {
+          ...sc,
+          verdict: 'approve',
+          criticApproved: true,
+          wageringPass: false
+        };
+      }
+      return sc;
+    }
+
+    return sc;
+  });
+
+  if (hadConflict) {
+    if (mode === 'warn') {
+      console.warn('[SWARM_SCORECARD_CONSISTENCY=warn] scorecard_verdict_conflict detected');
+      const flags = Array.isArray(rep.flags) ? [...rep.flags] : [];
+      if (!flags.includes('scorecard_verdict_conflict')) flags.push('scorecard_verdict_conflict');
+      rep.flags = flags;
+    } else if (mode === 'coerce') {
+      rep.scorecards = nextScorecards;
+    }
+  }
+
+  return finalAnalysis;
+}
+
 export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
+  finalAnalysis: T,
+  options?: ReconcileFinalVerdictOptions
+): T {
+  const result = reconcileFinalVerdictAndPicksCore(finalAnalysis, options);
+  return assertScorecardVerdictConsistency(result);
+}
+
+function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
   finalAnalysis: T,
   options?: ReconcileFinalVerdictOptions
 ): T {
