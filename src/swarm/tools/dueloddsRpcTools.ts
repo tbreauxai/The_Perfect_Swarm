@@ -2700,7 +2700,14 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
 
     let summaryHeaderLine: string | null = null;
     let healthSummaryObj: InjuryHealthSummaryResult | null = null;
-    if (homeTeamDisplay && awayTeamDisplay) {
+    const isUnavailableEmptyRpc =
+      process.env.SWARM_INJURY_UNAVAILABLE === '1' &&
+      keptInjuries.length === 0 &&
+      (isRpcEmptyResult(d) || (d && typeof d === 'object' && !Array.isArray(d) && (d as any).source === 'empty'));
+
+    if (isUnavailableEmptyRpc) {
+      summaryHeaderLine = 'Health Balance: unavailable';
+    } else if (homeTeamDisplay && awayTeamDisplay) {
       let homeOut = 0;
       let homeQ = 0;
       let awayOut = 0;
@@ -2831,6 +2838,7 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
           ...d,
           total_injuries: strippedKept.length,
           raw_total_injuries: rawTotalInjuries,
+          ...(isUnavailableEmptyRpc ? { health_balance: 'unavailable' } : {}),
           ...(healthSummaryObj
             ? {
                 health_balance: healthSummaryObj.label,
@@ -2855,10 +2863,13 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
           ...(Array.isArray(d.players) ? { players: strippedKept } : {})
         };
 
+    const emptyBodyText = isUnavailableEmptyRpc
+      ? 'Injury data unavailable — do not treat as healthy.'
+      : 'No significant roster deltas or injury tags reported.';
     const summary = [
       `[INJURY & ROSTER DELTA: ${gameId}${positionGroup ? ` | ${positionGroup}` : ''}]`,
       ...(summaryHeaderLine ? [summaryHeaderLine] : []),
-      injuryLines.length > 0 ? injuryLines.join('\n') : 'No significant roster deltas or injury tags reported.'
+      injuryLines.length > 0 ? injuryLines.join('\n') : emptyBodyText
     ].join('\n');
 
     return {
