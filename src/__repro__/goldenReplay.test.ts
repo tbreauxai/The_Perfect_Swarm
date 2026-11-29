@@ -45,7 +45,7 @@ export async function runGoldenReplay(fixturePath: string) {
     {
       name: 'get_market_movement',
       description: 'Canned market movement',
-      parameters: { type: 'object', properties: { game_id: { type: 'string' } } },
+      parameters: { game_id: { type: 'string', description: 'Game ID' } },
       execute: async (args: any) => {
         const gid = String(args?.game_id || '').trim();
         const snip = fixture.toolSnippets[gid];
@@ -55,7 +55,7 @@ export async function runGoldenReplay(fixturePath: string) {
     {
       name: 'get_injury_and_roster_delta',
       description: 'Canned injury delta',
-      parameters: { type: 'object', properties: { game_id: { type: 'string' } } },
+      parameters: { game_id: { type: 'string', description: 'Game ID' } },
       execute: async (args: any) => {
         const gid = String(args?.game_id || '').trim();
         const snip = fixture.toolSnippets[gid];
