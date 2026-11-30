@@ -154,7 +154,10 @@ function looksLikeV2(o: any): boolean {
 }
 
 function fromString(s: string): any {
-  const t = s.trim();
+  const t = s
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<think>[\s\S]*$/gi, "")
+    .trim();
   const tries: string[] = [t];
   const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fence) tries.push(fence[1]);

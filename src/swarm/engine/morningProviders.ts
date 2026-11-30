@@ -8,7 +8,23 @@ import { resolveProvider } from "./utils.ts";
  * next fallback) and the limiter's 7k tokens/min budget (limiter.ts), so a busy Groq falls back to Mistral/Gemini.
  */
 export const MORNING_POOL_PROVIDERS: Provider[] = ["groq", "mistral", "gemini"];
+export const MORNING_NO_GROQ_POOL_PROVIDERS: Provider[] = [
+  "cloudflare",
+  "nvidia",
+  "openrouter",
+  "mistral",
+  "gemini",
+  "groq",
+];
 export const MORNING_GROQ_JUDGE_MODEL = "openai/gpt-oss-120b";
+
+export function getMorningPoolProviders(
+  env: Record<string, string | undefined> = typeof process !== "undefined" ? process.env : {},
+): Provider[] {
+  return env.SWARM_MORNING_NO_GROQ_PRIMARY === "1"
+    ? MORNING_NO_GROQ_POOL_PROVIDERS
+    : MORNING_POOL_PROVIDERS;
+}
 
 /** Where a morning seat that asked for OpenRouter goes instead, in order (first one with a key and a free Groq model). */
 export const MORNING_SEAT_REPLACEMENTS: ReadonlyArray<{
@@ -18,6 +34,32 @@ export const MORNING_SEAT_REPLACEMENTS: ReadonlyArray<{
   { provider: "groq" as Provider, model: "openai/gpt-oss-20b" },
   { provider: "mistral" as Provider, model: "mistral-small-latest" },
   { provider: "gemini" as Provider, model: "gemini-3.1-flash-lite" },
+];
+
+/** Non-Groq-first routing for morning specialist seats when SWARM_MORNING_NO_GROQ_PRIMARY=1. */
+export const MORNING_NO_GROQ_SEAT_REPLACEMENTS: ReadonlyArray<{
+  provider: Provider;
+  model: string;
+}> = [
+  { provider: "cloudflare" as Provider, model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
+  { provider: "nvidia" as Provider, model: "meta/llama-3.3-70b-instruct" },
+  { provider: "openrouter" as Provider, model: "meta-llama/llama-3.3-70b-instruct:free" },
+  { provider: "mistral" as Provider, model: "mistral-small-latest" },
+  { provider: "gemini" as Provider, model: "gemini-3.1-flash-lite" },
+  { provider: "groq" as Provider, model: "openai/gpt-oss-20b" },
+];
+
+/** Non-Groq-first routing for morning judge seat when SWARM_MORNING_NO_GROQ_PRIMARY=1. */
+export const MORNING_NO_GROQ_JUDGE_REPLACEMENTS: ReadonlyArray<{
+  provider: Provider;
+  model: string;
+}> = [
+  { provider: "cloudflare" as Provider, model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
+  { provider: "nvidia" as Provider, model: "meta/llama-3.3-70b-instruct" },
+  { provider: "openrouter" as Provider, model: "meta-llama/llama-3.3-70b-instruct:free" },
+  { provider: "mistral" as Provider, model: "mistral-small-latest" },
+  { provider: "gemini" as Provider, model: "gemini-3.1-flash-lite" },
+  { provider: "groq" as Provider, model: MORNING_GROQ_JUDGE_MODEL },
 ];
 
 const MOVABLE_JUDGE_PROVIDERS = new Set<string>([
@@ -38,12 +80,65 @@ function isManagerSeat(a: AgentConfig): boolean {
  * - At most one analyst seat per Groq model (each Groq model has its own rate limit), so a2 keeps gpt-oss-120b
  *   and a replaced critic takes gpt-oss-20b.
  */
+const HOSTED_PROVIDERS = new Set<string>([
+  "groq",
+  "gemini",
+  "mistral",
+  "openrouter",
+  "nvidia",
+  "cloudflare",
+]);
+
 export function applyMorningProviderPolicy(
   agents: AgentConfig[],
   settings: SwarmEngineSettings | undefined,
+  env: Record<string, string | undefined> = typeof process !== "undefined" ? process.env : {},
 ): AgentConfig[] {
   const hasKey = (p: string) =>
     !!resolveProvider(p, (settings || {}) as SwarmEngineSettings).key;
+
+  if (env.SWARM_MORNING_NO_GROQ_PRIMARY === "1") {
+    const out: AgentConfig[] = [];
+    for (const a of agents) {
+      if (!HOSTED_PROVIDERS.has(a.provider)) {
+        out.push(a);
+        continue;
+      }
+      if (isManagerSeat(a)) {
+        const judgePick = MORNING_NO_GROQ_JUDGE_REPLACEMENTS.find((r) => hasKey(r.provider));
+        if (judgePick) {
+          out.push({
+            ...a,
+            provider: judgePick.provider,
+            model: judgePick.model,
+            apiKey: undefined,
+          });
+        } else {
+          out.push(a);
+        }
+        continue;
+      }
+      if (a.provider !== "groq" && a.provider !== "openrouter") {
+        out.push(a);
+        continue;
+      }
+      const seatPick = MORNING_NO_GROQ_SEAT_REPLACEMENTS.find((r) => hasKey(r.provider));
+      if (!seatPick) {
+        console.warn(
+          `[Morning] Dropping seat ${a.id || a.role}: no non-Groq or fallback key is set.`,
+        );
+        continue;
+      }
+      out.push({
+        ...a,
+        provider: seatPick.provider,
+        model: seatPick.model,
+        apiKey: undefined,
+      });
+    }
+    return out;
+  }
+
   const usedGroqModels = new Set(
     agents
       .filter((a) => !isManagerSeat(a) && a.provider === "groq")

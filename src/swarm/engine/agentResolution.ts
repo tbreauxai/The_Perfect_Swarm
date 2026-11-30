@@ -9,7 +9,7 @@ import { globalAgentExperimentManager } from '../experiment.ts';
 import { SwarmContext } from '../context.ts';
 import { sanitizeApiKey, validateProviderKey, resolveProvider } from './utils.ts';
 import { buildManagerChain, buildAnalystPool, mergeFallbacks } from './managerChain.ts';
-import { applyMorningProviderPolicy, MORNING_POOL_PROVIDERS } from './morningProviders.ts';
+import { applyMorningProviderPolicy, getMorningPoolProviders } from './morningProviders.ts';
 
 const safeEnv = typeof process !== "undefined" ? process.env : {} as Record<string, string | undefined>;
 // 'github' removed: GitHub Models was retired on 2026-07-30, so it can never be a fallback or a pool provider.
@@ -94,7 +94,7 @@ export function resolveSwarmAgents(
     // Morning runs (morning_judge) do NOT borrow from the global pool: seat-model providers only (pre-PS3 behavior),
     // Groq first and never OpenRouter.
     const availableFallbacks: ProviderCredential[] = buildAnalystPool(
-        isMorningRun ? MORNING_POOL_PROVIDERS : ALL_PROVIDERS,
+        isMorningRun ? getMorningPoolProviders() : ALL_PROVIDERS,
         settings,
         rawAgents,
         defaultAi,
