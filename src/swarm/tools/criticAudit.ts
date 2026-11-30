@@ -626,10 +626,9 @@ export function isNonPositiveEvSlate(picks: any[]): boolean {
 }
 
 export function evaluateCriticEmptyHealthFlags(
-  finalAnalysis: Record<string, any> | null | undefined,
-  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
+  finalAnalysis: Record<string, any> | null | undefined
 ): string[] {
-  if (env.SWARM_CRITIC_EMPTY_HEALTH !== '1' || !finalAnalysis || typeof finalAnalysis !== 'object') {
+  if (!finalAnalysis || typeof finalAnalysis !== 'object') {
     return [];
   }
   const picks = Array.isArray(finalAnalysis.picks) ? finalAnalysis.picks : [];
@@ -662,14 +661,12 @@ export function resolveFinalCriticApproved(
     hadDeterministicVetoes?: boolean;
   }
 ): boolean {
-  if (process.env.SWARM_CRITIC_EMPTY_HEALTH === '1') {
-    evaluateCriticEmptyHealthFlags(finalAnalysis);
-    if (
-      options?.criticPass === false ||
-      (finalAnalysis?.pass === false && finalAnalysis?.wageringPass !== false)
-    ) {
-      return false;
-    }
+  evaluateCriticEmptyHealthFlags(finalAnalysis);
+  if (
+    options?.criticPass === false ||
+    (finalAnalysis?.pass === false && finalAnalysis?.wageringPass !== false)
+  ) {
+    return false;
   }
   if (
     options?.criticAuditFailed === true ||
@@ -789,23 +786,10 @@ export interface ReconcileFinalVerdictOptions {
  * - `criticApproved === false` => ALWAYS `picks: []` and `wageringPass: true`
  * - `criticApproved === true && picks.length > 0` => ALWAYS `wageringPass: false`
  */
-export type ScorecardConsistencyMode = 'off' | 'warn' | 'coerce';
-
-export function readScorecardConsistencyMode(
-  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
-): ScorecardConsistencyMode {
-  const raw = String(env.SWARM_SCORECARD_CONSISTENCY || '').trim().toLowerCase();
-  if (raw === '1') return 'coerce';
-  if (raw === 'warn') return 'warn';
-  return 'off';
-}
-
 export function assertScorecardVerdictConsistency<T extends Record<string, any>>(
-  finalAnalysis: T,
-  env?: Record<string, string | undefined>
+  finalAnalysis: T
 ): T {
-  const mode = readScorecardConsistencyMode(env);
-  if (mode === 'off' || !finalAnalysis || typeof finalAnalysis !== 'object') {
+  if (!finalAnalysis || typeof finalAnalysis !== 'object') {
     return finalAnalysis;
   }
 
@@ -827,57 +811,41 @@ export function assertScorecardVerdictConsistency<T extends Record<string, any>>
     // Case 1: approve vs criticApproved: false
     if ((verdict === 'approve' || verdict === 'approved') && topCriticApproved === false) {
       hadConflict = true;
-      if (mode === 'coerce') {
-        return {
-          ...sc,
-          verdict: isCritic ? 'veto' : 'pass',
-          criticApproved: false,
-          wageringPass: true
-        };
-      }
-      return sc;
+      return {
+        ...sc,
+        verdict: isCritic ? 'veto' : 'pass',
+        criticApproved: false,
+        wageringPass: true
+      };
     }
 
     // Case 2: veto vs wageringPass: false (with surviving picks & criticApproved !== false)
     if (verdict === 'veto' && topWageringPass === false && picksCount > 0 && topCriticApproved !== false) {
       hadConflict = true;
-      if (mode === 'coerce') {
-        return {
-          ...sc,
-          verdict: 'approve',
-          criticApproved: true,
-          wageringPass: false
-        };
-      }
-      return sc;
+      return {
+        ...sc,
+        verdict: 'approve',
+        criticApproved: true,
+        wageringPass: false
+      };
     }
 
     // Case 3: pass with picks (wageringPass === false && picksCount > 0 && criticApproved !== false)
     if (verdict === 'pass' && topWageringPass === false && picksCount > 0 && topCriticApproved !== false) {
       hadConflict = true;
-      if (mode === 'coerce') {
-        return {
-          ...sc,
-          verdict: 'approve',
-          criticApproved: true,
-          wageringPass: false
-        };
-      }
-      return sc;
+      return {
+        ...sc,
+        verdict: 'approve',
+        criticApproved: true,
+        wageringPass: false
+      };
     }
 
     return sc;
   });
 
   if (hadConflict) {
-    if (mode === 'warn') {
-      console.warn('[SWARM_SCORECARD_CONSISTENCY=warn] scorecard_verdict_conflict detected');
-      const flags = Array.isArray(rep.flags) ? [...rep.flags] : [];
-      if (!flags.includes('scorecard_verdict_conflict')) flags.push('scorecard_verdict_conflict');
-      rep.flags = flags;
-    } else if (mode === 'coerce') {
-      rep.scorecards = nextScorecards;
-    }
+    rep.scorecards = nextScorecards;
   }
 
   return finalAnalysis;

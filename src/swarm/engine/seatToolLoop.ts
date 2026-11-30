@@ -536,9 +536,15 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
 
         const parts: string[] = [];
         for (let i = 0; i < n; i++) {
-          const raw = validEntries[i].summary;
+          let raw = validEntries[i].summary;
           const cap = used[i];
           if (cap <= 0) continue;
+          if (cap < raw.length && cap < 80) {
+            raw = raw
+              .replace(/^(FUND:\s*)\[MATCHUP FUNDAMENTALS:\s*([^\s\]]+)(?:\s*\([^)]*\))?\]/i, '$1[$2]')
+              .replace(/^(INJ:\s*)\[INJURY & ROSTER DELTA:\s*([^\s\]]+)\]/i, '$1[$2]')
+              .replace(/^(MKT:\s*)\[MARKET MOVEMENT:\s*([^\s|\]]+)(?:\s*\|[^\]]*)?\]/i, '$1[$2]');
+          }
           let text: string;
           if (cap >= raw.length) {
             text = raw;

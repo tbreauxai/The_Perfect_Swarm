@@ -502,8 +502,15 @@ export function syncCompilerProseWithFinalPicks<T extends Record<string, any>>(
     );
   };
 
+  const isCoverageOnlyEmpty =
+    rep.reason === 'no picks with specialist coverage' &&
+    options?.criticApproved !== false &&
+    rep.criticApproved !== false &&
+    (options?.vetoedLegs?.length ?? 0) === 0 &&
+    (options?.vetoTexts?.length ?? 0) === 0;
   const isFullVetoPass =
     activePicks.length === 0 &&
+    !isCoverageOnlyEmpty &&
     (options?.criticApproved === false ||
       rep.criticApproved === false ||
       (orphanTargets.length > 0 &&

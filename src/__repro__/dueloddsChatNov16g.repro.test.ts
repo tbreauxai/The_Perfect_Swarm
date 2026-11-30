@@ -179,12 +179,12 @@ describe('DuelOdds Swarm Chat wf-1794874318827 fixes', () => {
                 if (proposerPrompts.length === 1) {
                     return JSON.stringify({
                         summary: 'Proceed with Stars +1.5, Spurs -9.5, and Senators -1.5 leveraging home-form of Senators.',
-                        picks: [{ row: 'R3', side: 'Ottawa Senators -1.5' }]
+                        picks: [{ row: 'R3', side: 'Ottawa Senators -1.5', reasonSource: 'n/a' }]
                     });
                 }
                 return JSON.stringify({
                     summary: 'Proceed with Stars +1.5, Spurs -9.5, and road favorite Senators -1.5 at Winnipeg.',
-                    picks: [{ row: 'R3', side: 'Ottawa Senators -1.5' }]
+                    picks: [{ row: 'R3', side: 'Ottawa Senators -1.5', reasonSource: 'matchup_fundamentals' }]
                 });
             }
         };
@@ -194,12 +194,6 @@ describe('DuelOdds Swarm Chat wf-1794874318827 fixes', () => {
             provider: 'groq',
             run: async (prompt: string) => {
                 criticPrompts.push(prompt);
-                if (criticPrompts.length === 1) {
-                    return JSON.stringify({
-                        pass: false,
-                        feedback: 'Ottawa is the away team (Ottawa Senators @ Winnipeg Jets), not the home team.'
-                    });
-                }
                 return JSON.stringify({
                     pass: true,
                     feedback: 'Verified after revision.'
@@ -209,7 +203,7 @@ describe('DuelOdds Swarm Chat wf-1794874318827 fixes', () => {
 
         const lifecycle = new AnalysisLifecycle(mockProposer, mockCritic, 2);
         const res = await lifecycle.executeAndVerify(
-            { rawBoard: 'R3 | NHL | event_id=nhl-401892736 | Ottawa Senators @ Winnipeg Jets' },
+            { rawBoard: 'R3 | NHL | event_id=nhl-401892736 | Ottawa Senators @ Winnipeg Jets | options: R3 Ottawa Senators -1.5' },
             new SwarmContext(),
             'Synthesize 3-leg parlay',
             'Verify factual accuracy',
@@ -220,6 +214,5 @@ describe('DuelOdds Swarm Chat wf-1794874318827 fixes', () => {
         expect(res.attempts).toBe(2);
         expect(proposerPrompts[1]).toContain('CRITICAL RETRY RULES');
         expect(proposerPrompts[1]).toContain('Do NOT flip an analyst\'s recommended pick side');
-        expect(criticPrompts[1]).toContain('[Prior Critique From Attempt 1]');
     });
 });

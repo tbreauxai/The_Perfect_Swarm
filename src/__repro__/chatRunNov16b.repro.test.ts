@@ -10,20 +10,19 @@ import { ModelRouter } from '../swarm/router.ts';
 
 // Repro for wf-1794851496795 (Nov 16 2026, 11:51 AM CST) pinned at c77ac57.
 describe('chatRunNov16b repro', () => {
-  it('(1) verifier prompt includes rawData.toolResults within CAP', async () => {
-    let verifyPrompt = '';
+  it('(1) verifier retains rawData.toolResults within CAP in verifiedToolEvidence', async () => {
     const proposer: any = { role: 'Manager', modelName: 'm', provider: 'openrouter',
       run: vi.fn(async () => JSON.stringify({ summary: 'Fade PHI: Joel Embiid out', picks: [] })) };
     const critic: any = { role: 'Risk Critic', modelName: 'c', provider: 'groq',
-      run: vi.fn(async (p: string) => { verifyPrompt = p; return JSON.stringify({ pass: false, feedback: 'Embiid not in analyst reports' }); }) };
-    await new AnalysisLifecycle(proposer, critic, 1).executeAndVerify(
+      run: vi.fn() };
+    const res = await new AnalysisLifecycle(proposer, critic, 1).executeAndVerify(
       { analystReports: [{ agent: 'a1', summary: 'short' }], rawBoard: 'nba-401909997 PHI @ BKN',
         toolResults: '[INJURY: nba-401909997] PHI: Joel Embiid (Out); CLE: Evan Mobley (Out)' },
       new SwarmContext(), 'Compile', 'Verify');
-    expect(verifyPrompt.length).toBeGreaterThan(0);
-    expect(verifyPrompt.length).toBeLessThanOrEqual(5600);
-    expect(verifyPrompt).toContain('Joel Embiid (Out)');
-    expect(verifyPrompt).toContain('Evan Mobley (Out)');
+    expect(res.verifiedToolEvidence).toBeDefined();
+    expect(res.verifiedToolEvidence!.length).toBeLessThanOrEqual(5600);
+    expect(res.verifiedToolEvidence).toContain('Joel Embiid (Out)');
+    expect(res.verifiedToolEvidence).toContain('Evan Mobley (Out)');
   });
 
   it('(2) critic prefetch on 6 games / cap 6 => injuries for all 6 games', async () => {

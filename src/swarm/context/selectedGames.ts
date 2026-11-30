@@ -220,7 +220,6 @@ function extractFromObject(
 export function resolveSelectedGameIds(proposals: unknown, headers: GameHeader[] = []): string[] {
   const out = new Set<string>();
   const items = Array.isArray(proposals) ? proposals : [proposals];
-  const anyItemHasExplicitPicks = items.some((item) => item && typeof item === 'object' && hasExplicitPickEntries(item));
 
   for (const item of items) {
     if (!item) continue;
@@ -230,18 +229,19 @@ export function resolveSelectedGameIds(proposals: unknown, headers: GameHeader[]
         try {
           const parsed = JSON.parse(trimmed);
           const nested = Array.isArray(parsed) ? parsed : [parsed];
-          const nestedHasPicks = nested.some((n) => n && typeof n === 'object' && hasExplicitPickEntries(n));
-          for (const n of nested) extractFromObject(n, headers, out, anyItemHasExplicitPicks || nestedHasPicks);
+          for (const n of nested) {
+            const itemHasPicks = Boolean(n && typeof n === 'object' && hasExplicitPickEntries(n));
+            extractFromObject(n, headers, out, itemHasPicks);
+          }
           continue;
         } catch {
           // fall through to text matching
         }
       }
-      if (!anyItemHasExplicitPicks) {
-        matchHeadersInText(trimmed, headers, out);
-      }
+      matchHeadersInText(trimmed, headers, out);
     } else if (typeof item === 'object') {
-      extractFromObject(item, headers, out, anyItemHasExplicitPicks);
+      const itemHasPicks = hasExplicitPickEntries(item);
+      extractFromObject(item, headers, out, itemHasPicks);
     }
   }
 

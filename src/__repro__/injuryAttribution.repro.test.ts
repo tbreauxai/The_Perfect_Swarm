@@ -71,8 +71,8 @@ describe('Injury Attribution (Minnesota Wild vs Nashville Predators)', () => {
 
     expect(res.success).toBe(true);
     expect(res.summary).toContain('Minnesota Wild (MIN): Filip Gustavsson (G): OUT');
-    expect(res.summary).not.toContain('- 30:');
-    expect(res.summary).not.toContain('Nashville');
+    expect(res.summary).not.toContain('Nashville Predators (NSH): Filip Gustavsson');
+    expect(res.summary).not.toContain('Nashville: Filip Gustavsson');
     // Unclear-team injuries must be dropped
     expect(res.summary).not.toContain('Mystery Goalie');
     expect(res.summary).not.toContain('Unmapped Player');

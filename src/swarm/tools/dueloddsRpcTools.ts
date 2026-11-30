@@ -2701,7 +2701,6 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
     let summaryHeaderLine: string | null = null;
     let healthSummaryObj: InjuryHealthSummaryResult | null = null;
     const isUnavailableEmptyRpc =
-      process.env.SWARM_INJURY_UNAVAILABLE === '1' &&
       keptInjuries.length === 0 &&
       (isRpcEmptyResult(d) || (d && typeof d === 'object' && !Array.isArray(d) && (d as any).source === 'empty'));
 

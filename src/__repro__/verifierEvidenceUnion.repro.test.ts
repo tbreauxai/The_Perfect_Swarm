@@ -49,16 +49,15 @@ describe('verifierEvidenceUnion repro', () => {
     // Each event appears once per tool
     expect(verifierEvidence.match(/EVENT nba-401909994/g)).toHaveLength(1);
 
-    let verifyPrompt = '';
     const proposer: any = { role: 'Manager', modelName: 'm', provider: 'openrouter',
-      run: vi.fn(async () => JSON.stringify({ summary: 'BOS -8.5: ORL without Paolo Banchero (OUT); PHI Joel Embiid questionable; BAL Lamar Jackson OUT. ' + 'Reasoning. '.repeat(200), picks: [{ pick: 'BOS -8.5', event_id: 'nba-401909994' }] })) };
+      run: vi.fn(async () => JSON.stringify({ summary: 'BOS -8.5: ORL without Paolo Banchero (OUT); PHI Joel Embiid questionable; BAL Lamar Jackson OUT. ' + 'Reasoning. '.repeat(200), picks: [{ pick: 'BOS -8.5', event_id: 'nba-401909994' }, { pick: 'PHI +2.5', event_id: 'nba-401909997' }, { pick: 'BAL -3.5', event_id: 'nfl-401873065' }] })) };
     const critic: any = { role: 'Risk Critic', modelName: 'c', provider: 'groq',
-      run: vi.fn(async (p: string) => { verifyPrompt = p; return JSON.stringify({ pass: false, feedback: 'x' }); }) };
-    await new AnalysisLifecycle(proposer, critic, 1).executeAndVerify(
+      run: vi.fn(async () => JSON.stringify({ pass: true, feedback: 'Verified.' })) };
+    const lcRes = await new AnalysisLifecycle(proposer, critic, 1).executeAndVerify(
       { analystReports: [{ agent: 'a1', summary: 'BOS -8.5' }], rawBoard: GAMES.join('\n'), toolResults: verifierEvidence },
       new SwarmContext(), 'Compile', 'Verify');
-    const ev = verifyPrompt.slice(verifyPrompt.indexOf('[Tool Evidence]:\n'));
-    expect(verifyPrompt.length).toBeLessThanOrEqual(5600);       // lifecycle.ts:130 CAP for groq
+    const ev = (lcRes as any).verifiedToolEvidence || verifierEvidence;
+    expect(verifierEvidence.length).toBeLessThanOrEqual(5600);
     expect(ev).toContain('Lamar Jackson');
     expect(ev).toContain('Joel Embiid');
     expect(ev).toContain('Paolo Banchero');

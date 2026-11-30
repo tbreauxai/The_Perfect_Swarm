@@ -30,7 +30,8 @@ describe('SwarmEngine: Baseline Profiling & Metrics Collection Integration', () 
             settings: {
                 profilingSettings: { enabled: true },
                 agents: [
-                    { id: 'p-mgr', role: 'Manager Node', provider: 'mock-profiler-provider', model: 'mock-v1', apiKey: 'k-mock' }
+                    { id: 'p-mgr', role: 'Manager Node', provider: 'mock-profiler-provider', model: 'mock-v1', apiKey: 'k-mock' },
+                    { id: 'p-sec', role: 'Security Analyst', provider: 'mock-profiler-provider', model: 'mock-v1', apiKey: 'k-mock' }
                 ]
             }
         });
@@ -49,7 +50,8 @@ describe('SwarmEngine: Baseline Profiling & Metrics Collection Integration', () 
             settings: {
                 profilingSettings: { enabled: false },
                 agents: [
-                    { id: 'p-mgr', role: 'Manager Node', provider: 'mock-profiler-provider', model: 'mock-v1', apiKey: 'k-mock' }
+                    { id: 'p-mgr', role: 'Manager Node', provider: 'mock-profiler-provider', model: 'mock-v1', apiKey: 'k-mock' },
+                    { id: 'p-sec', role: 'Security Analyst', provider: 'mock-profiler-provider', model: 'mock-v1', apiKey: 'k-mock' }
                 ]
             }
         });

@@ -267,7 +267,7 @@ describe('wf-1795367633040 P0-2: Two-sided steam, injury Health Balance, and Cri
       expect(instr).toContain('symmetric_injury_misread');
     }
     expect(ANALYST_SYSTEM_INSTRUCTION).toContain(
-      'never invert steam direction or claim an injury edge when Health Balance is symmetric',
+      'never invert steam direction or claim an injury edge, "clean health", or "relatively healthy" when Health Balance is symmetric (0 OUT, 0 Q)',
     );
     expect(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION.length).toBeLessThanOrEqual(1200);
 
@@ -368,7 +368,7 @@ describe('wf-1795367633040 P0-2: Two-sided steam, injury Health Balance, and Cri
     expect(criticResult.vetoedLegs[0].rowId).toBe('R1');
 
     // Full cluster sanity check with mock agents for Nuggets clean pick passing Stage 1 & Stage 2
-    const cleanHeaders = SLATE_WF;
+    const cleanHeaders = SLATE_WF.split('\n').filter(l => l.includes('nba-401910032')).join('\n');
     const manager = new Agent('Manager', 'mock-mgr', 'openrouter', 'sk-mock');
     const quant = new Agent('Quant Analyst', 'mock-q', 'groq', 'gsk_mock');
     const critic = new Agent('Risk Critic', 'mock-c', 'groq', 'gsk_mock');

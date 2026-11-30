@@ -1,15 +1,6 @@
 import type { GameHeader } from '../context/gameHeaders.ts';
 import { pickMatchesVetoedTarget, type VetoedLegTarget } from '../tools/claimGrounding.ts';
 
-export type LegRepairMode = 'off' | 'shadow' | 'apply';
-
-export function readLegRepairMode(env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}): LegRepairMode {
-  const raw = String(env.SWARM_LEG_REPAIR_DET || '').trim().toLowerCase();
-  if (raw === '1') return 'apply';
-  if (raw === 'shadow') return 'shadow';
-  return 'off';
-}
-
 export type LegRepairOutcome = 'no_change' | 'drop_to_parlay' | 'downgrade_single' | 'all_failed';
 
 export interface DeterministicLegRepairPlan {

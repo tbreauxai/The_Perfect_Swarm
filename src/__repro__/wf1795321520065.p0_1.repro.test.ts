@@ -290,32 +290,32 @@ describe('wf-1795321520065 P0-1: HybridCortex Sanitization, Pass Blocking & v3 M
         expect(grounding.historicalContext).toContain('Prioritize road underdogs');
     });
 
-    it('defaults to pwa_swarm_dev_cortex_v3 and gracefully handles uninitialized collections without 404 errors', async () => {
+    it('defaults to pwa_swarm_dev_cortex_v4 and gracefully handles uninitialized collections without 404 errors', async () => {
         const storageDefault = new QdrantStorageAdapter();
         const inMemDefault = new InMemoryStorageAdapter();
         const persistDefault = new CortexPersistenceManager({ storage: inMemDefault });
-        expect((storageDefault as any).collectionName).toBe('pwa_swarm_dev_cortex_v3');
-        expect((inMemDefault as any).collectionName).toBe('pwa_swarm_dev_cortex_v3');
-        expect((persistDefault as any).collectionName).toBe('pwa_swarm_dev_cortex_v3');
+        expect((storageDefault as any).collectionName).toBe('pwa_swarm_dev_cortex_v4');
+        expect((inMemDefault as any).collectionName).toBe('pwa_swarm_dev_cortex_v4');
+        expect((persistDefault as any).collectionName).toBe('pwa_swarm_dev_cortex_v4');
 
-        // Legacy v2 string auto-migrates to v3
+        // Legacy v2 string auto-migrates to v4
         const storageMigrated = new QdrantStorageAdapter({ collectionName: 'pwa_swarm_dev_cortex_v2' });
-        expect((storageMigrated as any).collectionName).toBe('pwa_swarm_dev_cortex_v3');
+        expect((storageMigrated as any).collectionName).toBe('pwa_swarm_dev_cortex_v4');
 
         let collectionCreated = false;
         const mockClient: any = {
             getCollections: vi.fn(async () => ({
-                collections: collectionCreated ? [{ name: 'pwa_swarm_dev_cortex_v3' }] : []
+                collections: collectionCreated ? [{ name: 'pwa_swarm_dev_cortex_v4' }] : []
             })),
             getCollection: vi.fn(async () => ({ payload_schema: {} })),
             createCollection: vi.fn(async (name: string) => {
-                if (name === 'pwa_swarm_dev_cortex_v3') collectionCreated = true;
+                if (name === 'pwa_swarm_dev_cortex_v4') collectionCreated = true;
                 return true;
             }),
             createPayloadIndex: vi.fn(async () => true),
             query: vi.fn(async () => {
                 if (!collectionCreated) {
-                    const err: any = new Error('Not found: Collection pwa_swarm_dev_cortex_v3 does not exist');
+                    const err: any = new Error('Not found: Collection pwa_swarm_dev_cortex_v4 does not exist');
                     err.status = 404;
                     throw err;
                 }
@@ -357,11 +357,11 @@ describe('wf-1795321520065 P0-1: HybridCortex Sanitization, Pass Blocking & v3 M
 
         expect(storedId).toBeTruthy();
         expect(mockClient.createCollection).toHaveBeenCalledWith(
-            'pwa_swarm_dev_cortex_v3',
+            'pwa_swarm_dev_cortex_v4',
             expect.any(Object)
         );
         expect(mockClient.upsert).toHaveBeenCalledWith(
-            'pwa_swarm_dev_cortex_v3',
+            'pwa_swarm_dev_cortex_v4',
             expect.any(Object)
         );
     });

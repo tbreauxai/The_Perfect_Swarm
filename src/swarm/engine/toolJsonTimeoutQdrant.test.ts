@@ -321,7 +321,7 @@ describe('Search/Upsert Payload Snapshots & UUIDs (Clause d)', () => {
     expect(pt.payload.originApp).toBe('duelodds');
   });
 
-  it('search filter payload drops unindexed keys (sportKey, eventId, event_id, eventIds)', async () => {
+  it('search filter payload keeps indexed keys (sport, sportKey, entityIds, domain) and drops unindexed eventIds/eventId/event_id', async () => {
     let capturedQuery: any = null;
     const mockClient: any = {
       getCollections: vi.fn().mockResolvedValue({ collections: [{ name: 'test_cortex' }] }),
@@ -340,14 +340,15 @@ describe('Search/Upsert Payload Snapshots & UUIDs (Clause d)', () => {
       sport: 'americanfootball_nfl',
       eventIds: ['ev-1', 'ev-2'],
       entityIds: ['ent-1'],
-      domain: 'sports'
-    });
+      domain: 'sports',
+      eventId: 'ev-1',
+      event_id: 'ev-1'
+    } as any);
 
     expect(capturedQuery).toBeDefined();
     expect(capturedQuery.filter).toBeDefined();
     const mustFilters = capturedQuery.filter.must;
 
-    // Check that no filter key is sportKey, eventId, event_id, or eventIds
     const filterKeys: string[] = [];
     for (const f of mustFilters) {
       if (f.key) filterKeys.push(f.key);
@@ -359,11 +360,11 @@ describe('Search/Upsert Payload Snapshots & UUIDs (Clause d)', () => {
     }
 
     expect(filterKeys).toContain('sport');
+    expect(filterKeys).toContain('sportKey');
     expect(filterKeys).toContain('entityIds');
     expect(filterKeys).toContain('domain');
-    expect(filterKeys).not.toContain('sportKey');
+    expect(filterKeys).not.toContain('eventIds');
     expect(filterKeys).not.toContain('eventId');
     expect(filterKeys).not.toContain('event_id');
-    expect(filterKeys).not.toContain('eventIds');
   });
 });

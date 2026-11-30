@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   applyMorningProviderPolicy,
   getMorningPoolProviders,
@@ -9,53 +9,10 @@ import { resolveSwarmAgents } from './agentResolution.ts';
 import { buildDefaultAgents } from '../morning/index.ts';
 import { parseJudgmentV2 } from '../morning/judgment.ts';
 
-describe('SWARM_MORNING_NO_GROQ_PRIMARY & MorningJudge <think> parsing', () => {
-  const prevFlag = process.env.SWARM_MORNING_NO_GROQ_PRIMARY;
-
-  afterEach(() => {
-    if (prevFlag === undefined) {
-      delete process.env.SWARM_MORNING_NO_GROQ_PRIMARY;
-    } else {
-      process.env.SWARM_MORNING_NO_GROQ_PRIMARY = prevFlag;
-    }
-  });
-
-  it('1. flag off: preserves existing applyMorningProviderPolicy and MORNING_POOL_PROVIDERS behavior', () => {
-    delete process.env.SWARM_MORNING_NO_GROQ_PRIMARY;
-    expect(getMorningPoolProviders({})).toEqual(MORNING_POOL_PROVIDERS);
-
-    const env = {
-      GEMINI_API_KEY: 'g-key',
-      GROQ_API_KEY: 'gsk-key',
-      OPENROUTER_API_KEY: 'sk-or-v1-key',
-      MISTRAL_API_KEY: 'm-key',
-      CLOUDFLARE_API_TOKEN: 'cf-tok',
-      CLOUDFLARE_ACCOUNT_ID: 'cf-acct',
-      NVIDIA_API_KEY: 'nv-key'
-    };
-    const settings: any = {
-      responseSchema: 'morning_judge',
-      geminiApiKey: env.GEMINI_API_KEY,
-      groqApiKey: env.GROQ_API_KEY,
-      openRouterApiKey: env.OPENROUTER_API_KEY,
-      mistralApiKey: env.MISTRAL_API_KEY,
-      cloudflareApiToken: env.CLOUDFLARE_API_TOKEN,
-      cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID,
-      nvidiaApiKey: env.NVIDIA_API_KEY
-    };
-
-    const out = applyMorningProviderPolicy(buildDefaultAgents(env), settings, {});
-    expect(out.map(a => `${a.id}:${a.provider}/${a.model}`)).toEqual([
-      'a1:gemini/gemini-3.1-flash-lite',
-      'a2:groq/openai/gpt-oss-120b',
-      'critic:groq/openai/gpt-oss-20b',
-      `manager:groq/${MORNING_GROQ_JUDGE_MODEL}`
-    ]);
-  });
-
-  it('2. flag="1": routes morning seats and judge to Cloudflare/NVIDIA/OpenRouter with zero Groq primary seats, keeping Groq as last-resort fallback', () => {
-    process.env.SWARM_MORNING_NO_GROQ_PRIMARY = '1';
+describe('Morning non-Groq primary routing (always-on) & MorningJudge <think> parsing', () => {
+  it('1. routes morning seats and judge to Cloudflare/NVIDIA/OpenRouter with zero Groq primary seats, keeping Groq as last-resort fallback', () => {
     const pool = getMorningPoolProviders();
+    expect(pool).toEqual(MORNING_POOL_PROVIDERS);
     expect(pool[0]).toBe('cloudflare');
     expect(pool[1]).toBe('nvidia');
     expect(pool[2]).toBe('openrouter');
@@ -119,8 +76,7 @@ describe('SWARM_MORNING_NO_GROQ_PRIMARY & MorningJudge <think> parsing', () => {
     ]);
   });
 
-  it('3. interactive /api/swarm/analyze and /api/swarm/stream seat resolution is completely unaffected when flag="1"', () => {
-    process.env.SWARM_MORNING_NO_GROQ_PRIMARY = '1';
+  it('2. interactive /api/swarm/analyze and /api/swarm/stream seat resolution is completely unaffected', () => {
     const interactiveSettings: any = {
       groqApiKey: 'gsk-key',
       geminiApiKey: 'g-key',
@@ -139,7 +95,7 @@ describe('SWARM_MORNING_NO_GROQ_PRIMARY & MorningJudge <think> parsing', () => {
     expect(resolved.analysts[0]?.modelName).toBe('gemini-3.8-flash');
   });
 
-  it('4. parseJudgmentV2 strips <think>...</think> wrappers containing braces before parsing v2 JSON', () => {
+  it('3. parseJudgmentV2 strips <think>...</think> wrappers containing braces before parsing v2 JSON', () => {
     const rawWithThink = `<think>
 Let's check { "rough": 1 } and weigh home vs away.
 </think>

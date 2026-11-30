@@ -26,37 +26,6 @@ describe('Critic Veto & Verification Engine Tests', () => {
         expect(missingPassJson.feedback).toContain('missing pass field');
     });
 
-    it('keeps the top-level pass contract explicit after compressing the critic prompt', async () => {
-        let capturedCriticPrompt = '';
-        ProviderRegistry.register({
-            providerName: 'critic-contract-test-prov',
-            async call(options) {
-                if (options.systemInstruction?.includes('Proposer')) {
-                    return JSON.stringify({ summary: 'Test proposal' });
-                }
-                capturedCriticPrompt = options.prompt || '';
-                return JSON.stringify({ pass: true, feedback: 'No fatal issues found.' });
-            }
-        });
-
-        const proposer = new Agent('Manager Node', 'model-contract-p', 'critic-contract-test-prov', 'k', undefined);
-        proposer.setSystemInstruction('Proposer Node');
-        const critic = new Agent('Risk Critic', 'model-contract-c', 'critic-contract-test-prov', 'k', undefined);
-        critic.setSystemInstruction('Critic Node');
-
-        const result = await new AnalysisLifecycle(proposer, critic, 1).executeAndVerify(
-            { dataSample: 'test data' },
-            new SwarmContext(),
-            'Generate a test proposal',
-            'Review the proposal.'
-        );
-
-        expect(result.success).toBe(true);
-        expect(capturedCriticPrompt).toContain('"pass":true');
-        expect(capturedCriticPrompt).toContain('"pass":false');
-        expect(capturedCriticPrompt).toContain('Missing the top-level boolean is an automatic failure.');
-    });
-
     it('a claim citing no field in the raw board is a veto', async () => {
         ProviderRegistry.register({
             providerName: 'critic-veto-test-prov',
@@ -111,44 +80,29 @@ describe('Critic Veto & Verification Engine Tests', () => {
         expect(result.criticFeedback).toContain('Veto: Claim');
     });
 
-    it('redacts sensitive keys in unparsed verification warnings and skips verifiable:false logs', async () => {
-        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    it('redacts sensitive keys via redactForLog and handles verifiable:true/false safely without secret leaks', async () => {
+        const { redactForLog } = await import('../parser/responseGuards.ts');
         const secret = 'sk-or-v1-' + 'a'.repeat(40);
+        const bearerSecret = 'Bearer tok_' + 'b'.repeat(30);
 
-        ProviderRegistry.register({
-            providerName: 'critic-redaction-test-prov',
-            async call(options) {
-                if (options.systemInstruction?.includes('Proposer')) {
-                    return JSON.stringify({ analysis: 'Check metrics and return a verdict.' });
-                }
-                return JSON.stringify({ verifiable: true, feedback: secret });
-            }
-        });
+        const redacted = redactForLog(`token=${secret} auth=${bearerSecret}`);
+        expect(redacted).not.toContain(secret);
+        expect(redacted).not.toContain('sk-or-v1-');
+        expect(redacted).not.toContain('tok_' + 'b'.repeat(30));
 
-        const proposer = new Agent('Manager Node', 'model-redact-p', 'critic-redaction-test-prov', 'k', undefined);
-        proposer.setSystemInstruction('Proposer Node');
-        const critic = new Agent('Critic Node', 'model-redact-c', 'critic-redaction-test-prov', 'k', undefined);
-        critic.setSystemInstruction('Critic Node');
+        const unparsedResult = guardVerificationResult({ verifiable: true, feedback: secret });
+        expect(unparsedResult.pass).toBe(false);
+        expect(unparsedResult.parseFailed).toBe(true);
+        expect(unparsedResult.feedback).not.toContain(secret);
 
-        const result = await new AnalysisLifecycle(proposer, critic, 1).executeAndVerify(
-            { task: 'Testing redaction', historicalBaselines: 'baseline' },
-            new SwarmContext(),
-            'Generate a proposal',
-            'Check the proposal.'
-        );
-
-        expect(result.success).toBe(false);
-        expect(warnSpy).toHaveBeenCalledTimes(1);
-        const warning = String(warnSpy.mock.calls[0][0]);
-        expect(warning).not.toContain(secret);
-        expect(warning).not.toContain('sk-or-v1-');
-        const sample = warning.slice(warning.indexOf('): ') + 4);
-        expect(sample.length).toBeLessThanOrEqual(300);
-
-        warnSpy.mockClear();
-        const plainResult = guardVerificationResult({ verifiable: false, issues: ['No analysis text provided to audit.'] });
-        expect(plainResult.pass).toBe(false);
-        expect(warnSpy).not.toHaveBeenCalled();
-        expect(plainResult.feedback).toContain('No analysis text provided to audit.');
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const plainResult = guardVerificationResult({ verifiable: false, issues: ['No analysis text provided to audit.'] });
+            expect(plainResult.pass).toBe(false);
+            expect(warnSpy).not.toHaveBeenCalled();
+            expect(plainResult.feedback).toContain('No analysis text provided to audit.');
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

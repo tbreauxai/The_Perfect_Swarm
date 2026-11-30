@@ -24,6 +24,7 @@ import {
     isGradedWagerWin,
     isSafeExemplarRecord,
     isSafeRetrievedBaseline,
+    isZeroBetPassRecord,
     resolveCortexCollectionName,
     sanitizeMemoryWrite
 } from './memorySanitizer.ts';
@@ -397,12 +398,29 @@ export class MemoryCortex {
     async rateMemory(id: string, rating: number, feedback?: string): Promise<boolean> {
         await this.initialize();
         const normalizedRating = Math.max(0, Math.min(1, rating));
-        const updates = {
+        const updates: Record<string, any> = {
             qualityRating: normalizedRating,
             verified: normalizedRating >= 0.8,
             feedback: feedback || undefined,
             ratedAt: new Date().toISOString()
         };
+
+        if (normalizedRating >= 0.8) {
+            const existingPoint =
+                (this.qdrantStorage && this.qdrantStorage.isAvailable
+                    ? await this.qdrantStorage.get(id)
+                    : null) ?? (await this.inMemoryStorage.get(id));
+            const existingPayload = (existingPoint?.payload || {}) as Record<string, any>;
+            const isLossOrPass =
+                existingPayload.outcome === 'loss' ||
+                existingPayload.outcome === 'lost' ||
+                existingPayload.outcome === 'push' ||
+                isZeroBetPassRecord(existingPayload);
+            if (!isLossOrPass) {
+                updates.memoryType = 'fact';
+                updates.memory_type = 'fact';
+            }
+        }
 
         let updated = false;
         if (this.qdrantStorage && this.qdrantStorage.isAvailable) {

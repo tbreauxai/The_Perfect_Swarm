@@ -30,11 +30,6 @@ export const VETO_STICKS_RULE = `VETO STICKS:
 - Do not put a vetoed leg back into picks.
 - If every leg is vetoed, the result is a pass.`;
 
-export function isGroundSteamAndPriceEnabled(
-  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
-): boolean {
-  return env.SWARM_GROUND_STEAM_AND_PRICE === '1';
-}
 
 export interface GroundingAuditResult {
   pass: boolean;
@@ -1787,7 +1782,7 @@ export function auditClaimGrounding(
     }
   }
 
-  if (isGroundSteamAndPriceEnabled() && typeof proposal === 'object' && Array.isArray(proposal.picks) && proposal.picks.length >= 2) {
+  if (typeof proposal === 'object' && Array.isArray(proposal.picks) && proposal.picks.length >= 2) {
     const resolvedTiers = proposal.picks.map((pk: any) => {
       const rawRow = pk && typeof pk === 'object' ? (pk.row ?? pk.rowId ?? pk.id) : undefined;
       let rid = typeof rawRow === 'string' && /^R\d+$/i.test(rawRow.trim()) ? rawRow.trim().toUpperCase() : undefined;
@@ -2631,8 +2626,8 @@ export function auditCriticPremiseContradictions(
       }
     }
 
-    // 1c/1d. Feature-flagged neutral-steam hallucination & taxed late-steam chase guards
-    if (isGroundSteamAndPriceEnabled()) {
+    // 1c/1d. Neutral-steam hallucination & taxed late-steam chase guards
+    {
       const directionalSteamClauses = clauses.filter(
         (clause) =>
           STEAM_TOPIC_REGEX.test(clause) &&
@@ -4263,7 +4258,7 @@ function extractNormalizedRowIdFromPick(pk: any): string | undefined {
 }
 
 /**
- * Deterministic enforcer behind `SWARM_GROUND_STEAM_AND_PRICE === '1'`:
+ * Deterministic enforcer:
  * - Drops any leg failing `neutral_steam_misread` / `taxed_late_steam_chase` / leg grounding.
  * - Blocks stacking >= 2 `price=taxed` legs with zero `price=value`/`price=fair` legs:
  *   downgrades to the single highest-confidence cleanly grounded leg (as a standard single wager,
@@ -4285,7 +4280,7 @@ export function enforceSteamAndPriceGuards<T extends Record<string, any>>(
   }
 ): SteamAndPriceEnforcementResult<T> {
   const fullAudit = auditClaimGrounding(report, evidenceText, slateText, options);
-  if (!isGroundSteamAndPriceEnabled() || !report || typeof report !== 'object' || !Array.isArray(report.picks) || report.picks.length === 0) {
+  if (!report || typeof report !== 'object' || !Array.isArray(report.picks) || report.picks.length === 0) {
     return {
       report,
       applied: false,

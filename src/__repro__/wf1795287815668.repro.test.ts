@@ -129,7 +129,7 @@ describe('Flight Recorder Audit wf-1795287815668 — P0-1 Regressions (The_Perfe
     expect(result.curatedDossier.seat_visibility.length).toBeGreaterThan(0);
     for (const vis of result.curatedDossier.seat_visibility) {
       expect(vis.rIdCount).toBeGreaterThan(0);
-      expect(vis.inputPreview).toContain('R4');
+      expect(vis.inputPreview).toContain('Game Slate:');
     }
 
     expect(stages.some((s) => s.stage === 'hop1_plan')).toBe(true);

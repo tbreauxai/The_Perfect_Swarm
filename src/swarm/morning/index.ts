@@ -259,13 +259,9 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           groqApiKey: env.GROQ_API_KEY,
           openRouterApiKey: env.OPENROUTER_API_KEY,
           mistralApiKey: env.MISTRAL_API_KEY,
-          ...(env.SWARM_MORNING_NO_GROQ_PRIMARY === '1'
-            ? {
-                cloudflareApiToken: env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_WORKERS_AI_TOKEN,
-                cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID,
-                nvidiaApiKey: env.NVIDIA_API_KEY
-              }
-            : {}),
+          cloudflareApiToken: env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_WORKERS_AI_TOKEN,
+          cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID,
+          nvidiaApiKey: env.NVIDIA_API_KEY,
           githubToken: env.GITHUB_TOKEN,
           qdrantUrl: env.QDRANT_URL,
           qdrantApiKey: env.QDRANT_API_KEY

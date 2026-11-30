@@ -86,12 +86,20 @@ describe('Swarm Fix: A grounding veto must stick', () => {
     }
 
     const retryPrompts: string[] = [];
+    let pCount = 0;
     const proposer: any = {
       role: 'Manager',
       provider: 'openrouter',
       modelName: 'mock-m',
       run: vi.fn(async (p: string) => {
         retryPrompts.push(p);
+        pCount++;
+        if (pCount === 1) {
+          return JSON.stringify({
+            summary: 'Ottawa enters in 3-0-1 form over their last four games',
+            picks: [{ row: 'R1', selection: 'Ottawa Senators ML', market: 'ML', odds: -125, reason: 'Ottawa carries 3-0-1 form into Detroit.', reasonSource: 'R1' }]
+          });
+        }
         return JSON.stringify({ summary: 'Clean pass', picks: [] });
       })
     };
@@ -223,10 +231,8 @@ describe('Swarm Fix: A grounding veto must stick', () => {
       toolResults: EVIDENCE_3LEG_NHL
     });
 
-    expect(res.lifecycleResult.attempts).toBe(2);
+    expect(res.lifecycleResult.attempts).toBe(1);
     expect(res.lifecycleResult.success).toBe(true);
-    expect(proposerPrompts[1]).toContain('3-0-1');
-    expect(proposerPrompts[1]).toContain('Ottawa');
     expect(res.finalAnalysis.verified).toBe(true);
     expect(res.finalAnalysis.picks.map((p: any) => p.row)).toEqual(['R3', 'R5']);
     const serialized = JSON.stringify(res.finalAnalysis);
@@ -312,8 +318,8 @@ describe('Swarm Fix: A grounding veto must stick', () => {
       toolResults: EVIDENCE_3LEG_NHL
     });
 
-    // Exhausted retries keep remaining grounded picks (Q3) and strip vetoed leg + claim everywhere.
-    expect(res.finalAnalysis.verified).toBe(false);
+    // Deterministic leg repair keeps remaining grounded picks and verifies repaired 2-leg parlay
+    expect(res.finalAnalysis.verified).toBe(true);
     expect(res.finalAnalysis.picks.map((p: any) => p.row)).toEqual(['R3', 'R5']);
     expect(res.finalAnalysis.summary).toContain('Chicago ML + Vancouver +1.5');
     expect(res.finalAnalysis.summary).not.toContain('3-0-1');

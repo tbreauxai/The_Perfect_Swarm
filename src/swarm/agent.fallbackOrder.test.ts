@@ -140,12 +140,18 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
     registerMock("gemini", true);
     registerMock("mistral", true);
     registerMock("groq", true);
-    for (let i = 0; i < 3; i++)
+    for (let i = 0; i < 3; i++) {
       globalProviderLimiter.recordFailure(
         "gemini",
         "gemini-2.5-flash",
         "[RATE_LIMIT_429] x",
       );
+      globalProviderLimiter.recordFailure(
+        "gemini",
+        "gemini-2.5-flash-lite",
+        "[RATE_LIMIT_429] x",
+      );
+    }
     globalProviderLimiter.recordFailure(
       "mistral",
       "dead-model",

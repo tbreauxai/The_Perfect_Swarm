@@ -1661,7 +1661,7 @@ function findSpreadSideViolationInClause(
     // or nearest immediately following team if none precede
     const CROSS_LEG_BOUNDARY_RX = /[.;|]|\bR\d+\b|\b(?:and|while|whereas|but|alongside|pairs?\s+with|paired\s+with)\b/i;
     const preceding = [...teamHits].reverse().find(
-      t => t.end <= numOffset && numOffset - t.end <= 45 && !CROSS_LEG_BOUNDARY_RX.test(clause.slice(t.end, numOffset))
+      t => t.end <= numOffset && numOffset - t.end <= 45 && !CROSS_LEG_BOUNDARY_RX.test(cleanedForNum.slice(t.end, numOffset))
     );
     const targetHit = preceding || teamHits.find(t => t.start >= numOffset + numStr.length && t.start - (numOffset + numStr.length) <= 25 && !/[,.]/.test(clause.slice(numOffset + numStr.length, t.start)));
     if (!targetHit) continue;

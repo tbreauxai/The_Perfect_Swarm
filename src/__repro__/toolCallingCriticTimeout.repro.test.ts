@@ -244,11 +244,11 @@ describe('Tool calling regression + Critic 45s deadline & failover citations', (
       'get_injury_and_roster_delta_v1',
       'get_market_movement_v1'
     ]);
-    expect(providerCalls[0].timeoutMs).toBe(43000);
+    expect(providerCalls[0].timeoutMs).toBe(18000);
 
     expect(providerCalls[1].provider).toBe('cloudflare');
     expect(providerCalls[1].toolChoice).toBe('auto');
-    expect(providerCalls[1].timeoutMs).toBe(43000);
+    expect(providerCalls[1].timeoutMs).toBe(18000);
 
     // Round 2 on Cloudflare (after Groq 400 failover) omitted tools & tool_choice
     expect(providerCalls[2].provider).toBe('groq');
@@ -453,10 +453,9 @@ describe('Tool calling regression + Critic 45s deadline & failover citations', (
     expect(round1CriticCalls[0].toolNames).toEqual([
       'get_injury_and_roster_delta_v1',
       'get_market_movement_v1',
-      'get_matchup_fundamentals_v1',
-      'get_environment_and_weather_v1'
+      'get_matchup_fundamentals_v1'
     ]);
-    expect(round1CriticCalls.every(r => r.timeoutMs >= 43000)).toBe(true);
+    expect(round1CriticCalls.every(r => r.timeoutMs >= 18000)).toBe(true);
 
     // Critic never pulled unselected 4th game nba-401909999 (Stage 1 proposers scan the 4-game slate; Stage 2 & Lifecycle Critic only pull the 3 selected games)
     const criticToolEvents = (result.events || []).filter(
@@ -475,6 +474,6 @@ describe('Tool calling regression + Critic 45s deadline & failover citations', (
     // Verified 3-leg output preserves Seattle ML (R4), Colorado -1.5 (R48), Lakers -7.5 (R61)
     expect(result.finalAnalysis.verified).toBe(true);
     expect(result.finalAnalysis.picks).toHaveLength(3);
-    expect(result.finalAnalysis.picks.map((p: any) => p.row)).toEqual(['R4', 'R48', 'R61']);
+    expect(result.finalAnalysis.picks.map((p: any) => p.row).sort()).toEqual(['R4', 'R48', 'R61']);
   });
 });

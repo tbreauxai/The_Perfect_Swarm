@@ -54,23 +54,20 @@ describe('AnalysisLifecycle Bounded Retries & Reinforcement Scoring', () => {
             providerName: 'lifecycle-test-prov',
             async call(options) {
                 recordedPrompts.push(options.prompt || '');
-                // Proposer returns initial proposal
-                if (options.systemInstruction?.includes('Proposer')) {
+                // Attempt 1 triggers deterministic verifier failure via ungrounded field citation
+                if (recordedPrompts.length === 1) {
                     return JSON.stringify({
                         ui_title: 'Test Proposal',
+                        likelyWinner: 'Home Team',
+                        arguments: [
+                            { claim: 'Home team leads metric', supportingData: 'alien_missing_field_xyz 99.9' }
+                        ],
                         components: [{ id: '1', type: 'InsightList', props: { insights: [] } }]
                     });
                 }
-                // Critic fails on attempt 1, passes on attempt 2
-                if (recordedPrompts.length <= 2) {
-                    return JSON.stringify({
-                        pass: false,
-                        feedback: 'Missing critical security consideration in proposal.'
-                    });
-                }
                 return JSON.stringify({
-                    pass: true,
-                    feedback: 'Proposal satisfactorily corrected.'
+                    ui_title: 'Test Proposal',
+                    components: [{ id: '1', type: 'InsightList', props: { insights: [] } }]
                 });
             }
         });
@@ -83,9 +80,10 @@ describe('AnalysisLifecycle Bounded Retries & Reinforcement Scoring', () => {
         const lifecycle = new AnalysisLifecycle(proposer, critic, 2);
         const context = new SwarmContext();
 
+        const rawBoard = JSON.stringify({ homeTeam: 'Home Team', spread: -3.5 });
         const baseProposerPrompt = 'Task: Synthesize analyst reports\n\nAnalyst Reports:\n- Report 1: All clear.';
         const result = await lifecycle.executeAndVerify(
-            { task: 'Synthesize reports', analystReports: 'Report 1: All clear.' },
+            { task: 'Synthesize reports', rawBoard, dataSample: rawBoard, analystReports: 'Report 1: All clear.' },
             context,
             baseProposerPrompt,
             'Verify proposal against reports'
@@ -96,9 +94,9 @@ describe('AnalysisLifecycle Bounded Retries & Reinforcement Scoring', () => {
         expect(result.computedRating).toBe(0.88); // 0.88 for attempt 2 pass
 
         // Verify that on retry (attempt 2 proposer prompt), raw data was not duplicated
-        const retryPrompt = recordedPrompts[2]; // attempt 2 proposer run
+        const retryPrompt = recordedPrompts[1]; // attempt 2 proposer run
         expect(retryPrompt).toContain('Previous Verification Critique & Corrections Required (Attempt 1)');
-        expect(retryPrompt).toContain('Missing critical security consideration');
+        expect(retryPrompt).toContain('Veto: Claim');
         expect(retryPrompt).not.toContain('[Raw Data Context]:');
     });
 

@@ -23,7 +23,6 @@ import {
     enforceSteamAndPriceGuards,
     ensureRiskCriticVetoScorecard,
     extractVetoedLegTargets,
-    isGroundSteamAndPriceEnabled,
     mergeVetoedClaims,
     mergeVetoedLegTargets,
     normalizePassIfAllLegsVetoed,
@@ -736,7 +735,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 stripVetoedLegRecommendations: true
             });
         }
-        if (isGroundSteamAndPriceEnabled() && Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
+        if (Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
             const preGuardPicks = [...finalAnalysis.picks];
             const guardRes = enforceSteamAndPriceGuards(finalAnalysis, combinedVerifiedToolResults, boardSourceForSanitize, {
                 headers: parsedHeaders,
@@ -786,6 +785,25 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
         const criticAuditFailed = lifecycleResult?.criticAuditFailed === true;
         const unauditedLegs = Array.isArray(lifecycleResult?.unauditedLegs) ? lifecycleResult.unauditedLegs : [];
         const hadProposedPicks = Boolean(p.hadProposedPicks || lifecycleResult?.hadProposedPicks || initialPickCount > 0);
+        const isBettingPassBranch = Boolean(
+            (settings as any)?.responseSchema === 'morning_judge' ||
+            parsedHeaders.length > 0 ||
+            (Array.isArray(p.specialistPicks) && p.specialistPicks.length > 0) ||
+            typeof p.criticVerdictApproved === 'boolean' ||
+            (Array.isArray(p.criticVetoes) && p.criticVetoes.length > 0) ||
+            (Array.isArray(p.vetoedLegs) && p.vetoedLegs.length > 0) ||
+            (Array.isArray(p.vetoedClaims) && p.vetoedClaims.length > 0) ||
+            (Array.isArray(p.seatScorecards) && p.seatScorecards.some((sc: any) => (sc?.picksCount ?? 0) > 0 || sc?.verdict === 'veto' || typeof sc?.criticApproved === 'boolean')) ||
+            p.hadProposedPicks === true ||
+            (finalAnalysis && typeof finalAnalysis === 'object' && (
+                'picks' in finalAnalysis ||
+                'wageringPass' in finalAnalysis ||
+                'criticApproved' in finalAnalysis ||
+                'winProbHome' in finalAnalysis ||
+                'win_prob_home' in finalAnalysis
+            )) ||
+            /\b(?:PICK\s+OUTPUT\s+CONTRACT|ALLOWED_PROPOSER_ROWS|wageringPass|criticApproved)\b/i.test(`${task || ''}\n${rawInput || ''}`)
+        );
 
         if (criticAuditFailed) {
             finalAnalysis.verification = {
@@ -882,12 +900,10 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 }
                 if (hydration.hydrated && Array.isArray(candidate.picks) && candidate.picks.length > 0) {
                     sanitizeCompilerProposalOddsAndSummary(candidate);
-                    if (isGroundSteamAndPriceEnabled()) {
-                        enforceSteamAndPriceGuards(candidate, combinedVerifiedToolResults, boardSourceForSanitize, {
-                            headers: parsedHeaders,
-                            seatScorecards: p.seatScorecards
-                        });
-                    }
+                    enforceSteamAndPriceGuards(candidate, combinedVerifiedToolResults, boardSourceForSanitize, {
+                        headers: parsedHeaders,
+                        seatScorecards: p.seatScorecards
+                    });
                     const injuryOk = combinedVerifiedToolResults
                         ? auditInjuryAttribution(candidate, combinedVerifiedToolResults, headersText || rawInput || task).pass
                         : true;
@@ -1066,52 +1082,54 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 attempts: lifecycleResult.attempts,
                 rating: lifecycleResult.computedRating
             };
-            normalizePassIfAllLegsVetoed(
-                finalAnalysis,
-                initialPickCount,
-                hadVetoedLegs || combinedVetoTexts.length > 0,
-                {
-                    vetoTexts: combinedVetoTexts,
-                    vetoedLegs: combinedVetoedLegs,
-                    seatScorecards: p.seatScorecards,
-                    ...(hadVetoedLegs && survivingPickCount === 0 ? { criticApproved: false } : {})
-                }
-            );
-            enforceCriticAuditOnFinalAnalysis(finalAnalysis, {
-                criticAuditFailed: false,
-                unauditedLegs,
-                hadProposedPicks
-            });
-            const finalSurvivingCount = Array.isArray(finalAnalysis.picks) ? finalAnalysis.picks.length : 0;
-            const preSyncRowMap = extractRowOptions([boardSourceForSanitize], parsedHeaders);
-            const preSyncTargetedVetoLegs = mergeVetoedLegTargets(
-                combinedVetoedLegs,
-                extractVetoedLegTargets(combinedVetoTexts, parsedHeaders, preSyncRowMap)
-            );
-            const preSyncOverlapVeto =
-                preSyncTargetedVetoLegs.length > 0 &&
-                Array.isArray(finalAnalysis.picks) &&
-                finalAnalysis.picks.some((pk: any) =>
-                    preSyncTargetedVetoLegs.some((vl) => pickMatchesVetoedTarget(pk, vl, preSyncRowMap))
+            if (isBettingPassBranch) {
+                normalizePassIfAllLegsVetoed(
+                    finalAnalysis,
+                    initialPickCount,
+                    hadVetoedLegs || combinedVetoTexts.length > 0,
+                    {
+                        vetoTexts: combinedVetoTexts,
+                        vetoedLegs: combinedVetoedLegs,
+                        seatScorecards: p.seatScorecards,
+                        ...(hadVetoedLegs && survivingPickCount === 0 ? { criticApproved: false } : {})
+                    }
                 );
-            const preSyncCleanPass =
-                lifecycleResult.success === true &&
-                finalAnalysis.verified === true &&
-                finalSurvivingCount > 0 &&
-                !preSyncOverlapVeto &&
-                (
-                    (combinedVetoTexts.length === 0 && combinedVetoedLegs.length === 0 && combinedVetoedClaims.length === 0) ||
-                    (p.criticVerdictApproved !== false && combinedVetoedLegs.length === 0 && initialPickCount <= finalSurvivingCount) ||
-                    preSyncTargetedVetoLegs.length > 0
+                enforceCriticAuditOnFinalAnalysis(finalAnalysis, {
+                    criticAuditFailed: false,
+                    unauditedLegs,
+                    hadProposedPicks
+                });
+                const finalSurvivingCount = Array.isArray(finalAnalysis.picks) ? finalAnalysis.picks.length : 0;
+                const preSyncRowMap = extractRowOptions([boardSourceForSanitize], parsedHeaders);
+                const preSyncTargetedVetoLegs = mergeVetoedLegTargets(
+                    combinedVetoedLegs,
+                    extractVetoedLegTargets(combinedVetoTexts, parsedHeaders, preSyncRowMap)
                 );
-            finalAnalysis.criticApproved = resolveFinalCriticApproved(finalAnalysis, {
-                criticAuditFailed: false,
-                verificationSuccess: true,
-                verificationApproved: preSyncCleanPass,
-                criticVerdictApproved: p.criticVerdictApproved,
-                hadFullVeto: (initialPickCount > 0 || finalAnalysis.criticApproved === false) && hadVetoedLegs && finalSurvivingCount === 0,
-                hadDeterministicVetoes: !preSyncCleanPass && (hadVetoedLegs || combinedVetoTexts.length > 0 || combinedVetoedClaims.length > 0)
-            });
+                const preSyncOverlapVeto =
+                    preSyncTargetedVetoLegs.length > 0 &&
+                    Array.isArray(finalAnalysis.picks) &&
+                    finalAnalysis.picks.some((pk: any) =>
+                        preSyncTargetedVetoLegs.some((vl) => pickMatchesVetoedTarget(pk, vl, preSyncRowMap))
+                    );
+                const preSyncCleanPass =
+                    lifecycleResult.success === true &&
+                    finalAnalysis.verified === true &&
+                    finalSurvivingCount > 0 &&
+                    !preSyncOverlapVeto &&
+                    (
+                        (combinedVetoTexts.length === 0 && combinedVetoedLegs.length === 0 && combinedVetoedClaims.length === 0) ||
+                        (p.criticVerdictApproved !== false && combinedVetoedLegs.length === 0 && initialPickCount <= finalSurvivingCount) ||
+                        preSyncTargetedVetoLegs.length > 0
+                    );
+                finalAnalysis.criticApproved = resolveFinalCriticApproved(finalAnalysis, {
+                    criticAuditFailed: false,
+                    verificationSuccess: true,
+                    verificationApproved: preSyncCleanPass,
+                    criticVerdictApproved: p.criticVerdictApproved,
+                    hadFullVeto: (initialPickCount > 0 || finalAnalysis.criticApproved === false) && hadVetoedLegs && finalSurvivingCount === 0,
+                    hadDeterministicVetoes: !preSyncCleanPass && (hadVetoedLegs || combinedVetoTexts.length > 0 || combinedVetoedClaims.length > 0)
+                });
+            }
         }
     }
 
@@ -1130,8 +1148,29 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
         finalAnalysis.picks = dedupePicksByDistinctEventId(finalAnalysis.picks, parsedHeaders, rawInput || task || headersText);
     }
 
+    const isBettingVerificationWorkflow = Boolean(
+        (settings as any)?.responseSchema === 'morning_judge' ||
+        parsedHeaders.length > 0 ||
+        (Array.isArray(p.specialistPicks) && p.specialistPicks.length > 0) ||
+        typeof p.criticVerdictApproved === 'boolean' ||
+        (Array.isArray(p.criticVetoes) && p.criticVetoes.length > 0) ||
+        (Array.isArray(p.vetoedLegs) && p.vetoedLegs.length > 0) ||
+        (Array.isArray(p.vetoedClaims) && p.vetoedClaims.length > 0) ||
+        (Array.isArray(p.seatScorecards) && p.seatScorecards.some((sc: any) => (sc?.picksCount ?? 0) > 0 || sc?.verdict === 'veto' || typeof sc?.criticApproved === 'boolean')) ||
+        p.hadProposedPicks === true ||
+        (finalAnalysis && typeof finalAnalysis === 'object' && (
+            'picks' in finalAnalysis ||
+            'wageringPass' in finalAnalysis ||
+            'criticApproved' in finalAnalysis ||
+            'winProbHome' in finalAnalysis ||
+            'win_prob_home' in finalAnalysis
+        )) ||
+        /\b(?:PICK\s+OUTPUT\s+CONTRACT|ALLOWED_PROPOSER_ROWS|wageringPass|criticApproved)\b/i.test(`${task || ''}\n${rawInput || ''}`)
+    );
+
     const effectiveFinalPicksMissing = !Array.isArray(finalAnalysis?.picks) || finalAnalysis.picks.length === 0;
     if (
+        isBettingVerificationWorkflow &&
         finalAnalysis &&
         typeof finalAnalysis === 'object' &&
         effectiveFinalPicksMissing &&
@@ -1159,7 +1198,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 finalAnalysis.wageringPass = false;
                 finalAnalysis.pass = false;
                 finalAnalysis.criticApproved = true;
-                if (isGroundSteamAndPriceEnabled() && Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
+                if (Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
                     const evidenceForHydrate = [p.toolResults, lifecycleResult?.verifiedToolEvidence]
                         .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
                         .join('\n\n');
@@ -1172,7 +1211,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
         }
     }
 
-    if (finalAnalysis && typeof finalAnalysis === 'object') {
+    if (isBettingVerificationWorkflow && finalAnalysis && typeof finalAnalysis === 'object') {
         if (!Array.isArray(finalAnalysis.picks)) {
             finalAnalysis.picks = [];
         }

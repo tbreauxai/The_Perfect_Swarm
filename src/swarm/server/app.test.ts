@@ -141,7 +141,17 @@ describe('Swarm Server - Feedback Deduplication', () => {
             ok: true,
             status: 200,
             json: async () => ({
-                choices: [{ message: { content: "Mocked LLM response" } }]
+                choices: [{
+                    message: {
+                        content: JSON.stringify({
+                            insights: ['AAPL holds momentum above key moving averages with rising institutional flow.'],
+                            anomalies: [],
+                            summary: 'Bullish setup on AAPL based on price momentum.',
+                            ui_title: 'AAPL Equity Assessment',
+                            components: [{ type: 'MetricCard', props: { title: 'Stance', value: 'Buy AAPL' } }]
+                        })
+                    }
+                }]
             }),
             headers: new Headers()
         });

@@ -16,6 +16,9 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
   beforeEach(() => {
     globalProviderLimiter.reset();
     vi.stubEnv("GITHUB_TOKEN", "ghp_test_token"); // set on purpose: github must never appear (retired 2026-07-30)
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "cf-test-token");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "cf-test-acct");
+    vi.stubEnv("NVIDIA_API_KEY", "nvapi-test-key");
     vi.stubEnv("GEMINI_API_KEY", "gemini-test-key");
     vi.stubEnv("MISTRAL_API_KEY", "mistral-test-key");
     vi.stubEnv("GROQ_API_KEY", "gsk_test_key");
@@ -27,16 +30,13 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     globalProviderLimiter.reset();
   });
 
-  it("MANAGER_CHAIN follows Gemini siblings -> cloudflare -> mistral -> openrouter -> groq -> nvidia (no github)", () => {
+  it("MANAGER_CHAIN follows S2 non-Google-first order (cloudflare -> groq -> nvidia -> gemini, no github)", () => {
     expect(MANAGER_CHAIN.map((e) => `${e.provider}:${e.model}`)).toEqual([
-      "gemini:gemini-3.5-flash-lite",
-      "gemini:gemini-3.1-flash-lite",
-      "gemini:gemini-3.8-flash",
       "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "mistral:mistral-small-latest",
-      "openrouter:nvidia/nemotron-3.5-lightning:free",
-      "groq:openai/gpt-oss-120b",
+      "groq:qwen/qwen3.8-27b",
+      "groq:openai/gpt-oss-20b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
+      "gemini:gemini-3.5-flash-lite",
     ]);
     expect(MANAGER_CHAIN.some((e) => String(e.provider) === "github")).toBe(
       false,
@@ -45,16 +45,18 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
 
   it("keeps MANAGER_CHAIN order and only uses entries with a server key", () => {
     expect(ids(buildManagerChain())).toEqual([
+      "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "groq:qwen/qwen3.8-27b",
+      "groq:openai/gpt-oss-20b",
+      "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "gemini:gemini-3.5-flash-lite",
-      "gemini:gemini-3.1-flash-lite",
-      "gemini:gemini-3.8-flash",
-      "mistral:mistral-small-latest",
-      "groq:openai/gpt-oss-120b",
     ]);
     vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
     expect(buildManagerChain().map((c) => c.provider)).toEqual([
-      "mistral",
       "groq",
+      "groq",
+      "nvidia",
     ]);
   });
 
@@ -65,40 +67,39 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "Gemini API Error (404): NOT_FOUND model",
     );
     expect(ids(buildManagerChain())).toEqual([
-      "gemini:gemini-3.1-flash-lite",
-      "gemini:gemini-3.8-flash",
-      "mistral:mistral-small-latest",
-      "groq:openai/gpt-oss-120b",
+      "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "groq:qwen/qwen3.8-27b",
+      "groq:openai/gpt-oss-20b",
+      "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
     ]);
     globalProviderLimiter.recordFailure(
-      "mistral",
-      "mistral-small-latest",
-      "Mistral API Error (404): model not found",
+      "groq",
+      "qwen/qwen3.8-27b",
+      "Groq API Error (404): model not found",
     );
     expect(ids(buildManagerChain())).toEqual([
-      "gemini:gemini-3.1-flash-lite",
-      "gemini:gemini-3.8-flash",
-      "groq:openai/gpt-oss-120b",
+      "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "groq:openai/gpt-oss-20b",
+      "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
     ]);
   });
 
-  it("excludes the manager's own provider+model while keeping Gemini siblings", () => {
+  it("excludes the manager's own provider+model while keeping same-provider siblings", () => {
     const chain = buildManagerChain(undefined, {
-      provider: "gemini",
-      model: "gemini-3.5-flash-lite",
+      provider: "groq",
+      model: "qwen/qwen3.8-27b",
     });
     expect(ids(chain)).toEqual([
-      "gemini:gemini-3.1-flash-lite",
-      "gemini:gemini-3.8-flash",
-      "mistral:mistral-small-latest",
-      "groq:openai/gpt-oss-120b",
+      "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "groq:openai/gpt-oss-20b",
+      "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
+      "gemini:gemini-3.5-flash-lite",
     ]);
-    const noMistral = buildManagerChain(undefined, { provider: "mistral" });
-    expect(noMistral.map((c) => c.provider)).toEqual([
+    const noGroq = buildManagerChain(undefined, { provider: "groq" });
+    expect(noGroq.map((c) => c.provider)).toEqual([
+      "cloudflare",
+      "nvidia",
       "gemini",
-      "gemini",
-      "gemini",
-      "groq",
     ]);
   });
 
@@ -162,6 +163,10 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     ).not.toContain("github");
 
     // Morning still keeps seat-model fallbacks (pre-PS3 behavior): a keyed provider that has a seat in the run.
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
+    vi.stubEnv("NVIDIA_API_KEY", "");
+    vi.stubEnv("MISTRAL_API_KEY", "");
+    vi.stubEnv("GEMINI_API_KEY", "");
     const morningWithSeat = resolveSwarmAgents(
       {
         responseSchema: "morning_judge",

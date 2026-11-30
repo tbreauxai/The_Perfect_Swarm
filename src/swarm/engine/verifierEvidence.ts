@@ -54,7 +54,7 @@ export function compactMarketSummary(summary: string): string {
   if (lines.length === 0) return summary.replace(/\s+/g, ' ').trim().slice(0, 220);
 
   const mlAndTotal = lines.filter(l => /^(?:ML|Total):/i.test(l) || /\b(?:ml_home|ml_away)\b/i.test(l));
-  const steamLines = lines.filter(l => /^Steam:\s*(?!neutral\b)/i.test(l));
+  const steamLines = lines.filter(l => /^Steam:\s*(?!\s*neutral\b)/i.test(l));
   const primary = lines.filter(
     l =>
       !mlAndTotal.includes(l) &&

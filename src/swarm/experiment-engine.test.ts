@@ -161,7 +161,8 @@ describe('SwarmEngine: Continuous Learning & Automated A/B Testing Integration',
                     disableABTesting: true
                 },
                 agents: [
-                    { id: 'mgr', role: 'Manager Node', provider: 'experiment-mock', model: 'mock-v1', apiKey: 'k-mgr' }
+                    { id: 'mgr', role: 'Manager Node', provider: 'experiment-mock', model: 'mock-v1', apiKey: 'k-mgr' },
+                    { id: 'sec', role: 'Security Specialist', provider: 'experiment-mock', model: 'mock-v1', apiKey: 'k-sec' }
                 ]
             },
             onEvent: (evt) => events.push(evt)

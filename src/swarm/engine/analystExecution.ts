@@ -23,7 +23,7 @@ import {
     globalHierarchicalRouter
 } from '../hierarchy.ts';
 import { globalPromptCompressor } from '../compression.ts';
-import { guardAnalystResponse } from '../parser.ts';
+import { guardAnalystResponse, isDataRequest } from '../parser.ts';
 import { extractLargestValidJson } from '../providers/adapter.ts';
 import { SwarmTracer } from '../profiler.ts';
 import {
@@ -1808,13 +1808,22 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     !duplicateLegAudit.pass ||
                     !pullAudit.pass ||
                     llmAuditCoverage.criticSkippedAudit;
-                const blanketVetoCheck = detectUncitedBlanketCriticVeto({
-                    report: resData as Record<string, any>,
-                    vetoedLegs: stage2VetoedLegs,
-                    vetoedClaims: stage2VetoedClaims,
-                    hasDeterministicFailures: hasDeterministicCriticFailure,
-                    criticSkippedAudit: llmAuditCoverage.criticSkippedAudit
-                });
+                const isExplicitInsufficientDataCritic =
+                    proposedLegsForAudit.length === 0 &&
+                    (isDataRequest(resData) ||
+                        (Array.isArray((resData as any).flags) &&
+                            (resData as any).flags.some((f: any) =>
+                                /insufficient_data|data_request|missing_data/i.test(String(f))
+                            )));
+                const blanketVetoCheck = isExplicitInsufficientDataCritic
+                    ? { isUncitedBlanketVeto: false as const }
+                    : detectUncitedBlanketCriticVeto({
+                          report: resData as Record<string, any>,
+                          vetoedLegs: stage2VetoedLegs,
+                          vetoedClaims: stage2VetoedClaims,
+                          hasDeterministicFailures: hasDeterministicCriticFailure,
+                          criticSkippedAudit: llmAuditCoverage.criticSkippedAudit
+                      });
                 if (blanketVetoCheck.isUncitedBlanketVeto) {
                     const priorVerdict = String(
                         (resData as any).verdict || (resData as any).summary || (resData as any).analysis || ''

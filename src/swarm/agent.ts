@@ -133,7 +133,8 @@ function checkTargetLimits(
         };
     }
     const limiterWait = globalProviderLimiter.budgetWaitMs(String(target.provider), estimatedTokens, targetModel);
-    const managerWait = globalTokenBudgetManager.canAllocate(target.provider as any, estimatedTokens, targetModel)
+    const canAlloc = globalTokenBudgetManager.canAllocate(target.provider as any, estimatedTokens, targetModel);
+    const managerWait = canAlloc
         ? 0
         : globalTokenBudgetManager.estimateWaitMs(target.provider as any, estimatedTokens, targetModel);
     const estimatedWaitMs = Math.max(limiterWait, managerWait);
@@ -152,7 +153,7 @@ function checkTargetLimits(
         };
     }
     const remainingBudget = globalTokenBudgetManager.getRemainingBudget(target.provider as any, targetModel);
-    if (remainingBudget < estimatedTokens) {
+    if (!canAlloc || remainingBudget < estimatedTokens) {
         if (managerWait > maxBudgetWait) {
             return {
                 ok: false,
@@ -361,7 +362,7 @@ export class Agent {
             const baseMaxBudgetWait = config?.interactive
                 ? INTERACTIVE_MAX_BUDGET_WAIT_MS
                 : (config?.maxBudgetWaitMs ?? DEFAULT_STRICT_BUDGET_WAIT_MS);
-            const hasFastBackup = isFallback && hasHealthyFastAlternative(
+            const hasFastBackup = (!this.preserveFallbackOrder || targetIdx > 0) && hasHealthyFastAlternative(
                 targetChain,
                 targetIdx,
                 String(this.provider),
@@ -460,8 +461,9 @@ export class Agent {
                 if (Number.isFinite(waitMs) && waitMs > 0) {
                     await new Promise(resolve => setTimeout(resolve, waitMs));
                 }
+                const canAllocateAfterWait = globalTokenBudgetManager.canAllocate(currentTarget.provider, preCheck.estimatedTokens, preCheck.targetModel);
                 const remainingAfterWait = globalTokenBudgetManager.getRemainingBudget(currentTarget.provider, preCheck.targetModel);
-                if (remainingAfterWait < preCheck.estimatedTokens) {
+                if (!canAllocateAfterWait || remainingAfterWait < preCheck.estimatedTokens) {
                     const reason = `token budget remaining ${remainingAfterWait} < ${preCheck.estimatedTokens}; shifting seat`;
                     let budgetFallback: ProviderCredential | undefined;
                     let budgetFallbackModel = '';

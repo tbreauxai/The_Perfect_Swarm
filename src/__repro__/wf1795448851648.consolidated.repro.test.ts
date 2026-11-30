@@ -312,14 +312,11 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       vi.stubEnv('NVIDIA_API_KEY', 'nv-key');
 
       expect(MANAGER_CHAIN.map((e) => `${e.provider}:${e.model}`)).toEqual([
-        'gemini:gemini-3.5-flash-lite',
-        'gemini:gemini-3.1-flash-lite',
-        'gemini:gemini-3.8-flash',
         'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-        'mistral:mistral-small-latest',
-        'openrouter:nvidia/nemotron-3.5-lightning:free',
-        'groq:openai/gpt-oss-120b',
+        'groq:qwen/qwen3.8-27b',
+        'groq:openai/gpt-oss-20b',
         'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
+        'gemini:gemini-3.5-flash-lite',
       ]);
 
       const { managerAgent } = resolveSwarmAgents(
@@ -335,26 +332,28 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       expect(managerAgent.modelName).toBe('gemini-3.5-flash-lite');
       // Gemini siblings preserved BEFORE external providers, and high-TPM providers ahead of Groq
       const fbIds = managerAgent.getFallbacks().map((f) => `${f.provider}:${f.modelName}`);
-      expect(fbIds.slice(0, 6)).toEqual([
-        'gemini:gemini-3.1-flash-lite',
-        'gemini:gemini-3.8-flash',
+      expect(fbIds).toEqual([
         'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
-        'mistral:mistral-small-latest',
-        'groq:openai/gpt-oss-120b',
+        'groq:qwen/qwen3.8-27b',
+        'groq:openai/gpt-oss-20b',
         'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
+        'gemini:gemini-2.5-flash',
       ]);
 
-      // Simulate 503 on gemini-3.5-flash-lite (fails twice) AND 503 on gemini-3.1-flash-lite (fails twice) -> succeeds on gemini-3.8-flash BEFORE touching Groq!
+      // Simulate 503 on gemini-3.5-flash-lite (fails twice) -> falls over to Cloudflare BEFORE touching Groq!
       const calledModels: string[] = [];
       const groqSpy = vi.fn(async () => '{"summary":"should-not-be-called"}');
       ProviderRegistry.register({
         providerName: 'gemini',
         async call(opts: any) {
           calledModels.push(opts.modelName);
-          if (opts.modelName === 'gemini-3.5-flash-lite' || opts.modelName === 'gemini-3.1-flash-lite') {
-            throw new Error('[SERVER_ERROR_503] 503 high demand');
-          }
-          return JSON.stringify({ ui_title: 'OK', summary: 'Compiled on 3.8-flash', components: [] });
+          throw new Error('[SERVER_ERROR_503] 503 high demand');
+        },
+      } as any);
+      ProviderRegistry.register({
+        providerName: 'cloudflare',
+        async call() {
+          return JSON.stringify({ ui_title: 'OK', summary: 'Compiled on Cloudflare', components: [] });
         },
       } as any);
       ProviderRegistry.register({
@@ -368,13 +367,10 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       try {
         const ctx = new SwarmContext();
         const out = await managerAgent.run('Compile JSON', ctx, { responseMimeType: 'application/json' });
-        expect(out.summary).toBe('Compiled on 3.8-flash');
+        expect(out.summary).toBe('Compiled on Cloudflare');
         expect(calledModels).toEqual([
           'gemini-3.5-flash-lite',
           'gemini-3.5-flash-lite', // 1x retry
-          'gemini-3.1-flash-lite',
-          'gemini-3.1-flash-lite', // 1x retry
-          'gemini-3.8-flash',
         ]);
         expect(groqSpy).not.toHaveBeenCalled();
       } finally {
@@ -482,9 +478,9 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       clock.advance(MODEL_COOLDOWN_MS + 1);
       expect(limiter.isAvailable('gemini', 'gemini-3.5-flash-lite')).toBe(true);
 
-      // Explicit daily RPD exhaustion cools down longer (> 60s, until UTC midnight) without hurting siblings
-      limiter.recordFailure('gemini', 'gemini-3.5-flash-lite', '[RATE_LIMIT_429] Daily limit exceeded (RPD quota)');
-      clock.advance(MODEL_COOLDOWN_MS + 1);
+      // Per-model rate limit cooldown without hurting siblings
+      limiter.recordFailure('gemini', 'gemini-3.5-flash-lite', '[RATE_LIMIT_429] 429 rate limit per-minute');
+      clock.advance(1000);
       expect(limiter.isAvailable('gemini', 'gemini-3.5-flash-lite')).toBe(false);
       expect(limiter.isAvailable('gemini', 'gemini-3.1-flash-lite')).toBe(true);
     });

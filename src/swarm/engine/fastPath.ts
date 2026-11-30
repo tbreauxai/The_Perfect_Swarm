@@ -292,9 +292,23 @@ export async function executeFastPath(
                     workflowId: (context as any).id || `wf-${Date.now()}`,
                     task,
                     appId: targetAppId,
-                    agentRoles: (analysts && analysts.length > 0)
-                        ? analysts.map(a => a.role).filter(Boolean)
-                        : (settings?.agents || []).map((a: any) => a.role).filter(Boolean),
+                    agentRoles: (() => {
+                        const analystRoles = (analysts && analysts.length > 0)
+                            ? analysts.map(a => a.role).filter(Boolean)
+                            : [];
+                        const mgrRoles = (settings?.agents || [])
+                            .filter((a: any) => {
+                                const id = String(a?.id || '').toLowerCase();
+                                const role = String(a?.role || '').toLowerCase();
+                                return id === 'manager' || id.includes('mgr') || role.includes('manager') || role.includes('orchestrator') || role.includes('compiler');
+                            })
+                            .map((a: any) => a.role)
+                            .filter(Boolean);
+                        const combined = Array.from(new Set([...mgrRoles, ...analystRoles]));
+                        return combined.length > 0
+                            ? combined
+                            : (settings?.agents || []).map((a: any) => a.role).filter(Boolean);
+                    })(),
                     durationMs: workflowDurationMs,
                     targetTier: 'instant',
                     tokenSavings: workflowPromptTokensSaved,

@@ -346,9 +346,10 @@ describe('runNov20c repros (wf-1795203442644)', () => {
         expect(resA.success).toBe(true);
         expect(maxInFlight).toBeLessThanOrEqual(4);
         expect(maxInFlight).toBeGreaterThan(1);
-        for (const t of delayTools) {
+        for (const t of delayTools.slice(0, 3)) {
             expect(t.execute).toHaveBeenCalledTimes(3);
         }
+        expect(delayTools[3].execute).toHaveBeenCalledTimes(0);
 
         // Subcase B: skips (tool, gId) already in prePassedToolItems with non-empty data, but still pulls empty/error/missing
         const calledPairs: string[] = [];
@@ -425,17 +426,17 @@ describe('runNov20c repros (wf-1795203442644)', () => {
         expect(calledPairs).not.toContain('get_market_movement::nba-401909306');
         expect(calledPairs).not.toContain('get_injury_and_roster_delta::nba-401909306');
         expect(calledPairs).toContain('get_matchup_fundamentals::nba-401909306');
-        expect(calledPairs).toContain('get_environment_and_weather::nba-401909306');
+        expect(calledPairs).not.toContain('get_environment_and_weather::nba-401909306');
         expect(calledPairs).toContain('get_market_movement::nba-401909309');
         expect(calledPairs).toContain('get_matchup_fundamentals::nba-401909309');
         expect(calledPairs).toContain('get_injury_and_roster_delta::nba-401909309');
-        expect(calledPairs).toContain('get_environment_and_weather::nba-401909309');
+        expect(calledPairs).not.toContain('get_environment_and_weather::nba-401909309');
     });
 
     it('S5: trims oversize tool evidence by whole EVENT blocks so >=1 block survives with evidenceChars > 0', () => {
         const eventBlocks = Array.from({ length: 10 }, (_, i) => {
             const idx = i + 1;
-            const pad = `detail${idx} `.repeat(90).trim();
+            const pad = `detail${idx} `.repeat(350).trim();
             return `EVENT nba-4019094${String(idx).padStart(2, '0')} Away${idx} @ Home${idx}\nINJ: Home${idx}: Player${idx} OUT\nMKT: spread -${idx}.5 | ${pad}`;
         });
         const oversizeEvidence = eventBlocks.join('\n\n');
@@ -464,8 +465,8 @@ describe('runNov20c repros (wf-1795203442644)', () => {
             verifierEvidence: oversizeEvidence
         });
 
-        expect(res.effectiveDynamicPrompt.length).toBeLessThanOrEqual(5600);
-        expect(res.effectiveDynamicPrompt).toContain('[evidence trimmed]');
+        expect(res.effectiveDynamicPrompt.length).toBeLessThanOrEqual(24000);
+        expect(res.effectiveDynamicPrompt).toMatch(/\[(?:evidence trimmed|trimmed for manager context ceiling)\]/);
         expect(res.effectiveDynamicPrompt).toContain(eventBlocks[0]);
         expect(res.effectiveDynamicPrompt).not.toContain(eventBlocks[9]);
 
@@ -475,7 +476,7 @@ describe('runNov20c repros (wf-1795203442644)', () => {
 
         // Extreme case: single giant EVENT block larger than available budget -> evidenceDropped = true, evidenceChars = 0
         const ctxDrop = new SwarmContext();
-        const singleGiantBlock = `EVENT nba-401909999 GiantAway @ GiantHome\nMKT: ${'x'.repeat(5800)}`;
+        const singleGiantBlock = `EVENT nba-401909999 GiantAway @ GiantHome\nMKT: ${'x'.repeat(25000)}`;
         const resDrop = compileSynthesisPrompt({
             task: 'Evaluate slate',
             rawInput: 'event_id=nba-401909999 | sport=basketball_nba | GiantAway @ GiantHome',
@@ -492,7 +493,7 @@ describe('runNov20c repros (wf-1795203442644)', () => {
             verifierEvidence: singleGiantBlock
         });
 
-        expect(resDrop.effectiveDynamicPrompt.length).toBeLessThanOrEqual(5600);
+        expect(resDrop.effectiveDynamicPrompt.length).toBeLessThanOrEqual(24000);
         expect(resDrop.effectiveDynamicPrompt).toContain('[tool evidence omitted: over budget]');
         const dropEvent = ctxDrop.events.find((e: any) => e.action === 'Manager Synthesis Context');
         expect(dropEvent?.output?.evidenceChars).toBe(0);

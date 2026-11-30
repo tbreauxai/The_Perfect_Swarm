@@ -1,18 +1,8 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AnalysisLifecycle } from '../lifecycle.ts';
 import { SwarmContext } from '../context.ts';
 
-describe('S3: SWARM_REJECT_HEALTH_ONLY_RETRY', () => {
-  const prevFlag = process.env.SWARM_REJECT_HEALTH_ONLY_RETRY;
-
-  afterEach(() => {
-    if (prevFlag === undefined) {
-      delete process.env.SWARM_REJECT_HEALTH_ONLY_RETRY;
-    } else {
-      process.env.SWARM_REJECT_HEALTH_ONLY_RETRY = prevFlag;
-    }
-  });
-
+describe('S3: Reject health-only verification retries (always-on)', () => {
   const runRetryScenario = async () => {
     const slate = 'event_id=nba-1 | sport=basketball_nba | Team A @ Team B | options: R1 away Team A -3.5 (-110), R2 home Team B +3.5 (-110)';
     const evidence = [
@@ -55,18 +45,10 @@ describe('S3: SWARM_REJECT_HEALTH_ONLY_RETRY', () => {
     );
   };
 
-  it('rejects a health-only verification retry when SWARM_REJECT_HEALTH_ONLY_RETRY=1', async () => {
-    process.env.SWARM_REJECT_HEALTH_ONLY_RETRY = '1';
+  it('always rejects a health-only verification retry', async () => {
     const res = await runRetryScenario();
     expect(res.attempts).toBe(2);
     expect(res.success).toBe(false);
     expect(res.criticFeedback).toMatch(/health-only claims/i);
-  });
-
-  it('accepts the retry when SWARM_REJECT_HEALTH_ONLY_RETRY is off', async () => {
-    delete process.env.SWARM_REJECT_HEALTH_ONLY_RETRY;
-    const res = await runRetryScenario();
-    expect(res.attempts).toBe(2);
-    expect(res.success).toBe(true);
   });
 });

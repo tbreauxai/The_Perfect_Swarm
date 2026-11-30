@@ -173,6 +173,20 @@ describe("ProviderLimiter (PS2)", () => {
     );
     expect(out).toBe("recovered");
     expect(calls503).toBe(2);
+    expect(clock.sleeps.some((ms) => ms >= 1200 && ms <= 2000)).toBe(true);
+
+    let mistralCalls = 0;
+    const mistralOut = await limiter.run(
+      { provider: "mistral", model: "m", estTokens: 1 },
+      async () => {
+        mistralCalls++;
+        if (mistralCalls === 1)
+          throw new Error("[SERVER_ERROR_503] service unavailable");
+        return "ok";
+      },
+    );
+    expect(mistralOut).toBe("ok");
+    expect(mistralCalls).toBe(2);
     expect(clock.sleeps).toContain(RETRY_503_BACKOFF_MS);
 
     let calls429 = 0;

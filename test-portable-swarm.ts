@@ -1393,22 +1393,10 @@ Anomalies:
         throw new Error('Step 26c: dateMathTool add days failed');
     }
 
-    // 26d: Critic Context Awareness & Historical Baseline Verification
+    // 26d: Deterministic Lifecycle Verification & Historical Baselines Payload
     const criticMockProvider = {
         providerName: 'critic-baseline-verifier',
-        async call(opts: any) {
-            if (opts.systemInstruction?.includes('CRITIC') || opts.prompt?.includes('Evaluate this proposal') || opts.prompt?.includes('Evaluate the [Proposal]')) {
-                if (!opts.prompt.includes('[Historical Baselines & Past Lessons]')) {
-                    throw new Error('Critic prompt failed to include [Historical Baselines & Past Lessons]');
-                }
-                if (!opts.prompt.includes('Baseline Lesson: Latency above 200ms violates enterprise SLA')) {
-                    throw new Error('Critic prompt missing injected historical baseline content');
-                }
-                return JSON.stringify({
-                    pass: true,
-                    feedback: 'Historical baselines strictly satisfied and verified.'
-                });
-            }
+        async call() {
             return JSON.stringify({
                 insights: ['Latency measured at 95ms'],
                 anomalies: [],
@@ -1432,8 +1420,8 @@ Anomalies:
         'Verify this proposal against baselines.'
     );
     console.log('Critic baseline verification result:', criticLifecycleResult.criticFeedback);
-    if (!criticLifecycleResult.success || !criticLifecycleResult.criticFeedback?.includes('strictly satisfied')) {
-        throw new Error('Step 26d: Critic historical baseline verification failed');
+    if (!criticLifecycleResult.success || !criticLifecycleResult.criticFeedback?.includes('Deterministic verification passed')) {
+        throw new Error('Step 26d: Deterministic lifecycle verification failed');
     }
 
     // 26e: Transparent Local File Persistence (persistPath)

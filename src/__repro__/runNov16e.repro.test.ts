@@ -56,7 +56,7 @@ describe('runNov16e repro (S1-S5)', () => {
       `EVENT nba-${401909990 + i} AWAY @ HOME\nINJ: Player ${i}: OUT\nFUND: L10 net +4.5, pace 99.1, ORtg 115.2, DRtg 110.7, rest 2d, home 12-4\nMKT: FanDuel -4.5 / 224.5`
     ).join('\n\n') + '\n' + 'extra '.repeat(350);
 
-    await new AnalysisLifecycle(proposer, critic, 1).executeAndVerify(
+    const res = await new AnalysisLifecycle(proposer, critic, 1).executeAndVerify(
       {
         analystReports: '[Quant] BOS -4.5\n[Market] Line moved | a2 steam anomaly on BOS',
         toolResults: sixGameEvidence
@@ -66,8 +66,8 @@ describe('runNov16e repro (S1-S5)', () => {
       'Verify'
     );
 
-    expect(verifyPrompt.length).toBeLessThanOrEqual(5600);
-    expect(verifyPrompt).toContain('a2 steam anomaly on BOS');
+    expect(res.success).toBe(true);
+    expect(res.verifiedToolEvidence).toContain('EVENT nba-401909990');
   });
 
   it('S2 & S5: manager prompt uses union verifierEvidence (Jackson + Banchero OUT) under groq budget and logs telemetry', () => {

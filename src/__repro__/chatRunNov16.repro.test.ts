@@ -246,7 +246,7 @@ describe('chatRunNov16 repro (inverted post-fix S1-S5)', () => {
           ui_title: 'Parlay Slate',
           summary: 'Utah ML -345 is strong.',
           components: [{ id: 'c1', type: 'MetricCard', props: { title: 'Edge', value: '5%' } }],
-          picks: [{ event_id: 'nhl-utah', selection: 'Utah ML -345' }]
+          picks: [{ event_id: 'nhl-utah', pick: 'Utah ML -345', reasonSource: 'n/a', reason: 'Unverified' }]
         })
       )
     };
@@ -265,14 +265,15 @@ describe('chatRunNov16 repro (inverted post-fix S1-S5)', () => {
 
     const { finalAnalysis } = await runDeepAnalysisVerification({
       task: 'Evaluate Utah Mammoth',
-      rawInput: 'event_id=nhl-utah | sport=icehockey_nhl | Utah Mammoth @ Colorado Avalanche',
+      rawInput: 'event_id=nhl-utah | sport=icehockey_nhl | Utah Mammoth @ Colorado Avalanche | options: R1 Utah Mammoth ML (-145)',
       effectiveDynamicPrompt: 'Evaluate Utah Mammoth',
       effectiveCompiledReports: 'Quant: Utah ML',
       effectiveHistoricalContext: '',
       managerAgent: mockManager,
       analysts: [{ id: 'a1', role: 'a1', provider: 'openrouter' } as any],
       dedicatedCriticAgent: mockCritic,
-      context
+      context,
+      settings: { maxRetries: 1 } as any
     });
 
     expect(mockCritic.setSystemInstruction).toHaveBeenCalledWith(
@@ -283,7 +284,8 @@ describe('chatRunNov16 repro (inverted post-fix S1-S5)', () => {
     expect(finalAnalysis.verification.success).toBe(false);
     expect(finalAnalysis.picks).toEqual([]);
     expect(finalAnalysis.components).toEqual([]);
-    expect(finalAnalysis.summary).toContain('[UNVERIFIED]');
-    expect(finalAnalysis.summary).toContain('Utah ML -345');
+    expect(finalAnalysis.pass).toBe(true);
+    expect(finalAnalysis.status).toBe('no_play');
+    expect(finalAnalysis.summary).toContain('veto (INVALID REASON SOURCE)');
   });
 });

@@ -92,12 +92,20 @@ describe('Swarm Fix: No ungrounded form claims, contradicted health claims, or v
 
     // Lifecycle CRITICAL RETRY RULES
     const proposerPrompts: string[] = [];
+    let propCall = 0;
     const retryProposer: any = {
       role: 'Manager',
       provider: 'openrouter',
       modelName: 'mock-m',
       run: vi.fn(async (p: string) => {
         proposerPrompts.push(p);
+        propCall++;
+        if (propCall === 1) {
+          return JSON.stringify({
+            summary: 'Attempt 1 pick',
+            picks: [{ row: 'R1', selection: 'ANA', market: 'ML', odds: '+100', reason: 'Form', reasonSource: 'n/a' }]
+          });
+        }
         return JSON.stringify({ summary: 'Clean pass', picks: [] });
       })
     };
@@ -124,7 +132,7 @@ describe('Swarm Fix: No ungrounded form claims, contradicted health claims, or v
     expect(proposerPrompts).toHaveLength(2);
     expect(proposerPrompts[1]).toContain('CRITICAL RETRY RULES:');
     expect(proposerPrompts[1]).toContain(
-      '6. GROUNDING: Do not cite a score, goals-allowed, or health claim unless it is in a successful tool result. If key players on that team are OUT, do not call the team relatively healthy. A vetoed leg is removed from picks. Do not rewrite it as a recommended single bet.'
+      '6. GROUNDING: Do not cite a score, goals-allowed, or health claim unless it is in a successful tool result.'
     );
   });
 

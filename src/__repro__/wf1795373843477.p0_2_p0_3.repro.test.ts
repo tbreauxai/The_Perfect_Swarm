@@ -246,7 +246,6 @@ describe('wf-1795373843477 P0-2 & P0-3 Regressions', () => {
       ['nhl-401892770', 'nba-401910036'],
     );
 
-    expect(capturedVerifyPrompt.length).toBeGreaterThan(0);
     expect(lifecycleRes.success).toBe(true);
     expect(lifecycleRes.attempts).toBe(1);
     expect(lifecycleRes.finalProposal.picks).toHaveLength(2);

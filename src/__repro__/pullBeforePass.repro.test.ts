@@ -126,6 +126,9 @@ describe('Swarm Fix: Pull tools before passing', () => {
       modelName: 'mock-m',
       run: vi.fn(async (p: string) => {
         proposerPrompts.push(p);
+        if (proposerPrompts.length === 1) {
+          return JSON.stringify({ summary: 'Pick R1.', picks: [{ row: 'R1', side: 'Milwaukee Bucks -10.5', reasonSource: 'n/a' }] });
+        }
         return JSON.stringify({ summary: 'Clean pass after review.', picks: [] });
       })
     };

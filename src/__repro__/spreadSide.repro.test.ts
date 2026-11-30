@@ -45,6 +45,12 @@ describe('Spread side must match the row (Blazers @ Bucks)', () => {
       provider: 'openrouter',
       run: vi.fn(async (prompt: string) => {
         capturedPrompts.push(prompt);
+        if (capturedPrompts.length === 1) {
+          return JSON.stringify({
+            summary: 'Take Portland Trail Blazers -10.5 (R1) as favorite.',
+            picks: [{ row: 'R1', event_id: 'nba-por-mil', side: 'Portland Trail Blazers -10.5', market: 'spread' }]
+          });
+        }
         return JSON.stringify({
           summary: 'Portland Trail Blazers +10.5 is the underdog at Milwaukee Bucks -10.5.',
           picks: [{ row: 'R1', event_id: 'nba-por-mil', side: 'Portland Trail Blazers +10.5', market: 'spread' }]
@@ -242,8 +248,9 @@ describe('Spread side must match the row (Blazers @ Bucks)', () => {
       ]
     };
     const cleaned = sanitizeRowMismatchedPicks(dirtyReport, board);
-    expect(cleaned.picks).toHaveLength(1);
-    expect(cleaned.picks[0].row).toBe('R2');
+    expect(cleaned.picks).toHaveLength(2);
+    expect(cleaned.picks[0].side).toContain('+10.5');
+    expect(cleaned.picks[1].row).toBe('R2');
     const serialized = JSON.stringify(cleaned);
     expect(serialized).not.toMatch(/Portland[^"}]*-10\.5/i);
     expect(serialized).not.toMatch(/Blazers[^"}]*-10\.5/i);

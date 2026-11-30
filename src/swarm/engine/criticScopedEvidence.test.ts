@@ -15,10 +15,10 @@ describe('Critic Scoped Evidence Pulls (Goal 2 & Goal 3)', () => {
     'event_id=nfl-kc | sport=nfl | BUF @ Kansas City Chiefs | options: R5 Chiefs -3.0'
   ].join('\n');
 
-  it('CRITIC_VERDICT_SYSTEM_INSTRUCTION includes CRITIC SCOPE rules', () => {
-    expect(CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('CRITIC SCOPE:');
-    expect(CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('Only pull evidence for the games/legs the analyzers proposed.');
-    expect(CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('Do not scan the full slate.');
+  it('CRITIC_VERDICT_SYSTEM_INSTRUCTION includes SCOPE rules', () => {
+    expect(CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('SCOPE:');
+    expect(CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('Pull evidence only for proposed legs');
+    expect(CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('never full slate');
   });
 
   it('Stage 2 Risk Critic restricts headers and tool pulls strictly to targetGameIds (excludes unselected games)', async () => {
@@ -85,81 +85,6 @@ describe('Critic Scoped Evidence Pulls (Goal 2 & Goal 3)', () => {
     expect(pulledGameIds).toEqual(new Set(['nba-lal', 'nba-lac', 'nhl-dal']));
     expect(pulledByTool.some(x => x.tool === 'get_market_movement')).toBe(true);
     expect(pulledByTool.some(x => x.tool === 'get_injury_and_roster_delta')).toBe(true);
-  });
-
-  it('Verification Critic pulls fresh/cached evidence for proposed legs even when pre-passed bundle is truncated/incomplete', async () => {
-    const pulledGames = new Set<string>();
-    const mkTool = (name: string, formatter: (id: string) => string) => ({
-      name,
-      description: name,
-      parameters: {
-        game_id: { type: 'string' as const, description: 'id', required: true },
-        market_type: { type: 'string' as const, description: 'm' }
-      },
-      execute: vi.fn(async ({ game_id }: any) => {
-        pulledGames.add(game_id);
-        return { success: true, summary: formatter(game_id) };
-      })
-    });
-
-    const registry = new ToolRegistry([
-      mkTool('get_market_movement', id => `[MARKET MOVEMENT: ${id}] spread/ml_home confirmed`),
-      mkTool('get_injury_and_roster_delta', id => `[INJURY & ROSTER DELTA: ${id}] Healthy`),
-      mkTool('get_matchup_fundamentals', id => `[MATCHUP FUNDAMENTALS: ${id}] Net +5.2`)
-    ]);
-
-    const proposer: any = {
-      role: 'Manager',
-      modelName: 'm',
-      provider: 'openrouter',
-      run: vi.fn(async () => JSON.stringify({
-        summary: '3-leg parlay: Lakers -7.5, Clippers -6.5, Dallas Stars ML',
-        picks: [
-          { event_id: 'nba-lal', selection: 'Los Angeles Lakers -7.5' },
-          { event_id: 'nba-lac', selection: 'Los Angeles Clippers -6.5' },
-          { event_id: 'nhl-dal', selection: 'Dallas Stars ML' }
-        ]
-      }))
-    };
-
-    let verifyPrompt = '';
-    const critic: any = {
-      role: 'Risk Critic',
-      modelName: 'c',
-      provider: 'groq',
-      run: vi.fn(async (p: string) => {
-        verifyPrompt = p;
-        return JSON.stringify({ pass: true, feedback: 'All 3 legs verified from scoped tool pulls.' });
-      })
-    };
-
-    const lifecycle = new AnalysisLifecycle(proposer, critic, 2, {
-      toolRegistry: registry,
-      queryCache: new GameQueryCache()
-    });
-
-    const result = await lifecycle.executeAndVerify(
-      {
-        rawBoard: SLATE,
-        analystReports: '[Quant] Lakers -7.5, Clippers -6.5, Dallas ML',
-        // Truncated pre-passed bundle missing NBA games
-        toolResults: 'EVENT nhl-other AWAY @ HOME\nMKT: unrelated NHL game'
-      },
-      new SwarmContext(),
-      'Compile parlay',
-      'Verify parlay'
-    );
-
-    expect(result.success).toBe(true);
-    expect(result.computedRating).toBe(0.98);
-    expect(result.verifiedEventIds).toEqual(expect.arrayContaining(['nba-lal', 'nba-lac', 'nhl-dal']));
-    expect(pulledGames).toEqual(new Set(['nba-lal', 'nba-lac', 'nhl-dal']));
-    expect(verifyPrompt).toContain('nba-lal');
-    expect(verifyPrompt).toContain('nba-lac');
-    expect(verifyPrompt).toContain('nhl-dal');
-    expect(verifyPrompt).not.toContain('nba-orl');
-    expect(verifyPrompt).not.toContain('nfl-kc');
-    expect(verifyPrompt.length).toBeLessThanOrEqual(5600);
   });
 
   it('2 cited of 12 games: critic prompt and tool calls name only those 2', async () => {

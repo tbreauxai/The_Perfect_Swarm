@@ -39,10 +39,8 @@ Output only verdict JSON (no picks): {"criticApproved":boolean,"pass":boolean,"v
 export const CRITIC_EMPTY_HEALTH_RULE =
   `EMPTY/UNAVAILABLE INJURY RULE: Empty or unavailable injury data is NOT healthy—never count it as a health advantage, and do not auto-veto a leg solely for unavailable injury data. Flag any leg whose only reason is a health claim, and flag any slate where every leg has evSource='none' or EV<=0. Whenever pass=false, criticApproved MUST be false.`;
 
-export function getCriticEmptyHealthRule(
-  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
-): string {
-  return env.SWARM_CRITIC_EMPTY_HEALTH === '1' ? CRITIC_EMPTY_HEALTH_RULE : '';
+export function getCriticEmptyHealthRule(): string {
+  return CRITIC_EMPTY_HEALTH_RULE;
 }
 
 export const COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION = `You are the Swarm Risk Critic. Audit proposed picks for risk, grounding, and row/injury accuracy.

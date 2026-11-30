@@ -1,27 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { extractRowOptions, extractRowPriceTiers } from '../swarm/tools/marketRowBinding.ts';
 import {
   auditClaimGrounding,
-  enforceSteamAndPriceGuards,
-  isGroundSteamAndPriceEnabled
+  enforceSteamAndPriceGuards
 } from '../swarm/tools/claimGrounding.ts';
 import { syncCompilerProseWithFinalPicks } from '../swarm/tools/compilerProseSync.ts';
 import { MANAGER_SYSTEM_INSTRUCTION } from '../swarm/engine/constants.ts';
 
 describe('wf-1796050528315: price= tiers, steam/taxed-parlay grounding guards, and odds MetricCard strip', () => {
-  const prevFlag = process.env.SWARM_GROUND_STEAM_AND_PRICE;
-
-  beforeEach(() => {
-    delete process.env.SWARM_GROUND_STEAM_AND_PRICE;
-  });
-
-  afterEach(() => {
-    if (prevFlag === undefined) {
-      delete process.env.SWARM_GROUND_STEAM_AND_PRICE;
-    } else {
-      process.env.SWARM_GROUND_STEAM_AND_PRICE = prevFlag;
-    }
-  });
 
   const SLATE_WITH_PRICE_TIERS = [
     'event_id=nhl-401892850 | sport=icehockey_nhl | New Jersey Devils @ Carolina Hurricanes | commence=2026-11-30T00:00:00Z | rows=R5:SPR Carolina Hurricanes -1.5(+118) price=taxed,R6:SPR New Jersey Devils +1.5(-140) price=fair,R7:ML Carolina Hurricanes ML(-190) price=value',
@@ -67,7 +53,7 @@ describe('wf-1796050528315: price= tiers, steam/taxed-parlay grounding guards, a
     expect(extractRowPriceTiers(SLATE_LEGACY_NO_PRICE).size).toBe(0);
   });
 
-  it('2. neutral_steam_misread catches R5 claiming "directional steam toward Hurricanes" against Steam: neutral (0 pts) when SWARM_GROUND_STEAM_AND_PRICE=1, and is untouched when off', () => {
+  it('2. neutral_steam_misread always catches R5 claiming "directional steam toward Hurricanes" against Steam: neutral (0 pts)', () => {
     const badR5Proposal = {
       picks: [
         {
@@ -82,13 +68,6 @@ describe('wf-1796050528315: price= tiers, steam/taxed-parlay grounding guards, a
       ]
     };
 
-    expect(isGroundSteamAndPriceEnabled()).toBe(false);
-    const offAudit = auditClaimGrounding(badR5Proposal, EVIDENCE_WF1796050528315, SLATE_WITH_PRICE_TIERS);
-    expect(offAudit.pass).toBe(true);
-    expect(offAudit.flags).toEqual([]);
-
-    process.env.SWARM_GROUND_STEAM_AND_PRICE = '1';
-    expect(isGroundSteamAndPriceEnabled()).toBe(true);
     const onAudit = auditClaimGrounding(badR5Proposal, EVIDENCE_WF1796050528315, SLATE_WITH_PRICE_TIERS);
     expect(onAudit.pass).toBe(false);
     expect(onAudit.flags).toContain('neutral_steam_misread');
@@ -117,7 +96,7 @@ describe('wf-1796050528315: price= tiers, steam/taxed-parlay grounding guards, a
     expect(cleanAudit.pass).toBe(true);
   });
 
-  it('3. taxed_late_steam_chase catches R28 (price=taxed, 214.5 -> 213.5, -1.0 pts) claiming favorable steam when flag is on, and leaves non-taxed or non-steam picks untouched', () => {
+  it('3. taxed_late_steam_chase always catches R28 (price=taxed, 214.5 -> 213.5, -1.0 pts) claiming favorable steam, and leaves non-taxed or non-steam picks untouched', () => {
     const chaseR28Proposal = {
       picks: [
         {
@@ -132,10 +111,6 @@ describe('wf-1796050528315: price= tiers, steam/taxed-parlay grounding guards, a
       ]
     };
 
-    const offAudit = auditClaimGrounding(chaseR28Proposal, EVIDENCE_WF1796050528315, SLATE_WITH_PRICE_TIERS);
-    expect(offAudit.pass).toBe(true);
-
-    process.env.SWARM_GROUND_STEAM_AND_PRICE = '1';
     const onAudit = auditClaimGrounding(chaseR28Proposal, EVIDENCE_WF1796050528315, SLATE_WITH_PRICE_TIERS);
     expect(onAudit.pass).toBe(false);
     expect(onAudit.flags).toContain('taxed_late_steam_chase');
@@ -146,7 +121,6 @@ describe('wf-1796050528315: price= tiers, steam/taxed-parlay grounding guards, a
   });
 
   it('4a. all_taxed_parlay_blocked downgrades 2-leg all-price=taxed parlay with clean legs to single highest-confidence leg and fails closed when no grounded leg remains', () => {
-    process.env.SWARM_GROUND_STEAM_AND_PRICE = '1';
 
     // Two cleanly grounded legs, both price=taxed -> blocked as parlay, downgraded to highest confidence (R5)
     const twoCleanTaxed = {
@@ -227,8 +201,7 @@ describe('wf-1796050528315: price= tiers, steam/taxed-parlay grounding guards, a
     expect(failedClosed.report.criticApproved).toBe(false);
   });
 
-  it('4b. allows parlays mixing price=value/price=fair or slates without price= tags (or when flag is off)', () => {
-    process.env.SWARM_GROUND_STEAM_AND_PRICE = '1';
+  it('4b. allows parlays mixing price=value/price=fair or slates without price= tags', () => {
 
     const mixedFairAndTaxed = {
       summary: '2-leg parlay: Carolina Hurricanes ML (R7) and Under 213.5 (R28).',
@@ -288,9 +261,6 @@ describe('wf-1796050528315: price= tiers, steam/taxed-parlay grounding guards, a
   });
 
   it('5. syncCompilerProseWithFinalPicks() always strips invented odds MetricCard ("Parlay Potential" / "≈ +250") while keeping InsightList and valid components', () => {
-    // Verify always-on even when SWARM_GROUND_STEAM_AND_PRICE is NOT set
-    expect(isGroundSteamAndPriceEnabled()).toBe(false);
-
     const payload = {
       ui_title: 'Swarm Parlay',
       summary: '2-leg parlay: Carolina Hurricanes -1.5 (R5) + Under 213.5 (R28).',

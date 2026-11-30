@@ -206,7 +206,8 @@ async function runDistVerification() {
         data: 'health=ok',
         settings: {
             agents: [
-                { id: 'mgr', role: 'Manager Node', provider: 'custom-mock', model: 'mock-v1', apiKey: 'k-mgr' }
+                { id: 'mgr', role: 'Manager Node', provider: 'custom-mock', model: 'mock-v1', apiKey: 'k-mgr' },
+                { id: 'a1', role: 'Quant Analyst', provider: 'custom-mock', model: 'mock-v1', apiKey: 'k-a1' }
             ]
         }
     });

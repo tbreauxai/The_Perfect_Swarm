@@ -539,6 +539,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             let stage2VetoedClaims: string[] = [];
             let stage2CriticAuditFailed = false;
             let stage2CriticApproved: boolean | undefined = undefined;
+            let stage1HadProposedPicks = false;
+            const stageSpecialistPicks: any[] = [];
             const stageSeatScorecards: any[] = [];
 
             // R2-S3: blackboard = { brief, scorecards, degraded, citedRows } (scorecardMode only).
@@ -736,12 +738,11 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 const nonCriticReports = flatReports.filter(r => !isCriticSeat(r));
                 let stage2UnauditedLegs: VetoedLegTarget[] = [];
                 let stage2AuditNote: string | undefined;
-                const stage1HadProposedPicks = nonCriticReports.some(r =>
+                stage1HadProposedPicks = nonCriticReports.some(r =>
                     (Array.isArray((r as any)?.picks) && (r as any).picks.length > 0) ||
                     Boolean((r as any)?.scorecard?.pick) ||
                     (Array.isArray((r as any)?.scorecards) && (r as any).scorecards.some((s: any) => s?.pick || (Array.isArray(s?.picks) && s.picks.length > 0)))
                 );
-                const stageSpecialistPicks: any[] = [];
                 for (const r of nonCriticReports as any[]) {
                     if (!r || typeof r !== 'object' || r._placeholder === true) continue;
                     const cands: any[] = [];
@@ -1260,7 +1261,25 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     (settings as any)?.responseSchema === 'morning_judge' ||
                     'winProbHome' in finalAnalysis ||
                     'win_prob_home' in finalAnalysis;
-                if (!isMorningPayload) {
+                const boardTextForReconcile = typeof data === 'string' && data.trim() ? data : task;
+                const headersForReconcile = parseGameHeaders(boardTextForReconcile, params.eventIds);
+                const isBettingReconcileWorkflow =
+                    scorecardMode ||
+                    (params as any)?.isBettingRun === true ||
+                    typeof (params as any)?.allowParlay === 'boolean' ||
+                    Boolean((params as any)?.seedManifest) ||
+                    headersForReconcile.length > 0 ||
+                    stage1HadProposedPicks ||
+                    stageSpecialistPicks.length > 0 ||
+                    stage2CriticVetoes.length > 0 ||
+                    stage2VetoedLegs.length > 0 ||
+                    stage2VetoedClaims.length > 0 ||
+                    typeof stage2CriticApproved === 'boolean' ||
+                    'picks' in finalAnalysis ||
+                    'wageringPass' in finalAnalysis ||
+                    'criticApproved' in finalAnalysis ||
+                    /\b(?:PICK\s+OUTPUT\s+CONTRACT|ALLOWED_PROPOSER_ROWS|wageringPass|criticApproved)\b/i.test(`${task || ''}\n${boardTextForReconcile || ''}`);
+                if (!isMorningPayload && isBettingReconcileWorkflow) {
                     const combinedDetVetoes = [
                         ...stage2CriticVetoes,
                         ...stage2VetoedLegs,
@@ -1275,8 +1294,6 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     ]);
                     const vetoLegsForReconcile = mergeVetoedLegTargets(stage2VetoedLegs, workflowLifecycleResult?.vetoedLegs);
                     const finalPicksArr = Array.isArray(finalAnalysis.picks) ? finalAnalysis.picks : [];
-                    const boardTextForReconcile = typeof data === 'string' && data.trim() ? data : task;
-                    const headersForReconcile = parseGameHeaders(boardTextForReconcile, params.eventIds);
                     const rowMapForReconcile = extractRowOptions([boardTextForReconcile], headersForReconcile);
                     const targetedLegsForReconcile = mergeVetoedLegTargets(
                         vetoLegsForReconcile,

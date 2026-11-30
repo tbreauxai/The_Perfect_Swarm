@@ -400,15 +400,15 @@ describe('wf-1795638625511 S3 — Per-Player Tier Weighting With Neutral 1.0 Unl
 
     expect(res.success).toBe(true);
     expect(res.summary).not.toContain('[unweighted_fallback]');
-    // Team A: 3.0 (Tatum Tier-1) + 1.0 + 1.0 (2 unlogged) = 5.0
-    expect(res.summary).toContain('[impact 5.0: 1 Tier-1, 2 unlogged]');
+    // Team A: 1.5 (Tatum Tier-2) + 1.0 + 1.0 (2 unlogged) = 3.5
+    expect(res.summary).toContain('[impact 3.5: 1 Tier-2, 2 unlogged]');
     // Team B: 1.0 + 1.0 + 1.0 (3 unlogged) = 3.0
     expect(res.summary).toContain('[impact 3.0: 3 unlogged]');
     // Never downgrade unlogged players to 0.5 depth on < 5-date teams
     expect(res.summary).not.toContain('depth');
 
     const data: any = res.data;
-    expect(data.injury_counts.home_out_impact).toBe(5.0);
+    expect(data.injury_counts.home_out_impact).toBe(3.5);
     expect(data.injury_counts.away_out_impact).toBe(3.0);
     const unloggedItems = (data.injuries || []).filter((i: any) => i.player_name !== 'Jayson Tatum');
     expect(unloggedItems.every((i: any) => i.impact_weight === 1.0 && i.impact_role === 'unlogged')).toBe(true);

@@ -72,7 +72,7 @@ export function resolveSwarmAgents(
     const requestedAgents = (activeVariant?.agents && activeVariant.agents.length > 0)
         ? activeVariant.agents
         : (settings?.agents || []);
-    // Morning runs (morning_judge): judge on Groq, no OpenRouter seat (see morningProviders.ts). Other runs unchanged.
+    // Morning runs (morning_judge): non-Groq primary with Groq last-resort fallback (see morningProviders.ts). Other runs unchanged.
     const isMorningRun = (settings as any)?.responseSchema === 'morning_judge';
     const rawAgents = isMorningRun ? applyMorningProviderPolicy(requestedAgents, settings) : requestedAgents;
     let managerConfig = rawAgents.find((a: AgentConfig) => a.id === 'manager' || a.role === 'Manager Node' || a.role === 'GodView Compiler');
@@ -92,7 +92,7 @@ export function resolveSwarmAgents(
     // PS3: global analyst fallback pool. Any keyed, healthy provider can cover a failed seat,
     // not only providers that already have a seat in this run.
     // Morning runs (morning_judge) do NOT borrow from the global pool: seat-model providers only (pre-PS3 behavior),
-    // Groq first and never OpenRouter.
+    // routing Cloudflare -> NVIDIA -> OpenRouter -> Mistral -> Gemini ahead of Groq last-resort fallback.
     const availableFallbacks: ProviderCredential[] = buildAnalystPool(
         isMorningRun ? getMorningPoolProviders() : ALL_PROVIDERS,
         settings,

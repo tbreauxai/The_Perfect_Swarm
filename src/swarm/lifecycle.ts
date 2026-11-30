@@ -5,7 +5,7 @@ import { redactForLog, sanitizeCompilerProposalOddsAndSummary } from './parser/r
 import { groqPromptCharCap, GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from './providers/groq.ts';
 import { estimateTokens } from './providers/limiter.ts';
 import { seatBudget } from './context/promptBudget.ts';
-import { planDeterministicLegRepair, readLegRepairMode } from './engine/legRepair.ts';
+import { planDeterministicLegRepair } from './engine/legRepair.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat, recordRunDebugDrop, recordRunDebugEdit } from './engine/runDebugRecord.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage, type GameHeader } from './context/gameHeaders.ts';
 import { filterHeadersByEventIds, resolveSelectedGameIds } from './context/selectedGames.ts';
@@ -21,7 +21,6 @@ import {
     enforceSteamAndPriceGuards,
     extractQuotedVetoedClaims,
     extractVetoedLegTargets,
-    isGroundSteamAndPriceEnabled,
     mergeVetoedClaims,
     mergeVetoedLegTargets,
     sanitizeContradictedStreakClaims,
@@ -315,15 +314,17 @@ export class AnalysisLifecycle {
                         : '';
                 };
                 const groundingFactsBlock = buildRetryGroundingFacts();
-                const retrySuffix = `\n\n[Previous Verification Critique & Corrections Required (Attempt ${attempt - 1})]:\n${feedbackSummary}${allowedRowsDirective}${groundingFactsBlock}${vetoBlock}${freshBlock}\n\nCRITICAL RETRY RULES:\n1. Output a clean, standalone final JSON response as if writing it for the first time. NEVER mention "a previous error", "this correction", or prior attempts in your summary or analysis.\n2. Fix any factual misstatements (such as Away vs. Home team status in "Away @ Home" headers, or references to teams not in the selected legs) so they strictly match the Game Slate headers and Analyst Reports.\n3. Do NOT flip an analyst's recommended pick side (keep the analyst's selected row/team/spread) unless the critic identified a fatal injury on that team.\n4. INJURY ATTRIBUTION RULE: Every injury citation must match the team_id or team name in the tool result or board. Never assign a player to the opposing team.\n5. MARKET AND ROW RULES: Cite the exact row ID matching the picked team, market, and line; never assign a row to the opposite team or opposite side.\n6. GROUNDING: Do not cite a score, goals-allowed, or health claim unless it is in a successful tool result. If key players on that team are OUT, do not call the team relatively healthy. When Health Balance is symmetric (0 OUT, 0 Q), NEVER claim a health/injury advantage, "clean health", or "relatively healthy"; omit health-advantage claims or state "symmetric health (0 OUT, 0 Q)". When model_signal=none or neutral, NEVER claim model_signal support. Do not invent records or form. If a tool returned data, do not say fundamentals or market data are missing.\n7. PULL BEFORE PASS: Before saying a game has no fundamentals, injuries, or market data, call the tool for that game.\n8. VETO STICKS: A Critic veto removes that leg permanently. Never put a vetoed leg back into picks. If every leg is vetoed, emit "picks": [] with "wageringPass": true.\n9. SPREAD SIDE: Read the sign from the row or tool (- = favorite, + = underdog); never flip signs.\n10. ${CRITIC_AUDIT_RULE}\n11. PROPOSER ROW LOCK & REAL reasonSource: Assemble picks strictly from ALLOWED_PROPOSER_ROWS (never invent rows or flip sides, and never pass or set criticApproved=false when valid unvetoed rows exist), and set reasonSource on every pick to a real tool field/name (e.g. "matchup_fundamentals", "market_movement") or slate row ID ("<row_id>") — NEVER "n/a", "none", or "".`;
+                const retrySuffix = `\n\n[Previous Verification Critique & Corrections Required (Attempt ${attempt - 1})]:\n${feedbackSummary}${allowedRowsDirective}${groundingFactsBlock}${vetoBlock}${freshBlock}\n\nCRITICAL RETRY RULES:\n1. Output a clean, standalone final JSON response as if writing it for the first time. NEVER mention "a previous error", "this correction", or prior attempts in your summary or analysis.\n2. Fix any factual misstatements (such as Away vs. Home team status in "Away @ Home" headers, or references to teams not in the selected legs) so they strictly match the Game Slate headers and Analyst Reports.\n3. Do NOT flip an analyst's recommended pick side (keep the analyst's selected row/team/spread) unless the critic identified a fatal injury on that team.\n4. INJURY ATTRIBUTION RULE: Every injury citation must match the team_id or team name in the tool result or board. Never assign a player to the opposing team.\n5. MARKET AND ROW RULES: Cite the exact row ID matching the picked team, market, and line; never assign a row to the opposite team or opposite side.\n6. GROUNDING: Do not cite a score, goals-allowed, or health claim unless it is in a successful tool result. Do not cite a record, L2, or score unless it is in a successful tool result for that team. If key players on that team are OUT, do not call the team relatively healthy. When Health Balance is symmetric (0 OUT, 0 Q), NEVER claim a health/injury advantage, "clean health", or "relatively healthy"; omit health-advantage claims or state "symmetric health (0 OUT, 0 Q)". When model_signal=none or neutral, NEVER claim model_signal support. If you did not call the form tool, do not invent the record. If a tool returned data, do not say fundamentals or market data are missing. A pass is fine. Do not pad it with ungrounded form.\n7. PULL BEFORE PASS: Before saying a game has no fundamentals, injuries, or market data, call the tool for that game.\n8. VETO STICKS: A Critic veto removes that leg permanently. Never put a vetoed leg back into picks. If every leg is vetoed, emit "picks": [] with "wageringPass": true.\n9. SPREAD SIDE: Read the sign from the row or tool (- = favorite, + = underdog); never flip signs (Portland +10.5 is not Portland -10.5.)\n10. ${CRITIC_AUDIT_RULE}\n11. PROPOSER ROW LOCK & REAL reasonSource: Assemble picks strictly from ALLOWED_PROPOSER_ROWS (never invent rows or flip sides, and never pass or set criticApproved=false when valid unvetoed rows exist), and set reasonSource on every pick to a real tool field/name (e.g. "matchup_fundamentals", "market_movement") or slate row ID ("<row_id>") — NEVER "n/a", "none", or "".`;
                 executePrompt = `${proposerPrompt}${retrySuffix}`;
             } else {
                 executePrompt = proposerPrompt;
             }
 
             if (String((this.proposer as any).provider || '').toLowerCase() === 'groq') {
-                const sysLen = this.proposer.getSystemInstruction()?.length || 0;
-                const sysPrefix = this.proposer.getSystemInstruction() || '';
+                const sysPrefix = typeof this.proposer.getSystemInstruction === 'function'
+                    ? (this.proposer.getSystemInstruction() || '')
+                    : '';
+                const sysLen = sysPrefix.length;
                 const safeCharCeiling = Math.min(
                     GROQ_CHAT_PROMPT_CHARS,
                     Math.max(1500, (GROQ_CHAT_TPM_BUDGET - GROQ_CHAT_MIN_TOKENS) * 4 - sysLen - 400)
@@ -909,13 +910,30 @@ export class AnalysisLifecycle {
                 typeof currentProposal === 'object' &&
                 ('winProbHome' in currentProposal || 'win_prob_home' in currentProposal)
             );
+            const hasBettingContract = Boolean(
+                allParsedHeaders.length > 0 ||
+                (rawData && typeof rawData === 'object' && (
+                    (Array.isArray((rawData as any).specialistPicks) && (rawData as any).specialistPicks.length > 0) ||
+                    typeof (rawData as any).criticVerdictApproved === 'boolean' ||
+                    (Array.isArray((rawData as any).criticVetoes) && (rawData as any).criticVetoes.length > 0) ||
+                    (Array.isArray((rawData as any).vetoedLegs) && (rawData as any).vetoedLegs.length > 0)
+                )) ||
+                (currentProposal && typeof currentProposal === 'object' && (
+                    'picks' in currentProposal ||
+                    'wageringPass' in currentProposal ||
+                    'criticApproved' in currentProposal ||
+                    'winProbHome' in currentProposal ||
+                    'win_prob_home' in currentProposal
+                )) ||
+                /\b(?:PICK\s+OUTPUT\s+CONTRACT|ALLOWED_PROPOSER_ROWS|wageringPass|criticApproved)\b/i.test(String(proposerPrompt || ''))
+            );
             if (!currentProposal || typeof currentProposal !== 'object' || Array.isArray(currentProposal)) {
                 verification = {
                     pass: false,
                     feedback: 'Schema violation: top-level proposal must be a valid JSON object.',
                     parseFailed: true
                 };
-            } else if (!isMorningJudgeProposal && !('summary' in currentProposal || 'picks' in currentProposal)) {
+            } else if (!isMorningJudgeProposal && hasBettingContract && !('summary' in currentProposal || 'picks' in currentProposal)) {
                 const missingKeys = ['summary', 'picks', 'scorecards', 'components', 'criticApproved', 'wageringPass']
                     .filter((k) => !(k in currentProposal));
                 if (missingKeys.length >= 4) {
@@ -1479,9 +1497,7 @@ export class AnalysisLifecycle {
                     verification.feedback = `Verified pass after deterministic corrections: ${uniqueCorrections.join('; ')}.`;
                 }
 
-                const legRepairMode = readLegRepairMode();
                 if (
-                    legRepairMode !== 'off' &&
                     !verification.pass &&
                     !missingPicksVetoTriggered &&
                     !hasEmptyPicks &&
@@ -1503,13 +1519,9 @@ export class AnalysisLifecycle {
                             allowedRows: proposerRowLockAudit?.unvetoedRows,
                             headers: allParsedHeaders
                         });
-                        if (legRepairMode === 'shadow') {
-                            console.info(
-                                `[SWARM_LEG_REPAIR_DET=shadow] outcome=${repairPlan.outcome} wouldDrop=${repairPlan.droppedPicks.length} surviving=${repairPlan.survivingPicks.length}`
-                            );
-                        } else if (
-                            legRepairMode === 'apply' &&
-                            (repairPlan.outcome === 'drop_to_parlay' || repairPlan.outcome === 'downgrade_single')
+                        if (
+                            repairPlan.outcome === 'drop_to_parlay' ||
+                            repairPlan.outcome === 'downgrade_single'
                         ) {
                             (currentProposal as any).picks = repairPlan.survivingPicks;
                             (currentProposal as any).wageringPass = false;
@@ -1538,7 +1550,6 @@ export class AnalysisLifecycle {
                 }
 
                 if (
-                    isGroundSteamAndPriceEnabled() &&
                     !verification.pass &&
                     groundingVetoTriggered &&
                     !missingPicksVetoTriggered &&
@@ -1603,7 +1614,6 @@ export class AnalysisLifecycle {
                 }
 
                 if (
-                    process.env.SWARM_REJECT_HEALTH_ONLY_RETRY === '1' &&
                     attempt > 1 &&
                     verification.pass &&
                     currentProposal &&

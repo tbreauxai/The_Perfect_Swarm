@@ -114,6 +114,9 @@ describe('Swarm Fix: No form without a tool, no "missing" after a hit', () => {
       modelName: 'mock-m',
       run: vi.fn(async (p: string) => {
         proposerPrompts.push(p);
+        if (proposerPrompts.length === 1) {
+          return JSON.stringify({ summary: 'Pick R1.', picks: [{ row: 'R1', side: 'Rice -2.5', reasonSource: 'n/a' }] });
+        }
         return JSON.stringify({ summary: 'Clean pass.', picks: [] });
       })
     };

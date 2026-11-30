@@ -245,9 +245,8 @@ describe('Moneyline coverage + row side mismatch', () => {
       provider: 'openrouter',
       run: vi.fn(async () =>
         JSON.stringify({
-          summary: '2-leg NHL parlay: Seattle Kraken ML (R4) and Anaheim Ducks +1.5 (R48).',
+          summary: 'Single NHL bet on Anaheim Ducks +1.5 (R48).',
           picks: [
-            { row: 'R4', event_id: 'nhl-401892752', side: 'Seattle Kraken ML', market: 'ml' },
             { row: 'R48', event_id: 'nhl-401892760', side: 'Anaheim Ducks +1.5', market: 'spread' }
           ]
         })

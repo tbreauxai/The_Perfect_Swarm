@@ -462,9 +462,12 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
             const hardErrorCount = isSuccess ? 0 : 1;
             const errorCount = hardErrorCount + failoverCount;
 
-            const participatingRoles = (analysts && analysts.length > 0)
-                ? analysts.map(a => a.role).filter(Boolean)
-                : (settings?.agents || []).map((a: any) => a.role).filter(Boolean);
+            const participatingRoles = Array.from(new Set([
+                ...(managerAgent?.role ? [managerAgent.role] : []),
+                ...(analysts && analysts.length > 0
+                    ? analysts.map(a => a.role).filter(Boolean)
+                    : (settings?.agents || []).map((a: any) => a.role).filter(Boolean))
+            ]));
 
             const baseOperationalAccuracy = isSuccess ? 0.95 : 0.30;
             const ledgerStats = analystLedger.getAverageAccuracy(targetAppId, participatingRoles);

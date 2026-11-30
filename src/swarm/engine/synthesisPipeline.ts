@@ -501,7 +501,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             : '';
         appComputedCountsLine = `App-computed counts: games=${parsedHeaders.length}, covered=${coveredSet.size}, picks=${picksCount}, seats_parsed=${parsedSeats}/${analysts.length}${agreementPart}`;
         const toolStatusLine = Array.isArray(p.toolCallTrace) && p.toolCallTrace.length > 0
-            ? buildToolCoverageSummaryLine(p.toolCallTrace, effectiveHeaders)
+            ? buildToolCoverageSummaryLine(p.toolCallTrace, parsedHeaders.length > 0 ? parsedHeaders : effectiveHeaders)
             : '';
 
         const pBudget = seatBudget(managerAgent.provider);
@@ -704,7 +704,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                 if (usedLen + sepLen + blk.length + trimMarker.length <= availableForBody) {
                     keptBlocks.push(blk);
                     usedLen += sepLen + blk.length;
-                } else if (availableForBody - usedLen - sepLen - trimMarker.length >= 120) {
+                } else if (totalBlocks > 1 && availableForBody - usedLen - sepLen - trimMarker.length >= 120) {
                     const remainingBudget = Math.min(perBlockFloor, availableForBody - usedLen - sepLen - trimMarker.length);
                     if (remainingBudget >= 80) {
                         keptBlocks.push(blk.slice(0, Math.max(0, remainingBudget - 3)) + '...');
@@ -986,7 +986,10 @@ export async function executeManagerSynthesis(
 
     const ceilingTokens = getManagerContextTokenCeiling(managerAgent.provider);
     const baseMaxChars = ceilingTokens * 4;
-    let rawDynamicPrompt = sanitizePickOutputContractPlaceholders(effectiveDynamicPrompt);
+    const analystSectionIdx = effectiveDynamicPrompt.search(/\n(?:Analyst scorecards\b|Analyst Reports:|Critic scorecard:|Board \(cite these row ids)/);
+    let rawDynamicPrompt = analystSectionIdx >= 0
+        ? sanitizePickOutputContractPlaceholders(effectiveDynamicPrompt.slice(0, analystSectionIdx)) + effectiveDynamicPrompt.slice(analystSectionIdx)
+        : sanitizePickOutputContractPlaceholders(effectiveDynamicPrompt);
 
     if (coveredEventIds && coveredEventIds.length > 0) {
         rawDynamicPrompt += `\n\nSpecialist Coverage: Analyst tools only covered event ID(s): ${coveredEventIds.join(', ')}. Only recommend picks from covered games.`;
@@ -1091,26 +1094,47 @@ export async function executeManagerSynthesis(
                     : {})
             });
         }
-        const hadVetoes = criticVetoes.length > 0 || vetoedLegs.length > 0 || vetoedClaims.length > 0;
-        normalizePassIfAllLegsVetoed(finalResult, initialPickCount, hadVetoes, {
-            vetoTexts: criticVetoes,
-            vetoedLegs,
-            seatScorecards: groundingContext?.seatScorecards,
-            ...(hadVetoes && Array.isArray(finalResult.picks) && finalResult.picks.length === 0 ? { criticApproved: false } : {})
-        });
-        enforceCriticAuditOnFinalAnalysis(finalResult, {
-            criticAuditFailed: groundingContext?.criticAuditFailed === true,
-            unauditedLegs: groundingContext?.unauditedLegs,
-            hadProposedPicks: Boolean(groundingContext?.hadProposedPicks || initialPickCount > 0),
-            auditNote: groundingContext?.auditNote
-        });
-        const hadFullVeto = initialPickCount > 0 && hadVetoes && Array.isArray(finalResult.picks) && finalResult.picks.length === 0;
-        finalResult.criticApproved = resolveFinalCriticApproved(finalResult, {
-            criticAuditFailed: groundingContext?.criticAuditFailed === true,
-            criticVerdictApproved: groundingContext?.criticVerdictApproved,
-            hadFullVeto,
-            hadDeterministicVetoes: hadVetoes
-        });
+        const parsedPromptHeaders = parseGameHeaders(groundingContext?.rawBoard || safeDynamicPrompt);
+        const isBettingSynthesis = Boolean(
+            isMorningJudge ||
+            parsedPromptHeaders.length > 0 ||
+            (Array.isArray(groundingContext?.specialistPicks) && groundingContext.specialistPicks.length > 0) ||
+            (Array.isArray(groundingContext?.criticVetoes) && groundingContext.criticVetoes.length > 0) ||
+            (Array.isArray(groundingContext?.vetoedLegs) && groundingContext.vetoedLegs.length > 0) ||
+            (Array.isArray(groundingContext?.vetoedClaims) && groundingContext.vetoedClaims.length > 0) ||
+            groundingContext?.hadProposedPicks === true ||
+            typeof groundingContext?.criticVerdictApproved === 'boolean' ||
+            (finalResult && typeof finalResult === 'object' && (
+                'picks' in finalResult ||
+                'wageringPass' in finalResult ||
+                'criticApproved' in finalResult ||
+                'winProbHome' in finalResult ||
+                'win_prob_home' in finalResult
+            )) ||
+            /\b(?:PICK\s+OUTPUT\s+CONTRACT|ALLOWED_PROPOSER_ROWS|wageringPass|criticApproved)\b/i.test(safeDynamicPrompt)
+        );
+        if (isBettingSynthesis && !isMorningJudge) {
+            const hadVetoes = criticVetoes.length > 0 || vetoedLegs.length > 0 || vetoedClaims.length > 0;
+            normalizePassIfAllLegsVetoed(finalResult, initialPickCount, hadVetoes, {
+                vetoTexts: criticVetoes,
+                vetoedLegs,
+                seatScorecards: groundingContext?.seatScorecards,
+                ...(hadVetoes && Array.isArray(finalResult.picks) && finalResult.picks.length === 0 ? { criticApproved: false } : {})
+            });
+            enforceCriticAuditOnFinalAnalysis(finalResult, {
+                criticAuditFailed: groundingContext?.criticAuditFailed === true,
+                unauditedLegs: groundingContext?.unauditedLegs,
+                hadProposedPicks: Boolean(groundingContext?.hadProposedPicks || initialPickCount > 0),
+                auditNote: groundingContext?.auditNote
+            });
+            const hadFullVeto = initialPickCount > 0 && hadVetoes && Array.isArray(finalResult.picks) && finalResult.picks.length === 0;
+            finalResult.criticApproved = resolveFinalCriticApproved(finalResult, {
+                criticAuditFailed: groundingContext?.criticAuditFailed === true,
+                criticVerdictApproved: groundingContext?.criticVerdictApproved,
+                hadFullVeto,
+                hadDeterministicVetoes: hadVetoes
+            });
+        }
         const isDivergentRun = groundingContext?.agreementLevel === 'divergent'
             || /\bagreement=divergent\b/i.test(safeDynamicPrompt)
             || /\bLevel:\s*divergent\b/i.test(safeDynamicPrompt);
@@ -1141,7 +1165,28 @@ export async function executeManagerSynthesis(
         }
     }
 
+    const parsedPromptHeadersAfter = parseGameHeaders(groundingContext?.rawBoard || safeDynamicPrompt);
+    const isBettingSynthesis = Boolean(
+        isMorningJudge ||
+        parsedPromptHeadersAfter.length > 0 ||
+        (Array.isArray(groundingContext?.specialistPicks) && groundingContext.specialistPicks.length > 0) ||
+        (Array.isArray(groundingContext?.criticVetoes) && groundingContext.criticVetoes.length > 0) ||
+        (Array.isArray(groundingContext?.vetoedLegs) && groundingContext.vetoedLegs.length > 0) ||
+        (Array.isArray(groundingContext?.vetoedClaims) && groundingContext.vetoedClaims.length > 0) ||
+        groundingContext?.hadProposedPicks === true ||
+        typeof groundingContext?.criticVerdictApproved === 'boolean' ||
+        (finalResult && typeof finalResult === 'object' && (
+            'picks' in finalResult ||
+            'wageringPass' in finalResult ||
+            'criticApproved' in finalResult ||
+            'winProbHome' in finalResult ||
+            'win_prob_home' in finalResult
+        )) ||
+        /\b(?:PICK\s+OUTPUT\s+CONTRACT|ALLOWED_PROPOSER_ROWS|wageringPass|criticApproved)\b/i.test(safeDynamicPrompt)
+    );
+
     if (
+        isBettingSynthesis &&
         finalResult &&
         typeof finalResult === 'object' &&
         !isMorningJudge &&
@@ -1176,7 +1221,7 @@ export async function executeManagerSynthesis(
         }
     }
 
-    if (finalResult && typeof finalResult === 'object' && Array.isArray(finalResult.picks)) {
+    if (isBettingSynthesis && finalResult && typeof finalResult === 'object' && Array.isArray(finalResult.picks)) {
         const syncBoardSource = groundingContext?.rawBoard || safeDynamicPrompt;
         const syncVetoedLegs = mergeVetoedLegTargets(groundingContext?.vetoedLegs);
         const syncDetVetoes = [

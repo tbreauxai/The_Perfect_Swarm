@@ -157,7 +157,7 @@ describe('wf-1795652004895: Per-Pick Grounding Isolation, Gemini 4/3.8 Hygiene &
       quantAgent.id = 'a1';
       await quantAgent.run('Analyze slate', new SwarmContext(), { bypassCache: true });
 
-      expect(capturedCalls[0]).toMatchObject({ modelName: 'gemini-4-hydrogen', timeoutMs: 15000 });
+      expect(capturedCalls[0]).toMatchObject({ modelName: 'gemini-4-hydrogen', timeoutMs: 20000 });
       expect(capturedCalls[1]).toMatchObject({ modelName: 'gemini-3.5-flash-lite', thinkingLevel: 'medium' });
 
       const mgrAgent = new Agent('Manager Node', 'gemini-3.5-flash-lite', 'gemini', 'k');
