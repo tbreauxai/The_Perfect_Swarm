@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Loader2, BrainCircuit, FileText, Activity, AlertCircle, Settings, Square } from 'lucide-react';
 import { SettingsModal } from './components/SettingsModal';
 import { SwarmEventTimeline } from './components/SwarmEventTimeline';
@@ -11,11 +11,82 @@ import { AnalysisViewer } from './components/AnalysisViewer';
 import { useSwarmSettings } from './hooks/useSwarmSettings';
 import { useSwarmExecution } from './hooks/useSwarmExecution';
 
-const CortexDiagnosticsViewer = React.lazy(() => import('./components/CortexDiagnosticsViewer').then(module => ({ default: module.CortexDiagnosticsViewer })));
-const OptimizationRunner = React.lazy(() => import('./components/optimization/OptimizationRunner').then(module => ({ default: module.OptimizationRunner })));
+async function importWithRetry<T>(loader: () => Promise<T>, retries = 3, baseDelayMs = 300): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < retries; attempt++) {
+    try {
+      return await loader();
+    } catch (err) {
+      lastError = err;
+      if (attempt < retries - 1) {
+        await new Promise((resolve) => setTimeout(resolve, baseDelayMs * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError;
+}
+
+function createRetryableLazy<P extends object>(
+  loader: () => Promise<{ default: React.ComponentType<P> }>,
+  fallbackLabel = 'module'
+) {
+  const makeLazy = (onRetry: () => void) =>
+    React.lazy(async () => {
+      try {
+        return await importWithRetry(loader);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err || 'Failed to load module');
+        const FallbackComponent: React.FC<P> = () => (
+          <div className="p-6 bg-red-50 border border-red-200 rounded-xl text-sm text-red-700 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span>Failed to load {fallbackLabel}: {message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={onRetry}
+              className="px-3 py-1.5 bg-white border border-red-300 rounded-lg text-xs font-medium text-red-700 hover:bg-red-100 transition-colors"
+            >
+              Retry
+            </button>
+          </div>
+        );
+        return { default: FallbackComponent };
+      }
+    });
+
+  const RetryableComponent: React.FC<P> = (props) => {
+    const [, setRetryCount] = useState(0);
+    const lazyRef = useRef<React.LazyExoticComponent<React.ComponentType<P>> | null>(null);
+    const triggerRetry = () => {
+      lazyRef.current = makeLazy(triggerRetry);
+      setRetryCount((c) => c + 1);
+    };
+    if (!lazyRef.current) {
+      lazyRef.current = makeLazy(triggerRetry);
+    }
+    const LazyComp = lazyRef.current;
+    return (
+      <React.Suspense fallback={<div className="p-8 text-center text-neutral-500">Loading {fallbackLabel}...</div>}>
+        <LazyComp {...props} />
+      </React.Suspense>
+    );
+  };
+  return RetryableComponent;
+}
+
+const CortexDiagnosticsViewer = createRetryableLazy(
+  () => import('./components/CortexDiagnosticsViewer').then(module => ({ default: module.CortexDiagnosticsViewer })),
+  'diagnostics'
+);
+const OptimizationRunner = createRetryableLazy(
+  () => import('./components/optimization/OptimizationRunner').then(module => ({ default: module.OptimizationRunner })),
+  'optimizer'
+);
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<'trace' | 'optimization'>('trace');
+  const [hasOpenedOptimization, setHasOpenedOptimization] = useState(false);
   const [task, setTask] = useState('');
   const [data, setData] = useState('');
 
@@ -270,9 +341,7 @@ export default function App() {
               </div>
             </div>
             {/* Real-time Diagnostics Widget */}
-            <React.Suspense fallback={<div className="p-8 text-center text-neutral-500">Loading diagnostics...</div>}>
-              <CortexDiagnosticsViewer />
-            </React.Suspense>
+            <CortexDiagnosticsViewer />
           </div>
 
           {/* Right Column: Execution Trace and Analysis Output */}
@@ -286,7 +355,10 @@ export default function App() {
               </button>
               <button
                 className={`pb-2 ${activeTab === 'optimization' ? 'border-b-2 border-indigo-600 font-semibold text-neutral-900' : 'text-neutral-500 hover:text-neutral-700'}`}
-                onClick={() => setActiveTab('optimization')}
+                onClick={() => {
+                  setHasOpenedOptimization(true);
+                  setActiveTab('optimization');
+                }}
               >
                 Optimizer
               </button>
@@ -371,16 +443,16 @@ export default function App() {
               })()}
             </div>
 
-            <div className={activeTab === 'optimization' ? 'block bg-white p-6 rounded-2xl shadow-sm border border-neutral-200' : 'hidden'}>
-               <React.Suspense fallback={<div className="p-8 text-center text-neutral-500">Loading optimizer...</div>}>
-               <OptimizationRunner
-                 task={task}
-                 data={data}
-                 settings={settings}
-                 onApplyModelToSettings={applyModelToSettings}
-               />
-             </React.Suspense>
-            </div>
+            {(activeTab === 'optimization' || hasOpenedOptimization) && (
+              <div className={activeTab === 'optimization' ? 'block bg-white p-6 rounded-2xl shadow-sm border border-neutral-200' : 'hidden'}>
+                <OptimizationRunner
+                  task={task}
+                  data={data}
+                  settings={settings}
+                  onApplyModelToSettings={applyModelToSettings}
+                />
+              </div>
+            )}
           </div>
         </div>
 

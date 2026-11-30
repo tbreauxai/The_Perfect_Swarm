@@ -13,9 +13,12 @@ export const SPREAD_SIDE_RULE = `SPREAD SIDE:
 - Do not flip the sign when naming the other team.
 - Portland +10.5 is not Portland -10.5.`;
 
+export type RowPriceTier = 'value' | 'fair' | 'taxed';
+
 export interface RowOptionEntry {
   rowId: string;
   text: string;
+  priceTier?: RowPriceTier;
   eventId?: string;
   sport?: string;
   away?: string;
@@ -57,6 +60,23 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const PRICE_TIER_TAG_REGEX = /\bprice\s*=\s*(value|fair|taxed)\b/i;
+
+function parseRowPriceTierTag(rawText: string): { text: string; priceTier?: RowPriceTier } {
+  const raw = String(rawText || '').trim();
+  const match = raw.match(PRICE_TIER_TAG_REGEX);
+  if (!match) {
+    return { text: raw };
+  }
+  const priceTier = match[1].toLowerCase() as RowPriceTier;
+  const text = raw
+    .replace(/\s*\bprice\s*=\s*(?:value|fair|taxed)\b/gi, ' ')
+    .replace(/\s*\|\s*(?=\||$)/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { text: text || raw, priceTier };
+}
+
 function collectStringsFromSource(src: unknown, out: string[]): void {
   if (!src) return;
   if (typeof src === 'string') {
@@ -88,8 +108,25 @@ export function extractRowOptions(sources: unknown[], preParsedHeaders?: GameHea
   const addEntry = (entry: RowOptionEntry) => {
     const key = entry.rowId.trim().toUpperCase();
     if (!/^R\d+$/.test(key) || !entry.text.trim()) return;
-    if (!rowMap.has(key)) {
-      rowMap.set(key, { ...entry, rowId: key, text: entry.text.trim() });
+    const parsed = parseRowPriceTierTag(entry.text);
+    const priceTier = entry.priceTier ?? parsed.priceTier;
+    const cleanedText = parsed.text;
+    if (!cleanedText) return;
+    const existing = rowMap.get(key);
+    if (!existing) {
+      rowMap.set(key, {
+        ...entry,
+        rowId: key,
+        text: cleanedText,
+        ...(priceTier ? { priceTier } : {})
+      });
+    } else {
+      if (priceTier && !existing.priceTier) {
+        existing.priceTier = priceTier;
+      }
+      if (!existing.eventId && entry.eventId) {
+        existing.eventId = entry.eventId;
+      }
     }
   };
 
@@ -133,13 +170,13 @@ export function extractRowOptions(sources: unknown[], preParsedHeaders?: GameHea
       const line = rawLine.trim();
       if (!line) continue;
 
-      // 1. Any inline "options: R1 ... , R48 ..."
-      const optsIdx = line.toLowerCase().indexOf('options:');
-      if (optsIdx >= 0) {
-        const rawOpts = line.slice(optsIdx + 'options:'.length).trim();
+      // 1. Any inline "options: R1 ... , R48 ..." or "rows=R1:... , R48:..."
+      const optsMatch = line.match(/\b(?:options:|rows=)\s*(.+)$/i);
+      if (optsMatch) {
+        const rawOpts = optsMatch[1].split(/\s*\|\s*/)[0].trim();
         const optItems = rawOpts.split(/[,;]\s*(?=R\d+\b)/i);
         for (const item of optItems) {
-          const m = item.trim().match(/^(R\d+)\s+(.+)$/i);
+          const m = item.trim().match(/^(R\d+)(?:\s+|[:\-]\s*)(.+)$/i);
           if (m) {
             addEntry({ rowId: m[1], text: m[2] });
           }
@@ -167,6 +204,25 @@ export function extractRowOptions(sources: unknown[], preParsedHeaders?: GameHea
   }
 
   return rowMap;
+}
+
+/**
+ * Extracts normalized R# -> "value" | "fair" | "taxed" price tier tags from compact slate lines.
+ * Returns an empty map when no `price=` tags are present.
+ */
+export function extractRowPriceTiers(
+  slateText: string | unknown[],
+  preParsedHeaders?: GameHeader[]
+): Map<string, RowPriceTier> {
+  const sources = Array.isArray(slateText) ? slateText : [slateText];
+  const rowMap = extractRowOptions(sources, preParsedHeaders);
+  const tiers = new Map<string, RowPriceTier>();
+  for (const [rowId, entry] of rowMap.entries()) {
+    if (entry.priceTier) {
+      tiers.set(rowId, entry.priceTier);
+    }
+  }
+  return tiers;
 }
 
 export function resolveTeamFromText(

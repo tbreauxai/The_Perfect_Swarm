@@ -412,7 +412,26 @@ export function syncCompilerProseWithFinalPicks<T extends Record<string, any>>(
     }
   }
 
+  const isInventedOddsMetricCard = (comp: any): boolean => {
+    if (!comp || typeof comp !== 'object' || comp.type !== 'MetricCard' || !comp.props) return false;
+    const fields = [comp.props.title, comp.props.subtitle, comp.props.value]
+      .filter((v): v is string | number => typeof v === 'string' || typeof v === 'number')
+      .map((v) => String(v).trim())
+      .filter(Boolean);
+    if (fields.length === 0) return false;
+    const oddsKeywordRx =
+      /\b(?:odds|combined\s+odds|estimated(?:\s+\w+)*\s+odds|parlay\s+(?:odds|potential|payout)|payout|expected\s+value|implied\s+prob(?:ability)?|win\s+prob(?:ability)?|probability|ev)\b/i;
+    const americanOddsRx = /(?:^|[^0-9A-Za-z])[+-]\d{3}\b/;
+    return fields.some((text) => oddsKeywordRx.test(text) || americanOddsRx.test(text));
+  };
+
   if (Array.isArray(rep.components)) {
+    const beforeCount = rep.components.length;
+    rep.components = rep.components.filter((comp: any) => !isInventedOddsMetricCard(comp));
+    if (rep.components.length !== beforeCount) {
+      synced = true;
+    }
+
     for (const comp of rep.components) {
       if (!comp || typeof comp !== 'object' || !comp.props) continue;
       if (comp.type === 'InsightList' && Array.isArray(comp.props.insights)) {

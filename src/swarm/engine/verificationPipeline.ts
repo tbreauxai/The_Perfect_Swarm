@@ -20,8 +20,10 @@ import {
     auditCriticPremiseContradictions,
     dedupePicksByDistinctEventId,
     dedupeVetoMessages,
+    enforceSteamAndPriceGuards,
     ensureRiskCriticVetoScorecard,
     extractVetoedLegTargets,
+    isGroundSteamAndPriceEnabled,
     mergeVetoedClaims,
     mergeVetoedLegTargets,
     normalizePassIfAllLegsVetoed,
@@ -734,6 +736,37 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 stripVetoedLegRecommendations: true
             });
         }
+        if (isGroundSteamAndPriceEnabled() && Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
+            const preGuardPicks = [...finalAnalysis.picks];
+            const guardRes = enforceSteamAndPriceGuards(finalAnalysis, combinedVerifiedToolResults, boardSourceForSanitize, {
+                headers: parsedHeaders,
+                vetoTexts: combinedVetoTexts,
+                vetoedLegs: combinedVetoedLegs,
+                vetoedClaims: combinedVetoedClaims,
+                seatScorecards: p.seatScorecards
+            });
+            if (guardRes.applied) {
+                if (guardRes.droppedLegs.length > 0) {
+                    const mergedDrops = mergeVetoedLegTargets(combinedVetoedLegs, guardRes.droppedLegs);
+                    combinedVetoedLegs.splice(0, combinedVetoedLegs.length, ...mergedDrops);
+                }
+                if (guardRes.outcome === 'failed_closed_pass') {
+                    for (const vMsg of guardRes.audit.violations) {
+                        if (vMsg && !combinedVetoTexts.includes(vMsg)) {
+                            combinedVetoTexts.push(vMsg);
+                        }
+                    }
+                } else {
+                    syncCompilerProseWithFinalPicks(finalAnalysis, {
+                        initialPicks: preGuardPicks,
+                        headers: parsedHeaders,
+                        slateText: boardSourceForSanitize,
+                        vetoedLegs: guardRes.droppedLegs,
+                        ...(p.seatScorecards && p.seatScorecards.length > 0 ? { seatScorecards: p.seatScorecards } : {})
+                    });
+                }
+            }
+        }
         if (parsedHeaders.length > 0 || combinedVerifiedToolResults || combinedToolTrace.length > 0) {
             const availableTools = p.toolRegistry
                 ? ['get_matchup_fundamentals', 'get_injury_and_roster_delta', 'get_market_movement'].filter(t => p.toolRegistry!.has(t))
@@ -849,6 +882,12 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 }
                 if (hydration.hydrated && Array.isArray(candidate.picks) && candidate.picks.length > 0) {
                     sanitizeCompilerProposalOddsAndSummary(candidate);
+                    if (isGroundSteamAndPriceEnabled()) {
+                        enforceSteamAndPriceGuards(candidate, combinedVerifiedToolResults, boardSourceForSanitize, {
+                            headers: parsedHeaders,
+                            seatScorecards: p.seatScorecards
+                        });
+                    }
                     const injuryOk = combinedVerifiedToolResults
                         ? auditInjuryAttribution(candidate, combinedVerifiedToolResults, headersText || rawInput || task).pass
                         : true;
@@ -1070,7 +1109,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 verificationSuccess: true,
                 verificationApproved: preSyncCleanPass,
                 criticVerdictApproved: p.criticVerdictApproved,
-                hadFullVeto: initialPickCount > 0 && hadVetoedLegs && finalSurvivingCount === 0,
+                hadFullVeto: (initialPickCount > 0 || finalAnalysis.criticApproved === false) && hadVetoedLegs && finalSurvivingCount === 0,
                 hadDeterministicVetoes: !preSyncCleanPass && (hadVetoedLegs || combinedVetoTexts.length > 0 || combinedVetoedClaims.length > 0)
             });
         }
@@ -1120,6 +1159,15 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 finalAnalysis.wageringPass = false;
                 finalAnalysis.pass = false;
                 finalAnalysis.criticApproved = true;
+                if (isGroundSteamAndPriceEnabled() && Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
+                    const evidenceForHydrate = [p.toolResults, lifecycleResult?.verifiedToolEvidence]
+                        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+                        .join('\n\n');
+                    enforceSteamAndPriceGuards(finalAnalysis, evidenceForHydrate, slateForHydrate, {
+                        headers: parsedHeaders,
+                        seatScorecards: p.seatScorecards
+                    });
+                }
             }
         }
     }

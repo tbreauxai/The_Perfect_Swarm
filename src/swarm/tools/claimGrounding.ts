@@ -8,7 +8,7 @@ import {
   type AuthoritativeInjury,
   type EspnTeamEntry
 } from './injuryAttribution.ts';
-import { checkPickRowSideBinding, extractRowOptions, isProposerRowLockFeedback, stripAllowedProposerRowsDirective, type RowOptionEntry } from './marketRowBinding.ts';
+import { checkPickRowSideBinding, extractRowOptions, isProposerRowLockFeedback, stripAllowedProposerRowsDirective, type RowOptionEntry, type RowPriceTier } from './marketRowBinding.ts';
 import { splitSentencesSafe } from '../parser/responseGuards.ts';
 
 export const GROUNDING_RULE = `GROUNDING:
@@ -29,6 +29,12 @@ export const VETO_STICKS_RULE = `VETO STICKS:
 - Do not repeat the vetoed claim in a later attempt or in the final analysis.
 - Do not put a vetoed leg back into picks.
 - If every leg is vetoed, the result is a pass.`;
+
+export function isGroundSteamAndPriceEnabled(
+  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
+): boolean {
+  return env.SWARM_GROUND_STEAM_AND_PRICE === '1';
+}
 
 export interface GroundingAuditResult {
   pass: boolean;
@@ -1759,7 +1765,7 @@ export function auditClaimGrounding(
     }
   }
 
-  const premiseAudit = auditCriticPremiseContradictions(proposal, evidenceText, slateText, {
+  const premiseAudit = auditCriticPremiseContradictions(proposal, combinedEvidenceInput, slateText, {
     headers,
     skipRowSideCheck: options?.skipRowSideCheck,
     ...(options?.riskProfile ? { riskProfile: options.riskProfile } : {}),
@@ -1778,6 +1784,27 @@ export function auditClaimGrounding(
     }
     if (Array.isArray(premiseAudit.vetoedClaims)) {
       recordClaims(premiseAudit.vetoedClaims);
+    }
+  }
+
+  if (isGroundSteamAndPriceEnabled() && typeof proposal === 'object' && Array.isArray(proposal.picks) && proposal.picks.length >= 2) {
+    const resolvedTiers = proposal.picks.map((pk: any) => {
+      const rawRow = pk && typeof pk === 'object' ? (pk.row ?? pk.rowId ?? pk.id) : undefined;
+      let rid = typeof rawRow === 'string' && /^R\d+$/i.test(rawRow.trim()) ? rawRow.trim().toUpperCase() : undefined;
+      if (!rid) {
+        const text = typeof pk === 'string'
+          ? pk
+          : [pk?.side, pk?.pick, pk?.selection, pk?.team].filter((v): v is string => typeof v === 'string').join(' ');
+        const m = text.match(/\b(R\d+)\b/i);
+        if (m) rid = m[1].toUpperCase();
+      }
+      return rid ? rowMap.get(rid)?.priceTier : undefined;
+    });
+    if (resolvedTiers.every((tier): tier is RowPriceTier => tier === 'taxed')) {
+      addViolation(
+        'all_taxed_parlay_blocked',
+        `all_taxed_parlay_blocked: Parlay stacks ${proposal.picks.length} price=taxed legs with zero price=value or price=fair anchors.`
+      );
     }
   }
 
@@ -1801,6 +1828,8 @@ export function auditClaimGrounding(
 interface ParsedSteamEntry {
   eventId?: string;
   marketKind: 'moneyline' | 'spread' | 'total';
+  isNeutral?: boolean;
+  genericNeutral?: boolean;
   towardRole?: 'home' | 'away' | 'over' | 'under';
   towardTeam?: string;
   towardDesc?: TeamDescriptor;
@@ -1809,6 +1838,7 @@ interface ParsedSteamEntry {
   againstDesc?: TeamDescriptor;
   impliedShiftPp?: number;
   spreadShiftPts?: number;
+  totalShiftPts?: number;
 }
 
 interface ParsedInjuryBalanceEntry {
@@ -1837,6 +1867,12 @@ const CONTRA_STEAM_CONTRARIAN_REGEX =
 
 const FAVORABLE_STEAM_CLAIM_REGEX =
   /\b(?:favorable\s+(?:market\s+)?steam|(?:market\s+|sharp\s+)?steam\s+(?:is\s+|has\s+been\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|on|for|behind|toward|towards)\b|(?:sharp|market)\s+(?:money|action|movement|line\s+move(?:ment)?)\s+(?:is\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|toward|towards|on)\b|backing\s+(?:heavy\s+)?(?:market\s+)?steam|following\s+(?:the\s+)?steam|aligned\s+with\s+(?:the\s+)?(?:market\s+)?steam|steam\s+(?:confirmation|support|play)|line\s+move(?:ment)?\s+(?:favors?|supports?|backs?|moves?\s+toward))\b/i;
+
+const STEAM_NEGATED_OR_NEUTRAL_REGEX =
+  /\b(?:neutral\s+(?:market\s+)?(?:steam|line\s+move(?:ment)?)|steam\s*(?::|is|was|remains)?\s*neutral|no\s+(?:favorable|directional|sharp|market)?\s*(?:steam|line\s+move(?:ment)?)|without\s+(?:favorable|directional|sharp|market)?\s*(?:steam|line\s+move(?:ment)?)|not\s+(?:backed|supported)\s+by\s+(?:favorable|directional|sharp|market)?\s*steam|lack(?:s|ing)?\s+(?:favorable|directional|sharp)?\s*steam|zero\s+steam|flat\s+steam)\b/i;
+
+const DIRECTIONAL_OR_SHARP_STEAM_CLAIM_REGEX =
+  /\b(?:(?:favorable|directional|positive|sharp|heavy|strong|clear|confirmed)\s+(?:market\s+)?(?:steam|line\s+move(?:ment)?|money|action)|(?:market\s+|sharp\s+|directional\s+)?steam\s+(?:is\s+|has\s+been\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|on|for|behind|toward|towards)\b|(?:sharp|market)\s+(?:money|action|movement|line\s+move(?:ment)?)\s+(?:is\s+|has\s+been\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|toward|towards|on)\b|backed\s+by\s+(?:favorable|directional|sharp|market)?\s*(?:steam|sharp\s+money|line\s+move(?:ment)?)|following\s+(?:the\s+)?(?:sharp\s+|directional\s+)?steam|aligned\s+with\s+(?:the\s+)?(?:market\s+)?steam|steam\s+(?:confirmation|support|play|signal|move(?:ment)?|edge)|line\s+move(?:ment)?\s+(?:favors?|supports?|backs?|moves?\s+toward)|steamed\s+(?:down|up|toward|towards|from|on))\b/i;
 
 const HEALTH_ADVANTAGE_CLAIM_REGEX =
   /\b(?:health\s+(?:advantage|edge)|injury\s+(?:advantage|edge)|(?:health|injury)\s+balance\s+(?:favors?|supports?|backs?)|asymmetric\s+(?:roster\s+)?(?:health|injur(?:y|ies))|clean(?:\s*\/\s*asymmetric)?\s+(?:roster\s+)?health|opponent\s+injury\s+(?:edge|advantage|asymmetry)|pillar\s*3(?:\s*\([^)]*health[^)]*\))?|healthier\s+(?:side|team|roster|squad)|cleaner\s+injury\s+report|relatively\s+healthy|availability\s+(?:advantage|edge)|roster\s+(?:health\s+)?(?:advantage|edge)|fewer\s+injuries)\b/i;
@@ -1952,7 +1988,7 @@ function extractImpliedShiftPpFromParen(parenText: string): number | undefined {
   return undefined;
 }
 
-function extractSpreadShiftPtsFromParen(parenText: string, marketText: string = ''): number | undefined {
+function extractSpreadShiftPtsFromParen(parenText: string, marketText: string = '', maxLineMag: number = 60): number | undefined {
   const combined = `${marketText} ${parenText}`;
   if (!combined.trim()) return undefined;
   const ptsExplicit = combined.match(/([+-]?\d+(?:\.\d+)?)\s*(?:pts?|points?)\b/i);
@@ -1964,7 +2000,7 @@ function extractSpreadShiftPtsFromParen(parenText: string, marketText: string = 
   if (lineMove) {
     const fromVal = parseFloat(lineMove[1]);
     const toVal = parseFloat(lineMove[2]);
-    if (Number.isFinite(fromVal) && Number.isFinite(toVal) && Math.abs(fromVal) <= 60 && Math.abs(toVal) <= 60) {
+    if (Number.isFinite(fromVal) && Number.isFinite(toVal) && Math.abs(fromVal) <= maxLineMag && Math.abs(toVal) <= maxLineMag) {
       return Math.round(Math.abs(toVal - fromVal) * 100) / 100;
     }
   }
@@ -2041,6 +2077,12 @@ function parseSteamEntriesFromEvidence(
       : candidates;
     const pool = eventCands.length > 0 ? eventCands : candidates;
     const hdr = eventId ? headers.find(h => h.eventId === eventId) : undefined;
+    const headerMarketMatch = line.match(/\[MARKET\s+MOVEMENT:[^|\]]+\|\s*(spread|total|moneyline|ml|h2h)\b/i);
+    const headerMarketKind: 'moneyline' | 'spread' | 'total' | undefined = headerMarketMatch
+      ? (/^(?:ml|moneyline|h2h)$/i.test(headerMarketMatch[1])
+          ? 'moneyline'
+          : (headerMarketMatch[1].toLowerCase() as 'spread' | 'total'))
+      : undefined;
 
     for (const seg of line.split(/;\s+/)) {
       let matchedStructured = false;
@@ -2089,13 +2131,16 @@ function parseSteamEntriesFromEvidence(
       while ((m = totalRx.exec(seg)) !== null) {
         matchedStructured = true;
         const towardRole = m[1].toLowerCase() as 'over' | 'under';
+        const tail = m[2] || '';
+        const totalShiftPts = extractSpreadShiftPtsFromParen(tail, m[0], 400);
         entries.push({
           ...(eventId ? { eventId } : {}),
           marketKind: 'total',
           towardRole,
           towardTeam: towardRole === 'over' ? 'Over' : 'Under',
           againstRole: towardRole === 'over' ? 'under' : 'over',
-          againstTeam: towardRole === 'over' ? 'Under' : 'Over'
+          againstTeam: towardRole === 'over' ? 'Under' : 'Over',
+          ...(totalShiftPts !== undefined ? { totalShiftPts } : {})
         });
       }
 
@@ -2156,6 +2201,24 @@ function parseSteamEntriesFromEvidence(
             ...(impliedShiftPp !== undefined ? { impliedShiftPp } : {}),
             ...(spreadShiftPts !== undefined && marketKind === 'spread' ? { spreadShiftPts } : {})
           });
+        } else if (/\bSteam:\s*neutral\b/i.test(seg)) {
+          const hasNeutralZero =
+            /\(\s*0(?:\.0+)?\s*(?:pts?|points?)?\s*\)/i.test(seg) ||
+            /\bDelta:\s*0(?:\.0+)?\b/i.test(line) ||
+            /\bSteam:\s*neutral\s*(?:$|\||,|;|\()/i.test(seg);
+          if (hasNeutralZero) {
+            const inferredMarketKind: 'moneyline' | 'spread' | 'total' =
+              headerMarketKind ||
+              (/\b(?:total|o\/u|over|under)\b/i.test(line)
+                ? 'total'
+                : (/\b(?:ml|moneyline|h2h)\b/i.test(line) ? 'moneyline' : 'spread'));
+            entries.push({
+              ...(eventId ? { eventId } : {}),
+              marketKind: inferredMarketKind,
+              isNeutral: true,
+              genericNeutral: !headerMarketKind
+            });
+          }
         }
       }
     }
@@ -2473,6 +2536,7 @@ export function auditCriticPremiseContradictions(
     // 1. Check contra-steam misread
     const relevantSteam = steamEntries.filter(se => {
       if (eventId && se.eventId && se.eventId !== eventId) return false;
+      if (se.genericNeutral) return true;
       if (isTotal) return se.marketKind === 'total';
       if (se.marketKind === 'total') return false;
       if (/\bML\b/i.test(fullPickText) && steamEntries.some(x => x.eventId === se.eventId && x.marketKind === 'moneyline')) {
@@ -2563,6 +2627,58 @@ export function auditCriticPremiseContradictions(
             buildVetoTargetFromPick(pk, headers, rowMap, candidates, msg),
             clause
           );
+        }
+      }
+    }
+
+    // 1c/1d. Feature-flagged neutral-steam hallucination & taxed late-steam chase guards
+    if (isGroundSteamAndPriceEnabled()) {
+      const directionalSteamClauses = clauses.filter(
+        (clause) =>
+          STEAM_TOPIC_REGEX.test(clause) &&
+          !CONTRA_STEAM_CONTRARIAN_REGEX.test(clause) &&
+          !STEAM_NEGATED_OR_NEUTRAL_REGEX.test(clause) &&
+          (DIRECTIONAL_OR_SHARP_STEAM_CLAIM_REGEX.test(clause) || FAVORABLE_STEAM_CLAIM_REGEX.test(clause))
+      );
+
+      if (directionalSteamClauses.length > 0 && relevantSteam.length > 0) {
+        const hasDirectionalForPickMarket = relevantSteam.some((se) => !se.isNeutral);
+        const hasNeutralForPickMarket = relevantSteam.some((se) => se.isNeutral === true);
+
+        if (hasNeutralForPickMarket && !hasDirectionalForPickMarket) {
+          const offClause = directionalSteamClauses[0];
+          const msg = `neutral_steam_misread: Pick "${pickDisplay}" (${rowId || eventId || 'leg'}) claims directional/favorable steam ("${offClause}"), but get_market_movement reports Steam: neutral (0 pts).`;
+          addFinding(
+            'neutral_steam_misread',
+            msg,
+            buildVetoTargetFromPick(pk, headers, rowMap, candidates, msg),
+            offClause
+          );
+        }
+
+        if (rowEntry?.priceTier === 'taxed') {
+          const largeCompletedMove = relevantSteam.find((se) => {
+            if (se.isNeutral) return false;
+            const shiftPts =
+              se.marketKind === 'total'
+                ? se.totalShiftPts
+                : (se.marketKind === 'spread' ? se.spreadShiftPts : undefined);
+            return typeof shiftPts === 'number' && shiftPts >= 1.0;
+          });
+          if (largeCompletedMove) {
+            const shiftVal =
+              largeCompletedMove.marketKind === 'total'
+                ? largeCompletedMove.totalShiftPts!
+                : largeCompletedMove.spreadShiftPts!;
+            const offClause = directionalSteamClauses[0];
+            const msg = `taxed_late_steam_chase: Pick "${pickDisplay}" (${rowId || eventId || 'leg'}) is tagged price=taxed and claims favorable steam ("${offClause}") after an already-completed ${shiftVal.toFixed(1)} pt move.`;
+            addFinding(
+              'taxed_late_steam_chase',
+              msg,
+              buildVetoTargetFromPick(pk, headers, rowMap, candidates, msg),
+              offClause
+            );
+          }
         }
       }
     }
@@ -3637,7 +3753,7 @@ function normalizeGrammaticalSentence(raw: string): string {
 }
 
 const VETO_PREFIX_STRIP_REGEX =
-  /^(?:\[UNVERIFIED\]\s*)?(?:Veto(?:\s*\([^)]*\))?\s*[:\-—–]\s*)*(?:(?:Row\s+side\s+mismatch|row_side_mismatch|contra_steam_misread|sharp_contra_steam|symmetric_injury_misread|model_signal_misread|duplicate_leg|injury_misattribution)\s*[:\-—–]\s*)*/i;
+  /^(?:\[UNVERIFIED\]\s*)?(?:Veto(?:\s*\([^)]*\))?\s*[:\-—–]\s*)*(?:(?:Row\s+side\s+mismatch|row_side_mismatch|contra_steam_misread|neutral_steam_misread|taxed_late_steam_chase|all_taxed_parlay_blocked|sharp_contra_steam|symmetric_injury_misread|model_signal_misread|duplicate_leg|injury_misattribution)\s*[:\-—–]\s*)*/i;
 
 const COMPOUND_VETO_SPLIT_REGEX =
   /\s+\|\s+|\s+(?=Veto(?:\s*\([^)]*\))?\s*[:\-—–])/gi;
@@ -4117,4 +4233,218 @@ export function detectIntraSeatDuplicateLegs(
     feedback: `Veto (duplicate_leg): ${desc}.`
   };
 }
+
+export interface SteamAndPriceEnforcementResult<T = any> {
+  report: T;
+  applied: boolean;
+  outcome: 'unchanged' | 'downgraded_to_single' | 'pruned_partial' | 'failed_closed_pass';
+  audit: GroundingAuditResult;
+  droppedLegs: VetoedLegTarget[];
+}
+
+function extractNormalizedRowIdFromPick(pk: any): string | undefined {
+  if (!pk) return undefined;
+  if (typeof pk === 'string') {
+    const m = pk.match(/\b(R\d+)\b/i);
+    return m ? m[1].toUpperCase() : undefined;
+  }
+  if (typeof pk !== 'object') return undefined;
+  for (const raw of [pk.row, pk.rowId, pk.id]) {
+    if (typeof raw === 'string') {
+      const m = raw.trim().match(/\b(R\d+)\b/i);
+      if (m) return m[1].toUpperCase();
+    }
+  }
+  const sideText = [pk.side, pk.pick, pk.selection, pk.team]
+    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    .join(' ');
+  const m = sideText.match(/\b(R\d+)\b/i);
+  return m ? m[1].toUpperCase() : undefined;
+}
+
+/**
+ * Deterministic enforcer behind `SWARM_GROUND_STEAM_AND_PRICE === '1'`:
+ * - Drops any leg failing `neutral_steam_misread` / `taxed_late_steam_chase` / leg grounding.
+ * - Blocks stacking >= 2 `price=taxed` legs with zero `price=value`/`price=fair` legs:
+ *   downgrades to the single highest-confidence cleanly grounded leg (as a standard single wager,
+ *   never a "1-leg parlay"), or fails closed to `picks: []`, `wageringPass: true` when no leg
+ *   is cleanly grounded.
+ */
+export function enforceSteamAndPriceGuards<T extends Record<string, any>>(
+  report: T,
+  evidenceText: string,
+  slateText?: string,
+  options?: {
+    headers?: GameHeader[];
+    rowMap?: Map<string, RowOptionEntry>;
+    vetoTexts?: string[];
+    vetoedLegs?: VetoedLegTarget[];
+    vetoedClaims?: string[];
+    curatedDossier?: string | { sections?: Array<{ tool?: string; event_id?: string; summary?: string }> };
+    seatScorecards?: any[];
+  }
+): SteamAndPriceEnforcementResult<T> {
+  const fullAudit = auditClaimGrounding(report, evidenceText, slateText, options);
+  if (!isGroundSteamAndPriceEnabled() || !report || typeof report !== 'object' || !Array.isArray(report.picks) || report.picks.length === 0) {
+    return {
+      report,
+      applied: false,
+      outcome: 'unchanged',
+      audit: fullAudit,
+      droppedLegs: []
+    };
+  }
+
+  const headers = options?.headers && options.headers.length > 0
+    ? options.headers
+    : parseGameHeaders(slateText);
+  const rowMap = options?.rowMap ?? extractRowOptions([slateText], headers);
+
+  const originalPicks = [...report.picks];
+  const resolvedTiers = originalPicks.map((pk: any) => {
+    const rid = extractNormalizedRowIdFromPick(pk);
+    return rid ? rowMap.get(rid)?.priceTier : undefined;
+  });
+  const allTaxedParlay =
+    originalPicks.length >= 2 &&
+    resolvedTiers.every((tier): tier is RowPriceTier => tier === 'taxed');
+
+  const steamOrPriceFlags = new Set(['neutral_steam_misread', 'taxed_late_steam_chase', 'all_taxed_parlay_blocked']);
+  const hasSteamOrPriceFlag = fullAudit.flags.some(f => steamOrPriceFlags.has(f));
+
+  if (!allTaxedParlay && !hasSteamOrPriceFlag) {
+    return {
+      report,
+      applied: false,
+      outcome: 'unchanged',
+      audit: fullAudit,
+      droppedLegs: []
+    };
+  }
+
+  const successfulEvidence = extractSuccessfulEvidenceText(evidenceText);
+  const outInjuries = extractAuthoritativeInjuries(successfulEvidence, slateText)
+    .filter(inj => /^(?:OUT|IR|INJURED\s+RESERVE|SUSPENDED)$/i.test(inj.status));
+  const candidates = buildTeamDescriptors(headers, outInjuries, headers.length > 0 || Boolean(successfulEvidence));
+
+  const cleanPicks: Array<{ pick: any; idx: number }> = [];
+  const legReasonsByPick = new Map<any, string[]>();
+
+  originalPicks.forEach((pk, idx) => {
+    const singleAudit = auditClaimGrounding(
+      { picks: [pk] },
+      evidenceText,
+      slateText,
+      {
+        headers,
+        ...(options?.curatedDossier !== undefined ? { curatedDossier: options.curatedDossier } : {})
+      }
+    );
+    if (singleAudit.pass) {
+      cleanPicks.push({ pick: pk, idx });
+    } else {
+      legReasonsByPick.set(pk, singleAudit.violations);
+    }
+  });
+
+  const buildDropTarget = (pk: any, fallbackReason: string): VetoedLegTarget => {
+    const reasons = legReasonsByPick.get(pk);
+    const reasonText = (reasons && reasons.length > 0 ? reasons[0] : fallbackReason) || 'Removed by steam/price guard';
+    const built = buildVetoTargetFromPick(pk, headers, rowMap, candidates, reasonText);
+    const rid = extractNormalizedRowIdFromPick(pk);
+    const sideStr = typeof pk === 'string'
+      ? pk
+      : [pk?.side, pk?.pick, pk?.selection, pk?.team].filter((v): v is string => typeof v === 'string').join(' ').trim();
+    if (built) {
+      if (sideStr && !built.teamAliases.includes(sideStr.toLowerCase())) {
+        built.teamAliases = Array.from(new Set([...built.teamAliases, sideStr.toLowerCase()]));
+      }
+      return built;
+    }
+    return {
+      ...(rid ? { rowId: rid } : {}),
+      ...(sideStr ? { teamLabel: sideStr } : {}),
+      teamAliases: sideStr ? [sideStr.toLowerCase()] : [],
+      reason: reasonText.slice(0, 140)
+    };
+  };
+
+  if (cleanPicks.length === 0) {
+    const droppedLegs = originalPicks.map(pk => buildDropTarget(pk, 'Failed grounding verification.'));
+    const rep = report as Record<string, any>;
+    rep.picks = [];
+    rep.wageringPass = true;
+    rep.pass = true;
+    rep.criticApproved = false;
+    normalizePassIfAllLegsVetoed(rep, originalPicks.length, true, {
+      vetoTexts: [...(options?.vetoTexts || []), ...fullAudit.violations],
+      vetoedLegs: droppedLegs,
+      seatScorecards: options?.seatScorecards,
+      criticApproved: false
+    });
+    return {
+      report,
+      applied: true,
+      outcome: 'failed_closed_pass',
+      audit: fullAudit,
+      droppedLegs
+    };
+  }
+
+  let keptEntries: Array<{ pick: any; idx: number }>;
+  if (allTaxedParlay) {
+    const sorted = [...cleanPicks].sort((a, b) => {
+      const ca = typeof a.pick?.confidence === 'number' && Number.isFinite(a.pick.confidence) ? a.pick.confidence : -1;
+      const cb = typeof b.pick?.confidence === 'number' && Number.isFinite(b.pick.confidence) ? b.pick.confidence : -1;
+      if (cb !== ca) return cb - ca;
+      return a.idx - b.idx;
+    });
+    keptEntries = [sorted[0]];
+  } else {
+    keptEntries = cleanPicks;
+  }
+
+  const keptSet = new Set(keptEntries.map(e => e.idx));
+  const droppedLegs = originalPicks
+    .map((pk, idx) => (!keptSet.has(idx) ? buildDropTarget(pk, 'Blocked stacking multiple price=taxed legs.') : null))
+    .filter((t): t is VetoedLegTarget => Boolean(t));
+
+  const rep = report as Record<string, any>;
+  rep.picks = keptEntries.map(e => e.pick);
+  rep.wageringPass = false;
+  rep.pass = false;
+  if (rep.status === 'no_play') {
+    delete rep.status;
+  }
+
+  if (droppedLegs.length > 0) {
+    const scrubProse = (val: unknown): string => {
+      if (typeof val !== 'string' || !val.trim()) return typeof val === 'string' ? val : '';
+      let out = stripVetoedLegsFromParlayText(val, droppedLegs);
+      if (rep.picks.length === 1) {
+        out = out
+          .replace(/\b(?:\d+|two|three|four|five|six)\s*[-\s]+leg(?:\s+same[\s-]*game)?\s+parlay\b/gi, 'single-leg play')
+          .replace(/\b(?:\d+|two|three|four|five|six)\s+legs\b/gi, '1 leg');
+      }
+      return out.trim();
+    };
+    if (typeof rep.summary === 'string') {
+      const cleaned = scrubProse(rep.summary);
+      if (cleaned) rep.summary = cleaned;
+    }
+    if (typeof rep.analysis === 'string') {
+      const cleaned = scrubProse(rep.analysis);
+      if (cleaned) rep.analysis = cleaned;
+    }
+  }
+
+  return {
+    report,
+    applied: true,
+    outcome: rep.picks.length === 1 ? 'downgraded_to_single' : 'pruned_partial',
+    audit: fullAudit,
+    droppedLegs
+  };
+}
+
 

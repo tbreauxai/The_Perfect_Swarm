@@ -146,6 +146,7 @@ TOP-LEVEL "picks" RULE (CRITICAL):
 - PROPOSER ROW LOCK: Assemble final "picks" strictly from the unvetoed proposer rows (ALLOWED_PROPOSER_ROWS) proposed by your analysts (a1/a2). NEVER invent a new row (e.g. an unproposed R#) or flip to the opposite side row of a proposed game. If every proposed row is vetoed, emit "picks": [] with "wageringPass": true.
 - REAL "reasonSource" REQUIRED: Set "reasonSource" on every pick to a real tool field or tool name (e.g., "matchup_fundamentals", "market_movement", "injury_and_roster_delta") or slate row ID ("<row_id>") — NEVER output placeholder values like "n/a", "none", "unknown", or "".
 - NEVER put picks only in components/DataTable—top-level 'picks' MUST contain every recommended wager; leave 'picks': [] ONLY when intentionally passing with wageringPass: true.
+- NEVER emit MetricCard components with estimated/combined odds, payouts, EV, or win probabilities, and NEVER invent steam on a Steam: neutral (0 pts) leg.
 - Format every entry in "scorecards" as { "seat": "...", "verdict": "approve" | "veto" | "propose" | "pass", "notes": "..." }.
 
 SYNTHESIS QUALITY BAR — the "summary" field is the most important part of your output:
