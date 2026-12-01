@@ -1900,6 +1900,78 @@ function extractLineEventId(line: string): string | undefined {
   return m?.[1];
 }
 
+function splitMultiLegSeatContext(
+  seatContext: string,
+  candidates: TeamDescriptor[]
+): string[] {
+  const baseSentences = seatContext
+    .split(/(?<=[.!?])\s+|\n+|;\s+|\s*\|\s*/)
+    .map(c => c.trim())
+    .filter(Boolean);
+
+  const out: string[] = [];
+  for (const sent of baseSentences) {
+    const rowIds = Array.from(new Set((sent.match(/\bR\d+\b/gi) || []).map(r => r.toUpperCase())));
+    const teamMentions = findTeamMentionsInText(sent, candidates).sort((a, b) => a.start - b.start);
+    const distinctTeamKeys = new Set(teamMentions.map(m => m.team.key));
+    if (rowIds.length < 2 && distinctTeamKeys.size < 2) {
+      out.push(sent);
+      continue;
+    }
+
+    const delimRx = /,\s*(?:and|but|while|whereas)\s+|,\s+|\s+\b(?:while|whereas)\b\s+|:\s+|\s+\band\b\s+/gi;
+    const splitPoints = new Set<number>();
+    let currentTeamKey: string | null = null;
+    let lastSliceStart = 0;
+
+    let m: RegExpExecArray | null;
+    while ((m = delimRx.exec(sent)) !== null) {
+      const delimStart = m.index;
+      const delimEnd = m.index + m[0].length;
+      const prefix = sent.slice(lastSliceStart, delimStart);
+      const prefixMentions = findTeamMentionsInText(prefix, candidates).sort((a, b) => a.start - b.start);
+      if (prefixMentions.length > 0) {
+        currentTeamKey = prefixMentions[0].team.key;
+      }
+
+      const after = sent.slice(delimEnd);
+      const clauseHeadLen = Math.min(48, after.split(/[,;(\n|]/)[0].length);
+      const headWindow = after.slice(0, clauseHeadLen);
+      const startsWithRowId = /^(?:\*{0,2})R\d+\b/i.test(headWindow);
+      const headTeam = teamMentions.find(
+        (tm) => tm.start >= delimEnd && tm.start < delimEnd + clauseHeadLen
+      );
+      const introducesNewLeg =
+        startsWithRowId ||
+        Boolean(headTeam && headTeam.team.key !== currentTeamKey);
+
+      if (introducesNewLeg) {
+        splitPoints.add(delimStart);
+        lastSliceStart = delimEnd;
+        currentTeamKey = headTeam ? headTeam.team.key : null;
+      }
+    }
+
+    if (splitPoints.size === 0) {
+      out.push(sent);
+      continue;
+    }
+
+    let pos = 0;
+    delimRx.lastIndex = 0;
+    while ((m = delimRx.exec(sent)) !== null) {
+      if (splitPoints.has(m.index)) {
+        const part = sent.slice(pos, m.index).trim();
+        if (part) out.push(part);
+        pos = m.index + m[0].length;
+      }
+    }
+    const tail = sent.slice(pos).trim();
+    if (tail) out.push(tail);
+  }
+  return out;
+}
+
 function cleanSteamTeamLabel(raw: string): string {
   return raw
     .replace(/\s*\([^)]*\)/g, '')
@@ -2638,18 +2710,21 @@ export function auditCriticPremiseContradictions(
 
       let seatNeutralSteamClause: string | undefined;
       if (directionalSteamClauses.length === 0 && combinedSeatContext) {
-        const seatClauses = combinedSeatContext
-          .split(/(?<=[.!?])\s+|\n+|;\s+/)
-          .map(c => c.trim())
-          .filter(Boolean);
+        const seatClauses = splitMultiLegSeatContext(combinedSeatContext, candidates);
         seatNeutralSteamClause = seatClauses.find((sc) => {
           if (!isDirectionalSteamClause(sc)) return false;
-          if (rowId && new RegExp(`\\b${escapeRegex(rowId)}\\b`, 'i').test(sc)) return true;
-          if (eventId && sc.toLowerCase().includes(eventId.toLowerCase())) return true;
-          if (pickedDesc && findTeamMentionsInText(sc, pool).some(m => m.team.key === pickedDesc.key)) {
-            return true;
-          }
-          return false;
+          const scRowIds = Array.from(new Set((sc.match(/\bR\d+\b/gi) || []).map(r => r.toUpperCase())));
+          const scTeams = findTeamMentionsInText(sc, candidates);
+          const scHasExplicitTargets = scRowIds.length > 0 || scTeams.length > 0;
+          const legIsTargeted =
+            (rowId && scRowIds.includes(rowId)) ||
+            (eventId && sc.toLowerCase().includes(eventId.toLowerCase())) ||
+            (pickedDesc && scTeams.some(m => m.team.key === pickedDesc.key));
+          const isUnattributedBlanket =
+            !scHasExplicitTargets &&
+            !STEAM_NEGATED_OR_NEUTRAL_REGEX.test(combinedReasons) &&
+            BLANKET_MULTI_LEG_SUBJECT_REGEX.test(sc);
+          return Boolean(legIsTargeted || isUnattributedBlanket);
         });
       }
 
@@ -2777,10 +2852,7 @@ export function auditCriticPremiseContradictions(
         // S1: Also inspect seat-level analysis/summary for blanket multi-leg health/pillar claims
         // or targeted health claims mentioning THIS specific pick, without bleeding across other legs.
         if (!flaggedInjuryMisreadForLeg && combinedSeatContext) {
-          const seatClauses = combinedSeatContext
-            .split(/(?<=[.!?])\s+|\n+|;\s+|\s*\|\s*|(?<=\))\s*(?:,\s*(?:and|but|while|whereas)\s*|,\s+|\s+\b(?:and|but|while|whereas)\b\s+)|,\s+(?:and|but|while|whereas)\s+|\s+\b(?:while|whereas)\b\s+|,\s+(?=R\d+\b)/i)
-            .map(c => c.trim())
-            .filter(Boolean);
+          const seatClauses = splitMultiLegSeatContext(combinedSeatContext, candidates);
 
           const extractClauseRowIds = (clause: string): string[] => {
             const matches = clause.match(/\bR\d+\b/gi) || [];
