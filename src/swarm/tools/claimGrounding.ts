@@ -1861,13 +1861,13 @@ const CONTRA_STEAM_CONTRARIAN_REGEX =
   /\b(?:despite|fading|fade|contrarian|counter-?steam|negative\s+steam|opposing\s+steam|(?:moves?|moving|moved|steamed|going|betting|is)\s+against|against\s+(?:the\s+)?(?:market\s+)?(?:steam|line\s+move(?:ment)?|sharp\s+(?:money|action|steam))|(?:no|without|not\s+(?:backed|supported)\s+by|disqualif\w*\s+(?:for\s+)?)\s+(?:favorable\s+)?(?:market\s+)?steam)\b/i;
 
 const FAVORABLE_STEAM_CLAIM_REGEX =
-  /\b(?:favorable\s+(?:market\s+)?steam|(?:market\s+|sharp\s+)?steam\s+(?:is\s+|has\s+been\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|on|for|behind|toward|towards)\b|(?:sharp|market)\s+(?:money|action|movement|line\s+move(?:ment)?)\s+(?:is\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|toward|towards|on)\b|backing\s+(?:heavy\s+)?(?:market\s+)?steam|following\s+(?:the\s+)?steam|aligned\s+with\s+(?:the\s+)?(?:market\s+)?steam|steam\s+(?:confirmation|support|play)|line\s+move(?:ment)?\s+(?:favors?|supports?|backs?|moves?\s+toward))\b/i;
+  /\b(?:favorable\s+(?:market\s+)?steam|(?:market\s+|sharp\s+)?steam\s+(?:is\s+|has\s+been\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|indicates?|indicating|indicated|confirms?|confirming|points?\s+to|pointing\s+to|on|for|behind|toward|towards)\b|(?:sharp|market)\s+(?:money|action|movement|line\s+move(?:ment)?)\s+(?:is\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|indicates?|indicating|indicated|toward|towards|on)\b|backing\s+(?:heavy\s+)?(?:market\s+)?steam|following\s+(?:the\s+)?steam|aligned\s+with\s+(?:the\s+)?(?:market\s+)?steam|steam\s+(?:confirmation|support|play)|line\s+move(?:ment)?\s+(?:favors?|supports?|backs?|indicates?|moves?\s+toward))\b/i;
 
 const STEAM_NEGATED_OR_NEUTRAL_REGEX =
-  /\b(?:neutral\s+(?:market\s+)?(?:steam|line\s+move(?:ment)?)|steam\s*(?::|is|was|remains)?\s*neutral|no\s+(?:favorable|directional|sharp|market)?\s*(?:steam|line\s+move(?:ment)?)|without\s+(?:favorable|directional|sharp|market)?\s*(?:steam|line\s+move(?:ment)?)|not\s+(?:backed|supported)\s+by\s+(?:favorable|directional|sharp|market)?\s*steam|lack(?:s|ing)?\s+(?:favorable|directional|sharp)?\s*steam|zero\s+steam|flat\s+steam)\b/i;
+  /\b(?:neutral\s+(?:market\s+)?(?:steam|line\s+move(?:ment)?)|steam\s*(?::|is|was|remains|indicates?|shows?|suggests?)?\s*neutral|steam\s+(?:indicates?|shows?|suggests?)\s+no\b|no\s+(?:favorable|directional|sharp|market)?\s*(?:steam|line\s+move(?:ment)?)|without\s+(?:favorable|directional|sharp|market)?\s*(?:steam|line\s+move(?:ment)?)|not\s+(?:backed|supported)\s+by\s+(?:favorable|directional|sharp|market)?\s*steam|lack(?:s|ing)?\s+(?:favorable|directional|sharp)?\s*steam|zero\s+steam|flat\s+steam)\b/i;
 
 const DIRECTIONAL_OR_SHARP_STEAM_CLAIM_REGEX =
-  /\b(?:(?:favorable|directional|positive|sharp|heavy|strong|clear|confirmed)\s+(?:market\s+)?(?:steam|line\s+move(?:ment)?|money|action)|(?:market\s+|sharp\s+|directional\s+)?steam\s+(?:is\s+|has\s+been\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|on|for|behind|toward|towards)\b|(?:sharp|market)\s+(?:money|action|movement|line\s+move(?:ment)?)\s+(?:is\s+|has\s+been\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|toward|towards|on)\b|backed\s+by\s+(?:favorable|directional|sharp|market)?\s*(?:steam|sharp\s+money|line\s+move(?:ment)?)|following\s+(?:the\s+)?(?:sharp\s+|directional\s+)?steam|aligned\s+with\s+(?:the\s+)?(?:market\s+)?steam|steam\s+(?:confirmation|support|play|signal|move(?:ment)?|edge)|line\s+move(?:ment)?\s+(?:favors?|supports?|backs?|moves?\s+toward)|steamed\s+(?:down|up|toward|towards|from|on))\b/i;
+  /\b(?:(?:favorable|directional|positive|sharp|heavy|strong|clear|confirmed)\s+(?:market\s+)?(?:steam|line\s+move(?:ment)?|money|action)|(?:market\s+|sharp\s+|directional\s+)?steam\s+(?:is\s+|has\s+been\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|indicates?|indicating|indicated|confirms?|confirming|points?\s+to|pointing\s+to|on|for|behind|toward|towards)\b|(?:sharp|market)\s+(?:money|action|movement|line\s+move(?:ment)?)\s+(?:is\s+|has\s+been\s+)?(?:moves?|moving|moved|backs?|backing|supports?|supporting|favors?|favoring|indicates?|indicating|indicated|toward|towards|on)\b|backed\s+by\s+(?:favorable|directional|sharp|market)?\s*(?:steam|sharp\s+money|line\s+move(?:ment)?)|following\s+(?:the\s+)?(?:sharp\s+|directional\s+)?steam|aligned\s+with\s+(?:the\s+)?(?:market\s+)?steam|steam\s+(?:confirmation|support|play|signal|move(?:ment)?|edge)|line\s+move(?:ment)?\s+(?:favors?|supports?|backs?|indicates?|moves?\s+toward)|steamed\s+(?:down|up|toward|towards|from|on))\b/i;
 
 const HEALTH_ADVANTAGE_CLAIM_REGEX =
   /\b(?:health\s+(?:advantage|edge)|injury\s+(?:advantage|edge)|(?:health|injury)\s+balance\s+(?:favors?|supports?|backs?)|asymmetric\s+(?:roster\s+)?(?:health|injur(?:y|ies))|clean(?:\s*\/\s*asymmetric)?\s+(?:roster\s+)?health|opponent\s+injury\s+(?:edge|advantage|asymmetry)|pillar\s*3(?:\s*\([^)]*health[^)]*\))?|healthier\s+(?:side|team|roster|squad)|cleaner\s+injury\s+report|relatively\s+healthy|availability\s+(?:advantage|edge)|roster\s+(?:health\s+)?(?:advantage|edge)|fewer\s+injuries)\b/i;
@@ -1892,11 +1892,11 @@ const DEPLETION_MENTION_REGEX =
 
 function extractLineEventId(line: string): string | undefined {
   const m =
-    line.match(/^EVENT\s+([a-z0-9-]+)/i) ||
-    line.match(/===\s*GAME DOSSIER:\s*([a-z0-9-]+)/i) ||
-    line.match(/\[(?:MARKET\s+MOVEMENT|INJURY[^:\]]*|MATCHUP[^:\]]*):\s*([a-z0-9-]+)/i) ||
-    line.match(/\bevent_id\s*=\s*([a-z0-9-]+)/i) ||
-    line.match(/\b((?:nba|nhl|nfl|mlb|ncaab|ncaaf|wnba|epl|mls)-[a-z0-9-]+)\b/i);
+    line.match(/^EVENT\s+([a-z0-9_-]+)/i) ||
+    line.match(/===\s*GAME DOSSIER:\s*([a-z0-9_-]+)/i) ||
+    line.match(/\[(?:MARKET\s+MOVEMENT|INJURY[^:\]]*|MATCHUP[^:\]]*):\s*([a-z0-9_-]+)/i) ||
+    line.match(/\bevent_id\s*=\s*([a-z0-9_-]+)/i) ||
+    line.match(/\b((?:nba|nhl|nfl|mlb|ncaab|ncaaf|wnba|epl|mls)-[a-z0-9_-]+)\b/i);
   return m?.[1];
 }
 
@@ -2628,20 +2628,37 @@ export function auditCriticPremiseContradictions(
 
     // 1c/1d. Neutral-steam hallucination & taxed late-steam chase guards
     {
-      const directionalSteamClauses = clauses.filter(
-        (clause) =>
-          STEAM_TOPIC_REGEX.test(clause) &&
-          !CONTRA_STEAM_CONTRARIAN_REGEX.test(clause) &&
-          !STEAM_NEGATED_OR_NEUTRAL_REGEX.test(clause) &&
-          (DIRECTIONAL_OR_SHARP_STEAM_CLAIM_REGEX.test(clause) || FAVORABLE_STEAM_CLAIM_REGEX.test(clause))
-      );
+      const isDirectionalSteamClause = (clause: string): boolean =>
+        STEAM_TOPIC_REGEX.test(clause) &&
+        !CONTRA_STEAM_CONTRARIAN_REGEX.test(clause) &&
+        !STEAM_NEGATED_OR_NEUTRAL_REGEX.test(clause) &&
+        (DIRECTIONAL_OR_SHARP_STEAM_CLAIM_REGEX.test(clause) || FAVORABLE_STEAM_CLAIM_REGEX.test(clause));
 
-      if (directionalSteamClauses.length > 0 && relevantSteam.length > 0) {
+      const directionalSteamClauses = clauses.filter(isDirectionalSteamClause);
+
+      let seatNeutralSteamClause: string | undefined;
+      if (directionalSteamClauses.length === 0 && combinedSeatContext) {
+        const seatClauses = combinedSeatContext
+          .split(/(?<=[.!?])\s+|\n+|;\s+/)
+          .map(c => c.trim())
+          .filter(Boolean);
+        seatNeutralSteamClause = seatClauses.find((sc) => {
+          if (!isDirectionalSteamClause(sc)) return false;
+          if (rowId && new RegExp(`\\b${escapeRegex(rowId)}\\b`, 'i').test(sc)) return true;
+          if (eventId && sc.toLowerCase().includes(eventId.toLowerCase())) return true;
+          if (pickedDesc && findTeamMentionsInText(sc, pool).some(m => m.team.key === pickedDesc.key)) {
+            return true;
+          }
+          return false;
+        });
+      }
+
+      if ((directionalSteamClauses.length > 0 || seatNeutralSteamClause) && relevantSteam.length > 0) {
         const hasDirectionalForPickMarket = relevantSteam.some((se) => !se.isNeutral);
         const hasNeutralForPickMarket = relevantSteam.some((se) => se.isNeutral === true);
 
         if (hasNeutralForPickMarket && !hasDirectionalForPickMarket) {
-          const offClause = directionalSteamClauses[0];
+          const offClause = directionalSteamClauses[0] || seatNeutralSteamClause!;
           const msg = `neutral_steam_misread: Pick "${pickDisplay}" (${rowId || eventId || 'leg'}) claims directional/favorable steam ("${offClause}"), but get_market_movement reports Steam: neutral (0 pts).`;
           addFinding(
             'neutral_steam_misread',
@@ -2651,7 +2668,7 @@ export function auditCriticPremiseContradictions(
           );
         }
 
-        if (rowEntry?.priceTier === 'taxed') {
+        if (directionalSteamClauses.length > 0 && rowEntry?.priceTier === 'taxed') {
           const largeCompletedMove = relevantSteam.find((se) => {
             if (se.isNeutral) return false;
             const shiftPts =
@@ -4327,7 +4344,11 @@ export function enforceSteamAndPriceGuards<T extends Record<string, any>>(
 
   originalPicks.forEach((pk, idx) => {
     const singleAudit = auditClaimGrounding(
-      { picks: [pk] },
+      {
+        picks: [pk],
+        ...(typeof report.analysis === 'string' ? { analysis: report.analysis } : {}),
+        ...(typeof report.summary === 'string' ? { summary: report.summary } : {})
+      },
       evidenceText,
       slateText,
       {
