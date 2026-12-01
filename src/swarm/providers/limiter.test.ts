@@ -216,4 +216,27 @@ describe("ProviderLimiter (PS2)", () => {
     }
     expect(limiter.isAvailable("custom-mock")).toBe(true);
   });
+
+  it("marks [COOLDOWN_SKIP] / [BILLING_COOLDOWN_SKIP] unavailable immediately and reports contention on saturated slots", async () => {
+    const clock = makeClock(Date.UTC(2026, 9, 16, 12, 0, 0));
+    const limiter = new ProviderLimiter(undefined, clock.now, clock.sleep);
+
+    limiter.recordFailure("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "HTTP 403 Forbidden");
+    expect(limiter.isAvailable("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")).toBe(false);
+    expect(limiter.isContended("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")).toBe(true);
+    expect(limiter.getSkipReason("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")).toContain("[BILLING_COOLDOWN_SKIP]");
+
+    await expect(
+      limiter.run(
+        { provider: "cloudflare", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", estTokens: 10 },
+        async () => "never",
+      ),
+    ).rejects.toBeInstanceOf(LimiterSkipError);
+
+    limiter.openModelCooldown("groq", "qwen/qwen3.8-27b", 60_000, "[COOLDOWN_SKIP] timeout");
+    expect(limiter.isAvailable("groq", "qwen/qwen3.8-27b")).toBe(false);
+    expect(limiter.isContended("groq", "qwen/qwen3.8-27b")).toBe(true);
+    expect(limiter.isAvailable("groq", "openai/gpt-oss-20b")).toBe(true);
+    expect(limiter.isContended("groq", "openai/gpt-oss-20b")).toBe(false);
+  });
 });

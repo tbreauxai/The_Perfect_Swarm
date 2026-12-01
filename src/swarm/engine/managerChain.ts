@@ -6,7 +6,7 @@ import type {
   SwarmEngineSettings,
 } from "../types.ts";
 import { resolveProvider } from "./utils.ts";
-import { globalProviderLimiter } from "../providers/limiter.ts";
+import { globalProviderLimiter, PROVIDER_LIMITS } from "../providers/limiter.ts";
 import { DEFAULT_PROVIDER_MODELS } from "../agent.ts";
 
 /**
@@ -23,6 +23,46 @@ export const MANAGER_CHAIN: ReadonlyArray<{
   { provider: "nvidia" as Provider, model: "nvidia/nemotron-3.5-lightning-30b-a3b" },
   { provider: "gemini" as Provider, model: "gemini-3.5-flash-lite" },
 ];
+
+/**
+ * Spreads fallback candidates so single-slot / contended providers (e.g. groq concurrency=1 / 8k TPM)
+ * are not stacked consecutively or placed ahead of uncontended providers when alternatives exist.
+ */
+function spreadContendedFallbacks(list: ProviderCredential[]): ProviderCredential[] {
+  if (list.length <= 1) return list;
+  const remaining = [...list];
+  const out: ProviderCredential[] = [];
+  const isSingleSlotProvider = (p: string): boolean => {
+    const cfg = PROVIDER_LIMITS[p];
+    return !!cfg && cfg.concurrency <= 1 && cfg.tokensPerMinute !== undefined;
+  };
+  let prevProvider: string | null = null;
+  while (remaining.length > 0) {
+    const prevWasSingleSlot = prevProvider !== null && isSingleSlotProvider(prevProvider);
+    // 1. Prefer uncontended candidate that avoids repeating a single-slot provider
+    let idx = remaining.findIndex(
+      (c) =>
+        (!prevWasSingleSlot || c.provider !== prevProvider) &&
+        !globalProviderLimiter.isContended(c.provider, c.modelName),
+    );
+    // 2. Else prefer any candidate that avoids repeating a single-slot provider
+    if (idx === -1 && prevWasSingleSlot) {
+      idx = remaining.findIndex((c) => c.provider !== prevProvider);
+    }
+    // 3. Else prefer any uncontended candidate
+    if (idx === -1) {
+      idx = remaining.findIndex(
+        (c) => !globalProviderLimiter.isContended(c.provider, c.modelName),
+      );
+    }
+    // 4. Fallback to first remaining
+    if (idx === -1) idx = 0;
+    const [picked] = remaining.splice(idx, 1);
+    out.push(picked);
+    prevProvider = picked.provider;
+  }
+  return out;
+}
 
 /**
  * MANAGER_CHAIN entries that have a server (Render env) key and a closed circuit/live model.
@@ -56,7 +96,7 @@ export function buildManagerChain(
       aiClient: client,
     });
   }
-  return out;
+  return spreadContendedFallbacks(out);
 }
 
 /**
@@ -96,7 +136,7 @@ export function buildAnalystPool(
   return pool;
 }
 
-/** Concatenate fallback lists, keeping the first occurrence of each provider+model. */
+/** Concatenate fallback lists, keeping the first available occurrence of each provider+model and spreading contended slots. */
 export function mergeFallbacks(
   ...lists: ProviderCredential[][]
 ): ProviderCredential[] {
@@ -104,11 +144,12 @@ export function mergeFallbacks(
   const out: ProviderCredential[] = [];
   for (const list of lists) {
     for (const f of list) {
+      if (!globalProviderLimiter.isAvailable(f.provider, f.modelName)) continue;
       const k = `${f.provider}::${f.modelName || ""}`;
       if (seen.has(k)) continue;
       seen.add(k);
       out.push(f);
     }
   }
-  return out;
+  return spreadContendedFallbacks(out);
 }

@@ -43,20 +43,20 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     );
   });
 
-  it("keeps MANAGER_CHAIN order and only uses entries with a server key", () => {
+  it("spreads single-slot groq entries across available providers and only uses entries with a server key", () => {
     expect(ids(buildManagerChain())).toEqual([
       "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "groq:qwen/qwen3.8-27b",
-      "groq:openai/gpt-oss-20b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
+      "groq:openai/gpt-oss-20b",
       "gemini:gemini-3.5-flash-lite",
     ]);
     vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
     expect(buildManagerChain().map((c) => c.provider)).toEqual([
       "groq",
-      "groq",
       "nvidia",
+      "groq",
     ]);
   });
 
@@ -69,8 +69,8 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     expect(ids(buildManagerChain())).toEqual([
       "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "groq:qwen/qwen3.8-27b",
-      "groq:openai/gpt-oss-20b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
+      "groq:openai/gpt-oss-20b",
     ]);
     globalProviderLimiter.recordFailure(
       "groq",
@@ -200,5 +200,63 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     expect(
       merged.map((m) => `${m.provider}:${m.modelName}:${m.apiKey}`),
     ).toEqual(["gemini:a:k", "groq:b:k3"]);
+  });
+
+  it("preserves user-configured primary seat models unchanged in resolveSwarmAgents()", () => {
+    const resolved = resolveSwarmAgents(
+      {
+        agents: [
+          { id: "a1", role: "Quant Proposer", provider: "gemini", model: "gemini-4-hydrogen" },
+          { id: "a2", role: "Market Analyst", provider: "nvidia", model: "nvidia/nemotron-3.5-super-vl-120b-a12b" },
+          { id: "critic", role: "Verification Critic", provider: "cloudflare", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
+          { id: "manager", role: "Manager Node", provider: "groq", model: "openai/gpt-oss-120b" },
+        ],
+      } as any,
+      undefined,
+    );
+    expect(resolved.analysts.find((a) => a.id === "a1")?.provider).toBe("gemini");
+    expect(resolved.analysts.find((a) => a.id === "a1")?.modelName).toBe("gemini-4-hydrogen");
+    expect(resolved.analysts.find((a) => a.id === "a2")?.provider).toBe("nvidia");
+    expect(resolved.analysts.find((a) => a.id === "a2")?.modelName).toBe("nvidia/nemotron-3.5-super-vl-120b-a12b");
+    expect(resolved.dedicatedCriticAgent?.provider).toBe("cloudflare");
+    expect(resolved.dedicatedCriticAgent?.modelName).toBe("@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+    expect(resolved.managerAgent.provider).toBe("groq");
+    expect(resolved.managerAgent.modelName).toBe("openai/gpt-oss-120b");
+  });
+
+  it("skips cooled-down and billing-blocked candidates in mergeFallbacks and buildManagerChain without stacking consecutive groq hops", () => {
+    globalProviderLimiter.recordFailure(
+      "cloudflare",
+      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "Cloudflare API Error (403): Forbidden",
+    );
+    globalProviderLimiter.openModelCooldown(
+      "groq",
+      "qwen/qwen3.8-27b",
+      60_000,
+      "[COOLDOWN_SKIP] timeout",
+    );
+
+    const chain = buildManagerChain();
+    expect(ids(chain)).toEqual([
+      "groq:openai/gpt-oss-20b",
+      "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
+      "gemini:gemini-3.5-flash-lite",
+    ]);
+
+    const merged = mergeFallbacks(
+      [
+        { provider: "cloudflare", modelName: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", apiKey: "k1" } as any,
+        { provider: "groq", modelName: "qwen/qwen3.8-27b", apiKey: "k2" } as any,
+        { provider: "groq", modelName: "openai/gpt-oss-20b", apiKey: "k3" } as any,
+        { provider: "groq", modelName: "llama-3.3-70b-versatile", apiKey: "k4" } as any,
+        { provider: "nvidia", modelName: "nvidia/nemotron-3.5-lightning-30b-a3b", apiKey: "k5" } as any,
+      ],
+    );
+    expect(ids(merged)).toEqual([
+      "groq:openai/gpt-oss-20b",
+      "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
+      "groq:llama-3.3-70b-versatile",
+    ]);
   });
 });

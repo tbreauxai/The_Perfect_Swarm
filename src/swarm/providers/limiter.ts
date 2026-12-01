@@ -412,6 +412,17 @@ export class ProviderLimiter {
     return this.getSkipReason(provider, model) === null;
   }
 
+  /** True when the provider/model is unavailable, its concurrency slot is full, or its TPM budget requires waiting. */
+  isContended(provider: string, model?: string, estTokens: number = 0): boolean {
+    if (!this.isAvailable(provider, model)) return true;
+    if (!this.isManaged(provider)) return false;
+    const s = this.state(provider);
+    const cfg = this.limits[provider];
+    if (s.active >= cfg.concurrency) return true;
+    if (estTokens > 0 && this.budgetWaitMs(provider, estTokens, model) > 0) return true;
+    return false;
+  }
+
   recordSuccess(provider: string, model?: string): void {
     if (model) {
       const key = `${provider}::${model}`;
