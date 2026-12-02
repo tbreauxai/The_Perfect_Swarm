@@ -1,30 +1,20 @@
 #!/usr/bin/env node
 /**
- * Startup smoke test: boots the server with the REAL Render start command (the Dockerfile CMD,
- * `node --experimental-strip-types server.ts`, read from the Dockerfile), waits for GET /api/health
- * to return 200 {status:"ok"}, then stops it. Exits 0 on success, 1 on failure (and prints the server log).
- * Catches what unit tests can't: syntax Node's strip-only mode rejects (parameter properties, enums,
- * namespaces, ...) and broken runtime imports anywhere in the server.ts import graph.
+ * Startup smoke test: boots the server with the REAL Render start command (`node dist/server.mjs`),
+ * waits for GET /api/health to return 200 {status:"ok"}, then stops it. Exits 0 on success, 1 on failure
+ * (and prints the server log).
  * Env is stubbed: no provider keys (no outbound calls), NODE_ENV=production, a smoke app token.
- * Run `npm run build` first (production mode serves ./dist).
+ * Run `npm run build:client && npm run build:server` first (production mode serves ./dist).
  */
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
 
 const PORT = Number(process.env.SMOKE_PORT || 3999);
 const TIMEOUT_MS = Number(process.env.SMOKE_TIMEOUT_MS || 30000);
 
-const cmdLine = readFileSync("Dockerfile", "utf8")
-  .split("\n")
-  .filter((l) => /^CMD\s+\[/.test(l))
-  .pop();
-if (!cmdLine) {
-  console.error("[smoke] no exec-form CMD [...] line in Dockerfile");
-  process.exit(1);
-}
-const [bin, ...args] = JSON.parse(cmdLine.replace(/^CMD\s+/, ""));
+const bin = "node";
+const args = ["dist/server.mjs"];
 console.log(
-  `[smoke] start command (Dockerfile CMD): ${[bin, ...args].join(" ")}  PORT=${PORT}`,
+  `[smoke] start command (Render built): ${[bin, ...args].join(" ")}  PORT=${PORT}`,
 );
 
 const env = {

@@ -2,9 +2,9 @@ services:
   - type: web
     name: the-perfect-swarm
     env: node
-    plan: standard
-    buildCommand: npm install && npm run build
-    startCommand: npm run start
+    plan: free
+    buildCommand: npm ci && npm run build:client && npm run build:server
+    startCommand: npm run start:built
     envVars:
       - key: NODE_ENV
         value: production
