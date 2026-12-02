@@ -9,7 +9,7 @@ describe('W1-SW-VERDICT: SWARM_VERDICT_V1 contract envelope', () => {
   });
 
   it('when SWARM_VERDICT_V1 is unset, verdict_v1 and X-Swarm-Contract are absent', () => {
-    const out = reconcileFinalVerdictAndPicks(
+    const out: Record<string, any> = reconcileFinalVerdictAndPicks(
       {
         picks: [{ row: 'R1', eventId: 'nba-1', side: 'Home -3.5', market: 'spread', line: -3.5 }],
         criticApproved: true,
@@ -32,7 +32,7 @@ describe('W1-SW-VERDICT: SWARM_VERDICT_V1 contract envelope', () => {
   it.each(['shadow', '1'])('when SWARM_VERDICT_V1=%s, attaches verdict_v1 and emits X-Swarm-Contract', (flagVal) => {
     vi.stubEnv('SWARM_VERDICT_V1', flagVal);
 
-    const out = reconcileFinalVerdictAndPicks(
+    const out: Record<string, any> = reconcileFinalVerdictAndPicks(
       {
         picks: [{ row: 'R2', event_id: 'nhl-2', side: 'Away ML', market: 'ml', line: null }],
         criticApproved: true,
