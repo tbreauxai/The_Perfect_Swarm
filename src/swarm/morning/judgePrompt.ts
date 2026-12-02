@@ -578,6 +578,19 @@ export function computeModelSnapshot(
  * Judgment v2 parse (rule a) + validate (rules b, c). Replaces parseAndValidateJudgeOutput + crossCheckJudgeOutput
  * when JUDGMENT_SCHEMA_V2 is on. A rejection logs one warning and returns { ok: false }; nothing is retried in-run.
  */
+const ENGINE_META_KEYS = new Set([
+  'diagnostics',
+  'criticApproved',
+  'tools_called',
+  'hop1Plan',
+  'curatedDossier',
+  'seat_visibility',
+  'wageringPass',
+  'verified',
+  'verification',
+  '_repaired'
+]);
+
 export function parseAndValidateJudgeOutputV2(
   raw: unknown,
   game: SlateGame,
@@ -585,7 +598,11 @@ export function parseAndValidateJudgeOutputV2(
 ): JudgmentV2Result {
   const market = { spread: game.oddsSnapshot?.spread ?? null, total: game.oddsSnapshot?.overUnder ?? null };
   // side (ATS cover vs the home spread) and totalLean are derived from the numbers; a label mismatch is logged, not rejected.
-  const r = parseDeriveAndValidateJudgmentV2(raw, { eventId: game.eventId, sport: game.sport }, market, opts);
+  // The engine adds run metadata to finalAnalysis (diagnostics, criticApproved, ...); the strict judgment schema must see only the judge's keys.
+  const clean = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter(([k]) => !ENGINE_META_KEYS.has(k)))
+    : raw;
+  const r = parseDeriveAndValidateJudgmentV2(clean, { eventId: game.eventId, sport: game.sport }, market, opts);
   if (r.ok === false) {
     const f = r as { reason: string; detail: string };
     console.warn(`[MorningJudge] Rejected v2 judgment for ${game.awayTeam} @ ${game.homeTeam}: ${f.reason}: ${f.detail}`);
