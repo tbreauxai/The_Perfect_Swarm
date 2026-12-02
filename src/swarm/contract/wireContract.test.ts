@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { describe, it, expect } from 'vitest';
 import {
+  CONTRACT_VERSION,
   WIRE_CONTRACT_V1_DESCRIPTOR,
   WIRE_CONTRACT_DRIFT,
   MAX_RETRIEVAL_GROUPS,
@@ -45,6 +46,7 @@ describe('S1: wireContract v1 & drift pin', () => {
     expect(MAX_ENVELOPE_METADATA_BYTES).toBe(4096);
     expect(SLIM_PAYLOAD_VERSION).toBe('slim-v1');
     expect(SEED_MANIFEST_VERSION).toBe('v2-seed');
+    expect(CONTRACT_VERSION).toBe(1);
     expect(SCORECARD_ROW_ID.test('R1')).toBe(true);
     expect(WIRE_CONTRACT_DRIFT).toEqual({
       hardCap: 4096,

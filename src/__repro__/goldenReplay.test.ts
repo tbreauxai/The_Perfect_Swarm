@@ -133,9 +133,38 @@ describe('S0b: Golden-run replay harness with stubbed SimulatedAdapter', () => {
     expect(result.finalAnalysis.picks).toHaveLength(fixture.expected.picksCount);
     expect(result.finalAnalysis.picks.map((p: any) => p.row)).toEqual(fixture.expected.rows);
     expect(result.finalAnalysis.verification?.attempts).toBe(fixture.expected.attempts);
+    expect(result.finalAnalysis.verdict_v1).toBeUndefined();
     expect(criticPrompts.length).toBeGreaterThanOrEqual(1);
     for (const evId of fixture.slimRequest.eventIds) {
       expect(criticPrompts.some(p => p.includes(evId))).toBe(true);
+    }
+  });
+
+  it('attaches verdict_v1 on wf-golden-parlay-001 when SWARM_VERDICT_V1=1', async () => {
+    const prev = process.env.SWARM_VERDICT_V1;
+    process.env.SWARM_VERDICT_V1 = '1';
+    try {
+      const fixturePath = path.resolve(
+        process.cwd(),
+        'src/__repro__/golden/wf-golden-parlay-001/fixture.json'
+      );
+      const { fixture, result } = await runGoldenReplay(fixturePath);
+      expect(result.finalAnalysis.verdict_v1).toEqual({
+        picks: result.finalAnalysis.picks.map((p: any) => ({
+          row: p.row ?? null,
+          eventId: p.eventId ?? p.event_id ?? null,
+          side: p.side ?? null,
+          market: p.market ?? null,
+          line: p.line ?? p.spread ?? p.total ?? null
+        })),
+        vetoedLegs: [],
+        criticApproved: fixture.expected.criticApproved,
+        wageringPass: false,
+        contractVersion: 1
+      });
+    } finally {
+      if (prev === undefined) delete process.env.SWARM_VERDICT_V1;
+      else process.env.SWARM_VERDICT_V1 = prev;
     }
   });
 });

@@ -6,6 +6,12 @@ import {
 } from './marketRowBinding.ts';
 import { ESPN_TEAMS, matchTeamByLabel } from './injuryAttribution.ts';
 import { normalizePassIfAllLegsVetoed, type VetoedLegTarget } from './claimGrounding.ts';
+import {
+  CONTRACT_VERSION,
+  type VerdictV1,
+  type VerdictV1Pick,
+  type VerdictV1VetoedLeg
+} from '../contract/wireContract.ts';
 
 export const CRITIC_AUDIT_RULE = `CRITIC AUDIT:
 - If Quant proposes picks, the Critic must audit those picks.
@@ -851,12 +857,79 @@ export function assertScorecardVerdictConsistency<T extends Record<string, any>>
   return finalAnalysis;
 }
 
+export function isSwarmVerdictV1Enabled(env?: Record<string, string | undefined>): boolean {
+  const raw = String((env ?? (typeof process !== 'undefined' ? process.env : undefined))?.SWARM_VERDICT_V1 ?? '')
+    .trim()
+    .toLowerCase();
+  return raw === '1' || raw === 'shadow';
+}
+
+function buildVerdictV1FromReconciled(
+  rep: Record<string, any>,
+  options?: ReconcileFinalVerdictOptions
+): VerdictV1 {
+  const rawPicks = Array.isArray(rep.picks) ? rep.picks : [];
+  const picks: VerdictV1Pick[] = rawPicks.map((pk: any) => {
+    const rawRow = pk?.row ?? pk?.rowId ?? pk?.id ?? null;
+    const row = typeof rawRow === 'string' && rawRow.trim() ? rawRow.trim().toUpperCase() : null;
+    const rawEv = pk?.eventId ?? pk?.event_id ?? null;
+    const eventId = typeof rawEv === 'string' && rawEv.trim() ? rawEv.trim() : null;
+    const rawSide = pk?.side ?? pk?.pick ?? pk?.selection ?? pk?.team ?? null;
+    const side = typeof rawSide === 'string' && rawSide.trim() ? rawSide.trim() : null;
+    const rawMarket = pk?.market ?? pk?.marketType ?? pk?.market_type ?? null;
+    const market = typeof rawMarket === 'string' && rawMarket.trim() ? rawMarket.trim() : null;
+    const rawLine = pk?.line ?? pk?.spread ?? pk?.total ?? null;
+    const line =
+      typeof rawLine === 'number' && Number.isFinite(rawLine)
+        ? rawLine
+        : typeof rawLine === 'string' && rawLine.trim()
+          ? rawLine.trim()
+          : null;
+    return { row, eventId, side, market, line };
+  });
+
+  const rawVetoed = Array.isArray(options?.vetoedLegs)
+    ? options.vetoedLegs
+    : Array.isArray(rep.vetoedLegs)
+      ? rep.vetoedLegs
+      : [];
+  const vetoedLegs: VerdictV1VetoedLeg[] = rawVetoed.map((v: any) => {
+    const rawRow = v?.rowId ?? v?.row ?? null;
+    const row = typeof rawRow === 'string' && rawRow.trim() ? rawRow.trim().toUpperCase() : null;
+    const rawEv = v?.eventId ?? v?.event_id ?? null;
+    const eventId = typeof rawEv === 'string' && rawEv.trim() ? rawEv.trim() : null;
+    const reason = String(v?.reason ?? '');
+    return { row, eventId, reason };
+  });
+
+  return {
+    picks,
+    vetoedLegs,
+    criticApproved: Boolean(rep.criticApproved),
+    wageringPass: Boolean(rep.wageringPass),
+    contractVersion: CONTRACT_VERSION
+  };
+}
+
 export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
   finalAnalysis: T,
   options?: ReconcileFinalVerdictOptions
 ): T {
   const result = reconcileFinalVerdictAndPicksCore(finalAnalysis, options);
-  return assertScorecardVerdictConsistency(result);
+  const consistent = assertScorecardVerdictConsistency(result);
+  if (
+    isSwarmVerdictV1Enabled() &&
+    consistent &&
+    typeof consistent === 'object' &&
+    !('winProbHome' in consistent) &&
+    !('win_prob_home' in consistent)
+  ) {
+    (consistent as Record<string, any>).verdict_v1 = buildVerdictV1FromReconciled(
+      consistent as Record<string, any>,
+      options
+    );
+  }
+  return consistent;
 }
 
 function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(

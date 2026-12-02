@@ -3,6 +3,8 @@
  * Node 22 strip-only TypeScript compatible (plain const as const, export type, export interface).
  */
 
+export const CONTRACT_VERSION = 1 as const;
+
 export const SCORECARD_ROW_ID = /^R\d+$/;
 
 export const HISTORY_CONTEXT_SECTIONS = [
@@ -161,8 +163,31 @@ export interface SeedManifest {
   [key: string]: unknown;
 }
 
+export interface VerdictV1Pick {
+  row: string | null;
+  eventId: string | null;
+  side: string | null;
+  market: string | null;
+  line: number | string | null;
+}
+
+export interface VerdictV1VetoedLeg {
+  row: string | null;
+  eventId: string | null;
+  reason: string;
+}
+
+export interface VerdictV1 {
+  picks: VerdictV1Pick[];
+  vetoedLegs: VerdictV1VetoedLeg[];
+  criticApproved: boolean;
+  wageringPass: boolean;
+  contractVersion: typeof CONTRACT_VERSION;
+}
+
 export const WIRE_CONTRACT_V1_DESCRIPTOR = {
   version: 'wire-contract-v1',
+  contractVersion: CONTRACT_VERSION,
   rowIdPattern: '^R\\d+$',
   payloadVersions: {
     slim: SLIM_PAYLOAD_VERSION,

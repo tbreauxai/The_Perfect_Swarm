@@ -106,6 +106,10 @@ export function serializeSwarmResult(c: any, result: any): Response {
         if (isDebugCorrelationEnabled(resolveEnvironment(c)) && result?.workflowId) {
             headers['X-Workflow-Id'] = String(result.workflowId);
         }
+        const contractVersion = result?.finalAnalysis?.verdict_v1?.contractVersion;
+        if (typeof contractVersion === 'number' && Number.isFinite(contractVersion)) {
+            headers['X-Swarm-Contract'] = String(contractVersion);
+        }
         return c.newResponse(serialized, 200, headers);
     } catch (serializationErr: any) {
         console.error('[SwarmServer Analyze Serialization Error]:', serializationErr);

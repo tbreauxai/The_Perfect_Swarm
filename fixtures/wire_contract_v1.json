@@ -1,5 +1,6 @@
 {
   "version": "wire-contract-v1",
+  "contractVersion": 1,
   "rowIdPattern": "^R\\d+$",
   "payloadVersions": {
     "slim": "slim-v1",
