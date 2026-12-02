@@ -166,7 +166,7 @@ function renderDomainInventory(title, files, maxItemsPerFile = 10) {
 
 function buildArchitectureMap() {
   const allSrcFiles = walkFiles('src', { excludeDirs: new Set(['__repro__', 'node_modules']) });
-  const rootFiles = ['server.ts', 'swarm.ts', 'package.json', 'wrangler.toml', 'tsconfig.json']
+  const rootFiles = ['server.ts', 'swarm.ts', 'package.json', 'render.yaml', 'tsconfig.json']
     .filter((f) => fs.existsSync(path.join(ROOT, f)));
 
   const serverRouteFiles = allSrcFiles.filter((f) => f.startsWith('src/swarm/server/'));
@@ -225,7 +225,7 @@ function buildArchitectureMap() {
     '',
     `- **Root Entrypoints & Config**: ${rootFiles.map((f) => `\`${f}\``).join(', ')}`,
     `- **Source Footprint**: ${allSrcFiles.length} non-test source files under \`src/\` (${serverRouteFiles.length} server, ${engineFiles.length} engine, ${toolFiles.length} tools, ${providerFiles.length} providers, ${memoryFiles.length} memory, ${facadeFiles.length} swarm facades, ${uiFiles.length} UI/client).`,
-    '- **Runtime Targets**: Node.js (`@hono/node-server` via `server.ts`) and Edge/Workers (`src/swarm/server/app.ts` + `wrangler.toml`).',
+    '- **Runtime Targets**: Node.js (`@hono/node-server` via `server.ts`, built to `dist/server.mjs`) and Edge-compatible Hono app (`src/swarm/server/app.ts`).',
     '',
     '## 2. Service Topology & Request Flow',
     '',
