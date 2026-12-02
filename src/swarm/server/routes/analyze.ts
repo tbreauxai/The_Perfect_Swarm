@@ -17,6 +17,7 @@ import {
 import { SwarmContext } from '../../context.ts';
 import { globalAsyncJobs, wantsAsync, newJobId } from '../asyncJobs.ts';
 import { getSupabaseConfig, fetchOnDemandSupabaseContext } from '../../morning/supabase.ts';
+import { buildDefaultAgents } from '../../morning/index.ts';
 import { isSlimSwarmRequest, validateSlimSwarmRequest, slimIdsStubData, isSeedManifestRequest, validateSeedManifestRequest, seedManifestStubData, type SeedManifest } from '../slimPayload.ts';
 import { globalToolRegistry, type ToolRegistry } from '../../tools/index.ts';
 import { resolveTrustedRetrievalScope, type TrustedRetrievalScope } from '../../engine/historyScope.ts';
@@ -698,6 +699,20 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             delete sanitizedSettings.ownership;
             if (Array.isArray(body.agents)) {
                 sanitizedSettings.agents = body.agents.map(sanitizeAgent);
+            }
+            if (
+                body.metadata?.source === 'duelodds-morning-judgment' &&
+                (!Array.isArray(sanitizedSettings.agents) || sanitizedSettings.agents.length === 0)
+            ) {
+                let groqSeatCount = 0;
+                sanitizedSettings.agents = buildDefaultAgents(env).filter((a) => {
+                    if (a.provider === 'groq' || a.model.includes('gpt-oss')) {
+                        groqSeatCount++;
+                        return groqSeatCount === 1;
+                    }
+                    return true;
+                });
+                (sanitizedSettings as any).responseSchema = 'morning_judge';
             }
 
             hydrateAppOutcomes(originApp);
