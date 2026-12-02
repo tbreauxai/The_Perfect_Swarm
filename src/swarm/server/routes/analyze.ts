@@ -6,6 +6,7 @@ import { handleSwarmSse } from '../streaming.ts';
 import type { ServerRouteContext } from './types.ts';
 import {
     resolveEnvironment,
+    isDebugCorrelationEnabled,
     buildEdgeSettings,
     resolveAppIds,
     hydrateAppOutcomes,
@@ -780,6 +781,9 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 });
                 c.header('Preference-Applied', 'respond-async');
                 c.header('Location', `/api/swarm/analyze/status/${workflowId}`);
+                if (isDebugCorrelationEnabled(env)) {
+                    c.header('X-Workflow-Id', workflowId);
+                }
                 return c.json({ workflowId, status: 'pending' }, 202);
             }
 
@@ -832,7 +836,11 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
     // Async poll for Prefer: respond-async jobs (analyze and morning). Same auth as every /api route.
     app.get('/api/swarm/analyze/status/:workflowId', (c) => {
         const { originApp } = resolveAppIds(c, defaultSettings);
-        const job = globalAsyncJobs.get(c.req.param('workflowId'), originApp);
+        const workflowId = c.req.param('workflowId');
+        if (isDebugCorrelationEnabled(resolveEnvironment(c)) && workflowId) {
+            c.header('X-Workflow-Id', workflowId);
+        }
+        const job = globalAsyncJobs.get(workflowId, originApp);
         if (!job) return c.json({ error: 'Unknown workflowId' }, 404);
         if (job.status === 'done') return c.json({ status: 'done', result: job.result }, 200);
         if (job.status === 'error') return c.json({ status: 'error', error: job.error }, 200);

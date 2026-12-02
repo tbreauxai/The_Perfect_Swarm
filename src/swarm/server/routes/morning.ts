@@ -6,7 +6,7 @@ import {
     morningClaims
 } from '../../morning/index.ts';
 import type { ServerRouteContext } from './types.ts';
-import { resolveEnvironment, handleServerError, resolveAppIds } from './helpers.ts';
+import { resolveEnvironment, isDebugCorrelationEnabled, handleServerError, resolveAppIds } from './helpers.ts';
 import { globalAsyncJobs, wantsAsync, newJobId } from '../asyncJobs.ts';
 
 export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void {
@@ -36,6 +36,9 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
             }
             c.header('Preference-Applied', 'respond-async');
             c.header('Location', `/api/swarm/analyze/status/${workflowId}`);
+            if (isDebugCorrelationEnabled(resolveEnvironment(c))) {
+                c.header('X-Workflow-Id', workflowId);
+            }
             return c.json({ workflowId, status: 'pending' }, 202);
         }
         try {
@@ -46,6 +49,10 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                 env,
                 claims: morningClaims
             });
+            if (isDebugCorrelationEnabled(env)) {
+                const wfId = String((result as any)?.workflowId || newJobId('morning', Date.now()));
+                c.header('X-Workflow-Id', wfId);
+            }
             return c.json(result, 200);
         } catch (err: any) {
             return handleServerError('Morning Slate', err, c);

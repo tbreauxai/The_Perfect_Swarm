@@ -3,6 +3,7 @@ import { streamSSE } from 'hono/streaming';
 import { executeSwarmWorkflow, type SwarmWorkflowParams } from '../engine/index.ts';
 import { buildCompactRunDiagnostics } from '../engine/runDiagnostics.ts';
 import { SwarmContext } from '../context.ts';
+import { isDebugCorrelationEnabled, resolveEnvironment } from './routes/helpers.ts';
 import type { SwarmEvent } from '../types.ts';
 
 /**
@@ -48,6 +49,14 @@ export async function handleSwarmSse(
     c: Context,
     params: SwarmWorkflowParams
 ) {
+    const runContext = params.context || new SwarmContext();
+    let workflowId: string = String((runContext as any).id || `wf-${Date.now()}`);
+    (runContext as any).id = workflowId;
+    params.context = runContext;
+    if (isDebugCorrelationEnabled(resolveEnvironment(c))) {
+        c.header('X-Workflow-Id', workflowId);
+    }
+
     return streamSSE(c, async (stream) => {
         const runStartedAt = Date.now();
         let isClosed = false;
@@ -85,7 +94,6 @@ export async function handleSwarmSse(
             ? Number(process.env.SWARM_RUN_DEADLINE_MS) || defaultRunDeadline
             : defaultRunDeadline;
 
-        let workflowId: string = String((params.context as any)?.id || '');
         let lastStageSeen: string = 'init';
         let observedHop1ToolsMs: number | undefined;
         const observedEvents: SwarmEvent[] = [];
@@ -144,10 +152,6 @@ export async function handleSwarmSse(
         });
 
         try {
-            const runContext = params.context || new SwarmContext();
-            workflowId = String((runContext as any).id || `wf-${Date.now()}`);
-            (runContext as any).id = workflowId;
-            params.context = runContext;
             await sendEvent('swarm_started', { workflowId });
             const executor = (params as any).workflowExecutor || executeSwarmWorkflow;
             const workflowPromise = executor({

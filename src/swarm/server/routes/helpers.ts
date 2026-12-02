@@ -30,6 +30,13 @@ export function resolveEnvironment(c?: any): Record<string, any> {
     return Object.assign({}, typeof process !== 'undefined' ? process.env : {}, c?.env || {}) as Record<string, any>;
 }
 
+export function isDebugCorrelationEnabled(env?: Record<string, any>): boolean {
+    return (
+        (typeof process !== 'undefined' && process.env?.DEBUG_CORRELATION === '1') ||
+        env?.DEBUG_CORRELATION === '1'
+    );
+}
+
 export function buildEdgeSettings(env: Record<string, any>): Record<string, any> {
     return {
         geminiApiKey: env.GEMINI_API_KEY,
@@ -93,9 +100,13 @@ export function serializeSwarmResult(c: any, result: any): Response {
         };
 
         const serialized = JSON.stringify(result, safeReplacer);
-        return c.newResponse(serialized, 200, {
+        const headers: Record<string, string> = {
             'Content-Type': 'application/json; charset=utf-8'
-        });
+        };
+        if (isDebugCorrelationEnabled(resolveEnvironment(c)) && result?.workflowId) {
+            headers['X-Workflow-Id'] = String(result.workflowId);
+        }
+        return c.newResponse(serialized, 200, headers);
     } catch (serializationErr: any) {
         console.error('[SwarmServer Analyze Serialization Error]:', serializationErr);
         const safeFallback = buildSafeFallback(result, serializationErr);
