@@ -412,5 +412,23 @@ describe("Morning write-error hotfix", () => {
         outcome: "push",
       });
     });
+
+    it("SWARM_FINAL_GRADE_READ_ONLY=1 records learning outcomes but does not PATCH game_judgments", async () => {
+      vi.stubEnv("SWARM_FINAL_GRADE_READ_ONLY", "1");
+      try {
+        const m = judgmentsFetch([judgment("nhl-401892511", 0.7)]);
+        const settled = await gradeAndRecordFinalGames(
+          cfg,
+          [finalGame("nhl-401892511", 4, 2)],
+          "2026-10-15",
+          m.fetchFn,
+        );
+        expect(settled).toHaveLength(1);
+        expect(settled[0].outcome).toBe("win");
+        expect(m.patches).toHaveLength(0);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
   });
 });

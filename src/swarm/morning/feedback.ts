@@ -27,6 +27,11 @@ export const DEFAULT_MORNING_SWARM_SEATS = [
   'GodView Compiler'
 ] as const;
 
+export function isSwarmFinalGradeReadOnly(env?: Record<string, string | undefined>): boolean {
+  const e = env ?? (typeof process !== 'undefined' ? process.env : undefined);
+  return e?.SWARM_FINAL_GRADE_READ_ONLY === '1';
+}
+
 /**
  * Checks judged games against ESPN final results, settles completed games,
  * and passes the learning signal to the continuous calibration engine,
@@ -167,7 +172,7 @@ export async function gradeAndRecordFinalGames(
       // 4. Mark row status = 'final' in Supabase
       // Same shape and Brier formula as the DuelOdds Worker grader (cloudflare/src/morningJudgments.ts), which
       // DuelOdds learningLedgers reads (result.home_win, result.margin, brier). A push counts as home_win false.
-      if (cfg) {
+      if (cfg && !isSwarmFinalGradeReadOnly()) {
         try {
           await querySupabase(
             cfg,
