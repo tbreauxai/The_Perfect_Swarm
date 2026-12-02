@@ -227,6 +227,23 @@ describe("Morning write-error hotfix", () => {
       ).toBe(1);
       expect(t.rows[1].is_baseline).toBe(false);
     });
+
+    it("SWARM_MARKET_DATA_READ_ONLY=1 returns 0 and sends zero line_snapshots POSTs", async () => {
+      vi.stubEnv("SWARM_MARKET_DATA_READ_ONLY", "1");
+      try {
+        const t = snapshotTable();
+        const count = await insertBaselineLineSnapshots(
+          cfg,
+          [nbaGame({ spread: -4.5, overUnder: 221.5, homeMoneyLine: -180, awayMoneyLine: 155 })],
+          t.fetchFn,
+        );
+        expect(count).toBe(0);
+        expect(t.rows).toHaveLength(0);
+        expect(t.mock).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
   });
 
   describe("game_judgments settle PATCH (PGRST204 final_result)", () => {

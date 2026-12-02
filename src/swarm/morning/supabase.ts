@@ -44,6 +44,11 @@ export function getSupabaseConfig(env: Record<string, string | undefined> = proc
   return { supabaseUrl, supabaseServiceKey };
 }
 
+export function isSwarmMarketDataReadOnly(env?: Record<string, string | undefined>): boolean {
+  const e = env ?? (typeof process !== 'undefined' ? process.env : undefined);
+  return e?.SWARM_MARKET_DATA_READ_ONLY === '1';
+}
+
 /**
  * Raw PostgREST query helper using fetch.
  */
@@ -331,6 +336,10 @@ export async function insertBaselineLineSnapshots(
   games: SlateGame[],
   fetchFn: typeof fetch = fetch
 ): Promise<number> {
+  if (isSwarmMarketDataReadOnly()) {
+    return 0;
+  }
+
   let inserted = 0;
 
   for (const game of games) {
