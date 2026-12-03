@@ -1,0 +1,4237 @@
+{
+  "modules": [
+    {
+      "module_path": "package.json",
+      "module_type": "config",
+      "exported_symbols": [],
+      "file_size_bytes": 8470,
+      "line_count": 240
+    },
+    {
+      "module_path": "render.yaml",
+      "module_type": "config",
+      "exported_symbols": [],
+      "file_size_bytes": 783,
+      "line_count": 31
+    },
+    {
+      "module_path": "server.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "createMainApp",
+        "mountStaticHandlers"
+      ],
+      "file_size_bytes": 8022,
+      "line_count": 202
+    },
+    {
+      "module_path": "src/App.tsx",
+      "module_type": "server",
+      "exported_symbols": [],
+      "file_size_bytes": 22313,
+      "line_count": 473
+    },
+    {
+      "module_path": "src/cache.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./swarm/cache.ts"
+      ],
+      "file_size_bytes": 143,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/components/AgentConfigurator.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "AgentConfig",
+        "AgentConfigurator",
+        "AgentConfiguratorProps",
+        "getApiKeyForProvider"
+      ],
+      "file_size_bytes": 20059,
+      "line_count": 341
+    },
+    {
+      "module_path": "src/components/AnalysisViewer.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "AnalysisViewer"
+      ],
+      "file_size_bytes": 12942,
+      "line_count": 197
+    },
+    {
+      "module_path": "src/components/cortex/CalibrationPanel.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "CalibrationPanel",
+        "CalibrationPanelProps"
+      ],
+      "file_size_bytes": 4534,
+      "line_count": 101
+    },
+    {
+      "module_path": "src/components/cortex/CortexOverviewCards.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "CortexOverviewCards",
+        "CortexOverviewCardsProps"
+      ],
+      "file_size_bytes": 5069,
+      "line_count": 94
+    },
+    {
+      "module_path": "src/components/cortex/RoleRecommendationsList.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "RoleRecommendationsList",
+        "RoleRecommendationsListProps"
+      ],
+      "file_size_bytes": 3525,
+      "line_count": 58
+    },
+    {
+      "module_path": "src/components/cortex/SeatAccuracyTable.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "SeatAccuracyTable",
+        "SeatAccuracyTableProps"
+      ],
+      "file_size_bytes": 1808,
+      "line_count": 41
+    },
+    {
+      "module_path": "src/components/cortex/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "CortexDiagnostics",
+        "LearningTelemetry",
+        "RoleRecommendation",
+        "SeatAccuracyEntry"
+      ],
+      "file_size_bytes": 1397,
+      "line_count": 61
+    },
+    {
+      "module_path": "src/components/CortexDiagnosticsViewer.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "CortexDiagnosticsViewer"
+      ],
+      "file_size_bytes": 9163,
+      "line_count": 237
+    },
+    {
+      "module_path": "src/components/generative/ComponentRegistry.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "ComponentRegistry",
+        "ComponentType",
+        "GenerativeComponent"
+      ],
+      "file_size_bytes": 889,
+      "line_count": 30
+    },
+    {
+      "module_path": "src/components/generative/DataTable.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "DataTable"
+      ],
+      "file_size_bytes": 3474,
+      "line_count": 91
+    },
+    {
+      "module_path": "src/components/generative/InsightList.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "InsightList"
+      ],
+      "file_size_bytes": 1185,
+      "line_count": 35
+    },
+    {
+      "module_path": "src/components/generative/MetricCard.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "MetricCard"
+      ],
+      "file_size_bytes": 1074,
+      "line_count": 30
+    },
+    {
+      "module_path": "src/components/optimization/OptimizationAgentCard.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "OptimizationAgentCard",
+        "OptimizationAgentCardProps"
+      ],
+      "file_size_bytes": 5026,
+      "line_count": 82
+    },
+    {
+      "module_path": "src/components/optimization/optimizationCaches.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "GRADER_CACHE",
+        "GRADER_CACHE_STORAGE_KEY",
+        "GRADER_CACHE_TTL_MS",
+        "GraderCacheEntry",
+        "IN_FLIGHT_ANALYZE_CALLS",
+        "PROMPT_GEN_CACHE",
+        "PROMPT_GEN_CACHE_STORAGE_KEY",
+        "PROVIDER_BACKOFFS",
+        "ProviderBackoffState",
+        "TIER2_CACHE_KEY",
+        "TIER2_TTL",
+        "WORKING_MODELS",
+        "calculateBackoffMs",
+        "ensureTier2Health",
+        "fetchAnalyze",
+        "getGraderCacheKey",
+        "getNextGraderCursor",
+        "getNextPromptGenCursor",
+        "getPromptGenCacheKey",
+        "getProviderBackoff",
+        "graderCursor",
+        "loadGraderCache",
+        "loadPromptGenCache",
+        "parseRetryAfterMs",
+        "promptGenCursor",
+        "recordProvider429",
+        "recordProviderSuccess",
+        "saveGraderCache",
+        "savePromptGenCache"
+      ],
+      "file_size_bytes": 8675,
+      "line_count": 226
+    },
+    {
+      "module_path": "src/components/optimization/OptimizationCombinationsTable.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "OptimizationCombinationsTable",
+        "OptimizationCombinationsTableProps"
+      ],
+      "file_size_bytes": 6032,
+      "line_count": 106
+    },
+    {
+      "module_path": "src/components/optimization/OptimizationDurationBadge.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "OptimizationDurationBadge",
+        "OptimizationDurationBadgeProps"
+      ],
+      "file_size_bytes": 674,
+      "line_count": 22
+    },
+    {
+      "module_path": "src/components/optimization/OptimizationErrorLog.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "ModelErrorRecord",
+        "OptimizationErrorLog",
+        "OptimizationErrorLogProps"
+      ],
+      "file_size_bytes": 2897,
+      "line_count": 58
+    },
+    {
+      "module_path": "src/components/optimization/optimizationGrading.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "autoGradeOutput",
+        "generateTestPrompt"
+      ],
+      "file_size_bytes": 13765,
+      "line_count": 292
+    },
+    {
+      "module_path": "src/components/optimization/OptimizationHistoryTable.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "OptimizationHistoryTable",
+        "OptimizationHistoryTableProps"
+      ],
+      "file_size_bytes": 6514,
+      "line_count": 105
+    },
+    {
+      "module_path": "src/components/optimization/OptimizationRunner.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "OptimizationRunner"
+      ],
+      "file_size_bytes": 6195,
+      "line_count": 154
+    },
+    {
+      "module_path": "src/components/optimization/OptimizationScoreCells.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "OptimizationScoreCells",
+        "OptimizationScoreCellsProps"
+      ],
+      "file_size_bytes": 606,
+      "line_count": 17
+    },
+    {
+      "module_path": "src/components/optimization/optimizationScoring.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ModelExecutionStatus",
+        "calculateConsensusScore",
+        "calculateSpeedScore",
+        "extractGradingScores",
+        "getModelExecutionStatus",
+        "isModelResponseValid",
+        "scoreOf"
+      ],
+      "file_size_bytes": 9212,
+      "line_count": 227
+    },
+    {
+      "module_path": "src/components/optimization/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "OptimizationResult",
+        "OptimizationRunnerProps"
+      ],
+      "file_size_bytes": 617,
+      "line_count": 27
+    },
+    {
+      "module_path": "src/components/optimization/useOptimizationRunner.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "useOptimizationRunner"
+      ],
+      "file_size_bytes": 30408,
+      "line_count": 663
+    },
+    {
+      "module_path": "src/components/SettingsModal.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "AppSettings",
+        "SettingsModal"
+      ],
+      "file_size_bytes": 22305,
+      "line_count": 319
+    },
+    {
+      "module_path": "src/components/SwarmEventTimeline.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "SwarmEventTimeline",
+        "SwarmEventTimelineProps"
+      ],
+      "file_size_bytes": 5715,
+      "line_count": 112
+    },
+    {
+      "module_path": "src/components/timeline/TimelineItem.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "TimelineItem",
+        "TimelineItemProps"
+      ],
+      "file_size_bytes": 18744,
+      "line_count": 253
+    },
+    {
+      "module_path": "src/components/timeline/TimelineMathView.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "TimelineMathView",
+        "TimelineMathViewProps"
+      ],
+      "file_size_bytes": 2237,
+      "line_count": 36
+    },
+    {
+      "module_path": "src/components/timeline/TimelineSketchView.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "TimelineSketchView",
+        "TimelineSketchViewProps"
+      ],
+      "file_size_bytes": 3847,
+      "line_count": 60
+    },
+    {
+      "module_path": "src/components/timeline/TimelineStageTabs.tsx",
+      "module_type": "server",
+      "exported_symbols": [
+        "TimelineStageTabs",
+        "TimelineStageTabsProps"
+      ],
+      "file_size_bytes": 1890,
+      "line_count": 51
+    },
+    {
+      "module_path": "src/components/timeline/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "StageFilter",
+        "SwarmTimelineEvent"
+      ],
+      "file_size_bytes": 308,
+      "line_count": 14
+    },
+    {
+      "module_path": "src/engine.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./swarm/engine/index.ts"
+      ],
+      "file_size_bytes": 101,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/hooks/useSwarmExecution.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "useSwarmExecution"
+      ],
+      "file_size_bytes": 7291,
+      "line_count": 218
+    },
+    {
+      "module_path": "src/hooks/useSwarmSettings.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "DEFAULT_SWARM_SETTINGS",
+        "cleanSavedSettings",
+        "sanitizeSettingsForStorage",
+        "useSwarmSettings"
+      ],
+      "file_size_bytes": 6698,
+      "line_count": 194
+    },
+    {
+      "module_path": "src/lifecycle.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./swarm/lifecycle.ts"
+      ],
+      "file_size_bytes": 151,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/loadBalancer.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./swarm/loadBalancer.ts"
+      ],
+      "file_size_bytes": 157,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/main.tsx",
+      "module_type": "server",
+      "exported_symbols": [],
+      "file_size_bytes": 241,
+      "line_count": 11
+    },
+    {
+      "module_path": "src/memory.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./swarm/memory.ts"
+      ],
+      "file_size_bytes": 145,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/orchestrator.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./swarm/orchestrator.ts"
+      ],
+      "file_size_bytes": 157,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/router.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./swarm/router.ts"
+      ],
+      "file_size_bytes": 145,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/schemas.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./swarm/schemas.ts"
+      ],
+      "file_size_bytes": 118,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/services/appAuthHeaders.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "authHeaders",
+        "getAppToken",
+        "setAppToken"
+      ],
+      "file_size_bytes": 826,
+      "line_count": 29
+    },
+    {
+      "module_path": "src/services/httpError.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "HttpError",
+        "HttpErrorKind",
+        "ParsedHttpError",
+        "parseHttpError"
+      ],
+      "file_size_bytes": 4410,
+      "line_count": 160
+    },
+    {
+      "module_path": "src/services/profilerService.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "../swarm/profiler.ts"
+      ],
+      "file_size_bytes": 150,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/services/providerService.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "MODEL_404_STRIKES_STORAGE_KEY",
+        "ModelOption",
+        "QUARANTINED_MODELS_STORAGE_KEY",
+        "checkProviderModelsHealth",
+        "clearAllQuarantinedModels",
+        "clearModel404Strikes",
+        "fetchAvailableModels",
+        "getModelCircuitState",
+        "getModelHealth",
+        "getQuarantinedModels",
+        "isModelQuarantined",
+        "recordModel404"
+      ],
+      "file_size_bytes": 6118,
+      "line_count": 172
+    },
+    {
+      "module_path": "src/services/swarmEngine.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "../swarm/engine/index.ts"
+      ],
+      "file_size_bytes": 156,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/state.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./swarm/state.ts"
+      ],
+      "file_size_bytes": 143,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/actionPlanCache.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ActionExecutionStep",
+        "ActionPlan",
+        "ActionPlanCacheConfig",
+        "ActionPlanCacheInterceptor",
+        "ActionPlanCacheLookupResult",
+        "ActionPlanCacheStats",
+        "ActionPlanInput",
+        "globalActionPlanCache"
+      ],
+      "file_size_bytes": 7493,
+      "line_count": 215
+    },
+    {
+      "module_path": "src/swarm/agent.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "Agent",
+        "extractHttpStatus",
+        "redactErrorSnippet"
+      ],
+      "file_size_bytes": 62272,
+      "line_count": 1102
+    },
+    {
+      "module_path": "src/swarm/benchmark.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "BenchmarkResult",
+        "BenchmarkTarget",
+        "STARTUP_BENCHMARK_ENV",
+        "SwarmBenchmarker",
+        "buildBenchmarkTargets",
+        "globalBenchmarker",
+        "initBenchmarker",
+        "isRateLimitError",
+        "isStartupBenchmarkEnabled"
+      ],
+      "file_size_bytes": 8697,
+      "line_count": 201
+    },
+    {
+      "module_path": "src/swarm/cache.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./cache/index.ts"
+      ],
+      "file_size_bytes": 98,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/cache/gameQueryCache.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "GameQueryCache",
+        "GameQueryCacheEntry",
+        "GameQueryCacheOptions",
+        "GameQueryCacheStats",
+        "buildGameQueryCacheKey",
+        "canonicalizeParams",
+        "globalGameQueryCache"
+      ],
+      "file_size_bytes": 6236,
+      "line_count": 222
+    },
+    {
+      "module_path": "src/swarm/cache/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./gameQueryCache.ts",
+        "./payloadCache.ts",
+        "./semanticBaselineCache.ts",
+        "./semanticSimilarityEngine.ts",
+        "./types.ts",
+        "globalPayloadCache",
+        "globalSemanticCache"
+      ],
+      "file_size_bytes": 728,
+      "line_count": 19
+    },
+    {
+      "module_path": "src/swarm/cache/payloadCache.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "PayloadCache",
+        "hashString"
+      ],
+      "file_size_bytes": 8012,
+      "line_count": 237
+    },
+    {
+      "module_path": "src/swarm/cache/semanticBaselineCache.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "SemanticBaselineCache",
+        "isSemanticCacheEnabled"
+      ],
+      "file_size_bytes": 7971,
+      "line_count": 202
+    },
+    {
+      "module_path": "src/swarm/cache/semanticSimilarityEngine.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "SemanticSimilarityEngine"
+      ],
+      "file_size_bytes": 5373,
+      "line_count": 141
+    },
+    {
+      "module_path": "src/swarm/cache/semanticVectorCache.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "BaseCacheEntry",
+        "SemanticVectorCache",
+        "SemanticVectorCacheConfig",
+        "SemanticVectorCacheStats"
+      ],
+      "file_size_bytes": 4067,
+      "line_count": 132
+    },
+    {
+      "module_path": "src/swarm/cache/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "CacheEntry",
+        "CacheStats",
+        "FingerprintOptions",
+        "PayloadCacheConfig",
+        "SemanticCacheConfig",
+        "SemanticCacheEntry",
+        "SemanticCacheStats",
+        "SemanticMatchResult"
+      ],
+      "file_size_bytes": 1733,
+      "line_count": 74
+    },
+    {
+      "module_path": "src/swarm/client.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AnalyzeRequest",
+        "AnalyzeResponse",
+        "ClientExecutionMode",
+        "StreamEventPayload",
+        "SwarmClient",
+        "SwarmClientConfig",
+        "createSwarmClient"
+      ],
+      "file_size_bytes": 13012,
+      "line_count": 323
+    },
+    {
+      "module_path": "src/swarm/communication.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./communication/index.ts"
+      ],
+      "file_size_bytes": 157,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/communication/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./messageBus.ts",
+        "./topologyManager.ts",
+        "./types.ts"
+      ],
+      "file_size_bytes": 99,
+      "line_count": 4
+    },
+    {
+      "module_path": "src/swarm/communication/messageBus.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "HierarchicalMessageBus",
+        "globalHierarchicalMessageBus"
+      ],
+      "file_size_bytes": 18400,
+      "line_count": 503
+    },
+    {
+      "module_path": "src/swarm/communication/topologyManager.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ClusterTopologyManager",
+        "DOMAIN_KEYWORD_PATTERNS",
+        "globalClusterTopologyManager"
+      ],
+      "file_size_bytes": 9522,
+      "line_count": 257
+    },
+    {
+      "module_path": "src/swarm/communication/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ClusterDigest",
+        "ClusterNode",
+        "ClusterPodDefinition",
+        "CommunicationLayer",
+        "DiscoverTopologyParams",
+        "HierarchicalBusConfig",
+        "HierarchicalMessage",
+        "MessageBusMetrics",
+        "MessageDeliveryResult",
+        "MessageListener",
+        "MessageScope",
+        "SpecialistNodeInput",
+        "SpecialistReportInput",
+        "SwarmTopology"
+      ],
+      "file_size_bytes": 3206,
+      "line_count": 122
+    },
+    {
+      "module_path": "src/swarm/compression.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./compression/index.ts"
+      ],
+      "file_size_bytes": 138,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/compression/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./promptCompressor.ts",
+        "./semanticDeduplicator.ts",
+        "./tokenEstimator.ts",
+        "./types.ts"
+      ],
+      "file_size_bytes": 147,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/compression/promptCompressor.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "TokenAwarePromptCompressor",
+        "globalPromptCompressor"
+      ],
+      "file_size_bytes": 22923,
+      "line_count": 562
+    },
+    {
+      "module_path": "src/swarm/compression/semanticDeduplicator.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "SemanticDeduplicator"
+      ],
+      "file_size_bytes": 9533,
+      "line_count": 251
+    },
+    {
+      "module_path": "src/swarm/compression/tokenEstimator.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "TokenEstimator"
+      ],
+      "file_size_bytes": 4832,
+      "line_count": 134
+    },
+    {
+      "module_path": "src/swarm/compression/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "CompressedPromptResult",
+        "CompressionOptions",
+        "PromptSegment",
+        "PromptSegmentPriority"
+      ],
+      "file_size_bytes": 1938,
+      "line_count": 50
+    },
+    {
+      "module_path": "src/swarm/context.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "SwarmContext",
+        "SwarmEventListener"
+      ],
+      "file_size_bytes": 1339,
+      "line_count": 48
+    },
+    {
+      "module_path": "src/swarm/context/gameHeaders.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "GameHeader",
+        "GameHeaderOption",
+        "filterPicksByCoverage",
+        "getEventIdForPick",
+        "parseGameHeaders",
+        "renderHeaders"
+      ],
+      "file_size_bytes": 17758,
+      "line_count": 460
+    },
+    {
+      "module_path": "src/swarm/context/headerAliases.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "buildHeaderAliasMap",
+        "escapeRegex"
+      ],
+      "file_size_bytes": 3159,
+      "line_count": 85
+    },
+    {
+      "module_path": "src/swarm/context/promptBudget.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "PromptParts",
+        "SeatBudget",
+        "assemblePrompt",
+        "assertPromptFits",
+        "seatBudget"
+      ],
+      "file_size_bytes": 3864,
+      "line_count": 121
+    },
+    {
+      "module_path": "src/swarm/context/selectedGames.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "filterHeadersByEventIds",
+        "resolveProposedPickEventIds",
+        "resolveSelectedGameIds"
+      ],
+      "file_size_bytes": 8847,
+      "line_count": 259
+    },
+    {
+      "module_path": "src/swarm/contract/wireContract.ts",
+      "module_type": "contract",
+      "exported_symbols": [
+        "ALLOWED_ENVELOPE_KEYS",
+        "ALLOWED_GROUP_KEYS",
+        "ALLOWED_SNAPSHOT_REF_KEYS",
+        "CONTRACT_VERSION",
+        "HISTORY_CONTEXT_SECTIONS",
+        "HISTORY_OPTIONAL_CONTEXT",
+        "HISTORY_PURPOSES",
+        "HistoryContextSectionKey",
+        "HistoryOptionalContextKey",
+        "HistoryPurpose",
+        "MAX_ENVELOPE_METADATA_BYTES",
+        "MAX_ID_BYTE_LENGTH",
+        "MAX_REQUEST_ID_LENGTH",
+        "MAX_RETRIEVAL_GROUPS",
+        "MAX_SPORT_BYTE_LENGTH",
+        "MAX_UNIQUE_ENTITIES",
+        "MAX_UNIQUE_EVENTS",
+        "PUBLIC_DUELODDS_APP_ID",
+        "RetrievalContextEnvelope",
+        "RetrievalContextGroup",
+        "RetrievalScopeValidationResult",
+        "SCORECARD_ROW_ID",
+        "SEED_MANIFEST_VERSION",
+        "SLIM_PAYLOAD_VERSION",
+        "SeedManifest",
+        "SeedManifestFlags",
+        "SeedManifestPricing",
+        "SlimSwarmRequest",
+        "SnapshotRef",
+        "TrustedRetrievalScope",
+        "VerdictV1",
+        "VerdictV1Pick",
+        "VerdictV1VetoedLeg",
+        "WIRE_CONTRACT_DRIFT",
+        "WIRE_CONTRACT_V1_DESCRIPTOR"
+      ],
+      "file_size_bytes": 5406,
+      "line_count": 218
+    },
+    {
+      "module_path": "src/swarm/conversation/slidingWindow.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ConversationRole",
+        "ConversationTurn",
+        "SlidingWindowConfig",
+        "SlidingWindowContext"
+      ],
+      "file_size_bytes": 6871,
+      "line_count": 177
+    },
+    {
+      "module_path": "src/swarm/coordination.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./coordination/index.ts"
+      ],
+      "file_size_bytes": 132,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/coordination/hypothesisLayer.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "HypothesisValidationLayer"
+      ],
+      "file_size_bytes": 4104,
+      "line_count": 111
+    },
+    {
+      "module_path": "src/swarm/coordination/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./hypothesisLayer.ts",
+        "./learningRateManager.ts",
+        "./messageChannel.ts",
+        "./shapedReward.ts",
+        "./taskDecomposer.ts",
+        "./types.ts",
+        "globalHypothesisLayer",
+        "globalLearningRateManager",
+        "globalMessageChannel",
+        "globalShapedRewardPolicy",
+        "globalTaskDecomposer"
+      ],
+      "file_size_bytes": 917,
+      "line_count": 19
+    },
+    {
+      "module_path": "src/swarm/coordination/learningRateManager.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AgentAdaptiveLearningRateManager"
+      ],
+      "file_size_bytes": 3969,
+      "line_count": 109
+    },
+    {
+      "module_path": "src/swarm/coordination/messageChannel.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "HighBandwidthMessageChannel"
+      ],
+      "file_size_bytes": 3035,
+      "line_count": 92
+    },
+    {
+      "module_path": "src/swarm/coordination/shapedReward.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ShapedRewardPolicy"
+      ],
+      "file_size_bytes": 1414,
+      "line_count": 40
+    },
+    {
+      "module_path": "src/swarm/coordination/taskDecomposer.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "HierarchicalTaskDecomposer"
+      ],
+      "file_size_bytes": 4105,
+      "line_count": 101
+    },
+    {
+      "module_path": "src/swarm/coordination/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AdaptiveLearningRateConfig",
+        "AgentLearningState",
+        "Hypothesis",
+        "HypothesisStatus",
+        "InteragentMessage",
+        "ShapedRewardParams",
+        "StrategicSubtask",
+        "TaskDecompositionPlan"
+      ],
+      "file_size_bytes": 1801,
+      "line_count": 68
+    },
+    {
+      "module_path": "src/swarm/engine/agentResolution.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "ExperimentResolutionResult",
+        "ResolvedSwarmAgents",
+        "resolveExperimentVariant",
+        "resolveSwarmAgents"
+      ],
+      "file_size_bytes": 12658,
+      "line_count": 223
+    },
+    {
+      "module_path": "src/swarm/engine/analystExecution.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "AnalystExecutorConfig",
+        "ProposedPicksAuditContext",
+        "USER_TASK_GUARDRAIL",
+        "createAnalystExecutor",
+        "fitChunkToProvider",
+        "formatUserTaskSection",
+        "getProviderChunkLimits",
+        "partitionTaskAndContract",
+        "proposerHeaderBudget",
+        "rankGameIdsBySupabaseEdge",
+        "sanitizePickOutputContractPlaceholders"
+      ],
+      "file_size_bytes": 111239,
+      "line_count": 2014
+    },
+    {
+      "module_path": "src/swarm/engine/blackboard.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "Blackboard",
+        "BlackboardScorecard",
+        "CitedRow",
+        "boardTable",
+        "buildBlackboard",
+        "buildCitedRows",
+        "collectCitedRowIds",
+        "indexTableRows",
+        "renderCitedRows",
+        "renderScorecardLines"
+      ],
+      "file_size_bytes": 7152,
+      "line_count": 176
+    },
+    {
+      "module_path": "src/swarm/engine/cachingPipeline.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "EarlyCacheResolutionParams",
+        "SemanticCacheCheckParams",
+        "SubComputationCheckParams",
+        "TieredCacheCheckParams",
+        "checkSemanticCacheMatch",
+        "checkSubComputationCache",
+        "checkTieredCacheLookup",
+        "resolveEarlyCacheHit"
+      ],
+      "file_size_bytes": 17408,
+      "line_count": 403
+    },
+    {
+      "module_path": "src/swarm/engine/clusterPipeline.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "ClusterPipelineParams",
+        "ClusterPipelineResult",
+        "partitionChunkForProvider",
+        "runClusterPipeline"
+      ],
+      "file_size_bytes": 45582,
+      "line_count": 919
+    },
+    {
+      "module_path": "src/swarm/engine/clusterTopology.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "ClusterTopologySetupResult",
+        "setupClusterTopology"
+      ],
+      "file_size_bytes": 4905,
+      "line_count": 131
+    },
+    {
+      "module_path": "src/swarm/engine/consensusPipeline.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "AnalystConsensusDigest",
+        "SeatConflictEntry",
+        "SeatConflictProposal",
+        "detectOpposingSeatConflicts",
+        "extractAnalystConsensus",
+        "extractAnalystInsights",
+        "findingMentionsSeatConflict",
+        "renderPromptConsensusBlock",
+        "renderSeatConflictPromptBlock"
+      ],
+      "file_size_bytes": 33871,
+      "line_count": 754
+    },
+    {
+      "module_path": "src/swarm/engine/constants.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "ANALYST_SYSTEM_INSTRUCTION",
+        "COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION",
+        "CRITIC_EMPTY_HEALTH_RULE",
+        "CRITIC_VERDICT_SYSTEM_INSTRUCTION",
+        "MANAGER_SYSTEM_INSTRUCTION",
+        "NO_ROUNDED_PPG_RULE",
+        "RED_TEAM_ANALYST_ROLE",
+        "RED_TEAM_ANALYST_SYSTEM_INSTRUCTION",
+        "UNCERTAIN_QUESTIONABLE_RULE",
+        "getCriticEmptyHealthRule"
+      ],
+      "file_size_bytes": 13453,
+      "line_count": 195
+    },
+    {
+      "module_path": "src/swarm/engine/coordinationPipeline.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "ArbitrateCoordinationParams",
+        "InteragentPublishParams",
+        "arbitrateAndPropagateCoordination",
+        "compileDebateDigest",
+        "publishInteragentCoordination"
+      ],
+      "file_size_bytes": 7210,
+      "line_count": 166
+    },
+    {
+      "module_path": "src/swarm/engine/cortex.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "defaultCortexRegistry",
+        "getOrCreateDefaultCortex"
+      ],
+      "file_size_bytes": 788,
+      "line_count": 20
+    },
+    {
+      "module_path": "src/swarm/engine/cortexBinding.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "CortexBindingResult",
+        "bindCortexAndTools"
+      ],
+      "file_size_bytes": 6211,
+      "line_count": 132
+    },
+    {
+      "module_path": "src/swarm/engine/earlyExit.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "EarlyExitEvaluationResult",
+        "evaluateEarlyExit"
+      ],
+      "file_size_bytes": 5447,
+      "line_count": 135
+    },
+    {
+      "module_path": "src/swarm/engine/fastPath.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "executeFastPath"
+      ],
+      "file_size_bytes": 20066,
+      "line_count": 376
+    },
+    {
+      "module_path": "src/swarm/engine/historyScope.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "ResolveRetrievalScopeInput",
+        "isValidCalendarDate",
+        "parseAndValidateAsOf",
+        "resolveTrustedRetrievalScope",
+        "utf8ByteLength"
+      ],
+      "file_size_bytes": 34293,
+      "line_count": 951
+    },
+    {
+      "module_path": "src/swarm/engine/index.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "./toolExecutionHelper.ts",
+        "executeSwarmWorkflow"
+      ],
+      "file_size_bytes": 86249,
+      "line_count": 1451
+    },
+    {
+      "module_path": "src/swarm/engine/learningPipeline.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "LearningPipelineParams",
+        "LearningPipelineResult",
+        "formatLearnedVerdictContent",
+        "runLearningPipeline"
+      ],
+      "file_size_bytes": 28605,
+      "line_count": 626
+    },
+    {
+      "module_path": "src/swarm/engine/legRepair.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "DeterministicLegRepairPlan",
+        "LegRepairOutcome",
+        "planDeterministicLegRepair"
+      ],
+      "file_size_bytes": 2614,
+      "line_count": 88
+    },
+    {
+      "module_path": "src/swarm/engine/managerChain.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "MANAGER_CHAIN",
+        "buildAnalystPool",
+        "buildManagerChain",
+        "mergeFallbacks"
+      ],
+      "file_size_bytes": 5920,
+      "line_count": 156
+    },
+    {
+      "module_path": "src/swarm/engine/mathGrounding.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "OddsGroundingAnchor",
+        "QuantitativeGroundingReport",
+        "SeriesGroundingAnchor",
+        "runDeterministicMathGrounding"
+      ],
+      "file_size_bytes": 8237,
+      "line_count": 194
+    },
+    {
+      "module_path": "src/swarm/engine/memoryGrounding.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "MAX_LESSON_RULE_CHARS",
+        "MAX_PUBLIC_LESSONS_PER_EVENT",
+        "MemoryGroundingParams",
+        "MemoryGroundingResult",
+        "buildEnrichedCortexQuery",
+        "resolveMemoryGrounding"
+      ],
+      "file_size_bytes": 31474,
+      "line_count": 678
+    },
+    {
+      "module_path": "src/swarm/engine/morningProviders.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "MORNING_GROQ_JUDGE_MODEL",
+        "MORNING_NO_GROQ_JUDGE_REPLACEMENTS",
+        "MORNING_NO_GROQ_SEAT_REPLACEMENTS",
+        "MORNING_POOL_PROVIDERS",
+        "applyMorningProviderPolicy",
+        "getMorningPoolProviders"
+      ],
+      "file_size_bytes": 3511,
+      "line_count": 108
+    },
+    {
+      "module_path": "src/swarm/engine/partialResult.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "BestAnalystOutput",
+        "EmergencySynthesisParams",
+        "PartialFallbackCriticContext",
+        "SwarmRunStatus",
+        "buildPartialFinalAnalysis",
+        "countAnalystOutputs",
+        "executeEmergencySynthesis",
+        "getDegraded",
+        "pickBestAnalystOutput",
+        "recordDegraded"
+      ],
+      "file_size_bytes": 13999,
+      "line_count": 362
+    },
+    {
+      "module_path": "src/swarm/engine/predictionEnsemble.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "CalibratedEnsembleDigest",
+        "SeatCalibrationWeight",
+        "computeCalibratedEnsemble",
+        "countVerifiedCitations"
+      ],
+      "file_size_bytes": 10261,
+      "line_count": 243
+    },
+    {
+      "module_path": "src/swarm/engine/profilingPipeline.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "ProfilingPipelineParams",
+        "ProfilingPipelineResult",
+        "extractCalibrationPrefix",
+        "runDataProfilingPipeline"
+      ],
+      "file_size_bytes": 11977,
+      "line_count": 260
+    },
+    {
+      "module_path": "src/swarm/engine/runDebugPersist.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "isRunDebugPersistEnabled",
+        "persistRunDebugRecord"
+      ],
+      "file_size_bytes": 4300,
+      "line_count": 125
+    },
+    {
+      "module_path": "src/swarm/engine/runDebugRecord.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "RunDebugEdit",
+        "RunDebugRecord",
+        "RunDebugSeatRecord",
+        "RunDebugVerdict",
+        "clearRunDebugRecords",
+        "formatRunDebugOutputDigest",
+        "getRunDebugRecord",
+        "getRunDebugRingIds",
+        "isRunDebugEnabled",
+        "recordRunDebugAgreement",
+        "recordRunDebugDrop",
+        "recordRunDebugEdit",
+        "recordRunDebugFailover",
+        "recordRunDebugSeat"
+      ],
+      "file_size_bytes": 6715,
+      "line_count": 217
+    },
+    {
+      "module_path": "src/swarm/engine/runDiagnostics.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "CompactRunDiagnostics",
+        "FailoverDiagnostic",
+        "InFlightSeatSnapshot",
+        "MAX_DIAGNOSTICS_BYTES",
+        "SeatTimingDiagnostic",
+        "buildCompactRunDiagnostics",
+        "canonicalizeSeatId"
+      ],
+      "file_size_bytes": 21000,
+      "line_count": 464
+    },
+    {
+      "module_path": "src/swarm/engine/scorecard.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "AnomalyScorecard",
+        "AnomalyScorecardSchema",
+        "SCORECARD_ANALYST_MAX_TOKENS",
+        "SCORECARD_UNSTRUCTURED_MAX_CHARS",
+        "ScorecardSeatResult",
+        "ScorecardValidation",
+        "codeEdgeForPick",
+        "isScorecardMode",
+        "renderAnomalyScorecardInstruction",
+        "renderScorecardInstruction",
+        "runScorecardSeat",
+        "scorecardAnalystMaxTokens",
+        "scorecardToAnalystReport",
+        "scorecardV2",
+        "shouldDispatchFullAnalysis",
+        "validateScorecard"
+      ],
+      "file_size_bytes": 17584,
+      "line_count": 398
+    },
+    {
+      "module_path": "src/swarm/engine/scorecardCritic.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "CRITIC_SEAT",
+        "CriticBlackboardEntry",
+        "SCORECARD_CRITIC_MAX_TOKENS",
+        "SCORECARD_CRITIC_SYSTEM_INSTRUCTION",
+        "renderCriticPrompt",
+        "runScorecardCritic",
+        "selectScorecardCritic"
+      ],
+      "file_size_bytes": 5320,
+      "line_count": 128
+    },
+    {
+      "module_path": "src/swarm/engine/scorecardManager.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "emptySynthesisResult",
+        "executeScorecardSynthesis",
+        "renderScorecardManagerPrompt"
+      ],
+      "file_size_bytes": 5705,
+      "line_count": 155
+    },
+    {
+      "module_path": "src/swarm/engine/seatToolLoop.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "CRITIC_CALL_DEADLINE_MS",
+        "MarketEvidenceRecord",
+        "PROVIDER_CALL_DEADLINES",
+        "RunSeatWithToolsParams",
+        "SEAT_DEADLINE_MS",
+        "SeatToolLoopResult",
+        "ToolEvidenceItem",
+        "getProviderCallDeadlineMs",
+        "getRoleToolNames",
+        "getSeatCallDeadlineMs",
+        "isCriticSeatName",
+        "isMarketSeatName",
+        "isQuantSeatName",
+        "resolvePrefetchMarketType",
+        "runSeatWithTools"
+      ],
+      "file_size_bytes": 35407,
+      "line_count": 879
+    },
+    {
+      "module_path": "src/swarm/engine/SwarmEngine.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "SwarmEngine"
+      ],
+      "file_size_bytes": 2438,
+      "line_count": 47
+    },
+    {
+      "module_path": "src/swarm/engine/synthesisPipeline.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "MANAGER_MAX_PROMPT_CHARS",
+        "SynthesisPipelineParams",
+        "SynthesisPipelineResult",
+        "compileSynthesisPrompt",
+        "executeManagerSynthesis",
+        "fitManagerPromptToProviderCeiling",
+        "getManagerContextTokenCeiling",
+        "sanitizeDivergentSeatAgreement"
+      ],
+      "file_size_bytes": 68209,
+      "line_count": 1281
+    },
+    {
+      "module_path": "src/swarm/engine/toolExecutionHelper.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "ProcessToolCallsOptions",
+        "ProcessToolCallsResult",
+        "processAndRecordToolCalls"
+      ],
+      "file_size_bytes": 3747,
+      "line_count": 109
+    },
+    {
+      "module_path": "src/swarm/engine/triageExecutor.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "CuratedDossier",
+        "DossierSection",
+        "TOOL_EXECUTION_TIMEOUT_MS",
+        "TriageExecutorOptions",
+        "executeToolWithCacheAndTimeout",
+        "executeTriage"
+      ],
+      "file_size_bytes": 6443,
+      "line_count": 190
+    },
+    {
+      "module_path": "src/swarm/engine/triagePlanner.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "TriagePlan",
+        "TriagePlannerOptions",
+        "TriageToolCall",
+        "buildDeterministicTriagePlan",
+        "extractMandatedTools",
+        "planTriage"
+      ],
+      "file_size_bytes": 13046,
+      "line_count": 340
+    },
+    {
+      "module_path": "src/swarm/engine/types.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "SwarmFeedbackReport",
+        "SwarmStagePayload",
+        "SwarmWorkflowParams",
+        "SwarmWorkflowResult"
+      ],
+      "file_size_bytes": 6835,
+      "line_count": 179
+    },
+    {
+      "module_path": "src/swarm/engine/unifiedDossier.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "FormatUnifiedDossierOptions",
+        "FormattedUnifiedDossier",
+        "HOP1_MAX_CONCURRENCY",
+        "HOP1_TOOL_EXECUTION_TIMEOUT_MS",
+        "QualitativePillarEvaluation",
+        "UnifiedDossierSection",
+        "UnifiedDossierTraceEntry",
+        "UnifiedGameDossierEntry",
+        "UnifiedSlateDossier",
+        "buildScopedUnifiedDossier",
+        "compressDossierPillarSummary",
+        "computeOutCountDiff",
+        "evaluateQualitativePillars",
+        "fetchTwoHopSlateDossier",
+        "formatCompactDossierRows",
+        "formatUnifiedPerGameDossier",
+        "selectTopPassAuditEventIds",
+        "toSerializableCuratedDossier"
+      ],
+      "file_size_bytes": 48905,
+      "line_count": 1250
+    },
+    {
+      "module_path": "src/swarm/engine/utils.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "ProviderResolution",
+        "resolveProvider",
+        "sanitizeApiKey",
+        "validateProviderKey"
+      ],
+      "file_size_bytes": 3617,
+      "line_count": 97
+    },
+    {
+      "module_path": "src/swarm/engine/verificationPipeline.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "VerificationPipelineParams",
+        "VerificationPipelineResult",
+        "extractRejectedLegTargetsFromFeedback",
+        "normalizeRepairedFallbackOutput",
+        "pickMatchesVetoedTarget",
+        "runDeepAnalysisVerification",
+        "selectDecoupledVerifierAgent"
+      ],
+      "file_size_bytes": 71543,
+      "line_count": 1360
+    },
+    {
+      "module_path": "src/swarm/engine/verifierEvidence.ts",
+      "module_type": "engine",
+      "exported_symbols": [
+        "buildVerifierEvidence",
+        "compactInjurySummary",
+        "compactMarketSummary",
+        "compactToolLine"
+      ],
+      "file_size_bytes": 7486,
+      "line_count": 184
+    },
+    {
+      "module_path": "src/swarm/experiment.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./experiment/index.ts"
+      ],
+      "file_size_bytes": 158,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/experiment/agentExperiment.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AgentExperiment"
+      ],
+      "file_size_bytes": 20686,
+      "line_count": 530
+    },
+    {
+      "module_path": "src/swarm/experiment/agentExperimentManager.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AgentExperimentManager",
+        "globalAgentExperimentManager"
+      ],
+      "file_size_bytes": 3020,
+      "line_count": 97
+    },
+    {
+      "module_path": "src/swarm/experiment/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./agentExperiment.ts",
+        "./agentExperimentManager.ts",
+        "./statisticalAnalyzer.ts",
+        "./types.ts"
+      ],
+      "file_size_bytes": 153,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/experiment/statisticalAnalyzer.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "StatisticalAnalyzer"
+      ],
+      "file_size_bytes": 6266,
+      "line_count": 159
+    },
+    {
+      "module_path": "src/swarm/experiment/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AgentVariantConfig",
+        "AllocationStrategy",
+        "CircuitBreakerConfig",
+        "CompositeScoreWeights",
+        "ExecutionMetrics",
+        "ExperimentConfig",
+        "ExperimentDecision",
+        "ExperimentStatus",
+        "PromotionCriteria",
+        "StatisticalComparison",
+        "VariantPerformance"
+      ],
+      "file_size_bytes": 3635,
+      "line_count": 109
+    },
+    {
+      "module_path": "src/swarm/feedback.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./feedback/index.ts"
+      ],
+      "file_size_bytes": 162,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/feedback/analystLedger.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AnalystLedger",
+        "analystLedger"
+      ],
+      "file_size_bytes": 6540,
+      "line_count": 199
+    },
+    {
+      "module_path": "src/swarm/feedback/conceptDriftDetector.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ConceptDriftDetector"
+      ],
+      "file_size_bytes": 9053,
+      "line_count": 223
+    },
+    {
+      "module_path": "src/swarm/feedback/feedbackEngine.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ContinuousFeedbackEngine",
+        "globalFeedbackEngine"
+      ],
+      "file_size_bytes": 8224,
+      "line_count": 218
+    },
+    {
+      "module_path": "src/swarm/feedback/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./analystLedger.ts",
+        "./conceptDriftDetector.ts",
+        "./feedbackEngine.ts",
+        "./knowledgeRepository.ts",
+        "./offlineReflection.ts",
+        "./policyOptimizer.ts",
+        "./types.ts"
+      ],
+      "file_size_bytes": 271,
+      "line_count": 8
+    },
+    {
+      "module_path": "src/swarm/feedback/knowledgeRepository.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "SwarmKnowledgeRepository"
+      ],
+      "file_size_bytes": 7563,
+      "line_count": 208
+    },
+    {
+      "module_path": "src/swarm/feedback/offlineReflection.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "OfflineReflectionInput",
+        "OfflineReflectionResult",
+        "triggerOfflineFailureReflection"
+      ],
+      "file_size_bytes": 4707,
+      "line_count": 122
+    },
+    {
+      "module_path": "src/swarm/feedback/policyOptimizer.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "PolicyOptimizer"
+      ],
+      "file_size_bytes": 16178,
+      "line_count": 397
+    },
+    {
+      "module_path": "src/swarm/feedback/probabilityCalibration.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "BrierTrendPoint",
+        "CalibrationFit",
+        "ProbabilityObservation",
+        "buildBrierTrendSeries",
+        "calibrateProbability",
+        "calibrationBriefForApp",
+        "fitCalibration",
+        "fitLogitBias",
+        "formatCalibrationBrief",
+        "hydrateFromOutcomeRecords",
+        "observationsForApp",
+        "outcomeToScore",
+        "prependCalibrationToData",
+        "recordProbabilityObservation",
+        "restoreProbabilityObservations"
+      ],
+      "file_size_bytes": 12062,
+      "line_count": 303
+    },
+    {
+      "module_path": "src/swarm/feedback/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AnalysisOutcomeRecord",
+        "AnalystLedgerRecord",
+        "CalibrationResult",
+        "DEFAULT_TUNABLE_PARAMETERS",
+        "DriftAlert",
+        "DriftType",
+        "GradedOutcomeObservation",
+        "PARAMETER_BOUNDS",
+        "ParameterBounds",
+        "PerformanceMetricsSnapshot",
+        "RewardSignal",
+        "RewardWeights",
+        "TunableParameters"
+      ],
+      "file_size_bytes": 3931,
+      "line_count": 136
+    },
+    {
+      "module_path": "src/swarm/health.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./health/index.ts"
+      ],
+      "file_size_bytes": 96,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/health/circuitBreaker.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ModelCircuitBreaker"
+      ],
+      "file_size_bytes": 3926,
+      "line_count": 119
+    },
+    {
+      "module_path": "src/swarm/health/healthCache.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ModelHealthCache"
+      ],
+      "file_size_bytes": 2015,
+      "line_count": 65
+    },
+    {
+      "module_path": "src/swarm/health/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./circuitBreaker.ts",
+        "./healthCache.ts",
+        "./modelChecker.ts",
+        "./types.ts",
+        "globalModelHealthChecker"
+      ],
+      "file_size_bytes": 339,
+      "line_count": 10
+    },
+    {
+      "module_path": "src/swarm/health/modelChecker.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "TwoTierModelHealthChecker"
+      ],
+      "file_size_bytes": 10830,
+      "line_count": 279
+    },
+    {
+      "module_path": "src/swarm/health/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "CircuitState",
+        "HealthCheckOptions",
+        "ModelCircuitBreakerConfig",
+        "ModelCircuitBreakerStats",
+        "ModelHealthStatus",
+        "ModelTarget"
+      ],
+      "file_size_bytes": 2002,
+      "line_count": 57
+    },
+    {
+      "module_path": "src/swarm/hierarchy.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./hierarchy/index.ts"
+      ],
+      "file_size_bytes": 122,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/hierarchy/hierarchicalRouter.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "HierarchicalRouter",
+        "globalHierarchicalRouter"
+      ],
+      "file_size_bytes": 7141,
+      "line_count": 197
+    },
+    {
+      "module_path": "src/swarm/hierarchy/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./hierarchicalRouter.ts",
+        "./specialistTree.ts",
+        "./taxonomy.ts",
+        "./types.ts"
+      ],
+      "file_size_bytes": 137,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/hierarchy/specialistTree.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "HierarchicalSpecialistTree"
+      ],
+      "file_size_bytes": 5591,
+      "line_count": 157
+    },
+    {
+      "module_path": "src/swarm/hierarchy/taxonomy.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "DOMAIN_TAXONOMY",
+        "classifyAgentTier",
+        "identifyPrimaryDomain"
+      ],
+      "file_size_bytes": 4712,
+      "line_count": 112
+    },
+    {
+      "module_path": "src/swarm/hierarchy/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AgentTier",
+        "AgentTierRole",
+        "DelegationRecord",
+        "DomainTaxonomyNode",
+        "EscalationRecord",
+        "HierarchicalRouteDecision",
+        "HierarchicalTaskComplexity",
+        "HierarchyMetrics",
+        "SpecialistNode"
+      ],
+      "file_size_bytes": 1645,
+      "line_count": 73
+    },
+    {
+      "module_path": "src/swarm/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./actionPlanCache.ts",
+        "./agent.ts",
+        "./cache.ts",
+        "./client.ts",
+        "./communication.ts",
+        "./compression.ts",
+        "./context.ts",
+        "./coordination.ts",
+        "./engine/index.ts",
+        "./experiment.ts",
+        "./feedback.ts",
+        "./health.ts",
+        "./hierarchy.ts",
+        "./knowledgeGraph.ts",
+        "./lifecycle.ts",
+        "./loadBalancer.ts",
+        "./math/index.ts",
+        "./memory.ts",
+        "./morning/index.ts",
+        "./optimization.ts",
+        "./orchestrator.ts",
+        "./parser.ts",
+        "./profiler.ts",
+        "./providers/adapter.ts",
+        "./providers/baseOpenAi.ts",
+        "./providers/gemini.ts",
+        "./providers/github.ts",
+        "./providers/groq.ts",
+        "./providers/mistral.ts",
+        "./providers/openrouter.ts",
+        "./providers/registry.ts",
+        "./router.ts",
+        "./scheduler.ts",
+        "./schemas.ts",
+        "./server.ts",
+        "./speculative.ts",
+        "./state.ts",
+        "./tieredCache.ts",
+        "./tools/index.ts",
+        "./types.ts",
+        "./utils/index.ts",
+        "./vectorIndex.ts"
+      ],
+      "file_size_bytes": 1587,
+      "line_count": 48
+    },
+    {
+      "module_path": "src/swarm/knowledgeGraph.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "GraphDelta",
+        "KnowledgeEdgeRelation",
+        "KnowledgeGraphEdge",
+        "KnowledgeGraphNode",
+        "KnowledgeNodeType",
+        "SharedKnowledgeGraph",
+        "globalKnowledgeGraph"
+      ],
+      "file_size_bytes": 10707,
+      "line_count": 342
+    },
+    {
+      "module_path": "src/swarm/learning-persistence.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "LEARNING_COLLECTION",
+        "LEARNING_NAMESPACE",
+        "LearningStoreConfig",
+        "MODEL_CATALOG_KEY",
+        "QdrantLearningStore",
+        "RestoredLearningState",
+        "dummyVector",
+        "ensureUuid",
+        "getDefaultLearningStore",
+        "toDeterministicUuid",
+        "toUuidV5"
+      ],
+      "file_size_bytes": 19132,
+      "line_count": 490
+    },
+    {
+      "module_path": "src/swarm/lifecycle.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AnalysisLifecycle",
+        "AnalysisLifecycleOptions",
+        "LifecycleExecutionResult"
+      ],
+      "file_size_bytes": 109695,
+      "line_count": 1812
+    },
+    {
+      "module_path": "src/swarm/loadBalancer.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./loadBalancer/index.ts"
+      ],
+      "file_size_bytes": 163,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/loadBalancer/adaptiveLoadBalancer.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AdaptiveLoadBalancer",
+        "LoadBalancerConfig",
+        "ProviderHealthStatus",
+        "ProviderTelemetry",
+        "globalLoadBalancer"
+      ],
+      "file_size_bytes": 12919,
+      "line_count": 335
+    },
+    {
+      "module_path": "src/swarm/loadBalancer/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./adaptiveLoadBalancer.ts",
+        "./nodeCapacityManager.ts",
+        "./specialistAffinityRouter.ts",
+        "./specialistCapabilityProfiler.ts",
+        "./tokenBudgetManager.ts"
+      ],
+      "file_size_bytes": 224,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/loadBalancer/nodeCapacityManager.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "CapacitySlot",
+        "NodeCapacityConfig",
+        "NodeCapacityManager",
+        "NodeCapacityMetrics",
+        "globalNodeCapacityManager"
+      ],
+      "file_size_bytes": 7484,
+      "line_count": 216
+    },
+    {
+      "module_path": "src/swarm/loadBalancer/specialistAffinityRouter.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ChunkAssignment",
+        "SpecialistAffinityRouter",
+        "SpecialistCandidate",
+        "SpecialistDomainRule",
+        "SpecialistRoutingPlan",
+        "globalSpecialistRouter"
+      ],
+      "file_size_bytes": 14947,
+      "line_count": 322
+    },
+    {
+      "module_path": "src/swarm/loadBalancer/specialistCapabilityProfiler.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "CapabilityProfilerConfig",
+        "DomainCapabilityStats",
+        "SpecialistCapabilityProfile",
+        "SpecialistCapabilityProfiler",
+        "SpecialistOutcomeFeedback",
+        "globalSpecialistProfiler"
+      ],
+      "file_size_bytes": 13305,
+      "line_count": 337
+    },
+    {
+      "module_path": "src/swarm/loadBalancer/tokenBudgetManager.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "GROQ_MODEL_TPM_DEFAULTS",
+        "TokenBudgetConfig",
+        "TokenBudgetManager",
+        "TokenBudgetMetrics",
+        "TokenUsageRecord",
+        "globalTokenBudgetManager"
+      ],
+      "file_size_bytes": 9552,
+      "line_count": 242
+    },
+    {
+      "module_path": "src/swarm/math/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./probabilityMath.ts"
+      ],
+      "file_size_bytes": 38,
+      "line_count": 2
+    },
+    {
+      "module_path": "src/swarm/math/probabilityMath.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "clampProbability",
+        "invLogit",
+        "logit",
+        "sigmoid"
+      ],
+      "file_size_bytes": 1296,
+      "line_count": 40
+    },
+    {
+      "module_path": "src/swarm/memory.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./memory/index.ts"
+      ],
+      "file_size_bytes": 132,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/memory/consolidation.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "ConsolidationContext",
+        "executeMemoryConsolidation"
+      ],
+      "file_size_bytes": 6263,
+      "line_count": 160
+    },
+    {
+      "module_path": "src/swarm/memory/consolidation/cortexConsolidator.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "CortexConsolidator",
+        "CortexConsolidatorConfig"
+      ],
+      "file_size_bytes": 7575,
+      "line_count": 178
+    },
+    {
+      "module_path": "src/swarm/memory/consolidation/index.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "./cortexConsolidator.ts"
+      ],
+      "file_size_bytes": 41,
+      "line_count": 2
+    },
+    {
+      "module_path": "src/swarm/memory/cortex.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "MemoryCortex"
+      ],
+      "file_size_bytes": 45208,
+      "line_count": 1078
+    },
+    {
+      "module_path": "src/swarm/memory/diagnostics.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "DiagnosticsContext",
+        "collectCortexDiagnostics"
+      ],
+      "file_size_bytes": 11036,
+      "line_count": 258
+    },
+    {
+      "module_path": "src/swarm/memory/embeddings.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "DEFAULT_GEMINI_EMBEDDING_MODEL",
+        "DeterministicLocalEmbeddingProvider",
+        "GeminiEmbeddingProvider",
+        "resolveGeminiEmbeddingModel"
+      ],
+      "file_size_bytes": 6561,
+      "line_count": 166
+    },
+    {
+      "module_path": "src/swarm/memory/index.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "./consolidation.ts",
+        "./cortex.ts",
+        "./diagnostics.ts",
+        "./embeddings.ts",
+        "./memorySanitizer.ts",
+        "./snapshotPipeline.ts",
+        "./tokenizer.ts",
+        "./types.ts",
+        "./vectorMath.ts"
+      ],
+      "file_size_bytes": 311,
+      "line_count": 10
+    },
+    {
+      "module_path": "src/swarm/memory/memorySanitizer.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "DEFAULT_CORTEX_COLLECTION",
+        "LEGACY_CONTRACT_MARKER_RE",
+        "LEGACY_CORTEX_COLLECTIONS",
+        "MAX_CORTEX_MEMORY_BLOCK_CHARS",
+        "MAX_LESSON_FEEDBACK_CHARS",
+        "MAX_MEMORY_SNIPPET_CHARS",
+        "MAX_RESULT_SUMMARY_CHARS",
+        "MAX_USER_PROMPT_CHARS",
+        "STRATEGIC_PASS_RESULT_RE",
+        "capCortexMemoryBlock",
+        "containsLegacyContractBoilerplate",
+        "extractCleanUserPrompt",
+        "isGradedWagerLoss",
+        "isGradedWagerWin",
+        "isSafeExemplarRecord",
+        "isSafeRetrievedBaseline",
+        "isZeroBetPassAnalysis",
+        "isZeroBetPassRecord",
+        "resolveCortexCollectionName",
+        "sanitizeMemoryWrite",
+        "stripContractBoilerplate",
+        "truncateCleanText",
+        "truncateMemorySnippet"
+      ],
+      "file_size_bytes": 17168,
+      "line_count": 409
+    },
+    {
+      "module_path": "src/swarm/memory/persistence/cortexPersistence.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "CortexPersistenceConfig",
+        "CortexPersistenceManager"
+      ],
+      "file_size_bytes": 10083,
+      "line_count": 275
+    },
+    {
+      "module_path": "src/swarm/memory/persistence/index.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "./cortexPersistence.ts"
+      ],
+      "file_size_bytes": 40,
+      "line_count": 2
+    },
+    {
+      "module_path": "src/swarm/memory/ranking/index.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "./rrfRanker.ts"
+      ],
+      "file_size_bytes": 32,
+      "line_count": 2
+    },
+    {
+      "module_path": "src/swarm/memory/ranking/rrfRanker.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "FusedCandidate",
+        "FusionOptions",
+        "RrfRanker",
+        "RrfRankerConfig"
+      ],
+      "file_size_bytes": 4717,
+      "line_count": 142
+    },
+    {
+      "module_path": "src/swarm/memory/snapshotPipeline.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "SnapshotContext",
+        "exportMemoriesSnapshot",
+        "importMemoriesSnapshot",
+        "loadMemoriesFromFile",
+        "saveMemoriesToFile"
+      ],
+      "file_size_bytes": 14828,
+      "line_count": 377
+    },
+    {
+      "module_path": "src/swarm/memory/storage/index.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "./inMemoryStorage.ts",
+        "./qdrantStorage.ts",
+        "./types.ts"
+      ],
+      "file_size_bytes": 102,
+      "line_count": 4
+    },
+    {
+      "module_path": "src/swarm/memory/storage/inMemoryStorage.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "InMemoryStorageAdapter",
+        "InMemoryStorageConfig"
+      ],
+      "file_size_bytes": 12372,
+      "line_count": 290
+    },
+    {
+      "module_path": "src/swarm/memory/storage/qdrantStorage.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "QdrantStorageAdapter",
+        "QdrantStorageConfig",
+        "formatQdrantError",
+        "isQdrantNotFoundError",
+        "toValidQdrantId"
+      ],
+      "file_size_bytes": 35736,
+      "line_count": 829
+    },
+    {
+      "module_path": "src/swarm/memory/storage/types.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "StorageBackend",
+        "StorageFilterOptions",
+        "StorageQueryOptions",
+        "StorageQueryResult",
+        "matchesScopedMemoryFilter",
+        "normalizeMemorySportToken"
+      ],
+      "file_size_bytes": 11551,
+      "line_count": 293
+    },
+    {
+      "module_path": "src/swarm/memory/tags.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "CandidateRankingOptions",
+        "MemoryType",
+        "NormalizedMemoryTags",
+        "SPORT_DOMAIN_ALIASES",
+        "ScoredMemoryCandidate",
+        "SwarmDomain",
+        "VALID_DOMAINS",
+        "VALID_MEMORY_TYPES",
+        "computeBlendWeight",
+        "extractEntityIds",
+        "normalizeDomain",
+        "normalizeMemoryPayload",
+        "normalizeMemoryType",
+        "rankAndFilterCandidates"
+      ],
+      "file_size_bytes": 13441,
+      "line_count": 334
+    },
+    {
+      "module_path": "src/swarm/memory/tokenizer.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "SparseTokenizer"
+      ],
+      "file_size_bytes": 785,
+      "line_count": 23
+    },
+    {
+      "module_path": "src/swarm/memory/types.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "./tags.ts",
+        "ConsolidationOptions",
+        "ConsolidationResult",
+        "DiagnosticsOptions",
+        "EmbeddingProvider",
+        "ExportMemoriesOptions",
+        "ImportMemoriesOptions",
+        "ImportMemoriesResult",
+        "MemoryCortexConfig",
+        "MemoryCortexDiagnostics",
+        "MemoryMetadata",
+        "MemorySnapshot",
+        "MemorySnapshotPoint",
+        "RRF_PRESETS",
+        "RetrievalOptions",
+        "RrfProfile",
+        "RrfWeights",
+        "SparseVector",
+        "StoredMemoryPoint"
+      ],
+      "file_size_bytes": 5414,
+      "line_count": 198
+    },
+    {
+      "module_path": "src/swarm/memory/vectorMath.ts",
+      "module_type": "memory",
+      "exported_symbols": [
+        "cosineSimilarity",
+        "sparseDotProduct"
+      ],
+      "file_size_bytes": 1167,
+      "line_count": 38
+    },
+    {
+      "module_path": "src/swarm/morning/espnSlate.ts",
+      "module_type": "morning",
+      "exported_symbols": [
+        "ESPN_LEAGUES",
+        "NEXT_DAY_SLATE_HOUR_CT",
+        "fetchDaySlate",
+        "fetchLeagueScoreboard",
+        "getDefaultSlateDate",
+        "sanitizeDateStrings"
+      ],
+      "file_size_bytes": 7228,
+      "line_count": 204
+    },
+    {
+      "module_path": "src/swarm/morning/factorIds.ts",
+      "module_type": "morning",
+      "exported_symbols": [
+        "FACTOR_CAP",
+        "FACTOR_DEFAULT_WEIGHTS",
+        "FACTOR_EVIDENCE_KINDS",
+        "FACTOR_MAX_PER_JUDGMENT",
+        "FACTOR_SPORTS",
+        "FACTOR_TOTAL_CAP",
+        "FACTOR_URL_HOSTS",
+        "FactorId",
+        "REGISTRY_IDS",
+        "REGISTRY_VERSION",
+        "isAllowedEvidenceUrl",
+        "isJudgmentFactors"
+      ],
+      "file_size_bytes": 3192,
+      "line_count": 84
+    },
+    {
+      "module_path": "src/swarm/morning/feedback.ts",
+      "module_type": "morning",
+      "exported_symbols": [
+        "DEFAULT_MORNING_SWARM_SEATS",
+        "FinalGameOutcome",
+        "gradeAndRecordFinalGames",
+        "isSwarmFinalGradeReadOnly"
+      ],
+      "file_size_bytes": 8384,
+      "line_count": 221
+    },
+    {
+      "module_path": "src/swarm/morning/gameContext.ts",
+      "module_type": "morning",
+      "exported_symbols": [
+        "FRESHNESS_WINDOW_MS",
+        "FormItemData",
+        "FormatPromptContextOptions",
+        "GameContextSections",
+        "GameContextStoreReadResult",
+        "GameSectionData",
+        "H2HItemData",
+        "InjuryItemData",
+        "MAX_PROMPT_CHARS_PER_EVENT",
+        "MAX_PROMPT_HISTORY_BYTES",
+        "MAX_SECTION_STRING_BYTES",
+        "MAX_SNAPSHOT_ROW_BYTES",
+        "MAX_SOURCE_REF_BYTES",
+        "MAX_SOURCE_STATUS_BYTES",
+        "OddsItemData",
+        "SectionSourceStatusEntry",
+        "SectionSourceStatusMap",
+        "SectionSourceStatusValue",
+        "SupabaseReadOnlyConfig",
+        "UnavailableContextReason",
+        "ValidatedEventContextRow",
+        "VenueSectionData",
+        "WeatherSectionData",
+        "adaptContextEnvelope",
+        "formatGameContextForPrompt",
+        "getSupabaseReadOnlyConfig",
+        "readGameContextFromStore",
+        "validateRpcResultRow",
+        "verifyAndAttachJudgmentProvenance"
+      ],
+      "file_size_bytes": 68399,
+      "line_count": 1752
+    },
+    {
+      "module_path": "src/swarm/morning/index.ts",
+      "module_type": "morning",
+      "exported_symbols": [
+        "./espnSlate.ts",
+        "./feedback.ts",
+        "./judgePrompt.ts",
+        "./judgment.ts",
+        "./singleFlight.ts",
+        "./supabase.ts",
+        "./types.ts",
+        "MorningAgentConfig",
+        "MorningSlateOptions",
+        "buildDefaultAgents",
+        "runMorningSlate"
+      ],
+      "file_size_bytes": 14043,
+      "line_count": 379
+    },
+    {
+      "module_path": "src/swarm/morning/judgePrompt.ts",
+      "module_type": "morning",
+      "exported_symbols": [
+        "JUDGE_MANAGER_INSTRUCTION",
+        "JUDGE_MANAGER_INSTRUCTION_V2",
+        "JUDGE_MANAGER_INSTRUCTION_V2_FACTORS",
+        "JUDGE_MARKET_CAPS",
+        "JUDGE_TOTAL_RANGES",
+        "JudgeMarketLines",
+        "areTeamsEqual",
+        "buildJudgePrompt",
+        "buildProposerPrompt",
+        "buildProposerPromptV2",
+        "computeModelSnapshot",
+        "computeModelSnapshotV2",
+        "crossCheckJudgeOutput",
+        "formatGameToColumnar",
+        "normalizeTeamName",
+        "parseAndValidateJudgeOutput",
+        "parseAndValidateJudgeOutputV2"
+      ],
+      "file_size_bytes": 25766,
+      "line_count": 653
+    },
+    {
+      "module_path": "src/swarm/morning/judgment.ts",
+      "module_type": "morning",
+      "exported_symbols": [
+        "EvColumn",
+        "JUDGMENT_DEAD_BAND",
+        "JUDGMENT_LEAN_THRESHOLDS",
+        "JUDGMENT_MARGIN_LIMITS",
+        "JUDGMENT_MARKET_CAPS",
+        "JUDGMENT_TOTAL_RANGES",
+        "JudgmentMarket",
+        "JudgmentV2",
+        "JudgmentV2Correction",
+        "JudgmentV2Failure",
+        "JudgmentV2Result",
+        "JudgmentV2Schema",
+        "deriveJudgmentV2Picks",
+        "extractJudgmentV2Candidate",
+        "isJudgmentSchemaV2",
+        "judgmentLeanBand",
+        "parseAndValidateJudgmentV2",
+        "parseDeriveAndValidateJudgmentV2",
+        "parseJudgmentV2",
+        "sideEvColumn",
+        "validateJudgmentV2"
+      ],
+      "file_size_bytes": 14468,
+      "line_count": 414
+    },
+    {
+      "module_path": "src/swarm/morning/singleFlight.ts",
+      "module_type": "morning",
+      "exported_symbols": [
+        "MORNING_CLAIM_TTL_MS",
+        "MorningClaimStore",
+        "createMorningClaimStore",
+        "isMorningRunInFlight",
+        "morningClaimKey",
+        "morningClaims",
+        "releaseMorningLock",
+        "resetMorningSingleFlight",
+        "tryAcquireMorningLock"
+      ],
+      "file_size_bytes": 2357,
+      "line_count": 74
+    },
+    {
+      "module_path": "src/swarm/morning/supabase.ts",
+      "module_type": "morning",
+      "exported_symbols": [
+        "JUDGMENT_V2_MAX_FAILURES",
+        "OnDemandPullErrorCode",
+        "OnDemandSupabaseContext",
+        "OnDemandSupabaseQueryParams",
+        "PregameLearningContext",
+        "SupabaseConfig",
+        "fetchOnDemandReadOnlySupabaseContext",
+        "fetchOnDemandSupabaseContext",
+        "fetchPregameLearningContext",
+        "getSupabaseConfig",
+        "hydrateCalibrationFromSupabase",
+        "insertBaselineLineSnapshots",
+        "isSwarmMarketDataReadOnly",
+        "partitionSlateGames",
+        "querySupabase",
+        "recordRejectedJudgmentV2",
+        "upsertGameJudgment",
+        "upsertGameJudgmentV2"
+      ],
+      "file_size_bytes": 38297,
+      "line_count": 995
+    },
+    {
+      "module_path": "src/swarm/morning/types.ts",
+      "module_type": "morning",
+      "exported_symbols": [
+        "EspnLeagueConfig",
+        "LineSnapshotInsert",
+        "MorningArgument",
+        "MorningBatchResult",
+        "MorningJudgeOutput",
+        "SlateGame"
+      ],
+      "file_size_bytes": 1808,
+      "line_count": 78
+    },
+    {
+      "module_path": "src/swarm/optimization.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./optimization/index.ts"
+      ],
+      "file_size_bytes": 177,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/optimization/domainCache.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "DomainSubComputationCache",
+        "globalDomainSubComputationCache"
+      ],
+      "file_size_bytes": 6368,
+      "line_count": 184
+    },
+    {
+      "module_path": "src/swarm/optimization/domainPreFilter.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "DomainPreFilter",
+        "globalDomainPreFilter"
+      ],
+      "file_size_bytes": 9321,
+      "line_count": 208
+    },
+    {
+      "module_path": "src/swarm/optimization/earlyExitEvaluator.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ConfidenceEarlyExitEvaluator",
+        "globalConfidenceEarlyExitEvaluator"
+      ],
+      "file_size_bytes": 3135,
+      "line_count": 76
+    },
+    {
+      "module_path": "src/swarm/optimization/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./domainCache.ts",
+        "./domainPreFilter.ts",
+        "./earlyExitEvaluator.ts",
+        "./tieredEngine.ts",
+        "./tokenWeightProfiler.ts",
+        "./types.ts",
+        "./workerPool.ts"
+      ],
+      "file_size_bytes": 251,
+      "line_count": 8
+    },
+    {
+      "module_path": "src/swarm/optimization/tieredEngine.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "TieredPredictionEngine",
+        "globalTieredPredictionEngine"
+      ],
+      "file_size_bytes": 6149,
+      "line_count": 152
+    },
+    {
+      "module_path": "src/swarm/optimization/tokenWeightProfiler.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "TokenWeightProfiler",
+        "globalTokenWeightProfiler"
+      ],
+      "file_size_bytes": 6359,
+      "line_count": 149
+    },
+    {
+      "module_path": "src/swarm/optimization/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "BaselineDifference",
+        "EarlyExitDecision",
+        "EarlyExitOptions",
+        "PartialPrediction",
+        "PoolTask",
+        "PreFilterOptions",
+        "PreFilterResult",
+        "PredictionTaskPriority",
+        "PredictionWorkerPoolConfig",
+        "SubComputationCacheConfig",
+        "SubComputationCacheEntry",
+        "SubComputationCacheMetrics",
+        "SubComputationDomain",
+        "TieredPredictionInput",
+        "TieredPredictionResult",
+        "TokenWeightReport",
+        "WorkerPoolMetrics"
+      ],
+      "file_size_bytes": 4407,
+      "line_count": 165
+    },
+    {
+      "module_path": "src/swarm/optimization/workerPool.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "PredictionWorkerPool",
+        "globalPredictionWorkerPool"
+      ],
+      "file_size_bytes": 5486,
+      "line_count": 154
+    },
+    {
+      "module_path": "src/swarm/orchestrator.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "OrchestratorAgent"
+      ],
+      "file_size_bytes": 1731,
+      "line_count": 48
+    },
+    {
+      "module_path": "src/swarm/parser.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./parser/index.ts"
+      ],
+      "file_size_bytes": 109,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/parser/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./parseJsonSafe.ts",
+        "./repairJson.ts",
+        "./responseGuards.ts",
+        "./types.ts"
+      ],
+      "file_size_bytes": 134,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/parser/parseJsonSafe.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ParseJsonSafeResult",
+        "parseJsonSafe",
+        "parseJsonSafeWithStatus",
+        "repairAndValidate"
+      ],
+      "file_size_bytes": 4698,
+      "line_count": 135
+    },
+    {
+      "module_path": "src/swarm/parser/repairJson.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "extractFuzzyFields",
+        "extractReasoningTraces",
+        "repairJson",
+        "repairJsonWithTraces"
+      ],
+      "file_size_bytes": 10083,
+      "line_count": 301
+    },
+    {
+      "module_path": "src/swarm/parser/responseGuards.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "extractFirstSentenceSafe",
+        "guardAnalystResponse",
+        "guardManagerResponse",
+        "guardVerificationResult",
+        "isDataRequest",
+        "normalizeScorecardEntry",
+        "normalizeScorecardsArray",
+        "readVerdict",
+        "redactForLog",
+        "sanitizeCompilerProposalOddsAndSummary",
+        "sanitizeMoneylinePriceMoves",
+        "splitSentencesSafe",
+        "stripApproximateOdds"
+      ],
+      "file_size_bytes": 56814,
+      "line_count": 1250
+    },
+    {
+      "module_path": "src/swarm/parser/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ValidationOutcome"
+      ],
+      "file_size_bytes": 123,
+      "line_count": 7
+    },
+    {
+      "module_path": "src/swarm/profiler.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./profiler/index.ts"
+      ],
+      "file_size_bytes": 129,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/profiler/anomalyDetector.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "PerformanceAnomalyDetector"
+      ],
+      "file_size_bytes": 2223,
+      "line_count": 56
+    },
+    {
+      "module_path": "src/swarm/profiler/columnarSketcher.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AdaptiveShardPlan",
+        "AnomalyRowExtract",
+        "ColumnCorrelation",
+        "ColumnSketch",
+        "DatasetSketch",
+        "SeatShardAllocation",
+        "planAdaptiveProviderShards",
+        "sketchDataset"
+      ],
+      "file_size_bytes": 26128,
+      "line_count": 646
+    },
+    {
+      "module_path": "src/swarm/profiler/dataProfiler.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "DEFAULT_MAX_CHARS",
+        "DEFAULT_MAX_CHUNKS",
+        "DEFAULT_MAX_TOKENS_PER_CHUNK",
+        "createTokenChunks",
+        "profileData"
+      ],
+      "file_size_bytes": 4817,
+      "line_count": 138
+    },
+    {
+      "module_path": "src/swarm/profiler/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./anomalyDetector.ts",
+        "./columnarSketcher.ts",
+        "./dataProfiler.ts",
+        "./metricsCollector.ts",
+        "./types.ts",
+        "./unifiedProfiler.ts"
+      ],
+      "file_size_bytes": 223,
+      "line_count": 7
+    },
+    {
+      "module_path": "src/swarm/profiler/metricsCollector.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "SwarmMetricsCollector",
+        "SwarmTracer",
+        "calculateLatencyDistribution",
+        "globalMetricsCollector"
+      ],
+      "file_size_bytes": 8516,
+      "line_count": 267
+    },
+    {
+      "module_path": "src/swarm/profiler/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "BenchmarkOptions",
+        "BenchmarkResult",
+        "CacheMetricsBaseline",
+        "ChunkingResult",
+        "CompressionMetricsBaseline",
+        "DataProfile",
+        "EntityMetricsBaseline",
+        "HierarchyMetricsBaseline",
+        "LatencyDistribution",
+        "PerformanceAnomaly",
+        "ResourceUtilizationBaseline",
+        "SchedulerMetricsBaseline",
+        "SpeculativeMetricsBaseline",
+        "SwarmBaselineReport",
+        "TraceEvent",
+        "UnifiedSwarmBaselineReport",
+        "VectorIndexMetricsBaseline"
+      ],
+      "file_size_bytes": 4058,
+      "line_count": 166
+    },
+    {
+      "module_path": "src/swarm/profiler/unifiedProfiler.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "UnifiedSwarmProfiler",
+        "globalUnifiedProfiler",
+        "runSwarmBenchmark"
+      ],
+      "file_size_bytes": 13232,
+      "line_count": 296
+    },
+    {
+      "module_path": "src/swarm/providers/adapter.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "KNOWN_REASONING_MODELS",
+        "buildStandardMessages",
+        "cleanToken",
+        "extractLargestValidJson",
+        "isKnownReasoningModel",
+        "parseStandardResponse",
+        "sanitizeModelOutput"
+      ],
+      "file_size_bytes": 9428,
+      "line_count": 244
+    },
+    {
+      "module_path": "src/swarm/providers/baseOpenAi.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "BaseOpenAiAdapter",
+        "OpenAiCompatibleConfig",
+        "executeOpenAiCompatibleChat",
+        "sanitizeOpenAiTools"
+      ],
+      "file_size_bytes": 11856,
+      "line_count": 264
+    },
+    {
+      "module_path": "src/swarm/providers/cloudflare.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "CloudflareAdapter",
+        "resolveCloudflareCredentials"
+      ],
+      "file_size_bytes": 2225,
+      "line_count": 47
+    },
+    {
+      "module_path": "src/swarm/providers/gemini.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "GeminiAdapter",
+        "buildGeminiRequestConfig",
+        "isGemini36PlusOr4Model",
+        "isGemini3Or4Model",
+        "isGemini4Model"
+      ],
+      "file_size_bytes": 14973,
+      "line_count": 329
+    },
+    {
+      "module_path": "src/swarm/providers/github.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "GITHUB_MODELS_RETIRED",
+        "GITHUB_MODELS_RETIRED_MESSAGE",
+        "GitHubAdapter",
+        "setGithubModelsRetiredForTest"
+      ],
+      "file_size_bytes": 4225,
+      "line_count": 91
+    },
+    {
+      "module_path": "src/swarm/providers/groq.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "GROQ_CHAT_MAX_TOKENS",
+        "GROQ_CHAT_MIN_TOKENS",
+        "GROQ_CHAT_PROMPT_CHARS",
+        "GROQ_CHAT_TPM_BUDGET",
+        "GROQ_GPT_OSS_120B_MAX_COMPLETION_TOKENS",
+        "GROQ_MORNING_PROMPT_CHARS",
+        "GroqAdapter",
+        "GroqMode",
+        "capGroqPrompt",
+        "computeGroqChatMaxTokens",
+        "computeGroqMaxTokens",
+        "computeGroqScorecardMaxTokens",
+        "groqPromptCharCap",
+        "isGroqGptOss120b",
+        "isManagerSeatRole",
+        "pruneInputHistory",
+        "resolveGroqGptOss120bReasoningEffort"
+      ],
+      "file_size_bytes": 10980,
+      "line_count": 228
+    },
+    {
+      "module_path": "src/swarm/providers/limiter.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "BILLING_COOLDOWN_MS",
+        "BREAKER_FAILURE_THRESHOLD",
+        "BREAKER_OPEN_MS",
+        "BillingOrAuthErrorInfo",
+        "DEAD_MODEL_MS",
+        "DEFAULT_STRICT_BUDGET_WAIT_MS",
+        "FAILOVER_MAX_TPM_WAIT_MS",
+        "GEMINI_503_RETRY_MAX_MS",
+        "GEMINI_503_RETRY_MIN_MS",
+        "GROQ_MODEL_TPM_LIMITS",
+        "HEAVY_SLATE_TIMEOUT_TOKENS",
+        "INTERACTIVE_MAX_BUDGET_WAIT_MS",
+        "LimiterRunRequest",
+        "LimiterSkipError",
+        "MAX_BUDGET_WAIT_MS",
+        "MODEL_COOLDOWN_MS",
+        "MODEL_TIMEOUT_COOLDOWN_MS",
+        "PROMPT_EXCEEDS_LIMIT_REASON",
+        "PROVIDER_CALL_TIMEOUT_MS",
+        "PROVIDER_LIMITS",
+        "ProviderFailureKind",
+        "ProviderLimitConfig",
+        "ProviderLimiter",
+        "RETRY_503_BACKOFF_MS",
+        "UNSATISFIABLE_BUDGET_WAIT_MS",
+        "classifyProviderError",
+        "computeGemini503JitterMs",
+        "estimateTokens",
+        "globalProviderLimiter",
+        "is503",
+        "isBillingOrAuthError",
+        "isExplicitDailyRpdError",
+        "isFreeTierZeroLimitError",
+        "isGeminiProjectWideFailure",
+        "isTransientGeminiRetryable",
+        "nextUtcMidnight"
+      ],
+      "file_size_bytes": 31786,
+      "line_count": 843
+    },
+    {
+      "module_path": "src/swarm/providers/mistral.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "MistralAdapter",
+        "resetMistralMutex"
+      ],
+      "file_size_bytes": 2246,
+      "line_count": 50
+    },
+    {
+      "module_path": "src/swarm/providers/nvidia.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "NvidiaAdapter",
+        "QUANT_NVIDIA_TIMEOUT_MS"
+      ],
+      "file_size_bytes": 2592,
+      "line_count": 54
+    },
+    {
+      "module_path": "src/swarm/providers/openrouter.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "OpenRouterAdapter"
+      ],
+      "file_size_bytes": 2766,
+      "line_count": 58
+    },
+    {
+      "module_path": "src/swarm/providers/registry.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "ProviderRegistry"
+      ],
+      "file_size_bytes": 1710,
+      "line_count": 46
+    },
+    {
+      "module_path": "src/swarm/providers/simulated.ts",
+      "module_type": "providers",
+      "exported_symbols": [
+        "SimulatedAdapter"
+      ],
+      "file_size_bytes": 2639,
+      "line_count": 69
+    },
+    {
+      "module_path": "src/swarm/router.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "FastPathDecision",
+        "ModelRouter",
+        "RouteConfig",
+        "TaskComplexity"
+      ],
+      "file_size_bytes": 9487,
+      "line_count": 239
+    },
+    {
+      "module_path": "src/swarm/scheduler.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./scheduler/index.ts"
+      ],
+      "file_size_bytes": 137,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/scheduler/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./latencyModel.ts",
+        "./priorityQueue.ts",
+        "./rateLimiter.ts",
+        "./taskScheduler.ts",
+        "./types.ts",
+        "./workStealingPool.ts"
+      ],
+      "file_size_bytes": 208,
+      "line_count": 7
+    },
+    {
+      "module_path": "src/swarm/scheduler/latencyModel.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "PredictiveLatencyModel"
+      ],
+      "file_size_bytes": 2126,
+      "line_count": 56
+    },
+    {
+      "module_path": "src/swarm/scheduler/priorityQueue.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "PRIORITY_SCORES",
+        "PriorityTaskQueue"
+      ],
+      "file_size_bytes": 3612,
+      "line_count": 117
+    },
+    {
+      "module_path": "src/swarm/scheduler/rateLimiter.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "TokenBucketRateLimiter"
+      ],
+      "file_size_bytes": 6995,
+      "line_count": 170
+    },
+    {
+      "module_path": "src/swarm/scheduler/taskScheduler.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AdaptiveTaskScheduler",
+        "globalTaskScheduler"
+      ],
+      "file_size_bytes": 16335,
+      "line_count": 389
+    },
+    {
+      "module_path": "src/swarm/scheduler/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ProviderRateLimitProfile",
+        "ScheduledTask",
+        "SchedulerConfig",
+        "SchedulerExecutionResult",
+        "SchedulerTelemetryEvent",
+        "SchedulingStrategy",
+        "TaskExecutionSummary",
+        "TaskPriority"
+      ],
+      "file_size_bytes": 2081,
+      "line_count": 79
+    },
+    {
+      "module_path": "src/swarm/scheduler/workStealingPool.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "WorkStealingPool"
+      ],
+      "file_size_bytes": 4241,
+      "line_count": 124
+    },
+    {
+      "module_path": "src/swarm/schemas.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AnalystResponse",
+        "AnalystResponseSchema",
+        "GenericAnalysisResponse",
+        "GenericAnalysisResponseSchema",
+        "ManagerResponse",
+        "ManagerResponseSchema",
+        "normalizeInsightType",
+        "normalizeTrend"
+      ],
+      "file_size_bytes": 6566,
+      "line_count": 129
+    },
+    {
+      "module_path": "src/swarm/semanticCacheInterceptor.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "SemanticCacheEntry",
+        "SemanticCacheInterceptor",
+        "SemanticCacheInterceptorConfig",
+        "SemanticCacheStats"
+      ],
+      "file_size_bytes": 7068,
+      "line_count": 194
+    },
+    {
+      "module_path": "src/swarm/server.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./server/index.ts"
+      ],
+      "file_size_bytes": 125,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/server/app.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./routes/helpers.ts",
+        "./routes/types.ts",
+        "chicagoParts",
+        "createSwarmServer",
+        "scheduledChicagoProbeDateKey"
+      ],
+      "file_size_bytes": 7534,
+      "line_count": 188
+    },
+    {
+      "module_path": "src/swarm/server/appAuth.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AppCaller",
+        "createAppAuthMiddleware",
+        "parseAppTokens",
+        "readAuthEnv",
+        "resolveCaller",
+        "tokensEqual"
+      ],
+      "file_size_bytes": 3394,
+      "line_count": 82
+    },
+    {
+      "module_path": "src/swarm/server/asyncJobs.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ASYNC_JOB_MAX_ENTRIES",
+        "ASYNC_JOB_TTL_MS",
+        "AsyncJobRecord",
+        "AsyncJobStatus",
+        "AsyncJobStore",
+        "globalAsyncJobs",
+        "newJobId",
+        "wantsAsync"
+      ],
+      "file_size_bytes": 4026,
+      "line_count": 107
+    },
+    {
+      "module_path": "src/swarm/server/cors.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "DEFAULT_ALLOWED_ORIGINS",
+        "createCorsMiddleware",
+        "getAllowedOrigins"
+      ],
+      "file_size_bytes": 2274,
+      "line_count": 60
+    },
+    {
+      "module_path": "src/swarm/server/cortexDiagnostics.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "buildCortexDiagnostics"
+      ],
+      "file_size_bytes": 7511,
+      "line_count": 147
+    },
+    {
+      "module_path": "src/swarm/server/feedbackDedupe.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "_resetFeedbackDedupe",
+        "generateDedupeKey",
+        "hashString",
+        "initFeedbackDedupe",
+        "isFeedbackInFlight",
+        "isFeedbackProcessed",
+        "markFeedbackProcessed",
+        "removeFeedbackInFlight",
+        "setFeedbackInFlight"
+      ],
+      "file_size_bytes": 6439,
+      "line_count": 169
+    },
+    {
+      "module_path": "src/swarm/server/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./app.ts",
+        "./cortexDiagnostics.ts",
+        "./learningState.ts",
+        "./liveModels.ts",
+        "./modelsProvider.ts",
+        "./streaming.ts",
+        "./types.ts",
+        "./utils.ts"
+      ],
+      "file_size_bytes": 268,
+      "line_count": 9
+    },
+    {
+      "module_path": "src/swarm/server/learningState.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "restoreLearningState"
+      ],
+      "file_size_bytes": 2929,
+      "line_count": 56
+    },
+    {
+      "module_path": "src/swarm/server/liveModels.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "LIVE_MODEL_CACHE_TTL_MS",
+        "LIVE_MODEL_PROVIDERS",
+        "LiveModelEntry",
+        "LiveModelProvider",
+        "LiveModelsError",
+        "LiveModelsResponse",
+        "ParsedGeminiPricingMd",
+        "clearLiveModelsCache",
+        "discoverLiveModels",
+        "parseGeminiPricingMdFreeModels",
+        "redactSecretValues"
+      ],
+      "file_size_bytes": 23172,
+      "line_count": 611
+    },
+    {
+      "module_path": "src/swarm/server/modelsProvider.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "DEFAULT_PROVIDER_MODELS",
+        "GEMINI_FREE_TIER_CATALOG",
+        "GEMINI_FREE_TIER_MODELS",
+        "ModelCatalogState",
+        "ProviderCatalogState",
+        "applyDailyProbe",
+        "capabilityScore",
+        "clearCatalogCache",
+        "ensureCatalogProbeFresh",
+        "fetchGeminiModelsZeroQuota",
+        "fetchProviderModels",
+        "isAllowedFreeTierGeminiModel",
+        "isChatModel",
+        "isModelDead",
+        "probeAllProviders",
+        "rankModelsForAccount",
+        "remapDeprecatedGeminiModel",
+        "warnUnknownConfiguredModels"
+      ],
+      "file_size_bytes": 31389,
+      "line_count": 730
+    },
+    {
+      "module_path": "src/swarm/server/routes/analyze.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "registerAnalyzeRoutes"
+      ],
+      "file_size_bytes": 46044,
+      "line_count": 957
+    },
+    {
+      "module_path": "src/swarm/server/routes/feedback.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "registerFeedbackRoutes"
+      ],
+      "file_size_bytes": 10644,
+      "line_count": 245
+    },
+    {
+      "module_path": "src/swarm/server/routes/helpers.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "FORBIDDEN_CLIENT_SECRET_KEYS",
+        "buildEdgeSettings",
+        "buildSafeFallback",
+        "handleServerError",
+        "hydrateAppOutcomes",
+        "isDebugCorrelationEnabled",
+        "resolveAppIds",
+        "resolveEnvironment",
+        "sanitizeAgent",
+        "sanitizeClientSettings",
+        "serializeSwarmResult"
+      ],
+      "file_size_bytes": 6373,
+      "line_count": 165
+    },
+    {
+      "module_path": "src/swarm/server/routes/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./analyze.ts",
+        "./feedback.ts",
+        "./helpers.ts",
+        "./models.ts",
+        "./morning.ts",
+        "./types.ts"
+      ],
+      "file_size_bytes": 178,
+      "line_count": 7
+    },
+    {
+      "module_path": "src/swarm/server/routes/models.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "registerModelsRoutes"
+      ],
+      "file_size_bytes": 5585,
+      "line_count": 121
+    },
+    {
+      "module_path": "src/swarm/server/routes/morning.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "registerMorningRoutes"
+      ],
+      "file_size_bytes": 2802,
+      "line_count": 64
+    },
+    {
+      "module_path": "src/swarm/server/routes/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ServerRouteContext"
+      ],
+      "file_size_bytes": 222,
+      "line_count": 9
+    },
+    {
+      "module_path": "src/swarm/server/slimPayload.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "isSeedManifestRequest",
+        "isSlimSwarmRequest",
+        "seedManifestStubData",
+        "slimIdsStubData",
+        "validateSeedManifestRequest",
+        "validateSlimSwarmRequest"
+      ],
+      "file_size_bytes": 5712,
+      "line_count": 141
+    },
+    {
+      "module_path": "src/swarm/server/streaming.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "handleSwarmSse",
+        "parseEventProviderModel"
+      ],
+      "file_size_bytes": 11856,
+      "line_count": 264
+    },
+    {
+      "module_path": "src/swarm/server/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "SwarmServerApp",
+        "SwarmServerOptions"
+      ],
+      "file_size_bytes": 641,
+      "line_count": 20
+    },
+    {
+      "module_path": "src/swarm/server/utils.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "parseJsonBody"
+      ],
+      "file_size_bytes": 775,
+      "line_count": 23
+    },
+    {
+      "module_path": "src/swarm/speculative.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./speculative/index.ts"
+      ],
+      "file_size_bytes": 148,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/speculative/conflictResolver.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ConflictResolver"
+      ],
+      "file_size_bytes": 13639,
+      "line_count": 313
+    },
+    {
+      "module_path": "src/swarm/speculative/dependencyGraph.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "DependencyGraph"
+      ],
+      "file_size_bytes": 7435,
+      "line_count": 215
+    },
+    {
+      "module_path": "src/swarm/speculative/executionCoordinator.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "SpeculativeExecutionCoordinator"
+      ],
+      "file_size_bytes": 5565,
+      "line_count": 142
+    },
+    {
+      "module_path": "src/swarm/speculative/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./conflictResolver.ts",
+        "./dependencyGraph.ts",
+        "./executionCoordinator.ts",
+        "./types.ts"
+      ],
+      "file_size_bytes": 148,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/speculative/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ConflictResolutionOptions",
+        "ConflictResolutionStrategy",
+        "ConflictType",
+        "ConflictingAssertion",
+        "ReconciledReportResult",
+        "ResolvedAssertion",
+        "SpeculativeExecutionResult",
+        "SpeculativeOptions",
+        "SpeculativeTask",
+        "SubtaskNode",
+        "SubtaskStatus"
+      ],
+      "file_size_bytes": 2926,
+      "line_count": 90
+    },
+    {
+      "module_path": "src/swarm/state.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "CentralState",
+        "DraftFolder"
+      ],
+      "file_size_bytes": 2256,
+      "line_count": 83
+    },
+    {
+      "module_path": "src/swarm/telemetry.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "RequestLatencySample",
+        "TelemetryMetricsCollector",
+        "TelemetrySnapshot",
+        "TokenUsage",
+        "createTelemetryMiddleware",
+        "estimateTokens",
+        "extractTokenUsage",
+        "globalTelemetryCollector"
+      ],
+      "file_size_bytes": 12613,
+      "line_count": 387
+    },
+    {
+      "module_path": "src/swarm/tieredCache.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./tieredCache/index.ts"
+      ],
+      "file_size_bytes": 145,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/tieredCache/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./selectiveSnapshotter.ts",
+        "./tieredCache.ts",
+        "./types.ts",
+        "./vectorQuantizer.ts"
+      ],
+      "file_size_bytes": 143,
+      "line_count": 5
+    },
+    {
+      "module_path": "src/swarm/tieredCache/selectiveSnapshotter.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "SelectiveSnapshotter"
+      ],
+      "file_size_bytes": 5159,
+      "line_count": 161
+    },
+    {
+      "module_path": "src/swarm/tieredCache/tieredCache.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "TieredCache",
+        "globalTieredCache"
+      ],
+      "file_size_bytes": 13857,
+      "line_count": 411
+    },
+    {
+      "module_path": "src/swarm/tieredCache/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "BaseStateSnapshot",
+        "BinaryVector",
+        "CompressedPayload",
+        "L1Item",
+        "L2Item",
+        "L3Item",
+        "SQ8Vector",
+        "StateDeltaSnapshot",
+        "TieredCacheConfig",
+        "TieredCacheMetrics",
+        "TieredLookupResult"
+      ],
+      "file_size_bytes": 2504,
+      "line_count": 100
+    },
+    {
+      "module_path": "src/swarm/tieredCache/vectorQuantizer.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "VectorQuantizer"
+      ],
+      "file_size_bytes": 7900,
+      "line_count": 237
+    },
+    {
+      "module_path": "src/swarm/tools/builtin.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "./dataTools.ts",
+        "./dateTools.ts",
+        "./dueloddsRpcTools.ts",
+        "./forecastingTools.ts",
+        "./mathTools.ts",
+        "./statsTools.ts",
+        "./stringTools.ts",
+        "./supabaseTools.ts",
+        "standardBuiltinTools"
+      ],
+      "file_size_bytes": 2028,
+      "line_count": 61
+    },
+    {
+      "module_path": "src/swarm/tools/claimGrounding.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "FORM_GROUNDING_BULLETS",
+        "FORM_GROUNDING_RULE",
+        "GROUNDING_RULE",
+        "GroundingAuditResult",
+        "IntraSeatDuplicateLegViolation",
+        "IntraSeatDuplicateLegsResult",
+        "ParsedModelSignal",
+        "SteamAndPriceEnforcementResult",
+        "VETO_STICKS_RULE",
+        "VetoedLegTarget",
+        "auditClaimGrounding",
+        "auditCriticPremiseContradictions",
+        "canonicalizeVetoCore",
+        "dedupePicksByDistinctEventId",
+        "dedupeVetoMessages",
+        "detectIntraSeatDuplicateLegs",
+        "enforceSteamAndPriceGuards",
+        "ensureRiskCriticVetoScorecard",
+        "extractQuotedVetoedClaims",
+        "extractSuccessfulEvidenceText",
+        "extractVetoedLegTargets",
+        "mergeVetoedClaims",
+        "mergeVetoedLegTargets",
+        "normalizePassIfAllLegsVetoed",
+        "parseCompactSlateModelSignals",
+        "pickMatchesVetoedTarget",
+        "sanitizeContradictedStreakClaims",
+        "sanitizeUngroundedClaims",
+        "stripVetoedLegsFromParlayText"
+      ],
+      "file_size_bytes": 201594,
+      "line_count": 4539
+    },
+    {
+      "module_path": "src/swarm/tools/compilerProseSync.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "syncCompilerProseWithFinalPicks"
+      ],
+      "file_size_bytes": 22366,
+      "line_count": 564
+    },
+    {
+      "module_path": "src/swarm/tools/criticAudit.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "CRITIC_AUDIT_RULE",
+        "CriticAuditState",
+        "MissingPicksSchemaAuditResult",
+        "ProposedPickSummary",
+        "ReconcileFinalVerdictOptions",
+        "UncitedBlanketVetoResult",
+        "assertScorecardVerdictConsistency",
+        "auditMissingPicksSchemaViolation",
+        "buildCriticAuditReprompt",
+        "criticTextMentionsLeg",
+        "detectUncitedBlanketCriticVeto",
+        "enforceCriticAuditOnFinalAnalysis",
+        "evaluateCriticAuditCoverage",
+        "evaluateCriticEmptyHealthFlags",
+        "extractProposedPickSummaries",
+        "extractSpecialistPicksFromSources",
+        "formatProposedLegsForPrompt",
+        "hydrateMissingPicksFromSpecialists",
+        "isHealthOnlyPickReason",
+        "isMissingPicksSchemaViolationFeedback",
+        "isNoPicksToEvaluateText",
+        "isNonPositiveEvSlate",
+        "isSwarmVerdictV1Enabled",
+        "proposedLegToUnauditedTarget",
+        "reconcileFinalVerdictAndPicks",
+        "resolveFinalCriticApproved",
+        "scrubNoPicksToEvaluateText",
+        "stripContradictoryWagerProseOnPass"
+      ],
+      "file_size_bytes": 60932,
+      "line_count": 1610
+    },
+    {
+      "module_path": "src/swarm/tools/criticEvidence.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "CRITIC_EVIDENCE_RULE",
+        "collectSuccessfulEvidenceItems",
+        "isFalseHallucinationCritique",
+        "mergeScopedToolEvidence",
+        "parseVerifierEvidenceBlocks",
+        "resolveDiscussedGameIds"
+      ],
+      "file_size_bytes": 32264,
+      "line_count": 777
+    },
+    {
+      "module_path": "src/swarm/tools/dataTools.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "dataFilterTool",
+        "extractJsonPath",
+        "jsonExtractTool"
+      ],
+      "file_size_bytes": 6187,
+      "line_count": 167
+    },
+    {
+      "module_path": "src/swarm/tools/dateTools.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "dateMathTool"
+      ],
+      "file_size_bytes": 3867,
+      "line_count": 115
+    },
+    {
+      "module_path": "src/swarm/tools/dueloddsRpcTools.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "ALLOWED_FILTERED_SPORTS_TOOLS_V1",
+        "FILTERED_SPORTS_TOOL_CANONICAL_NAMES",
+        "HealthBalanceClassification",
+        "InjuryHealthSummaryResult",
+        "InjuryStarterTierScore",
+        "PlayerGameLogRow",
+        "PlayerGameLogStarterRow",
+        "SupabaseRpcCallResult",
+        "SupabaseRpcConfig",
+        "callSupabaseRpc",
+        "classifyInjuryHealthBalance",
+        "dueloddsRpcTools",
+        "getEnvironmentAndWeatherTool",
+        "getHistoricalLessonsTool",
+        "getInjuryAndRosterDeltaTool",
+        "getMarketMovementTool",
+        "getMatchupFundamentalsTool",
+        "getPlayerPropSplitsTool",
+        "isCanonicalOrHexId",
+        "isIndoorLeagueGame",
+        "isOptionCitationId",
+        "isRpcEmptyResult",
+        "normalizeSportTeamAbbr",
+        "resolveSupabaseRpcConfig",
+        "scoreInjuryStarterTier",
+        "scorePlayerGameLogStarterRow"
+      ],
+      "file_size_bytes": 168672,
+      "line_count": 4111
+    },
+    {
+      "module_path": "src/swarm/tools/forecastingTools.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "autocorrelationRegimeTool",
+        "holtWintersForecastTool",
+        "kellyEdgeSizerTool",
+        "monteCarloBootstrapTool"
+      ],
+      "file_size_bytes": 16458,
+      "line_count": 423
+    },
+    {
+      "module_path": "src/swarm/tools/gameContextTool.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "getGameContextTool"
+      ],
+      "file_size_bytes": 4532,
+      "line_count": 115
+    },
+    {
+      "module_path": "src/swarm/tools/index.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "./builtin.ts",
+        "./registry.ts",
+        "./types.ts"
+      ],
+      "file_size_bytes": 89,
+      "line_count": 4
+    },
+    {
+      "module_path": "src/swarm/tools/injuryAttribution.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "AuthoritativeInjury",
+        "ESPN_TEAMS",
+        "EspnTeamEntry",
+        "INJURY_ATTRIBUTION_RULE",
+        "InjuryVetoLegTarget",
+        "ResolvedInjuryTeam",
+        "auditInjuryAttribution",
+        "extractAuthoritativeInjuries",
+        "findClauseInjuryMisattribution",
+        "isExplicitNonProSportHint",
+        "isUnclearTeamLabel",
+        "matchTeamByLabel",
+        "normalizeSportHint",
+        "resolveEspnTeam",
+        "resolveInjuryTeam",
+        "sanitizeMisattributedPicksAndText"
+      ],
+      "file_size_bytes": 54538,
+      "line_count": 1118
+    },
+    {
+      "module_path": "src/swarm/tools/marketRowBinding.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "AuthoritativeTeamSpread",
+        "GameMarketCoverage",
+        "MARKET_AND_ROW_RULES",
+        "MarketRowAuditResult",
+        "MarketToolRecord",
+        "MarketVetoLegTarget",
+        "ProposerRowLockAuditResult",
+        "ProposerRowLockOptions",
+        "RowOptionEntry",
+        "RowPriceTier",
+        "SPREAD_SIDE_RULE",
+        "SanitizeMarketRowOptions",
+        "UnvetoedProposerRowsResult",
+        "auditMarketCoverageAndRowBinding",
+        "auditProposerRowLock",
+        "checkNhlPucklinePriceBand",
+        "checkPickRowSideBinding",
+        "checkRowSideBinding",
+        "extractAuthoritativeTeamSpreads",
+        "extractMarketCoverageByGame",
+        "extractRowAmericanOdds",
+        "extractRowOptions",
+        "extractRowPriceTiers",
+        "extractUnvetoedProposerRowSet",
+        "formatAllowedProposerRowsDirective",
+        "isFalseMissingMarketCritique",
+        "isFalseMissingMoneylineCritique",
+        "isProposerRowLockFeedback",
+        "isolatePickSideLabel",
+        "resolveTeamFromText",
+        "sanitizeRowMismatchedPicks",
+        "scrubFalseMissingMarketClause",
+        "stripAllowedProposerRowsDirective",
+        "validatePickReasonSource"
+      ],
+      "file_size_bytes": 133954,
+      "line_count": 3132
+    },
+    {
+      "module_path": "src/swarm/tools/mathTools.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "calculatorTool",
+        "safeEvaluateMath"
+      ],
+      "file_size_bytes": 3424,
+      "line_count": 112
+    },
+    {
+      "module_path": "src/swarm/tools/pullBeforePass.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "PULL_BEFORE_PASS_RULE",
+        "PullBeforePassAuditOptions",
+        "PullBeforePassAuditResult",
+        "ToolCallStatus",
+        "ToolCallTraceEntry",
+        "ToolPullLedger",
+        "auditPullBeforePass",
+        "buildToolCoverageSummaryLine",
+        "buildToolPullLedger",
+        "isBoardRowId",
+        "isEmptyToolSummary",
+        "isValidCanonicalGameId",
+        "looksLikePassOrMissingDataClaim",
+        "mergeToolCallTraceEntries",
+        "sanitizePullBeforePassClaims"
+      ],
+      "file_size_bytes": 39482,
+      "line_count": 1027
+    },
+    {
+      "module_path": "src/swarm/tools/registry.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "BLOCKED_BUILTIN_TOOL_NAMES",
+        "ToolRegistry",
+        "getSportsToolAlias",
+        "globalToolRegistry",
+        "isBlockedBuiltinTool",
+        "toCanonicalOpenAiToolName"
+      ],
+      "file_size_bytes": 16136,
+      "line_count": 413
+    },
+    {
+      "module_path": "src/swarm/tools/statsTools.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "probabilityTool",
+        "standardDeviationTool",
+        "statsSummaryTool",
+        "trendSlopeTool",
+        "varianceTool"
+      ],
+      "file_size_bytes": 9837,
+      "line_count": 289
+    },
+    {
+      "module_path": "src/swarm/tools/stringTools.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "computeLevenshteinDistance",
+        "regexMatchTool",
+        "stringSimilarityTool"
+      ],
+      "file_size_bytes": 5414,
+      "line_count": 169
+    },
+    {
+      "module_path": "src/swarm/tools/supabaseTools.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "dueloddsSupabaseLookupTool"
+      ],
+      "file_size_bytes": 2605,
+      "line_count": 67
+    },
+    {
+      "module_path": "src/swarm/tools/types.ts",
+      "module_type": "tools",
+      "exported_symbols": [
+        "SwarmTool",
+        "ToolCallRequest",
+        "ToolExecutionResult",
+        "ToolParameterSchema"
+      ],
+      "file_size_bytes": 814,
+      "line_count": 32
+    },
+    {
+      "module_path": "src/swarm/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "AgentConfig",
+        "AgentRunConfig",
+        "AnalystScorecard",
+        "AnalystScorecardSchema",
+        "AnalystScorecardSchemaV2",
+        "CriticScorecard",
+        "CriticScorecardSchema",
+        "CriticScorecardSchemaV2",
+        "KNOWN_PROVIDERS",
+        "LearnedMemoryEvent",
+        "NativeToolChoice",
+        "NativeToolDefinition",
+        "Provider",
+        "ProviderAdapter",
+        "ProviderCallOptions",
+        "ProviderCredential",
+        "ScorecardRowIdSchema",
+        "SwarmCompressionSettings",
+        "SwarmCoordinationSettings",
+        "SwarmEngineSettings",
+        "SwarmEvent",
+        "SwarmExperimentSettings",
+        "SwarmFeedbackSettings",
+        "SwarmHierarchySettings",
+        "SwarmOptimizationSettings",
+        "SwarmProfilingSettings",
+        "SwarmSchedulingSettings",
+        "SwarmTieredCacheSettings",
+        "VerificationResult",
+        "formatActionableError"
+      ],
+      "file_size_bytes": 10130,
+      "line_count": 314
+    },
+    {
+      "module_path": "src/swarm/utils/hash.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "djb2Hash",
+        "djb2Index"
+      ],
+      "file_size_bytes": 708,
+      "line_count": 26
+    },
+    {
+      "module_path": "src/swarm/utils/httpTimeouts.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "parseRetryAfterHeader",
+        "parseRetryAfterMs"
+      ],
+      "file_size_bytes": 3553,
+      "line_count": 93
+    },
+    {
+      "module_path": "src/swarm/utils/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./hash.ts",
+        "./httpTimeouts.ts",
+        "./sseParser.ts"
+      ],
+      "file_size_bytes": 94,
+      "line_count": 4
+    },
+    {
+      "module_path": "src/swarm/utils/sseParser.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "ParsedSseBlock",
+        "parseSseBlock"
+      ],
+      "file_size_bytes": 2371,
+      "line_count": 89
+    },
+    {
+      "module_path": "src/swarm/vectorIndex.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./vectorIndex/index.ts"
+      ],
+      "file_size_bytes": 148,
+      "line_count": 6
+    },
+    {
+      "module_path": "src/swarm/vectorIndex/baseIndex.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "BaseVectorIndex"
+      ],
+      "file_size_bytes": 2749,
+      "line_count": 91
+    },
+    {
+      "module_path": "src/swarm/vectorIndex/factory.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "createVectorIndex"
+      ],
+      "file_size_bytes": 535,
+      "line_count": 17
+    },
+    {
+      "module_path": "src/swarm/vectorIndex/hnswIndex.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "HnswVectorIndex"
+      ],
+      "file_size_bytes": 11439,
+      "line_count": 341
+    },
+    {
+      "module_path": "src/swarm/vectorIndex/index.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./baseIndex.ts",
+        "./factory.ts",
+        "./hnswIndex.ts",
+        "./metricMath.ts",
+        "./types.ts",
+        "./vpTreeIndex.ts"
+      ],
+      "file_size_bytes": 189,
+      "line_count": 7
+    },
+    {
+      "module_path": "src/swarm/vectorIndex/metricMath.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "MetricMath"
+      ],
+      "file_size_bytes": 2959,
+      "line_count": 97
+    },
+    {
+      "module_path": "src/swarm/vectorIndex/types.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "HnswConfig",
+        "VectorDistanceMetric",
+        "VectorIndex",
+        "VectorIndexItem",
+        "VectorIndexMetrics",
+        "VectorSearchOptions",
+        "VectorSearchResult",
+        "VpTreeConfig"
+      ],
+      "file_size_bytes": 2388,
+      "line_count": 66
+    },
+    {
+      "module_path": "src/swarm/vectorIndex/vpTreeIndex.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "VpTreeIndex"
+      ],
+      "file_size_bytes": 13236,
+      "line_count": 397
+    },
+    {
+      "module_path": "swarm.ts",
+      "module_type": "server",
+      "exported_symbols": [
+        "./src/swarm/index.ts"
+      ],
+      "file_size_bytes": 132,
+      "line_count": 3
+    },
+    {
+      "module_path": "tsconfig.json",
+      "module_type": "config",
+      "exported_symbols": [],
+      "file_size_bytes": 534,
+      "line_count": 27
+    }
+  ],
+  "snapshotData": {
+    "generated_at": "2026-12-03T01:12:29.401Z",
+    "source_footprint": 317,
+    "root_files": [
+      "server.ts",
+      "swarm.ts",
+      "package.json",
+      "render.yaml",
+      "tsconfig.json"
+    ],
+    "module_count": 322,
+    "categories": {
+      "config": 3,
+      "server": 214,
+      "contract": 1,
+      "engine": 41,
+      "memory": 21,
+      "morning": 10,
+      "providers": 12,
+      "tools": 20
+    }
+  }
+}
