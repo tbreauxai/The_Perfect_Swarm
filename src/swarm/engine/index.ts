@@ -1339,7 +1339,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         preserveCleanSubsetPicks,
                         vetoTexts: vetoTextsForReconcile,
                         vetoedLegs: vetoLegsForReconcile,
-                        seatScorecards: stageSeatScorecards
+                        seatScorecards: stageSeatScorecards,
+                        rowMap: rowMapForReconcile,
+                        headers: headersForReconcile
                     });
                 }
             }

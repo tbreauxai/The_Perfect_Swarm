@@ -161,7 +161,7 @@ export function resolveSwarmAgents(
             const isQuantA1 = ac.id === 'a1' || /\bquant\b/i.test(ac.role || '');
             const a1GeminiSiblings: ProviderCredential[] =
                 isQuantA1 && ac.provider === 'gemini'
-                    ? (['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'] as const)
+                    ? (['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const)
                         .filter((m) => m !== aModel && globalProviderLimiter.isAvailable('gemini', m) && !isModelDead('gemini', m))
                         .map((m) => ({
                             provider: 'gemini' as Provider,

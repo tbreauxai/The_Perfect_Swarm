@@ -199,4 +199,100 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     }
     expect(toolSection.length).toBeLessThanOrEqual(1100);
   });
+
+  it('re-runs a2 with anti-pass instruction when it passes despite prefetched market data', async () => {
+    const registry = new ToolRegistry([
+      {
+        name: 'get_market_movement',
+        description: 'mkt',
+        parameters: { game_id: { type: 'string', description: 'id', required: true } },
+        execute: vi.fn(async ({ game_id }: any) => ({
+          success: true,
+          summary: `[MARKET MOVEMENT: ${game_id} | all]\nOpen: -3.5 | Current: -4.5\nSteam: neutral | Divergence: none\nML: -180 / +155 (${game_id})\nTotal: 221.5`
+        }))
+      }
+    ]);
+    const mockAgent: any = {
+      provider: 'groq',
+      run: vi
+        .fn()
+        .mockResolvedValueOnce(JSON.stringify({ pass: true, verdict: 'no_play', reason: 'no market data fetched' }))
+        .mockResolvedValueOnce(JSON.stringify({ picks: [{ eventId: 'nfl-123', side: 'home', line: -4.5 }] }))
+    };
+
+    const res = await runSeatWithTools({
+      agent: mockAgent,
+      seat: 'a2',
+      prompt: 'Check market movement for nfl-123',
+      gameIds: ['nfl-123'],
+      registry
+    });
+
+    expect(res.rounds).toBe(2);
+    expect(mockAgent.run).toHaveBeenCalledTimes(2);
+    const secondCallPrompt = mockAgent.run.mock.calls[1][0];
+    expect(secondCallPrompt).toContain('PREFETCHED MARKET DATA AVAILABLE — DO NOT PASS');
+    expect(secondCallPrompt).toContain('nfl-123');
+    expect(secondCallPrompt).toContain('ML: -180 / +155');
+    expect(res.report).toContain('picks');
+  });
+
+  it('does not re-run a2 when it passes but prefetched market data is empty', async () => {
+    const registry = new ToolRegistry([
+      {
+        name: 'get_market_movement',
+        description: 'mkt',
+        parameters: { game_id: { type: 'string', description: 'id', required: true } },
+        execute: vi.fn(async () => ({
+          success: true,
+          summary: 'no FanDuel snapshots tracked'
+        }))
+      }
+    ]);
+    const mockAgent: any = {
+      provider: 'groq',
+      run: vi.fn(async () => JSON.stringify({ pass: true, verdict: 'no_play', reason: 'no market data' }))
+    };
+
+    const res = await runSeatWithTools({
+      agent: mockAgent,
+      seat: 'a2',
+      prompt: 'Check market movement for nfl-123',
+      gameIds: ['nfl-123'],
+      registry
+    });
+
+    expect(res.rounds).toBe(1);
+    expect(mockAgent.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not re-run a2 when it does not pass despite having prefetched market data', async () => {
+    const registry = new ToolRegistry([
+      {
+        name: 'get_market_movement',
+        description: 'mkt',
+        parameters: { game_id: { type: 'string', description: 'id', required: true } },
+        execute: vi.fn(async ({ game_id }: any) => ({
+          success: true,
+          summary: `[MARKET MOVEMENT: ${game_id} | all]\nOpen: -3.5 | Current: -4.5\nSteam: neutral | Divergence: none\nML: -180 / +155 (${game_id})\nTotal: 221.5`
+        }))
+      }
+    ]);
+    const mockAgent: any = {
+      provider: 'groq',
+      run: vi.fn(async () => JSON.stringify({ picks: [{ eventId: 'nfl-123', side: 'home', line: -4.5 }] }))
+    };
+
+    const res = await runSeatWithTools({
+      agent: mockAgent,
+      seat: 'a2',
+      prompt: 'Check market movement for nfl-123',
+      gameIds: ['nfl-123'],
+      registry
+    });
+
+    expect(res.rounds).toBe(1);
+    expect(mockAgent.run).toHaveBeenCalledTimes(1);
+    expect(res.report).toContain('picks');
+  });
 });

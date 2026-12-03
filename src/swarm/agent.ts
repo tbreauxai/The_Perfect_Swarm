@@ -523,7 +523,7 @@ export class Agent {
             // fail over immediately (when a backup exists) or get one quick retry.
             // S3.2: a1/Quant on NVIDIA uses a single-attempt 30s timeout so stalls fail over immediately.
             // config.noRetry (startup benchmark): one attempt per target, so a 429 is never retried.
-            const maxRetries = (config?.noRetry || (isQuantRole && currentTarget.provider === 'nvidia')) ? 1 : 2;
+            const maxRetries = (config?.noRetry || (isQuantRole && currentTarget.provider === 'nvidia') || (isQuantRole && currentTarget.provider === 'gemini')) ? 1 : 2;
 
             for (let attempt = 1; attempt <= maxRetries; attempt++) {
                 const attemptStartTime = Date.now();
@@ -616,12 +616,15 @@ export class Agent {
                         const payloadToEstimate = this.systemInstruction
                             ? `${this.systemInstruction}\n${effectivePrompt}`
                             : effectivePrompt;
+                        const isA1GeminiTarget = isQuantRole && currentTarget.provider === 'gemini';
+                        const hasNextTarget = targetIdx < targetChain.length - 1;
                         textOutput = await globalProviderLimiter.run(
                             {
                                 provider: String(currentTarget.provider),
                                 model: targetModel,
                                 estTokens: estimateTokens(payloadToEstimate),
-                                maxBudgetWaitMs: maxBudgetWait
+                                maxBudgetWaitMs: maxBudgetWait,
+                                skip503Retry: isA1GeminiTarget && hasNextTarget
                             },
                             () => lb.executeWithTelemetry(
                                 currentTarget.provider,
@@ -642,11 +645,13 @@ export class Agent {
                                     const isProposerGeminiTarget =
                                         currentTarget.provider === 'gemini' &&
                                         (this.id === 'a1' || this.id === 'a2' || /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || ''));
-                                    const targetTimeoutMs = isA1HydrogenTarget
-                                        ? Math.min(timeoutMs, 20000)
-                                        : (isNonGoogleFastTimeoutProvider
-                                            ? Math.min(isQuantNvidiaTarget ? Math.min(timeoutMs, 15000) : timeoutMs, 18000)
-                                            : (isProposerGeminiTarget ? Math.min(timeoutMs, 20000) : timeoutMs));
+                                    const targetTimeoutMs = (isA1GeminiTarget && targetIdx > 0)
+                                        ? Math.min(timeoutMs, 12000)
+                                        : (isA1HydrogenTarget
+                                            ? Math.min(timeoutMs, 20000)
+                                            : (isNonGoogleFastTimeoutProvider
+                                                ? Math.min(isQuantNvidiaTarget ? Math.min(timeoutMs, 15000) : timeoutMs, 18000)
+                                                : (isProposerGeminiTarget ? Math.min(timeoutMs, 20000) : timeoutMs)));
                                     const effectiveCallConfig = (() => {
                                         if (currentTarget.provider === 'groq' && isGroqGptOss120b(targetModel) && isManagerSeatRole(this.role, this.id)) {
                                             const cappedEffort = resolveGroqGptOss120bReasoningEffort({

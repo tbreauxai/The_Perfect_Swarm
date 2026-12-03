@@ -1,6 +1,7 @@
 import { filterPicksByCoverage, parseGameHeaders, type GameHeader } from '../context/gameHeaders.ts';
 import {
   extractRowOptions,
+  hydratePicksFromBoundRows,
   resolveTeamFromText,
   type RowOptionEntry
 } from './marketRowBinding.ts';
@@ -783,6 +784,9 @@ export interface ReconcileFinalVerdictOptions {
   seatScorecards?: any[];
   initialPicks?: any[];
   preserveCleanSubsetPicks?: boolean;
+  rowMap?: Map<string, RowOptionEntry>;
+  headers?: GameHeader[];
+  slateText?: string;
 }
 
 /**
@@ -917,6 +921,23 @@ export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
 ): T {
   const result = reconcileFinalVerdictAndPicksCore(finalAnalysis, options);
   const consistent = assertScorecardVerdictConsistency(result);
+  if (
+    consistent &&
+    typeof consistent === 'object' &&
+    Array.isArray((consistent as Record<string, any>).picks) &&
+    (consistent as Record<string, any>).picks.length > 0 &&
+    (options?.rowMap || (options?.headers && options.headers.length > 0) || options?.slateText)
+  ) {
+    const resolvedHeaders =
+      options?.headers && options.headers.length > 0
+        ? options.headers
+        : (options?.slateText ? parseGameHeaders(options.slateText) : undefined);
+    const resolvedRowMap =
+      options?.rowMap ?? extractRowOptions(options?.slateText ? [options.slateText] : [], resolvedHeaders);
+    if (resolvedRowMap.size > 0) {
+      hydratePicksFromBoundRows((consistent as Record<string, any>).picks, resolvedRowMap, resolvedHeaders);
+    }
+  }
   if (
     isSwarmVerdictV1Enabled() &&
     consistent &&

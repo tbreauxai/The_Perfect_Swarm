@@ -876,7 +876,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 }
             } else {
                 if (hasUnifiedDossier) {
-                    const dossierPrefix = '\n\nUnified Matchup Dossier:\n';
+                    const dossierPrefix = '\n\nUnified Matchup Dossier (Hop-1 tools ALREADY prefetched; do NOT call or wait for tools — analyze this data directly):\n';
                     const dossierRoom = remainingBudget() - dossierPrefix.length;
                     if (dossierRoom >= 80) {
                         const formatted = formatUnifiedPerGameDossier(unifiedDossier!.entries, dossierRoom);
@@ -1057,7 +1057,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 : (stage1ProposedLegs.length > 0
                                     ? `Audit all ${stage1ProposedLegs.length} proposed leg(s) against dossier/tool evidence ("No picks to evaluate" is invalid). Any "veto" MUST cite R# row ID(s) + exact tool field; never veto for Steam: neutral (0 pts) or Divergence: single_book. Emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}.`
                                     : 'Review proposed picks and emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}, adding no picks. Only set "pass":false for fatal injury or cited rule violation with R# row ID + tool field.'))
-                            : 'Provide your specialist analysis now in JSON format.',
+                            : (skipSeatToolsForDossier && hasUnifiedDossier
+                                ? 'Hop-1 matchup fundamentals, injuries, and market movement are already supplied above. Do not say tools have not been called; provide your specialist picks and analysis now in JSON format.'
+                                : 'Provide your specialist analysis now in JSON format.'),
                         gameId: allGameIds[0] || parsedHeaders[0]?.eventId,
                         gameIds: allGameIds,
                         ...(isCritic && priorRunItems.length > 0 ? { priorEvidenceItems: priorRunItems } : {}),
@@ -1097,7 +1099,17 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 /unparsed output/i.test(String((resData as any)?.summary || '')) ||
                 (truncatedJsonPayload && !Array.isArray((resData as any)?.scorecards));
             const proposerPickCount = Array.isArray((resData as any)?.picks) ? (resData as any).picks.length : 0;
-            if (isProposerSeat && !scorecardReport && rawOutputPlaceholder && proposerPickCount === 0) {
+            const proposerTextForPunt = [
+                String((resData as any)?.summary || ''),
+                String((resData as any)?.analysis || ''),
+                rawOutputStr
+            ].join(' ');
+            const proposerToolPunt =
+                skipSeatToolsForDossier &&
+                hasUnifiedDossier &&
+                proposerPickCount === 0 &&
+                /(?:have not yet called any tools|must fetch fundamentals|will now fetch|not yet fetched|no tools? (?:have been )?called)/i.test(proposerTextForPunt);
+            if (isProposerSeat && !scorecardReport && (rawOutputPlaceholder || proposerToolPunt) && proposerPickCount === 0) {
                 const rawSnippetSource =
                     typeof rawOutput === 'string'
                         ? rawOutput

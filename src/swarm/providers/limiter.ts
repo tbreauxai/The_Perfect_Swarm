@@ -331,6 +331,7 @@ export interface LimiterRunRequest {
   model: string;
   estTokens: number;
   maxBudgetWaitMs?: number;
+  skip503Retry?: boolean;
 }
 
 export class ProviderLimiter {
@@ -737,7 +738,7 @@ export class ProviderLimiter {
   }
 
   async run<T>(req: LimiterRunRequest, fn: () => Promise<T>): Promise<T> {
-    const { provider, model, estTokens } = req;
+    const { provider, model, estTokens, skip503Retry } = req;
     if (!this.isManaged(provider)) return fn();
 
     const skip = this.getSkipReason(provider, model);
@@ -802,6 +803,7 @@ export class ProviderLimiter {
           const canRetry =
             !isNonRetryableBilling &&
             !retried503 &&
+            !skip503Retry &&
             (provider === "gemini" ? isTransientGeminiRetryable(msg) : is503(msg));
           if (canRetry) {
             retried503 = true; // exactly one fast retry on transient 503/500/overloaded

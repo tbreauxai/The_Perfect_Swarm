@@ -262,4 +262,29 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
 
     skipSpy.mockRestore();
   });
+
+  it("skips in-place Gemini 503 retry sleep when skip503Retry is true", async () => {
+    globalProviderLimiter.reset();
+    const sleepSpy = vi.spyOn(globalProviderLimiter as any, "sleep").mockResolvedValue(undefined);
+    let attempts = 0;
+    await expect(
+      globalProviderLimiter.run(
+        {
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          estTokens: 100,
+          skip503Retry: true,
+        },
+        async () => {
+          attempts++;
+          throw new Error("SERVER_ERROR_503 overloaded");
+        }
+      )
+    ).rejects.toThrow(/503/);
+
+    expect(attempts).toBe(1);
+    expect(sleepSpy).not.toHaveBeenCalled();
+    sleepSpy.mockRestore();
+    globalProviderLimiter.reset();
+  });
 });

@@ -3174,10 +3174,18 @@ function extractSideFromRowText(text: string, market: 'ml' | 'spread' | 'total' 
     if (ou) return ou.side;
     return null;
   }
-  // For ml/spread, isolate the side label (team name) from the row text
   const label = isolatePickSideLabel(text, rowId);
-  return label || null;
+  if (!label) return null;
+  const cleaned = label
+    .replace(/\s*\(R\d+\)\s*$/i, '')
+    .replace(/\s*\([+-]?\d{2,4}\)\s*$/g, '')
+    .replace(/\s+(?:ML|Moneyline|PK|Pick)\s*$/i, '')
+    .replace(/\s+[+-]\d+(?:\.\d+)?\s*$/i, '')
+    .trim();
+  return cleaned || label;
 }
+
+const GENERIC_HYDRATABLE_SIDE_RE = /^(?:moneyline|ml|spread|total|pick|home|away|side)$/i;
 
 /**
  * Result of hydrating a pick from its bound R# row.
@@ -3261,25 +3269,27 @@ export function hydratePickFromBoundRow(
   result.rowEntry = rowEntry;
 
   // Hydrate eventId from rowEntry
-  if ((!pk.eventId || !pk.eventId.trim()) && rowEntry.eventId) {
+  const existingEventId =
+    (typeof pk.eventId === 'string' && pk.eventId.trim()) ||
+    (typeof pk.event_id === 'string' && pk.event_id.trim()) ||
+    '';
+  if (!existingEventId && rowEntry.eventId) {
     pk.eventId = rowEntry.eventId;
-    result.changes.push('eventId');
-  }
-  if ((!pk.event_id || !pk.event_id.trim()) && rowEntry.eventId) {
     pk.event_id = rowEntry.eventId;
-    if (!result.changes.includes('eventId')) result.changes.push('eventId');
+    result.changes.push('eventId');
   }
 
   // Infer market from row text
   const market = inferMarketFromRowText(rowEntry.text);
-  if (market && (!pk.market || !pk.market.trim())) {
+  if (market && (!pk.market || !String(pk.market).trim())) {
     pk.market = market;
     result.changes.push('market');
   }
 
-  // Hydrate side from row text
+  // Hydrate side from row text (also replace generic placeholders or raw R# tokens)
   const side = extractSideFromRowText(rowEntry.text, market, rowId);
-  if (side && (!pk.side || !pk.side.trim())) {
+  const currentSide = typeof pk.side === 'string' ? pk.side.trim() : '';
+  if (side && (!currentSide || GENERIC_HYDRATABLE_SIDE_RE.test(currentSide) || /\bR\d+\b/i.test(currentSide))) {
     pk.side = side;
     result.changes.push('side');
   }

@@ -61,4 +61,31 @@ describe('W1-SW-VERDICT: SWARM_VERDICT_V1 contract envelope', () => {
     const res = serializeSwarmResult(shimCtx, { workflowId: 'wf-on', finalAnalysis: out });
     expect(res.headers.get('X-Swarm-Contract')).toBe(String(CONTRACT_VERSION));
   });
+
+  it('hydrates generic side:"moneyline" and null metadata on verdict_v1.picks[] from bound R# row', () => {
+    vi.stubEnv('SWARM_VERDICT_V1', '1');
+    const slate = 'event_id=nhl-401892843 | sport=nhl | Florida @ Tampa Bay | commence=2026-12-03T19:00:00Z | options: R71 Florida Panthers ML (-120), R72 Tampa Bay Lightning ML (+100)';
+    const out: Record<string, any> = reconcileFinalVerdictAndPicks(
+      {
+        picks: [{ row: 'R71', side: 'moneyline' }],
+        criticApproved: true,
+        wageringPass: false
+      },
+      {
+        criticPass1Approved: true,
+        slateText: slate
+      }
+    );
+
+    expect(out.verdict_v1.picks).toEqual([
+      {
+        row: 'R71',
+        eventId: 'nhl-401892843',
+        side: 'Florida Panthers',
+        market: 'ml',
+        line: null
+      }
+    ]);
+    expect(out.verdict_v1.contractVersion).toBe(CONTRACT_VERSION);
+  });
 });

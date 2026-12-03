@@ -1240,7 +1240,9 @@ export async function executeManagerSynthesis(
             vetoTexts: groundingContext?.criticVetoes,
             vetoedLegs: syncVetoedLegs,
             seatScorecards: groundingContext?.seatScorecards,
-            initialPicks: initialPicksSnapshot
+            initialPicks: initialPicksSnapshot,
+            headers: parseGameHeaders(syncBoardSource),
+            slateText: syncBoardSource
         });
         syncCompilerProseWithFinalPicks(finalResult, {
             initialPicks: initialPicksSnapshot,
@@ -1262,7 +1264,9 @@ export async function executeManagerSynthesis(
             vetoTexts: groundingContext?.criticVetoes,
             vetoedLegs: syncVetoedLegs,
             seatScorecards: groundingContext?.seatScorecards,
-            initialPicks: initialPicksSnapshot
+            initialPicks: initialPicksSnapshot,
+            headers: parseGameHeaders(syncBoardSource),
+            slateText: syncBoardSource
         });
         if (finalResult.picks.length === 0 && finalResult.wageringPass === true) {
             stripContradictoryWagerProseOnPass(finalResult);

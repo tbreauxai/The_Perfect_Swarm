@@ -713,6 +713,34 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     );
 
     const output = await runAgentWithDeadline(prefetchedPrompt, buildNoToolsConfig());
+
+    // Step 3: Anti-pass check — if a2 (Market Proposer) punts despite having
+    // prefetched market movement data, re-run with a stronger instruction to
+    // use the prefetched data rather than passing.
+    const hasMarketData = marketToolRecords.some(
+      (r) => typeof r.summary === 'string' && !isEmptyToolSummary(r.summary)
+    );
+    if (looksLikePassOrMissingDataClaim(output) && hasMarketData) {
+      const marketDataSummary = marketToolRecords
+        .map((r) => `${r.eventId}: ${r.summary || ''}`)
+        .join('\n');
+      const antiPassPrompt = buildFittedUserPrompt(
+        `Tool results:\n${toolResultsSummary}\n\nPREFETCHED MARKET DATA AVAILABLE — DO NOT PASS:\n${marketDataSummary}\n\n${jsonOnlySuffix} You have prefetched market movement data above. Use it to make picks. Do not pass or claim missing market data. ${finalInstruction}`
+      );
+      const reRunOutput = await runAgentWithDeadline(antiPassPrompt, buildNoToolsConfig());
+      return {
+        report: reRunOutput,
+        rounds: 2,
+        toolCallsExecuted: executedTools,
+        coveredEventIds: Array.from(coveredEventIds),
+        toolEvidence: toolResultsSummary,
+        toolEvidenceItems: getMergedToolEvidenceItems(),
+        ...(marketToolRecords.length > 0 ? { marketToolRecords } : {}),
+        toolCallTrace,
+        ...(finalPromptSent !== undefined ? { finalPromptSent } : {})
+      };
+    }
+
     return {
       report: output,
       rounds: 1,

@@ -1,6 +1,6 @@
 import { parseGameHeaders, type GameHeader } from '../context/gameHeaders.ts';
 import { matchTeamByLabel } from './injuryAttribution.ts';
-import { extractRowOptions, type RowOptionEntry } from './marketRowBinding.ts';
+import { extractRowOptions, hydratePicksFromBoundRows, type RowOptionEntry } from './marketRowBinding.ts';
 import { splitSentencesSafe } from '../parser/responseGuards.ts';
 import {
   normalizePassIfAllLegsVetoed,
@@ -116,9 +116,14 @@ function reconcileLegCountText(text: string, pickCount: number): string {
   return out;
 }
 
+const GENERIC_SIDE_WORDS = new Set([
+  'over', 'under', 'home', 'away', 'moneyline', 'ml', 'spread', 'total', 'game', 'team', 'pick', 'side',
+]);
+
 function formatPickSummaryClause(pk: any, rowMap: Map<string, RowOptionEntry>): string {
   const rowId = extractPickRowId(pk);
-  const sideText = extractPickSideText(pk);
+  const rawSide = extractPickSideText(pk);
+  const sideText = rawSide && !GENERIC_SIDE_WORDS.has(rawSide.toLowerCase()) ? rawSide : '';
   const rowText = rowId ? rowMap.get(rowId)?.text : undefined;
   const label = sideText || rowText || rowId || 'Pick';
   return rowId && !new RegExp(`\\b${escapeRegExp(rowId)}\\b`, 'i').test(label)
@@ -128,7 +133,9 @@ function formatPickSummaryClause(pk: any, rowMap: Map<string, RowOptionEntry>): 
 
 function formatPickInsightBullet(pk: any, rowMap: Map<string, RowOptionEntry>): string {
   const rowId = extractPickRowId(pk);
-  const sideText = extractPickSideText(pk) || (rowId ? rowMap.get(rowId)?.text : '') || 'Selected leg';
+  const rawSide = extractPickSideText(pk);
+  const cleanSide = rawSide && !GENERIC_SIDE_WORDS.has(rawSide.toLowerCase()) ? rawSide : '';
+  const sideText = cleanSide || (rowId ? rowMap.get(rowId)?.text : '') || 'Selected leg';
   const reasonText = typeof pk?.reason === 'string' && pk.reason.trim()
     ? pk.reason.trim()
     : '';
@@ -230,6 +237,9 @@ export function syncCompilerProseWithFinalPicks<T extends Record<string, any>>(
 
   const rep = report as Record<string, any>;
   const activePicks = rep.picks;
+  if (rowMap.size > 0 && activePicks.length > 0) {
+    hydratePicksFromBoundRows(activePicks, rowMap, headers);
+  }
   const activeRowIds = new Set<string>();
   const activeSidesNorm = new Set<string>();
   const activeAliases = new Set<string>();

@@ -1325,7 +1325,8 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             vetoTexts: isHydratedPassRecovery ? nonSchemaVetoTextsForSync : vetoTextsForSync,
             vetoedLegs: vetoLegsForSync,
             seatScorecards: p.seatScorecards,
-            initialPicks: initialPicksSnapshot
+            initialPicks: initialPicksSnapshot,
+            rowMap: reconcileRowMap
         });
         if (finalAnalysis.picks.length === 0 && finalAnalysis.wageringPass === true) {
             stripContradictoryWagerProseOnPass(finalAnalysis);

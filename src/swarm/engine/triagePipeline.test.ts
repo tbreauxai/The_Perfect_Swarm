@@ -416,7 +416,7 @@ describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
         netMarginGap: 0.5
       }));
 
-      const result = formatUnifiedPerGameDossier(entries, 2000);
+      const result = formatUnifiedPerGameDossier(entries, 3500);
 
       expect(result.sectionsIncluded).toBeGreaterThan(0);
       const text = result.text;
