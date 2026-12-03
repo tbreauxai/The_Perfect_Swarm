@@ -86,7 +86,7 @@ describe('SwarmEngine Feedback Loop & Policy Adaptation Integration', () => {
         expect(result.feedback?.outcomeId).toBeDefined();
 
         const fullOutcome = globalFeedbackEngine.getKnowledgeRepository().getOutcome(result.feedback!.outcomeId);
-        expect(fullOutcome?.agentRoles).toEqual(['Manager Node', 'Security Analyst']);
+        expect(fullOutcome?.agentRoles).toEqual(['Security Analyst']);
 
         const policyEvent = result.events.find(e => e.action === 'Policy Tuned & Outcome Indexed');
         expect(policyEvent).toBeDefined();
