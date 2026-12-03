@@ -3129,3 +3129,194 @@ export function auditProposerRowLock(
   };
 }
 
+/**
+ * Determines the market type from a row option text.
+ * Returns 'ml' | 'spread' | 'total' | undefined.
+ */
+function inferMarketFromRowText(text: string): 'ml' | 'spread' | 'total' | undefined {
+  if (!text) return undefined;
+  if (isMoneylineText(text)) return 'ml';
+  const ou = extractOverUnder(text);
+  if (ou) return 'total';
+  if (extractSpreadNumber(text) !== null) return 'spread';
+  return undefined;
+}
+
+/**
+ * Extracts the line value from a row option text.
+ * For spreads: returns the spread number (e.g. -3.5, +7).
+ * For totals: returns the over/under line (e.g. 48.5).
+ * For moneylines: returns null (no line).
+ */
+function extractLineFromRowText(text: string, market: 'ml' | 'spread' | 'total' | undefined): number | null {
+  if (!text) return null;
+  if (market === 'spread') {
+    const spread = extractSpreadNumber(text);
+    return spread !== null ? spread : null;
+  }
+  if (market === 'total') {
+    const ou = extractOverUnder(text);
+    return ou && ou.line !== undefined ? ou.line : null;
+  }
+  return null;
+}
+
+/**
+ * Extracts a side label from a row option text for the given market type.
+ * For spreads: returns the team name side (e.g. "Lakers -3.5" -> "Lakers").
+ * For totals: returns 'over' or 'under'.
+ * For moneylines: returns the team name side (e.g. "Lakers ML -166" -> "Lakers").
+ */
+function extractSideFromRowText(text: string, market: 'ml' | 'spread' | 'total' | undefined, rowId?: string): string | null {
+  if (!text) return null;
+  if (market === 'total') {
+    const ou = extractOverUnder(text);
+    if (ou) return ou.side;
+    return null;
+  }
+  // For ml/spread, isolate the side label (team name) from the row text
+  const label = isolatePickSideLabel(text, rowId);
+  return label || null;
+}
+
+/**
+ * Result of hydrating a pick from its bound R# row.
+ */
+export interface HydratePickFromBoundRowResult {
+  pick: any;
+  rowId?: string;
+  rowEntry?: RowOptionEntry;
+  hydrated: boolean;
+  changes: string[]; // e.g. ['side', 'eventId', 'market', 'line']
+  reason?: string;
+}
+
+/**
+ * Deterministic Hydration of side, eventId, market, and line from Bound R# Rows.
+ *
+ * Given a pick object that cites an R# row (via pk.row, pk.id, or an R# token in its side text),
+ * and a rowMap built from compact-slate headers/board rows, this function deterministically
+ * populates the pick's side, eventId, market, and line fields from the row's entry.
+ *
+ * Hydration rules:
+ * - eventId: taken from rowEntry.eventId (the game the row belongs to).
+ * - market: inferred from row text ('ml' | 'spread' | 'total').
+ * - side: extracted from row text (team name for ml/spread, 'over'/'under' for total).
+ * - line: spread number for spreads, total line for totals, null for moneylines.
+ *
+ * Existing pick fields are only overwritten when they are missing/empty AND the row entry
+ * provides a deterministic value. The pick object is mutated in place and also returned.
+ *
+ * Returns { hydrated: true, changes: [...] } when at least one field was populated.
+ * Returns { hydrated: false, changes: [] } when no row is cited or no row entry exists.
+ */
+export function hydratePickFromBoundRow(
+  pk: any,
+  rowMap: Map<string, RowOptionEntry>,
+  headers?: GameHeader[]
+): HydratePickFromBoundRowResult {
+  const result: HydratePickFromBoundRowResult = {
+    pick: pk,
+    hydrated: false,
+    changes: []
+  };
+
+  if (!pk || typeof pk !== 'object' || Array.isArray(pk)) {
+    result.reason = 'pick is not a non-array object';
+    return result;
+  }
+  if (rowMap.size === 0) {
+    result.reason = 'rowMap is empty';
+    return result;
+  }
+
+  // Extract rowId from the pick
+  let rowId: string | undefined;
+  if (typeof pk.row === 'string' && /^R\d+$/i.test(pk.row.trim())) {
+    rowId = pk.row.trim().toUpperCase();
+  } else if (typeof pk.id === 'string' && /^R\d+$/i.test(pk.id.trim())) {
+    rowId = pk.id.trim().toUpperCase();
+  } else {
+    // Try to find R# token in side text
+    const sideText = extractStructuredPickSideText(pk);
+    if (sideText) {
+      const m = sideText.match(/\b(R\d+)\b/i);
+      if (m) rowId = m[1].toUpperCase();
+    }
+  }
+
+  if (!rowId) {
+    result.reason = 'no R# row cited on pick';
+    return result;
+  }
+
+  result.rowId = rowId;
+
+  const rowEntry = rowMap.get(rowId);
+  if (!rowEntry) {
+    result.reason = `row ${rowId} not found in rowMap`;
+    return result;
+  }
+
+  result.rowEntry = rowEntry;
+
+  // Hydrate eventId from rowEntry
+  if ((!pk.eventId || !pk.eventId.trim()) && rowEntry.eventId) {
+    pk.eventId = rowEntry.eventId;
+    result.changes.push('eventId');
+  }
+  if ((!pk.event_id || !pk.event_id.trim()) && rowEntry.eventId) {
+    pk.event_id = rowEntry.eventId;
+    if (!result.changes.includes('eventId')) result.changes.push('eventId');
+  }
+
+  // Infer market from row text
+  const market = inferMarketFromRowText(rowEntry.text);
+  if (market && (!pk.market || !pk.market.trim())) {
+    pk.market = market;
+    result.changes.push('market');
+  }
+
+  // Hydrate side from row text
+  const side = extractSideFromRowText(rowEntry.text, market, rowId);
+  if (side && (!pk.side || !pk.side.trim())) {
+    pk.side = side;
+    result.changes.push('side');
+  }
+
+  // Hydrate line from row text
+  const line = extractLineFromRowText(rowEntry.text, market);
+  if (line !== null && (pk.line === undefined || pk.line === null || pk.line === '')) {
+    pk.line = line;
+    result.changes.push('line');
+  }
+
+  result.hydrated = result.changes.length > 0;
+  return result;
+}
+
+/**
+ * Batch-hydrates all picks in a proposal that cite bound R# rows.
+ * Mutates each pick in place and returns aggregate results.
+ */
+export function hydratePicksFromBoundRows(
+  picks: any[],
+  rowMap: Map<string, RowOptionEntry>,
+  headers?: GameHeader[]
+): { hydratedCount: number; results: HydratePickFromBoundRowResult[] } {
+  const results: HydratePickFromBoundRowResult[] = [];
+  let hydratedCount = 0;
+
+  if (!Array.isArray(picks)) {
+    return { hydratedCount: 0, results: [] };
+  }
+
+  for (const pk of picks) {
+    const res = hydratePickFromBoundRow(pk, rowMap, headers);
+    results.push(res);
+    if (res.hydrated) hydratedCount++;
+  }
+
+  return { hydratedCount, results };
+}
+
