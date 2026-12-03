@@ -17,7 +17,7 @@ import type { TaskComplexity } from '../router.ts';
 import { globalPayloadCache, globalSemanticCache, isSemanticCacheEnabled } from '../cache.ts';
 import { globalMetricsCollector, globalUnifiedProfiler, type SwarmBaselineReport } from '../profiler.ts';
 import { globalTieredCache, SelectiveSnapshotter, type TieredLookupResult } from '../tieredCache.ts';
-import { globalFeedbackEngine, analystLedger } from '../feedback.ts';
+import { globalFeedbackEngine, analystLedger, isPipelineAccuracyRole } from '../feedback.ts';
 import { globalLoadBalancer } from '../loadBalancer.ts';
 import { globalKnowledgeGraph } from '../knowledgeGraph.ts';
 import {
@@ -462,12 +462,12 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
             const hardErrorCount = isSuccess ? 0 : 1;
             const errorCount = hardErrorCount + failoverCount;
 
-            const participatingRoles = Array.from(new Set([
-                ...(managerAgent?.role ? [managerAgent.role] : []),
-                ...(analysts && analysts.length > 0
+            const participatingRoles = Array.from(new Set(
+                (analysts && analysts.length > 0
                     ? analysts.map(a => a.role).filter(Boolean)
                     : (settings?.agents || []).map((a: any) => a.role).filter(Boolean))
-            ]));
+                    .filter((role: string) => !isPipelineAccuracyRole(role))
+            ));
 
             const baseOperationalAccuracy = isSuccess ? 0.95 : 0.30;
             const ledgerStats = analystLedger.getAverageAccuracy(targetAppId, participatingRoles);

@@ -1,5 +1,5 @@
 import type { Hono } from 'hono';
-import { globalFeedbackEngine, analystLedger, triggerOfflineFailureReflection } from '../../feedback.ts';
+import { globalFeedbackEngine, analystLedger, isPipelineAccuracyRole, triggerOfflineFailureReflection } from '../../feedback.ts';
 import { globalSpecialistProfiler } from '../../loadBalancer.ts';
 import {
     outcomeToScore,
@@ -125,6 +125,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
 
                 const roles = ((workflowRecord as any).agentRoles || []).filter(Boolean);
                 for (const role of roles) {
+                    if (isPipelineAccuracyRole(role)) continue;
                     analystLedger.recordOutcome(originApp, role, outcome);
                     globalSpecialistProfiler.recordAccuracy(role, outcome);
                 }
