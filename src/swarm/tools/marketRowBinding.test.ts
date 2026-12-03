@@ -41,7 +41,7 @@ describe('hydratePickFromBoundRow', () => {
     expect(res.changes).toContain('side');
     expect(res.changes).not.toContain('line');
     expect(pk.eventId).toBe('nhl-401892843');
-    expect(pk.market).toBe('ml');
+    expect(pk.market).toBe('moneyline');
     expect(pk.side).toBe('Colorado Avalanche');
     expect(pk.line).toBeUndefined();
   });
@@ -129,9 +129,44 @@ describe('hydratePickFromBoundRow', () => {
     const pk: any = { row: 'R53' };
     const res = hydratePickFromBoundRow(pk, rowMap);
     expect(res.hydrated).toBe(true);
-    expect(pk.market).toBe('ml');
+    expect(pk.market).toBe('moneyline');
     expect(pk.side).toBe('Anaheim Ducks');
     expect(pk.line).toBeUndefined();
+  });
+
+  it('strips leading ML/SPR/TOT prefixes from bound board rows and normalizes market tokens (wf-1796336636891)', () => {
+    const prefixedSlate = [
+      'event_id=nhl-401892854 | sport=icehockey_nhl | Los Angeles Kings @ Minnesota Wild | commence=2026-12-03T01:00:00Z | rows=R78:ML Los Angeles Kings(+120),R79:TOT Over 5.5(-110)',
+      'event_id=nba-401909350 | sport=basketball_nba | Chicago Bulls @ Miami Heat | commence=2026-12-03T01:30:00Z | rows=R58:SPR Chicago Bulls +3.5(-108)'
+    ].join('\n');
+    const rowMap = buildRowMap(prefixedSlate);
+
+    const mlPick: any = { row: 'R78', side: 'ML' };
+    const mlRes = hydratePickFromBoundRow(mlPick, rowMap);
+    expect(mlRes.hydrated).toBe(true);
+    expect(mlPick.eventId).toBe('nhl-401892854');
+    expect(mlPick.side).toBe('Los Angeles Kings');
+    expect(mlPick.market).toBe('moneyline');
+    expect(mlPick.line).toBeUndefined();
+
+    const sprPick: any = { row: 'R58', market: 'spr' };
+    const sprRes = hydratePickFromBoundRow(sprPick, rowMap);
+    expect(sprRes.hydrated).toBe(true);
+    expect(sprPick.side).toBe('Chicago Bulls');
+    expect(sprPick.market).toBe('spread');
+    expect(sprPick.line).toBe(3.5);
+
+    const totPick: any = { row: 'R79', market: 'tot' };
+    const totRes = hydratePickFromBoundRow(totPick, rowMap);
+    expect(totRes.hydrated).toBe(true);
+    expect(totPick.side).toBe('over');
+    expect(totPick.market).toBe('total');
+    expect(totPick.line).toBe(5.5);
+
+    const h2hPick: any = { row: 'R78', market: 'h2h' };
+    const h2hRes = hydratePickFromBoundRow(h2hPick, rowMap);
+    expect(h2hRes.hydrated).toBe(true);
+    expect(h2hPick.market).toBe('moneyline');
   });
 });
 

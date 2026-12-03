@@ -3129,6 +3129,15 @@ export function auditProposerRowLock(
   };
 }
 
+function normalizeHydratedMarket(raw: string | undefined): 'moneyline' | 'spread' | 'total' | undefined {
+  if (!raw) return undefined;
+  const m = raw.trim().toLowerCase();
+  if (m === 'ml' || m === 'h2h' || m === 'moneyline') return 'moneyline';
+  if (m === 'spr' || m === 'spread') return 'spread';
+  if (m === 'tot' || m === 'total') return 'total';
+  return undefined;
+}
+
 /**
  * Determines the market type from a row option text.
  * Returns 'ml' | 'spread' | 'total' | undefined.
@@ -3139,6 +3148,8 @@ function inferMarketFromRowText(text: string): 'ml' | 'spread' | 'total' | undef
   const ou = extractOverUnder(text);
   if (ou) return 'total';
   if (extractSpreadNumber(text) !== null) return 'spread';
+  if (/^\s*(?:SPR|SPREAD)\b/i.test(text)) return 'spread';
+  if (/^\s*(?:TOT|TOTAL)\b/i.test(text)) return 'total';
   return undefined;
 }
 
@@ -3177,6 +3188,7 @@ function extractSideFromRowText(text: string, market: 'ml' | 'spread' | 'total' 
   const label = isolatePickSideLabel(text, rowId);
   if (!label) return null;
   const cleaned = label
+    .replace(/^(?:ML|SPR|TOT)(?:\s*[:\-]\s*|\s+)/i, '')
     .replace(/\s*\(R\d+\)\s*$/i, '')
     .replace(/\s*\([+-]?\d{2,4}\)\s*$/g, '')
     .replace(/\s+(?:ML|Moneyline|PK|Pick)\s*$/i, '')
@@ -3279,10 +3291,16 @@ export function hydratePickFromBoundRow(
     result.changes.push('eventId');
   }
 
-  // Infer market from row text
+  // Infer market from row text and normalize to canonical string ('moneyline' | 'spread' | 'total')
   const market = inferMarketFromRowText(rowEntry.text);
-  if (market && (!pk.market || !String(pk.market).trim())) {
-    pk.market = market;
+  const canonicalMarket = normalizeHydratedMarket(market);
+  const existingMarket = typeof pk.market === 'string' ? pk.market.trim() : '';
+  const normalizedExistingMarket = normalizeHydratedMarket(existingMarket);
+  if (canonicalMarket && !existingMarket) {
+    pk.market = canonicalMarket;
+    result.changes.push('market');
+  } else if (normalizedExistingMarket && normalizedExistingMarket !== existingMarket) {
+    pk.market = normalizedExistingMarket;
     result.changes.push('market');
   }
 

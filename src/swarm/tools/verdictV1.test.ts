@@ -1,5 +1,6 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { reconcileFinalVerdictAndPicks } from './criticAudit.ts';
+import { syncCompilerProseWithFinalPicks } from './compilerProseSync.ts';
 import { CONTRACT_VERSION } from '../contract/wireContract.ts';
 import { serializeSwarmResult } from '../server/routes/helpers.ts';
 
@@ -82,10 +83,43 @@ describe('W1-SW-VERDICT: SWARM_VERDICT_V1 contract envelope', () => {
         row: 'R71',
         eventId: 'nhl-401892843',
         side: 'Florida Panthers',
-        market: 'ml',
+        market: 'moneyline',
         line: null
       }
     ]);
     expect(out.verdict_v1.contractVersion).toBe(CONTRACT_VERSION);
+  });
+
+  it('hydrates R78:ML Los Angeles Kings(+120) to canonical side/market and renders clean summary prose (wf-1796336636891)', () => {
+    vi.stubEnv('SWARM_VERDICT_V1', '1');
+    const slate = 'event_id=nhl-401892854 | sport=icehockey_nhl | Los Angeles Kings @ Minnesota Wild | commence=2026-12-03T01:00:00Z | rows=R78:ML Los Angeles Kings(+120),R79:ML Minnesota Wild(-142)';
+
+    const report: Record<string, any> = {
+      picks: [{ row: 'R78', side: 'ML' }],
+      summary: 'Minnesota Wild (R79) is the play.',
+      analysis: 'Minnesota Wild (R79) has the edge.',
+      criticApproved: true,
+      wageringPass: false
+    };
+
+    const synced = syncCompilerProseWithFinalPicks(report, {
+      slateText: slate,
+      vetoedLegs: [{ rowId: 'R79', eventId: 'nhl-401892854', teamLabel: 'Minnesota Wild' }]
+    });
+    const out: Record<string, any> = reconcileFinalVerdictAndPicks(synced.report, {
+      criticPass1Approved: true,
+      slateText: slate
+    });
+
+    expect(out.summary).toBe('Single-leg play: Los Angeles Kings (R78).');
+    expect(out.verdict_v1.picks).toEqual([
+      {
+        row: 'R78',
+        eventId: 'nhl-401892854',
+        side: 'Los Angeles Kings',
+        market: 'moneyline',
+        line: null
+      }
+    ]);
   });
 });
