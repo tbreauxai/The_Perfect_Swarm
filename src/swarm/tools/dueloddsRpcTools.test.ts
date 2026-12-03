@@ -184,6 +184,128 @@ describe('DuelOdds Database RPC Tools', () => {
       expect(res.summary).not.toContain('ATS Splits:');
       expect(estimateTokens(res.summary)).toBeLessThanOrEqual(250);
     });
+
+    it('snapshot branch: preserves Rest: and Goalies: lines for nhl-401892843', async () => {
+      const mockFetch = vi.fn(async () => {
+        return new Response(
+          JSON.stringify({
+            source: 'snapshot',
+            sport: 'icehockey_nhl',
+            home_team_abbr: 'BOS',
+            away_team_abbr: 'TOR',
+            home_team_id: '1',
+            away_team_id: '2',
+            rest_summary: 'BOS on 2 days rest, TOR back-to-back',
+            goalie_summary: 'BOS: Ullmark starting; TOR: Woll starting',
+            form: {
+              items: [
+                { team: 'BOS', result: 'W', game_date: '2026-01-10' },
+                { team: 'BOS', result: 'L', game_date: '2026-01-08' },
+                { team: 'TOR', result: 'W', game_date: '2026-01-10' },
+                { team: 'TOR', result: 'W', game_date: '2026-01-08' }
+              ]
+            },
+            h2h: []
+          }),
+          { status: 200 }
+        );
+      });
+
+      const res = await (getMatchupFundamentalsTool as any).execute(
+        { game_id: 'nhl-401892843', window: 'L5' },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.summary).toContain('[MATCHUP FUNDAMENTALS: nhl-401892843 (L5) | source: snapshot]');
+      expect(res.summary).toContain('Rest: BOS on 2 days rest, TOR back-to-back');
+      expect(res.summary).toContain('Goalies: BOS: Ullmark starting; TOR: Woll starting');
+    });
+
+    it('standard branch: preserves Rest: and Goalies: lines for nhl-401892843', async () => {
+      const mockFetch = vi.fn(async () => {
+        return new Response(
+          JSON.stringify({
+            source: 'standard',
+            sport: 'icehockey_nhl',
+            home: {
+              team: 'BOS',
+              wins: 4,
+              losses: 1,
+              points_for_avg: 3.2,
+              points_against_avg: 2.8,
+              net_margin: 0.4,
+              recent_results: ['W', 'W', 'L', 'W', 'W'],
+              last5_results: ['W', 'W', 'L', 'W', 'W'],
+              last5_wins: 4,
+              last5_losses: 1
+            },
+            away: {
+              team: 'TOR',
+              wins: 3,
+              losses: 2,
+              points_for_avg: 3.0,
+              points_against_avg: 3.1,
+              net_margin: -0.1,
+              recent_results: ['W', 'W', 'W', 'L', 'W'],
+              last5_results: ['W', 'W', 'W', 'L', 'W'],
+              last5_wins: 4,
+              last5_losses: 1
+            },
+            rest_summary: 'BOS on 2 days rest, TOR back-to-back',
+            goalie_summary: 'BOS: Ullmark starting; TOR: Woll starting',
+            h2h: []
+          }),
+          { status: 200 }
+        );
+      });
+
+      const res = await (getMatchupFundamentalsTool as any).execute(
+        { game_id: 'nhl-401892843', window: 'L5' },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.summary).toContain('[MATCHUP FUNDAMENTALS: nhl-401892843 (L5)]');
+      expect(res.summary).toContain('Rest: BOS on 2 days rest, TOR back-to-back');
+      expect(res.summary).toContain('Goalies: BOS: Ullmark starting; TOR: Woll starting');
+    });
+
+    it('snapshot branch: avoids duplicate Rest: prefix when already present', async () => {
+      const mockFetch = vi.fn(async () => {
+        return new Response(
+          JSON.stringify({
+            source: 'snapshot',
+            sport: 'icehockey_nhl',
+            home_team_abbr: 'BOS',
+            away_team_abbr: 'TOR',
+            home_team_id: '1',
+            away_team_id: '2',
+            rest_summary: 'Rest: BOS on 2 days rest',
+            goalie_summary: 'Goalies: BOS: Ullmark starting',
+            form: {
+              items: [
+                { team: 'BOS', result: 'W', game_date: '2026-01-10' },
+                { team: 'TOR', result: 'W', game_date: '2026-01-10' }
+              ]
+            },
+            h2h: []
+          }),
+          { status: 200 }
+        );
+      });
+
+      const res = await (getMatchupFundamentalsTool as any).execute(
+        { game_id: 'nhl-401892843', window: 'L5' },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.summary).toContain('Rest: BOS on 2 days rest');
+      expect(res.summary).toContain('Goalies: BOS: Ullmark starting');
+      expect(res.summary.match(/Rest:/g)?.length).toBe(1);
+      expect(res.summary.match(/Goalies:/g)?.length).toBe(1);
+    });
   });
 
   describe('Tool 2: get_injury_and_roster_delta', () => {

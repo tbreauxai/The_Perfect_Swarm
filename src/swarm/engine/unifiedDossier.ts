@@ -794,7 +794,7 @@ function trimFieldPreservingSignal(value: string, maxChars: number): string {
   const segments = text.split(/\s*\|\s*/).filter(Boolean);
   if (segments.length > 1) {
     const isPrioritySeg = (seg: string): boolean =>
-      /^(?:Home\s*\(|Away\s*\(|Summary:|Health\s*Balance:|Steam:|Divergence:|L5:)/i.test(seg);
+      /^(?:Home\s*\(|Away\s*\(|Summary:|Health\s*Balance:|Steam:|Divergence:|L5:|Rest:|Goalies:)/i.test(seg);
     const prioritized = [...segments.filter(isPrioritySeg), ...segments.filter((s) => !isPrioritySeg(s))];
     const kept: string[] = [];
     for (const seg of prioritized) {

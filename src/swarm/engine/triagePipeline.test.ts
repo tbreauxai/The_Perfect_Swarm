@@ -8,6 +8,7 @@ import type { SwarmTool } from '../tools/index.ts';
 import { executeSwarmWorkflow } from './index.ts';
 import { Agent } from '../agent.ts';
 import { ProviderRegistry } from '../providers/registry.ts';
+import { formatUnifiedPerGameDossier } from './unifiedDossier.ts';
 
 describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
   const sampleManifest: SeedManifest = {
@@ -376,6 +377,52 @@ describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
       // Verify curated_dossier had markdown
       const dossierEvent = stageEvents.find((e) => e.stage === 'curated_dossier');
       expect(dossierEvent.dossier.markdown).toContain('Curated Matchup Dossier');
+    });
+  });
+
+  describe('Task 3.6: caps.fund Trimming Preserves Rest/Goalies on 16-Game Slates', () => {
+    it('preserves Rest: and Goalies: segments during caps.fund trimming on 16-game slate', () => {
+      const entries = Array.from({ length: 16 }, (_, i) => ({
+        eventId: `game-${i}`,
+        matchup: `T${i}A vs T${i}B`,
+        sport: 'icehockey_nhl',
+        fundamentals: `[MATCHUP FUNDAMENTALS: game-${i}]\nHome (T${i}A): W-L 4-1 | PF/PA 3.2 / 2.8 | Net Margin +0.4 | Recent W,W,L,W,W\nAway (T${i}B): W-L 3-2 | PF/PA 3.0 / 3.1 | Net Margin -0.1 | Recent W,W,W,L,W\nRest: T${i}A on 2 days rest, T${i}B back-to-back\nGoalies: T${i}A: Ullmark starting; T${i}B: Woll starting`,
+        injuries: 'None',
+        market: 'None',
+        hasDirectionalSteam: false,
+        outCountDiff: 0,
+        netMarginGap: 0.5
+      }));
+
+      const result = formatUnifiedPerGameDossier(entries, 5000);
+
+      expect(result.sectionsIncluded).toBeGreaterThan(0);
+      const text = result.text;
+
+      expect(text).toMatch(/Rest:/);
+      expect(text).toMatch(/Goalies:/);
+    });
+
+    it('preserves Rest: and Goalies: segments even under tight caps.fund', () => {
+      const entries = Array.from({ length: 16 }, (_, i) => ({
+        eventId: `game-${i}`,
+        matchup: `T${i}A vs T${i}B`,
+        sport: 'icehockey_nhl',
+        fundamentals: `[MATCHUP FUNDAMENTALS: game-${i}]\nHome (T${i}A): W-L 4-1 | PF/PA 3.2 / 2.8 | Net Margin +0.4 | Recent W,W,L,W,W\nAway (T${i}B): W-L 3-2 | PF/PA 3.0 / 3.1 | Net Margin -0.1 | Recent W,W,W,L,W\nRest: T${i}A on 2 days rest, T${i}B back-to-back\nGoalies: T${i}A: Ullmark starting; T${i}B: Woll starting`,
+        injuries: 'None',
+        market: 'None',
+        hasDirectionalSteam: false,
+        outCountDiff: 0,
+        netMarginGap: 0.5
+      }));
+
+      const result = formatUnifiedPerGameDossier(entries, 2000);
+
+      expect(result.sectionsIncluded).toBeGreaterThan(0);
+      const text = result.text;
+
+      expect(text).toMatch(/Rest:/);
+      expect(text).toMatch(/Goalies:/);
     });
   });
 });

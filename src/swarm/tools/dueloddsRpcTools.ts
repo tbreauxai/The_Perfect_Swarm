@@ -557,11 +557,19 @@ function matchesSnapshotTeamKey(teamKey: string, label?: string, localSportHint?
           : `Home: ${d.home_form ?? homeObj.form ?? 'N/A'} | Away: ${d.away_form ?? awayObj.form ?? 'N/A'}`;
       }
       const h2hText = formatH2h(d.h2h, sportHint);
-      const summary = [
+      const restSummary = String(d.rest_summary ?? '').trim();
+      const goalieSummary = String(d.goalie_summary ?? '').trim();
+      const restLine = restSummary ? `Rest: ${restSummary.startsWith('Rest:') ? restSummary.slice(5).trim() : restSummary}` : '';
+      const goalieLine = goalieSummary ? `Goalies: ${goalieSummary.startsWith('Goalies:') ? goalieSummary.slice(8).trim() : goalieSummary}` : '';
+
+      const summaryParts = [
         `[MATCHUP FUNDAMENTALS: ${gameId} (${displayWindow}) | source: snapshot]`,
         `Form: ${formText}`,
-        h2hText ? `H2H: ${h2hText}` : 'H2H: None'
-      ].join('\n');
+        h2hText ? `H2H: ${h2hText}` : 'H2H: None',
+        ...(restLine ? [restLine] : []),
+        ...(goalieLine ? [goalieLine] : [])
+      ].filter(Boolean);
+      const summary = summaryParts.join('\n');
       return {
         success: true,
         game_id: gameId,
@@ -621,6 +629,11 @@ function matchesSnapshotTeamKey(teamKey: string, label?: string, localSportHint?
     const awayExtra = formatExtraTeamContext(awayObj, 'away_record', 'Away');
 
     const h2hText = formatH2h(d.h2h, sportHint);
+    const restSummary = String(d.rest_summary ?? '').trim();
+    const goalieSummary = String(d.goalie_summary ?? '').trim();
+    const restLine = restSummary ? `Rest: ${restSummary.startsWith('Rest:') ? restSummary.slice(5).trim() : restSummary}` : '';
+    const goalieLine = goalieSummary ? `Goalies: ${goalieSummary.startsWith('Goalies:') ? goalieSummary.slice(8).trim() : goalieSummary}` : '';
+
     const summaryLines = [
       `[MATCHUP FUNDAMENTALS: ${gameId} (${displayWindow})]`,
       `Home (${homeTeam}): W-L ${homeWl} | PF/PA ${homePfPa} | Net Margin ${homeNet}${homeHasL5 ? '' : ` | Recent ${homeRecent}`}${homeExtra}`,
@@ -629,6 +642,8 @@ function matchesSnapshotTeamKey(teamKey: string, label?: string, localSportHint?
     if (h2hText) {
       summaryLines.push(`H2H: ${h2hText}`);
     }
+    if (restLine) summaryLines.push(restLine);
+    if (goalieLine) summaryLines.push(goalieLine);
     const summary = summaryLines.join('\n');
 
     return {
