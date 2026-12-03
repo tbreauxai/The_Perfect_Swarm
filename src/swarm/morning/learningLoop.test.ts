@@ -11,6 +11,7 @@ import {
   type SupabaseConfig
 } from './supabase.ts';
 import { gradeAndRecordFinalGames, DEFAULT_MORNING_SWARM_SEATS } from './feedback.ts';
+import { isPipelineAccuracyRole } from '../feedback.ts';
 import { computeModelSnapshot } from './judgePrompt.ts';
 import { analystLedger } from '../feedback.ts';
 import { globalSpecialistProfiler } from '../loadBalancer.ts';
@@ -216,7 +217,7 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
     expect(pregame.formattedBlock).toContain('Signal=home_steam');
   });
 
-  it('hydrates probability calibration from settled Supabase game_judgments rows and attributes settled games to all 4 Morning Swarm seats', async () => {
+  it('hydrates probability calibration from settled Supabase game_judgments rows and attributes settled games to Morning analyst seats, not the compiler', async () => {
     const settledRows = Array.from({ length: 10 }, (_, idx) => ({
       event_id: `nba-hist-${idx}`,
       workflow_id: `wf-hist-${idx}`,
@@ -267,12 +268,17 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
     );
 
     expect(settled).toHaveLength(1);
-    for (const seat of DEFAULT_MORNING_SWARM_SEATS) {
+    const attributedSeats = DEFAULT_MORNING_SWARM_SEATS.filter((seat) => !isPipelineAccuracyRole(seat));
+    expect(attributedSeats).toEqual(['Quant Proposer', 'Market Proposer', 'Risk Critic']);
+    expect(isPipelineAccuracyRole('GodView Compiler')).toBe(true);
+    for (const seat of attributedSeats) {
       const rec = analystLedger.getRecord('duelodds', seat);
       expect(rec?.wins).toBe(1);
       const prof = globalSpecialistProfiler.getProfile(seat);
       expect(prof?.accuracyWins).toBe(1);
     }
+    expect(analystLedger.getRecord('duelodds', 'GodView Compiler')).toBeUndefined();
+    expect(analystLedger.getRecord('duelodds', 'Manager Node')).toBeUndefined();
   });
 
   it('pulls game_judgments and line_snapshots on-demand via fetchOnDemandSupabaseContext', async () => {

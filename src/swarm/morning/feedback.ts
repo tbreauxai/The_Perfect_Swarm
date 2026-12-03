@@ -2,7 +2,7 @@ import {
   recordProbabilityObservation,
   outcomeToScore
 } from '../feedback/probabilityCalibration.ts';
-import { globalFeedbackEngine, analystLedger } from '../feedback.ts';
+import { globalFeedbackEngine, analystLedger, isPipelineAccuracyRole } from '../feedback.ts';
 import { globalSpecialistProfiler } from '../loadBalancer.ts';
 import type { MemoryCortex } from '../memory.ts';
 import { querySupabase, type SupabaseConfig } from './supabase.ts';
@@ -96,9 +96,8 @@ export async function gradeAndRecordFinalGames(
       : [...DEFAULT_MORNING_SWARM_SEATS];
     const attributedSeats = Array.from(new Set([
       ...snapshotSeats,
-      'Manager Node',
       'Quant Specialist'
-    ]));
+    ])).filter((seat) => !isPipelineAccuracyRole(seat));
 
     // 1. Record in probability calibration engine (moves calibration after 8 samples)
     if (workflowId && !workflowId.startsWith('wf-judgment-')) {

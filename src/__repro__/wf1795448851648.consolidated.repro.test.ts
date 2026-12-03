@@ -279,7 +279,7 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       });
     });
 
-    it('Gemini 503: retries once (1200-2000ms) and succeeds; if 503 twice, fails over to gemini-3.1-flash-lite -> gemini-3.8-flash before external providers', async () => {
+    it('Gemini 503: retries once (1200-2000ms) and succeeds; if 503 twice, fails over to the spread manager chain (cloudflare, then nvidia between groq hops) before later groq/gemini entries', async () => {
       // Part A: Limiter 1x jittered retry (1200–2000ms) on single 503 -> succeeds
       const clock = makeClock(Date.UTC(2026, 10, 23, 12, 0, 0));
       const limiter = new ProviderLimiter(
@@ -330,13 +330,13 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       );
       // Persisted gemini-2.5-flash auto-remapped to gemini-3.5-flash-lite
       expect(managerAgent.modelName).toBe('gemini-3.5-flash-lite');
-      // Gemini siblings preserved BEFORE external providers, and high-TPM providers ahead of Groq
+      // Built chain (buildManagerChain / mergeFallbacks) spreads consecutive single-slot groq hops (dde4c48).
       const fbIds = managerAgent.getFallbacks().map((f) => `${f.provider}:${f.modelName}`);
       expect(fbIds).toEqual([
         'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
         'groq:qwen/qwen3.8-27b',
-        'groq:openai/gpt-oss-20b',
         'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
+        'groq:openai/gpt-oss-20b',
         'gemini:gemini-2.5-flash',
       ]);
 

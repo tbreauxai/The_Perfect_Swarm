@@ -195,6 +195,7 @@ describe('Swarm Server & Feedback Attribution', () => {
             // Verify fake roles are never recorded
             expect(metricsData.analystAccuracy['duelodds:SpecialistRouter']).toBeUndefined();
             expect(metricsData.analystAccuracy['duelodds:Verification Node']).toBeUndefined();
+            expect(metricsData.analystAccuracy['duelodds:Manager Node']).toBeUndefined();
 
             // Verify specialistProfiles in metrics endpoint reflects outcomes-driven routing
             expect(metricsData.specialistProfiles).toBeDefined();

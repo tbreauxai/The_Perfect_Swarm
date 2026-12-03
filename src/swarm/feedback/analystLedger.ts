@@ -1,5 +1,23 @@
 import type { AnalystLedgerRecord } from './types.ts';
 import { QdrantLearningStore } from '../learning-persistence.ts';
+
+/** Pipeline / compiler seats must not appear in analystAccuracy or specialist accuracy. */
+const PIPELINE_ACCURACY_ROLES = new Set([
+  'manager node',
+  'specialistrouter',
+  'verification node',
+  'godview compiler',
+]);
+
+export function isPipelineAccuracyRole(role: string | undefined | null): boolean {
+  const key = (role || '').trim().toLowerCase();
+  if (!key) return false;
+  if (PIPELINE_ACCURACY_ROLES.has(key)) return true;
+  // Ledger keys are stored as `${appId}:${role}`.
+  const colon = key.lastIndexOf(':');
+  return colon >= 0 && PIPELINE_ACCURACY_ROLES.has(key.slice(colon + 1));
+}
+
 export class AnalystLedger {
   public records = new Map<string, AnalystLedgerRecord>();
   private persistPath?: string;
@@ -44,6 +62,7 @@ export class AnalystLedger {
   }
 
   public recordOutcome(appId: string, agentRole: string, outcome: 'win' | 'loss' | 'push'): void {
+    if (isPipelineAccuracyRole(agentRole)) return;
     const key = `${appId}:${agentRole}`;
     const record = this.records.get(key) || { wins: 0, losses: 0, pushes: 0, lastUpdated: 0 };
     
@@ -65,7 +84,7 @@ export class AnalystLedger {
   }
 
   public getMetrics(): Record<string, AnalystLedgerRecord> {
-    return Object.fromEntries(this.records);
+    return Object.fromEntries([...this.records].filter(([key]) => !isPipelineAccuracyRole(key)));
   }
 
   public getRecord(appId: string, agentRole: string): AnalystLedgerRecord | undefined {
@@ -136,6 +155,7 @@ export class AnalystLedger {
     let count = 0;
     for (const [key, val] of Object.entries(parsed)) {
       if (!val || typeof val !== 'object') continue;
+      if (isPipelineAccuracyRole(key)) continue;
       const existing = this.records.get(key) || { wins: 0, losses: 0, pushes: 0, lastUpdated: 0 };
       existing.wins = Math.max(existing.wins, Number(val.wins || 0));
       existing.losses = Math.max(existing.losses, Number(val.losses || 0));
