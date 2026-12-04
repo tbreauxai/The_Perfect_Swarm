@@ -20,7 +20,12 @@ import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { seatBudget } from '../context/promptBudget.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage } from '../context/gameHeaders.ts';
 import { formatRunDebugOutputDigest, recordRunDebugAgreement, recordRunDebugSeat, recordRunDebugDrop, recordRunDebugEdit } from './runDebugRecord.ts';
-import { partitionTaskAndContract, formatUserTaskSection, sanitizePickOutputContractPlaceholders } from './analystExecution.ts';
+import {
+    partitionTaskAndContract,
+    formatUserTaskSection,
+    sanitizePickOutputContractPlaceholders,
+    extractCompactCallerScorecards
+} from './analystExecution.ts';
 import { sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
 import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditProposerRowLock, type MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { estimateTokens } from '../providers/limiter.ts';
@@ -672,9 +677,11 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         let toolEvidenceSection = cappedToolEvidence ? `Tool evidence:\n${cappedToolEvidence}\n\n` : '';
         evidenceChars = cappedToolEvidence.length;
 
+        const callerScorecards = extractCompactCallerScorecards(rawInputForConflict, 1400);
+        const scorecardsSection = callerScorecards ? `${callerScorecards}\n\n` : '';
         const countsBlock = toolStatusLine ? `${appComputedCountsLine}\n${toolStatusLine}` : appComputedCountsLine;
         const buildBettingPrompt = (bText: string, dText: string, eText: string, reportsText: string = cappedCompiledReports, cSection: string = contractSection) =>
-            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in Game Slate, Tool evidence, or seat summaries.\n${countsBlock}\n\nGame Slate:\n${renderedHeadersText}\n\n${allowedProposerRowsSection}${criticSection}${bText}${consensusSection}${dText}${eText}Analyst Reports:\n${reportsText}`;
+            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in Game Slate, Tool evidence, or seat summaries.\n${countsBlock}\n\nGame Slate:\n${renderedHeadersText}\n\n${allowedProposerRowsSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}Analyst Reports:\n${reportsText}`;
 
         let candidate = buildBettingPrompt(baselinesText, digestsText, toolEvidenceSection);
         if (candidate.length > promptCap && digestsText) {

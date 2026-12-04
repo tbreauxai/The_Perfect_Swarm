@@ -158,6 +158,69 @@ export function getProviderChunkLimits(provider: string): { maxInputTokens: numb
     return { maxInputTokens, targetChunkTokens };
 }
 
+export const CALLER_SCORECARD_DIRECTIVE =
+    'SCORECARD PRIORITY: Prioritize [VERIFIED ANCHOR] rows and NEVER select any team/pick listed under [BLOCKED TRAP - DO NOT BET] or [QUARANTINED <55% ARCHETYPE - BLOCKED].';
+
+const CALLER_SCORECARD_SECTIONS: Array<{ headerRe: RegExp; headerLabel: string; lineRe: RegExp }> = [
+    {
+        headerRe: /^===\s*PRE-SWARM CONFLUENCE\s*&\s*TRAP SCORECARD\s*===/i,
+        headerLabel: '=== PRE-SWARM CONFLUENCE & TRAP SCORECARD ===',
+        lineRe: /\[(?:VERIFIED ANCHOR|BLOCKED TRAP\s*-\s*DO NOT BET)\]/i
+    },
+    {
+        headerRe: /^===\s*EMPIRICAL ARCHETYPE SCORECARD\s*===/i,
+        headerLabel: '=== EMPIRICAL ARCHETYPE SCORECARD ===',
+        lineRe: /\[(?:PROVEN\s*>=?\s*75%\s*ARCHETYPE|QUARANTINED\s*<\s*55%\s*ARCHETYPE\s*-\s*BLOCKED)\]/i
+    },
+    {
+        headerRe: /^===\s*LEDGER LOSS GUARDRAILS\s*&\s*COLD SPOTS\s*===/i,
+        headerLabel: '=== LEDGER LOSS GUARDRAILS & COLD SPOTS ===',
+        lineRe: /\[(?:PARLAY\s+)?COLD SPOT\]/i
+    }
+];
+
+/**
+ * Extracts compact caller-supplied scorecard sections from raw payload.data so
+ * pre-swarm anchors, blocked traps, quarantined archetypes, and cold spots
+ * survive compact slate slicing within provider token budgets.
+ */
+export function extractCompactCallerScorecards(rawText: string, maxChars?: number): string {
+    if (!rawText || typeof rawText !== 'string') return '';
+    const lines = rawText.split(/\r?\n/);
+    const sections: string[] = [];
+    let currentSection: (typeof CALLER_SCORECARD_SECTIONS)[number] | null = null;
+    let currentLines: string[] = [];
+
+    const flushSection = () => {
+        if (currentSection && currentLines.length > 0) {
+            sections.push(`${currentSection.headerLabel}\n${currentLines.join('\n')}`);
+        }
+        currentSection = null;
+        currentLines = [];
+    };
+
+    for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        if (/^===\s*.+===\s*$/.test(line)) {
+            flushSection();
+            currentSection = CALLER_SCORECARD_SECTIONS.find(s => s.headerRe.test(line)) || null;
+            continue;
+        }
+        if (currentSection && currentSection.lineRe.test(line)) {
+            currentLines.push(line);
+        }
+    }
+    flushSection();
+
+    const combined = sections.join('\n\n').trim();
+    if (!combined) return '';
+    if (typeof maxChars === 'number' && maxChars > 0 && combined.length > maxChars) {
+        return trimAtCleanBoundary(combined, maxChars);
+    }
+    return combined;
+}
+
 /**
  * Trim or fit a data chunk to the provider's dynamic per-call input budget.
  * Guarantees that chunks never overflow the target model's input token budget.
@@ -173,9 +236,20 @@ export function fitChunkToProvider(chunk: string, provider: string, total: numbe
     const estTokens = TokenEstimator.estimatePayloadTokens(chunk);
     if (estTokens <= availableTokens) return header + chunk;
 
-    const trimmed = TokenEstimator.truncateToTokens(chunk, availableTokens);
+    const scorecards = extractCompactCallerScorecards(chunk);
+    const maxScorecardTokens = Math.max(80, Math.floor(availableTokens * 0.25));
+    const cappedScorecards = scorecards
+        ? TokenEstimator.truncateToTokens(scorecards, maxScorecardTokens)
+        : '';
+    const scorecardTokens = cappedScorecards ? TokenEstimator.estimatePayloadTokens(cappedScorecards) + 4 : 0;
+    const bodyBudgetTokens = Math.max(120, availableTokens - scorecardTokens);
+
+    const trimmed = TokenEstimator.truncateToTokens(chunk, bodyBudgetTokens);
     const lastBreak = Math.max(trimmed.lastIndexOf('\n'), trimmed.lastIndexOf('|'));
     const cut = lastBreak > trimmed.length * 0.6 ? trimmed.slice(0, lastBreak) : trimmed;
+    if (cappedScorecards && !cut.includes('=== PRE-SWARM CONFLUENCE') && !cut.includes('=== EMPIRICAL ARCHETYPE') && !cut.includes('=== LEDGER LOSS GUARDRAILS')) {
+        return `${header}${cut}\n\n${cappedScorecards}\n[trimmed to fit ${p}]`;
+    }
     return `${header}${cut}\n[trimmed to fit ${p}]`;
 }
 
@@ -708,10 +782,14 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             (distinctSlateGames > 0
                 ? ` Only ${distinctSlateGames} distinct game(s) exist on this slate; cap parlay legs at ${distinctSlateGames} (or 1 single leg if only 1 game qualifies).`
                 : ' If fewer than N distinct games exist on the slate, cap parlay legs at the number of distinct games (or a single if only 1 game qualifies).');
+        const rawScorecardsSource = fullRawSource || '';
+        const hasCallerScorecards = extractCompactCallerScorecards(rawScorecardsSource).length > 0;
         const roleEmphasisLine = isBettingSeat
             ? ((isQuantSeatName(seat) || /quant/i.test(analyst.role)
                 ? '\n\nRole Emphasis (Quant Proposer): Lead with season/L5 form, splits, net margin, and asymmetric roster health; confirm with market steam.'
-                : '\n\nRole Emphasis (Market Proposer): Lead with directional steam and line movement value; confirm with form and roster health.') + distinctGameHardRule)
+                : '\n\nRole Emphasis (Market Proposer): Lead with directional steam and line movement value; confirm with form and roster health.')
+                + distinctGameHardRule
+                + (hasCallerScorecards ? `\n${CALLER_SCORECARD_DIRECTIVE}` : ''))
             : '';
         const slateSection = (hasAuditContext && parsedHeaders.length === 0)
             ? '\n\nNo picks were proposed. Confirm pass/no-picks by emitting only verdict JSON {"criticApproved":true,"wageringPass":true,"pass":true,"verdict":"No picks proposed","flags":[],"scorecards":[{"verdict":"approve","notes":"No picks proposed."}]}.'
@@ -829,6 +907,18 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 }
             }
 
+            if (hasCallerScorecards) {
+                const scorecardCap = isCritic ? 900 : 1400;
+                const reserveForDossier = hasUnifiedDossier || priorRunItems.length > 0 || Boolean(config.curatedDossier) ? 400 : 0;
+                const scorecardRoom = Math.min(scorecardCap, Math.max(0, remainingBudget() - reserveForDossier - 2));
+                if (scorecardRoom >= 80) {
+                    const compactScorecards = extractCompactCallerScorecards(rawScorecardsSource, scorecardRoom);
+                    if (compactScorecards) {
+                        seatPrompt += `\n\n${compactScorecards}`;
+                    }
+                }
+            }
+
             const criticWillRunToolRound2 =
                 isCritic &&
                 !skipSeatToolsForDossier &&
@@ -879,7 +969,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     const dossierPrefix = '\n\nUnified Matchup Dossier (Hop-1 tools ALREADY prefetched; do NOT call or wait for tools — analyze this data directly):\n';
                     const dossierRoom = remainingBudget() - dossierPrefix.length;
                     if (dossierRoom >= 80) {
-                        const formatted = formatUnifiedPerGameDossier(unifiedDossier!.entries, dossierRoom);
+                        const formatted = formatUnifiedPerGameDossier(
+                            unifiedDossier!.entries,
+                            dossierRoom,
+                            hasCallerScorecards ? { blockedTrapText: rawScorecardsSource } : undefined
+                        );
                         if (formatted.text) {
                             seatPrompt += `${dossierPrefix}${formatted.text}`;
                             seatDossierText = formatted.text;
