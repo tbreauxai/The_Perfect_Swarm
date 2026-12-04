@@ -142,6 +142,8 @@ export interface QualitativePillarEvaluation {
   weightedMarginRank: number;
   contraSteamRiskSide?: 'home' | 'away' | null;
   contraSteamTag?: string;
+  winningSideHasBoardRow?: boolean;
+  restTrapSide?: 'home' | 'away' | null;
 }
 
 function americanOddsToImpliedPct(odds: number): number | null {
@@ -240,6 +242,91 @@ function teamNameMatchesLabel(label: string, abbr: string, matchupPart: string):
     .split(' ')
     .filter((t) => t.length >= 3);
   return tokens.some((tok) => nl === tok || nl.includes(tok));
+}
+
+function hasBoardRowForSide(
+  rowsText: string | undefined,
+  side: 'home' | 'away' | null,
+  homeAbbr: string,
+  homeMatchupName: string,
+  awayAbbr: string,
+  awayMatchupName: string,
+): boolean {
+  if (!side) return true;
+  if (!rowsText || !/\bR\d+:/i.test(rowsText)) return true;
+
+  const segments = rowsText.split(/\s*\|\s*|\r?\n/).map((s) => s.trim()).filter(Boolean);
+  let sawSideRow = false;
+  for (const seg of segments) {
+    const rowMatch = seg.match(/^R\d+:\s*(.+)$/i);
+    if (!rowMatch) continue;
+    const body = rowMatch[1].trim();
+    if (/^(?:Total|Over|Under)\b/i.test(body)) continue;
+    sawSideRow = true;
+    const cleaned = body
+      .replace(/^(?:ML|Moneyline|Spread|Puckline|Runline)\s*[:\-]?\s*/i, '')
+      .replace(/\s*[+-]?\d+(?:\.\d+)?(?:\s*\([^)]*\))?\s*$/g, '')
+      .trim();
+    if (!cleaned) continue;
+    const matchesHome = teamNameMatchesLabel(cleaned, homeAbbr, homeMatchupName) || /\bhome\b/i.test(cleaned);
+    const matchesAway = teamNameMatchesLabel(cleaned, awayAbbr, awayMatchupName) || /\baway\b/i.test(cleaned);
+    if (side === 'home' && matchesHome && !matchesAway) return true;
+    if (side === 'away' && matchesAway && !matchesHome) return true;
+  }
+  return !sawSideRow;
+}
+
+function detectRestTrapSide(fundamentals: string, market: string, injuries: string): 'home' | 'away' | null {
+  const combined = `${fundamentals}\n${market}\n${injuries}`;
+  const hvMatch = combined.match(/Rest:\s*Home\s+(\d+)d\s+vs\s+Away\s+(\d+)d/i);
+  if (hvMatch) {
+    const homeDays = Number(hvMatch[1]);
+    const awayDays = Number(hvMatch[2]);
+    if (homeDays === 0 && awayDays >= 2) return 'home';
+    if (awayDays === 0 && homeDays >= 2) return 'away';
+    if (homeDays === 0 && awayDays >= 1 && /\(\s*Home\s+B2B\b/i.test(combined)) return 'home';
+    if (awayDays === 0 && homeDays >= 1 && /\(\s*Away\s+B2B\b/i.test(combined)) return 'away';
+    return null;
+  }
+  const avMatch = combined.match(/Rest:\s*Away\s+(\d+)d\s+vs\s+Home\s+(\d+)d/i);
+  if (avMatch) {
+    const awayDays = Number(avMatch[1]);
+    const homeDays = Number(avMatch[2]);
+    if (homeDays === 0 && awayDays >= 2) return 'home';
+    if (awayDays === 0 && homeDays >= 2) return 'away';
+    if (homeDays === 0 && awayDays >= 1 && /\(\s*Home\s+B2B\b/i.test(combined)) return 'home';
+    if (awayDays === 0 && homeDays >= 1 && /\(\s*Away\s+B2B\b/i.test(combined)) return 'away';
+    return null;
+  }
+  if (/Rest:[^|\n]*\(\s*Home\s+B2B\b/i.test(combined)) return 'home';
+  if (/Rest:[^|\n]*\(\s*Away\s+B2B\b/i.test(combined)) return 'away';
+  return null;
+}
+
+function isBlockedTrapCandidate(
+  entry: UnifiedGameDossierEntry,
+  evalInfo: QualitativePillarEvaluation,
+  blockedTrapText?: string,
+): boolean {
+  const source = [blockedTrapText, entry.fundamentals, entry.market, entry.rows].filter(Boolean).join('\n');
+  if (!source || !/\[BLOCKED TRAP\s*-\s*DO NOT BET\]/i.test(source)) return false;
+  const trapLines = source
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => /\[BLOCKED TRAP\s*-\s*DO NOT BET\]/i.test(l));
+  if (trapLines.length === 0) return false;
+
+  const matchupParts = String(entry.matchup || '').split('@');
+  const awayName = (matchupParts[0] || '').trim();
+  const homeName = (matchupParts[1] || '').trim();
+  const targetName = evalInfo.winningSide === 'home' ? homeName : evalInfo.winningSide === 'away' ? awayName : '';
+  const targetAbbr = evalInfo.winningTeam || '';
+
+  return trapLines.some((line) => {
+    if (entry.eventId && line.toLowerCase().includes(entry.eventId.toLowerCase())) return true;
+    if ((targetAbbr || targetName) && teamNameMatchesLabel(line, targetAbbr, targetName)) return true;
+    return false;
+  });
 }
 
 /**
@@ -463,6 +550,15 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
   const hasDirectionalSteam = entry.hasDirectionalSteam || steamSide !== null;
   const outCountDiff = isUncertainQuestionable ? 0 : Math.max(entry.outCountDiff || 0, computeOutCountDiff(inj));
   const weightedMarginRank = isLowScoringSport ? netMarginGap * 4 : netMarginGap;
+  const winningSideHasBoardRow = hasBoardRowForSide(
+    entry.rows,
+    winningSide,
+    homeSide?.abbr || '',
+    homeMatchupName,
+    awaySide?.abbr || '',
+    awayMatchupName,
+  );
+  const restTrapSide = detectRestTrapSide(fund, mkt, inj);
 
   return {
     pillarCount: alignedPillarCount,
@@ -474,6 +570,8 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
     ...(totalSteamTag ? { totalSteamTag } : {}),
     ...(contraSteamRiskSide ? { contraSteamRiskSide } : {}),
     ...(contraSteamTag ? { contraSteamTag } : {}),
+    winningSideHasBoardRow,
+    restTrapSide,
     tags: winningTags,
     hasDirectionalSteam,
     isUncertainQuestionable,
@@ -851,6 +949,7 @@ export interface FormatUnifiedDossierOptions {
   omitIndexHeader?: boolean;
   compactInjuriesOnTightBudget?: boolean;
   maxFullSections?: number;
+  blockedTrapText?: string;
 }
 
 function formatCompactOneLineEntry(
@@ -923,15 +1022,22 @@ export function formatUnifiedPerGameDossier(
 
   let indexHeader = '';
   if (!options?.omitIndexHeader) {
+    const isEligibleTopCandidate = (item: (typeof sorted)[number]): boolean => {
+      if (item.eval.winningSide && item.eval.winningSideHasBoardRow === false) return false;
+      if (item.eval.winningSide && item.eval.restTrapSide === item.eval.winningSide) return false;
+      if (isBlockedTrapCandidate(item.entry, item.eval, options?.blockedTrapText)) return false;
+      return true;
+    };
     const strongCandidates = sorted.filter(
       (item) =>
+        isEligibleTopCandidate(item) &&
         item.eval.pillarCount >= 2 &&
         !(item.eval.contraSteamRiskSide && item.eval.winningSide === item.eval.contraSteamRiskSide),
     );
     const headerPool =
       strongCandidates.length > 0
         ? strongCandidates.slice(0, 8)
-        : sorted.filter((item) => item.eval.pillarCount >= 1).slice(0, 5);
+        : sorted.filter((item) => isEligibleTopCandidate(item) && item.eval.pillarCount >= 1).slice(0, 5);
     if (headerPool.length > 0 && (typeof maxChars !== 'number' || maxChars >= 600)) {
       const headerLines = [
         '=== TOP PILLAR CANDIDATES (QUALITATIVE) ===',
