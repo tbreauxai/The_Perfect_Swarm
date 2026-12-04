@@ -3197,7 +3197,7 @@ function extractSideFromRowText(text: string, market: 'ml' | 'spread' | 'total' 
   return cleaned || label;
 }
 
-const GENERIC_HYDRATABLE_SIDE_RE = /^(?:moneyline|ml|spread|total|pick|home|away|side)$/i;
+const GENERIC_HYDRATABLE_SIDE_RE = /^(?:moneyline|ml|spread|total|pick|home|away|side|(?:home|away)_(?:spread|ml|total))$/i;
 
 /**
  * Result of hydrating a pick from its bound R# row.
