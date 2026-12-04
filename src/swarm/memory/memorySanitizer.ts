@@ -260,9 +260,10 @@ export function isSafeExemplarRecord(record: any): boolean {
     if (isSportsJudgment) {
         const isValidatedWinOrLesson =
             record.outcome === 'win' ||
+            record.outcome === 'won' ||
             record.memoryType === 'graded_lesson' ||
             record.memoryType === 'fact' ||
-            (record.feedbackProcessed === true && record.outcome !== 'loss' && record.outcome !== 'push');
+            (record.feedbackProcessed === true && record.outcome !== 'loss' && record.outcome !== 'lost' && record.outcome !== 'push');
         if (!isValidatedWinOrLesson) return false;
     }
 
@@ -281,6 +282,31 @@ export function isSafeRetrievedBaseline(record: any): boolean {
     ) {
         return false;
     }
+
+    const isExplicitLessonOrRule =
+        record.memoryType === 'graded_lesson' ||
+        record.memory_type === 'graded_lesson' ||
+        record.memoryType === 'rule' ||
+        record.memory_type === 'rule' ||
+        Boolean(record.rule_type) ||
+        (typeof record.rule === 'string' && record.rule.trim().length > 0);
+
+    if (isGradedWagerWin(record) || isGradedWagerLoss(record) || isExplicitLessonOrRule) {
+        return true;
+    }
+
+    const isSportsOrChatJudgment =
+        record.originApp === 'duelodds' ||
+        record.appId === 'duelodds' ||
+        record.memoryType === 'judgment' ||
+        record.memory_type === 'judgment' ||
+        typeof record.picksCount === 'number' ||
+        Array.isArray(record.picks);
+
+    if (isSportsOrChatJudgment) {
+        return false;
+    }
+
     return true;
 }
 
