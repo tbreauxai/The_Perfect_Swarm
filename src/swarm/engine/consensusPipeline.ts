@@ -617,19 +617,35 @@ export function computePillarWeightedConsensus(params: {
                 if (low === 'tot' || low === 'total' || low === 'totals') return 'total';
                 return low;
             };
-            const isAnchor = callerRuleset.confluenceEntries.some(
-                (e) =>
-                    e.tier === 'VERIFIED_ANCHOR' &&
-                    (!e.market || normMarket(e.market) === inferredBucketMarket) &&
-                    ((e.rowId && bucket.rowId && e.rowId === bucket.rowId) ||
-                        (e.eventId && e.eventId === bucket.eventId && (!e.rowId || !bucket.rowId)) ||
-                        (!e.rowId &&
-                            !e.eventId &&
-                            e.selection &&
-                            ((pickTeam && e.selection.toLowerCase().includes(pickTeam.name.toLowerCase())) ||
-                                e.selection.toLowerCase().includes(bucket.selection.toLowerCase()) ||
-                                bucket.selection.toLowerCase().includes(e.selection.toLowerCase()))))
-            );
+            const isAnchor = callerRuleset.confluenceEntries.some((e) => {
+                if (e.tier !== 'VERIFIED_ANCHOR') return false;
+                if (e.rowId && bucket.rowId) return e.rowId === bucket.rowId;
+                const entryLineMatch = String(e.selection || '').match(/([+-]\d+(?:\.\d+)?)\b/);
+                const entryTotalMatch = String(e.selection || '').match(/\b(over|under)\s+(\d+(?:\.\d+)?)\b/i);
+                const effectiveEntryMarket = e.market
+                    ? normMarket(e.market)
+                    : (entryTotalMatch ? 'total' : (entryLineMatch ? 'spread' : 'moneyline'));
+                if (effectiveEntryMarket !== inferredBucketMarket) return false;
+                if (entryLineMatch) {
+                    const hay = `${bucket.selection} ${rowTextForMarket}`;
+                    if (!hay.includes(entryLineMatch[1])) return false;
+                }
+                if (entryTotalMatch) {
+                    const hay = `${bucket.selection} ${rowTextForMarket}`.toLowerCase();
+                    if (!hay.includes(entryTotalMatch[1].toLowerCase()) || !hay.includes(entryTotalMatch[2])) return false;
+                }
+                if (e.eventId && e.eventId === bucket.eventId && (!e.rowId || !bucket.rowId)) {
+                    return true;
+                }
+                if (!e.rowId && !e.eventId && e.selection) {
+                    return Boolean(
+                        (pickTeam && e.selection.toLowerCase().includes(pickTeam.name.toLowerCase())) ||
+                        e.selection.toLowerCase().includes(bucket.selection.toLowerCase()) ||
+                        bucket.selection.toLowerCase().includes(e.selection.toLowerCase())
+                    );
+                }
+                return false;
+            });
             const isTrap = callerRuleset.blockedTrapEntries.some(
                 (e) =>
                     (e.rowId && bucket.rowId && e.rowId === bucket.rowId) ||

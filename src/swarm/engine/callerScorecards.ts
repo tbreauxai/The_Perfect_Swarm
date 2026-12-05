@@ -225,10 +225,21 @@ function parseConfluenceLine(line: string): CallerConfluenceEntry | null {
     .replace(/\s+/g, ' ')
     .trim();
 
+  let inferredMarket = market;
+  if (isAnchor && !inferredMarket) {
+    if (/\b(?:over|under)\s+\d+(?:\.\d+)?\b/i.test(selection)) {
+      inferredMarket = 'TOT';
+    } else if (/[+-]\d+(?:\.\d+)?\b/.test(selection)) {
+      inferredMarket = 'SPR';
+    } else {
+      inferredMarket = 'ML';
+    }
+  }
+
   return {
     ...(rowId ? { rowId } : {}),
     ...(eventId ? { eventId } : {}),
-    ...(market ? { market } : {}),
+    ...(inferredMarket ? { market: inferredMarket } : {}),
     selection: selection || rowId || eventId || body,
     tier: isAnchor ? 'VERIFIED_ANCHOR' : 'BLOCKED_TRAP',
     ...(reason ? { reason } : {})
@@ -557,6 +568,15 @@ function resolvePickDetails(
   };
 }
 
+function normalizeConfluenceMarket(m?: string): 'moneyline' | 'spread' | 'total' | undefined {
+  const low = String(m || '').trim().toLowerCase();
+  if (!low) return undefined;
+  if (low === 'ml' || low === 'moneyline' || low === 'h2h') return 'moneyline';
+  if (low === 'spr' || low === 'spread' || low === 'spreads' || low === 'puckline' || low === 'runline') return 'spread';
+  if (low === 'tot' || low === 'total' || low === 'totals') return 'total';
+  return undefined;
+}
+
 function selectionMatchesEntry(
   pickInfo: ReturnType<typeof resolvePickDetails>,
   entry: CallerConfluenceEntry
@@ -567,6 +587,27 @@ function selectionMatchesEntry(
   const sameEvent =
     !entry.eventId || !pickInfo.eventId || entry.eventId.toLowerCase() === pickInfo.eventId.toLowerCase();
   if (!sameEvent) return false;
+
+  if (entry.tier === 'VERIFIED_ANCHOR') {
+    const entryLineMatch = String(entry.selection || '').match(/([+-]\d+(?:\.\d+)?)\b/);
+    const entryTotalMatch = String(entry.selection || '').match(/\b(over|under)\s+(\d+(?:\.\d+)?)\b/i);
+    const entryMarket = normalizeConfluenceMarket(entry.market)
+      || (entryTotalMatch ? 'total' : (entryLineMatch ? 'spread' : 'moneyline'));
+    if (pickInfo.market && pickInfo.market !== 'unknown' && entryMarket !== pickInfo.market) {
+      return false;
+    }
+    if (entryLineMatch) {
+      const targetLine = entryLineMatch[1];
+      const pickHasLine = `${pickInfo.selection} ${pickInfo.contextText}`.includes(targetLine);
+      if (!pickHasLine) return false;
+    }
+    if (entryTotalMatch) {
+      const sideWord = entryTotalMatch[1].toLowerCase();
+      const totalNum = entryTotalMatch[2];
+      const hay = `${pickInfo.selection} ${pickInfo.contextText}`.toLowerCase();
+      if (!hay.includes(sideWord) || !hay.includes(totalNum)) return false;
+    }
+  }
 
   const entryTokens = extractSelectionTeamTokens(entry.selection);
   // If trap explicitly names an eventId and gives no distinct team/row target, treat event as blocked
