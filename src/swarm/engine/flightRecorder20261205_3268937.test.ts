@@ -1,5 +1,4 @@
-import { describe, it } from 'node:test';
-import assert from 'node:assert/strict';
+import { describe, expect, it } from 'vitest';
 
 import { compileSynthesisPrompt } from './synthesisPipeline.ts';
 import { parseCallerScorecardRuleset, enforceCallerScorecardGuardrails } from './callerScorecards.ts';
@@ -74,19 +73,19 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796493268937)', () => {
     // R50 (price=fair | prioritize) must be sorted before taxed rows (R42, R12)
     const promptText = res.effectiveDynamicPrompt;
     const allowedLine = promptText.match(/ALLOWED_PROPOSER_ROWS:[^\n]+/)?.[0] || '';
-    assert.match(allowedLine, /ALLOWED_PROPOSER_ROWS:\s*\[R50,\s*R(?:42|12)/);
-    assert.match(allowedLine, /R50 \([^)]*price=fair[^)]*VERIFIED_ANCHOR[^)]*prioritize[^)]*\)/);
+    expect(allowedLine).toMatch(/ALLOWED_PROPOSER_ROWS:\s*\[R50,\s*R(?:42|12)/);
+    expect(allowedLine).toMatch(/R50 \([^)]*price=fair[^)]*VERIFIED_ANCHOR[^)]*prioritize[^)]*\)/);
 
     // CONSENSUS RANKING block must survive Groq ceiling trimming
-    assert.match(promptText, /=== CONSENSUS RANKING ===/);
-    assert.match(promptText, /- R50:.*price=fair.*VERIFIED_ANCHOR.*prioritize/);
+    expect(promptText).toMatch(/=== CONSENSUS RANKING ===/);
+    expect(promptText).toMatch(/- R50:.*price=fair.*VERIFIED_ANCHOR.*prioritize/);
 
     // Unpicked games (Dallas Stars, Utah Mammoth, Northern Kentucky) must be scoped out
-    assert.match(promptText, /USC Trojans/);
-    assert.doesNotMatch(promptText, /Dallas Stars/);
-    assert.doesNotMatch(promptText, /Utah Mammoth/);
-    assert.doesNotMatch(promptText, /Northern Kentucky/);
-    assert.ok(promptText.length <= 7500 || setSys.length > 0);
+    expect(promptText).toMatch(/USC Trojans/);
+    expect(promptText).not.toMatch(/Dallas Stars/);
+    expect(promptText).not.toMatch(/Utah Mammoth/);
+    expect(promptText).not.toMatch(/Northern Kentucky/);
+    expect(promptText.length <= 7500 || setSys.length > 0).toBeTruthy();
   });
 
   it('2. Enforces exact market-type matching on [VERIFIED ANCHOR] in consensusPipeline and callerScorecards', () => {
@@ -118,10 +117,10 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796493268937)', () => {
       callerRuleset: ruleset,
     });
 
-    assert.equal(candidates.find((c) => c.rowId === 'R50')?.callerTag, 'VERIFIED_ANCHOR');
-    assert.equal(candidates.find((c) => c.rowId === 'R12')?.callerTag, 'NONE');
-    assert.equal(candidates.find((c) => c.rowId === 'R30')?.callerTag, 'VERIFIED_ANCHOR');
-    assert.equal(candidates.find((c) => c.rowId === 'R31')?.callerTag, 'NONE');
+    expect(candidates.find((c) => c.rowId === 'R50')?.callerTag).toBe('VERIFIED_ANCHOR');
+    expect(candidates.find((c) => c.rowId === 'R12')?.callerTag).toBe('NONE');
+    expect(candidates.find((c) => c.rowId === 'R30')?.callerTag).toBe('VERIFIED_ANCHOR');
+    expect(candidates.find((c) => c.rowId === 'R31')?.callerTag).toBe('NONE');
 
     // Guardrail audit must also align only R50 and R30 (not R12 or R31)
     const guard = enforceCallerScorecardGuardrails(
@@ -129,7 +128,7 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796493268937)', () => {
       ruleset,
       { slateText: rawText }
     );
-    assert.equal(guard.audit.anchorAlignedCount, 2);
+    expect(guard.audit.anchorAlignedCount).toBe(2);
   });
 
   it('3. Triggers Attempt 2 retry when Manager stacks price=taxed legs while a price=fair/value proposer row exists', () => {
@@ -145,9 +144,9 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796493268937)', () => {
       unvetoedRows: ['R50', 'R42', 'R12'],
       boardSource,
     });
-    assert.equal(retryRows.length, 1);
-    assert.equal(retryRows[0].rowId, 'R50');
-    assert.equal(retryRows[0].priceTier, 'fair');
+    expect(retryRows.length).toBe(1);
+    expect(retryRows[0].rowId).toBe('R50');
+    expect(retryRows[0].priceTier).toBe('fair');
 
     // Attempt 2 must NOT retry again (falls through to single-leg downgrade)
     const attempt2Rows = findFairOrValueRowsForTaxedRetry({
@@ -157,6 +156,6 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796493268937)', () => {
       unvetoedRows: ['R50', 'R42', 'R12'],
       boardSource,
     });
-    assert.equal(attempt2Rows.length, 0);
+    expect(attempt2Rows.length).toBe(0);
   });
 });

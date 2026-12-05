@@ -1,5 +1,4 @@
-import { describe, it } from 'node:test';
-import assert from 'node:assert/strict';
+import { describe, expect, it } from 'vitest';
 
 import {
   extractCompactCallerScorecards,
@@ -40,22 +39,22 @@ describe('Flight Recorder 2026-12-04 fixes', () => {
     ].join('\n');
 
     const extracted = extractCompactCallerScorecards(payloadData);
-    assert.match(extracted, /\[VERIFIED ANCHOR\]/);
-    assert.match(extracted, /\[BLOCKED TRAP - DO NOT BET\]/);
-    assert.match(extracted, /\[PROVEN >=75% ARCHETYPE\]/);
-    assert.match(extracted, /\[QUARANTINED <55% ARCHETYPE - BLOCKED\]/);
-    assert.match(extracted, /\[COLD SPOT\]/);
-    assert.match(extracted, /\[PARLAY COLD SPOT\]/);
-    assert.doesNotMatch(extracted, /Noise line without tag/);
-    assert.match(CALLER_SCORECARD_DIRECTIVE, /\[VERIFIED ANCHOR\]/);
-    assert.match(CALLER_SCORECARD_DIRECTIVE, /\[BLOCKED TRAP - DO NOT BET\]/);
+    expect(extracted).toMatch(/\[VERIFIED ANCHOR\]/);
+    expect(extracted).toMatch(/\[BLOCKED TRAP - DO NOT BET\]/);
+    expect(extracted).toMatch(/\[PROVEN >=75% ARCHETYPE\]/);
+    expect(extracted).toMatch(/\[QUARANTINED <55% ARCHETYPE - BLOCKED\]/);
+    expect(extracted).toMatch(/\[COLD SPOT\]/);
+    expect(extracted).toMatch(/\[PARLAY COLD SPOT\]/);
+    expect(extracted).not.toMatch(/Noise line without tag/);
+    expect(CALLER_SCORECARD_DIRECTIVE).toMatch(/\[VERIFIED ANCHOR\]/);
+    expect(CALLER_SCORECARD_DIRECTIVE).toMatch(/\[BLOCKED TRAP - DO NOT BET\]/);
 
     const fitted = fitChunkToProvider(payloadData, 'groq', 1, 0, 500);
-    assert.match(fitted, /\[VERIFIED ANCHOR\]/);
-    assert.match(fitted, /\[BLOCKED TRAP - DO NOT BET\]/);
+    expect(fitted).toMatch(/\[VERIFIED ANCHOR\]/);
+    expect(fitted).toMatch(/\[BLOCKED TRAP - DO NOT BET\]/);
     // Groq maxInputTokens is 6000; fitted tokens must stay within ceiling
     const estTokens = TokenEstimator.estimatePayloadTokens(fitted);
-    assert.ok(estTokens <= 6000, `Expected <= 6000 tokens, got ${estTokens}`);
+    expect(estTokens).toBeLessThanOrEqual(6000);
   });
 
   it('2a. Suppresses home STL in TOP PILLAR CANDIDATES when only R26:ML Chicago Blackhawks is on the slate', () => {
@@ -73,12 +72,12 @@ describe('Flight Recorder 2026-12-04 fixes', () => {
     };
 
     const evalRes = evaluateQualitativePillars(entry);
-    assert.equal(evalRes.winningSide, 'home');
-    assert.equal(evalRes.winningSideHasBoardRow, false);
+    expect(evalRes.winningSide).toBe('home');
+    expect(evalRes.winningSideHasBoardRow).toBe(false);
 
     const formatted = formatUnifiedPerGameDossier([entry], 6000);
-    assert.doesNotMatch(formatted.text, /=== TOP PILLAR CANDIDATES \(QUALITATIVE\) ===/);
-    assert.doesNotMatch(formatted.text, /home STL/);
+    expect(formatted.text).not.toMatch(/=== TOP PILLAR CANDIDATES \(QUALITATIVE\) ===/);
+    expect(formatted.text).not.toMatch(/home STL/);
   });
 
   it('2b. Suppresses home STL in TOP PILLAR CANDIDATES when Home 0d vs Away 4d (Home B2B) is present', () => {
@@ -96,11 +95,11 @@ describe('Flight Recorder 2026-12-04 fixes', () => {
     };
 
     const evalRes = evaluateQualitativePillars(entry);
-    assert.equal(evalRes.winningSideHasBoardRow, true);
-    assert.equal(evalRes.restTrapSide, 'home');
+    expect(evalRes.winningSideHasBoardRow).toBe(true);
+    expect(evalRes.restTrapSide).toBe('home');
 
     const formatted = formatUnifiedPerGameDossier([entry], 6000);
-    assert.doesNotMatch(formatted.text, /=== TOP PILLAR CANDIDATES \(QUALITATIVE\) ===/);
+    expect(formatted.text).not.toMatch(/=== TOP PILLAR CANDIDATES \(QUALITATIVE\) ===/);
 
     // Without B2B and with board row present, home STL IS promoted
     const cleanEntry: UnifiedGameDossierEntry = {
@@ -108,8 +107,8 @@ describe('Flight Recorder 2026-12-04 fixes', () => {
       fundamentals: 'Home (STL): 18-10-2 | Net: +0.9 | L5: 4-1 || Away (CHI): 10-18-2 | Net: -0.9 | L5: 1-4 | Rest: Home 2d vs Away 2d',
     };
     const cleanFormatted = formatUnifiedPerGameDossier([cleanEntry], 6000);
-    assert.match(cleanFormatted.text, /=== TOP PILLAR CANDIDATES \(QUALITATIVE\) ===/);
-    assert.match(cleanFormatted.text, /home STL/);
+    expect(cleanFormatted.text).toMatch(/=== TOP PILLAR CANDIDATES \(QUALITATIVE\) ===/);
+    expect(cleanFormatted.text).toMatch(/home STL/);
   });
 
   it('3. Rejects ungraded chat synthesis baselines while allowing graded wins and explicit lessons', () => {
@@ -123,7 +122,7 @@ describe('Flight Recorder 2026-12-04 fixes', () => {
       picksCount: 2,
       content: 'Recommended New Mexico -9.5 + St. Louis Blues ML parlay',
     };
-    assert.equal(isSafeRetrievedBaseline(ungradedChatRun), false);
+    expect(isSafeRetrievedBaseline(ungradedChatRun)).toBe(false);
 
     const gradedWin = {
       originApp: 'duelodds',
@@ -132,7 +131,7 @@ describe('Flight Recorder 2026-12-04 fixes', () => {
       picksCount: 1,
       content: 'New Mexico Lobos -9.5 covered by 14',
     };
-    assert.equal(isSafeRetrievedBaseline(gradedWin), true);
+    expect(isSafeRetrievedBaseline(gradedWin)).toBe(true);
 
     const gradedLoss = {
       originApp: 'duelodds',
@@ -141,14 +140,14 @@ describe('Flight Recorder 2026-12-04 fixes', () => {
       picksCount: 1,
       content: 'Avoid 0d B2B home NHL favorites',
     };
-    assert.equal(isSafeRetrievedBaseline(gradedLoss), true);
+    expect(isSafeRetrievedBaseline(gradedLoss)).toBe(true);
 
     const explicitLesson = {
       originApp: 'duelodds',
       memoryType: 'graded_lesson',
       content: 'Never back NHL teams on 0d B2B vs 4d rested opponent',
     };
-    assert.equal(isSafeRetrievedBaseline(explicitLesson), true);
+    expect(isSafeRetrievedBaseline(explicitLesson)).toBe(true);
   });
 
   it('4. Hydrates generic underscore side tokens (home_spread, away_ml) to canonical row labels', () => {
@@ -159,15 +158,15 @@ describe('Flight Recorder 2026-12-04 fixes', () => {
 
     const spreadPick: any = { row: 'R22', side: 'home_spread' };
     const spreadRes = hydratePickFromBoundRow(spreadPick, rowMap);
-    assert.equal(spreadRes.hydrated, true);
-    assert.equal(spreadPick.side, 'New Mexico Lobos');
-    assert.equal(spreadPick.line, -9.5);
-    assert.equal(spreadPick.market, 'spread');
+    expect(spreadRes.hydrated).toBe(true);
+    expect(spreadPick.side).toBe('New Mexico Lobos');
+    expect(spreadPick.line).toBe(-9.5);
+    expect(spreadPick.market).toBe('spread');
 
     const mlPick: any = { row: 'R56', side: 'away_ml' };
     const mlRes = hydratePickFromBoundRow(mlPick, rowMap);
-    assert.equal(mlRes.hydrated, true);
-    assert.equal(mlPick.side, 'St Louis Blues');
-    assert.equal(mlPick.market, 'moneyline');
+    expect(mlRes.hydrated).toBe(true);
+    expect(mlPick.side).toBe('St Louis Blues');
+    expect(mlPick.market).toBe('moneyline');
   });
 });

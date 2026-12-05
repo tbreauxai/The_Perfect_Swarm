@@ -91,7 +91,7 @@ describe('wf-1795804428974 Manager / Verifier fixes', () => {
     });
 
     expect(compiled.effectiveDynamicPrompt).toContain('ALLOWED_PROPOSER_ROWS: [R95, R90, R94, R18, R5, R58]');
-    expect(compiled.effectiveDynamicPrompt).toContain('R95 (Boston Celtics -5.5)');
+    expect(compiled.effectiveDynamicPrompt).toContain('R95 (Boston Celtics -5.5 (-110) | price=fair)');
     expect(compiled.effectiveDynamicPrompt).toContain('"row": "<row_id>"');
     expect(compiled.effectiveDynamicPrompt).not.toMatch(/"row"\s*:\s*"R7"/i);
   });

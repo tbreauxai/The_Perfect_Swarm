@@ -1,5 +1,4 @@
-import { describe, it } from 'node:test';
-import assert from 'node:assert/strict';
+import { describe, expect, it } from 'vitest';
 
 import { extractCompactCallerScorecards } from './analystExecution.ts';
 import { auditClaimGrounding } from '../tools/claimGrounding.ts';
@@ -24,15 +23,15 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796481901892)', () => {
     const preIdx = full.indexOf('=== PRE-SWARM CONFLUENCE & TRAP SCORECARD ===');
     const empIdx = full.indexOf('=== EMPIRICAL ARCHETYPE SCORECARD ===');
     const ledIdx = full.indexOf('=== LEDGER LOSS GUARDRAILS & COLD SPOTS ===');
-    assert.ok(preIdx >= 0 && empIdx > preIdx && ledIdx > empIdx, 'Expected PRE-SWARM -> EMPIRICAL -> LEDGER priority order');
-    assert.match(full, /\[VERIFIED ANCHOR\]/);
-    assert.match(full, /\[BLOCKED TRAP - DO NOT BET\]/);
+    expect(preIdx >= 0 && empIdx > preIdx && ledIdx > empIdx).toBeTruthy();
+    expect(full).toMatch(/\[VERIFIED ANCHOR\]/);
+    expect(full).toMatch(/\[BLOCKED TRAP - DO NOT BET\]/);
 
     // Under tight cap, PRE-SWARM [VERIFIED ANCHOR] and [BLOCKED TRAP] are preserved ahead of LEDGER
     const tight = extractCompactCallerScorecards(payloadData, 260);
-    assert.match(tight, /\[VERIFIED ANCHOR\]/);
-    assert.match(tight, /\[BLOCKED TRAP - DO NOT BET\]/);
-    assert.ok(tight.length <= 260);
+    expect(tight).toMatch(/\[VERIFIED ANCHOR\]/);
+    expect(tight).toMatch(/\[BLOCKED TRAP - DO NOT BET\]/);
+    expect(tight.length).toBeLessThanOrEqual(260);
   });
 
   it('2. Does NOT flag symmetric_injury_misread on a 2-pillar pick backed by form + aligned model_signal=lean_home', () => {
@@ -58,7 +57,7 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796481901892)', () => {
     };
 
     const audit = auditClaimGrounding(proposal, evidence, slate);
-    assert.ok(!audit.flags.includes('symmetric_injury_misread'), `Unexpected symmetric_injury_misread: ${JSON.stringify(audit.violations)}`);
+    expect(audit.flags.includes('symmetric_injury_misread')).toBe(false);
   });
 
   it('3. Flags "healthy roster" / "roster health" when Health Balance is uncertain_questionable', () => {
@@ -84,7 +83,7 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796481901892)', () => {
     };
 
     const audit = auditClaimGrounding(proposal, evidence, slate);
-    assert.ok(audit.flags.includes('symmetric_injury_misread'), `Expected symmetric_injury_misread, got flags=${JSON.stringify(audit.flags)}`);
+    expect(audit.flags.includes('symmetric_injury_misread')).toBe(true);
   });
 
   it('4. Strips leading ML prefix from pick.side and formats Single-leg play spacing cleanly without double period', () => {
@@ -94,8 +93,8 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796481901892)', () => {
 
     const pk: any = { row: 'R79', side: 'ML Carolina Hurricanes', reason: 'Strong home defense.' };
     const hyd = hydratePickFromBoundRow(pk, rowMap);
-    assert.equal(hyd.hydrated, true);
-    assert.equal(pk.side, 'Carolina Hurricanes');
+    expect(hyd.hydrated).toBe(true);
+    expect(pk.side).toBe('Carolina Hurricanes');
 
     const report = {
       picks: [{ row: 'R79', eventId: 'nhl-401892866', side: 'ML Carolina Hurricanes', reason: 'Strong home defense.' }],
@@ -107,9 +106,9 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796481901892)', () => {
       rowMap,
       vetoedLegs: [{ rowId: 'R12', eventId: 'nhl-401892800', teamLabel: 'Ottawa Senators', teamAliases: ['Ottawa', 'Senators'], reason: 'vetoed' }],
     });
-    assert.equal(synced.report.summary, 'Single-leg play: Carolina Hurricanes (R79).');
-    assert.doesNotMatch(synced.report.analysis, /\.\.$/);
-    assert.doesNotMatch(synced.report.summary, /play:\S/);
+    expect(synced.report.summary).toBe('Single-leg play: Carolina Hurricanes (R79).');
+    expect(synced.report.analysis).not.toMatch(/\.\.$/);
+    expect(synced.report.summary).not.toMatch(/play:\S/);
   });
 
   it('5. (wf-1796490399296) Scopes model_signal_misread to pick-local clauses in multi-leg analysis', () => {
@@ -131,7 +130,7 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796481901892)', () => {
       ],
     };
     const cleanAudit = auditClaimGrounding(cleanProposal, evidence, slate);
-    assert.ok(!cleanAudit.flags.includes('model_signal_misread'), `Unexpected model_signal_misread: ${JSON.stringify(cleanAudit.violations)}`);
+    expect(cleanAudit.flags.includes('model_signal_misread')).toBe(false);
 
     // Should STILL flag R53 if R53's own reason claims lean_home
     const badProposal = {
@@ -140,6 +139,6 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796481901892)', () => {
       ],
     };
     const badAudit = auditClaimGrounding(badProposal, evidence, slate);
-    assert.ok(badAudit.flags.includes('model_signal_misread'), `Expected model_signal_misread on R53, got ${JSON.stringify(badAudit.flags)}`);
+    expect(badAudit.flags.includes('model_signal_misread')).toBe(true);
   });
 });

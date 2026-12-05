@@ -1,5 +1,4 @@
-import { describe, it } from 'node:test';
-import assert from 'node:assert/strict';
+import { describe, expect, it } from 'vitest';
 
 import { shouldRetryGroundingProseOnAttempt } from '../lifecycle.ts';
 import { evaluateQualitativePillars, type UnifiedGameDossierEntry } from './unifiedDossier.ts';
@@ -9,46 +8,42 @@ import { computePillarWeightedConsensus } from './consensusPipeline.ts';
 
 describe('Flight Recorder 2026-12-05 fixes (wf-1796491572896)', () => {
   it('1. Allows Attempt 2 retry on Attempt 1 rewriteable grounding prose errors when allowed proposer rows exist', () => {
-    assert.equal(
+    expect(
       shouldRetryGroundingProseOnAttempt({
         attempt: 1,
         maxRetries: 2,
         guardFlags: ['symmetric_injury_misread', 'taxed_late_steam_chase'],
         hasAllowedProposerRows: true,
-      }),
-      true
-    );
+      })
+    ).toBe(true);
 
     // Attempt 2+ must NOT retry again (fails closed if still failing)
-    assert.equal(
+    expect(
       shouldRetryGroundingProseOnAttempt({
         attempt: 2,
         maxRetries: 2,
         guardFlags: ['symmetric_injury_misread'],
         hasAllowedProposerRows: true,
-      }),
-      false
-    );
+      })
+    ).toBe(false);
 
     // Non-rewriteable flags or no allowed proposer rows must fail closed
-    assert.equal(
+    expect(
       shouldRetryGroundingProseOnAttempt({
         attempt: 1,
         maxRetries: 2,
         guardFlags: ['all_taxed_parlay_blocked'],
         hasAllowedProposerRows: true,
-      }),
-      false
-    );
-    assert.equal(
+      })
+    ).toBe(false);
+    expect(
       shouldRetryGroundingProseOnAttempt({
         attempt: 1,
         maxRetries: 2,
         guardFlags: ['taxed_late_steam_chase'],
         hasAllowedProposerRows: false,
-      }),
-      false
-    );
+      })
+    ).toBe(false);
   });
 
   it('2a. evaluateQualitativePillars does not award steam pillar to a price=taxed row after >=1.0 pt move', () => {
@@ -67,9 +62,9 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796491572896)', () => {
     };
 
     const ev = evaluateQualitativePillars(entry);
-    assert.ok(!ev.tags.some((t) => t.startsWith('steam=')), `Did not expect steam tag on taxed row: ${JSON.stringify(ev.tags)}`);
-    assert.ok(ev.tags.includes('model_signal=lean_home'), `Expected model_signal=lean_home fallback: ${JSON.stringify(ev.tags)}`);
-    assert.equal(ev.pillarCount, 2);
+    expect(ev.tags.some((t) => t.startsWith('steam='))).toBe(false);
+    expect(ev.tags.includes('model_signal=lean_home')).toBe(true);
+    expect(ev.pillarCount).toBe(2);
   });
 
   it('2b. taxed_late_steam_chase does NOT hard-veto when 2 non-steam pillars exist, but DOES veto without them', () => {
@@ -95,10 +90,7 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796491572896)', () => {
       ],
     };
     const twoPillarAudit = auditClaimGrounding(twoPillarProposal, evidence, slate);
-    assert.ok(
-      !twoPillarAudit.flags.includes('taxed_late_steam_chase'),
-      `Did not expect taxed_late_steam_chase with 2 non-steam pillars: ${JSON.stringify(twoPillarAudit.violations)}`
-    );
+    expect(twoPillarAudit.flags.includes('taxed_late_steam_chase')).toBe(false);
 
     // Only steam (no form/rest, no model_signal) -> hard-vetoed
     const crutchProposal = {
@@ -113,10 +105,7 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796491572896)', () => {
       ],
     };
     const crutchAudit = auditClaimGrounding(crutchProposal, evidence, slate);
-    assert.ok(
-      crutchAudit.flags.includes('taxed_late_steam_chase'),
-      `Expected taxed_late_steam_chase without 2 non-steam pillars, got ${JSON.stringify(crutchAudit.flags)}`
-    );
+    expect(crutchAudit.flags.includes('taxed_late_steam_chase')).toBe(true);
   });
 
   it('3. consensusPipeline tags [VERIFIED ANCHOR] - <Team> (66.3%): ... as VERIFIED_ANCHOR', () => {
@@ -131,10 +120,10 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796491572896)', () => {
     ].join('\n');
 
     const ruleset = parseCallerScorecardRuleset({ rawText: rawData });
-    assert.equal(ruleset.hasScorecards, true);
-    assert.equal(ruleset.confluenceEntries.length, 2);
-    assert.equal(ruleset.confluenceEntries[0].selection, 'USC Trojans');
-    assert.equal(ruleset.confluenceEntries[1].selection, 'Portland Trail Blazers');
+    expect(ruleset.hasScorecards).toBe(true);
+    expect(ruleset.confluenceEntries.length).toBe(2);
+    expect(ruleset.confluenceEntries[0].selection).toBe('USC Trojans');
+    expect(ruleset.confluenceEntries[1].selection).toBe('Portland Trail Blazers');
 
     const candidates = computePillarWeightedConsensus({
       analysts: [
@@ -151,7 +140,7 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796491572896)', () => {
 
     const usc = candidates.find((c) => c.rowId === 'R51');
     const por = candidates.find((c) => c.rowId === 'R46');
-    assert.equal(usc?.callerTag, 'VERIFIED_ANCHOR');
-    assert.equal(por?.callerTag, 'VERIFIED_ANCHOR');
+    expect(usc?.callerTag).toBe('VERIFIED_ANCHOR');
+    expect(por?.callerTag).toBe('VERIFIED_ANCHOR');
   });
 });
