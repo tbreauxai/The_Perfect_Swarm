@@ -606,10 +606,17 @@ export function computePillarWeightedConsensus(params: {
             const rowTextForMarket = bucket.rowId
                 ? (hdr?.options?.find((o) => o.id?.toUpperCase() === bucket.rowId)?.text || '')
                 : '';
-            const inferredBucketMarket =
-                /\b(?:over|under|total)\b/i.test(`${bucket.selection} ${rowTextForMarket}`)
-                    ? 'total'
-                    : (/[+-]\d+(?:\.\d+)?/.test(`${bucket.selection} ${rowTextForMarket}`) ? 'spread' : 'moneyline');
+            const rowAndSelNoOdds = `${rowTextForMarket} ${bucket.selection}`
+                .replace(/\(\s*[+-]\d{3,4}\s*\)/g, ' ')
+                .trim();
+            const inferredBucketMarket = (() => {
+                if (/\b(?:TOT|Total)\b|\b(?:over|under)\s+\d/i.test(rowAndSelNoOdds)) return 'total';
+                if (/^(?:ML|Moneyline|H2H)\b|\b(?:ML|Moneyline|H2H)\b/i.test(rowTextForMarket)) return 'moneyline';
+                if (/^(?:SPR|Spread|Puckline|Runline)\b|\b(?:SPR|Spread|Puckline|Runline)\b/i.test(rowTextForMarket)) return 'spread';
+                if (/[+-]\d+(?:\.\d+)?(?:\s|$)/.test(rowAndSelNoOdds)) return 'spread';
+                if (/\b(?:ML|Moneyline|H2H)\b/i.test(bucket.selection)) return 'moneyline';
+                return 'moneyline';
+            })();
             const normMarket = (m?: string): string => {
                 const low = String(m || '').toLowerCase();
                 if (low === 'ml' || low === 'moneyline' || low === 'h2h') return 'moneyline';
