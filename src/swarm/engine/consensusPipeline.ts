@@ -603,11 +603,32 @@ export function computePillarWeightedConsensus(params: {
         let callerTag: PillarConsensusCandidate['callerTag'] = 'NONE';
         if (callerRuleset?.hasScorecards) {
             const pickTeam = matchTeamByLabel(bucket.selection);
+            const rowTextForMarket = bucket.rowId
+                ? (hdr?.options?.find((o) => o.id?.toUpperCase() === bucket.rowId)?.text || '')
+                : '';
+            const inferredBucketMarket =
+                /\b(?:over|under|total)\b/i.test(`${bucket.selection} ${rowTextForMarket}`)
+                    ? 'total'
+                    : (/[+-]\d+(?:\.\d+)?/.test(`${bucket.selection} ${rowTextForMarket}`) ? 'spread' : 'moneyline');
+            const normMarket = (m?: string): string => {
+                const low = String(m || '').toLowerCase();
+                if (low === 'ml' || low === 'moneyline' || low === 'h2h') return 'moneyline';
+                if (low === 'spr' || low === 'spread' || low === 'spreads') return 'spread';
+                if (low === 'tot' || low === 'total' || low === 'totals') return 'total';
+                return low;
+            };
             const isAnchor = callerRuleset.confluenceEntries.some(
                 (e) =>
                     e.tier === 'VERIFIED_ANCHOR' &&
+                    (!e.market || normMarket(e.market) === inferredBucketMarket) &&
                     ((e.rowId && bucket.rowId && e.rowId === bucket.rowId) ||
-                        (e.eventId && e.eventId === bucket.eventId && (!e.rowId || !bucket.rowId)))
+                        (e.eventId && e.eventId === bucket.eventId && (!e.rowId || !bucket.rowId)) ||
+                        (!e.rowId &&
+                            !e.eventId &&
+                            e.selection &&
+                            ((pickTeam && e.selection.toLowerCase().includes(pickTeam.name.toLowerCase())) ||
+                                e.selection.toLowerCase().includes(bucket.selection.toLowerCase()) ||
+                                bucket.selection.toLowerCase().includes(e.selection.toLowerCase()))))
             );
             const isTrap = callerRuleset.blockedTrapEntries.some(
                 (e) =>

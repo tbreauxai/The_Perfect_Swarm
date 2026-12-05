@@ -197,7 +197,9 @@ function parseConfluenceLine(line: string): CallerConfluenceEntry | null {
   if (!isAnchor && !isTrap) return null;
 
   const body = line
+    .replace(/^[-•*]\s*/, '')
     .replace(/\[(?:VERIFIED ANCHOR|BLOCKED TRAP\s*-\s*DO NOT BET)\]/gi, '')
+    .replace(/^[-•*:]+\s*/, '')
     .trim();
   if (!body) return null;
 
@@ -216,7 +218,12 @@ function parseConfluenceLine(line: string): CallerConfluenceEntry | null {
   if (eventId) selection = selection.replace(eventId, ' ');
   if (rowMarketMatch) selection = selection.replace(rowMarketMatch[0], ' ');
   if (reason) selection = selection.replace(`(${reason})`, ' ');
-  selection = selection.replace(/\s+/g, ' ').trim();
+  selection = selection
+    .replace(/\(\s*\d+(?:\.\d+)?%\s*\)\s*:.*$/i, '')
+    .replace(/\s*:\s+.*$/, '')
+    .replace(/^[-•*:]+\s*/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 
   return {
     ...(rowId ? { rowId } : {}),
