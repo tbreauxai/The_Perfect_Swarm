@@ -3197,7 +3197,7 @@ function extractSideFromRowText(text: string, market: 'ml' | 'spread' | 'total' 
   return cleaned || label;
 }
 
-const GENERIC_HYDRATABLE_SIDE_RE = /^(?:moneyline|ml|spread|total|pick|home|away|side|(?:home|away)_(?:spread|ml|total))$/i;
+const GENERIC_HYDRATABLE_SIDE_RE = /^(?:moneyline|ml|h2h|spread|total|pick|home|away|side|(?:home|away)_(?:spread|ml|h2h|total)|(?:spread|ml|h2h|total)_(?:home|away))$/i;
 
 /**
  * Result of hydrating a pick from its bound R# row.
@@ -3304,11 +3304,16 @@ export function hydratePickFromBoundRow(
     result.changes.push('market');
   }
 
-  // Hydrate side from row text (also replace generic placeholders, raw R# tokens, or leading market prefixes)
+  // Hydrate side from row text (also replace generic placeholders, underscore tokens, raw R# tokens, or leading market prefixes)
   const side = extractSideFromRowText(rowEntry.text, market, rowId);
   const currentSide = typeof pk.side === 'string' ? pk.side.trim() : '';
   const strippedMarketPrefixSide = currentSide.replace(/^(?:ML|SPR|TOT|Moneyline)\s+/i, '').trim();
-  if (side && (!currentSide || GENERIC_HYDRATABLE_SIDE_RE.test(currentSide) || /\bR\d+\b/i.test(currentSide))) {
+  const isGenericOrUnderscoreSide =
+    !currentSide ||
+    GENERIC_HYDRATABLE_SIDE_RE.test(currentSide) ||
+    /\bR\d+\b/i.test(currentSide) ||
+    /^[a-z]+_[a-z]+$/i.test(currentSide);
+  if (side && isGenericOrUnderscoreSide) {
     pk.side = side;
     result.changes.push('side');
   } else if (strippedMarketPrefixSide && strippedMarketPrefixSide !== currentSide) {

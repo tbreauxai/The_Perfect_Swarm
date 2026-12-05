@@ -11,7 +11,7 @@ import { getManagerContextTokenCeiling } from './synthesisPipeline.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat } from './runDebugRecord.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage, type GameHeader } from '../context/gameHeaders.ts';
 import { INJURY_ATTRIBUTION_RULE, auditInjuryAttribution, matchTeamByLabel, sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
-import { MARKET_AND_ROW_RULES, SPREAD_SIDE_RULE, auditMarketCoverageAndRowBinding, auditProposerRowLock, extractUnvetoedProposerRowSet, isProposerRowLockFeedback, stripAllowedProposerRowsDirective, validatePickReasonSource, extractRowOptions, sanitizeRowMismatchedPicks, type MarketToolRecord } from '../tools/marketRowBinding.ts';
+import { MARKET_AND_ROW_RULES, SPREAD_SIDE_RULE, auditMarketCoverageAndRowBinding, auditProposerRowLock, extractUnvetoedProposerRowSet, hydratePicksFromBoundRows, isProposerRowLockFeedback, stripAllowedProposerRowsDirective, validatePickReasonSource, extractRowOptions, sanitizeRowMismatchedPicks, type MarketToolRecord } from '../tools/marketRowBinding.ts';
 import {
     GROUNDING_RULE,
     FORM_GROUNDING_BULLETS,
@@ -742,6 +742,10 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             });
         }
         if (Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
+            const preGuardRowMap = extractRowOptions(boardSourceForSanitize ? [boardSourceForSanitize] : [], parsedHeaders);
+            if (preGuardRowMap.size > 0) {
+                hydratePicksFromBoundRows(finalAnalysis.picks, preGuardRowMap, parsedHeaders);
+            }
             const preGuardPicks = [...finalAnalysis.picks];
             const guardRes = enforceSteamAndPriceGuards(finalAnalysis, combinedVerifiedToolResults, boardSourceForSanitize, {
                 headers: parsedHeaders,

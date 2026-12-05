@@ -9,7 +9,7 @@
 
 import { parseGameHeaders, type GameHeader } from '../context/gameHeaders.ts';
 import { matchTeamByLabel } from '../tools/injuryAttribution.ts';
-import { extractRowOptions, type RowOptionEntry } from '../tools/marketRowBinding.ts';
+import { extractRowOptions, hydratePicksFromBoundRows, type RowOptionEntry } from '../tools/marketRowBinding.ts';
 import {
   normalizePassIfAllLegsVetoed,
   type VetoedLegTarget
@@ -722,6 +722,9 @@ export function enforceCallerScorecardGuardrails<T extends Record<string, any>>(
   const slateText = options?.slateText || '';
   const headers = options?.headers && options.headers.length > 0 ? options.headers : parseGameHeaders(slateText);
   const rowMap = options?.rowMap ?? extractRowOptions([slateText], headers);
+  if (rowMap.size > 0) {
+    hydratePicksFromBoundRows(report.picks, rowMap, headers);
+  }
   const initialPicks = [...report.picks];
 
   const violations: ScorecardAuditViolation[] = [];
