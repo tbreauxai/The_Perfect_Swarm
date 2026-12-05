@@ -279,6 +279,42 @@ function hasBoardRowForSide(
   return !sawSideRow;
 }
 
+function allSideRowsTaxed(
+  rowsText: string | undefined,
+  side: 'home' | 'away' | null,
+  homeAbbr: string,
+  homeMatchupName: string,
+  awayAbbr: string,
+  awayMatchupName: string,
+): boolean {
+  if (!side || !rowsText) return false;
+  const segments = rowsText.split(/\s*\|\s*|\r?\n/).map((s) => s.trim()).filter(Boolean);
+  let matchedCount = 0;
+  let taxedCount = 0;
+  for (const seg of segments) {
+    if (/^(?:R\d+:)?\s*(?:Total|Over|Under)\b/i.test(seg)) continue;
+    const cleaned = seg
+      .replace(/^R\d+:\s*/i, '')
+      .replace(/^(?:ML|Moneyline|Spread|Puckline|Runline)\s*[:\-]?\s*/i, '')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\bprice\s*=\s*\w+\b/gi, ' ')
+      .replace(/\s*[+-]?\d+(?:\.\d+)?(?:\s*\([^)]*\))?\s*$/g, '')
+      .trim();
+    if (!cleaned) continue;
+    const matchesHome = teamNameMatchesLabel(cleaned, homeAbbr, homeMatchupName) || /\bhome\b/i.test(cleaned);
+    const matchesAway = teamNameMatchesLabel(cleaned, awayAbbr, awayMatchupName) || /\baway\b/i.test(cleaned);
+    const matchesTarget =
+      (side === 'home' && matchesHome && !matchesAway) ||
+      (side === 'away' && matchesAway && !matchesHome);
+    if (!matchesTarget) continue;
+    matchedCount++;
+    if (/\bprice\s*=\s*taxed\b/i.test(seg)) {
+      taxedCount++;
+    }
+  }
+  return matchedCount > 0 && taxedCount === matchedCount;
+}
+
 function detectRestTrapSide(fundamentals: string, market: string, injuries: string): 'home' | 'away' | null {
   const combined = `${fundamentals}\n${market}\n${injuries}`;
   const hvMatch = combined.match(/Rest:\s*Home\s+(\d+)d\s+vs\s+Away\s+(\d+)d/i);
@@ -457,6 +493,37 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
   }
   if (genericSteamMatch) parseSteamCandidate(genericSteamMatch[1]);
 
+  const rawModelSig = String(
+    entry.modelSignal ||
+    `${entry.rows || ''} ${fund} ${mkt}`.match(/\bmodel_signal\s*=\s*(lean_home|lean_away|neutral|none)\b/i)?.[1] ||
+    ''
+  ).trim().toLowerCase();
+
+  let suppressedTaxedSteamModelSide: 'home' | 'away' | null = null;
+  if (steamSide) {
+    const steamSegMatch = mkt.match(/(?:Side\s+)?Steam:\s*[^\n;]+/i);
+    const steamMetrics = extractSharpSteamMetrics(steamSegMatch ? steamSegMatch[0] : mkt);
+    const isCompletedMove = steamMetrics.spreadMovePts >= 1.0;
+    const isTaxedSide = allSideRowsTaxed(
+      entry.rows,
+      steamSide,
+      homeSide?.abbr || '',
+      homeMatchupName,
+      awaySide?.abbr || '',
+      awayMatchupName,
+    );
+    if (isCompletedMove && isTaxedSide) {
+      const alignedModelSig =
+        (steamSide === 'home' && rawModelSig === 'lean_home') ||
+        (steamSide === 'away' && rawModelSig === 'lean_away');
+      if (alignedModelSig) {
+        suppressedTaxedSteamModelSide = steamSide;
+      }
+      steamSide = null;
+      steamTarget = '';
+    }
+  }
+
   const isUncertainQuestionable = /Health\s*Balance:\s*uncertain_questionable\b/i.test(inj);
   let healthSide: 'home' | 'away' | null = null;
   let healthLabel = '';
@@ -510,6 +577,8 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
 
   if (steamSide === 'home' && steamTarget) homeTags.push(`steam=TOWARD ${steamTarget}`);
   else if (steamSide === 'away' && steamTarget) awayTags.push(`steam=TOWARD ${steamTarget}`);
+  else if (suppressedTaxedSteamModelSide === 'home') homeTags.push(`model_signal=${rawModelSig}`);
+  else if (suppressedTaxedSteamModelSide === 'away') awayTags.push(`model_signal=${rawModelSig}`);
 
   if (healthSide === 'home' && healthLabel) homeTags.push(`health=${healthLabel}`);
   else if (healthSide === 'away' && healthLabel) awayTags.push(`health=${healthLabel}`);

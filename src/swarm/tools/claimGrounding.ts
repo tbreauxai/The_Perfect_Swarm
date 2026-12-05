@@ -2757,18 +2757,43 @@ export function auditCriticPremiseContradictions(
             return typeof shiftPts === 'number' && shiftPts >= 1.0;
           });
           if (largeCompletedMove) {
-            const shiftVal =
-              largeCompletedMove.marketKind === 'total'
-                ? largeCompletedMove.totalShiftPts!
-                : largeCompletedMove.spreadShiftPts!;
-            const offClause = directionalSteamClauses[0];
-            const msg = `taxed_late_steam_chase: Pick "${pickDisplay}" (${rowId || eventId || 'leg'}) is tagged price=taxed and claims favorable steam ("${offClause}") after an already-completed ${shiftVal.toFixed(1)} pt move.`;
-            addFinding(
-              'taxed_late_steam_chase',
-              msg,
-              buildVetoTargetFromPick(pk, headers, rowMap, candidates, msg),
-              offClause
+            const actualSigForTaxed: ParsedModelSignal = eventId ? (modelSignals.get(eventId) || 'none') : 'none';
+            const hasAlignedModelSig =
+              (pickedRole === 'home' && actualSigForTaxed === 'lean_home') ||
+              (pickedRole === 'away' && actualSigForTaxed === 'lean_away');
+            const hasFormOrRestEdge =
+              /\b(?:form|net\s*margin|margin|l5|record|rest|b2b|diff|rating|srs|netrtg|ppg|offensive|defensive)\b/i.test(combinedReasons);
+            const injBalForTaxed = eventId ? injuryBalances.get(eventId) : undefined;
+            const hasHealthEdge = Boolean(
+              injBalForTaxed &&
+              ((pickedRole === 'home' && (injBalForTaxed.healthBalance === 'home_advantage' || injBalForTaxed.healthBalance === 'conditional_home_advantage')) ||
+                (pickedRole === 'away' && (injBalForTaxed.healthBalance === 'away_advantage' || injBalForTaxed.healthBalance === 'conditional_away_advantage'))) &&
+              HEALTH_ADVANTAGE_CLAIM_REGEX.test(combinedReasons)
             );
+            const hasVerifiedAnchorConfluence =
+              /\[VERIFIED ANCHOR\]/i.test(`${combinedReasons}\n${slateText || ''}`) &&
+              ((rowId && new RegExp(`\\[VERIFIED ANCHOR\\][^\\n]*\\b${escapeRegex(rowId)}\\b`, 'i').test(`${combinedReasons}\n${slateText || ''}`)) ||
+                (eventId && new RegExp(`\\[VERIFIED ANCHOR\\][^\\n]*\\b${escapeRegex(eventId)}\\b`, 'i').test(`${combinedReasons}\n${slateText || ''}`)) ||
+                (pickedDesc && `${combinedReasons}\n${slateText || ''}`.split(/\r?\n/).some(ln => /\[VERIFIED ANCHOR\]/i.test(ln) && findTeamMentionsInText(ln, pool).some(m => m.team.key === pickedDesc.key))));
+            const nonSteamPillarCount =
+              (hasFormOrRestEdge ? 1 : 0) +
+              (hasAlignedModelSig ? 1 : 0) +
+              (hasHealthEdge ? 1 : 0);
+
+            if (nonSteamPillarCount < 2 && !hasVerifiedAnchorConfluence) {
+              const shiftVal =
+                largeCompletedMove.marketKind === 'total'
+                  ? largeCompletedMove.totalShiftPts!
+                  : largeCompletedMove.spreadShiftPts!;
+              const offClause = directionalSteamClauses[0];
+              const msg = `taxed_late_steam_chase: Pick "${pickDisplay}" (${rowId || eventId || 'leg'}) is tagged price=taxed and claims favorable steam ("${offClause}") after an already-completed ${shiftVal.toFixed(1)} pt move.`;
+              addFinding(
+                'taxed_late_steam_chase',
+                msg,
+                buildVetoTargetFromPick(pk, headers, rowMap, candidates, msg),
+                offClause
+              );
+            }
           }
         }
       }
