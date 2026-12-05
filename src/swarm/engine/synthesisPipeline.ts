@@ -27,7 +27,7 @@ import {
     extractCompactCallerScorecards
 } from './analystExecution.ts';
 import { sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
-import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditProposerRowLock, type MarketToolRecord } from '../tools/marketRowBinding.ts';
+import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditProposerRowLock, extractRowOptions, type MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { estimateTokens } from '../providers/limiter.ts';
 import { GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from '../providers/groq.ts';
 import {
@@ -473,13 +473,73 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             teamAliases: Array.isArray(v?.teamAliases) ? v.teamAliases : []
         }));
         const extraSpecialistPicks = Array.isArray((params as any)?.specialistPicks) ? (params as any).specialistPicks : [];
-        const allowedProposerRowsDirective = formatAllowedProposerRowsDirective({
+        const rawAllowedProposerRowsDirective = formatAllowedProposerRowsDirective({
             specialistPicks: [...rawProposerPicks, ...extraSpecialistPicks],
             vetoedLegs: normalizedVetoedLegs,
             headers: effectiveHeaders.length > 0 ? effectiveHeaders : parsedHeaders,
             boardSource: rawInput || task
         });
+        const managerHeaders = effectiveHeaders.length > 0 ? effectiveHeaders : parsedHeaders;
+        const managerRowMap = extractRowOptions(rawInput ? [rawInput] : [], managerHeaders);
+        const consensusCandidates = Array.isArray(workflowConsensus?.pillarCandidates)
+            ? workflowConsensus!.pillarCandidates
+            : [];
+        const candidateByRow = new Map(
+            consensusCandidates
+                .filter((c) => c.rowId)
+                .map((c) => [String(c.rowId).toUpperCase(), c])
+        );
+        const rowMatch = rawAllowedProposerRowsDirective.match(/ALLOWED_PROPOSER_ROWS:\s*\[([^\]]*)\]/i);
+        const rawUnvetoedIds = rowMatch && rowMatch[1].trim()
+            ? rowMatch[1].split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
+            : [];
+        const enrichedRowsMeta = rawUnvetoedIds.map((rid, idx) => {
+            const cand = candidateByRow.get(rid);
+            const rOpt = managerRowMap.get(rid);
+            const rawText = (cand?.selection || rOpt?.text || '')
+                .replace(new RegExp(`^${rid}[:\\s|-]+`, 'i'), '')
+                .replace(/\s+/g, ' ')
+                .trim();
+            const label = rawText.length > 44 ? `${rawText.slice(0, 41).trimEnd()}...` : rawText;
+            const priceTier = rOpt?.priceTier || 'fair';
+            const callerTag = cand?.callerTag && cand.callerTag !== 'NONE' ? cand.callerTag : undefined;
+            const action = cand?.recommendedAction || (priceTier === 'taxed' ? 'caution' : undefined);
+            const votes = cand?.seatVoteCount;
+            const score = typeof cand?.weightedConsensusScore === 'number' ? cand.weightedConsensusScore : undefined;
+            const priceRank = priceTier === 'value' ? 0 : priceTier === 'fair' ? 1 : 2;
+            const actionRank = action === 'prioritize' ? 0 : action === 'caution' ? 2 : action === 'block' ? 3 : 1;
+            return { rid, idx, label, priceTier, callerTag, action, votes, score, priceRank, actionRank };
+        }).sort((a, b) => {
+            if (a.priceRank !== b.priceRank) return a.priceRank - b.priceRank;
+            if (a.actionRank !== b.actionRank) return a.actionRank - b.actionRank;
+            if ((b.score ?? 0) !== (a.score ?? 0)) return (b.score ?? 0) - (a.score ?? 0);
+            return a.idx - b.idx;
+        });
+
+        const allowedProposerRowsDirective = enrichedRowsMeta.length > 0
+            ? (() => {
+                const idList = `[${enrichedRowsMeta.map((m) => m.rid).join(', ')}]`;
+                const details = enrichedRowsMeta.map((m) => {
+                    const parts = [m.label, `price=${m.priceTier}`, m.callerTag, m.action, m.votes ? `votes=${m.votes}` : undefined].filter(Boolean);
+                    return `${m.rid} (${parts.join(' | ')})`;
+                });
+                return `ALLOWED_PROPOSER_ROWS: ${idList} — ${details.join('; ')}`;
+            })()
+            : rawAllowedProposerRowsDirective;
         const allowedProposerRowsSection = allowedProposerRowsDirective ? `${allowedProposerRowsDirective}\n\n` : '';
+        const consensusRankingSection = enrichedRowsMeta.length > 0
+            ? `=== CONSENSUS RANKING ===\n${enrichedRowsMeta.map((m) => {
+                const parts = [
+                    m.label || m.rid,
+                    `price=${m.priceTier}`,
+                    m.score !== undefined ? `score=${m.score.toFixed(2)}` : undefined,
+                    m.callerTag,
+                    m.action,
+                    m.votes ? `votes=${m.votes}` : undefined
+                ].filter(Boolean);
+                return `- ${m.rid}: ${parts.join(' | ')}`;
+            }).join('\n')}\n\n`
+            : '';
 
         const coveredSet = new Set<string>();
         let picksCount = 0;
@@ -686,10 +746,56 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             rawText: rawInputForConflict,
             maxChars: 1400
         }).compactBlock || extractCompactCallerScorecards(rawInputForConflict, 1400);
-        const scorecardsSection = callerScorecards ? `${callerScorecards}\n\n` : '';
+        const scopedCallerScorecards = (() => {
+            if (!callerScorecards) return '';
+            const activeHdrs = effectiveHeaders.length > 0 ? effectiveHeaders : parsedHeaders;
+            if (activeHdrs.length === 0) return callerScorecards;
+            const activeEventIds = new Set(activeHdrs.map((h) => h.eventId.toLowerCase()));
+            const activeTeams = activeHdrs
+                .flatMap((h) => [h.home, h.away])
+                .map((t) => String(t || '').trim().toLowerCase())
+                .filter((t) => t.length >= 3);
+            const activeSports = new Set(activeHdrs.map((h) => String(h.sport || '').toLowerCase()).filter(Boolean));
+            const lines = callerScorecards.split(/\r?\n/);
+            const out: string[] = [];
+            let curHeader = '';
+            let curLines: string[] = [];
+            const flush = () => {
+                if (curHeader && curLines.length > 0) {
+                    out.push(curHeader, ...curLines);
+                }
+                curHeader = '';
+                curLines = [];
+            };
+            for (const ln of lines) {
+                const t = ln.trim();
+                if (!t) continue;
+                if (/^===\s*.+?===\s*$/.test(t)) {
+                    flush();
+                    curHeader = t;
+                    continue;
+                }
+                const low = t.toLowerCase();
+                if (curHeader.includes('PRE-SWARM CONFLUENCE')) {
+                    const matchesEvent = Array.from(activeEventIds).some((id) => low.includes(id));
+                    const matchesTeam = activeTeams.some((team) => {
+                        const tail = team.split(/\s+/).pop() || team;
+                        return low.includes(team) || (tail.length >= 4 && low.includes(tail));
+                    });
+                    if (matchesEvent || matchesTeam) curLines.push(t);
+                } else {
+                    const mentionsKnownSport = /\b(nhl|nba|nfl|mlb|ncaab|ncaaf|basketball|icehockey|americanfootball)\b/i.test(low);
+                    const matchesActiveSport = !mentionsKnownSport || Array.from(activeSports).some((sp) => low.includes(sp) || (sp.includes('nba') && /\bnba\b/.test(low)) || (sp.includes('nhl') && /\bnhl\b/.test(low)) || (sp.includes('ncaab') && /\bncaab\b/.test(low)) || (sp.includes('nfl') && /\bnfl\b/.test(low)));
+                    if (matchesActiveSport) curLines.push(t);
+                }
+            }
+            flush();
+            return out.join('\n');
+        })();
+        const scorecardsSection = scopedCallerScorecards ? `${scopedCallerScorecards}\n\n` : '';
         const countsBlock = toolStatusLine ? `${appComputedCountsLine}\n${toolStatusLine}` : appComputedCountsLine;
         const buildBettingPrompt = (bText: string, dText: string, eText: string, reportsText: string = cappedCompiledReports, cSection: string = contractSection) =>
-            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in Game Slate, Tool evidence, or seat summaries.\n${countsBlock}\n\nGame Slate:\n${renderedHeadersText}\n\n${allowedProposerRowsSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}Analyst Reports:\n${reportsText}`;
+            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in Game Slate, Tool evidence, or seat summaries.\n${countsBlock}\n\nGame Slate:\n${renderedHeadersText}\n\n${allowedProposerRowsSection}${consensusRankingSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}Analyst Reports:\n${reportsText}`;
 
         let candidate = buildBettingPrompt(baselinesText, digestsText, toolEvidenceSection);
         if (candidate.length > promptCap && digestsText) {
