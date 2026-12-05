@@ -187,33 +187,29 @@ const CALLER_SCORECARD_SECTIONS: Array<{ headerRe: RegExp; headerLabel: string; 
 export function extractCompactCallerScorecards(rawText: string, maxChars?: number): string {
     if (!rawText || typeof rawText !== 'string') return '';
     const lines = rawText.split(/\r?\n/);
-    const sections: string[] = [];
-    let currentSection: (typeof CALLER_SCORECARD_SECTIONS)[number] | null = null;
-    let currentLines: string[] = [];
-
-    const flushSection = () => {
-        if (currentSection && currentLines.length > 0) {
-            sections.push(`${currentSection.headerLabel}\n${currentLines.join('\n')}`);
-        }
-        currentSection = null;
-        currentLines = [];
-    };
+    const collectedByPriority: string[][] = CALLER_SCORECARD_SECTIONS.map(() => []);
+    let currentIdx = -1;
 
     for (const rawLine of lines) {
         const line = rawLine.trim();
         if (!line) continue;
-        if (/^===\s*.+===\s*$/.test(line)) {
-            flushSection();
-            currentSection = CALLER_SCORECARD_SECTIONS.find(s => s.headerRe.test(line)) || null;
+        if (/^===\s*.+?===\s*$/.test(line)) {
+            currentIdx = CALLER_SCORECARD_SECTIONS.findIndex(s => s.headerRe.test(line));
             continue;
         }
-        if (currentSection && currentSection.lineRe.test(line)) {
-            currentLines.push(line);
+        if (currentIdx >= 0 && CALLER_SCORECARD_SECTIONS[currentIdx].lineRe.test(line)) {
+            collectedByPriority[currentIdx].push(line);
         }
     }
-    flushSection();
 
-    const combined = sections.join('\n\n').trim();
+    const orderedSections: string[] = [];
+    for (let i = 0; i < CALLER_SCORECARD_SECTIONS.length; i++) {
+        if (collectedByPriority[i].length > 0) {
+            orderedSections.push(`${CALLER_SCORECARD_SECTIONS[i].headerLabel}\n${collectedByPriority[i].join('\n')}`);
+        }
+    }
+
+    const combined = orderedSections.join('\n\n').trim();
     if (!combined) return '';
     if (typeof maxChars === 'number' && maxChars > 0 && combined.length > maxChars) {
         return trimAtCleanBoundary(combined, maxChars);
@@ -247,7 +243,7 @@ export function fitChunkToProvider(chunk: string, provider: string, total: numbe
     const trimmed = TokenEstimator.truncateToTokens(chunk, bodyBudgetTokens);
     const lastBreak = Math.max(trimmed.lastIndexOf('\n'), trimmed.lastIndexOf('|'));
     const cut = lastBreak > trimmed.length * 0.6 ? trimmed.slice(0, lastBreak) : trimmed;
-    if (cappedScorecards && !cut.includes('=== PRE-SWARM CONFLUENCE') && !cut.includes('=== EMPIRICAL ARCHETYPE') && !cut.includes('=== LEDGER LOSS GUARDRAILS')) {
+    if (cappedScorecards && !cut.includes('=== PRE-SWARM CONFLUENCE')) {
         return `${header}${cut}\n\n${cappedScorecards}\n[trimmed to fit ${p}]`;
     }
     return `${header}${cut}\n[trimmed to fit ${p}]`;
