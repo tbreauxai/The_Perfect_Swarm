@@ -1873,6 +1873,9 @@ const DIRECTIONAL_OR_SHARP_STEAM_CLAIM_REGEX =
 const HEALTH_ADVANTAGE_CLAIM_REGEX =
   /\b(?:health\s+(?:advantage|edge)|injury\s+(?:advantage|edge)|(?:health|injury)\s+balance\s+(?:favors?|supports?|backs?)|asymmetric\s+(?:roster\s+)?(?:health|injur(?:y|ies))|clean(?:\s*\/\s*asymmetric)?\s+(?:roster\s+)?health|opponent\s+injury\s+(?:edge|advantage|asymmetry)|pillar\s*3(?:\s*\([^)]*health[^)]*\))?|healthier\s+(?:side|team|roster|squad|than)|less\s+injured|cleaner\s+injury\s+report|relatively\s+healthy|availability\s+(?:advantage|edge)|roster\s+(?:health\s+)?(?:advantage|edge)|fewer\s+injuries)\b/i;
 
+const UNCERTAIN_Q_HEALTH_CLAIM_REGEX =
+  /\b(?:healthy\s+roster|roster\s+health(?:\s+support)?|healthier\s+roster|clean\s+bill\s+of\s+health)\b/i;
+
 const HEALTH_CLAIM_NEGATION_OR_DISCLAIMER_REGEX =
   /\b(?:no|not|without|lacks?|neither|zero|disqualif\w*|cannot\s+claim|(?:does|do|did|is|are|was|were)\s+not\s+(?:hold|have|provide|offer|grant)|(?:doesn't|don't|isn't|aren't|won't|can't)|uncertain_questionable|symmetric|balanced|neutral|comparable|caution|risk|flag|caveat|voids?|negat\w*|ruled\s+out\s+as)\b/i;
 
@@ -2779,6 +2782,10 @@ export function auditCriticPremiseContradictions(
         (pickedRole === 'home' && (injBal.healthBalance === 'away_advantage' || injBal.healthBalance === 'conditional_away_advantage')) ||
         (pickedRole === 'away' && (injBal.healthBalance === 'home_advantage' || injBal.healthBalance === 'conditional_home_advantage'));
       const isUncertainQ = injBal.healthBalance === 'uncertain_questionable';
+      const actualModelSignalForHealth: ParsedModelSignal = eventId ? (modelSignals.get(eventId) || 'none') : 'none';
+      const hasAlignedModelSignal =
+        (pickedRole === 'home' && actualModelSignalForHealth === 'lean_home') ||
+        (pickedRole === 'away' && actualModelSignalForHealth === 'lean_away');
 
       if (isSymmetric || isDisadvantaged || isUncertainQ) {
         const pickedOut = pickedRole === 'home' ? injBal.homeOut : injBal.awayOut;
@@ -2820,7 +2827,7 @@ export function auditCriticPremiseContradictions(
           const hasBalancedOrDisclaimer =
             HEALTH_BALANCED_ACK_REGEX.test(subClause) ||
             HEALTH_CLAIM_NEGATION_OR_DISCLAIMER_REGEX.test(subClause);
-          if (HEALTH_ADVANTAGE_CLAIM_REGEX.test(subClause) && !hasBalancedOrDisclaimer) {
+          if ((HEALTH_ADVANTAGE_CLAIM_REGEX.test(subClause) || (isUncertainQ && UNCERTAIN_Q_HEALTH_CLAIM_REGEX.test(subClause))) && !hasBalancedOrDisclaimer) {
             const msg = `symmetric_injury_misread: Pick "${pickDisplay}" claims an injury/health advantage when Health Balance is ${injBal.healthBalance} (${injBal.homeTeam || 'Home'} ${injBal.homeOut} OUT/${injBal.homeQ} Q vs ${injBal.awayTeam || 'Away'} ${injBal.awayOut} OUT/${injBal.awayQ} Q).`;
             flagInjuryMisread(msg, subClause);
             continue;
@@ -2828,6 +2835,7 @@ export function auditCriticPremiseContradictions(
 
           if (
             !hasFavorableDirectionalSteam &&
+            !hasAlignedModelSignal &&
             BLANKET_TWO_PILLAR_CLAIM_REGEX.test(subClause) &&
             !/\bmodel[_\s-]?signal\b/i.test(subClause) &&
             !hasBalancedOrDisclaimer
@@ -2947,7 +2955,10 @@ export function auditCriticPremiseContradictions(
             const legIsTargeted = targetsLeg(sc, scRowIds, scTeams);
             if (!isUnattributedBlanket && !legIsTargeted) continue;
 
-            if (HEALTH_ADVANTAGE_CLAIM_REGEX.test(sc) && (!legIsTargeted || localClaimMatchesThisLeg(sc, HEALTH_ADVANTAGE_CLAIM_REGEX))) {
+            if (
+              (HEALTH_ADVANTAGE_CLAIM_REGEX.test(sc) || (isUncertainQ && UNCERTAIN_Q_HEALTH_CLAIM_REGEX.test(sc))) &&
+              (!legIsTargeted || localClaimMatchesThisLeg(sc, HEALTH_ADVANTAGE_CLAIM_REGEX) || (isUncertainQ && localClaimMatchesThisLeg(sc, UNCERTAIN_Q_HEALTH_CLAIM_REGEX)))
+            ) {
               const msg = `symmetric_injury_misread: Pick "${pickDisplay}" is covered by seat analysis health-advantage claim ("${sc.slice(0, 120)}") when Health Balance is ${injBal.healthBalance} (${injBal.homeTeam || 'Home'} ${injBal.homeOut} OUT/${injBal.homeQ} Q vs ${injBal.awayTeam || 'Away'} ${injBal.awayOut} OUT/${injBal.awayQ} Q).`;
               flagInjuryMisread(msg, sc);
               break;
@@ -2955,6 +2966,7 @@ export function auditCriticPremiseContradictions(
 
             if (
               !hasFavorableDirectionalSteam &&
+              !hasAlignedModelSignal &&
               BLANKET_TWO_PILLAR_CLAIM_REGEX.test(sc) &&
               !/\bmodel[_\s-]?signal\b/i.test(sc) &&
               (!legIsTargeted || localClaimMatchesThisLeg(sc, BLANKET_TWO_PILLAR_CLAIM_REGEX))
