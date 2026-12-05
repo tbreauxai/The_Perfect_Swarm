@@ -886,6 +886,33 @@ function buildInjuryVetoTarget(pk: any, reason: string, headers: GameHeader[]): 
   };
 }
 
+export function splitAuditClausesOutsideParens(text: string): string[] {
+  const out: string[] = [];
+  let buf = '';
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '(') {
+      depth++;
+      buf += ch;
+    } else if (ch === ')') {
+      if (depth > 0) depth--;
+      buf += ch;
+    } else if (ch === '\n' || (depth === 0 && ch === ';' && /\s/.test(text[i + 1] || ''))) {
+      if (buf.trim()) out.push(buf.trim());
+      buf = '';
+    } else if (depth === 0 && (ch === '.' || ch === '!' || ch === '?') && /\s/.test(text[i + 1] || '')) {
+      buf += ch;
+      if (buf.trim()) out.push(buf.trim());
+      buf = '';
+    } else {
+      buf += ch;
+    }
+  }
+  if (buf.trim()) out.push(buf.trim());
+  return out;
+}
+
 /**
  * Audits a full proposal or analyst report for any injury team misattribution.
  */
@@ -908,7 +935,7 @@ export function auditInjuryAttribution(
       ? injuries.filter(inj => !inj.eventId || inj.eventId === eventId)
       : injuries;
     if (scopedInjuries.length === 0) return;
-    const clauses = text.split(/(?<=[.!?])\s+|\n+|;\s+/);
+    const clauses = splitAuditClausesOutsideParens(text);
     for (const c of clauses) {
       const v = findClauseInjuryMisattribution(c, scopedInjuries, sideHint);
       if (v) {

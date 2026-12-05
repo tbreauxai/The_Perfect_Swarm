@@ -295,15 +295,33 @@ export function isSafeRetrievedBaseline(record: any): boolean {
         return true;
     }
 
-    const isSportsOrChatJudgment =
-        record.originApp === 'duelodds' ||
-        record.appId === 'duelodds' ||
+    if (
+        record.fastPath === true &&
+        record.originApp !== 'duelodds' &&
+        record.appId !== 'duelodds' &&
+        typeof record.picksCount !== 'number' &&
+        !Array.isArray(record.picks)
+    ) {
+        return true;
+    }
+
+    const isJudgmentRecord =
         record.memoryType === 'judgment' ||
         record.memory_type === 'judgment' ||
         typeof record.picksCount === 'number' ||
         Array.isArray(record.picks);
+    const hasSportsOrDueloddsScope =
+        record.originApp === 'duelodds' ||
+        record.appId === 'duelodds' ||
+        typeof record.picksCount === 'number' ||
+        Array.isArray(record.picks);
 
-    if (isSportsOrChatJudgment) {
+    const hasSynthesisProposalFields =
+        typeof record.picksCount === 'number' ||
+        Array.isArray(record.picks) ||
+        (typeof record.workflowId === 'string' && record.workflowId.trim().length > 0);
+
+    if (isJudgmentRecord && hasSportsOrDueloddsScope && hasSynthesisProposalFields) {
         return false;
     }
 

@@ -1611,7 +1611,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         .filter(Boolean)
                         .join('\n')
                     : '';
-                const criticGroundingEvidence = [successfulToolEvidence, proposerSuccessfulEvidence].filter(Boolean).join('\n');
+                const criticGroundingEvidence = [
+                    successfulToolEvidence,
+                    proposerSuccessfulEvidence,
+                    seatDossierText
+                ].filter(Boolean).join('\n');
                 const groundingTargetProposal = Array.isArray(proposedAuditContext.proposerReports) && proposedAuditContext.proposerReports.length > 0
                     ? {
                         ...auditTargetProposal,
@@ -1684,11 +1688,20 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 const optimalAuditOpts = isOptimalPostAuditMode
                     ? { riskProfile: 'optimal', allowParlay: true }
                     : {};
+                const curatedDossierForGrounding =
+                    unifiedDossier?.sections && unifiedDossier.sections.length > 0
+                        ? { sections: unifiedDossier.sections }
+                        : (config.curatedDossier || undefined);
                 const groundingAudit = auditClaimGrounding(
                     groundingTargetProposal,
                     criticGroundingEvidence,
                     fullRawSource || renderedHeadersText,
-                    { headers: mergedHeadersForRowCheck, skipRowSideCheck: marketHasRowSideVeto, ...optimalAuditOpts }
+                    {
+                        headers: mergedHeadersForRowCheck,
+                        skipRowSideCheck: marketHasRowSideVeto,
+                        ...(curatedDossierForGrounding !== undefined ? { curatedDossier: curatedDossierForGrounding } : {}),
+                        ...optimalAuditOpts
+                    }
                 );
                 const premiseEvidence = [
                     criticGroundingEvidence,

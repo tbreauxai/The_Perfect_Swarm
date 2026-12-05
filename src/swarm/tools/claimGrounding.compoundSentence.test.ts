@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { auditClaimGrounding } from './claimGrounding.ts';
+import { auditInjuryAttribution } from './injuryAttribution.ts';
 
 describe('claimGrounding compound multi-leg sentence scoping (wf-1796156389729)', () => {
   const SLATE = [
@@ -147,5 +148,57 @@ describe('claimGrounding compound multi-leg sentence scoping (wf-1796156389729)'
     expect(blanketAudit.pass).toBe(false);
     expect(blanketAudit.flags).toContain('symmetric_injury_misread');
     expect((blanketAudit.vetoedLegs || []).map(v => v.rowId)).toContain('R85');
+  });
+
+  it('does not false-veto parenthetical semicolon injury comparisons or curatedDossier L5 records (wf-1796428048669)', () => {
+    const slate =
+      'event_id=nhl-401892857 | sport=icehockey_nhl | Buffalo Sabres @ Vancouver Canucks | commence=2026-12-05T02:00:00Z | rows=R13:ML Buffalo Sabres(-194) price=taxed,R14:SPR Buffalo Sabres -1.5(+124) price=taxed';
+    const injuryEvidence = [
+      'EVENT nhl-401892857',
+      '[INJURY & ROSTER DELTA: nhl-401892857]',
+      'Summary: Vancouver Canucks (7 OUT [impact 13.0: Filip Chytil, Thatcher Demko, Zeev Buium, Elias Pettersson + 2 depth], 1 Q) vs Buffalo Sabres (3 OUT [impact 4.0: Noah Ostlund + 2 depth], 0 Q) | Health Balance: away_advantage (Buffalo Sabres, +9.0 impact edge)',
+      '- Buffalo Sabres: Noah Ostlund: OUT; Matt Grzelcyk: OUT; Tyson Kozak: OUT',
+      '- Vancouver Canucks: Filip Chytil: OUT; Thatcher Demko: OUT; Zeev Buium: OUT; Elias Pettersson: OUT; Guillaume Brisebois: OUT'
+    ].join('\n');
+    const fundSummary = [
+      '[MATCHUP FUNDAMENTALS: nhl-401892857 (season)]',
+      'Home (VAN): W-L 3-7 | PF/PA 2.5 / 4.1 | Net Margin -1.6 | Season 7-27 (2-11 Home, Diff -1.6) | L5: 1-4 LLLLW',
+      'Away (BUF): W-L 4-6 | PF/PA 3.4 / 2.8 | Net Margin 0.6 | Season 15-18 (10-10 Away, Diff -0.2) | L5: 3-2 WLLWW',
+      'Rest: Home 4d vs Away 1d',
+      'Goalies: Home goalie_unconfirmed vs Away goalie_unconfirmed'
+    ].join('\n');
+
+    const proposal = {
+      analysis:
+        "Buffalo (PF/PA 3.4/2.8, +0.6 net margin; L5 3-2) holds a clear form and asymmetric roster health edge over Vancouver (PF/PA 2.5/4.1, -1.6 net margin; 2-11 Home; 7 OUT including Demko and Pettersson for 13.0 impact vs Buffalo's 3 OUT for 4.0 impact).",
+      picks: [
+        {
+          row: 'R13',
+          event_id: 'nhl-401892857',
+          side: 'Buffalo Sabres',
+          reason: 'Buffalo (L5 3-2) holds form and asymmetric health edge over Vancouver (Demko OUT).'
+        }
+      ]
+    };
+
+    const injAudit = auditInjuryAttribution(proposal, injuryEvidence, slate);
+    expect(injAudit.pass).toBe(true);
+    expect(injAudit.violations).toEqual([]);
+
+    const groundingAudit = auditClaimGrounding(
+      proposal,
+      injuryEvidence,
+      slate,
+      {
+        curatedDossier: {
+          sections: [
+            { tool: 'get_matchup_fundamentals', event_id: 'nhl-401892857', summary: fundSummary },
+            { tool: 'get_injury_and_roster_delta', event_id: 'nhl-401892857', summary: injuryEvidence }
+          ]
+        }
+      }
+    );
+    expect(groundingAudit.pass).toBe(true);
+    expect(groundingAudit.violations).toEqual([]);
   });
 });

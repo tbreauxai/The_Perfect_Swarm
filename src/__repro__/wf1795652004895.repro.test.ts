@@ -127,8 +127,8 @@ describe('wf-1795652004895: Per-Pick Grounding Isolation, Gemini 4/3.8 Hygiene &
     );
     const a1 = resolved.analysts.find((a) => a.id === 'a1')!;
     expect(a1.getFallbacks().slice(0, 3).map((f) => `${f.provider}:${f.modelName}`)).toEqual([
-      'gemini:gemini-3.8-flash',
       'gemini:gemini-3.5-flash-lite',
+      'gemini:gemini-3.8-flash',
       'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast'
     ]);
 

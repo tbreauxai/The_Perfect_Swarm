@@ -104,7 +104,7 @@ describe('W1-SW-VERDICT: SWARM_VERDICT_V1 contract envelope', () => {
 
     const synced = syncCompilerProseWithFinalPicks(report, {
       slateText: slate,
-      vetoedLegs: [{ rowId: 'R79', eventId: 'nhl-401892854', teamLabel: 'Minnesota Wild' }]
+      vetoedLegs: [{ rowId: 'R79', eventId: 'nhl-401892854', teamLabel: 'Minnesota Wild', teamAliases: [], reason: 'vetoed' }]
     });
     const out: Record<string, any> = reconcileFinalVerdictAndPicks(synced.report, {
       criticPass1Approved: true,

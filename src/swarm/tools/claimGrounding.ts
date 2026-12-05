@@ -5,6 +5,7 @@ import {
   isExplicitNonProSportHint,
   matchTeamByLabel,
   normalizeSportHint,
+  splitAuditClausesOutsideParens,
   type AuthoritativeInjury,
   type EspnTeamEntry
 } from './injuryAttribution.ts';
@@ -1607,7 +1608,7 @@ export function auditClaimGrounding(
   ) => {
     if (typeof text !== 'string' || !text.trim()) return;
     priorSubWasVetoed = false;
-    const clauses = text.split(/(?<=[.!?])\s+|\n+|;\s+/);
+    const clauses = splitAuditClausesOutsideParens(text);
     for (const clause of clauses) {
       if (!clause.trim()) continue;
 
