@@ -3304,11 +3304,15 @@ export function hydratePickFromBoundRow(
     result.changes.push('market');
   }
 
-  // Hydrate side from row text (also replace generic placeholders or raw R# tokens)
+  // Hydrate side from row text (also replace generic placeholders, raw R# tokens, or leading market prefixes)
   const side = extractSideFromRowText(rowEntry.text, market, rowId);
   const currentSide = typeof pk.side === 'string' ? pk.side.trim() : '';
+  const strippedMarketPrefixSide = currentSide.replace(/^(?:ML|SPR|TOT|Moneyline)\s+/i, '').trim();
   if (side && (!currentSide || GENERIC_HYDRATABLE_SIDE_RE.test(currentSide) || /\bR\d+\b/i.test(currentSide))) {
     pk.side = side;
+    result.changes.push('side');
+  } else if (strippedMarketPrefixSide && strippedMarketPrefixSide !== currentSide) {
+    pk.side = strippedMarketPrefixSide;
     result.changes.push('side');
   }
 

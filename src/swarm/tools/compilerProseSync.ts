@@ -122,7 +122,7 @@ const GENERIC_SIDE_WORDS = new Set([
 
 function formatPickSummaryClause(pk: any, rowMap: Map<string, RowOptionEntry>): string {
   const rowId = extractPickRowId(pk);
-  const rawSide = extractPickSideText(pk);
+  const rawSide = extractPickSideText(pk).replace(/^(?:ML|SPR|TOT|Moneyline)\s+/i, '').trim();
   const sideText = rawSide && !GENERIC_SIDE_WORDS.has(rawSide.toLowerCase()) ? rawSide : '';
   const rowText = rowId ? rowMap.get(rowId)?.text : undefined;
   const label = sideText || rowText || rowId || 'Pick';
@@ -133,7 +133,7 @@ function formatPickSummaryClause(pk: any, rowMap: Map<string, RowOptionEntry>): 
 
 function formatPickInsightBullet(pk: any, rowMap: Map<string, RowOptionEntry>): string {
   const rowId = extractPickRowId(pk);
-  const rawSide = extractPickSideText(pk);
+  const rawSide = extractPickSideText(pk).replace(/^(?:ML|SPR|TOT|Moneyline)\s+/i, '').trim();
   const cleanSide = rawSide && !GENERIC_SIDE_WORDS.has(rawSide.toLowerCase()) ? rawSide : '';
   const sideText = cleanSide || (rowId ? rowMap.get(rowId)?.text : '') || 'Selected leg';
   const reasonText = typeof pk?.reason === 'string' && pk.reason.trim()
@@ -152,11 +152,15 @@ function extractInsightText(ins: any): string {
 }
 
 function normalizeCleanSentence(raw: string): string {
-  let out = raw.replace(/\s+/g, ' ').trim();
+  let out = raw
+    .replace(/\s+/g, ' ')
+    .replace(/(Single-leg play|\d+-leg parlay):(?=\S)/gi, '$1: ')
+    .trim();
   if (!out) return '';
   if (/^[a-z]/.test(out)) {
     out = out[0].toUpperCase() + out.slice(1);
   }
+  out = out.replace(/\.{2,}\s*$/, '.');
   if (!/[.!?]$/.test(out)) {
     out = `${out}.`;
   }
@@ -198,6 +202,9 @@ function stripOrphanReferencesFromProse(
   const out = kept
     .join(' ')
     .replace(/\s*\+\s*(?=[.,;]|$)/g, '')
+    .replace(/(Single-leg play|\d+-leg parlay):(?=\S)/gi, '$1: ')
+    .replace(/(:\s*|\+\s*|\[R\d+\]\s*)(?:ML|SPR|TOT|Moneyline)\s+(?=[A-Z])/gi, '$1')
+    .replace(/\.{2,}\s*$/, '.')
     .replace(/[ \t]{2,}/g, ' ')
     .trim();
   return { text: out, changed: out !== text };
@@ -467,12 +474,12 @@ export function syncCompilerProseWithFinalPicks<T extends Record<string, any>>(
   const rebuildSummary = () => {
     const prefix = activePicks.length >= 2 ? `${activePicks.length}-leg parlay` : 'Single-leg play';
     const items = activePicks.map((pk: any) => formatPickSummaryClause(pk, rowMap)).join(' + ');
-    return `${prefix}: ${items}.`;
+    return `${prefix}: ${items}.`.replace(/\.{2,}\s*$/, '.');
   };
   const rebuildAnalysis = () => {
     const prefix = activePicks.length >= 2 ? `${activePicks.length}-leg parlay` : 'Single-leg play';
     const details = activePicks.map((pk: any) => formatPickInsightBullet(pk, rowMap)).join('; ');
-    return `${prefix} featuring ${details}.`;
+    return `${prefix} featuring ${details}.`.replace(/\.{2,}\s*$/, '.');
   };
 
   const GENERIC_PROSE_STOP_WORDS = new Set([
