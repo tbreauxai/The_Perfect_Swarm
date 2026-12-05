@@ -82,6 +82,19 @@ export function stripApproximateOdds(text: string, options?: { allowExactOdds?: 
             .trim();
         return cleanedInner ? `(${cleanedInner})` : '';
     });
+    // 3b. Standalone inline American odds inside parentheticals: e.g. "(R27, -205, price=fair)" -> "(R27, price=fair)"
+    // without touching spreads (-5.5), net-diff (+7.9), or R# IDs.
+    out = out.replace(
+        /\(([^()]*)\)/g,
+        (_full, inner: string) => {
+            const stripped = inner.replace(
+                /(?:^|,\s*)[+-]\d{3,4}(?!\.\d)(?=\s*(?:,|$))/g,
+                ''
+            );
+            return `(${stripped})`;
+        }
+    );
+
     out = restorePolicyPriceBands(out, tokens);
     return out
         .replace(/,?\s*\b(?:well\s+)?(?:in|within|inside)\s+the\s+(?:to|\/|–|—|-)\s+(?:range|window|band)\b/gi, '')
@@ -150,6 +163,19 @@ export function sanitizeMoneylinePriceMoves(text: string): string {
                 return '';
             }
             return alreadyMentionsSteam(prefix) ? '' : 'favorable ML steam';
+        }
+    );
+
+    // 3b. Standalone inline American odds inside parentheticals: e.g. "(R27, -205, price=fair)" -> "(R27, price=fair)"
+    // without touching spreads (-5.5), net-diff (+7.9), or R# IDs.
+    out = out.replace(
+        /\(([^()]*)\)/g,
+        (_full, inner: string) => {
+            const stripped = inner.replace(
+                /(?:^|,\s*)[+-]\d{3,4}(?!\.\d)(?=\s*(?:,|$))/g,
+                ''
+            );
+            return `(${stripped})`;
         }
     );
 

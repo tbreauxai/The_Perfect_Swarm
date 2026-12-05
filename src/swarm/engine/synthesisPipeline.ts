@@ -792,10 +792,58 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             flush();
             return out.join('\n');
         })();
+        const allowedRowFactsSection = (() => {
+            if (enrichedRowsMeta.length === 0) return '';
+            const allowedEventIds: string[] = [];
+            const seenEv = new Set<string>();
+            for (const m of enrichedRowsMeta) {
+                const ev = managerRowMap.get(m.rid)?.eventId;
+                if (ev && !seenEv.has(ev)) {
+                    seenEv.add(ev);
+                    allowedEventIds.push(ev);
+                }
+            }
+            if (allowedEventIds.length === 0) return '';
+            const dossierEntriesById = new Map<string, any>(
+                (Array.isArray(unifiedEntries) ? unifiedEntries : [])
+                    .filter((e: any) => e?.eventId)
+                    .map((e: any) => [String(e.eventId), e])
+            );
+            const factLines: string[] = [];
+            for (const evId of allowedEventIds) {
+                const hdr = managerHeaders.find((h) => h.eventId === evId);
+                const dEntry = dossierEntriesById.get(evId);
+                const evPattern = new RegExp(`(?:=== GAME DOSSIER:\\s*|EVENT\\s+|event_id=)${evId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]{0,1200}?(?=(?:=== GAME DOSSIER:|EVENT\\s+|event_id=|$))`, 'i');
+                const evSnippet = (
+                    (dEntry ? `${dEntry.fundamentals || ''}\n${dEntry.injuries || ''}\n${dEntry.market || ''}` : '') ||
+                    cappedToolEvidence.match(evPattern)?.[0] ||
+                    rawInputForConflict.match(evPattern)?.[0] ||
+                    ''
+                );
+                const rawLineForEv = rawInputForConflict
+                    .split(/\r?\n/)
+                    .find((ln) => ln.includes(`event_id=${evId}`)) || '';
+                const sigMatch =
+                    (dEntry?.modelSignal && String(dEntry.modelSignal).trim()) ||
+                    rawLineForEv.match(/\bmodel_signal\s*=\s*(lean_home|lean_away|neutral|none)\b/i)?.[1] ||
+                    evSnippet.match(/\bmodel_signal\s*=\s*(lean_home|lean_away|neutral|none)\b/i)?.[1] ||
+                    'none';
+                const healthMatch = evSnippet.match(/Health\s*Balance:\s*([^|\n;]+)/i)?.[1]?.trim() || 'unavailable';
+                const steamMatch =
+                    evSnippet.match(/Side\s+Steam:\s*([^|\n;]+)/i)?.[1]?.trim() ||
+                    evSnippet.match(/Steam:\s*([^|\n;]+)/i)?.[1]?.trim() ||
+                    'neutral';
+                const orientation = hdr
+                    ? `${hdr.away} @ ${hdr.home} (away=${hdr.away}, home=${hdr.home})`
+                    : evId;
+                factLines.push(`- ${evId}: ${orientation} | model_signal=${sigMatch} | Health Balance: ${healthMatch} | Steam: ${steamMatch}`);
+            }
+            return factLines.length > 0 ? `=== ALLOWED ROW FACTS ===\n${factLines.join('\n')}\n\n` : '';
+        })();
         const scorecardsSection = scopedCallerScorecards ? `${scopedCallerScorecards}\n\n` : '';
         const countsBlock = toolStatusLine ? `${appComputedCountsLine}\n${toolStatusLine}` : appComputedCountsLine;
         const buildBettingPrompt = (bText: string, dText: string, eText: string, reportsText: string = cappedCompiledReports, cSection: string = contractSection) =>
-            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in Game Slate, Tool evidence, or seat summaries.\n${countsBlock}\n\nGame Slate:\n${renderedHeadersText}\n\n${allowedProposerRowsSection}${consensusRankingSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}Analyst Reports:\n${reportsText}`;
+            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in Game Slate, Tool evidence, or seat summaries.\n${countsBlock}\n\nGame Slate:\n${renderedHeadersText}\n\n${allowedProposerRowsSection}${consensusRankingSection}${allowedRowFactsSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}Analyst Reports:\n${reportsText}`;
 
         let candidate = buildBettingPrompt(baselinesText, digestsText, toolEvidenceSection);
         if (candidate.length > promptCap && digestsText) {
