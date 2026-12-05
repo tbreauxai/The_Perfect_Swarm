@@ -205,6 +205,10 @@ function hasHealthyFastAlternative(
     return false;
 }
 
+export function isQuantOpenRouterReasoningEnabled(): boolean {
+    return typeof process !== 'undefined' && process.env?.SWARM_QUANT_OPENROUTER_REASONING === 'true';
+}
+
 export class Agent {
     public role: string;
     public modelName: string;
@@ -219,6 +223,7 @@ export class Agent {
     /** PS3: when true, fallbacks run in the given order (manager chain) instead of load-balancer score order. */
     public preserveFallbackOrder = false;
     public disableFallback = false;
+    public peerPrimaryModels?: string[];
 
     constructor(
         role: string,
@@ -280,9 +285,19 @@ export class Agent {
             ? [...candidateFallbacks].sort((a, b) => lb.calculateScore(b.provider) - lb.calculateScore(a.provider))
             : candidateFallbacks;
 
+        const peerPrimarySet = isQuantRole && isQuantOpenRouterReasoningEnabled()
+            ? new Set((this.peerPrimaryModels || []).map((m) => String(m || '').trim().toLowerCase()).filter(Boolean))
+            : new Set<string>();
+        const filteredFallbacks = peerPrimarySet.size > 0
+            ? sortedFallbacks.filter((fb) => {
+                const fbModel = resolveTargetModelName(fb, this.provider, this.modelName).toLowerCase();
+                return !fbModel || !peerPrimarySet.has(fbModel);
+            })
+            : sortedFallbacks;
+
         const targetChain: ProviderCredential[] = [
             { provider: this.provider, modelName: this.modelName, apiKey: this.apiKey, aiClient: this.aiClient },
-            ...sortedFallbacks
+            ...filteredFallbacks
         ];
 
         context.addEvent({
@@ -538,15 +553,19 @@ export class Agent {
                         currentTarget.provider === 'gemini' &&
                         isGemini3Or4Model(targetModel) &&
                         roleLower !== 'catalog-probe';
+                    const isOpenRouterReasoningTarget =
+                        isQuantOpenRouterReasoningEnabled() &&
+                        currentTarget.provider === 'openrouter' &&
+                        /^openrouter\/free$|nemotron|deepseek-r1|qwq|gpt-oss|reason/i.test(targetModel);
                     const defaultRoleTokens = roleLower.includes('grader') ? 60
                         : roleLower.includes('prompt generator') ? 300
                         : roleLower.includes('manager') ? 2000
-                        : (isNvidiaReasoningTarget || isGeminiThinkingTarget) ? 4096
+                        : (isNvidiaReasoningTarget || isGeminiThinkingTarget || isOpenRouterReasoningTarget) ? 4096
                         : isQuantRole ? 1800
                         : 1500;
 
                     const requestedTokens = config?.maxTokens ?? this.maxTokens ?? defaultRoleTokens;
-                    const effectiveMaxTokens = (isNvidiaReasoningTarget || isGeminiThinkingTarget)
+                    const effectiveMaxTokens = (isNvidiaReasoningTarget || isGeminiThinkingTarget || isOpenRouterReasoningTarget)
                         ? Math.max(requestedTokens, 4096)
                         : (isQuantRole ? Math.min(requestedTokens, 1800) : requestedTokens);
                     const effectiveConfig: AgentRunConfig = {

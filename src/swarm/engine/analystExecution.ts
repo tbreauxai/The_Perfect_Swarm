@@ -1,5 +1,5 @@
 import { processAndRecordToolCalls } from './toolExecutionHelper.ts';
-import { Agent, redactErrorSnippet } from '../agent.ts';
+import { Agent, isQuantOpenRouterReasoningEnabled, redactErrorSnippet } from '../agent.ts';
 import type { SwarmContext } from '../context.ts';
 import type { Provider, SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig } from '../experiment.ts';
@@ -1245,6 +1245,13 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         : (rawOutput && typeof rawOutput === 'object' ? JSON.stringify(rawOutput) : '');
                 const rawSnippet = redactErrorSnippet(rawSnippetSource || '[empty output]', 120);
                 const isQuantA1Seat = seat.id === 'a1' || /\bquant\b/i.test(seat.role || '');
+                const peerPrimarySet = isQuantA1Seat && isQuantOpenRouterReasoningEnabled()
+                    ? new Set(
+                        ((analyst as any).peerPrimaryModels || [])
+                            .map((m: any) => String(m || '').trim().toLowerCase())
+                            .filter(Boolean)
+                    )
+                    : new Set<string>();
                 const fastJsonBackups: Array<{ provider: Provider; modelName: string }> = [
                     ...(isQuantA1Seat ? [{ provider: 'gemini' as Provider, modelName: 'gemini-4-hydrogen' }] : []),
                     { provider: 'cloudflare', modelName: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
@@ -1261,6 +1268,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     ) {
                         continue;
                     }
+                    if (peerPrimarySet.has(cand.modelName.toLowerCase())) continue;
                     if (isModelDead(cand.provider, cand.modelName)) continue;
                     if (!globalProviderLimiter.isAvailable(cand.provider, cand.modelName)) continue;
                     const resolved = resolveProvider(cand.provider, settings || {});
@@ -1284,6 +1292,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         ) {
                             continue;
                         }
+                        if (fbModel && peerPrimarySet.has(fbModel.toLowerCase())) continue;
                         if (fbModel && isModelDead(fbProv, fbModel)) continue;
                         if (!globalProviderLimiter.isAvailable(fbProv, fbModel || undefined)) continue;
                         if (fb.apiKey || fb.aiClient) {

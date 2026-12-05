@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import { Agent } from '../agent.ts';
+import { Agent, isQuantOpenRouterReasoningEnabled } from '../agent.ts';
 import { DEFAULT_PROVIDER_MODELS, remapDeprecatedGeminiModel, isModelDead } from '../server/modelsProvider.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import type { ProviderCredential, Provider, AgentConfig } from '../types.ts';
@@ -171,10 +171,24 @@ export function resolveSwarmAgents(
                         }))
                     : [];
             const nonSameProviderFallbacks = mergeFallbacks(explicitFallbacks, availableFallbacks).filter(f => f.provider !== ac.provider);
-            const aFallbacks = a1GeminiSiblings.length > 0
+            const peerPrimaryModels = isQuantA1 && isQuantOpenRouterReasoningEnabled()
+                ? analystConfigs
+                    .filter((other) => other !== ac)
+                    .map((other) => normalizeModelForProvider(other.provider, other.model || (other as any).modelName))
+                    .map((m) => String(m || '').trim())
+                    .filter(Boolean)
+                : [];
+            const peerPrimarySet = new Set(peerPrimaryModels.map((m) => m.toLowerCase()));
+            const rawFallbacks = a1GeminiSiblings.length > 0
                 ? mergeFallbacks(explicitFallbacks.filter(f => f.provider === 'gemini'), a1GeminiSiblings, nonSameProviderFallbacks)
                 : nonSameProviderFallbacks;
+            const aFallbacks = peerPrimarySet.size > 0
+                ? rawFallbacks.filter((f) => !f.modelName || !peerPrimarySet.has(f.modelName.toLowerCase()))
+                : rawFallbacks;
             const analyst = new Agent(ac.role || 'Analyst', aModel, ac.provider, finalAKey, aClient, aFallbacks);
+            if (peerPrimaryModels.length > 0) {
+                analyst.peerPrimaryModels = peerPrimaryModels;
+            }
             analyst.id = ac.id || ac.role;
             analyst.maxTokens = ac.maxTokens;
             analyst.disableFallback = !!(settings?.disableFallback || (ac as any).disableFallback || (ac as any).strictProvider);
