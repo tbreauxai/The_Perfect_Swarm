@@ -54,6 +54,61 @@ export {
 };
 import { runDeterministicMathGrounding, type QuantitativeGroundingReport } from "./mathGrounding.ts";
 export { runDeterministicMathGrounding, type QuantitativeGroundingReport };
+import {
+    normalizeUniversalPayload,
+    buildUniversalFactLedger,
+    formatUniversalFramePromptBlock,
+    type UniversalDataFormat,
+    type InferredColumnType,
+    type UniversalColumnSchema,
+    type UniversalDataRow,
+    type UniversalRollupSummary,
+    type UniversalFactLedger,
+    type UniversalDataFrame
+} from "./universalNormalizer.ts";
+export {
+    normalizeUniversalPayload,
+    buildUniversalFactLedger,
+    formatUniversalFramePromptBlock,
+    type UniversalDataFormat,
+    type InferredColumnType,
+    type UniversalColumnSchema,
+    type UniversalDataRow,
+    type UniversalRollupSummary,
+    type UniversalFactLedger,
+    type UniversalDataFrame
+};
+import {
+    inferDomainProfile,
+    synthesizeDomainPersonas,
+    formatPersonaDirectiveBlock,
+    type InferredDomainProfile,
+    type SynthesizedSeatPersona,
+    type SynthesizedPersonaPlan
+} from "./personaSynthesizer.ts";
+export {
+    inferDomainProfile,
+    synthesizeDomainPersonas,
+    formatPersonaDirectiveBlock,
+    type InferredDomainProfile,
+    type SynthesizedSeatPersona,
+    type SynthesizedPersonaPlan
+};
+import {
+    verifyUniversalFacts,
+    type UniversalGroundingAudit,
+    type VerifyUniversalFactsOptions
+} from "./universalFactVerifier.ts";
+export {
+    verifyUniversalFacts,
+    type UniversalGroundingAudit,
+    type VerifyUniversalFactsOptions
+};
+import {
+    getDistilledDomainGuardrails,
+    formatDistilledGuardrailsBlock,
+    type DistilledDomainGuardrail
+} from "../feedback/offlineReflection.ts";
 import { computeCalibratedEnsemble, countVerifiedCitations, type CalibratedEnsembleDigest } from "./predictionEnsemble.ts";
 export { computeCalibratedEnsemble, countVerifiedCitations, type CalibratedEnsembleDigest };
 import { bindCortexAndTools } from "./cortexBinding.ts";
@@ -423,10 +478,51 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
 
             const mathBlock = profilingResult.mathGroundingReport?.promptBlock;
             const calibrationBlock = profilingResult.extractedCalibrationBlock;
+
+            // Step 3b: Auto-Synthesize Domain Personas & Retrieve Distilled Domain Guardrails
+            const hasUniversalFrame = Boolean(
+                profilingResult.universalFrame &&
+                !profilingResult.universalFrame.isCompactSlate &&
+                profilingResult.universalFrame.rowCount > 0
+            );
+            const personaPlan = hasUniversalFrame
+                ? synthesizeDomainPersonas({
+                    task,
+                    universalFrame: profilingResult.universalFrame,
+                    explicitDomain: params.domain || settings?.domain,
+                    analysts
+                })
+                : undefined;
+            const distilledGuardrails: DistilledDomainGuardrail[] = hasUniversalFrame
+                ? await getDistilledDomainGuardrails({
+                    appId: targetAppId,
+                    domain: personaPlan?.domainProfile || params.domain || settings?.domain,
+                    cortex: memoryCortex
+                })
+                : [];
+            const distilledGuardrailsBlock = formatDistilledGuardrailsBlock(distilledGuardrails);
+            if (personaPlan) {
+                context.addEvent({
+                    agentRole: 'Domain Persona Synthesizer',
+                    action: 'Domain Persona & Guardrails Synthesized',
+                    modelName: 'Local/PersonaSynthesizer',
+                    prompt: `Synthesized '${personaPlan.domainProfile}' (${personaPlan.datasetLabel}, conf=${Math.round(personaPlan.confidence * 100)}%) across ${analysts.length} analyst seat(s) with ${distilledGuardrails.length} distilled guardrail(s)`,
+                    output: {
+                        domainProfile: personaPlan.domainProfile,
+                        datasetLabel: personaPlan.datasetLabel,
+                        confidence: personaPlan.confidence,
+                        signals: personaPlan.signals,
+                        distilledGuardrailsCount: distilledGuardrails.length
+                    },
+                    durationMs: 0
+                });
+            }
+
             const contextParts = [
                 rawHistoricalContext,
                 calibrationBlock && !rawHistoricalContext.includes('=== SWARM EMPIRICAL WIN CALIBRATION ===') ? calibrationBlock : '',
-                mathBlock || ''
+                mathBlock || '',
+                distilledGuardrailsBlock || ''
             ].filter(Boolean);
             const historicalContext = contextParts.join('\n\n');
 
@@ -552,7 +648,11 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 optimizationEnabled,
                 coordinationEnabled,
                 bypassCache,
-                unifiedDossier: unifiedSlateDossier
+                unifiedDossier: unifiedSlateDossier,
+                universalFrame: profilingResult.universalFrame,
+                universalFramePromptBlock: profilingResult.universalFramePromptBlock,
+                personaPlan,
+                distilledGuardrailsBlock
             });
 
             // PS1: only ZERO analyst outputs is fatal (surfaces as swarm_error / HTTP 500).
@@ -966,7 +1066,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     bypassCache,
                     verifierEvidence,
                     ...(allToolCallTrace.length > 0 ? { toolCallTrace: allToolCallTrace } : {}),
-                    ...(stage2VetoedLegs.length > 0 ? { vetoedLegs: stage2VetoedLegs } : {})
+                    ...(stage2VetoedLegs.length > 0 ? { vetoedLegs: stage2VetoedLegs } : {}),
+                    ...(profilingResult.universalFramePromptBlock ? { universalFramePromptBlock: profilingResult.universalFramePromptBlock } : {}),
+                    ...(personaPlan?.sharedDirectiveBlock ? { personaDirectiveBlock: personaPlan.sharedDirectiveBlock } : {}),
+                    ...(distilledGuardrailsBlock ? { distilledGuardrailsBlock } : {})
                 });
 
                 workflowOriginalPromptTokens += synthesisResult.workflowOriginalPromptTokens;
@@ -1418,6 +1521,26 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         rowMap: rowMapForReconcile,
                         headers: headersForReconcile
                     });
+                } else if (!isMorningPayload && !isBettingReconcileWorkflow && profilingResult.universalFrame && !profilingResult.universalFrame.isCompactSlate && profilingResult.universalFrame.rowCount > 0) {
+                    const toolOutputsForAudit = (context.events || [])
+                        .filter(ev => ev.action === 'Executed Tool')
+                        .map(ev => ev.output);
+                    const universalAudit = verifyUniversalFacts(finalAnalysis, {
+                        universalFrame: profilingResult.universalFrame,
+                        mathGroundingReport: profilingResult.mathGroundingReport,
+                        toolOutputs: toolOutputsForAudit,
+                        domainProfile: personaPlan?.domainProfile
+                    });
+                    if (universalAudit.applied) {
+                        context.addEvent({
+                            agentRole: 'Universal Fact Verifier',
+                            action: 'Universal Fact Ledger Audit',
+                            modelName: 'Local/FactVerifier',
+                            prompt: `Verified ${universalAudit.verifiedRowCitations.length} [ROW_#] citation(s), stripped ${universalAudit.invalidRowCitations.length} invalid ref(s), corroborated ${universalAudit.corroboratedNumericClaims.length}/${universalAudit.corroboratedNumericClaims.length + universalAudit.uncorroboratedNumericClaims.length} numeric claim(s) (ratio=${universalAudit.groundingRatio})`,
+                            output: universalAudit,
+                            durationMs: 0
+                        });
+                    }
                 }
             }
 

@@ -3,6 +3,7 @@ import { safeEvaluateMath, calculatorTool } from './mathTools.ts';
 import { statsSummaryTool, varianceTool, standardDeviationTool, probabilityTool, trendSlopeTool } from './statsTools.ts';
 import { regexMatchTool, computeLevenshteinDistance, stringSimilarityTool } from './stringTools.ts';
 import { extractJsonPath, jsonExtractTool, dataFilterTool } from './dataTools.ts';
+import { tabularQueryAndAggregateTool } from './relationalQueryTool.ts';
 import { dateMathTool } from './dateTools.ts';
 import {
     holtWintersForecastTool,
@@ -26,6 +27,7 @@ export * from './mathTools.ts';
 export * from './statsTools.ts';
 export * from './stringTools.ts';
 export * from './dataTools.ts';
+export * from './relationalQueryTool.ts';
 export * from './dateTools.ts';
 export * from './forecastingTools.ts';
 export * from './supabaseTools.ts';
@@ -37,6 +39,7 @@ export const standardBuiltinTools: SwarmTool[] = [
     regexMatchTool,
     jsonExtractTool,
     dataFilterTool,
+    tabularQueryAndAggregateTool,
     stringSimilarityTool,
     dateMathTool,
     varianceTool,

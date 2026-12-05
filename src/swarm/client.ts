@@ -20,7 +20,14 @@ import {
 } from './memory.ts';
 import { type SwarmEvent, formatActionableError } from './types.ts';
 import { runMorningSlate, type MorningBatchResult } from './morning/index.ts';
-import { globalFeedbackEngine, analystLedger, type GradedOutcomeObservation } from './feedback.ts';
+import {
+    globalFeedbackEngine,
+    analystLedger,
+    triggerOfflineFailureReflection,
+    type GradedOutcomeObservation
+} from './feedback.ts';
+import { normalizeGeneralizedOutcome } from './server/routes/feedback.ts';
+import { recordDistilledGuardrail, type DistilledDomainGuardrail } from './feedback/offlineReflection.ts';
 import { globalTelemetryCollector } from './telemetry.ts';
 import {
     buildSwarmCapabilitiesManifest,
@@ -110,7 +117,12 @@ export interface MorningRunRequest {
 
 export interface FeedbackRequest {
     workflowId: string;
-    outcome: 'win' | 'loss' | 'push';
+    outcome?: 'win' | 'loss' | 'push';
+    rubricScore?: number;
+    numericActual?: number;
+    numericPredicted?: number;
+    correctionText?: string;
+    domain?: string;
     pickId?: string;
     gradedAt?: string;
     predictedProbability?: number;
@@ -536,27 +548,57 @@ export class SwarmClient {
             return await res.json();
         }
 
+        const normalized = normalizeGeneralizedOutcome(feedback);
+        if (!normalized.valid || !normalized.effectiveOutcome) {
+            throw new Error(normalized.error || 'Invalid feedback payload');
+        }
+        const effectiveOutcome = normalized.effectiveOutcome;
+        const accuracyScore = normalized.accuracyScore ?? 0.5;
+
         const gradeResult = await this.cortex.gradeMemoryByWorkflowId({
             workflowId: feedback.workflowId,
             originApp: this.appId,
-            outcome: feedback.outcome,
+            outcome: effectiveOutcome,
             gradedAt: feedback.gradedAt
         });
-        const accuracyScore = feedback.outcome === 'win' ? 1.0 : feedback.outcome === 'loss' ? 0.0 : 0.5;
         const records = globalFeedbackEngine
             .getKnowledgeRepository()
             .queryOutcomes()
             .filter((o: any) => o.workflowId === feedback.workflowId);
         for (const rec of records) {
             for (const role of (rec as any).agentRoles || []) {
-                analystLedger.recordOutcome(this.appId, role, feedback.outcome);
+                analystLedger.recordOutcome(this.appId, role, effectiveOutcome);
             }
         }
+
+        let distilledGuardrail: DistilledDomainGuardrail | undefined;
+        if (normalized.shouldReflect) {
+            const reflectionResult = await triggerOfflineFailureReflection({
+                workflowId: feedback.workflowId,
+                originApp: this.appId,
+                outcome: effectiveOutcome,
+                domain: feedback.domain || feedback.sportKey,
+                rubricScore: normalized.rubricScore,
+                numericActual: normalized.numericActual,
+                numericPredicted: normalized.numericPredicted,
+                correctionText: normalized.correctionText,
+                reason: feedback.reason,
+                workflowRecord: records[0],
+                cortex: this.cortex
+            });
+            distilledGuardrail = reflectionResult.distilledGuardrail;
+            recordDistilledGuardrail(distilledGuardrail);
+        }
+
         return {
-            ok: gradeResult.found,
+            ok: gradeResult.found || records.length > 0,
             workflowId: feedback.workflowId,
-            outcome: feedback.outcome,
-            accuracyScore
+            outcome: effectiveOutcome,
+            accuracyScore,
+            reflectionTriggered: normalized.shouldReflect,
+            ...(normalized.rubricScore !== undefined ? { rubricScore: normalized.rubricScore } : {}),
+            ...(normalized.numericErrorRatio !== undefined ? { numericErrorRatio: normalized.numericErrorRatio } : {}),
+            ...(distilledGuardrail ? { distilledGuardrail } : {})
         };
     }
 

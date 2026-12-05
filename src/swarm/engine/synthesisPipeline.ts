@@ -72,6 +72,9 @@ export interface SynthesisPipelineParams {
     verifierEvidence?: string;
     toolCallTrace?: ToolCallTraceEntry[];
     vetoedLegs?: VetoedLegTarget[];
+    universalFramePromptBlock?: string;
+    personaDirectiveBlock?: string;
+    distilledGuardrailsBlock?: string;
 }
 
 export interface SynthesisPipelineResult {
@@ -776,7 +779,15 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             })
             : '';
         const nonBetAllowedSection = nonBetAllowedDirective ? `\n\n${nonBetAllowedDirective}` : '';
-        dynamicPrompt = `${formatUserTaskSection(cleanTask)}${contractNote}${nonBetAllowedSection}\n\nHistorical Baselines:\n${historicalContext}\n\n${consensusSection}${debateSection}${clusterDigestText}Analyst Reports:\n${compiledReports}`;
+        const universalSectionParts = [
+            p.personaDirectiveBlock || '',
+            p.universalFramePromptBlock || '',
+            p.distilledGuardrailsBlock || ''
+        ].filter(Boolean);
+        const universalSection = universalSectionParts.length > 0
+            ? `\n\n${universalSectionParts.join('\n\n')}`
+            : '';
+        dynamicPrompt = `${formatUserTaskSection(cleanTask)}${contractNote}${nonBetAllowedSection}${universalSection}\n\nHistorical Baselines:\n${historicalContext}\n\n${consensusSection}${debateSection}${clusterDigestText}Analyst Reports:\n${compiledReports}`;
     }
 
     let effectiveDynamicPrompt = dynamicPrompt;

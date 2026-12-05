@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import { globalFeedbackEngine, analystLedger, isPipelineAccuracyRole, triggerOfflineFailureReflection } from '../../feedback.ts';
+import { recordDistilledGuardrail, type DistilledDomainGuardrail } from '../../feedback/offlineReflection.ts';
 import { globalSpecialistProfiler } from '../../loadBalancer.ts';
 import {
     outcomeToScore,
@@ -18,6 +19,103 @@ import {
 import type { ServerRouteContext } from './types.ts';
 import { handleServerError } from './helpers.ts';
 
+const VALID_OUTCOMES = ['win', 'loss', 'push'] as const;
+
+export function normalizeGeneralizedOutcome(params: {
+    outcome?: unknown;
+    rubricScore?: unknown;
+    numericActual?: unknown;
+    numericPredicted?: unknown;
+    correctionText?: unknown;
+}): {
+    valid: boolean;
+    error?: string;
+    effectiveOutcome?: 'win' | 'loss' | 'push';
+    accuracyScore?: number;
+    rubricScore?: number;
+    numericActual?: number;
+    numericPredicted?: number;
+    numericErrorRatio?: number;
+    correctionText?: string;
+    shouldReflect: boolean;
+} {
+    const hasOutcome = params.outcome !== undefined && params.outcome !== null && params.outcome !== '';
+    const hasRubric = params.rubricScore !== undefined && params.rubricScore !== null && params.rubricScore !== '';
+    const hasActual = params.numericActual !== undefined && params.numericActual !== null && params.numericActual !== '';
+    const hasPredicted = params.numericPredicted !== undefined && params.numericPredicted !== null && params.numericPredicted !== '';
+    const correctionStr = typeof params.correctionText === 'string' ? params.correctionText.trim().slice(0, 2000) : '';
+    const hasCorrection = correctionStr.length > 0;
+
+    if (hasOutcome && !VALID_OUTCOMES.includes(params.outcome as any)) {
+        return { valid: false, error: 'Invalid outcome (expected win, loss, or push)', shouldReflect: false };
+    }
+
+    let rubricScore: number | undefined;
+    if (hasRubric) {
+        const num = Number(params.rubricScore);
+        if (!Number.isFinite(num) || num < 0 || num > 1) {
+            return { valid: false, error: 'Invalid rubricScore (must be finite number in [0, 1])', shouldReflect: false };
+        }
+        rubricScore = num;
+    }
+
+    let numericActual: number | undefined;
+    let numericPredicted: number | undefined;
+    let numericErrorRatio: number | undefined;
+    if (hasActual || hasPredicted) {
+        if (!hasActual || !hasPredicted) {
+            return { valid: false, error: 'Both numericActual and numericPredicted must be supplied together', shouldReflect: false };
+        }
+        const a = Number(params.numericActual);
+        const p = Number(params.numericPredicted);
+        if (!Number.isFinite(a) || !Number.isFinite(p)) {
+            return { valid: false, error: 'numericActual and numericPredicted must be finite numbers', shouldReflect: false };
+        }
+        numericActual = a;
+        numericPredicted = p;
+        numericErrorRatio = Number((Math.abs(a - p) / Math.max(Math.abs(a), 1)).toFixed(4));
+    }
+
+    if (!hasOutcome && rubricScore === undefined && numericErrorRatio === undefined && !hasCorrection) {
+        return { valid: false, error: 'Invalid workflowId or outcome/feedback payload', shouldReflect: false };
+    }
+
+    let accuracyScore: number;
+    if (rubricScore !== undefined) {
+        accuracyScore = Number(rubricScore.toFixed(4));
+    } else if (numericErrorRatio !== undefined) {
+        accuracyScore = Number(Math.max(0, 1 - Math.min(1, numericErrorRatio)).toFixed(4));
+    } else {
+        accuracyScore = params.outcome === 'win' ? 1.0 : params.outcome === 'loss' ? 0.0 : 0.5;
+    }
+
+    const effectiveOutcome: 'win' | 'loss' | 'push' = hasOutcome
+        ? (params.outcome as 'win' | 'loss' | 'push')
+        : accuracyScore >= 0.7
+            ? 'win'
+            : accuracyScore < 0.5 || hasCorrection
+                ? 'loss'
+                : 'push';
+
+    const shouldReflect =
+        effectiveOutcome === 'loss' ||
+        (rubricScore !== undefined && rubricScore < 0.6) ||
+        hasCorrection ||
+        (numericErrorRatio !== undefined && numericErrorRatio >= 0.25);
+
+    return {
+        valid: true,
+        effectiveOutcome,
+        accuracyScore,
+        ...(rubricScore !== undefined ? { rubricScore } : {}),
+        ...(numericActual !== undefined ? { numericActual } : {}),
+        ...(numericPredicted !== undefined ? { numericPredicted } : {}),
+        ...(numericErrorRatio !== undefined ? { numericErrorRatio } : {}),
+        ...(hasCorrection ? { correctionText: correctionStr } : {}),
+        shouldReflect
+    };
+}
+
 export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void {
     const { defaultCortex } = ctx;
 
@@ -30,6 +128,11 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
             const {
                 workflowId,
                 outcome,
+                rubricScore,
+                numericActual,
+                numericPredicted,
+                correctionText,
+                domain,
                 gradedAt,
                 predictedProbability,
                 sportKey,
@@ -50,16 +153,26 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 return c.json({ ok: true, deleted: deleteLessonId });
             }
 
-            if (!workflowId || !['win', 'loss', 'push'].includes(outcome)) {
-                return c.json({ error: 'Invalid workflowId or outcome' }, 400);
+            const normalized = normalizeGeneralizedOutcome({
+                outcome,
+                rubricScore,
+                numericActual,
+                numericPredicted,
+                correctionText
+            });
+
+            if (!workflowId || !normalized.valid || !normalized.effectiveOutcome) {
+                return c.json({ error: normalized.error || 'Invalid workflowId or outcome' }, 400);
             }
+            const effectiveOutcome = normalized.effectiveOutcome;
+            const accuracyScore = normalized.accuracyScore ?? 0.5;
 
             if (!callerAppId) {
                 return c.json({ error: 'Unauthorized: missing callerAppId' }, 401);
             }
             const originApp = callerAppId;
 
-            dedupKey = generateDedupeKey(callerAppId, workflowId, pickId, outcome, body);
+            dedupKey = generateDedupeKey(callerAppId, workflowId, pickId, effectiveOutcome, body);
 
             if (isFeedbackInFlight(dedupKey)) {
                 return c.json({ error: 'Conflict: Feedback processing in progress, retry later' }, 409);
@@ -77,29 +190,28 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 gradeResult = await defaultCortex.gradeMemoryByWorkflowId({
                     workflowId,
                     originApp,
-                    outcome,
+                    outcome: effectiveOutcome,
                     gradedAt
                 });
             }
 
-            if (!gradeResult.found) {
-                return c.json({ error: 'Workflow not found' }, 404);
-            }
-
-            // 2. Query in-memory knowledge repository (scoped to originApp, without defaulting missing appId to perfect-swarm)
+            // 2. Query in-memory knowledge repository (scoped to originApp)
             const allWorkflowRecords = globalFeedbackEngine.getKnowledgeRepository().queryOutcomes().filter((o: any) => o.workflowId === workflowId);
             const workflowRecords = allWorkflowRecords.filter((o: any) => {
                 const recordApp = o.appId || o.originApp;
                 return Boolean(recordApp && recordApp === originApp);
             });
 
+            if (!gradeResult.found && workflowRecords.length === 0) {
+                return c.json({ error: 'Workflow not found' }, 404);
+            }
+
             // 3. Handle idempotency
             if (gradeResult.alreadyProcessed || workflowRecords.some((o: any) => o.feedbackProcessed)) {
                 return c.json({ ok: true, duplicate: true, message: 'Feedback already processed', workflowId, alreadyProcessed: true });
             }
 
-            const accuracyScore = outcome === 'win' ? 1.0 : outcome === 'loss' ? 0.0 : 0.5;
-            const score = outcomeToScore(outcome);
+            const score = outcomeToScore(effectiveOutcome);
             const statedProbability = Number(predictedProbability);
             if (score != null && Number.isFinite(statedProbability) && statedProbability > 0 && statedProbability < 1) {
                 recordProbabilityObservation({
@@ -126,8 +238,8 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 const roles = ((workflowRecord as any).agentRoles || []).filter(Boolean);
                 for (const role of roles) {
                     if (isPipelineAccuracyRole(role)) continue;
-                    analystLedger.recordOutcome(originApp, role, outcome);
-                    globalSpecialistProfiler.recordAccuracy(role, outcome);
+                    analystLedger.recordOutcome(originApp, role, effectiveOutcome);
+                    globalSpecialistProfiler.recordAccuracy(role, effectiveOutcome);
                 }
 
                 for (const r of workflowRecords) {
@@ -137,7 +249,12 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                         (r as any).metrics = {};
                     }
                     (r as any).metrics.accuracyScore = accuracyScore;
-                    (r as any).outcome = outcome;
+                    (r as any).outcome = effectiveOutcome;
+                    if (normalized.rubricScore !== undefined) (r as any).rubricScore = normalized.rubricScore;
+                    if (normalized.numericActual !== undefined) (r as any).numericActual = normalized.numericActual;
+                    if (normalized.numericPredicted !== undefined) (r as any).numericPredicted = normalized.numericPredicted;
+                    if (normalized.correctionText) (r as any).correctionText = normalized.correctionText;
+                    if (domain) (r as any).domain = domain;
                     if (Number.isFinite(statedProbability)) (r as any).predictedProbability = statedProbability;
                     if (sportKey) (r as any).sportKey = sportKey;
                     if (market) (r as any).market = market;
@@ -151,17 +268,47 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 }
             }
 
-            if (defaultCortex && (outcome === 'loss' || (typeof outcome === 'string' && outcome.toLowerCase().includes('loss')))) {
-                triggerOfflineFailureReflection({
-                    workflowId,
-                    originApp,
-                    outcome,
-                    reason,
-                    workflowRecord: workflowRecords[0],
-                    cortex: defaultCortex
-                }).catch(err => {
-                    console.warn('[OfflineReflection] Non-blocking reflection failed:', err);
-                });
+            let immediateGuardrail: DistilledDomainGuardrail | undefined;
+            if (normalized.shouldReflect) {
+                const effectiveDomain = String(domain || sportKey || (workflowRecords[0] as any)?.domain || 'general_tabular').trim();
+                const ruleSummary = normalized.correctionText
+                    ? `Enforce caller correction (${effectiveDomain}): ${normalized.correctionText}`
+                    : normalized.numericErrorRatio !== undefined
+                        ? `Audit numeric variance (${effectiveDomain}, error=${Math.round(normalized.numericErrorRatio * 100)}%) against Fact Ledger before finalizing.`
+                        : `Re-verify assumptions (${effectiveDomain}): ${String(reason || 'prior outcome graded negative').slice(0, 140)}`;
+                immediateGuardrail = {
+                    id: `guardrail:${workflowId}:${Date.now()}`,
+                    appId: originApp,
+                    domain: effectiveDomain,
+                    rule: ruleSummary,
+                    triggerCondition: `domain=${effectiveDomain}`,
+                    verificationCheck: normalized.correctionText
+                        ? `Confirm output addresses: ${normalized.correctionText.slice(0, 120)}`
+                        : `Cross-check predictions with [ROW_#] evidence and deterministic rollups.`,
+                    severity: effectiveOutcome === 'loss' || (normalized.rubricScore ?? 1) < 0.4 ? 'high' : 'medium',
+                    createdAt: new Date().toISOString(),
+                    ...(normalized.rubricScore !== undefined ? { rubricScore: normalized.rubricScore } : {}),
+                    ...(normalized.numericErrorRatio !== undefined ? { numericErrorRatio: normalized.numericErrorRatio } : {})
+                };
+                recordDistilledGuardrail(immediateGuardrail);
+
+                if (defaultCortex) {
+                    triggerOfflineFailureReflection({
+                        workflowId,
+                        originApp,
+                        outcome: effectiveOutcome,
+                        domain: effectiveDomain,
+                        rubricScore: normalized.rubricScore,
+                        numericActual: normalized.numericActual,
+                        numericPredicted: normalized.numericPredicted,
+                        correctionText: normalized.correctionText,
+                        reason,
+                        workflowRecord: workflowRecords[0],
+                        cortex: defaultCortex
+                    }).catch(err => {
+                        console.warn('[OfflineReflection] Non-blocking reflection failed:', err);
+                    });
+                }
             }
 
             if (lessonId && defaultCortex) {
@@ -169,7 +316,8 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     id: lessonId,
                     betId: pickId || (body as any).betId || lessonId,
                     sportKey,
-                    rule: (body as any).rule || reason,
+                    domain: domain || sportKey,
+                    rule: (body as any).rule || normalized.correctionText || reason,
                     reason,
                     reasonSource,
                     oddsBucket,
@@ -179,7 +327,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     app_id: originApp,
                     memory_type: 'graded_lesson',
                     closingLineValue,
-                    outcome,
+                    outcome: effectiveOutcome,
                     qualityRating: accuracyScore
                 });
             }
@@ -189,8 +337,12 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
             return c.json({
                 ok: true,
                 workflowId,
-                outcome,
+                outcome: effectiveOutcome,
                 accuracyScore,
+                ...(normalized.rubricScore !== undefined ? { rubricScore: normalized.rubricScore } : {}),
+                ...(normalized.numericErrorRatio !== undefined ? { numericErrorRatio: normalized.numericErrorRatio } : {}),
+                reflectionTriggered: normalized.shouldReflect,
+                ...(immediateGuardrail ? { distilledGuardrail: immediateGuardrail } : {}),
                 compositeReward: compositeReward ?? accuracyScore,
                 components: components ?? { accuracyReward: accuracyScore },
                 calibration: fitCalibration(observationsForApp(originApp))

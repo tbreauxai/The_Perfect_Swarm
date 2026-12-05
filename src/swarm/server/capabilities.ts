@@ -37,6 +37,11 @@ export interface SwarmCapabilitiesManifest {
     sseStreaming: boolean;
     retrievalScopeIsolation: boolean;
     offlineFailureReflection: boolean;
+    universalFormatNormalizer: boolean;
+    relationalQueryEngine: boolean;
+    autoDomainPersonas: boolean;
+    universalFactVerifier: boolean;
+    generalizedOutcomeFeedback: boolean;
   };
   scorecardSpec: {
     confluenceTiers: string[];
@@ -108,7 +113,12 @@ export function buildSwarmCapabilitiesManifest(options?: {
       morningV2: true,
       sseStreaming: true,
       retrievalScopeIsolation: true,
-      offlineFailureReflection: true
+      offlineFailureReflection: true,
+      universalFormatNormalizer: true,
+      relationalQueryEngine: true,
+      autoDomainPersonas: true,
+      universalFactVerifier: true,
+      generalizedOutcomeFeedback: true
     },
     scorecardSpec: {
       confluenceTiers: ['VERIFIED_ANCHOR', 'BLOCKED_TRAP', 'NEUTRAL'],
@@ -155,6 +165,11 @@ export function buildSwarmCapabilitiesManifest(options?: {
         id: 'metric_card_odds_ban',
         stage: 'Stage 3',
         description: 'Strips speculative parlay odds or win-probability MetricCards from compiler output.'
+      },
+      {
+        id: 'universal_fact_ledger_audit',
+        stage: 'Stage 1/3',
+        description: 'Normalizes arbitrary payloads into ROW_1..ROW_N Fact Ledgers, strips invalid [ROW_#] citations, and audits numeric claims against deterministic rollups and tool outputs.'
       }
     ],
     endpoints: [
@@ -487,12 +502,30 @@ export function buildSwarmOpenApiSpec(options?: {
             date: { type: 'string', description: 'Target date YYYY-MM-DD (America/Chicago)' }
           }
         },
+        UniversalGroundingAudit: {
+          type: 'object',
+          properties: {
+            applied: { type: 'boolean' },
+            domainProfile: { type: 'string' },
+            verifiedRowCitations: { type: 'array', items: { type: 'string' } },
+            invalidRowCitations: { type: 'array', items: { type: 'string' } },
+            corroboratedNumericClaims: { type: 'array', items: { type: 'number' } },
+            uncorroboratedNumericClaims: { type: 'array', items: { type: 'number' } },
+            groundingRatio: { type: 'number' },
+            sanitizedClaimsCount: { type: 'integer' }
+          }
+        },
         FeedbackRequest: {
           type: 'object',
-          required: ['workflowId', 'outcome'],
+          required: ['workflowId'],
           properties: {
             workflowId: { type: 'string' },
             outcome: { type: 'string', enum: ['win', 'loss', 'push'] },
+            rubricScore: { type: 'number', minimum: 0, maximum: 1 },
+            numericActual: { type: 'number' },
+            numericPredicted: { type: 'number' },
+            correctionText: { type: 'string' },
+            domain: { type: 'string' },
             pickId: { type: 'string' },
             predictedProbability: { type: 'number' },
             closingLineValue: { type: 'number' },

@@ -26,13 +26,19 @@ import {
   type CallerScorecardPayload
 } from '../../swarm/engine/callerScorecards';
 import type { SwarmCapabilitiesManifest } from '../../swarm/server/capabilities';
+import { UniversalDataWorkbench } from './UniversalDataWorkbench';
 
 interface SdkCapabilityExplorerProps {
   onLoadIntoSwarm: (task: string, data: string) => void;
 }
 
-type ExplorerPanel = 'capabilities' | 'scorecards' | 'consensus' | 'sdk';
-type SdkSnippetPattern = 'analyze_scorecards' | 'async_polling' | 'morning_v2' | 'feedback_calibration';
+type ExplorerPanel = 'capabilities' | 'universal' | 'scorecards' | 'consensus' | 'sdk';
+type SdkSnippetPattern =
+  | 'analyze_scorecards'
+  | 'async_polling'
+  | 'morning_v2'
+  | 'feedback_calibration'
+  | 'generalized_feedback';
 
 const INITIAL_CONFLUENCE: CallerConfluenceEntry[] = [
   {
@@ -335,6 +341,36 @@ const batch = await swarm.pollJob(submission.workflowId);
 console.log(batch.result);`;
     }
 
+    if (snippetPattern === 'generalized_feedback') {
+      return `import { SwarmClient } from 'the-perfect-swarm/client';
+
+const swarm = new SwarmClient({
+  mode: 'remote',
+  appId: 'ops-copilot',
+  serverUrl: process.env.SWARM_URL!,
+  apiKey: process.env.SWARM_APP_TOKEN!
+});
+
+// 1. Analyze arbitrary JSON / CSV / log payloads (auto-normalized + [ROW_#] verified)
+const run = await swarm.analyze({
+  task: 'Identify p95 latency root cause and anomalous rows.',
+  domain: 'observability_logs',
+  data: logPayload
+});
+console.log('Fact grounding audit:', run.finalAnalysis.universalGroundingAudit);
+
+// 2. Submit generalized rubric/numeric/correction feedback to distill a reusable domain guardrail
+const feedbackRes = await swarm.submitFeedback({
+  workflowId: run.workflowId!,
+  domain: 'observability_logs',
+  rubricScore: 0.42,
+  numericActual: 2150,
+  numericPredicted: 980,
+  correctionText: 'Include upstream payment-gateway retries when latency exceeds 1500ms.'
+});
+console.log('Distilled guardrail:', feedbackRes.distilledGuardrail);`;
+    }
+
     return `import { SwarmClient } from 'the-perfect-swarm/client';
 
 const swarm = new SwarmClient({
@@ -436,6 +472,7 @@ console.log('Analyst Ledger accuracy:', metrics.analystAccuracy);`;
         <div className="flex flex-wrap gap-1.5 bg-neutral-100 p-1 rounded-xl">
           {[
             { id: 'capabilities', label: 'Capabilities & OpenAPI' },
+            { id: 'universal', label: 'Universal Workbench' },
             { id: 'scorecards', label: 'Scorecard Studio' },
             { id: 'consensus', label: 'Consensus Simulator' },
             { id: 'sdk', label: 'SwarmClient SDK' }
@@ -444,7 +481,7 @@ console.log('Analyst Ledger accuracy:', metrics.analystAccuracy);`;
               key={item.id}
               type="button"
               onClick={() => setPanel(item.id as ExplorerPanel)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
                 panel === item.id
                   ? 'bg-white text-indigo-700 shadow-sm border border-neutral-200'
                   : 'text-neutral-600 hover:text-neutral-900'
@@ -455,6 +492,11 @@ console.log('Analyst Ledger accuracy:', metrics.analystAccuracy);`;
           ))}
         </div>
       </div>
+
+      {/* PANEL 1b: Universal Data Normalization & Fact Verification Workbench */}
+      {panel === 'universal' && (
+        <UniversalDataWorkbench onLoadIntoSwarm={onLoadIntoSwarm} />
+      )}
 
       {/* PANEL 1: Capabilities & OpenAPI */}
       {panel === 'capabilities' && (
@@ -1071,6 +1113,7 @@ console.log('Analyst Ledger accuracy:', metrics.analystAccuracy);`;
             <div className="flex flex-wrap gap-2">
               {[
                 { id: 'analyze_scorecards', label: 'Analyze + Scorecards + Envelope' },
+                { id: 'generalized_feedback', label: 'Universal Data + Rule Distillation' },
                 { id: 'async_polling', label: 'Async Job + Debug Trace' },
                 { id: 'morning_v2', label: 'Morning V2 + Discovery' },
                 { id: 'feedback_calibration', label: 'Feedback + Calibration' }
