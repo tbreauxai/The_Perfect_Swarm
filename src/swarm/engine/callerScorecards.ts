@@ -279,13 +279,17 @@ function parseColdSpotLine(line: string): CallerColdSpotEntry | null {
 
   const sportMatch = body.match(/\b(NHL|NBA|NFL|MLB|NCAAB|NCAAF|WNBA|MLS|SOCCER|MMA|UFC)\b/i);
   const recMatch = body.match(/\(([^)]*\d+-\d+[^)]*)\)/);
-  const legCapMatch = body.match(/(\d+)\s*-?\s*leg/i);
+  const explicitCapMatch = body.match(/\bcap[^.\n]*?\bat\s+(\d+)\s*-?\s*leg/i);
+  const legThresholdMatch = body.match(/(\d+)\s*\+?\s*-?\s*leg/i);
+  const resolvedMaxLegs = explicitCapMatch
+    ? Math.max(1, Number(explicitCapMatch[1]))
+    : (legThresholdMatch ? Math.max(1, Number(legThresholdMatch[1]) - 1) : 1);
 
   return {
     ...(sportMatch ? { sport: sportMatch[1].toLowerCase() } : {}),
     rule: isParlay ? 'PARLAY_COLD_SPOT' : 'COLD_SPOT',
     description: body,
-    ...(isParlay ? { maxLegs: legCapMatch ? Math.max(1, Number(legCapMatch[1]) - 1) : 1 } : {}),
+    ...(isParlay ? { maxLegs: resolvedMaxLegs } : {}),
     ...(recMatch ? { record: recMatch[1].trim() } : {})
   };
 }
@@ -801,9 +805,10 @@ export function enforceCallerScorecardGuardrails<T extends Record<string, any>>(
         return { pk, idx, info, score: anchorBonus + conf };
       });
       ranked.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
-      const keeper = ranked[0];
-      const demoted = ranked.slice(1);
-      cleanPicks.splice(0, cleanPicks.length, keeper.pk);
+      const maxAllowed = Math.max(1, triggeredParlayRule.maxLegs ?? 1);
+      const keepers = ranked.slice(0, maxAllowed);
+      const demoted = ranked.slice(maxAllowed);
+      cleanPicks.splice(0, cleanPicks.length, ...keepers.map((k) => k.pk));
 
       const parlayMsg = `Downgraded multi-leg parlay under [PARLAY COLD SPOT]: ${triggeredParlayRule.description}`;
       violations.push({
@@ -868,7 +873,7 @@ export function enforceCallerScorecardGuardrails<T extends Record<string, any>>(
 
   rep.picks = cleanPicks;
   rep.wageringPass = false;
-  rep.pass = false;
+  rep.pass = rep.criticApproved !== false;
   if (rep.status === 'no_play') delete rep.status;
 
   syncCompilerProseWithFinalPicks(rep, {
@@ -879,7 +884,7 @@ export function enforceCallerScorecardGuardrails<T extends Record<string, any>>(
     ...(options?.seatScorecards ? { seatScorecards: options.seatScorecards } : {})
   });
 
-  const outcome = downgradedByParlayRule || cleanPicks.length === 1 ? 'downgraded_to_single' : 'pruned_partial';
+  const outcome = cleanPicks.length === 1 ? 'downgraded_to_single' : 'pruned_partial';
   const audit: ScorecardAuditResult = {
     applied: true,
     passed: true,

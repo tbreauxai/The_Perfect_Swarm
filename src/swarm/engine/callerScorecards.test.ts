@@ -285,4 +285,46 @@ describe('Multi-Pillar Evidence Synthesis & Cross-Seat Consensus Weighting', () 
     expect(trapCandidate.recommendedAction).toBe('block');
     expect(trapCandidate.weightedConsensusScore).toBeLessThanOrEqual(0.1);
   });
+
+  it('parses "3+ legs ... Cap general parlays at 2-leg..." as maxLegs=2 and keeps 2-leg doubles intact without setting pass=false when picks survive', () => {
+    const rawText = [
+      '=== COMPACT SLATE ===',
+      'event_id=mens-college-basketball-401921880 | sport=basketball_ncaab | USC Trojans @ Oregon Ducks | options: R36 USC Trojans ML (-120)',
+      'event_id=nhl-401892910 | sport=icehockey_nhl | Dallas Stars @ Colorado Avalanche | options: R38 Dallas Stars ML (-130)',
+      'event_id=nba-401909453 | sport=basketball_nba | Utah Jazz @ Portland Trail Blazers | options: R42 Portland Trail Blazers -4.5 (-110)',
+      '',
+      '=== LEDGER LOSS GUARDRAILS & COLD SPOTS ===',
+      '[PARLAY COLD SPOT] 3+ legs (12W-25L). Cap general parlays at 2-leg high-probability doubles',
+    ].join('\n');
+
+    const ruleset = parseCallerScorecardRuleset({ rawText });
+    expect(ruleset.coldSpotGuardrails[0].maxLegs).toBe(2);
+
+    // 2-leg double (R36 + R38) stays untouched
+    const doubleReport: any = {
+      criticApproved: true,
+      picks: [
+        { row: 'R36', eventId: 'mens-college-basketball-401921880', side: 'USC Trojans', market: 'moneyline' },
+        { row: 'R38', eventId: 'nhl-401892910', side: 'Dallas Stars', market: 'moneyline' },
+      ],
+    };
+    const doubleRes = enforceCallerScorecardGuardrails(doubleReport, ruleset, { slateText: rawText });
+    expect(doubleRes.audit.applied).toBe(false);
+    expect(doubleRes.report.picks).toHaveLength(2);
+
+    // 3-leg parlay downgrades to 2 legs and keeps pass: true when criticApproved !== false
+    const tripleReport: any = {
+      criticApproved: true,
+      picks: [
+        { row: 'R36', eventId: 'mens-college-basketball-401921880', side: 'USC Trojans', market: 'moneyline' },
+        { row: 'R38', eventId: 'nhl-401892910', side: 'Dallas Stars', market: 'moneyline' },
+        { row: 'R42', eventId: 'nba-401909453', side: 'Portland Trail Blazers -4.5', market: 'spread', line: -4.5 },
+      ],
+    };
+    const tripleRes = enforceCallerScorecardGuardrails(tripleReport, ruleset, { slateText: rawText });
+    expect(tripleRes.audit.applied).toBe(true);
+    expect(tripleRes.report.picks).toHaveLength(2);
+    expect(tripleRes.report.wageringPass).toBe(false);
+    expect(tripleRes.report.pass).toBe(true);
+  });
 });
