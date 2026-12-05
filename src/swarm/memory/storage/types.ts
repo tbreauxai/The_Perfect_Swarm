@@ -238,7 +238,7 @@ export function matchesScopedMemoryFilter(
         }
 
         if (reqEntities.length > 0 && reqEvents.length > 0) {
-            if (ptEntities.size > 0) {
+            if (ptEntities.size > 0 && !isReusableLesson) {
                 const entityHit = reqEntities.some((e) => ptEntities.has(e));
                 if (!entityHit) return false;
             } else if (ptEvents.size > 0 && !isReusableLesson) {
@@ -247,7 +247,7 @@ export function matchesScopedMemoryFilter(
             } else if (!isReusableLesson) {
                 return false;
             }
-        } else if (reqEntities.length > 0) {
+        } else if (reqEntities.length > 0 && !isReusableLesson) {
             if (ptEntities.size === 0) return false;
             const entityHit = reqEntities.some((e) => ptEntities.has(e));
             if (!entityHit) return false;

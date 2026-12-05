@@ -7,6 +7,7 @@ import {
     computeBlendWeight,
     rankAndFilterCandidates
 } from './tags.ts';
+import { matchesScopedMemoryFilter } from './storage/types.ts';
 
 describe('Memory Tag Utilities', () => {
     it('normalizes domains with fallback to general', () => {
@@ -130,5 +131,51 @@ describe('Memory Tag Utilities', () => {
 
         expect(ranked[2].content).toBe('Stale Judgment');
         expect(ranked[2].recencyFactor).toBeCloseTo(0.25, 2);
+    });
+
+    it('keeps reusable graded lessons when reqEntities does not overlap historical entityIds, while dropping event-locked snapshots', () => {
+        const scope = {
+            appId: 'duelodds',
+            domain: 'odds',
+            entityIds: ['nba-bos', 'nba-nyk'],
+            eventIds: ['nba-20261205-bos-nyk']
+        };
+
+        expect(
+            matchesScopedMemoryFilter(
+                {
+                    appId: 'duelodds',
+                    domain: 'odds',
+                    memoryType: 'graded_lesson',
+                    entityIds: ['nhl-dal']
+                },
+                scope
+            )
+        ).toBe(true);
+
+        expect(
+            matchesScopedMemoryFilter(
+                {
+                    appId: 'duelodds',
+                    domain: 'odds',
+                    memoryType: 'reflexion_rule',
+                    entityIds: ['ncaab-duke']
+                },
+                scope
+            )
+        ).toBe(true);
+
+        expect(
+            matchesScopedMemoryFilter(
+                {
+                    appId: 'duelodds',
+                    domain: 'odds',
+                    memoryType: 'game_snapshot',
+                    isSnapshot: true,
+                    entityIds: ['nhl-dal']
+                },
+                scope
+            )
+        ).toBe(false);
     });
 });
