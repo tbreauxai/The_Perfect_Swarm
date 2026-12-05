@@ -3049,7 +3049,7 @@ export function auditCriticPremiseContradictions(
 
       if (!flaggedModelSignal && combinedSeatContext) {
         const seatClauses = combinedSeatContext
-          .split(/(?<=[.!?])\s+|\n+|;\s+/)
+          .split(/(?<=[.!?])\s+|\n+|;\s+|,\s+(?:and|but|while|whereas)\s+|\s+\b(?:and|while|whereas)\b\s+(?=(?:[Tt]he\s+)?(?:[Rr]\d+\b|[A-Z][A-Za-z0-9'.-]+))|,\s*(?=(?:[Tt]he\s+)?(?:[Rr]\d+\b|[A-Z][A-Za-z0-9'.-]+))/)
           .map(c => c.trim())
           .filter(Boolean);
         const clauseTargetsLegForSignal = (clause: string): boolean => {

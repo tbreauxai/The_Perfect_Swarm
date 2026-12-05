@@ -111,4 +111,35 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796481901892)', () => {
     assert.doesNotMatch(synced.report.analysis, /\.\.$/);
     assert.doesNotMatch(synced.report.summary, /play:\S/);
   });
+
+  it('5. (wf-1796490399296) Scopes model_signal_misread to pick-local clauses in multi-leg analysis', () => {
+    const slate = [
+      'event_id=mens-college-basketball-401921880 | sport=basketball_ncaab | model_signal=lean_away | USC Trojans @ Oregon Ducks | options: R53 USC Trojans ML (+110), R54 Oregon Ducks ML (-130)',
+      'event_id=nba-401909453 | sport=basketball_nba | model_signal=lean_home | Utah Jazz @ Portland Trail Blazers | options: R45 Portland Trail Blazers -4.5 (-110), R46 Utah Jazz +4.5 (-110)',
+    ].join('\n');
+    const evidence = [
+      'EVENT mens-college-basketball-401921880\nSteam: neutral (0 pts)',
+      'EVENT nba-401909453\nSteam: neutral (0 pts)',
+    ].join('\n');
+
+    // Should NOT flag R53 when lean_home is in the Portland clause
+    const cleanProposal = {
+      analysis: 'USC ML (R53) is priced fair and Portland -4.5 (R45) aligns with a lean_home model signal.',
+      picks: [
+        { row: 'R53', eventId: 'mens-college-basketball-401921880', side: 'USC Trojans', market: 'moneyline', reason: 'Priced fair on road dog.' },
+        { row: 'R45', eventId: 'nba-401909453', side: 'Portland Trail Blazers', market: 'spread', line: -4.5, reason: 'Aligns with lean_home model signal.' },
+      ],
+    };
+    const cleanAudit = auditClaimGrounding(cleanProposal, evidence, slate);
+    assert.ok(!cleanAudit.flags.includes('model_signal_misread'), `Unexpected model_signal_misread: ${JSON.stringify(cleanAudit.violations)}`);
+
+    // Should STILL flag R53 if R53's own reason claims lean_home
+    const badProposal = {
+      picks: [
+        { row: 'R53', eventId: 'mens-college-basketball-401921880', side: 'USC Trojans', market: 'moneyline', reason: 'Backed by lean_home model signal.' },
+      ],
+    };
+    const badAudit = auditClaimGrounding(badProposal, evidence, slate);
+    assert.ok(badAudit.flags.includes('model_signal_misread'), `Expected model_signal_misread on R53, got ${JSON.stringify(badAudit.flags)}`);
+  });
 });
