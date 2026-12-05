@@ -119,6 +119,24 @@ function isFailedToolSummary(summary: string): boolean {
     return /^(?:\[[^\]]+\]:?\s*)?Error(?:\s+fetching\b[^:\n]*)?:|^\[Not Fetched\]:|^\[TOOL_(?:ERROR|TIMEOUT):|\b(?:rpc_failed(?:_\d+)?|rpc_network_error|supabase_not_configured|invalid_game_id|unresolved_game_id|status=failed)\b/i.test(trimmed);
 }
 
+const REWRITEABLE_GROUNDING_PROSE_FLAGS = new Set([
+    'symmetric_injury_misread',
+    'taxed_late_steam_chase',
+    'neutral_steam_misread',
+]);
+
+export function shouldRetryGroundingProseOnAttempt(params: {
+    attempt: number;
+    maxRetries: number;
+    guardFlags: string[];
+    hasAllowedProposerRows: boolean;
+}): boolean {
+    if (params.attempt !== 1 || params.attempt >= params.maxRetries) return false;
+    if (!params.hasAllowedProposerRows) return false;
+    if (!Array.isArray(params.guardFlags) || params.guardFlags.length === 0) return false;
+    return params.guardFlags.every((f) => REWRITEABLE_GROUNDING_PROSE_FLAGS.has(f));
+}
+
 export class AnalysisLifecycle {
     private proposer: Agent;
     private critic: Agent;
@@ -1580,33 +1598,54 @@ export class AnalysisLifecycle {
                             }
                         );
                         if (guardRes.applied) {
-                            if (guardRes.droppedLegs.length > 0) {
-                                accumulatedVetoedLegs = mergeVetoedLegTargets(accumulatedVetoedLegs, guardRes.droppedLegs);
-                            }
-                            if (guardRes.outcome === 'failed_closed_pass') {
-                                if (groundingAudit.feedback && !accumulatedVetoTexts.includes(groundingAudit.feedback)) {
-                                    accumulatedVetoTexts.push(groundingAudit.feedback);
-                                }
-                                verification.pass = true;
+                            const hasAllowedProposerRows =
+                                !proposerRowLockAudit || proposerRowLockAudit.unvetoedRows.length > 0;
+                            const allowAttempt2ProseRetry =
+                                guardRes.outcome === 'failed_closed_pass' &&
+                                shouldRetryGroundingProseOnAttempt({
+                                    attempt,
+                                    maxRetries: this.maxRetries,
+                                    guardFlags,
+                                    hasAllowedProposerRows,
+                                });
+                            if (allowAttempt2ProseRetry) {
+                                const keptRowsLabel =
+                                    proposerRowLockAudit?.unvetoedRows?.filter(Boolean).join(', ') ||
+                                    initialGuardPicks.map((p: any) => p?.row || p?.id).filter(Boolean).join(', ') ||
+                                    'valid proposer rows';
+                                verification.pass = false;
                                 verification.feedback =
-                                    'Deterministic steam/price guard failed closed to pass (0 cleanly grounded legs).';
+                                    `Veto (GROUNDING PROSE RETRY - Attempt 1): ${groundingAudit.feedback || verification.feedback || guardFlags.join(', ')}. ` +
+                                    `Keep valid proposer rows (${keptRowsLabel}) and rewrite the rationale to remove the ungrounded health/steam claim; cite only verified form/rest/margin or model_signal pillars.`;
                             } else {
-                                syncCompilerProseWithFinalPicks(currentProposal, {
-                                    initialPicks: initialGuardPicks,
-                                    headers: allParsedHeaders,
-                                    slateText: boardSourceForAudit,
-                                    vetoedLegs: guardRes.droppedLegs
-                                });
-                                const recheck = auditClaimGrounding(currentProposal, combinedToolSummary, boardSourceForAudit, {
-                                    headers: allParsedHeaders,
-                                    vetoTexts: accumulatedVetoTexts,
-                                    vetoedLegs: accumulatedVetoedLegs,
-                                    vetoedClaims: accumulatedVetoedClaims,
-                                    ...(isOptimalVerificationMode ? { riskProfile: 'optimal', allowParlay: true } : {})
-                                });
-                                if (recheck.pass) {
+                                if (guardRes.droppedLegs.length > 0) {
+                                    accumulatedVetoedLegs = mergeVetoedLegTargets(accumulatedVetoedLegs, guardRes.droppedLegs);
+                                }
+                                if (guardRes.outcome === 'failed_closed_pass') {
+                                    if (groundingAudit.feedback && !accumulatedVetoTexts.includes(groundingAudit.feedback)) {
+                                        accumulatedVetoTexts.push(groundingAudit.feedback);
+                                    }
                                     verification.pass = true;
-                                    verification.feedback = `Deterministic steam/price guard applied (${guardRes.outcome}).`;
+                                    verification.feedback =
+                                        'Deterministic steam/price guard failed closed to pass (0 cleanly grounded legs).';
+                                } else {
+                                    syncCompilerProseWithFinalPicks(currentProposal, {
+                                        initialPicks: initialGuardPicks,
+                                        headers: allParsedHeaders,
+                                        slateText: boardSourceForAudit,
+                                        vetoedLegs: guardRes.droppedLegs
+                                    });
+                                    const recheck = auditClaimGrounding(currentProposal, combinedToolSummary, boardSourceForAudit, {
+                                        headers: allParsedHeaders,
+                                        vetoTexts: accumulatedVetoTexts,
+                                        vetoedLegs: accumulatedVetoedLegs,
+                                        vetoedClaims: accumulatedVetoedClaims,
+                                        ...(isOptimalVerificationMode ? { riskProfile: 'optimal', allowParlay: true } : {})
+                                    });
+                                    if (recheck.pass) {
+                                        verification.pass = true;
+                                        verification.feedback = `Deterministic steam/price guard applied (${guardRes.outcome}).`;
+                                    }
                                 }
                             }
                         }
