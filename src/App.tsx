@@ -83,10 +83,15 @@ const OptimizationRunner = createRetryableLazy(
   () => import('./components/optimization/OptimizationRunner').then(module => ({ default: module.OptimizationRunner })),
   'optimizer'
 );
+const SdkCapabilityExplorer = createRetryableLazy(
+  () => import('./components/sdk/SdkCapabilityExplorer').then(module => ({ default: module.SdkCapabilityExplorer })),
+  'SDK explorer'
+);
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<'trace' | 'optimization'>('trace');
+  const [activeTab, setActiveTab] = useState<'trace' | 'optimization' | 'sdk'>('trace');
   const [hasOpenedOptimization, setHasOpenedOptimization] = useState(false);
+  const [hasOpenedSdk, setHasOpenedSdk] = useState(false);
   const [task, setTask] = useState('');
   const [data, setData] = useState('');
 
@@ -362,6 +367,15 @@ export default function App() {
               >
                 Optimizer
               </button>
+              <button
+                className={`pb-2 ${activeTab === 'sdk' ? 'border-b-2 border-indigo-600 font-semibold text-neutral-900' : 'text-neutral-500 hover:text-neutral-700'}`}
+                onClick={() => {
+                  setHasOpenedSdk(true);
+                  setActiveTab('sdk');
+                }}
+              >
+                SDK &amp; Capabilities
+              </button>
             </div>
 
             <div className={activeTab === 'trace' ? 'block' : 'hidden'}>
@@ -450,6 +464,18 @@ export default function App() {
                   data={data}
                   settings={settings}
                   onApplyModelToSettings={applyModelToSettings}
+                />
+              </div>
+            )}
+
+            {(activeTab === 'sdk' || hasOpenedSdk) && (
+              <div className={activeTab === 'sdk' ? 'block bg-white p-6 rounded-2xl shadow-sm border border-neutral-200' : 'hidden'}>
+                <SdkCapabilityExplorer
+                  onLoadIntoSwarm={(nextTask, nextData) => {
+                    setTask(nextTask);
+                    setData(nextData);
+                    setActiveTab('trace');
+                  }}
                 />
               </div>
             )}

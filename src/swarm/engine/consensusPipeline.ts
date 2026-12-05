@@ -9,6 +9,11 @@
 import type { Agent } from '../agent.ts';
 import type { SwarmContext } from '../context.ts';
 import { parseGameHeaders, type GameHeader } from '../context/gameHeaders.ts';
+import { analystLedger } from '../feedback/analystLedger.ts';
+import { matchTeamByLabel } from '../tools/injuryAttribution.ts';
+import { extractRowOptions, extractRowPriceTiers, type RowPriceTier } from '../tools/marketRowBinding.ts';
+import { evaluateQualitativePillars, type UnifiedGameDossierEntry } from './unifiedDossier.ts';
+import type { CallerScorecardRuleset } from './callerScorecards.ts';
 import {
     computeCalibratedEnsemble,
     countVerifiedCitations,
@@ -50,6 +55,36 @@ export interface AnalystConsensusDigest {
     sampleStdDev?: number;
     isContested?: boolean;
     seatConflicts?: SeatConflictEntry[];
+    pillarCandidates?: PillarConsensusCandidate[];
+}
+
+export interface PillarConsensusSeatVote {
+    seatRole: string;
+    weight: number;
+    ledgerAccuracy?: number;
+    ledgerSampleSize?: number;
+    rowId?: string;
+}
+
+export interface PillarConsensusCandidate {
+    eventId: string;
+    rowId?: string;
+    matchup?: string;
+    selection: string;
+    proposingSeats: PillarConsensusSeatVote[];
+    seatVoteCount: number;
+    weightedConsensusScore: number;
+    pillars: {
+        fundamentals: 'aligned' | 'neutral' | 'against';
+        healthBalance: 'aligned' | 'uncertain' | 'against' | 'unavailable';
+        marketSteam: 'toward' | 'neutral' | 'against';
+        priceTier: RowPriceTier | 'unknown';
+    };
+    alignedPillarCount: number;
+    callerTag: 'VERIFIED_ANCHOR' | 'BLOCKED_TRAP' | 'COLD_SPOT' | 'NONE';
+    hasDirectionalConflict: boolean;
+    recommendedAction: 'prioritize' | 'caution' | 'block';
+    rationale: string;
 }
 
 const STOP_WORDS = new Set([
@@ -324,6 +359,332 @@ export function renderSeatConflictPromptBlock(conflicts: SeatConflictEntry[]): s
     return lines.join('\n');
 }
 
+function resolvePickSideRole(
+    pickText: string,
+    hdr?: GameHeader
+): 'home' | 'away' | 'over' | 'under' | null {
+    if (!pickText) return null;
+    if (/\bover\b/i.test(pickText) && !/\bML\b/i.test(pickText) && !/\bovertime\b/i.test(pickText)) {
+        return 'over';
+    }
+    if (/\bunder\b/i.test(pickText) && !/\bML\b/i.test(pickText)) {
+        return 'under';
+    }
+    if (hdr) {
+        const matchesHome = teamNameMatchesPickText(hdr.home, pickText);
+        const matchesAway = teamNameMatchesPickText(hdr.away, pickText);
+        if (matchesHome && !matchesAway) return 'home';
+        if (matchesAway && !matchesHome) return 'away';
+    }
+    if (/\baway\b/i.test(pickText) && !/\bhome\b/i.test(pickText)) return 'away';
+    if (/\bhome\b/i.test(pickText) && !/\baway\b/i.test(pickText)) return 'home';
+    return null;
+}
+
+function getSeatLedgerWeight(appId: string, seatRole: string): { weight: number; accuracy?: number; sampleSize: number } {
+    const rec =
+        analystLedger.getRecord(appId, seatRole) ||
+        analystLedger.getRecord('perfect-swarm', seatRole);
+    if (!rec) {
+        return { weight: 0.55, sampleSize: 0 };
+    }
+    const n = rec.wins + rec.losses + rec.pushes;
+    if (n === 0) {
+        return { weight: 0.55, sampleSize: 0 };
+    }
+    const rawAcc = (rec.wins + 0.5 * rec.pushes) / n;
+    // Bayesian smoothing toward 0.55 prior with pseudo-count 3
+    const smoothed = (rec.wins + 0.5 * rec.pushes + 3 * 0.55) / (n + 3);
+    return {
+        weight: Math.min(0.9, Math.max(0.35, Number(smoothed.toFixed(3)))),
+        accuracy: Number(rawAcc.toFixed(3)),
+        sampleSize: n
+    };
+}
+
+/**
+ * Scores every proposed pick candidate across multi-pillar evidence alignment (fundamentals,
+ * health balance, directional market steam, price tier), historical Analyst Ledger reliability,
+ * caller scorecard anchors/traps, and cross-seat conflict penalties.
+ */
+export function computePillarWeightedConsensus(params: {
+    allAnalystReports: any[][];
+    analysts: Agent[];
+    headers?: GameHeader[];
+    slateText?: string;
+    dossierEntries?: UnifiedGameDossierEntry[];
+    callerRuleset?: CallerScorecardRuleset;
+    seatConflicts?: SeatConflictEntry[];
+    appId?: string;
+}): PillarConsensusCandidate[] {
+    const {
+        allAnalystReports,
+        analysts,
+        headers = [],
+        slateText = '',
+        dossierEntries = [],
+        callerRuleset,
+        seatConflicts = [],
+        appId = 'perfect-swarm'
+    } = params;
+
+    const activeCount = Math.min(allAnalystReports.length, analysts.length);
+    if (activeCount === 0) return [];
+
+    const headerById = new Map<string, GameHeader>();
+    for (const h of headers) {
+        if (h?.eventId) headerById.set(h.eventId, h);
+    }
+    const rowMap = extractRowOptions(slateText ? [slateText] : [], headers);
+    const priceTiers = extractRowPriceTiers(slateText || '');
+    const dossierByEvent = new Map<string, UnifiedGameDossierEntry>();
+    for (const d of dossierEntries) {
+        if (d?.eventId) dossierByEvent.set(d.eventId, d);
+    }
+    const conflictedEvents = new Set(seatConflicts.map((c) => c.eventId));
+
+    let totalProposerSeats = 0;
+    const candidateBuckets = new Map<string, {
+        eventId: string;
+        rowId?: string;
+        selection: string;
+        sideRole: 'home' | 'away' | 'over' | 'under' | null;
+        seats: PillarConsensusSeatVote[];
+    }>();
+
+    for (let i = 0; i < activeCount; i++) {
+        const seatRole = String(analysts[i]?.role || `Analyst ${i + 1}`).trim();
+        const roleLower = seatRole.toLowerCase();
+        if (roleLower.includes('critic') || roleLower.includes('risk')) continue;
+        totalProposerSeats++;
+
+        const ledgerStats = getSeatLedgerWeight(appId, seatRole);
+        const reports = Array.isArray(allAnalystReports[i]) ? allAnalystReports[i] : [];
+        const seatPicks: any[] = [];
+        for (const r of reports) {
+            if (!r || typeof r !== 'object' || (r as any)._placeholder === true) continue;
+            const rLabel = String((r as any).seat || (r as any).role || '').toLowerCase();
+            if (rLabel.includes('critic') || rLabel.includes('risk')) continue;
+            if (Array.isArray((r as any).picks)) seatPicks.push(...(r as any).picks);
+            if ((r as any).scorecard?.pick) seatPicks.push((r as any).scorecard.pick);
+            if (Array.isArray((r as any).scorecards)) {
+                for (const sc of (r as any).scorecards) {
+                    if (sc?.pick) seatPicks.push(sc.pick);
+                    if (Array.isArray(sc?.picks)) seatPicks.push(...sc.picks);
+                }
+            }
+        }
+
+        for (const pk of seatPicks) {
+            if (!pk) continue;
+            const rawText = typeof pk === 'string'
+                ? pk
+                : [pk.row, pk.rowId, pk.row_id, pk.side, pk.pick, pk.selection, pk.team].filter(Boolean).join(' ');
+            const rowMatch = (typeof pk === 'object' ? String(pk.row || pk.rowId || pk.row_id || '') : '').match(/\b(R\d+)\b/i)
+                || rawText.match(/\b(R\d+)\b/i);
+            const rowId = rowMatch ? rowMatch[1].toUpperCase() : undefined;
+            const rowMeta = rowId ? rowMap.get(rowId) : undefined;
+            let eventId = (typeof pk === 'object'
+                ? String(pk.eventId || pk.event_id || pk.gameId || pk.game_id || '').trim()
+                : '') || rowMeta?.eventId || '';
+
+            const selectionText = (
+                typeof pk === 'object'
+                    ? String(pk.side || pk.pick || pk.selection || pk.team || rowMeta?.text || '').trim()
+                    : String(pk).trim()
+            ) || rowMeta?.text || rowId || '';
+            const combinedText = `${selectionText} ${rowMeta?.text || ''}`.trim();
+
+            if (!eventId) {
+                for (const h of headers) {
+                    if (
+                        (h.eventId && combinedText.toLowerCase().includes(h.eventId.toLowerCase())) ||
+                        teamNameMatchesPickText(h.home, combinedText) ||
+                        teamNameMatchesPickText(h.away, combinedText)
+                    ) {
+                        eventId = h.eventId;
+                        break;
+                    }
+                }
+            }
+            if (!eventId) continue;
+
+            const hdr = headerById.get(eventId);
+            const sideRole = resolvePickSideRole(combinedText, hdr);
+            const bucketKey = rowId ? `${eventId}::${rowId}` : `${eventId}::${selectionText.toLowerCase()}`;
+            let bucket = candidateBuckets.get(bucketKey);
+            if (!bucket) {
+                bucket = {
+                    eventId,
+                    ...(rowId ? { rowId } : {}),
+                    selection: selectionText,
+                    sideRole,
+                    seats: []
+                };
+                candidateBuckets.set(bucketKey, bucket);
+            }
+            if (!bucket.seats.some((s) => s.seatRole === seatRole)) {
+                bucket.seats.push({
+                    seatRole,
+                    weight: ledgerStats.weight,
+                    ...(ledgerStats.accuracy !== undefined ? { ledgerAccuracy: ledgerStats.accuracy } : {}),
+                    ledgerSampleSize: ledgerStats.sampleSize,
+                    ...(rowId ? { rowId } : {})
+                });
+            }
+        }
+    }
+
+    const candidates: PillarConsensusCandidate[] = [];
+    const proposerDenom = Math.max(1, totalProposerSeats);
+
+    for (const bucket of candidateBuckets.values()) {
+        const hdr = headerById.get(bucket.eventId);
+        const dossierEntry = dossierByEvent.get(bucket.eventId);
+        const evalInfo = dossierEntry ? evaluateQualitativePillars(dossierEntry) : null;
+        const priceTier: RowPriceTier | 'unknown' = (bucket.rowId ? priceTiers.get(bucket.rowId) : undefined)
+            ?? (bucket.rowId ? rowMap.get(bucket.rowId)?.priceTier : undefined)
+            ?? 'unknown';
+
+        let fundamentals: 'aligned' | 'neutral' | 'against' = 'neutral';
+        let healthBalance: 'aligned' | 'uncertain' | 'against' | 'unavailable' = dossierEntry ? 'unavailable' : 'unavailable';
+        let marketSteam: 'toward' | 'neutral' | 'against' = 'neutral';
+
+        if (evalInfo && dossierEntry) {
+            const side = bucket.sideRole;
+            if (evalInfo.formSide && (side === 'home' || side === 'away')) {
+                fundamentals = evalInfo.formSide === side ? 'aligned' : 'against';
+            }
+            if (evalInfo.isUncertainQuestionable) {
+                healthBalance = 'uncertain';
+            } else if (evalInfo.healthSide && (side === 'home' || side === 'away')) {
+                healthBalance = evalInfo.healthSide === side ? 'aligned' : 'against';
+            } else if (/Health\s*Balance:\s*unavailable/i.test(dossierEntry.injuries || '')) {
+                healthBalance = 'unavailable';
+            } else if (/Health\s*Balance:\s*symmetric/i.test(dossierEntry.injuries || '')) {
+                healthBalance = 'aligned';
+            }
+
+            if (side === 'home' || side === 'away') {
+                if (evalInfo.steamSide === side) marketSteam = 'toward';
+                else if (evalInfo.steamSide && evalInfo.steamSide !== side) marketSteam = 'against';
+            } else if (side === 'over' || side === 'under') {
+                if (evalInfo.totalSteamTag) {
+                    const towardOver = /\bover\b/i.test(evalInfo.totalSteamTag);
+                    const towardUnder = /\bunder\b/i.test(evalInfo.totalSteamTag);
+                    if ((side === 'over' && towardOver) || (side === 'under' && towardUnder)) marketSteam = 'toward';
+                    else if ((side === 'over' && towardUnder) || (side === 'under' && towardOver)) marketSteam = 'against';
+                }
+            }
+        }
+
+        const avgSeatWeight = bucket.seats.reduce((acc, s) => acc + s.weight, 0) / Math.max(1, bucket.seats.length);
+        const voteRatio = Math.min(1, bucket.seats.length / proposerDenom);
+        let score = 0.25 + (avgSeatWeight * 0.20) + (voteRatio * 0.20);
+
+        let alignedPillarCount = 0;
+        if (fundamentals === 'aligned') { score += 0.14; alignedPillarCount++; }
+        else if (fundamentals === 'against') score -= 0.12;
+
+        if (healthBalance === 'aligned') { score += 0.10; alignedPillarCount++; }
+        else if (healthBalance === 'uncertain') score -= 0.06;
+        else if (healthBalance === 'against') score -= 0.14;
+
+        if (marketSteam === 'toward') { score += 0.14; alignedPillarCount++; }
+        else if (marketSteam === 'against') score -= 0.14;
+
+        if (priceTier === 'value') score += 0.08;
+        else if (priceTier === 'fair') score += 0.04;
+        else if (priceTier === 'taxed') score -= 0.08;
+
+        const hasDirectionalConflict = conflictedEvents.has(bucket.eventId);
+        if (hasDirectionalConflict) score -= 0.22;
+
+        let callerTag: PillarConsensusCandidate['callerTag'] = 'NONE';
+        if (callerRuleset?.hasScorecards) {
+            const pickTeam = matchTeamByLabel(bucket.selection);
+            const isAnchor = callerRuleset.confluenceEntries.some(
+                (e) =>
+                    e.tier === 'VERIFIED_ANCHOR' &&
+                    ((e.rowId && bucket.rowId && e.rowId === bucket.rowId) ||
+                        (e.eventId && e.eventId === bucket.eventId && (!e.rowId || !bucket.rowId)))
+            );
+            const isTrap = callerRuleset.blockedTrapEntries.some(
+                (e) =>
+                    (e.rowId && bucket.rowId && e.rowId === bucket.rowId) ||
+                    (e.eventId === bucket.eventId &&
+                        (!e.rowId &&
+                            ((pickTeam && e.selection.toLowerCase().includes(pickTeam.name.toLowerCase())) ||
+                                e.selection.toLowerCase().includes(bucket.selection.toLowerCase()))))
+            );
+            const isCold = callerRuleset.coldSpotGuardrails.some(
+                (c) => c.sport && hdr?.sport && hdr.sport.toLowerCase().includes(c.sport.toLowerCase())
+            );
+
+            if (isTrap) {
+                callerTag = 'BLOCKED_TRAP';
+                score = Math.min(score, 0.10);
+            } else if (isAnchor) {
+                callerTag = 'VERIFIED_ANCHOR';
+                score += 0.12;
+            } else if (isCold) {
+                callerTag = 'COLD_SPOT';
+                score -= 0.08;
+            }
+        }
+
+        const boundedScore = Math.min(0.99, Math.max(0.05, Number(score.toFixed(3))));
+        const recommendedAction: PillarConsensusCandidate['recommendedAction'] =
+            callerTag === 'BLOCKED_TRAP' || boundedScore < 0.35 || (fundamentals === 'against' && marketSteam === 'against')
+                ? 'block'
+                : hasDirectionalConflict || callerTag === 'COLD_SPOT' || priceTier === 'taxed' || boundedScore < 0.62
+                  ? 'caution'
+                  : 'prioritize';
+
+        const rationaleBits = [
+            `${bucket.seats.length}/${proposerDenom} seat vote(s)`,
+            `${alignedPillarCount} aligned pillar(s)`,
+            `steam=${marketSteam}`,
+            `price=${priceTier}`,
+            ...(callerTag !== 'NONE' ? [`tag=${callerTag}`] : []),
+            ...(hasDirectionalConflict ? ['seat_conflict'] : [])
+        ];
+
+        candidates.push({
+            eventId: bucket.eventId,
+            ...(bucket.rowId ? { rowId: bucket.rowId } : {}),
+            ...(hdr ? { matchup: `${hdr.away} @ ${hdr.home}` } : {}),
+            selection: bucket.selection,
+            proposingSeats: bucket.seats,
+            seatVoteCount: bucket.seats.length,
+            weightedConsensusScore: boundedScore,
+            pillars: {
+                fundamentals,
+                healthBalance,
+                marketSteam,
+                priceTier
+            },
+            alignedPillarCount,
+            callerTag,
+            hasDirectionalConflict,
+            recommendedAction,
+            rationale: rationaleBits.join(', ')
+        });
+    }
+
+    const actionRank = { prioritize: 3, caution: 2, block: 1 } as const;
+    candidates.sort((a, b) => {
+        const ar = actionRank[a.recommendedAction] - actionRank[b.recommendedAction];
+        if (ar !== 0) return -ar;
+        if (b.weightedConsensusScore !== a.weightedConsensusScore) {
+            return b.weightedConsensusScore - a.weightedConsensusScore;
+        }
+        return b.alignedPillarCount - a.alignedPillarCount;
+    });
+
+    return candidates;
+}
+
 /**
  * Analyzes specialist reports across all analysts and computes consensus, majority agreements,
  * dissenting observations, evidence citation weights, and Brier-calibrated log-odds ensemble pooling.
@@ -332,7 +693,13 @@ export function extractAnalystConsensus(
     allAnalystReports: any[][],
     analysts: Agent[],
     task: string,
-    headers?: GameHeader[]
+    headers?: GameHeader[],
+    options?: {
+        slateText?: string;
+        dossierEntries?: UnifiedGameDossierEntry[];
+        callerRuleset?: CallerScorecardRuleset;
+        appId?: string;
+    }
 ): AnalystConsensusDigest {
     const activeAnalystCount = Math.min(allAnalystReports.length, analysts.length);
     if (activeAnalystCount === 0) {
@@ -630,6 +997,16 @@ export function extractAnalystConsensus(
 
     const resolvedHeaders = headers && headers.length > 0 ? headers : parseGameHeaders(task);
     const seatConflicts = detectOpposingSeatConflicts(allAnalystReports, analysts, resolvedHeaders);
+    const pillarCandidates = computePillarWeightedConsensus({
+        allAnalystReports,
+        analysts,
+        headers: resolvedHeaders,
+        slateText: options?.slateText || task,
+        dossierEntries: options?.dossierEntries,
+        callerRuleset: options?.callerRuleset,
+        seatConflicts,
+        appId: options?.appId
+    });
     if (seatConflicts.length > 0) {
         for (let i = unanimousFindings.length - 1; i >= 0; i--) {
             if (findingMentionsSeatConflict(unanimousFindings[i], seatConflicts)) {
@@ -659,6 +1036,7 @@ export function extractAnalystConsensus(
         `Majority Findings: ${majorityFindings.length}`,
         `Dissenting Observations: ${dissentingOpinions.length}`,
         `Verified Citations: ${calibratedEnsemble.totalVerifiedCitations}`,
+        ...(pillarCandidates.length > 0 ? [`Pillar-Weighted Candidates: ${pillarCandidates.length}`] : []),
         ...(seatConflicts.length > 0 ? [`Seat Conflicts: ${seatConflicts.length}`] : [])
     ];
 
@@ -678,7 +1056,8 @@ export function extractAnalystConsensus(
         sampleVariance,
         sampleStdDev,
         isContested,
-        ...(seatConflicts.length > 0 ? { seatConflicts } : {})
+        ...(seatConflicts.length > 0 ? { seatConflicts } : {}),
+        ...(pillarCandidates.length > 0 ? { pillarCandidates } : {})
     };
 }
 
@@ -747,7 +1126,17 @@ export function renderPromptConsensusBlock(digest: AnalystConsensusDigest): stri
         lines.push(renderSeatConflictPromptBlock(digest.seatConflicts));
     }
 
-    lines.push('Directives: Give highest synthesis weight to Unanimous and Majority findings corroborated by verified citations and Brier-calibrated seat weights. Never label a seat_conflict game as Majority Consensus; prefer unconflicted legs agreed upon or unopposed by the other proposer. Address Dissenting Observations if corroborated by data.');
+    if (Array.isArray(digest.pillarCandidates) && digest.pillarCandidates.length > 0) {
+        lines.push('• Multi-Pillar & Ledger Consensus Ranking:');
+        for (const pc of digest.pillarCandidates.slice(0, 6)) {
+            const rowLabel = pc.rowId ? `${pc.rowId} ` : '';
+            lines.push(
+                `  - [${pc.recommendedAction.toUpperCase()}] ${rowLabel}${pc.selection} (${pc.eventId}) | score=${Math.round(pc.weightedConsensusScore * 100)}% | ${pc.rationale}`
+            );
+        }
+    }
+
+    lines.push('Directives: Give highest synthesis weight to Unanimous and Majority findings corroborated by verified citations, multi-pillar confluence, and Brier-calibrated seat weights. Never label a seat_conflict game as Majority Consensus; prefer unconflicted legs agreed upon or unopposed by the other proposer. Address Dissenting Observations if corroborated by data.');
 
     return lines.join('\n');
 }

@@ -144,6 +144,9 @@ export interface QualitativePillarEvaluation {
   contraSteamTag?: string;
   winningSideHasBoardRow?: boolean;
   restTrapSide?: 'home' | 'away' | null;
+  formSide?: 'home' | 'away' | null;
+  healthSide?: 'home' | 'away' | null;
+  steamSide?: 'home' | 'away' | null;
 }
 
 function americanOddsToImpliedPct(odds: number): number | null {
@@ -578,6 +581,9 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
     outCountDiff,
     netMarginGap,
     weightedMarginRank,
+    formSide,
+    healthSide,
+    steamSide,
   };
 }
 

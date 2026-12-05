@@ -16,6 +16,7 @@ import type { RetrievalContextEnvelope, SnapshotRef, TrustedRetrievalScope } fro
 import type { SeedManifest, SeedManifestPricing, SeedManifestFlags } from "../server/slimPayload.ts";
 import type { GameContextStoreReadResult } from "../morning/gameContext.ts";
 import type { CompactRunDiagnostics } from "./runDiagnostics.ts";
+import type { CallerScorecardPayload } from "./callerScorecards.ts";
 export type { RetrievalContextEnvelope, SnapshotRef, TrustedRetrievalScope };
 export interface SwarmStagePayload {
     stage: 'routing' | 'cluster_aggregation' | 'partial_prediction' | 'manager_synthesis' | 'critic_verification' | 'completed' | 'scorecard' | 'critic_scorecard' | 'wave_progress' | 'hop1_plan' | 'hop1_exec' | 'curated_dossier' | 'analyst_start';
@@ -75,6 +76,7 @@ export interface SwarmWorkflowParams {
     triageMode?: 'two-hop' | 'legacy';
     domains?: string[];
     allowParlay?: boolean;
+    callerScorecards?: CallerScorecardPayload;
 }
 
 export interface SwarmWorkflowResult {

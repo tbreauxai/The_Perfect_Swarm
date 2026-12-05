@@ -12,10 +12,103 @@ export * from "./toolExecutionHelper.ts";
 import { executeFastPath } from "./fastPath.ts";
 import { checkSubComputationCache, resolveEarlyCacheHit } from "./cachingPipeline.ts";
 import { runDataProfilingPipeline } from "./profilingPipeline.ts";
-import { extractAnalystConsensus, renderPromptConsensusBlock, type AnalystConsensusDigest } from "./consensusPipeline.ts";
-export { extractAnalystConsensus, renderPromptConsensusBlock, type AnalystConsensusDigest };
+import {
+    extractAnalystConsensus,
+    renderPromptConsensusBlock,
+    computePillarWeightedConsensus,
+    type AnalystConsensusDigest,
+    type PillarConsensusCandidate,
+    type PillarConsensusSeatVote
+} from "./consensusPipeline.ts";
+export {
+    extractAnalystConsensus,
+    renderPromptConsensusBlock,
+    computePillarWeightedConsensus,
+    type AnalystConsensusDigest,
+    type PillarConsensusCandidate,
+    type PillarConsensusSeatVote
+};
+import {
+    parseCallerScorecardRuleset,
+    enforceCallerScorecardGuardrails,
+    formatCallerScorecardBlock,
+    type CallerScorecardPayload,
+    type CallerScorecardRuleset,
+    type CallerConfluenceEntry,
+    type CallerArchetypeEntry,
+    type CallerColdSpotEntry,
+    type ScorecardAuditResult,
+    type ScorecardAuditViolation
+} from "./callerScorecards.ts";
+export {
+    parseCallerScorecardRuleset,
+    enforceCallerScorecardGuardrails,
+    formatCallerScorecardBlock,
+    type CallerScorecardPayload,
+    type CallerScorecardRuleset,
+    type CallerConfluenceEntry,
+    type CallerArchetypeEntry,
+    type CallerColdSpotEntry,
+    type ScorecardAuditResult,
+    type ScorecardAuditViolation
+};
 import { runDeterministicMathGrounding, type QuantitativeGroundingReport } from "./mathGrounding.ts";
 export { runDeterministicMathGrounding, type QuantitativeGroundingReport };
+import {
+    normalizeUniversalPayload,
+    buildUniversalFactLedger,
+    formatUniversalFramePromptBlock,
+    type UniversalDataFormat,
+    type InferredColumnType,
+    type UniversalColumnSchema,
+    type UniversalDataRow,
+    type UniversalRollupSummary,
+    type UniversalFactLedger,
+    type UniversalDataFrame
+} from "./universalNormalizer.ts";
+export {
+    normalizeUniversalPayload,
+    buildUniversalFactLedger,
+    formatUniversalFramePromptBlock,
+    type UniversalDataFormat,
+    type InferredColumnType,
+    type UniversalColumnSchema,
+    type UniversalDataRow,
+    type UniversalRollupSummary,
+    type UniversalFactLedger,
+    type UniversalDataFrame
+};
+import {
+    inferDomainProfile,
+    synthesizeDomainPersonas,
+    formatPersonaDirectiveBlock,
+    type InferredDomainProfile,
+    type SynthesizedSeatPersona,
+    type SynthesizedPersonaPlan
+} from "./personaSynthesizer.ts";
+export {
+    inferDomainProfile,
+    synthesizeDomainPersonas,
+    formatPersonaDirectiveBlock,
+    type InferredDomainProfile,
+    type SynthesizedSeatPersona,
+    type SynthesizedPersonaPlan
+};
+import {
+    verifyUniversalFacts,
+    type UniversalGroundingAudit,
+    type VerifyUniversalFactsOptions
+} from "./universalFactVerifier.ts";
+export {
+    verifyUniversalFacts,
+    type UniversalGroundingAudit,
+    type VerifyUniversalFactsOptions
+};
+import {
+    getDistilledDomainGuardrails,
+    formatDistilledGuardrailsBlock,
+    type DistilledDomainGuardrail
+} from "../feedback/offlineReflection.ts";
 import { computeCalibratedEnsemble, countVerifiedCitations, type CalibratedEnsembleDigest } from "./predictionEnsemble.ts";
 export { computeCalibratedEnsemble, countVerifiedCitations, type CalibratedEnsembleDigest };
 import { bindCortexAndTools } from "./cortexBinding.ts";
@@ -385,10 +478,51 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
 
             const mathBlock = profilingResult.mathGroundingReport?.promptBlock;
             const calibrationBlock = profilingResult.extractedCalibrationBlock;
+
+            // Step 3b: Auto-Synthesize Domain Personas & Retrieve Distilled Domain Guardrails
+            const hasUniversalFrame = Boolean(
+                profilingResult.universalFrame &&
+                !profilingResult.universalFrame.isCompactSlate &&
+                profilingResult.universalFrame.rowCount > 0
+            );
+            const personaPlan = hasUniversalFrame
+                ? synthesizeDomainPersonas({
+                    task,
+                    universalFrame: profilingResult.universalFrame,
+                    explicitDomain: params.domain || settings?.domain,
+                    analysts
+                })
+                : undefined;
+            const distilledGuardrails: DistilledDomainGuardrail[] = hasUniversalFrame
+                ? await getDistilledDomainGuardrails({
+                    appId: targetAppId,
+                    domain: personaPlan?.domainProfile || params.domain || settings?.domain,
+                    cortex: memoryCortex
+                })
+                : [];
+            const distilledGuardrailsBlock = formatDistilledGuardrailsBlock(distilledGuardrails);
+            if (personaPlan) {
+                context.addEvent({
+                    agentRole: 'Domain Persona Synthesizer',
+                    action: 'Domain Persona & Guardrails Synthesized',
+                    modelName: 'Local/PersonaSynthesizer',
+                    prompt: `Synthesized '${personaPlan.domainProfile}' (${personaPlan.datasetLabel}, conf=${Math.round(personaPlan.confidence * 100)}%) across ${analysts.length} analyst seat(s) with ${distilledGuardrails.length} distilled guardrail(s)`,
+                    output: {
+                        domainProfile: personaPlan.domainProfile,
+                        datasetLabel: personaPlan.datasetLabel,
+                        confidence: personaPlan.confidence,
+                        signals: personaPlan.signals,
+                        distilledGuardrailsCount: distilledGuardrails.length
+                    },
+                    durationMs: 0
+                });
+            }
+
             const contextParts = [
                 rawHistoricalContext,
                 calibrationBlock && !rawHistoricalContext.includes('=== SWARM EMPIRICAL WIN CALIBRATION ===') ? calibrationBlock : '',
-                mathBlock || ''
+                mathBlock || '',
+                distilledGuardrailsBlock || ''
             ].filter(Boolean);
             const historicalContext = contextParts.join('\n\n');
 
@@ -514,7 +648,11 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 optimizationEnabled,
                 coordinationEnabled,
                 bypassCache,
-                unifiedDossier: unifiedSlateDossier
+                unifiedDossier: unifiedSlateDossier,
+                universalFrame: profilingResult.universalFrame,
+                universalFramePromptBlock: profilingResult.universalFramePromptBlock,
+                personaPlan,
+                distilledGuardrailsBlock
             });
 
             // PS1: only ZERO analyst outputs is fatal (surfaces as swarm_error / HTTP 500).
@@ -559,7 +697,22 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             } else {
                 // Step 4b: Cross-Analyst Consensus Synthesis
                 const consensusSlateHeaders = parseGameHeaders(profilingResult.rawInput || task, (params as any)?.eventIds);
-                workflowConsensus = extractAnalystConsensus(clusterResult.allAnalystReports, analysts, task, consensusSlateHeaders);
+                const callerRuleset = parseCallerScorecardRuleset({
+                    payload: params.callerScorecards,
+                    rawText: profilingResult.rawInput || task
+                });
+                workflowConsensus = extractAnalystConsensus(
+                    clusterResult.allAnalystReports,
+                    analysts,
+                    task,
+                    consensusSlateHeaders,
+                    {
+                        slateText: profilingResult.rawInput || task,
+                        dossierEntries: unifiedSlateDossier?.entries,
+                        callerRuleset,
+                        appId: targetAppId
+                    }
+                );
                 if (workflowConsensus?.agreementLevel) {
                     recordRunDebugAgreement((context as any)?.id, workflowConsensus.agreementLevel);
                 }
@@ -913,7 +1066,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     bypassCache,
                     verifierEvidence,
                     ...(allToolCallTrace.length > 0 ? { toolCallTrace: allToolCallTrace } : {}),
-                    ...(stage2VetoedLegs.length > 0 ? { vetoedLegs: stage2VetoedLegs } : {})
+                    ...(stage2VetoedLegs.length > 0 ? { vetoedLegs: stage2VetoedLegs } : {}),
+                    ...(profilingResult.universalFramePromptBlock ? { universalFramePromptBlock: profilingResult.universalFramePromptBlock } : {}),
+                    ...(personaPlan?.sharedDirectiveBlock ? { personaDirectiveBlock: personaPlan.sharedDirectiveBlock } : {}),
+                    ...(distilledGuardrailsBlock ? { distilledGuardrailsBlock } : {})
                 });
 
                 workflowOriginalPromptTokens += synthesisResult.workflowOriginalPromptTokens;
@@ -1038,7 +1194,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 ...(typeof stage2CriticApproved === 'boolean' ? { criticVerdictApproved: stage2CriticApproved } : {}),
                                 ...(verifierToolResults ? { toolResults: verifierToolResults } : {}),
                                 ...(allToolEvidenceItems.length > 0 ? { toolEvidenceItems: allToolEvidenceItems } : {}),
-                                ...(synthesisResult.appComputedCounts ? { appComputedCounts: synthesisResult.appComputedCounts } : {})
+                                ...(synthesisResult.appComputedCounts ? { appComputedCounts: synthesisResult.appComputedCounts } : {}),
+                                ...(params.callerScorecards ? { callerScorecards: params.callerScorecards } : {})
                             });
                             finalAnalysis = verificationResult.finalAnalysis;
                             workflowLifecycleResult = verificationResult.lifecycleResult;
@@ -1083,6 +1240,24 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                         : {})
                                 }
                             );
+                            if (callerRuleset.hasScorecards && finalAnalysis && Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
+                                const scGuardRes = enforceCallerScorecardGuardrails(finalAnalysis, callerRuleset, {
+                                    headers: consensusSlateHeaders,
+                                    slateText: profilingResult.rawInput || task,
+                                    seatScorecards: stageSeatScorecards,
+                                    vetoTexts: stage2CriticVetoes
+                                });
+                                if (scGuardRes.audit.applied) {
+                                    context.addEvent({
+                                        agentRole: 'Caller Scorecard Guardrail',
+                                        action: `Caller Scorecard Guardrail Enforced (${scGuardRes.audit.outcome})`,
+                                        modelName: 'DeterministicGuard',
+                                        prompt: scGuardRes.audit.summary,
+                                        output: scGuardRes.audit,
+                                        durationMs: 0
+                                    });
+                                }
+                            }
                         }
 
                         if (coveredEventIdsList.length > 0 && finalAnalysis && Array.isArray(finalAnalysis.picks)) {
@@ -1261,6 +1436,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     (settings as any)?.responseSchema === 'morning_judge' ||
                     'winProbHome' in finalAnalysis ||
                     'win_prob_home' in finalAnalysis;
+                if (!isMorningPayload && workflowConsensus?.pillarCandidates && workflowConsensus.pillarCandidates.length > 0) {
+                    finalAnalysis.consensusBreakdown = workflowConsensus.pillarCandidates;
+                }
                 const boardTextForReconcile = typeof data === 'string' && data.trim() ? data : task;
                 const headersForReconcile = parseGameHeaders(boardTextForReconcile, params.eventIds);
                 const isBettingReconcileWorkflow =
@@ -1343,6 +1521,26 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         rowMap: rowMapForReconcile,
                         headers: headersForReconcile
                     });
+                } else if (!isMorningPayload && !isBettingReconcileWorkflow && profilingResult.universalFrame && !profilingResult.universalFrame.isCompactSlate && profilingResult.universalFrame.rowCount > 0) {
+                    const toolOutputsForAudit = (context.events || [])
+                        .filter(ev => ev.action === 'Executed Tool')
+                        .map(ev => ev.output);
+                    const universalAudit = verifyUniversalFacts(finalAnalysis, {
+                        universalFrame: profilingResult.universalFrame,
+                        mathGroundingReport: profilingResult.mathGroundingReport,
+                        toolOutputs: toolOutputsForAudit,
+                        domainProfile: personaPlan?.domainProfile
+                    });
+                    if (universalAudit.applied) {
+                        context.addEvent({
+                            agentRole: 'Universal Fact Verifier',
+                            action: 'Universal Fact Ledger Audit',
+                            modelName: 'Local/FactVerifier',
+                            prompt: `Verified ${universalAudit.verifiedRowCitations.length} [ROW_#] citation(s), stripped ${universalAudit.invalidRowCitations.length} invalid ref(s), corroborated ${universalAudit.corroboratedNumericClaims.length}/${universalAudit.corroboratedNumericClaims.length + universalAudit.uncorroboratedNumericClaims.length} numeric claim(s) (ratio=${universalAudit.groundingRatio})`,
+                            output: universalAudit,
+                            durationMs: 0
+                        });
+                    }
                 }
             }
 

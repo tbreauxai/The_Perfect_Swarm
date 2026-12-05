@@ -7,6 +7,11 @@ export interface OfflineReflectionInput {
     workflowId?: string;
     originApp?: string;
     outcome: string;
+    domain?: string;
+    rubricScore?: number;
+    numericActual?: number;
+    numericPredicted?: number;
+    correctionText?: string;
     task?: string;
     reason?: string;
     predictionSummary?: string;
@@ -15,29 +20,144 @@ export interface OfflineReflectionInput {
     agent?: Agent | { run: (prompt: string, context?: any, config?: any) => Promise<any> };
 }
 
+export interface DistilledDomainGuardrail {
+    id: string;
+    appId: string;
+    domain: string;
+    rule: string;
+    triggerCondition: string;
+    verificationCheck: string;
+    severity: 'high' | 'medium';
+    createdAt: string;
+    rubricScore?: number;
+    numericErrorRatio?: number;
+}
+
 export interface OfflineReflectionResult {
     rule: string;
     reason: string;
     category: 'failure_reflection';
     lessonId: string;
     storedId?: string | null;
+    distilledGuardrail: DistilledDomainGuardrail;
+}
+
+const MAX_DISTILLED_GUARDRAILS = 200;
+const distilledGuardrailsStore: DistilledDomainGuardrail[] = [];
+
+export function recordDistilledGuardrail(guardrail: DistilledDomainGuardrail): void {
+    const duplicate = distilledGuardrailsStore.find(
+        g => g.appId === guardrail.appId && g.domain === guardrail.domain && g.rule === guardrail.rule
+    );
+    if (duplicate) return;
+    distilledGuardrailsStore.unshift(guardrail);
+    if (distilledGuardrailsStore.length > MAX_DISTILLED_GUARDRAILS) {
+        distilledGuardrailsStore.length = MAX_DISTILLED_GUARDRAILS;
+    }
+}
+
+export function clearDistilledGuardrails(): void {
+    distilledGuardrailsStore.length = 0;
+}
+
+export async function getDistilledDomainGuardrails(options: {
+    appId: string;
+    domain?: string;
+    cortex?: MemoryCortex;
+    limit?: number;
+}): Promise<DistilledDomainGuardrail[]> {
+    const limit = Math.max(1, Math.min(10, options.limit ?? 4));
+    const normApp = String(options.appId || 'swarm').trim().toLowerCase();
+    const normDomain = String(options.domain || 'general').trim().toLowerCase();
+
+    const matches = distilledGuardrailsStore.filter(g => {
+        const sameApp = g.appId.toLowerCase() === normApp || g.appId.toLowerCase() === 'global';
+        if (!sameApp) return false;
+        if (!options.domain || normDomain === 'general' || normDomain === 'general_tabular') return true;
+        return g.domain.toLowerCase() === normDomain || g.domain.toLowerCase() === 'general_tabular';
+    });
+
+    if (matches.length < limit && options.cortex && typeof (options.cortex as any).retrieveMemories === 'function') {
+        try {
+            const retrieved = await (options.cortex as any).retrieveMemories(
+                `failure_reflection guardrail ${normDomain}`,
+                {
+                    appId: options.appId,
+                    domain: options.domain,
+                    limit: limit * 2,
+                    includeShared: false
+                }
+            );
+            if (Array.isArray(retrieved)) {
+                for (const item of retrieved) {
+                    if (!item || typeof item !== 'object') continue;
+                    if (item.category !== 'failure_reflection' && item.memory_type !== 'graded_lesson') continue;
+                    const rule = String(item.rule || '').trim();
+                    if (!rule) continue;
+                    if (matches.some(m => m.rule === rule)) continue;
+                    matches.push({
+                        id: String(item.lessonId || item.id || crypto.randomUUID()),
+                        appId: String(item.app_id || item.originApp || options.appId),
+                        domain: String(item.domain || normDomain),
+                        rule,
+                        triggerCondition: String(item.triggerCondition || `domain=${normDomain}`),
+                        verificationCheck: String(item.verificationCheck || item.reason || 'Verify prior guardrail condition before finalizing output.'),
+                        severity: item.severity === 'high' ? 'high' : 'medium',
+                        createdAt: String(item.date || item.timestamp || new Date().toISOString())
+                    });
+                }
+            }
+        } catch {
+            // Non-blocking fallback to in-memory store
+        }
+    }
+
+    return matches.slice(0, limit);
+}
+
+export function formatDistilledGuardrailsBlock(guardrails: DistilledDomainGuardrail[]): string {
+    if (!Array.isArray(guardrails) || guardrails.length === 0) return '';
+    const lines = ['=== DISTILLED DOMAIN GUARDRAILS (LEARNED FROM PAST ERRORS) ==='];
+    for (const g of guardrails.slice(0, 4)) {
+        lines.push(`- [${g.domain} | ${g.severity.toUpperCase()}] ${g.rule}`);
+        if (g.verificationCheck) {
+            lines.push(`  Check: ${g.verificationCheck}`);
+        }
+    }
+    return lines.join('\n');
+}
+
+function computeNumericErrorRatio(actual?: number, predicted?: number): number | undefined {
+    if (typeof actual !== 'number' || typeof predicted !== 'number') return undefined;
+    if (!Number.isFinite(actual) || !Number.isFinite(predicted)) return undefined;
+    return Number((Math.abs(actual - predicted) / Math.max(Math.abs(actual), 1)).toFixed(4));
 }
 
 /**
  * Meta-Learning Failure Reflection (offline):
- * When an outcome is graded as 'loss' or negative, triggers an asynchronous,
- * non-blocking reflection job. Formulates a preventative rule and stores
- * the lesson into Memory Cortex via upsertGradedLesson.
+ * When an outcome is graded as 'loss', low rubric score, high numeric error, or receives correction text,
+ * triggers an asynchronous reflection job. Formulates a preventative rule + structured domain guardrail
+ * and stores the lesson into Memory Cortex via upsertGradedLesson.
  */
 export async function triggerOfflineFailureReflection(
     input: OfflineReflectionInput
 ): Promise<OfflineReflectionResult> {
     const task = input.task || input.workflowRecord?.task || 'Predictive analysis';
-    const reason = input.reason || input.workflowRecord?.reason || 'Prediction deviated from actual outcome';
+    const domain = (input.domain || input.workflowRecord?.domain || 'general_tabular').trim();
+    const numericErrorRatio = computeNumericErrorRatio(input.numericActual, input.numericPredicted);
+    const correctionNote = input.correctionText?.trim() ? ` Correction: ${input.correctionText.trim()}` : '';
+    const numericNote = numericErrorRatio !== undefined
+        ? ` Numeric Deviation: predicted=${input.numericPredicted}, actual=${input.numericActual} (error_ratio=${numericErrorRatio}).`
+        : '';
+    const rubricNote = typeof input.rubricScore === 'number' && Number.isFinite(input.rubricScore)
+        ? ` Rubric Score: ${input.rubricScore}.`
+        : '';
+
+    const reason = (input.reason || input.workflowRecord?.reason || 'Prediction deviated from actual outcome') + correctionNote + numericNote;
     const summary = input.predictionSummary || input.workflowRecord?.finalAnalysis?.summary || 'N/A';
 
     const reflectionPrompt = `You are an expert Swarm Meta-Learning Reflection Agent.
-A previous swarm analysis/prediction failed (Outcome: ${input.outcome}).
+A previous swarm analysis/prediction failed (Outcome: ${input.outcome}, Domain: ${domain}).${rubricNote}${numericNote}
 
 Context:
 Task: ${task}
@@ -52,10 +172,18 @@ Output strictly valid JSON matching this schema:
 {
   "rule": "Concise preventative rule (max 2 sentences)",
   "reason": "Detailed explanation of the missed anomaly or unstated assumption",
+  "triggerCondition": "When this guardrail applies (e.g. domain/pattern)",
+  "verificationCheck": "Concrete check Critic/Verifier must run",
   "category": "failure_reflection"
 }`;
 
-    let parsed: { rule?: string; reason?: string; category?: string } | null = null;
+    let parsed: {
+        rule?: string;
+        reason?: string;
+        triggerCondition?: string;
+        verificationCheck?: string;
+        category?: string;
+    } | null = null;
 
     // 1. Attempt LLM execution with provided agent or available provider
     let reflectionAgent = input.agent;
@@ -73,7 +201,7 @@ Output strictly valid JSON matching this schema:
         try {
             const raw = await reflectionAgent.run(reflectionPrompt, {} as any, {
                 responseMimeType: 'application/json',
-                maxTokens: 400
+                maxTokens: 450
             });
             parsed = parseJsonSafe(raw);
         } catch {
@@ -82,28 +210,69 @@ Output strictly valid JSON matching this schema:
     }
 
     // 2. Heuristic fallback if LLM was unavailable or output was invalid
+    const fallbackRuleBase = input.correctionText?.trim()
+        ? `Enforce caller correction for "${task.slice(0, 80)}": ${input.correctionText.trim().slice(0, 140)}.`
+        : `Preventative Rule: Re-verify unstated assumptions and anomalies for "${task.slice(0, 100)}" before concluding conviction under ${reason.slice(0, 100)}.`;
+
     const rule = (typeof parsed?.rule === 'string' && parsed.rule.trim().length > 0)
         ? parsed.rule.trim()
-        : `Preventative Rule: Re-verify unstated assumptions and anomalies for "${task.slice(0, 100)}" before concluding conviction under ${reason.slice(0, 100)}.`;
+        : fallbackRuleBase;
 
     const finalReason = (typeof parsed?.reason === 'string' && parsed.reason.trim().length > 0)
         ? parsed.reason.trim()
         : `Unstated assumption or missed anomaly observed in failed outcome: ${reason}`;
 
-    // 3. Store in Memory Cortex
+    const triggerCondition = (typeof parsed?.triggerCondition === 'string' && parsed.triggerCondition.trim().length > 0)
+        ? parsed.triggerCondition.trim()
+        : `domain=${domain}; task~${task.slice(0, 60)}`;
+
+    const verificationCheck = (typeof parsed?.verificationCheck === 'string' && parsed.verificationCheck.trim().length > 0)
+        ? parsed.verificationCheck.trim()
+        : `Cross-check [ROW_#] evidence and deterministic rollups against: ${rule.slice(0, 120)}`;
+
+    const severity: 'high' | 'medium' =
+        input.outcome === 'loss' ||
+        (typeof input.rubricScore === 'number' && input.rubricScore < 0.4) ||
+        (numericErrorRatio !== undefined && numericErrorRatio >= 0.25)
+            ? 'high'
+            : 'medium';
+
+    const nowIso = new Date().toISOString();
     const lessonId = `lesson:failure_reflection:${input.workflowId || Date.now()}:${crypto.randomUUID().slice(0, 8)}`;
+
+    const distilledGuardrail: DistilledDomainGuardrail = {
+        id: lessonId,
+        appId: input.originApp || 'swarm',
+        domain,
+        rule,
+        triggerCondition,
+        verificationCheck,
+        severity,
+        createdAt: nowIso,
+        ...(typeof input.rubricScore === 'number' ? { rubricScore: input.rubricScore } : {}),
+        ...(numericErrorRatio !== undefined ? { numericErrorRatio } : {})
+    };
+    recordDistilledGuardrail(distilledGuardrail);
+
+    // 3. Store in Memory Cortex
     const pointPayload = {
         id: lessonId,
         workflowId: input.workflowId,
         app_id: input.originApp || 'swarm',
         originApp: input.originApp || 'swarm',
+        domain,
         rule,
         reason: finalReason,
+        triggerCondition,
+        verificationCheck,
+        severity,
+        ...(typeof input.rubricScore === 'number' ? { rubricScore: input.rubricScore } : {}),
+        ...(numericErrorRatio !== undefined ? { numericErrorRatio } : {}),
         category: 'failure_reflection' as const,
         outcome: input.outcome,
         type: 'graded_lesson',
         memory_type: 'graded_lesson',
-        date: new Date().toISOString()
+        date: nowIso
     };
 
     let storedId: string | null = null;
@@ -116,6 +285,7 @@ Output strictly valid JSON matching this schema:
         reason: finalReason,
         category: 'failure_reflection',
         lessonId,
-        storedId
+        storedId,
+        distilledGuardrail
     };
 }

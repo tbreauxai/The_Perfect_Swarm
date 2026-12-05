@@ -90,6 +90,12 @@ import {
     scrubNoPicksToEvaluateText
 } from '../tools/criticAudit.ts';
 import { buildVerifierEvidence } from './verifierEvidence.ts';
+import { parseCallerScorecardRuleset, type CallerScorecardPayload } from './callerScorecards.ts';
+import type { UniversalDataFrame } from './universalNormalizer.ts';
+import {
+    formatPersonaDirectiveBlock,
+    type SynthesizedPersonaPlan
+} from './personaSynthesizer.ts';
 
 export interface AnalystExecutorConfig {
     task: string;
@@ -127,6 +133,16 @@ export interface AnalystExecutorConfig {
     eventIds?: string[];
     /** Triage mode ('two-hop' | 'legacy') */
     triageMode?: 'two-hop' | 'legacy';
+    /** Structured caller-supplied scorecards & domain guardrails */
+    callerScorecards?: CallerScorecardPayload;
+    /** Normalized tabular/JSON/log dataframe for non-slate universal datasets */
+    universalFrame?: UniversalDataFrame;
+    /** Pre-formatted UniversalDataFrame prompt block */
+    universalFramePromptBlock?: string;
+    /** Auto-synthesized domain specialist persona plan */
+    personaPlan?: SynthesizedPersonaPlan;
+    /** Distilled domain guardrails retrieved from prior failure reflections */
+    distilledGuardrailsBlock?: string;
     /** Callback invoked after each seat executes to capture per-seat input preview and token count */
     onSeatVisibility?: (seatTelemetry: {
         seat: string;
@@ -626,10 +642,17 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         const customSeatPrompt = !isCritic
             ? (settings?.systemPrompts?.[(analyst as any).id || analyst.role] || settings?.systemPrompts?.[analyst.role])
             : undefined;
-        let baseInstruction = activeVariant?.systemPrompts?.[(analyst as any).id || analyst.role]
-            || activeVariant?.systemPrompts?.[analyst.role]
+        const explicitVariantPrompt = activeVariant?.systemPrompts?.[(analyst as any).id || analyst.role]
+            || activeVariant?.systemPrompts?.[analyst.role];
+        let baseInstruction = explicitVariantPrompt
             || customSeatPrompt
             || defaultInstruction;
+        const hasExplicitSeatOverride = Boolean(explicitVariantPrompt || customSeatPrompt);
+        const seatPersona = config.personaPlan?.seatPersonas?.[(analyst as any).id || analyst.role]
+            || config.personaPlan?.seatPersonas?.[analyst.role];
+        if (!hasExplicitSeatOverride && seatPersona && config.universalFrame && !config.universalFrame.isCompactSlate && config.universalFrame.rowCount > 0) {
+            baseInstruction = `${baseInstruction}\n\n${formatPersonaDirectiveBlock(seatPersona, config.distilledGuardrailsBlock)}`;
+        }
         if (!isCritic && !/uncertain_questionable/i.test(baseInstruction)) {
             baseInstruction = `${baseInstruction}\n\n${UNCERTAIN_QUESTIONABLE_RULE}`;
         }
@@ -779,7 +802,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 ? ` Only ${distinctSlateGames} distinct game(s) exist on this slate; cap parlay legs at ${distinctSlateGames} (or 1 single leg if only 1 game qualifies).`
                 : ' If fewer than N distinct games exist on the slate, cap parlay legs at the number of distinct games (or a single if only 1 game qualifies).');
         const rawScorecardsSource = fullRawSource || '';
-        const hasCallerScorecards = extractCompactCallerScorecards(rawScorecardsSource).length > 0;
+        const parsedScorecardRuleset = parseCallerScorecardRuleset({
+            payload: config.callerScorecards,
+            rawText: rawScorecardsSource
+        });
+        const hasCallerScorecards = parsedScorecardRuleset.hasScorecards;
         const roleEmphasisLine = isBettingSeat
             ? ((isQuantSeatName(seat) || /quant/i.test(analyst.role)
                 ? '\n\nRole Emphasis (Quant Proposer): Lead with season/L5 form, splits, net margin, and asymmetric roster health; confirm with market steam.'
@@ -787,9 +814,17 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 + distinctGameHardRule
                 + (hasCallerScorecards ? `\n${CALLER_SCORECARD_DIRECTIVE}` : ''))
             : '';
+        const isUniversalDataset =
+            parsedHeaders.length === 0 &&
+            Boolean(config.universalFrame && !config.universalFrame.isCompactSlate && config.universalFrame.rowCount > 0);
+        const universalBodyText = isUniversalDataset && config.universalFramePromptBlock
+            ? trimAtCleanBoundary(config.universalFramePromptBlock, Math.max(800, headerBudget))
+            : renderedHeadersText;
         const slateSection = (hasAuditContext && parsedHeaders.length === 0)
             ? '\n\nNo picks were proposed. Confirm pass/no-picks by emitting only verdict JSON {"criticApproved":true,"wageringPass":true,"pass":true,"verdict":"No picks proposed","flags":[],"scorecards":[{"verdict":"approve","notes":"No picks proposed."}]}.'
-            : `\n\nGame Slate:\n${renderedHeadersText}`;
+            : isUniversalDataset
+                ? `\n\nDataset Context (Universal Normalized Frame):\n${universalBodyText}`
+                : `\n\nGame Slate:\n${renderedHeadersText}`;
         const analystPrompt = `${formatUserTaskSection(effectiveTaskText)}${contractPrompt}${roleEmphasisLine}${slateSection}${chunkLabel}`;
 
         let effectiveAnalystPrompt = analystPrompt;
@@ -908,7 +943,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 const reserveForDossier = hasUnifiedDossier || priorRunItems.length > 0 || Boolean(config.curatedDossier) ? 400 : 0;
                 const scorecardRoom = Math.min(scorecardCap, Math.max(0, remainingBudget() - reserveForDossier - 2));
                 if (scorecardRoom >= 80) {
-                    const compactScorecards = extractCompactCallerScorecards(rawScorecardsSource, scorecardRoom);
+                    const compactScorecards = parseCallerScorecardRuleset({
+                        payload: config.callerScorecards,
+                        rawText: rawScorecardsSource,
+                        maxChars: scorecardRoom
+                    }).compactBlock;
                     if (compactScorecards) {
                         seatPrompt += `\n\n${compactScorecards}`;
                     }

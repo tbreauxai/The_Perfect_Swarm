@@ -17,6 +17,12 @@ import { globalTaskDecomposer, type TaskDecompositionPlan } from '../coordinatio
 import { SwarmContext } from '../context.ts';
 import { Agent } from '../agent.ts';
 import { runDeterministicMathGrounding, type QuantitativeGroundingReport } from './mathGrounding.ts';
+import {
+    normalizeUniversalPayload,
+    formatUniversalFramePromptBlock,
+    type UniversalDataFrame
+} from './universalNormalizer.ts';
+import { setActiveTabularDataset } from '../tools/relationalQueryTool.ts';
 
 export interface ProfilingPipelineParams {
     task: string;
@@ -44,6 +50,8 @@ export interface ProfilingPipelineResult {
     datasetSketch?: DatasetSketch;
     adaptiveShardPlan?: AdaptiveShardPlan;
     mathGroundingReport?: QuantitativeGroundingReport;
+    universalFrame?: UniversalDataFrame;
+    universalFramePromptBlock?: string;
 }
 
 /**
@@ -160,11 +168,51 @@ export function runDataProfilingPipeline(params: ProfilingPipelineParams): Profi
         }
     }
 
+    // 2b. Universal Format Normalization & Fact Ledger Extraction (non-compact-slate datasets)
+    let universalFrame: UniversalDataFrame | undefined;
+    let universalFramePromptBlock: string | undefined;
+    if (!isCompactSlatePayload && rawInput && rawInput.trim().length > 0) {
+        const candidateFrame = normalizeUniversalPayload(rawInput, { skipCompactSlate: true });
+        const hasStructuredFrame =
+            candidateFrame.rowCount > 0 &&
+            (candidateFrame.format !== 'unstructured_text' || candidateFrame.rowCount >= 2);
+        if (hasStructuredFrame) {
+            universalFrame = candidateFrame;
+            setActiveTabularDataset(universalFrame.rows);
+            universalFramePromptBlock = formatUniversalFramePromptBlock(universalFrame);
+            context.addEvent({
+                agentRole: 'System Profiler',
+                action: 'Universal Format Normalization & Fact Ledger',
+                modelName: 'Local/UniversalNormalizer',
+                prompt: `Normalized ${universalFrame.rowCount} ROW_# record(s) × ${universalFrame.columnCount} column(s) from ${universalFrame.format} (${universalFrame.factLedger.corroboratedNumbers.length} corroborated numbers, ${universalFrame.factLedger.rollups.length} group-by rollup(s))`,
+                output: {
+                    format: universalFrame.format,
+                    rowCount: universalFrame.rowCount,
+                    columnCount: universalFrame.columnCount,
+                    primaryKeyColumn: universalFrame.primaryKeyColumn,
+                    anomalyRowIds: universalFrame.factLedger.anomalyRowIds,
+                    rollupCount: universalFrame.factLedger.rollups.length
+                },
+                durationMs: 0
+            });
+        }
+    }
+
     // 3. Pre-Execution Deterministic Math & Forecasting Grounding
     const enableMathGrounding = optSettings?.enableMathGrounding !== false;
     let mathGroundingReport: QuantitativeGroundingReport | undefined;
     if (enableMathGrounding && (rawInput || task)) {
         mathGroundingReport = runDeterministicMathGrounding(task, rawInput, datasetSketch);
+        if (universalFrame && universalFrame.factLedger.corroboratedNumbers.length > 0) {
+            const mergedNums = new Set<number>([
+                ...mathGroundingReport.corroboratedNumbers,
+                ...universalFrame.factLedger.corroboratedNumbers
+            ]);
+            mathGroundingReport = {
+                ...mathGroundingReport,
+                corroboratedNumbers: Array.from(mergedNums)
+            };
+        }
         if (mathGroundingReport.seriesAnchors.length > 0 || mathGroundingReport.oddsAnchors.length > 0) {
             context.addEvent({
                 agentRole: 'Quantitative Grounding Engine',
@@ -254,6 +302,8 @@ export function runDataProfilingPipeline(params: ProfilingPipelineParams): Profi
         warning,
         datasetSketch,
         adaptiveShardPlan,
-        mathGroundingReport
+        mathGroundingReport,
+        ...(universalFrame ? { universalFrame } : {}),
+        ...(universalFramePromptBlock ? { universalFramePromptBlock } : {})
     };
 }

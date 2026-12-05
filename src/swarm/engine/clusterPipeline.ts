@@ -48,6 +48,8 @@ import { globalProviderLimiter, PROVIDER_LIMITS } from '../providers/limiter.ts'
 import { isScorecardMode } from './scorecard.ts';
 import { evaluateEarlyExit } from './earlyExit.ts';
 import type { UnifiedSlateDossier } from './unifiedDossier.ts';
+import type { UniversalDataFrame } from './universalNormalizer.ts';
+import type { SynthesizedPersonaPlan } from './personaSynthesizer.ts';
 
 export interface ClusterPipelineParams {
     task: string;
@@ -69,6 +71,10 @@ export interface ClusterPipelineParams {
     coordinationEnabled: boolean;
     bypassCache: boolean;
     unifiedDossier?: UnifiedSlateDossier;
+    universalFrame?: UniversalDataFrame;
+    universalFramePromptBlock?: string;
+    personaPlan?: SynthesizedPersonaPlan;
+    distilledGuardrailsBlock?: string;
 }
 
 export interface ClusterPipelineResult {
@@ -321,6 +327,11 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             disableAdHocTools,
             eventIds: params.hop1Plan?.active_event_ids ?? params.eventIds,
             triageMode: (params as any).triageMode,
+            callerScorecards: params.callerScorecards,
+            universalFrame: p.universalFrame,
+            universalFramePromptBlock: p.universalFramePromptBlock,
+            personaPlan: p.personaPlan,
+            distilledGuardrailsBlock: p.distilledGuardrailsBlock,
             onSeatVisibility: (v) => {
                 seatVisibilityList.push(v);
             },

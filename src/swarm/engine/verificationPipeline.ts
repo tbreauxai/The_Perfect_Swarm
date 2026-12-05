@@ -50,6 +50,11 @@ import { syncCompilerProseWithFinalPicks } from '../tools/compilerProseSync.ts';
 import type { ToolEvidenceItem } from './seatToolLoop.ts';
 import type { ToolRegistry } from '../tools/registry.ts';
 import type { GameQueryCache } from '../cache/gameQueryCache.ts';
+import {
+    parseCallerScorecardRuleset,
+    enforceCallerScorecardGuardrails,
+    type CallerScorecardPayload
+} from './callerScorecards.ts';
 
 import type { Provider, ProviderCredential, SwarmEngineSettings } from '../types.ts';
 
@@ -296,6 +301,7 @@ export interface VerificationPipelineParams {
     activeEventIds?: string[];
     seatScorecards?: any[];
     specialistPicks?: any[];
+    callerScorecards?: CallerScorecardPayload;
 }
 
 export interface VerificationPipelineResult {
@@ -766,6 +772,37 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 }
             }
         }
+        const callerRuleset = parseCallerScorecardRuleset({
+            payload: p.callerScorecards,
+            rawText: boardSourceForSanitize
+        });
+        if (callerRuleset.hasScorecards && Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
+            const scGuardRes = enforceCallerScorecardGuardrails(finalAnalysis, callerRuleset, {
+                headers: parsedHeaders,
+                slateText: boardSourceForSanitize,
+                seatScorecards: p.seatScorecards,
+                vetoTexts: combinedVetoTexts
+            });
+            if (scGuardRes.audit.applied) {
+                if (scGuardRes.audit.droppedLegs.length > 0) {
+                    const mergedDrops = mergeVetoedLegTargets(combinedVetoedLegs, scGuardRes.audit.droppedLegs);
+                    combinedVetoedLegs.splice(0, combinedVetoedLegs.length, ...mergedDrops);
+                }
+                for (const v of scGuardRes.audit.violations) {
+                    if (v.message && !combinedVetoTexts.includes(v.message)) {
+                        combinedVetoTexts.push(v.message);
+                    }
+                }
+                context.addEvent({
+                    agentRole: 'Caller Scorecard Guardrail',
+                    action: `Caller Scorecard Guardrail Enforced (${scGuardRes.audit.outcome})`,
+                    modelName: 'DeterministicGuard',
+                    prompt: scGuardRes.audit.summary,
+                    output: scGuardRes.audit,
+                    durationMs: 0
+                });
+            }
+        }
         if (parsedHeaders.length > 0 || combinedVerifiedToolResults || combinedToolTrace.length > 0) {
             const availableTools = p.toolRegistry
                 ? ['get_matchup_fundamentals', 'get_injury_and_roster_delta', 'get_market_movement'].filter(t => p.toolRegistry!.has(t))
@@ -1206,6 +1243,17 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                         headers: parsedHeaders,
                         seatScorecards: p.seatScorecards
                     });
+                    const lateCallerRuleset = parseCallerScorecardRuleset({
+                        payload: p.callerScorecards,
+                        rawText: slateForHydrate
+                    });
+                    if (lateCallerRuleset.hasScorecards && Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
+                        enforceCallerScorecardGuardrails(finalAnalysis, lateCallerRuleset, {
+                            headers: parsedHeaders,
+                            slateText: slateForHydrate,
+                            seatScorecards: p.seatScorecards
+                        });
+                    }
                 }
             }
         }
