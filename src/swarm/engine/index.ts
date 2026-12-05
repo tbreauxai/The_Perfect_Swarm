@@ -12,8 +12,46 @@ export * from "./toolExecutionHelper.ts";
 import { executeFastPath } from "./fastPath.ts";
 import { checkSubComputationCache, resolveEarlyCacheHit } from "./cachingPipeline.ts";
 import { runDataProfilingPipeline } from "./profilingPipeline.ts";
-import { extractAnalystConsensus, renderPromptConsensusBlock, type AnalystConsensusDigest } from "./consensusPipeline.ts";
-export { extractAnalystConsensus, renderPromptConsensusBlock, type AnalystConsensusDigest };
+import {
+    extractAnalystConsensus,
+    renderPromptConsensusBlock,
+    computePillarWeightedConsensus,
+    type AnalystConsensusDigest,
+    type PillarConsensusCandidate,
+    type PillarConsensusSeatVote
+} from "./consensusPipeline.ts";
+export {
+    extractAnalystConsensus,
+    renderPromptConsensusBlock,
+    computePillarWeightedConsensus,
+    type AnalystConsensusDigest,
+    type PillarConsensusCandidate,
+    type PillarConsensusSeatVote
+};
+import {
+    parseCallerScorecardRuleset,
+    enforceCallerScorecardGuardrails,
+    formatCallerScorecardBlock,
+    type CallerScorecardPayload,
+    type CallerScorecardRuleset,
+    type CallerConfluenceEntry,
+    type CallerArchetypeEntry,
+    type CallerColdSpotEntry,
+    type ScorecardAuditResult,
+    type ScorecardAuditViolation
+} from "./callerScorecards.ts";
+export {
+    parseCallerScorecardRuleset,
+    enforceCallerScorecardGuardrails,
+    formatCallerScorecardBlock,
+    type CallerScorecardPayload,
+    type CallerScorecardRuleset,
+    type CallerConfluenceEntry,
+    type CallerArchetypeEntry,
+    type CallerColdSpotEntry,
+    type ScorecardAuditResult,
+    type ScorecardAuditViolation
+};
 import { runDeterministicMathGrounding, type QuantitativeGroundingReport } from "./mathGrounding.ts";
 export { runDeterministicMathGrounding, type QuantitativeGroundingReport };
 import { computeCalibratedEnsemble, countVerifiedCitations, type CalibratedEnsembleDigest } from "./predictionEnsemble.ts";
@@ -559,7 +597,22 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             } else {
                 // Step 4b: Cross-Analyst Consensus Synthesis
                 const consensusSlateHeaders = parseGameHeaders(profilingResult.rawInput || task, (params as any)?.eventIds);
-                workflowConsensus = extractAnalystConsensus(clusterResult.allAnalystReports, analysts, task, consensusSlateHeaders);
+                const callerRuleset = parseCallerScorecardRuleset({
+                    payload: params.callerScorecards,
+                    rawText: profilingResult.rawInput || task
+                });
+                workflowConsensus = extractAnalystConsensus(
+                    clusterResult.allAnalystReports,
+                    analysts,
+                    task,
+                    consensusSlateHeaders,
+                    {
+                        slateText: profilingResult.rawInput || task,
+                        dossierEntries: unifiedSlateDossier?.entries,
+                        callerRuleset,
+                        appId: targetAppId
+                    }
+                );
                 if (workflowConsensus?.agreementLevel) {
                     recordRunDebugAgreement((context as any)?.id, workflowConsensus.agreementLevel);
                 }
@@ -1038,7 +1091,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 ...(typeof stage2CriticApproved === 'boolean' ? { criticVerdictApproved: stage2CriticApproved } : {}),
                                 ...(verifierToolResults ? { toolResults: verifierToolResults } : {}),
                                 ...(allToolEvidenceItems.length > 0 ? { toolEvidenceItems: allToolEvidenceItems } : {}),
-                                ...(synthesisResult.appComputedCounts ? { appComputedCounts: synthesisResult.appComputedCounts } : {})
+                                ...(synthesisResult.appComputedCounts ? { appComputedCounts: synthesisResult.appComputedCounts } : {}),
+                                ...(params.callerScorecards ? { callerScorecards: params.callerScorecards } : {})
                             });
                             finalAnalysis = verificationResult.finalAnalysis;
                             workflowLifecycleResult = verificationResult.lifecycleResult;
@@ -1083,6 +1137,24 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                         : {})
                                 }
                             );
+                            if (callerRuleset.hasScorecards && finalAnalysis && Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
+                                const scGuardRes = enforceCallerScorecardGuardrails(finalAnalysis, callerRuleset, {
+                                    headers: consensusSlateHeaders,
+                                    slateText: profilingResult.rawInput || task,
+                                    seatScorecards: stageSeatScorecards,
+                                    vetoTexts: stage2CriticVetoes
+                                });
+                                if (scGuardRes.audit.applied) {
+                                    context.addEvent({
+                                        agentRole: 'Caller Scorecard Guardrail',
+                                        action: `Caller Scorecard Guardrail Enforced (${scGuardRes.audit.outcome})`,
+                                        modelName: 'DeterministicGuard',
+                                        prompt: scGuardRes.audit.summary,
+                                        output: scGuardRes.audit,
+                                        durationMs: 0
+                                    });
+                                }
+                            }
                         }
 
                         if (coveredEventIdsList.length > 0 && finalAnalysis && Array.isArray(finalAnalysis.picks)) {
@@ -1261,6 +1333,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     (settings as any)?.responseSchema === 'morning_judge' ||
                     'winProbHome' in finalAnalysis ||
                     'win_prob_home' in finalAnalysis;
+                if (!isMorningPayload && workflowConsensus?.pillarCandidates && workflowConsensus.pillarCandidates.length > 0) {
+                    finalAnalysis.consensusBreakdown = workflowConsensus.pillarCandidates;
+                }
                 const boardTextForReconcile = typeof data === 'string' && data.trim() ? data : task;
                 const headersForReconcile = parseGameHeaders(boardTextForReconcile, params.eventIds);
                 const isBettingReconcileWorkflow =

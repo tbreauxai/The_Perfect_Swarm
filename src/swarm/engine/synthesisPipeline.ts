@@ -51,6 +51,7 @@ import {
 } from '../tools/criticAudit.ts';
 import { syncCompilerProseWithFinalPicks } from '../tools/compilerProseSync.ts';
 import { buildScopedUnifiedDossier } from './unifiedDossier.ts';
+import { parseCallerScorecardRuleset } from './callerScorecards.ts';
 
 export const MANAGER_MAX_PROMPT_CHARS = 32000;
 
@@ -677,7 +678,11 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         let toolEvidenceSection = cappedToolEvidence ? `Tool evidence:\n${cappedToolEvidence}\n\n` : '';
         evidenceChars = cappedToolEvidence.length;
 
-        const callerScorecards = extractCompactCallerScorecards(rawInputForConflict, 1400);
+        const callerScorecards = parseCallerScorecardRuleset({
+            payload: (params as any)?.callerScorecards,
+            rawText: rawInputForConflict,
+            maxChars: 1400
+        }).compactBlock || extractCompactCallerScorecards(rawInputForConflict, 1400);
         const scorecardsSection = callerScorecards ? `${callerScorecards}\n\n` : '';
         const countsBlock = toolStatusLine ? `${appComputedCountsLine}\n${toolStatusLine}` : appComputedCountsLine;
         const buildBettingPrompt = (bText: string, dText: string, eText: string, reportsText: string = cappedCompiledReports, cSection: string = contractSection) =>

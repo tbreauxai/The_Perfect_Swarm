@@ -7,6 +7,7 @@ import { globalTelemetryCollector } from '../../telemetry.ts';
 import { analystLedger } from '../../feedback.ts';
 import { globalSpecialistProfiler } from '../../loadBalancer.ts';
 import { buildCortexDiagnostics } from '../cortexDiagnostics.ts';
+import { buildSwarmCapabilitiesManifest, buildSwarmOpenApiSpec } from '../capabilities.ts';
 import { ensureCatalogProbeFresh, fetchProviderModels } from '../modelsProvider.ts';
 import { discoverLiveModels, LiveModelsError, redactSecretValues } from '../liveModels.ts';
 import type { ServerRouteContext } from './types.ts';
@@ -59,6 +60,25 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
 
     app.get('/api/swarm/config', (c) => {
         return c.json({ defaultModels: DEFAULT_PROVIDER_MODELS });
+    });
+
+    app.get('/api/swarm/capabilities', (c) => {
+        const env = resolveEnvironment(c);
+        return c.json(buildSwarmCapabilitiesManifest({ env }));
+    });
+
+    app.get('/api/swarm/openapi.json', (c) => {
+        const env = resolveEnvironment(c);
+        let serverUrl = 'http://127.0.0.1:3000';
+        try {
+            const parsed = new URL(c.req.url);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                serverUrl = parsed.origin;
+            }
+        } catch {
+            // fallback to default serverUrl
+        }
+        return c.json(buildSwarmOpenApiSpec({ env, serverUrl }));
     });
 
     app.get('/api/swarm/metrics', (c) => {

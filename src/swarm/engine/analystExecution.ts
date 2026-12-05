@@ -90,6 +90,7 @@ import {
     scrubNoPicksToEvaluateText
 } from '../tools/criticAudit.ts';
 import { buildVerifierEvidence } from './verifierEvidence.ts';
+import { parseCallerScorecardRuleset, type CallerScorecardPayload } from './callerScorecards.ts';
 
 export interface AnalystExecutorConfig {
     task: string;
@@ -127,6 +128,8 @@ export interface AnalystExecutorConfig {
     eventIds?: string[];
     /** Triage mode ('two-hop' | 'legacy') */
     triageMode?: 'two-hop' | 'legacy';
+    /** Structured caller-supplied scorecards & domain guardrails */
+    callerScorecards?: CallerScorecardPayload;
     /** Callback invoked after each seat executes to capture per-seat input preview and token count */
     onSeatVisibility?: (seatTelemetry: {
         seat: string;
@@ -779,7 +782,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 ? ` Only ${distinctSlateGames} distinct game(s) exist on this slate; cap parlay legs at ${distinctSlateGames} (or 1 single leg if only 1 game qualifies).`
                 : ' If fewer than N distinct games exist on the slate, cap parlay legs at the number of distinct games (or a single if only 1 game qualifies).');
         const rawScorecardsSource = fullRawSource || '';
-        const hasCallerScorecards = extractCompactCallerScorecards(rawScorecardsSource).length > 0;
+        const parsedScorecardRuleset = parseCallerScorecardRuleset({
+            payload: config.callerScorecards,
+            rawText: rawScorecardsSource
+        });
+        const hasCallerScorecards = parsedScorecardRuleset.hasScorecards;
         const roleEmphasisLine = isBettingSeat
             ? ((isQuantSeatName(seat) || /quant/i.test(analyst.role)
                 ? '\n\nRole Emphasis (Quant Proposer): Lead with season/L5 form, splits, net margin, and asymmetric roster health; confirm with market steam.'
@@ -908,7 +915,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 const reserveForDossier = hasUnifiedDossier || priorRunItems.length > 0 || Boolean(config.curatedDossier) ? 400 : 0;
                 const scorecardRoom = Math.min(scorecardCap, Math.max(0, remainingBudget() - reserveForDossier - 2));
                 if (scorecardRoom >= 80) {
-                    const compactScorecards = extractCompactCallerScorecards(rawScorecardsSource, scorecardRoom);
+                    const compactScorecards = parseCallerScorecardRuleset({
+                        payload: config.callerScorecards,
+                        rawText: rawScorecardsSource,
+                        maxChars: scorecardRoom
+                    }).compactBlock;
                     if (compactScorecards) {
                         seatPrompt += `\n\n${compactScorecards}`;
                     }

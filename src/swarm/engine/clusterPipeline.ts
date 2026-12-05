@@ -321,6 +321,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             disableAdHocTools,
             eventIds: params.hop1Plan?.active_event_ids ?? params.eventIds,
             triageMode: (params as any).triageMode,
+            callerScorecards: params.callerScorecards,
             onSeatVisibility: (v) => {
                 seatVisibilityList.push(v);
             },

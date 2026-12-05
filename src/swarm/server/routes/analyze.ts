@@ -402,6 +402,9 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     }
                 }
 
+                if (body.callerScorecards !== undefined && (typeof body.callerScorecards !== 'object' || body.callerScorecards === null || Array.isArray(body.callerScorecards))) {
+                    return c.json({ error: 'Invalid callerScorecards: must be a structured object', reason: 'invalid_caller_scorecards' }, 400);
+                }
                 if (body.metadata) {
                     console.log('[SwarmServer Stream Metadata]:', body.metadata);
                 }
@@ -447,6 +450,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     retrievalContext: scopeCheck.retrievalContext,
                     snapshotRefs: scopeCheck.snapshotRefs,
                     retrievalScope: scopeCheck.scope,
+                    ...(body.callerScorecards ? { callerScorecards: body.callerScorecards } : {}),
                     ...(preloadedGameContext ? { preloadedGameContext } : {}),
                     ...(isSeedManifest
                         ? {
@@ -688,6 +692,10 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 }
             }
 
+            if (body.callerScorecards !== undefined && (typeof body.callerScorecards !== 'object' || body.callerScorecards === null || Array.isArray(body.callerScorecards))) {
+                return c.json({ error: 'Invalid callerScorecards: must be a structured object', reason: 'invalid_caller_scorecards' }, 400);
+            }
+
             if (body.metadata) {
                 console.log('[SwarmServer Analyze Metadata]:', body.metadata);
             }
@@ -756,6 +764,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 retrievalContext: scopeCheck.retrievalContext,
                 snapshotRefs: scopeCheck.snapshotRefs,
                 retrievalScope: scopeCheck.scope,
+                ...(body.callerScorecards ? { callerScorecards: body.callerScorecards } : {}),
                 ...(preloadedGameContext ? { preloadedGameContext } : {}),
                 ...(isSeedManifest
                     ? {
