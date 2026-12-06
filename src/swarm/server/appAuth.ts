@@ -1,18 +1,55 @@
 /**
- * Per-app caller tokens. The token identifies who is calling.
- * It does not restrict which app namespace a caller may read.
+ * Per-app caller tokens. A token identifies who is calling and which app
+ * namespaces it may act on: its own, plus anything in its allow-list.
+ *
+ * Both existing formats keep working unchanged:
+ *   SWARM_APP_TOKENS="duelodds:secret-one,perfect-swarm:secret-two"
+ *   SWARM_APP_TOKENS='{"duelodds":"a:b","fantasy":"c"}'
+ *
+ * Cross-app access is opt-in. The compact form adds the allow-list as a final
+ * `|`-separated segment, which real tokens do not contain, so tokens with a
+ * colon keep their current meaning:
+ *   SWARM_APP_TOKENS="dashboard:secret:duelodds|perfect-swarm"
+ *   SWARM_APP_TOKENS="dashboard:secret:duelodds|"   # one extra namespace
+ *   SWARM_APP_TOKENS="admin:secret:*"               # every namespace
+ * The JSON form accepts an object value for the same thing and needs no
+ * trailing separator:
+ *   SWARM_APP_TOKENS='{"dashboard":{"token":"secret","allow":["duelodds"]}}'
  */
-export type AppCaller = { appId: string };
+export type AppCaller = { appId: string; allow: string[] };
 
-export function parseAppTokens(raw: string | undefined | null): Map<string, string> {
-    const tokens = new Map<string, string>();
+export type AppTokenEntry = { token: string; allow: string[] };
+
+const ALLOW_SEPARATOR = '|';
+
+function trimAllowList(value: unknown): string[] {
+    if (!Array.isArray(value)) return [];
+    const allow = value
+        .filter((id): id is string => typeof id === 'string')
+        .map((id) => id.trim())
+        .filter(Boolean);
+    return Array.from(new Set(allow));
+}
+
+export function parseAppTokens(raw: string | undefined | null): Map<string, AppTokenEntry> {
+    const tokens = new Map<string, AppTokenEntry>();
     if (!raw || !raw.trim()) return tokens;
     const trimmed = raw.trim();
     if (trimmed.startsWith('{')) {
         try {
             const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-            for (const [appId, token] of Object.entries(parsed)) {
-                if (typeof token === 'string' && token && appId) tokens.set(appId, token);
+            for (const [appId, value] of Object.entries(parsed)) {
+                if (!appId) continue;
+                if (typeof value === 'string' && value) {
+                    tokens.set(appId, { token: value, allow: [] });
+                    continue;
+                }
+                if (value && typeof value === 'object') {
+                    const entry = value as { token?: unknown; allow?: unknown };
+                    if (typeof entry.token === 'string' && entry.token) {
+                        tokens.set(appId, { token: entry.token, allow: trimAllowList(entry.allow) });
+                    }
+                }
             }
             return tokens;
         } catch {
@@ -25,8 +62,26 @@ export function parseAppTokens(raw: string | undefined | null): Map<string, stri
         const splitAt = piece.indexOf(':');
         if (splitAt <= 0) continue;
         const appId = piece.slice(0, splitAt).trim();
-        const token = piece.slice(splitAt + 1).trim();
-        if (appId && token) tokens.set(appId, token);
+        let rest = piece.slice(splitAt + 1).trim();
+        if (!appId || !rest) continue;
+        let allow: string[] = [];
+        const lastColon = rest.lastIndexOf(':');
+        if (lastColon >= 0) {
+            const tail = rest.slice(lastColon + 1).trim();
+            if (tail.includes(ALLOW_SEPARATOR) || tail === '*') {
+                allow = Array.from(
+                    new Set(
+                        tail
+                            .split(ALLOW_SEPARATOR)
+                            .map((id) => id.trim())
+                            .filter(Boolean)
+                    )
+                );
+                rest = rest.slice(0, lastColon).trim();
+            }
+        }
+        if (!rest) continue;
+        tokens.set(appId, { token: rest, allow });
     }
     return tokens;
 }
@@ -41,18 +96,55 @@ export function tokensEqual(a: string, b: string): boolean {
     return diff === 0;
 }
 
-export function resolveCaller(authorization: string | undefined, tokens: Map<string, string>): AppCaller | null {
+export function resolveCaller(authorization: string | undefined, tokens: Map<string, AppTokenEntry>): AppCaller | null {
     if (!authorization || tokens.size === 0) return null;
     const match = authorization.match(/^Bearer\s+(\S+)\s*$/i);
     if (!match) return null;
     const presented = match[1];
-    for (const [appId, expected] of tokens) {
-        if (tokensEqual(presented, expected)) return { appId };
+    for (const [appId, entry] of tokens) {
+        if (tokensEqual(presented, entry.token)) {
+            // A caller always owns its own namespace; the allow-list is additive.
+            return { appId, allow: Array.from(new Set([appId, ...entry.allow])) };
+        }
     }
     return null;
 }
 
-export function readAuthEnv(env: Record<string, any> | undefined): { tokens: Map<string, string>; required: boolean } {
+export function callerCanAccessApp(caller: AppCaller, targetAppId?: string | null): boolean {
+    if (!targetAppId) return true;
+    if (targetAppId === caller.appId) return true;
+    return caller.allow.includes('*') || caller.allow.includes(targetAppId);
+}
+
+/**
+ * Resolves the app namespace a request may act on.
+ *
+ * - No caller (auth disabled or open mode): the requested app is used as-is.
+ * - Caller asking for its own namespace or nothing: its own namespace.
+ * - Caller asking for another namespace: allowed only when the token's
+ *   allow-list covers it, otherwise `ok: false` and the route answers 403.
+ */
+export type AppScope =
+    | { ok: true; appId: string | undefined }
+    | { ok: false; appId: string };
+
+export function scopeAppId(c: any, requestedAppId?: unknown): AppScope {
+    const callerAppId = c?.get?.('callerAppId') as string | undefined;
+    const allow = (c?.get?.('callerAllow') as string[] | undefined) || [];
+    const requested =
+        typeof requestedAppId === 'string' && requestedAppId.trim() ? requestedAppId.trim() : undefined;
+
+    if (!callerAppId) return { ok: true, appId: requested };
+    if (!requested || requested === callerAppId) return { ok: true, appId: callerAppId };
+    if (allow.includes('*') || allow.includes(requested)) return { ok: true, appId: requested };
+    return { ok: false, appId: requested };
+}
+
+export function forbiddenAppResponse(c: any, appId: string) {
+    return c.json({ error: 'Forbidden app namespace', reason: 'forbidden_app', appId }, 403);
+}
+
+export function readAuthEnv(env: Record<string, any> | undefined): { tokens: Map<string, AppTokenEntry>; required: boolean } {
     const source = env || {};
     const tokens = parseAppTokens(source.SWARM_APP_TOKENS);
     const disabled = source.SWARM_AUTH_DISABLED === 'true' && source.NODE_ENV !== 'production';
@@ -75,7 +167,14 @@ export function createAppAuthMiddleware() {
         }
         const caller = resolveCaller(c.req.header('authorization') || c.req.header('Authorization'), tokens);
         if (!caller) return c.json({ error: 'Unauthorized' }, 401);
+        // `?appId=` selects a namespace, so it is checked here for every route: a
+        // token may only name its own app unless the token allow-lists another one.
+        const requestedAppId = typeof c.req.query === 'function' ? c.req.query('appId') : undefined;
+        if (!callerCanAccessApp(caller, requestedAppId)) {
+            return forbiddenAppResponse(c, requestedAppId as string);
+        }
         c.set('callerAppId', caller.appId);
+        c.set('callerAllow', caller.allow);
         await next();
     };
 }
