@@ -773,7 +773,7 @@ export class MemoryCortex {
         const candidates = await this.retrieve(task, {
             ...options,
             limit: Math.max(limit * 4, 12)
-        }).catch(() => []);
+        }).catch((): any[] => []);
 
         const fallbackCandidates: any[] = [];
         const effectiveContrastiveOpts: RetrievalOptions = {

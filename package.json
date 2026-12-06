@@ -193,6 +193,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "lint:strict": "tsc -p tsconfig.strict.json",
     "test:unit": "vitest run",
     "test:portable": "npx tsx test-portable-swarm.ts",
     "test:simulation": "npx tsx test-multi-app-simulation.ts",
