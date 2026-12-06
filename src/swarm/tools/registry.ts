@@ -1,5 +1,9 @@
 import type { SwarmTool, ToolExecutionResult, ToolCallRequest } from './types.ts';
 import { standardBuiltinTools } from './builtin.ts';
+import { isBlockedBuiltinTool } from './blockedBuiltin.ts';
+
+// Re-exported so existing importers of the registry keep working unchanged.
+export { BLOCKED_BUILTIN_TOOL_NAMES, isBlockedBuiltinTool } from './blockedBuiltin.ts';
 
 /**
  * Extracts all top-level JSON objects from a string by scanning for
@@ -24,16 +28,6 @@ function extractJsonObjects(text: string): string[] {
     return results;
 }
 
-export const BLOCKED_BUILTIN_TOOL_NAMES = new Set<string>([
-    'container.exec',
-    'shell',
-    'bash',
-    'python',
-    'python_exec',
-    'code_interpreter',
-    'exec'
-]);
-
 const SPORTS_TOOL_BASE_TO_V1: Record<string, string> = {
     get_matchup_fundamentals: 'get_matchup_fundamentals_v1',
     get_injury_and_roster_delta: 'get_injury_and_roster_delta_v1',
@@ -49,13 +43,6 @@ const SPORTS_TOOL_V1_TO_BASE: Record<string, string> = {
     get_market_movement_v1: 'get_market_movement',
     get_player_prop_splits_v1: 'get_player_prop_splits'
 };
-
-export function isBlockedBuiltinTool(name: unknown): boolean {
-    if (typeof name !== 'string') return false;
-    const norm = name.trim().toLowerCase();
-    if (!norm) return false;
-    return BLOCKED_BUILTIN_TOOL_NAMES.has(norm) || norm.startsWith('container.') || norm.startsWith('functions.container.');
-}
 
 export function getSportsToolAlias(name: string): string | undefined {
     const trimmed = name.trim();

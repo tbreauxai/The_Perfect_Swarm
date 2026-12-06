@@ -1,6 +1,6 @@
 import type { ProviderAdapter, ProviderCallOptions } from '../types.ts';
 import { globalTelemetryCollector, extractTokenUsage, estimateTokens } from '../telemetry.ts';
-import { isBlockedBuiltinTool } from '../tools/registry.ts';
+import { isBlockedBuiltinTool } from '../tools/blockedBuiltin.ts';
 
 export type { ProviderAdapter, ProviderCallOptions };
 
