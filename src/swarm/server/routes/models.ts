@@ -12,6 +12,7 @@ import { ensureCatalogProbeFresh, fetchProviderModels } from '../modelsProvider.
 import { discoverLiveModels, LiveModelsError, redactSecretValues } from '../liveModels.ts';
 import type { ServerRouteContext } from './types.ts';
 import { resolveEnvironment, handleServerError } from './helpers.ts';
+import { scopeAppId, forbiddenAppResponse } from '../appAuth.ts';
 
 export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
     const { defaultCortex } = ctx;
@@ -112,9 +113,12 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
             if (rawLessons.length === 0) {
                 return c.json({ error: 'Request body must include non-empty lessons[] array' }, 400);
             }
+            // Writes never cross namespaces: a body appId the caller may not use is
+            // ignored and the lesson lands in the caller's own namespace, as before.
+            const appScope = scopeAppId(c, body?.appId);
             const callerAppId = (c as any).get?.('callerAppId') as string | undefined;
-            const appId = callerAppId || (typeof body?.appId === 'string' ? body.appId.trim() : undefined);
-            const result = await cortex.ingestLessons(rawLessons, appId);
+            const targetAppId = appScope.ok ? appScope.appId : callerAppId;
+            const result = await cortex.ingestLessons(rawLessons, targetAppId);
             return c.json({ ok: true, ...result });
         } catch (err: any) {
             return handleServerError('Cortex Ingest', err, c);
@@ -126,12 +130,13 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
 
     app.get('/api/swarm/cortex/diagnostics', async (c) => {
         try {
-            const appId = c.req.query('appId');
+            const appScope = scopeAppId(c, c.req.query('appId'));
+            if (!appScope.ok) return forbiddenAppResponse(c, appScope.appId);
             const cortex = defaultCortex;
             if (!cortex) {
                 return c.json({ error: 'Cortex not initialized' }, 503);
             }
-            const diagnostics = await buildCortexDiagnostics(cortex, appId);
+            const diagnostics = await buildCortexDiagnostics(cortex, appScope.appId);
             return c.json(diagnostics);
         } catch (err: any) {
             return handleServerError('Cortex Diagnostics', err, c);
