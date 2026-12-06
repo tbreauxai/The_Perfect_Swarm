@@ -303,7 +303,7 @@ export function formatActionableError(rawError: unknown): string {
 
     const lines = errStr.split('\n');
     const cleaned = lines
-        .filter(l => !/^\s*at\s+/i.test(l))
+        .filter((l: string) => !/^\s*at\s+/i.test(l))
         .join('\n')
         .replace(/\/app\/[^\s:]+/g, '')
         .trim();
