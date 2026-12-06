@@ -42,11 +42,11 @@ export function resolveSupabaseRpcConfig(
 }
 
 export function isCanonicalOrHexId(id: string): boolean {
-  return /^[a-z]+(?:-[a-z]+)*-\d+$/i.test(id) || /^[a-f0-9]{32}$/i.test(id);
+  return /^[a-z]+(?:-[a-z]+)*-[0-9]+$/i.test(id) || /^[a-f0-9]{32}$/i.test(id);
 }
 
 export function isOptionCitationId(id: string): boolean {
-  return /^R\d+$/i.test(id);
+  return /^R[0-9]+$/i.test(id);
 }
 
 export function isRpcEmptyResult(d: unknown): boolean {
@@ -111,7 +111,7 @@ export async function callSupabaseRpc<T = any>(
       };
     }
 
-    const data = (await res.json().catch(() => null)) as T;
+    const data = (await res.json().catch((): null => null)) as T;
     const empty = isRpcEmptyResult(data);
     console.log(`[RPC] fn=${rpcName} status=${res.status} empty=${empty} ms=${ms}`);
     return { ok: true, data };
