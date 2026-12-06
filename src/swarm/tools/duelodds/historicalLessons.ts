@@ -7,6 +7,11 @@ import type { SwarmTool } from '../types.ts';
 import { QdrantClient } from '@qdrant/js-client-rest';
 import { resolveSupabaseRpcConfig } from './rpcClient.ts';
 
+/**
+ * Tool 6: get_historical_lessons
+ * Parameters: sport: string, market_type: string, tags?: string[]
+ * Queries Qdrant collection or Supabase lessons table filtered by sport, market_type, and rule_type = 'routing_rule'.
+ */
 export const getHistoricalLessonsTool: SwarmTool = {
   name: 'get_historical_lessons',
   description: 'Pulls routing rules and blind spots for a sport/market.',

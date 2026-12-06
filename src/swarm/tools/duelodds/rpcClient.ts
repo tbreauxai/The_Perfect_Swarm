@@ -103,7 +103,7 @@ export async function callSupabaseRpc<T = any>(
     const ms = Date.now() - startMs;
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      console.log(`[RPC] fn=$${rpcName} status=${res.status} empty=true ms=${ms}`);
+      console.log(`[RPC] fn=${rpcName} status=${res.status} empty=true ms=${ms}`);
       return {
         ok: false,
         error: `rpc_failed_${res.status}`,
