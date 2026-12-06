@@ -18,6 +18,7 @@ import {
 } from '../feedbackDedupe.ts';
 import type { ServerRouteContext } from './types.ts';
 import { handleServerError } from './helpers.ts';
+import { scopeAppId, forbiddenAppResponse } from '../appAuth.ts';
 
 const VALID_OUTCOMES = ['win', 'loss', 'push'] as const;
 
@@ -360,12 +361,16 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
         try {
             const body = await c.req.json().catch(() => ({}));
             const { appId, observations, iterations = 400, autoApply = true, minSamples = 2 } = body;
+            // Without an explicit namespace a caller calibrates only its own; a
+            // foreign one is rejected unless the token's allow-list covers it.
+            const appScope = scopeAppId(c, appId);
+            if (!appScope.ok) return forbiddenAppResponse(c, appScope.appId);
 
             let result;
             if (Array.isArray(observations) && observations.length > 0) {
                 result = globalFeedbackEngine.calibrateRewardWeights(observations, { iterations, autoApply });
             } else {
-                result = globalFeedbackEngine.calibrateFromKnowledgeRepository({ appId, minSamples, iterations, autoApply });
+                result = globalFeedbackEngine.calibrateFromKnowledgeRepository({ appId: appScope.appId, minSamples, iterations, autoApply });
                 if (!result) {
                     return c.json({
                         ok: false,
@@ -386,8 +391,9 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
     });
 
     app.get('/api/swarm/calibrate', (c) => {
-        const appId = c.req.query('appId');
-        const allOutcomes = globalFeedbackEngine.getKnowledgeRepository().queryOutcomes({ appId, limit: 1000 });
+        const appScope = scopeAppId(c, c.req.query('appId'));
+        if (!appScope.ok) return forbiddenAppResponse(c, appScope.appId);
+        const allOutcomes = globalFeedbackEngine.getKnowledgeRepository().queryOutcomes({ appId: appScope.appId, limit: 1000 });
         const gradedCount = allOutcomes.filter((o: any) => o.feedbackProcessed).length;
         return c.json({
             currentWeights: globalFeedbackEngine.getRewardWeights(),
