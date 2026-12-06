@@ -22,7 +22,7 @@ const VETO_PREFIX_STRIP_REGEX =
   /^(?:\[UNVERIFIED\]\s*)?(?:Veto(?:\s*\([^)]*\))?\s*[:\-—–]\s*)*(?:(?:Row\s+side\s+mismatch|row_side_mismatch|contra_steam_misread|neutral_steam_misread|taxed_late_steam_chase|all_taxed_parlay_blocked|sharp_contra_steam|symmetric_injury_misread|model_signal_misread|duplicate_leg|injury_misattribution)\s*[:\-—–]\s*)*/i;
 
 const COMPOUND_VETO_SPLIT_REGEX =
-  /\s+|\s+(?=Veto(?:\s*\([^)]*\))?\s*[:\-—–])/gi;
+  /\s+\|\s+|\s+(?=Veto(?:\s*\([^)]*\))?\s*[:\-—–])/gi;
 
 /**
  * Strips repeated deterministic prefixes (`Veto:`, `Veto (GROUNDING):`, `Veto (PREMISE):`,
