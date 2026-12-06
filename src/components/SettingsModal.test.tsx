@@ -1,7 +1,8 @@
 import React from 'react';
 import { describe, it, expect } from 'vitest';
 import { renderToString } from 'react-dom/server';
-import { SettingsModal, AppSettings } from './SettingsModal';
+import { SettingsModal } from './SettingsModal';
+import type { AppSettings } from './SettingsModal';
 
 describe('SettingsModal - Provider Key Input Removal & Server Status Badges', () => {
     const mockSettings: AppSettings = {

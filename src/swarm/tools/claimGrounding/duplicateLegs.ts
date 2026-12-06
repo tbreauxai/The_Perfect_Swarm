@@ -4,8 +4,10 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader, getEventIdForPick, parseGameHeaders } from '../../context/gameHeaders.ts';
-import { RowOptionEntry, extractRowOptions } from '../marketRowBinding.ts';
+import { getEventIdForPick, parseGameHeaders } from '../../context/gameHeaders.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
+import { extractRowOptions } from '../marketRowBinding.ts';
+import type { RowOptionEntry } from '../marketRowBinding.ts';
 
 import { buildTeamDescriptors, findTeamMentionsInText } from './teamDescriptors.ts';
 

@@ -4,7 +4,8 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader, parseGameHeaders } from '../../context/gameHeaders.ts';
+import { parseGameHeaders } from '../../context/gameHeaders.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
 
 export type ParsedModelSignal = 'lean_home' | 'lean_away' | 'neutral' | 'none';
 

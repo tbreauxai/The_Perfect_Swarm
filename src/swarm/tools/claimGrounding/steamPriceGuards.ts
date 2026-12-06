@@ -4,13 +4,15 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader, parseGameHeaders } from '../../context/gameHeaders.ts';
+import { parseGameHeaders } from '../../context/gameHeaders.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
 import { extractAuthoritativeInjuries } from '../injuryAttribution.ts';
-import { RowOptionEntry, RowPriceTier, extractRowOptions } from '../marketRowBinding.ts';
+import { extractRowOptions } from '../marketRowBinding.ts';
+import type { RowOptionEntry, RowPriceTier } from '../marketRowBinding.ts';
 
 import { auditClaimGrounding } from './claimGroundingAudit.ts';
 import { extractSuccessfulEvidenceText } from './evidenceNumeric.ts';
-import { GroundingAuditResult, VetoedLegTarget } from './groundingRules.ts';
+import type { GroundingAuditResult, VetoedLegTarget } from './groundingRules.ts';
 import { buildTeamDescriptors } from './teamDescriptors.ts';
 import { buildVetoTargetFromPick, stripVetoedLegsFromParlayText } from './vetoRewrites.ts';
 import { normalizePassIfAllLegsVetoed } from './vetoText.ts';

@@ -4,7 +4,8 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader, getEventIdForPick, parseGameHeaders } from '../../context/gameHeaders.ts';
+import { getEventIdForPick, parseGameHeaders } from '../../context/gameHeaders.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
 import { extractAuthoritativeInjuries } from '../injuryAttribution.ts';
 import { extractRowOptions } from '../marketRowBinding.ts';
 import { splitSentencesSafe } from '../../parser/responseGuards.ts';
@@ -12,7 +13,7 @@ import { splitSentencesSafe } from '../../parser/responseGuards.ts';
 import { buildCleanEvidenceForNumericCheck, extractSuccessfulEvidenceText } from './evidenceNumeric.ts';
 import { findUngroundedFormClaimInClause } from './formClaims.ts';
 import { extractGroundedRecordsWithSlate } from './groundedRecords.ts';
-import { VetoedLegTarget } from './groundingRules.ts';
+import type { VetoedLegTarget } from './groundingRules.ts';
 import { parseInjuryBalanceFromEvidence, parseSteamEntriesFromEvidence } from './injuryBalance.ts';
 import { GENERIC_PILLAR_FRAMEWORK_REGEX, HEALTH_ADVANTAGE_CLAIM_REGEX, HEALTH_BALANCED_ACK_REGEX, HEALTH_CLAIM_NEGATION_OR_DISCLAIMER_REGEX, inferPickedRoleAndTeam, rewriteFabricatedSteamShiftInText } from './steamParsing.ts';
 import { SPORTS_CONTEXT_REGEX, buildTeamDescriptors, collectSuccessfulInjuryCoverage, findHealthViolationInClause, findTeamMentionsInText } from './teamDescriptors.ts';

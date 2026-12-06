@@ -5,8 +5,10 @@
  */
 
 import { isNumericStatGrounded, isScorePairGrounded } from './evidenceNumeric.ts';
-import { GroundedRecordSet, findTargetTeamsForSpan, isRecordGrounded } from './groundedRecords.ts';
-import { TeamDescriptor, normalizeText } from './groundingRules.ts';
+import { findTargetTeamsForSpan, isRecordGrounded } from './groundedRecords.ts';
+import type { GroundedRecordSet } from './groundedRecords.ts';
+import { normalizeText } from './groundingRules.ts';
+import type { TeamDescriptor } from './groundingRules.ts';
 import { findTeamMentionsInText } from './teamDescriptors.ts';
 
 interface FormClaimDetail {

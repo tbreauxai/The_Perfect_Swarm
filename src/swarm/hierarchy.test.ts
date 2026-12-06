@@ -1,12 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import {
-    classifyAgentTier,
-    identifyPrimaryDomain,
-    HierarchicalSpecialistTree,
-    HierarchicalRouter,
-    SpecialistNode,
-    DOMAIN_TAXONOMY
-} from './hierarchy.ts';
+import { classifyAgentTier, identifyPrimaryDomain, HierarchicalSpecialistTree, HierarchicalRouter, DOMAIN_TAXONOMY } from './hierarchy.ts';
+import type { SpecialistNode } from './hierarchy.ts';
 
 describe('Hierarchical Agent Specialization & Dynamic Routing Suite', () => {
     describe('classifyAgentTier', () => {

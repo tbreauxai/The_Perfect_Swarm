@@ -4,10 +4,12 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader } from '../../context/gameHeaders.ts';
-import { RowOptionEntry, isProposerRowLockFeedback, stripAllowedProposerRowsDirective } from '../marketRowBinding.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
+import { isProposerRowLockFeedback, stripAllowedProposerRowsDirective } from '../marketRowBinding.ts';
+import type { RowOptionEntry } from '../marketRowBinding.ts';
 
-import { TeamDescriptor, VetoedLegTarget, escapeRegex, normalizeText } from './groundingRules.ts';
+import { escapeRegex, normalizeText } from './groundingRules.ts';
+import type { TeamDescriptor, VetoedLegTarget } from './groundingRules.ts';
 import { buildTeamDescriptors, findTeamMentionsInText } from './teamDescriptors.ts';
 import { targetMatchesTextSpan } from './vetoRewrites.ts';
 

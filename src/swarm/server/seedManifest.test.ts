@@ -17,13 +17,8 @@ vi.mock('../engine/index.ts', async (orig) => {
 });
 
 import { registerAnalyzeRoutes } from './routes/analyze.ts';
-import {
-  SEED_MANIFEST_VERSION,
-  isSeedManifestRequest,
-  validateSeedManifestRequest,
-  seedManifestStubData,
-  SeedManifest
-} from './slimPayload.ts';
+import { SEED_MANIFEST_VERSION, isSeedManifestRequest, validateSeedManifestRequest, seedManifestStubData } from './slimPayload.ts';
+import type { SeedManifest } from './slimPayload.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 
 function createValidSeedManifest(overrides: Partial<SeedManifest> = {}): SeedManifest {

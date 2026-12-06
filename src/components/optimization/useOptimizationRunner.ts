@@ -1,16 +1,8 @@
 import { useState, useEffect } from 'react';
 import type { OptimizationResult, OptimizationRunnerProps } from './types';
 import type { ModelErrorRecord } from './OptimizationErrorLog';
-import {
-    fetchAvailableModels,
-    checkProviderModelsHealth,
-    ModelOption,
-    globalModelHealthChecker,
-    getQuarantinedModels,
-    isModelQuarantined,
-    recordModel404,
-    clearModel404Strikes
-} from '../../services/providerService';
+import { fetchAvailableModels, checkProviderModelsHealth, globalModelHealthChecker, getQuarantinedModels, isModelQuarantined, recordModel404, clearModel404Strikes } from '../../services/providerService';
+import type { ModelOption } from '../../services/providerService';
 import { getApiKeyForProvider } from '../AgentConfigurator';
 import {
     getProviderBackoff,

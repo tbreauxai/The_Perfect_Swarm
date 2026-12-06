@@ -1,13 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import {
-    PriorityTaskQueue,
-    TokenBucketRateLimiter,
-    PredictiveLatencyModel,
-    WorkStealingPool,
-    AdaptiveTaskScheduler,
-    ScheduledTask,
-    SchedulerTelemetryEvent
-} from './scheduler.ts';
+import { PriorityTaskQueue, TokenBucketRateLimiter, PredictiveLatencyModel, WorkStealingPool, AdaptiveTaskScheduler } from './scheduler.ts';
+import type { ScheduledTask, SchedulerTelemetryEvent } from './scheduler.ts';
 
 describe('AdaptiveTaskScheduler Unit Test Suite', () => {
     describe('PriorityTaskQueue', () => {

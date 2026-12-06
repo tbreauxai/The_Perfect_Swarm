@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { ModelRouter, RouteConfig } from './router.ts';
+import { ModelRouter } from './router.ts';
+import type { RouteConfig } from './router.ts';
 
 describe('ModelRouter', () => {
     describe('evaluateFastPath', () => {

@@ -1,9 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import {
-    fetchAvailableModels,
-    checkProviderModelsHealth,
-    ModelOption
-} from '../services/providerService.ts';
+import { fetchAvailableModels, checkProviderModelsHealth } from '../services/providerService.ts';
+import type { ModelOption } from '../services/providerService.ts';
 import type { ModelHealthStatus } from '../swarm/health.ts';
 import type { AppSettings } from './SettingsModal.tsx';
 
