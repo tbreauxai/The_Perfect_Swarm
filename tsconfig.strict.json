@@ -6,7 +6,8 @@
   "include": [
     "src/swarm/memory/**/*.ts",
     "src/swarm/parser/**/*.ts",
-    "src/swarm/providers/**/*.ts"
+    "src/swarm/providers/**/*.ts",
+    "src/swarm/tools/duelodds/**/*.ts"
   ],
   "exclude": [
     "**/*.test.ts"

@@ -130,7 +130,7 @@ export const getHistoricalLessonsTool: SwarmTool = {
             }
           });
           if (res.ok) {
-            const rows = await res.json().catch(() => []);
+            const rows = await res.json().catch((): unknown[] => []);
             if (Array.isArray(rows) && rows.length > 0) {
               lessons = rows.map((r: any) => ({
                 id: String(r.id),
