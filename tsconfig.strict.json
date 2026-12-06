@@ -6,8 +6,10 @@
   "include": [
     "src/swarm/engine/**/*.ts",
     "src/swarm/memory/**/*.ts",
+    "src/swarm/morning/**/*.ts",
     "src/swarm/parser/**/*.ts",
     "src/swarm/providers/**/*.ts",
+    "src/swarm/server/**/*.ts",
     "src/swarm/tools/**/*.ts"
   ],
   "exclude": [

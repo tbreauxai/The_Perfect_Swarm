@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { executeSwarmWorkflow, type SwarmWorkflowParams } from '../engine/index.ts';
+import type { SwarmStagePayload } from '../engine/types.ts';
 import { buildCompactRunDiagnostics } from '../engine/runDiagnostics.ts';
 import { SwarmContext } from '../context.ts';
 import { isDebugCorrelationEnabled, resolveEnvironment } from './routes/helpers.ts';
@@ -163,7 +164,7 @@ export async function handleSwarmSse(
                         params.onEvent(event);
                     }
                 },
-                onStage: async (stagePayload) => {
+                onStage: async (stagePayload: SwarmStagePayload) => {
                     if (typeof stagePayload === 'string') {
                         lastStageSeen = stagePayload;
                     } else if (stagePayload && typeof (stagePayload as any).stage === 'string') {
@@ -186,7 +187,7 @@ export async function handleSwarmSse(
                         params.onStage(stagePayload);
                     }
                 },
-                onPartialResult: async (partialResult) => {
+                onPartialResult: async (partialResult: any) => {
                     await sendEvent('swarm_partial', partialResult);
                     if (params.onPartialResult) {
                         params.onPartialResult(partialResult);
