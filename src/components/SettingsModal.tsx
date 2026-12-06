@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { getAppToken, setAppToken } from '../services/appAuthHeaders';
 import { Settings, X, Database, Eye, EyeOff } from 'lucide-react';
-import { AgentConfigurator, AgentConfig } from './AgentConfigurator';
+import { AgentConfigurator } from './AgentConfigurator';
+import type { AgentConfig } from './AgentConfigurator';
 
 export interface AppSettings {
     geminiApiKey?: string;

@@ -4,11 +4,13 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader, getEventIdForPick } from '../../context/gameHeaders.ts';
+import { getEventIdForPick } from '../../context/gameHeaders.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
 import { matchTeamByLabel } from '../injuryAttribution.ts';
-import { RowOptionEntry } from '../marketRowBinding.ts';
+import type { RowOptionEntry } from '../marketRowBinding.ts';
 
-import { TeamDescriptor, VetoedLegTarget, escapeRegex, normalizeText } from './groundingRules.ts';
+import { escapeRegex, normalizeText } from './groundingRules.ts';
+import type { TeamDescriptor, VetoedLegTarget } from './groundingRules.ts';
 import { descriptorFromEntry, findTeamMentionsInText } from './teamDescriptors.ts';
 import { EXPLICIT_VETO_EXPLANATION_REGEX, EXPLICIT_VETO_PRONOUN_REGEX, LEG_REC_CONTEXT_REGEX, NEGATED_SINGLE_BET_REGEX, SINGLE_BET_REC_REGEX, VETO_PRONOUN_REF_REGEX, resolveRowTeamDescriptor, textMatchesAliases } from './vetoTargets.ts';
 

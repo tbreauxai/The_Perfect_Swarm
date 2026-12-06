@@ -4,9 +4,9 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader } from '../../context/gameHeaders.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
 
-import { TeamDescriptor } from './groundingRules.ts';
+import type { TeamDescriptor } from './groundingRules.ts';
 import { findTeamMentionsInText } from './teamDescriptors.ts';
 
 export interface ParsedSteamEntry {

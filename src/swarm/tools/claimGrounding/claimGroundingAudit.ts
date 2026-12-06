@@ -4,15 +4,17 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader, parseGameHeaders } from '../../context/gameHeaders.ts';
+import { parseGameHeaders } from '../../context/gameHeaders.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
 import { extractAuthoritativeInjuries, splitAuditClausesOutsideParens } from '../injuryAttribution.ts';
-import { RowPriceTier, extractRowOptions } from '../marketRowBinding.ts';
+import { extractRowOptions } from '../marketRowBinding.ts';
+import type { RowPriceTier } from '../marketRowBinding.ts';
 
 import { auditCriticPremiseContradictions } from './criticPremiseContradictions.ts';
 import { buildCleanEvidenceForNumericCheck, extractSuccessfulEvidenceText } from './evidenceNumeric.ts';
 import { findUngroundedFormClaimDetailInClause } from './formClaims.ts';
 import { extractGroundedRecordsWithSlate } from './groundedRecords.ts';
-import { GroundingAuditResult, VetoedLegTarget } from './groundingRules.ts';
+import type { GroundingAuditResult, VetoedLegTarget } from './groundingRules.ts';
 import { SPORTS_CONTEXT_REGEX, buildTeamDescriptors, collectSuccessfulInjuryCoverage, findHealthViolationInClause } from './teamDescriptors.ts';
 import { buildVetoTargetFromPick, dataTableRowMatchesTarget, findRepeatedVetoedClaimInClause, findSingleBetRewriteViolationInClause, findVetoedLegRecommendationInClause, isRecommendationTable, targetMatchesTextSpan } from './vetoRewrites.ts';
 import { EXPLICIT_VETO_EXPLANATION_REGEX, extractQuotedVetoedClaims, extractVetoedLegTargets, mergeVetoedClaims, mergeVetoedLegTargets, pickMatchesVetoedTarget } from './vetoTargets.ts';

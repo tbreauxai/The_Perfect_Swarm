@@ -4,12 +4,14 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader, parseGameHeaders } from '../../context/gameHeaders.ts';
+import { parseGameHeaders } from '../../context/gameHeaders.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
 import { extractAuthoritativeInjuries } from '../injuryAttribution.ts';
 
 import { extractSuccessfulEvidenceText } from './evidenceNumeric.ts';
 import { findTargetTeamsForSpan, resolveSegmentSideTeamKey } from './groundedRecords.ts';
-import { TeamDescriptor, normalizeText } from './groundingRules.ts';
+import { normalizeText } from './groundingRules.ts';
+import type { TeamDescriptor } from './groundingRules.ts';
 import { SPORTS_CONTEXT_REGEX, buildTeamDescriptors, findTeamMentionsInText } from './teamDescriptors.ts';
 
 function extractRecentTokensFromSegment(seg: string): Array<'W' | 'L'> {

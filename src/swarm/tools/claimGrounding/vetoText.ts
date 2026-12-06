@@ -4,7 +4,7 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { VetoedLegTarget } from './groundingRules.ts';
+import type { VetoedLegTarget } from './groundingRules.ts';
 
 function normalizeGrammaticalSentence(raw: string): string {
   let out = String(raw || '').replace(/\s+/g, ' ').trim();

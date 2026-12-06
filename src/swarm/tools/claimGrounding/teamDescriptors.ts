@@ -4,10 +4,12 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader } from '../../context/gameHeaders.ts';
-import { AuthoritativeInjury, ESPN_TEAMS, EspnTeamEntry, isExplicitNonProSportHint, matchTeamByLabel, normalizeSportHint } from '../injuryAttribution.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
+import { ESPN_TEAMS, isExplicitNonProSportHint, matchTeamByLabel, normalizeSportHint } from '../injuryAttribution.ts';
+import type { AuthoritativeInjury, EspnTeamEntry } from '../injuryAttribution.ts';
 
-import { TeamDescriptor, escapeRegex, normalizeText } from './groundingRules.ts';
+import { escapeRegex, normalizeText } from './groundingRules.ts';
+import type { TeamDescriptor } from './groundingRules.ts';
 
 const POSITIVE_HEALTH_CLAIM_REGEX =
   /\b(?:(?:relatively|mostly|largely|fairly|pretty|generally|completely|fully|entirely|remarkably|notably|comparatively)\s+healthy|healthy\s+at\s+(?:forward|forwards|defense|defensemen|guard|guards|wing|wings|center|goalie|goaltending|offense|backcourt|frontcourt|lineup|roster|skill\s+positions)|healthy\s+(?:roster|lineup|core|rotation|forward\s+group|forwards|defense|backcourt|frontcourt|starting\s+five|starting\s+lineup)|clean\s+bill\s+of\s+health|at\s+full\s+strength|full\s+health|injury[- ]free|no\s+(?:major|significant|key|notable)\s+injuries|intact\s+(?:roster|lineup|forward\s+group|core))\b/gi;

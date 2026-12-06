@@ -4,11 +4,14 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader } from '../../context/gameHeaders.ts';
-import { AuthoritativeInjury, matchTeamByLabel } from '../injuryAttribution.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
+import { matchTeamByLabel } from '../injuryAttribution.ts';
+import type { AuthoritativeInjury } from '../injuryAttribution.ts';
 
-import { TeamDescriptor, normalizeText } from './groundingRules.ts';
-import { ParsedInjuryBalanceEntry, ParsedSteamEntry, cleanSteamTeamLabel, descriptorMatchesHeaderSide, extractImpliedShiftPpFromParen, extractLineEventId, extractSpreadShiftPtsFromParen } from './steamParsing.ts';
+import { normalizeText } from './groundingRules.ts';
+import type { TeamDescriptor } from './groundingRules.ts';
+import { cleanSteamTeamLabel, descriptorMatchesHeaderSide, extractImpliedShiftPpFromParen, extractLineEventId, extractSpreadShiftPtsFromParen } from './steamParsing.ts';
+import type { ParsedInjuryBalanceEntry, ParsedSteamEntry } from './steamParsing.ts';
 import { descriptorFromEntry, findTeamMentionsInText } from './teamDescriptors.ts';
 
 export function parseSteamEntriesFromEvidence(

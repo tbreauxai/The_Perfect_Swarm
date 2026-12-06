@@ -3,8 +3,10 @@ import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { render, screen, waitFor, act, cleanup } from '@testing-library/react';
-import { AgentConfigurator, getApiKeyForProvider, AgentConfig } from './AgentConfigurator';
-import { SettingsModal, AppSettings } from './SettingsModal';
+import { AgentConfigurator, getApiKeyForProvider } from './AgentConfigurator';
+import type { AgentConfig } from './AgentConfigurator';
+import { SettingsModal } from './SettingsModal';
+import type { AppSettings } from './SettingsModal';
 
 describe('AgentConfigurator & SettingsModal Swarm Agents Tab', () => {
     afterEach(() => {

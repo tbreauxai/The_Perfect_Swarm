@@ -3,7 +3,8 @@
  *
  * Split out of tools/dueloddsRpcTools.ts; behaviour is unchanged.
  */
-import { AggregatedPlayerLogStats, HealthBalanceClassification, InjuryHealthSummaryResult, NFL_OL_POSITIONS, NormalizedInjurySport, TeamLogIndex, extractPlayerIdKeys, normalizePlayerNameKey, parseNumericStat } from './playerLogs.ts';
+import { NFL_OL_POSITIONS, extractPlayerIdKeys, normalizePlayerNameKey, parseNumericStat } from './playerLogs.ts';
+import type { AggregatedPlayerLogStats, HealthBalanceClassification, InjuryHealthSummaryResult, NormalizedInjurySport, TeamLogIndex } from './playerLogs.ts';
 
 export function classifyPlayerInjuryImpact(
   player: any,

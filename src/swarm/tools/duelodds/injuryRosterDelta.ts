@@ -8,9 +8,11 @@ import { resolveInjuryTeam } from '../injuryAttribution.ts';
 import { matchTeamByLabel } from '../injuryAttribution.ts';
 import { isExplicitNonProSportHint } from '../injuryAttribution.ts';
 import { classifyInjuryHealthBalance, classifyPlayerInjuryImpact, formatImpactDetailSegment } from './injuryImpact.ts';
-import { InjuryHealthSummaryResult, PlayerGameLogRow, buildTeamLogIndex, fetchBatchedPlayerGameLogs, normalizeInjurySport, parseNumericStat } from './playerLogs.ts';
+import { buildTeamLogIndex, fetchBatchedPlayerGameLogs, normalizeInjurySport, parseNumericStat } from './playerLogs.ts';
+import type { InjuryHealthSummaryResult, PlayerGameLogRow } from './playerLogs.ts';
 import { callSupabaseRpc, isCanonicalOrHexId, isOptionCitationId, isRpcEmptyResult } from './rpcClient.ts';
-import { PlayerGameLogStarterRow, scoreInjuryStarterTier } from './starterTier.ts';
+import { scoreInjuryStarterTier } from './starterTier.ts';
+import type { PlayerGameLogStarterRow } from './starterTier.ts';
 
 /**
  * Tool 2: get_injury_and_roster_delta

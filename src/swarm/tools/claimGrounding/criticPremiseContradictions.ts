@@ -4,14 +4,17 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { GameHeader, getEventIdForPick, parseGameHeaders } from '../../context/gameHeaders.ts';
+import { getEventIdForPick, parseGameHeaders } from '../../context/gameHeaders.ts';
+import type { GameHeader } from '../../context/gameHeaders.ts';
 import { extractAuthoritativeInjuries, matchTeamByLabel } from '../injuryAttribution.ts';
 import { checkPickRowSideBinding, extractRowOptions } from '../marketRowBinding.ts';
 
 import { extractSuccessfulEvidenceText } from './evidenceNumeric.ts';
-import { GroundingAuditResult, TeamDescriptor, VetoedLegTarget, escapeRegex, normalizeText } from './groundingRules.ts';
+import { escapeRegex, normalizeText } from './groundingRules.ts';
+import type { GroundingAuditResult, TeamDescriptor, VetoedLegTarget } from './groundingRules.ts';
 import { parseInjuryBalanceFromEvidence, parseSteamEntriesFromEvidence } from './injuryBalance.ts';
-import { MODEL_SIGNAL_EXPLICIT_DIR_REGEX, MODEL_SIGNAL_NEGATED_REGEX, MODEL_SIGNAL_SUPPORT_REGEX, ParsedModelSignal, parseCompactSlateModelSignals } from './modelSignals.ts';
+import { MODEL_SIGNAL_EXPLICIT_DIR_REGEX, MODEL_SIGNAL_NEGATED_REGEX, MODEL_SIGNAL_SUPPORT_REGEX, parseCompactSlateModelSignals } from './modelSignals.ts';
+import type { ParsedModelSignal } from './modelSignals.ts';
 import { BLANKET_MULTI_LEG_SUBJECT_REGEX, BLANKET_TWO_PILLAR_CLAIM_REGEX, CONTRA_STEAM_CONTRARIAN_REGEX, DEPLETION_MENTION_REGEX, DIRECTIONAL_OR_SHARP_STEAM_CLAIM_REGEX, FAVORABLE_STEAM_CLAIM_REGEX, GENERIC_PILLAR_FRAMEWORK_REGEX, HEALTH_ADVANTAGE_CLAIM_REGEX, HEALTH_BALANCED_ACK_REGEX, HEALTH_CLAIM_NEGATION_OR_DISCLAIMER_REGEX, STEAM_NEGATED_OR_NEUTRAL_REGEX, STEAM_TOPIC_REGEX, UNCERTAIN_Q_HEALTH_CLAIM_REGEX, findFabricatedSteamShiftInClause, inferPickedRoleAndTeam, splitMultiLegSeatContext } from './steamParsing.ts';
 import { SPORTS_CONTEXT_REGEX, buildTeamDescriptors, descriptorFromEntry, findTeamMentionsInText } from './teamDescriptors.ts';
 import { buildVetoTargetFromPick } from './vetoRewrites.ts';
