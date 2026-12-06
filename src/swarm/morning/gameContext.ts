@@ -1567,7 +1567,7 @@ export async function readGameContextFromStore(
         return {
             status: 'ok',
             asOf: scope.asOf,
-            results: expectedOrder.map((exp) => ({
+            results: expectedOrder.map((exp): ValidatedEventContextRow => ({
                 event_id: exp.event_id,
                 game_date: exp.game_date,
                 sport: exp.sport,
