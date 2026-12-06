@@ -1,4 +1,5 @@
 import { processAndRecordToolCalls } from './toolExecutionHelper.ts';
+import type { ProcessToolCallsResult } from './toolExecutionHelper.ts';
 import { Agent } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
 import type { AgentVariantConfig, ExperimentDecision } from '../experiment.ts';
@@ -153,7 +154,7 @@ export async function executeFastPath(
                 ...activeVariant?.parameters
             });
 
-            const { toolResults, strippedOutput } = adHocTools
+            const toolOutcome: ProcessToolCallsResult = adHocTools
                 ? await processAndRecordToolCalls({
                     rawOutput,
                     toolRegistry,
@@ -162,7 +163,8 @@ export async function executeFastPath(
                     task,
                     targetAppId
                 })
-                : { toolResults: [], strippedOutput: rawOutput };
+                : { toolCalls: [], toolResults: [], strippedOutput: rawOutput, hasToolCalls: false };
+            const { toolResults, strippedOutput } = toolOutcome;
 
             const guarded = guardAnalystResponse(strippedOutput, fastAnalyst.role);
             for (const tr of toolResults) {

@@ -171,7 +171,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
     const coordinationSettings = settings?.coordinationSettings;
     const optSettings = settings?.optimizationSettings;
 
-    const allAnalystReports: any[][] = analysts.map(() => []);
+    const allAnalystReports: any[][] = analysts.map((): any[] => []);
     const seatVisibilityList: NonNullable<ClusterPipelineResult['seatVisibility']> = [];
 
     // 1. Dynamic Cluster Auto-Discovery & Capability Lead Election

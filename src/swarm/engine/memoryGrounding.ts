@@ -8,7 +8,7 @@ import type {
     TrustedRetrievalScope
 } from './historyScope.ts';
 import { utf8ByteLength } from './historyScope.ts';
-import { getSupabaseConfig, fetchOnDemandSupabaseContext } from '../morning/supabase.ts';
+import { getSupabaseConfig, fetchOnDemandSupabaseContext, type OnDemandSupabaseContext } from '../morning/supabase.ts';
 import {
     getSupabaseReadOnlyConfig,
     readGameContextFromStore,
@@ -27,6 +27,10 @@ import {
 import { parseGameHeaders } from '../context/gameHeaders.ts';
 import { normalizeMemorySportToken } from '../memory/storage/types.ts';
 import { normalizeDomain } from '../memory/tags.ts';
+
+/** Shape of the contrastive post-mortem block returned by the memory cortex. */
+type ContrastivePostMortems = { wins: any[]; losses: any[]; formattedBlock: string };
+const EMPTY_CONTRASTIVE_POST_MORTEMS: ContrastivePostMortems = { wins: [], losses: [], formattedBlock: '' };
 
 export const MAX_PUBLIC_LESSONS_PER_EVENT = 3;
 export const MAX_LESSON_RULE_CHARS = 160;
@@ -175,7 +179,7 @@ async function revalidateLessonsWithSqlFacts(
             }
         );
         if (!res.ok) return lessons;
-        const rows = await res.json().catch(() => null);
+        const rows = await res.json().catch((): unknown => null);
         if (!Array.isArray(rows) || rows.length === 0) {
             return lessons;
         }
@@ -434,12 +438,16 @@ export async function resolveMemoryGrounding(
                     (memoryCortex as any).resetTelemetryState();
                 }
 
-                const [rawRetrieved, exemplars, contrastive] = disableMemoryRetrieval
-                    ? [[], '', { wins: [], losses: [], formattedBlock: '' }]
+                const [rawRetrieved, exemplars, contrastive]: [
+                    any[],
+                    string,
+                    ContrastivePostMortems
+                ] = disableMemoryRetrieval
+                    ? [[], '', EMPTY_CONTRASTIVE_POST_MORTEMS]
                     : await Promise.all([
                           memoryCortex
                               .retrieve(cortexSearchQuery, scopedQueryOpts, maxLessonsCap)
-                              .catch(() => []),
+                              .catch((): any[] => []),
                           memoryCortex
                               .retrieveExemplars(cortexSearchQuery, {
                                   ...scopedQueryOpts,
@@ -453,8 +461,8 @@ export async function resolveMemoryGrounding(
                                         ...scopedQueryOpts,
                                         limit: 3
                                     })
-                                    .catch(() => ({ wins: [], losses: [], formattedBlock: '' }))
-                              : Promise.resolve({ wins: [], losses: [], formattedBlock: '' })
+                                    .catch(() => EMPTY_CONTRASTIVE_POST_MORTEMS)
+                              : Promise.resolve(EMPTY_CONTRASTIVE_POST_MORTEMS)
                       ]);
 
                 const revalidatedRetrieved =
@@ -586,7 +594,7 @@ export async function resolveMemoryGrounding(
                             sport: effectiveSport,
                             asOf: effectiveAsOf,
                             limit: 6
-                        }).catch((err: any) => ({
+                        }).catch((err: any): OnDemandSupabaseContext => ({
                             judgments: [],
                             lineSnapshots: [],
                             formattedBlock: '',
@@ -607,7 +615,7 @@ export async function resolveMemoryGrounding(
                     ? (memoryCortex as any).getTelemetryState()
                     : { collectionName: null, embedModel: null, embedError: null, qdrantError: null, topRawScore: null };
                 const collectionPointCount = typeof (memoryCortex as any).getCollectionPointCount === 'function'
-                    ? await (memoryCortex as any).getCollectionPointCount(trustedAppId).catch(() => null)
+                    ? await (memoryCortex as any).getCollectionPointCount(trustedAppId).catch((): number | null => null)
                     : null;
                 const embedError = telemetryState.embedError || null;
                 const qdrantError = telemetryState.qdrantError || null;

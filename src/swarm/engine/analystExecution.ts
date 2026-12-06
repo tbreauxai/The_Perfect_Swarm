@@ -203,7 +203,7 @@ const CALLER_SCORECARD_SECTIONS: Array<{ headerRe: RegExp; headerLabel: string; 
 export function extractCompactCallerScorecards(rawText: string, maxChars?: number): string {
     if (!rawText || typeof rawText !== 'string') return '';
     const lines = rawText.split(/\r?\n/);
-    const collectedByPriority: string[][] = CALLER_SCORECARD_SECTIONS.map(() => []);
+    const collectedByPriority: string[][] = CALLER_SCORECARD_SECTIONS.map((): string[] => []);
     let currentIdx = -1;
 
     for (const rawLine of lines) {

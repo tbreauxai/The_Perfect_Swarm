@@ -822,7 +822,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                 );
                 const rawLineForEv = rawInputForConflict
                     .split(/\r?\n/)
-                    .find((ln) => ln.includes(`event_id=${evId}`)) || '';
+                    .find((ln: string) => ln.includes(`event_id=${evId}`)) || '';
                 const sigMatch =
                     (dEntry?.modelSignal && String(dEntry.modelSignal).trim()) ||
                     rawLineForEv.match(/\bmodel_signal\s*=\s*(lean_home|lean_away|neutral|none)\b/i)?.[1] ||
