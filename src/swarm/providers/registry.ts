@@ -8,6 +8,26 @@ import { CloudflareAdapter } from './cloudflare.ts';
 import { NvidiaAdapter } from './nvidia.ts';
 import { SimulatedAdapter } from './simulated.ts';
 
+/**
+ * The simulated adapter fabricates output instead of calling a model: it returns
+ * a blanket `{ pass: true }` verdict to every critic prompt and a canned
+ * dashboard to the manager. Once that output is stored it is indistinguishable
+ * from a real analysis (a `judge_source: "swarm"` row, for example), so it must
+ * never be reachable from a production run.
+ *
+ * Enabled for tests (`NODE_ENV=test`) and for explicit local/staging use via
+ * `SWARM_ALLOW_SIMULATED=true`, which production always ignores.
+ */
+export function isSimulatedProviderEnabled(
+    env: Record<string, string | undefined> = typeof process !== 'undefined'
+        ? (process.env as Record<string, string | undefined>)
+        : {}
+): boolean {
+    if (env.NODE_ENV === 'test') return true;
+    if (env.NODE_ENV === 'production') return false;
+    return env.SWARM_ALLOW_SIMULATED === 'true';
+}
+
 export class ProviderRegistry {
     private static adapters: Map<string, ProviderAdapter> = new Map();
     private static initialized = false;
@@ -22,7 +42,9 @@ export class ProviderRegistry {
         this.register(new CloudflareAdapter());
         this.register(new NvidiaAdapter());
         this.register(new GitHubAdapter());
-        this.register(new SimulatedAdapter());
+        if (isSimulatedProviderEnabled()) {
+            this.register(new SimulatedAdapter());
+        }
     }
     static register(adapter: ProviderAdapter): void {
         this.init();
@@ -31,11 +53,18 @@ export class ProviderRegistry {
 
     static get(providerName: string): ProviderAdapter {
         this.init();
-        const adapter = this.adapters.get(providerName.toLowerCase());
-        if (!adapter) {
-            throw new Error(`Unsupported AI Provider: '${providerName}'. Registered providers: ${Array.from(this.adapters.keys()).join(', ')}`);
+        const key = providerName.toLowerCase();
+        const adapter = this.adapters.get(key);
+        if (adapter) {
+            return adapter;
         }
-        return adapter;
+        if (key === 'simulated') {
+            throw new Error(
+                `The simulated provider ('${providerName}') is disabled outside tests: it fabricates analysis instead of calling a model. ` +
+                `Use a real provider for this run, or set SWARM_ALLOW_SIMULATED=true for a local or staging run (ignored in production).`
+            );
+        }
+        throw new Error(`Unsupported AI Provider: '${providerName}'. Registered providers: ${Array.from(this.adapters.keys()).join(', ')}`);
     }
 
     static list(): string[] {
