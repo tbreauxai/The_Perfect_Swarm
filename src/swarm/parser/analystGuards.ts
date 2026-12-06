@@ -1,27 +1,13 @@
 /**
- * Domain guards for Analyst, Manager and Critic responses plus verdict parsing.
+ * Domain guards for Analyst-shaped responses.
  *
- * Split out of parser/responseGuards.ts (which now re-exports both modules); behaviour is unchanged.
+ * Split out of parser/responseGuards.ts (which now re-exports these modules); behaviour is unchanged.
  */
 
-import {
-    AnalystResponseSchema,
-    ManagerResponseSchema,
-    normalizeTrend,
-    normalizeInsightType,
-    type AnalystResponse,
-    type ManagerResponse
-} from '../schemas.ts';
-import type { VerificationResult } from '../types.ts';
-import { parseJsonSafe, parseJsonSafeWithStatus } from './parseJsonSafe.ts';
-import {
-    extractFirstSentenceSafe,
-    normalizeScorecardsArray,
-    sanitizeCompilerProposalOddsAndSummary,
-    sanitizeMoneylinePriceMoves,
-    splitSentencesSafe,
-    stripApproximateOdds
-} from './normalizationGuards.ts';
+import { type AnalystResponse } from '../schemas.ts';
+import { parseJsonSafeWithStatus } from './parseJsonSafe.ts';
+import { stripApproximateOdds } from './normalizationGuards.ts';
+import { verdictText } from './managerGuards.ts';
 
 /**
  * Domain guard for AnalystResponseSchema: guaranteed zero crashes on worker agent outputs.
