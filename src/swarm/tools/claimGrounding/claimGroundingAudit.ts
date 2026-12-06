@@ -331,7 +331,7 @@ export function auditClaimGrounding(
   }
 
   if (typeof proposal === 'object' && Array.isArray(proposal.picks) && proposal.picks.length >= 2) {
-    const resolvedTiers = proposal.picks.map((pk: any) => {
+    const resolvedTiers: Array<RowPriceTier | undefined> = proposal.picks.map((pk: any) => {
       const rawRow = pk && typeof pk === 'object' ? (pk.row ?? pk.rowId ?? pk.id) : undefined;
       let rid = typeof rawRow === 'string' && /^R\d+$/i.test(rawRow.trim()) ? rawRow.trim().toUpperCase() : undefined;
       if (!rid) {

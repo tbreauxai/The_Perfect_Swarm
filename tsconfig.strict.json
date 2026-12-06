@@ -7,7 +7,7 @@
     "src/swarm/memory/**/*.ts",
     "src/swarm/parser/**/*.ts",
     "src/swarm/providers/**/*.ts",
-    "src/swarm/tools/duelodds/**/*.ts"
+    "src/swarm/tools/**/*.ts"
   ],
   "exclude": [
     "**/*.test.ts"
