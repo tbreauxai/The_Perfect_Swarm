@@ -1,6 +1,6 @@
 import { parseStandardResponse, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import { parseRetryAfterHeader, parseRetryAfterMs } from '../utils/httpTimeouts.ts';
-import { isBlockedBuiltinTool } from '../tools/registry.ts';
+import { isBlockedBuiltinTool } from '../tools/blockedBuiltin.ts';
 import { isBillingOrAuthError } from './limiter.ts';
 
 function makeHttpError(message: string, status: number): Error & { status: number } {

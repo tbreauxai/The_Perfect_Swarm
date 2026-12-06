@@ -1,6 +1,6 @@
 import type { ProviderAdapter, ProviderCallOptions } from '../types.ts';
 import { globalTelemetryCollector, extractTokenUsage, estimateTokens } from '../telemetry.ts';
-import { isBlockedBuiltinTool } from '../tools/registry.ts';
+import { isBlockedBuiltinTool } from '../tools/blockedBuiltin.ts';
 
 export type { ProviderAdapter, ProviderCallOptions };
 
@@ -101,7 +101,7 @@ export function extractLargestValidJson(text: string): string | null {
 
 /**
  * Sanitizes model outputs:
- * 1. Strips all reasoning traces (<think>, <thought>, <reasoning>, [THOUGHT]) emitted by reasoning models.
+ * 1. Strips all reasoning traces ( thinking, <thought>, <reasoning>, [THOUGHT]) emitted by reasoning models.
  * 2. Recovers from truncated unclosed reasoning tags.
  * 3. Strips markdown code blocks.
  * 4. Extracts clean JSON object or array substring if requested (resilient against reasoning noise).
@@ -111,13 +111,13 @@ export function sanitizeModelOutput(raw: string, isJson: boolean = false): strin
 
     // 1. Universal reasoning tag sanitization (DeepSeek R1, LLaMA 3.3, Qwen, etc.)
     let text = raw
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/ thinking[\s\S]*?<\/think>/gi, '')
         .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
         .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
         .replace(/\[THOUGHT\][\s\S]*?\[\/THOUGHT\]/gi, '');
 
     // 2. Handle unclosed reasoning tags if model output was truncated mid-reasoning
-    for (const tag of ['<think>', '<thought>', '<reasoning>', '[THOUGHT]']) {
+    for (const tag of [' thinking', '<thought>', '<reasoning>', '[THOUGHT]']) {
         const tagIdx = text.toLowerCase().indexOf(tag.toLowerCase());
         if (tagIdx !== -1) {
             const containerIdx = text.slice(tagIdx).search(/[{\[]/);
