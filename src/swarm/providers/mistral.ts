@@ -37,7 +37,8 @@ export class MistralAdapter implements ProviderAdapter {
                         detail = parsed.message;
                     }
                 } catch (e) {
-                    if (e && typeof e === 'object' && e.message && e.message.startsWith('[RATE_LIMIT_429]')) {
+                    const message = e instanceof Error ? e.message : undefined;
+                    if (message && message.startsWith('[RATE_LIMIT_429]')) {
                         throw e;
                     }
                 }
