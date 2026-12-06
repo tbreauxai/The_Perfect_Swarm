@@ -20,6 +20,7 @@ describe('modelsProvider rankModelsForAccount & probing', () => {
     afterEach(() => {
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
         clearCatalogCache();
     });
 
@@ -286,5 +287,14 @@ describe('modelsProvider rankModelsForAccount & probing', () => {
         expect(state.saveCatalogState.mock.calls[0][0].lastProbeAt).toEqual(expect.any(Number));
         expect(state.saveCatalogState.mock.calls[0][0].providers.openrouter.models)
             .toContainEqual(expect.objectContaining({ id: DEFAULT_PROVIDER_MODELS.openrouter }));
+    });
+
+    it('does not advertise the simulated model when the provider is gated off', async () => {
+        const enabled = await fetchProviderModels('simulated', undefined, {});
+        expect(enabled.map((model) => model.id)).toEqual(['simulated-swarm-v1']);
+
+        clearCatalogCache();
+        vi.stubEnv('NODE_ENV', 'production');
+        expect(await fetchProviderModels('simulated', undefined, {})).toEqual([]);
     });
 });
