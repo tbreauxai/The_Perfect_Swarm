@@ -25,6 +25,7 @@
     "alwaysStrict": true,
     "strictBindCallApply": true,
     "useUnknownInCatchVariables": true,
-    "noImplicitThis": true
+    "noImplicitThis": true,
+    "verbatimModuleSyntax": true
   }
 }
