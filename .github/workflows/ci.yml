@@ -30,6 +30,9 @@ jobs:
       - name: Typecheck
         run: npm run lint
 
+      - name: Typecheck strict subset (noImplicitAny)
+        run: npm run lint:strict
+
       - name: Build web client and swarm bundles
         run: npm run build
 
