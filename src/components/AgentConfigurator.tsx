@@ -236,7 +236,11 @@ export const AgentConfigurator: React.FC<AgentConfiguratorProps> = ({
                                     className="w-full px-3 py-2 rounded-lg border border-neutral-300 outline-none text-sm bg-white focus:border-indigo-500"
                                 >
                                     <option value="none">None / Disabled</option>
-                                    <option value="simulated">Simulated / Mock</option>
+                                    {/* 'simulated' fabricates analysis and is refused outside tests, so it is
+                                        only shown (disabled) for an agent saved on it before the gate. */}
+                                    {agent.provider === 'simulated' && (
+                                        <option value="simulated" disabled>Simulated / Mock (unavailable)</option>
+                                    )}
                                     <option value="gemini">Gemini</option>
                                     <option value="groq">Groq</option>
                                     <option value="openrouter">OpenRouter</option>
