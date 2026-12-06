@@ -1087,7 +1087,7 @@ export function readVerdict(obj: unknown): { pass: boolean | null; feedback: str
     }
 
     const source = obj as any;
-    const issuesText = Array.isArray(source.issues) ? source.issues.map(item => String(item)).join('; ') : '';
+    const issuesText = Array.isArray(source.issues) ? source.issues.map((item: unknown) => String(item)).join('; ') : '';
     const feedbackText = asString(source.feedback || source.reason || issuesText || '');
 
     if (source.verifiable !== undefined) {
