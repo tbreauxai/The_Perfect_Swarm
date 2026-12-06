@@ -1,4 +1,4 @@
-import { ProviderRegistry } from '../providers/registry.ts';
+import { isSimulatedProviderEnabled, ProviderRegistry } from '../providers/registry.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import { getDefaultLearningStore, QdrantLearningStore } from '../learning-persistence.ts';
 
@@ -127,7 +127,11 @@ async function loadCatalogState(store: QdrantLearningStore = getDefaultLearningS
 function fallbackCatalog(provider: string): any[] {
     const prov = provider.toLowerCase();
     if (prov === 'simulated') {
-        return [{ id: 'simulated-swarm-v1', name: 'Simulated Swarm Model', free: true }];
+        // The simulated adapter fabricates analysis and ProviderRegistry refuses it outside
+        // tests (or explicit SWARM_ALLOW_SIMULATED), so never advertise its model when disabled.
+        return isSimulatedProviderEnabled()
+            ? [{ id: 'simulated-swarm-v1', name: 'Simulated Swarm Model', free: true }]
+            : [];
     }
     if (prov === 'gemini') {
         return GEMINI_FREE_TIER_CATALOG.map((model) => ({
@@ -646,7 +650,9 @@ export async function fetchGeminiModelsZeroQuota(apiKey: string, forceRefresh = 
 async function listProviderModels(provider: string, clientKey?: string, env: Record<string, any> = {}): Promise<any[]> {
     switch (provider.toLowerCase()) {
         case 'simulated':
-            return [{ id: 'simulated-swarm-v1', name: 'Simulated Swarm Model', free: true }];
+            return isSimulatedProviderEnabled()
+                ? [{ id: 'simulated-swarm-v1', name: 'Simulated Swarm Model', free: true }]
+                : [];
         case 'openrouter': {
             const res = await fetch('https://openrouter.ai/api/v1/models');
             if (!res.ok) throw new Error('Failed to fetch OpenRouter models');
