@@ -60,6 +60,16 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** Reads a regex capture group, treating a missing group as an empty string. */
+function rxGroup(match: ArrayLike<string> | null | undefined, index: number): string {
+  return match?.[index] ?? '';
+}
+
+/** Canonical `sport:abbr` key plus display name for a resolved team. */
+function toTeamBinding(team: { sport: string; abbr: string; name: string }): { canonical: string; name: string } {
+  return { canonical: `${team.sport}:${team.abbr}`, name: team.name };
+}
+
 const PRICE_TIER_TAG_REGEX = /\bprice\s*=\s*(value|fair|taxed)\b/i;
 
 function parseRowPriceTierTag(rawText: string): { text: string; priceTier?: RowPriceTier } {
@@ -68,7 +78,7 @@ function parseRowPriceTierTag(rawText: string): { text: string; priceTier?: RowP
   if (!match) {
     return { text: raw };
   }
-  const priceTier = match[1].toLowerCase() as RowPriceTier;
+  const priceTier = rxGroup(match, 1).toLowerCase() as RowPriceTier;
   const text = raw
     .replace(/\s*\bprice\s*=\s*(?:value|fair|taxed)\b/gi, ' ')
     .replace(/\s*\|\s*(?=\||$)/g, ' ')
@@ -173,12 +183,12 @@ export function extractRowOptions(sources: unknown[], preParsedHeaders?: GameHea
       // 1. Any inline "options: R1 ... , R48 ..." or "rows=R1:... , R48:..."
       const optsMatch = line.match(/\b(?:options:|rows=)\s*(.+)$/i);
       if (optsMatch) {
-        const rawOpts = optsMatch[1].split(/\s*\|\s*/)[0].trim();
+        const rawOpts = (rxGroup(optsMatch, 1).split(/\s*\|\s*/)[0] ?? '').trim();
         const optItems = rawOpts.split(/[,;]\s*(?=R\d+\b)/i);
         for (const item of optItems) {
           const m = item.trim().match(/^(R\d+)(?:\s+|[:\-]\s*)(.+)$/i);
           if (m) {
-            addEntry({ rowId: m[1], text: m[2] });
+            addEntry({ rowId: rxGroup(m, 1), text: rxGroup(m, 2) });
           }
         }
       }
@@ -186,9 +196,10 @@ export function extractRowOptions(sources: unknown[], preParsedHeaders?: GameHea
       // 2. Pipe-delimited table row: "R48 | NHL | Anaheim @ Colorado | Colorado Avalanche -1.5 | +110"
       if (line.includes('|') && /\bR\d+\b/i.test(line)) {
         const cells = line.split('|').map(c => c.trim()).filter(Boolean);
-        if (cells.length >= 2 && /^R\d+$/i.test(cells[0])) {
-          const rowId = cells[0].toUpperCase();
-          const eventId = /^[a-z-]+-\d+$/i.test(cells[1]) ? cells[1] : undefined;
+        const [rowIdCell, eventCell] = cells;
+        if (rowIdCell && eventCell && /^R\d+$/i.test(rowIdCell)) {
+          const rowId = rowIdCell.toUpperCase();
+          const eventId = /^[a-z-]+-\d+$/i.test(eventCell) ? eventCell : undefined;
           const body = cells.slice(1).join(' | ');
           addEntry({ rowId, text: body, ...(eventId ? { eventId } : {}) });
           continue;
@@ -198,7 +209,7 @@ export function extractRowOptions(sources: unknown[], preParsedHeaders?: GameHea
       // 3. Line beginning with "R48: ..." or "R48 - ..." or "R48 <Side>"
       const lineMatch = line.match(/^(R\d+)\s*[:\-]\s*(.+)$/i);
       if (lineMatch) {
-        addEntry({ rowId: lineMatch[1], text: lineMatch[2] });
+        addEntry({ rowId: rxGroup(lineMatch, 1), text: rxGroup(lineMatch, 2) });
       }
     }
   }
@@ -293,7 +304,8 @@ export function resolveTeamFromText(
     }
     if (primaryMatches.length > 0) {
       primaryMatches.sort((a, b) => a.idx - b.idx || a.priority - b.priority || b.len - a.len);
-      return { canonical: primaryMatches[0].canonical, name: primaryMatches[0].name };
+      const [bestPrimary] = primaryMatches;
+      if (bestPrimary) return { canonical: bestPrimary.canonical, name: bestPrimary.name };
     }
     const aliasMatches: Array<{ idx: number; len: number; canonical: string; name: string }> = [];
     for (const { entry } of matchedEntries) {
@@ -313,7 +325,8 @@ export function resolveTeamFromText(
     }
     if (aliasMatches.length > 0) {
       aliasMatches.sort((a, b) => a.idx - b.idx || b.len - a.len);
-      return { canonical: aliasMatches[0].canonical, name: aliasMatches[0].name };
+      const [bestAlias] = aliasMatches;
+      if (bestAlias) return { canonical: bestAlias.canonical, name: bestAlias.name };
     }
     // Before falling back to bare city name on contextTeams, check if `cleaned` explicitly names
     // a DIFFERENT team across all ESPN sports (e.g. "Minnesota Timberwolves" on an NHL Minnesota Wild row,
@@ -329,7 +342,8 @@ export function resolveTeamFromText(
         new RegExp(`\\b${escapeRegex(t.name.toLowerCase())}\\b`, 'i').test(cleaned)
     );
     if (otherFullMatches.length === 1) {
-      return { canonical: `${otherFullMatches[0].sport}:${otherFullMatches[0].abbr}`, name: otherFullMatches[0].name };
+      const [otherTeam] = otherFullMatches;
+      if (otherTeam) return toTeamBinding(otherTeam);
     }
     const otherNickMatches = ESPN_TEAMS.filter(
       t =>
@@ -338,17 +352,19 @@ export function resolveTeamFromText(
         new RegExp(`\\b${escapeRegex(t.nickname.toLowerCase())}\\b`, 'i').test(cleaned)
     );
     if (otherNickMatches.length === 1) {
-      return { canonical: `${otherNickMatches[0].sport}:${otherNickMatches[0].abbr}`, name: otherNickMatches[0].name };
+      const [otherNick] = otherNickMatches;
+      if (otherNick) return toTeamBinding(otherNick);
     }
     if (otherNickMatches.length > 1) {
       // Disambiguate shared mascot across sports using city if present (e.g. "New York Giants" vs "San Francisco Giants", "Sacramento Kings" vs "LA Kings")
       const withCity = otherNickMatches.filter(t => new RegExp(`\\b${escapeRegex(t.city.toLowerCase())}\\b`, 'i').test(cleaned));
       if (withCity.length === 1) {
-        return { canonical: `${withCity[0].sport}:${withCity[0].abbr}`, name: withCity[0].name };
+        const [cityTeam] = withCity;
+        if (cityTeam) return toTeamBinding(cityTeam);
       }
       // Even if ambiguous across sports, if NONE of the matched mascots belong to contextTeams, do NOT fall back to bare city!
-      const nonCtxFirst = otherNickMatches[0];
-      return { canonical: `${nonCtxFirst.sport}:${nonCtxFirst.abbr}`, name: nonCtxFirst.name };
+      const [nonCtxFirst] = otherNickMatches;
+      if (nonCtxFirst) return toTeamBinding(nonCtxFirst);
     }
 
     // Check city only if the other team does not share that city
@@ -371,7 +387,7 @@ export function resolveTeamFromText(
         if (schoolPhrase.length >= 4 && !COLLEGE_ALIAS_STOP_TOKENS.has(schoolPhrase)) {
           candidates.push(schoolPhrase);
         }
-        const mascot = words[words.length - 1];
+        const mascot = words[words.length - 1] ?? '';
         if (mascot.length >= 4 && !COLLEGE_ALIAS_STOP_TOKENS.has(mascot)) {
           candidates.push(mascot);
         }
@@ -395,34 +411,40 @@ export function resolveTeamFromText(
   // Global ESPN lookup: full name > unique nickname > cross-sport full/nickname > abbr/extra aliases > unique city
   const matchesByFullName = pool.filter(t => new RegExp(`\\b${escapeRegex(t.name.toLowerCase())}\\b`, 'i').test(cleaned));
   if (matchesByFullName.length === 1) {
-    return { canonical: `${matchesByFullName[0].sport}:${matchesByFullName[0].abbr}`, name: matchesByFullName[0].name };
+    const [fullNameTeam] = matchesByFullName;
+    if (fullNameTeam) return toTeamBinding(fullNameTeam);
   }
   const matchesByNickname = pool.filter(t => new RegExp(`\\b${escapeRegex(t.nickname.toLowerCase())}\\b`, 'i').test(cleaned));
   if (matchesByNickname.length === 1) {
-    return { canonical: `${matchesByNickname[0].sport}:${matchesByNickname[0].abbr}`, name: matchesByNickname[0].name };
+    const [nicknameTeam] = matchesByNickname;
+    if (nicknameTeam) return toTeamBinding(nicknameTeam);
   }
   if (sport) {
     const crossSportFull = ESPN_TEAMS.filter(t => new RegExp(`\\b${escapeRegex(t.name.toLowerCase())}\\b`, 'i').test(cleaned));
     if (crossSportFull.length === 1) {
-      return { canonical: `${crossSportFull[0].sport}:${crossSportFull[0].abbr}`, name: crossSportFull[0].name };
+      const [crossFullTeam] = crossSportFull;
+      if (crossFullTeam) return toTeamBinding(crossFullTeam);
     }
     const crossSportNick = ESPN_TEAMS.filter(t => t.nickname.length >= 4 && new RegExp(`\\b${escapeRegex(t.nickname.toLowerCase())}\\b`, 'i').test(cleaned));
     if (crossSportNick.length === 1) {
-      return { canonical: `${crossSportNick[0].sport}:${crossSportNick[0].abbr}`, name: crossSportNick[0].name };
+      const [crossNickTeam] = crossSportNick;
+      if (crossNickTeam) return toTeamBinding(crossNickTeam);
     }
   }
   const matchesByAbbr = pool.filter(t => new RegExp(`\\b${escapeRegex(t.abbr.toLowerCase())}\\b`, 'i').test(cleaned));
   if (matchesByAbbr.length === 1) {
-    return { canonical: `${matchesByAbbr[0].sport}:${matchesByAbbr[0].abbr}`, name: matchesByAbbr[0].name };
+    const [abbrTeam] = matchesByAbbr;
+    if (abbrTeam) return toTeamBinding(abbrTeam);
   }
   const matchesByCity = pool.filter(t => new RegExp(`\\b${escapeRegex(t.city.toLowerCase())}\\b`, 'i').test(cleaned));
   if (matchesByCity.length === 1) {
-    return { canonical: `${matchesByCity[0].sport}:${matchesByCity[0].abbr}`, name: matchesByCity[0].name };
+    const [cityOnlyTeam] = matchesByCity;
+    if (cityOnlyTeam) return toTeamBinding(cityOnlyTeam);
   }
   if (matchesByCity.length > 1 && new Set(matchesByCity.map(m => m.city.toLowerCase())).size === 1) {
     // e.g. "Colorado" across NHL Avalanche / MLB Rockies when sportHint omitted
     const nhlOrFirst = matchesByCity.find(m => m.sport === sport) || matchesByCity[0];
-    if (matchesByCity.every(m => m.city.toLowerCase() === nhlOrFirst.city.toLowerCase())) {
+    if (nhlOrFirst && matchesByCity.every(m => m.city.toLowerCase() === nhlOrFirst.city.toLowerCase())) {
       return { canonical: `city:${nhlOrFirst.city.toLowerCase()}`, name: nhlOrFirst.city };
     }
   }
@@ -458,7 +480,7 @@ function extractSpreadNumber(text: string): number | null {
   for (const m of matches) {
     const numMatch = m.match(/([+-]\d+(?:\.\d+)?)/);
     if (!numMatch) continue;
-    const val = parseFloat(numMatch[1]);
+    const val = parseFloat(rxGroup(numMatch, 1));
     // Spreads are < 100 in magnitude; 3-digit numbers (-110, -166, +140) are American odds.
     if (Number.isFinite(val) && Math.abs(val) < 100) {
       return val;
@@ -472,13 +494,13 @@ function extractOverUnder(text: string): { side: 'over' | 'under'; line?: number
   const cleaned = stripOddsParentheses(text);
   const m = cleaned.match(/\b(over|under|o|u)\s*(\d+(?:\.\d+)?)?\b/i);
   if (!m) return null;
-  const token = m[1].toLowerCase();
+  const token = rxGroup(m, 1).toLowerCase();
   if (token === 'o' || token === 'u') {
     // Require a number after single-letter O/U so we don't match random letters
-    if (!m[2]) return null;
+    if (!rxGroup(m, 2)) return null;
   }
   const side: 'over' | 'under' = token.startsWith('o') ? 'over' : 'under';
-  const line = m[2] ? parseFloat(m[2]) : undefined;
+  const line = rxGroup(m, 2) ? parseFloat(rxGroup(m, 2)) : undefined;
   return { side, ...(line !== undefined && Number.isFinite(line) ? { line } : {}) };
 }
 
@@ -865,7 +887,7 @@ function extractProposalPicks(proposal: any, headers: GameHeader[], rowMap: Map<
 
     if (!rowId && sideText) {
       const m = sideText.match(/\b(R\d+)\b/i);
-      if (m) rowId = m[1].toUpperCase();
+      if (m) rowId = rxGroup(m, 1).toUpperCase();
     }
 
     if (rowId && sideText) {
@@ -894,7 +916,7 @@ function extractProposalPicks(proposal: any, headers: GameHeader[], rowMap: Map<
     for (const pk of proposal.picks) {
       if (typeof pk === 'string') {
         const m = pk.match(/\b(R\d+)\b/i);
-        const rowId = m ? m[1].toUpperCase() : undefined;
+        const rowId = m ? rxGroup(m, 1).toUpperCase() : undefined;
         const isolated = isolatePickSideLabel(pk, rowId) || pk.trim();
         if (rowId && isolated) structuredRowIds.add(rowId);
         results.push({
@@ -932,8 +954,8 @@ function extractProposalPicks(proposal: any, headers: GameHeader[], rowMap: Map<
     const parenRegex = /([^.;,\n|]{3,65}?)\(\s*(R\d+)\s*\)/gi;
     let m: RegExpExecArray | null;
     while ((m = parenRegex.exec(text)) !== null) {
-      const phrase = m[1].trim();
-      const rowId = m[2].toUpperCase();
+      const phrase = rxGroup(m, 1).trim();
+      const rowId = rxGroup(m, 2).toUpperCase();
       if (structuredRowIds.has(rowId)) continue;
       const isolatedPhrase = isolatePickSideLabel(phrase, rowId) || phrase;
       if (rowMap.has(rowId) && !results.some(r => r.rowId === rowId && r.sideText.includes(isolatedPhrase))) {
@@ -948,8 +970,8 @@ function extractProposalPicks(proposal: any, headers: GameHeader[], rowMap: Map<
     // Pattern B: "R48: <Team/Side>" or "R48 - <Team/Side>"
     const prefixRegex = /\b(R\d+)[ \t]*[:\-][ \t]*([^.;,\n|]{3,65})/gi;
     while ((m = prefixRegex.exec(text)) !== null) {
-      const rowId = m[1].toUpperCase();
-      const phrase = m[2].trim();
+      const rowId = rxGroup(m, 1).toUpperCase();
+      const phrase = rxGroup(m, 2).trim();
       if (structuredRowIds.has(rowId)) continue;
       const isolatedPhrase = isolatePickSideLabel(phrase, rowId) || phrase;
       if (rowMap.has(rowId) && !results.some(r => r.rowId === rowId && r.sideText.includes(isolatedPhrase))) {
@@ -1028,7 +1050,7 @@ function buildSafeTeamAliases(
       ) {
         aliasSet.add(schoolPhrase);
       }
-      const mascot = words[words.length - 1];
+      const mascot = words[words.length - 1] ?? '';
       if (
         mascot.length >= 4 &&
         !COLLEGE_ALIAS_STOP_TOKENS.has(mascot) &&
@@ -1104,12 +1126,12 @@ function extractSpreadsFromToolSummary(
 
   // Prefer Current:/Line: over Open: if multiple appear
   const currentLineMatch = text.match(/(?:Current|Line):\s*([^\n]+)/i);
-  const targetLine = currentLineMatch ? currentLineMatch[1] : text;
+  const targetLine = currentLineMatch ? rxGroup(currentLineMatch, 1) || text : text;
 
   const pairMatch = targetLine.match(/home\s+([^\n/]+?)\s+([+-]\d+(?:\.\d+)?)\s*\/\s*away\s+([^\n|]+?)\s+([+-]\d+(?:\.\d+)?)/i);
   if (pairMatch) {
-    const hVal = parseFloat(pairMatch[2]);
-    const aVal = parseFloat(pairMatch[4]);
+    const hVal = parseFloat(rxGroup(pairMatch, 2));
+    const aVal = parseFloat(rxGroup(pairMatch, 4));
     if (Number.isFinite(hVal) && Number.isFinite(aVal) && Math.abs(hVal) < 100 && Math.abs(aVal) < 100) {
       return { home: hVal, away: aVal };
     }
@@ -1119,8 +1141,8 @@ function extractSpreadsFromToolSummary(
   const currOddsMatch = text.match(/\(curr\)[^|\n]*?\bspread=([+-]?\d+(?:\.\d+)?)\/([+-]?\d+(?:\.\d+)?)/i)
     || text.match(/\bspread=([+-]?\d+(?:\.\d+)?)\/([+-]?\d+(?:\.\d+)?)/i);
   if (currOddsMatch) {
-    const hVal = parseFloat(currOddsMatch[1]);
-    const aVal = parseFloat(currOddsMatch[2]);
+    const hVal = parseFloat(rxGroup(currOddsMatch, 1));
+    const aVal = parseFloat(rxGroup(currOddsMatch, 2));
     if (Number.isFinite(hVal) && Number.isFinite(aVal) && Math.abs(hVal) < 100 && Math.abs(aVal) < 100) {
       return { home: hVal, away: aVal };
     }
@@ -1129,9 +1151,9 @@ function extractSpreadsFromToolSummary(
   // Fallback: check supabase.ts line_snapshots format ("Spread=+10.5, Total=228.5, ML(H/A)=-500/+380")
   const snapLineMatch = text.match(/\bSpread=([+-]?\d+(?:\.\d+)?)\b[^\n]*?\bML\(H\/A\)=([+-]?\d+|N\/A)\/([+-]?\d+|N\/A)/i);
   if (snapLineMatch) {
-    const bare = parseFloat(snapLineMatch[1]);
-    const mlH = snapLineMatch[2].toUpperCase() === 'N/A' ? null : parseFloat(snapLineMatch[2]);
-    const mlA = snapLineMatch[3].toUpperCase() === 'N/A' ? null : parseFloat(snapLineMatch[3]);
+    const bare = parseFloat(rxGroup(snapLineMatch, 1));
+    const mlH = rxGroup(snapLineMatch, 2).toUpperCase() === 'N/A' ? null : parseFloat(rxGroup(snapLineMatch, 2));
+    const mlA = rxGroup(snapLineMatch, 3).toUpperCase() === 'N/A' ? null : parseFloat(rxGroup(snapLineMatch, 3));
     const resolved = resolveBareSpreadWithMl(bare, mlH, mlA);
     if (resolved) return resolved;
   }
@@ -1140,11 +1162,11 @@ function extractSpreadsFromToolSummary(
   const bareMatch = targetLine.match(/\bspread\s*[:=]?\s*([+-]?\d+(?:\.\d+)?)\b/i)
     || text.match(/\bspread\s*[:=]?\s*([+-]?\d+(?:\.\d+)?)\b/i);
   if (bareMatch) {
-    const bare = parseFloat(bareMatch[1]);
+    const bare = parseFloat(rxGroup(bareMatch, 1));
     const mlHomeMatch = text.match(/\bml_home\b[^\n+-]*?([+-]\d{3,4})/i);
     const mlAwayMatch = text.match(/\bml_away\b[^\n+-]*?([+-]\d{3,4})/i);
-    const mlH = mlHomeMatch ? parseFloat(mlHomeMatch[1]) : null;
-    const mlA = mlAwayMatch ? parseFloat(mlAwayMatch[1]) : null;
+    const mlH = mlHomeMatch ? parseFloat(rxGroup(mlHomeMatch, 1)) : null;
+    const mlA = mlAwayMatch ? parseFloat(rxGroup(mlAwayMatch, 1)) : null;
     const resolved = resolveBareSpreadWithMl(bare, mlH, mlA);
     if (resolved) return resolved;
   }
@@ -1155,7 +1177,7 @@ function extractSpreadsFromToolSummary(
   for (const hName of homeNames) {
     const m = targetLine.match(new RegExp(`\\b${escapeRx(hName)}\\s+([+-]\\d+(?:\\.\\d+)?)\\b`, 'i'));
     if (m) {
-      const v = parseFloat(m[1]);
+      const v = parseFloat(rxGroup(m, 1));
       if (Number.isFinite(v) && Math.abs(v) < 100) {
         hOut = v;
         break;
@@ -1165,7 +1187,7 @@ function extractSpreadsFromToolSummary(
   for (const aName of awayNames) {
     const m = targetLine.match(new RegExp(`\\b${escapeRx(aName)}\\s+([+-]\\d+(?:\\.\\d+)?)\\b`, 'i'));
     if (m) {
-      const v = parseFloat(m[1]);
+      const v = parseFloat(rxGroup(m, 1));
       if (Number.isFinite(v) && Math.abs(v) < 100) {
         aOut = v;
         break;
@@ -1421,7 +1443,7 @@ function collectPickedEventIds(
     let eventId: string | undefined;
     if (typeof pk === 'string') {
       const m = pk.match(/\b(R\d+)\b/i);
-      rowId = m ? m[1].toUpperCase() : undefined;
+      rowId = m ? rxGroup(m, 1).toUpperCase() : undefined;
       sideText = pk.trim();
     } else if (typeof pk === 'object') {
       const rawRow = pk.row || pk.id;
@@ -1431,7 +1453,7 @@ function collectPickedEventIds(
       sideText = extractStructuredPickSideText(pk);
       if (!rowId && sideText) {
         const m = sideText.match(/\b(R\d+)\b/i);
-        if (m) rowId = m[1].toUpperCase();
+        if (m) rowId = rxGroup(m, 1).toUpperCase();
       }
       const evCand = pk.event_id || pk.eventId || pk.game_id;
       if (typeof evCand === 'string' && evCand.trim() && evCand.trim() !== 'unknown-game') {
@@ -1497,7 +1519,7 @@ function collectPickedTeamCanonicals(
     let eventId: string | undefined;
     if (typeof pk === 'string') {
       const m = pk.match(/\b(R\d+)\b/i);
-      rowId = m ? m[1].toUpperCase() : undefined;
+      rowId = m ? rxGroup(m, 1).toUpperCase() : undefined;
       sideText = pk.trim();
     } else if (typeof pk === 'object') {
       const rawRow = pk.row || pk.id;
@@ -1507,7 +1529,7 @@ function collectPickedTeamCanonicals(
       sideText = extractStructuredPickSideText(pk);
       if (!rowId && sideText) {
         const m = sideText.match(/\b(R\d+)\b/i);
-        if (m) rowId = m[1].toUpperCase();
+        if (m) rowId = rxGroup(m, 1).toUpperCase();
       }
       const evCand = pk.event_id || pk.eventId || pk.game_id;
       if (typeof evCand === 'string' && evCand.trim() && evCand.trim() !== 'unknown-game') {
@@ -1578,6 +1600,7 @@ function findVenueMismatchInText(
 
     for (let i = 0; i < subHits.length; i++) {
       const hit = subHits[i];
+      if (!hit) continue;
       const entry = hit.entry;
       if (allowedVenueEventIds !== undefined && (!entry.eventId || !allowedVenueEventIds.has(entry.eventId))) {
         continue;
@@ -1592,8 +1615,8 @@ function findVenueMismatchInText(
         if (!isStandaloneSubjectPrefix) continue;
       }
 
-      const prefix = sub.slice(i > 0 ? subHits[i - 1].end : 0, hit.start);
-      const suffix = sub.slice(hit.end, i + 1 < subHits.length ? subHits[i + 1].start : sub.length);
+      const prefix = sub.slice(i > 0 ? (subHits[i - 1]?.end ?? 0) : 0, hit.start);
+      const suffix = sub.slice(hit.end, i + 1 < subHits.length ? (subHits[i + 1]?.start ?? sub.length) : sub.length);
 
       if (/\b(?:not|never|no|isn't|aren't|wasn't|weren't|away\s+from|against|vs\.?|versus|facing|over|on\s+the\s+road\s+at)\s+(?:the\s+|a\s+|an\s+)?$/i.test(prefix)) {
         continue;
@@ -1642,7 +1665,7 @@ function findSpreadSideViolationInClause(
   const numRx = /(?:^|[\s,:(\["'/])([+-]\d+(?:\.\d+)?)(?=$|[\s,);!?:\]"'/—–]|\.(?!\d))/g;
   let nm: RegExpExecArray | null;
   while ((nm = numRx.exec(cleanedForNum)) !== null) {
-    const numStr = nm[1];
+    const numStr = rxGroup(nm, 1);
     const numOffset = nm.index + nm[0].indexOf(numStr);
     const val = parseFloat(numStr);
     if (!Number.isFinite(val) || Math.abs(val) >= 100 || val === 0) continue;
@@ -1710,13 +1733,14 @@ function findSpreadSideViolationInClause(
   const clauseSeparatorRx = /\b(?:while|whereas|although|though|but|and|over|against|vs\.?|versus|facing|at|@)\b|,/gi;
   for (let i = 0; i < teamHits.length; i++) {
     const hit = teamHits[i];
+    if (!hit) continue;
     const entry = hit.entry;
-    const nextHitStart = i + 1 < teamHits.length ? teamHits[i + 1].start : clause.length;
+    const nextHitStart = i + 1 < teamHits.length ? (teamHits[i + 1]?.start ?? clause.length) : clause.length;
     const rawAfter = clause.slice(hit.end, Math.min(nextHitStart, hit.end + 55));
     const afterSep = rawAfter.search(/\b(?:while|whereas|although|though|but)\b/i);
     const spanAfter = afterSep >= 0 ? rawAfter.slice(0, afterSep) : rawAfter;
 
-    const rawBeforeStart = Math.max(i > 0 ? teamHits[i - 1].end : 0, hit.start - 35);
+    const rawBeforeStart = Math.max(i > 0 ? (teamHits[i - 1]?.end ?? 0) : 0, hit.start - 35);
     const rawBefore = clause.slice(rawBeforeStart, hit.start);
     let lastSepEnd = 0;
     let sepMatch: RegExpExecArray | null;
@@ -1855,7 +1879,7 @@ export function checkPickRowSideBinding(
 
   if (typeof pk === 'string') {
     const m = pk.match(/\b(R\d+)\b/i);
-    rowId = m ? m[1].toUpperCase() : undefined;
+    rowId = m ? rxGroup(m, 1).toUpperCase() : undefined;
     sideText = pk.trim();
   } else if (typeof pk === 'object') {
     if (typeof pk.row === 'string' && /^R\d+$/i.test(pk.row.trim())) {
@@ -1866,7 +1890,7 @@ export function checkPickRowSideBinding(
     sideText = extractStructuredPickSideText(pk);
     if (!rowId && sideText) {
       const m = sideText.match(/\b(R\d+)\b/i);
-      if (m) rowId = m[1].toUpperCase();
+      if (m) rowId = rxGroup(m, 1).toUpperCase();
     }
     marketField = typeof pk.market === 'string' ? pk.market : undefined;
     for (const evCand of [pk.event_id, pk.eventId]) {
@@ -1911,7 +1935,7 @@ export function checkPickRowSideBinding(
 
   const sportPrefix = (evId?: string): string => {
     const m = String(evId || '').trim().toLowerCase().match(/^([a-z]+)-/);
-    return m ? m[1] : '';
+    return m ? rxGroup(m, 1) : '';
   };
 
   // S1: If pick.reasonSource is a wrong cross-sport event_id while pick.row and pick.side BOTH agree on
@@ -1980,12 +2004,12 @@ export function extractRowAmericanOdds(rowText: string): number | null {
   if (!rowText) return null;
   const parenMatches = Array.from(rowText.matchAll(/\(\s*([+-]\d{3,4})\s*\)/g));
   if (parenMatches.length > 0) {
-    const val = parseInt(parenMatches[parenMatches.length - 1][1], 10);
+    const val = parseInt(rxGroup(parenMatches[parenMatches.length - 1], 1), 10);
     if (Number.isFinite(val)) return val;
   }
   const inlineMatches = Array.from(rowText.matchAll(/(?:^|[\s|/])([+-]\d{3,4})(?=$|[\s,|/])/g));
   if (inlineMatches.length > 0) {
-    const val = parseInt(inlineMatches[inlineMatches.length - 1][1], 10);
+    const val = parseInt(rxGroup(inlineMatches[inlineMatches.length - 1], 1), 10);
     if (Number.isFinite(val)) return val;
   }
   return null;
@@ -2016,7 +2040,7 @@ export function checkNhlPucklinePriceBand(
   let sideText = '';
   if (typeof pk === 'string') {
     const m = pk.match(/\b(R\d+)\b/i);
-    rowId = m ? m[1].toUpperCase() : undefined;
+    rowId = m ? rxGroup(m, 1).toUpperCase() : undefined;
     sideText = pk.trim();
   } else if (typeof pk === 'object') {
     if (typeof pk.row === 'string' && /^R\d+$/i.test(pk.row.trim())) {
@@ -2498,9 +2522,9 @@ export function sanitizeRowMismatchedPicks<T extends Record<string, any>>(
     if (!pk || typeof pk !== 'object') {
       const text = String(pk || '');
       const m = text.match(/\b(R\d+)\b/i);
-      if (m && rowMap.has(m[1].toUpperCase())) {
-        if (!checkRowSideBinding(m[1].toUpperCase(), text, rowMap.get(m[1].toUpperCase())!).valid) return false;
-      }
+      const citedRowId = m ? rxGroup(m, 1).toUpperCase() : '';
+      const citedRow = citedRowId ? rowMap.get(citedRowId) : undefined;
+      if (citedRow && !checkRowSideBinding(citedRowId, text, citedRow).valid) return false;
       if (authoritativeSpreads.size > 0 && findSpreadSideViolationInClause(text, authoritativeSpreads)) {
         return false;
       }
@@ -2760,7 +2784,7 @@ function extractRowIdFromAnyPick(pk: any): string | undefined {
   if (!pk) return undefined;
   if (typeof pk === 'string') {
     const m = pk.match(/\b(R\d+)\b/i);
-    return m ? m[1].toUpperCase() : undefined;
+    return m ? rxGroup(m, 1).toUpperCase() : undefined;
   }
   if (typeof pk === 'object') {
     for (const rawRow of [pk.row, pk.rowId, pk.row_id, pk.Row, pk.id]) {
@@ -2771,7 +2795,7 @@ function extractRowIdFromAnyPick(pk: any): string | undefined {
     const sideText = extractStructuredPickSideText(pk);
     if (sideText) {
       const m = sideText.match(/\b(R\d+)\b/i);
-      if (m) return m[1].toUpperCase();
+      if (m) return rxGroup(m, 1).toUpperCase();
     }
   }
   return undefined;
@@ -2846,7 +2870,7 @@ function extractProposerPickMetaList(
       const sections = trimmed.split(/(?=^\[[^\]]+\]:?)/m).filter(s => s.trim().length > 0);
       for (const sec of sections) {
         const headerMatch = sec.match(/^\[([^\]]+)\]/);
-        const headerLabel = headerMatch ? headerMatch[1].toLowerCase() : '';
+        const headerLabel = headerMatch ? rxGroup(headerMatch, 1).toLowerCase() : '';
         if (headerLabel.includes('critic') || headerLabel.includes('risk')) continue;
 
         // Parse any embedded JSON blocks inside the section
@@ -2895,9 +2919,9 @@ function extractProposerPickMetaList(
         if (!foundStructuredJson) {
           const picksBlockMatch = sec.match(/"picks"\s*:\s*\[([\s\S]*?)(?:\]|$)/i);
           if (picksBlockMatch) {
-            const rowMatches = picksBlockMatch[1].matchAll(/"row(?:Id)?"\s*:\s*"(R\d+)"/gi);
+            const rowMatches = rxGroup(picksBlockMatch, 1).matchAll(/"row(?:Id)?"\s*:\s*"(R\d+)"/gi);
             for (const rm of rowMatches) {
-              out.push({ rowId: rm[1].toUpperCase(), sideText: '' });
+              out.push({ rowId: rxGroup(rm, 1).toUpperCase(), sideText: '' });
             }
           }
         }
@@ -3261,7 +3285,7 @@ export function hydratePickFromBoundRow(
     const sideText = extractStructuredPickSideText(pk);
     if (sideText) {
       const m = sideText.match(/\b(R\d+)\b/i);
-      if (m) rowId = m[1].toUpperCase();
+      if (m) rowId = rxGroup(m, 1).toUpperCase();
     }
   }
 

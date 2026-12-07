@@ -9,7 +9,10 @@
     "src/swarm/profiler/**/*.ts",
     "src/swarm/tieredCache/**/*.ts",
     "src/swarm/compression/**/*.ts",
-    "src/swarm/speculative/**/*.ts"
+    "src/swarm/speculative/**/*.ts",
+    "src/swarm/tools/marketRowBinding.ts",
+    "src/swarm/tools/injuryAttribution.ts",
+    "src/swarm/context/gameHeaders.ts"
   ],
   "exclude": [
     "**/*.test.ts",

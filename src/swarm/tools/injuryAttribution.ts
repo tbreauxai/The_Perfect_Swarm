@@ -235,7 +235,7 @@ export function matchTeamByLabel(label: string, sportHint?: string): EspnTeamEnt
   if (!cleaned || /^\d+$/.test(cleaned)) return undefined;
 
   const parentheticalMatch = label.match(/\(([A-Za-z]{2,4})\)/);
-  const parenAbbr = parentheticalMatch ? parentheticalMatch[1].toLowerCase() : '';
+  const parenAbbr = rxGroup(parentheticalMatch, 1).toLowerCase();
 
   const sport = normalizeSportHint(sportHint);
   const candidates = sport ? ESPN_TEAMS.filter(t => t.sport === sport) : ESPN_TEAMS;
@@ -437,6 +437,11 @@ export function resolveInjuryTeam(
   return null;
 }
 
+/** Reads a regex capture group, treating a missing group as an empty string. */
+function rxGroup(match: ArrayLike<string> | null | undefined, index: number): string {
+  return match?.[index] ?? '';
+}
+
 export interface AuthoritativeInjury {
   eventId?: string;
   sport?: 'nhl' | 'nba' | 'nfl' | 'mlb';
@@ -457,7 +462,7 @@ function extractLastName(fullName: string): string {
     .trim();
   const parts = cleaned.split(/\s+/).filter(Boolean);
   if (parts.length === 0) return '';
-  return parts[parts.length - 1].replace(/[^a-zA-Z'-]/g, '');
+  return (parts[parts.length - 1] ?? '').replace(/[^a-zA-Z'-]/g, '');
 }
 
 function buildAliasesForLabel(label: string, entry?: EspnTeamEntry): string[] {
@@ -477,7 +482,7 @@ function buildAliasesForLabel(label: string, entry?: EspnTeamEntry): string[] {
     }
   }
   const paren = label.match(/\(([A-Za-z]{2,4})\)/);
-  if (paren) set.add(paren[1].toLowerCase());
+  if (paren) set.add(rxGroup(paren, 1).toLowerCase());
   return Array.from(set).filter(Boolean);
 }
 
@@ -492,9 +497,9 @@ export function extractAuthoritativeInjuries(evidenceText: string, slateText?: s
   const eventLineRegex = /EVENT\s+([a-z0-9-]+)(?:\s+\([^)]*\))?(?:\s*:)?\s+([^\n@]+?)\s*@\s*([^\n\[]+)/gi;
   let evMatch: RegExpExecArray | null;
   while ((evMatch = eventLineRegex.exec(combinedSource)) !== null) {
-    const evId = evMatch[1].trim();
-    const away = evMatch[2].trim();
-    const home = evMatch[3].trim();
+    const evId = rxGroup(evMatch, 1).trim();
+    const away = rxGroup(evMatch, 2).trim();
+    const home = rxGroup(evMatch, 3).trim();
     if (evId && !headers.some(h => h.eventId === evId)) {
       headers.push({
         eventId: evId,
@@ -511,8 +516,8 @@ export function extractAuthoritativeInjuries(evidenceText: string, slateText?: s
     const simpleMatchupRegex = /\b([A-Z][A-Za-z.\s]{2,25}?)\s+(?:@|vs\.?|versus)\s+([A-Z][A-Za-z.\s]{2,25})\b/g;
     let mMatch: RegExpExecArray | null;
     while ((mMatch = simpleMatchupRegex.exec(combinedSource)) !== null) {
-      const away = mMatch[1].trim();
-      const home = mMatch[2].trim();
+      const away = rxGroup(mMatch, 1).trim();
+      const home = rxGroup(mMatch, 2).trim();
       const awayEntry = matchTeamByLabel(away);
       const homeEntry = matchTeamByLabel(home, awayEntry?.sport);
       if (awayEntry && homeEntry && awayEntry.abbr !== homeEntry.abbr) {
@@ -645,7 +650,7 @@ export function extractAuthoritativeInjuries(evidenceText: string, slateText?: s
       line.match(/\[INJURY(?:\s*&\s*ROSTER\s*DELTA)?:\s*([a-z0-9-]+)/i) ||
       line.match(/^([a-z]{3}-\d+):/i);
     if (evHeaderMatch) {
-      currentEventId = evHeaderMatch[1].trim();
+      currentEventId = rxGroup(evHeaderMatch, 1).trim();
     }
 
     // Parse "Injuries: TeamA:Player1(out), TeamB:Player2(questionable)" from gameContext.ts
@@ -654,7 +659,7 @@ export function extractAuthoritativeInjuries(evidenceText: string, slateText?: s
       for (const part of body.split(',')) {
         const m = part.trim().match(/^([^:]+):([^(]+)\(([^)]+)\)$/);
         if (m) {
-          addBinding(m[1].trim(), m[2].trim(), m[3].trim(), currentEventId);
+          addBinding(rxGroup(m, 1).trim(), rxGroup(m, 2).trim(), rxGroup(m, 3).trim(), currentEventId);
         }
       }
       continue;
@@ -663,22 +668,22 @@ export function extractAuthoritativeInjuries(evidenceText: string, slateText?: s
     // Parse "[INJURY: event_id] PHI: Joel Embiid (Out); CLE: Evan Mobley (Out)"
     const inlineBracketMatch = line.match(/^\[INJURY[^:\]]*:\s*([a-z0-9-]+)\]\s*(.+)$/i);
     if (inlineBracketMatch) {
-      const evId = inlineBracketMatch[1].trim();
-      const rest = inlineBracketMatch[2]
+      const evId = rxGroup(inlineBracketMatch, 1).trim();
+      const rest = rxGroup(inlineBracketMatch, 2)
         .replace(/\|\s*Summary:\s*[^|\n]+(?:\|\s*Health\s+Balance:[^|\n]+)?/gi, '')
         .trim();
       for (const seg of rest.split(/[;|]/)) {
         const m = seg.trim().match(/^([^:]+):\s*([^(]+)\(([^)]+)\)/);
         if (m) {
-          const teamToken = m[1].replace(/^[\|\-\s]+/, '').trim();
-          const statusToken = m[3].trim();
+          const teamToken = rxGroup(m, 1).replace(/^[\|\-\s]+/, '').trim();
+          const statusToken = rxGroup(m, 3).trim();
           if (
             teamToken &&
             teamToken.length <= 42 &&
             !/^(event_id|sport|options|task|summary|health\s+balance|analysis|pick|reason|verdict|fund|mkt|verified|pass|note|warning|veto|bottom-line|market check)/i.test(teamToken) &&
             /^(?:OUT|DOUBTFUL|QUESTIONABLE|PROBABLE|IR|INJURED\s+RESERVE|SUSPENDED)\b/i.test(statusToken)
           ) {
-            addBinding(teamToken, m[2].trim(), statusToken, evId);
+            addBinding(teamToken, rxGroup(m, 2).trim(), statusToken, evId);
           }
         }
       }
@@ -716,12 +721,12 @@ export function extractAuthoritativeInjuries(evidenceText: string, slateText?: s
         if (!trimmedP) continue;
         const colonMatch = trimmedP.match(/^([^:]+):\s*(OUT|DOUBTFUL|QUESTIONABLE|PROBABLE|IR|INJURED\s+RESERVE|SUSPENDED)\b/i);
         if (colonMatch) {
-          addBinding(candidateTeam, colonMatch[1].trim(), colonMatch[2].trim(), currentEventId);
+          addBinding(candidateTeam, rxGroup(colonMatch, 1).trim(), rxGroup(colonMatch, 2).trim(), currentEventId);
           continue;
         }
         const parenMatch = trimmedP.match(/^([^(]+)\((OUT|DOUBTFUL|QUESTIONABLE|PROBABLE|IR|INJURED\s+RESERVE|SUSPENDED)\)/i);
         if (parenMatch) {
-          addBinding(candidateTeam, parenMatch[1].trim(), parenMatch[2].trim(), currentEventId);
+          addBinding(candidateTeam, rxGroup(parenMatch, 1).trim(), rxGroup(parenMatch, 2).trim(), currentEventId);
         }
       }
     }
@@ -784,7 +789,7 @@ export function findClauseInjuryMisattribution(
     if (matchedWrongAliases.length > 0) {
       // Case 1: Clause names the injured player AND a wrong team, and never mentions the player's own team at all
       if (!mentionsOwnTeam) {
-        const wrongDisplay = inj.opposingTeamName || matchedWrongAliases[0].toUpperCase();
+        const wrongDisplay = inj.opposingTeamName || (matchedWrongAliases[0] ?? '').toUpperCase();
         return `Injury misattribution: ${inj.playerName} (${inj.status}) belongs to ${inj.teamLabel}, not ${wrongDisplay}.`;
       }
 
@@ -847,7 +852,7 @@ function buildInjuryVetoTarget(pk: any, reason: string, headers: GameHeader[]): 
   if (!pk) return null;
   if (typeof pk === 'string') {
     const rMatch = pk.match(/\b(R\d+)\b/i);
-    const rowId = rMatch ? rMatch[1].toUpperCase() : undefined;
+    const rowId = rMatch ? rxGroup(rMatch, 1).toUpperCase() : undefined;
     const entry = matchTeamByLabel(pk);
     const aliases = entry ? buildAliasesForLabel(entry.name, entry) : [];
     if (!rowId && aliases.length === 0) return null;
@@ -868,7 +873,7 @@ function buildInjuryVetoTarget(pk: any, reason: string, headers: GameHeader[]): 
     .trim();
   if (!rowId && sideText) {
     const m = sideText.match(/\b(R\d+)\b/i);
-    if (m) rowId = m[1].toUpperCase();
+    if (m) rowId = rxGroup(m, 1).toUpperCase();
   }
   const eventId = typeof pk.event_id === 'string' && pk.event_id.trim()
     ? pk.event_id.trim()
