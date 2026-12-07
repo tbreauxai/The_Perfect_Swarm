@@ -88,11 +88,11 @@ describe('SwarmEngine: Hierarchical Agent Specialization & Dynamic Routing Integ
         // Verify telemetry events
         const planEvents = result.events.filter(e => e.action === 'Hierarchical Routing Plan');
         expect(planEvents.length).toBe(1);
-        expect(planEvents[0].output.treeMetrics.totalNodes).toBe(4);
+        expect(planEvents[0]?.output.treeMetrics.totalNodes).toBe(4);
 
         const delegationEvents = result.events.filter(e => e.action === 'Specialist Delegation');
         expect(delegationEvents.length).toBeGreaterThanOrEqual(1);
-        expect(delegationEvents[0].output.delegationChain.length).toBeGreaterThan(1);
+        expect(delegationEvents[0]?.output.delegationChain.length).toBeGreaterThan(1);
     });
 
     it('triggers upward escalation protocol when specialist encounters anomalies', async () => {

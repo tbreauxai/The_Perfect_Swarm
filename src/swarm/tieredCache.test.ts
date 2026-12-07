@@ -15,16 +15,22 @@ describe('Tiered Caching & State-Compression Suite', () => {
 
             // Verify L2 unit norm (~1.0)
             let sumSq = 0;
-            for (let i = 0; i < emb1.length; i++) {
-                sumSq += emb1[i] * emb1[i];
+            for (const value of emb1) {
+                sumSq += value * value;
             }
             expect(Math.sqrt(sumSq)).toBeCloseTo(1.0, 3);
 
             // Similar texts should share high dot product
             const emb2 = VectorQuantizer.generateEmbedding('PostgreSQL database connection pool exhaustion timeout', 64);
+            expect(emb2.length).toBe(64);
             let dot = 0;
             for (let i = 0; i < 64; i++) {
-                dot += emb1[i] * emb2[i];
+                const left = emb1[i];
+                const right = emb2[i];
+                if (left === undefined || right === undefined) {
+                    throw new Error('embeddings must be 64-dimensional');
+                }
+                dot += left * right;
             }
             expect(dot).toBeGreaterThan(0.65);
         });
@@ -49,7 +55,12 @@ describe('Tiered Caching & State-Compression Suite', () => {
             // Dequantization fidelity
             const dequant = VectorQuantizer.dequantizeSQ8(sq8);
             for (let i = 0; i < raw.length; i++) {
-                expect(dequant[i]).toBeCloseTo(raw[i], 1);
+                const expected = raw[i];
+                const actual = dequant[i];
+                if (expected === undefined || actual === undefined) {
+                    throw new Error('dequantized vector must match the source length');
+                }
+                expect(actual).toBeCloseTo(expected, 1);
             }
         });
 

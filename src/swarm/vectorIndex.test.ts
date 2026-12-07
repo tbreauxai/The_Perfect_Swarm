@@ -83,9 +83,9 @@ describe('VpTreeIndex: Sub-linear O(log n) Metric Tree', () => {
         const top2 = index.search(query, { k: 2 });
 
         expect(top2).toHaveLength(2);
-        expect(top2[0].id).toBe('item-1');
-        expect(top2[0].similarity).toBeGreaterThan(0.95);
-        expect(top2[1].id).toBe('item-4');
+        expect(top2[0]?.id).toBe('item-1');
+        expect(top2[0]?.similarity).toBeGreaterThan(0.95);
+        expect(top2[1]?.id).toBe('item-4');
     });
 
     it('prunes search space in O(log n) vs linear O(n) comparisons on large dataset', () => {
@@ -102,12 +102,14 @@ describe('VpTreeIndex: Sub-linear O(log n) Metric Tree', () => {
         expect(metrics.depth).toBeLessThan(14); // logarithmic depth log2(300) ~ 8.2
 
         // Query search
-        const query = dataset[15].vector;
+        const queryItem = dataset[15];
+        if (!queryItem) throw new Error('expected the sixteenth dataset item');
+        const query = queryItem.vector;
         const results = index.search(query, { k: 5 });
 
         expect(results).toHaveLength(5);
-        expect(results[0].id).toBe(dataset[15].id);
-        expect(results[0].similarity).toBeCloseTo(1.0, 3);
+        expect(results[0]?.id).toBe(queryItem.id);
+        expect(results[0]?.similarity).toBeCloseTo(1.0, 3);
 
         // Verify pruning: comparisons should be substantially lower than full O(n) = 300 comparisons
         const searchComparisons = index.getMetrics().lastSearchComparisons;
@@ -130,8 +132,8 @@ describe('VpTreeIndex: Sub-linear O(log n) Metric Tree', () => {
         // Search within 0.08 cosine distance threshold (>= 0.92 cosine similarity)
         const matches = index.findWithinRadius(perturbed, 0.08);
         expect(matches).toHaveLength(1);
-        expect(matches[0].id).toBe('base-memory');
-        expect(matches[0].similarity).toBeGreaterThanOrEqual(0.92);
+        expect(matches[0]?.id).toBe('base-memory');
+        expect(matches[0]?.similarity).toBeGreaterThanOrEqual(0.92);
 
         // Most similar helper
         const best = index.findMostSimilar(perturbed, 0.92);
@@ -153,7 +155,7 @@ describe('VpTreeIndex: Sub-linear O(log n) Metric Tree', () => {
         });
 
         expect(res).toHaveLength(1);
-        expect(res[0].id).toBe('m1');
+        expect(res[0]?.id).toBe('m1');
     });
 
     it('handles dynamic deletion and serialization', () => {
@@ -193,9 +195,9 @@ describe('HnswVectorIndex: Proximity Graph Navigation', () => {
         const results = hnsw.search(query, { k: 2 });
 
         expect(results.length).toBe(2);
-        expect(results[0].id).toBe('auth-1');
-        expect(results[0].similarity).toBeGreaterThan(0.95);
-        expect(results[1].id).toBe('auth-2');
+        expect(results[0]?.id).toBe('auth-1');
+        expect(results[0]?.similarity).toBeGreaterThan(0.95);
+        expect(results[1]?.id).toBe('auth-2');
 
         const metrics = hnsw.getMetrics();
         expect(metrics.type).toBe('hnsw');
@@ -212,7 +214,7 @@ describe('HnswVectorIndex: Proximity Graph Navigation', () => {
         expect(hnsw.has('n1')).toBe(false);
 
         const res = hnsw.search([1, 0], { k: 1 });
-        expect(res[0].id).toBe('n2');
+        expect(res[0]?.id).toBe('n2');
     });
 });
 

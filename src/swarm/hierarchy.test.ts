@@ -148,8 +148,8 @@ describe('Hierarchical Agent Specialization & Dynamic Routing Suite', () => {
             // Verify delegation record was recorded
             const history = router.getDelegationHistory();
             expect(history.length).toBe(1);
-            expect(history[0].fromNodeId).toBe('sec-lead');
-            expect(history[0].toNodeId).toBe('sec-spec');
+            expect(history[0]?.fromNodeId).toBe('sec-lead');
+            expect(history[0]?.toNodeId).toBe('sec-spec');
         });
 
         it('escalates critical anomalies up the hierarchy to cluster lead or root', () => {

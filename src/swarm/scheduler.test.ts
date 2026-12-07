@@ -181,8 +181,8 @@ describe('AdaptiveTaskScheduler Unit Test Suite', () => {
             expect(pool.getQueueDepth('worker-A')).toBe(2);
 
             const stats = pool.getStats();
-            expect(stats['worker-B'].stolen).toBe(1);
-            expect(stats['worker-A'].surrendered).toBe(1);
+            expect(stats['worker-B']?.stolen).toBe(1);
+            expect(stats['worker-A']?.surrendered).toBe(1);
         });
 
         it('returns empty when all queues are drained', () => {
@@ -270,10 +270,10 @@ describe('AdaptiveTaskScheduler Unit Test Suite', () => {
 
             await scheduler.executeScheduled(tasks);
             // Should interleave database and security
-            expect(executionOrder[0].startsWith('db')).toBe(true);
-            expect(executionOrder[1].startsWith('sec')).toBe(true);
-            expect(executionOrder[2].startsWith('db')).toBe(true);
-            expect(executionOrder[3].startsWith('sec')).toBe(true);
+            expect(executionOrder[0]?.startsWith('db')).toBe(true);
+            expect(executionOrder[1]?.startsWith('sec')).toBe(true);
+            expect(executionOrder[2]?.startsWith('db')).toBe(true);
+            expect(executionOrder[3]?.startsWith('sec')).toBe(true);
         });
 
         it('handles task execution errors gracefully', async () => {

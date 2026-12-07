@@ -58,7 +58,7 @@ describe('Dynamic Task Routing & Token Allocation in Engine Step 4', () => {
         // 4. Verify token budget manager tracked consumption
         const metrics = globalTokenBudgetManager.getMetrics();
         expect(metrics['custom-mock']).toBeDefined();
-        expect(metrics['custom-mock'].totalCumulativeTokens).toBeGreaterThan(0);
+        expect(metrics['custom-mock']?.totalCumulativeTokens).toBeGreaterThan(0);
     });
 
     it('routes multiple data chunks to specialists based on domain affinity and token capacity', async () => {

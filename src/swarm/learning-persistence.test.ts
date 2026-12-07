@@ -106,11 +106,11 @@ describe('QdrantLearningStore', () => {
 
         const loaded = await store.loadAll();
         expect(loaded.outcomes).toHaveLength(1);
-        expect(loaded.outcomes[0].workflowId).toBe('wf-1');
-        expect(loaded.ledger['duelodds:Quant Specialist'].wins).toBe(2);
-        expect(loaded.profiles['Quant Specialist'].accuracyWins).toBe(2);
+        expect(loaded.outcomes[0]?.workflowId).toBe('wf-1');
+        expect(loaded.ledger['duelodds:Quant Specialist']?.wins).toBe(2);
+        expect(loaded.profiles['Quant Specialist']?.accuracyWins).toBe(2);
         expect(loaded.policies).toHaveLength(1);
-        expect(loaded.policies[0].generation).toBe(3);
+        expect(loaded.policies[0]?.generation).toBe(3);
     });
 
     it('saves and retrieves model catalog state in one deterministic Qdrant point', async () => {
@@ -202,7 +202,7 @@ describe('QdrantLearningStore', () => {
         // With sinceTimestamp: incremental hot reload loads only newer records
         const incremental = await store.loadAll(3000);
         expect(incremental.outcomes).toHaveLength(1);
-        expect(incremental.outcomes[0].id).toBe('new-1');
+        expect(incremental.outcomes[0]?.id).toBe('new-1');
     });
 
     it('upserts are idempotent (no duplicates on re-save) and use valid UUID point IDs', async () => {
@@ -215,7 +215,7 @@ describe('QdrantLearningStore', () => {
         await store.flush();
         const loaded = await store.loadAll();
         expect(loaded.outcomes).toHaveLength(1);
-        expect(loaded.outcomes[0].graded).toBe(true);
+        expect(loaded.outcomes[0]?.graded).toBe(true);
         for (const id of fake.points.keys()) {
             expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
         }
@@ -267,7 +267,7 @@ describe('QdrantLearningStore', () => {
         const loaded = await store.loadAll();
         expect(loaded.ledger[ledgerKey]).toEqual({ wins: 5 });
         expect(loaded.profiles[profileRole]).toEqual({ trials: 10 });
-        expect(loaded.policies[0].generation).toBe(generation);
+        expect(loaded.policies[0]?.generation).toBe(generation);
     });
 });
 

@@ -414,11 +414,11 @@ describe('SwarmKnowledgeRepository', () => {
 
         const alphaOutcomes = repo.queryOutcomes({ appId: 'app-alpha' });
         expect(alphaOutcomes.length).toBe(1);
-        expect(alphaOutcomes[0].id).toBe('out-1');
+        expect(alphaOutcomes[0]?.id).toBe('out-1');
 
         const highRewardOutcomes = repo.queryOutcomes({ minReward: 0.50 });
         expect(highRewardOutcomes.length).toBe(1);
-        expect(highRewardOutcomes[0].id).toBe('out-1');
+        expect(highRewardOutcomes[0]?.id).toBe('out-1');
 
         const insights = repo.getAggregatedInsights();
         expect(insights.totalRuns).toBe(2);
@@ -504,13 +504,13 @@ describe('AnalystLedger (Per-Analyst Outcomes & File-Backed Persistence)', () =>
 
         const metrics = analystLedger.getMetrics();
         expect(metrics['duelodds:Quant Specialist']).toBeDefined();
-        expect(metrics['duelodds:Quant Specialist'].wins).toBe(2);
-        expect(metrics['duelodds:Quant Specialist'].losses).toBe(1);
-        expect(metrics['duelodds:Quant Specialist'].pushes).toBe(0);
+        expect(metrics['duelodds:Quant Specialist']?.wins).toBe(2);
+        expect(metrics['duelodds:Quant Specialist']?.losses).toBe(1);
+        expect(metrics['duelodds:Quant Specialist']?.pushes).toBe(0);
 
         expect(metrics['duelodds:Market Specialist']).toBeDefined();
-        expect(metrics['duelodds:Market Specialist'].wins).toBe(0);
-        expect(metrics['duelodds:Market Specialist'].pushes).toBe(1);
+        expect(metrics['duelodds:Market Specialist']?.wins).toBe(0);
+        expect(metrics['duelodds:Market Specialist']?.pushes).toBe(1);
     });
 
     it('exports and imports ledger records correctly', () => {
@@ -762,9 +762,9 @@ describe('Reward Weights Calibration & Outcome Correlation (Phase 1)', () => {
         const outcomes = engine.getKnowledgeRepository().queryOutcomes({ appId: 'test-repo-app' });
         expect(outcomes.length).toBe(3);
 
-        for (let i = 0; i < outcomes.length; i++) {
-            (outcomes[i] as any).feedbackProcessed = true;
-            outcomes[i].metrics.accuracyScore = i === 0 ? 1.0 : (i === 1 ? 0.5 : 0.0);
+        for (const [i, outcome] of outcomes.entries()) {
+            (outcome as any).feedbackProcessed = true;
+            outcome.metrics.accuracyScore = i === 0 ? 1.0 : (i === 1 ? 0.5 : 0.0);
         }
 
         // 3. Calibrate directly from knowledge repository

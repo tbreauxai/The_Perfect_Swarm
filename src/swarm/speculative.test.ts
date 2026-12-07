@@ -23,7 +23,7 @@ describe('DependencyGraph: Subtask DAG & Independence Analysis', () => {
         });
 
         expect(graph.getReadyNodes()).toHaveLength(1);
-        expect(graph.getReadyNodes()[0].id).toBe('task-1');
+        expect(graph.getReadyNodes()[0]?.id).toBe('task-1');
 
         graph.markRunning('task-1');
         expect(graph.getNode('task-1')?.status).toBe('running');
@@ -32,7 +32,7 @@ describe('DependencyGraph: Subtask DAG & Independence Analysis', () => {
         expect(graph.getNode('task-1')?.status).toBe('completed');
         expect(graph.getNode('task-2')?.status).toBe('ready');
         expect(graph.getReadyNodes()).toHaveLength(1);
-        expect(graph.getReadyNodes()[0].id).toBe('task-2');
+        expect(graph.getReadyNodes()[0]?.id).toBe('task-2');
     });
 
     it('detects cycles and reverts invalid dependencies', () => {
@@ -59,8 +59,8 @@ describe('DependencyGraph: Subtask DAG & Independence Analysis', () => {
 
         const batches = graph.getExecutionBatches();
         expect(batches).toHaveLength(2);
-        expect(batches[0].map(n => n.id).sort()).toEqual(['ind-1', 'ind-2', 'ind-3']);
-        expect(batches[1].map(n => n.id).sort()).toEqual(['dep-1', 'dep-2']);
+        expect(batches[0]?.map(n => n.id).sort()).toEqual(['ind-1', 'ind-2', 'ind-3']);
+        expect(batches[1]?.map(n => n.id).sort()).toEqual(['dep-1', 'dep-2']);
     });
 
     it('identifies independent data chunks vs sequential pipeline intent', () => {
@@ -106,7 +106,7 @@ describe('ConflictResolver: Speculative Contradiction & Deduplication', () => {
 
         const conflicts = resolver.detectConflicts(reports);
         expect(conflicts).toHaveLength(1);
-        expect(conflicts[0].conflictType).toBe('duplicate');
+        expect(conflicts[0]?.conflictType).toBe('duplicate');
 
         const reconciled = resolver.reconcileReports(reports);
         expect(reconciled.duplicateCount).toBe(1);
@@ -132,12 +132,12 @@ describe('ConflictResolver: Speculative Contradiction & Deduplication', () => {
 
         const conflicts = resolver.detectConflicts(reports);
         expect(conflicts.length).toBeGreaterThan(0);
-        expect(conflicts[0].conflictType).toBe('contradiction');
+        expect(conflicts[0]?.conflictType).toBe('contradiction');
 
         const resolved = resolver.resolveConflicts(conflicts, { strategy: 'conservative_pessimistic' });
         expect(resolved).toHaveLength(1);
-        expect(resolved[0].resolvedClaim).toContain('Critical authentication token leak vulnerability');
-        expect(resolved[0].rationale).toContain('Conservative safety-first policy');
+        expect(resolved[0]?.resolvedClaim).toContain('Critical authentication token leak vulnerability');
+        expect(resolved[0]?.rationale).toContain('Conservative safety-first policy');
 
         const reconciled = resolver.reconcileReports(reports, { strategy: 'conservative_pessimistic' });
         expect(reconciled.anomalies).toHaveLength(1);
@@ -173,8 +173,8 @@ describe('ConflictResolver: Speculative Contradiction & Deduplication', () => {
             capabilityScorer: (role) => capabilityScores[role] || 0.5
         });
 
-        expect(resolved[0].resolvedClaim).toContain('Database lock wait timeout exceeded');
-        expect(resolved[0].contributingSources).toContain('Database Specialist');
+        expect(resolved[0]?.resolvedClaim).toContain('Database lock wait timeout exceeded');
+        expect(resolved[0]?.contributingSources).toContain('Database Specialist');
     });
 });
 

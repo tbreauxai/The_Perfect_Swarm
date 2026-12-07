@@ -81,7 +81,7 @@ describe('SwarmEngine: Adaptive Load-Balancing & Task-Scheduling Integration', (
 
         const summaryEvents = result.events.filter(e => e.action === 'Adaptive Task Scheduling');
         expect(summaryEvents.length).toBe(1);
-        expect(summaryEvents[0].output.strategy).toBe('work-stealing');
+        expect(summaryEvents[0]?.output.strategy).toBe('work-stealing');
     });
 
     it('schedules multi-chunk tasks with priority and fair distribution', async () => {

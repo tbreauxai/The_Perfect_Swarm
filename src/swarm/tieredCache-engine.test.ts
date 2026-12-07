@@ -78,7 +78,7 @@ describe('SwarmEngine: Tiered Caching & State-Compression Integration', () => {
         // Verify state snapshot event was emitted
         const snapEvents = res1.events.filter(e => e.action === 'State Snapshot Compressed');
         expect(snapEvents.length).toBe(1);
-        expect(snapEvents[0].output.reductionPercent).toBeGreaterThanOrEqual(0);
+        expect(snapEvents[0]?.output.reductionPercent).toBeGreaterThanOrEqual(0);
 
         // 2nd Execution: L1 Hot Cache Hit
         const res2 = await executeSwarmWorkflow({
@@ -104,7 +104,7 @@ describe('SwarmEngine: Tiered Caching & State-Compression Integration', () => {
         // Verify telemetry event for L1 hit
         const hitEvents = res2.events.filter(e => e.action === 'Tiered Cache Hit (L1)');
         expect(hitEvents.length).toBe(1);
-        expect(hitEvents[0].output.tier).toBe('L1');
+        expect(hitEvents[0]?.output.tier).toBe('L1');
     });
 
     it('matches semantically similar queries from L2 Warm Semantic Cache with quantized embeddings', async () => {
