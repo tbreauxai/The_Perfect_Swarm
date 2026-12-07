@@ -347,7 +347,7 @@ export async function importMemoriesSnapshot(
                             content: entry.content,
                             appId: entry.metadata.appId!,
                             frequency: 1,
-                            qualityRating: entry.metadata.qualityRating,
+                            qualityRating: entry.metadata.qualityRating ?? 0,
                             verified: entry.metadata.verified ?? false,
                             timestamp: now,
                             lastSeen: now,

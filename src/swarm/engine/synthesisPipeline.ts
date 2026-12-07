@@ -267,7 +267,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                 .join('\n\n');
             return `[${a.role} Report]:\n${combinedStr}`;
         }).filter(Boolean).join('\n\n');
-        var verifierCompiledDigest = verifierDigest;
+        var verifierCompiledDigest: string | undefined = verifierDigest;
 
         clusterDigestText = Object.values(clusterDigests).length > 0
             ? `Cluster Digests:\n` + Object.values(clusterDigests).map(d =>

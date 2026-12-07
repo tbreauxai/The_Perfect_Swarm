@@ -79,7 +79,7 @@ export function evaluateEarlyExit(params: {
                 agentRole: 'Tiered Prediction Engine',
                 action: 'Early Partial Result Streamed',
                 modelName: 'Local/Tier1Inference',
-                prompt: `Streamed Tier 1 preliminary prediction (confidence: ${Math.round(parsedConfidence * 100)}%): "${earlyPartialPrediction.summary.slice(0, 80)}"`,
+                prompt: `Streamed Tier 1 preliminary prediction (confidence: ${Math.round(parsedConfidence * 100)}%): "${(earlyPartialPrediction.summary ?? '').slice(0, 80)}"`,
                 output: earlyPartialPrediction,
                 durationMs: 0
             });

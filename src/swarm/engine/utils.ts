@@ -41,7 +41,7 @@ const safeEnv = typeof process !== 'undefined' ? process.env : {} as Record<stri
  */
 export function resolveProvider(
     provider: string,
-    settings: SwarmEngineSettings,
+    settings: SwarmEngineSettings | undefined,
     defaultAi?: GoogleGenAI
 ): ProviderResolution {
     let key = '';

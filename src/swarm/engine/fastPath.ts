@@ -218,7 +218,7 @@ export async function executeFastPath(
                 try {
                     const storedId = await memoryCortex.store(content, meta);
                     if (params.onMemoryLearned) {
-                        params.onMemoryLearned({ appId: writeOriginApp, content, id: storedId, metadata: meta });
+                        params.onMemoryLearned({ appId: writeOriginApp, content, id: storedId ?? undefined, metadata: meta });
                     }
                 } catch (err: any) {
                     console.warn(`[Fast-Path] Memory storage failed:`, err);

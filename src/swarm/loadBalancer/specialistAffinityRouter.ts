@@ -305,7 +305,7 @@ export class SpecialistAffinityRouter {
             specialistSummary[chosen.role].chunksAssigned++;
             specialistSummary[chosen.role].tokensAllocated += estTokens;
             specialistSummary[chosen.role].nodeHeadroom = Math.max(0, best.effectiveHeadroom - 1);
-            specialistSummary[chosen.role].isSaturated = specialistSummary[chosen.role].nodeHeadroom <= 0;
+            specialistSummary[chosen.role].isSaturated = (specialistSummary[chosen.role].nodeHeadroom ?? 0) <= 0;
 
         }
 

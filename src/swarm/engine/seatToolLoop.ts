@@ -13,7 +13,7 @@ import type { ToolRegistry } from '../tools/registry.ts';
 import { seatBudget, assertPromptFits, type SeatBudget } from '../context/promptBudget.ts';
 import { executeToolWithCacheAndTimeout } from './triageExecutor.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
-import type { SwarmContext } from '../context.ts';
+import { SwarmContext } from '../context.ts';
 import { parseGameHeaders, type GameHeader } from '../context/gameHeaders.ts';
 import { compactToolLine } from './verifierEvidence.ts';
 import {
@@ -222,7 +222,8 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     if (typeof agent.run === 'function' && agent.run.length === 2) {
       return agent.run(p, cfg);
     }
-    return agent.run(p, context, cfg);
+    // 3-arg agents record events; when the caller supplied no context, give them an empty one.
+    return agent.run(p, context ?? new SwarmContext(), cfg);
   };
 
   const runAgentWithDeadline = async (p: string, cfg: any) => {

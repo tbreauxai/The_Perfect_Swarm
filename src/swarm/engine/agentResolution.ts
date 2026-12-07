@@ -35,18 +35,19 @@ export function resolveExperimentVariant(
     const abRoutingKey = settings?.experimentSettings?.routingKey || `${targetAppId}:${task}`;
 
     if (activeExperiment && activeExperiment.status === 'active' && !settings?.experimentSettings?.disableABTesting) {
-        activeVariant = activeExperiment.allocateVariant(abRoutingKey);
+        const allocatedVariant = activeExperiment.allocateVariant(abRoutingKey);
+        activeVariant = allocatedVariant;
         context.addEvent({
             agentRole: 'A/B Testing Engine',
             action: 'Agent A/B Variant Dispatched',
             modelName: 'Local/ExperimentManager',
-            prompt: `Allocated variant '${activeVariant.variantId}' (${activeVariant.name}) for experiment '${activeExperiment.name}'`,
+            prompt: `Allocated variant '${allocatedVariant.variantId}' (${allocatedVariant.name}) for experiment '${activeExperiment.name}'`,
             output: {
                 experimentId: activeExperiment.id,
                 experimentName: activeExperiment.name,
-                variantId: activeVariant.variantId,
-                variantName: activeVariant.name,
-                isBaseline: activeVariant.isBaseline ?? false,
+                variantId: allocatedVariant.variantId,
+                variantName: allocatedVariant.name,
+                isBaseline: allocatedVariant.isBaseline ?? false,
                 routingKey: abRoutingKey
             },
             durationMs: 0
