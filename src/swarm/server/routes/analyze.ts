@@ -804,13 +804,17 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 return c.json({ error: workflowErr.message || 'Swarm workflow execution failed' }, 500);
             }
 
+            const singlePreloadedRow =
+                preloadedGameContext?.status === 'ok' ? preloadedGameContext.results[0] : undefined;
+
             if (
                 preloadedGameContext?.status === 'ok' &&
+                preloadedGameContext.results.length === 1 &&
+                singlePreloadedRow !== undefined &&
                 result?.finalAnalysis &&
-                typeof result.finalAnalysis === 'object' &&
-                preloadedGameContext.results.length === 1
+                typeof result.finalAnalysis === 'object'
             ) {
-                const singleEventId = preloadedGameContext.results[0].event_id;
+                const singleEventId = singlePreloadedRow.event_id;
                 const analysisObj = result.finalAnalysis as Record<string, unknown>;
                 const prov = verifyAndAttachJudgmentProvenance(
                     {

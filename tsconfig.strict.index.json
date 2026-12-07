@@ -81,7 +81,11 @@
     "src/swarm/server/liveModels.ts",
     "src/swarm/server/appAuth.ts",
     "src/swarm/engine/memoryGrounding.ts",
-    "src/swarm/conversation/slidingWindow.ts"
+    "src/swarm/conversation/slidingWindow.ts",
+    "src/swarm/engine/verificationPipeline.ts",
+    "src/swarm/engine/index.ts",
+    "src/swarm/server/streaming.ts",
+    "src/swarm/server/routes/analyze.ts"
   ],
   "exclude": [
     "**/*.test.ts",

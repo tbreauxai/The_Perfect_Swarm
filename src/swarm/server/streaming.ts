@@ -26,12 +26,16 @@ export function parseEventProviderModel(
     const arrowIdx = raw.lastIndexOf('->');
     const segment = arrowIdx >= 0 ? raw.slice(arrowIdx + 2).trim() : raw;
     const spacedSlash = segment.match(/^([a-z0-9_-]+)\s+\/\s+(.+)$/i);
-    if (spacedSlash) {
-        return { provider: spacedSlash[1].trim(), model: spacedSlash[2].trim() };
+    const spacedProvider = spacedSlash?.[1];
+    const spacedModel = spacedSlash?.[2];
+    if (spacedProvider !== undefined && spacedModel !== undefined) {
+        return { provider: spacedProvider.trim(), model: spacedModel.trim() };
     }
     const tightSlash = segment.match(/^(gemini|groq|cloudflare|mistral|openrouter|nvidia|github|simulated)\/(.+)$/i);
-    if (tightSlash) {
-        return { provider: tightSlash[1].trim(), model: tightSlash[2].trim() };
+    const tightProvider = tightSlash?.[1];
+    const tightModel = tightSlash?.[2];
+    if (tightProvider !== undefined && tightModel !== undefined) {
+        return { provider: tightProvider.trim(), model: tightModel.trim() };
     }
     if (failover?.fromProvider) {
         return {

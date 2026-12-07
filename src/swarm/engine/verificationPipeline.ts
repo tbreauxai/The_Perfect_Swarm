@@ -64,10 +64,12 @@ function parseProviderModelPair(modelName?: string): { provider: string; model: 
     const arrowIdx = raw.lastIndexOf('->');
     const segment = arrowIdx >= 0 ? raw.slice(arrowIdx + 2).trim() : raw;
     const slashSpaced = segment.match(/^([a-z0-9_-]+)\s*\/\s*(.+)$/i);
-    if (slashSpaced) {
+    const slashProvider = slashSpaced?.[1];
+    const slashModel = slashSpaced?.[2];
+    if (slashProvider !== undefined && slashModel !== undefined) {
         return {
-            provider: slashSpaced[1].trim().toLowerCase(),
-            model: slashSpaced[2].trim()
+            provider: slashProvider.trim().toLowerCase(),
+            model: slashModel.trim()
         };
     }
     return null;
@@ -223,11 +225,11 @@ export function selectDecoupledVerifierAgent(params: {
     }
 
     const readyPool = [...readyZeroWait, ...readyFastWait].map(r => r.cred);
-    if (readyPool.length === 0) {
+    const [primary, ...rest] = readyPool;
+    if (primary === undefined) {
         return baseCriticAgent;
     }
 
-    const [primary, ...rest] = readyPool;
     const seen = new Set<string>([`${primary.provider}::${primary.modelName}`]);
     const fallbacks: ProviderCredential[] = [];
     const deferred31Fallbacks: ProviderCredential[] = [];
@@ -333,7 +335,8 @@ function buildPickIdentifierInfo(
         ? String(pk.row || pk.id || '').trim()
         : '';
     const rowMatch = rowField.match(/\b(R\d+)\b/i) || rawSide.match(/\b(R\d+)\b/i);
-    const rowId = rowMatch ? rowMatch[1].toUpperCase() : undefined;
+    const rowCapture = rowMatch?.[1];
+    const rowId = rowCapture ? rowCapture.toUpperCase() : undefined;
     const rowEntry = rowId ? rowMap.get(rowId) : undefined;
     const label = rawSide || rowEntry?.text || rowId || '';
     const aliases = new Set<string>();
@@ -344,7 +347,8 @@ function buildPickIdentifierInfo(
             if (entry.abbr && entry.abbr.length >= 2) aliases.add(entry.abbr.toLowerCase());
             if (entry.city && entry.city.length >= 3) aliases.add(entry.city.toLowerCase());
             const words = entry.name.toLowerCase().split(/\s+/).filter(w => w.length >= 4);
-            if (words.length > 0) aliases.add(words[words.length - 1]);
+            const lastWord = words[words.length - 1];
+            if (lastWord !== undefined) aliases.add(lastWord);
         }
         const stripped = src
             .replace(/\b(?:R\d+|SPR|ML|TOT|moneyline|spread|over|under|home|away)\b/gi, ' ')
@@ -610,6 +614,9 @@ export async function runDeepAnalysisVerification(
     // Decouple Critic Verification from Risk Critic Pass 1's Groq bucket when Pass 1 ran on the same Groq model or bucket is throttled.
     const crossProviderAnalyst = analysts.find(a => a.provider !== managerAgent.provider);
     const baseCriticAgent = dedicatedCriticAgent || crossProviderAnalyst || analysts[0];
+    if (baseCriticAgent === undefined) {
+        throw new Error('Deep analysis verification requires a critic, analyst, or fallback agent');
+    }
     const criticAgent = selectDecoupledVerifierAgent({
         baseCriticAgent,
         managerAgent,
