@@ -110,7 +110,7 @@ function buildPickAliases(
     const words = lower.split(/\s+/).filter(Boolean);
     if (words.length >= 2) {
       const mascot = words[words.length - 1];
-      if (mascot.length >= 4 && !COLLEGE_STOP_TOKENS.has(mascot)) {
+      if (mascot && mascot.length >= 4 && !COLLEGE_STOP_TOKENS.has(mascot)) {
         aliases.add(mascot);
       }
       const schoolPhrase = words.slice(0, words.length - 1).join(' ');
@@ -193,7 +193,8 @@ export function extractProposedPickSummaries(
     if (typeof rawPick === 'string') {
       sideText = normalizeWhitespace(rawPick);
       const rm = sideText.match(/\b(R\d+)\b/i);
-      if (rm) rowId = rm[1].toUpperCase();
+      const group = rm?.[1];
+      if (group) rowId = group.toUpperCase();
     } else if (typeof rawPick === 'object') {
       const rawRow = rawPick.row || rawPick.id;
       if (typeof rawRow === 'string' && /^R\d+$/i.test(rawRow.trim())) {
@@ -210,7 +211,8 @@ export function extractProposedPickSummaries(
       );
       if (!rowId && sideText) {
         const rm = sideText.match(/\b(R\d+)\b/i);
-        if (rm) rowId = rm[1].toUpperCase();
+        const group = rm?.[1];
+        if (group) rowId = group.toUpperCase();
       }
       reason = normalizeWhitespace(
         typeof rawPick.reason === 'string'
@@ -1151,7 +1153,8 @@ function collectRowIdsFromString(text: string, validRowMap: Map<string, RowOptio
   const rx = /\b(R\d+)\b/gi;
   let m: RegExpExecArray | null;
   while ((m = rx.exec(text)) !== null) {
-    const rid = m[1].toUpperCase();
+    const rid = m[1]?.toUpperCase();
+    if (!rid) continue;
     if ((validRowMap.size === 0 || validRowMap.has(rid)) && !found.includes(rid)) {
       found.push(rid);
     }
@@ -1252,21 +1255,24 @@ function getStructuredPickRowId(pk: any): string | undefined {
   if (!pk || typeof pk !== 'object') {
     if (typeof pk === 'string') {
       const m = pk.match(/\b(R\d+)\b/i);
-      return m ? m[1].toUpperCase() : undefined;
+      const group = m?.[1];
+      return group ? group.toUpperCase() : undefined;
     }
     return undefined;
   }
   for (const raw of [pk.row, pk.Row, pk.rowId, pk.id]) {
     if (typeof raw === 'string') {
       const m = raw.trim().match(/\b(R\d+)\b/i);
-      if (m) return m[1].toUpperCase();
+      const group = m?.[1];
+      if (group) return group.toUpperCase();
     }
   }
   const sideText = [pk.side, pk.pick, pk.selection, pk.team]
     .filter((v): v is string => typeof v === 'string')
     .join(' ');
   const m = sideText.match(/\b(R\d+)\b/i);
-  return m ? m[1].toUpperCase() : undefined;
+  const group = m?.[1];
+  return group ? group.toUpperCase() : undefined;
 }
 
 function isCleanSpecialistPickCandidate(pk: any): boolean {
@@ -1300,9 +1306,10 @@ function parseNonCriticPicksFromCompiledText(compiledReportsText?: string): any[
     } catch {
       // Fallback: extract embedded `"picks":[...]` array if truncated after picks
       const picksMatch = /"picks"\s*:\s*(\[[\s\S]*?\])(?=\s*[,}])/i.exec(body);
-      if (picksMatch) {
+      const picksJson = picksMatch?.[1];
+      if (picksJson) {
         try {
-          const arr = JSON.parse(picksMatch[1]);
+          const arr = JSON.parse(picksJson);
           if (Array.isArray(arr)) {
             for (const pk of arr) {
               if (isCleanSpecialistPickCandidate(pk)) extracted.push(pk);
@@ -1317,9 +1324,10 @@ function parseNonCriticPicksFromCompiledText(compiledReportsText?: string): any[
 
   if (!matchedAnyBlock) {
     const picksMatch = /"picks"\s*:\s*(\[[\s\S]*?\])(?=\s*[,}])/i.exec(compiledReportsText);
-    if (picksMatch) {
+    const picksJson = picksMatch?.[1];
+    if (picksJson) {
       try {
-        const arr = JSON.parse(picksMatch[1]);
+        const arr = JSON.parse(picksJson);
         if (Array.isArray(arr)) {
           for (const pk of arr) {
             if (isCleanSpecialistPickCandidate(pk)) extracted.push(pk);

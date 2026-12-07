@@ -12,20 +12,23 @@ function extractPickRowId(pk: any): string | undefined {
   if (!pk) return undefined;
   if (typeof pk === 'string') {
     const m = pk.match(/\b(R\d+)\b/i);
-    return m ? m[1].toUpperCase() : undefined;
+    const group = m?.[1];
+    return group ? group.toUpperCase() : undefined;
   }
   if (typeof pk !== 'object') return undefined;
   for (const cand of [pk.row, pk.id]) {
     if (typeof cand === 'string') {
       const m = cand.trim().match(/\b(R\d+)\b/i);
-      if (m) return m[1].toUpperCase();
+      const group = m?.[1];
+      if (group) return group.toUpperCase();
     }
   }
   const sideText = [pk.side, pk.pick, pk.selection, pk.team]
     .filter((v): v is string => typeof v === 'string')
     .join(' ');
   const m = sideText.match(/\b(R\d+)\b/i);
-  return m ? m[1].toUpperCase() : undefined;
+  const group = m?.[1];
+  return group ? group.toUpperCase() : undefined;
 }
 
 function extractPickSideText(pk: any): string {
@@ -75,7 +78,8 @@ function collectRowIdsInText(text: string): string[] {
   const rx = /\b(R\d+)\b/gi;
   let m: RegExpExecArray | null;
   while ((m = rx.exec(text)) !== null) {
-    const rid = m[1].toUpperCase();
+    const rid = m[1]?.toUpperCase();
+    if (!rid) continue;
     if (!out.includes(rid)) out.push(rid);
   }
   return out;
@@ -158,7 +162,8 @@ function normalizeCleanSentence(raw: string): string {
     .trim();
   if (!out) return '';
   if (/^[a-z]/.test(out)) {
-    out = out[0].toUpperCase() + out.slice(1);
+    const firstChar = out.charAt(0).toUpperCase();
+    out = firstChar + out.slice(1);
   }
   out = out.replace(/\.{2,}\s*$/, '.');
   if (!/[.!?]$/.test(out)) {

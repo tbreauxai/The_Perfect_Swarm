@@ -243,44 +243,41 @@ export function buildToolPullLedger(
         currentEventId = evMatch[1].trim();
       }
 
-      const fundErr = line.match(/Error\s+fetching\s+matchup\s+fundamentals\s+for\s+([^\s:]+):/i);
-      if (fundErr) {
-        record(fundErr[1], 'get_matchup_fundamentals', 'error');
+      const fundErrId = line.match(/Error\s+fetching\s+matchup\s+fundamentals\s+for\s+([^\s:]+):/i)?.[1];
+      if (fundErrId) {
+        record(fundErrId, 'get_matchup_fundamentals', 'error');
         continue;
       }
-      const mktErr = line.match(/Error\s+fetching\s+market\s+movement\s+for\s+([^\s:(]+)/i);
-      if (mktErr) {
-        record(mktErr[1], 'get_market_movement', 'error');
+      const mktErrId = line.match(/Error\s+fetching\s+market\s+movement\s+for\s+([^\s:(]+)/i)?.[1];
+      if (mktErrId) {
+        record(mktErrId, 'get_market_movement', 'error');
         continue;
       }
-      const injErr = line.match(/Error\s+fetching\s+injury\/roster\s+delta\s+for\s+([^\s:]+):/i);
-      if (injErr) {
-        record(injErr[1], 'get_injury_and_roster_delta', 'error');
+      const injErrId = line.match(/Error\s+fetching\s+injury\/roster\s+delta\s+for\s+([^\s:]+):/i)?.[1];
+      if (injErrId) {
+        record(injErrId, 'get_injury_and_roster_delta', 'error');
         continue;
       }
 
-      const fundBracket = line.match(/\[MATCHUP FUNDAMENTALS:\s*([^\s|\]]+)/i);
-      if (fundBracket) {
-        record(
-          fundBracket[1],
+            const fundBracketId = line.match(/\[MATCHUP FUNDAMENTALS:\s*([^\s|\]]+)/i)?.[1];
+      if (fundBracketId) {
+        record(fundBracketId,
           'get_matchup_fundamentals',
           isEmptyToolSummary(line) ? 'empty' : 'data'
         );
       }
 
-      const mktBracket = line.match(/\[MARKET MOVEMENT:\s*([^\s|\]]+)/i);
-      if (mktBracket) {
-        record(
-          mktBracket[1],
+            const mktBracketId = line.match(/\[MARKET MOVEMENT:\s*([^\s|\]]+)/i)?.[1];
+      if (mktBracketId) {
+        record(mktBracketId,
           'get_market_movement',
           isEmptyToolSummary(line) ? 'empty' : 'data'
         );
       }
 
-      const injBracket = line.match(/\[INJURY(?:\s*&\s*ROSTER\s*DELTA)?:\s*([^\s|\]]+)/i);
-      if (injBracket) {
-        record(
-          injBracket[1],
+            const injBracketId = line.match(/\[INJURY(?:\s*&\s*ROSTER\s*DELTA)?:\s*([^\s|\]]+)/i)?.[1];
+      if (injBracketId) {
+        record(injBracketId,
           'get_injury_and_roster_delta',
           isEmptyToolSummary(line) ? 'empty' : 'data'
         );
