@@ -313,7 +313,7 @@ export function useOptimizationRunner({ task, data, settings, onApplyModelToSett
                         settings: testSettings
                     };
                     const res = await fetchAnalyze(requestBody, requestBody.settings?.forceFullSwarm ? 180000 : 120000);
-                    const resData = await res.json().catch(() => null);
+                    const resData = await res.json().catch((): any => null);
                     if (!res.ok) {
                         if (res.status === 404) {
                             recordModel404(agentToTest.provider, model.id);
@@ -576,7 +576,11 @@ export function useOptimizationRunner({ task, data, settings, onApplyModelToSett
             }
             const duration = Date.now() - start;
 
-            let autoScore = { intelligence: null, accuracy: null, speed: calculateSpeedScore(duration) };
+            let autoScore: { intelligence: number | null; accuracy: number | null; speed: number | null; fromCache?: boolean } = {
+                intelligence: null,
+                accuracy: null,
+                speed: calculateSpeedScore(duration)
+            };
             let comboGradingError: string | undefined = undefined;
             let comboFromCache: boolean | undefined = undefined;
             if (isModelResponseValid({ output, error: errorMsg })) {

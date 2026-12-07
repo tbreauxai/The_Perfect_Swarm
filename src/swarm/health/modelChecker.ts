@@ -264,7 +264,7 @@ export class TwoTierModelHealthChecker {
                 signal
             });
             if (!res.ok) return false;
-            const data = await res.json().catch(() => []);
+            const data = await res.json().catch((): any[] => []);
             if (!Array.isArray(data)) return false;
             if (modelId) {
                 const cleanModel = modelId.replace('models/', '');

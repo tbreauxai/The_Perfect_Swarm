@@ -119,7 +119,7 @@ export function useSwarmSettings() {
           setEnvStatus({ authRequired: true });
           return;
         }
-        const data = await res.json().catch(() => null);
+        const data = await res.json().catch((): any => null);
         if (data) {
           setEnvStatus(data);
         } else {
