@@ -126,7 +126,7 @@ export function resolveSegmentSideTeamKey(
 }
 
 function extractGroundedRecords(
-  successfulEvidence: string,
+  successfulEvidence: string | undefined,
   candidates: TeamDescriptor[],
   headers: GameHeader[] = []
 ): GroundedRecordSet {
@@ -243,8 +243,8 @@ function extractGroundedRecords(
 }
 
 export function extractGroundedRecordsWithSlate(
-  successfulEvidence: string,
-  slateText: string,
+  successfulEvidence: string | undefined,
+  slateText: string | undefined,
   candidates: TeamDescriptor[],
   headers: GameHeader[] = []
 ): GroundedRecordSet {

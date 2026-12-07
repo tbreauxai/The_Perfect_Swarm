@@ -2380,7 +2380,7 @@ export function scrubFalseMissingMarketClause(text: string): string {
 }
 
 export function isFalseMissingMoneylineCritique(
-  feedback: string,
+  feedback: string | undefined,
   proposal: any,
   toolEvidenceText: string,
   boardSource: unknown,
@@ -2423,7 +2423,7 @@ export function isFalseMissingMoneylineCritique(
  * because get_market_movement returned `Steam: neutral (0 pts)` or `Divergence: single_book`.
  */
 export function isFalseMissingMarketCritique(
-  feedback: string,
+  feedback: string | undefined,
   proposal: any,
   toolEvidenceText: string,
   boardSource: unknown,

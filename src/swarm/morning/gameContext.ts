@@ -866,7 +866,7 @@ export function adaptContextEnvelope(rawRow: unknown): Record<string, unknown> |
             if (hasSpreadOrMl) {
                 adaptedSections.odds = items;
             } else {
-                const byBook = new Map<string, Record<string, unknown>>();
+                const byBook = new Map<string, OddsItemData>();
                 for (const item of items) {
                     if (!isPlainObject(item)) continue;
                     const book = typeof item.book === 'string' ? item.book : 'unknown';
@@ -874,7 +874,9 @@ export function adaptContextEnvelope(rawRow: unknown): Record<string, unknown> |
                     if (!entry) {
                         entry = {
                             book,
-                            captured_at: item.snapshot_at || item.captured_at || new Date().toISOString(),
+                            captured_at: typeof item.snapshot_at === 'string'
+                                ? item.snapshot_at
+                                : (typeof item.captured_at === 'string' ? item.captured_at : new Date().toISOString()),
                             is_opening: false,
                             spread_home: null,
                             spread_away: null,

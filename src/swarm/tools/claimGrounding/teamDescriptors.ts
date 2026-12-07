@@ -158,7 +158,7 @@ export function findTeamMentionsInText(text: string, candidates: TeamDescriptor[
   return mentions;
 }
 
-export function collectSuccessfulInjuryCoverage(successfulEvidence: string, candidates: TeamDescriptor[]): {
+export function collectSuccessfulInjuryCoverage(successfulEvidence: string | undefined, candidates: TeamDescriptor[]): {
   coveredEventIds: Set<string>;
   coveredTeamKeys: Set<string>;
   hasGlobalCoverage: boolean;
