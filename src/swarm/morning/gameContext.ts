@@ -1638,8 +1638,7 @@ export async function readGameContextFromStore(
     const byEventId = new Map<string, ValidatedEventContextRow>();
     const missingRequiredSectionsByEvent: Record<string, HistoryContextSectionKey[]> = {};
 
-    for (let i = 0; i < expectedOrder.length; i++) {
-        const exp = expectedOrder[i];
+    for (const [i, exp] of expectedOrder.entries()) {
         const rawRow = rawResults[i];
         const validated = validateRpcResultRow(rawRow, exp, scope.asOfMs, refMap);
         validatedRows.push(validated);

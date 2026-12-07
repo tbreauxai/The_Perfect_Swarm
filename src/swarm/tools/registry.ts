@@ -340,7 +340,8 @@ export class ToolRegistry {
         const fenceRegex = /```(?:tool_call|tool_execution|json)?\s*([\s\S]*?)```/gi;
         let match: RegExpExecArray | null;
         while ((match = fenceRegex.exec(text)) !== null) {
-            const body = match[1].trim();
+            const body = match[1]?.trim();
+            if (body === undefined) continue;
             const objs = extractJsonObjects(body);
             if (objs.length > 0) {
                 for (const o of objs) addCandidate(o);
@@ -352,14 +353,18 @@ export class ToolRegistry {
         // 2. Bracket blocks [TOOL_CALL] ... [/TOOL_CALL] or [TOOL_EXECUTION] ... [/TOOL_EXECUTION]
         const closedBracketRegex = /\[(?:TOOL_CALL|TOOL_EXECUTION)\]([\s\S]*?)\[\/(?:TOOL_CALL|TOOL_EXECUTION)\]/gi;
         while ((match = closedBracketRegex.exec(text)) !== null) {
-            const objs = extractJsonObjects(match[1]);
+            const captured = match[1];
+            if (captured === undefined) continue;
+            const objs = extractJsonObjects(captured);
             for (const o of objs) addCandidate(o);
         }
 
         // 3. Inline bracket blocks [TOOL_CALL: ...] or [TOOL_EXECUTION: ...] or [TOOL_CALL] ...
         const inlineBracketRegex = /\[(?:TOOL_CALL|TOOL_EXECUTION)(?::|\s*)([\s\S]*?)\]/gi;
         while ((match = inlineBracketRegex.exec(text)) !== null) {
-            const objs = extractJsonObjects(match[1]);
+            const captured = match[1];
+            if (captured === undefined) continue;
+            const objs = extractJsonObjects(captured);
             for (const o of objs) addCandidate(o);
         }
 
