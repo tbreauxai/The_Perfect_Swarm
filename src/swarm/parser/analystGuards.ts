@@ -182,7 +182,7 @@ export function guardAnalystResponse(input: unknown, role: string = 'Analyst'): 
         const rowMatch = cleaned.match(/\b(R\d+)\b/);
         let pickLabel = cleaned;
         if (eventMatch) {
-            const escapedId = eventMatch[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const escapedId = (eventMatch[1] ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
             pickLabel = pickLabel.replace(new RegExp(`^\\s*${escapedId}\\s*[:|\\-–—]?\\s*`, 'i'), '').trim();
         }
         if (!pickLabel) pickLabel = cleaned;

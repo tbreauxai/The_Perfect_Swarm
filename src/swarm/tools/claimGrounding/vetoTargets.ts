@@ -8,7 +8,7 @@ import type { GameHeader } from '../../context/gameHeaders.ts';
 import { isProposerRowLockFeedback, stripAllowedProposerRowsDirective } from '../marketRowBinding.ts';
 import type { RowOptionEntry } from '../marketRowBinding.ts';
 
-import { escapeRegex, normalizeText } from './groundingRules.ts';
+import { escapeRegex, normalizeText, rxGroup } from './groundingRules.ts';
 import type { TeamDescriptor, VetoedLegTarget } from './groundingRules.ts';
 import { buildTeamDescriptors, findTeamMentionsInText } from './teamDescriptors.ts';
 import { targetMatchesTextSpan } from './vetoRewrites.ts';
@@ -46,7 +46,8 @@ export function resolveRowTeamDescriptor(
     ? candidates.filter(c => c.eventIds.length === 0 || c.eventIds.includes(rowEntry.eventId!))
     : candidates;
   const hits = findTeamMentionsInText(rowText, scoped.length > 0 ? scoped : candidates);
-  if (hits.length > 0) return hits[0].team;
+  const [firstHit] = hits;
+  if (firstHit) return firstHit.team;
   return undefined;
 }
 
@@ -106,12 +107,12 @@ export function extractQuotedVetoedClaims(vetoTexts: string[]): string[] {
       /(?:Ungrounded\s+(?:record\/form|form\/score|score|health)\s+claim|Contradicted\s+health\s+claim|Vetoed\s+claim)\s*\(\s*["']([^"']{2,100})["']\s*\)/gi;
     let m: RegExpExecArray | null;
     while ((m = rx.exec(norm)) !== null) {
-      const phrase = m[1].trim();
+      const phrase = rxGroup(m, 1).trim();
       if (!phrase) continue;
       claims.push(phrase);
       const threePartRecord = phrase.match(/\b(\d{1,3}\s*-\s*\d{1,3}\s*-\s*\d{1,3})\b/);
       if (threePartRecord) {
-        claims.push(threePartRecord[1].replace(/\s+/g, ''));
+        claims.push(rxGroup(threePartRecord, 1).replace(/\s+/g, ''));
       }
     }
   }

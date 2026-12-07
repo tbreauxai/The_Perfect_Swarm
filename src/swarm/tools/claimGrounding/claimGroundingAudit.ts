@@ -15,10 +15,10 @@ import { buildCleanEvidenceForNumericCheck, extractSuccessfulEvidenceText } from
 import { findUngroundedFormClaimDetailInClause } from './formClaims.ts';
 import { extractGroundedRecordsWithSlate } from './groundedRecords.ts';
 import type { GroundingAuditResult, VetoedLegTarget } from './groundingRules.ts';
+import { rxGroup } from './groundingRules.ts';
 import { SPORTS_CONTEXT_REGEX, buildTeamDescriptors, collectSuccessfulInjuryCoverage, findHealthViolationInClause } from './teamDescriptors.ts';
 import { buildVetoTargetFromPick, dataTableRowMatchesTarget, findRepeatedVetoedClaimInClause, findSingleBetRewriteViolationInClause, findVetoedLegRecommendationInClause, isRecommendationTable, targetMatchesTextSpan } from './vetoRewrites.ts';
 import { EXPLICIT_VETO_EXPLANATION_REGEX, extractQuotedVetoedClaims, extractVetoedLegTargets, mergeVetoedClaims, mergeVetoedLegTargets, pickMatchesVetoedTarget } from './vetoTargets.ts';
-
 /**
  * Deterministically audits a proposal or analyst report for:
  *  1) Ungrounded score / goals-allowed / form claims not in successful tool results
@@ -339,7 +339,7 @@ export function auditClaimGrounding(
           ? pk
           : [pk?.side, pk?.pick, pk?.selection, pk?.team].filter((v): v is string => typeof v === 'string').join(' ');
         const m = text.match(/\b(R\d+)\b/i);
-        if (m) rid = m[1].toUpperCase();
+        if (m) rid = rxGroup(m, 1).toUpperCase();
       }
       return rid ? rowMap.get(rid)?.priceTier : undefined;
     });

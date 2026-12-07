@@ -6,7 +6,7 @@
 
 import type { GameHeader } from '../../context/gameHeaders.ts';
 
-import { normalizeText } from './groundingRules.ts';
+import { normalizeText, rxGroup } from './groundingRules.ts';
 import type { TeamDescriptor } from './groundingRules.ts';
 import { findTeamMentionsInText } from './teamDescriptors.ts';
 
@@ -47,37 +47,37 @@ function extractRecordsFromSegment(seg: string): Set<string> {
     /\b(?:(?:home|away|road|season|overall|last[\s_]?\d{1,2}|l\d{1,2})[\s_]+)?(?:W-L|L\d{1,2}|last[\s_]?\d{1,2}|record|ATS|SU|home|away|road|overall|form|season)\b["']?\s*[:="']?\s*(\d{1,3})\s*-\s*(\d{1,3})(?:\s*-\s*(\d{1,3}))?\b/gi;
   let m: RegExpExecArray | null;
   while ((m = prefixRx.exec(norm)) !== null) {
-    addGroundedRecordValue(records, m[1], m[2], m[3]);
+    addGroundedRecordValue(records, rxGroup(m, 1), rxGroup(m, 2), rxGroup(m, 3));
   }
 
   const suffixRx =
     /\b(\d{1,3})\s*-\s*(\d{1,3})(?:\s*-\s*(\d{1,3}))?\s*(?:L\d{1,2}|W-L|ATS|SU|record|last\s+\d+|home|away|road|overall|form|season)\b/gi;
   while ((m = suffixRx.exec(norm)) !== null) {
-    addGroundedRecordValue(records, m[1], m[2], m[3]);
+    addGroundedRecordValue(records, rxGroup(m, 1), rxGroup(m, 2), rxGroup(m, 3));
   }
 
   const jsonWinsFirstRx =
     /"(?:season_|last\d{1,2}_|home_|away_|road_)?wins"\s*:\s*(\d{1,3})[^}]{0,80}?"(?:season_|last\d{1,2}_|home_|away_|road_)?losses"\s*:\s*(\d{1,3})(?:[^}]{0,50}?"(?:otl|ties|ot_losses)"\s*:\s*(\d{1,3}))?/gi;
   while ((m = jsonWinsFirstRx.exec(norm)) !== null) {
-    addGroundedRecordValue(records, m[1], m[2], m[3]);
+    addGroundedRecordValue(records, rxGroup(m, 1), rxGroup(m, 2), rxGroup(m, 3));
   }
 
   const jsonLossesFirstRx =
     /"(?:season_|last\d{1,2}_|home_|away_|road_)?losses"\s*:\s*(\d{1,3})[^}]{0,80}?"(?:season_|last\d{1,2}_|home_|away_|road_)?wins"\s*:\s*(\d{1,3})/gi;
   while ((m = jsonLossesFirstRx.exec(norm)) !== null) {
-    addGroundedRecordValue(records, m[2], m[1]);
+    addGroundedRecordValue(records, rxGroup(m, 2), rxGroup(m, 1));
   }
 
   const jsonRecordStrRx =
     /"(?:l\d{1,2}|last_?\d{1,2}|(?:home_|away_|road_|season_|overall_)?record|wl|w_l|form)"\s*:\s*"(\d{1,3})\s*-\s*(\d{1,3})(?:\s*-\s*(\d{1,3}))?"/gi;
   while ((m = jsonRecordStrRx.exec(norm)) !== null) {
-    addGroundedRecordValue(records, m[1], m[2], m[3]);
+    addGroundedRecordValue(records, rxGroup(m, 1), rxGroup(m, 2), rxGroup(m, 3));
   }
 
   const recentRx =
     /(?:\b(?:Recent|team_games(?:\s+last[\s_]?\d{1,2})?|last[\s_]?\d{1,2})\s*:?\s*([WLOT](?:\s*[,/\s-]\s*(?:OTL|OT|[WLT]))+)|"recent_results"\s*:\s*\[([^\]]+)\])/gi;
   while ((m = recentRx.exec(norm)) !== null) {
-    const rawSeq = m[1] || m[2] || '';
+    const rawSeq = rxGroup(m, 1) || rxGroup(m, 2) || '';
     const tokens = rawSeq.match(/\b(?:OTL|OT|[WLT])\b/gi);
     if (!tokens || tokens.length === 0) continue;
     const tally = (slice: string[]) => {
@@ -151,8 +151,9 @@ function extractGroundedRecords(
     const recs = extractRecordsFromSegment(seg);
     if (recs.size === 0) return;
     for (const r of recs) allRecords.add(r);
-    if (teamKeys.length === 1) {
-      addToMapSet(recordsByTeamKey, teamKeys[0], recs);
+    const [onlyTeamKey] = teamKeys;
+    if (onlyTeamKey) {
+      addToMapSet(recordsByTeamKey, onlyTeamKey, recs);
     }
     if (eventId) {
       addToMapSet(recordsByEventId, eventId, recs);
@@ -184,17 +185,20 @@ function extractGroundedRecords(
       let jm: RegExpExecArray | null;
       const jsonTeamStarts: Array<{ index: number; key: string }> = [];
       while ((jm = jsonTeamBlockRx.exec(seg)) !== null) {
-        const keyMentions = findTeamMentionsInText(jm[1], candidates);
-        if (keyMentions.length === 1) {
-          jsonTeamStarts.push({ index: jm.index, key: keyMentions[0].team.key });
+        const keyMentions = findTeamMentionsInText(rxGroup(jm, 1), candidates);
+        const [onlyKeyMention] = keyMentions;
+        if (keyMentions.length === 1 && onlyKeyMention) {
+          jsonTeamStarts.push({ index: jm.index, key: onlyKeyMention.team.key });
         }
       }
 
       if (jsonTeamStarts.length >= 2) {
         for (let i = 0; i < jsonTeamStarts.length; i++) {
-          const start = jsonTeamStarts[i].index;
-          const end = i + 1 < jsonTeamStarts.length ? jsonTeamStarts[i + 1].index : seg.length;
-          bindRecords(seg.slice(start, end), [jsonTeamStarts[i].key], currentEventId || undefined);
+          const block = jsonTeamStarts[i];
+          if (!block) continue;
+          const start = block.index;
+          const end = i + 1 < jsonTeamStarts.length ? (jsonTeamStarts[i + 1]?.index ?? seg.length) : seg.length;
+          bindRecords(seg.slice(start, end), [block.key], currentEventId || undefined);
         }
         continue;
       }
@@ -286,10 +290,12 @@ export function findTargetTeamsForSpan(
     const preceding = mentions.filter(m => m.end <= matchStart).sort((a, b) => a.end - b.end);
     if (preceding.length > 0) {
       const nearest = preceding[preceding.length - 1];
+      if (!nearest) return [];
       const group: TeamDescriptor[] = [nearest.team];
       let prev = nearest;
       for (let i = preceding.length - 2; i >= 0; i--) {
         const curr = preceding[i];
+        if (!curr) break;
         const gap = clause.slice(curr.end, prev.start);
         if (/^\s*(?:,|&|\/|\band\b)\s*$/i.test(gap)) {
           if (!group.some(t => t.key === curr.team.key)) {
@@ -305,12 +311,14 @@ export function findTargetTeamsForSpan(
     const following = mentions.filter(m => m.start >= matchEnd);
     if (following.length > 0) {
       following.sort((a, b) => (a.start - matchEnd) - (b.start - matchEnd));
-      return [following[0].team];
+      const [closest] = following;
+      if (closest) return [closest.team];
     }
   }
   if (sideHint) {
     const hintMentions = findTeamMentionsInText(sideHint, candidates);
-    if (hintMentions.length > 0) return [hintMentions[0].team];
+    const [hintMatch] = hintMentions;
+    if (hintMatch) return [hintMatch.team];
   }
   return [];
 }

@@ -10,7 +10,7 @@ import { extractAuthoritativeInjuries, matchTeamByLabel } from '../injuryAttribu
 import { checkPickRowSideBinding, extractRowOptions } from '../marketRowBinding.ts';
 
 import { extractSuccessfulEvidenceText } from './evidenceNumeric.ts';
-import { escapeRegex, normalizeText } from './groundingRules.ts';
+import { escapeRegex, normalizeText, rxGroup } from './groundingRules.ts';
 import type { GroundingAuditResult, TeamDescriptor, VetoedLegTarget } from './groundingRules.ts';
 import { parseInjuryBalanceFromEvidence, parseSteamEntriesFromEvidence } from './injuryBalance.ts';
 import { MODEL_SIGNAL_EXPLICIT_DIR_REGEX, MODEL_SIGNAL_NEGATED_REGEX, MODEL_SIGNAL_SUPPORT_REGEX, parseCompactSlateModelSignals } from './modelSignals.ts';
@@ -136,7 +136,7 @@ export function auditCriticPremiseContradictions(
       const m = findTeamMentionsInText(fullPickText, candidates)[0]?.team;
       if (m && m.eventIds.length === 1) eventId = m.eventIds[0];
     }
-    if (!eventId && headers.length === 1) eventId = headers[0].eventId;
+    if (!eventId && headers.length === 1) eventId = headers[0]?.eventId;
 
     const header = eventId ? headers.find(h => h.eventId === eventId) : undefined;
     const eventCands = eventId
@@ -472,6 +472,7 @@ export function auditCriticPremiseContradictions(
 
             for (let idx = 0; idx < subClauses.length; idx++) {
               const sub = subClauses[idx];
+              if (!sub) continue;
               if (!claimRegex.test(sub)) continue;
               if (
                 HEALTH_BALANCED_ACK_REGEX.test(sub) ||
@@ -486,7 +487,7 @@ export function auditCriticPremiseContradictions(
               if (!subHasTargets) {
                 // Predicate-only sub-clause inherits nearest preceding subject sub-clause(s)
                 if (idx > 0) {
-                  const prev = subClauses[idx - 1];
+                  const prev = subClauses[idx - 1] ?? '';
                   const prevRowIds = extractClauseRowIds(prev);
                   const prevTeams = findTeamMentionsInText(prev, candidates);
                   if (prevRowIds.length > 0 || prevTeams.length > 0) {
@@ -500,7 +501,7 @@ export function auditCriticPremiseContradictions(
               // Allow shared compound subject ("TeamA and TeamB both hold asymmetric health")
               // only when preceding sub-clause was a bare team label without its own rationale/predicate.
               if (idx > 0) {
-                const prev = subClauses[idx - 1];
+                const prev = subClauses[idx - 1] ?? '';
                 const prevRowIds = extractClauseRowIds(prev);
                 const prevTeams = findTeamMentionsInText(prev, candidates);
                 const prevHasOwnPredicateOrReason =
@@ -567,7 +568,7 @@ export function auditCriticPremiseContradictions(
         if (!dirMatch && !mentionsModelSignal) return false;
 
         const explicitDir = dirMatch
-          ? (dirMatch[1].toLowerCase().includes('home') ? 'lean_home' : 'lean_away')
+          ? (rxGroup(dirMatch, 1).toLowerCase().includes('home') ? 'lean_home' : 'lean_away')
           : null;
 
         // If the slate has no directional model_signal (none or neutral), any positive claim of

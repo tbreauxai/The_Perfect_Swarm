@@ -10,7 +10,7 @@ import { extractAuthoritativeInjuries } from '../injuryAttribution.ts';
 
 import { extractSuccessfulEvidenceText } from './evidenceNumeric.ts';
 import { findTargetTeamsForSpan, resolveSegmentSideTeamKey } from './groundedRecords.ts';
-import { normalizeText } from './groundingRules.ts';
+import { normalizeText, rxGroup } from './groundingRules.ts';
 import type { TeamDescriptor } from './groundingRules.ts';
 import { SPORTS_CONTEXT_REGEX, buildTeamDescriptors, findTeamMentionsInText } from './teamDescriptors.ts';
 
@@ -22,7 +22,7 @@ function extractRecentTokensFromSegment(seg: string): Array<'W' | 'L'> {
   let m: RegExpExecArray | null;
   let best: Array<'W' | 'L'> = [];
   while ((m = recentRx.exec(norm)) !== null) {
-    const rawSeq = m[1] || m[2] || '';
+    const rawSeq = rxGroup(m, 1) || rxGroup(m, 2) || '';
     const tokens = rawSeq.match(/\b(?:OTL|OT|[WLT])\b/gi);
     if (!tokens || tokens.length === 0) continue;
     const mapped: Array<'W' | 'L'> = [];
@@ -84,8 +84,9 @@ function extractRecentResultsByTeamKey(
               const teamHint = [item.team_name, item.team].filter(Boolean).join(' ');
               if (!teamHint) continue;
               const mentions = findTeamMentionsInText(teamHint, candidates);
-              if (mentions.length === 0) continue;
-              const tk = mentions[0].team.key;
+              const [firstMention] = mentions;
+              if (!firstMention) continue;
+              const tk = firstMention.team.key;
               if (!byTeam.has(tk)) byTeam.set(tk, []);
               byTeam.get(tk)!.push({ res, date: String(item.game_date || '') });
             }
@@ -106,16 +107,19 @@ function extractRecentResultsByTeamKey(
       let jm: RegExpExecArray | null;
       const jsonTeamStarts: Array<{ index: number; key: string }> = [];
       while ((jm = jsonTeamBlockRx.exec(seg)) !== null) {
-        const keyMentions = findTeamMentionsInText(jm[1], candidates);
-        if (keyMentions.length === 1) {
-          jsonTeamStarts.push({ index: jm.index, key: keyMentions[0].team.key });
+        const keyMentions = findTeamMentionsInText(rxGroup(jm, 1), candidates);
+        const [onlyKeyMention] = keyMentions;
+        if (keyMentions.length === 1 && onlyKeyMention) {
+          jsonTeamStarts.push({ index: jm.index, key: onlyKeyMention.team.key });
         }
       }
       if (jsonTeamStarts.length >= 2) {
         for (let i = 0; i < jsonTeamStarts.length; i++) {
-          const start = jsonTeamStarts[i].index;
-          const end = i + 1 < jsonTeamStarts.length ? jsonTeamStarts[i + 1].index : seg.length;
-          setSeq(jsonTeamStarts[i].key, extractRecentTokensFromSegment(seg.slice(start, end)));
+          const block = jsonTeamStarts[i];
+          if (!block) continue;
+          const start = block.index;
+          const end = i + 1 < jsonTeamStarts.length ? (jsonTeamStarts[i + 1]?.index ?? seg.length) : seg.length;
+          setSeq(block.key, extractRecentTokensFromSegment(seg.slice(start, end)));
         }
         continue;
       }
@@ -127,8 +131,9 @@ function extractRecentResultsByTeamKey(
         if (sideKey) uniqueKeys = [sideKey];
       }
 
-      if (uniqueKeys.length === 1) {
-        setSeq(uniqueKeys[0], extractRecentTokensFromSegment(seg));
+      const [onlyKey] = uniqueKeys;
+      if (uniqueKeys.length === 1 && onlyKey) {
+        setSeq(onlyKey, extractRecentTokensFromSegment(seg));
       } else if (uniqueKeys.length >= 2 && seg.includes('|')) {
         let activeLineTeamKey: string | undefined;
         for (const sub of seg.split('|').map(s => s.trim()).filter(Boolean)) {
@@ -183,7 +188,7 @@ function findContradictedStreakInClause(
       if (/\b(?:snapped|ended|broke|halted|stopped|not\s+on|no\s+longer\s+on|without)\b/i.test(prefix)) {
         continue;
       }
-      const requiredCount = spec.numbered ? parseInt(m[1], 10) : 2;
+      const requiredCount = spec.numbered ? parseInt(rxGroup(m, 1), 10) : 2;
       if (!Number.isFinite(requiredCount) || requiredCount <= 0) continue;
 
       const targetTeams = findTargetTeamsForSpan(norm, m.index, m.index + m[0].length, candidates);

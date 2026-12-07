@@ -9,7 +9,7 @@ import type { GameHeader } from '../../context/gameHeaders.ts';
 import { matchTeamByLabel } from '../injuryAttribution.ts';
 import type { RowOptionEntry } from '../marketRowBinding.ts';
 
-import { escapeRegex, normalizeText } from './groundingRules.ts';
+import { escapeRegex, normalizeText, rxGroup } from './groundingRules.ts';
 import type { TeamDescriptor, VetoedLegTarget } from './groundingRules.ts';
 import { descriptorFromEntry, findTeamMentionsInText } from './teamDescriptors.ts';
 import { EXPLICIT_VETO_EXPLANATION_REGEX, EXPLICIT_VETO_PRONOUN_REGEX, LEG_REC_CONTEXT_REGEX, NEGATED_SINGLE_BET_REGEX, SINGLE_BET_REC_REGEX, VETO_PRONOUN_REF_REGEX, resolveRowTeamDescriptor, textMatchesAliases } from './vetoTargets.ts';
@@ -38,6 +38,7 @@ export function findSingleBetRewriteViolationInClause(
 
   for (let i = 0; i < subClauses.length; i++) {
     const sub = subClauses[i];
+    if (!sub) continue;
     SINGLE_BET_REC_REGEX.lastIndex = 0;
     if (!SINGLE_BET_REC_REGEX.test(sub) || NEGATED_SINGLE_BET_REGEX.test(sub)) continue;
     if (EXPLICIT_VETO_EXPLANATION_REGEX.test(sub) && !/\b(?:as\s+a\s+single|recommended\s+single|standalone\s+(?:bet|play|wager)|play\s+(?:it|that\s+leg)\s+as\s+a\s+single)\b/i.test(sub)) continue;
@@ -172,7 +173,7 @@ export function buildVetoTargetFromPick(
   if (!pk) return null;
   if (typeof pk === 'string') {
     const rMatch = pk.match(/\b(R\d+)\b/i);
-    const rowId = rMatch ? rMatch[1].toUpperCase() : undefined;
+    const rowId = rMatch ? rxGroup(rMatch, 1).toUpperCase() : undefined;
     const rowEntry = rowId ? rowMap.get(rowId) : undefined;
     const rowTeam = rowEntry ? resolveRowTeamDescriptor(rowEntry, candidates) : undefined;
     const textTeam = rowTeam || findTeamMentionsInText(pk, candidates)[0]?.team;
@@ -200,7 +201,7 @@ export function buildVetoTargetFromPick(
     .trim();
   if (!rowId && sideText) {
     const m = sideText.match(/\b(R\d+)\b/i);
-    if (m) rowId = m[1].toUpperCase();
+    if (m) rowId = rxGroup(m, 1).toUpperCase();
   }
 
   const rowEntry = rowId ? rowMap.get(rowId) : undefined;

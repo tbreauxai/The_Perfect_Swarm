@@ -6,6 +6,7 @@
 
 import { parseGameHeaders } from '../../context/gameHeaders.ts';
 import type { GameHeader } from '../../context/gameHeaders.ts';
+import { rxGroup } from './groundingRules.ts';
 
 export type ParsedModelSignal = 'lean_home' | 'lean_away' | 'neutral' | 'none';
 
@@ -41,7 +42,7 @@ export function parseCompactSlateModelSignals(
         line.match(/\bevent_id=([a-z0-9_-]+)/i) ||
         line.match(/^([a-z][a-z0-9_-]*-\d+)\s*\|/i);
       if (!evMatch) continue;
-      const evId = evMatch[1].trim();
+      const evId = rxGroup(evMatch, 1).trim();
       const sigMatch = line.match(/\bmodel_signal=([a-z_-]+)/i);
       const parsedSig = sigMatch ? normalizeParsedModelSignal(sigMatch[1]) : 'none';
       if (!byEvent.has(evId) || (byEvent.get(evId) === 'none' && parsedSig !== 'none')) {

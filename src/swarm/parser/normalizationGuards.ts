@@ -431,8 +431,8 @@ export function splitSentencesSafe(text: string): string[] {
  */
 export function extractFirstSentenceSafe(text: string, maxChars: number = 220): string {
     const sentences = splitSentencesSafe(text);
-    if (sentences.length === 0) return '';
     const first = sentences[0];
+    if (!first) return '';
     if (sentences.length === 1 || first.length <= maxChars) {
         return first;
     }
