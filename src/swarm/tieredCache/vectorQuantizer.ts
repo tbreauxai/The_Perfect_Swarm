@@ -16,13 +16,14 @@ export class VectorQuantizer {
 
         const words = normalized.split(/\s+/);
         for (let i = 0; i < words.length; i++) {
-            const word = words[i];
+            const word = words[i] ?? '';
             let h = 0x811c9dc5;
             for (let j = 0; j < word.length; j++) {
                 h ^= word.charCodeAt(j);
                 h = Math.imul(h, 0x01000193);
             }
-            vec[Math.abs(h) % dimension] += 2.0;
+            const primaryIdx = Math.abs(h) % dimension;
+            vec[primaryIdx] = (vec[primaryIdx] ?? 0) + 2.0;
 
             // Character n-grams (3-char and 4-char shingles)
             for (let n = 3; n <= 4; n++) {
@@ -34,7 +35,8 @@ export class VectorQuantizer {
                             hs ^= shingle.charCodeAt(c);
                             hs = Math.imul(hs, 0x01000193);
                         }
-                        vec[Math.abs(hs) % dimension] += 1.0;
+                        const shingleIdx = Math.abs(hs) % dimension;
+                        vec[shingleIdx] = (vec[shingleIdx] ?? 0) + 1.0;
                     }
                 }
             }
@@ -47,29 +49,31 @@ export class VectorQuantizer {
                     h2 ^= bi.charCodeAt(k);
                     h2 = Math.imul(h2, 0x01000193);
                 }
-                vec[Math.abs(h2) % dimension] += 1.5;
+                const bigramIdx = Math.abs(h2) % dimension;
+                vec[bigramIdx] = (vec[bigramIdx] ?? 0) + 1.5;
             }
         }
 
         // Mean-centering for balanced zero-mean distribution
         let mean = 0;
         for (let i = 0; i < dimension; i++) {
-            mean += vec[i];
+            mean += vec[i] ?? 0;
         }
         mean /= dimension;
         for (let i = 0; i < dimension; i++) {
-            vec[i] -= mean;
+            vec[i] = (vec[i] ?? 0) - mean;
         }
 
         // L2 Unit Normalization
         let sumSq = 0;
         for (let i = 0; i < dimension; i++) {
-            sumSq += vec[i] * vec[i];
+            const v = vec[i] ?? 0;
+            sumSq += v * v;
         }
         if (sumSq > 0) {
             const norm = Math.sqrt(sumSq);
             for (let i = 0; i < dimension; i++) {
-                vec[i] /= norm;
+                vec[i] = (vec[i] ?? 0) / norm;
             }
         }
 
@@ -94,11 +98,13 @@ export class VectorQuantizer {
             };
         }
 
-        let min = vector[0];
-        let max = vector[0];
+        let min = vector[0] ?? 0;
+        let max = vector[0] ?? 0;
         for (let i = 1; i < dim; i++) {
-            if (vector[i] < min) min = vector[i];
-            if (vector[i] > max) max = vector[i];
+            const v = vector[i];
+            if (v === undefined) continue;
+            if (v < min) min = v;
+            if (v > max) max = v;
         }
 
         const codes = new Uint8Array(dim);
@@ -109,7 +115,7 @@ export class VectorQuantizer {
         } else {
             const invRange = 255 / range;
             for (let i = 0; i < dim; i++) {
-                const val = Math.round((vector[i] - min) * invRange);
+                const val = Math.round(((vector[i] ?? 0) - min) * invRange);
                 codes[i] = Math.max(0, Math.min(255, val));
             }
         }
@@ -142,7 +148,7 @@ export class VectorQuantizer {
 
         const scale = range / 255;
         for (let i = 0; i < sq8.dimension; i++) {
-            result[i] = sq8.min + (sq8.codes[i] * scale);
+            result[i] = sq8.min + ((sq8.codes[i] ?? 0) * scale);
         }
         return result;
     }
@@ -164,8 +170,8 @@ export class VectorQuantizer {
         let targetNormSq = 0;
 
         for (let i = 0; i < dim; i++) {
-            const q = query[i];
-            const t = minVal + (target.codes[i] * scale);
+            const q = query[i] ?? 0;
+            const t = minVal + ((target.codes[i] ?? 0) * scale);
             dot += q * t;
             queryNormSq += q * q;
             targetNormSq += t * t;
@@ -186,10 +192,10 @@ export class VectorQuantizer {
         const bits = new Uint8Array(byteLen);
 
         for (let i = 0; i < dim; i++) {
-            if (vector[i] >= 0) {
+            if ((vector[i] ?? 0) >= 0) {
                 const byteIdx = i >> 3;
                 const bitIdx = i & 7;
-                bits[byteIdx] |= (1 << bitIdx);
+                bits[byteIdx] = (bits[byteIdx] ?? 0) | (1 << bitIdx);
             }
         }
 
@@ -213,7 +219,7 @@ export class VectorQuantizer {
         const len = Math.min(a.bits.length, b.bits.length);
         let dist = 0;
         for (let i = 0; i < len; i++) {
-            let xor = a.bits[i] ^ b.bits[i];
+            let xor = (a.bits[i] ?? 0) ^ (b.bits[i] ?? 0);
             // Count set bits
             while (xor > 0) {
                 dist += xor & 1;

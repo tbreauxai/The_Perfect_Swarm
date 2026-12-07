@@ -6,7 +6,8 @@
   "include": [
     "src/components/optimization/**/*.ts",
     "src/components/optimization/**/*.tsx",
-    "src/swarm/profiler/**/*.ts"
+    "src/swarm/profiler/**/*.ts",
+    "src/swarm/tieredCache/**/*.ts"
   ],
   "exclude": [
     "**/*.test.ts",
