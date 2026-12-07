@@ -11,8 +11,8 @@ export class PerformanceAnomalyDetector {
         const count = this.observedLatencies.length;
         const p95Idx = Math.min(count - 1, Math.max(0, Math.ceil(0.95 * count) - 1));
         const p99Idx = Math.min(count - 1, Math.max(0, Math.ceil(0.99 * count) - 1));
-        this.baselineP95 = this.observedLatencies[p95Idx];
-        this.baselineP99 = this.observedLatencies[p99Idx];
+        this.baselineP95 = this.observedLatencies[p95Idx] ?? 0;
+        this.baselineP99 = this.observedLatencies[p99Idx] ?? 0;
     }
 
     checkLatency(subsystem: string, observedMs: number): PerformanceAnomaly | null {

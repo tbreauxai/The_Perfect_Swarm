@@ -9,7 +9,7 @@ export const DEFAULT_MAX_CHUNKS = Infinity; // Zero-loss default: retain all gen
  */
 function detectCsvHeader(lines: string[]): string | null {
     if (lines.length < 2) return null;
-    const firstLine = lines[0].trim();
+    const firstLine = (lines[0] ?? '').trim();
     if (!firstLine || firstLine.startsWith('{') || firstLine.startsWith('[')) return null;
     // Check delimiter: comma-separated with >= 2 columns
     if (firstLine.includes(',') && firstLine.split(',').length >= 2) {
@@ -76,7 +76,7 @@ export function createTokenChunks(
     let currentTokens = 0;
 
     for (let i = 0; i < normalizedLines.length; i++) {
-        const line = normalizedLines[i];
+        const line = normalizedLines[i] ?? '';
         const lineTokens = Math.ceil(line.length / 4);
 
         if (currentTokens + lineTokens > maxTokensPerChunk && currentChunk.length > 0) {
@@ -113,13 +113,13 @@ export function createTokenChunks(
         if (maxChunks <= 1) {
             chunks.length = 1;
         } else if (maxChunks === 2) {
-            const first = chunks[0];
-            const last = chunks[chunks.length - 1];
+            const first = chunks[0] ?? '';
+            const last = chunks[chunks.length - 1] ?? '';
             chunks.length = 0;
             chunks.push(first, last);
         } else {
             const first = chunks.slice(0, maxChunks - 1);
-            const last = chunks[chunks.length - 1];
+            const last = chunks[chunks.length - 1] ?? '';
             chunks.length = 0;
             chunks.push(...first, last);
         }

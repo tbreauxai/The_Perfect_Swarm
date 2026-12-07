@@ -26,14 +26,14 @@ export function calculateLatencyDistribution(
 
     const sorted = [...latencies].sort((a, b) => a - b);
     const count = sorted.length;
-    const minMs = sorted[0];
-    const maxMs = sorted[count - 1];
+    const minMs = sorted[0] ?? 0;
+    const maxMs = sorted[count - 1] ?? 0;
     const sum = sorted.reduce((acc, v) => acc + v, 0);
     const avgMs = Math.round(sum / count);
 
     const getPercentile = (p: number): number => {
         const idx = Math.min(count - 1, Math.max(0, Math.ceil((p / 100) * count) - 1));
-        return sorted[idx];
+        return sorted[idx] ?? 0;
     };
 
     return {
