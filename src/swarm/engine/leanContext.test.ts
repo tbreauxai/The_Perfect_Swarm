@@ -86,11 +86,13 @@ describe('Lean Context & Prompt Bounds Contract (PS2)', () => {
     // Assert proposer prompt is <= budget
     const managerPrompts = recordedPrompts.filter(p => p.role === 'Manager Node');
     expect(managerPrompts.length).toBe(1);
+    const managerPrompt = managerPrompts[0];
+    if (!managerPrompt) throw new Error('manager prompt was not recorded');
     const mgrBudget = seatBudget('mock-groq-manager');
-    expect(managerPrompts[0].prompt.length).toBeLessThanOrEqual(mgrBudget.maxPromptChars);
-    expect(managerPrompts[0].prompt).not.toContain('id|game|market');
-    expect(managerPrompts[0].prompt).not.toContain('RAW ACTIONABLE BETS');
-    expect(managerPrompts[0].prompt).toContain('Game Slate:');
+    expect(managerPrompt.prompt.length).toBeLessThanOrEqual(mgrBudget.maxPromptChars);
+    expect(managerPrompt.prompt).not.toContain('id|game|market');
+    expect(managerPrompt.prompt).not.toContain('RAW ACTIONABLE BETS');
+    expect(managerPrompt.prompt).toContain('Game Slate:');
   });
 
   it('short-circuits when all seats produce placeholder or data-request reports without calling proposer', async () => {

@@ -247,7 +247,7 @@ describe("morning run end to end: non-Groq primary with Groq last-resort fallbac
     });
     expect(result.judged).toBe(1);
     const judgeCalls = calls.filter((c) => c.judge);
-    expect(judgeCalls[0].provider).toBe("openrouter");
+    expect(judgeCalls[0]?.provider).toBe("openrouter");
     expect(
       judgeCalls.some(
         (c) =>

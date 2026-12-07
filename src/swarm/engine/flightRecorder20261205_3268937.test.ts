@@ -123,8 +123,10 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796493268937)', () => {
     expect(candidates.find((c) => c.rowId === 'R31')?.callerTag).toBe('NONE');
 
     // Guardrail audit must also align only R50 and R30 (not R12 or R31)
+    const firstReport = allAnalystReports[0]?.[0];
+    if (!firstReport) throw new Error("expected an analyst report");
     const guard = enforceCallerScorecardGuardrails(
-      { picks: allAnalystReports[0][0].picks },
+      { picks: firstReport.picks },
       ruleset,
       { slateText: rawText }
     );
@@ -145,8 +147,8 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796493268937)', () => {
       boardSource,
     });
     expect(retryRows.length).toBe(1);
-    expect(retryRows[0].rowId).toBe('R50');
-    expect(retryRows[0].priceTier).toBe('fair');
+    expect(retryRows[0]?.rowId).toBe('R50');
+    expect(retryRows[0]?.priceTier).toBe('fair');
 
     // Attempt 2 must NOT retry again (falls through to single-leg downgrade)
     const attempt2Rows = findFairOrValueRowsForTaxedRetry({

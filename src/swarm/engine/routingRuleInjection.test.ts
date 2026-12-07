@@ -85,8 +85,8 @@ describe('Phase 4: Qdrant Post-Mortem Loop & Routing Rule Ingestion', () => {
       });
 
       expect(rules.length).toBe(1);
-      expect(rules[0].lesson).toContain('MANDATORY DATA REQUIREMENTS');
-      expect(rules[0].mandated_tools).toEqual(['get_environment_and_weather', 'get_injury_and_roster_delta']);
+      expect(rules[0]?.lesson).toContain('MANDATORY DATA REQUIREMENTS');
+      expect(rules[0]?.mandated_tools).toEqual(['get_environment_and_weather', 'get_injury_and_roster_delta']);
 
       // Query mismatch sport
       const emptyRules = await store.queryRoutingRules({
@@ -200,7 +200,7 @@ describe('Phase 4: Qdrant Post-Mortem Loop & Routing Rule Ingestion', () => {
 
       expect(result).toBeDefined();
       expect(Array.isArray(result.tools_called)).toBe(true);
-      expect(result.tools_called.length).toBeGreaterThan(0);
+      expect(result.tools_called?.length).toBeGreaterThan(0);
       expect(result.tools_called).toContain('get_environment_and_weather');
       expect(result.tools_called).toContain('read_game_context_v1');
 

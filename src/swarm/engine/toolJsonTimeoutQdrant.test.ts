@@ -156,6 +156,7 @@ describe('Deadlines & Hanging LLM Call / SSE Run Timeout (Clause b)', () => {
 
     // Temporarily reduce groq deadline for testing
     const origDeadline = PROVIDER_CALL_DEADLINES.groq;
+    if (origDeadline === undefined) throw new Error('expected a groq call deadline');
     PROVIDER_CALL_DEADLINES.groq = 50;
 
     try {

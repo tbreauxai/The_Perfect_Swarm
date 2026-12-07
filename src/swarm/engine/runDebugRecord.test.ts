@@ -57,12 +57,12 @@ describe('runDebugRecord (S11)', () => {
 
     const rec = getRunDebugRecord('wf-1');
     expect(rec).toBeDefined();
-    expect(rec?.seats.manager.promptChars).toBe(4200);
-    expect(rec?.seats.manager.limitChars).toBe(5600);
-    expect(rec?.seats.manager.postFailoverProvider).toBe('gemini');
-    expect(rec?.seats.manager.postFailoverLimitChars).toBe(24000);
-    expect(rec?.seats.manager.droppedBlocks).toContain('Historical Baselines');
-    expect(rec?.seats.manager.edits).toHaveLength(1);
+    expect(rec?.seats.manager?.promptChars).toBe(4200);
+    expect(rec?.seats.manager?.limitChars).toBe(5600);
+    expect(rec?.seats.manager?.postFailoverProvider).toBe('gemini');
+    expect(rec?.seats.manager?.postFailoverLimitChars).toBe(24000);
+    expect(rec?.seats.manager?.droppedBlocks).toContain('Historical Baselines');
+    expect(rec?.seats.manager?.edits).toHaveLength(1);
 
     const serialized = JSON.stringify(rec);
     expect(serialized).not.toContain('sk-secret1234567890abcdef');

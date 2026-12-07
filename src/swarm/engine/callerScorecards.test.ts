@@ -111,7 +111,7 @@ describe('Caller Scorecards & Guardrails Engine', () => {
     const trapRes = enforceCallerScorecardGuardrails(trapReport, ruleset, { slateText: SAMPLE_SLATE });
     expect(trapRes.audit.applied).toBe(true);
     expect(trapRes.audit.outcome).toBe('failed_closed_pass');
-    expect(trapRes.audit.violations[0].code).toBe('CALLER_TRAP_BLOCKED');
+    expect(trapRes.audit.violations[0]?.code).toBe('CALLER_TRAP_BLOCKED');
     expect(trapRes.report.picks).toHaveLength(0);
     expect(trapRes.report.pass).toBe(true);
   });
@@ -152,7 +152,7 @@ describe('Caller Scorecards & Guardrails Engine', () => {
     expect(res.audit.outcome).toBe('downgraded_to_single');
     expect(res.audit.violations.some((v) => v.code === 'PARLAY_COLD_SPOT_BLOCKED')).toBe(true);
     expect(res.report.picks).toHaveLength(1);
-    expect(res.report.picks[0].row).toBe('R1');
+    expect(res.report.picks[0]?.row).toBe('R1');
   });
 
   it('blocks quarantined B2B underdog picks deterministically', () => {
@@ -179,7 +179,7 @@ describe('Caller Scorecards & Guardrails Engine', () => {
 
     const res = enforceCallerScorecardGuardrails(report, ruleset, { slateText: SAMPLE_SLATE });
     expect(res.audit.applied).toBe(true);
-    expect(res.audit.violations[0].code).toBe('CALLER_ARCHETYPE_QUARANTINED');
+    expect(res.audit.violations[0]?.code).toBe('CALLER_ARCHETYPE_QUARANTINED');
     expect(res.report.picks).toHaveLength(0);
     expect(res.report.pass).toBe(true);
   });
@@ -275,10 +275,10 @@ describe('Multi-Pillar Evidence Synthesis & Cross-Seat Consensus Weighting', () 
     });
 
     expect(candidates).toHaveLength(2);
-    expect(candidates[0].rowId).toBe('R1');
-    expect(candidates[0].recommendedAction).toBe('prioritize');
-    expect(candidates[0].callerTag).toBe('VERIFIED_ANCHOR');
-    expect(candidates[0].weightedConsensusScore).toBeGreaterThan(0.8);
+    expect(candidates[0]?.rowId).toBe('R1');
+    expect(candidates[0]?.recommendedAction).toBe('prioritize');
+    expect(candidates[0]?.callerTag).toBe('VERIFIED_ANCHOR');
+    expect(candidates[0]?.weightedConsensusScore).toBeGreaterThan(0.8);
 
     const trapCandidate = candidates.find((c) => c.rowId === 'R4')!;
     expect(trapCandidate.callerTag).toBe('BLOCKED_TRAP');
@@ -298,7 +298,7 @@ describe('Multi-Pillar Evidence Synthesis & Cross-Seat Consensus Weighting', () 
     ].join('\n');
 
     const ruleset = parseCallerScorecardRuleset({ rawText });
-    expect(ruleset.coldSpotGuardrails[0].maxLegs).toBe(2);
+    expect(ruleset.coldSpotGuardrails[0]?.maxLegs).toBe(2);
 
     // 2-leg double (R36 + R38) stays untouched
     const doubleReport: any = {

@@ -153,11 +153,11 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       { responseSchema: "morning_judge", agents } as any,
       undefined,
     );
-    expect(morning.analysts[0].getFallbacks()).toEqual([]);
+    expect(morning.analysts[0]?.getFallbacks()).toEqual([]);
 
     const chat = resolveSwarmAgents({ agents } as any, undefined);
     // ps-ok-mock seats only → pool empty (env keys alone are not a selection after #143).
-    expect(chat.analysts[0].getFallbacks().map((f) => f.provider)).toEqual([]);
+    expect(chat.analysts[0]?.getFallbacks().map((f) => f.provider)).toEqual([]);
     expect(
       chat.managerAgent.getFallbacks().map((f) => String(f.provider)),
     ).not.toContain("github");
@@ -183,8 +183,7 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       undefined,
     );
     expect(
-      morningWithSeat.analysts[0]
-        .getFallbacks()
+      morningWithSeat.analysts[0]?.getFallbacks()
         .map((f) => `${f.provider}:${f.modelName}`),
     ).toEqual(["groq:openai/gpt-oss-20b"]);
   });

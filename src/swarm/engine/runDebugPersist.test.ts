@@ -86,6 +86,7 @@ describe('runDebugPersist (S0 / S2)', () => {
 
     expect(calls).toHaveLength(2);
     const [postCall, deleteCall] = calls;
+    if (!postCall || !deleteCall) throw new Error('expected a POST and a DELETE call');
     expect(postCall.url).toBe('https://example.supabase.co/rest/v1/swarm_run_debug');
     expect(postCall.init.method).toBe('POST');
     const headers = postCall.init.headers as Record<string, string>;
@@ -186,9 +187,9 @@ describe('runDebugPersist (S0 / S2)', () => {
 
     const rec = getRunDebugRecord('wf-s4');
     expect(rec?.agreementLevel).toBe('strong');
-    expect(rec?.seats.critic.outputDigest?.length).toBeLessThanOrEqual(600);
-    expect(rec?.seats.critic.outputDigest).not.toContain('sk-abcdef1234567890abcdef');
-    expect(rec?.seats.critic.verdict).toEqual({ pass: false, flags: ['ungrounded_claim'] });
+    expect(rec?.seats.critic?.outputDigest?.length).toBeLessThanOrEqual(600);
+    expect(rec?.seats.critic?.outputDigest).not.toContain('sk-abcdef1234567890abcdef');
+    expect(rec?.seats.critic?.verdict).toEqual({ pass: false, flags: ['ungrounded_claim'] });
 
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const signals: Array<AbortSignal | null | undefined> = [];
@@ -236,8 +237,8 @@ describe('runDebugPersist (S0 / S2)', () => {
     const deepRec = getRunDebugRecord('wf-deep-s4');
     expect(deepRec?.agreementLevel).toBeDefined();
     expect(deepRec?.seats.manager).toBeDefined();
-    expect(deepRec?.seats.manager.promptChars).toBeGreaterThan(0);
-    expect(deepRec?.seats.manager.outputDigest).toBeDefined();
+    expect(deepRec?.seats.manager?.promptChars).toBeGreaterThan(0);
+    expect(deepRec?.seats.manager?.outputDigest).toBeDefined();
     expect(deepRec?.seats.verifier?.verdict?.pass).toBe(true);
   });
 });

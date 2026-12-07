@@ -160,10 +160,10 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
     const stages: any[] = [];
     const result: any = await run("r2-e2e-basic", {}, true, stages);
 
-    const goodPrompt = calls.good.prompts[0];
-    expect(goodPrompt.trimEnd().endsWith("JSON only.")).toBe(true);
-    expect(calls.good.configs[0].maxTokens).toBe(800);
-    expect(calls.good.configs[0].maxTokensCap).toBe(800);
+    const goodPrompt = calls.good?.prompts[0];
+    expect(goodPrompt?.trimEnd().endsWith("JSON only.")).toBe(true);
+    expect(calls.good?.configs[0].maxTokens).toBe(800);
+    expect(calls.good?.configs[0].maxTokensCap).toBe(800);
 
     const bb = result.blackboard;
     expect(bb).toBeTruthy();
@@ -180,7 +180,7 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
     expect(bb.header).toBe(HEADER);
 
     // The bad seat got exactly one repair, then became unstructured + degraded (run is still complete).
-    expect(calls.bad.prompts.length).toBe(2);
+    expect(calls.bad?.prompts.length).toBe(2);
     expect(result.degraded).toContain("bad");
     expect(bb.degraded).toContain("bad");
     expect(result.status).toBe("complete");
@@ -195,13 +195,13 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
 
   it("the manager never gets the full data: no sentinel row, short prompt, cited rows only", async () => {
     const result: any = await run("r2-e2e-manager");
-    const managerPrompt = calls.manager.prompts[0];
+    const managerPrompt = calls.manager?.prompts[0];
     expect(managerPrompt).not.toContain(SENTINEL);
     expect(managerPrompt).not.toContain(ROWS[49]); // an uncited row
     expect(managerPrompt).toContain(ROWS[2]); // R3, cited
     expect(managerPrompt).toContain(HEADER);
     expect(managerPrompt).toContain("row id");
-    expect(managerPrompt.length).toBeLessThan(DATA.length);
+    expect(managerPrompt?.length).toBeLessThan(DATA.length);
     expect(managerPrompt).not.toContain("Analyst Reports:");
     expect(result.finalAnalysis.ui_title).toBe("Parlay");
     expect(managerPrompt).toBe(renderScorecardManagerPrompt(result.blackboard));
@@ -224,16 +224,16 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
         disableFallback: true,
       },
     } as any);
-    const criticPrompt = calls.critic.prompts[0];
+    const criticPrompt = calls.critic?.prompts[0];
     expect(criticPrompt).not.toContain(SENTINEL);
     expect(criticPrompt).toContain(ROWS[11]); // R12 (parlay leg)
-    expect(criticPrompt.trimEnd().endsWith("JSON only.")).toBe(true);
+    expect(criticPrompt?.trimEnd().endsWith("JSON only.")).toBe(true);
     expect(result.blackboard.critic.row_risks.map((r: any) => r.row)).toEqual([
       "R3",
       "R12",
     ]);
-    expect(calls.manager.prompts[0]).toContain("line is stale");
-    expect(calls.manager.prompts.length).toBe(1); // no verification loop in scorecard mode
+    expect(calls.manager?.prompts[0]).toContain("line is stale");
+    expect(calls.manager?.prompts.length).toBe(1); // no verification loop in scorecard mode
     expect(criticPrompt).toBe(
       renderCriticPrompt({ ...result.blackboard, critic: undefined }),
     );
@@ -259,11 +259,12 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
     const stages: any[] = [];
     const result: any = await run("r2-e2e-classic", {}, false, stages);
     expect(result.blackboard).toBeUndefined();
-    expect(calls.good.prompts[0]).not.toContain(
+    expect(calls.good?.prompts[0]).toEqual(expect.any(String));
+    expect(calls.good?.prompts[0]).not.toContain(
       "OUTPUT FORMAT (scorecard mode",
     );
-    expect(calls.good.configs[0].maxTokensCap).toBeUndefined();
-    expect(calls.manager.prompts[0]).toContain("Analyst Reports:");
+    expect(calls.good?.configs[0].maxTokensCap).toBeUndefined();
+    expect(calls.manager?.prompts[0]).toContain("Analyst Reports:");
     expect(stages.some((s) => s.stage === "scorecard")).toBe(false);
   });
 
@@ -274,7 +275,8 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
       true,
     );
     expect(result.blackboard).toBeUndefined();
-    expect(calls.good.prompts[0]).not.toContain(
+    expect(calls.good?.prompts[0]).toEqual(expect.any(String));
+    expect(calls.good?.prompts[0]).not.toContain(
       "OUTPUT FORMAT (scorecard mode",
     );
   });
