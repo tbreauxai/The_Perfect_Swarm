@@ -28,7 +28,9 @@ const SLATE_WF_377 = [
 describe('wf-1795373843477 P0-2 & P0-3 Regressions', () => {
   it('P0-2 (1): unified per-game dossier block for nba-401910032 includes inline Rows: with R43 and R66 without odds bloat', async () => {
     const headers = parseGameHeaders(SLATE_WF_377);
-    const compactRows = formatCompactDossierRows(headers[0]);
+    const firstHeader = headers[0];
+    if (!firstHeader) throw new Error('expected a parsed game header');
+    const compactRows = formatCompactDossierRows(firstHeader);
     expect(compactRows).toContain('R43:');
     expect(compactRows).toContain('R66:');
     expect(compactRows).not.toContain('(-110)');

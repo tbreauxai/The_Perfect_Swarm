@@ -230,7 +230,7 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
         apiKey: 'fake-key',
         aiClient: { models: { generateContent: genMock } } as any,
       });
-      expect(genMock.mock.calls[0][0].model).toBe('gemini-3.5-flash-lite');
+      expect(genMock.mock.calls[0]?.[0]?.model).toBe('gemini-3.5-flash-lite');
     });
 
     it('Groq bucket: requestedTokens > bucketCapacity or refillRate === 0 NEVER returns Infinity or Infinityms', async () => {

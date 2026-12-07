@@ -255,10 +255,10 @@ describe('wf-1795618886150 regressions (S1 & S2)', () => {
     expect(TokenEstimator.estimatePayloadTokens(a1Out.text)).toBeLessThan(6000);
 
     // 3-pillar games appear in full dossiers; uncertain_questionable & 0-pillar games appear in compact summaries
-    expect(a1Out.text).toContain(`=== GAME DOSSIER: ${entries[19].eventId}`);
+    expect(a1Out.text).toContain(`=== GAME DOSSIER: ${entries[19]?.eventId}`);
     const compactSection = a1Out.text.split('=== REMAINING SLATE (COMPACT SUMMARIES) ===')[1] || '';
-    expect(compactSection).toContain(entries[0].eventId);
-    expect(compactSection).toContain(entries[1].eventId);
+    expect(compactSection).toContain(entries[0]?.eventId);
+    expect(compactSection).toContain(entries[1]?.eventId);
 
     const a2FullCount = (a2Out.text.match(/=== GAME DOSSIER:/g) || []).length;
     expect(a2FullCount).toBeLessThanOrEqual(10);

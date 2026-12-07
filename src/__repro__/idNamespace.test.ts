@@ -23,7 +23,7 @@ describe('S0a: ID namespace invariant — board row IDs are R{n} only', () => {
 
     const headers = parseGameHeaders(board);
     expect(headers).toHaveLength(1);
-    const ids = headers[0].options.map(o => o.id);
+    const ids = headers[0]?.options.map(o => o.id) ?? [];
     expect(ids).toEqual(['R11', 'R12']);
     for (const id of ids) {
       expect(SCORECARD_ROW_ID.test(id)).toBe(true);

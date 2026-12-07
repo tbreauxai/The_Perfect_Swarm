@@ -296,11 +296,11 @@ describe('wf-1795635950672: Cross-Sport row_side_mismatch, a1 Unparsed Failover,
         totalMs: 1200,
       });
       expect(diag.failovers).toHaveLength(1);
-      expect(diag.failovers[0].seat).toBe('a1');
-      expect(diag.failovers[0].from).toBe('nvidia/nemotron-3-ultra-550b-a55b');
-      expect(diag.failovers[0].to).toBe('gemini/gemini-3.5-flash-lite');
-      expect(diag.failovers[0].reason).toBe('unparsed_json');
-      expect(diag.failovers[0].error.length).toBeLessThanOrEqual(120);
+      expect(diag.failovers[0]?.seat).toBe('a1');
+      expect(diag.failovers[0]?.from).toBe('nvidia/nemotron-3-ultra-550b-a55b');
+      expect(diag.failovers[0]?.to).toBe('gemini/gemini-3.5-flash-lite');
+      expect(diag.failovers[0]?.reason).toBe('unparsed_json');
+      expect(diag.failovers[0]?.error.length).toBeLessThanOrEqual(120);
       expect(diag.seatTimings.some(t => t.seat === 'a1' && t.status === 'failover')).toBe(true);
     });
   });
@@ -478,7 +478,7 @@ describe('wf-1795635950672: Cross-Sport row_side_mismatch, a1 Unparsed Failover,
         .map(h => {
           return (
             `### ${h.eventId} ${h.away} @ ${h.home}\n` +
-            `Odds: ml_home=-140, ml_away=+120 (${h.options[1].id}: ${h.options[1].text}).\n` +
+            `Odds: ml_home=-140, ml_away=+120 (${h.options[1]?.id}: ${h.options[1]?.text}).\n` +
             `Team Stats: ` +
             `xGF 3.12, Corsi 52.4%, PP 23.1%, PK 81.4%, Goalie SV% .918. `.repeat(35)
           );

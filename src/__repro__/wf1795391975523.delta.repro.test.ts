@@ -371,7 +371,7 @@ describe('wf-1795391975523 Delta Fix Spec (P0-1 through P1-2)', () => {
       expect(res.pass).toBe(false);
       expect(res.flags).toContain('duplicate_leg');
       expect(res.violations).toHaveLength(1);
-      expect(res.violations[0].eventId).toBe('nhl-401892770');
+      expect(res.violations[0]?.eventId).toBe('nhl-401892770');
     });
   });
 

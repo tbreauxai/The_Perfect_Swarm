@@ -173,7 +173,7 @@ describe('Swarm Fix: No ungrounded form claims, contradicted health claims, or v
     expect(sanitized.summary).not.toContain('8 goals allowed');
     expect(sanitized.summary).toContain('Back R48 Colorado Avalanche -1.5.');
     expect(sanitized.analysis).not.toContain('8-2');
-    expect(sanitized.picks[0].reason).not.toContain('8 goals allowed');
+    expect(sanitized.picks[0]?.reason).not.toContain('8 goals allowed');
     expect(auditClaimGrounding(sanitized, failedAndMisleadingEvidence, SLATE_ANA_SEA).pass).toBe(true);
 
     // Grounded via H2H 2-8 score -> PASSES
@@ -236,7 +236,7 @@ describe('Swarm Fix: No ungrounded form claims, contradicted health claims, or v
 
     const cleanedHealth = sanitizeUngroundedClaims(structuredClone(badHealthProposal), seattleOutEvidence, SLATE_ANA_SEA);
     expect(cleanedHealth.summary).not.toMatch(/relatively healthy/i);
-    expect(cleanedHealth.picks[0].reason).not.toMatch(/relatively healthy/i);
+    expect(cleanedHealth.picks[0]?.reason).not.toMatch(/relatively healthy/i);
     expect(auditClaimGrounding(cleanedHealth, seattleOutEvidence, SLATE_ANA_SEA).pass).toBe(true);
 
     // Ungrounded: no injury tool result covers Seattle game (only market movement returned, or injury error)
@@ -303,7 +303,7 @@ describe('Swarm Fix: No ungrounded form claims, contradicted health claims, or v
     // Sanitizer removes vetoed picks and strips the single-bet rewrite
     const sanitizedKept = sanitizeUngroundedClaims(structuredClone(keptPickProposal), '', SLATE_ANA_SEA, { headers, vetoTexts });
     expect(sanitizedKept.picks).toHaveLength(1);
-    expect(sanitizedKept.picks[0].row).toBe('R48');
+    expect(sanitizedKept.picks[0]?.row).toBe('R48');
 
     const sanitizedRewrite = sanitizeUngroundedClaims(structuredClone(rewrittenSingleProposal), '', SLATE_ANA_SEA, { headers, vetoTexts });
     expect(sanitizedRewrite.summary).not.toMatch(/recommended single bet/i);

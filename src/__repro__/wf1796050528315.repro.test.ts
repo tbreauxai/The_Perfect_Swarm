@@ -158,7 +158,7 @@ describe('wf-1796050528315: price= tiers, steam/taxed-parlay grounding guards, a
     expect(downgraded.applied).toBe(true);
     expect(downgraded.outcome).toBe('downgraded_to_single');
     expect(downgraded.report.picks).toHaveLength(1);
-    expect(downgraded.report.picks[0].row).toBe('R5');
+    expect(downgraded.report.picks[0]?.row).toBe('R5');
     expect(downgraded.report.wageringPass).toBe(false);
     expect(downgraded.report.summary).not.toMatch(/\b1[-\s]+leg\s+parlay\b/i);
     expect(downgraded.report.summary).toMatch(/single-leg play/i);

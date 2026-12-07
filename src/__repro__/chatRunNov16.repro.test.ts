@@ -117,7 +117,7 @@ describe('chatRunNov16 repro (inverted post-fix S1-S5)', () => {
     });
 
     expect(execSpy).toHaveBeenCalledTimes(1);
-    const passedRawData = execSpy.mock.calls[0][0] as any;
+    const passedRawData = execSpy.mock.calls[0]?.[0] as any;
     expect(passedRawData.toolResults).toContain('49.5');
   });
 
@@ -226,7 +226,7 @@ describe('chatRunNov16 repro (inverted post-fix S1-S5)', () => {
     const slate = 'event_id=nhl-utah | sport=icehockey_nhl | Utah Mammoth @ Colorado Avalanche | options: R1 Utah Mammoth ML';
     const headers = parseGameHeaders(slate);
     expect(headers).toHaveLength(1);
-    expect(headers[0].away).toBe('Utah Mammoth');
+    expect(headers[0]?.away).toBe('Utah Mammoth');
     expect(renderHeaders(headers, 1600)).toContain('Utah Mammoth');
 
     const authLine = 'Team names in Game Slate are authoritative; never rename or flag them.';

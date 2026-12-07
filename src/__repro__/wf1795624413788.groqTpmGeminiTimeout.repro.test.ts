@@ -439,7 +439,9 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
         // Parse the swarm_error data JSON payload
         const match = text.match(/event:\s*swarm_error\s*\ndata:\s*(\{[^\n]+\})/);
         expect(match).not.toBeNull();
-        const errPayload = JSON.parse(match![1]);
+        const payloadJson = match?.[1];
+        if (!payloadJson) throw new Error('missing swarm_error data payload');
+        const errPayload = JSON.parse(payloadJson);
 
         expect(errPayload.error).toBe('run_timeout');
         expect(errPayload.workflowId).toBe('wf-local-20261125175946-e7r1nu');

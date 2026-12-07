@@ -436,7 +436,7 @@ describe('wf-1795793610622 — Fix 2: HybridCortex Query Enrichment & Qdrant Pay
     const completeEvt = ctx.events.find((e) => e.action === 'Cortex Retrieval Complete');
     const summary = completeEvt?.output?.cortexSummary;
     expect(queryCalls.length).toBeGreaterThan(0);
-    expect(queryCalls[0].collection).toBe('pwa_swarm_dev_cortex_v4');
+    expect(queryCalls[0]?.collection).toBe('pwa_swarm_dev_cortex_v4');
     expect(summary.status).toBe('Success');
     expect(summary.recordsFound).toBeGreaterThan(0);
     expect(summary.appliedDomains).toEqual(['ncaaf', 'nhl', 'multi']);

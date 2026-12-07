@@ -225,7 +225,7 @@ describe('Swarm Fix: Critic must audit proposed picks', () => {
       toolRecords: marketRecords
     });
     expect(sanitized.picks).toHaveLength(1);
-    expect(sanitized.picks[0].side).toContain('Pelicans +12.5');
+    expect(sanitized.picks[0]?.side).toContain('Pelicans +12.5');
     expect(JSON.stringify(sanitized)).not.toContain('-8.5');
   });
 
@@ -257,7 +257,7 @@ describe('Swarm Fix: Critic must audit proposed picks', () => {
       stripVetoedLegRecommendations: true
     });
     expect(sanitized.picks).toHaveLength(1);
-    expect(sanitized.picks[0].side).toContain('Pelicans +12.5');
+    expect(sanitized.picks[0]?.side).toContain('Pelicans +12.5');
     expect(JSON.stringify(sanitized)).not.toMatch(/35\+\s*PPG/i);
   });
 
@@ -529,7 +529,7 @@ describe('Swarm Fix: Critic must audit proposed picks', () => {
       }
     );
     expect(partial.picks).toHaveLength(1);
-    expect(partial.picks[0].side).toBe('Pelicans +12.5');
+    expect(partial.picks[0]?.side).toBe('Pelicans +12.5');
     expect(partial.summary).not.toMatch(/no picks to evaluate/i);
   });
 });

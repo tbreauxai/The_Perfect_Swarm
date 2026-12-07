@@ -69,7 +69,7 @@ describe('wf-1796494731630 (deb19): Quant openrouter/free reasoning cap & peer-s
 
     expect(attemptedTargets.length).toBeGreaterThanOrEqual(2);
     expect(attemptedTargets[0]).toEqual({ provider: 'openrouter', model: 'openrouter/free' });
-    expect(attemptedTargets[1].model.toLowerCase()).not.toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
+    expect(attemptedTargets[1]?.model.toLowerCase()).not.toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
     expect(attemptedTargets[1]).toEqual({ provider: 'groq', model: 'qwen/qwen3.8-27b' });
   });
 
