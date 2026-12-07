@@ -220,7 +220,8 @@ export function detectOpposingSeatConflicts(
         const roleLower = seatRole.toLowerCase();
         if (roleLower.includes('critic') || roleLower.includes('risk')) continue;
 
-        const reports = Array.isArray(allAnalystReports[i]) ? allAnalystReports[i] : [];
+        const seatReports = allAnalystReports[i];
+        const reports = Array.isArray(seatReports) ? seatReports : [];
         const seatPicks: any[] = [];
         for (const r of reports) {
             if (!r || typeof r !== 'object' || (r as any)._placeholder === true) continue;
@@ -245,7 +246,8 @@ export function detectOpposingSeatConflicts(
                     .join(' ');
             const rowMatch = (typeof pk === 'object' ? String(pk.row || pk.rowId || pk.row_id || '') : '').match(/\b(R\d+)\b/i)
                 || rawText.match(/\b(R\d+)\b/i);
-            const rowId = rowMatch ? rowMatch[1].toUpperCase() : undefined;
+            const rowGroup = rowMatch?.[1];
+            const rowId = rowGroup ? rowGroup.toUpperCase() : undefined;
             const rowMeta = rowId ? rowToMeta.get(rowId) : undefined;
 
             let eventId = (typeof pk === 'object'
@@ -459,7 +461,8 @@ export function computePillarWeightedConsensus(params: {
         totalProposerSeats++;
 
         const ledgerStats = getSeatLedgerWeight(appId, seatRole);
-        const reports = Array.isArray(allAnalystReports[i]) ? allAnalystReports[i] : [];
+        const seatReports = allAnalystReports[i];
+        const reports = Array.isArray(seatReports) ? seatReports : [];
         const seatPicks: any[] = [];
         for (const r of reports) {
             if (!r || typeof r !== 'object' || (r as any)._placeholder === true) continue;
@@ -482,7 +485,8 @@ export function computePillarWeightedConsensus(params: {
                 : [pk.row, pk.rowId, pk.row_id, pk.side, pk.pick, pk.selection, pk.team].filter(Boolean).join(' ');
             const rowMatch = (typeof pk === 'object' ? String(pk.row || pk.rowId || pk.row_id || '') : '').match(/\b(R\d+)\b/i)
                 || rawText.match(/\b(R\d+)\b/i);
-            const rowId = rowMatch ? rowMatch[1].toUpperCase() : undefined;
+            const rowGroup = rowMatch?.[1];
+            const rowId = rowGroup ? rowGroup.toUpperCase() : undefined;
             const rowMeta = rowId ? rowMap.get(rowId) : undefined;
             let eventId = (typeof pk === 'object'
                 ? String(pk.eventId || pk.event_id || pk.gameId || pk.game_id || '').trim()
@@ -635,11 +639,11 @@ export function computePillarWeightedConsensus(params: {
                 if (effectiveEntryMarket !== inferredBucketMarket) return false;
                 if (entryLineMatch) {
                     const hay = `${bucket.selection} ${rowTextForMarket}`;
-                    if (!hay.includes(entryLineMatch[1])) return false;
+                    if (!hay.includes(entryLineMatch[1] ?? '')) return false;
                 }
                 if (entryTotalMatch) {
                     const hay = `${bucket.selection} ${rowTextForMarket}`.toLowerCase();
-                    if (!hay.includes(entryTotalMatch[1].toLowerCase()) || !hay.includes(entryTotalMatch[2])) return false;
+                    if (!hay.includes((entryTotalMatch[1] ?? '').toLowerCase()) || !hay.includes(entryTotalMatch[2] ?? '')) return false;
                 }
                 if (e.eventId && e.eventId === bucket.eventId && (!e.rowId || !bucket.rowId)) {
                     return true;
@@ -819,8 +823,11 @@ export function extractAnalystConsensus(
 
     for (let i = 0; i < perAnalystData.length; i++) {
         for (let j = i + 1; j < perAnalystData.length; j++) {
-            const tokensA = perAnalystData[i].tokenSets;
-            const tokensB = perAnalystData[j].tokenSets;
+            const dataA = perAnalystData[i];
+            const dataB = perAnalystData[j];
+            if (!dataA || !dataB) continue;
+            const tokensA = dataA.tokenSets;
+            const tokensB = dataB.tokenSets;
 
             if (tokensA.length === 0 && tokensB.length === 0) {
                 totalPairwiseSim += 1.0;
@@ -870,11 +877,13 @@ export function extractAnalystConsensus(
     for (const data of perAnalystData) {
         for (let k = 0; k < data.insights.length; k++) {
             const insightText = data.insights[k];
+            const insightTokens = data.tokenSets[k];
+            if (insightText === undefined || insightTokens === undefined) continue;
             const itemCitations = countVerifiedCitations(insightText);
             allIndividualInsights.push({
                 text: insightText,
                 sourceRole: data.role,
-                tokens: data.tokenSets[k],
+                tokens: insightTokens,
                 supportCount: 1,
                 supportingRoles: new Set([data.role]),
                 evidenceBonus: itemCitations * 0.25
@@ -888,6 +897,7 @@ export function extractAnalystConsensus(
         for (let b = a + 1; b < allIndividualInsights.length; b++) {
             const itemA = allIndividualInsights[a];
             const itemB = allIndividualInsights[b];
+            if (!itemA || !itemB) continue;
             if (itemA.sourceRole === itemB.sourceRole) continue;
 
             const sim = computeSimilarity(itemA.tokens, itemB.tokens);
@@ -1053,12 +1063,14 @@ export function extractAnalystConsensus(
     });
     if (seatConflicts.length > 0) {
         for (let i = unanimousFindings.length - 1; i >= 0; i--) {
-            if (findingMentionsSeatConflict(unanimousFindings[i], seatConflicts)) {
+            const finding = unanimousFindings[i];
+            if (finding !== undefined && findingMentionsSeatConflict(finding, seatConflicts)) {
                 unanimousFindings.splice(i, 1);
             }
         }
         for (let i = majorityFindings.length - 1; i >= 0; i--) {
-            if (findingMentionsSeatConflict(majorityFindings[i], seatConflicts)) {
+            const finding = majorityFindings[i];
+            if (finding !== undefined && findingMentionsSeatConflict(finding, seatConflicts)) {
                 majorityFindings.splice(i, 1);
             }
         }

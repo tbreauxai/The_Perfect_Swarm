@@ -50,7 +50,17 @@
     "src/swarm/engine/blackboard.ts",
     "src/swarm/engine/runDiagnostics.ts",
     "src/swarm/engine/mathGrounding.ts",
-    "src/swarm/engine/managerChain.ts"
+    "src/swarm/engine/managerChain.ts",
+    "src/swarm/engine/consensusPipeline.ts",
+    "src/swarm/engine/toolExecutionHelper.ts",
+    "src/swarm/actionPlanCache.ts",
+    "src/swarm/semanticCacheInterceptor.ts",
+    "src/swarm/memory/cortex.ts",
+    "src/swarm/memory/embeddings.ts",
+    "src/swarm/memory/memorySanitizer.ts",
+    "src/swarm/memory/storage/qdrantStorage.ts",
+    "src/swarm/memory/tokenizer.ts",
+    "src/swarm/memory/vectorMath.ts"
   ],
   "exclude": [
     "**/*.test.ts",

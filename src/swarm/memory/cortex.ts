@@ -335,7 +335,9 @@ export class MemoryCortex {
             .filter((item) => !item.blocked);
         if (sanitizedItems.length === 0) return [];
 
-        const firstApp = sanitizedItems[0].metadata.originApp || sanitizedItems[0].metadata.appId || this.defaultAppId;
+        const firstItem = sanitizedItems[0];
+        if (!firstItem) return [];
+        const firstApp = firstItem.metadata.originApp || firstItem.metadata.appId || this.defaultAppId;
         await this.initialize(firstApp, { createIfMissing: true });
         const now = new Date().toISOString();
 
