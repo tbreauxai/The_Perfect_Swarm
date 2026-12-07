@@ -78,7 +78,9 @@ export function parseRetryAfterMs(
     const errMsg = String(errorOrHeader?.message || errorOrHeader || '');
     const match = errMsg.match(/(?:retry-after|retry after|try again in|wait|retry_after)\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?)\s*(ms|m|min|minutes|s|sec|seconds)?/i);
     if (match) {
-        const val = parseFloat(match[1]);
+        const rawValue = match[1];
+        if (!rawValue) return defaultCooldownMs;
+        const val = parseFloat(rawValue);
         const unit = (match[2] || 's').toLowerCase();
         let ms = val * 1000;
         if (unit === 'ms') ms = val;

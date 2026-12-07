@@ -132,7 +132,9 @@ export function saveGraderCache(cache: Map<string, GraderCacheEntry>): void {
         const entries = Array.from(cache.entries());
         const start = Math.max(0, entries.length - 200);
         for (let i = start; i < entries.length; i++) {
-            const [k, v] = entries[i];
+            const entry = entries[i];
+            if (!entry) continue;
+            const [k, v] = entry;
             obj[k] = v;
         }
         localStorage.setItem(GRADER_CACHE_STORAGE_KEY, JSON.stringify(obj));
@@ -175,7 +177,9 @@ export function savePromptGenCache(cache: Map<string, string>): void {
         const entries = Array.from(cache.entries());
         const start = Math.max(0, entries.length - 100);
         for (let i = start; i < entries.length; i++) {
-            const [k, v] = entries[i];
+            const entry = entries[i];
+            if (!entry) continue;
+            const [k, v] = entry;
             obj[k] = v;
         }
         localStorage.setItem(PROMPT_GEN_CACHE_STORAGE_KEY, JSON.stringify(obj));
