@@ -187,7 +187,7 @@ function normalizeLogGameDate(raw: unknown): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const isoMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
-  return isoMatch ? isoMatch[1] : trimmed;
+  return isoMatch?.[1] ?? trimmed;
 }
 
 const MODULE_PLAYER_LOGS_CACHE = new Map<string, { expiresAt: number; promise: Promise<PlayerGameLogRow[]> }>();

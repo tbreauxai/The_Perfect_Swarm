@@ -257,7 +257,9 @@ export const getMarketMovementTool: SwarmTool = {
         const cleaned = txt.replace(/\([+-]\d{3,4}\)/g, ' ');
         const m = cleaned.match(/([+-]\d+(?:\.\d+)?)\b/);
         if (!m) continue;
-        const val = parseFloat(m[1]);
+        const rawVal = m[1];
+        if (!rawVal) continue;
+        const val = parseFloat(rawVal);
         if (!Number.isFinite(val) || Math.abs(val) >= 100) continue;
         const lower = cleaned.toLowerCase();
         const matchesHome =
