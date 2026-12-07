@@ -44,7 +44,7 @@ function makeToolSpies() {
             market_type: { type: 'string' as const, description: 'market' }
         },
         execute: vi.fn(async ({ game_id }: any) => {
-            calledByTool[name].push(game_id);
+            calledByTool[name]?.push(game_id);
             if (name === 'get_market_movement') {
                 return {
                     success: true,
@@ -349,7 +349,7 @@ describe('runNov20c repros (wf-1795203442644)', () => {
         for (const t of delayTools.slice(0, 3)) {
             expect(t.execute).toHaveBeenCalledTimes(3);
         }
-        expect(delayTools[3].execute).toHaveBeenCalledTimes(0);
+        expect(delayTools[3]?.execute).toHaveBeenCalledTimes(0);
 
         // Subcase B: skips (tool, gId) already in prePassedToolItems with non-empty data, but still pulls empty/error/missing
         const calledPairs: string[] = [];

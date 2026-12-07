@@ -381,7 +381,7 @@ describe('Swarm Fix: A grounding veto must stick', () => {
     );
     expect(sanitized.summary).not.toContain('3-0-1');
     expect(sanitized.picks).toHaveLength(1);
-    expect(sanitized.picks[0].row).toBe('R1');
+    expect(sanitized.picks[0]?.row).toBe('R1');
   });
 
   it('(5) enforces veto persistence equally for fatal injury vetoes and missing-market vetoes', async () => {

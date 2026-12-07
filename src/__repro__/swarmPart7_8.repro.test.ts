@@ -633,7 +633,7 @@ describe('Engineering Spec Parts 7 + 8 (S1–S6) Acceptance Suite', () => {
         picks: [{ row: 'R43', reasons: ['STL ML (-111 -> -126)'] }],
       });
       expect((direct as any).summary).toBe('Play St. Louis Blues ML (R43).');
-      expect(direct.picks[0].reasons[0]).toBe('STL ML (favorable ML steam)');
+      expect(direct.picks[0]?.reasons[0]).toBe('STL ML (favorable ML steam)');
     });
   });
 });

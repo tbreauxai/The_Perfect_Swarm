@@ -90,7 +90,9 @@ describe('wf-1795367633040 P1-1 & P1-2: Unbiased Pillar Ranking, Budget Fit, Spo
     ];
 
     expect(entries).toHaveLength(20);
-    const denEval = evaluateQualitativePillars(entries[17]);
+    const denEntry = entries[17];
+    if (!denEntry) throw new Error('missing DEN dossier entry');
+    const denEval = evaluateQualitativePillars(denEntry);
     expect(denEval.alignedPillarCount).toBe(3);
     expect(denEval.tags).toEqual(['form=DEN', 'steam=TOWARD Denver Nuggets', 'health=away_advantage']);
 

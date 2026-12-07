@@ -310,12 +310,12 @@ describe('wf-1795799478600: Manager Groq primary routing + Proposer Row Lock + R
       expect(res.success).toBe(true);
       expect(res.attempts).toBe(2);
       expect(seenTargets).toHaveLength(2);
-      expect(seenTargets[0].provider).toBe('groq');
-      expect(seenTargets[0].model).toBe('openai/gpt-oss-120b');
-      expect(seenTargets[0].promptTokens).toBeLessThanOrEqual(7000);
-      expect(seenTargets[1].provider).toBe('groq');
-      expect(seenTargets[1].model).toBe('openai/gpt-oss-120b');
-      expect(seenTargets[1].promptTokens).toBeLessThanOrEqual(7000);
+      expect(seenTargets[0]?.provider).toBe('groq');
+      expect(seenTargets[0]?.model).toBe('openai/gpt-oss-120b');
+      expect(seenTargets[0]?.promptTokens).toBeLessThanOrEqual(7000);
+      expect(seenTargets[1]?.provider).toBe('groq');
+      expect(seenTargets[1]?.model).toBe('openai/gpt-oss-120b');
+      expect(seenTargets[1]?.promptTokens).toBeLessThanOrEqual(7000);
     });
   });
 

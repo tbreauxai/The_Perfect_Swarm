@@ -157,6 +157,8 @@ describe('SPEC_SWARM_WF (wf-1795394398351): S1, S2, S3', () => {
 
     it('partial-veto cleanup (1 of 3 legs vetoed) deletes only complete sentences referencing the vetoed leg while keeping surviving legs intact', () => {
       const headers = parseGameHeaders(SLATE_WF_351);
+      const vetoedBosLeg = vetoedBosNyk[0];
+      if (!vetoedBosLeg) throw new Error('expected a vetoed BOS/NYK leg');
       const partialPayload: any = {
         ui_title: '3-Leg Multi-Sport Parlay',
         summary:
@@ -182,7 +184,7 @@ describe('SPEC_SWARM_WF (wf-1795394398351): S1, S2, S3', () => {
         ],
         headers,
         slateText: SLATE_WF_351,
-        vetoedLegs: [vetoedBosNyk[0]]
+        vetoedLegs: [vetoedBosLeg]
       });
 
       expect(res.synced).toBe(true);
@@ -274,7 +276,9 @@ describe('SPEC_SWARM_WF (wf-1795394398351): S1, S2, S3', () => {
         expect(ev.outCountDiff).toBe(0);
       }
 
-      const cleanEval = evaluateQualitativePillars(entries[3]);
+      const cleanEntry = entries[3];
+      if (!cleanEntry) throw new Error('missing clean-pillar dossier entry');
+      const cleanEval = evaluateQualitativePillars(cleanEntry);
       expect(cleanEval.tags).toContain('health=away_advantage');
       expect(cleanEval.pillarCount).toBe(3);
 

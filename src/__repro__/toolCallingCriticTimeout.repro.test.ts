@@ -238,23 +238,23 @@ describe('Tool calling regression + Critic 45s deadline & failover citations', (
     getSpy.mockRestore();
 
     // Round 1 sent canonical _v1 tools with toolChoice: 'auto' to Groq, then failed over to Cloudflare with SAME fresh 43s timeout!
-    expect(providerCalls[0].provider).toBe('groq');
-    expect(providerCalls[0].toolChoice).toBe('auto');
-    expect(providerCalls[0].tools?.map((t: any) => t.function.name)).toEqual([
+    expect(providerCalls[0]?.provider).toBe('groq');
+    expect(providerCalls[0]?.toolChoice).toBe('auto');
+    expect(providerCalls[0]?.tools?.map((t: any) => t.function.name)).toEqual([
       'get_injury_and_roster_delta_v1',
       'get_market_movement_v1'
     ]);
-    expect(providerCalls[0].timeoutMs).toBe(18000);
+    expect(providerCalls[0]?.timeoutMs).toBe(18000);
 
-    expect(providerCalls[1].provider).toBe('cloudflare');
-    expect(providerCalls[1].toolChoice).toBe('auto');
-    expect(providerCalls[1].timeoutMs).toBe(18000);
+    expect(providerCalls[1]?.provider).toBe('cloudflare');
+    expect(providerCalls[1]?.toolChoice).toBe('auto');
+    expect(providerCalls[1]?.timeoutMs).toBe(18000);
 
     // Round 2 on Cloudflare (after Groq 400 failover) omitted tools & tool_choice
-    expect(providerCalls[2].provider).toBe('groq');
-    expect(providerCalls[2].tools).toBeUndefined();
-    expect(providerCalls[3].provider).toBe('cloudflare');
-    expect(providerCalls[3].tools).toBeUndefined();
+    expect(providerCalls[2]?.provider).toBe('groq');
+    expect(providerCalls[2]?.tools).toBeUndefined();
+    expect(providerCalls[3]?.provider).toBe('cloudflare');
+    expect(providerCalls[3]?.tools).toBeUndefined();
 
     expect(res.rounds).toBe(2);
     expect(res.coveredEventIds).toEqual(['nhl-401892752']);

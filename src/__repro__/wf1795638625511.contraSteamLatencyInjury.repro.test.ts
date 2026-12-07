@@ -185,9 +185,9 @@ describe('wf-1795638625511 S1 — Contra-Steam & Split-Seat Guard', () => {
 
     const conflicts = detectOpposingSeatConflicts(allReports, [a1, a2], [OKC_MIN_HEADER]);
     expect(conflicts).toHaveLength(1);
-    expect(conflicts[0].eventId).toBe('nba-401909320');
-    expect(conflicts[0].tag).toBe('seat_conflict');
-    expect(conflicts[0].seats.map(s => s.sideRole).sort()).toEqual(['away', 'home']);
+    expect(conflicts[0]?.eventId).toBe('nba-401909320');
+    expect(conflicts[0]?.tag).toBe('seat_conflict');
+    expect(conflicts[0]?.seats.map(s => s.sideRole).sort()).toEqual(['away', 'home']);
 
     const digest = extractAnalystConsensus(allReports, [a1, a2], OKC_MIN_SLATE, [OKC_MIN_HEADER]);
     expect(digest.isContested).toBe(true);

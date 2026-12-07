@@ -13,7 +13,17 @@
     "test_*.ts"
   ],
   "exclude": [
-    "**/*.test.ts",
-    "**/*.test.tsx"
+    // Test files that are not yet in the strictNullChecks rollout. src/__repro__
+    // tests are intentionally absent from this list so they are checked strictly.
+    "src/*.test.ts",
+    "src/*.test.tsx",
+    "src/swarm/**/*.test.ts",
+    "src/swarm/**/*.test.tsx",
+    "src/services/**/*.test.ts",
+    "src/services/**/*.test.tsx",
+    "src/components/**/*.test.ts",
+    "src/components/**/*.test.tsx",
+    "src/hooks/**/*.test.ts",
+    "src/hooks/**/*.test.tsx"
   ]
 }

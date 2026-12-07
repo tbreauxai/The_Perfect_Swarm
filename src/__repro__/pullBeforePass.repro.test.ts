@@ -285,7 +285,9 @@ describe('Swarm Fix: Pull tools before passing', () => {
     for (const gId of SIX_GAME_IDS) {
       expect(quantRes.toolEvidence).toContain(gId);
     }
-    expect(quantPrompts[0].length + ANALYST_SYSTEM_INSTRUCTION.length).toBeLessThanOrEqual(5600);
+    const firstQuantPrompt = quantPrompts[0];
+    if (!firstQuantPrompt) throw new Error('expected a captured Quant prompt');
+    expect(firstQuantPrompt.length + ANALYST_SYSTEM_INSTRUCTION.length).toBeLessThanOrEqual(5600);
 
     const marketRes = await runSeatWithTools({
       agent: marketProposer,

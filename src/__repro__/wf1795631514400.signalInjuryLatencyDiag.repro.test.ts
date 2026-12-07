@@ -665,12 +665,12 @@ describe('wf-1795631514400: S1 model_signal guard + scorecards, S2 injury parity
         status: 408,
         durationMs: 30012,
       });
-      expect(diag.failovers[1].seat).toBe('manager');
-      expect(diag.failovers[1].status).toBe(403);
-      expect(diag.failovers[1].error.length).toBeLessThanOrEqual(160);
-      expect(diag.failovers[1].error).not.toContain('AIzaSySuperSecretKey999999');
-      expect(diag.failovers[1].error).not.toContain('sk-secret-token-12345');
-      expect(diag.failovers[1].error).toContain('[REDACTED]');
+      expect(diag.failovers[1]?.seat).toBe('manager');
+      expect(diag.failovers[1]?.status).toBe(403);
+      expect(diag.failovers[1]?.error.length).toBeLessThanOrEqual(160);
+      expect(diag.failovers[1]?.error).not.toContain('AIzaSySuperSecretKey999999');
+      expect(diag.failovers[1]?.error).not.toContain('sk-secret-token-12345');
+      expect(diag.failovers[1]?.error).toContain('[REDACTED]');
 
       const serialized = JSON.stringify(diag);
       expect(new TextEncoder().encode(serialized).length).toBeLessThan(2048);
@@ -749,7 +749,9 @@ describe('wf-1795631514400: S1 model_signal guard + scorecards, S2 injury parity
 
         const match = body.match(/event: swarm_error\ndata: (\{.*\})/);
         expect(match).not.toBeNull();
-        const payload = JSON.parse(match![1]);
+        const payloadJson = match?.[1];
+        if (!payloadJson) throw new Error('missing swarm_error data payload');
+        const payload = JSON.parse(payloadJson);
 
         expect(payload.error).toBe('run_timeout');
         expect(payload.diagnostics).toBeDefined();

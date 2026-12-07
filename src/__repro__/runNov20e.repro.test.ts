@@ -21,7 +21,7 @@ describe('runNov20e repros (wf-1795209358320)', () => {
         ].join('\n');
 
         const headers = parseGameHeaders(board);
-        expect(headers[0].options.every(o => o.id === '')).toBe(true);
+        expect(headers[0]?.options.every(o => o.id === '')).toBe(true);
 
         const rowMap = extractRowOptions([board], headers);
         expect(rowMap.get('R2')?.text).toBe('nba-401909306 | h2h | Orlando Magic | -190');
@@ -119,8 +119,8 @@ describe('runNov20e repros (wf-1795209358320)', () => {
         const nba = parseGameHeaders(
             'event_id=nba-401909306 | Orlando Magic @ Brooklyn Nets | sp 4.5 | ml 165/-190 | tot 220.5'
         );
-        expect(cfb[0].sport).toBe('ncaaf');
-        expect(cbb[0].sport).toBe('ncaab');
-        expect(nba[0].sport).toBe('nba');
+        expect(cfb[0]?.sport).toBe('ncaaf');
+        expect(cbb[0]?.sport).toBe('ncaab');
+        expect(nba[0]?.sport).toBe('nba');
     });
 });

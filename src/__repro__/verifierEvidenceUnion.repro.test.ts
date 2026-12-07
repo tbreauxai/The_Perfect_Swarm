@@ -19,7 +19,9 @@ const INJ: Record<string, Array<[string, string, string]>> = {
 const GAMES = Object.keys(INJ);
 const fetchFn: any = vi.fn(async (_u: string, init: any) => {
   const id = JSON.parse(init.body).p_game_id;
-  return new Response(JSON.stringify({ source: 'snapshot', game_id: id, injuries: INJ[id].map(([team_id, player_name, status]) => ({ team_id, player_name, status })) }), { status: 200 });
+  const injuries = INJ[id];
+  if (!injuries) throw new Error(`no injury fixture for ${id}`);
+  return new Response(JSON.stringify({ source: 'snapshot', game_id: id, injuries: injuries.map(([team_id, player_name, status]) => ({ team_id, player_name, status })) }), { status: 200 });
 });
 const injuryTool = { ...getInjuryAndRosterDeltaTool, execute: (a: any) => getInjuryAndRosterDeltaTool.execute(a, { fetchFn, env }) };
 const pad = (s: string) => s + ' ' + 'L10 form W-L, net margin, pace, ORtg/DRtg, rest days, home/away splits. '.repeat(8);

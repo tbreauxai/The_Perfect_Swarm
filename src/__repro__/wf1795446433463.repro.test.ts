@@ -249,8 +249,8 @@ describe('wf-1795446433463 fixes (S1, S2, S3)', () => {
       expect(proposal.summary).toContain('-12.5');
       expect(proposal.analysis).toContain('121-107');
       expect(proposal.analysis).not.toMatch(/priced\s+at\s+-114|-110\s+to\s+-118/i);
-      expect(proposal.picks[0].reasons[0]).toContain('121-107');
-      expect(proposal.picks[0].reasons[0]).not.toMatch(/between\s+-110\s+and\s+-118/i);
+      expect(proposal.picks[0]?.reasons[0]).toContain('121-107');
+      expect(proposal.picks[0]?.reasons[0]).not.toMatch(/between\s+-110\s+and\s+-118/i);
       expect(proposal.insights[0]).toContain('-13.5');
       expect(proposal.insights[0]).toContain('121-107');
       expect(proposal.insights[0]).not.toMatch(/priced\s+at\s+-114/i);

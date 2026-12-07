@@ -206,7 +206,7 @@ describe('Flight Recorder Audit wf-1795307844843 — The_Perfect_Swarm Part 3 Re
     const capturedPrompts: string[] = [];
     const extractUserTaskTag = (prompt: string): string => {
       const m = prompt.match(/<user_task>\r?\n?([\s\S]*?)\r?\n?<\/user_task>/i);
-      return m ? m[1].trim() : '';
+      return m?.[1]?.trim() ?? '';
     };
 
     const runSpy = vi.spyOn(Agent.prototype, 'run').mockImplementation(async function (this: Agent, prompt: string) {
@@ -305,7 +305,7 @@ describe('Flight Recorder Audit wf-1795307844843 — The_Perfect_Swarm Part 3 Re
         false,
         registry,
       );
-      expect(extractUserTaskTag(capturedPrompts[fastCountBefore])).toBe("what's the best parlay to place tonight?");
+      expect(extractUserTaskTag(capturedPrompts[fastCountBefore] ?? '')).toBe("what's the best parlay to place tonight?");
       expect(capturedPrompts[fastCountBefore]).toContain('PICK OUTPUT CONTRACT');
 
       const bb: any = {

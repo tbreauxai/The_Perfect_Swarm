@@ -225,7 +225,7 @@ describe('wf-1795711383683: Authoritative Critic Verdict Lock, Failover Diagnost
         to: 'groq/openai/gpt-oss-120b',
         status: 400
       });
-      expect(diag.failovers[0].error.length).toBeGreaterThan(0);
+      expect(diag.failovers[0]?.error.length).toBeGreaterThan(0);
     });
 
     it('records HTTP 429 failover on a1 (gemini-4-hydrogen -> groq/openai/gpt-oss-120b) in both seatTimings and diagnostics.failovers', async () => {

@@ -13,16 +13,16 @@ describe('runNov20d repros (wf-1795206176838 / wf-1795205597957)', () => {
         const line = 'event_id=nba-401909312 | Houston Rockets @ Denver Nuggets | sp -1.5 | ml -122/102 | tot 226.5';
         const headers = parseGameHeaders(line);
         expect(headers).toHaveLength(1);
-        expect(headers[0].sport).toBe('nba');
-        const texts = headers[0].options.map(o => o.text);
+        expect(headers[0]?.sport).toBe('nba');
+        const texts = headers[0]?.options.map(o => o.text);
         expect(texts).toContain('Houston Rockets ML 102 / Denver Nuggets ML -122');
         expect(texts).toContain('Denver Nuggets -1.5 / Houston Rockets +1.5');
         expect(texts).toContain('O/U 226.5');
 
         const naLine = 'event_id=ncaaf-401864542 | New Mexico @ Wyoming | sp n/a | ml n/a/n/a | tot n/a';
         const naHeaders = parseGameHeaders(naLine);
-        expect(naHeaders[0].sport).toBe('ncaaf');
-        expect(naHeaders[0].options).toHaveLength(0);
+        expect(naHeaders[0]?.sport).toBe('ncaaf');
+        expect(naHeaders[0]?.options).toHaveLength(0);
     });
 
     it('B: extractRowOptions sets eventId from cells[1] when pipe row has event_id in cell 1', () => {

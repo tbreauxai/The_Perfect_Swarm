@@ -106,7 +106,7 @@ describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non
   });
 
   it('S2: timeout on NVIDIA aborts with zero retries (1 call), places model on 10m cooldown, and fails over; MANAGER_CHAIN is non-Google-first without gemini-4-hydrogen', async () => {
-    expect(MANAGER_CHAIN[0].provider).not.toBe('gemini');
+    expect(MANAGER_CHAIN[0]?.provider).not.toBe('gemini');
     expect(MANAGER_CHAIN.some((c) => /gemini-4-hydrogen/i.test(c.model))).toBe(false);
     expect(MANAGER_CHAIN[MANAGER_CHAIN.length - 1]).toEqual({
       provider: 'gemini',
@@ -119,7 +119,7 @@ describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non
     vi.stubEnv('GEMINI_API_KEY', 'gem-tok');
     const chain = buildManagerChain();
     expect(chain.length).toBeGreaterThanOrEqual(2);
-    expect(chain[0].provider).toBe('cloudflare');
+    expect(chain[0]?.provider).toBe('cloudflare');
     expect(chain.some((c) => /gemini-4-hydrogen/i.test(c.modelName || ''))).toBe(false);
 
     const primaryAgent = new Agent('Manager Node', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia', 'nv-key', undefined, [

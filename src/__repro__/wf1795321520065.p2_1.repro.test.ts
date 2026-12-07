@@ -24,7 +24,7 @@ describe('wf-1795321520065 P2-1: Guard PULL BEFORE PASS Validator Against R# Row
             { tool: 'get_market_movement', eventId: 'nba-401910001', status: 'data', summary: 'BOS -4.5 (-110)' }
         ]);
         expect(merged).toHaveLength(1);
-        expect(merged[0].eventId).toBe('nba-401910001');
+        expect(merged[0]?.eventId).toBe('nba-401910001');
 
         const ledger = buildToolPullLedger(
             'Error fetching market movement for R1: not found\n[MARKET MOVEMENT: R2 | 0 snapshots]',

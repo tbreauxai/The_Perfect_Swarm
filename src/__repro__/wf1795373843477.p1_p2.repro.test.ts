@@ -262,6 +262,7 @@ describe('wf-1795373843477 P1-1 & P2-1 Regressions (The_Perfect_Swarm)', () => {
       const body = init?.body ? JSON.parse(init.body) : {};
       const gameId = String(body.p_game_id || '');
       const g = games.find((x) => x.eventId === gameId) || games[0];
+      if (!g) throw new Error(`no fixture game for ${gameId}`);
       if (url.includes('get_injury_and_roster_delta_v1')) {
         return new Response(JSON.stringify({ source: 'snapshot', game_id: gameId, injuries: [] }), { status: 200 });
       }

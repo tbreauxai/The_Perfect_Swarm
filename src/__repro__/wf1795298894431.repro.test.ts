@@ -153,8 +153,8 @@ describe('Flight Recorder Audit wf-1795298894431 — The_Perfect_Swarm Regressio
       ].join('\n'),
     );
     expect(parsed).toHaveLength(2);
-    expect(parsed[0].modelSignal).toBe('lean_home');
-    expect(parsed[1].modelSignal).toBe('neutral');
+    expect(parsed[0]?.modelSignal).toBe('lean_home');
+    expect(parsed[1]?.modelSignal).toBe('neutral');
 
     const rendered = renderHeaders(parsed, 1600);
     expect(rendered).toContain('model_signal=lean_home');
