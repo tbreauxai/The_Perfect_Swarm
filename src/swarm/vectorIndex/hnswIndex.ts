@@ -86,14 +86,16 @@ export class HnswVectorIndex<T = any> extends BaseVectorIndex<T> implements Vect
         }
 
         let currObjId = this.entryPointId;
-        let currDist = this.computeDistance(vector, this.nodes.get(currObjId)!.item.vector);
+        const entryNode = this.nodes.get(currObjId);
+        let currDist = entryNode ? this.computeDistance(vector, entryNode.item.vector) : Infinity;
 
         // 1. Traverse greedy routing from top level down to nodeLevel + 1
         for (let level = this.maxLevel; level > nodeLevel; level--) {
             let changed = true;
             while (changed) {
                 changed = false;
-                const currNode = this.nodes.get(currObjId)!;
+                const currNode = this.nodes.get(currObjId);
+                if (!currNode) break;
                 const neighbors = currNode.neighbors.get(level) || [];
 
                 for (const neighborId of neighbors) {
@@ -160,7 +162,8 @@ export class HnswVectorIndex<T = any> extends BaseVectorIndex<T> implements Vect
         level: number
     ): { id: string; dist: number }[] {
         const vVisited = new Set<string>([enterId]);
-        const enterNode = this.nodes.get(enterId)!;
+        const enterNode = this.nodes.get(enterId);
+        if (!enterNode) return [];
         const enterDist = this.computeDistance(query, enterNode.item.vector);
 
         const candidates: { id: string; dist: number }[] = [{ id: enterId, dist: enterDist }];
@@ -168,7 +171,8 @@ export class HnswVectorIndex<T = any> extends BaseVectorIndex<T> implements Vect
 
         while (candidates.length > 0) {
             candidates.sort((a, b) => a.dist - b.dist);
-            const curr = candidates.shift()!;
+            const curr = candidates.shift();
+            if (curr === undefined) break;
 
             const furthestNearest = nearest[nearest.length - 1];
             // `nearest` is seeded with the entry point and only popped above `ef`,
@@ -264,14 +268,17 @@ export class HnswVectorIndex<T = any> extends BaseVectorIndex<T> implements Vect
 
         const k = Math.max(1, options?.k ?? 5);
         let currObjId = this.entryPointId;
-        let currDist = this.computeDistance(queryVector, this.nodes.get(currObjId)!.item.vector);
+        const entryNode = this.nodes.get(currObjId);
+        if (!entryNode) return [];
+        let currDist = this.computeDistance(queryVector, entryNode.item.vector);
 
         // 1. Greedy routing down to layer 1
         for (let level = this.maxLevel; level > 0; level--) {
             let changed = true;
             while (changed) {
                 changed = false;
-                const currNode = this.nodes.get(currObjId)!;
+                const currNode = this.nodes.get(currObjId);
+                if (!currNode) break;
                 const neighbors = currNode.neighbors.get(level) || [];
 
                 for (const nId of neighbors) {
@@ -292,30 +299,34 @@ export class HnswVectorIndex<T = any> extends BaseVectorIndex<T> implements Vect
         const candidates = this.searchLayer(queryVector, currObjId, ef, 0);
 
         let filtered = candidates;
-        if (options?.filter) {
+        const filterFn = options?.filter;
+        if (filterFn) {
             filtered = candidates.filter(c => {
                 const node = this.nodes.get(c.id);
-                return node ? options.filter!(node.item) : false;
+                return node ? filterFn(node.item) : false;
             });
         }
 
-        if (options?.maxDistance !== undefined) {
-            filtered = filtered.filter(c => c.dist <= options.maxDistance!);
+        const maxDistance = options?.maxDistance;
+        if (maxDistance !== undefined) {
+            filtered = filtered.filter(c => c.dist <= maxDistance);
         }
 
-        if (options?.minSimilarity !== undefined) {
-            filtered = filtered.filter(c => this.similarityFromDistance(c.dist) >= options.minSimilarity!);
+        const minSimilarity = options?.minSimilarity;
+        if (minSimilarity !== undefined) {
+            filtered = filtered.filter(c => this.similarityFromDistance(c.dist) >= minSimilarity);
         }
 
-        return filtered.slice(0, k).map(c => {
-            const node = this.nodes.get(c.id)!;
-            return {
+        return filtered.slice(0, k).flatMap(c => {
+            const node = this.nodes.get(c.id);
+            if (!node) return [];
+            return [{
                 id: c.id,
                 distance: Math.round(c.dist * 10000) / 10000,
                 similarity: Math.round(this.similarityFromDistance(c.dist) * 10000) / 10000,
                 data: node.item.data,
                 vector: options?.includeVector ? node.item.vector : undefined
-            };
+            }];
         });
     }
 

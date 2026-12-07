@@ -10,7 +10,7 @@ export function createVectorIndex<T = any>(
     config?: VpTreeConfig | HnswConfig
 ): VectorIndex<T> {
     if (type === 'hnsw') {
-        return new HnswVectorIndex<T>(config as HnswConfig);
+        return new HnswVectorIndex<T>(config);
     }
-    return new VpTreeIndex<T>(config as VpTreeConfig);
+    return new VpTreeIndex<T>(config);
 }

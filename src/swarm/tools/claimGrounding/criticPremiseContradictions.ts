@@ -192,8 +192,9 @@ export function auditCriticPremiseContradictions(
         if (!FAVORABLE_STEAM_CLAIM_REGEX.test(clause)) continue;
 
         const targetedMentions = findTeamMentionsInText(clause, pool).map(m => m.team);
-        const explicitlyTargetsTowardSide = !isTotal && se.towardDesc
-          ? targetedMentions.some(t => t.key === se.towardDesc!.key) &&
+        const towardDescForSteam = se.towardDesc;
+        const explicitlyTargetsTowardSide = !isTotal && towardDescForSteam
+          ? targetedMentions.some(t => t.key === towardDescForSteam.key) &&
             !(pickedDesc && targetedMentions.some(t => t.key === pickedDesc.key)) &&
             /\b(?:toward|towards|backs?|backing|supports?|supporting|favors?|favoring|on)\s+/i.test(clause)
           : false;
@@ -220,9 +221,11 @@ export function auditCriticPremiseContradictions(
             (pickedRole === 'home' && actualModelSig === 'lean_home') ||
             (pickedRole === 'away' && actualModelSig === 'lean_away');
           if (!modelFavorsPick) {
-            const shiftDesc = isSharpMlShift
-              ? `+${se.impliedShiftPp!.toFixed(1)}pp implied ML shift`
-              : `${se.spreadShiftPts!.toFixed(1)}pt spread move`;
+            const shiftDesc = isSharpMlShift && se.impliedShiftPp !== undefined
+              ? `+${se.impliedShiftPp.toFixed(1)}pp implied ML shift`
+              : se.spreadShiftPts !== undefined
+                ? `${se.spreadShiftPts.toFixed(1)}pt spread move`
+                : '';
             const msg = `sharp_contra_steam: Pick "${pickDisplay}" in optimal mode is on the Steam: AGAINST side (${se.againstTeam || se.againstRole}, ${shiftDesc}) without model_signal support (${actualModelSig}).`;
             addFinding(
               'sharp_contra_steam',
@@ -286,7 +289,7 @@ export function auditCriticPremiseContradictions(
         const hasNeutralForPickMarket = relevantSteam.some((se) => se.isNeutral === true);
 
         if (hasNeutralForPickMarket && !hasDirectionalForPickMarket) {
-          const offClause = directionalSteamClauses[0] || seatNeutralSteamClause!;
+          const offClause = directionalSteamClauses[0] || seatNeutralSteamClause || '';
           const msg = `neutral_steam_misread: Pick "${pickDisplay}" (${rowId || eventId || 'leg'}) claims directional/favorable steam ("${offClause}"), but get_market_movement reports Steam: neutral (0 pts).`;
           addFinding(
             'neutral_steam_misread',
@@ -332,16 +335,19 @@ export function auditCriticPremiseContradictions(
             if (nonSteamPillarCount < 2 && !hasVerifiedAnchorConfluence) {
               const shiftVal =
                 largeCompletedMove.marketKind === 'total'
-                  ? largeCompletedMove.totalShiftPts!
-                  : largeCompletedMove.spreadShiftPts!;
-              const offClause = directionalSteamClauses[0];
-              const msg = `taxed_late_steam_chase: Pick "${pickDisplay}" (${rowId || eventId || 'leg'}) is tagged price=taxed and claims favorable steam ("${offClause}") after an already-completed ${shiftVal.toFixed(1)} pt move.`;
-              addFinding(
-                'taxed_late_steam_chase',
-                msg,
-                buildVetoTargetFromPick(pk, headers, rowMap, candidates, msg),
-                offClause
-              );
+                  ? largeCompletedMove.totalShiftPts
+                  : largeCompletedMove.spreadShiftPts;
+              // The `find` above only matches entries whose own market kind carries a numeric shift.
+              if (shiftVal !== undefined) {
+                const offClause = directionalSteamClauses[0];
+                const msg = `taxed_late_steam_chase: Pick "${pickDisplay}" (${rowId || eventId || 'leg'}) is tagged price=taxed and claims favorable steam ("${offClause}") after an already-completed ${shiftVal.toFixed(1)} pt move.`;
+                addFinding(
+                  'taxed_late_steam_chase',
+                  msg,
+                  buildVetoTargetFromPick(pk, headers, rowMap, candidates, msg),
+                  offClause
+                );
+              }
             }
           }
         }
@@ -365,8 +371,9 @@ export function auditCriticPremiseContradictions(
         const pickedOut = pickedRole === 'home' ? injBal.homeOut : injBal.awayOut;
         const oppOut = pickedRole === 'home' ? injBal.awayOut : injBal.homeOut;
         const oppHeaderName = pickedRole === 'home' ? (header?.away || injBal.awayTeam || '') : (header?.home || injBal.homeTeam || '');
+        const oppHeaderEntry = oppHeaderName ? matchTeamByLabel(oppHeaderName) : undefined;
         const oppDesc = oppHeaderName
-          ? findTeamMentionsInText(oppHeaderName, pool)[0]?.team || (matchTeamByLabel(oppHeaderName) ? descriptorFromEntry(matchTeamByLabel(oppHeaderName)!) : undefined)
+          ? findTeamMentionsInText(oppHeaderName, pool)[0]?.team || (oppHeaderEntry ? descriptorFromEntry(oppHeaderEntry) : undefined)
           : undefined;
 
         const injurySubClauses = combinedReasons
@@ -378,11 +385,11 @@ export function auditCriticPremiseContradictions(
 
         const wholeTextHasBalancedAck =
           HEALTH_BALANCED_ACK_REGEX.test(combinedReasons) ||
-          (Boolean(pickedDesc) &&
+          (pickedDesc !== undefined &&
             injurySubClauses.some(
               c =>
                 DEPLETION_MENTION_REGEX.test(c) &&
-                findTeamMentionsInText(c, pool).some(m => m.team.key === pickedDesc!.key)
+                findTeamMentionsInText(c, pool).some(m => m.team.key === pickedDesc.key)
             ));
 
         let flaggedInjuryMisreadForLeg = false;

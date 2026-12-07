@@ -161,9 +161,10 @@ function matchesClause(row: Record<string, unknown>, clause: WhereClause): boole
 
 function computeAggregate(groupRows: Record<string, unknown>[], spec: AggregationSpec): number {
     if (spec.op === 'count') {
-        if (!spec.field || spec.field === '*') return groupRows.length;
+        const countField = spec.field;
+        if (!countField || countField === '*') return groupRows.length;
         return groupRows.filter(r => {
-            const v = resolveFieldValue(r, spec.field!);
+            const v = resolveFieldValue(r, countField);
             return v !== null && v !== undefined && v !== '';
         }).length;
     }

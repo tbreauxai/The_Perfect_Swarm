@@ -70,8 +70,10 @@ export function parseSteamEntriesFromEvidence(
         const spreadShiftPts = spreadCandidates.length > 0 ? Math.max(...spreadCandidates) : undefined;
         const marketKind: 'moneyline' | 'spread' =
           /\bML\b/i.test(`${towardRaw} ${againstRaw}`) || /(?:%\s*imp|pp\s*implied)/i.test(`${towardParen} ${againstParen}`) ? 'moneyline' : 'spread';
-        const towardDesc = findTeamMentionsInText(towardTeam, pool)[0]?.team || (matchTeamByLabel(towardTeam) ? descriptorFromEntry(matchTeamByLabel(towardTeam)!) : undefined);
-        const againstDesc = findTeamMentionsInText(againstTeam, pool)[0]?.team || (matchTeamByLabel(againstTeam) ? descriptorFromEntry(matchTeamByLabel(againstTeam)!) : undefined);
+        const towardEntry = matchTeamByLabel(towardTeam);
+        const towardDesc = findTeamMentionsInText(towardTeam, pool)[0]?.team || (towardEntry ? descriptorFromEntry(towardEntry) : undefined);
+        const againstEntry = matchTeamByLabel(againstTeam);
+        const againstDesc = findTeamMentionsInText(againstTeam, pool)[0]?.team || (againstEntry ? descriptorFromEntry(againstEntry) : undefined);
         entries.push({
           ...(eventId ? { eventId } : {}),
           marketKind,
@@ -146,7 +148,8 @@ export function parseSteamEntriesFromEvidence(
           const spreadShiftPts = extractSpreadShiftPtsFromParen(againstParen, againstRaw);
           const marketKind: 'moneyline' | 'spread' =
             /\bML\b/i.test(againstRaw) || /(?:%\s*imp|pp\s*implied)/i.test(againstParen) ? 'moneyline' : 'spread';
-          const againstDesc = findTeamMentionsInText(againstTeam, pool)[0]?.team || (matchTeamByLabel(againstTeam) ? descriptorFromEntry(matchTeamByLabel(againstTeam)!) : undefined);
+          const againstEntry = matchTeamByLabel(againstTeam);
+          const againstDesc = findTeamMentionsInText(againstTeam, pool)[0]?.team || (againstEntry ? descriptorFromEntry(againstEntry) : undefined);
           const towardDesc = towardTeam ? findTeamMentionsInText(towardTeam, pool)[0]?.team : undefined;
           entries.push({
             ...(eventId ? { eventId } : {}),
@@ -199,11 +202,12 @@ export function parseInjuryBalanceFromEvidence(
       if (!line) continue;
       const lineEv = extractLineEventId(line);
       if (lineEv) currentEventId = lineEv;
+      const lineEventId = lineEv || currentEventId;
       const sm = line.match(
         /Summary:\s*(.+?)\s*\((\d+)\s+OUT(?:\s*\[[^\]]*\])?,\s*(\d+)\s+Q\)\s+vs\s+(.+?)\s*\((\d+)\s+OUT(?:\s*\[[^\]]*\])?,\s*(\d+)\s+Q\)\s*\|\s*Health\s+Balance:\s*(symmetric|home_advantage|away_advantage|conditional_home_advantage|conditional_away_advantage|uncertain_questionable|single_team_only)/i
       );
-      if (sm && (lineEv || currentEventId)) {
-        const eventId = lineEv || currentEventId!;
+      if (sm && lineEventId) {
+        const eventId = lineEventId;
         byEvent.set(eventId, {
           eventId,
           homeTeam: rxGroup(sm, 1).trim(),
@@ -214,12 +218,12 @@ export function parseInjuryBalanceFromEvidence(
           awayQ: Number(rxGroup(sm, 6)),
           healthBalance: rxGroup(sm, 7).toLowerCase() as ParsedInjuryBalanceEntry['healthBalance']
         });
-      } else if ((lineEv || currentEventId) && !byEvent.has(lineEv || currentEventId!)) {
+      } else if (lineEventId && !byEvent.has(lineEventId)) {
         const hbOnly = line.match(
           /\bHealth\s+Balance:\s*(symmetric|home_advantage|away_advantage|conditional_home_advantage|conditional_away_advantage|uncertain_questionable|single_team_only)\b/i
         );
         if (hbOnly) {
-          const eventId = lineEv || currentEventId!;
+          const eventId = lineEventId;
           const hdr = headers.find(h => h.eventId === eventId);
           byEvent.set(eventId, {
             eventId,

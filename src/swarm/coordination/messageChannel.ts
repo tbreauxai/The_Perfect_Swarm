@@ -45,10 +45,12 @@ export class HighBandwidthMessageChannel {
     }
 
     public subscribe(topic: string, listener: (msg: InteragentMessage) => void): () => void {
-        if (!this.subscribers.has(topic)) {
-            this.subscribers.set(topic, []);
+        const listeners = this.subscribers.get(topic);
+        if (listeners !== undefined) {
+            listeners.push(listener);
+        } else {
+            this.subscribers.set(topic, [listener]);
         }
-        this.subscribers.get(topic)!.push(listener);
 
         return () => {
             const list = this.subscribers.get(topic) || [];

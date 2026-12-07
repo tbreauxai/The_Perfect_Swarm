@@ -87,12 +87,16 @@ export class SlidingWindowContext {
 
         // 1. Enforce max verbatim turn count limit
         while (this.verbatimTurns.length > this.maxVerbatimTurns) {
-            evicted.push(this.verbatimTurns.shift()!);
+            const evictedTurn = this.verbatimTurns.shift();
+            if (evictedTurn === undefined) break;
+            evicted.push(evictedTurn);
         }
 
         // 2. Enforce hard token budget ceiling
         while (this.verbatimTurns.length > 2 && this.getTotalTokenCount() > this.maxContextTokens) {
-            evicted.push(this.verbatimTurns.shift()!);
+            const evictedTurn = this.verbatimTurns.shift();
+            if (evictedTurn === undefined) break;
+            evicted.push(evictedTurn);
         }
 
         // 3. Compact evicted turns into the rolling summary

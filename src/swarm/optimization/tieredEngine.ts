@@ -121,8 +121,9 @@ export class TieredPredictionEngine {
 
         // 6. Tier 2: Accurate refinement (target: sub-60s)
         const t2Start = Date.now();
+        const tier2Fn = input.tier2Fn;
         const refinedResult = await this.workerPool.submit(
-            () => input.tier2Fn!(effectiveData, tier1Prediction),
+            () => tier2Fn(effectiveData, tier1Prediction),
             { id: `t2-${Date.now()}`, priority: 'normal' }
         );
         const tier2LatencyMs = Date.now() - t2Start;

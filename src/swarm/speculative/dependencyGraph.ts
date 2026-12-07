@@ -19,10 +19,12 @@ export class DependencyGraph<T = any> {
         }
 
         for (const depId of node.dependencies) {
-            if (!this.dependents.has(depId)) {
-                this.dependents.set(depId, new Set());
+            let dependents = this.dependents.get(depId);
+            if (dependents === undefined) {
+                dependents = new Set();
+                this.dependents.set(depId, dependents);
             }
-            this.dependents.get(depId)!.add(node.id);
+            dependents.add(node.id);
         }
     }
 
@@ -38,15 +40,17 @@ export class DependencyGraph<T = any> {
             }
         }
 
-        if (!this.dependents.has(prerequisiteId)) {
-            this.dependents.set(prerequisiteId, new Set());
+        let dependents = this.dependents.get(prerequisiteId);
+        if (dependents === undefined) {
+            dependents = new Set();
+            this.dependents.set(prerequisiteId, dependents);
         }
-        this.dependents.get(prerequisiteId)!.add(dependentId);
+        dependents.add(dependentId);
 
         if (this.hasCycles()) {
             // Revert dependency to maintain DAG invariant
             node.dependencies = node.dependencies.filter(id => id !== prerequisiteId);
-            this.dependents.get(prerequisiteId)!.delete(dependentId);
+            dependents.delete(dependentId);
             throw new Error(`Cycle detected when adding dependency from ${dependentId} to ${prerequisiteId}`);
         }
     }

@@ -314,8 +314,9 @@ export function mergeScopedToolEvidence(params: {
   if (parsedPreBlocks.length > 0) {
     const byEventId = new Map<string, string[]>();
     for (const blk of parsedPreBlocks) {
-      if (!byEventId.has(blk.eventId)) byEventId.set(blk.eventId, []);
-      byEventId.get(blk.eventId)!.push(blk.text);
+      const eventTexts = byEventId.get(blk.eventId);
+      if (eventTexts) eventTexts.push(blk.text);
+      else byEventId.set(blk.eventId, [blk.text]);
     }
 
     for (const [evId, texts] of byEventId.entries()) {
@@ -654,9 +655,11 @@ export function isFalseHallucinationCritique(
   if (!HALLUCINATION_CRITIQUE_REGEX.test(normFeedback)) return false;
   if (NON_HALLUCINATION_VETO_REGEX.test(normFeedback)) return false;
 
-  const traceSummaries = (options?.toolCallTrace || [])
-    .filter(e => e && e.status === 'data' && typeof e.summary === 'string' && e.summary.trim().length > 0)
-    .map(e => e.summary!.trim());
+  const traceSummaries = (options?.toolCallTrace || []).flatMap(e => {
+    if (!e || e.status !== 'data' || typeof e.summary !== 'string') return [];
+    const summary = e.summary.trim();
+    return summary.length > 0 ? [summary] : [];
+  });
 
   const combinedRawEvidence = [evidenceText || '', ...traceSummaries].filter(Boolean).join('\n\n');
   const successfulEvidence = extractSuccessfulEvidenceText(combinedRawEvidence);

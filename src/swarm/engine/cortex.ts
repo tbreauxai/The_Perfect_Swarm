@@ -3,13 +3,14 @@ import { MemoryCortex } from "../memory.ts";
 export const defaultCortexRegistry = new Map<string, MemoryCortex>();
 
 export function getOrCreateDefaultCortex(appId: string, aiClient?: GoogleGenAI): MemoryCortex {
-    if (!defaultCortexRegistry.has(appId)) {
-        defaultCortexRegistry.set(appId, new MemoryCortex({
-            defaultAppId: appId,
-            aiClient
-        }));
-    }
-    return defaultCortexRegistry.get(appId)!;
+    const existing = defaultCortexRegistry.get(appId);
+    if (existing) return existing;
+    const created = new MemoryCortex({
+        defaultAppId: appId,
+        aiClient
+    });
+    defaultCortexRegistry.set(appId, created);
+    return created;
 }
 
 /**

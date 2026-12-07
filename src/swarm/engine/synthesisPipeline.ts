@@ -396,7 +396,8 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                 const direct = String(pick.eventId || pick.event_id || pick.gameId || pick.game_id || '').trim();
                 if (direct) return direct;
                 const rowRaw = String(pick.row || pick.rowId || pick.row_id || '').toUpperCase().trim();
-                if (rowRaw && rowToEventId.has(rowRaw)) return rowToEventId.get(rowRaw)!;
+                const mappedEventId = rowRaw ? rowToEventId.get(rowRaw) : undefined;
+                if (mappedEventId !== undefined) return mappedEventId;
             }
             const text = typeof pick === 'string'
                 ? pick

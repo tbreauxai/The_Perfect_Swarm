@@ -357,15 +357,17 @@ export function classifyInjuryHealthBalance(params: {
   const isFootball = /^(?:\s*)(?:nfl|ncaaf|college-football)-|\b(?:nfl|ncaaf|americanfootball_nfl|americanfootball_ncaaf)\b/i.test(sportScope);
   const qCap = isFootball ? 3 : 2;
 
+  const weightedHomeOut = params.homeOutImpact;
+  const weightedAwayOut = params.awayOutImpact;
   const hasWeighted =
-    typeof params.homeOutImpact === 'number' &&
-    Number.isFinite(params.homeOutImpact) &&
-    typeof params.awayOutImpact === 'number' &&
-    Number.isFinite(params.awayOutImpact);
+    typeof weightedHomeOut === 'number' &&
+    Number.isFinite(weightedHomeOut) &&
+    typeof weightedAwayOut === 'number' &&
+    Number.isFinite(weightedAwayOut);
 
   if (hasWeighted) {
-    const homeOutImpact = Math.round(params.homeOutImpact! * 10) / 10;
-    const awayOutImpact = Math.round(params.awayOutImpact! * 10) / 10;
+    const homeOutImpact = Math.round(weightedHomeOut * 10) / 10;
+    const awayOutImpact = Math.round(weightedAwayOut * 10) / 10;
     const homeQImpact = Math.round((params.homeQImpact ?? 0) * 10) / 10;
     const awayQImpact = Math.round((params.awayQImpact ?? 0) * 10) / 10;
     const homeTier1Q = Array.isArray(params.homeTier1Q) ? params.homeTier1Q.filter(Boolean) : [];

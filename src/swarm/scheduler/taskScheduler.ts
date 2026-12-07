@@ -249,23 +249,30 @@ export class AdaptiveTaskScheduler {
                 this.priorityQueue.enqueueBatch(orderedTasks);
                 orderedTasks = [];
                 while (!this.priorityQueue.isEmpty()) {
-                    orderedTasks.push(this.priorityQueue.dequeue()!);
+                    const dequeued = this.priorityQueue.dequeue();
+                    if (dequeued === undefined) break;
+                    orderedTasks.push(dequeued);
                 }
             } else if (strategy === 'fair-share') {
                 // Interleave tasks from different assigned workers / domains
                 const grouped: Map<string, Array<ScheduledTask<T, R>>> = new Map();
                 for (const t of orderedTasks) {
                     const groupKey = t.assignedWorkerId || t.domain || 'default';
-                    if (!grouped.has(groupKey)) grouped.set(groupKey, []);
-                    grouped.get(groupKey)!.push(t);
+                    const groupedTasks = grouped.get(groupKey);
+                    if (groupedTasks !== undefined) {
+                        groupedTasks.push(t);
+                    } else {
+                        grouped.set(groupKey, [t]);
+                    }
                 }
                 orderedTasks = [];
                 let hasRemaining = true;
                 while (hasRemaining) {
                     hasRemaining = false;
                     for (const group of grouped.values()) {
-                        if (group.length > 0) {
-                            orderedTasks.push(group.shift()!);
+                        const nextGrouped = group.shift();
+                        if (nextGrouped !== undefined) {
+                            orderedTasks.push(nextGrouped);
                             if (group.length > 0) hasRemaining = true;
                         }
                     }

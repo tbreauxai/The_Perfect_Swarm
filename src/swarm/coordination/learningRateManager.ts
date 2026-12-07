@@ -84,18 +84,19 @@ export class AgentAdaptiveLearningRateManager {
     }
 
     public getOrCreateState(agentId: string): AgentLearningState {
-        if (!this.agentStates.has(agentId)) {
-            this.agentStates.set(agentId, {
-                agentId,
-                learningRate: this.defaultRate,
-                emaReward: 0.50,
-                rewardVariance: 0.05,
-                consecutiveSuccesses: 0,
-                consecutiveFailures: 0,
-                totalUpdates: 0
-            });
-        }
-        return this.agentStates.get(agentId)!;
+        const existing = this.agentStates.get(agentId);
+        if (existing !== undefined) return existing;
+        const created: AgentLearningState = {
+            agentId,
+            learningRate: this.defaultRate,
+            emaReward: 0.50,
+            rewardVariance: 0.05,
+            consecutiveSuccesses: 0,
+            consecutiveFailures: 0,
+            totalUpdates: 0
+        };
+        this.agentStates.set(agentId, created);
+        return created;
     }
 
     public getAllStates(): AgentLearningState[] {

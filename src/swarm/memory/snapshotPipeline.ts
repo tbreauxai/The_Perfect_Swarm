@@ -340,13 +340,18 @@ export async function importMemoriesSnapshot(
                 }
 
                 if (!isDup) {
+                    const pointAppId = entry.metadata.appId;
+                    if (pointAppId === undefined) {
+                        skipped++;
+                        continue;
+                    }
                     const newPoint: StoredMemoryPoint = {
                         id: entry.pointId,
                         denseVector: entry.denseVector,
                         sparseVector: entry.sparseVector,
                         payload: {
                             content: entry.content,
-                            appId: entry.metadata.appId!,
+                            appId: pointAppId,
                             frequency: 1,
                             qualityRating: entry.metadata.qualityRating ?? 0,
                             verified: entry.metadata.verified ?? false,

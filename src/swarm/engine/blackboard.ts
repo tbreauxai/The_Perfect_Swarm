@@ -86,8 +86,9 @@ export function buildCitedRows(data: string, rowIds: string[]): { citedRows: Cit
     const unknownRows: string[] = [];
     let header: string | undefined;
     for (const row of rowIds) {
-        if (optionMap.has(row)) {
-            citedRows.push({ row, line: optionMap.get(row)! });
+        const optionLine = optionMap.get(row);
+        if (optionLine !== undefined) {
+            citedRows.push({ row, line: optionLine });
             continue;
         }
         const line = lines.get(row);

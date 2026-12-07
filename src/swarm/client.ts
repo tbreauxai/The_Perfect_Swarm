@@ -771,7 +771,9 @@ export class SwarmClient {
                 await new Promise<void>(resolve => { resolveNext = resolve; });
             }
             while (eventQueue.length > 0) {
-                yield eventQueue.shift()!;
+                const nextEvent = eventQueue.shift();
+                if (nextEvent === undefined) break;
+                yield nextEvent;
             }
         }
 

@@ -82,12 +82,14 @@ export class TokenBudgetManager {
 
     getTpmLimit(provider: Provider, model?: string): number {
         const key = this.resolveBucketKey(provider, model);
-        if (this.tpmLimits.has(key)) {
-            return this.tpmLimits.get(key)!;
+        const exactLimit = this.tpmLimits.get(key);
+        if (exactLimit !== undefined) {
+            return exactLimit;
         }
         const baseProv = key.includes(':') ? key.slice(0, key.indexOf(':')) : key;
-        if (this.tpmLimits.has(baseProv)) {
-            return this.tpmLimits.get(baseProv)!;
+        const baseLimit = this.tpmLimits.get(baseProv);
+        if (baseLimit !== undefined) {
+            return baseLimit;
         }
         if (key.includes('mock') || key.includes('test') || key.includes('sim')) {
             return 10000000;

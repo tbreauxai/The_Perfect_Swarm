@@ -446,11 +446,9 @@ function collectCitedRowIds(proposedAuditContext?: ProposedPicksAuditContext): s
             for (const m of matches) ids.add(m.toUpperCase());
         }
     };
-    const hasProposedPicks =
-        Array.isArray(proposedAuditContext.proposedPicks) &&
-        proposedAuditContext.proposedPicks.length > 0;
-    if (hasProposedPicks) {
-        for (const pk of proposedAuditContext.proposedPicks!) {
+    const proposedPicks = proposedAuditContext.proposedPicks;
+    if (Array.isArray(proposedPicks) && proposedPicks.length > 0) {
+        for (const pk of proposedPicks) {
             if (!pk || typeof pk !== 'object') {
                 if (typeof pk === 'string') addMatch(pk);
                 continue;
@@ -676,6 +674,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             unifiedDossier.entries.length > 0 &&
             unifiedDossier.sections.length > 0
         );
+        // Non-null exactly when hasUnifiedDossier is true: keeps the flag's meaning while giving
+        // the dossier-backed reads below a narrowed value instead of an assertion.
+        const dossier = hasUnifiedDossier ? unifiedDossier : undefined;
 
         const { userTask: cappedTask, contractBlock } = partitionTaskAndContract(task, config.userPrompt);
         const fullRawSource = (chunks && chunks.length > 0 ? chunks.join('\n') : '') || chunk || (config as any)?.rawBoard;
@@ -683,13 +684,14 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         const allParsedHeaders = parseGameHeaders(chunk || (config as any)?.rawBoard, (config as any)?.eventIds);
         const mergedHeadersForRowCheck = fullSlateHeaders.length >= allParsedHeaders.length ? fullSlateHeaders : allParsedHeaders;
         const hasAuditContext = isCritic && proposedAuditContext !== undefined;
+        const auditProposedPicks = proposedAuditContext?.proposedPicks;
         const hasProposedPicksList = Boolean(
             hasAuditContext &&
-            Array.isArray(proposedAuditContext?.proposedPicks) &&
-            proposedAuditContext!.proposedPicks!.length > 0
+            Array.isArray(auditProposedPicks) &&
+            auditProposedPicks.length > 0
         );
-        const strictProposedGameIds = hasProposedPicksList
-            ? resolveSelectedGameIds(proposedAuditContext!.proposedPicks, mergedHeadersForRowCheck)
+        const strictProposedGameIds = hasProposedPicksList && Array.isArray(auditProposedPicks)
+            ? resolveSelectedGameIds(auditProposedPicks, mergedHeadersForRowCheck)
             : [];
         const citedRIds = hasAuditContext ? collectCitedRowIds(proposedAuditContext) : [];
         const auditTargetIdSet = new Set<string>(
@@ -717,8 +719,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             })()
             : allParsedHeaders;
         const passAuditTargetIds = hasAuditContext && auditTargetIds.length === 0
-            ? (hasUnifiedDossier
-                ? selectTopPassAuditEventIds(unifiedDossier!.entries, mergedHeadersForRowCheck, 4)
+            ? (dossier !== undefined
+                ? selectTopPassAuditEventIds(dossier.entries, mergedHeadersForRowCheck, 4)
                 : (config.triageMode === 'two-hop' || String(fullRawSource || '').includes('rows=R')
                     ? (activeEventIdList.length > 0
                         ? filterHeadersByEventIds(mergedHeadersForRowCheck, activeEventIdList).map(h => h.eventId)
@@ -740,9 +742,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             /\b(a1|quant|a2|market)\b/i.test(seat.trim()) ||
             /\b(a1|quant|a2|market)\b/i.test(analyst.role.trim())
         );
-        const unifiedCoversCritic = hasUnifiedDossier &&
+        const dossierCoveredEventIds = dossier ? dossier.coveredEventIds : undefined;
+        const unifiedCoversCritic = dossierCoveredEventIds !== undefined &&
             criticTargetIds.length > 0 &&
-            criticTargetIds.every(id => unifiedDossier!.coveredEventIds.includes(id));
+            criticTargetIds.every(id => dossierCoveredEventIds.includes(id));
         const unifiedCoversPassOnly = hasUnifiedDossier && hasAuditContext && auditTargetIds.length === 0;
         const skipSeatToolsForDossier = (isBettingSeat && hasUnifiedDossier) ||
             (isCritic && (unifiedCoversCritic || unifiedCoversPassOnly));
@@ -885,7 +888,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             const priorRunItems: ToolEvidenceItem[] = isCritic
                 ? collectSuccessfulEvidenceItems({
                       prePassedItems: [
-                          ...(hasUnifiedDossier ? unifiedDossier!.toolEvidenceItems : []),
+                          ...(dossier ? dossier.toolEvidenceItems : []),
                           ...(Array.isArray(proposedAuditContext?.proposerReports)
                               ? proposedAuditContext!.proposerReports.flatMap((r: any) =>
                                     Array.isArray(r?.toolEvidenceItems) ? r.toolEvidenceItems : []
@@ -894,7 +897,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                           ...Array.from(sharedInjuryItemsByGame.values())
                       ],
                       toolCallTrace: [
-                          ...(hasUnifiedDossier ? unifiedDossier!.rawToolCallTrace : []),
+                          ...(dossier ? dossier.rawToolCallTrace : []),
                           ...(Array.isArray(proposedAuditContext?.proposerReports)
                               ? proposedAuditContext!.proposerReports.flatMap((r: any) =>
                                     Array.isArray(r?.toolCallTrace) ? r.toolCallTrace : []
@@ -908,8 +911,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
 
             const priorMarketRecords: MarketToolRecord[] = isCritic
                 ? [
-                      ...(hasUnifiedDossier
-                          ? unifiedDossier!.marketToolRecords.filter(
+                      ...(dossier
+                          ? dossier.marketToolRecords.filter(
                                 rec => criticTargetIds.length === 0 || criticTargetIds.includes(rec.eventId)
                             )
                           : []),
@@ -971,11 +974,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 getRoleToolNames(seat).some(t => seatActiveRegistry.has(t));
 
             if (isCritic) {
-                if (hasUnifiedDossier && criticTargetIds.length > 0) {
+                if (dossier !== undefined && criticTargetIds.length > 0) {
                     const dossierPrefix = '\n\nCurated Matchup Dossier:\n';
                     const dossierRoom = remainingBudget() - dossierPrefix.length;
                     if (dossierRoom >= 80) {
-                        const scoped = buildScopedUnifiedDossier(unifiedDossier!.entries, criticTargetIds, dossierRoom);
+                        const scoped = buildScopedUnifiedDossier(dossier.entries, criticTargetIds, dossierRoom);
                         if (scoped.text) {
                             seatPrompt += `${dossierPrefix}${scoped.text}`;
                             seatDossierText = scoped.text;
@@ -1010,12 +1013,12 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     }
                 }
             } else {
-                if (hasUnifiedDossier) {
+                if (dossier !== undefined) {
                     const dossierPrefix = '\n\nUnified Matchup Dossier (Hop-1 tools ALREADY prefetched; do NOT call or wait for tools — analyze this data directly):\n';
                     const dossierRoom = remainingBudget() - dossierPrefix.length;
                     if (dossierRoom >= 80) {
                         const formatted = formatUnifiedPerGameDossier(
-                            unifiedDossier!.entries,
+                            dossier.entries,
                             dossierRoom,
                             hasCallerScorecards ? { blockedTrapText: rawScorecardsSource } : undefined
                         );
@@ -1392,10 +1395,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             const resolvedCoveredIds = (() => {
                 const fromLoop = scorecardReport?.coveredEventIds ?? seatLoopRes?.coveredEventIds;
                 if (Array.isArray(fromLoop) && fromLoop.length > 0) return fromLoop;
-                if (hasUnifiedDossier) {
+                if (dossier !== undefined) {
                     return isCritic && criticTargetIds.length > 0
-                        ? criticTargetIds.filter(id => unifiedDossier!.coveredEventIds.includes(id))
-                        : unifiedDossier!.coveredEventIds;
+                        ? criticTargetIds.filter(id => dossier.coveredEventIds.includes(id))
+                        : dossier.coveredEventIds;
                 }
                 return parsedHeaders.map(h => h.eventId);
             })();
@@ -1448,11 +1451,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                       pulledItems: rawSeatItems
                   })
                 : [
-                      ...(hasUnifiedDossier ? unifiedDossier!.toolEvidenceItems : []),
+                      ...(dossier ? dossier.toolEvidenceItems : []),
                       ...rawSeatItems.filter(
                           item =>
-                              !hasUnifiedDossier ||
-                              !unifiedDossier!.toolEvidenceItems.some(
+                              !dossier ||
+                              !dossier.toolEvidenceItems.some(
                                   u => u.tool === item.tool && u.eventId === item.eventId
                               )
                       )
@@ -1466,7 +1469,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             }
             (resData as any).toolEvidenceItems = baseEvidenceItems;
             const seatToolTrace: ToolCallTraceEntry[] = mergeToolCallTraceEntries([
-                ...(hasUnifiedDossier ? unifiedDossier!.rawToolCallTrace : []),
+                ...(dossier ? dossier.rawToolCallTrace : []),
                 ...(Array.isArray((scorecardReport as any)?.toolCallTrace) ? (scorecardReport as any).toolCallTrace : []),
                 ...(Array.isArray(seatLoopRes?.toolCallTrace) ? seatLoopRes.toolCallTrace : []),
                 ...(isBettingSeat || isCritic ? Array.from(sharedInjuryTraceByGame.values()) : [])
@@ -1498,8 +1501,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         combined.push(rec);
                     }
                 };
-                if (hasUnifiedDossier) {
-                    for (const r of unifiedDossier!.marketToolRecords) pushUnique(r);
+                if (dossier !== undefined) {
+                    for (const r of dossier.marketToolRecords) pushUnique(r);
                 }
                 if (Array.isArray(seatLoopRes?.marketToolRecords)) {
                     for (const r of seatLoopRes.marketToolRecords) pushUnique(r);

@@ -249,7 +249,8 @@ export function repairJson(raw: string, sink?: string[]): string {
 
     // Auto-close any remaining unclosed braces/brackets in reverse stack order
     while (stack.length > 0) {
-        const closing = stack.pop()!;
+        const closing = stack.pop();
+        if (closing === undefined) break;
         repaired = repaired.replace(/,\s*$/, '');
         repaired += closing;
     }

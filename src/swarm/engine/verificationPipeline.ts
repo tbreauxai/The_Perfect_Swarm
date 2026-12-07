@@ -506,14 +506,14 @@ export function normalizeRepairedFallbackOutput<T extends Record<string, any>>(
     );
 
     const reasons = dedupeVetoMessages([
-        ...(Array.isArray(options?.reasons) ? options!.reasons : []),
+        ...(Array.isArray(options?.reasons) ? options.reasons : []),
         ...(Array.isArray(rep.verification?.reasons) ? rep.verification.reasons : [])
     ]);
 
     let vetoTargets = mergeVetoedLegTargets(options?.vetoedLegs);
-    if (vetoTargets.length === 0 && Array.isArray(options?.initialPicks) && options!.initialPicks.length > 0) {
+    if (vetoTargets.length === 0 && Array.isArray(options?.initialPicks) && options.initialPicks.length > 0) {
         vetoTargets = mergeVetoedLegTargets(
-            options!.initialPicks.map(pk => {
+            options.initialPicks.map(pk => {
                 const info = buildPickIdentifierInfo(pk, rowMap);
                 return {
                     ...(info.rowId ? { rowId: info.rowId } : {}),
@@ -722,10 +722,11 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
         const initialPickCount = initialPicksSnapshot.length;
         const boardSourceForSanitize = rawInput || task || headersText;
 
-        if (combinedVerifiedToolResults || p.toolResults) {
+        const sanitizeToolResults = combinedVerifiedToolResults || p.toolResults;
+        if (sanitizeToolResults) {
             sanitizeMisattributedPicksAndText(
                 finalAnalysis,
-                combinedVerifiedToolResults || p.toolResults!,
+                sanitizeToolResults,
                 headersText || rawInput || task
             );
         }
@@ -815,8 +816,9 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             }
         }
         if (parsedHeaders.length > 0 || combinedVerifiedToolResults || combinedToolTrace.length > 0) {
-            const availableTools = p.toolRegistry
-                ? ['get_matchup_fundamentals', 'get_injury_and_roster_delta', 'get_market_movement'].filter(t => p.toolRegistry!.has(t))
+            const pullRegistry = p.toolRegistry;
+            const availableTools = pullRegistry
+                ? ['get_matchup_fundamentals', 'get_injury_and_roster_delta', 'get_market_movement'].filter(t => pullRegistry.has(t))
                 : undefined;
             sanitizePullBeforePassClaims(finalAnalysis, combinedVerifiedToolResults, boardSourceForSanitize, {
                 headers: parsedHeaders,

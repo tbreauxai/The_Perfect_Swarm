@@ -524,7 +524,8 @@ export function useOptimizationRunner({ task, data, settings, onApplyModelToSett
             );
 
             if (priorCombo) {
-                setProgress(`Reusing prior combo benchmark (${new Date(priorCombo.testedAt!).toLocaleDateString()}): ${combo.desc.substring(0, 45)}...`);
+                const priorTestedAt = priorCombo.testedAt;
+                setProgress(`Reusing prior combo benchmark (${priorTestedAt ? new Date(priorTestedAt).toLocaleDateString() : 'unknown date'}): ${combo.desc.substring(0, 45)}...`);
                 const reused: OptimizationResult = {
                     ...priorCombo,
                     id: `full-swarm-${Date.now()}-${crypto.randomUUID()}`,

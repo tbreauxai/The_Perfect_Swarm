@@ -402,9 +402,9 @@ function validateVenueSection(raw: unknown): { ok: true; data: VenueSectionData 
             city: (raw.city as string) ?? null,
             region: (region as string) ?? null,
             country: (raw.country as string) ?? null,
-            surface: (raw.surface as string) ?? null,
+            surface: typeof raw.surface === 'string' ? raw.surface : null,
             indoor: typeof raw.indoor === 'boolean' ? raw.indoor : null,
-            timezone: (raw.timezone as string) ?? null,
+            timezone: typeof raw.timezone === 'string' ? raw.timezone : null,
             altitude_m: typeof raw.altitude_m === 'number' ? raw.altitude_m : null
         }
     };
@@ -578,7 +578,7 @@ function validateWeatherSection(
             condition: (cond as string) ?? null,
             temp_c: typeof tempC === 'number' ? tempC : null,
             wind_kph: typeof windKph === 'number' ? windKph : null,
-            wind_dir: (raw.wind_dir as string) ?? null,
+            wind_dir: typeof raw.wind_dir === 'string' ? raw.wind_dir : null,
             precip_prob: typeof precipProb === 'number' ? precipProb : null,
             humidity_pct: typeof raw.humidity_pct === 'number' ? raw.humidity_pct : null,
             dome_closed: typeof raw.dome_closed === 'boolean' ? raw.dome_closed : null

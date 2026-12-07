@@ -579,13 +579,14 @@ export class AnalysisLifecycle {
             let rawPulledText = '';
             const pulledItems: ToolEvidenceItem[] = [];
             const pulledMarketRecords = accumulatedMarketRecords;
-            if (this.toolRegistry && selectedGameIds.length > 0) {
+            const pullRegistry = this.toolRegistry;
+            if (pullRegistry && selectedGameIds.length > 0) {
                 const criticTools = [
                     'get_market_movement',
                     'get_injury_and_roster_delta',
                     'get_matchup_fundamentals',
                     'get_environment_and_weather'
-                ].filter(t => this.toolRegistry!.has(t));
+                ].filter(t => pullRegistry.has(t));
                 if (criticTools.length > 0) {
                     const cache = this.queryCache ?? new GameQueryCache();
                     const headerById = new Map<string, GameHeader>(allParsedHeaders.map(h => [h.eventId, h]));
@@ -629,7 +630,7 @@ export class AnalysisLifecycle {
                             const res = await executeToolWithCacheAndTimeout(
                                 { tool, parameters: params },
                                 { game_id: gId },
-                                this.toolRegistry!,
+                                pullRegistry,
                                 cache,
                                 1500,
                                 opts
@@ -1055,8 +1056,13 @@ export class AnalysisLifecycle {
                     })
                     .join('\n\n');
                 const traceDataText = accumulatedToolTrace
-                    .filter(e => e && e.status === 'data' && typeof e.summary === 'string' && e.summary.trim().length > 0)
-                    .map(e => e.summary!.trim())
+                    .flatMap(e => {
+                        if (!e || e.status !== 'data') return [];
+                        const summary = e.summary;
+                        if (typeof summary !== 'string') return [];
+                        const trimmed = summary.trim();
+                        return trimmed.length > 0 ? [trimmed] : [];
+                    })
                     .join('\n\n');
                 const combinedToolSummary = [
                     prePassedItemsText,
@@ -1299,8 +1305,9 @@ export class AnalysisLifecycle {
                 );
 
                 accumulatedToolTrace = mergeToolCallTraceEntries(accumulatedToolTrace);
-                const availableSportsTools = this.toolRegistry
-                    ? ['get_matchup_fundamentals', 'get_injury_and_roster_delta', 'get_market_movement'].filter(t => this.toolRegistry!.has(t))
+                const auditRegistry = this.toolRegistry;
+                const availableSportsTools = auditRegistry
+                    ? ['get_matchup_fundamentals', 'get_injury_and_roster_delta', 'get_market_movement'].filter(t => auditRegistry.has(t))
                     : [];
                 const effectiveActiveEventIds = Array.isArray(rawData?.activeEventIds)
                     ? rawData.activeEventIds
@@ -1333,14 +1340,15 @@ export class AnalysisLifecycle {
                 } else if (!pullAudit.pass) {
                     pullVetoTriggered = true;
                     let newlyPulledCount = 0;
-                    if (this.toolRegistry && pullAudit.unqueriedGameIds.length > 0) {
+                    const auditPullRegistry = this.toolRegistry;
+                    if (auditPullRegistry && pullAudit.unqueriedGameIds.length > 0) {
                         const cache = this.queryCache ?? new GameQueryCache();
                         const headerById = new Map<string, GameHeader>(allParsedHeaders.map(h => [h.eventId, h]));
                         const missingCalls: Array<{ tool: string; gId: string }> = [];
                         for (const gId of pullAudit.unqueriedGameIds.slice(0, 8)) {
                             const toolsForGame = pullAudit.missingToolsByGame[gId] || availableSportsTools;
                             for (const tool of toolsForGame) {
-                                if (this.toolRegistry.has(tool) && !prePassedDataKeys.has(normalizeToolKey(tool, gId))) {
+                                if (auditPullRegistry.has(tool) && !prePassedDataKeys.has(normalizeToolKey(tool, gId))) {
                                     missingCalls.push({ tool, gId });
                                 }
                             }
@@ -1372,7 +1380,7 @@ export class AnalysisLifecycle {
                                     const res = await executeToolWithCacheAndTimeout(
                                         { tool, parameters: params },
                                         { game_id: gId },
-                                        this.toolRegistry!,
+                                        auditPullRegistry,
                                         cache,
                                         1500,
                                         opts
