@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.strict.json",
+  "compilerOptions": {
+    "noUncheckedIndexedAccess": true
+  },
+  "include": [
+    "src/components/optimization/**/*.ts",
+    "src/components/optimization/**/*.tsx"
+  ],
+  "exclude": [
+    "**/*.test.ts",
+    "**/*.test.tsx"
+  ]
+}

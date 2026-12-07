@@ -55,6 +55,7 @@ Respond ONLY with the text of the prompt you want to give them.`;
         for (let i = 0; i < failoverModels.length; i++) {
             const currentIndex = (promptGenCursor + i) % failoverModels.length;
             const failover = failoverModels[currentIndex];
+            if (!failover) continue;
             if (skippedProviders.has(failover.provider)) continue;
 
             const circuitState = getModelCircuitState(failover.provider, failover.model);
@@ -192,6 +193,7 @@ Respond with a JSON object on its own lines, exactly:
         for (let i = 0; i < failoverModels.length; i++) {
             const currentIndex = (graderCursor + i) % failoverModels.length;
             const failover = failoverModels[currentIndex];
+            if (!failover) continue;
             if (skippedProviders.has(failover.provider)) continue;
 
             const circuitState = getModelCircuitState(failover.provider, failover.model);

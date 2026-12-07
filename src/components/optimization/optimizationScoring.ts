@@ -126,9 +126,11 @@ export function extractGradingScores(
         }
         if (typeof v === 'string') {
             const m = v.match(/\b([1-9]|10)\b/);
-            if (m) return parseInt(m[1], 10);
+            const intMatch = m?.[1];
+            if (intMatch) return parseInt(intMatch, 10);
             const mFloat = v.match(/([0-9]+(?:\.[0-9]+)?)/);
-            if (mFloat) return Math.min(10, Math.max(1, Math.round(parseFloat(mFloat[1]))));
+            const floatMatch = mFloat?.[1];
+            if (floatMatch) return Math.min(10, Math.max(1, Math.round(parseFloat(floatMatch))));
         }
         return null;
     };

@@ -491,13 +491,15 @@ export function useOptimizationRunner({ task, data, settings, onApplyModelToSett
 
         const combinations = [];
         for (let i = 0; i < Math.min(3, managerModels.length || 1); i++) {
-            const mModel = managerModels[i] ? managerModels[i].model : managerAgent.model;
+            const managerModel = managerModels[i];
+            const mModel = managerModel ? managerModel.model : managerAgent.model;
             const comboAgents = [ { ...managerAgent, model: mModel } ];
             let comboDesc = `Manager: ${mModel}`;
 
             for (const analyst of analysts) {
                 const aModels = validModels.filter(r => r.role === analyst.role).sort((a,b) => (b.scores.intelligence || 0) - (a.scores.intelligence || 0));
-                const aModel = aModels[i % aModels.length] ? aModels[i % aModels.length].model : analyst.model;
+                const analystModel = aModels[i % aModels.length];
+                const aModel = analystModel ? analystModel.model : analyst.model;
                 comboAgents.push({ ...analyst, model: aModel });
                 comboDesc += ` | ${analyst.role}: ${aModel}`;
             }
@@ -634,7 +636,7 @@ export function useOptimizationRunner({ task, data, settings, onApplyModelToSett
 
     const winningCombo = [...results, ...history]
         .filter(r => r.isFullSwarm && isModelResponseValid(r))
-        .sort((a, b) => scoreOf(b) - scoreOf(a))[0];
+        .sort((a, b) => scoreOf(b) - scoreOf(a))[0] ?? null;
 
     return {
         results,
