@@ -429,7 +429,7 @@ describe('SPEC_SWARM_WF (wf-1795394398351): S1, S2, S3', () => {
           return {
             ok: true,
             status: 200,
-            json: async () => []
+            json: async (): Promise<unknown[]> => []
           };
         }
         return {

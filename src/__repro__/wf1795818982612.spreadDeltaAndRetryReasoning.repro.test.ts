@@ -47,8 +47,8 @@ describe('wf-1795818982612: Ignore Steam/Movement Deltas in Spread Mismatch & Us
     const slate = 'ncaaf-401950 | Minnesota Golden Gophers @ Wisconsin Badgers | R5: Wisconsin Badgers -9.5 (-110)';
     const attempt1Bad = {
       summary: 'Backing R5 (Wisconsin Badgers -9.5).',
-      picks: [],
-      scorecards: [],
+      picks: [] as Record<string, unknown>[],
+      scorecards: [] as Record<string, unknown>[],
       components: [{ type: 'DataTable', props: { title: 'Recommended Bets', rows: [{ row: 'R5', pick: 'Wisconsin Badgers -9.5' }] } }],
       criticApproved: true,
       wageringPass: true
@@ -56,8 +56,8 @@ describe('wf-1795818982612: Ignore Steam/Movement Deltas in Spread Mismatch & Us
     const attempt2Good = {
       summary: 'Backing Wisconsin Badgers -9.5 (R5).',
       picks: [{ row: 'R5', side: 'Wisconsin Badgers -9.5', confidence: 0.79, reason: 'Wisconsin Badgers -9.5 backed by 2.0 points of favorable steam.' }],
-      scorecards: [],
-      components: [],
+      scorecards: [] as Record<string, unknown>[],
+      components: [] as Record<string, unknown>[],
       criticApproved: true,
       wageringPass: false
     };

@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import type { AnalystResponse, ManagerResponse } from '../../swarm/schemas.ts';
 import {
     isModelResponseValid,
     getModelExecutionStatus,
@@ -147,7 +148,7 @@ describe('OptimizationRunner - Response Validity Hardening', () => {
         });
 
         it('validates AnalystResponse structure', () => {
-            const analystOutput = {
+            const analystOutput: AnalystResponse = {
                 insights: ['Cache hit ratio improved by 45% following LRU prefetch.'],
                 anomalies: [],
                 summary: 'Analyst assessment verified stable memory profile.'
@@ -231,7 +232,7 @@ describe('OptimizationRunner - Response Validity Hardening', () => {
             const payload = {
                 finalAnalysis: {
                     ui_title: 'Executive Synthesis',
-                    components: []
+                    components: [] as ManagerResponse['components']
                 },
                 events: [{
                     agentRole: 'Grader Node',
@@ -292,7 +293,7 @@ describe('OptimizationRunner - Response Validity Hardening', () => {
         it('correctly calculates scoreOf and sorts models by combined intelligence + accuracy', () => {
             const m1 = { scores: { intelligence: 7, accuracy: 8, speed: 10 } };
             const m2 = { scores: { intelligence: 9, accuracy: 9, speed: 5 } };
-            const m3 = { scores: { intelligence: null, accuracy: 5, speed: 8 } };
+            const m3 = { scores: { intelligence: null as number | null, accuracy: 5, speed: 8 } };
 
             expect(scoreOf(m1)).toBe(15);
             expect(scoreOf(m2)).toBe(18);

@@ -107,7 +107,7 @@ describe('chatEmptyOutput repro (inverted post-fix)', () => {
       verdict: 'No parlay — insufficient data due to missing injury confirmation.',
       flags: ['insufficient_data'],
       insights: ['No parlay: insufficient data on starting lineups'],
-      anomalies: [],
+      anomalies: [] as string[],
       summary: 'No parlay — insufficient data due to missing injury confirmation.'
     };
     expect(isDataRequest(criticPayload)).toBe(true);

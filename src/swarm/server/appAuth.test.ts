@@ -113,8 +113,8 @@ describe('app auth middleware scope', () => {
             },
             env: env || {},
             json: (body: unknown, status: number) => ({ body, status }),
-            set: () => undefined,
-            get: () => undefined
+            set: (): void => undefined,
+            get: (): undefined => undefined
         };
         let nextCalled = false;
         const result = await middleware(c, async () => { nextCalled = true; });
@@ -201,7 +201,7 @@ describe('app auth middleware scope', () => {
             req: {
                 method: 'GET',
                 path: '/api/swarm/metrics',
-                query: () => undefined,
+                query: (): undefined => undefined,
                 header: () => 'Bearer dash-token'
             },
             env: { NODE_ENV: 'production', SWARM_APP_TOKENS: 'dashboard:dash-token:other-app|' },
@@ -210,7 +210,7 @@ describe('app auth middleware scope', () => {
                 if (key === 'callerAppId') set.appId = value;
                 if (key === 'callerAllow') set.allow = value;
             },
-            get: () => undefined
+            get: (): undefined => undefined
         };
         let nextCalled = false;
         await createAppAuthMiddleware()(c, async () => { nextCalled = true; });

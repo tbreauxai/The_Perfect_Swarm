@@ -189,7 +189,7 @@ describe('Swarm Fix: Pull tools before passing', () => {
     const badProposal = {
       summary:
         'Pass on the 4-leg parlay. No market movement or prop data was fetched for this slate. Look to Milwaukee Bucks -5.5 later.',
-      picks: []
+      picks: [] as Record<string, unknown>[]
     };
 
     const audit = auditPullBeforePass(badProposal, mktRes.summary, SIX_GAME_SLATE, {
@@ -364,7 +364,7 @@ describe('Swarm Fix: Pull tools before passing', () => {
 
     const ungrounded = {
       summary: 'Back SEA over VAN (VAN 2-3 L5, SEA 3-2 L5). Avoid COL after COL lost 1-4 and COL lost to ANA 1-4.',
-      picks: []
+      picks: [] as Record<string, unknown>[]
     };
     const badAudit = auditClaimGrounding(ungrounded, cleanEvidence, SIX_GAME_SLATE);
     expect(badAudit.pass).toBe(false);

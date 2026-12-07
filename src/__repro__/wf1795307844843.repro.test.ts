@@ -577,7 +577,7 @@ describe('Flight Recorder Audit wf-1795307844843 — The_Perfect_Swarm Part 3 Re
           { team: 'SDSU', game_date: '2026-11-07', result: 'W' },
         ],
       },
-      h2h: [],
+      h2h: [] as unknown[],
     };
     const fetchFn: any = async () => new Response(JSON.stringify(cfbSnapshot), { status: 200 });
     const res: any = await getMatchupFundamentalsTool.execute(

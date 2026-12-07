@@ -195,7 +195,7 @@ describe('Flight Recorder Audit wf-1795298894431 — The_Perfect_Swarm Regressio
           { team: 'SAC', game_date: '2026-11-11', result: 'L' },
         ],
       },
-      h2h: [],
+      h2h: [] as unknown[],
     };
 
     const fetchSnapshot: any = async () =>

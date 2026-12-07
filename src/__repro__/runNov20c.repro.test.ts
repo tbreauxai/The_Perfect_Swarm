@@ -596,7 +596,7 @@ describe('runNov20c repros (wf-1795203442644)', () => {
             }, true)
         ).rejects.toThrow();
 
-        const verdictArgs = { pass: true, verdict: 'PASS', flags: [] };
+        const verdictArgs = { pass: true, verdict: 'PASS', flags: [] as string[] };
         const salvaged = await callWithFailedGen({
             name: 'json',
             arguments: verdictArgs

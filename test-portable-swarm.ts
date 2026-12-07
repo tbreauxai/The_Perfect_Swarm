@@ -31,7 +31,8 @@ import {
     repairAndValidate,
     createSwarmClient,
     SwarmClient,
-    RRF_PRESETS
+    RRF_PRESETS,
+    type LearnedMemoryEvent
 } from './swarm.ts';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -1224,7 +1225,7 @@ Anomalies:
     const learnedEvents: any[] = [];
     const learningEngine = new SwarmEngine({
         cortex: rrfTestCortex,
-        onMemoryLearned: (event) => {
+        onMemoryLearned: (event: LearnedMemoryEvent) => {
             learnedEvents.push(event);
         }
     });

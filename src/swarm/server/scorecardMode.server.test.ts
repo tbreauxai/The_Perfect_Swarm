@@ -113,7 +113,7 @@ describe("R2-S3 server: /analyze and /stream in scorecard mode", () => {
       }),
     );
     expect(res.status).toBe(200);
-    const text = await res.text();
+    const text: string = await res.text();
     const frames = text.split("\n\n");
     const stageFrames = frames
       .filter((f) => f.includes("event: swarm_stage"))

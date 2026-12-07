@@ -93,7 +93,7 @@ describe('ConflictResolver: Speculative Contradiction & Deduplication', () => {
             {
                 role: 'Infrastructure Specialist',
                 insights: ['Database connection pool exhausted due to high traffic volume'],
-                anomalies: [],
+                anomalies: [] as string[],
                 summary: 'DB pool alert'
             },
             {
@@ -118,7 +118,7 @@ describe('ConflictResolver: Speculative Contradiction & Deduplication', () => {
         const reports = [
             {
                 role: 'Security Specialist',
-                insights: [],
+                insights: [] as string[],
                 anomalies: ['Critical authentication token leak vulnerability detected in request headers'],
                 summary: 'Security threat detected'
             },
@@ -149,7 +149,7 @@ describe('ConflictResolver: Speculative Contradiction & Deduplication', () => {
             {
                 role: 'Database Specialist',
                 insights: ['Database lock wait timeout exceeded due to write contention'],
-                anomalies: [],
+                anomalies: [] as string[],
                 summary: 'DB contention'
             },
             {

@@ -40,7 +40,7 @@ describe('runNov21b repros (wf-1795274058727)', () => {
           { team_id: 202, game_date: '2026-11-06', result: 'W' }
         ]
       },
-      h2h: []
+      h2h: [] as unknown[]
     };
 
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(payload), {

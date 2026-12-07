@@ -101,9 +101,9 @@ describe('wf-1795810273966: Manager Full ALLOWED_PROPOSER_ROWS Context & Unjusti
 
     const unjustifiedPass = {
       summary: 'Insufficient market lines for remaining games; passing on the slate.',
-      picks: [],
-      scorecards: [],
-      components: [],
+      picks: [] as Record<string, unknown>[],
+      scorecards: [] as Record<string, unknown>[],
+      components: [] as Record<string, unknown>[],
       criticApproved: true,
       wageringPass: true
     };
@@ -113,8 +113,8 @@ describe('wf-1795810273966: Manager Full ALLOWED_PROPOSER_ROWS Context & Unjusti
         { row: 'R5', event_id: 'nfl-401901', side: 'Buffalo Bills -10.5', confidence: 0.8, reason: 'Season 10-2.' },
         { row: 'R18', event_id: 'nfl-401902', side: 'Kansas City Chiefs -4.5', confidence: 0.77, reason: 'Season 9-3.' }
       ],
-      scorecards: [],
-      components: [],
+      scorecards: [] as Record<string, unknown>[],
+      components: [] as Record<string, unknown>[],
       criticApproved: true,
       wageringPass: false
     };

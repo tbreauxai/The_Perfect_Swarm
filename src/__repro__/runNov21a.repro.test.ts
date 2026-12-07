@@ -97,7 +97,7 @@ describe('runNov21a repros (wf-1795244009898)', () => {
         task: 'Test SSE',
         workflowExecutor: async (p: any) => {
           seenContextId = p.context?.id;
-          return { workflowId: seenContextId, finalAnalysis: { summary: 'done' }, events: [] };
+          return { workflowId: seenContextId, finalAnalysis: { summary: 'done' }, events: [] as unknown[] };
         }
       } as any);
     });

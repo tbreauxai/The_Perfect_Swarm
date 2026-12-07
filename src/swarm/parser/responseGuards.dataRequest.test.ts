@@ -24,7 +24,7 @@ describe('Placeholder detection & isDataRequest guard', () => {
 
     const report2 = {
       summary: 'Insufficient data available to form an edge.',
-      insights: []
+      insights: [] as string[]
     };
     expect(isDataRequest(report2)).toBe(true);
   });
