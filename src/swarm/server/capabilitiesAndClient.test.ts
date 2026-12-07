@@ -118,7 +118,7 @@ describe('Capabilities & OpenAPI Discovery Endpoints', () => {
     );
     expect(goodRes.status).toBe(200);
     expect(execMock).toHaveBeenCalledTimes(1);
-    expect(execMock.mock.calls[0][0].callerScorecards).toEqual(callerScorecards);
+    expect(execMock.mock.calls[0]?.[0]?.callerScorecards).toEqual(callerScorecards);
   });
 });
 

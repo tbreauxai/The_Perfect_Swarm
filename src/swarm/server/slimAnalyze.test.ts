@@ -320,7 +320,9 @@ describe('slim-v1 /analyze + /stream', () => {
 
   it('parlay/bet-chat slim-v1 with missing, partial, or stale odds returns 422 slim_pull_failed with reason slim_context_ineligible', async () => {
     const staleRow = buildValidRpcRow();
-    staleRow.sections.odds[0].captured_at = '2025-11-06T17:10:00.000Z'; // >15m older than asOf 18:00:00Z
+    const firstOdd = staleRow.sections.odds[0];
+    if (!firstOdd) throw new Error('expected an RPC row with at least one odds entry');
+    firstOdd.captured_at = '2025-11-06T17:10:00.000Z'; // >15m older than asOf 18:00:00Z
     staleRow.source_status.odds.observed_at = '2025-11-06T17:10:00.000Z';
 
     vi.stubGlobal(

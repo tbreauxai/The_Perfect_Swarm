@@ -145,8 +145,8 @@ describe('Morning Slate Engine - Unit & Integration Tests', () => {
       });
 
       expect(agents.length).toBe(1);
-      expect(agents[0].id).toBe('a1');
-      expect(agents[0].provider).toBe('gemini');
+      expect(agents[0]?.id).toBe('a1');
+      expect(agents[0]?.provider).toBe('gemini');
     });
   });
 
@@ -598,9 +598,9 @@ describe('Morning Slate Engine - Unit & Integration Tests', () => {
 
       const settled = await gradeAndRecordFinalGames(mockCfg, games, '2026-10-15', mockFetch);
       expect(settled.length).toBe(1);
-      expect(settled[0].outcome).toBe('win');
-      expect(settled[0].workflowId).toBe('wf-learn-999');
-      expect(settled[0].winProbHome).toBe(0.65);
+      expect(settled[0]?.outcome).toBe('win');
+      expect(settled[0]?.workflowId).toBe('wf-learn-999');
+      expect(settled[0]?.winProbHome).toBe(0.65);
 
       const duelObs = observationsForApp('duelodds');
       const found = duelObs.find(o => o.workflowId === 'wf-learn-999');
@@ -706,8 +706,8 @@ describe('Morning Slate Engine - Unit & Integration Tests', () => {
 
       expect(result.ok).toBe(false);
       expect(result.errors.length).toBe(1);
-      expect(result.errors[0].eventId).toBe('nfl-fail-1');
-      expect(result.errors[0].error).toContain('Swarm provider 429 rate limit');
+      expect(result.errors[0]?.eventId).toBe('nfl-fail-1');
+      expect(result.errors[0]?.error).toContain('Swarm provider 429 rate limit');
       expect(result.judged).toBe(0);
       expect(result.replaced).toBe(0);
     });
@@ -726,8 +726,8 @@ describe('Morning Slate Engine - Unit & Integration Tests', () => {
       expect(result.ok).toBe(false);
       expect(result.judged).toBe(0);
       expect(result.errors.length).toBe(1);
-      expect(result.errors[0].eventId).toBe('slate');
-      expect(result.errors[0].error).toContain('No active LLM provider keys found');
+      expect(result.errors[0]?.eventId).toBe('slate');
+      expect(result.errors[0]?.error).toContain('No active LLM provider keys found');
       expect(mockFetch).not.toHaveBeenCalled();
       expect(mockExecuteWorkflow).not.toHaveBeenCalled();
     });

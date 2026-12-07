@@ -148,7 +148,7 @@ afterEach(() => {
 });
 
 describe("JUDGMENT_SCHEMA_V2 on: write path", () => {
-  it.each([[], ["x"]])("ignores engine tools_called metadata %j", async (tools_called) => {
+  it.each([[undefined], ["x"]])("ignores engine tools_called metadata %j", async (tools_called) => {
     const reply = { ...JSON.parse(GOOD_V2), tools_called };
     const { result, judgmentWrites } = await runSlate({ flag: "1", reply });
 
@@ -163,7 +163,7 @@ describe("JUDGMENT_SCHEMA_V2 on: write path", () => {
     const { result, judgmentWrites } = await runSlate({ flag: "1", reply });
 
     expect(result.ok).toBe(false);
-    expect(result.errors[0].error).toContain("schema");
+    expect(result.errors[0]?.error).toContain("schema");
     expect(warn.mock.calls.flat().join(" ")).toContain('Unrecognized key: "unexpected"');
     expect(judgmentWrites).toHaveLength(1);
     expect(judgmentWrites[0]).not.toHaveProperty("side");
@@ -175,7 +175,8 @@ describe("JUDGMENT_SCHEMA_V2 on: write path", () => {
       reply: GOOD_V2,
     });
     expect(result.errors).toEqual([]);
-    const p = executeWorkflowFn.mock.calls[0][0];
+    const p = executeWorkflowFn.mock.calls[0]?.[0];
+    if (!p) throw new Error('executeWorkflow was not called');
     expect(p.settings.managerInstruction).toContain('"projMargin"');
     expect(p.task).not.toContain("win probability");
     expect(judgmentWrites).toHaveLength(1);
@@ -258,7 +259,7 @@ describe("JUDGMENT_SCHEMA_V2 on: rejections (no in-run retry)", () => {
     });
     expect(executeWorkflowFn).toHaveBeenCalledTimes(1);
     expect(result.ok).toBe(false);
-    expect(result.errors[0].error).toContain("total_vs_market");
+    expect(result.errors[0]?.error).toContain("total_vs_market");
     expect(judgmentWrites).toHaveLength(1);
     expect(judgmentWrites[0]).toMatchObject({
       event_id: "nfl-g1",
@@ -365,7 +366,10 @@ function columnsUsed(gets: string[], writes: { url: string; body: any }[]): Set<
     const q = decodeURIComponent(u.split("?")[1] ?? "");
     for (const part of q.split("&")) {
       const [k, v = ""] = part.split("=");
-      if (k === "select" || k === "order") v.split(",").forEach((c) => cols.add(c.split(".")[0]));
+      if (k === "select" || k === "order") v.split(",").forEach((c) => {
+        const head = c.split(".")[0];
+        if (head) cols.add(head);
+      });
       else if (k) cols.add(k);
     }
   }
@@ -389,7 +393,8 @@ describe("JUDGMENT_SCHEMA_V2 off (default): v1 exactly as before", () => {
   it("writes the v1 row (win_prob_* / fair_*) with the v1 prompts", async () => {
     const { result, judgmentWrites, executeWorkflowFn } = await runSlate({ reply: GOOD_V1 });
     expect(result.errors).toEqual([]);
-    const p = executeWorkflowFn.mock.calls[0][0];
+    const p = executeWorkflowFn.mock.calls[0]?.[0];
+    if (!p) throw new Error('executeWorkflow was not called');
     expect(p.settings.managerInstruction).toContain('"winProbHome"');
     expect(p.task).toContain("win probability");
     expect(judgmentWrites).toHaveLength(1);

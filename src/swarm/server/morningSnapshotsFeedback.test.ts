@@ -424,7 +424,7 @@ describe("Morning write-error hotfix", () => {
           m.fetchFn,
         );
         expect(settled).toHaveLength(1);
-        expect(settled[0].outcome).toBe("win");
+        expect(settled[0]?.outcome).toBe("win");
         expect(m.patches).toHaveLength(0);
       } finally {
         vi.unstubAllEnvs();
