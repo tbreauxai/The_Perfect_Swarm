@@ -272,6 +272,11 @@ export class SpecialistAffinityRouter {
 
             candidates.sort((a, b) => b.combinedScore - a.combinedScore);
             const best = candidates[0];
+            // `eligibleAgents` is either `agents` (already checked non-empty) or a
+            // filtered subset only assigned when non-empty, so a best candidate exists.
+            if (best === undefined) {
+                throw new Error('No agents available for dynamic specialist routing');
+            }
             const chosen = best.agent;
 
             // Detect whether spillover occurred from a saturated candidate with equal or higher affinity
@@ -302,10 +307,15 @@ export class SpecialistAffinityRouter {
                 reason
             });
 
-            specialistSummary[chosen.role].chunksAssigned++;
-            specialistSummary[chosen.role].tokensAllocated += estTokens;
-            specialistSummary[chosen.role].nodeHeadroom = Math.max(0, best.effectiveHeadroom - 1);
-            specialistSummary[chosen.role].isSaturated = (specialistSummary[chosen.role].nodeHeadroom ?? 0) <= 0;
+            const roleSummary = specialistSummary[chosen.role];
+            // Every routing agent got a summary entry above, so this is always present.
+            if (roleSummary === undefined) {
+                throw new Error(`Missing specialist summary for routed role '${chosen.role}'`);
+            }
+            roleSummary.chunksAssigned++;
+            roleSummary.tokensAllocated += estTokens;
+            roleSummary.nodeHeadroom = Math.max(0, best.effectiveHeadroom - 1);
+            roleSummary.isSaturated = (roleSummary.nodeHeadroom ?? 0) <= 0;
 
         }
 
