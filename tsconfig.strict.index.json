@@ -14,7 +14,10 @@
     "src/swarm/tools/injuryAttribution.ts",
     "src/swarm/context/gameHeaders.ts",
     "src/swarm/tools/claimGrounding/**/*.ts",
-    "src/swarm/tools/duelodds/**/*.ts"
+    "src/swarm/tools/duelodds/**/*.ts",
+    "src/swarm/tools/compilerProseSync.ts",
+    "src/swarm/tools/criticAudit.ts",
+    "src/swarm/tools/pullBeforePass.ts"
   ],
   "exclude": [
     "**/*.test.ts",
