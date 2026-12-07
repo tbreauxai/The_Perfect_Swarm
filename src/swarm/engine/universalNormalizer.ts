@@ -253,8 +253,9 @@ function parseJsonPayload(trimmed: string): { format: 'json_array' | 'nested_jso
 function parseMarkdownTable(lines: string[]): Record<string, unknown>[] | null {
     // Look for header line followed by | --- | --- | separator line
     for (let i = 0; i < lines.length - 1; i++) {
-        const headerLine = lines[i].trim();
-        const sepLine = lines[i + 1].trim();
+        const headerLine = lines[i]?.trim();
+        const sepLine = lines[i + 1]?.trim();
+        if (!headerLine || !sepLine) continue;
         if (!headerLine.includes('|')) continue;
         if (!/^\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?$/.test(sepLine)) continue;
         const headers = headerLine.replace(/^\|/, '').replace(/\|$/, '').split('|').map(h => h.trim()).filter(Boolean);
@@ -262,15 +263,15 @@ function parseMarkdownTable(lines: string[]): Record<string, unknown>[] | null {
 
         const records: Record<string, unknown>[] = [];
         for (let r = i + 2; r < lines.length; r++) {
-            const rowLine = lines[r].trim();
+            const rowLine = lines[r]?.trim();
             if (!rowLine || !rowLine.includes('|')) {
                 if (records.length > 0) break;
                 continue;
             }
             const rawCells = rowLine.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
             const rec: Record<string, unknown> = {};
-            for (let c = 0; c < headers.length; c++) {
-                rec[headers[c]] = rawCells[c] ?? null;
+            for (const [c, header] of headers.entries()) {
+                rec[header] = rawCells[c] ?? null;
             }
             records.push(rec);
         }
@@ -282,6 +283,7 @@ function parseMarkdownTable(lines: string[]): Record<string, unknown>[] | null {
 function parseCsvOrTsv(lines: string[]): { format: 'csv' | 'tsv'; records: Record<string, unknown>[] } | null {
     if (lines.length < 2) return null;
     const first = lines[0];
+    if (first === undefined) return null;
     const tabCount = (first.match(/\t/g) || []).length;
     const commaCount = splitDelimitedLine(first, ',').length - 1;
     let delimiter: '\t' | ',' | null = null;
@@ -310,12 +312,12 @@ function parseCsvOrTsv(lines: string[]): { format: 'csv' | 'tsv'; records: Recor
 
     const records: Record<string, unknown>[] = [];
     for (let i = 1; i < lines.length; i++) {
-        const line = lines[i].trim();
+        const line = lines[i]?.trim();
         if (!line) continue;
         const cells = splitDelimitedLine(line, delimiter);
         const rec: Record<string, unknown> = {};
-        for (let c = 0; c < headers.length; c++) {
-            rec[headers[c]] = cells[c] ?? null;
+        for (const [c, header] of headers.entries()) {
+            rec[header] = cells[c] ?? null;
         }
         records.push(rec);
     }
@@ -365,9 +367,10 @@ function parseStructuredLogs(lines: string[]): Record<string, unknown>[] | null 
         let kvMatch: RegExpExecArray | null;
         KV_PAIR_RE.lastIndex = 0;
         while ((kvMatch = KV_PAIR_RE.exec(body)) !== null) {
-            const k = kvMatch[1].trim();
-            const v = kvMatch[2].replace(/^['"]|['"]$/g, '').trim();
-            kvPairs.push([k, v]);
+            const rawKey = kvMatch[1];
+            const rawValue = kvMatch[2];
+            if (!rawKey || rawValue === undefined) continue;
+            kvPairs.push([rawKey.trim(), rawValue.replace(/^['"]|['"]$/g, '').trim()]);
         }
 
         if (kvPairs.length >= 2 || (ts && level) || (ts && kvPairs.length >= 1)) {
@@ -404,8 +407,10 @@ function parseKeyValueBlocks(rawText: string): Record<string, unknown>[] | null 
         let kvHits = 0;
         for (const line of lines) {
             const m = /^([a-zA-Z0-9_ .-]{1,40})\s*:\s*(.+)$/.exec(line);
-            if (m && !/^https?$/i.test(m[1])) {
-                rec[m[1].trim()] = m[2].trim();
+            const key = m?.[1];
+            const value = m?.[2];
+            if (key && value !== undefined && !/^https?$/i.test(key)) {
+                rec[key.trim()] = value.trim();
                 kvHits++;
             }
         }
@@ -442,12 +447,20 @@ function computeNumericColumnStats(values: Array<{ rowId: string; val: number }>
     for (const n of sorted) sum += n;
     const mean = sum / count;
     const mid = Math.floor(count / 2);
-    const median = count % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+    let median = 0;
+    if (count % 2 === 0) {
+        const lower = sorted[mid - 1];
+        const upper = sorted[mid];
+        if (lower !== undefined && upper !== undefined) median = (lower + upper) / 2;
+    } else {
+        const middle = sorted[mid];
+        if (middle !== undefined) median = middle;
+    }
     let m2 = 0;
     for (const n of sorted) m2 += (n - mean) * (n - mean);
     const stdDev = count > 1 ? Math.sqrt(m2 / count) : 0;
     const p95Idx = Math.min(count - 1, Math.floor(0.95 * (count - 1)));
-    const p95 = sorted[p95Idx];
+    const p95 = sorted[p95Idx] ?? 0;
 
     const anomalyRowIds: string[] = [];
     if (count >= 4 && stdDev > 0) {
@@ -459,8 +472,8 @@ function computeNumericColumnStats(values: Array<{ rowId: string; val: number }>
     }
 
     return {
-        min: round4(sorted[0]),
-        max: round4(sorted[count - 1]),
+        min: round4(sorted[0] ?? 0),
+        max: round4(sorted[count - 1] ?? 0),
         mean: round4(mean),
         median: round4(median),
         stdDev: round4(stdDev),
@@ -607,9 +620,9 @@ function computeDefaultRollups(
                 metrics[numCol.name] = {
                     sum: round4(sum),
                     avg: round4(sum / nums.length),
-                    min: round4(nums[0]),
-                    max: round4(nums[nums.length - 1]),
-                    p95: round4(nums[p95Idx])
+                    min: round4(nums[0] ?? 0),
+                    max: round4(nums[nums.length - 1] ?? 0),
+                    p95: round4(nums[p95Idx] ?? 0)
                 };
             }
             groups.push({

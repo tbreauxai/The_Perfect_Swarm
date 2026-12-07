@@ -187,27 +187,23 @@ function computeAggregate(groupRows: Record<string, unknown>[], spec: Aggregatio
             return round4(s / nums.length);
         }
         case 'min': {
-            let m = nums[0];
-            for (const n of nums) if (n < m) m = n;
-            return round4(m);
+            return round4(nums.reduce((a, b) => Math.min(a, b)));
         }
         case 'max': {
-            let m = nums[0];
-            for (const n of nums) if (n > m) m = n;
-            return round4(m);
+            return round4(nums.reduce((a, b) => Math.max(a, b)));
         }
         case 'median': {
             const sorted = [...nums].sort((a, b) => a - b);
             const mid = Math.floor(sorted.length / 2);
             const med = sorted.length % 2 === 0
-                ? (sorted[mid - 1] + sorted[mid]) / 2
-                : sorted[mid];
+                ? ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2
+                : (sorted[mid] ?? 0);
             return round4(med);
         }
         case 'p95': {
             const sorted = [...nums].sort((a, b) => a - b);
             const idx = Math.min(sorted.length - 1, Math.floor(0.95 * (sorted.length - 1)));
-            return round4(sorted[idx]);
+            return round4(sorted[idx] ?? 0);
         }
         case 'stddev': {
             if (nums.length <= 1) return 0;
