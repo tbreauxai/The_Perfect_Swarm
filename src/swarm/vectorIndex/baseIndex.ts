@@ -64,7 +64,7 @@ export abstract class BaseVectorIndex<T = any> implements VectorIndex<T> {
             minSimilarity: threshold,
             filter
         });
-        return res.length > 0 ? res[0] : null;
+        return res[0] ?? null;
     }
 
     protected similarityFromDistance(distance: number): number {

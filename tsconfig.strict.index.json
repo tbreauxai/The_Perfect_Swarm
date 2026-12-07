@@ -32,7 +32,11 @@
     "src/swarm/vectorIndex/metricMath.ts",
     "src/swarm/telemetry.ts",
     "src/swarm/context/headerAliases.ts",
-    "src/swarm/learning-persistence.ts"
+    "src/swarm/learning-persistence.ts",
+    "src/swarm/vectorIndex/baseIndex.ts",
+    "src/swarm/loadBalancer/adaptiveLoadBalancer.ts",
+    "src/swarm/context/selectedGames.ts",
+    "src/swarm/server/modelsProvider.ts"
   ],
   "exclude": [
     "**/*.test.ts",

@@ -40,7 +40,9 @@ function resolveHeaderByRowId(rowRaw: unknown, headers: GameHeader[]): string | 
   if (typeof rowRaw !== 'string' || !headers.length) return undefined;
   const m = rowRaw.trim().match(/\b(R\d+)\b/i);
   if (!m) return undefined;
-  const targetRow = m[1].toUpperCase();
+  const rowGroup = m[1];
+  if (rowGroup === undefined) return undefined;
+  const targetRow = rowGroup.toUpperCase();
   for (const h of headers) {
     if (!h?.eventId) continue;
     const hit = (h.options || []).some(
