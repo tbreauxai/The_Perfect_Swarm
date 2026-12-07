@@ -83,9 +83,9 @@ describe('SpecialistAffinityRouter', () => {
             const plan = router.planDistribution('Performance tuning', chunks, candidates);
             expect(plan.totalChunks).toBe(1);
             expect(plan.assignments).toHaveLength(1);
-            expect(plan.assignments[0].agentId).toBe('perf-1');
-            expect(plan.assignments[0].agentRole).toBe('Performance Optimizer');
-            expect(plan.assignments[0].isSpillover).toBe(false);
+            expect(plan.assignments[0]?.agentId).toBe('perf-1');
+            expect(plan.assignments[0]?.agentRole).toBe('Performance Optimizer');
+            expect(plan.assignments[0]?.isSpillover).toBe(false);
         });
 
         it('spills over to secondary candidate when primary node capacity is saturated', () => {
@@ -103,9 +103,9 @@ describe('SpecialistAffinityRouter', () => {
             ];
 
             const plan = router.planDistribution('Security Audit', chunks, candidates);
-            expect(plan.assignments[0].agentId).toBe('sec-backup');
-            expect(plan.assignments[0].isSpillover).toBe(true);
-            expect(plan.assignments[0].reason).toContain('capacity saturated');
+            expect(plan.assignments[0]?.agentId).toBe('sec-backup');
+            expect(plan.assignments[0]?.isSpillover).toBe(true);
+            expect(plan.assignments[0]?.reason).toContain('capacity saturated');
         });
 
         it('incorporates RL capability profiler score into candidate routing', () => {
@@ -120,8 +120,8 @@ describe('SpecialistAffinityRouter', () => {
             const chunks = ['SQL schema database migration and indexing table'];
             const plan = router.planDistribution('Data Modeling', chunks, candidates);
             expect(plan.totalChunks).toBe(1);
-            expect(plan.assignments[0].agentRole).toBe('Data Modeler');
-            expect(plan.assignments[0].rlScore).toBeDefined();
+            expect(plan.assignments[0]?.agentRole).toBe('Data Modeler');
+            expect(plan.assignments[0]?.rlScore).toBeDefined();
         });
     });
 });
