@@ -75,7 +75,13 @@
     "src/swarm/memory/snapshotPipeline.ts",
     "src/swarm/optimization/earlyExitEvaluator.ts",
     "src/swarm/optimization/workerPool.ts",
-    "src/swarm/scheduler/priorityQueue.ts"
+    "src/swarm/scheduler/priorityQueue.ts",
+    "src/swarm/lifecycle.ts",
+    "src/swarm/morning/espnSlate.ts",
+    "src/swarm/server/liveModels.ts",
+    "src/swarm/server/appAuth.ts",
+    "src/swarm/engine/memoryGrounding.ts",
+    "src/swarm/conversation/slidingWindow.ts"
   ],
   "exclude": [
     "**/*.test.ts",

@@ -29,9 +29,9 @@ export function getDefaultSlateDate(now: Date = new Date()): string {
     const get = (t: string) => Number(parts.find(p => p.type === t)?.value);
     const day = new Date(Date.UTC(get('year'), get('month') - 1, get('day')));
     if (get('hour') >= NEXT_DAY_SLATE_HOUR_CT) day.setUTCDate(day.getUTCDate() + 1);
-    return day.toISOString().split('T')[0];
+    return day.toISOString().slice(0, 10);
   } catch {
-    return now.toISOString().split('T')[0];
+    return now.toISOString().slice(0, 10);
   }
 }
 
@@ -51,10 +51,11 @@ export function sanitizeDateStrings(dateInput?: string): { gameDate: string; esp
     };
   }
   const parts = raw.split('-');
-  if (parts.length === 3 && parts[0].length === 4) {
+  const [yearPart, monthPart, dayPart] = parts;
+  if (parts.length === 3 && yearPart !== undefined && monthPart !== undefined && dayPart !== undefined && yearPart.length === 4) {
     return {
       gameDate: raw,
-      espnDate: `${parts[0]}${parts[1].padStart(2, '0')}${parts[2].padStart(2, '0')}`
+      espnDate: `${yearPart}${monthPart.padStart(2, '0')}${dayPart.padStart(2, '0')}`
     };
   }
   const fallback = getDefaultSlateDate();
@@ -188,6 +189,7 @@ export async function fetchDaySlate(
   results.forEach((res, index) => {
     if (res.status === 'fulfilled' && res.value.length > 0) {
       const cfg = ESPN_LEAGUES[index];
+      if (!cfg) return;
       activeSportsSet.add(cfg.sportKey);
       allGames.push(...res.value);
     }

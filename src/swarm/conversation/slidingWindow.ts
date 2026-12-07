@@ -127,8 +127,9 @@ export class SlidingWindowContext {
                     keyStatements.push(`[${t.role}]: ${line.slice(0, 120)}`);
                 }
             }
-            if (lines.length > 0 && keyStatements.length === 0) {
-                keyStatements.push(`[${t.role}]: ${lines[0].slice(0, 100)}`);
+            const firstLine = lines[0];
+            if (firstLine !== undefined && keyStatements.length === 0) {
+                keyStatements.push(`[${t.role}]: ${firstLine.slice(0, 100)}`);
             }
         }
 

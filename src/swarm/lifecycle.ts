@@ -107,6 +107,7 @@ async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<v
     const workers = Array.from({ length: Math.min(Math.max(1, limit), items.length) }, async () => {
         while (index < items.length) {
             const current = items[index++];
+            if (current === undefined) continue;
             await fn(current);
         }
     });
@@ -420,8 +421,9 @@ export class AnalysisLifecycle {
             });
 
             const proposerToolMatch = /(?:^|\n)Tool evidence:\s*\n([\s\S]*?)(?=\n\n(?:Analyst Reports:|Specialist Coverage:)|$)/i.exec(executePrompt);
-            const proposerToolSent = proposerToolMatch
-                ? proposerToolMatch[1].trim()
+            const proposerToolCapture = proposerToolMatch?.[1];
+            const proposerToolSent = proposerToolCapture !== undefined
+                ? proposerToolCapture.trim()
                 : (typeof rawData === 'object' && rawData && typeof (rawData as any).toolResults === 'string'
                     ? (rawData as any).toolResults
                     : '');
@@ -809,7 +811,9 @@ export class AnalysisLifecycle {
                     const otherGroups = groups.filter(g => !isSelectedGroup(g));
                     let keptGroups = protectedGroups.length > 0 ? [...protectedGroups, ...otherGroups] : [...groups];
                     let droppedCount = 0;
-                    while (keptGroups.length > 0 && !isSelectedGroup(keptGroups[keptGroups.length - 1])) {
+                    while (keptGroups.length > 0) {
+                        const lastGroup = keptGroups[keptGroups.length - 1];
+                        if (lastGroup === undefined || isSelectedGroup(lastGroup)) break;
                         const suffix = droppedCount > 0 ? `\n\n[evidence truncated: ${droppedCount} games]` : '';
                         const candidate = `${evPrefix}${keptGroups.join('\n\n')}${suffix}`;
                         if (candidate.length <= evidenceBudget) {
@@ -847,8 +851,11 @@ export class AnalysisLifecycle {
                                 if (share <= 0) {
                                     for (const i of active) {
                                         if (remaining <= 0) break;
-                                        if (used[i] < keptGroups[i].length) {
-                                            used[i]++;
+                                        const group = keptGroups[i];
+                                        const usedForGroup = used[i];
+                                        if (group === undefined || usedForGroup === undefined) continue;
+                                        if (usedForGroup < group.length) {
+                                            used[i] = usedForGroup + 1;
                                             remaining--;
                                         }
                                     }
@@ -857,9 +864,12 @@ export class AnalysisLifecycle {
                                 let sat = 0;
                                 const nextActive: number[] = [];
                                 for (const i of active) {
-                                    const need = keptGroups[i].length - used[i];
+                                    const group = keptGroups[i];
+                                    const usedForGroup = used[i];
+                                    if (group === undefined || usedForGroup === undefined) continue;
+                                    const need = group.length - usedForGroup;
                                     if (need <= share) {
-                                        used[i] += need;
+                                        used[i] = usedForGroup + need;
                                         remaining -= need;
                                         sat++;
                                     } else {
@@ -868,7 +878,9 @@ export class AnalysisLifecycle {
                                 }
                                 if (sat === 0) {
                                     for (const i of active) {
-                                        used[i] += share;
+                                        const usedForGroup = used[i];
+                                        if (usedForGroup === undefined) continue;
+                                        used[i] = usedForGroup + share;
                                         remaining -= share;
                                     }
                                     break;
@@ -877,7 +889,7 @@ export class AnalysisLifecycle {
                             }
                             const compacted = keptGroups.map((g, i) => {
                                 const cap = used[i];
-                                if (cap >= g.length) return g;
+                                if (cap === undefined || cap >= g.length) return g;
                                 return cap > 16 ? `${g.slice(0, cap - 1).trimEnd()}…` : g.slice(0, cap);
                             });
                             const compactedCandidate = `${evPrefix}${compacted.join('\n\n')}${suffix}`;

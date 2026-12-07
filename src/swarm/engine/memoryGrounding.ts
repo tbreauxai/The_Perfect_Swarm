@@ -496,16 +496,17 @@ export async function resolveMemoryGrounding(
                                     : line;
                             })
                             .filter(Boolean);
-                        if (filteredLines.length === 0) continue;
+                        const firstFilteredLine = filteredLines[0];
+                        if (firstFilteredLine === undefined) continue;
                         const isBannerOnly =
                             filteredLines.length === 1 &&
-                            /^\[Contrastive Episodic Memory/i.test(filteredLines[0]);
+                            /^\[Contrastive Episodic Memory/i.test(firstFilteredLine);
                         const isSectionHeaderOnly =
                             filteredLines.length === 1 &&
-                            (/^(?:VALIDATED WINNING PATTERNS:|GRADED LOSS POST-MORTEMS)/i.test(filteredLines[0]) ||
+                            (/^(?:VALIDATED WINNING PATTERNS:|GRADED LOSS POST-MORTEMS)/i.test(firstFilteredLine) ||
                                 isBannerOnly);
                         if (isBannerOnly) {
-                            safeChunks.push(filteredLines[0]);
+                            safeChunks.push(firstFilteredLine);
                         } else if (!isSectionHeaderOnly) {
                             hasBodyContent = true;
                             safeChunks.push(filteredLines.join('\n'));
