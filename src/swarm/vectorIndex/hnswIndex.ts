@@ -141,8 +141,9 @@ export class HnswVectorIndex<T = any> extends BaseVectorIndex<T> implements Vect
                 }
             }
 
-            if (candidates.length > 0) {
-                currObjId = candidates[0].id;
+            const nearestCandidate = candidates[0];
+            if (nearestCandidate !== undefined) {
+                currObjId = nearestCandidate.id;
             }
         }
 
@@ -170,6 +171,9 @@ export class HnswVectorIndex<T = any> extends BaseVectorIndex<T> implements Vect
             const curr = candidates.shift()!;
 
             const furthestNearest = nearest[nearest.length - 1];
+            // `nearest` is seeded with the entry point and only popped above `ef`,
+            // so it is never empty here; stop rather than index an absent entry.
+            if (furthestNearest === undefined) break;
             if (curr.dist > furthestNearest.dist && nearest.length >= ef) {
                 break;
             }

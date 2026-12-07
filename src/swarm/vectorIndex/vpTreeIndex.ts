@@ -181,6 +181,7 @@ export class VpTreeIndex<T = any> extends BaseVectorIndex<T> implements VectorIn
 
         for (const candIdx of candidates) {
             const cand = items[candIdx];
+            if (cand === undefined) continue;
             let mean = 0;
             let M2 = 0;
             let count = 0;
@@ -188,7 +189,9 @@ export class VpTreeIndex<T = any> extends BaseVectorIndex<T> implements VectorIn
             for (let j = 0; j < testCount; j++) {
                 const targetIdx = j * testStep;
                 if (targetIdx >= items.length || targetIdx === candIdx) continue;
-                const d = MetricMath.distance(cand.vector, items[targetIdx].vector, this.metric);
+                const target = items[targetIdx];
+                if (target === undefined) continue;
+                const d = MetricMath.distance(cand.vector, target.vector, this.metric);
                 count++;
                 const delta = d - mean;
                 mean += delta / count;
@@ -211,12 +214,15 @@ export class VpTreeIndex<T = any> extends BaseVectorIndex<T> implements VectorIn
     private buildSubtree(items: VectorIndexItem<T>[]): VpTreeNode<T> | undefined {
         if (items.length === 0) return undefined;
         if (items.length === 1) {
-            return { item: items[0], threshold: 0 };
+            const [onlyItem] = items;
+            if (onlyItem === undefined) return undefined;
+            return { item: onlyItem, threshold: 0 };
         }
 
         // Vantage point selection: pick vantage point with maximal distance variance
         const vantageIdx = this.chooseVantagePoint(items);
         const vantage = items[vantageIdx];
+        if (vantage === undefined) return undefined;
         const rest = items.filter((_, idx) => idx !== vantageIdx);
 
         // Compute distance from vantage point to all items
@@ -228,7 +234,9 @@ export class VpTreeIndex<T = any> extends BaseVectorIndex<T> implements VectorIn
         // Sort distances to find median threshold
         distances.sort((a, b) => a.dist - b.dist);
         const mid = Math.floor(distances.length / 2);
-        const threshold = distances[mid].dist;
+        const midEntry = distances[mid];
+        if (midEntry === undefined) return undefined;
+        const threshold = midEntry.dist;
 
         const leftItems: VectorIndexItem<T>[] = [];
         const rightItems: VectorIndexItem<T>[] = [];
@@ -238,8 +246,10 @@ export class VpTreeIndex<T = any> extends BaseVectorIndex<T> implements VectorIn
         let rightMax = -Infinity;
 
         for (let i = 0; i < distances.length; i++) {
-            const it = distances[i].item;
-            const dist = distances[i].dist;
+            const entry = distances[i];
+            if (entry === undefined) continue;
+            const it = entry.item;
+            const dist = entry.dist;
             if (i < mid) {
                 leftItems.push(it);
                 if (dist < leftMin) leftMin = dist;
@@ -292,7 +302,8 @@ export class VpTreeIndex<T = any> extends BaseVectorIndex<T> implements VectorIn
             let high = results.length;
             while (low < high) {
                 const mid = (low + high) >>> 1;
-                if (results[mid].distance > dist) {
+                const midEntry = results[mid];
+                if (midEntry !== undefined && midEntry.distance > dist) {
                     high = mid;
                 } else {
                     low = mid + 1;
@@ -306,7 +317,10 @@ export class VpTreeIndex<T = any> extends BaseVectorIndex<T> implements VectorIn
 
             // Tighten search radius if priority queue is full
             if (results.length === k) {
-                maxDistance = Math.min(maxDistance, results[results.length - 1].distance);
+                const boundary = results[results.length - 1];
+                if (boundary !== undefined) {
+                    maxDistance = Math.min(maxDistance, boundary.distance);
+                }
             }
         };
 
