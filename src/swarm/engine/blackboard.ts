@@ -44,9 +44,10 @@ export function indexTableRows(data: string): { lines: Map<string, string>; head
             continue;
         }
         const m = rawLine.match(ROW_LINE);
-        if (m && !lines.has(m[1])) {
-            lines.set(m[1], rawLine.trim());
-            if (currentHeader) headers.set(m[1], currentHeader);
+        const rowKey = m?.[1];
+        if (m && rowKey !== undefined && !lines.has(rowKey)) {
+            lines.set(rowKey, rawLine.trim());
+            if (currentHeader) headers.set(rowKey, currentHeader);
         }
     }
     return { lines, headers };
@@ -170,6 +171,7 @@ export function boardTable(data: string, maxRows = 24): string {
     const { lines, headers } = indexTableRows(data);
     const rows = Array.from(lines.entries()).slice(0, maxRows);
     if (rows.length === 0) return '';
-    const header = headers.get(rows[0][0]);
+    const firstRowId = rows[0]?.[0];
+    const header = firstRowId === undefined ? undefined : headers.get(firstRowId);
     return [header, ...rows.map(([, line]) => line)].filter(Boolean).join('\n');
 }

@@ -162,14 +162,19 @@ function extractSharpSteamMetrics(rawText: string): { impliedShiftPp: number; sp
 
   const ppMatches = rawText.matchAll(/([+-]?\d+(?:\.\d+)?)\s*(?:pp\s*imp(?:lied)?|%\s*imp(?:lied)?|pp\b)/gi);
   for (const m of ppMatches) {
-    const v = Math.abs(parseFloat(m[1]));
+    const ppGroup = m[1];
+    if (ppGroup === undefined) continue;
+    const v = Math.abs(parseFloat(ppGroup));
     if (Number.isFinite(v) && v > impliedShiftPp) impliedShiftPp = v;
   }
 
   const arrowMatches = rawText.matchAll(/([+-]?\d+(?:\.\d+)?)\s*(?:->|→)\s*([+-]?\d+(?:\.\d+)?)/g);
   for (const m of arrowMatches) {
-    const a = parseFloat(m[1]);
-    const b = parseFloat(m[2]);
+    const arrowFrom = m[1];
+    const arrowTo = m[2];
+    if (arrowFrom === undefined || arrowTo === undefined) continue;
+    const a = parseFloat(arrowFrom);
+    const b = parseFloat(arrowTo);
     if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
     if (Math.abs(a) >= 100 || Math.abs(b) >= 100) {
       const pA = americanOddsToImpliedPct(a);
@@ -186,7 +191,7 @@ function extractSharpSteamMetrics(rawText: string): { impliedShiftPp: number; sp
 
   const ptsMatch = rawText.match(/([+-]?\d+(?:\.\d+)?)\s*pts?\b/i);
   if (ptsMatch) {
-    const pts = Math.abs(parseFloat(ptsMatch[1]));
+    const pts = Math.abs(parseFloat(ptsMatch[1] ?? ''));
     if (Number.isFinite(pts) && pts > spreadMovePts) spreadMovePts = pts;
   }
 
@@ -213,6 +218,8 @@ function parseSideLineFromFundamentals(text: string, prefix: 'Home' | 'Away'): P
   );
   const m = text.match(re);
   if (!m) return null;
+  const abbr = m[1];
+  if (abbr === undefined) return null;
   const wins = Number(m[2]);
   const losses = Number(m[3]);
   const pfAvg = m[4] !== undefined ? Number(m[4]) : null;
@@ -220,7 +227,7 @@ function parseSideLineFromFundamentals(text: string, prefix: 'Home' | 'Away'): P
   const l5Wins = m[6] !== undefined ? Number(m[6]) : null;
   const l5Losses = m[7] !== undefined ? Number(m[7]) : null;
   return {
-    abbr: m[1].trim(),
+    abbr: abbr.trim(),
     wins,
     losses,
     pfAvg: Number.isFinite(pfAvg) ? pfAvg : null,
@@ -262,8 +269,9 @@ function hasBoardRowForSide(
   let sawSideRow = false;
   for (const seg of segments) {
     const rowMatch = seg.match(/^R\d+:\s*(.+)$/i);
-    if (!rowMatch) continue;
-    const body = rowMatch[1].trim();
+    const bodyGroup = rowMatch?.[1];
+    if (bodyGroup === undefined) continue;
+    const body = bodyGroup.trim();
     if (/^(?:Total|Over|Under)\b/i.test(body)) continue;
     sawSideRow = true;
     const cleaned = body
@@ -436,14 +444,14 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
             : (awayMarginMatch[1]?.trim() || awayMatchupName.split(/\s+/).pop() || 'Away');
       }
     } else if (rawMargins.length >= 2) {
-      netMarginGap = Math.abs(rawMargins[0] - rawMargins[1]);
+      netMarginGap = Math.abs((rawMargins[0] ?? 0) - (rawMargins[1] ?? 0));
       const clearMargin = isLowScoringSport ? netMarginGap >= 0.7 : netMarginGap >= 2.5;
       if (clearMargin) {
         const awayIdx = fund.search(/\bAway\b/i);
         const homeIdx = fund.search(/\bHome\b/i);
         const awayFirst = awayIdx !== -1 && (homeIdx === -1 || awayIdx < homeIdx);
-        const hVal = awayFirst ? rawMargins[1] : rawMargins[0];
-        const aVal = awayFirst ? rawMargins[0] : rawMargins[1];
+        const hVal = (awayFirst ? rawMargins[1] : rawMargins[0]) ?? 0;
+        const aVal = (awayFirst ? rawMargins[0] : rawMargins[1]) ?? 0;
         formSide = hVal >= aVal ? 'home' : 'away';
         formTeam =
           formSide === 'home'
@@ -484,14 +492,17 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
     }
   };
 
-  if (sideSteamExplicit) parseSteamCandidate(sideSteamExplicit[1]);
-  if (totalSteamExplicit) {
-    const cleanedTotal = totalSteamExplicit[1].replace(/\s*\([^)]*\)\s*$/g, '').trim();
+  const sideSteamCandidate = sideSteamExplicit?.[1];
+  if (sideSteamCandidate !== undefined) parseSteamCandidate(sideSteamCandidate);
+  const totalSteamCandidate = totalSteamExplicit?.[1];
+  if (totalSteamCandidate !== undefined) {
+    const cleanedTotal = totalSteamCandidate.replace(/\s*\([^)]*\)\s*$/g, '').trim();
     if (cleanedTotal && !/^(?:NEUTRAL|NONE|MIXED|N\/A)$/i.test(cleanedTotal)) {
       totalSteamTag = `TOWARD ${cleanedTotal}`;
     }
   }
-  if (genericSteamMatch) parseSteamCandidate(genericSteamMatch[1]);
+  const genericSteamCandidate = genericSteamMatch?.[1];
+  if (genericSteamCandidate !== undefined) parseSteamCandidate(genericSteamCandidate);
 
   const rawModelSig = String(
     entry.modelSignal ||
@@ -529,8 +540,9 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
   let healthLabel = '';
   if (!isUncertainQuestionable) {
     const healthMatch = inj.match(/Health\s*Balance:\s*(home_advantage|away_advantage)(?:\s*\(([^)]+)\))?/i);
-    if (healthMatch) {
-      const cls = healthMatch[1].toLowerCase();
+    const healthClass = healthMatch?.[1];
+    if (healthClass !== undefined) {
+      const cls = healthClass.toLowerCase();
       healthSide = cls === 'home_advantage' ? 'home' : 'away';
       healthLabel = cls;
     }
@@ -541,9 +553,11 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
   let contraSteamRiskSide: 'home' | 'away' | null = null;
   let contraSteamTag = '';
   const againstMatch = mkt.match(/\bAGAINST\s+(home|away)\s+([^|\n;]+)/i);
-  if (againstMatch) {
-    const againstRole = againstMatch[1].toLowerCase() as 'home' | 'away';
-    const againstRaw = againstMatch[2].trim();
+  const againstRoleRaw = againstMatch?.[1];
+  const againstRawGroup = againstMatch?.[2];
+  if (againstRoleRaw !== undefined && againstRawGroup !== undefined) {
+    const againstRole = againstRoleRaw.toLowerCase() as 'home' | 'away';
+    const againstRaw = againstRawGroup.trim();
     const againstTeamClean = againstRaw.replace(/\s*\([^)]*\)\s*/g, '').replace(/\s+(?:ML|moneyline|spread)\s*$/i, '').trim();
     // Measure move across the full Steam segment (covers both TOWARD (...) and AGAINST (...))
     const steamSegMatch = mkt.match(/(?:Side\s+)?Steam:\s*[^\n;]+/i);
@@ -685,7 +699,7 @@ export function computeOutCountDiff(injuriesText?: string): number {
   const parts = injuriesText.split('|').map((p) => p.trim()).filter(Boolean);
   if (parts.length >= 2) {
     const counts = parts.map((p) => (p.match(/\bOUT\b/gi) || []).length);
-    return Math.abs(counts[0] - counts[1]);
+    return Math.abs((counts[0] ?? 0) - (counts[1] ?? 0));
   }
   return (injuriesText.match(/\bOUT\b/gi) || []).length;
 }
@@ -700,7 +714,9 @@ async function runWithConcurrencyLimit<T, R>(
   const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
     while (cursor < items.length) {
       const idx = cursor++;
-      results[idx] = await worker(items[idx], idx);
+      const item = items[idx];
+      if (item === undefined) continue;
+      results[idx] = await worker(item, idx);
     }
   });
   await Promise.all(runners);
@@ -931,7 +947,7 @@ export async function fetchTwoHopSlateDossier(
         entry.fundamentals = compact || 'Unavailable';
         const margins = extractNumericMargins(entry.fundamentals);
         if (margins.length >= 2) {
-          entry.netMarginGap = Math.abs(margins[0] - margins[1]);
+          entry.netMarginGap = Math.abs((margins[0] ?? 0) - (margins[1] ?? 0));
         }
       } else if (call.tool === 'get_injury_and_roster_delta') {
         entry.injuries = compact || 'None';
@@ -1033,9 +1049,11 @@ function formatCompactOneLineEntry(
   maxLineChars: number = 125,
 ): string {
   const healthMatch = String(entry.injuries || '').match(/Health\s*Balance:\s*([^|\n]+)/i);
-  const healthPart = healthMatch ? `Health: ${healthMatch[1].trim()}` : 'Health: None';
+  const healthText = healthMatch?.[1];
+  const healthPart = healthText !== undefined ? `Health: ${healthText.trim()}` : 'Health: None';
   const steamMatch = String(entry.market || '').match(/Steam:\s*([^|\n]+)/i);
-  const steamPart = steamMatch ? `Steam: ${steamMatch[1].trim()}` : 'Steam: NEUTRAL';
+  const steamText = steamMatch?.[1];
+  const steamPart = steamText !== undefined ? `Steam: ${steamText.trim()}` : 'Steam: NEUTRAL';
   const tagsPart = evalInfo.tags.length > 0 ? evalInfo.tags.join(', ') : `MarginGap ${evalInfo.netMarginGap.toFixed(1)}`;
   const raw = `- ${entry.eventId} (${entry.matchup}): ${tagsPart} | ${healthPart} | ${steamPart}`;
   if (raw.length <= maxLineChars) return raw;

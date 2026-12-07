@@ -65,7 +65,7 @@ export function runDeterministicMathGrounding(
         const isPipe = sketch.format === 'PipeTable';
         if (isCsv || isPipe) {
             const delim = isPipe ? '|' : ',';
-            const headerCells = lines[0].replace(/^\|/, '').replace(/\|$/, '').split(delim).map(s => s.trim());
+            const headerCells = (lines[0] ?? '').replace(/^\|/, '').replace(/\|$/, '').split(delim).map(s => s.trim());
             const numCols = sketch.columns
                 .map((col, idx) => ({ col, idx }))
                 .filter(item => item.col.type === 'numeric')
@@ -74,7 +74,9 @@ export function runDeterministicMathGrounding(
             for (const { col, idx } of numCols) {
                 const vals: number[] = [];
                 for (let r = 1; r < Math.min(lines.length, 2500); r++) {
-                    const parts = lines[r].replace(/^\|/, '').replace(/\|$/, '').split(delim);
+                    const rowLine = lines[r];
+                    if (rowLine === undefined) continue;
+                    const parts = rowLine.replace(/^\|/, '').replace(/\|$/, '').split(delim);
                     const cell = (parts[idx] ?? '').replace(/[$%,]/g, '').trim();
                     const n = Number(cell);
                     if (cell !== '' && Number.isFinite(n)) vals.push(n);
@@ -147,6 +149,7 @@ export function runDeterministicMathGrounding(
     let match: RegExpExecArray | null;
     while ((match = americanOddsRegex.exec(combinedText)) !== null && oddsAnchors.length < 8) {
         const rawOdds = match[1];
+        if (rawOdds === undefined) continue;
         if (seenOdds.has(rawOdds)) continue;
         seenOdds.add(rawOdds);
         try {

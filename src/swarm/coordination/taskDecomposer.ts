@@ -17,6 +17,9 @@ export class HierarchicalTaskDecomposer {
     public decompose(macroTask: string, availableRoles: string[]): TaskDecompositionPlan {
         const roles = availableRoles.length > 0 ? availableRoles : ['Security Analyst', 'Performance Analyst', 'Infrastructure Analyst'];
         const subtasks: StrategicSubtask[] = [];
+        // The fallback list has three entries and the other branch is guarded by length > 0,
+        // so roles is never empty.
+        const firstRole = roles[0] ?? '';
         const envPrefix = 'Profile environment baselines for ';
         const synthPrefix = 'Synthesize multi-domain findings and mitigation actions for ';
         const conciseEnvLabel = HierarchicalTaskDecomposer.formatConciseLabel(macroTask, 120 - envPrefix.length);
@@ -26,7 +29,7 @@ export class HierarchicalTaskDecomposer {
         subtasks.push({
             id: 'sub-env-profile',
             title: `${envPrefix}${conciseEnvLabel}`.slice(0, 120),
-            assignedRole: roles.find(r => r.toLowerCase().includes('infra')) || roles[0],
+            assignedRole: roles.find(r => r.toLowerCase().includes('infra')) || firstRole,
             dependencies: [],
             priority: 1,
             status: 'pending'
@@ -34,10 +37,11 @@ export class HierarchicalTaskDecomposer {
 
         // 2. Domain-Specific In-Depth Audits (dependent on 1)
         const auditRoles = roles.filter(r => !r.toLowerCase().includes('infra'));
-        if (auditRoles.length === 0) auditRoles.push(roles[0]);
+        if (auditRoles.length === 0) auditRoles.push(firstRole);
 
         for (let i = 0; i < auditRoles.length; i++) {
             const role = auditRoles[i];
+            if (role === undefined) continue;
             subtasks.push({
                 id: `sub-audit-${i + 1}`,
                 title: `Execute deep specialist audit: ${role}`.slice(0, 120),
@@ -85,7 +89,8 @@ export class HierarchicalTaskDecomposer {
 
             if (currentWave.length === 0) {
                 // Cycle or unresolvable dependency fallback
-                currentWave.push(Array.from(remaining.keys())[0]);
+                const [fallbackId] = remaining.keys();
+                if (fallbackId !== undefined) currentWave.push(fallbackId);
             }
 
             for (const id of currentWave) {

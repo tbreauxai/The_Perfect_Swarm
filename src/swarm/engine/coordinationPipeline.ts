@@ -20,6 +20,7 @@ export function publishInteragentCoordination(params: InteragentPublishParams): 
 
     for (let a = 0; a < analysts.length; a++) {
         const analyst = analysts[a];
+        if (!analyst) continue;
         const reports = allAnalystReports[a];
         if (!reports) continue;
 

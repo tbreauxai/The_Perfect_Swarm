@@ -58,11 +58,19 @@ function parseProviderAndModel(modelName?: string): { provider: string; model: s
     const segment = arrowIdx >= 0 ? raw.slice(arrowIdx + 2).trim() : raw;
     const spacedSlash = segment.match(/^([a-z0-9_-]+)\s+\/\s+(.+)$/i);
     if (spacedSlash) {
-        return { provider: spacedSlash[1].trim(), model: spacedSlash[2].trim() };
+        const provider = spacedSlash[1];
+        const model = spacedSlash[2];
+        if (provider !== undefined && model !== undefined) {
+            return { provider: provider.trim(), model: model.trim() };
+        }
     }
     const tightSlash = segment.match(/^(gemini|groq|cloudflare|mistral|openrouter|nvidia|github|simulated)\/(.+)$/i);
     if (tightSlash) {
-        return { provider: tightSlash[1].trim(), model: tightSlash[2].trim() };
+        const provider = tightSlash[1];
+        const model = tightSlash[2];
+        if (provider !== undefined && model !== undefined) {
+            return { provider: provider.trim(), model: model.trim() };
+        }
     }
     return { provider: 'unknown', model: segment };
 }
