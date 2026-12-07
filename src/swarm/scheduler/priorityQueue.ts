@@ -68,7 +68,8 @@ export class PriorityTaskQueue<T = any, R = any> {
 
     remove(taskId: string): boolean {
         for (let i = this.queueOffset; i < this.queue.length; i++) {
-            if (this.queue[i].id === taskId) {
+            const queued = this.queue[i];
+            if (queued?.id === taskId) {
                 this.queue.splice(i, 1);
                 return true;
             }

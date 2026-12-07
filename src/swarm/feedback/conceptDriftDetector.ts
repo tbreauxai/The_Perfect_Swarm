@@ -184,7 +184,9 @@ export class ConceptDriftDetector {
     }
 
     private calculateCentroid(vectors: number[][]): number[] {
-        const dim = vectors[0].length;
+        const firstVector = vectors[0];
+        if (!firstVector) return [];
+        const dim = firstVector.length;
         const centroid = new Array(dim).fill(0);
         for (const v of vectors) {
             for (let d = 0; d < dim; d++) {

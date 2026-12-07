@@ -277,8 +277,9 @@ export async function importMemoriesSnapshot(
                             },
                             with_payload: true
                         }));
-                        const isDup = existing.points.length > 0 && (existing.points[0].score ?? 0) >= 0.92;
-                        return { entry, isDup, dupId: isDup ? String(existing.points[0].id) : null };
+                        const topMatch = existing.points[0];
+                        const isDup = topMatch !== undefined && (topMatch.score ?? 0) >= 0.92;
+                        return { entry, isDup, dupId: isDup && topMatch ? String(topMatch.id) : null };
                     }));
 
                     for (const result of dedupResults) {

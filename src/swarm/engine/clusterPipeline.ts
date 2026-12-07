@@ -227,15 +227,16 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                             ? `Distributed multi-chunk coverage for '${matchedDomain}' (${Math.round(affinity * 100)}%)`
                             : `Distributed multi-chunk coverage (${Math.round(affinity * 100)}%)`
                     });
-                    if (!routingPlan.specialistSummary[analyst.role]) {
+                    const existingSummary = routingPlan.specialistSummary[analyst.role];
+                    if (existingSummary) {
+                        existingSummary.chunksAssigned++;
+                        existingSummary.tokensAllocated += estTokens;
+                    } else {
                         routingPlan.specialistSummary[analyst.role] = {
                             role: analyst.role,
                             chunksAssigned: 1,
                             tokensAllocated: estTokens
                         };
-                    } else {
-                        routingPlan.specialistSummary[analyst.role].chunksAssigned++;
-                        routingPlan.specialistSummary[analyst.role].tokensAllocated += estTokens;
                     }
                     routingPlan.totalEstimatedTokens += estTokens;
                 });
@@ -265,7 +266,9 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             let totalEstimatedTokens = 0;
             for (let i = 0; i < analysts.length; i++) {
                 const a = analysts[i];
-                const allocated = assignments[i].allocatedTokens;
+                const assignment = assignments[i];
+                if (!a || !assignment) continue;
+                const allocated = assignment.allocatedTokens;
                 totalEstimatedTokens += allocated;
                 specialistSummary[a.role] = {
                     role: a.role,
@@ -389,11 +392,12 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
 
             let schedTasks: ScheduledTask[];
             if (chunks.length > 1) {
-                schedTasks = routingPlan.assignments.map((assignment, taskIdx) => {
-                    const chunk = chunks[assignment.chunkIndex] || chunks[0];
+                schedTasks = routingPlan.assignments.flatMap((assignment, taskIdx) => {
+                    const chunk = chunks[assignment.chunkIndex] || chunks[0] || '';
                     const assignedAnalyst = analysts.find(a => a.role === assignment.agentRole) || analysts[taskIdx % analysts.length];
+                    if (!assignedAnalyst) return [];
                     const estTokens = assignment.estimatedTokens || Math.max(10, TokenEstimator.estimatePayloadTokens(chunk));
-                    return {
+                    return [{
                         id: `chunk-task-${taskIdx}`,
                         priority: (assignment.chunkIndex === 0 ? 'high' : 'normal') as TaskPriority,
                         assignedWorkerId: assignedAnalyst.role,
@@ -402,10 +406,11 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                         estimatedTokens: estTokens,
                         payload: chunk,
                         execute: () => executeAnalyst(assignedAnalyst, chunk, assignment.chunkIndex)
-                    };
+                    }];
                 });
             } else {
-                const estTokens = Math.max(10, TokenEstimator.estimatePayloadTokens(chunks[0]));
+                const singleChunk = chunks[0] ?? '';
+                const estTokens = Math.max(10, TokenEstimator.estimatePayloadTokens(singleChunk));
                 schedTasks = analysts.map((analyst, i) => {
                     return {
                         id: `analyst-task-${i}`,
@@ -414,8 +419,8 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                         targetProvider: analyst.provider,
                         domain: analyst.role,
                         estimatedTokens: estTokens,
-                        payload: chunks[0],
-                        execute: () => executeAnalyst(analyst, chunks[0], 0)
+                        payload: singleChunk,
+                        execute: () => executeAnalyst(analyst, singleChunk, 0)
                     };
                 });
             }
@@ -430,9 +435,11 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                     const resData = item.result;
                     const chunkIdx = (resData as any)._chunkIndex ?? 0;
                     const assignedAnalyst = analysts.find(a => a.role === item.workerId) || analysts.find(a => a.role === (resData as any).role) || analysts[chunkIdx % analysts.length];
+                    if (!assignedAnalyst) continue;
                     const analystIdx = analysts.indexOf(assignedAnalyst);
-                    if (analystIdx >= 0) {
-                        allAnalystReports[analystIdx].push(resData);
+                    const seatReports = allAnalystReports[analystIdx];
+                    if (analystIdx >= 0 && seatReports) {
+                        seatReports.push(resData);
                     }
                 }
             }
@@ -460,17 +467,18 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                 const speculativeCoordinator = new SpeculativeExecutionCoordinator();
                 const maxConcurrency = settings?.maxSpeculativeConcurrency || params.maxSpeculativeConcurrency || 4;
 
-                const specTasks: SpeculativeTask[] = routingPlan.assignments.map((assignment, taskIdx) => {
-                    const chunk = chunks[assignment.chunkIndex] || chunks[0];
+                const specTasks: SpeculativeTask[] = routingPlan.assignments.flatMap((assignment, taskIdx) => {
+                    const chunk = chunks[assignment.chunkIndex] || chunks[0] || '';
                     const assignedAnalyst = analysts.find(a => a.role === assignment.agentRole) || analysts[taskIdx % analysts.length];
+                    if (!assignedAnalyst) return [];
                     const node = depGraph.getNode(`chunk-${assignment.chunkIndex}`);
-                    return {
+                    return [{
                         id: `chunk-${assignment.chunkIndex}-task-${taskIdx}`,
                         chunkIndex: assignment.chunkIndex,
                         payload: chunk,
                         dependencies: node?.dependencies || [],
                         execute: () => executeAnalyst(assignedAnalyst, chunk, assignment.chunkIndex)
-                    };
+                    }];
                 });
 
                 const specResult = await speculativeCoordinator.executeSpeculative(specTasks, {
@@ -491,9 +499,11 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                         const assignment = routingPlan.assignments.find(asn => asn.chunkIndex === chunkIdx);
                         assignedAnalyst = analysts.find(a => a.role === assignment?.agentRole) || analysts[chunkIdx % analysts.length];
                     }
+                    if (!assignedAnalyst) continue;
                     const analystIdx = analysts.indexOf(assignedAnalyst);
-                    if (analystIdx >= 0) {
-                        allAnalystReports[analystIdx].push(resData);
+                    const seatReports = allAnalystReports[analystIdx];
+                    if (analystIdx >= 0 && seatReports) {
+                        seatReports.push(resData);
                     }
                 }
 
@@ -532,11 +542,12 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             } else {
                 const waveSize = Math.max(1, settings?.waveBatchSize || (optimizationEnabled ? optSettings?.workerPoolConcurrency : undefined) || 4);
 
-                const chunkTasks = routingPlan.assignments.map((assignment, taskIdx) => {
-                    const chunk = chunks[assignment.chunkIndex] || chunks[0];
+                const chunkTasks = routingPlan.assignments.flatMap((assignment, taskIdx) => {
+                    const chunk = chunks[assignment.chunkIndex] || chunks[0] || '';
                     const assignedAnalyst = analysts.find(a => a.role === assignment.agentRole) || analysts[taskIdx % analysts.length];
+                    if (!assignedAnalyst) return [];
                     const analystIdx = analysts.indexOf(assignedAnalyst);
-                    return { chunk, i: assignment.chunkIndex, assignedAnalyst, analystIdx };
+                    return [{ chunk, i: assignment.chunkIndex, assignedAnalyst, analystIdx }];
                 });
 
                 const totalWaves = Math.ceil(chunkTasks.length / waveSize);
@@ -584,6 +595,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                         waveReports = [];
                         for (let idx = 0; idx < waveItems.length; idx++) {
                             const taskItem = waveItems[idx];
+                            if (!taskItem) continue;
                             if (idx > 0) {
                                 const prov = taskItem.assignedAnalyst.provider?.toLowerCase() || '';
                                 const itemTokens = TokenEstimator.estimatePayloadTokens(taskItem.chunk);
@@ -604,8 +616,9 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
 
                     waveItems.forEach((taskItem, index) => {
                         const rep = waveReports[index];
-                        if (taskItem.analystIdx >= 0 && rep !== null && rep !== undefined) {
-                            allAnalystReports[taskItem.analystIdx].push(rep);
+                        const seatReports = allAnalystReports[taskItem.analystIdx];
+                        if (taskItem.analystIdx >= 0 && seatReports && rep !== null && rep !== undefined) {
+                            seatReports.push(rep);
                         }
                     });
 
@@ -613,11 +626,12 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                     const intermediateClusterReports: Record<string, SpecialistReportInput[]> = {};
                     for (let a = 0; a < analysts.length; a++) {
                         const analyst = analysts[a];
+                        if (!analyst) continue;
                         const aId = analyst.id || analyst.role;
                         const cluster = analystClusterMap.get(aId) || 'general-pod';
                         if (!intermediateClusterReports[cluster]) intermediateClusterReports[cluster] = [];
 
-                        for (const rep of allAnalystReports[a]) {
+                        for (const rep of allAnalystReports[a] ?? []) {
                             intermediateClusterReports[cluster].push({
                                 specialistRole: analyst.role,
                                 insights: rep.insights,
@@ -691,8 +705,9 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
 
                 proposerEntries.forEach(({ idx }, pIdx) => {
                     const rep = proposerReports[pIdx];
-                    if (rep !== null && rep !== undefined) {
-                        allAnalystReports[idx].push(rep);
+                    const seatReports = allAnalystReports[idx];
+                    if (seatReports && rep !== null && rep !== undefined) {
+                        seatReports.push(rep);
                     }
                 });
 
@@ -769,8 +784,9 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
 
                 criticEntries.forEach(({ idx }, cIdx) => {
                     const rep = criticReports[cIdx];
-                    if (rep !== null && rep !== undefined) {
-                        allAnalystReports[idx].push(rep);
+                    const seatReports = allAnalystReports[idx];
+                    if (seatReports && rep !== null && rep !== undefined) {
+                        seatReports.push(rep);
                     }
                 });
             } else {
@@ -783,8 +799,9 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                     );
                 for (let a = 0; a < analysts.length; a++) {
                     const rep = chunkReports[a];
-                    if (rep !== null && rep !== undefined) {
-                        allAnalystReports[a].push(rep);
+                    const seatReports = allAnalystReports[a];
+                    if (seatReports && rep !== null && rep !== undefined) {
+                        seatReports.push(rep);
                     }
                 }
             }
@@ -805,11 +822,12 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
     const clusterReportsMap: Record<string, SpecialistReportInput[]> = {};
     for (let a = 0; a < analysts.length; a++) {
         const analyst = analysts[a];
+        if (!analyst) continue;
         const aId = analyst.id || analyst.role;
         const cluster = analystClusterMap.get(aId) || 'general-pod';
         if (!clusterReportsMap[cluster]) clusterReportsMap[cluster] = [];
 
-        for (const rep of allAnalystReports[a]) {
+        for (const rep of allAnalystReports[a] ?? []) {
             clusterReportsMap[cluster].push({
                 specialistRole: analyst.role,
                 insights: rep.insights,

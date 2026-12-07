@@ -47,7 +47,9 @@ export class PredictionWorkerPool {
             if (task.priority === 'high') {
                 let firstNonHighIdx = -1;
                 for (let i = this.queueOffset; i < this.queue.length; i++) {
-                    if (this.queue[i].priority !== 'high') {
+                    const queued = this.queue[i];
+                    if (!queued) continue;
+                    if (queued.priority !== 'high') {
                         firstNonHighIdx = i;
                         break;
                     }
@@ -62,7 +64,9 @@ export class PredictionWorkerPool {
             } else {
                 let firstLowIdx = -1;
                 for (let i = this.queueOffset; i < this.queue.length; i++) {
-                    if (this.queue[i].priority === 'low') {
+                    const queued = this.queue[i];
+                    if (!queued) continue;
+                    if (queued.priority === 'low') {
                         firstLowIdx = i;
                         break;
                     }

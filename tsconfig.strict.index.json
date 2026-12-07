@@ -60,7 +60,22 @@
     "src/swarm/memory/memorySanitizer.ts",
     "src/swarm/memory/storage/qdrantStorage.ts",
     "src/swarm/memory/tokenizer.ts",
-    "src/swarm/memory/vectorMath.ts"
+    "src/swarm/memory/vectorMath.ts",
+    "src/swarm/engine/clusterPipeline.ts",
+    "src/swarm/engine/fastPath.ts",
+    "src/swarm/engine/synthesisPipeline.ts",
+    "src/swarm/engine/analystExecution.ts",
+    "src/swarm/communication/topologyManager.ts",
+    "src/swarm/feedback/policyOptimizer.ts",
+    "src/swarm/feedback/conceptDriftDetector.ts",
+    "src/swarm/experiment/agentExperiment.ts",
+    "src/swarm/hierarchy/hierarchicalRouter.ts",
+    "src/swarm/hierarchy/specialistTree.ts",
+    "src/swarm/hierarchy/taxonomy.ts",
+    "src/swarm/memory/snapshotPipeline.ts",
+    "src/swarm/optimization/earlyExitEvaluator.ts",
+    "src/swarm/optimization/workerPool.ts",
+    "src/swarm/scheduler/priorityQueue.ts"
   ],
   "exclude": [
     "**/*.test.ts",

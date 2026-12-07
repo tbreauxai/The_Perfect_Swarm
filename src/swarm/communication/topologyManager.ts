@@ -136,16 +136,25 @@ export class ClusterTopologyManager {
         members: SpecialistNodeInput[],
         params: DiscoverTopologyParams
     ): { leadNodeId: string; leadRole: string; electionReason: string } {
+        const firstMember = members[0];
+        if (!firstMember) {
+            return {
+                leadNodeId: '',
+                leadRole: '',
+                electionReason: 'No specialist members available for election'
+            };
+        }
+
         if (members.length === 1) {
             return {
-                leadNodeId: members[0].id,
-                leadRole: members[0].role,
+                leadNodeId: firstMember.id,
+                leadRole: firstMember.role,
                 electionReason: 'Sole specialist in pod'
             };
         }
 
         let bestScore = -Infinity;
-        let elected = members[0];
+        let elected = firstMember;
         let chosenCapScore = 1.0;
         let chosenHeadroom = 1;
 
@@ -233,7 +242,8 @@ export class ClusterTopologyManager {
         for (const pod of Object.values(topology.pods)) {
             for (let i = 0; i < pod.memberNodeIds.length; i++) {
                 const nodeId = pod.memberNodeIds[i];
-                const role = pod.memberRoles[i];
+                if (nodeId === undefined) continue;
+                const role = pod.memberRoles[i] || nodeId;
                 const isLead = nodeId === pod.leadNodeId;
 
                 bus.registerNode({

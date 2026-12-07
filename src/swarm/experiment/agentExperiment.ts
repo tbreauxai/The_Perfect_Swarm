@@ -122,16 +122,17 @@ export class AgentExperiment {
         }
 
         const activeVariants = Array.from(this.variants.values());
-        if (activeVariants.length === 0) {
+        const firstVariant = activeVariants[0];
+        if (!firstVariant) {
             throw new Error(`Experiment ${this.id} has no registered variants`);
         }
         if (activeVariants.length === 1) {
-            return activeVariants[0];
+            return firstVariant;
         }
 
         // 1. Thompson Sampling / Bandit allocation
         if (this.allocationStrategy === 'thompson_sampling') {
-            let bestVariant = activeVariants[0];
+            let bestVariant = firstVariant;
             let bestSample = -Infinity;
 
             for (const v of activeVariants) {
@@ -164,7 +165,7 @@ export class AgentExperiment {
                     return v;
                 }
             }
-            return activeVariants[activeVariants.length - 1];
+            return activeVariants[activeVariants.length - 1] ?? firstVariant;
         }
 
         // 3. Standard Weighted Random selection
@@ -178,7 +179,7 @@ export class AgentExperiment {
             }
         }
 
-        return activeVariants[0];
+        return firstVariant;
     }
 
     /**

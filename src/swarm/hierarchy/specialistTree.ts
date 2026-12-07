@@ -103,9 +103,12 @@ export class HierarchicalSpecialistTree {
         let root = tree.getTierNodes(0)[0];
         if (!root && tree.getAllNodes().length > 0) {
             // Elect highest ranking agent or first agent as Root
-            root = tree.getAllNodes()[0];
-            root.tier = 0;
-            root.tierRole = 'root_coordinator';
+            const fallbackRoot = tree.getAllNodes()[0];
+            if (fallbackRoot) {
+                fallbackRoot.tier = 0;
+                fallbackRoot.tierRole = 'root_coordinator';
+                root = fallbackRoot;
+            }
         }
 
         const tier1Leads = tree.getTierNodes(1);

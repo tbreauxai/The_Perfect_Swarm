@@ -213,15 +213,21 @@ export function extractCompactCallerScorecards(rawText: string, maxChars?: numbe
             currentIdx = CALLER_SCORECARD_SECTIONS.findIndex(s => s.headerRe.test(line));
             continue;
         }
-        if (currentIdx >= 0 && CALLER_SCORECARD_SECTIONS[currentIdx].lineRe.test(line)) {
-            collectedByPriority[currentIdx].push(line);
+        if (currentIdx >= 0) {
+            const section = CALLER_SCORECARD_SECTIONS[currentIdx];
+            const sectionLines = collectedByPriority[currentIdx];
+            if (section && sectionLines && section.lineRe.test(line)) {
+                sectionLines.push(line);
+            }
         }
     }
 
     const orderedSections: string[] = [];
     for (let i = 0; i < CALLER_SCORECARD_SECTIONS.length; i++) {
-        if (collectedByPriority[i].length > 0) {
-            orderedSections.push(`${CALLER_SCORECARD_SECTIONS[i].headerLabel}\n${collectedByPriority[i].join('\n')}`);
+        const section = CALLER_SCORECARD_SECTIONS[i];
+        const sectionLines = collectedByPriority[i];
+        if (section && sectionLines && sectionLines.length > 0) {
+            orderedSections.push(`${section.headerLabel}\n${sectionLines.join('\n')}`);
         }
     }
 
@@ -376,15 +382,17 @@ export function rankGameIdsBySupabaseEdge(gameIds: string[], contextText: string
         for (const line of matches) {
             let lineScore = 0;
             const pHomeMatch = /P\(Home\)\s*=\s*(\d+(?:\.\d+)?)%/i.exec(line);
-            if (pHomeMatch) {
-                const pHome = parseFloat(pHomeMatch[1]);
+            const pHomeRaw = pHomeMatch?.[1];
+            if (pHomeRaw !== undefined) {
+                const pHome = parseFloat(pHomeRaw);
                 if (Number.isFinite(pHome)) {
                     lineScore += Math.abs(pHome - 50);
                 }
             }
             const marginMatch = /ProjMargin\s*=\s*([+-]?\d+(?:\.\d+)?)/i.exec(line);
-            if (marginMatch) {
-                const margin = parseFloat(marginMatch[1]);
+            const marginRaw = marginMatch?.[1];
+            if (marginRaw !== undefined) {
+                const margin = parseFloat(marginRaw);
                 if (Number.isFinite(margin)) {
                     lineScore += Math.abs(margin) * 1.5;
                 }
@@ -500,7 +508,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         const worker = async () => {
             while (next < items.length) {
                 const idx = next++;
-                out[idx] = await fn(items[idx]);
+                const item = items[idx];
+                if (item === undefined) continue;
+                out[idx] = await fn(item);
             }
         };
         const workers = Array.from({ length: Math.min(limit, items.length) }, () => worker());
