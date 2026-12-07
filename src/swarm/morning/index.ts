@@ -23,6 +23,7 @@ import {
   insertBaselineLineSnapshots,
   fetchPregameLearningContext,
   hydrateCalibrationFromSupabase,
+  type PregameLearningContext,
   type SupabaseConfig
 } from './supabase.ts';
 import { gradeAndRecordFinalGames } from './feedback.ts';
@@ -223,8 +224,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     globalProviderLimiter.clearTokenLogs();
     try {
       // Fetch live line-movement steam delta and team-specific calibration history from Supabase when configured
-      const pregameContext = cfg
-        ? await fetchPregameLearningContext(cfg, game, fetchFn, v2).catch(() => ({ lineMovement: null, teamHistory: null, formattedBlock: '' }))
+      const pregameContext: PregameLearningContext = cfg
+        ? await fetchPregameLearningContext(cfg, game, fetchFn, v2).catch((): PregameLearningContext => ({ lineMovement: null, teamHistory: null, formattedBlock: '' }))
         : { lineMovement: null, teamHistory: null, formattedBlock: '' };
 
       // Proposers receive lean board, baseline, and live Supabase steam/calibration context; manager receives JSON contract via JUDGE_MANAGER_INSTRUCTION
