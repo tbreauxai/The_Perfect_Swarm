@@ -40,7 +40,8 @@
     "src/swarm/vectorIndex/vpTreeIndex.ts",
     "src/swarm/vectorIndex/hnswIndex.ts",
     "src/swarm/loadBalancer/specialistAffinityRouter.ts",
-    "src/swarm/agent.ts"
+    "src/swarm/agent.ts",
+    "src/swarm/engine/seatToolLoop.ts"
   ],
   "exclude": [
     "**/*.test.ts",

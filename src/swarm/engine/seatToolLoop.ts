@@ -441,7 +441,9 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
         const key = normalizeToolKey(tool, targetGameId);
         const idx = seenKeys.get(key);
         if (idx !== undefined) {
-          const prev = combinedEntries[idx].summary;
+          const prevEntry = combinedEntries[idx];
+          if (prevEntry === undefined) return;
+          const prev = prevEntry.summary;
           if ((isEmptyToolSummary(prev) && !isEmptyToolSummary(clean)) || (!isEmptyToolSummary(clean) && clean.length > prev.length)) {
             combinedEntries[idx] = { targetGameId, summary: clean };
           }
@@ -499,8 +501,11 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
           if (share <= 0) {
             for (const i of active) {
               if (remaining <= 0) break;
-              if (used[i] < validEntries[i].summary.length) {
-                used[i]++;
+              const entry = validEntries[i];
+              if (entry === undefined) continue;
+              const usedChars = used[i] ?? 0;
+              if (usedChars < entry.summary.length) {
+                used[i] = usedChars + 1;
                 remaining--;
               }
             }
@@ -509,9 +514,12 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
           let saturatedCount = 0;
           const nextActive: number[] = [];
           for (const i of active) {
-            const need = validEntries[i].summary.length - used[i];
+            const entry = validEntries[i];
+            if (entry === undefined) continue;
+            const usedChars = used[i] ?? 0;
+            const need = entry.summary.length - usedChars;
             if (need <= share) {
-              used[i] += need;
+              used[i] = usedChars + need;
               remaining -= need;
               saturatedCount++;
             } else {
@@ -520,13 +528,16 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
           }
           if (saturatedCount === 0) {
             for (const i of active) {
-              used[i] += share;
+              used[i] = (used[i] ?? 0) + share;
               remaining -= share;
             }
             for (const i of active) {
               if (remaining <= 0) break;
-              if (used[i] < validEntries[i].summary.length) {
-                used[i]++;
+              const entry = validEntries[i];
+              if (entry === undefined) continue;
+              const usedChars = used[i] ?? 0;
+              if (usedChars < entry.summary.length) {
+                used[i] = usedChars + 1;
                 remaining--;
               }
             }
@@ -537,8 +548,10 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
 
         const parts: string[] = [];
         for (let i = 0; i < n; i++) {
-          let raw = validEntries[i].summary;
-          const cap = used[i];
+          const entry = validEntries[i];
+          if (entry === undefined) continue;
+          let raw = entry.summary;
+          const cap = used[i] ?? 0;
           if (cap <= 0) continue;
           if (cap < raw.length && cap < 80) {
             raw = raw
@@ -556,7 +569,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
           }
           if (text) {
             parts.push(text);
-            const gId = validEntries[i].targetGameId;
+            const gId = entry.targetGameId;
             if (gId && gId !== 'unknown-game') {
               coveredEventIds.add(gId);
             }
@@ -585,6 +598,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     const workers = Array.from({ length: Math.min(4, callsToRun.length) }, async () => {
       while (nextIdx < callsToRun.length) {
         const c = callsToRun[nextIdx++];
+        if (c === undefined) continue;
         executedTools.push(c.tool);
         const targetGameId = (c.parameters.game_id as string) || (c.parameters.p_game_id as string) || (c.parameters.id as string) || gameId;
         if (targetGameId && targetGameId !== 'unknown-game') {
