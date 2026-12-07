@@ -102,7 +102,7 @@ export class TieredCache<T = any> {
             if (this.quantMode === 'sq8') {
                 for (let i = 0; i < len; i++) {
                     const item = items[i];
-                    if (!item.sq8Vector) continue;
+                    if (!item || !item.sq8Vector) continue;
                     const sim = VectorQuantizer.asymmetricCosineSimilarity(queryVec, item.sq8Vector);
                     if (sim > bestSim) {
                         bestSim = sim;
@@ -114,7 +114,7 @@ export class TieredCache<T = any> {
                 const queryBin = VectorQuantizer.quantizeBinary(queryVec);
                 for (let i = 0; i < len; i++) {
                     const item = items[i];
-                    if (!item.binaryVector) continue;
+                    if (!item || !item.binaryVector) continue;
                     const sim = VectorQuantizer.binaryCosineSimilarity(queryBin, item.binaryVector);
                     if (sim > bestSim) {
                         bestSim = sim;
