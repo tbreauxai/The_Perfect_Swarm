@@ -69,7 +69,9 @@ export function safeEvaluateMath(expr: string): number {
         }
 
         const start = pos;
-        while (pos < sanitized.length && /[0-9.]/.test(sanitized[pos])) {
+        while (pos < sanitized.length) {
+            const char = sanitized[pos];
+            if (char === undefined || !/[0-9.]/.test(char)) break;
             pos++;
         }
         if (start === pos) {

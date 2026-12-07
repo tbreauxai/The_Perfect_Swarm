@@ -28,10 +28,13 @@ export const statsSummaryTool: SwarmTool<
         let sum = 0;
         let mean_welford = 0;
         let M2 = 0;
+        let min = Infinity;
+        let max = -Infinity;
 
-        for (let i = 0; i < count; i++) {
-            const val = sorted[i];
+        for (const [i, val] of sorted.entries()) {
             sum += val;
+            if (val < min) min = val;
+            if (val > max) max = val;
 
             const delta = val - mean_welford;
             mean_welford += delta / (i + 1);
@@ -40,15 +43,16 @@ export const statsSummaryTool: SwarmTool<
         }
 
         const mean = sum / count;
-        const min = sorted[0];
-        const max = sorted[sorted.length - 1];
 
         let median = 0;
         const mid = Math.floor(count / 2);
         if (count % 2 === 0) {
-            median = (sorted[mid - 1] + sorted[mid]) / 2;
+            const lower = sorted[mid - 1];
+            const upper = sorted[mid];
+            if (lower !== undefined && upper !== undefined) median = (lower + upper) / 2;
         } else {
-            median = sorted[mid];
+            const middle = sorted[mid];
+            if (middle !== undefined) median = middle;
         }
 
         const variance = count > 1 ? Math.max(0, M2 / count) : 0; // Population variance
@@ -103,8 +107,7 @@ export const varianceTool: SwarmTool<
         let mean = 0;
         let M2 = 0;
 
-        for (let i = 0; i < count; i++) {
-            const val = valid[i];
+        for (const [i, val] of valid.entries()) {
             const delta = val - mean;
             mean += delta / (i + 1);
             const delta2 = val - mean;
@@ -187,7 +190,7 @@ export const probabilityTool: SwarmTool<
         // Convert to decimal first
         if (format === 'fractional') {
             const [num, den] = String(odds).split('/').map(Number);
-            if (isNaN(num) || isNaN(den) || den === 0) throw new Error('Invalid fractional odds format.');
+            if (num === undefined || den === undefined || isNaN(num) || isNaN(den) || den === 0) throw new Error('Invalid fractional odds format.');
             decimalOdds = (num / den) + 1;
         } else if (format === 'american') {
             const numOdds = Number(odds);

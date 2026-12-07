@@ -77,11 +77,11 @@ export function computeLevenshteinDistance(a: string, b: string): number {
 
         for (let j = 0; j < b.length; j++) {
             const cost = a[i] === b[j] ? 0 : 1;
-            v1[j + 1] = Math.min(
-                v1[j] + 1,
-                v0[j + 1] + 1,
-                v0[j] + cost
-            );
+            // Int32Array slots always hold a number; the ?? 0 only satisfies the strict index check.
+            const deletion = (v1[j] ?? 0) + 1;
+            const insertion = (v0[j + 1] ?? 0) + 1;
+            const substitution = (v0[j] ?? 0) + cost;
+            v1[j + 1] = Math.min(deletion, insertion, substitution);
         }
 
         const temp = v0;
@@ -89,7 +89,7 @@ export function computeLevenshteinDistance(a: string, b: string): number {
         v1 = temp;
     }
 
-    return v0[b.length];
+    return v0[b.length] ?? 0;
 }
 
 /**
