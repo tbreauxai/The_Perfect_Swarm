@@ -187,6 +187,7 @@ function hasHealthyFastAlternative(
 ): boolean {
     for (let j = currentIndex + 1; j < targetChain.length; j++) {
         const cand = targetChain[j];
+        if (cand === undefined) continue;
         const candModel = resolveTargetModelName(cand, primaryProvider, defaultModelName);
         if (isModelDead(String(cand.provider), candModel)) continue;
         const candCheck = checkTargetLimits(
@@ -313,6 +314,7 @@ export class Agent {
 
         for (let targetIdx = 0; targetIdx < targetChain.length; targetIdx++) {
             const currentTarget = targetChain[targetIdx];
+            if (currentTarget === undefined) continue;
             const isFallback = targetIdx > 0;
             const targetModel = currentTarget.modelName || (currentTarget.provider === this.provider ? this.modelName : null) || DEFAULT_PROVIDER_MODELS[currentTarget.provider] || this.modelName;
             // A model the probe proved dead (404) is skipped, even if it is assigned
@@ -325,6 +327,7 @@ export class Agent {
                 let deadFallbackModel = '';
                 for (let j = targetIdx + 1; j < targetChain.length; j++) {
                     const cand = targetChain[j];
+                    if (cand === undefined) continue;
                     const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
                     if (isModelDead(String(cand.provider), candModel)) continue;
                     if (!globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) {
@@ -410,6 +413,7 @@ export class Agent {
                     let nextHealthyFallbackModel = '';
                     for (let j = targetIdx + 1; j < targetChain.length; j++) {
                         const cand = targetChain[j];
+                        if (cand === undefined) continue;
                         const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
                         if (isModelDead(String(cand.provider), candModel)) continue;
                         if (!globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) {
@@ -484,6 +488,7 @@ export class Agent {
                     let budgetFallbackModel = '';
                     for (let j = targetIdx + 1; j < targetChain.length; j++) {
                         const cand = targetChain[j];
+                        if (cand === undefined) continue;
                         const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
                         if (isModelDead(String(cand.provider), candModel)) continue;
                         if (!globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) {
@@ -1021,6 +1026,7 @@ export class Agent {
                         let realFallbackIdx = -1;
                         for (let j = targetIdx + 1; j < targetChain.length; j++) {
                             const cand = targetChain[j];
+                            if (cand === undefined) continue;
                             if (skipGeminiSiblings && cand.provider === 'gemini') continue;
                             const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
                             if (isModelDead(String(cand.provider), candModel)) continue;
@@ -1088,7 +1094,9 @@ export class Agent {
                         } else if (skipGeminiSiblings) {
                             // No non-Gemini fallback available; skip remaining Gemini siblings so loop exits cleanly
                             let lastSkippedIdx = targetIdx;
-                            while (lastSkippedIdx + 1 < targetChain.length && targetChain[lastSkippedIdx + 1].provider === 'gemini') {
+                            while (lastSkippedIdx + 1 < targetChain.length) {
+                                const nextTarget = targetChain[lastSkippedIdx + 1];
+                                if (nextTarget === undefined || nextTarget.provider !== 'gemini') break;
                                 lastSkippedIdx += 1;
                             }
                             targetIdx = lastSkippedIdx;
