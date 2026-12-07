@@ -186,7 +186,7 @@ export class DependencyGraph<T = any> {
             taskLower.includes('pass output of');
 
         for (let i = 0; i < chunks.length; i++) {
-            const chunkText = chunks[i];
+            const chunkText = chunks[i] ?? '';
             const dependencies: string[] = [];
 
             // If task explicitly specifies pipeline ordering and not chunk 0

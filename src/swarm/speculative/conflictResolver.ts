@@ -108,6 +108,7 @@ export class ConflictResolver {
             for (let j = i + 1; j < allItems.length; j++) {
                 const itemA = allItems[i];
                 const itemB = allItems[j];
+                if (!itemA || !itemB) continue;
                 const pairKey = `${i}-${j}`;
                 if (processedPairs.has(pairKey)) continue;
 
@@ -173,12 +174,14 @@ export class ConflictResolver {
             if (conflict.conflictType === 'duplicate') {
                 // Deduplicate: pick the longer, more informative assertion
                 const sorted = [...conflict.claims].sort((a, b) => b.claim.length - a.claim.length);
+                const best = sorted[0];
+                if (!best) continue;
                 resolutions.push({
                     topic: conflict.topic,
-                    resolvedClaim: sorted[0].claim,
+                    resolvedClaim: best.claim,
                     conflictType: 'duplicate',
                     strategy: 'deduplicate_union',
-                    confidence: sorted[0].confidence,
+                    confidence: best.confidence,
                     contributingSources: conflict.claims.map(c => c.sourceAgentRole),
                     rationale: `Merged ${conflict.claims.length} redundant assertions into detailed phrasing.`
                 });
@@ -189,6 +192,7 @@ export class ConflictResolver {
                 if (strategy === 'conservative_pessimistic') {
                     // Safety-first: select the negative / anomaly warning
                     const pessimisticClaim = conflict.claims.find(c => c.sentiment === 'negative') || conflict.claims[0];
+                    if (!pessimisticClaim) continue;
                     resolutions.push({
                         topic: conflict.topic,
                         resolvedClaim: pessimisticClaim.claim,
@@ -204,15 +208,17 @@ export class ConflictResolver {
                         ...c,
                         weight: (capabilityScorer(c.sourceAgentRole) || 0.5) * c.confidence
                     })).sort((a, b) => b.weight - a.weight);
+                    const topWeighted = weighted[0];
+                    if (!topWeighted) continue;
 
                     resolutions.push({
                         topic: conflict.topic,
-                        resolvedClaim: weighted[0].claim,
+                        resolvedClaim: topWeighted.claim,
                         conflictType: conflict.conflictType,
                         strategy,
-                        confidence: weighted[0].confidence,
+                        confidence: topWeighted.confidence,
                         contributingSources: conflict.claims.map(c => c.sourceAgentRole),
-                        rationale: `Confidence-weighted resolution prioritized ${weighted[0].sourceAgentRole} (score: ${weighted[0].weight.toFixed(2)}).`
+                        rationale: `Confidence-weighted resolution prioritized ${topWeighted.sourceAgentRole} (score: ${topWeighted.weight.toFixed(2)}).`
                     });
                 } else {
                     // Majority consensus
@@ -221,6 +227,7 @@ export class ConflictResolver {
                     const winning = negCount >= posCount 
                         ? (conflict.claims.find(c => c.sentiment === 'negative') || conflict.claims[0])
                         : (conflict.claims.find(c => c.sentiment === 'positive') || conflict.claims[0]);
+                    if (!winning) continue;
 
                     resolutions.push({
                         topic: conflict.topic,

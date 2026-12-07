@@ -59,7 +59,7 @@ export class SpeculativeExecutionCoordinator {
         let currentlyActive = 0;
 
         for (let s = 0; s < stages.length; s++) {
-            const stageNodes = stages[s];
+            const stageNodes = stages[s] ?? [];
 
             // Execute nodes in the current stage with bounded concurrency
             const executingPromises: Promise<void>[] = [];

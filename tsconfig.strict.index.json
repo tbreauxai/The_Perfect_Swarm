@@ -8,7 +8,8 @@
     "src/components/optimization/**/*.tsx",
     "src/swarm/profiler/**/*.ts",
     "src/swarm/tieredCache/**/*.ts",
-    "src/swarm/compression/**/*.ts"
+    "src/swarm/compression/**/*.ts",
+    "src/swarm/speculative/**/*.ts"
   ],
   "exclude": [
     "**/*.test.ts",
