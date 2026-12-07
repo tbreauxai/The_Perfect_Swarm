@@ -137,6 +137,13 @@ export function parseAndValidateAsOf(
         };
     }
     const offsetPart = match[8];
+    if (offsetPart === undefined) {
+        return {
+            ok: false,
+            reason: 'invalid_as_of_format',
+            message: 'asOf must be a valid RFC3339 timestamp with explicit UTC/offset'
+        };
+    }
     if (offsetPart !== 'Z') {
         const offHour = Number(offsetPart.slice(1, 3));
         const offMin = Number(offsetPart.slice(4, 6));

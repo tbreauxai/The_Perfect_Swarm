@@ -159,8 +159,8 @@ function fromString(s: string): any {
     .replace(/<think>[\s\S]*$/gi, "")
     .trim();
   const tries: string[] = [t];
-  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fence) tries.push(fence[1]);
+  const fenceBody = t.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1];
+  if (fenceBody !== undefined) tries.push(fenceBody);
   const a = t.indexOf("{"),
     b = t.lastIndexOf("}");
   if (a >= 0 && b > a) tries.push(t.slice(a, b + 1));

@@ -224,15 +224,16 @@ export function buildBrierTrendSeries(
   if (obs.length >= 3) {
     const points: BrierTrendPoint[] = [];
     const windowSlice = obs.slice(-24);
-    for (let i = 0; i < windowSlice.length; i++) {
+    for (const [i, windowRow] of windowSlice.entries()) {
       const prefix = obs.slice(0, obs.length - windowSlice.length + i + 1);
       const fit = fitCalibration(prefix);
       let rawSum = 0;
       let calSum = 0;
       for (const row of prefix) {
         const rawP = clampProbability(row.predictedProbability);
-        const bias = row.sportKey && (fit.sportSamples[row.sportKey] || 0) >= SPORT_MIN_SAMPLES && fit.sportBias[row.sportKey] != null
-          ? fit.sportBias[row.sportKey]
+        const sportBias = row.sportKey ? fit.sportBias[row.sportKey] : undefined;
+        const bias = row.sportKey && (fit.sportSamples[row.sportKey] || 0) >= SPORT_MIN_SAMPLES && sportBias != null
+          ? sportBias
           : fit.globalBias;
         const calP = clampProbability(sigmoid(logit(rawP) + bias));
         rawSum += (rawP - row.outcome) ** 2;
@@ -241,15 +242,14 @@ export function buildBrierTrendSeries(
       const n = prefix.length;
       const rawBrier = Number((rawSum / n).toFixed(4));
       const swarmBrier = Number((calSum / n).toFixed(4));
-      const row = windowSlice[i];
-      const parsedDate = Date.parse(row.gradedAt);
+      const parsedDate = Date.parse(windowRow.gradedAt);
       const dateStr = Number.isFinite(parsedDate)
         ? new Date(parsedDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
         : `Run #${n}`;
 
       points.push({
         label: `${dateStr} (#${n})`,
-        timestamp: row.gradedAt || new Date().toISOString(),
+        timestamp: windowRow.gradedAt || new Date().toISOString(),
         swarmBrier,
         rawBaselineBrier: rawBrier,
         historicalBaselineBrier: 0.25,
