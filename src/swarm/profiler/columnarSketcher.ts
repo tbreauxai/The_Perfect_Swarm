@@ -83,14 +83,16 @@ function round4(n: number): number {
 
 function quantileSorted(sorted: number[], q: number): number {
     if (sorted.length === 0) return 0;
-    if (sorted.length === 1) return sorted[0];
+    if (sorted.length === 1) return sorted[0] ?? 0;
     const pos = (sorted.length - 1) * q;
     const base = Math.floor(pos);
     const rest = pos - base;
-    if (sorted[base + 1] !== undefined) {
-        return sorted[base] + rest * (sorted[base + 1] - sorted[base]);
+    const lower = sorted[base] ?? 0;
+    const upper = sorted[base + 1];
+    if (upper !== undefined) {
+        return lower + rest * (upper - lower);
     }
-    return sorted[base];
+    return lower;
 }
 
 function isTemporalString(val: string): boolean {
@@ -155,21 +157,23 @@ function parseTabularInput(rawInput: string): {
     }
 
     // 2. Pipe-delimited table
-    const firstPipeCount = (lines[0].match(/\|/g) || []).length;
+    const firstLine = lines[0] ?? '';
+    const firstPipeCount = (firstLine.match(/\|/g) || []).length;
     if (firstPipeCount >= 2 && lines.length >= 2) {
         const splitPipe = (line: string) =>
             line.replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
-        const firstCells = splitPipe(lines[0]);
-        const hasHeader = firstCells.some(c => /[a-zA-Z]/.test(c)) && !/^R\d+$/.test(firstCells[0]);
+        const firstCells = splitPipe(firstLine);
+        const hasHeader = firstCells.some(c => /[a-zA-Z]/.test(c)) && !/^R\d+$/.test(firstCells[0] ?? '');
         const headers = hasHeader ? firstCells : firstCells.map((_, i) => `col_${i + 1}`);
         const startIdx = hasHeader ? 1 : 0;
         const rows: Array<{ rowId: string; cells: string[]; rawLine: string }> = [];
 
         for (let i = startIdx; i < lines.length; i++) {
-            const line = lines[i];
+            const line = lines[i] ?? '';
             if (/^[\s|\-:]+$/.test(line)) continue; // markdown separator row
             const cells = splitPipe(line);
-            const rowId = /^R\d+$/.test(cells[0]) ? cells[0] : `R${rows.length + 1}`;
+            const firstCell = cells[0] ?? '';
+            const rowId = /^R\d+$/.test(firstCell) ? firstCell : `R${rows.length + 1}`;
             rows.push({
                 rowId,
                 cells,
@@ -180,7 +184,7 @@ function parseTabularInput(rawInput: string): {
     }
 
     // 3. CSV table
-    const firstCommaCount = (lines[0].match(/,/g) || []).length;
+    const firstCommaCount = (firstLine.match(/,/g) || []).length;
     if (firstCommaCount >= 1 && lines.length >= 2) {
         const splitCsv = (line: string): string[] => {
             const out: string[] = [];
@@ -201,13 +205,14 @@ function parseTabularInput(rawInput: string): {
             return out;
         };
 
-        const firstCells = splitCsv(lines[0]);
-        const secondCells = splitCsv(lines[1]);
+        const firstCells = splitCsv(firstLine);
+        const secondCells = splitCsv(lines[1] ?? '');
         if (firstCells.length >= 2 && Math.abs(firstCells.length - secondCells.length) <= 1) {
             const headers = firstCells.map((h, i) => h || `col_${i + 1}`);
             const rows = lines.slice(1).map((line, idx) => {
                 const cells = splitCsv(line);
-                const rowId = /^R\d+$/.test(cells[0]) ? cells[0] : `R${idx + 1}`;
+                const firstCell = cells[0] ?? '';
+                const rowId = /^R\d+$/.test(firstCell) ? firstCell : `R${idx + 1}`;
                 return {
                     rowId,
                     cells,
@@ -256,7 +261,7 @@ export function sketchDataset(
         let nonEmptyCount = 0;
 
         for (let r = 0; r < totalRows; r++) {
-            const rawVal = (rows[r].cells[c] ?? '').trim();
+            const rawVal = (rows[r]?.cells[c] ?? '').trim();
             if (!rawVal || rawVal === 'null' || rawVal === 'NA' || rawVal === 'N/A' || rawVal === 'undefined') {
                 missingCount++;
                 continue;
@@ -281,7 +286,7 @@ export function sketchDataset(
             const sorted = [...numVals].sort((a, b) => a - b);
             const n = numVals.length;
             let sum = 0;
-            for (let i = 0; i < n; i++) sum += numVals[i];
+            for (const v of numVals) sum += v;
             const mean = sum / n;
 
             let m2 = 0;
@@ -291,7 +296,7 @@ export function sketchDataset(
             let sumXX = 0;
 
             for (let i = 0; i < n; i++) {
-                const diff = numVals[i] - mean;
+                const diff = (numVals[i] ?? 0) - mean;
                 m2 += diff * diff;
                 m3 += diff * diff * diff;
                 const dx = i - meanX;
@@ -314,11 +319,11 @@ export function sketchDataset(
                 missingCount,
                 mean: round4(mean),
                 stdDev: round4(stdDev),
-                min: round4(sorted[0]),
+                min: round4(sorted[0] ?? 0),
                 p25: round4(p25),
                 median: round4(median),
                 p75: round4(p75),
-                max: round4(sorted[sorted.length - 1]),
+                max: round4(sorted[sorted.length - 1] ?? 0),
                 iqr: round4(p75 - p25),
                 skewness: round4(skewness),
                 trendSlope: round4(trendSlope)
@@ -350,10 +355,12 @@ export function sketchDataset(
         for (let j = i + 1; j < numericColIndices.length; j++) {
             const colAIdx = numericColIndices[i];
             const colBIdx = numericColIndices[j];
-            const mapA = numericColumnValues.get(colAIdx)!;
-            const mapB = numericColumnValues.get(colBIdx)!;
+            if (colAIdx === undefined || colBIdx === undefined) continue;
+            const mapA = numericColumnValues.get(colAIdx);
+            const mapB = numericColumnValues.get(colBIdx);
             const colA = columns[colAIdx];
             const colB = columns[colBIdx];
+            if (!mapA || !mapB || !colA || !colB) continue;
             if (!colA.stdDev || !colB.stdDev || colA.stdDev < 1e-9 || colB.stdDev < 1e-9) continue;
 
             let cov = 0;
@@ -385,10 +392,13 @@ export function sketchDataset(
     const anomalyCandidates: AnomalyRowExtract[] = [];
     if (numericColIndices.length > 0) {
         for (let r = 0; r < totalRows; r++) {
+            const row = rows[r];
+            if (!row) continue;
             let maxZ = 0;
             const triggers: string[] = [];
             for (const cIdx of numericColIndices) {
                 const col = columns[cIdx];
+                if (!col) continue;
                 const val = numericColumnValues.get(cIdx)?.get(r);
                 if (val === undefined || !col.stdDev || col.stdDev < 1e-9) continue;
                 const z = Math.abs((val - (col.mean || 0)) / col.stdDev);
@@ -399,24 +409,26 @@ export function sketchDataset(
             }
             if (triggers.length > 0) {
                 anomalyCandidates.push({
-                    rowId: rows[r].rowId,
+                    rowId: row.rowId,
                     rowIndex: r + 1,
                     maxAbsZScore: round4(maxZ),
                     triggerColumns: triggers.slice(0, 4),
-                    rawText: rows[r].rawLine.slice(0, 260)
+                    rawText: row.rawLine.slice(0, 260)
                 });
             }
         }
     } else if (format === 'Logs') {
         const errorPattern = /error|exception|fatal|critical|timeout|fail|anomaly|spike|warn|429|503/i;
         for (let r = 0; r < totalRows; r++) {
-            if (errorPattern.test(rows[r].rawLine)) {
+            const row = rows[r];
+            if (!row) continue;
+            if (errorPattern.test(row.rawLine)) {
                 anomalyCandidates.push({
-                    rowId: rows[r].rowId,
+                    rowId: row.rowId,
                     rowIndex: r + 1,
                     maxAbsZScore: 3.0,
                     triggerColumns: ['log_severity_match'],
-                    rawText: rows[r].rawLine.slice(0, 260)
+                    rawText: row.rawLine.slice(0, 260)
                 });
             }
         }
@@ -430,29 +442,35 @@ export function sketchDataset(
     if (totalRows > 0) {
         const headCount = Math.min(2, totalRows);
         for (let i = 0; i < headCount; i++) {
+            const row = rows[i];
+            if (!row) continue;
             stratifiedSample.push({
-                rowId: rows[i].rowId,
+                rowId: row.rowId,
                 position: 'head',
-                rawText: rows[i].rawLine.slice(0, 220)
+                rawText: row.rawLine.slice(0, 220)
             });
         }
         if (totalRows >= 6) {
             const mid = Math.floor(totalRows / 2);
             for (let i = mid; i < Math.min(mid + Math.max(1, maxSampleRows - 4), totalRows - 2); i++) {
+                const row = rows[i];
+                if (!row) continue;
                 stratifiedSample.push({
-                    rowId: rows[i].rowId,
+                    rowId: row.rowId,
                     position: 'median',
-                    rawText: rows[i].rawLine.slice(0, 220)
+                    rawText: row.rawLine.slice(0, 220)
                 });
             }
         }
         if (totalRows > 2) {
             const tailStart = Math.max(headCount, totalRows - 2);
             for (let i = tailStart; i < totalRows; i++) {
+                const row = rows[i];
+                if (!row) continue;
                 stratifiedSample.push({
-                    rowId: rows[i].rowId,
+                    rowId: row.rowId,
                     position: 'tail',
-                    rawText: rows[i].rawLine.slice(0, 220)
+                    rawText: row.rawLine.slice(0, 220)
                 });
             }
         }
@@ -587,8 +605,8 @@ export function planAdaptiveProviderShards(params: {
     if (sketchEffective && activeSketch && chunks.length > 2) {
         // Combine global statistical sketch + top anomalies as primary high-signal shard,
         // plus representative head and tail data partitions so wave count stays rate-limit safe.
-        const firstPartition = chunks[0];
-        const lastPartition = chunks[chunks.length - 1];
+        const firstPartition = chunks[0] ?? '';
+        const lastPartition = chunks[chunks.length - 1] ?? '';
         effectiveShards = [
             `${activeSketch.digestText}\n\n--- Primary Partition Sample ---\n${firstPartition.slice(0, 6000)}`,
             ...(chunks.length > 1 ? [`${activeSketch.digestText}\n\n--- Closing Partition Sample ---\n${lastPartition.slice(0, 6000)}`] : [])

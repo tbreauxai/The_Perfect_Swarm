@@ -419,6 +419,7 @@ export class ProviderLimiter {
     if (!this.isManaged(provider)) return false;
     const s = this.state(provider);
     const cfg = this.limits[provider];
+    if (!cfg) return false;
     if (s.active >= cfg.concurrency) return true;
     if (estTokens > 0 && this.budgetWaitMs(provider, estTokens, model) > 0) return true;
     return false;
@@ -682,7 +683,8 @@ export class ProviderLimiter {
     estTokens: number = 0,
   ): Promise<void> {
     const s = this.state(provider);
-    const cfg = this.limits[provider];
+    // Unmanaged providers carry no configured limits: no concurrency cap, no spacing.
+    const cfg = this.limits[provider] ?? { concurrency: Number.POSITIVE_INFINITY, minSpacingMs: 0 };
     while (s.active >= cfg.concurrency) {
       // S3.2: Check estimated wait UPFRONT before sleeping for maxWaitMs (avoid 5s slot_wait_timeout stall)
       const now = this.now();
