@@ -355,14 +355,13 @@ Synthesizing structured findings.
         }
     });
 
-    const specialistAgents = [
-        new Agent('Security Specialist', 'mock-sec', 'sim-spec-sec', 'k-sec'),
-        new Agent('Performance Engineer', 'mock-perf', 'sim-spec-perf', 'k-perf'),
-        new Agent('Database Analyst', 'mock-data', 'sim-spec-data', 'k-data')
-    ];
-    specialistAgents[0].id = 'sec-node';
-    specialistAgents[1].id = 'perf-node';
-    specialistAgents[2].id = 'data-node';
+    const securityAgent = new Agent('Security Specialist', 'mock-sec', 'sim-spec-sec', 'k-sec');
+    const performanceAgent = new Agent('Performance Engineer', 'mock-perf', 'sim-spec-perf', 'k-perf');
+    const databaseAgent = new Agent('Database Analyst', 'mock-data', 'sim-spec-data', 'k-data');
+    securityAgent.id = 'sec-node';
+    performanceAgent.id = 'perf-node';
+    databaseAgent.id = 'data-node';
+    const specialistAgents = [securityAgent, performanceAgent, databaseAgent];
 
     const simNodeCap = new NodeCapacityManager();
     simNodeCap.setMaxConcurrency('sec-node', 1);
@@ -414,6 +413,9 @@ Synthesizing structured findings.
     const overflowSecurityChunk = ['Authentication credential rotation breach vector under emergency conditions'];
     const spilloverPlan = simRouter.planDistribution('Security breach emergency response', overflowSecurityChunk, specialistAgents);
     const spilloverAsn = spilloverPlan.assignments[0];
+    if (!spilloverAsn) {
+        throw new Error('Specialist router produced no assignment for the saturated security chunk');
+    }
 
     console.log(`Saturation Spillover: Saturated Security Specialist redirected to '${spilloverAsn.agentRole}' (isSpillover=${spilloverAsn.isSpillover}, reason='${spilloverAsn.reason}')`);
     if (!spilloverAsn.isSpillover) {

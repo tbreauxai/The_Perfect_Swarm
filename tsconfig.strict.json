@@ -5,7 +5,12 @@
   },
   "include": [
     "src/**/*.ts",
-    "src/**/*.tsx"
+    "src/**/*.tsx",
+    "server.ts",
+    "swarm.ts",
+    "list_models.ts",
+    "test-*.ts",
+    "test_*.ts"
   ],
   "exclude": [
     "**/*.test.ts",

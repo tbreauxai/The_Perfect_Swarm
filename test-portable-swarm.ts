@@ -159,8 +159,8 @@ async function runPortableValidation() {
     const norm = Math.sqrt(vec1.reduce((sum, v) => sum + v * v, 0));
     if (Math.abs(norm - 1.0) > 0.001) throw new Error(`Expected L2 normalized vector (1.0), got ${norm}`);
 
-    const cosIdentical = vec1.reduce((sum, v, i) => sum + v * vec2[i], 0);
-    const cosDivergent = vec1.reduce((sum, v, i) => sum + v * vec3[i], 0);
+    const cosIdentical = vec1.reduce((sum, v, i) => sum + v * (vec2[i] ?? 0), 0);
+    const cosDivergent = vec1.reduce((sum, v, i) => sum + v * (vec3[i] ?? 0), 0);
     console.log(`Deterministic cosine identical: ${cosIdentical.toFixed(4)}, divergent: ${cosDivergent.toFixed(4)}`);
     if (Math.abs(cosIdentical - 1.0) > 0.0001) throw new Error('Identical texts must produce cosine similarity 1.0');
     if (cosDivergent >= cosIdentical) throw new Error('Divergent texts must produce lower cosine similarity');
@@ -914,13 +914,13 @@ async function runPortableValidation() {
     const mockModelOutput = 'Thinking...\n```tool_call\n{\n  "tool": "calculator",\n  "parameters": { "expression": "100 * 1.08" }\n}\n```\nSynthesizing output...';
     const parsedCalls = globalToolRegistry.parseToolCalls(mockModelOutput);
     console.log('Parsed tool calls from model output:', parsedCalls);
-    if (parsedCalls.length !== 1 || parsedCalls[0].tool !== 'calculator') {
+    if (parsedCalls.length !== 1 || parsedCalls[0]?.tool !== 'calculator') {
         throw new Error('parseToolCalls failed to extract tool_call block');
     }
 
     const toolCallResults = await globalToolRegistry.executeAllToolCalls(parsedCalls);
     console.log('Executed tool calls result:', toolCallResults);
-    if (toolCallResults.length !== 1 || toolCallResults[0].result?.result !== 108) {
+    if (toolCallResults.length !== 1 || toolCallResults[0]?.result?.result !== 108) {
         throw new Error('executeAllToolCalls returned invalid tool execution result');
     }
 
@@ -1009,7 +1009,7 @@ async function runPortableValidation() {
     if (snapshot.pointCount !== 2 || snapshot.memories.some(m => m.metadata.qualityRating < 0.8)) {
         throw new Error('Step 23b: exportMemories failed to filter out low-quality memories');
     }
-    if (!snapshot.memories[0].denseVector || !snapshot.memories[0].sparseVector) {
+    if (!snapshot.memories[0]?.denseVector || !snapshot.memories[0]?.sparseVector) {
         throw new Error('Step 23b: exportMemories omitted vector representations');
     }
 
@@ -1367,7 +1367,11 @@ Anomalies:
         metric: 'all'
     });
     console.log('stringSimilarityTool result:', simResult);
-    if (simResult.jaccardSimilarity < 0.4 || simResult.levenshteinSimilarity < 0.5) {
+    const { jaccardSimilarity, levenshteinSimilarity } = simResult;
+    if (jaccardSimilarity === undefined || levenshteinSimilarity === undefined) {
+        throw new Error('Step 26b: stringSimilarityTool omitted similarity metrics');
+    }
+    if (jaccardSimilarity < 0.4 || levenshteinSimilarity < 0.5) {
         throw new Error('Step 26b: stringSimilarityTool computed unexpected low similarity scores');
     }
 

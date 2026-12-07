@@ -75,7 +75,7 @@ async function runLargeDataStressSimulation() {
 
     // Verify CSV Header Propagation across chunks 2+
     for (let c = 1; c < chunks.length; c++) {
-        const firstChunkLine = chunks[c].split('\n')[0].trim();
+        const firstChunkLine = (chunks[c]?.split('\n')[0] ?? '').trim();
         if (firstChunkLine !== csvHeader) {
             throw new Error(`FAIL: Chunk #${c + 1} missing propagated CSV header! First line: "${firstChunkLine}"`);
         }
@@ -114,8 +114,8 @@ async function runLargeDataStressSimulation() {
             let chunkIdx = 0;
             let totalChunks = 0;
             if (match) {
-                chunkIdx = parseInt(match[1], 10);
-                totalChunks = parseInt(match[2], 10);
+                chunkIdx = parseInt(match[1] ?? '0', 10);
+                totalChunks = parseInt(match[2] ?? '0', 10);
                 seenChunkIndices.add(chunkIdx);
 
                 // Verify CSV header is present in prompt for chunkIdx > 1
