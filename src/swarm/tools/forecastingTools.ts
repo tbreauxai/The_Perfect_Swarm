@@ -11,6 +11,18 @@ function round4(n: number): number {
 }
 
 /**
+ * Reads a numeric observation by index. Every series is length-checked before use, so this only
+ * fails if a future edit lets an index through that the guards do not cover.
+ */
+function observationAt(series: readonly number[], index: number): number {
+    const value = series[index];
+    if (value === undefined) {
+        throw new Error(`Series index ${index} is out of range (length ${series.length}).`);
+    }
+    return value;
+}
+
+/**
  * 1. Holt-Winters Double Exponential Smoothing Forecast Tool
  */
 export const holtWintersForecastTool: SwarmTool<
@@ -62,12 +74,13 @@ export const holtWintersForecastTool: SwarmTool<
         const a = Math.max(0.05, Math.min(0.95, Number(alpha) || 0.45));
         const b = Math.max(0.05, Math.min(0.95, Number(beta) || 0.25));
 
-        let level = clean[0];
-        let trend = clean[1] - clean[0];
+        const firstObservation = observationAt(clean, 0);
+        let level = firstObservation;
+        let trend = observationAt(clean, 1) - firstObservation;
         let sse = 0;
 
         for (let t = 1; t < clean.length; t++) {
-            const y = clean[t];
+            const y = observationAt(clean, t);
             const prevLevel = level;
             const oneStepPred = prevLevel + trend;
             const err = y - oneStepPred;
@@ -154,7 +167,7 @@ export const autocorrelationRegimeTool: SwarmTool<
         const mean = clean.reduce((s, v) => s + v, 0) / n;
         let denom = 0;
         for (let i = 0; i < n; i++) {
-            const d = clean[i] - mean;
+            const d = observationAt(clean, i) - mean;
             denom += d * d;
         }
         const stdDev = Math.sqrt(denom / n);
@@ -169,7 +182,7 @@ export const autocorrelationRegimeTool: SwarmTool<
             }
             let num = 0;
             for (let t = lag; t < n; t++) {
-                num += (clean[t] - mean) * (clean[t - lag] - mean);
+                num += (observationAt(clean, t) - mean) * (observationAt(clean, t - lag) - mean);
             }
             lagCorrelations.push({ lag, r: round4(num / denom) });
         }
@@ -182,7 +195,7 @@ export const autocorrelationRegimeTool: SwarmTool<
         let breakIdx: number | null = null;
 
         for (let i = 0; i < n; i++) {
-            cumDev += clean[i] - mean;
+            cumDev += observationAt(clean, i) - mean;
             if (cumDev > maxCum) maxCum = cumDev;
             if (cumDev < minCum) minCum = cumDev;
             if (Math.abs(cumDev) > maxAbsCum) {
@@ -377,7 +390,7 @@ export const monteCarloBootstrapTool: SwarmTool<
             let sum = 0;
             for (let i = 0; i < n; i++) {
                 const idx = Math.floor(nextRand() * n);
-                sum += clean[idx];
+                sum += observationAt(clean, idx);
             }
             sampleMeans[b] = sum / n;
         }
@@ -386,17 +399,17 @@ export const monteCarloBootstrapTool: SwarmTool<
         const bootstrapMean = sampleMeans.reduce((s, v) => s + v, 0) / iters;
         let sqDiff = 0;
         for (let b = 0; b < iters; b++) {
-            const d = sampleMeans[b] - bootstrapMean;
+            const d = observationAt(sampleMeans, b) - bootstrapMean;
             sqDiff += d * d;
         }
         const standardError = Math.sqrt(sqDiff / Math.max(1, iters - 1));
-        const ci95Lower = sampleMeans[Math.floor(iters * 0.025)];
-        const ci95Upper = sampleMeans[Math.min(iters - 1, Math.floor(iters * 0.975))];
+        const ci95Lower = observationAt(sampleMeans, Math.floor(iters * 0.025));
+        const ci95Upper = observationAt(sampleMeans, Math.min(iters - 1, Math.floor(iters * 0.975)));
 
         // Empirical 5th percentile Value-at-Risk & Expected Shortfall (CVaR)
         const sortedObs = [...clean].sort((a, b) => a - b);
         const varIdx = Math.max(0, Math.floor(n * 0.05));
-        const vaR95 = sortedObs[varIdx];
+        const vaR95 = observationAt(sortedObs, varIdx);
         const tailSlice = sortedObs.slice(0, varIdx + 1);
         const cVaR95 = tailSlice.reduce((s, v) => s + v, 0) / tailSlice.length;
 

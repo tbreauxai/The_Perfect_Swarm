@@ -17,7 +17,11 @@
     "src/swarm/tools/duelodds/**/*.ts",
     "src/swarm/tools/compilerProseSync.ts",
     "src/swarm/tools/criticAudit.ts",
-    "src/swarm/tools/pullBeforePass.ts"
+    "src/swarm/tools/pullBeforePass.ts",
+    "src/swarm/tools/forecastingTools.ts",
+    "src/swarm/tools/statsTools.ts",
+    "src/swarm/tools/stringTools.ts",
+    "src/swarm/tools/mathTools.ts"
   ],
   "exclude": [
     "**/*.test.ts",
