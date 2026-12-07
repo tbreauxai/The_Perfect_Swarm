@@ -2,8 +2,10 @@ import { isSimulatedProviderEnabled, ProviderRegistry } from '../providers/regis
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import { getDefaultLearningStore, QdrantLearningStore } from '../learning-persistence.ts';
 
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
 export const DEFAULT_PROVIDER_MODELS: Record<string, string> = {
-    gemini: 'gemini-3.5-flash-lite',
+    gemini: DEFAULT_GEMINI_MODEL,
     groq: 'openai/gpt-oss-120b',
     openrouter: 'nvidia/nemotron-3.5-lightning:free',
     mistral: 'mistral-small-latest',
@@ -43,7 +45,7 @@ const geminiMetadataCache = new Map<string, { models: any[]; at: number }>();
  */
 export function remapDeprecatedGeminiModel(modelId?: string): string {
     const trimmed = String(modelId || '').replace(/^models\//i, '').trim();
-    if (!trimmed) return DEFAULT_PROVIDER_MODELS.gemini;
+    if (!trimmed) return DEFAULT_GEMINI_MODEL;
     if (/^gemini-2\.[05](?:[-.]|$)/i.test(trimmed) || /^gemini-3\.5-flash$/i.test(trimmed)) {
         return 'gemini-3.5-flash-lite';
     }
@@ -604,7 +606,12 @@ async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<v
     let index = 0;
     const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
         while (index < items.length) {
-            const current = items[index++];
+            // The loop condition already proves the index is in range, so the
+            // undefined check below is unreachable; it only satisfies the
+            // compiler's array-read typing.
+            const current = items[index];
+            index++;
+            if (current === undefined) continue;
             await fn(current);
         }
     });

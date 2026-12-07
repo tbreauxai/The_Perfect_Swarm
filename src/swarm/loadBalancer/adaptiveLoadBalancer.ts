@@ -216,7 +216,8 @@ export class AdaptiveLoadBalancer {
             throw new Error('No candidate providers available for load balancing');
         }
         if (candidates.length === 1) {
-            return candidates[0];
+            const [onlyCandidate] = candidates;
+            if (onlyCandidate !== undefined) return onlyCandidate;
         }
 
         const scored = candidates.map(c => ({
@@ -225,7 +226,11 @@ export class AdaptiveLoadBalancer {
         }));
 
         scored.sort((a, b) => b.score - a.score);
-        return scored[0].candidate;
+        const best = scored[0];
+        if (best === undefined) {
+            throw new Error('No candidate providers available for load balancing');
+        }
+        return best.candidate;
     }
 
     /**
