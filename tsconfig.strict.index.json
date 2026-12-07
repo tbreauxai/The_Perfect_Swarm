@@ -41,7 +41,8 @@
     "src/swarm/vectorIndex/hnswIndex.ts",
     "src/swarm/loadBalancer/specialistAffinityRouter.ts",
     "src/swarm/agent.ts",
-    "src/swarm/engine/seatToolLoop.ts"
+    "src/swarm/engine/seatToolLoop.ts",
+    "src/swarm/tools/criticEvidence.ts"
   ],
   "exclude": [
     "**/*.test.ts",
