@@ -213,7 +213,7 @@ export function repairJson(raw: string, sink?: string[]): string {
         // Handle Python / JS constants outside strings
         const literalMatch = text.substring(i).match(/^(True|False|None|undefined)\b/);
         if (literalMatch) {
-            const lit = literalMatch[1];
+            const lit = literalMatch[1] ?? '';
             if (lit === 'True') out += 'true';
             else if (lit === 'False') out += 'false';
             else if (lit === 'None' || lit === 'undefined') out += 'null';
@@ -268,13 +268,13 @@ export function extractFuzzyFields(text: string): Record<string, any> | null {
     // Match Summary
     const summaryMatch = text.match(/(?:summary|executive\s*summary)[:\s-]+([^\n]+)/i);
     if (summaryMatch) {
-        result.summary = summaryMatch[1].trim();
+        result.summary = (summaryMatch[1] ?? '').trim();
     }
 
     // Match Insights / Findings (bulleted lines)
     const insightsMatch = text.match(/(?:insights|findings|key\s*points)[:\s-]+([\s\S]*?)(?=(?:anomalies|recommendations|summary|$))/i);
     if (insightsMatch) {
-        const lines = insightsMatch[1]
+        const lines = (insightsMatch[1] ?? '')
             .split('\n')
             .map(l => l.replace(/^[-*•\d.]+\s*/, '').trim())
             .filter(l => l.length > 0);
@@ -286,7 +286,7 @@ export function extractFuzzyFields(text: string): Record<string, any> | null {
     // Match Anomalies / Warnings
     const anomaliesMatch = text.match(/(?:anomalies|issues|errors|warnings)[:\s-]+([\s\S]*?)(?=(?:recommendations|summary|$))/i);
     if (anomaliesMatch) {
-        const lines = anomaliesMatch[1]
+        const lines = (anomaliesMatch[1] ?? '')
             .split('\n')
             .map(l => l.replace(/^[-*•\d.]+\s*/, '').trim())
             .filter(l => l.length > 0 && !/^none$/i.test(l));

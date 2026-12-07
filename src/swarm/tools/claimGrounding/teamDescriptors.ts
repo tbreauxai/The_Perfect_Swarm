@@ -8,7 +8,7 @@ import type { GameHeader } from '../../context/gameHeaders.ts';
 import { ESPN_TEAMS, isExplicitNonProSportHint, matchTeamByLabel, normalizeSportHint } from '../injuryAttribution.ts';
 import type { AuthoritativeInjury, EspnTeamEntry } from '../injuryAttribution.ts';
 
-import { escapeRegex, normalizeText } from './groundingRules.ts';
+import { escapeRegex, normalizeText, rxGroup } from './groundingRules.ts';
 import type { TeamDescriptor } from './groundingRules.ts';
 
 const POSITIVE_HEALTH_CLAIM_REGEX =
@@ -62,11 +62,11 @@ function descriptorFromLabel(rawLabel: string, sportHint?: string, eventIds: str
   return {
     key: `raw:${lower}`,
     label: clean,
-    abbr: abbrMatch ? abbrMatch[1] : undefined,
+    abbr: abbrMatch ? rxGroup(abbrMatch, 1) : undefined,
     ...(sportHint ? { sport: sportHint.toLowerCase() } : {}),
     nameAliases,
-    abbrAliases: abbrMatch ? [abbrMatch[1]] : [],
-    allAliases: Array.from(new Set([...nameAliases, ...(abbrMatch ? [abbrMatch[1].toLowerCase()] : [])])),
+    abbrAliases: abbrMatch ? [rxGroup(abbrMatch, 1)] : [],
+    allAliases: Array.from(new Set([...nameAliases, ...(abbrMatch ? [rxGroup(abbrMatch, 1).toLowerCase()] : [])])),
     eventIds
   };
 }
@@ -180,12 +180,12 @@ export function collectSuccessfulInjuryCoverage(successfulEvidence: string | und
       line.match(/^EVENT\s+([a-z0-9-]+)/i) ||
       line.match(/^([a-z]{2,5}-\d+):/i);
     if (evMatch) {
-      currentEventId = evMatch[1].trim();
+      currentEventId = rxGroup(evMatch, 1).trim();
     }
 
     const bracketInjuryMatch = line.match(/\[INJURY(?:\s*&\s*ROSTER\s*DELTA)?:\s*([a-z0-9-]+)[^\]]*\]/i);
     if (bracketInjuryMatch) {
-      coveredEventIds.add(bracketInjuryMatch[1].trim());
+      coveredEventIds.add(rxGroup(bracketInjuryMatch, 1).trim());
       for (const hit of findTeamMentionsInText(line, candidates)) {
         coveredTeamKeys.add(hit.team.key);
       }
@@ -280,7 +280,7 @@ export function findHealthViolationInClause(
         for (const hit of mentions) uniq.set(hit.team.key, hit.team);
         if (uniq.size === 0 && headers.length === 1) {
           for (const td of candidates) {
-            if (td.eventIds.includes(headers[0].eventId)) uniq.set(td.key, td);
+            if (td.eventIds.includes(headers[0]?.eventId ?? '')) uniq.set(td.key, td);
           }
         }
         targetTeams = Array.from(uniq.values());
@@ -304,8 +304,9 @@ export function findHealthViolationInClause(
         if (best) targetTeams = [best.team];
       } else if (selectedSideHint) {
         const sideMentions = findTeamMentionsInText(selectedSideHint, candidates);
-        if (sideMentions.length > 0) {
-          targetTeams = [sideMentions[0].team];
+        const [onlySideMention] = sideMentions;
+        if (onlySideMention) {
+          targetTeams = [onlySideMention.team];
         }
       }
 

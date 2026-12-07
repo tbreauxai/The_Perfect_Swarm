@@ -4,7 +4,7 @@
  * Split out of tools/claimGrounding.ts; behaviour is unchanged.
  */
 
-import { escapeRegex, normalizeText } from './groundingRules.ts';
+import { escapeRegex, normalizeText, rxGroup } from './groundingRules.ts';
 
 /**
  * Keeps only successful tool output lines, stripping error/timeout/not-fetched lines.
@@ -55,8 +55,8 @@ function numericExactVariants(valueStr: string): string[] {
   } else {
     const trailingZero = trimmed.match(/^(\d+)\.0+$/);
     if (trailingZero) {
-      variants.add(trailingZero[1]);
-      variants.add(`${trailingZero[1]}.0`);
+      variants.add(rxGroup(trailingZero, 1));
+      variants.add(`${rxGroup(trailingZero, 1)}.0`);
     }
   }
   return Array.from(variants);
@@ -85,13 +85,13 @@ export function isNumericStatGrounded(valueStr: string, cleanEvidence: string): 
   const scorePairRegex = /\b(\d{1,3})\s*-\s*(\d{1,3})\b/g;
   let m: RegExpExecArray | null;
   while ((m = scorePairRegex.exec(cleanEvidence)) !== null) {
-    if (variantSet.has(m[1]) || variantSet.has(m[2])) return true;
+    if (variantSet.has(rxGroup(m, 1)) || variantSet.has(rxGroup(m, 2))) return true;
   }
 
   // Slash average pairs (e.g. PF/PA 119.8 / 113.0 or 2.2 / 3.9)
   const slashPairRegex = /\b(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\b/g;
   while ((m = slashPairRegex.exec(cleanEvidence)) !== null) {
-    if (variantSet.has(m[1]) || variantSet.has(m[2])) return true;
+    if (variantSet.has(rxGroup(m, 1)) || variantSet.has(rxGroup(m, 2))) return true;
   }
 
   return false;

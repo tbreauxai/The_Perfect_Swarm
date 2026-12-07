@@ -52,6 +52,14 @@ export interface TeamDescriptor {
   eventIds: string[];
 }
 
+/**
+ * Reads a regex capture group, treating a missing group as an empty string.
+ * Callers guard the match itself (`if (m)`), so the group is present at runtime.
+ */
+export function rxGroup(match: ArrayLike<string> | null | undefined, index: number): string {
+  return match?.[index] ?? '';
+}
+
 export function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }

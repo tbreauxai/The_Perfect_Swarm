@@ -12,7 +12,8 @@
     "src/swarm/speculative/**/*.ts",
     "src/swarm/tools/marketRowBinding.ts",
     "src/swarm/tools/injuryAttribution.ts",
-    "src/swarm/context/gameHeaders.ts"
+    "src/swarm/context/gameHeaders.ts",
+    "src/swarm/tools/claimGrounding/**/*.ts"
   ],
   "exclude": [
     "**/*.test.ts",

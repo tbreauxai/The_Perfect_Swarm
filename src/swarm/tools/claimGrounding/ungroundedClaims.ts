@@ -167,7 +167,7 @@ export function sanitizeUngroundedClaims<T extends Record<string, any>>(
     let out = raw.trim();
     if (!out) return '';
     if (/^[a-z]/.test(out)) {
-      out = out[0].toUpperCase() + out.slice(1);
+      out = out.charAt(0).toUpperCase() + out.slice(1);
     }
     if (!/[.!?]$/.test(out)) {
       out = `${out}.`;

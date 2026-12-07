@@ -7,6 +7,7 @@
 import type { GameHeader } from '../../context/gameHeaders.ts';
 
 import type { TeamDescriptor } from './groundingRules.ts';
+import { rxGroup } from './groundingRules.ts';
 import { findTeamMentionsInText } from './teamDescriptors.ts';
 
 export interface ParsedSteamEntry {
@@ -122,12 +123,13 @@ export function splitMultiLegSeatContext(
       const delimEnd = m.index + m[0].length;
       const prefix = sent.slice(lastSliceStart, delimStart);
       const prefixMentions = findTeamMentionsInText(prefix, candidates).sort((a, b) => a.start - b.start);
-      if (prefixMentions.length > 0) {
-        currentTeamKey = prefixMentions[0].team.key;
+      const [firstPrefixMention] = prefixMentions;
+      if (firstPrefixMention) {
+        currentTeamKey = firstPrefixMention.team.key;
       }
 
       const after = sent.slice(delimEnd);
-      const clauseHeadLen = Math.min(48, after.split(/[,;(\n|]/)[0].length);
+      const clauseHeadLen = Math.min(48, (after.split(/[,;(\n|]/)[0] ?? '').length);
       const headWindow = after.slice(0, clauseHeadLen);
       const startsWithRowId = /^(?:\*{0,2})R\d+\b/i.test(headWindow);
       const headTeam = teamMentions.find(
@@ -233,13 +235,13 @@ export function extractImpliedShiftPpFromParen(parenText: string): number | unde
   if (!parenText) return undefined;
   const m = parenText.match(/([+-]?\d+(?:\.\d+)?)\s*(?:pp\s*implied|%\s*imp(?:lied)?)\b/i);
   if (m) {
-    const val = Math.abs(parseFloat(m[1]));
+    const val = Math.abs(parseFloat(rxGroup(m, 1)));
     if (Number.isFinite(val)) return val;
   }
   const oddsMove = parenText.match(/([+-]\d{3,4})\s*(?:->|→|to)\s*([+-]\d{3,4})/i);
   if (oddsMove) {
-    const p1 = americanOddsToImpliedPct(parseFloat(oddsMove[1]));
-    const p2 = americanOddsToImpliedPct(parseFloat(oddsMove[2]));
+    const p1 = americanOddsToImpliedPct(parseFloat(rxGroup(oddsMove, 1)));
+    const p2 = americanOddsToImpliedPct(parseFloat(rxGroup(oddsMove, 2)));
     if (p1 !== undefined && p2 !== undefined) {
       return Math.round(Math.abs(p2 - p1) * 10) / 10;
     }
@@ -252,13 +254,13 @@ export function extractSpreadShiftPtsFromParen(parenText: string, marketText: st
   if (!combined.trim()) return undefined;
   const ptsExplicit = combined.match(/([+-]?\d+(?:\.\d+)?)\s*(?:pts?|points?)\b/i);
   if (ptsExplicit) {
-    const v = Math.abs(parseFloat(ptsExplicit[1]));
+    const v = Math.abs(parseFloat(rxGroup(ptsExplicit, 1)));
     if (Number.isFinite(v)) return v;
   }
   const lineMove = combined.match(/([+-]?\d+(?:\.\d+)?)\s*(?:->|→|to)\s*([+-]?\d+(?:\.\d+)?)/i);
   if (lineMove) {
-    const fromVal = parseFloat(lineMove[1]);
-    const toVal = parseFloat(lineMove[2]);
+    const fromVal = parseFloat(rxGroup(lineMove, 1));
+    const toVal = parseFloat(rxGroup(lineMove, 2));
     if (Number.isFinite(fromVal) && Number.isFinite(toVal) && Math.abs(fromVal) <= maxLineMag && Math.abs(toVal) <= maxLineMag) {
       return Math.round(Math.abs(toVal - fromVal) * 100) / 100;
     }
@@ -277,10 +279,10 @@ export function findFabricatedSteamShiftInClause(
   FABRICATED_STEAM_SHIFT_RX.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = FABRICATED_STEAM_SHIFT_RX.exec(clause)) !== null) {
-    const prefix = m[1] || '';
-    const numStr = m[2];
-    const unit = m[3];
-    const suffix = m[4] || '';
+    const prefix = rxGroup(m, 1) || '';
+    const numStr = rxGroup(m, 2);
+    const unit = rxGroup(m, 3);
+    const suffix = rxGroup(m, 4) || '';
     const hasExplicitSteamContext =
       Boolean(suffix) || /\bimplied\b/i.test(prefix) || /\bsteam\b/i.test(prefix);
     if (!hasExplicitSteamContext) continue;

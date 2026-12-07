@@ -8,7 +8,7 @@ import type { GameHeader } from '../../context/gameHeaders.ts';
 import { matchTeamByLabel } from '../injuryAttribution.ts';
 import type { AuthoritativeInjury } from '../injuryAttribution.ts';
 
-import { normalizeText } from './groundingRules.ts';
+import { normalizeText, rxGroup } from './groundingRules.ts';
 import type { TeamDescriptor } from './groundingRules.ts';
 import { cleanSteamTeamLabel, descriptorMatchesHeaderSide, extractImpliedShiftPpFromParen, extractLineEventId, extractSpreadShiftPtsFromParen } from './steamParsing.ts';
 import type { ParsedInjuryBalanceEntry, ParsedSteamEntry } from './steamParsing.ts';
@@ -22,7 +22,7 @@ export function parseSteamEntriesFromEvidence(
   const entries: ParsedSteamEntry[] = [];
   if (!successfulEvidence) return entries;
 
-  let currentEventId: string | undefined = headers.length === 1 ? headers[0].eventId : undefined;
+  let currentEventId: string | undefined = headers.length === 1 ? headers[0]?.eventId : undefined;
   for (const rawLine of successfulEvidence.split(/\r?\n/)) {
     const line = normalizeText(rawLine.trim());
     if (!line) continue;
@@ -38,9 +38,9 @@ export function parseSteamEntriesFromEvidence(
     const hdr = eventId ? headers.find(h => h.eventId === eventId) : undefined;
     const headerMarketMatch = line.match(/\[MARKET\s+MOVEMENT:[^|\]]+\|\s*(spread|total|moneyline|ml|h2h)\b/i);
     const headerMarketKind: 'moneyline' | 'spread' | 'total' | undefined = headerMarketMatch
-      ? (/^(?:ml|moneyline|h2h)$/i.test(headerMarketMatch[1])
+      ? (/^(?:ml|moneyline|h2h)$/i.test(rxGroup(headerMarketMatch, 1))
           ? 'moneyline'
-          : (headerMarketMatch[1].toLowerCase() as 'spread' | 'total'))
+          : (rxGroup(headerMarketMatch, 1).toLowerCase() as 'spread' | 'total'))
       : undefined;
 
     for (const seg of line.split(/;\s+/)) {
@@ -50,12 +50,12 @@ export function parseSteamEntriesFromEvidence(
       let m: RegExpExecArray | null;
       while ((m = twoWayRx.exec(seg)) !== null) {
         matchedStructured = true;
-        const towardRole = m[1].toLowerCase() as 'home' | 'away';
-        const towardRaw = m[2].trim();
-        const towardParen = m[3] || '';
-        const againstRole = m[4].toLowerCase() as 'home' | 'away';
-        const againstRaw = m[5].trim();
-        const againstParen = m[6] || '';
+        const towardRole = rxGroup(m, 1).toLowerCase() as 'home' | 'away';
+        const towardRaw = rxGroup(m, 2).trim();
+        const towardParen = rxGroup(m, 3) || '';
+        const againstRole = rxGroup(m, 4).toLowerCase() as 'home' | 'away';
+        const againstRaw = rxGroup(m, 5).trim();
+        const againstParen = rxGroup(m, 6) || '';
         const towardTeam = cleanSteamTeamLabel(towardRaw);
         const againstTeam = cleanSteamTeamLabel(againstRaw);
         const shiftCandidates = [
@@ -89,8 +89,8 @@ export function parseSteamEntriesFromEvidence(
       const totalRx = /\bTOWARD\s+(over|under)\b([^;\n]*)/gi;
       while ((m = totalRx.exec(seg)) !== null) {
         matchedStructured = true;
-        const towardRole = m[1].toLowerCase() as 'over' | 'under';
-        const tail = m[2] || '';
+        const towardRole = rxGroup(m, 1).toLowerCase() as 'over' | 'under';
+        const tail = rxGroup(m, 2) || '';
         const totalShiftPts = extractSpreadShiftPtsFromParen(tail, m[0], 400);
         entries.push({
           ...(eventId ? { eventId } : {}),
@@ -111,9 +111,9 @@ export function parseSteamEntriesFromEvidence(
           : null;
         const sm = oneWayToward || legacySteam;
         if (sm) {
-          const towardRole = sm[1].toLowerCase() as 'home' | 'away';
-          const towardRaw = sm[2].trim();
-          const towardParen = sm[3] || '';
+          const towardRole = rxGroup(sm, 1).toLowerCase() as 'home' | 'away';
+          const towardRaw = rxGroup(sm, 2).trim();
+          const towardParen = rxGroup(sm, 3) || '';
           const towardTeam = cleanSteamTeamLabel(towardRaw);
           const againstRole: 'home' | 'away' = towardRole === 'home' ? 'away' : 'home';
           const againstTeam = hdr ? (againstRole === 'home' ? hdr.home : hdr.away) : undefined;
@@ -136,9 +136,9 @@ export function parseSteamEntriesFromEvidence(
             ...(spreadShiftPts !== undefined && marketKind === 'spread' ? { spreadShiftPts } : {})
           });
         } else if (oneWayAgainst) {
-          const againstRole = oneWayAgainst[1].toLowerCase() as 'home' | 'away';
-          const againstRaw = oneWayAgainst[2].trim();
-          const againstParen = oneWayAgainst[3] || '';
+          const againstRole = rxGroup(oneWayAgainst, 1).toLowerCase() as 'home' | 'away';
+          const againstRaw = rxGroup(oneWayAgainst, 2).trim();
+          const againstParen = rxGroup(oneWayAgainst, 3) || '';
           const againstTeam = cleanSteamTeamLabel(againstRaw);
           const towardRole: 'home' | 'away' = againstRole === 'home' ? 'away' : 'home';
           const towardTeam = hdr ? (towardRole === 'home' ? hdr.home : hdr.away) : undefined;
@@ -193,7 +193,7 @@ export function parseInjuryBalanceFromEvidence(
 ): Map<string, ParsedInjuryBalanceEntry> {
   const byEvent = new Map<string, ParsedInjuryBalanceEntry>();
   if (successfulEvidence) {
-    let currentEventId: string | undefined = headers.length === 1 ? headers[0].eventId : undefined;
+    let currentEventId: string | undefined = headers.length === 1 ? headers[0]?.eventId : undefined;
     for (const rawLine of successfulEvidence.split(/\r?\n/)) {
       const line = normalizeText(rawLine.trim());
       if (!line) continue;
@@ -206,13 +206,13 @@ export function parseInjuryBalanceFromEvidence(
         const eventId = lineEv || currentEventId!;
         byEvent.set(eventId, {
           eventId,
-          homeTeam: sm[1].trim(),
-          homeOut: Number(sm[2]),
-          homeQ: Number(sm[3]),
-          awayTeam: sm[4].trim(),
-          awayOut: Number(sm[5]),
-          awayQ: Number(sm[6]),
-          healthBalance: sm[7].toLowerCase() as ParsedInjuryBalanceEntry['healthBalance']
+          homeTeam: rxGroup(sm, 1).trim(),
+          homeOut: Number(rxGroup(sm, 2)),
+          homeQ: Number(rxGroup(sm, 3)),
+          awayTeam: rxGroup(sm, 4).trim(),
+          awayOut: Number(rxGroup(sm, 5)),
+          awayQ: Number(rxGroup(sm, 6)),
+          healthBalance: rxGroup(sm, 7).toLowerCase() as ParsedInjuryBalanceEntry['healthBalance']
         });
       } else if ((lineEv || currentEventId) && !byEvent.has(lineEv || currentEventId!)) {
         const hbOnly = line.match(
@@ -229,7 +229,7 @@ export function parseInjuryBalanceFromEvidence(
             awayTeam: hdr?.away,
             awayOut: 0,
             awayQ: 0,
-            healthBalance: hbOnly[1].toLowerCase() as ParsedInjuryBalanceEntry['healthBalance']
+            healthBalance: rxGroup(hbOnly, 1).toLowerCase() as ParsedInjuryBalanceEntry['healthBalance']
           });
         }
       }

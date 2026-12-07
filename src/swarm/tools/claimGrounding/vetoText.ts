@@ -10,7 +10,7 @@ function normalizeGrammaticalSentence(raw: string): string {
   let out = String(raw || '').replace(/\s+/g, ' ').trim();
   if (!out) return '';
   if (/^[a-z]/.test(out)) {
-    out = out[0].toUpperCase() + out.slice(1);
+    out = out.charAt(0).toUpperCase() + out.slice(1);
   }
   if (!/[.!?]$/.test(out)) {
     out = `${out}.`;
@@ -238,7 +238,7 @@ export function normalizePassIfAllLegsVetoed<T extends Record<string, any>>(
         : '';
 
     const summaryText = primaryReason
-      ? `Bottom-line call: pass. The Risk Critic vetoed all proposed selections${legsPhrase} because ${primaryReason[0].toLowerCase() + primaryReason.slice(1)}.`
+      ? `Bottom-line call: pass. The Risk Critic vetoed all proposed selections${legsPhrase} because ${primaryReason.charAt(0).toLowerCase() + primaryReason.slice(1)}.`
       : `Bottom-line call: pass. The Risk Critic vetoed all proposed selections${legsPhrase}, leaving no qualified plays on this slate.`;
 
     const analysisParts = [

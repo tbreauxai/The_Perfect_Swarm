@@ -13,10 +13,10 @@ import type { RowOptionEntry, RowPriceTier } from '../marketRowBinding.ts';
 import { auditClaimGrounding } from './claimGroundingAudit.ts';
 import { extractSuccessfulEvidenceText } from './evidenceNumeric.ts';
 import type { GroundingAuditResult, VetoedLegTarget } from './groundingRules.ts';
+import { rxGroup } from './groundingRules.ts';
 import { buildTeamDescriptors } from './teamDescriptors.ts';
 import { buildVetoTargetFromPick, stripVetoedLegsFromParlayText } from './vetoRewrites.ts';
 import { normalizePassIfAllLegsVetoed } from './vetoText.ts';
-
 export interface SteamAndPriceEnforcementResult<T = any> {
   report: T;
   applied: boolean;
@@ -29,20 +29,20 @@ function extractNormalizedRowIdFromPick(pk: any): string | undefined {
   if (!pk) return undefined;
   if (typeof pk === 'string') {
     const m = pk.match(/\b(R\d+)\b/i);
-    return m ? m[1].toUpperCase() : undefined;
+    return m ? rxGroup(m, 1).toUpperCase() : undefined;
   }
   if (typeof pk !== 'object') return undefined;
   for (const raw of [pk.row, pk.rowId, pk.id]) {
     if (typeof raw === 'string') {
       const m = raw.trim().match(/\b(R\d+)\b/i);
-      if (m) return m[1].toUpperCase();
+      if (m) return rxGroup(m, 1).toUpperCase();
     }
   }
   const sideText = [pk.side, pk.pick, pk.selection, pk.team]
     .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
     .join(' ');
   const m = sideText.match(/\b(R\d+)\b/i);
-  return m ? m[1].toUpperCase() : undefined;
+  return m ? rxGroup(m, 1).toUpperCase() : undefined;
 }
 
 /**
@@ -186,7 +186,8 @@ export function enforceSteamAndPriceGuards<T extends Record<string, any>>(
       if (cb !== ca) return cb - ca;
       return a.idx - b.idx;
     });
-    keptEntries = [sorted[0]];
+    const [topEntry] = sorted;
+    keptEntries = topEntry ? [topEntry] : [];
   } else {
     keptEntries = cleanPicks;
   }

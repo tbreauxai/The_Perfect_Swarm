@@ -7,7 +7,7 @@
 import { isNumericStatGrounded, isScorePairGrounded } from './evidenceNumeric.ts';
 import { findTargetTeamsForSpan, isRecordGrounded } from './groundedRecords.ts';
 import type { GroundedRecordSet } from './groundedRecords.ts';
-import { normalizeText } from './groundingRules.ts';
+import { normalizeText, rxGroup } from './groundingRules.ts';
 import type { TeamDescriptor } from './groundingRules.ts';
 import { findTeamMentionsInText } from './teamDescriptors.ts';
 
@@ -46,7 +46,7 @@ export function findUngroundedFormClaimDetailInClause(
     rx.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = rx.exec(norm)) !== null) {
-      const val = m[1];
+      const val = rxGroup(m, 1);
       let evidenceForStat = cleanEvidence;
       if (eventBlocks.length > 0 && candidates.length > 0) {
         const targetTeams = findTargetTeamsForSpan(norm, m.index, m.index + m[0].length, candidates, sideHint);
@@ -80,7 +80,7 @@ export function findUngroundedFormClaimDetailInClause(
     rx.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = rx.exec(norm)) !== null) {
-      if (!isScorePairGrounded(m[1], m[2], cleanEvidence)) {
+      if (!isScorePairGrounded(rxGroup(m, 1), rxGroup(m, 2), cleanEvidence)) {
         const phrase = m[0].trim();
         return {
           reason: `Ungrounded score claim ("${phrase}") not found in a successful tool result.`,
@@ -103,13 +103,13 @@ export function findUngroundedFormClaimDetailInClause(
   const checkRecordMatch = (m: RegExpExecArray): FormClaimDetail | null => {
     const targetTeams = findTargetTeamsForSpan(norm, m.index, m.index + m[0].length, candidates, sideHint);
     const isGrounded = targetTeams.length > 0
-      ? targetTeams.every(t => isRecordGrounded(m[1], m[2], m[3], t, groundedRecords))
-      : isRecordGrounded(m[1], m[2], m[3], undefined, groundedRecords);
+      ? targetTeams.every(t => isRecordGrounded(rxGroup(m, 1), rxGroup(m, 2), rxGroup(m, 3), t, groundedRecords))
+      : isRecordGrounded(rxGroup(m, 1), rxGroup(m, 2), rxGroup(m, 3), undefined, groundedRecords);
     if (!isGrounded) {
       const phrase = m[0].trim();
       const claims = [phrase];
-      if (m[3]) {
-        claims.push(`${m[1]}-${m[2]}-${m[3]}`);
+      if (rxGroup(m, 3)) {
+        claims.push(`${rxGroup(m, 1)}-${rxGroup(m, 2)}-${rxGroup(m, 3)}`);
       }
       return {
         reason: `Ungrounded record/form claim ("${phrase}") not found in a successful tool result.`,

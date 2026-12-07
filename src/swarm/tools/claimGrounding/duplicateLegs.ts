@@ -10,6 +10,7 @@ import { extractRowOptions } from '../marketRowBinding.ts';
 import type { RowOptionEntry } from '../marketRowBinding.ts';
 
 import { buildTeamDescriptors, findTeamMentionsInText } from './teamDescriptors.ts';
+import { rxGroup } from './groundingRules.ts';
 
 export interface IntraSeatDuplicateLegViolation {
   seat: string;
@@ -101,10 +102,10 @@ export function detectIntraSeatDuplicateLegs(
       const rx = /\b(R\d+)\s*:\s*([^|\n]+)/gi;
       let rm: RegExpExecArray | null;
       while ((rm = rx.exec(line)) !== null) {
-        const rid = rm[1].toUpperCase();
+        const rid = rxGroup(rm, 1).toUpperCase();
         const existing = rowMap.get(rid);
         if (!existing || !existing.eventId) {
-          rowMap.set(rid, { rowId: rid, eventId: curEv, text: existing?.text || rm[2].trim() });
+          rowMap.set(rid, { rowId: rid, eventId: curEv, text: existing?.text || rxGroup(rm, 2).trim() });
         }
       }
     }
@@ -115,7 +116,7 @@ export function detectIntraSeatDuplicateLegs(
     if (!pk) return { side: '' };
     if (typeof pk === 'string') {
       const rMatch = pk.match(/\b(R\d+)\b/i);
-      const rowId = rMatch ? rMatch[1].toUpperCase() : undefined;
+      const rowId = rMatch ? rxGroup(rMatch, 1).toUpperCase() : undefined;
       const rowEntry = rowId ? rowMap.get(rowId) : undefined;
       let eventId = rowEntry?.eventId;
       if (!eventId) {
