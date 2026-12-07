@@ -34,6 +34,11 @@ function inferSportFromEventId(eventId: string): string {
   return EVENT_PREFIX_SPORT_MAP[prefix] ?? prefix;
 }
 
+/** Reads a regex capture group, treating a missing group as an empty string. */
+function rxGroup(match: ArrayLike<string> | null | undefined, index: number): string {
+  return match?.[index] ?? '';
+}
+
 /**
  * Parses DuelOdds compact-slate lines:
  * "event_id=<id> | sport=<sport> | <away> @ <home> | commence=<time> | options: R1 ... , R2 ..."
@@ -63,8 +68,8 @@ export function parseGameHeaders(data: unknown, fallbackEventIds?: string[]): Ga
       const match = item.trim().match(/^(R\d+)[:\s]*(.*)$/);
       if (match) {
         options.push({
-          id: match[1],
-          text: match[2]?.trim() || match[1]
+          id: rxGroup(match, 1),
+          text: rxGroup(match, 2).trim() || rxGroup(match, 1)
         });
       }
     }
@@ -166,8 +171,9 @@ export function parseGameHeaders(data: unknown, fallbackEventIds?: string[]): Ga
         }
       } else if (line.includes('|') && line.includes('@')) {
         const parts = line.split('|').map(p => p.trim());
-        if (parts.length >= 2 && /^[a-z][a-z0-9_-]*-\d+$/i.test(parts[0])) {
-          const eventId = parts[0];
+        const [eventIdCell] = parts;
+        if (eventIdCell && /^[a-z][a-z0-9_-]*-\d+$/i.test(eventIdCell)) {
+          const eventId = eventIdCell;
           let sport = inferSportFromEventId(eventId);
           let away = 'Away';
           let home = 'Home';
@@ -260,8 +266,10 @@ export function renderHeaders(headers: GameHeader[], maxChars: number = 1600): s
   if (totalLen <= maxChars) {
     const upgraded = [...baseLines];
     for (let i = 0; i < headers.length; i++) {
-      const candidate = formatLine(headers[i], 1);
-      const delta = candidate.length - upgraded[i].length;
+      const header = headers[i];
+      if (!header) continue;
+      const candidate = formatLine(header, 1);
+      const delta = candidate.length - (upgraded[i]?.length ?? 0);
       if (delta > 0 && totalLen + delta <= maxChars) {
         upgraded[i] = candidate;
         totalLen += delta;
@@ -307,9 +315,9 @@ function extractTeamMascotToken(teamName: string): string {
   const clean = teamName.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
   const words = clean.split(' ').filter(Boolean);
   if (words.length < 2) return '';
-  const last = words[words.length - 1];
+  const last = words[words.length - 1] ?? '';
   if (words.length >= 3 && /^(sox|jackets|wings|leafs|knights|blazers|heat|jazz|magic|wild|heat|stars|blues|bruins|kings|rams|jets|nets|mets|cubs)$/i.test(last)) {
-    const prev = words[words.length - 2];
+    const prev = words[words.length - 2] ?? '';
     if (/^(red|white|blue|maple|golden|trail)$/i.test(prev)) {
       return `${prev} ${last}`;
     }
@@ -389,7 +397,7 @@ export function getEventIdForPick(pick: any, headers: GameHeader[]): string | un
   if (typeof pick === 'string') {
     const rowMatch = pick.match(/\b(R\d+)\b/i);
     if (rowMatch) {
-      const rid = rowMatch[1].toUpperCase();
+      const rid = rxGroup(rowMatch, 1).toUpperCase();
       const rowHeader = headers.find(h => (h.options || []).some(o => Boolean(o.id) && o.id.toUpperCase() === rid));
       if (rowHeader) return rowHeader.eventId;
     }
