@@ -27,6 +27,7 @@
     "useUnknownInCatchVariables": true,
     "noImplicitThis": true,
     "noUncheckedIndexedAccess": true,
+    "noImplicitAny": true,
     "verbatimModuleSyntax": true
   }
 }

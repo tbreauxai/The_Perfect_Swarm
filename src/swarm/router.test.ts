@@ -190,7 +190,7 @@ describe('ModelRouter', () => {
         });
 
         it('should default to gemini provider if omitted', () => {
-            const config = { ...baseConfig, provider: undefined };
+            const config = { ...baseConfig, provider: undefined as RouteConfig['provider'] };
             const agent = ModelRouter.createRoutedAgent(config);
             expect(agent.provider).toBe('gemini');
         });

@@ -164,7 +164,7 @@ describe('extractFuzzyFields', () => {
     const traces = extractReasoningTraces(raw);
     expect(traces).toEqual(['Deductive hypothesis test', 'Secondary reflection']);
 
-    const sink = [];
+    const sink: string[] = [];
     const cleaned = repairJson(raw, sink);
     expect(cleaned).toBe('{"insights": ["A"]}');
     expect(sink).toEqual(['Deductive hypothesis test', 'Secondary reflection']);

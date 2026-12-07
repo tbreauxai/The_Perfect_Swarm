@@ -31,7 +31,7 @@ describe('wf-1795711383683: Authoritative Critic Verdict Lock, Failover Diagnost
         ui_title: 'Top Parlay Play',
         summary: 'Bottom-line call: Backing R9 Memphis Grizzlies +6.5 based on Pass 1 Risk Critic approval.',
         analysis: 'R9 Memphis Grizzlies +6.5 has clean injury parity and line support.',
-        components: [],
+        components: [] as Record<string, unknown>[],
         picks: [
           {
             row: 'R9',
@@ -101,7 +101,7 @@ describe('wf-1795711383683: Authoritative Critic Verdict Lock, Failover Diagnost
       const staleManagerDraft = {
         ui_title: 'Top Parlay Play',
         summary: 'Recommend R9 Memphis Grizzlies +6.5.',
-        components: [],
+        components: [] as Record<string, unknown>[],
         picks: [{ row: 'R9', event_id: 'nba-401910099', side: 'Memphis Grizzlies +6.5', reason: 'Steam' }],
         scorecards: [{ seat: 'Risk Critic', verdict: 'approve', criticApproved: true, wageringPass: false }]
       };

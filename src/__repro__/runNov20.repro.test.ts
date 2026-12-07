@@ -14,7 +14,7 @@ describe('runNov20 repros', () => {
     });
 
     it('test1: salvages 400 tool_use_failed json/non-tool failed_generation into verdict JSON', async () => {
-        const verdictArgs = { pass: true, verdict: 'PASS', picks: [], flags: [] };
+        const verdictArgs = { pass: true, verdict: 'PASS', picks: [] as Record<string, unknown>[], flags: [] as string[] };
         const errorBody = JSON.stringify({
             error: {
                 message: 'Failed to call a function. Please adjust your prompt.',

@@ -158,7 +158,7 @@ describe('Swarm Fix: No form without a tool, no "missing" after a hit', () => {
     // A: Coordinated "Rice and Temple are 0-2 L2" must fail (never borrow POR's 0-2!)
     const ungroundedL2 = {
       summary: 'Passing on the college leg. Rice and Temple are 0-2 L2 with limited offensive efficiency.',
-      picks: []
+      picks: [] as Record<string, unknown>[]
     };
     const l2Audit = auditClaimGrounding(ungroundedL2, onlyNbaHas02Evidence, MIXED_COLLEGE_PRO_SLATE);
     expect(l2Audit.pass).toBe(false);
@@ -222,7 +222,7 @@ describe('Swarm Fix: No form without a tool, no "missing" after a hit', () => {
 
     const marketProposerReport = {
       analysis: 'Passing on Rice @ Temple without specific game fundamentals.',
-      picks: [],
+      picks: [] as Record<string, unknown>[],
       insights: ['No play on the slate without specific game fundamentals.']
     };
 

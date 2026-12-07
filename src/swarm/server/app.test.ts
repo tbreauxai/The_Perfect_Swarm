@@ -220,7 +220,7 @@ describe('Swarm Server - Feedback Deduplication', () => {
         const resStream = await app.fetch(reqStream);
         expect(resStream.status).toBe(200);
 
-        const streamBody = await resStream.text();
+        const streamBody: string = await resStream.text();
         const swarmCompleteEventStr = streamBody.split('\n\n').find(part => part.includes('event: swarm_complete'));
         expect(swarmCompleteEventStr).toBeDefined();
 

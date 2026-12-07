@@ -35,7 +35,7 @@ describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non
       summary: 'Backing Buffalo Bills ML (R9) on grounded form and market support.',
       picks: [{ row: 'R9', side: 'Buffalo Bills ML', confidence: 0.78, reason: 'Buffalo Bills hold strong recent form.' }],
       scorecards: [{ seat: 'a1', pick: 'Buffalo Bills ML', notes: 'Approved R9.' }],
-      components: [],
+      components: [] as Record<string, unknown>[],
       criticApproved: true,
       wageringPass: false
     };
@@ -67,8 +67,8 @@ describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non
     const criticRunSpy = vi.spyOn(critic, 'run');
     const badProposal = {
       summary: 'Construct a parlay with R9 (Buffalo Bills ML) for strong value.',
-      picks: [],
-      scorecards: [],
+      picks: [] as Record<string, unknown>[],
+      scorecards: [] as Record<string, unknown>[],
       components: [{ type: 'DataTable', props: { title: 'Recommended Bets', rows: [{ row: 'R9', pick: 'Buffalo Bills ML' }] } }],
       criticApproved: true,
       wageringPass: true
@@ -76,8 +76,8 @@ describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non
     const goodProposal = {
       summary: 'Backing Buffalo Bills ML (R9).',
       picks: [{ row: 'R9', side: 'Buffalo Bills ML', confidence: 0.8, reason: 'Clean spot.' }],
-      scorecards: [],
-      components: [],
+      scorecards: [] as Record<string, unknown>[],
+      components: [] as Record<string, unknown>[],
       criticApproved: true,
       wageringPass: false
     };
@@ -202,8 +202,8 @@ describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non
         { row: 'R9', event_id: 'nfl-401999', side: 'Buffalo Bills ML', confidence: 0.82, reason: 'Asymmetric injury edge for Buffalo Bills.' },
         { row: 'R5', event_id: 'ncaaf-401856879', side: 'TCU Horned Frogs +14.5', confidence: 0.7, reason: 'Health advantage for TCU.' }
       ],
-      scorecards: [],
-      components: [],
+      scorecards: [] as Record<string, unknown>[],
+      components: [] as Record<string, unknown>[],
       criticApproved: true,
       wageringPass: false
     };
@@ -212,8 +212,8 @@ describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non
       picks: [
         { row: 'R9', event_id: 'nfl-401999', side: 'Buffalo Bills ML', confidence: 0.82, reason: 'Asymmetric injury edge for Buffalo Bills.' }
       ],
-      scorecards: [],
-      components: [],
+      scorecards: [] as Record<string, unknown>[],
+      components: [] as Record<string, unknown>[],
       criticApproved: true,
       wageringPass: false
     };

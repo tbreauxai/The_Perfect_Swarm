@@ -20,6 +20,7 @@ import {
   type SupabaseConfig
 } from '../morning/index.ts';
 import { observationsForApp } from '../feedback/probabilityCalibration.ts';
+import type { MorningJudgeOutput } from '../morning/types.ts';
 
 describe('Morning Slate Engine - Unit & Integration Tests', () => {
   const originalFetch = globalThis.fetch;
@@ -352,7 +353,7 @@ describe('Morning Slate Engine - Unit & Integration Tests', () => {
     };
 
     it('refuses to write 50%/0 judgment when isExplicit is false or missing', async () => {
-      const defaultJudgment = {
+      const defaultJudgment: MorningJudgeOutput = {
         likelyWinner: 'Cowboys',
         winProbHome: 0.5,
         winProbAway: 0.5,
@@ -371,7 +372,7 @@ describe('Morning Slate Engine - Unit & Integration Tests', () => {
     });
 
     it('allows writing 50%/0 judgment when explicitly returned by judge', async () => {
-      const explicitJudgment = {
+      const explicitJudgment: MorningJudgeOutput = {
         likelyWinner: 'Cowboys',
         winProbHome: 0.5,
         winProbAway: 0.5,

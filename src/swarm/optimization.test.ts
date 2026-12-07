@@ -170,7 +170,7 @@ describe('Goal 1: Sub-Computation Caching, Token Weight Profiling & Domain Pre-F
                     stale: true,
                     suspended: true
                 },
-                emptyList: []
+                emptyList: [] as unknown[]
             };
 
             const result = preFilter.filter(dirtyBettingData);

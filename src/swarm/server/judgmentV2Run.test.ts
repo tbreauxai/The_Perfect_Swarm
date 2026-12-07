@@ -275,12 +275,12 @@ describe("JUDGMENT_SCHEMA_V2 on: rejections (no in-run retry)", () => {
     const rows = [
       {
         event_id: "nfl-g1",
-        judge_source: null,
+        judge_source: null as string | null,
         status: "judged",
         schema_version: 2,
-        side: null,
+        side: null as string | null,
         rejudge_count: 1,
-        validation_flag: null,
+        validation_flag: null as string | null,
       },
     ];
     const { result, executeWorkflowFn, judgmentWrites } = await runSlate({
@@ -300,12 +300,12 @@ describe("JUDGMENT_SCHEMA_V2 on: rejections (no in-run retry)", () => {
     const rows = [
       {
         event_id: "nfl-g1",
-        judge_source: null,
+        judge_source: null as string | null,
         status: "judged",
         schema_version: 2,
-        side: null,
+        side: null as string | null,
         rejudge_count: 1,
-        validation_flag: null,
+        validation_flag: null as string | null,
       },
     ];
     const { judgmentWrites } = await runSlate({
@@ -326,7 +326,7 @@ describe("JUDGMENT_SCHEMA_V2 on: rejections (no in-run retry)", () => {
   it("the picker retries a placeholder ('awaiting_lines' or old 'judged', rejudge_count 0 or 1)", async () => {
     for (const [status, rejudge_count] of [["awaiting_lines", 1], ["judged", 1], ["awaiting_lines", 0]] as const) {
       const rows = [
-        { event_id: "nfl-g1", judge_source: null, status, schema_version: 2, side: null, rejudge_count, validation_flag: null },
+        { event_id: "nfl-g1", judge_source: null as string | null, status, schema_version: 2, side: null as string | null, rejudge_count, validation_flag: null as string | null },
       ];
       const { result, executeWorkflowFn, judgmentWrites } = await runSlate({ flag: "1", rows, reply: GOOD_V2 });
       expect(executeWorkflowFn).toHaveBeenCalledTimes(1);

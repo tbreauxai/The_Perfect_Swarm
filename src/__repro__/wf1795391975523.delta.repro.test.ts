@@ -424,7 +424,7 @@ describe('wf-1795391975523 Delta Fix Spec (P0-1 through P1-2)', () => {
         sport: 'NBA',
         away: `Away${i}`,
         home: `Home${i}`,
-        options: []
+        options: [] as GameHeader['options']
       }));
 
       const dossier = await fetchTwoHopSlateDossier(

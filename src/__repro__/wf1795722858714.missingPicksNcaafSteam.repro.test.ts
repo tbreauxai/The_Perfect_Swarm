@@ -13,6 +13,7 @@ import {
 import { runDeepAnalysisVerification } from '../swarm/engine/verificationPipeline.ts';
 import { executeManagerSynthesis } from '../swarm/engine/synthesisPipeline.ts';
 import { getMarketMovementTool } from '../swarm/tools/dueloddsRpcTools.ts';
+import type { ProviderCredential } from '../swarm/types.ts';
 
 const SLATE_DATA = [
   'Game Slate:',
@@ -207,7 +208,7 @@ describe('wf-1795722858714: Missing Manager picks[] Guard & Recovery + NCAAF 1.0
         provider: 'cloudflare',
         modelName: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
         setSystemInstruction: vi.fn(),
-        getFallbacks: () => [],
+        getFallbacks: (): ProviderCredential[] => [],
         run: vi.fn(async () => JSON.stringify({ pass: true, feedback: 'Looks fine.' }))
       } as unknown as Agent;
 
@@ -269,7 +270,7 @@ describe('wf-1795722858714: Missing Manager picks[] Guard & Recovery + NCAAF 1.0
         provider: 'cloudflare',
         modelName: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
         setSystemInstruction: vi.fn(),
-        getFallbacks: () => [],
+        getFallbacks: (): ProviderCredential[] => [],
         run: vi.fn(async () => JSON.stringify({ pass: true, feedback: 'Approved.' }))
       } as unknown as Agent;
 
@@ -302,7 +303,7 @@ describe('wf-1795722858714: Missing Manager picks[] Guard & Recovery + NCAAF 1.0
     it('never emits contradictory "construct a 3-leg parlay" prose or recommendation DataTable when picks is genuinely empty and wageringPass: true', async () => {
       const contradictoryPassPayload = {
         ...MANAGER_PAYLOAD_OMITTING_PICKS,
-        picks: [],
+        picks: [] as Record<string, unknown>[],
         wageringPass: true,
         criticApproved: false
       };

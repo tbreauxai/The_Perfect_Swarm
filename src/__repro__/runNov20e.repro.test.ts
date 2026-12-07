@@ -76,7 +76,7 @@ describe('runNov20e repros (wf-1795209358320)', () => {
         ];
         const proposal = {
             summary: 'Passing on Orlando Magic @ Brooklyn Nets due to lack of verified market data. Holding cash tonight.',
-            picks: []
+            picks: [] as Record<string, unknown>[]
         };
 
         const audit = auditPullBeforePass(proposal, 'ml_home=165, ml_away=-190', board, {

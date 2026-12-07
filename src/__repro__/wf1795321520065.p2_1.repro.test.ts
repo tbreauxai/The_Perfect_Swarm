@@ -44,7 +44,7 @@ describe('wf-1795321520065 P2-1: Guard PULL BEFORE PASS Validator Against R# Row
     it('never triggers Veto (PULL BEFORE PASS) for "R1" when an LLM calls a tool or claims missing fundamentals on R1', () => {
         const proposal = {
             pass: false,
-            picks: [],
+            picks: [] as Record<string, unknown>[],
             summary: 'Claimed matchup fundamentals missing/not fetched for R1.',
             analysis: 'No matchup fundamentals were available for R1 after get_market_movement("R1") returned empty.'
         };
@@ -66,7 +66,7 @@ describe('wf-1795321520065 P2-1: Guard PULL BEFORE PASS Validator Against R# Row
 
     it('never emits unqueried_missing_data_claim when activeEventIds is empty []', () => {
         const proposal = {
-            picks: [],
+            picks: [] as Record<string, unknown>[],
             summary: 'Matchup fundamentals are missing and market movement was not fetched across tonight slate.'
         };
         const evidence = '[MARKET MOVEMENT: R1 | 0 snapshots]';

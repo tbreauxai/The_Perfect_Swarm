@@ -55,7 +55,7 @@ describe("S7 flag on", () => {
     const row = {
       ev_home: 0.031,
       ev_away: -0.05,
-      ev_over: null,
+      ev_over: null as number | null,
       ev_under: 0.012,
     };
     expect(codeEdgeForPick(row, "home", true)).toBe(0.031);

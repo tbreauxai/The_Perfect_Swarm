@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import type { AgentConfig } from '../components/AgentConfigurator.tsx';
 import {
     DEFAULT_SWARM_SETTINGS,
     sanitizeSettingsForStorage,
@@ -63,7 +64,7 @@ describe('useSwarmSettings - Client Key Decontamination & Ephemeral Defaults', (
         const taintedWithAppToken = {
             appId: 'clean-app',
             appToken: 'legacy-bearer-token',
-            agents: []
+            agents: [] as AgentConfig[]
         };
 
         const result = cleanSavedSettings(JSON.stringify(taintedWithAppToken));

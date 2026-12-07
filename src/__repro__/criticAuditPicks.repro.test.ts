@@ -465,7 +465,7 @@ describe('Swarm Fix: Critic must audit proposed picks', () => {
           reason: 'OKC missing Holmgren, Williams, Wallace, Sorber OUT.'
         }
       ],
-      components: []
+      components: [] as Record<string, unknown>[]
     };
 
     const audited = enforceCriticAuditOnFinalAnalysis(rawProposal, {

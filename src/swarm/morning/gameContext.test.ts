@@ -4,7 +4,8 @@ import {
     readGameContextFromStore,
     formatGameContextForPrompt,
     verifyAndAttachJudgmentProvenance,
-    type SupabaseReadOnlyConfig
+    type SupabaseReadOnlyConfig,
+    type UnavailableContextReason
 } from './gameContext.ts';
 import { resolveTrustedRetrievalScope } from '../engine/historyScope.ts';
 
@@ -19,7 +20,7 @@ function buildValidRpcRow(overrides: Record<string, any> = {}) {
         game_date: '2026-11-06',
         sport: 'americanfootball_nfl',
         status: 'ready',
-        unavailable_reason: null,
+        unavailable_reason: null as UnavailableContextReason | null,
         snapshot_id: '00000000-0000-4000-8000-000000000010',
         content_hash: 'a'.repeat(64),
         version: '42',
@@ -114,7 +115,7 @@ function buildValidRpcRow(overrides: Record<string, any> = {}) {
                     under_price: -110,
                     ml_home: -140,
                     ml_away: 120,
-                    draw_price: null
+                    draw_price: null as number | null
                 }
             ]
         },
