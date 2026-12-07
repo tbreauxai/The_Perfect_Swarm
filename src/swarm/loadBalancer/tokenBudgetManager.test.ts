@@ -126,12 +126,12 @@ describe('TokenBudgetManager', () => {
 
         const metrics = manager.getMetrics();
         expect(metrics['test']).toBeDefined();
-        expect(metrics['test'].provider).toBe('test');
-        expect(metrics['test'].tpmLimit).toBe(2000);
-        expect(metrics['test'].tokensUsedInWindow).toBe(1000);
-        expect(metrics['test'].tokensRemainingInWindow).toBe(1000);
-        expect(metrics['test'].utilizationPercent).toBe(50);
-        expect(metrics['test'].totalCumulativeTokens).toBe(1000);
+        expect(metrics['test']?.provider).toBe('test');
+        expect(metrics['test']?.tpmLimit).toBe(2000);
+        expect(metrics['test']?.tokensUsedInWindow).toBe(1000);
+        expect(metrics['test']?.tokensRemainingInWindow).toBe(1000);
+        expect(metrics['test']?.utilizationPercent).toBe(50);
+        expect(metrics['test']?.totalCumulativeTokens).toBe(1000);
     });
 
     it('should maintain cumulative tokens even when window records drop', () => {
@@ -143,8 +143,8 @@ describe('TokenBudgetManager', () => {
         vi.advanceTimersByTime(60001); // Advance past window
 
         const metrics = manager.getMetrics();
-        expect(metrics['test'].tokensUsedInWindow).toBe(0);
-        expect(metrics['test'].totalCumulativeTokens).toBe(500);
+        expect(metrics['test']?.tokensUsedInWindow).toBe(0);
+        expect(metrics['test']?.totalCumulativeTokens).toBe(500);
     });
 
     it('should reset records and cumulative counts', () => {
@@ -156,8 +156,8 @@ describe('TokenBudgetManager', () => {
         const metrics = manager.getMetrics();
         // After reset, no keys exist unless they are in tpmLimits
         // default limits remain!
-        expect(metrics['groq'].tokensUsedInWindow).toBe(0);
-        expect(metrics['groq'].totalCumulativeTokens).toBe(0);
+        expect(metrics['groq']?.tokensUsedInWindow).toBe(0);
+        expect(metrics['groq']?.totalCumulativeTokens).toBe(0);
     });
 
     describe('globalTokenBudgetManager', () => {

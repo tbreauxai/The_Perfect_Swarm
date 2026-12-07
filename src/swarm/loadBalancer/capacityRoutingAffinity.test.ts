@@ -38,9 +38,9 @@ describe('Context-Capacity Routing Affinity (Goal 5)', () => {
         const plan = router.planDistribution('Performance tuning', [largeData], candidates);
 
         expect(plan.totalChunks).toBe(1);
-        expect(plan.assignments[0].provider).toBe('gemini');
-        expect(plan.assignments[0].agentId).toBe('gemini-sec');
-        expect(plan.assignments[0].provider).not.toBe('groq');
+        expect(plan.assignments[0]?.provider).toBe('gemini');
+        expect(plan.assignments[0]?.agentId).toBe('gemini-sec');
+        expect(plan.assignments[0]?.provider).not.toBe('groq');
     });
 
     it('routes to low-capacity provider (Groq) when chunk is within 1,500 token limit and has higher affinity', () => {
@@ -54,8 +54,8 @@ describe('Context-Capacity Routing Affinity (Goal 5)', () => {
         const plan = router.planDistribution('Performance tuning', [smallData], candidates);
 
         expect(plan.totalChunks).toBe(1);
-        expect(plan.assignments[0].provider).toBe('groq');
-        expect(plan.assignments[0].agentId).toBe('groq-perf');
+        expect(plan.assignments[0]?.provider).toBe('groq');
+        expect(plan.assignments[0]?.agentId).toBe('groq-perf');
     });
 
     it('directs heterogeneous chunks appropriately: large chunks to Gemini/NVIDIA, small chunks to Groq', () => {
