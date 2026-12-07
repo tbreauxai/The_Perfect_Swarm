@@ -127,11 +127,12 @@ export class DomainPreFilter {
 
                 // Filter low liquidity if requested
                 if (options.minLiquidityVolume !== undefined && options.minLiquidityVolume > 0) {
+                    const minLiquidityVolume = options.minLiquidityVolume;
                     const prevLen = filteredArr.length;
                     filteredArr = filteredArr.filter(item => {
                         if (typeof item === 'object' && item !== null) {
                             const vol = Number(item.volume ?? item.liquidity ?? item.poolSize ?? Infinity);
-                            return vol >= options.minLiquidityVolume!;
+                            return vol >= minLiquidityVolume;
                         }
                         return true;
                     });

@@ -462,15 +462,13 @@ export function parseCallerScorecardRuleset(input?: {
   const verifiedAnchorRowIds = Array.from(
     new Set(
       dedupConfluence
-        .filter((e) => e.tier === 'VERIFIED_ANCHOR' && e.rowId)
-        .map((e) => e.rowId!)
+        .flatMap((e) => (e.tier === 'VERIFIED_ANCHOR' && e.rowId ? [e.rowId] : []))
     )
   );
   const verifiedAnchorEventIds = Array.from(
     new Set(
       dedupConfluence
-        .filter((e) => e.tier === 'VERIFIED_ANCHOR' && e.eventId)
-        .map((e) => e.eventId!)
+        .flatMap((e) => (e.tier === 'VERIFIED_ANCHOR' && e.eventId ? [e.eventId] : []))
     )
   );
   const blockedTrapEntries = dedupConfluence.filter((e) => e.tier === 'BLOCKED_TRAP');
@@ -687,8 +685,10 @@ function pickMatchesParlayColdSpot(
   if (/\bcross[-\s]?sport\b/i.test(desc) && sports.size >= 2) {
     return true;
   }
-  if (coldSpot.sport) {
-    return picksInfo.some((p) => p.sport?.includes(coldSpot.sport!.toLowerCase()));
+  const coldSpotSport = coldSpot.sport;
+  if (coldSpotSport) {
+    const coldSpotSportLower = coldSpotSport.toLowerCase();
+    return picksInfo.some((p) => p.sport?.includes(coldSpotSportLower));
   }
   return true;
 }

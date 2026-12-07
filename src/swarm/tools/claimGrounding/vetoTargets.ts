@@ -42,8 +42,9 @@ export function resolveRowTeamDescriptor(
   candidates: TeamDescriptor[]
 ): TeamDescriptor | undefined {
   const rowText = rowEntry.text;
-  const scoped = rowEntry.eventId
-    ? candidates.filter(c => c.eventIds.length === 0 || c.eventIds.includes(rowEntry.eventId!))
+  const rowEventId = rowEntry.eventId;
+  const scoped = rowEventId
+    ? candidates.filter(c => c.eventIds.length === 0 || c.eventIds.includes(rowEventId))
     : candidates;
   const hits = findTeamMentionsInText(rowText, scoped.length > 0 ? scoped : candidates);
   const [firstHit] = hits;

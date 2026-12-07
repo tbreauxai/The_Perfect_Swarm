@@ -69,7 +69,8 @@ export function setupClusterTopology(params: {
     const hierarchicalEscalationCount = 0;
 
     if (settings?.hierarchySettings?.enabled !== false && analysts.length > 0) {
-        specialistTree = HierarchicalSpecialistTree.buildFromAgents([managerAgent, ...analysts], task);
+        const tree = HierarchicalSpecialistTree.buildFromAgents([managerAgent, ...analysts], task);
+        specialistTree = tree;
 
         const chunksToRoute = chunks.length > 0 ? chunks : [data || task];
         chunksToRoute.forEach((chk, i) => {
@@ -77,7 +78,7 @@ export function setupClusterTopology(params: {
                 task,
                 chk,
                 i,
-                specialistTree!,
+                tree,
                 (role) => globalSpecialistProfiler.getCapabilityScore(role)
             );
             hierarchicalDecisions.push(decision);

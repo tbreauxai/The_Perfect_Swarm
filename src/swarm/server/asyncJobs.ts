@@ -93,9 +93,9 @@ export class AsyncJobStore {
         }
         if (this.jobs.size < ASYNC_JOB_MAX_ENTRIES) return;
         const finished = [...this.jobs.entries()]
-            .filter(([, j]) => j.finishedAt !== undefined)
-            .sort((a, b) => (a[1].finishedAt as number) - (b[1].finishedAt as number));
-        for (const [id] of finished) {
+            .flatMap(([id, job]) => (job.finishedAt !== undefined ? [{ id, finishedAt: job.finishedAt }] : []))
+            .sort((a, b) => a.finishedAt - b.finishedAt);
+        for (const { id } of finished) {
             if (this.jobs.size < ASYNC_JOB_MAX_ENTRIES) break;
             this.jobs.delete(id);
         }

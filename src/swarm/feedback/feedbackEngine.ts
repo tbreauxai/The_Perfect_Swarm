@@ -196,10 +196,12 @@ export class ContinuousFeedbackEngine {
             return null;
         }
 
-        const observations: GradedOutcomeObservation[] = graded.map((o) => ({
-            metrics: o.metrics,
-            outcome: o.metrics.accuracyScore!
-        }));
+        const observations: GradedOutcomeObservation[] = graded.flatMap((o) => {
+            const accuracyScore = o.metrics?.accuracyScore;
+            return accuracyScore !== undefined
+                ? [{ metrics: o.metrics, outcome: accuracyScore }]
+                : [];
+        });
 
         return this.policyOptimizer.calibrateRewardWeights(observations, {
             iterations: options?.iterations,

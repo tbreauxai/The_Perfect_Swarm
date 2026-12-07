@@ -75,8 +75,8 @@ export class DomainSubComputationCache {
         const effectiveTtl = ttlMs !== undefined ? ttlMs : this.defaultTtlMs;
         const expiresAt = effectiveTtl > 0 ? now + effectiveTtl : 0;
 
-        if (this.entries.has(compositeKey)) {
-            const existing = this.entries.get(compositeKey)!;
+        const existing = this.entries.get(compositeKey);
+        if (existing) {
             existing.value = value;
             existing.expiresAt = expiresAt;
             existing.createdAt = now;

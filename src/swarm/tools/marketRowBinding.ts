@@ -770,16 +770,17 @@ export function extractMarketCoverageByGame(
 ): Map<string, GameMarketCoverage> {
   const coverage = new Map<string, GameMarketCoverage>();
   const ensure = (eventId: string): GameMarketCoverage => {
-    if (!coverage.has(eventId)) {
-      coverage.set(eventId, {
-        eventId,
-        marketToolChecked: false,
-        hasMoneyline: false,
-        hasSpread: false,
-        hasTotal: false
-      });
-    }
-    return coverage.get(eventId)!;
+    const existing = coverage.get(eventId);
+    if (existing) return existing;
+    const created: GameMarketCoverage = {
+      eventId,
+      marketToolChecked: false,
+      hasMoneyline: false,
+      hasSpread: false,
+      hasTotal: false
+    };
+    coverage.set(eventId, created);
+    return created;
   };
 
   // 1. From GameHeader options (board odds)
@@ -1200,6 +1201,24 @@ function extractSpreadsFromToolSummary(
   };
 }
 
+/**
+ * Turns a parsed spread pair into both sides. A block that only carries one side
+ * still determines the other: the missing side is the inverted value (0 stays 0).
+ */
+function spreadsFromParsedPair(
+  parsed: { home?: number; away?: number }
+): { home: number; away: number } | null {
+  if (parsed.home !== undefined) {
+    const home = parsed.home;
+    return { home, away: parsed.away ?? (home === 0 ? 0 : -home) };
+  }
+  if (parsed.away !== undefined) {
+    const away = parsed.away;
+    return { home: away === 0 ? 0 : -away, away };
+  }
+  return null;
+}
+
 export function extractAuthoritativeTeamSpreads(
   headers: GameHeader[],
   rowMap: Map<string, RowOptionEntry>,
@@ -1217,8 +1236,12 @@ export function extractAuthoritativeTeamSpreads(
       const e = matchTeamByLabel(rawTeam, h.sport);
       if (e?.city) {
         const cl = e.city.toLowerCase();
-        if (!cityToCanonicals.has(cl)) cityToCanonicals.set(cl, new Set());
-        cityToCanonicals.get(cl)!.add(`${e.sport}:${e.abbr}`);
+        let cityCanonicals = cityToCanonicals.get(cl);
+        if (!cityCanonicals) {
+          cityCanonicals = new Set();
+          cityToCanonicals.set(cl, cityCanonicals);
+        }
+        cityCanonicals.add(`${e.sport}:${e.abbr}`);
       } else if (rawTeam && rawTeam.trim()) {
         const lowerRaw = rawTeam.toLowerCase().trim();
         const canonicalKey = `raw:${lowerRaw}`;
@@ -1226,8 +1249,12 @@ export function extractAuthoritativeTeamSpreads(
         if (words.length >= 2) {
           for (const tok of [words.slice(0, words.length - 1).join(' '), words[words.length - 1]]) {
             if (!tok || tok.length < 4 || COLLEGE_ALIAS_STOP_TOKENS.has(tok)) continue;
-            if (!collegeTokenToCanonicals.has(tok)) collegeTokenToCanonicals.set(tok, new Set());
-            collegeTokenToCanonicals.get(tok)!.add(canonicalKey);
+            let tokenCanonicals = collegeTokenToCanonicals.get(tok);
+            if (!tokenCanonicals) {
+              tokenCanonicals = new Set();
+              collegeTokenToCanonicals.set(tok, tokenCanonicals);
+            }
+            tokenCanonicals.add(canonicalKey);
           }
         }
       }
@@ -1301,10 +1328,11 @@ export function extractAuthoritativeTeamSpreads(
           awaySpread = expAway !== null ? expAway : (homeSpread === 0 ? 0 : -homeSpread);
         } else {
           const parsedSummary = extractSpreadsFromToolSummary(rec.summary || '', h.away, h.home);
-          if (parsedSummary.home !== undefined || parsedSummary.away !== undefined) {
+          const summarySpreads = spreadsFromParsedPair(parsedSummary);
+          if (summarySpreads) {
             source = 'tool';
-            homeSpread = parsedSummary.home ?? (parsedSummary.away! === 0 ? 0 : -parsedSummary.away!);
-            awaySpread = parsedSummary.away ?? (homeSpread === 0 ? 0 : -homeSpread);
+            homeSpread = summarySpreads.home;
+            awaySpread = summarySpreads.away;
           } else {
             const bare = toFiniteNumber(latest.spread ?? d.current_spread ?? lastSnap.spread ?? opening.spread ?? d.opening_spread ?? firstSnap.spread);
             const mlH = toFiniteNumber(latest.ml_home ?? d.current_ml_home ?? d.ml_home ?? lastSnap.ml_home ?? opening.ml_home);
@@ -1326,10 +1354,11 @@ export function extractAuthoritativeTeamSpreads(
       const matchingBlock = blocks.find(b => b.includes(h.eventId)) || '';
       if (matchingBlock) {
         const parsedBlock = extractSpreadsFromToolSummary(matchingBlock, h.away, h.home);
-        if (parsedBlock.home !== undefined || parsedBlock.away !== undefined) {
+        const blockSpreads = spreadsFromParsedPair(parsedBlock);
+        if (blockSpreads) {
           source = 'tool';
-          homeSpread = parsedBlock.home ?? (parsedBlock.away! === 0 ? 0 : -parsedBlock.away!);
-          awaySpread = parsedBlock.away ?? (homeSpread === 0 ? 0 : -homeSpread);
+          homeSpread = blockSpreads.home;
+          awaySpread = blockSpreads.away;
         }
       }
     }
@@ -1341,10 +1370,11 @@ export function extractAuthoritativeTeamSpreads(
       const matchedLines = matchedBlocks || boardText.split(/\r?\n/).filter(l => l.includes(h.eventId)).join('\n');
       if (matchedLines) {
         const parsedBoard = extractSpreadsFromToolSummary(matchedLines, h.away, h.home);
-        if (parsedBoard.home !== undefined || parsedBoard.away !== undefined) {
+        const boardSpreads = spreadsFromParsedPair(parsedBoard);
+        if (boardSpreads) {
           source = 'slate';
-          homeSpread = parsedBoard.home ?? (parsedBoard.away! === 0 ? 0 : -parsedBoard.away!);
-          awaySpread = parsedBoard.away ?? (homeSpread === 0 ? 0 : -homeSpread);
+          homeSpread = boardSpreads.home;
+          awaySpread = boardSpreads.away;
         }
       }
     }
@@ -1756,7 +1786,11 @@ function findSpreadSideViolationInClause(
     if (entry.role === 'underdog') {
       const favAfter = spanAfter.match(/\b(?:favored|favorite|favorites|chalk|laying\s+[+-]?\d+(?:\.\d+)?)\b/i);
       const favBefore = spanBefore.match(/\b(?:favored|favorite|favorites|chalk)\b/i);
-      const favMatch = favAfter ? { text: spanAfter, idx: favAfter.index! } : (favBefore ? { text: spanBefore, idx: favBefore.index! } : null);
+      const favAfterIdx = favAfter?.index;
+      const favBeforeIdx = favBefore?.index;
+      const favMatch = favAfter && favAfterIdx !== undefined
+        ? { text: spanAfter, idx: favAfterIdx }
+        : (favBefore && favBeforeIdx !== undefined ? { text: spanBefore, idx: favBeforeIdx } : null);
       if (favMatch) {
         const localPre = favMatch.text.slice(Math.max(0, favMatch.idx - 28), favMatch.idx);
         const isNegated = /\b(?:not|never|hardly|no|isn't|aren't|wasn't|weren't)\b/i.test(localPre);
@@ -1773,7 +1807,11 @@ function findSpreadSideViolationInClause(
     } else if (entry.role === 'favorite') {
       const dogAfter = spanAfter.match(/\b(?:underdog|underdogs|the dog|road dog|home dog|getting\s+[+-]?\d+(?:\.\d+)?)\b/i);
       const dogBefore = spanBefore.match(/\b(?:underdog|underdogs|road dog|home dog)\b/i);
-      const dogMatch = dogAfter ? { text: spanAfter, idx: dogAfter.index! } : (dogBefore ? { text: spanBefore, idx: dogBefore.index! } : null);
+      const dogAfterIdx = dogAfter?.index;
+      const dogBeforeIdx = dogBefore?.index;
+      const dogMatch = dogAfter && dogAfterIdx !== undefined
+        ? { text: spanAfter, idx: dogAfterIdx }
+        : (dogBefore && dogBeforeIdx !== undefined ? { text: spanBefore, idx: dogBeforeIdx } : null);
       if (dogMatch) {
         const localPre = dogMatch.text.slice(Math.max(0, dogMatch.idx - 28), dogMatch.idx);
         const isNegated = /\b(?:not|never|hardly|no|isn't|aren't|wasn't|weren't)\b/i.test(localPre);
@@ -2127,8 +2165,8 @@ export function auditMarketCoverageAndRowBinding(
 
   for (const item of picks) {
     // 1. Row Side Binding Check (including cross-game event_id / reasonSource mismatch)
-    if (item.rowId && rowMap.has(item.rowId)) {
-      const rowEntry = rowMap.get(item.rowId)!;
+    const boundRow = item.rowId ? rowMap.get(item.rowId) : undefined;
+    if (item.rowId && boundRow) {
       const pkObj = typeof item.pick === 'object' && item.pick
         ? item.pick
         : { row: item.rowId, side: item.sideText, ...(item.marketField ? { market: item.marketField } : {}) };
@@ -2138,14 +2176,14 @@ export function auditMarketCoverageAndRowBinding(
         if (check.isSignFlipOnly) flags.push('spread_side_mismatch');
         if (check.isValueMismatch) flags.push('spread_value_mismatch');
         const msg = `Veto: Row side mismatch — ${check.reason}`;
-        const contextTeams = [rowEntry.away, rowEntry.home].filter((t): t is string => Boolean(t));
+        const contextTeams = [boundRow.away, boundRow.home].filter((t): t is string => Boolean(t));
         const resolved = check.isValueMismatch
-          ? resolveTeamFromText(item.sideText || rowEntry.text, rowEntry.sport, contextTeams)
+          ? resolveTeamFromText(item.sideText || boundRow.text, boundRow.sport, contextTeams)
           : undefined;
         const target: MarketVetoLegTarget = {
           rowId: item.rowId,
-          ...(rowEntry.eventId ? { eventId: rowEntry.eventId } : (item.eventId ? { eventId: item.eventId } : {})),
-          ...(resolved?.name ? { teamLabel: resolved.name } : { teamLabel: rowEntry.text }),
+          ...(boundRow.eventId ? { eventId: boundRow.eventId } : (item.eventId ? { eventId: item.eventId } : {})),
+          ...(resolved?.name ? { teamLabel: resolved.name } : { teamLabel: boundRow.text }),
           teamAliases: check.isValueMismatch && resolved ? [resolved.name.toLowerCase()] : [],
           reason: msg.slice(0, 140)
         };
@@ -2534,8 +2572,9 @@ export function sanitizeRowMismatchedPicks<T extends Record<string, any>>(
       ? pk.row.trim().toUpperCase()
       : (typeof pk.id === 'string' && /^R\d+$/i.test(pk.id.trim()) ? pk.id.trim().toUpperCase() : undefined);
     const sideText = extractStructuredPickSideText(pk);
-    if (rowId && rowMap.has(rowId)) {
-      const binding = checkRowSideBinding(rowId, sideText, rowMap.get(rowId)!, pk.market);
+    const rowEntry = rowId ? rowMap.get(rowId) : undefined;
+    if (rowId && rowEntry) {
+      const binding = checkRowSideBinding(rowId, sideText, rowEntry, pk.market);
       if (!binding.valid) {
         // Deterministically repair a pure spread sign flip on a valid row (e.g. Purdue -23.5 -> Purdue +23.5 for R1)
         const pickCheck = checkPickRowSideBinding(pk, rowMap);
@@ -2548,15 +2587,14 @@ export function sanitizeRowMismatchedPicks<T extends Record<string, any>>(
               }
             }
           }
-          const rechecked = checkRowSideBinding(rowId, extractStructuredPickSideText(pk), rowMap.get(rowId)!, pk.market);
+          const rechecked = checkRowSideBinding(rowId, extractStructuredPickSideText(pk), rowEntry, pk.market);
           if (rechecked.valid) return true;
         }
         // Deterministically rebind row ID when pick cites a different market row on the same event (e.g. R118 ML vs R70 +1.5 spread)
-        const currentEntry = rowMap.get(rowId)!;
         const matchingCandidates: string[] = [];
         for (const [candRowId, candEntry] of rowMap.entries()) {
           if (candRowId === rowId) continue;
-          if (currentEntry.eventId && candEntry.eventId && candEntry.eventId !== currentEntry.eventId) continue;
+          if (rowEntry.eventId && candEntry.eventId && candEntry.eventId !== rowEntry.eventId) continue;
           if (checkRowSideBinding(candRowId, sideText, candEntry, pk.market).valid) {
             matchingCandidates.push(candRowId);
           }

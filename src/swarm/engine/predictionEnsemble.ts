@@ -167,7 +167,9 @@ export function computeCalibratedEnsemble(
     const totalVerifiedCitations = seatWeights.reduce((s, x) => s + x.verifiedCitationsCount, 0);
     const independentProvidersCount = providerCounts.size;
 
-    const seatsWithProb = seatWeights.filter(s => s.rawProbability !== undefined);
+    const seatsWithProb = seatWeights.filter(
+        (s): s is SeatCalibrationWeight & { rawProbability: number } => s.rawProbability !== undefined
+    );
     if (seatsWithProb.length === 0) {
         return {
             pooledProbability: 0.5,
@@ -189,7 +191,7 @@ export function computeCalibratedEnsemble(
 
     for (const s of seatsWithProb) {
         const w = s.normalizedWeight / probWeightSum;
-        const p = s.rawProbability!;
+        const p = s.rawProbability;
         weightedLogOdds += w * logit(p);
         rawMean += p / seatsWithProb.length;
     }
@@ -203,8 +205,8 @@ export function computeCalibratedEnsemble(
 
     // Extremizing factor k > 1 when multiple independent providers agree on the same side of 0.5
     const sameSideCount = seatsWithProb.filter(s =>
-        (s.rawProbability! >= 0.5 && weightedLogOdds >= 0) ||
-        (s.rawProbability! < 0.5 && weightedLogOdds < 0)
+        (s.rawProbability >= 0.5 && weightedLogOdds >= 0) ||
+        (s.rawProbability < 0.5 && weightedLogOdds < 0)
     ).length;
     const agreementRatio = sameSideCount / seatsWithProb.length;
     const extremizingFactorK = seatsWithProb.length > 1 && agreementRatio >= 0.75
@@ -218,7 +220,7 @@ export function computeCalibratedEnsemble(
     let varSum = 0;
     for (const s of seatsWithProb) {
         const w = s.normalizedWeight / probWeightSum;
-        const diff = s.rawProbability! - pooledProbability;
+        const diff = s.rawProbability - pooledProbability;
         varSum += w * diff * diff;
     }
     const stdErr = Math.max(0.025, Math.sqrt(varSum / Math.max(1, seatsWithProb.length)));

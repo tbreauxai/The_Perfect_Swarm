@@ -147,8 +147,8 @@ export function buildToolCoverageSummaryLine(
     byTool.set(t, { data: 0, empty: 0, error: 0, emptyIds: [] });
   }
   for (const item of deduped) {
-    if (!byTool.has(item.tool) || !scopeSet.has(item.eventId)) continue;
-    const stats = byTool.get(item.tool)!;
+    const stats = byTool.get(item.tool);
+    if (!stats || !scopeSet.has(item.eventId)) continue;
     if (item.status === 'data') stats.data++;
     else if (item.status === 'empty') {
       stats.empty++;
@@ -159,7 +159,8 @@ export function buildToolCoverageSummaryLine(
   const parts: string[] = [];
   const emptyNotes: string[] = [];
   for (const tool of CORE_SPORTS_TOOLS) {
-    const s = byTool.get(tool)!;
+    const s = byTool.get(tool);
+    if (!s) continue;
     const total = s.data + s.empty + s.error;
     if (total === 0) continue;
     const shortName = tool.replace('get_', '');
@@ -721,7 +722,7 @@ export function auditPullBeforePass(
   const validActiveEventIds = hasExplicitActiveEventIds
     ? Array.from(
         new Set(
-          (options!.activeEventIds || [])
+          (options?.activeEventIds || [])
             .map(id => String(id ?? '').trim())
             .filter(isValidCanonicalGameId)
         )
@@ -832,7 +833,7 @@ export function sanitizePullBeforePassClaims<T extends Record<string, any>>(
   const validActiveEventIds = hasExplicitActiveEventIds
     ? Array.from(
         new Set(
-          (options!.activeEventIds || [])
+          (options?.activeEventIds || [])
             .map(id => String(id ?? '').trim())
             .filter(isValidCanonicalGameId)
         )

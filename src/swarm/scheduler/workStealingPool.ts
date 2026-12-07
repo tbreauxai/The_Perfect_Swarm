@@ -9,11 +9,13 @@ export class WorkStealingPool<T = any, R = any> {
     private workerQueues: Map<string, Array<ScheduledTask<T, R>>> = new Map();
     private stats: Map<string, { executed: number; stolen: number; surrendered: number }> = new Map();
 
-    registerWorker(workerId: string): void {
-        if (!this.workerQueues.has(workerId)) {
-            this.workerQueues.set(workerId, []);
-            this.stats.set(workerId, { executed: 0, stolen: 0, surrendered: 0 });
-        }
+    registerWorker(workerId: string): Array<ScheduledTask<T, R>> {
+        const existing = this.workerQueues.get(workerId);
+        if (existing !== undefined) return existing;
+        const queue: Array<ScheduledTask<T, R>> = [];
+        this.workerQueues.set(workerId, queue);
+        this.stats.set(workerId, { executed: 0, stolen: 0, surrendered: 0 });
+        return queue;
     }
 
     unregisterWorker(workerId: string): void {
@@ -26,10 +28,10 @@ export class WorkStealingPool<T = any, R = any> {
     }
 
     submitTask(workerId: string, task: ScheduledTask<T, R>): void {
-        this.registerWorker(workerId);
+        const queue = this.registerWorker(workerId);
         task.assignedWorkerId = workerId;
         task.createdAt = task.createdAt ?? Date.now();
-        this.workerQueues.get(workerId)!.push(task);
+        queue.push(task);
     }
 
     getQueueDepth(workerId: string): number {
@@ -49,15 +51,16 @@ export class WorkStealingPool<T = any, R = any> {
      * If local queue is empty, worker attempts to steal a task from the busiest worker's queue (LIFO / tail).
      */
     pollNextTask(workerId: string): { task?: ScheduledTask<T, R>; wasStolen: boolean; stolenFrom?: string } {
-        this.registerWorker(workerId);
-        const localQueue = this.workerQueues.get(workerId)!;
+        const localQueue = this.registerWorker(workerId);
 
         // 1. Check local queue
         if (localQueue.length > 0) {
-            const task = localQueue.shift()!;
-            const workerStat = this.stats.get(workerId)!;
-            workerStat.executed++;
-            return { task, wasStolen: false };
+            const task = localQueue.shift();
+            if (task !== undefined) {
+                const workerStat = this.stats.get(workerId);
+                if (workerStat) workerStat.executed++;
+                return { task, wasStolen: false };
+            }
         }
 
         // 2. Local queue empty: attempt to steal from the busiest worker
@@ -73,17 +76,19 @@ export class WorkStealingPool<T = any, R = any> {
         }
 
         if (busiestWorker && maxDepth > 0) {
-            const targetQueue = this.workerQueues.get(busiestWorker)!;
+            const targetQueue = this.workerQueues.get(busiestWorker);
             // Steal from tail of victim queue
-            const stolenTask = targetQueue.pop();
+            const stolenTask = targetQueue?.pop();
             if (stolenTask) {
                 stolenTask.stolenByWorkerId = workerId;
-                const stealerStat = this.stats.get(workerId)!;
-                stealerStat.stolen++;
-                stealerStat.executed++;
+                const stealerStat = this.stats.get(workerId);
+                if (stealerStat) {
+                    stealerStat.stolen++;
+                    stealerStat.executed++;
+                }
 
-                const victimStat = this.stats.get(busiestWorker)!;
-                victimStat.surrendered++;
+                const victimStat = this.stats.get(busiestWorker);
+                if (victimStat) victimStat.surrendered++;
 
                 return {
                     task: stolenTask,

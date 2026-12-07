@@ -233,8 +233,9 @@ export async function fetchProviderModels(
         return models;
     }
 
-    if (inFlightProbes.has(cacheKey)) {
-        return inFlightProbes.get(cacheKey)!;
+    const inFlight = inFlightProbes.get(cacheKey);
+    if (inFlight) {
+        return inFlight;
     }
 
     const probePromise = (async () => {

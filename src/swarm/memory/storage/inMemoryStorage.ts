@@ -33,19 +33,25 @@ export class InMemoryStorageAdapter implements StorageBackend {
             this.points = [];
             this.vectorIndex = createVectorIndex<StoredMemoryPoint>('vptree', { metric: 'cosine' });
         } else {
-            if (!InMemoryStorageAdapter.globalStores.has(this.collectionName)) {
-                InMemoryStorageAdapter.globalStores.set(this.collectionName, []);
+            const existingPoints = InMemoryStorageAdapter.globalStores.get(this.collectionName);
+            if (existingPoints !== undefined) {
+                this.points = existingPoints;
+            } else {
+                this.points = [];
+                InMemoryStorageAdapter.globalStores.set(this.collectionName, this.points);
             }
-            this.points = InMemoryStorageAdapter.globalStores.get(this.collectionName)!;
 
-            if (!InMemoryStorageAdapter.globalVectorIndexes.has(this.collectionName)) {
+            const existingIndex = InMemoryStorageAdapter.globalVectorIndexes.get(this.collectionName);
+            if (existingIndex !== undefined) {
+                this.vectorIndex = existingIndex;
+            } else {
                 const idx = createVectorIndex<StoredMemoryPoint>('vptree', { metric: 'cosine' });
                 for (const pt of this.points) {
                     idx.insert(pt.id, pt.denseVector, pt);
                 }
                 InMemoryStorageAdapter.globalVectorIndexes.set(this.collectionName, idx);
+                this.vectorIndex = idx;
             }
-            this.vectorIndex = InMemoryStorageAdapter.globalVectorIndexes.get(this.collectionName)!;
             if (this.points.length > 0 && this.vectorIndex.size !== this.points.length) {
                 this.syncVectorIndex();
             }
@@ -214,8 +220,9 @@ export class InMemoryStorageAdapter implements StorageBackend {
             vectorScore: cosineSimilarity(queryDense, pt.denseVector)
         }));
 
-        if (options.scoreThreshold !== undefined) {
-            return results.filter(r => r.vectorScore >= options.scoreThreshold!);
+        const scoreThreshold = options.scoreThreshold;
+        if (scoreThreshold !== undefined) {
+            return results.filter(r => r.vectorScore >= scoreThreshold);
         }
 
         const candidateLimit = options.limit ? Math.max(options.limit * 5, 25) : 25;

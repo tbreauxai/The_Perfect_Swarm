@@ -30,10 +30,11 @@ export class SwarmKnowledgeRepository {
     public async recordOutcome(record: AnalysisOutcomeRecord): Promise<string> {
         this.outcomes.set(record.id, record);
 
-        if (!this.appIndices.has(record.appId)) {
-            this.appIndices.set(record.appId, []);
+        let ids = this.appIndices.get(record.appId);
+        if (ids === undefined) {
+            ids = [];
+            this.appIndices.set(record.appId, ids);
         }
-        const ids = this.appIndices.get(record.appId)!;
         if (!ids.includes(record.id)) {
             ids.push(record.id);
             if (ids.length > 500) {
@@ -84,10 +85,11 @@ export class SwarmKnowledgeRepository {
             if (!raw || !raw.id || this.outcomes.has(String(raw.id))) continue;
             const record = raw as AnalysisOutcomeRecord;
             this.outcomes.set(record.id, record);
-            if (!this.appIndices.has(record.appId)) {
-                this.appIndices.set(record.appId, []);
+            let ids = this.appIndices.get(record.appId);
+            if (ids === undefined) {
+                ids = [];
+                this.appIndices.set(record.appId, ids);
             }
-            const ids = this.appIndices.get(record.appId)!;
             if (!ids.includes(record.id)) {
                 ids.push(record.id);
             }
@@ -121,19 +123,25 @@ export class SwarmKnowledgeRepository {
     }): AnalysisOutcomeRecord[] {
         let list: AnalysisOutcomeRecord[];
 
-        if (filter?.appId && this.appIndices.has(filter.appId)) {
-            const ids = this.appIndices.get(filter.appId)!;
-            list = ids.map(id => this.outcomes.get(id)!).filter(Boolean);
+        const filterAppId = filter?.appId;
+        if (filterAppId && this.appIndices.has(filterAppId)) {
+            const ids = this.appIndices.get(filterAppId) ?? [];
+            list = ids.flatMap(id => {
+                const outcome = this.outcomes.get(id);
+                return outcome ? [outcome] : [];
+            });
         } else {
             list = Array.from(this.outcomes.values());
         }
 
-        if (filter?.minQuality !== undefined) {
-            list = list.filter(r => (r.metrics.qualityScore ?? 0) >= filter.minQuality!);
+        const minQuality = filter?.minQuality;
+        if (minQuality !== undefined) {
+            list = list.filter(r => (r.metrics.qualityScore ?? 0) >= minQuality);
         }
 
-        if (filter?.minReward !== undefined) {
-            list = list.filter(r => r.reward.compositeReward >= filter.minReward!);
+        const minReward = filter?.minReward;
+        if (minReward !== undefined) {
+            list = list.filter(r => r.reward.compositeReward >= minReward);
         }
 
         // Sort descending by timestamp

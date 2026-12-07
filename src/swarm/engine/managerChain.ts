@@ -117,7 +117,7 @@ export function buildAnalystPool(
   for (const p of providers) {
     const { key, client } = resolveProvider(
       p,
-      settings as SwarmEngineSettings,
+      settings,
       defaultAi,
     );
     if (!key) continue;

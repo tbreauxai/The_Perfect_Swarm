@@ -166,8 +166,18 @@ export class SharedKnowledgeGraph {
         };
 
         this.edges.set(edge.id, edge);
-        this.outgoing.get(edge.source)!.add(edge.id);
-        this.incoming.get(edge.target)!.add(edge.id);
+        let outgoingIds = this.outgoing.get(edge.source);
+        if (outgoingIds === undefined) {
+            outgoingIds = new Set();
+            this.outgoing.set(edge.source, outgoingIds);
+        }
+        outgoingIds.add(edge.id);
+        let incomingIds = this.incoming.get(edge.target);
+        if (incomingIds === undefined) {
+            incomingIds = new Set();
+            this.incoming.set(edge.target, incomingIds);
+        }
+        incomingIds.add(edge.id);
 
         this.recordDelta({
             action: 'edge_added',
@@ -234,8 +244,9 @@ export class SharedKnowledgeGraph {
         if (filter.type) {
             list = list.filter(n => n.type === filter.type);
         }
-        if (filter.minConfidence !== undefined) {
-            list = list.filter(n => n.confidence >= filter.minConfidence!);
+        const minConfidence = filter.minConfidence;
+        if (minConfidence !== undefined) {
+            list = list.filter(n => n.confidence >= minConfidence);
         }
         if (filter.labelContains) {
             const needle = filter.labelContains.toLowerCase();
@@ -272,8 +283,14 @@ export class SharedKnowledgeGraph {
             currentLevel = nextLevel;
         }
 
-        const nodes = Array.from(visitedNodes).map(id => this.nodes.get(id)!).filter(Boolean);
-        const edges = Array.from(visitedEdges).map(id => this.edges.get(id)!).filter(Boolean);
+        const nodes = Array.from(visitedNodes).flatMap(id => {
+            const node = this.nodes.get(id);
+            return node ? [node] : [];
+        });
+        const edges = Array.from(visitedEdges).flatMap(id => {
+            const edge = this.edges.get(id);
+            return edge ? [edge] : [];
+        });
 
         return { nodes, edges };
     }

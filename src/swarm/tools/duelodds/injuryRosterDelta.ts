@@ -193,10 +193,12 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
       };
       keptInjuries.push(enriched);
       const groupKey = resolved.abbr || resolved.label;
-      if (!grouped.has(groupKey)) {
-        grouped.set(groupKey, { label: resolved.label, items: [] });
+      const group = grouped.get(groupKey);
+      if (group) {
+        group.items.push(enriched);
+      } else {
+        grouped.set(groupKey, { label: resolved.label, items: [enriched] });
       }
-      grouped.get(groupKey)!.items.push(enriched);
     }
 
     const isOutTag = (statusRaw: unknown): boolean =>

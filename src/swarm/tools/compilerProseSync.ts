@@ -276,6 +276,7 @@ export function syncCompilerProseWithFinalPicks<T extends Record<string, any>>(
     if (normRow && activeRowIds.has(normRow)) return;
     const rowText = normRow ? rowMap.get(normRow)?.text : undefined;
     const combinedLabel = [labelHint, rowText].filter(Boolean).join(' ').trim();
+    const labelSource = labelHint || rowText;
     const rawAliases = [
       ...buildAliasesForText(combinedLabel),
       ...(Array.isArray(extraAliases) ? extraAliases.map((a) => a.toLowerCase().trim()).filter(Boolean) : [])
@@ -286,14 +287,14 @@ export function syncCompilerProseWithFinalPicks<T extends Record<string, any>>(
     const prev = orphanTargetsMap.get(key);
     if (prev) {
       prev.teamAliases = Array.from(new Set([...prev.teamAliases, ...filteredAliases]));
-      if (!prev.teamLabel && (labelHint || rowText)) {
-        prev.teamLabel = (labelHint || rowText)!.slice(0, 80);
+      if (!prev.teamLabel && labelSource) {
+        prev.teamLabel = labelSource.slice(0, 80);
       }
       return;
     }
     orphanTargetsMap.set(key, {
       ...(normRow ? { rowId: normRow } : {}),
-      ...(labelHint || rowText ? { teamLabel: (labelHint || rowText)!.slice(0, 80) } : {}),
+      ...(labelSource ? { teamLabel: labelSource.slice(0, 80) } : {}),
       teamAliases: filteredAliases,
       reason: 'Pruned from final picks[]',
     });

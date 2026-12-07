@@ -149,13 +149,15 @@ export function buildVerifierEvidence(
 
   const byEvent = new Map<string, ToolEvidenceItem[]>();
   for (const item of deduped.values()) {
-    if (!byEvent.has(item.eventId)) {
-      byEvent.set(item.eventId, []);
-      if (!orderedIds.includes(item.eventId)) {
-        orderedIds.push(item.eventId);
-      }
+    const bucket = byEvent.get(item.eventId);
+    if (bucket) {
+      bucket.push(item);
+      continue;
     }
-    byEvent.get(item.eventId)!.push(item);
+    byEvent.set(item.eventId, [item]);
+    if (!orderedIds.includes(item.eventId)) {
+      orderedIds.push(item.eventId);
+    }
   }
 
   const toolOrder = (t: string): number => {

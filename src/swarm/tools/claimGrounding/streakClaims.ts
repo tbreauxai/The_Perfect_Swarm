@@ -87,8 +87,12 @@ function extractRecentResultsByTeamKey(
               const [firstMention] = mentions;
               if (!firstMention) continue;
               const tk = firstMention.team.key;
-              if (!byTeam.has(tk)) byTeam.set(tk, []);
-              byTeam.get(tk)!.push({ res, date: String(item.game_date || '') });
+              let teamEntries = byTeam.get(tk);
+              if (teamEntries === undefined) {
+                teamEntries = [];
+                byTeam.set(tk, teamEntries);
+              }
+              teamEntries.push({ res, date: String(item.game_date || '') });
             }
             for (const [tk, entries] of byTeam.entries()) {
               entries.sort((a, b) => b.date.localeCompare(a.date));

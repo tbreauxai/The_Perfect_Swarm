@@ -761,8 +761,9 @@ export function findClauseInjuryMisattribution(
   for (const inj of injuries) {
     if (!inj.lastName || inj.lastName.length < 4) continue;
     const key = inj.lastName.toLowerCase();
-    if (!lastNameTeamCount.has(key)) lastNameTeamCount.set(key, new Set());
-    lastNameTeamCount.get(key)!.add(inj.teamLabel);
+    const teamsForLastName = lastNameTeamCount.get(key);
+    if (teamsForLastName) teamsForLastName.add(inj.teamLabel);
+    else lastNameTeamCount.set(key, new Set([inj.teamLabel]));
   }
 
   for (const inj of injuries) {

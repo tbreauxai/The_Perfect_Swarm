@@ -216,8 +216,9 @@ export async function fetchBatchedPlayerGameLogs(
   if (!supabaseUrl || !apiKey) return [];
 
   const cacheKey = `${supabaseUrl}::player_game_logs`;
-  if (runCache?.has(cacheKey)) {
-    return runCache.get(cacheKey)!;
+  const cachedRun = runCache?.get(cacheKey);
+  if (cachedRun) {
+    return cachedRun;
   }
 
   const useModuleCache = !fetchFn;

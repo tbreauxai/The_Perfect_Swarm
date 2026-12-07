@@ -1,5 +1,7 @@
 import type { ProviderRateLimitProfile } from './types.ts';
 
+const DEFAULT_PROFILE: ProviderRateLimitProfile = { maxRpm: 60, maxTpm: 10000 };
+
 /**
  * Token Bucket & Sliding Window Rate Limiter.
  * Tracks Requests Per Minute (RPM) and Tokens Per Minute (TPM) per provider,
@@ -20,7 +22,7 @@ export class TokenBucketRateLimiter {
             gemini: { maxRpm: 120, maxTpm: 30000 },
             simulated: { maxRpm: 10000, maxTpm: 1000000 },
             mock: { maxRpm: 10000, maxTpm: 1000000 },
-            default: { maxRpm: 60, maxTpm: 10000 }
+            default: DEFAULT_PROFILE
         };
 
         for (const [k, v] of Object.entries(defaults)) {
@@ -44,7 +46,7 @@ export class TokenBucketRateLimiter {
 
     getProfile(provider?: string): ProviderRateLimitProfile {
         const key = this.normalizeKey(provider);
-        return this.profiles.get(key) ?? this.profiles.get('default')!;
+        return this.profiles.get(key) ?? this.profiles.get('default') ?? DEFAULT_PROFILE;
     }
 
     setProfile(provider: string, profile: Partial<ProviderRateLimitProfile>): void {
@@ -153,8 +155,11 @@ export class TokenBucketRateLimiter {
             return false;
         }
 
-        const reqBucket = this.requestBuckets.get(key)!;
-        const tokBucket = this.tokenBuckets.get(key)!;
+        const reqBucket = this.requestBuckets.get(key);
+        const tokBucket = this.tokenBuckets.get(key);
+        if (reqBucket === undefined || tokBucket === undefined) {
+            return false;
+        }
 
         reqBucket.count = Math.max(0, reqBucket.count - 1);
         tokBucket.tokens = Math.max(0, tokBucket.tokens - estimatedTokens);

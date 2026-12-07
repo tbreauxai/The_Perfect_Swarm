@@ -36,8 +36,8 @@ export function createCorsMiddleware(): MiddlewareHandler {
             if (reqOrigin && !isOriginAllowed) {
                 return c.text('Forbidden: Origin not allowed', 403);
             }
-            if (isOriginAllowed) {
-                c.header('Access-Control-Allow-Origin', reqOrigin!);
+            if (isOriginAllowed && reqOrigin) {
+                c.header('Access-Control-Allow-Origin', reqOrigin);
                 c.header('Vary', 'Origin');
             }
             c.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -46,8 +46,8 @@ export function createCorsMiddleware(): MiddlewareHandler {
             return c.body(null, 204);
         }
 
-        if (isOriginAllowed) {
-            c.header('Access-Control-Allow-Origin', reqOrigin!);
+        if (isOriginAllowed && reqOrigin) {
+            c.header('Access-Control-Allow-Origin', reqOrigin);
             c.header('Vary', 'Origin');
             c.header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
             c.header('Access-Control-Allow-Headers', 'Content-Type, Authorization');
