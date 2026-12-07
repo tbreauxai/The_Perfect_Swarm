@@ -775,7 +775,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             sectionIndexByPair.get(pairKey);
                         const sectionIndex = matchedIdx !== undefined ? matchedIdx : null;
                         const sectionCost =
-                            typeof sectionIndex === 'number' ? dossierSections[sectionIndex].tokenCost : 0;
+                            typeof sectionIndex === 'number' ? (dossierSections[sectionIndex]?.tokenCost ?? 0) : 0;
                         const tokenCost =
                             typeof t?.tokenCost === 'number' && Number.isFinite(t.tokenCost)
                                 ? t.tokenCost
