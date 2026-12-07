@@ -46,6 +46,10 @@ export async function executeFastPath(
                         : globalToolRegistry))));
 
     const fastAnalyst = analysts[0];
+    if (!fastAnalyst) {
+        // No specialist seat available for the fast-path dispatch; let the caller fall through to the full swarm.
+        return null;
+    }
     const adHocTools = String(fastAnalyst.provider).toLowerCase() !== 'groq';
     context.addEvent({
         agentRole: 'Model Router',

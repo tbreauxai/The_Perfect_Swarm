@@ -404,8 +404,9 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                     .filter(Boolean)
                     .join(' ');
             const rowMatch = text.match(/\b(R\d+)\b/i);
-            if (rowMatch) {
-                const mapped = rowToEventId.get(rowMatch[1].toUpperCase());
+            const rowKey = rowMatch?.[1];
+            if (rowKey) {
+                const mapped = rowToEventId.get(rowKey.toUpperCase());
                 if (mapped) return mapped;
             }
             const lower = text.toLowerCase();
@@ -490,8 +491,9 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                 .map((c) => [String(c.rowId).toUpperCase(), c])
         );
         const rowMatch = rawAllowedProposerRowsDirective.match(/ALLOWED_PROPOSER_ROWS:\s*\[([^\]]*)\]/i);
-        const rawUnvetoedIds = rowMatch && rowMatch[1].trim()
-            ? rowMatch[1].split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
+        const allowedRowsDirective = (rowMatch?.[1] ?? '').trim();
+        const rawUnvetoedIds = allowedRowsDirective
+            ? allowedRowsDirective.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean)
             : [];
         const enrichedRowsMeta = rawUnvetoedIds.map((rid, idx) => {
             const cand = candidateByRow.get(rid);
@@ -1082,7 +1084,8 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
 function extractToolEvidenceSection(promptText: string): string {
     if (!promptText) return '';
     const match = /(?:^|\n)Tool evidence:\s*\n([\s\S]*?)(?=\n\n(?:Analyst Reports:|Specialist Coverage:)|$)/i.exec(promptText);
-    return match ? match[1].trim() : '';
+    const evidence = match?.[1];
+    return evidence ? evidence.trim() : '';
 }
 
 function stripSeatAgreementText(text: string): string {

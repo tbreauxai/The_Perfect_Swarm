@@ -28,8 +28,10 @@ export class ConfidenceEarlyExitEvaluator {
         let margin: number | undefined;
         if (prediction.alternatives && prediction.alternatives.length > 0) {
             const sorted = [...prediction.alternatives].sort((a, b) => b.probability - a.probability);
-            if (sorted.length >= 2) {
-                margin = Math.abs(sorted[0].probability - sorted[1].probability);
+            const topAlternative = sorted[0];
+            const runnerUp = sorted[1];
+            if (topAlternative && runnerUp) {
+                margin = Math.abs(topAlternative.probability - runnerUp.probability);
             }
         }
 

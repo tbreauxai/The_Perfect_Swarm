@@ -269,7 +269,10 @@ export class PolicyOptimizer {
 
         let sumSquaredError = 0;
         for (let i = 0; i < n; i++) {
-            sumSquaredError += Math.pow(xs[i] - ys[i], 2);
+            const x = xs[i];
+            const y = ys[i];
+            if (x === undefined || y === undefined) continue;
+            sumSquaredError += Math.pow(x - y, 2);
         }
         const mse = Math.round((sumSquaredError / n) * 10000) / 10000;
 
@@ -285,8 +288,11 @@ export class PolicyOptimizer {
         let varY = 0;
 
         for (let i = 0; i < n; i++) {
-            const dx = xs[i] - meanX;
-            const dy = ys[i] - meanY;
+            const x = xs[i];
+            const y = ys[i];
+            if (x === undefined || y === undefined) continue;
+            const dx = x - meanX;
+            const dy = y - meanY;
             cov += dx * dy;
             varX += dx * dx;
             varY += dy * dy;
@@ -345,6 +351,7 @@ export class PolicyOptimizer {
             const candidate: RewardWeights = { ...bestWeights };
             const k1 = weightKeys[Math.floor(Math.random() * weightKeys.length)];
             const k2 = weightKeys[Math.floor(Math.random() * weightKeys.length)];
+            if (k1 === undefined || k2 === undefined) continue;
 
             const step = (Math.random() - 0.5) * 0.10;
             candidate[k1] = Math.min(MAX_BOUNDS[k1], Math.max(MIN_BOUNDS[k1], candidate[k1] + step));

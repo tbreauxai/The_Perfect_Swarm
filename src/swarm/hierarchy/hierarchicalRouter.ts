@@ -111,6 +111,9 @@ export class HierarchicalRouter {
 
         scoredNodes.sort((a, b) => b.score - a.score);
         const best = scoredNodes[0];
+        if (!best) {
+            throw new Error('HierarchicalSpecialistTree produced no scored specialist nodes');
+        }
         const chosen = best.node;
 
         // Build delegation chain from Root down to chosen target

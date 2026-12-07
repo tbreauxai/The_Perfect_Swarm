@@ -102,9 +102,10 @@ export function identifyPrimaryDomain(text: string): { domainKey: string; domain
     }
 
     const score = Math.min(1.0, bestCount > 0 ? (bestCount * 0.15) + 0.25 : 0.2);
+    const domainNode = DOMAIN_TAXONOMY[bestKey];
     return {
         domainKey: bestKey,
-        domainName: DOMAIN_TAXONOMY[bestKey].domain,
+        domainName: domainNode ? domainNode.domain : bestKey,
         score,
         matchedKeywords: bestKeywords
     };
