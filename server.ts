@@ -153,7 +153,7 @@ async function startServer() {
       configuredModels[provider] = [
         DEFAULT_PROVIDER_MODELS[provider],
         ...(['instant', 'simple', 'formatting', 'complex'] as const).map((c) => ModelRouter.getRecommendedModel(provider as any, c))
-      ].filter(Boolean);
+      ].filter((model): model is string => Boolean(model));
     }
     warnUnknownConfiguredModels(configuredModels, envVars).catch(() => {});
   }

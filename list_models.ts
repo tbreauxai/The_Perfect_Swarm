@@ -14,6 +14,7 @@ async function run() {
         const embeddingModels = [];
         for await (const model of response) {
             const name = model.name;
+            if (!name) continue;
             const methods = (model as any).supportedGenerationMethods || [];
             if (name.includes('embed') || methods.includes('embedContent')) {
                 embeddingModels.push({ name, methods });
