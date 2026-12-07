@@ -93,18 +93,18 @@ describe('Key Metrics & Latency Baseline Instrumentation', () => {
         expect(report.overallCompletionRatePercent).toBe(80);
 
         // Verify provider breakdown
-        expect(report.providers['gemini'].totalTasks).toBe(2);
-        expect(report.providers['gemini'].completionRatePercent).toBe(100);
-        expect(report.providers['gemini'].latency.p50Ms).toBe(100);
+        expect(report.providers['gemini']?.totalTasks).toBe(2);
+        expect(report.providers['gemini']?.completionRatePercent).toBe(100);
+        expect(report.providers['gemini']?.latency.p50Ms).toBe(100);
 
-        expect(report.providers['groq'].totalTasks).toBe(2);
-        expect(report.providers['groq'].completionRatePercent).toBe(50);
-        expect(report.providers['groq'].lastError).toBe('Rate limit');
+        expect(report.providers['groq']?.totalTasks).toBe(2);
+        expect(report.providers['groq']?.completionRatePercent).toBe(50);
+        expect(report.providers['groq']?.lastError).toBe('Rate limit');
 
         // Verify agent breakdown
-        expect(report.agents['Manager'].totalTasks).toBe(2);
-        expect(report.agents['Analyst'].totalTasks).toBe(2);
-        expect(report.agents['Critic'].totalTasks).toBe(1);
+        expect(report.agents['Manager']?.totalTasks).toBe(2);
+        expect(report.agents['Analyst']?.totalTasks).toBe(2);
+        expect(report.agents['Critic']?.totalTasks).toBe(1);
     });
 
     it('auto-instruments metrics from SwarmTracer duration events', () => {
@@ -121,7 +121,7 @@ describe('Key Metrics & Latency Baseline Instrumentation', () => {
         const report = globalMetricsCollector.getBaselineReport();
         expect(report.totalTasks).toBeGreaterThanOrEqual(1);
         expect(report.providers['test-prov']).toBeDefined();
-        expect(report.providers['test-prov'].latency.minMs).toBe(85);
+        expect(report.providers['test-prov']?.latency.minMs).toBe(85);
     });
 });
 
@@ -251,8 +251,8 @@ describe('High-Volume Scale & Zero-Loss Chunking', () => {
 
         expect(result.chunks.length).toBeGreaterThan(1);
         // Every chunk must contain the CSV header row
-        for (let i = 0; i < result.chunks.length; i++) {
-            const chunkLines = result.chunks[i].split('\n');
+        for (const chunk of result.chunks) {
+            const chunkLines = chunk.split('\n');
             expect(chunkLines[0]).toBe(header);
         }
     });

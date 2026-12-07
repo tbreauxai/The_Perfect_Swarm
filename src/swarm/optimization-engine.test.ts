@@ -114,7 +114,7 @@ describe('Goal 2: Worker Pool Parallelization, Tiered Inference & Streaming Inte
             expect(result.tier).toBe('tier1_approx');
             expect(result.partialResultEmitted).toBe(true);
             expect(partialsEmitted).toHaveLength(1);
-            expect(partialsEmitted[0].confidence).toBe(0.91);
+            expect(partialsEmitted[0]?.confidence).toBe(0.91);
             expect(result.earlyExitDecision?.canEarlyExit).toBe(true);
             expect(result.earlyExitDecision?.estimatedLatencySavedMs).toBeGreaterThan(0);
         });

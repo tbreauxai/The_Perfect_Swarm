@@ -533,16 +533,16 @@ describe('ClusterTopologyManager: Dynamic Auto-Discovery & Lead Election', () =>
         expect(topology.totalPods).toBe(4); // security-pod, performance-pod, data-pod, general-pod
 
         expect(topology.pods['security-pod']).toBeDefined();
-        expect(topology.pods['security-pod'].memberNodeIds).toEqual(expect.arrayContaining(['s1', 's2']));
+        expect(topology.pods['security-pod']?.memberNodeIds).toEqual(expect.arrayContaining(['s1', 's2']));
 
         expect(topology.pods['performance-pod']).toBeDefined();
-        expect(topology.pods['performance-pod'].memberNodeIds).toEqual(expect.arrayContaining(['p1', 'p2']));
+        expect(topology.pods['performance-pod']?.memberNodeIds).toEqual(expect.arrayContaining(['p1', 'p2']));
 
         expect(topology.pods['data-pod']).toBeDefined();
-        expect(topology.pods['data-pod'].memberNodeIds).toEqual(['d1']);
+        expect(topology.pods['data-pod']?.memberNodeIds).toEqual(['d1']);
 
         expect(topology.pods['general-pod']).toBeDefined();
-        expect(topology.pods['general-pod'].memberNodeIds).toEqual(['g1']);
+        expect(topology.pods['general-pod']?.memberNodeIds).toEqual(['g1']);
     });
 
     it('elects cluster leads based on capability scores and capacity headroom', () => {
@@ -568,6 +568,8 @@ describe('ClusterTopologyManager: Dynamic Auto-Discovery & Lead Election', () =>
 
         const secPod = topology.pods['security-pod'];
         expect(secPod).toBeDefined();
+        if (!secPod) throw new Error('expected a security pod');
+        if (!secPod) throw new Error('expected a security pod');
         expect(secPod.leadNodeId).toBe('sec-senior');
         expect(secPod.leadRole).toBe('Senior Security Architect');
         expect(secPod.electionReason).toContain('capability score');
@@ -584,13 +586,13 @@ describe('ClusterTopologyManager: Dynamic Auto-Discovery & Lead Election', () =>
             capabilityScorer: (role) => (role.includes('1') ? 1.5 : 1.2)
         });
 
-        expect(initialTopology.pods['performance-pod'].leadNodeId).toBe('p1');
+        expect(initialTopology.pods['performance-pod']?.leadNodeId).toBe('p1');
 
         // Now p1 is saturated
         const rebalanced = topologyManager.rebalanceTopology(initialTopology, ['p1']);
-        expect(rebalanced.pods['performance-pod'].leadNodeId).toBe('p2');
-        expect(rebalanced.pods['performance-pod'].leadRole).toBe('Performance Engineer 2');
-        expect(rebalanced.pods['performance-pod'].electionReason).toContain('Rebalanced');
+        expect(rebalanced.pods['performance-pod']?.leadNodeId).toBe('p2');
+        expect(rebalanced.pods['performance-pod']?.leadRole).toBe('Performance Engineer 2');
+        expect(rebalanced.pods['performance-pod']?.electionReason).toContain('Rebalanced');
     });
 
     it('applies discovered topology to HierarchicalMessageBus and verifies routing', async () => {

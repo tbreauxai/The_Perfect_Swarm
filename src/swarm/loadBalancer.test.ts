@@ -55,13 +55,13 @@ describe('TokenBudgetManager & SpecialistAffinityRouter', () => {
 
             const metrics = tokenManager.getMetrics();
             expect(metrics.mistral).toBeDefined();
-            expect(metrics.mistral.tokensUsedInWindow).toBe(6000);
-            expect(metrics.mistral.tokensRemainingInWindow).toBe(24000);
-            expect(metrics.mistral.utilizationPercent).toBe(20);
+            expect(metrics.mistral?.tokensUsedInWindow).toBe(6000);
+            expect(metrics.mistral?.tokensRemainingInWindow).toBe(24000);
+            expect(metrics.mistral?.utilizationPercent).toBe(20);
 
             expect(metrics.groq).toBeDefined();
-            expect(metrics.groq.tokensUsedInWindow).toBe(3000);
-            expect(metrics.groq.utilizationPercent).toBe(50);
+            expect(metrics.groq?.tokensUsedInWindow).toBe(3000);
+            expect(metrics.groq?.utilizationPercent).toBe(50);
         });
 
         it('resets usage records and metrics on reset()', () => {
@@ -110,16 +110,16 @@ describe('TokenBudgetManager & SpecialistAffinityRouter', () => {
             expect(plan.assignments).toHaveLength(3);
 
             // Chunk 0 (security) routed to Security Specialist
-            expect(plan.assignments[0].agentRole).toBe('Security Specialist');
-            expect(plan.assignments[0].reason).toContain('Security & Auth');
+            expect(plan.assignments[0]?.agentRole).toBe('Security Specialist');
+            expect(plan.assignments[0]?.reason).toContain('Security & Auth');
 
             // Chunk 1 (latency/memory) routed to Performance Optimizer
-            expect(plan.assignments[1].agentRole).toBe('Performance Optimizer');
-            expect(plan.assignments[1].reason).toContain('Performance & Latency');
+            expect(plan.assignments[1]?.agentRole).toBe('Performance Optimizer');
+            expect(plan.assignments[1]?.reason).toContain('Performance & Latency');
 
             // Chunk 2 (schema/records) routed to Data Analyst
-            expect(plan.assignments[2].agentRole).toBe('Data Analyst');
-            expect(plan.assignments[2].reason).toContain('Data & Schema');
+            expect(plan.assignments[2]?.agentRole).toBe('Data Analyst');
+            expect(plan.assignments[2]?.reason).toContain('Data & Schema');
         });
 
         it('reroutes to alternate available specialists when a provider approaches token budget bottleneck', () => {
@@ -139,8 +139,8 @@ describe('TokenBudgetManager & SpecialistAffinityRouter', () => {
             expect(plan.assignments).toHaveLength(1);
 
             // Because Groq is nearly depleted, Compliance Auditor on Mistral receives the chunk
-            expect(plan.assignments[0].provider).toBe('mistral');
-            expect(plan.assignments[0].agentRole).toBe('Compliance Auditor');
+            expect(plan.assignments[0]?.provider).toBe('mistral');
+            expect(plan.assignments[0]?.agentRole).toBe('Compliance Auditor');
         });
     });
 
@@ -203,7 +203,7 @@ describe('TokenBudgetManager & SpecialistAffinityRouter', () => {
             expect(profile?.completionRate).toBe(1.0);
             expect(profile?.averageReward).toBeGreaterThan(0.85);
             expect(profile?.domainStats['Security & Auth']).toBeDefined();
-            expect(profile?.domainStats['Security & Auth'].trials).toBe(2);
+            expect(profile?.domainStats['Security & Auth']?.trials).toBe(2);
         });
 
         it('calculates UCB1 score with exploration bonus for untried vs experienced specialists', () => {
@@ -265,9 +265,9 @@ describe('TokenBudgetManager & SpecialistAffinityRouter', () => {
             const plan = routerWithRL.planDistribution('Security verification', chunks, specialists);
 
             expect(plan.assignments).toHaveLength(1);
-            expect(plan.assignments[0].agentRole).toBe('Security Specialist A');
-            expect(plan.assignments[0].rlScore).toBeDefined();
-            expect(plan.assignments[0].reason).toContain('RL UCB');
+            expect(plan.assignments[0]?.agentRole).toBe('Security Specialist A');
+            expect(plan.assignments[0]?.rlScore).toBeDefined();
+            expect(plan.assignments[0]?.reason).toContain('RL UCB');
         });
     });
 
@@ -401,17 +401,17 @@ describe('TokenBudgetManager & SpecialistAffinityRouter', () => {
 
             expect(plan.assignments).toHaveLength(1);
             // Saturated primary specialist is bypassed, spilling over to standby node
-            expect(plan.assignments[0].agentId).toBe('sec-standby');
-            expect(plan.assignments[0].isSpillover).toBe(true);
-            expect(plan.assignments[0].reason).toContain('Spillover reroute');
+            expect(plan.assignments[0]?.agentId).toBe('sec-standby');
+            expect(plan.assignments[0]?.isSpillover).toBe(true);
+            expect(plan.assignments[0]?.reason).toContain('Spillover reroute');
 
             // Free slot and verify primary is selected again
             activeSlot?.release();
             expect(capacityManager.isSaturated('sec-spec')).toBe(false);
 
             const normalPlan = router.planDistribution('Security verification', chunks, specialists);
-            expect(normalPlan.assignments[0].agentId).toBe('sec-spec');
-            expect(normalPlan.assignments[0].isSpillover).toBe(false);
+            expect(normalPlan.assignments[0]?.agentId).toBe('sec-spec');
+            expect(normalPlan.assignments[0]?.isSpillover).toBe(false);
         });
 
         it('balances multi-chunk distribution across nodes respecting concurrency limits per batch', () => {
@@ -432,15 +432,15 @@ describe('TokenBudgetManager & SpecialistAffinityRouter', () => {
             expect(plan.assignments).toHaveLength(2);
 
             // Chunk 0 goes to primary
-            expect(plan.assignments[0].agentId).toBe('sec-spec');
+            expect(plan.assignments[0]?.agentId).toBe('sec-spec');
 
             // Chunk 1 spills over to standby due to primary node reaching batch capacity limit
-            expect(plan.assignments[1].agentId).toBe('sec-standby');
+            expect(plan.assignments[1]?.agentId).toBe('sec-standby');
 
             // Verify specialist summary reports nodeHeadroom and saturation
-            expect(plan.specialistSummary['Security Specialist'].chunksAssigned).toBe(1);
-            expect(plan.specialistSummary['Security Specialist'].isSaturated).toBe(true);
-            expect(plan.specialistSummary['Security Auditor Standby'].chunksAssigned).toBe(1);
+            expect(plan.specialistSummary['Security Specialist']?.chunksAssigned).toBe(1);
+            expect(plan.specialistSummary['Security Specialist']?.isSaturated).toBe(true);
+            expect(plan.specialistSummary['Security Auditor Standby']?.chunksAssigned).toBe(1);
         });
     });
 

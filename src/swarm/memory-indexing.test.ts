@@ -133,6 +133,7 @@ describe('MemoryCortex: O(log n) Vector Indexing & Deduplication', () => {
         const topics = ['security authentication', 'database transaction', 'frontend bundle latency', 'network timeout retry', 'caching invalidation'];
         for (let i = 0; i < 100; i++) {
             const topic = topics[i % topics.length];
+            if (!topic) throw new Error('expected a topic');
             await cortex.store(`Telemetry anomaly pattern ${i}: ${topic} error rate spike ${i * 3}%`, {
                 domain: topic.split(' ')[0],
                 agentRole: 'Analyst'

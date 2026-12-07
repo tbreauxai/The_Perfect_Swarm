@@ -120,7 +120,7 @@ describe('ActionPlanCacheInterceptor', () => {
         expect((storedPlan.entities as any).finalAnalysis).toBeUndefined();
         expect(storedPlan.entities.fixture).toBe('Real Madrid vs Barcelona');
         expect(storedPlan.entities.market).toBe('moneyline');
-        expect(storedPlan.toolExecutionSteps[0].tool).toBe('live_odds_api');
+        expect(storedPlan.toolExecutionSteps[0]?.tool).toBe('live_odds_api');
     });
 
     it('executes dynamic live plan dynamically on cache hit to serve fresh odds', async () => {
@@ -153,7 +153,7 @@ describe('ActionPlanCacheInterceptor', () => {
 
         expect(dynamicCallExecuted).toBe(true);
         expect(results).toHaveLength(1);
-        expect(results[0].result.impliedProbability).toBe(0.5714);
+        expect(results[0]?.result.impliedProbability).toBe(0.5714);
         expect(interceptor.getStats().dynamicFetchesExecuted).toBe(1);
     });
 

@@ -211,7 +211,7 @@ describe('repairAndValidate', () => {
         expect(result.repaired).toBe(true);
         expect(result.data.name).toBe('Charlie');
         expect(result.data.age).toBe(0);
-        expect(result.data.insights[0]).toContain('Fallback generated due to errors');
+        expect(result.data.insights?.[0]).toContain('Fallback generated due to errors');
         expect(result.errors).toBeDefined();
         expect(result.errors?.length).toBeGreaterThan(0);
     });
@@ -295,7 +295,7 @@ describe('guardManagerResponse', () => {
         };
         const result = guardManagerResponse(input);
         expect(result.ui_title).toBe('Title');
-        expect(result.components[0].type).toBe('MetricCard');
+        expect(result.components[0]?.type).toBe('MetricCard');
     });
 
     it('salvages poorly formatted components', () => {
@@ -309,8 +309,8 @@ describe('guardManagerResponse', () => {
         };
         const result = guardManagerResponse(input);
         expect(result.components.length).toBe(1);
-        expect(result.components[0].type).toBe('MetricCard');
-        expect(result.components[0].id).toBe('metric-0');
+        expect(result.components[0]?.type).toBe('MetricCard');
+        expect(result.components[0]?.id).toBe('metric-0');
     });
 
     it('preserves summary field when provided in native valid payload', () => {
@@ -339,7 +339,7 @@ describe('guardManagerResponse', () => {
         const result = guardManagerResponse(input);
         expect(result.summary).toBe('Salvaged summary: arbitrage resolved.');
         expect(result.components.length).toBe(1);
-        expect(result.components[0].type).toBe('InsightList');
+        expect(result.components[0]?.type).toBe('InsightList');
     });
 });
 
@@ -379,7 +379,7 @@ describe('guardVerificationResult', () => {
         const result = guardManagerResponse(malformed);
         expect(result._repaired).toBe(true);
         expect(result.ui_title).toBe('System Status');
-        expect(result.components[0].type).toBe('MetricCard');
+        expect(result.components[0]?.type).toBe('MetricCard');
     });
 
     it('handles minified keys in guardAnalystResponse and inverts them with _repaired: true', () => {

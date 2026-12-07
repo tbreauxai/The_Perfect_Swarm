@@ -13,13 +13,11 @@
     "test_*.ts"
   ],
   "exclude": [
-    // Test files that are not yet in the strictNullChecks rollout. src/__repro__
-    // and src/swarm/engine tests are intentionally absent from this list so they
-    // are checked strictly.
+    // Test files that are not yet in the strictNullChecks rollout. src/__repro__,
+    // src/swarm root and src/swarm/engine tests are intentionally absent from this
+    // list so they are checked strictly.
     "src/*.test.ts",
     "src/*.test.tsx",
-    "src/swarm/*.test.ts",
-    "src/swarm/*.test.tsx",
     "src/swarm/cache/**/*.test.ts",
     "src/swarm/cache/**/*.test.tsx",
     "src/swarm/compression/**/*.test.ts",

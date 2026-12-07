@@ -97,13 +97,13 @@ describe('SharedKnowledgeGraph', () => {
 
         const outNeighbors = graph.getNeighbors('a', 'out');
         expect(outNeighbors).toHaveLength(1);
-        expect(outNeighbors[0].node.id).toBe('b');
-        expect(outNeighbors[0].direction).toBe('outgoing');
+        expect(outNeighbors[0]?.node.id).toBe('b');
+        expect(outNeighbors[0]?.direction).toBe('outgoing');
 
         const inNeighbors = graph.getNeighbors('a', 'in');
         expect(inNeighbors).toHaveLength(1);
-        expect(inNeighbors[0].node.id).toBe('c');
-        expect(inNeighbors[0].direction).toBe('incoming');
+        expect(inNeighbors[0]?.node.id).toBe('c');
+        expect(inNeighbors[0]?.direction).toBe('incoming');
 
         const both = graph.getNeighbors('a', 'both');
         expect(both).toHaveLength(2);
@@ -119,7 +119,7 @@ describe('SharedKnowledgeGraph', () => {
 
         const highConfFindings = graph.queryNodes({ type: 'finding', minConfidence: 0.8 });
         expect(highConfFindings).toHaveLength(1);
-        expect(highConfFindings[0].id).toBe('n1');
+        expect(highConfFindings[0]?.id).toBe('n1');
 
         const leakNodes = graph.queryNodes({ labelContains: 'leak' });
         expect(leakNodes).toHaveLength(2);
