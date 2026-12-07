@@ -15,7 +15,7 @@ export class SparseTokenizer {
         }
 
         const indices = Object.keys(termFreqs).map(Number).sort((a, b) => a - b);
-        const values = indices.map(i => termFreqs[i]);
+        const values = indices.map(i => termFreqs[i] ?? 0);
 
         return { indices, values };
     }

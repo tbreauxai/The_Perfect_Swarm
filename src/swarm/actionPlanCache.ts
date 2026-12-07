@@ -89,8 +89,8 @@ export class ActionPlanCacheInterceptor extends SemanticVectorCache<ActionPlan> 
             filter: (item) => !targetAppId || item.data.targetAppId === targetAppId || !item.data.targetAppId
         });
 
-        if (hits.length > 0) {
-            const best = hits[0];
+        const best = hits[0];
+        if (best) {
             const plan = best.data;
 
             if (now > plan.expiresAt) {

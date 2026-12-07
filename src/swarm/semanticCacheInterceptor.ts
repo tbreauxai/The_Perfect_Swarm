@@ -49,8 +49,8 @@ export class SemanticCacheInterceptor extends SemanticVectorCache<SemanticCacheE
             filter: (item) => !appId || item.data.appId === appId || !item.data.appId
         });
 
-        if (hits.length > 0) {
-            const best = hits[0];
+        const best = hits[0];
+        if (best) {
             const entry = best.data as SemanticCacheEntry<T>;
 
             if (now > entry.expiresAt) {

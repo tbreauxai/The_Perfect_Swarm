@@ -406,7 +406,7 @@ export function sanitizeMemoryWrite(
         if (!cleanResultSummary) {
             const verdictMatch = sanitizedContent.match(/Verdict:\s*([^\n]+)/i);
             cleanResultSummary = truncateCleanText(
-                verdictMatch ? verdictMatch[1] : sanitizedContent,
+                verdictMatch?.[1] ?? sanitizedContent,
                 MAX_RESULT_SUMMARY_CHARS
             );
         }
@@ -414,7 +414,7 @@ export function sanitizeMemoryWrite(
         const resultMatch = content.match(/(?:^|\n)Result:\s*([^\n]+)/i);
         const derivedResult = cleanResultSummary ||
             stripContractBoilerplate(
-                resultMatch ? resultMatch[1] : content,
+                resultMatch?.[1] ?? content,
                 MAX_RESULT_SUMMARY_CHARS
             );
         cleanResultSummary = derivedResult;

@@ -67,9 +67,12 @@ export class GeminiEmbeddingProvider implements EmbeddingProvider {
             : values.slice(0, this.dimension);
         while (out.length < this.dimension) out.push(0);
         let sumSq = 0;
-        for (let i = 0; i < out.length; i++) sumSq += out[i] * out[i];
+        for (let i = 0; i < out.length; i++) {
+            const v = out[i] ?? 0;
+            sumSq += v * v;
+        }
         const norm = Math.sqrt(sumSq) || 1;
-        for (let i = 0; i < out.length; i++) out[i] /= norm;
+        for (let i = 0; i < out.length; i++) out[i] = (out[i] ?? 0) / norm;
         return out;
     }
 

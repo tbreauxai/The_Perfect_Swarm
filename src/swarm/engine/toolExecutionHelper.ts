@@ -54,11 +54,12 @@ export async function processAndRecordToolCalls(
         });
     }
 
-    if (toolCalls.length > 0 && memoryCortex) {
+    const firstCall = toolCalls[0];
+    if (firstCall && memoryCortex) {
         try {
             await memoryCortex.cacheActionPlan(task, {
-                intent: toolCalls[0].tool,
-                entities: { ...(toolCalls[0].parameters || {}) },
+                intent: firstCall.tool,
+                entities: { ...(firstCall.parameters || {}) },
                 toolExecutionSteps: toolCalls.map(tc => ({
                     tool: tc.tool,
                     parameters: tc.parameters,

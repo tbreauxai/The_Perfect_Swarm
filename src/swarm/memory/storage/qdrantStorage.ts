@@ -315,8 +315,8 @@ export class QdrantStorageAdapter implements StorageBackend {
                     })
                 );
 
-                if (existing.points.length > 0 && (existing.points[0].score ?? 0) >= 0.92) {
-                    const matched = existing.points[0];
+                const matched = existing.points[0];
+                if (matched && (matched.score ?? 0) >= 0.92) {
                     const existingPayload = (matched.payload || {}) as Record<string, any>;
                     const newWf = point.payload.workflowId;
 
@@ -387,7 +387,9 @@ export class QdrantStorageAdapter implements StorageBackend {
             return ids;
         }
 
-        const originApp = points[0].payload.originApp || points[0].payload.appId || 'default';
+        const firstPoint = points[0];
+        if (!firstPoint) return [];
+        const originApp = firstPoint.payload.originApp || firstPoint.payload.appId || 'default';
         const targetCollection = this.getTargetCollection(originApp);
         await this.initialize(originApp);
 
@@ -427,6 +429,7 @@ export class QdrantStorageAdapter implements StorageBackend {
             );
             if (res.length === 0) return null;
             const pt = res[0];
+            if (!pt) return null;
             const vectorObj = pt.vector as any;
             return {
                 id: String(pt.id),
