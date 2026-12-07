@@ -383,8 +383,11 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
     }
 
     if (!homeTeamDisplay && !awayTeamDisplay && groupStats.length >= 2) {
-      homeTeamDisplay = groupStats[0].name;
-      awayTeamDisplay = groupStats[1].name;
+      const [homeStat, awayStat] = groupStats;
+      if (homeStat && awayStat) {
+        homeTeamDisplay = homeStat.name;
+        awayTeamDisplay = awayStat.name;
+      }
     }
 
     const matchesTeamDisplay = (stat: typeof groupStats[number], targetName?: string): boolean => {
@@ -505,20 +508,22 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
       });
       summaryHeaderLine = healthSummaryObj.line;
     } else if (groupStats.length === 1) {
-      const only = groupStats[0];
-      const useWeightedSingle = only.usedWeightedScoring;
-      const seg = formatImpactDetailSegment(
-        only.outCount,
-        only.outImpact,
-        only.namedOut,
-        only.depthOut,
-        useWeightedSingle,
-        only.unloggedOut,
-        only.tier1OutCount,
-        only.tier2OutCount
-      );
-      const fallbackSuffix = useWeightedSingle ? '' : ' [unweighted_fallback]';
-      summaryHeaderLine = `Summary: ${only.name} (${seg}, ${only.qCount} Q) | Health Balance: single_team_only${fallbackSuffix}`;
+      const [only] = groupStats;
+      if (only) {
+        const useWeightedSingle = only.usedWeightedScoring;
+        const seg = formatImpactDetailSegment(
+          only.outCount,
+          only.outImpact,
+          only.namedOut,
+          only.depthOut,
+          useWeightedSingle,
+          only.unloggedOut,
+          only.tier1OutCount,
+          only.tier2OutCount
+        );
+        const fallbackSuffix = useWeightedSingle ? '' : ' [unweighted_fallback]';
+        summaryHeaderLine = `Summary: ${only.name} (${seg}, ${only.qCount} Q) | Health Balance: single_team_only${fallbackSuffix}`;
+      }
     }
 
     const stripSourceRef = (val: any): any => {

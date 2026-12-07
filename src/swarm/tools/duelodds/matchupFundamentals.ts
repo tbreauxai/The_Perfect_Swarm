@@ -188,8 +188,9 @@ function matchesSnapshotTeamKey(teamKey: string, label?: string, localSportHint?
       .replace(/[^A-Z0-9\s]/g, ' ')
       .split(/\s+/)
       .filter(Boolean);
-    if (words.length === 0) return false;
-    if (cleanShort.length >= 3 && words[0].startsWith(cleanShort)) return true;
+    const [firstWord] = words;
+    if (!firstWord) return false;
+    if (cleanShort.length >= 3 && firstWord.startsWith(cleanShort)) return true;
     const initials = words.map(w => w[0]).join('');
     if (words.length >= 2 && cleanShort.slice(0, 2) === initials.slice(0, 2)) {
       if (initials.startsWith(cleanShort)) return true;
