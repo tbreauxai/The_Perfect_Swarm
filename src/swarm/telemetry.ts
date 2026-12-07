@@ -49,6 +49,7 @@ export interface RequestLatencySample {
 const SLIDING_WINDOW_SIZE = 500;
 
 // Cost per 1K tokens for different providers (approximate, in USD)
+const DEFAULT_COST_PER_1K_TOKENS = { prompt: 0.00015, completion: 0.0006 };
 const PROVIDER_COST_PER_1K_TOKENS: Record<string, { prompt: number; completion: number }> = {
     'gemini': { prompt: 0.000075, completion: 0.0003 }, // Gemini 1.5 Flash free tier
     'groq': { prompt: 0.0, completion: 0.0 }, // Free tier
@@ -56,7 +57,7 @@ const PROVIDER_COST_PER_1K_TOKENS: Record<string, { prompt: number; completion: 
     'mistral': { prompt: 0.00025, completion: 0.00025 },
     'github': { prompt: 0.0, completion: 0.0 }, // Free tier
     'simulated': { prompt: 0.0, completion: 0.0 },
-    'default': { prompt: 0.00015, completion: 0.0006 }
+    'default': DEFAULT_COST_PER_1K_TOKENS
 };
 
 export class TelemetryMetricsCollector {
@@ -169,7 +170,7 @@ export class TelemetryMetricsCollector {
 
         // Calculate estimated cost
         const providerKey = params.provider.toLowerCase();
-        const costRates = PROVIDER_COST_PER_1K_TOKENS[providerKey] || PROVIDER_COST_PER_1K_TOKENS.default;
+        const costRates = PROVIDER_COST_PER_1K_TOKENS[providerKey] ?? DEFAULT_COST_PER_1K_TOKENS;
         const cost = (promptTokens / 1000) * costRates.prompt + (completionTokens / 1000) * costRates.completion;
         this.estimatedCostUsd += cost;
 
@@ -225,7 +226,7 @@ export class TelemetryMetricsCollector {
 
         const getPercentile = (p: number): number => {
             const idx = Math.min(count - 1, Math.max(0, Math.ceil((p / 100) * count) - 1));
-            return durations[idx];
+            return durations[idx] ?? 0;
         };
 
         return {

@@ -9,8 +9,8 @@ export class MetricMath {
      */
     static l2Norm(v: number[]): number {
         let sum = 0;
-        for (let i = 0; i < v.length; i++) {
-            sum += v[i] * v[i];
+        for (const value of v) {
+            sum += value * value;
         }
         return Math.sqrt(sum) || 1e-12;
     }
@@ -21,8 +21,8 @@ export class MetricMath {
     static normalize(v: number[]): number[] {
         const norm = MetricMath.l2Norm(v);
         const result = new Array(v.length);
-        for (let i = 0; i < v.length; i++) {
-            result[i] = v[i] / norm;
+        for (const [i, value] of v.entries()) {
+            result[i] = value / norm;
         }
         return result;
     }
@@ -35,7 +35,10 @@ export class MetricMath {
         let sum = 0;
         const len = Math.min(a.length, b.length);
         for (let i = 0; i < len; i++) {
-            const diff = a[i] - b[i];
+            const av = a[i];
+            const bv = b[i];
+            if (av === undefined || bv === undefined) continue;
+            const diff = av - bv;
             sum += diff * diff;
         }
         return Math.sqrt(sum);
@@ -52,9 +55,12 @@ export class MetricMath {
         const len = Math.min(a.length, b.length);
 
         for (let i = 0; i < len; i++) {
-            dot += a[i] * b[i];
-            normA += a[i] * a[i];
-            normB += b[i] * b[i];
+            const av = a[i];
+            const bv = b[i];
+            if (av === undefined || bv === undefined) continue;
+            dot += av * bv;
+            normA += av * av;
+            normB += bv * bv;
         }
 
         const denom = Math.sqrt(normA) * Math.sqrt(normB);
