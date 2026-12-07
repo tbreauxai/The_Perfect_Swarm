@@ -21,7 +21,9 @@
     "src/swarm/tools/forecastingTools.ts",
     "src/swarm/tools/statsTools.ts",
     "src/swarm/tools/stringTools.ts",
-    "src/swarm/tools/mathTools.ts"
+    "src/swarm/tools/mathTools.ts",
+    "src/swarm/tools/relationalQueryTool.ts",
+    "src/swarm/engine/universalNormalizer.ts"
   ],
   "exclude": [
     "**/*.test.ts",
