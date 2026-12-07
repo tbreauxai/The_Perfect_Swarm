@@ -555,6 +555,7 @@ function extractCitedPlayersFromClause(
     /\b([A-Z][a-zA-Z'-]{2,}(?:(?:\s+[A-Z][a-zA-Z'-]{2,})|(?:\s*(?:,|\/|&|\band\b)\s*[A-Z][a-zA-Z'-]{2,}))*)\s+(?:is\s+|are\s+)?(?:OUT|DOUBTFUL|QUESTIONABLE|IR|INJURED|SCRATCHED)\b/g;
   while ((m = statusListRx.exec(clause)) !== null) {
     const rawList = m[1];
+    if (rawList === undefined) continue;
     const items = rawList.split(/\s*(?:,|\/|&|\band\b)\s*/i).map(s => s.trim()).filter(Boolean);
     for (const item of items) {
       addPlayer(item);
@@ -564,7 +565,9 @@ function extractCitedPlayersFromClause(
   // 3. Direct quoted player or claim phrases like '"Makar OUT"' or '"FakePlayer"'
   const quotedRx = /["']([^"']{3,60})["']/g;
   while ((m = quotedRx.exec(clause)) !== null) {
-    const inner = m[1].trim();
+    const quotedGroup = m[1];
+    if (quotedGroup === undefined) continue;
+    const inner = quotedGroup.trim();
     if (/\b(?:OUT|DOUBTFUL|QUESTIONABLE|IR)\b/i.test(inner)) {
       const stripped = inner.replace(/\b(?:is|are)?\s*(?:OUT|DOUBTFUL|QUESTIONABLE|IR)\b/gi, '').trim();
       for (const item of stripped.split(/\s*(?:,|\/|&|\band\b)\s*/i)) {
@@ -589,7 +592,9 @@ function isPlayerConfirmedInEvidence(
   const clean = playerName.trim().toLowerCase();
   if (!clean) return false;
   const parts = clean.split(/\s+/).filter(Boolean);
-  const lastToken = parts[parts.length - 1];
+  // `clean` is checked non-empty above, so parts always has a first and last token.
+  const firstChar = (parts[0] ?? '').charAt(0);
+  const lastToken = parts[parts.length - 1] ?? '';
 
   const matchesTeam = (inj: AuthoritativeInjury): boolean => {
     if (!teamScope) return true;
@@ -607,7 +612,7 @@ function isPlayerConfirmedInEvidence(
     if (fullLower === clean || lastLower === clean || (parts.length > 1 && fullLower.includes(clean))) {
       return true;
     }
-    if (lastToken.length >= 4 && lastLower === lastToken && (parts.length === 1 || fullLower.startsWith(parts[0][0]))) {
+    if (lastToken.length >= 4 && lastLower === lastToken && (parts.length === 1 || fullLower.startsWith(firstChar))) {
       return true;
     }
   }
@@ -693,7 +698,9 @@ export function isFalseHallucinationCritique(
     // 1. Verify any explicitly cited W-L / W-L-OTL records in the hallucination critique
     const recordMatches = Array.from(clause.matchAll(/\b(\d{1,2}\s*-\s*\d{1,2}(?:\s*-\s*\d{1,2})?)\b/g));
     for (const rm of recordMatches) {
-      const rec = rm[1].replace(/\s+/g, '');
+      const recordGroup = rm[1];
+      if (recordGroup === undefined) continue;
+      const rec = recordGroup.replace(/\s+/g, '');
       const recRx = new RegExp(`(?<![\\d-])${escapeRegex(rec)}(?![\\d-])`);
       if (!recRx.test(successfulEvidence)) {
         return false;
@@ -717,7 +724,8 @@ export function isFalseHallucinationCritique(
 
     // 3. Verify all cited event IDs explicitly mentioned in the clause
     const explicitEventIds = Array.from(clause.matchAll(/\b((?:nhl|nba|nfl|mlb|ncaab|ncaaf|wnba|epl|mls)-\d+)\b/gi))
-      .map(m => m[1]);
+      .map(m => m[1])
+      .filter((id): id is string => id !== undefined);
     for (const evId of explicitEventIds) {
       const evMap = ledger.byEvent.get(evId);
       const hasData = evMap ? Array.from(evMap.values()).some(s => s === 'data') : false;
