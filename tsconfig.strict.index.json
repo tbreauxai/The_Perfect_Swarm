@@ -28,7 +28,11 @@
     "src/swarm/morning/gameContext.ts",
     "src/swarm/feedback/probabilityCalibration.ts",
     "src/swarm/engine/historyScope.ts",
-    "src/swarm/morning/judgment.ts"
+    "src/swarm/morning/judgment.ts",
+    "src/swarm/vectorIndex/metricMath.ts",
+    "src/swarm/telemetry.ts",
+    "src/swarm/context/headerAliases.ts",
+    "src/swarm/learning-persistence.ts"
   ],
   "exclude": [
     "**/*.test.ts",

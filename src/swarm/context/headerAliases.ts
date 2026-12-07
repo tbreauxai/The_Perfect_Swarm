@@ -64,7 +64,7 @@ export function buildHeaderAliasMap(
               nameAliases.add(schoolPhrase);
             }
             const mascot = words[words.length - 1];
-            if (mascot.length >= 4 && !collegeStop.has(mascot)) {
+            if (mascot !== undefined && mascot.length >= 4 && !collegeStop.has(mascot)) {
               nameAliases.add(mascot);
             }
           }

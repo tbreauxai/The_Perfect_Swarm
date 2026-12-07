@@ -50,9 +50,9 @@ export function toUuidV5(name: string, namespace: string = LEARNING_NAMESPACE): 
     const hash = crypto.createHash('sha1').update(Buffer.concat([nsBytes, nameBytes])).digest();
 
     // Set version 5 (0101 in bits 4-7 of octet 6)
-    hash[6] = (hash[6] & 0x0f) | 0x50;
+    hash[6] = (hash.readUInt8(6) & 0x0f) | 0x50;
     // Set variant RFC 4122 (10 in bits 6-7 of octet 8)
-    hash[8] = (hash[8] & 0x3f) | 0x80;
+    hash[8] = (hash.readUInt8(8) & 0x3f) | 0x80;
 
     const hex = hash.subarray(0, 16).toString('hex');
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
