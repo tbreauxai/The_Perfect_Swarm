@@ -8,6 +8,7 @@
     "src/**/*.tsx"
   ],
   "exclude": [
-    "**/*.test.ts"
+    "**/*.test.ts",
+    "**/*.test.tsx"
   ]
 }
