@@ -148,7 +148,9 @@ export class SemanticDeduplicator {
         const result: PromptSegment[] = [];
 
         for (let i = 0; i < segments.length; i++) {
-            const current = { ...segments[i], sources: [...segments[i].sources] };
+            const source = segments[i];
+            if (!source) continue;
+            const current = { ...source, sources: [...source.sources] };
 
             // Headers, code blocks, and critical schema directives bypass deduplication
             if (current.isCodeBlock || current.isHeader || current.priority === 'critical') {

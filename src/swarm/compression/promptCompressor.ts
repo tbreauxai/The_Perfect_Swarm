@@ -123,6 +123,7 @@ export class TokenAwarePromptCompressor {
                 for (let i = activeSegments.length - 1; i >= 0; i--) {
                     if (currentTokens <= targetTokens) break;
                     const seg = activeSegments[i];
+                    if (!seg) continue;
 
                     // Never prune critical or segments containing anomalies
                     if (seg.priority === 'critical' || (opts.preserveAnomalies && seg.hasAnomaly) || seg.isHeader) {
@@ -143,7 +144,7 @@ export class TokenAwarePromptCompressor {
             for (let i = activeSegments.length - 1; i >= 0; i--) {
                 if (currentTokens <= opts.maxTokens) break;
                 const seg = activeSegments[i];
-                if (seg.isHeader) continue;
+                if (!seg || seg.isHeader) continue;
 
                 const diff = currentTokens - opts.maxTokens;
                 if (seg.priority !== 'critical' || !seg.hasAnomaly) {
@@ -294,7 +295,7 @@ export class TokenAwarePromptCompressor {
         let currentSectionType: 'general' | 'task' | 'baseline' | 'analyst' = 'general';
 
         for (let i = 0; i < lines.length; i++) {
-            const line = lines[i];
+            const line = lines[i] ?? '';
             const trimmed = line.trim();
 
             // Code block boundary handling
@@ -530,6 +531,7 @@ export class TokenAwarePromptCompressor {
 
         for (let i = 0; i < segments.length; i++) {
             const seg = segments[i];
+            if (!seg) continue;
             const freqPrefix = seg.frequency && seg.frequency > 1 && !seg.text.startsWith('[x') ? `[x${seg.frequency}] ` : '';
             const textWithFreq = `${freqPrefix}${seg.text}`;
             if (seg.isHeader) {
