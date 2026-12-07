@@ -142,6 +142,10 @@ export function parseGeminiPricingMdFreeModels(markdown: string): ParsedGeminiPr
     };
 
     const modelIdRegex = /\b((?:gemini|gemma)-[a-z0-9.-]+)\b/gi;
+    const extractModelIds = (text: string): string[] =>
+        Array.from(text.matchAll(modelIdRegex), (m) => m[1])
+            .filter((id): id is string => id !== undefined)
+            .map((id) => id.toLowerCase());
 
     for (const rawLine of lines) {
         const line = rawLine.trim();
@@ -149,7 +153,7 @@ export function parseGeminiPricingMdFreeModels(markdown: string): ParsedGeminiPr
 
         // 1. Table row containing a model ID AND pricing verdict on the same line
         if (line.startsWith('|')) {
-            const rowIds = Array.from(line.matchAll(modelIdRegex), (m) => m[1].toLowerCase());
+            const rowIds = extractModelIds(line);
             const hasFree = /\bfree of charge\b/i.test(line);
             const hasNotAvail = /\bnot available\b/i.test(line);
             if (rowIds.length > 0 && (hasFree || hasNotAvail)) {
@@ -170,15 +174,16 @@ export function parseGeminiPricingMdFreeModels(markdown: string): ParsedGeminiPr
         const headingMatch = line.match(/^#{1,4}\s+(.+)$/);
         if (headingMatch) {
             flushSection();
-            currentSectionHeading = headingMatch[1].replace(/[`*]/g, '').trim();
-            currentSectionIds = Array.from(currentSectionHeading.matchAll(modelIdRegex), (m) => m[1].toLowerCase());
+            const headingText = headingMatch[1] ?? '';
+            currentSectionHeading = headingText.replace(/[`*]/g, '').trim();
+            currentSectionIds = extractModelIds(currentSectionHeading);
             currentSectionHasFree = false;
             currentSectionHasNotAvailable = false;
             continue;
         }
 
         // 3. Collect model IDs and Free Tier status inside current section
-        const lineIds = Array.from(line.matchAll(modelIdRegex), (m) => m[1].toLowerCase());
+        const lineIds = extractModelIds(line);
         for (const id of lineIds) {
             if (!currentSectionIds.includes(id)) {
                 currentSectionIds.push(id);

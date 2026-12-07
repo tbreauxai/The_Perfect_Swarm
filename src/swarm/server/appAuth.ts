@@ -101,6 +101,7 @@ export function resolveCaller(authorization: string | undefined, tokens: Map<str
     const match = authorization.match(/^Bearer\s+(\S+)\s*$/i);
     if (!match) return null;
     const presented = match[1];
+    if (presented === undefined) return null;
     for (const [appId, entry] of tokens) {
         if (tokensEqual(presented, entry.token)) {
             // A caller always owns its own namespace; the allow-list is additive.
