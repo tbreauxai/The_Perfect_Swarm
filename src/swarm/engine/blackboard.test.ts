@@ -64,7 +64,7 @@ describe("R2-S3 blackboard and citedRows", () => {
     expect(ids).toEqual(["R3", "R12", "R40", "R99"]);
     const { citedRows, header, unknownRows } = buildCitedRows(DATA, ids);
     expect(citedRows.map((r) => r.row)).toEqual(["R3", "R12", "R40"]);
-    expect(citedRows[1].line).toBe(
+    expect(citedRows[1]?.line).toBe(
       "R12|LAD @ SD 10-16 21:10|over|total|8.5|-110|0.510|0.540|2.4",
     );
     expect(header).toBe("id|event|pick|mkt|line|odds|fairP|modelP|ev");

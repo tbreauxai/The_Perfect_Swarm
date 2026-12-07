@@ -40,7 +40,7 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796509488547)', () => {
       },
       { slateText: slate, rowMap }
     );
-    expect(synced.report.picks[0].side).toBe('Dallas Stars');
+    expect(synced.report.picks[0]?.side).toBe('Dallas Stars');
     expect(synced.report.summary).not.toContain('ml_home');
   });
 

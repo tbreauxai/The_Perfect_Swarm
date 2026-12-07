@@ -121,7 +121,7 @@ describe('historyScope validation and trusted scope binding', () => {
         expect(result.ok).toBe(true);
         if (result.ok) {
             expect(result.scope.usesContextStore).toBe(true);
-            expect(result.scope.groups[0].eventIds).toEqual(['d5c5ae8d56762b45d1ec4b85337878f3']);
+            expect(result.scope.groups[0]?.eventIds).toEqual(['d5c5ae8d56762b45d1ec4b85337878f3']);
         }
     });
 

@@ -283,9 +283,9 @@ Edge: 4.2% with confidence: 0.85. Key risk: starting pitcher scratch.
     expect(v.scorecard).toBeDefined();
     expect(v.scorecard?.seat).toBe("seat-prose");
     expect(v.scorecard?.picks.length).toBe(2);
-    expect(v.scorecard?.picks[0].row).toBe("R12");
-    expect(v.scorecard?.picks[0].note).toContain("sharp reverse line movement");
-    expect(v.scorecard?.picks[1].row).toBe("R45");
+    expect(v.scorecard?.picks[0]?.row).toBe("R12");
+    expect(v.scorecard?.picks[0]?.note).toContain("sharp reverse line movement");
+    expect(v.scorecard?.picks[1]?.row).toBe("R45");
     expect(v.scorecard?.edge).toBe(4.2);
     expect(v.scorecard?.confidence).toBe(0.85);
     expect(v.scorecard?.key_risk).toContain("starting pitcher scratch");
@@ -304,7 +304,7 @@ Edge: 4.2% with confidence: 0.85. Key risk: starting pitcher scratch.
       runConfig: {},
     });
     expect(r.scorecard).toBeDefined();
-    expect(r.scorecard?.picks[0].row).toBe("R88");
+    expect(r.scorecard?.picks[0]?.row).toBe("R88");
     expect(getDegraded(ctx)).toEqual([]);
     const report = scorecardToAnalystReport(r, "Prose Analyst");
     expect(report.scorecard).toBeDefined();

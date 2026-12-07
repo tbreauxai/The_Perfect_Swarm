@@ -28,10 +28,10 @@ describe('Universal Format Normalizer & Fact Ledger', () => {
         expect(frame.format).toBe('json_array');
         expect(frame.isCompactSlate).toBe(false);
         expect(frame.rowCount).toBe(4);
-        expect(frame.rows[0]._rowId).toBe('ROW_1');
-        expect(frame.rows[0]['account.tier']).toBe('Enterprise');
-        expect(frame.rows[0].revenue_usd).toBe(120000);
-        expect(frame.rows[0].margin).toBe(68.5);
+        expect(frame.rows[0]?._rowId).toBe('ROW_1');
+        expect(frame.rows[0]?.['account.tier']).toBe('Enterprise');
+        expect(frame.rows[0]?.revenue_usd).toBe(120000);
+        expect(frame.rows[0]?.margin).toBe(68.5);
         expect(frame.factLedger.rowIds).toEqual(['ROW_1', 'ROW_2', 'ROW_3', 'ROW_4']);
         expect(frame.factLedger.corroboratedNumbers).toContain(120000);
         expect(frame.factLedger.rollups.length).toBeGreaterThan(0);
@@ -51,7 +51,7 @@ describe('Universal Format Normalizer & Fact Ledger', () => {
         const csvFrame = normalizeUniversalPayload(csvInput);
         expect(csvFrame.format).toBe('csv');
         expect(csvFrame.rowCount).toBe(3);
-        expect(csvFrame.rows[1].latency_ms).toBe(2450);
+        expect(csvFrame.rows[1]?.latency_ms).toBe(2450);
 
         const mdInput = [
             '| trial_arm | efficacy_pct | sample_n |',
@@ -62,7 +62,7 @@ describe('Universal Format Normalizer & Fact Ledger', () => {
         const mdFrame = normalizeUniversalPayload(mdInput);
         expect(mdFrame.format).toBe('markdown_table');
         expect(mdFrame.rowCount).toBe(2);
-        expect(mdFrame.rows[0].efficacy_pct).toBe(74.2);
+        expect(mdFrame.rows[0]?.efficacy_pct).toBe(74.2);
 
         const logInput = [
             '2026-12-05T08:01:00Z ERROR service=checkout status_code=503 latency_ms=1420',
@@ -71,8 +71,8 @@ describe('Universal Format Normalizer & Fact Ledger', () => {
         const logFrame = normalizeUniversalPayload(logInput);
         expect(logFrame.format).toBe('structured_logs');
         expect(logFrame.rowCount).toBe(2);
-        expect(logFrame.rows[0].service).toBe('checkout');
-        expect(logFrame.rows[0].level).toBe('ERROR');
+        expect(logFrame.rows[0]?.service).toBe('checkout');
+        expect(logFrame.rows[0]?.level).toBe('ERROR');
     });
 
     it('preserves compact sports slates untouched without overwriting R# binding', () => {
@@ -116,12 +116,12 @@ describe('Sandboxed Relational Query Engine (tabular_query_and_aggregate)', () =
 
         expect(res.matchedRowCount).toBe(5);
         expect(res.returnedRowCount).toBe(2);
-        expect(res.rows[0].service).toBe('checkout');
-        expect(res.rows[0].cnt).toBe(4);
-        expect(res.rows[0].avg_lat).toBe(475);
-        expect(res.rows[0].med_lat).toBe(300);
-        expect(res.rows[1].service).toBe('auth');
-        expect(res.rows[1].cnt).toBe(1);
+        expect(res.rows[0]?.service).toBe('checkout');
+        expect(res.rows[0]?.cnt).toBe(4);
+        expect(res.rows[0]?.avg_lat).toBe(475);
+        expect(res.rows[0]?.med_lat).toBe(300);
+        expect(res.rows[1]?.service).toBe('auth');
+        expect(res.rows[1]?.cnt).toBe(1);
 
         // Active dataset fallback works when omitting inline data/rows
         setActiveTabularDataset(rows);
@@ -156,9 +156,9 @@ describe('Auto-Synthesized Domain Personas & Stage 3 Fact Verifier', () => {
         });
 
         expect(plan.domainProfile).toBe('observability_logs');
-        expect(plan.seatPersonas['a1'].specialistTitle).toContain('Latency & Error-Rate');
-        expect(plan.seatPersonas['critic'].specialistTitle).toContain('SRE');
-        expect(plan.seatPersonas['a1'].citationDirective).toContain('[ROW_#]');
+        expect(plan.seatPersonas['a1']?.specialistTitle).toContain('Latency & Error-Rate');
+        expect(plan.seatPersonas['critic']?.specialistTitle).toContain('SRE');
+        expect(plan.seatPersonas['a1']?.citationDirective).toContain('[ROW_#]');
     });
 
     it('audits and strips fabricated [ROW_#] refs and flags uncorroborated numbers', () => {

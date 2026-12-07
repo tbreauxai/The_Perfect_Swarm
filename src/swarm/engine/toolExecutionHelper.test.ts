@@ -49,15 +49,15 @@ describe('Tool Execution and Context Recording Helper', () => {
         expect(result.hasToolCalls).toBe(true);
         expect(result.toolCalls).toHaveLength(1);
         expect(result.toolResults).toHaveLength(1);
-        expect(result.toolResults[0].success).toBe(true);
-        expect(result.toolResults[0].result).toEqual({ sum: 5 });
+        expect(result.toolResults[0]?.success).toBe(true);
+        expect(result.toolResults[0]?.result).toEqual({ sum: 5 });
 
         // Event recorded in context
         const events = context.events;
         expect(events).toHaveLength(1);
-        expect(events[0].agentRole).toBe('Deterministic Tool Engine');
-        expect(events[0].action).toBe('Executed Tool: mock_calculator');
-        expect(events[0].tool).toBe('mock_calculator');
+        expect(events[0]?.agentRole).toBe('Deterministic Tool Engine');
+        expect(events[0]?.action).toBe('Executed Tool: mock_calculator');
+        expect(events[0]?.tool).toBe('mock_calculator');
 
         // Cached on Cortex
         expect(mockCortex.cacheActionPlan).toHaveBeenCalledWith('Calculate 2+3', expect.objectContaining({

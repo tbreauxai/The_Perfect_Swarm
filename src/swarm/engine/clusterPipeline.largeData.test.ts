@@ -39,8 +39,9 @@ describe('Hierarchical Map-Reduce & Specialist Wave Scheduling (clusterPipeline.
 
                 // Match chunk index from prompt: "Data Chunk [X/Y]:" or "Chunk X/Y"
                 const match = prompt.match(/Data Chunk \[(\d+)\/\d+\]/i) || prompt.match(/Chunk (\d+)\/\d+/i);
-                if (match) {
-                    executedChunkIndices.push(parseInt(match[1], 10) - 1);
+                const chunkIndex = match?.[1];
+                if (chunkIndex) {
+                    executedChunkIndices.push(parseInt(chunkIndex, 10) - 1);
                 }
 
                 // Simulate brief async work

@@ -122,8 +122,8 @@ describe('Flight Recorder 2026-12-05 fixes (wf-1796491572896)', () => {
     const ruleset = parseCallerScorecardRuleset({ rawText: rawData });
     expect(ruleset.hasScorecards).toBe(true);
     expect(ruleset.confluenceEntries.length).toBe(2);
-    expect(ruleset.confluenceEntries[0].selection).toBe('USC Trojans');
-    expect(ruleset.confluenceEntries[1].selection).toBe('Portland Trail Blazers');
+    expect(ruleset.confluenceEntries[0]?.selection).toBe('USC Trojans');
+    expect(ruleset.confluenceEntries[1]?.selection).toBe('Portland Trail Blazers');
 
     const candidates = computePillarWeightedConsensus({
       analysts: [

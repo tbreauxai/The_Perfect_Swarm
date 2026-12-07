@@ -98,8 +98,8 @@ describe('Module 4: Pre-Flight Wave Budget Pacing', () => {
             // Verify that Wave Budget Pacing event was recorded due to budget constraint
             const pacingEvents = context.events.filter(e => e.action === 'Wave Budget Pacing');
             expect(pacingEvents.length).toBeGreaterThan(0);
-            expect(pacingEvents[0].output.tokensByProvider.groq).toBeGreaterThan(0);
-            expect(pacingEvents[0].output.maxWaitMs).toBe(20);
+            expect(pacingEvents[0]?.output.tokensByProvider.groq).toBeGreaterThan(0);
+            expect(pacingEvents[0]?.output.maxWaitMs).toBe(20);
         } finally {
             budgetSpy.mockRestore();
         }

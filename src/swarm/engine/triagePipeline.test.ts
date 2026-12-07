@@ -170,7 +170,7 @@ describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
 
       const plan = await planTriage(restrictedManifest);
       expect(plan.tool_calls.length).toBe(1);
-      expect(plan.tool_calls[0].tool).toBe('get_market_movement');
+      expect(plan.tool_calls[0]?.tool).toBe('get_market_movement');
     });
   });
 
@@ -277,8 +277,8 @@ describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
       });
 
       expect(dossier.sections.length).toBe(1);
-      expect(dossier.sections[0].success).toBe(false);
-      expect(dossier.sections[0].summary).toContain('TOOL_TIMEOUT');
+      expect(dossier.sections[0]?.success).toBe(false);
+      expect(dossier.sections[0]?.summary).toContain('TOOL_TIMEOUT');
     });
   });
 
