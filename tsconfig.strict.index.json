@@ -42,7 +42,15 @@
     "src/swarm/loadBalancer/specialistAffinityRouter.ts",
     "src/swarm/agent.ts",
     "src/swarm/engine/seatToolLoop.ts",
-    "src/swarm/tools/criticEvidence.ts"
+    "src/swarm/tools/criticEvidence.ts",
+    "src/swarm/coordination/taskDecomposer.ts",
+    "src/swarm/engine/unifiedDossier.ts",
+    "src/swarm/engine/callerScorecards.ts",
+    "src/swarm/engine/coordinationPipeline.ts",
+    "src/swarm/engine/blackboard.ts",
+    "src/swarm/engine/runDiagnostics.ts",
+    "src/swarm/engine/mathGrounding.ts",
+    "src/swarm/engine/managerChain.ts"
   ],
   "exclude": [
     "**/*.test.ts",

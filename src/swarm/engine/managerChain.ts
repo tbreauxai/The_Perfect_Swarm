@@ -58,6 +58,7 @@ function spreadContendedFallbacks(list: ProviderCredential[]): ProviderCredentia
     // 4. Fallback to first remaining
     if (idx === -1) idx = 0;
     const [picked] = remaining.splice(idx, 1);
+    if (picked === undefined) break;
     out.push(picked);
     prevProvider = picked.provider;
   }

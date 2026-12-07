@@ -150,7 +150,8 @@ function trimAtBoundary(text: string, maxChars: number): string {
 function normalizeRowId(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const m = raw.trim().match(/\b(R\d+)\b/i);
-  return m ? m[1].toUpperCase() : undefined;
+  const rowGroup = m?.[1];
+  return rowGroup ? rowGroup.toUpperCase() : undefined;
 }
 
 function normalizeEventId(raw: unknown): string | undefined {
@@ -206,11 +207,13 @@ function parseConfluenceLine(line: string): CallerConfluenceEntry | null {
   const eventMatch = body.match(/\b((?:nba|nfl|nhl|mlb|ncaab|ncaaf|wnba|mls|epl|soccer|mma|ufc)-[a-z0-9_-]+)\b/i);
   const eventId = eventMatch ? eventMatch[1] : undefined;
   const rowMarketMatch = body.match(/\b(R\d+)(?::([A-Z]+))?\b/i);
-  const rowId = rowMarketMatch ? rowMarketMatch[1].toUpperCase() : undefined;
+  const rowIdGroup = rowMarketMatch?.[1];
+  const rowId = rowIdGroup ? rowIdGroup.toUpperCase() : undefined;
   const market = rowMarketMatch?.[2]?.toUpperCase();
 
   const reasonMatch = body.match(/\(([^()]+)\)\s*$/);
-  const maybeParen = reasonMatch ? reasonMatch[1].trim() : undefined;
+  const parenGroup = reasonMatch?.[1];
+  const maybeParen = parenGroup !== undefined ? parenGroup.trim() : undefined;
   const isOddsOnly = maybeParen ? /^[+-]\d{3,4}$/.test(maybeParen) : false;
   const reason = maybeParen && !isOddsOnly ? maybeParen : undefined;
 
@@ -260,9 +263,11 @@ function parseArchetypeLine(line: string): CallerArchetypeEntry | null {
   const pctMatch = body.match(/(\d+(?:\.\d+)?)\s*%/);
   const marketMatch = body.match(/\b(moneyline|ML|spread|SPR|puckline|runline|total|TOT|over|under|favorite|underdog)\b/i);
 
+  const sportLabel = sportMatch?.[1];
+  const marketLabel = marketMatch?.[1];
   return {
-    ...(sportMatch ? { sport: sportMatch[1].toLowerCase() } : {}),
-    marketType: marketMatch ? marketMatch[1].toLowerCase() : 'general',
+    ...(sportLabel ? { sport: sportLabel.toLowerCase() } : {}),
+    marketType: marketLabel ? marketLabel.toLowerCase() : 'general',
     description: body,
     ...(pctMatch ? { winRatePct: Number(pctMatch[1]) } : {}),
     status: isProven ? 'PROVEN' : 'QUARANTINED'
@@ -285,12 +290,14 @@ function parseColdSpotLine(line: string): CallerColdSpotEntry | null {
     ? Math.max(1, Number(explicitCapMatch[1]))
     : (legThresholdMatch ? Math.max(1, Number(legThresholdMatch[1]) - 1) : 1);
 
+  const sportLabel = sportMatch?.[1];
+  const recordGroup = recMatch?.[1];
   return {
-    ...(sportMatch ? { sport: sportMatch[1].toLowerCase() } : {}),
+    ...(sportLabel ? { sport: sportLabel.toLowerCase() } : {}),
     rule: isParlay ? 'PARLAY_COLD_SPOT' : 'COLD_SPOT',
     description: body,
     ...(isParlay ? { maxLegs: resolvedMaxLegs } : {}),
-    ...(recMatch ? { record: recMatch[1].trim() } : {})
+    ...(recordGroup ? { record: recordGroup.trim() } : {})
   };
 }
 
@@ -601,13 +608,13 @@ function selectionMatchesEntry(
       return false;
     }
     if (entryLineMatch) {
-      const targetLine = entryLineMatch[1];
+      const targetLine = entryLineMatch[1] ?? '';
       const pickHasLine = `${pickInfo.selection} ${pickInfo.contextText}`.includes(targetLine);
       if (!pickHasLine) return false;
     }
     if (entryTotalMatch) {
-      const sideWord = entryTotalMatch[1].toLowerCase();
-      const totalNum = entryTotalMatch[2];
+      const sideWord = (entryTotalMatch[1] ?? '').toLowerCase();
+      const totalNum = entryTotalMatch[2] ?? '';
       const hay = `${pickInfo.selection} ${pickInfo.contextText}`.toLowerCase();
       if (!hay.includes(sideWord) || !hay.includes(totalNum)) return false;
     }
@@ -797,15 +804,18 @@ export function enforceCallerScorecardGuardrails<T extends Record<string, any>>(
     if (triggeredParlayRule) {
       downgradedByParlayRule = true;
       // Score clean picks: VERIFIED_ANCHOR wins first, then confidence
-      const ranked = cleanPicks.map((pk, idx) => {
+      // cleanInfos is built by mapping cleanPicks with the same callback signature, so every
+      // pick has a resolved info entry; skip the pair if that ever stops holding.
+      const ranked = cleanPicks.flatMap((pk, idx) => {
         const info = cleanInfos[idx];
+        if (!info) return [];
         const anchorBonus = ruleset.confluenceEntries.some(
           (e) => e.tier === 'VERIFIED_ANCHOR' && selectionMatchesEntry(info, e)
         )
           ? 100
           : 0;
         const conf = typeof pk?.confidence === 'number' && Number.isFinite(pk.confidence) ? pk.confidence : 0;
-        return { pk, idx, info, score: anchorBonus + conf };
+        return [{ pk, idx, info, score: anchorBonus + conf }];
       });
       ranked.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx));
       const maxAllowed = Math.max(1, triggeredParlayRule.maxLegs ?? 1);
