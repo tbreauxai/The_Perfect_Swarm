@@ -1,0 +1,91 @@
+diff --git a/src/swarm/memory/ranking/rrfRanker.test.ts b/src/swarm/memory/ranking/rrfRanker.test.ts
+index fe5a6d7..6b42b89 100644
+--- a/src/swarm/memory/ranking/rrfRanker.test.ts
++++ b/src/swarm/memory/ranking/rrfRanker.test.ts
+@@ -82,7 +82,7 @@ describe('RrfRanker', () => {
+             weights: { denseWeight: 0.9, sparseWeight: 0.1 },
+             limit: 2
+         });
+-        expect(denseResult[0].id).toBe('doc-dense-winner');
++        expect(denseResult[0]?.id).toBe('doc-dense-winner');
+ 
+         // Heavy sparse weighting: sparse winner should win
+         const sparseResult = ranker.fuse({
+@@ -91,7 +91,7 @@ describe('RrfRanker', () => {
+             weights: { denseWeight: 0.1, sparseWeight: 0.9 },
+             limit: 2
+         });
+-        expect(sparseResult[0].id).toBe('doc-sparse-winner');
++        expect(sparseResult[0]?.id).toBe('doc-sparse-winner');
+     });
+ 
+     it('filters out candidates from other appIds when includeShared is false', () => {
+diff --git a/src/swarm/memory/storage/inMemoryStorage.test.ts b/src/swarm/memory/storage/inMemoryStorage.test.ts
+index 24ec873..ad1bc91 100644
+--- a/src/swarm/memory/storage/inMemoryStorage.test.ts
++++ b/src/swarm/memory/storage/inMemoryStorage.test.ts
+@@ -102,8 +102,8 @@ describe('InMemoryStorageAdapter', () => {
+         });
+ 
+         expect(results.length).toBe(1);
+-        expect(results[0].id).toBe('pt-1');
+-        expect(results[0].vectorScore).toBeCloseTo(1.0, 3);
++        expect(results[0]?.id).toBe('pt-1');
++        expect(results[0]?.vectorScore).toBeCloseTo(1.0, 3);
+     });
+ 
+     it('updates payload partially with setPayload', async () => {
+@@ -142,7 +142,7 @@ describe('InMemoryStorageAdapter', () => {
+ 
+         const app1Math = await storage.scroll({ appId: 'app-1', domain: 'math' });
+         expect(app1Math.length).toBe(1);
+-        expect(app1Math[0].id).toBe('pt-1');
++        expect(app1Math[0]?.id).toBe('pt-1');
+ 
+         const all = await storage.scroll();
+         expect(all.length).toBe(3);
+@@ -238,6 +238,6 @@ describe('InMemoryStorageAdapter', () => {
+         });
+ 
+         expect(hits).toHaveLength(1);
+-        expect(hits[0].id).toBe('valid-kc');
++        expect(hits[0]?.id).toBe('valid-kc');
+     });
+ });
+diff --git a/src/swarm/memory/storage/qdrantStorage.test.ts b/src/swarm/memory/storage/qdrantStorage.test.ts
+index 7acbdf1..d3d108c 100644
+--- a/src/swarm/memory/storage/qdrantStorage.test.ts
++++ b/src/swarm/memory/storage/qdrantStorage.test.ts
+@@ -373,6 +373,6 @@ describe('QdrantStorageAdapter', () => {
+         });
+ 
+         expect(hits).toHaveLength(1);
+-        expect(hits[0].id).toBe('valid-public-lesson');
++        expect(hits[0]?.id).toBe('valid-public-lesson');
+     });
+ });
+diff --git a/tsconfig.strict.json b/tsconfig.strict.json
+index ba1eb02..9e24db8 100644
+--- a/tsconfig.strict.json
++++ b/tsconfig.strict.json
+@@ -15,8 +15,9 @@
+   "exclude": [
+     // Test files that are not yet in the strictNullChecks rollout. src/__repro__,
+     // src/swarm root, src/swarm/engine, src/swarm/loadBalancer, src/swarm/server,
+-    // src/swarm/profiler, src/swarm/morning, src/swarm/context and src/swarm/tools
+-    // tests are intentionally absent from this list so they are checked strictly.
++    // src/swarm/profiler, src/swarm/morning, src/swarm/context, src/swarm/tools and
++    // src/swarm/memory tests are intentionally absent from this list so they are
++    // checked strictly.
+     "src/*.test.ts",
+     "src/*.test.tsx",
+     "src/swarm/cache/**/*.test.ts",
+@@ -29,8 +30,6 @@
+     "src/swarm/conversation/**/*.test.tsx",
+     "src/swarm/feedback/**/*.test.ts",
+     "src/swarm/feedback/**/*.test.tsx",
+-    "src/swarm/memory/**/*.test.ts",
+-    "src/swarm/memory/**/*.test.tsx",
+     "src/swarm/parser/**/*.test.ts",
+     "src/swarm/parser/**/*.test.tsx",
+     "src/swarm/providers/**/*.test.ts",
