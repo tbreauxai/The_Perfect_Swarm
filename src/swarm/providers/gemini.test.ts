@@ -26,7 +26,7 @@ describe('GeminiAdapter', () => {
         });
 
         expect(generateContentMock).toHaveBeenCalledTimes(1);
-        expect(generateContentMock.mock.calls[0][0].config.responseMimeType).toBe('application/json');
+        expect(generateContentMock.mock.calls[0]?.[0].config.responseMimeType).toBe('application/json');
         expect(result).toBe('{"result":"ok"}');
     });
 
@@ -45,7 +45,7 @@ describe('GeminiAdapter', () => {
             config: { reasoning: { enabled: false, exclude: true } }
         });
 
-        expect(generateContentMock.mock.calls[0][0].config.reasoning).toBeUndefined();
+        expect(generateContentMock.mock.calls[0]?.[0].config.reasoning).toBeUndefined();
     });
 
     it('retries without responseMimeType if model throws 400/INVALID_ARGUMENT on format', async () => {
