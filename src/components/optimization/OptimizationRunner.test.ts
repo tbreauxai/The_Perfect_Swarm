@@ -272,8 +272,8 @@ describe('OptimizationRunner - Response Validity Hardening', () => {
     describe('Audit Fixes Verification', () => {
         it('verifies WORKING_MODELS contains verified models and starts with gemini-3.5-flash-lite', () => {
             expect(WORKING_MODELS.length).toBeGreaterThanOrEqual(4);
-            expect(WORKING_MODELS[0].model).toBe('gemini-3.5-flash-lite');
-            expect(WORKING_MODELS[0].provider).toBe('gemini');
+            expect(WORKING_MODELS[0]?.model).toBe('gemini-3.5-flash-lite');
+            expect(WORKING_MODELS[0]?.provider).toBe('gemini');
             
             const models = WORKING_MODELS.map(m => m.model);
             expect(models).not.toContain('gemini-1.5-flash');
@@ -719,6 +719,10 @@ describe('OptimizationRunner - Response Validity Hardening', () => {
             const winning = combos
                 .filter(r => r.isFullSwarm && isModelResponseValid(r))
                 .sort((a, b) => scoreOf(b) - scoreOf(a))[0];
+
+            if (!winning) {
+                throw new Error('Expected a winning combo, found none');
+            }
 
             expect(winning.id).toBe('combo-high');
             expect(scoreOf(winning)).toBe(18);
