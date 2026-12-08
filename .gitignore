@@ -15,3 +15,6 @@ incoming_request_stream.json
 # OmA runtime state (regenerated locally by the goal tooling)
 .omg/state/
 .omg/ultragoal/
+# Architecture exports (regenerated locally by `npm run architecture:sql`)
+modules_output.json
+upsert_architecture.sql

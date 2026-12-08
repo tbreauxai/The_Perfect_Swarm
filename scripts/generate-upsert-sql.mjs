@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { execSync } from 'node:child_process';
 
 const data = JSON.parse(fs.readFileSync('modules_output.json', 'utf8'));
 const { modules, snapshotData } = data;
-const GIT_SHA = '6874451';
+const GIT_SHA = process.env.GIT_SHA || execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim();
 const REPO_NAME = 'The_Perfect_Swarm';
 
 function sqlEscape(str) {
