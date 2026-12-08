@@ -200,7 +200,7 @@
     "test:cli": "node test-cli.mjs",
     "test:server": "node test-sse-server.mjs",
     "test": "npm run test:unit && npm run test:portable && npm run test:simulation && npm run test:dist && npm run test:cli && npm run test:server",
-    "architecture:sql": "node scripts/extract-modules.mjs > modules_output.json && node scripts/generate-upsert-sql.mjs",
+    "architecture:sql": "node scripts/generate-architecture-map.mjs && node scripts/extract-modules.mjs > modules_output.json && node scripts/generate-upsert-sql.mjs",
     "bench": "node bin/cli.js bench",
     "profile": "node bin/cli.js profile",
     "start": "npx tsx server.ts",

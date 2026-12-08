@@ -16,5 +16,6 @@ incoming_request_stream.json
 .omg/state/
 .omg/ultragoal/
 # Architecture exports (regenerated locally by `npm run architecture:sql`)
+docs/ARCHITECTURE_MAP.md
 modules_output.json
 upsert_architecture.sql
