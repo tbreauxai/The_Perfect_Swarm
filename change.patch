@@ -1,0 +1,39 @@
+diff --git a/src/swarm/conversation/slidingWindow.test.ts b/src/swarm/conversation/slidingWindow.test.ts
+index 525c9a8..45066c1 100644
+--- a/src/swarm/conversation/slidingWindow.test.ts
++++ b/src/swarm/conversation/slidingWindow.test.ts
+@@ -30,8 +30,8 @@ describe('SlidingWindowContext', () => {
+         expect(sw.getRollingSummary()).toContain('user');
+ 
+         const effective = sw.getEffectiveContext();
+-        expect(effective[0].role).toBe('system');
+-        expect(effective[0].content).toContain('[Rolling Summary of Preceding Conversation History]');
++        expect(effective[0]?.role).toBe('system');
++        expect(effective[0]?.content).toContain('[Rolling Summary of Preceding Conversation History]');
+     });
+ 
+     it('permanently caps total context tokens strictly below 6000 tokens during long streaming sessions', async () => {
+diff --git a/tsconfig.strict.json b/tsconfig.strict.json
+index e4034ca..af9c894 100644
+--- a/tsconfig.strict.json
++++ b/tsconfig.strict.json
+@@ -16,8 +16,8 @@
+     // Test files that are not yet in the strictNullChecks rollout. src/__repro__,
+     // src/swarm root, src/swarm/engine, src/swarm/loadBalancer, src/swarm/server,
+     // src/swarm/profiler, src/swarm/morning, src/swarm/context, src/swarm/tools,
+-    // src/swarm/memory and src/swarm/providers tests are intentionally absent from
+-    // this list so they are checked strictly.
++    // src/swarm/memory, src/swarm/providers and src/swarm/conversation tests are
++    // intentionally absent from this list so they are checked strictly.
+     "src/*.test.ts",
+     "src/*.test.tsx",
+     "src/swarm/cache/**/*.test.ts",
+@@ -26,8 +26,6 @@
+     "src/swarm/compression/**/*.test.tsx",
+     "src/swarm/contract/**/*.test.ts",
+     "src/swarm/contract/**/*.test.tsx",
+-    "src/swarm/conversation/**/*.test.ts",
+-    "src/swarm/conversation/**/*.test.tsx",
+     "src/swarm/feedback/**/*.test.ts",
+     "src/swarm/feedback/**/*.test.tsx",
+     "src/swarm/parser/**/*.test.ts",
