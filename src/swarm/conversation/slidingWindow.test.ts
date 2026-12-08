@@ -30,8 +30,8 @@ describe('SlidingWindowContext', () => {
         expect(sw.getRollingSummary()).toContain('user');
 
         const effective = sw.getEffectiveContext();
-        expect(effective[0].role).toBe('system');
-        expect(effective[0].content).toContain('[Rolling Summary of Preceding Conversation History]');
+        expect(effective[0]?.role).toBe('system');
+        expect(effective[0]?.content).toContain('[Rolling Summary of Preceding Conversation History]');
     });
 
     it('permanently caps total context tokens strictly below 6000 tokens during long streaming sessions', async () => {
