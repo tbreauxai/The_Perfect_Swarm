@@ -12,3 +12,5 @@ incoming_request_stream.json
 .tmp.driveupload/
 # Shared Obsidian Vault
 /Jarvis/
+# OmA runtime state (regenerated locally by the goal tooling)
+.omg/state/
