@@ -136,8 +136,8 @@ describe('Contract: DuelOdds read_game_context_v1 Envelope & Reader Adapter', ()
         expect(result.status).toBe('ok');
         if (result.status !== 'ok') return;
         expect(result.results).toHaveLength(1);
-        expect(result.results[0].status).toBe('unavailable');
-        expect(result.results[0].unavailable_reason).toBe('no_snapshot');
+        expect(result.results[0]?.status).toBe('unavailable');
+        expect(result.results[0]?.unavailable_reason).toBe('no_snapshot');
         expect(result.formattedBlock).toBe('');
     });
 
