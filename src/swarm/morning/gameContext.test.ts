@@ -5,7 +5,7 @@ import {
     formatGameContextForPrompt,
     verifyAndAttachJudgmentProvenance,
     type SupabaseReadOnlyConfig,
-    type UnavailableContextReason
+    type UnavailableContextReason,
 } from './gameContext.ts';
 import { resolveTrustedRetrievalScope } from '../engine/historyScope.ts';
 
@@ -221,8 +221,8 @@ describe('readGameContextFromStore & gameContext validation', () => {
         expect(readResult.status).toBe('ok');
         if (readResult.status === 'ok') {
             expect(readResult.allReadyForSlim).toBe(true);
-            expect(readResult.results[0].status).toBe('ready');
-            expect(readResult.results[0].integrity_source).toBe('db_rpc_verified');
+            expect(readResult.results[0]?.status).toBe('ready');
+            expect(readResult.results[0]?.integrity_source).toBe('db_rpc_verified');
             expect(readResult.formattedBlock).toContain('IMMUTABLE GAME CONTEXT SNAPSHOTS');
             expect(readResult.formattedBlock).toContain('Kansas City Chiefs');
             expect(Object.keys(readResult.missingRequiredSectionsByEvent)).toHaveLength(0);
@@ -254,7 +254,9 @@ describe('readGameContextFromStore & gameContext validation', () => {
 
         // 1) Stale odds (captured 30 minutes before asOf, exceeding 15m window)
         const staleOddsRow = buildValidRpcRow();
-        staleOddsRow.sections.odds[0].captured_at = '2026-11-06T17:20:00.000Z';
+        const staleOdds0 = staleOddsRow.sections.odds[0];
+        if (!staleOdds0) throw new Error('missing odds');
+        staleOdds0.captured_at = '2026-11-06T17:20:00.000Z';
         staleOddsRow.source_status.odds.observed_at = '2026-11-06T17:20:00.000Z';
 
         const staleRes = await readGameContextFromStore(
@@ -274,14 +276,16 @@ describe('readGameContextFromStore & gameContext validation', () => {
         expect(staleRes.status).toBe('ok');
         if (staleRes.status === 'ok') {
             expect(staleRes.allReadyForSlim).toBe(false);
-            expect(staleRes.results[0].status).toBe('partial');
-            expect(staleRes.results[0].freshness_violations).toContain('odds');
+            expect(staleRes.results[0]?.status).toBe('partial');
+            expect(staleRes.results[0]?.freshness_violations).toContain('odds');
             expect(staleRes.missingRequiredSectionsByEvent['nfl-1']).toContain('odds');
         }
 
         // 2) Target game leaked inside form section -> rejected as invalid_source_time
         const leakFormRow = buildValidRpcRow();
-        leakFormRow.sections.form[0].event_id = 'nfl-1';
+        const leakForm0 = leakFormRow.sections.form[0];
+        if (!leakForm0) throw new Error('missing form');
+        leakForm0.event_id = 'nfl-1';
 
         const leakRes = await readGameContextFromStore(
             readCfg,
@@ -299,8 +303,8 @@ describe('readGameContextFromStore & gameContext validation', () => {
         );
         expect(leakRes.status).toBe('ok');
         if (leakRes.status === 'ok') {
-            expect(leakRes.results[0].status).toBe('unavailable');
-            expect(leakRes.results[0].unavailable_reason).toBe('invalid_source_time');
+            expect(leakRes.results[0]?.status).toBe('unavailable');
+            expect(leakRes.results[0]?.unavailable_reason).toBe('invalid_source_time');
         }
     });
 
@@ -443,15 +447,21 @@ describe('readGameContextFromStore & gameContext validation', () => {
             away_team_id: '2',
             away_team: 'Buffalo Sabres'
         };
+        const form0 = row.sections.form[0];
+        if (!form0) throw new Error('missing form');
         row.sections.form = [
-            { ...row.sections.form[0], team_id: '129764', result: 'W', points_for: 4, points_against: 2 },
-            { ...row.sections.form[1], team_id: '2', result: 'L', points_for: 2, points_against: 4 }
+            { ...form0, team_id: '129764', result: 'W', points_for: 4, points_against: 2 },
+            { ...form0, team_id: '2', result: 'L', points_for: 2, points_against: 4 }
         ];
+        const h2h0 = row.sections.h2h[0];
+        if (!h2h0) throw new Error('missing h2h');
         row.sections.h2h = [
-            { ...row.sections.h2h[0], home_team_id: '129764', away_team_id: '2', winner_team_id: '129764' }
+            { ...h2h0, home_team_id: '129764', away_team_id: '2', winner_team_id: '129764' }
         ];
+        const inj0 = row.sections.injuries[0];
+        if (!inj0) throw new Error('missing injury');
         row.sections.injuries = [
-            { ...row.sections.injuries[0], team_id: '129764', player_name: 'Clayton Keller', status: 'Questionable' }
+            { ...inj0, team_id: '129764', player_name: 'Clayton Keller', status: 'Questionable' }
         ];
         const res = formatGameContextForPrompt({
             rows: [row as any],
