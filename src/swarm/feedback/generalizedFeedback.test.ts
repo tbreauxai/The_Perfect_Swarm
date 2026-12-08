@@ -81,7 +81,7 @@ describe('Generalized Feedback & Automated Domain Rule Distillation', () => {
             domain: 'observability_logs'
         });
         expect(sameApp.length).toBe(1);
-        expect(sameApp[0].rule).toContain('retry loops');
+        expect(sameApp[0]?.rule).toContain('retry loops');
 
         const promptBlock = formatDistilledGuardrailsBlock(sameApp);
         expect(promptBlock).toContain('DISTILLED DOMAIN GUARDRAILS');

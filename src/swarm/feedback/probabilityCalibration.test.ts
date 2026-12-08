@@ -36,7 +36,7 @@ describe('swarm probability calibration', () => {
   it('builds a chronological Brier score trend series comparing Swarm against baselines', () => {
     const baselineSeries = buildBrierTrendSeries('duelodds', []);
     expect(baselineSeries.length).toBeGreaterThanOrEqual(6);
-    expect(baselineSeries[baselineSeries.length - 1].historicalBaselineBrier).toBe(0.25);
+    expect(baselineSeries[baselineSeries.length - 1]?.historicalBaselineBrier).toBe(0.25);
 
     const liveRecords = Array.from({ length: 12 }, (_, idx) => ({
       workflowId: `wf-live-${idx}`,
