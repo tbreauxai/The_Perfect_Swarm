@@ -373,6 +373,6 @@ describe('QdrantStorageAdapter', () => {
         });
 
         expect(hits).toHaveLength(1);
-        expect(hits[0].id).toBe('valid-public-lesson');
+        expect(hits[0]?.id).toBe('valid-public-lesson');
     });
 });
