@@ -2,8 +2,8 @@
 
 ## Guiding Principles
 
-1.  **The Plan is the Source of Truth:** All work must be tracked in the active track's `plan.md` under
-    `conductor/tracks/` (see `tracks.md`)
+1.  **The Plan is the Source of Truth:** All work must be tracked in the track's `plan.md` under
+    `conductor/archive/` (see `tracks.md`)
 2.  **The Tech Stack is Deliberate:** Changes to the tech stack must be
     documented in `tech-stack.md` *before* implementation
 3.  **Test-Driven Development:** Write unit tests before implementing

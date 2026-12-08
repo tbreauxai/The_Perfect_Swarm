@@ -8,4 +8,4 @@ alwaysApply: true
 
 Whenever files in `src/` or root server/config files are added, deleted, or renamed, or when routes, tools, providers, or validators change:
 - Run `node scripts/generate-architecture-map.mjs` before concluding the task.
-- Do NOT remove `docs/ARCHITECTURE_MAP.md` from `.git/info/exclude` or stage it for Git push.
+- Do NOT remove `docs/ARCHITECTURE_MAP.md` from `.gitignore` or stage it for Git push.

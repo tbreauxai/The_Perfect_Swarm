@@ -18,4 +18,4 @@
 
 ## Architecture Map Auto-Update Rule (MANDATORY)
 
-- Whenever files are added, deleted, renamed, or routes, tools, providers, or validators change, run `node scripts/generate-architecture-map.mjs` before concluding the task to refresh `docs/ARCHITECTURE_MAP.md` (git-excluded via `.git/info/exclude` for local Google Drive sync).
+- Whenever files are added, deleted, renamed, or routes, tools, providers, or validators change, run `node scripts/generate-architecture-map.mjs` before concluding the task to refresh `docs/ARCHITECTURE_MAP.md` (ignored via `.gitignore`, so it stays local for Google Drive sync).

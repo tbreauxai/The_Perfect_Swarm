@@ -61,7 +61,7 @@
       "types": "./dist/swarm/engine.d.ts",
       "import": "./dist/swarm/engine.js",
       "require": "./dist/swarm/engine.cjs",
-      "default": "./src/swarm/engine.ts"
+      "default": "./src/swarm/engine/index.ts"
     },
     "./profiler": {
       "types": "./dist/swarm/profiler.d.ts",
@@ -201,6 +201,7 @@
     "test:server": "node test-sse-server.mjs",
     "test": "npm run test:unit && npm run test:portable && npm run test:simulation && npm run test:dist && npm run test:cli && npm run test:server",
     "architecture:sql": "node scripts/generate-architecture-map.mjs && node scripts/extract-modules.mjs > modules_output.json && node scripts/generate-upsert-sql.mjs",
+    "smoke": "node scripts/smoke-start.mjs",
     "bench": "node bin/cli.js bench",
     "profile": "node bin/cli.js profile",
     "start": "npx tsx server.ts",

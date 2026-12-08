@@ -218,7 +218,7 @@ function buildArchitectureMap() {
   const lines = [
     '# The_Perfect_Swarm — Architecture Map',
     '',
-    '> **Auto-generated** by `node scripts/generate-architecture-map.mjs` (git-excluded via `.git/info/exclude`).',
+    '> **Auto-generated** by `node scripts/generate-architecture-map.mjs` (ignored via `.gitignore`).',
     '> Do not edit manually; re-run the generator after adding, removing, or modifying modules, routes, tools, providers, or validators.',
     '',
     '## 1. Repository & Runtime Overview',
