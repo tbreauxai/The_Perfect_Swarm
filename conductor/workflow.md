@@ -2,7 +2,8 @@
 
 ## Guiding Principles
 
-1.  **The Plan is the Source of Truth:** All work must be tracked in `plan.md`
+1.  **The Plan is the Source of Truth:** All work must be tracked in the active track's `plan.md` under
+    `conductor/tracks/` (see `tracks.md`)
 2.  **The Tech Stack is Deliberate:** Changes to the tech stack must be
     documented in `tech-stack.md` *before* implementation
 3.  **Test-Driven Development:** Write unit tests before implementing
@@ -18,10 +19,10 @@ All tasks follow a strict lifecycle:
 
 ### Standard Task Workflow
 
-1.  **Select Task:** Choose the next available task from `plan.md` in sequential
+1.  **Select Task:** Choose the next available task from the track's `plan.md` in sequential
     order
 
-2.  **Mark In Progress:** Before beginning work, edit `plan.md` and change the
+2.  **Mark In Progress:** Before beginning work, edit the track's `plan.md` and change the
     task from `[ ]` to `[~]`
 
 3.  **Write Failing Tests (Red Phase):**
@@ -79,14 +80,14 @@ All tasks follow a strict lifecycle:
 
 10. **Get and Record Task Commit SHA:**
 
-    -   **Step 10.1: Update Plan:** Read `plan.md`, find the line for the
+    -   **Step 10.1: Update Plan:** Read the track's `plan.md`, find the line for the
         completed task, update its status from `[~]` to `[x]`, and append the
         first 7 characters of the *just-completed commit's* commit hash.
-    -   **Step 10.2: Write Plan:** Write the updated content back to `plan.md`.
+    -   **Step 10.2: Write Plan:** Write the updated content back to the track's `plan.md`.
 
 11. **Commit Plan Update:**
 
-    -   **Action:** Stage the modified `plan.md` file.
+    -   **Action:** Stage the modified track `plan.md` file.
     -   **Action:** Commit this change with a descriptive message (e.g.,
         `conductor(plan): Mark task 'Create user model' as complete`).
 
@@ -101,19 +102,19 @@ When an implemented task or phase requires corrections, amendments, or additions
     during or after a code review, instruct the agent to review your changes
     (e.g., *"run a review"* or triggering the action manually in compatible
     clients). The review agent will automatically append a `Review Fixes` phase
-    to `plan.md` so that correction tasks are formally tracked and
+    to the track's `plan.md` so that correction tasks are formally tracked and
     checkpointed.
 3.  **Logical State Reversions (`conductor-revert`):** If a task implementation
     is fundamentally flawed or needs to be redone, instruct the agent to revert
     the changes (e.g., *"revert the last task"* or triggering the action
     manually in compatible clients). This safely rolls back associated git
-    commits and resets the task state in `plan.md` back to pending `[ ]` to
+    commits and resets the task state in the track's `plan.md` back to pending `[ ]` to
     allow a clean restart.
 
 ### Phase Completion Verification and Checkpointing Protocol
 
 **Trigger:** This protocol is executed immediately after a task is completed
-that also concludes a phase in `plan.md`.
+that also concludes a phase in the track's `plan.md`.
 
 1.  **Announce Protocol Start:** Inform the user that the phase is complete and
     the verification and checkpointing protocol has begun.
@@ -121,7 +122,7 @@ that also concludes a phase in `plan.md`.
 2.  **Ensure Test Coverage for Phase Changes:**
 
     -   **Step 2.1: Determine Phase Scope:** To identify the files changed in
-        this phase, you must first find the starting point. Read `plan.md` to
+        this phase, you must first find the starting point. Read the track's `plan.md` to
         find the Git commit SHA of the *previous* phase's checkpoint. If no
         previous checkpoint exists, the scope is all changes since the first
         commit.
@@ -137,7 +138,7 @@ that also concludes a phase in `plan.md`.
             the test, **first, analyze other test files in the repository to
             determine the correct naming convention and testing style.** The new
             tests **must** validate the functionality described in this phase's
-            tasks (`plan.md`).
+            tasks (the track's `plan.md`).
 
 3.  **Execute Automated Tests with Proactive Debugging:**
 
@@ -154,7 +155,7 @@ that also concludes a phase in `plan.md`.
 4.  **Propose a Detailed, Actionable Manual Verification Plan:**
 
     -   **CRITICAL:** To generate the plan, first analyze `product.md`,
-        `product-guidelines.md`, and `plan.md` to determine the user-facing
+        `product-guidelines.md`, and the track's `plan.md` to determine the user-facing
         goals of the completed phase.
     -   You **must** generate a step-by-step plan that walks the user through
         the verification process, including any necessary commands and specific,
@@ -201,14 +202,14 @@ that also concludes a phase in `plan.md`.
 
     -   **Step 8.1: Get Commit Hash:** Obtain the hash of the *just-created
         checkpoint commit* (`git log -1 --format="%H"`).
-    -   **Step 8.2: Update Plan:** Read `plan.md`, find the heading for the
+    -   **Step 8.2: Update Plan:** Read the track's `plan.md`, find the heading for the
         completed phase, and append the first 7 characters of the commit hash in
         the format `[checkpoint: <sha>]`.
-    -   **Step 8.3: Write Plan:** Write the updated content back to `plan.md`.
+    -   **Step 8.3: Write Plan:** Write the updated content back to the track's `plan.md`.
 
 9.  **Commit Plan Update:**
 
-    -   **Action:** Stage the modified `plan.md` file.
+    -   **Action:** Stage the modified track `plan.md` file.
     -   **Action:** Commit this change with a descriptive message following the
         format `conductor(plan): Mark phase '<PHASE NAME>' as complete`.
 
@@ -373,7 +374,7 @@ A task is complete when:
 4.  Documentation complete (if applicable)
 5.  Code passes all configured linting and static analysis checks
 6.  Works beautifully on mobile (if applicable)
-7.  Implementation notes added to `plan.md`
+7.  Implementation notes added to the track's `plan.md`
 8.  Changes committed with proper message
 9.  Git note with task summary attached to the commit
 
@@ -386,7 +387,7 @@ A task is complete when:
 3.  Implement minimal fix
 4.  Test thoroughly including mobile
 5.  Deploy immediately
-6.  Document in plan.md
+6.  Document in the track's `plan.md`
 
 ### Data Loss
 
