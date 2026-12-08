@@ -195,7 +195,11 @@ describe('Adaptive Token Capping & Fallback Chain (groq.ts & agentResolution.ts)
 
             expect(executedCalls).toBe(2);
             expect(callTimestamps.length).toBe(2);
-            const interval = callTimestamps[1] - callTimestamps[0];
+            const [firstTimestamp, secondTimestamp] = callTimestamps;
+            if (firstTimestamp === undefined || secondTimestamp === undefined) {
+                throw new Error(`Expected two call timestamps, received ${callTimestamps.length}`);
+            }
+            const interval = secondTimestamp - firstTimestamp;
             // Must have applied at least 30ms delay
             expect(interval).toBeGreaterThanOrEqual(30);
         });

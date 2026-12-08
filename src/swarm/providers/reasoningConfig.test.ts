@@ -35,7 +35,7 @@ describe("provider reasoning configuration", () => {
       apiKey: "sk-or-v1-test",
     });
 
-    expect(bodies[0].reasoning).toEqual(reasoning);
+    expect(bodies[0]?.reasoning).toEqual(reasoning);
     expect(bodies[1]).not.toHaveProperty("reasoning");
   });
 
