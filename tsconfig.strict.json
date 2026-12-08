@@ -15,16 +15,14 @@
   "exclude": [
     // Test files that are not yet in the strictNullChecks rollout. src/__repro__,
     // src/swarm root, src/swarm/engine, src/swarm/loadBalancer, src/swarm/server,
-    // src/swarm/profiler and src/swarm/morning tests are intentionally absent from
-    // this list so they are checked strictly.
+    // src/swarm/profiler, src/swarm/morning and src/swarm/context tests are
+    // intentionally absent from this list so they are checked strictly.
     "src/*.test.ts",
     "src/*.test.tsx",
     "src/swarm/cache/**/*.test.ts",
     "src/swarm/cache/**/*.test.tsx",
     "src/swarm/compression/**/*.test.ts",
     "src/swarm/compression/**/*.test.tsx",
-    "src/swarm/context/**/*.test.ts",
-    "src/swarm/context/**/*.test.tsx",
     "src/swarm/contract/**/*.test.ts",
     "src/swarm/contract/**/*.test.tsx",
     "src/swarm/conversation/**/*.test.ts",

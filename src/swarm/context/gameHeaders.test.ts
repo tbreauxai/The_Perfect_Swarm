@@ -10,17 +10,17 @@ event_id=nba-401584793 | sport=basketball_nba | BOS @ MIA | options: R4 BOS -6.5
     const headers = parseGameHeaders(compactInput);
     expect(headers).toHaveLength(2);
 
-    expect(headers[0].eventId).toBe('nfl-401547632');
-    expect(headers[0].sport).toBe('football_nfl');
-    expect(headers[0].away).toBe('KC');
-    expect(headers[0].home).toBe('BUF');
-    expect(headers[0].options).toHaveLength(3);
-    expect(headers[0].options[0]).toEqual({ id: 'R1', text: 'KC -3.5 (-110)' });
+    expect(headers[0]?.eventId).toBe('nfl-401547632');
+    expect(headers[0]?.sport).toBe('football_nfl');
+    expect(headers[0]?.away).toBe('KC');
+    expect(headers[0]?.home).toBe('BUF');
+    expect(headers[0]?.options).toHaveLength(3);
+    expect(headers[0]?.options?.[0]).toEqual({ id: 'R1', text: 'KC -3.5 (-110)' });
 
-    expect(headers[1].eventId).toBe('nba-401584793');
-    expect(headers[1].away).toBe('BOS');
-    expect(headers[1].home).toBe('MIA');
-    expect(headers[1].options).toHaveLength(2);
+    expect(headers[1]?.eventId).toBe('nba-401584793');
+    expect(headers[1]?.away).toBe('BOS');
+    expect(headers[1]?.home).toBe('MIA');
+    expect(headers[1]?.options).toHaveLength(2);
   });
 
   it('completely ignores raw board tables and Markdown grids ("id|game|market")', () => {
@@ -40,9 +40,9 @@ id|game|market|line
   it('falls back to params.eventIds when no compact-slate lines are found', () => {
     const headers = parseGameHeaders('Some random task description', ['nfl-401547632', 'nba-401584793']);
     expect(headers).toHaveLength(2);
-    expect(headers[0].eventId).toBe('nfl-401547632');
-    expect(headers[0].away).toBe('Away');
-    expect(headers[0].home).toBe('Home');
+    expect(headers[0]?.eventId).toBe('nfl-401547632');
+    expect(headers[0]?.away).toBe('Away');
+    expect(headers[0]?.home).toBe('Home');
   });
 
   it('renders a 10-game slate within 1600 characters', () => {
