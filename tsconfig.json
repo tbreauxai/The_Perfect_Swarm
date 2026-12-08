@@ -28,6 +28,7 @@
     "noImplicitThis": true,
     "noUncheckedIndexedAccess": true,
     "noImplicitAny": true,
+    "strictNullChecks": true,
     "verbatimModuleSyntax": true
   }
 }
