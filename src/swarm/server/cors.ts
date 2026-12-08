@@ -2,6 +2,8 @@ import type { MiddlewareHandler } from 'hono';
 
 export const DEFAULT_ALLOWED_ORIGINS = [
     'https://the-perfect-swarm.onrender.com',
+    'https://duelodds.com',
+    'https://www.duelodds.com',
     'https://duelodds.pages.dev',
     'http://localhost:3000',
     'http://127.0.0.1:3000'

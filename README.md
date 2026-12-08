@@ -296,13 +296,15 @@ const engine = new SwarmEngine({
 
 ## 🌅 Morning Slate Engine (`/api/swarm/morning`)
 
-The Render service directly owns the daily morning slate. A single API call executes the full end-to-end pipeline; the DuelOdds Cloudflare Worker is the only scheduler (see Scheduling below):
+The Render service owns the morning-judgment pipeline. A single authenticated API call executes the full end-to-end pipeline; nothing in either repository schedules it automatically (see Scheduling below):
 1. **ESPN Slate Ingestion**: Fetches scoreboards across NFL, NBA, MLB, NHL, WNBA, NCAAF, and NCAAB with normalized event IDs (`${league}-${id}`).
 2. **Supabase Partitioning**: Reads `game_judgments` in Supabase; preserves existing rows with `judge_source: "swarm"`, while replacing direct, null, or awaiting-line records.
 3. **Pure Swarm Debate & Judging**: Invokes the Swarm analysis path using raw game data and the DuelOdds judge prompt (no prior verdicts, no direct-judge fallback).
 4. **Dashboard-Ready Upsert**: Persists judgments with `judge_source: "swarm"`, authentic `workflow_id`, model snapshot, win probabilities, and fair spreads/totals.
 5. **Baseline Line Snapshots**: Records initial seen bookmaker odds to `line_snapshots` (`is_baseline: true`, omitting `game_id`, with duplicate suppression).
 6. **Continuous Calibration Feedback**: Grades finalized games against official scores and emits learning signals to the calibration engine (`appId: "duelodds"`).
+
+> **Shared database:** this repository also creates `public.swarm_feedback_dedupe` and `public.swarm_run_debug` (`supabase/migrations/`). DuelOdds owns the migration ledger for the shared Supabase project (`supabase/migration_ledger.json`), so record any TPS-owned table there when it is applied.
 
 ### Endpoint Specification
 
@@ -328,7 +330,11 @@ The Render service directly owns the daily morning slate. A single API call exec
 
 ### Scheduling
 
-The DuelOdds Cloudflare Worker's cron trigger (`*/20 3-12`, UTC) is the only scheduler; it calls `POST /api/swarm/morning` every 20 minutes from 03:00 to 12:40 UTC. There is no Render cron service (removed in R3-S1 because it doubled the 11:00 UTC run). Single-flight plus the per-game dedupe make repeated triggers cheap: games already judged today are skipped.
+Nothing in either repository schedules this endpoint. In DuelOdds, the 20-minute Worker cron (`*/20 * * * *`, night window 03:00–12:59 UTC) runs the deterministic baseline (`runMorningJudgmentsBatch`, rows written with `judge_source: "direct"`) and does **not** call `/api/swarm/morning`; the R4 `swarmMorningTick` helper still exists in `cloudflare/src/workerShared.ts` but is not wired to a trigger (it was dropped from the cron in `5d01653f`).
+
+The only caller in DuelOdds is the authenticated operator path `POST /force-cron?job=morning` on the DuelOdds Worker, which forwards here and passes a `202 {workflowId}` through. (An external scheduler could call this endpoint directly; nothing in either repo does.) There is no Render cron service (removed in R3-S1 because it doubled the 11:00 UTC run). Single-flight plus the per-game dedupe make repeated calls cheap: games already judged today are skipped.
+
+Consequences: a forced run replaces that date's `direct`/null rows with `judge_source: "swarm"` rows, so the two pipelines write the same `game_judgments` rows. To let the swarm judge the slate automatically again, wire `swarmMorningTick` back into the Worker's night-window cron; until then, the scheduled slate is Worker-judged and this endpoint is manual.
 
 ---
 
