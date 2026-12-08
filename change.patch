@@ -112,4 +112,29 @@ index 21ebd90..049af5a 100644
          ];
          const res = formatGameContextForPrompt({
              rows: [row as any],
-@@ -443? wait no
+diff --git a/tsconfig.strict.json b/tsconfig.strict.json
+index 0119fa4..b0cd19b 100644
+--- a/tsconfig.strict.json
++++ b/tsconfig.strict.json
+@@ -14,9 +14,9 @@
+   ],
+   "exclude": [
+     // Test files that are not yet in the strictNullChecks rollout. src/__repro__,
+-    // src/swarm root, src/swarm/engine, src/swarm/loadBalancer, src/swarm/server and
+-    // src/swarm/profiler tests are intentionally absent from this list so they are
+-    // checked strictly.
++    // src/swarm root, src/swarm/engine, src/swarm/loadBalancer, src/swarm/server,
++    // src/swarm/profiler and src/swarm/morning tests are intentionally absent from
++    // this list so they are checked strictly.
+     "src/*.test.ts",
+     "src/*.test.tsx",
+     "src/swarm/cache/**/*.test.ts",
+@@ -33,8 +33,6 @@
+     "src/swarm/feedback/**/*.test.tsx",
+     "src/swarm/memory/**/*.test.ts",
+     "src/swarm/memory/**/*.test.tsx",
+-    "src/swarm/morning/**/*.test.ts",
+-    "src/swarm/morning/**/*.test.tsx",
+     "src/swarm/parser/**/*.test.ts",
+     "src/swarm/parser/**/*.test.tsx",
+     "src/swarm/providers/**/*.test.ts",
