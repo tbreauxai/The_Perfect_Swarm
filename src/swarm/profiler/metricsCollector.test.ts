@@ -129,11 +129,11 @@ describe('MetricsCollector Module', () => {
             const report = collector.getBaselineReport();
             const providerMetrics = report.providers['openai'];
             expect(providerMetrics).toBeDefined();
-            expect(providerMetrics.totalTasks).toBe(2);
-            expect(providerMetrics.successCount).toBe(1);
-            expect(providerMetrics.failureCount).toBe(1);
-            expect(providerMetrics.completionRatePercent).toBe(50);
-            expect(providerMetrics.lastError).toBe('Rate limit exceeded');
+            expect(providerMetrics?.totalTasks).toBe(2);
+            expect(providerMetrics?.successCount).toBe(1);
+            expect(providerMetrics?.failureCount).toBe(1);
+            expect(providerMetrics?.completionRatePercent).toBe(50);
+            expect(providerMetrics?.lastError).toBe('Rate limit exceeded');
         });
 
         it('tracks agent-specific metrics', () => {
@@ -146,9 +146,9 @@ describe('MetricsCollector Module', () => {
             const report = collector.getBaselineReport();
             const agentMetrics = report.agents['Analyst'];
             expect(agentMetrics).toBeDefined();
-            expect(agentMetrics.totalTasks).toBe(1);
-            expect(agentMetrics.successCount).toBe(1);
-            expect(agentMetrics.failureCount).toBe(0);
+            expect(agentMetrics?.totalTasks).toBe(1);
+            expect(agentMetrics?.successCount).toBe(1);
+            expect(agentMetrics?.failureCount).toBe(0);
         });
 
         it('getSnapshot returns same as getBaselineReport', () => {
@@ -192,11 +192,11 @@ describe('MetricsCollector Module', () => {
 
             const trace = tracer.dumpTrace();
             expect(trace.length).toBe(1);
-            expect(trace[0].action).toBe('Test Action');
-            expect(trace[0].id).toBeDefined();
-            expect(typeof trace[0].id).toBe('string');
-            expect(trace[0].timestamp).toBeDefined();
-            expect(typeof trace[0].timestamp).toBe('number');
+            expect(trace[0]?.action).toBe('Test Action');
+            expect(trace[0]?.id).toBeDefined();
+            expect(typeof trace[0]?.id).toBe('string');
+            expect(trace[0]?.timestamp).toBeDefined();
+            expect(typeof trace[0]?.timestamp).toBe('number');
         });
 
         it('triggers callback when event is logged', () => {

@@ -61,7 +61,7 @@ describe('Columnar Sketcher & Adaptive Provider Sharding', () => {
         expect(plan.shards.length).toBeGreaterThanOrEqual(1);
         expect(plan.shards[0]).toContain('Columnar Dataset Sketch');
         expect(plan.seatAllocations.length).toBe(2);
-        expect(plan.seatAllocations[0].providerMaxInputTokens).toBeLessThan(plan.seatAllocations[1].providerMaxInputTokens);
+        expect(plan.seatAllocations[0]?.providerMaxInputTokens).toBeLessThan(plan.seatAllocations[1]?.providerMaxInputTokens ?? 0);
     });
 });
 
@@ -72,8 +72,8 @@ describe('Quantitative Forecasting & Monte Carlo Tools', () => {
 
         expect(res.pointForecasts).toHaveLength(3);
         expect(res.predictionIntervals95).toHaveLength(3);
-        expect(res.predictionIntervals95[0].point).toBeGreaterThan(174);
-        expect(res.predictionIntervals95[0].upper95).toBeGreaterThan(res.predictionIntervals95[0].lower95);
+        expect(res.predictionIntervals95[0]?.point).toBeGreaterThan(174);
+        expect(res.predictionIntervals95[0]?.upper95).toBeGreaterThan(res.predictionIntervals95[0]?.lower95 ?? 0);
     });
 
     it('detects trending vs mean-reverting regime via autocorrelation and Hurst exponent', async () => {
@@ -169,6 +169,6 @@ describe('Deterministic Math Grounding & Brier-Calibrated Ensemble Pooling', () 
         expect(consensus.evidenceWeightedScore).toBeDefined();
         expect(consensus.verifiedCitationsCount).toBeGreaterThan(0);
         expect(consensus.calibratedEnsemble?.pooledProbability).toBeDefined();
-        expect(countVerifiedCitations(reports[0][0])).toBeGreaterThanOrEqual(2);
+        expect(countVerifiedCitations(reports[0]?.[0])).toBeGreaterThanOrEqual(2);
     });
 });
