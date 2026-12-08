@@ -191,7 +191,7 @@
     "build:swarm": "tsx scripts/build-swarm.ts",
     "build": "npm run build:client && npm run build:swarm",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
     "test:unit": "vitest run",
     "test:portable": "npx tsx test-portable-swarm.ts",
