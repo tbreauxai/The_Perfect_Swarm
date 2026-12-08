@@ -181,8 +181,8 @@ describe('AgentConfigurator & SettingsModal Swarm Agents Tab', () => {
 
         const results = await checkProviderModelsHealth('simulated', testModels);
         expect(results['simulated:sim-model-1']).toBeDefined();
-        expect(results['simulated:sim-model-1'].healthy).toBe(true);
-        expect(results['simulated:sim-model-1'].circuitState).toBe('CLOSED');
+        expect(results['simulated:sim-model-1']?.healthy).toBe(true);
+        expect(results['simulated:sim-model-1']?.circuitState).toBe('CLOSED');
 
         // Cached lookup
         const cached = getModelHealth('simulated', 'sim-model-1');
@@ -212,9 +212,9 @@ describe('AgentConfigurator & SettingsModal Swarm Agents Tab', () => {
 
         const results = await checkProviderModelsHealth('gemini', testModels, '');
         expect(results['gemini:gemini-3.5-flash']).toBeDefined();
-        expect(results['gemini:gemini-3.5-flash'].healthy).toBe(false);
-        expect(results['gemini:gemini-3.5-flash'].circuitState).toBe('UNCHECKED');
-        expect(results['gemini:gemini-3.5-flash'].latencyMs).toBeNull();
-        expect(results['gemini:gemini-3.5-flash'].note).toBe('No API key — not checked');
+        expect(results['gemini:gemini-3.5-flash']?.healthy).toBe(false);
+        expect(results['gemini:gemini-3.5-flash']?.circuitState).toBe('UNCHECKED');
+        expect(results['gemini:gemini-3.5-flash']?.latencyMs).toBeNull();
+        expect(results['gemini:gemini-3.5-flash']?.note).toBe('No API key — not checked');
     });
 });
