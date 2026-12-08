@@ -32,11 +32,11 @@ describe('providerService fetchAvailableModels', () => {
 
         const nvidiaModels = await fetchAvailableModels('nvidia');
         expect(nvidiaModels).toHaveLength(1);
-        expect(nvidiaModels[0].id).toBe('nvidia/llama-3.3-nemotron-super-49b-v1.5');
+        expect(nvidiaModels[0]?.id).toBe('nvidia/llama-3.3-nemotron-super-49b-v1.5');
 
         const cfModels = await fetchAvailableModels('cloudflare');
         expect(cfModels).toHaveLength(1);
-        expect(cfModels[0].id).toBe('@cf/meta/llama-3.1-8b-instruct');
+        expect(cfModels[0]?.id).toBe('@cf/meta/llama-3.1-8b-instruct');
     });
 
     it('returns simulated model for simulated provider without network call', async () => {
@@ -45,7 +45,7 @@ describe('providerService fetchAvailableModels', () => {
 
         const simulated = await fetchAvailableModels('simulated');
         expect(simulated).toHaveLength(1);
-        expect(simulated[0].id).toBe('simulated-swarm-v1');
+        expect(simulated[0]?.id).toBe('simulated-swarm-v1');
         expect(mockFetch).not.toHaveBeenCalled();
     });
 
