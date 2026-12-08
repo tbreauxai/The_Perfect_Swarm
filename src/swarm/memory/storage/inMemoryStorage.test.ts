@@ -102,8 +102,8 @@ describe('InMemoryStorageAdapter', () => {
         });
 
         expect(results.length).toBe(1);
-        expect(results[0].id).toBe('pt-1');
-        expect(results[0].vectorScore).toBeCloseTo(1.0, 3);
+        expect(results[0]?.id).toBe('pt-1');
+        expect(results[0]?.vectorScore).toBeCloseTo(1.0, 3);
     });
 
     it('updates payload partially with setPayload', async () => {
@@ -142,7 +142,7 @@ describe('InMemoryStorageAdapter', () => {
 
         const app1Math = await storage.scroll({ appId: 'app-1', domain: 'math' });
         expect(app1Math.length).toBe(1);
-        expect(app1Math[0].id).toBe('pt-1');
+        expect(app1Math[0]?.id).toBe('pt-1');
 
         const all = await storage.scroll();
         expect(all.length).toBe(3);
@@ -238,6 +238,6 @@ describe('InMemoryStorageAdapter', () => {
         });
 
         expect(hits).toHaveLength(1);
-        expect(hits[0].id).toBe('valid-kc');
+        expect(hits[0]?.id).toBe('valid-kc');
     });
 });

@@ -82,7 +82,7 @@ describe('RrfRanker', () => {
             weights: { denseWeight: 0.9, sparseWeight: 0.1 },
             limit: 2
         });
-        expect(denseResult[0].id).toBe('doc-dense-winner');
+        expect(denseResult[0]?.id).toBe('doc-dense-winner');
 
         // Heavy sparse weighting: sparse winner should win
         const sparseResult = ranker.fuse({
@@ -91,7 +91,7 @@ describe('RrfRanker', () => {
             weights: { denseWeight: 0.1, sparseWeight: 0.9 },
             limit: 2
         });
-        expect(sparseResult[0].id).toBe('doc-sparse-winner');
+        expect(sparseResult[0]?.id).toBe('doc-sparse-winner');
     });
 
     it('filters out candidates from other appIds when includeShared is false', () => {
