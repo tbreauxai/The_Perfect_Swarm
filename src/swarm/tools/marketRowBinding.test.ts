@@ -183,9 +183,9 @@ describe('hydratePicksFromBoundRows', () => {
     const res = hydratePicksFromBoundRows(picks, rowMap);
     expect(res.hydratedCount).toBe(2);
     expect(res.results.length).toBe(3);
-    expect(res.results[0].hydrated).toBe(true);
-    expect(res.results[1].hydrated).toBe(true);
-    expect(res.results[2].hydrated).toBe(false);
+    expect(res.results[0]?.hydrated).toBe(true);
+    expect(res.results[1]?.hydrated).toBe(true);
+    expect(res.results[2]?.hydrated).toBe(false);
     expect(picks[0].eventId).toBe('nba-401909320');
     expect(picks[0].market).toBe('spread');
     expect(picks[0].side).toBe('Lakers');

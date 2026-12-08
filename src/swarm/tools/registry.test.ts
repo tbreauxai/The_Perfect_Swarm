@@ -79,20 +79,20 @@ describe('ToolRegistry', () => {
         const text1 = '```tool_execution\n{"tool": "test_calc", "parameters": {"a": 42}}\n```';
         const parsed1 = reg.parseToolCalls(text1);
         expect(parsed1).toHaveLength(1);
-        expect(parsed1[0].tool).toBe('test_calc');
-        expect(parsed1[0].parameters.a).toBe(42);
+        expect(parsed1[0]?.tool).toBe('test_calc');
+        expect(parsed1[0]?.parameters.a).toBe(42);
 
         // Bracket syntax [TOOL_CALL] { ... }
         const text2 = 'Let me compute this: [TOOL_CALL] {"tool": "test_calc", "parameters": {"a": 7, "b": 3}} [/TOOL_CALL]';
         const parsed2 = reg.parseToolCalls(text2);
         expect(parsed2).toHaveLength(1);
-        expect(parsed2[0].parameters.a).toBe(7);
+        expect(parsed2[0]?.parameters.a).toBe(7);
 
         // Inline bracket syntax [TOOL_CALL: { ... }]
         const text3 = '[TOOL_CALL: {"tool": "test_calc", "parameters": {"a": 99}}]';
         const parsed3 = reg.parseToolCalls(text3);
         expect(parsed3).toHaveLength(1);
-        expect(parsed3[0].parameters.a).toBe(99);
+        expect(parsed3[0]?.parameters.a).toBe(99);
     });
 
     it('strips tool calls from text leaving remaining content intact', () => {
@@ -109,7 +109,7 @@ describe('ToolRegistry', () => {
         expect(scoped.has('test_calc')).toBe(true);
         expect(scoped.has('test_multiplier')).toBe(false);
         expect(scoped.list()).toHaveLength(1);
-        expect(scoped.list()[0].name).toBe('test_calc');
+        expect(scoped.list()[0]?.name).toBe('test_calc');
 
         // Whitelisted tool executes
         const okRes = await scoped.execute('test_calc', { a: 2, b: 3 });
