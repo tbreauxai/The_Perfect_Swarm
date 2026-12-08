@@ -14,3 +14,4 @@ incoming_request_stream.json
 /Jarvis/
 # OmA runtime state (regenerated locally by the goal tooling)
 .omg/state/
+.omg/ultragoal/

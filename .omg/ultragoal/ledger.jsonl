@@ -1,6 +1,0 @@
-{"ts":"2026-11-26T23:26:30Z","goal":"session","event":"init","branch":"feat/deterministic-verifier-and-failover-hygiene"}
-{"ts":"2026-11-26T23:26:30Z","goal":"G1","to":"in-progress"}
-{"ts":"2026-11-26T23:33:20Z","goal":"G1","to":"completed","evidence":"0 this.critic.run calls; deterministic verifier S1 tests passed"}
-{"ts":"2026-11-26T23:33:20Z","goal":"G2","to":"completed","evidence":"18s timeout/10m cooldown & non-Google failover S2 tests passed"}
-{"ts":"2026-11-26T23:33:20Z","goal":"G3","to":"completed","evidence":"partial-veto survival, pipe isolation, and distinct-game event_id cap passed"}
-{"ts":"2026-11-26T23:33:20Z","goal":"G4","to":"completed","evidence":"/models/live filters, tsc --noEmit (0), and 33/33 targeted vitest tests passed"}
