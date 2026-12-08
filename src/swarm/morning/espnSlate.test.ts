@@ -61,11 +61,11 @@ describe('fetchLeagueScoreboard moneyline parsing (S4)', () => {
 
     const games = await fetchLeagueScoreboard(cfg, '20261116', '2026-11-16', fetchFn);
     expect(games).toHaveLength(3);
-    expect(games[0].oddsSnapshot?.homeMoneyLine).toBe(-360);
-    expect(games[0].oddsSnapshot?.awayMoneyLine).toBe(290);
-    expect(games[1].oddsSnapshot?.homeMoneyLine).toBe(-155);
-    expect(games[1].oddsSnapshot?.awayMoneyLine).toBe(135);
-    expect(games[2].oddsSnapshot?.homeMoneyLine).toBeNull();
-    expect(games[2].oddsSnapshot?.awayMoneyLine).toBeNull();
+    expect(games[0]?.oddsSnapshot?.homeMoneyLine).toBe(-360);
+    expect(games[0]?.oddsSnapshot?.awayMoneyLine).toBe(290);
+    expect(games[1]?.oddsSnapshot?.homeMoneyLine).toBe(-155);
+    expect(games[1]?.oddsSnapshot?.awayMoneyLine).toBe(135);
+    expect(games[2]?.oddsSnapshot?.homeMoneyLine).toBeNull();
+    expect(games[2]?.oddsSnapshot?.awayMoneyLine).toBeNull();
   });
 });
