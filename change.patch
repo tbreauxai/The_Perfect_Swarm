@@ -30,4 +30,3 @@ index 8240a87..10734cf 100644
 +    "src/swarm/utils/**/*.test.tsx"
    ]
  }
-diff --git a/tsconfig.strict.json b/tsconfig.strict.json
