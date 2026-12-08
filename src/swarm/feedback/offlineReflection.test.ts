@@ -39,7 +39,11 @@ describe('Meta-Learning Failure Reflection (offline)', () => {
         expect(result.storedId).toBe('qdrant-point-123');
 
         expect(upsertSpy).toHaveBeenCalledTimes(1);
-        const [calledId, calledPayload] = upsertSpy.mock.calls[0];
+        const firstUpsertCall = upsertSpy.mock.calls[0];
+        if (!firstUpsertCall) {
+            throw new Error(`Expected one guardrail upsert, received ${upsertSpy.mock.calls.length}`);
+        }
+        const [calledId, calledPayload] = firstUpsertCall;
         expect(calledId).toContain('lesson:failure_reflection:wf-test-fail-1:');
         expect(calledPayload.rule).toBe('Do not extrapolate momentum across liquidity regime shifts.');
         expect(calledPayload.category).toBe('failure_reflection');
@@ -75,7 +79,11 @@ describe('Meta-Learning Failure Reflection (offline)', () => {
         expect(result.storedId).toBe('qdrant-point-fallback');
 
         expect(upsertSpy).toHaveBeenCalledTimes(1);
-        const [, calledPayload] = upsertSpy.mock.calls[0];
+        const fallbackUpsertCall = upsertSpy.mock.calls[0];
+        if (!fallbackUpsertCall) {
+            throw new Error(`Expected one guardrail upsert, received ${upsertSpy.mock.calls.length}`);
+        }
+        const [, calledPayload] = fallbackUpsertCall;
         expect(calledPayload.category).toBe('failure_reflection');
         expect(calledPayload.outcome).toBe('loss');
     });
