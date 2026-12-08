@@ -1,0 +1,69 @@
+diff --git a/src/swarm/context/gameHeaders.test.ts b/src/swarm/context/gameHeaders.test.ts
+index eb28e4b..e0cddf2 100644
+--- a/src/swarm/context/gameHeaders.test.ts
++++ b/src/swarm/context/gameHeaders.test.ts
+@@ -10,17 +10,17 @@ event_id=nba-401584793 | sport=basketball_nba | BOS @ MIA | options: R4 BOS -6.5
+     const headers = parseGameHeaders(compactInput);
+     expect(headers).toHaveLength(2);
+ 
+-    expect(headers[0].eventId).toBe('nfl-401547632');
+-    expect(headers[0].sport).toBe('football_nfl');
+-    expect(headers[0].away).toBe('KC');
+-    expect(headers[0].home).toBe('BUF');
+-    expect(headers[0].options).toHaveLength(3);
+-    expect(headers[0].options[0]).toEqual({ id: 'R1', text: 'KC -3.5 (-110)' });
++    expect(headers[0]?.eventId).toBe('nfl-401547632');
++    expect(headers[0]?.sport).toBe('football_nfl');
++    expect(headers[0]?.away).toBe('KC');
++    expect(headers[0]?.home).toBe('BUF');
++    expect(headers[0]?.options).toHaveLength(3);
++    expect(headers[0]?.options?.[0]).toEqual({ id: 'R1', text: 'KC -3.5 (-110)' });
+ 
+-    expect(headers[1].eventId).toBe('nba-401584793');
+-    expect(headers[1].away).toBe('BOS');
+-    expect(headers[1].home).toBe('MIA');
+-    expect(headers[1].options).toHaveLength(2);
++    expect(headers[1]?.eventId).toBe('nba-401584793');
++    expect(headers[1]?.away).toBe('BOS');
++    expect(headers[1]?.home).toBe('MIA');
++    expect(headers[1]?.options).toHaveLength(2);
+   });
+ 
+   it('completely ignores raw board tables and Markdown grids ("id|game|market")', () => {
+@@ -40,9 +40,9 @@ id|game|market|line
+   it('falls back to params.eventIds when no compact-slate lines are found', () => {
+     const headers = parseGameHeaders('Some random task description', ['nfl-401547632', 'nba-401584793']);
+     expect(headers).toHaveLength(2);
+-    expect(headers[0].eventId).toBe('nfl-401547632');
+-    expect(headers[0].away).toBe('Away');
+-    expect(headers[0].home).toBe('Home');
++    expect(headers[0]?.eventId).toBe('nfl-401547632');
++    expect(headers[0]?.away).toBe('Away');
++    expect(headers[0]?.home).toBe('Home');
+   });
+ 
+   it('renders a 10-game slate within 1600 characters', () => {
+
+diff --git a/tsconfig.strict.json b/tsconfig.strict.json
+index b0cd19b..78b0dea 100644
+--- a/tsconfig.strict.json
++++ b/tsconfig.strict.json
+@@ -15,16 +15,14 @@
+   "exclude": [
+     // Test files that are not yet in the strictNullChecks rollout. src/__repro__,
+     // src/swarm root, src/swarm/engine, src/swarm/loadBalancer, src/swarm/server,
+-    // src/swarm/profiler and src/swarm/morning tests are intentionally absent from
+-    // this list so they are checked strictly.
++    // src/swarm/profiler, src/swarm/morning and src/swarm/context tests are
++    // intentionally absent from this list so they are checked strictly.
+     "src/*.test.ts",
+     "src/*.test.tsx",
+     "src/swarm/cache/**/*.test.ts",
+     "src/swarm/cache/**/*.test.tsx",
+     "src/swarm/compression/**/*.test.ts",
+     "src/swarm/compression/**/*.test.tsx",
+-    "src/swarm/context/**/*.test.ts",
+-    "src/swarm/context/**/*.test.tsx",
+     "src/swarm/contract/**/*.test.ts",
+     "src/swarm/contract/**/*.test.tsx",
+     "src/swarm/conversation/**/*.test.ts",
