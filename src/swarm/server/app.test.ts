@@ -224,7 +224,9 @@ describe('Swarm Server - Feedback Deduplication', () => {
         const swarmCompleteEventStr = streamBody.split('\n\n').find(part => part.includes('event: swarm_complete'));
         expect(swarmCompleteEventStr).toBeDefined();
 
+        if (!swarmCompleteEventStr) throw new Error('stream did not emit a swarm_complete event');
         const dataLine = swarmCompleteEventStr.split('\n').find(line => line.startsWith('data: '));
+        if (!dataLine) throw new Error('swarm_complete event has no data line');
         const streamData = JSON.parse(dataLine.replace('data: ', ''));
         const streamWorkflowId = streamData.workflowId;
 

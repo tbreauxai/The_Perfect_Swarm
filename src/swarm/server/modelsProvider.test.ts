@@ -218,10 +218,12 @@ describe('modelsProvider rankModelsForAccount & probing', () => {
     });
 
     it('does not resurrect a default after it has three persisted dead strikes', async () => {
+        const groqDefault = DEFAULT_PROVIDER_MODELS.groq;
+        if (!groqDefault) throw new Error('missing default groq model');
         const learningStore = {
             loadCatalogState: vi.fn(async () => ({
                 providers: {
-                    groq: { models: [], strikes: { [DEFAULT_PROVIDER_MODELS.groq]: 3 } }
+                    groq: { models: [], strikes: { [groqDefault]: 3 } }
                 }
             }))
         };
@@ -284,8 +286,8 @@ describe('modelsProvider rankModelsForAccount & probing', () => {
         await probeAllProviders({}, state as unknown as QdrantLearningStore);
 
         expect(state.saveCatalogState).toHaveBeenCalledOnce();
-        expect(state.saveCatalogState.mock.calls[0][0].lastProbeAt).toEqual(expect.any(Number));
-        expect(state.saveCatalogState.mock.calls[0][0].providers.openrouter.models)
+        expect(state.saveCatalogState.mock.calls[0]?.[0]?.lastProbeAt).toEqual(expect.any(Number));
+        expect(state.saveCatalogState.mock.calls[0]?.[0]?.providers.openrouter.models)
             .toContainEqual(expect.objectContaining({ id: DEFAULT_PROVIDER_MODELS.openrouter }));
     });
 

@@ -60,15 +60,15 @@ describe("POST /api/swarm/analyze morning-judgment default seats (S2)", () => {
 
     expect(res.status).toBe(200);
     expect(execMock).toHaveBeenCalledTimes(1);
-    const passedSettings = execMock.mock.calls[0][0].settings;
-    expect(passedSettings.responseSchema).toBe("morning_judge");
-    expect(passedSettings.agents.map((a: any) => `${a.id}:${a.provider}:${a.model}`)).toEqual([
+    const passedSettings = execMock.mock.calls[0]?.[0]?.settings;
+    expect(passedSettings?.responseSchema).toBe("morning_judge");
+    expect(passedSettings?.agents.map((a: any) => `${a.id}:${a.provider}:${a.model}`)).toEqual([
       "a1:gemini:gemini-3.1-flash-lite",
       "a2:groq:openai/gpt-oss-120b",
       "critic:openrouter:nvidia/nemotron-3.5-lightning:free",
       "manager:mistral:mistral-small-latest",
     ]);
-    const groqCount = passedSettings.agents.filter(
+    const groqCount = passedSettings?.agents.filter(
       (a: any) => a.provider === "groq" || String(a.model).includes("gpt-oss"),
     ).length;
     expect(groqCount).toBe(1);
@@ -95,9 +95,9 @@ describe("POST /api/swarm/analyze morning-judgment default seats (S2)", () => {
     );
 
     expect(res.status).toBe(200);
-    const passedSettings = execMock.mock.calls[0][0].settings;
-    expect(passedSettings.agents).toEqual(customAgents);
-    expect(passedSettings.responseSchema).toBeUndefined();
+    const passedSettings = execMock.mock.calls[0]?.[0]?.settings;
+    expect(passedSettings?.agents).toEqual(customAgents);
+    expect(passedSettings?.responseSchema).toBeUndefined();
   });
 
   it("leaves unrelated no-agents analyze requests unchanged", async () => {
@@ -117,8 +117,8 @@ describe("POST /api/swarm/analyze morning-judgment default seats (S2)", () => {
     );
 
     expect(res.status).toBe(200);
-    const passedSettings = execMock.mock.calls[0][0].settings;
-    expect(passedSettings.agents).toEqual([]);
-    expect(passedSettings.responseSchema).toBeUndefined();
+    const passedSettings = execMock.mock.calls[0]?.[0]?.settings;
+    expect(passedSettings?.agents).toEqual([]);
+    expect(passedSettings?.responseSchema).toBeUndefined();
   });
 });

@@ -231,8 +231,9 @@ describe('SeedManifest Route Handling (/api/swarm/analyze and /api/swarm/stream)
 
     // Verify workflow parameters received scoped context
     expect(execMock).toHaveBeenCalledTimes(1);
-    const executedWorkflowParams = execMock.mock.calls[0][0];
+    const executedWorkflowParams = execMock.mock.calls[0]?.[0];
     expect(executedWorkflowParams).toBeDefined();
+    if (!executedWorkflowParams) throw new Error('executeWorkflow was not called');
     expect(executedWorkflowParams.candidateId).toBe('cand-kc-buf-ml');
     expect(executedWorkflowParams.marketType).toBe('moneyline');
     expect(executedWorkflowParams.eventIds).toEqual(['game-kc-buf-2026']);
@@ -256,7 +257,7 @@ describe('SeedManifest Route Handling (/api/swarm/analyze and /api/swarm/stream)
 
     // Verify scoped tools in executed workflow
     expect(execMock).toHaveBeenCalledTimes(1);
-    const executedWorkflowParams = execMock.mock.calls[0][0];
+    const executedWorkflowParams = execMock.mock.calls[0]?.[0];
     const tools = executedWorkflowParams?.tools;
     expect(tools).toBeDefined();
     expect(typeof tools.scoped).toBe('function');

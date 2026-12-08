@@ -173,7 +173,7 @@ describe("R3-S1 morning dedupe", () => {
         claims: createMorningClaimStore(),
       });
       expect(executeWorkflowFn).toHaveBeenCalledTimes(1);
-      expect(executeWorkflowFn.mock.calls[0][0].task).toContain("Home g2");
+      expect(executeWorkflowFn.mock.calls[0]?.[0]?.task).toContain("Home g2");
       expect(result.skipped).toBe(1);
       expect(result.judged).toBe(1);
     });
