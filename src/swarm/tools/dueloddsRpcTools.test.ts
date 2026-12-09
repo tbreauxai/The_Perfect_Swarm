@@ -8,7 +8,8 @@ import {
   getHistoricalLessonsTool,
   dueloddsRpcTools,
   callSupabaseRpc,
-  resolveSupabaseRpcConfig
+  resolveSupabaseRpcConfig,
+  resolveSupabaseServiceConfig
 } from './dueloddsRpcTools.ts';
 import { globalToolRegistry } from './registry.ts';
 
@@ -19,7 +20,8 @@ function estimateTokens(text: string): number {
 
 const mockEnv = {
   SUPABASE_URL: 'https://mock.supabase.co',
-  SUPABASE_ANON_KEY: 'mock-anon-key'
+  SUPABASE_ANON_KEY: 'mock-anon-key',
+  SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-key'
 };
 
 describe('DuelOdds Database RPC Tools', () => {
@@ -56,6 +58,19 @@ describe('DuelOdds Database RPC Tools', () => {
         resolveSupabaseRpcConfig({
           SUPABASE_URL: 'https://mock.supabase.co',
           SUPABASE_PUBLISHABLE_KEY: 'test-service_role-leak'
+        })
+      ).toBeNull();
+    });
+
+    it('resolves the service-role config for trusted server reads', () => {
+      expect(resolveSupabaseServiceConfig(mockEnv)).toEqual({
+        supabaseUrl: 'https://mock.supabase.co',
+        key: 'mock-service-role-key'
+      });
+      expect(
+        resolveSupabaseServiceConfig({
+          SUPABASE_URL: 'https://mock.supabase.co',
+          SUPABASE_ANON_KEY: 'mock-anon-key'
         })
       ).toBeNull();
     });
@@ -670,47 +685,22 @@ describe('DuelOdds Database RPC Tools', () => {
       expect(res3.error).toBe('invalid_tags');
     });
 
-    it('queries Qdrant first when client is available', async () => {
-      const mockQdrant = {
-        scroll: vi.fn(async () => ({
-          points: [
-            {
-              id: 'lesson-1',
-              payload: {
-                rule_type: 'routing_rule',
-                sport: 'americanfootball_nfl',
-                market_type: 'spread',
-                content: 'NFL road underdogs > 7 pts in division games cover at 58% clip.'
-              }
-            }
-          ]
-        }))
-      };
-
-      const res = await (getHistoricalLessonsTool as any).execute(
-        { sport: 'americanfootball_nfl', market_type: 'spread' },
-        { qdrantClient: mockQdrant }
-      );
-
-      expect(mockQdrant.scroll).toHaveBeenCalledTimes(1);
-      expect(res.success).toBe(true);
-      expect(res.source).toBe('qdrant');
-      expect(res.count).toBe(1);
-      expect(res.summary).toContain('NFL road underdogs > 7 pts');
-      expect(estimateTokens(res.summary)).toBeLessThanOrEqual(250);
-    });
-
-    it('falls back to Supabase lessons table when Qdrant is unavailable', async () => {
-      const mockFetch = vi.fn(async (url: string) => {
-        expect(url).toContain('/rest/v1/lessons?');
+    it('reads reasoning lessons through the server service key and uses content when lesson is null', async () => {
+      let capturedUrl = '';
+      let capturedInit: RequestInit | undefined;
+      const mockFetch = vi.fn(async (url: string, init?: RequestInit) => {
+        capturedUrl = url;
+        capturedInit = init;
         return new Response(
           JSON.stringify([
             {
               id: 'lesson-supa-1',
-              rule_type: 'routing_rule',
+              rule_type: 'reasoning_lesson',
               sport: 'basketball_nba',
-              market_type: 'total',
-              content: 'NBA b2b teams on 3-in-4 nights hit under 61% when total > 230.'
+              market_type: null,
+              content: 'NBA b2b teams on 3-in-4 nights hit under 61% when total > 230.',
+              lesson: null,
+              tags: null
             }
           ]),
           { status: 200 }
@@ -722,12 +712,104 @@ describe('DuelOdds Database RPC Tools', () => {
         { fetchFn: mockFetch as any, env: mockEnv }
       );
 
-      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const parsed = new URL(capturedUrl);
+      expect(parsed.searchParams.get('rule_type')).toBe('eq.reasoning_lesson');
+      expect(parsed.searchParams.get('sport')).toBe('eq.basketball_nba');
+      expect(parsed.searchParams.get('or')).toBe('(market_type.eq.total,market_type.is.null)');
+      expect((capturedInit?.headers as Record<string, string>).apikey).toBe('mock-service-role-key');
       expect(res.success).toBe(true);
       expect(res.source).toBe('supabase');
       expect(res.count).toBe(1);
+      expect(res.lessons[0].lesson).toContain('NBA b2b teams');
       expect(res.summary).toContain('NBA b2b teams on 3-in-4 nights hit under');
       expect(estimateTokens(res.summary)).toBeLessThanOrEqual(250);
+    });
+
+    it('filters requested tags and returns an empty result when no lesson matches', async () => {
+      const mockFetch = vi.fn(async (url: string) => {
+        const parsed = new URL(url);
+        expect(parsed.searchParams.get('tags')).toBe('ov.{dome}');
+        return new Response('[]', { status: 200 });
+      });
+
+      const res = await (getHistoricalLessonsTool as any).execute(
+        { sport: 'americanfootball_nfl', market_type: 'spread', tags: ['dome'] },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.source).toBe('none');
+      expect(res.count).toBe(0);
+      expect(res.summary).toContain('No historical lessons');
+    });
+
+    it('returns a clear error without the server service key', async () => {
+      const mockFetch = vi.fn();
+      const res = await (getHistoricalLessonsTool as any).execute(
+        { sport: 'basketball_nba', market_type: 'total' },
+        {
+          fetchFn: mockFetch as any,
+          env: { SUPABASE_URL: mockEnv.SUPABASE_URL, SUPABASE_ANON_KEY: mockEnv.SUPABASE_ANON_KEY }
+        }
+      );
+
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(res.success).toBe(false);
+      expect(res.error).toBe('supabase_not_configured');
+      expect(res.summary).toContain('service credentials are missing');
+      expect(res.summary).toContain('SUPABASE_SERVICE_ROLE_KEY');
+    });
+
+    it('returns a clear error when the Supabase read fails', async () => {
+      const mockFetch = vi.fn(async () => new Response('upstream down', { status: 503 }));
+      const res = await (getHistoricalLessonsTool as any).execute(
+        { sport: 'basketball_nba', market_type: 'total' },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(false);
+      expect(res.error).toBe('supabase_read_failed');
+      expect(res.message).toContain('503');
+      expect(res.summary).toContain('503');
+    });
+
+    it('returns a clear error when the Supabase request throws', async () => {
+      const mockFetch = vi.fn(async () => {
+        throw new Error('network down');
+      });
+      const res = await (getHistoricalLessonsTool as any).execute(
+        { sport: 'basketball_nba', market_type: 'total' },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(false);
+      expect(res.error).toBe('supabase_read_failed');
+      expect(res.message).toContain('network down');
+      expect(res.summary).toContain('network down');
+    });
+
+    it('returns a clear error when the Supabase response is not valid JSON', async () => {
+      const mockFetch = vi.fn(async () => new Response('not json', { status: 200 }));
+      const res = await (getHistoricalLessonsTool as any).execute(
+        { sport: 'basketball_nba', market_type: 'total' },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(false);
+      expect(res.error).toBe('supabase_read_failed');
+      expect(res.message).toContain('invalid JSON');
+    });
+
+    it('returns a clear error when the Supabase response has the wrong shape', async () => {
+      const mockFetch = vi.fn(async () => new Response(JSON.stringify({ error: 'unexpected' }), { status: 200 }));
+      const res = await (getHistoricalLessonsTool as any).execute(
+        { sport: 'basketball_nba', market_type: 'total' },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(false);
+      expect(res.error).toBe('supabase_read_failed');
+      expect(res.message).toContain('unexpected response shape');
     });
   });
 

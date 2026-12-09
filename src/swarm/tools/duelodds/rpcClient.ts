@@ -41,6 +41,22 @@ export function resolveSupabaseRpcConfig(
   return { supabaseUrl: url, key: publishableKey };
 }
 
+/**
+ * Resolves the server-side service-role config for trusted read paths.
+ * The key must stay on the server; never send it to a browser.
+ */
+export function resolveSupabaseServiceConfig(
+  env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
+): SupabaseRpcConfig | null {
+  const url = env.SUPABASE_URL?.trim();
+  const key = (env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SERVICE_KEY || '').trim();
+
+  if (!url || !url.startsWith('http') || !key) {
+    return null;
+  }
+  return { supabaseUrl: url, key };
+}
+
 export function isCanonicalOrHexId(id: string): boolean {
   return /^[a-z]+(?:-[a-z]+)*-[0-9]+$/i.test(id) || /^[a-f0-9]{32}$/i.test(id);
 }

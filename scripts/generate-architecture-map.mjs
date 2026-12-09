@@ -294,7 +294,7 @@ function buildArchitectureMap() {
     '| `get_player_prop_splits` | `src/swarm/tools/dueloddsRpcTools.ts` | Player prop splits by `player_id` & `stat_category` |',
     '| `get_environment_and_weather` | `src/swarm/tools/dueloddsRpcTools.ts` | Venue/weather data (short-circuits for indoor/dome leagues) |',
     '| `get_market_movement` | `src/swarm/tools/dueloddsRpcTools.ts` | Odds/line movement & steam signals |',
-    '| `get_historical_lessons` | `src/swarm/tools/dueloddsRpcTools.ts` | Scoped historical lessons from Qdrant Cortex |',
+    '| `get_historical_lessons` | `src/swarm/tools/dueloddsRpcTools.ts` | Scoped historical lessons from the shared Supabase lessons table |',
     '| `get_game_context` | `src/swarm/tools/gameContextTool.ts` | Deterministic game context store lookup |',
     '| `duelodds_supabase_lookup` | `src/swarm/tools/supabaseTools.ts` | Publishable/anon-key read-only Supabase lookup |',
     '| `calculator`, `stats_summary`, `probability`, `kelly_edge_sizer`, `monte_carlo_bootstrap` | `src/swarm/tools/mathTools.ts`, `statsTools.ts`, `forecastingTools.ts` | Deterministic local math, statistics, and Kelly/Monte Carlo sizing |',
