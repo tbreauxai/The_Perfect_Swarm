@@ -535,8 +535,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 // 1. Triage Plan
                 const plan = await planTriage(params.seedManifest, {
                     context,
-                    env,
-                    qdrantClient: (params as any).qdrantClient
+                    env
                 });
                 hop1Plan = plan;
                 params.hop1Plan = plan;

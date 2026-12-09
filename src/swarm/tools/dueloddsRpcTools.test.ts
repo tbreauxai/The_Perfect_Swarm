@@ -714,8 +714,8 @@ describe('DuelOdds Database RPC Tools', () => {
 
       const parsed = new URL(capturedUrl);
       expect(parsed.searchParams.get('rule_type')).toBe('eq.reasoning_lesson');
-      expect(parsed.searchParams.get('sport')).toBe('eq.basketball_nba');
-      expect(parsed.searchParams.get('or')).toBe('(market_type.eq.total,market_type.is.null)');
+      expect(parsed.searchParams.get('sport')).toBe('in.(basketball_nba,BATCH)');
+      expect(parsed.searchParams.get('or')).toBe('(market_type.eq.total,market_type.is.null,market_type.eq.batch)');
       expect(parsed.searchParams.get('order')).toBe('date.desc');
       expect(parsed.searchParams.get('limit')).toBe('20');
       expect((capturedInit?.headers as Record<string, string>).apikey).toBe('mock-service-role-key');

@@ -159,6 +159,25 @@ describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
       expect(plan.tool_calls.map((c) => c.tool)).toContain('get_injury_and_roster_delta');
     });
 
+    it('warns when the live lessons read fails but still returns a plan', async () => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const fetchFn = vi.fn();
+
+      const plan = await planTriage(sampleManifest, {
+        env: { SUPABASE_URL: 'https://mock.supabase.co' },
+        fetchFn: fetchFn as any
+      });
+
+      expect(plan.tool_calls.length).toBeGreaterThan(0);
+      expect(fetchFn).not.toHaveBeenCalled();
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[TriagePlanner] Historical lessons unavailable:',
+        'supabase_not_configured',
+        expect.stringContaining('service credentials')
+      );
+      warnSpy.mockRestore();
+    });
+
     it('respects dome short-circuit rule in planning', () => {
       const domeManifest: SeedManifest = {
         ...sampleManifest,

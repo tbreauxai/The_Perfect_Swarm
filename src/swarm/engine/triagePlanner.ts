@@ -28,7 +28,6 @@ export interface TriagePlannerOptions {
   context?: SwarmContext;
   env?: Record<string, string | undefined>;
   fetchFn?: typeof fetch;
-  qdrantClient?: any;
   /**
    * Pre-fetched historical lessons. If not provided, getHistoricalLessonsTool is queried.
    */
@@ -212,6 +211,12 @@ export async function planTriage(
       const lessonRows = Array.isArray(lessonRes?.lessons) ? lessonRes.lessons : [];
       if (lessonRes?.success && lessonRows.length > 0) {
         lessons = lessonRows.map((l: any) => l.lesson || l.content || JSON.stringify(l));
+      } else if (lessonRes && lessonRes.success === false) {
+        console.warn(
+          '[TriagePlanner] Historical lessons unavailable:',
+          lessonRes.error || 'unknown_error',
+          lessonRes.message || ''
+        );
       }
     } catch {
       // Degrade gracefully if lessons fetch fails

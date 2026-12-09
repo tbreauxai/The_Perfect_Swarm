@@ -11,9 +11,10 @@ import { resolveSupabaseServiceConfig } from './rpcClient.ts';
  * Parameters: sport: string, market_type: string, tags?: string[]
  * Reads reasoning lessons and routing rules from the shared Supabase lessons
  * table. The live lessons are sport-level and many have a null market_type, so
- * the query includes both an exact market match and the null market. Tags are
- * a preference, not a hard filter: the table's tags are sparse, and a tag miss
- * must not hide the live lessons.
+ * the query includes both an exact market match and the null market. It also
+ * includes cross-sport BATCH rules and legacy rows with a null rule_type. Tags
+ * are a preference, not a hard filter: the table's tags are sparse, and a tag
+ * miss must not hide the live lessons.
  */
 export const getHistoricalLessonsTool: SwarmTool = {
   name: 'get_historical_lessons',
@@ -95,15 +96,15 @@ export const getHistoricalLessonsTool: SwarmTool = {
       );
     }
 
-    const readLessons = async (ruleType: 'routing_rule' | 'reasoning_lesson', limit: number): Promise<any[]> => {
+    const readLessons = async (ruleType: 'routing_rule' | 'reasoning_lesson' | null, limit: number): Promise<any[]> => {
       const queryParams = new URLSearchParams({
-        rule_type: `eq.${ruleType}`,
-        sport: `eq.${sport}`,
-        or: `(market_type.eq.${marketType},market_type.is.null)`,
+        sport: `in.(${sport},BATCH)`,
+        or: `(market_type.eq.${marketType},market_type.is.null,market_type.eq.batch)`,
         select: 'id,sport,market_type,rule_type,content,lesson,rule,tags',
         order: 'date.desc',
         limit: String(limit)
       });
+      queryParams.set('rule_type', ruleType ? `eq.${ruleType}` : 'is.null');
 
       const res = await fetchFn(`${cfg.supabaseUrl}/rest/v1/lessons?${queryParams.toString()}`, {
         method: 'GET',
@@ -144,9 +145,10 @@ export const getHistoricalLessonsTool: SwarmTool = {
       // Routing rules are the actionable output for the triage planner. Keep
       // them ahead of reasoning lessons, then prefer rows whose tags match.
       const routingRows = taggedFirst(await readLessons('routing_rule', 5));
+      const legacyRows = taggedFirst(await readLessons(null, 10));
       const reasoningRows = taggedFirst(await readLessons('reasoning_lesson', 20));
       const seen = new Set<string>();
-      const rows = [...routingRows, ...reasoningRows].filter((row) => {
+      const rows = [...routingRows, ...legacyRows, ...reasoningRows].filter((row) => {
         const id = String(row?.id ?? '');
         if (!id || seen.has(id)) return false;
         seen.add(id);
