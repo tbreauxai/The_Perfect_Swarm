@@ -9,9 +9,11 @@ import { resolveSupabaseServiceConfig } from './rpcClient.ts';
 /**
  * Tool 6: get_historical_lessons
  * Parameters: sport: string, market_type: string, tags?: string[]
- * Reads reasoning lessons from the shared Supabase lessons table. The live
- * reasoning lessons are sport-level and have a null market_type, so the query
- * includes both an exact market match and the null market.
+ * Reads reasoning lessons and routing rules from the shared Supabase lessons
+ * table. The live lessons are sport-level and many have a null market_type, so
+ * the query includes both an exact market match and the null market. Tags are
+ * a preference, not a hard filter: the table's tags are sparse, and a tag miss
+ * must not hide the live lessons.
  */
 export const getHistoricalLessonsTool: SwarmTool = {
   name: 'get_historical_lessons',
@@ -29,7 +31,7 @@ export const getHistoricalLessonsTool: SwarmTool = {
     },
     tags: {
       type: 'array',
-      description: 'Optional tags'
+      description: 'Optional tags; lessons with these tags rank higher'
     }
   },
   execute: async (args: Record<string, any>, context?: {
@@ -73,7 +75,14 @@ export const getHistoricalLessonsTool: SwarmTool = {
       summary: `Error: ${message}`
     });
 
-    let lessons: Array<{ id?: string; content?: string; lesson?: string; rule?: string }> = [];
+    let lessons: Array<{
+      id?: string;
+      rule_type?: string;
+      content?: string;
+      lesson?: string;
+      rule?: string;
+      tags?: string[];
+    }> = [];
     let source: 'supabase' | 'none' = 'none';
 
     // The lessons RLS policies are per-user; this tool runs on the swarm server.
@@ -86,17 +95,15 @@ export const getHistoricalLessonsTool: SwarmTool = {
       );
     }
 
-    try {
+    const readLessons = async (ruleType: 'routing_rule' | 'reasoning_lesson', limit: number): Promise<any[]> => {
       const queryParams = new URLSearchParams({
-        rule_type: 'eq.reasoning_lesson',
+        rule_type: `eq.${ruleType}`,
         sport: `eq.${sport}`,
         or: `(market_type.eq.${marketType},market_type.is.null)`,
-        select: 'id,sport,market_type,rule_type,content,lesson,tags',
-        limit: '5'
+        select: 'id,sport,market_type,rule_type,content,lesson,rule,tags',
+        order: 'date.desc',
+        limit: String(limit)
       });
-      if (tags.length > 0) {
-        queryParams.set('tags', `ov.{${tags.join(',')}}`);
-      }
 
       const res = await fetchFn(`${cfg.supabaseUrl}/rest/v1/lessons?${queryParams.toString()}`, {
         method: 'GET',
@@ -107,33 +114,65 @@ export const getHistoricalLessonsTool: SwarmTool = {
         }
       });
       if (!res.ok) {
-        return failure('supabase_read_failed', `Supabase lessons read failed [${res.status}].`);
+        throw new Error(`Supabase lessons read failed [${res.status}].`);
       }
 
       let rows: unknown;
       try {
         rows = await res.json();
       } catch {
-        return failure('supabase_read_failed', 'Supabase lessons read failed: invalid JSON response.');
+        throw new Error('Supabase lessons read failed: invalid JSON response.');
       }
       if (!Array.isArray(rows)) {
-        return failure('supabase_read_failed', 'Supabase lessons read failed: unexpected response shape.');
+        throw new Error('Supabase lessons read failed: unexpected response shape.');
       }
+      return rows;
+    };
+
+    const tagSet = new Set(tags);
+    const taggedFirst = (rows: any[]): any[] =>
+      rows
+        .map((row, index) => ({
+          row,
+          index,
+          rank: Array.isArray(row.tags) && row.tags.some((t: any) => tagSet.has(String(t).trim().toLowerCase())) ? 1 : 0
+        }))
+        .sort((a, b) => b.rank - a.rank || a.index - b.index)
+        .map((entry) => entry.row);
+
+    try {
+      // Routing rules are the actionable output for the triage planner. Keep
+      // them ahead of reasoning lessons, then prefer rows whose tags match.
+      const routingRows = taggedFirst(await readLessons('routing_rule', 5));
+      const reasoningRows = taggedFirst(await readLessons('reasoning_lesson', 20));
+      const seen = new Set<string>();
+      const rows = [...routingRows, ...reasoningRows].filter((row) => {
+        const id = String(row?.id ?? '');
+        if (!id || seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+
       if (rows.length > 0) {
         lessons = rows.slice(0, 5).map((r: any) => ({
           id: String(r.id),
+          rule_type: r.rule_type ? String(r.rule_type) : undefined,
           content: r.lesson || r.content || r.rule || 'Historical lesson',
           lesson: r.lesson ?? r.content,
-          rule: r.rule
+          rule: r.rule,
+          tags: Array.isArray(r.tags) ? r.tags : undefined
         }));
         source = 'supabase';
       }
     } catch (error: any) {
       const detail = error?.message || String(error);
-      return failure('supabase_read_failed', `Supabase lessons read failed: ${detail}`);
+      const message = detail.startsWith('Supabase lessons read failed')
+        ? detail
+        : `Supabase lessons read failed: ${detail}`;
+      return failure('supabase_read_failed', message);
     }
 
-    const lessonLines = lessons.map(l => `- [${l.id || 'lesson'}]: ${l.content || l.lesson || l.rule || 'lesson'}`);
+    const lessonLines = lessons.map(l => `- [${l.id || 'lesson'}]${l.rule_type ? ` (${l.rule_type})` : ''}: ${l.content || l.lesson || l.rule || 'lesson'}`);
     const summary = [
       `[HISTORICAL LESSONS: ${sport} | ${marketType}]`,
       lessonLines.length > 0 ? lessonLines.join('\n') : `No historical lessons found for ${sport} / ${marketType}.`

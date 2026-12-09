@@ -182,7 +182,7 @@ export function buildDeterministicTriagePlan(
 
 /**
  * Hop 1 Triage Planner:
- * Analyzes SeedManifest + Qdrant historical lessons, selecting up to 3 tools from available_tools.
+ * Analyzes SeedManifest + live historical lessons, selecting up to 3 tools from available_tools.
  */
 export async function planTriage(
   manifest: SeedManifest,
@@ -206,12 +206,12 @@ export async function planTriage(
         },
         {
           env,
-          fetchFn: options?.fetchFn,
-          qdrantClient: options?.qdrantClient
+          fetchFn: options?.fetchFn
         }
       );
-      if (lessonRes?.success && Array.isArray(lessonRes.data)) {
-        lessons = lessonRes.data.map((l: any) => l.lesson || l.content || JSON.stringify(l));
+      const lessonRows = Array.isArray(lessonRes?.lessons) ? lessonRes.lessons : [];
+      if (lessonRes?.success && lessonRows.length > 0) {
+        lessons = lessonRows.map((l: any) => l.lesson || l.content || JSON.stringify(l));
       }
     } catch {
       // Degrade gracefully if lessons fetch fails

@@ -716,6 +716,8 @@ describe('DuelOdds Database RPC Tools', () => {
       expect(parsed.searchParams.get('rule_type')).toBe('eq.reasoning_lesson');
       expect(parsed.searchParams.get('sport')).toBe('eq.basketball_nba');
       expect(parsed.searchParams.get('or')).toBe('(market_type.eq.total,market_type.is.null)');
+      expect(parsed.searchParams.get('order')).toBe('date.desc');
+      expect(parsed.searchParams.get('limit')).toBe('20');
       expect((capturedInit?.headers as Record<string, string>).apikey).toBe('mock-service-role-key');
       expect(res.success).toBe(true);
       expect(res.source).toBe('supabase');
@@ -725,11 +727,36 @@ describe('DuelOdds Database RPC Tools', () => {
       expect(estimateTokens(res.summary)).toBeLessThanOrEqual(250);
     });
 
-    it('filters requested tags and returns an empty result when no lesson matches', async () => {
+    it('prefers requested tags but still returns untagged lessons', async () => {
       const mockFetch = vi.fn(async (url: string) => {
         const parsed = new URL(url);
-        expect(parsed.searchParams.get('tags')).toBe('ov.{dome}');
-        return new Response('[]', { status: 200 });
+        expect(parsed.searchParams.get('tags')).toBeNull();
+        if (parsed.searchParams.get('rule_type') === 'eq.routing_rule') {
+          return new Response('[]', { status: 200 });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'plain',
+              rule_type: 'reasoning_lesson',
+              sport: 'americanfootball_nfl',
+              market_type: 'spread',
+              content: 'Plain lesson',
+              lesson: null,
+              tags: null
+            },
+            {
+              id: 'tagged',
+              rule_type: 'reasoning_lesson',
+              sport: 'americanfootball_nfl',
+              market_type: 'spread',
+              content: 'Dome lesson',
+              lesson: null,
+              tags: ['dome']
+            }
+          ]),
+          { status: 200 }
+        );
       });
 
       const res = await (getHistoricalLessonsTool as any).execute(
@@ -738,9 +765,92 @@ describe('DuelOdds Database RPC Tools', () => {
       );
 
       expect(res.success).toBe(true);
-      expect(res.source).toBe('none');
-      expect(res.count).toBe(0);
-      expect(res.summary).toContain('No historical lessons');
+      expect(res.source).toBe('supabase');
+      expect(res.count).toBe(2);
+      expect(res.lessons[0].id).toBe('tagged');
+      expect(res.lessons[1].id).toBe('plain');
+      expect(res.summary).toContain('Dome lesson');
+    });
+
+    it('returns untagged lessons when no row has the requested tags', async () => {
+      const mockFetch = vi.fn(async (url: string) => {
+        const parsed = new URL(url);
+        if (parsed.searchParams.get('rule_type') === 'eq.routing_rule') {
+          return new Response('[]', { status: 200 });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'plain',
+              rule_type: 'reasoning_lesson',
+              sport: 'basketball_nba',
+              market_type: null,
+              content: 'Plain lesson',
+              lesson: null,
+              tags: null
+            }
+          ]),
+          { status: 200 }
+        );
+      });
+
+      const res = await (getHistoricalLessonsTool as any).execute(
+        { sport: 'basketball_nba', market_type: 'total', tags: ['dome'] },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.source).toBe('supabase');
+      expect(res.count).toBe(1);
+      expect(res.summary).toContain('Plain lesson');
+    });
+
+    it('returns routing rules before reasoning lessons', async () => {
+      const mockFetch = vi.fn(async (url: string) => {
+        const parsed = new URL(url);
+        if (parsed.searchParams.get('rule_type') === 'eq.routing_rule') {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'routing-1',
+                rule_type: 'routing_rule',
+                sport: 'basketball_nba',
+                market_type: 'spread',
+                content: '[ROUTING RULE] Always check injury delta',
+                lesson: null,
+                tags: null
+              }
+            ]),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'reason-1',
+              rule_type: 'reasoning_lesson',
+              sport: 'basketball_nba',
+              market_type: null,
+              content: 'Reasoning lesson',
+              lesson: null,
+              tags: null
+            }
+          ]),
+          { status: 200 }
+        );
+      });
+
+      const res = await (getHistoricalLessonsTool as any).execute(
+        { sport: 'basketball_nba', market_type: 'spread' },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.source).toBe('supabase');
+      expect(res.count).toBe(2);
+      expect(res.lessons[0].id).toBe('routing-1');
+      expect(res.lessons[0].rule_type).toBe('routing_rule');
+      expect(res.lessons[1].id).toBe('reason-1');
     });
 
     it('returns a clear error without the server service key', async () => {

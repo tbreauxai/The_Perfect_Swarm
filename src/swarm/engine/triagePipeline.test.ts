@@ -125,6 +125,40 @@ describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
       });
     });
 
+    it('uses live lessons from get_historical_lessons when none are pre-fetched', async () => {
+      const mockFetch = vi.fn(async (url: string) => {
+        const parsed = new URL(url);
+        if (parsed.searchParams.get('rule_type') === 'eq.routing_rule') {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'routing-1',
+                rule_type: 'routing_rule',
+                sport: 'americanfootball_nfl',
+                market_type: 'spread',
+                content: 'MANDATORY: get_injury_and_roster_delta for NFL spreads',
+                lesson: null,
+                tags: []
+              }
+            ]),
+            { status: 200 }
+          );
+        }
+        return new Response('[]', { status: 200 });
+      });
+
+      const plan = await planTriage(sampleManifest, {
+        env: {
+          SUPABASE_URL: 'https://mock.supabase.co',
+          SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-key'
+        },
+        fetchFn: mockFetch as any
+      });
+
+      expect(plan.historical_lessons).toContain('MANDATORY: get_injury_and_roster_delta for NFL spreads');
+      expect(plan.tool_calls.map((c) => c.tool)).toContain('get_injury_and_roster_delta');
+    });
+
     it('respects dome short-circuit rule in planning', () => {
       const domeManifest: SeedManifest = {
         ...sampleManifest,
