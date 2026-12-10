@@ -87,14 +87,19 @@ export function serializeSwarmResult(c: any, result: any): Response {
         result.degraded = Array.isArray(result.degraded) ? result.degraded : [];
         result.tools_called = Array.isArray(result.tools_called) ? result.tools_called : [];
 
-        const seen = new WeakSet();
-        const safeReplacer = (_key: string, value: any) => {
+        // Track only the current ancestor path. A repeated sibling reference is
+        // valid JSON, so it must not be replaced with '[Circular]'.
+        const ancestors: any[] = [];
+        const safeReplacer = function (this: any, _key: string, value: any) {
             if (typeof value === 'bigint') return value.toString();
             if (typeof value === 'object' && value !== null) {
-                if (seen.has(value)) {
+                while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) {
+                    ancestors.pop();
+                }
+                if (ancestors.includes(value)) {
                     return '[Circular]';
                 }
-                seen.add(value);
+                ancestors.push(value);
             }
             return value;
         };
