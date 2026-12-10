@@ -126,10 +126,11 @@ describe('payload cache specialist digests', () => {
         expect((tiered.value as any)?.interimDigests).toEqual(digests);
     });
 
-    it('runLearningPipeline skips payload, semantic and tiered writes when bypassCache is true', async () => {
-        const cacheKey = 'force-full-cache-key';
-        const cacheQuery = 'force-full-cache-query';
+    it('runLearningPipeline skips payload, semantic, tiered and snapshot writes when bypassCache is true', async () => {
+        const cacheKey = 'bypass-cache-key';
+        const cacheQuery = 'bypass-cache-query';
         const analysis = { analysis: 'Pass on this slate.', wageringPass: true, picks: [] };
+        const l3Before = globalTieredCache.getMetrics().l3Entries;
 
         await runLearningPipeline({
             task: cacheParams.task,
@@ -165,6 +166,7 @@ describe('payload cache specialist digests', () => {
         });
         expect(semantic.hit).toBe(false);
         expect(globalTieredCache.lookup(cacheQuery).found).toBe(false);
+        expect(globalTieredCache.getMetrics().l3Entries).toBe(l3Before);
     });
 
     it('writes a structured passResult with the digests', () => {

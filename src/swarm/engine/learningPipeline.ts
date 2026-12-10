@@ -393,7 +393,7 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
     });
 
     let workflowSnapshotId: string | undefined;
-    if (tieredCacheEnabled && finalAnalysis) {
+    if (tieredCacheEnabled && !params.bypassCache && finalAnalysis) {
         if (settings?.tieredCacheSettings?.enableStateSnapshots !== false) {
             const snapId = `snap-${Date.now()}-${crypto.randomUUID()}`;
             workflowSnapshotId = snapId;
