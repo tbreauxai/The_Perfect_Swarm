@@ -3,6 +3,7 @@ import { globalPayloadCache, globalSemanticCache } from './cache.ts';
 import { globalTieredCache } from './tieredCache.ts';
 import { cacheCompletedAnalysis } from './cache/cachePayload.ts';
 import { resolveEarlyCacheHit } from './engine/cachingPipeline.ts';
+import { runLearningPipeline } from './engine/learningPipeline.ts';
 import { SwarmContext } from './context.ts';
 
 const digests = {
@@ -27,6 +28,24 @@ const cacheParams = {
     agentConfigVersion: 'v1',
     cacheQuery: 'cache-query',
     tieredCacheEnabled: true,
+};
+
+const cacheHitParams = {
+    task: cacheParams.task,
+    data: cacheParams.data,
+    cacheKey: cacheParams.cacheKey,
+    cacheQuery: cacheParams.cacheQuery,
+    agentConfigVersion: cacheParams.agentConfigVersion,
+    tieredCacheEnabled: false,
+    forceFullSwarm: false,
+    bypassCache: false,
+    workflowStartTime: Date.now(),
+    targetAppId: 'duelodds',
+    context: new SwarmContext(),
+    params: {
+        task: cacheParams.task,
+        data: cacheParams.data,
+    } as any,
 };
 
 describe('payload cache specialist digests', () => {
@@ -63,28 +82,78 @@ describe('payload cache specialist digests', () => {
         expect((tiered.value as any)?.interimDigests).toEqual(digests);
     });
 
-    it('returns interimDigests on a payload cache hit', async () => {
-        cacheCompletedAnalysis(cacheParams);
+    it('runLearningPipeline writes interimDigests to all caches', async () => {
+        const analysis = { analysis: 'Pass on this slate.', wageringPass: true, picks: [] };
 
-        const result = await resolveEarlyCacheHit({
+        await runLearningPipeline({
             task: cacheParams.task,
             data: cacheParams.data,
+            finalAnalysis: analysis,
+            context: new SwarmContext(),
+            params: {} as any,
+            settings: undefined,
+            workflowStartTime: Date.now(),
+            complexity: 'instant',
+            workflowLifecycleResult: { success: true },
+            analysts: [],
+            managerAgent: { role: 'manager' } as any,
+            targetAppId: 'duelodds',
             cacheKey: cacheParams.cacheKey,
             cacheQuery: cacheParams.cacheQuery,
             agentConfigVersion: cacheParams.agentConfigVersion,
-            tieredCacheEnabled: false,
-            forceFullSwarm: false,
-            bypassCache: false,
-            workflowStartTime: Date.now(),
-            targetAppId: 'duelodds',
-            context: new SwarmContext(),
-            params: {
-                task: cacheParams.task,
-                data: cacheParams.data,
-            } as any,
+            tieredCacheEnabled: true,
+            profilingEnabled: false,
+            coordinationEnabled: false,
+            workflowTotalTokens: 0,
+            workflowPromptTokensSaved: 0,
+            workflowOriginalPromptTokens: 0,
+            workflowCompressedPromptTokens: 0,
+            workflowDeduplicatedCount: 0,
+            latestClusterDigests: digests,
         });
+
+        expect((globalPayloadCache.get(cacheParams.cacheKey) as any)?.interimDigests).toEqual(digests);
+
+        const semantic = globalSemanticCache.findMatch(cacheParams.task, {
+            data: cacheParams.data,
+            threshold: 0.8,
+        });
+        expect(semantic.hit).toBe(true);
+        expect((semantic.entry?.payload as any)?.interimDigests).toEqual(digests);
+
+        const tiered = globalTieredCache.lookup(cacheParams.cacheQuery);
+        expect(tiered.found).toBe(true);
+        expect((tiered.value as any)?.interimDigests).toEqual(digests);
+    });
+
+    it('returns interimDigests on a payload cache hit', async () => {
+        cacheCompletedAnalysis(cacheParams);
+
+        const result = await resolveEarlyCacheHit(cacheHitParams);
 
         expect(result?.finalAnalysis?.interimDigests).toEqual(digests);
         expect(result?.finalAnalysis?.wageringPass).toBe(true);
+    });
+
+    it('returns interimDigests on a semantic cache hit', async () => {
+        cacheCompletedAnalysis(cacheParams);
+        globalPayloadCache.clear();
+
+        const result = await resolveEarlyCacheHit(cacheHitParams);
+
+        expect(result?.finalAnalysis?.interimDigests).toEqual(digests);
+    });
+
+    it('returns interimDigests on a tiered cache hit', async () => {
+        cacheCompletedAnalysis(cacheParams);
+        globalPayloadCache.clear();
+        globalSemanticCache.clear();
+
+        const result = await resolveEarlyCacheHit({
+            ...cacheHitParams,
+            tieredCacheEnabled: true,
+        });
+
+        expect(result?.finalAnalysis?.interimDigests).toEqual(digests);
     });
 });
