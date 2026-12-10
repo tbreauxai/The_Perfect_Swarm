@@ -349,7 +349,11 @@ export class HierarchicalMessageBus {
      * Aggregates multiple specialist reports within a cluster into a unified,
      * deduplicated ClusterDigest, stripping redundancy and calculating token reduction.
      */
-    aggregateClusterReports(clusterId: string, reports: SpecialistReportInput[]): ClusterDigest {
+    aggregateClusterReports(
+        clusterId: string,
+        reports: SpecialistReportInput[],
+        expectedRoles?: string[]
+    ): ClusterDigest {
         if (!reports || reports.length === 0) {
             return {
                 clusterId,
@@ -374,14 +378,27 @@ export class HierarchicalMessageBus {
             return Boolean(normalized) && !/critic|risk|manager|godview|compiler/.test(normalized);
         };
         const proposerReports = reports.filter((rep) => isProposerRole(rep.specialistRole));
+        const expectedProposerRoles = Array.from(
+            new Set((expectedRoles || []).filter(isProposerRole).map((role) => String(role).trim()).filter(Boolean)),
+        );
         const proposerRoles = Array.from(
-            new Set(proposerReports.map((rep) => String(rep.specialistRole || '').trim()).filter(Boolean)),
+            new Set([
+                ...proposerReports.map((rep) => String(rep.specialistRole || '').trim()).filter(Boolean),
+                ...expectedProposerRoles,
+            ]),
         );
         const proposalsByRole = new Set<string>();
         const passesByRole = new Set<string>();
         for (const rep of proposerReports) {
             const role = String(rep.specialistRole || '').trim();
             if (!role) continue;
+            const status = String(rep.status || '').trim().toLowerCase();
+            const failed =
+                rep._placeholder === true ||
+                rep.pass === false ||
+                rep.wageringPass === false ||
+                /error|fail|timeout|abort/.test(status);
+            if (failed) continue;
             const hasPicks = Array.isArray(rep.picks) && rep.picks.length > 0;
             if (hasPicks) {
                 proposalsByRole.add(role);
@@ -389,12 +406,11 @@ export class HierarchicalMessageBus {
             }
             const hasOutput = Boolean(rep.summary) || (Array.isArray(rep.insights) && rep.insights.length > 0);
             const isPass =
-                rep._placeholder !== true &&
-                (rep.pass === true ||
-                    rep.wageringPass === true ||
-                    rep.status === 'no_play' ||
-                    Array.isArray(rep.picks) ||
-                    hasOutput);
+                rep.pass === true ||
+                rep.wageringPass === true ||
+                status === 'no_play' ||
+                Array.isArray(rep.picks) ||
+                hasOutput;
             if (isPass) passesByRole.add(role);
         }
         const specialistSeats = proposerRoles.length;

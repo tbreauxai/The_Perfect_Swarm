@@ -191,6 +191,14 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
     });
     let hierarchicalEscalationCount = 0;
 
+    const expectedClusterRoles: Record<string, string[]> = {};
+    for (const analyst of analysts) {
+        if (!analyst) continue;
+        const aId = analyst.id || analyst.role;
+        const cluster = analystClusterMap.get(aId) || 'general-pod';
+        (expectedClusterRoles[cluster] ||= []).push(analyst.role);
+    }
+
     // 2. Dynamic Specialist Routing
     if (analysts.length > 0 && chunks.length > 0) {
         let routingPlan: SpecialistRoutingPlan;
@@ -648,7 +656,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
 
                     const waveDigests: Record<string, ClusterDigest> = {};
                     for (const [cId, reps] of Object.entries(intermediateClusterReports)) {
-                        waveDigests[cId] = globalHierarchicalMessageBus.aggregateClusterReports(cId, reps);
+                        waveDigests[cId] = globalHierarchicalMessageBus.aggregateClusterReports(cId, reps, expectedClusterRoles[cId]);
                     }
 
                     params.onStage?.({
@@ -856,7 +864,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
 
         for (const [cId, reps] of Object.entries(clusterReportsMap)) {
             if (reps.length <= batchSize) {
-                clusterDigests[cId] = globalHierarchicalMessageBus.aggregateClusterReports(cId, reps);
+                clusterDigests[cId] = globalHierarchicalMessageBus.aggregateClusterReports(cId, reps, expectedClusterRoles[cId]);
             } else {
                 for (let b = 0; b < reps.length; b += batchSize) {
                     const batch = reps.slice(b, b + batchSize);
@@ -880,7 +888,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
         });
     } else {
         for (const [cId, reps] of Object.entries(clusterReportsMap)) {
-            clusterDigests[cId] = globalHierarchicalMessageBus.aggregateClusterReports(cId, reps);
+            clusterDigests[cId] = globalHierarchicalMessageBus.aggregateClusterReports(cId, reps, expectedClusterRoles[cId]);
         }
     }
     const latestClusterDigests = clusterDigests;

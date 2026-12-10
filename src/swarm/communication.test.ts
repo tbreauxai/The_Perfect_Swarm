@@ -491,6 +491,36 @@ describe('HierarchicalMessageBus: Multi-Tier Scoped Routing', () => {
         expect(proposed.allSpecialistsPassed).toBe(false);
     });
 
+    it('does not count failed, rejected, or missing proposers as passes', () => {
+        const busInstance = new HierarchicalMessageBus();
+        const failed = busInstance.aggregateClusterReports('general-pod', [
+            { specialistRole: 'Quant Proposer', picks: [], summary: 'No picks returned.' },
+            { specialistRole: 'Market Proposer', picks: [], summary: 'Provider timeout', status: 'error' }
+        ]);
+
+        expect(failed.specialistSeats).toBe(2);
+        expect(failed.specialistPasses).toBe(1);
+        expect(failed.allSpecialistsPassed).toBe(false);
+
+        const rejected = busInstance.aggregateClusterReports('general-pod', [
+            { specialistRole: 'Quant Proposer', picks: [], summary: 'No picks returned.' },
+            { specialistRole: 'Market Proposer', picks: [], summary: 'Rejected.', pass: false }
+        ]);
+
+        expect(rejected.specialistPasses).toBe(1);
+        expect(rejected.allSpecialistsPassed).toBe(false);
+
+        const missing = busInstance.aggregateClusterReports(
+            'general-pod',
+            [{ specialistRole: 'Quant Proposer', picks: [], summary: 'No picks returned.' }],
+            ['Quant Proposer', 'Market Proposer']
+        );
+
+        expect(missing.specialistSeats).toBe(2);
+        expect(missing.specialistPasses).toBe(1);
+        expect(missing.allSpecialistsPassed).toBe(false);
+    });
+
     it('filters downward broadcast directives by target domains', async () => {
         const secLead: ClusterNode = { id: 'sec-lead', role: 'Sec Lead', layer: 'cluster-lead', clusterId: 'security-pod', domain: 'security' };
         const secW: ClusterNode = { id: 'sec-w', role: 'Sec Worker', layer: 'specialist', clusterId: 'security-pod', domain: 'security' };

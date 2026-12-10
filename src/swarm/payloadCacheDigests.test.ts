@@ -171,6 +171,52 @@ describe('payload cache specialist digests', () => {
         expect(cached.passResult).toBeUndefined();
     });
 
+    it('does not call a clean pass a manager override', () => {
+        const structuredDigests = {
+            'general-pod': {
+                clusterId: 'general-pod',
+                specialistCount: 2,
+                specialistRoles: ['Quant Proposer', 'Market Proposer'],
+                keyFindings: [],
+                anomalies: [],
+                summary: 'Pass',
+                originalTokensEstimate: 0,
+                compressedTokensEstimate: 0,
+                tokenReductionRatio: 0,
+                specialistSeats: 2,
+                specialistPasses: 2,
+                specialistProposals: 0,
+                allSpecialistsPassed: true
+            }
+        } as any;
+        const analysis = { analysis: 'Pass on this slate.', wageringPass: false, picks: [] };
+
+        const cached = cacheCompletedAnalysis({
+            ...cacheParams,
+            finalAnalysis: analysis,
+            digests: structuredDigests
+        });
+
+        expect(cached.passResult.managerOverrideBlocked).toBe(false);
+        expect(cached.passResult.passReason).toBe('all_specialists_passed');
+    });
+
+    it('keeps interimDigests in the cache for a pick-bearing analysis', () => {
+        const analysis = {
+            analysis: 'Manager override.',
+            wageringPass: false,
+            picks: [{ row: 'R1' }]
+        };
+
+        const cached = cacheCompletedAnalysis({
+            ...cacheParams,
+            finalAnalysis: analysis
+        });
+
+        expect(cached).toBe(analysis);
+        expect((globalPayloadCache.get(cacheParams.cacheKey) as any)?.interimDigests).toEqual(digests);
+    });
+
     it('marks a manager override when specialists pass but picks remain', () => {
         const structuredDigests = {
             'general-pod': {

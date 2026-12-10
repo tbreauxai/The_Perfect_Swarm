@@ -32,8 +32,7 @@ export function buildSpecialistPassResult(
         specialistProposals === 0 &&
         specialistPasses === specialistSeats;
     const finalPicks = Array.isArray(finalAnalysis?.picks) ? finalAnalysis.picks.length : 0;
-    const managerOverrideBlocked =
-        allSpecialistsPassed && (finalPicks > 0 || finalAnalysis?.wageringPass === false);
+    const managerOverrideBlocked = allSpecialistsPassed && finalPicks > 0;
     const passReason: SpecialistPassResult['passReason'] = allSpecialistsPassed
         ? 'all_specialists_passed'
         : finalAnalysis?.wageringPass === true
@@ -91,13 +90,7 @@ export function attachInterimDigests(
         return finalAnalysis;
     }
     if (!digests || Object.keys(digests).length === 0) return finalAnalysis;
-    const passResult = buildSpecialistPassResult(finalAnalysis, digests);
-    const hasPicks = Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0;
-    // Digest summaries can repeat raw seat prose. Keep them out of pick-bearing
-    // final analyses; pass and zero-pick workflows still need them for fallback.
-    if (!hasPicks || passResult.allSpecialistsPassed) {
-        finalAnalysis.interimDigests = digests;
-    }
+    finalAnalysis.interimDigests = digests;
     return attachStructuredPassResult(finalAnalysis, digests);
 }
 

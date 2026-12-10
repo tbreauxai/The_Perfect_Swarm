@@ -1547,6 +1547,16 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             }
 
             attachStructuredPassResult(finalAnalysis, clusterResult.latestClusterDigests);
+            const liveFinalAnalysis =
+                finalAnalysis &&
+                typeof finalAnalysis === 'object' &&
+                Array.isArray(finalAnalysis.picks) &&
+                finalAnalysis.picks.length > 0 &&
+                finalAnalysis.interimDigests
+                    ? Object.fromEntries(
+                        Object.entries(finalAnalysis).filter(([key]) => key !== 'interimDigests')
+                    )
+                    : finalAnalysis;
 
             return {
                 workflowId: (context as any).id,
@@ -1559,7 +1569,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 ...(curatedDossier ? { curatedDossier } : {}),
                 ...(resolvedFinalSeatVisibility.length > 0 ? { seat_visibility: resolvedFinalSeatVisibility } : {}),
                 events: context.events,
-                finalAnalysis,
+                finalAnalysis: liveFinalAnalysis,
                 metrics: learningResult.metrics,
                 experiment: activeExperiment && activeVariant ? {
                     experimentId: activeExperiment.id,
