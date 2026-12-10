@@ -27,6 +27,7 @@ import {
     type TaskDecompositionPlan
 } from '../coordination.ts';
 import { arbitrateAndPropagateCoordination } from './coordinationPipeline.ts';
+import { attachInterimDigests } from './cachingPipeline.ts';
 import type { ClusterDigest } from '../communication.ts';
 import type { SchedulerExecutionResult } from '../scheduler.ts';
 import type { HierarchyMetrics } from '../hierarchy.ts';
@@ -304,9 +305,10 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
 
     if (finalAnalysis && !finalAnalysis.ui_title?.toLowerCase().includes("error")) {
         if (!params.bypassCache) {
-            globalPayloadCache.set(cacheKey, finalAnalysis);
+            const cacheableAnalysis = attachInterimDigests(finalAnalysis, latestClusterDigests);
+            globalPayloadCache.set(cacheKey, cacheableAnalysis);
             if (isSemanticCacheEnabled()) {
-                globalSemanticCache.set(task, finalAnalysis, { data, configVersion: agentConfigVersion });
+                globalSemanticCache.set(task, cacheableAnalysis, { data, configVersion: agentConfigVersion });
             }
         }
     }
@@ -388,7 +390,7 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
 
     let workflowSnapshotId: string | undefined;
     if (tieredCacheEnabled && finalAnalysis) {
-        globalTieredCache.set(cacheQuery, finalAnalysis, cacheQuery);
+        globalTieredCache.set(cacheQuery, attachInterimDigests(finalAnalysis, latestClusterDigests), cacheQuery);
         if (settings?.tieredCacheSettings?.enableStateSnapshots !== false) {
             const snapId = `snap-${Date.now()}-${crypto.randomUUID()}`;
             workflowSnapshotId = snapId;
