@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { globalPayloadCache, globalSemanticCache } from './cache.ts';
+import { globalPayloadCache, globalSemanticCache, buildSwarmCacheKey } from './cache.ts';
 import { globalTieredCache } from './tieredCache.ts';
 import { cacheCompletedAnalysis } from './cache/cachePayload.ts';
 import { resolveEarlyCacheHit } from './engine/cachingPipeline.ts';
@@ -124,6 +124,47 @@ describe('payload cache specialist digests', () => {
         const tiered = globalTieredCache.lookup(cacheParams.cacheQuery);
         expect(tiered.found).toBe(true);
         expect((tiered.value as any)?.interimDigests).toEqual(digests);
+    });
+
+    it('runLearningPipeline skips payload, semantic and tiered writes when bypassCache is true', async () => {
+        const cacheKey = 'force-full-cache-key';
+        const cacheQuery = 'force-full-cache-query';
+        const analysis = { analysis: 'Pass on this slate.', wageringPass: true, picks: [] };
+
+        await runLearningPipeline({
+            task: cacheParams.task,
+            data: cacheParams.data,
+            finalAnalysis: analysis,
+            context: new SwarmContext(),
+            params: { bypassCache: true } as any,
+            settings: undefined,
+            workflowStartTime: Date.now(),
+            complexity: 'instant',
+            workflowLifecycleResult: { success: true },
+            analysts: [],
+            managerAgent: { role: 'manager' } as any,
+            targetAppId: 'duelodds',
+            cacheKey,
+            cacheQuery,
+            agentConfigVersion: cacheParams.agentConfigVersion,
+            tieredCacheEnabled: true,
+            profilingEnabled: false,
+            coordinationEnabled: false,
+            workflowTotalTokens: 0,
+            workflowPromptTokensSaved: 0,
+            workflowOriginalPromptTokens: 0,
+            workflowCompressedPromptTokens: 0,
+            workflowDeduplicatedCount: 0,
+            latestClusterDigests: digests,
+        });
+
+        expect(globalPayloadCache.get(cacheKey)).toBeNull();
+        const semantic = globalSemanticCache.findMatch(cacheParams.task, {
+            data: cacheParams.data,
+            threshold: 0.8,
+        });
+        expect(semantic.hit).toBe(false);
+        expect(globalTieredCache.lookup(cacheQuery).found).toBe(false);
     });
 
     it('writes a structured passResult with the digests', () => {
@@ -280,5 +321,76 @@ describe('payload cache specialist digests', () => {
         });
 
         expect(result?.finalAnalysis?.interimDigests).toEqual(digests);
+    });
+
+    describe('payload fingerprint and conversation history', () => {
+        const prompt = "what's the best parlay to place today?";
+        const board = 'FanDuel board 2026-12-10: R1 Kings ML +120 | R2 Suns ML +110';
+        const nextDayBoard = 'FanDuel board 2026-12-11: R1 Celtics ML -105 | R2 Lakers ML +130';
+        const withoutHistory = `USER PROMPT: ${prompt}`;
+        const withHistory = `CONVERSATION HISTORY:\nUser: ${prompt}\nAssistant: No qualifying parlay today.\n\nUSER PROMPT: ${prompt}`;
+        const keyInput = {
+            appId: 'duelodds',
+            deepAnalysis: false,
+            complexity: 'simple',
+            forceFullSwarm: false,
+            agents: [{ id: 'a1', role: 'Quant Proposer', provider: 'gemini', model: 'gemini-4-hydrogen' }],
+        };
+
+        it('changes the payload fingerprint when only the conversation history changes', () => {
+            const plain = buildSwarmCacheKey({ ...keyInput, task: withoutHistory, data: board });
+            const history = buildSwarmCacheKey({ ...keyInput, task: withHistory, data: board });
+
+            expect(history.cacheKey).not.toBe(plain.cacheKey);
+            expect(buildSwarmCacheKey({ ...keyInput, task: withoutHistory, data: board }).cacheKey).toBe(plain.cacheKey);
+        });
+
+        it('does not reuse yesterday\'s answer for the same daily prompt', () => {
+            const today = buildSwarmCacheKey({ ...keyInput, task: withoutHistory, data: board });
+            const tomorrow = buildSwarmCacheKey({ ...keyInput, task: withoutHistory, data: nextDayBoard });
+
+            expect(tomorrow.cacheKey).not.toBe(today.cacheKey);
+        });
+
+        it('hits the payload cache for an identical request and not for the history or next-day variant', async () => {
+            const task = withoutHistory;
+            const { cacheKey, agentConfigVersion } = buildSwarmCacheKey({ ...keyInput, task, data: board });
+            const analysis = { analysis: 'Pass on this slate.', wageringPass: true, picks: [] };
+
+            cacheCompletedAnalysis({
+                finalAnalysis: analysis,
+                digests,
+                cacheKey,
+                task,
+                data: board,
+                agentConfigVersion,
+                cacheQuery: task,
+                tieredCacheEnabled: false,
+            });
+
+            const hit = await resolveEarlyCacheHit({
+                ...cacheHitParams,
+                task,
+                data: board,
+                cacheKey,
+                cacheQuery: task,
+                agentConfigVersion,
+                workflowStartTime: Date.now(),
+                context: new SwarmContext(),
+                params: { task, data: board } as any,
+            });
+
+            expect(hit?.finalAnalysis).toBe(analysis);
+            expect(hit?.finalAnalysis?.wageringPass).toBe(true);
+            expect(hit?.events.some((event) => event.action === 'Cache Hit (Zero-Drift Execution)')).toBe(true);
+
+            const historyKey = buildSwarmCacheKey({ ...keyInput, task: withHistory, data: board }).cacheKey;
+            expect(historyKey).not.toBe(cacheKey);
+            expect(globalPayloadCache.get(historyKey)).toBeNull();
+
+            const tomorrowKey = buildSwarmCacheKey({ ...keyInput, task, data: nextDayBoard }).cacheKey;
+            expect(tomorrowKey).not.toBe(cacheKey);
+            expect(globalPayloadCache.get(tomorrowKey)).toBeNull();
+        });
     });
 });

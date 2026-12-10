@@ -136,6 +136,31 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
     expect(context.events.some((event) => event.action === "Completed execution")).toBe(false);
   });
 
+  it("does not write the agent payload cache when bypassCache is true, then writes on a normal run", async () => {
+    const provider = "bypass-write-mock";
+    const model = "bypass-write-model";
+    const prompt = "force full consensus should not seed the agent cache";
+    const fingerprint = PayloadCache.computeFingerprint(
+      "agent_run:Manager Node",
+      prompt,
+      { model, maxTokens: 1500 },
+    );
+    globalPayloadCache.invalidate(fingerprint);
+    registerMock(provider, true, JSON.stringify({ source: provider }));
+    const agent = new Agent("Manager Node", model, provider as any, "k");
+
+    await agent.run(prompt, new SwarmContext(), {
+      responseMimeType: "application/json",
+      bypassCache: true,
+    });
+    expect(globalPayloadCache.get(fingerprint)).toBeNull();
+
+    await agent.run(prompt, new SwarmContext(), {
+      responseMimeType: "application/json",
+    });
+    expect(globalPayloadCache.get(fingerprint)).not.toBeNull();
+  });
+
   it("in configured order, skips an open circuit and a dead model without calling them", async () => {
     registerMock("gemini", true);
     registerMock("mistral", true);

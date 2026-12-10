@@ -155,7 +155,7 @@ export type { TriagePlan, CuratedDossier };
 import { SwarmContext } from '../context.ts';
 import { globalMetricsCollector } from '../profiler.ts';
 import { ModelRouter, type TaskComplexity } from '../router.ts';
-import { PayloadCache } from '../cache.ts';
+import { buildSwarmCacheKey } from '../cache.ts';
 import { globalKnowledgeGraph } from '../knowledgeGraph.ts';
 import { globalLearningRateManager, globalHypothesisLayer } from '../coordination.ts';
 import { globalTieredCache } from '../tieredCache.ts';
@@ -347,20 +347,16 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         );
         const deepAnalysisRequested = enableDeepAnalysis ?? settings?.enableDeepAnalysis ?? (complexity === 'complex');
 
-        const agentConfigVersion = PayloadCache.hashString(
-            (settings?.agents || []).map((a: any) => `${a.id || a.role}:${a.provider}/${a.model || ''}`).join('|')
-            + (scorecardMode ? '|scorecardMode' : '') // R2: never share cache entries with non-scorecard runs
-            + (params.preloadedGameContext?.status === 'ok'
-                ? `|context:${params.preloadedGameContext.results.map(row => `${row.event_id}:${row.content_hash || 'none'}`).join('|')}`
-                : '')
-        ).substring(0, 16);
-
-        const cacheKey = PayloadCache.computeFingerprint(task, data || "", {
+        const { agentConfigVersion, cacheKey } = buildSwarmCacheKey({
+            task,
+            data,
             appId: targetAppId,
             deepAnalysis: deepAnalysisRequested,
             complexity,
             forceFullSwarm,
-            agentConfigVersion
+            agents: settings?.agents,
+            scorecardMode,
+            preloadedGameContext: params.preloadedGameContext,
         });
 
         const tieredCacheEnabled = settings?.tieredCacheSettings?.enabled === true;

@@ -740,7 +740,7 @@ export class Agent {
                         }
                         throw new Error(`[EMPTY_COMPLETION] ${currentTarget.provider}/${targetModel} returned blank output`);
                     }
-                    if (!cachedText) {
+                    if (!cachedText && !effectiveConfig.bypassCache) {
                         globalPayloadCache.set(cacheFingerprint, textOutput);
                     }
 
