@@ -11,7 +11,7 @@ function contextShim() {
 }
 
 describe('serializeSwarmResult', () => {
-    it('keeps interimDigests when the live response repeats the digest map', async () => {
+    it('keeps interimDigests when the live event repeats the digest map', async () => {
         const digests = {
             'general-pod': {
                 clusterId: 'general-pod',
@@ -34,8 +34,18 @@ describe('serializeSwarmResult', () => {
             partial: false,
             degraded: [],
             tools_called: [],
-            diagnostics: { interimDigests: digests },
-            events: [{ agentRole: 'Payload Cache', action: 'Cache Hit (Zero-Drift Execution)' }],
+            events: [
+                {
+                    agentRole: 'Hierarchical Communication Layer',
+                    action: 'Hierarchical Swarm Communication',
+                    modelName: 'Local/HierarchicalBus',
+                    output: {
+                        digests,
+                        metrics: { overallCompressionRatio: 0.13 },
+                        topology: { totalPods: 1 },
+                    },
+                },
+            ],
             finalAnalysis: {
                 ui_title: 'Swarm Analysis',
                 summary: 'No games are scheduled on the slate.',
@@ -44,15 +54,15 @@ describe('serializeSwarmResult', () => {
                 wageringPass: true,
                 criticApproved: true,
                 interimDigests: digests,
-                diagnostics: { interimDigests: digests },
+                bigintValue: 123n,
             },
-            metrics: { interimDigests: digests },
+            metrics: { totalTokens: 0 },
         };
 
         const res = serializeSwarmResult(contextShim(), result);
         const json: any = await res.json();
 
-        expect(json.finalAnalysis.interimDigests['general-pod'].specialistRoles).toEqual([
+        expect(json.events[0].output.digests['general-pod'].specialistRoles).toEqual([
             'Quant Proposer',
             'Market Proposer',
             'Risk Critic',
@@ -60,8 +70,7 @@ describe('serializeSwarmResult', () => {
         expect(json.finalAnalysis.interimDigests['general-pod'].summary).toContain(
             'No picks proposed',
         );
-        expect(json.diagnostics.interimDigests['general-pod'].specialistCount).toBe(3);
-        expect(json.metrics.interimDigests['general-pod'].specialistCount).toBe(3);
+        expect(json.finalAnalysis.bigintValue).toBe('123');
     });
 
     it('still replaces a real cycle with [Circular]', async () => {
