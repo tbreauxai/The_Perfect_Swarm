@@ -90,7 +90,6 @@ export class PayloadCache {
             `data:${(data || '').trim()}`,
             `complexity:${options?.complexity || 'auto'}`,
             `deep:${Boolean(options?.deepAnalysis)}`,
-            `forceFullSwarm:${Boolean(options?.forceFullSwarm)}`,
             `model:${options?.model || 'default'}`,
             `agentConfig:${options?.agentConfigVersion || 'default'}`
         ].join('||');

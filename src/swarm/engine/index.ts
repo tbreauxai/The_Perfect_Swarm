@@ -337,6 +337,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         // R2: scorecard mode always runs the full swarm (the fast path has no scorecards or blackboard).
         const forceFullSwarm = scorecardMode || (params.forceFullSwarm ?? settings?.forceFullSwarm ?? settings?.disableFastPath ?? false);
         const deepAnalysisFlag = enableDeepAnalysis ?? settings?.enableDeepAnalysis ?? false;
+        // Preloaded game context remains an explicit cache bypass. Freshness
+        // (odds window, decision_as_of) is time-based and not represented in
+        // content_hash, so a cached answer could outlive a freshness gate.
         const bypassCache = Boolean(params.preloadedGameContext) || (params.bypassCache ?? false);
         const complexity: TaskComplexity = complexityOverride || ModelRouter.inferComplexity(
             task,
@@ -346,14 +349,22 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             { userQuestion: params.userQuestion, deepAnalysis: deepAnalysisFlag }
         );
         const deepAnalysisRequested = enableDeepAnalysis ?? settings?.enableDeepAnalysis ?? (complexity === 'complex');
+        // Force changes the execution path, not the cache identity. Normalize it
+        // so a fresh Force run can seed the key a normal repeat reads.
+        const cacheComplexity = complexityOverride || ModelRouter.inferComplexity(
+            task,
+            (data || '').length,
+            1,
+            false,
+            { userQuestion: params.userQuestion, deepAnalysis: deepAnalysisRequested }
+        );
 
         const { agentConfigVersion, cacheKey } = buildSwarmCacheKey({
             task,
             data,
             appId: targetAppId,
             deepAnalysis: deepAnalysisRequested,
-            complexity,
-            forceFullSwarm,
+            complexity: cacheComplexity,
             agents: settings?.agents,
             scorecardMode,
             preloadedGameContext: params.preloadedGameContext,
@@ -1331,7 +1342,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 data,
                 finalAnalysis,
                 context,
-                params,
+                // The local flag also covers preloaded context, which is an
+                // implicit read/write bypass. Do not let the original params
+                // reopen the write path.
+                params: { ...params, bypassCache },
                 settings,
                 activeVariant,
                 activeExperiment,

@@ -1,11 +1,14 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { executeSwarmWorkflow, SwarmEngine } from './engine/index.ts';
 import { ProviderRegistry } from './providers/registry.ts';
 import { globalTieredCache } from './tieredCache.ts';
+import { globalPayloadCache, globalSemanticCache } from './cache.ts';
 
 describe('SwarmEngine: Tiered Caching & State-Compression Integration', () => {
     beforeEach(() => {
         globalTieredCache.clear();
+        globalPayloadCache.clear();
+        globalSemanticCache.clear();
 
         ProviderRegistry.register({
             providerName: 'tiered-mock',
@@ -217,5 +220,63 @@ describe('SwarmEngine: Tiered Caching & State-Compression Integration', () => {
         // Did not short-circuit, completed full workflow
         expect(resForced.tieredCache).toBeDefined();
         expect(resForced.tieredCache!.hit).toBe(false);
+    });
+
+    it('writes the normal payload key on a fresh Force run and hits it when Force is off', async () => {
+        const task = 'Audit CDN cache invalidation for the storefront';
+        const data = 'cache-control: max-age=300; purge queue empty';
+        const settings = {
+            tieredCacheSettings: { enabled: false },
+            agents: [
+                { id: 'manager', role: 'Manager Node', provider: 'tiered-mock', model: 'mock-model', apiKey: 'k-tiered' },
+                { id: 'perf', role: 'Performance Engineer', provider: 'tiered-mock', model: 'mock-model', apiKey: 'k-tiered' }
+            ]
+        };
+
+        const forced = await executeSwarmWorkflow({ task, data, forceFullSwarm: true, settings });
+        expect(forced.events.some(e => e.action === 'Cache Hit (Zero-Drift Execution)')).toBe(false);
+
+        const normal = await executeSwarmWorkflow({ task, data, settings });
+        expect(normal.events.some(e => e.action === 'Cache Hit (Zero-Drift Execution)')).toBe(true);
+        expect(normal.finalAnalysis.ui_title).toBe(forced.finalAnalysis.ui_title);
+    });
+
+    it('keeps preloaded game context as an explicit cache bypass', async () => {
+        const task = 'Audit stale odds handling for the preloaded context route';
+        const data = 'odds_snapshot: evt-1; observed_at: 2026-12-10T15:00:00Z';
+        const settings = {
+            tieredCacheSettings: { enabled: false },
+            agents: [
+                { id: 'manager', role: 'Manager Node', provider: 'tiered-mock', model: 'mock-model', apiKey: 'k-tiered' },
+                { id: 'perf', role: 'Performance Engineer', provider: 'tiered-mock', model: 'mock-model', apiKey: 'k-tiered' }
+            ]
+        };
+        const preloadedGameContext = {
+            status: 'ok',
+            asOf: '2026-12-10T15:00:00.000Z',
+            results: [],
+            byEventId: new Map(),
+            allReadyForSlim: true,
+            missingRequiredSectionsByEvent: {},
+            formattedBlock: ''
+        } as any;
+
+        await executeSwarmWorkflow({ task, data, settings });
+        const normalRepeat = await executeSwarmWorkflow({ task, data, settings });
+        expect(normalRepeat.events.some(e => e.action === 'Cache Hit (Zero-Drift Execution)')).toBe(true);
+
+        const setSpy = vi.spyOn(globalPayloadCache, 'set');
+        const finalPayloadWrites = () =>
+            setSpy.mock.calls.filter(([, value]) => value !== null && typeof value === 'object').length;
+        const contextual = await executeSwarmWorkflow({ task, data, preloadedGameContext, settings });
+        expect(contextual.events.some(e => e.action === 'Cache Hit (Zero-Drift Execution)')).toBe(false);
+        expect(finalPayloadWrites()).toBe(0);
+
+        const freshTask = 'Audit a second preloaded context request';
+        await executeSwarmWorkflow({ task: freshTask, data, preloadedGameContext, forceFullSwarm: true, settings });
+        const contextualRepeat = await executeSwarmWorkflow({ task: freshTask, data, preloadedGameContext, settings });
+        expect(contextualRepeat.events.some(e => e.action === 'Cache Hit (Zero-Drift Execution)')).toBe(false);
+        expect(finalPayloadWrites()).toBe(0);
+        setSpy.mockRestore();
     });
 });

@@ -23,7 +23,6 @@ export interface SwarmCacheKeyInput {
     appId: string;
     deepAnalysis: boolean;
     complexity?: string;
-    forceFullSwarm: boolean;
     agents?: SwarmCacheKeyAgent[];
     scorecardMode?: boolean;
     preloadedGameContext?: SwarmCacheKeyContext;
@@ -53,7 +52,9 @@ export function computeAgentConfigVersion(
  * Builds the deterministic payload-cache key from every input that can change
  * the workflow answer: the full request task, the board data, and the run
  * settings. Conversation history lives in the task, so two threads with the
- * same user text do not share a cache entry.
+ * same user text do not share a cache entry. The Force switch is deliberately
+ * excluded: it changes the read path, not the cache identity, so a fresh Force
+ * run can seed the key a normal repeat reads.
  */
 export function buildSwarmCacheKey(
     input: SwarmCacheKeyInput
@@ -63,7 +64,6 @@ export function buildSwarmCacheKey(
         appId: input.appId,
         deepAnalysis: input.deepAnalysis,
         complexity: input.complexity,
-        forceFullSwarm: input.forceFullSwarm,
         agentConfigVersion,
     });
     return { agentConfigVersion, cacheKey };

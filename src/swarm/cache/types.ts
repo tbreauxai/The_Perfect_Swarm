@@ -25,7 +25,6 @@ export interface CacheStats {
 export interface FingerprintOptions {
     appId?: string;
     deepAnalysis?: boolean;
-    forceFullSwarm?: boolean;
     complexity?: string;
     model?: string;
     agentConfigVersion?: string;
