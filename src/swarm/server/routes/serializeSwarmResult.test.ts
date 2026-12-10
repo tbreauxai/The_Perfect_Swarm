@@ -54,6 +54,14 @@ describe('serializeSwarmResult', () => {
                 wageringPass: true,
                 criticApproved: true,
                 interimDigests: digests,
+                passResult: {
+                    allSpecialistsPassed: true,
+                    managerOverrideBlocked: false,
+                    passReason: 'all_specialists_passed',
+                    specialistSeats: 3,
+                    specialistPasses: 3,
+                    specialistProposals: 0,
+                },
                 bigintValue: 123n,
             },
             metrics: { totalTokens: 0 },
@@ -70,6 +78,14 @@ describe('serializeSwarmResult', () => {
         expect(json.finalAnalysis.interimDigests['general-pod'].summary).toContain(
             'No picks proposed',
         );
+        expect(json.finalAnalysis.passResult).toEqual({
+            allSpecialistsPassed: true,
+            managerOverrideBlocked: false,
+            passReason: 'all_specialists_passed',
+            specialistSeats: 3,
+            specialistPasses: 3,
+            specialistProposals: 0,
+        });
         expect(json.finalAnalysis.bigintValue).toBe('123');
     });
 

@@ -360,11 +360,50 @@ export class HierarchicalMessageBus {
                 summary: 'No reports submitted for cluster',
                 originalTokensEstimate: 0,
                 compressedTokensEstimate: 0,
-                tokenReductionRatio: 0.0
+                tokenReductionRatio: 0.0,
+                specialistSeats: 0,
+                specialistPasses: 0,
+                specialistProposals: 0,
+                allSpecialistsPassed: false
             };
         }
 
         const specialistRoles = Array.from(new Set(reports.map(r => r.specialistRole).filter(Boolean))) as string[];
+        const isProposerRole = (role?: string): boolean => {
+            const normalized = String(role || '').trim().toLowerCase();
+            return Boolean(normalized) && !/critic|risk|manager|godview|compiler/.test(normalized);
+        };
+        const proposerReports = reports.filter((rep) => isProposerRole(rep.specialistRole));
+        const proposerRoles = Array.from(
+            new Set(proposerReports.map((rep) => String(rep.specialistRole || '').trim()).filter(Boolean)),
+        );
+        const proposalsByRole = new Set<string>();
+        const passesByRole = new Set<string>();
+        for (const rep of proposerReports) {
+            const role = String(rep.specialistRole || '').trim();
+            if (!role) continue;
+            const hasPicks = Array.isArray(rep.picks) && rep.picks.length > 0;
+            if (hasPicks) {
+                proposalsByRole.add(role);
+                continue;
+            }
+            const hasOutput = Boolean(rep.summary) || (Array.isArray(rep.insights) && rep.insights.length > 0);
+            const isPass =
+                rep._placeholder !== true &&
+                (rep.pass === true ||
+                    rep.wageringPass === true ||
+                    rep.status === 'no_play' ||
+                    Array.isArray(rep.picks) ||
+                    hasOutput);
+            if (isPass) passesByRole.add(role);
+        }
+        const specialistSeats = proposerRoles.length;
+        const specialistProposals = proposalsByRole.size;
+        const specialistPasses = proposerRoles.filter(
+            (role) => !proposalsByRole.has(role) && passesByRole.has(role),
+        ).length;
+        const allSpecialistsPassed =
+            specialistSeats > 0 && specialistProposals === 0 && specialistPasses === specialistSeats;
         const seenFindingNorms = new Set<string>();
         const seenAnomalyNorms = new Set<string>();
         const keyFindings: string[] = [];
@@ -433,7 +472,11 @@ export class HierarchicalMessageBus {
             summary: combinedSummary,
             originalTokensEstimate: originalTokens,
             compressedTokensEstimate: compressedTokens,
-            tokenReductionRatio
+            tokenReductionRatio,
+            specialistSeats,
+            specialistPasses,
+            specialistProposals,
+            allSpecialistsPassed
         };
     }
 

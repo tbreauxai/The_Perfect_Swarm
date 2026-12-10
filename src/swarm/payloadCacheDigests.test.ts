@@ -126,6 +126,85 @@ describe('payload cache specialist digests', () => {
         expect((tiered.value as any)?.interimDigests).toEqual(digests);
     });
 
+    it('writes a structured passResult with the digests', () => {
+        const structuredDigests = {
+            'general-pod': {
+                clusterId: 'general-pod',
+                specialistCount: 3,
+                specialistRoles: ['Quant Proposer', 'Market Proposer', 'Risk Critic'],
+                keyFindings: [],
+                anomalies: [],
+                summary: 'Pass',
+                originalTokensEstimate: 0,
+                compressedTokensEstimate: 0,
+                tokenReductionRatio: 0,
+                specialistSeats: 3,
+                specialistPasses: 3,
+                specialistProposals: 0,
+                allSpecialistsPassed: true
+            }
+        } as any;
+        const analysis = { analysis: 'Pass on this slate.', wageringPass: true, picks: [] };
+
+        const cached = cacheCompletedAnalysis({
+            ...cacheParams,
+            finalAnalysis: analysis,
+            digests: structuredDigests
+        });
+
+        expect(cached.passResult).toEqual({
+            allSpecialistsPassed: true,
+            managerOverrideBlocked: false,
+            passReason: 'all_specialists_passed',
+            specialistSeats: 3,
+            specialistPasses: 3,
+            specialistProposals: 0
+        });
+    });
+
+    it('does not write a passResult for prose-only legacy digests', () => {
+        const cached = cacheCompletedAnalysis({
+            ...cacheParams,
+            finalAnalysis: { analysis: 'Pass on this slate.', wageringPass: true, picks: [] }
+        });
+
+        expect(cached.passResult).toBeUndefined();
+    });
+
+    it('marks a manager override when specialists pass but picks remain', () => {
+        const structuredDigests = {
+            'general-pod': {
+                clusterId: 'general-pod',
+                specialistCount: 3,
+                specialistRoles: ['Quant Proposer', 'Market Proposer', 'Risk Critic'],
+                keyFindings: [],
+                anomalies: [],
+                summary: 'Pass',
+                originalTokensEstimate: 0,
+                compressedTokensEstimate: 0,
+                tokenReductionRatio: 0,
+                specialistSeats: 3,
+                specialistPasses: 3,
+                specialistProposals: 0,
+                allSpecialistsPassed: true
+            }
+        } as any;
+        const analysis = {
+            analysis: 'Manager override.',
+            wageringPass: false,
+            picks: [{ row: 'R1' }]
+        };
+
+        const cached = cacheCompletedAnalysis({
+            ...cacheParams,
+            finalAnalysis: analysis,
+            digests: structuredDigests
+        });
+
+        expect(cached.passResult.managerOverrideBlocked).toBe(true);
+        expect(cached.passResult.passReason).toBe('all_specialists_passed');
+    });
+
     it('returns interimDigests on a payload cache hit', async () => {
         cacheCompletedAnalysis(cacheParams);
 

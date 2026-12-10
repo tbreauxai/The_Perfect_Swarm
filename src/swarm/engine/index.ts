@@ -11,6 +11,7 @@ export { SwarmEngine };
 export * from "./toolExecutionHelper.ts";
 import { executeFastPath } from "./fastPath.ts";
 import { checkSubComputationCache, resolveEarlyCacheHit } from "./cachingPipeline.ts";
+import { attachInterimDigests, attachStructuredPassResult } from "../cache/cachePayload.ts";
 import { runDataProfilingPipeline } from "./profilingPipeline.ts";
 import {
     extractAnalystConsensus,
@@ -1326,6 +1327,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 }
             }
 
+            attachInterimDigests(finalAnalysis, clusterResult.latestClusterDigests);
+
             // Step 7: Learning & Telemetry Pipeline
             const learningResult = await runLearningPipeline({
                 task,
@@ -1542,6 +1545,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     }
                 }
             }
+
+            attachStructuredPassResult(finalAnalysis, clusterResult.latestClusterDigests);
 
             return {
                 workflowId: (context as any).id,

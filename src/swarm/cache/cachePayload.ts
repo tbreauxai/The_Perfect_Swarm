@@ -1,4 +1,4 @@
-import type { ClusterDigest } from '../communication.ts';
+import type { ClusterDigest, SpecialistPassResult } from '../communication.ts';
 import {
     globalPayloadCache,
     globalSemanticCache,
@@ -7,9 +7,81 @@ import {
 import { globalTieredCache } from '../tieredCache.ts';
 
 /**
- * Attaches the cluster digests to the analysis object before it is cached.
- * Mutates in place so the payload cache keeps the same reference as the live
- * result.
+ * Builds the structured pass result from the digest counts. The client uses
+ * this instead of matching pass prose.
+ */
+export function buildSpecialistPassResult(
+    finalAnalysis: any,
+    digests?: Record<string, ClusterDigest> | null
+): SpecialistPassResult {
+    const digestValues = digests ? Object.values(digests) : [];
+    const specialistSeats = digestValues.reduce(
+        (sum, digest) => sum + Number(digest?.specialistSeats || 0),
+        0
+    );
+    const specialistPasses = digestValues.reduce(
+        (sum, digest) => sum + Number(digest?.specialistPasses || 0),
+        0
+    );
+    const specialistProposals = digestValues.reduce(
+        (sum, digest) => sum + Number(digest?.specialistProposals || 0),
+        0
+    );
+    const allSpecialistsPassed =
+        specialistSeats > 0 &&
+        specialistProposals === 0 &&
+        specialistPasses === specialistSeats;
+    const finalPicks = Array.isArray(finalAnalysis?.picks) ? finalAnalysis.picks.length : 0;
+    const managerOverrideBlocked =
+        allSpecialistsPassed && (finalPicks > 0 || finalAnalysis?.wageringPass === false);
+    const passReason: SpecialistPassResult['passReason'] = allSpecialistsPassed
+        ? 'all_specialists_passed'
+        : finalAnalysis?.wageringPass === true
+            ? 'wagering_pass'
+            : finalPicks > 0
+                ? 'picks'
+                : 'unknown';
+    return {
+        allSpecialistsPassed,
+        managerOverrideBlocked,
+        passReason,
+        specialistSeats,
+        specialistPasses,
+        specialistProposals
+    };
+}
+
+/**
+ * Attaches only the structured pass result. Use this after final sanitization
+ * so raw digest prose cannot re-enter the final analysis.
+ */
+export function attachStructuredPassResult(
+    finalAnalysis: any,
+    digests?: Record<string, ClusterDigest> | null
+): any {
+    if (!finalAnalysis || typeof finalAnalysis !== 'object' || Array.isArray(finalAnalysis)) {
+        return finalAnalysis;
+    }
+    if (!digests || Object.keys(digests).length === 0) return finalAnalysis;
+    const passResult = buildSpecialistPassResult(finalAnalysis, digests);
+    const isBettingAnalysis =
+        Array.isArray(finalAnalysis.picks) ||
+        typeof finalAnalysis.wageringPass === 'boolean' ||
+        typeof finalAnalysis.criticApproved === 'boolean';
+    // Older cache entries have prose-only digests. Keep them on the client prose
+    // fallback instead of writing an authoritative false pass result.
+    if (isBettingAnalysis && passResult.specialistSeats > 0) {
+        finalAnalysis.passResult = passResult;
+    } else {
+        delete finalAnalysis.passResult;
+    }
+    return finalAnalysis;
+}
+
+/**
+ * Attaches the cluster digests and structured pass result to the analysis
+ * object before it is cached. Mutates in place so the payload cache keeps the
+ * same reference as the live result.
  */
 export function attachInterimDigests(
     finalAnalysis: any,
@@ -19,8 +91,14 @@ export function attachInterimDigests(
         return finalAnalysis;
     }
     if (!digests || Object.keys(digests).length === 0) return finalAnalysis;
-    finalAnalysis.interimDigests = digests;
-    return finalAnalysis;
+    const passResult = buildSpecialistPassResult(finalAnalysis, digests);
+    const hasPicks = Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0;
+    // Digest summaries can repeat raw seat prose. Keep them out of pick-bearing
+    // final analyses; pass and zero-pick workflows still need them for fallback.
+    if (!hasPicks || passResult.allSpecialistsPassed) {
+        finalAnalysis.interimDigests = digests;
+    }
+    return attachStructuredPassResult(finalAnalysis, digests);
 }
 
 export interface CacheCompletedAnalysisParams {

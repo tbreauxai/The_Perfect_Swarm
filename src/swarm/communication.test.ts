@@ -466,6 +466,31 @@ describe('HierarchicalMessageBus: Multi-Tier Scoped Routing', () => {
         expect(metrics.overallCompressionRatio).toBe(digest.tokenReductionRatio);
     });
 
+    it('derives structured proposer pass counts from reports without prose', () => {
+        const busInstance = new HierarchicalMessageBus();
+        const passed = busInstance.aggregateClusterReports('general-pod', [
+            { specialistRole: 'Quant Proposer', picks: [], summary: 'No picks returned.' },
+            { specialistRole: 'Market Proposer', picks: [], summary: 'No picks returned.' },
+            { specialistRole: 'Risk Critic', pass: true, summary: 'Approve the pass.' }
+        ]);
+
+        expect(passed.specialistSeats).toBe(2);
+        expect(passed.specialistPasses).toBe(2);
+        expect(passed.specialistProposals).toBe(0);
+        expect(passed.allSpecialistsPassed).toBe(true);
+
+        const proposed = busInstance.aggregateClusterReports('general-pod', [
+            { specialistRole: 'Quant Proposer', picks: [{ row: 'R1' }], summary: 'One pick.' },
+            { specialistRole: 'Market Proposer', picks: [], summary: 'No picks returned.' },
+            { specialistRole: 'Risk Critic', pass: true, summary: 'Approve the pass.' }
+        ]);
+
+        expect(proposed.specialistSeats).toBe(2);
+        expect(proposed.specialistPasses).toBe(1);
+        expect(proposed.specialistProposals).toBe(1);
+        expect(proposed.allSpecialistsPassed).toBe(false);
+    });
+
     it('filters downward broadcast directives by target domains', async () => {
         const secLead: ClusterNode = { id: 'sec-lead', role: 'Sec Lead', layer: 'cluster-lead', clusterId: 'security-pod', domain: 'security' };
         const secW: ClusterNode = { id: 'sec-w', role: 'Sec Worker', layer: 'specialist', clusterId: 'security-pod', domain: 'security' };

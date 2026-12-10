@@ -636,7 +636,12 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                                 specialistRole: analyst.role,
                                 insights: rep.insights,
                                 anomalies: rep.anomalies,
-                                summary: rep.summary
+                                summary: rep.summary,
+                                picks: (rep as any).picks,
+                                pass: (rep as any).pass,
+                                wageringPass: (rep as any).wageringPass,
+                                status: (rep as any).status,
+                                _placeholder: (rep as any)._placeholder
                             });
                         }
                     }
@@ -832,7 +837,12 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                 specialistRole: analyst.role,
                 insights: rep.insights,
                 anomalies: rep.anomalies,
-                summary: rep.summary
+                summary: rep.summary,
+                picks: (rep as any).picks,
+                pass: (rep as any).pass,
+                wageringPass: (rep as any).wageringPass,
+                status: (rep as any).status,
+                _placeholder: (rep as any)._placeholder
             });
         }
     }

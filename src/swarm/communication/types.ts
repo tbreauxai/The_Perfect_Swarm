@@ -49,6 +49,23 @@ export interface ClusterDigest {
     originalTokensEstimate: number;
     compressedTokensEstimate: number;
     tokenReductionRatio: number; // 0.0 to 1.0 (e.g. 0.65 = 65% token reduction)
+    /** Proposer seats with output in this cluster (critic/manager excluded). */
+    specialistSeats?: number;
+    /** Proposer seats that returned no picks. */
+    specialistPasses?: number;
+    /** Proposer seats that returned at least one pick. */
+    specialistProposals?: number;
+    /** True when every proposer seat passed and none proposed a pick. */
+    allSpecialistsPassed?: boolean;
+}
+
+export interface SpecialistPassResult {
+    allSpecialistsPassed: boolean;
+    managerOverrideBlocked: boolean;
+    passReason: 'all_specialists_passed' | 'wagering_pass' | 'picks' | 'unknown';
+    specialistSeats: number;
+    specialistPasses: number;
+    specialistProposals: number;
 }
 
 export interface SpecialistReportInput {
@@ -56,6 +73,11 @@ export interface SpecialistReportInput {
     insights?: string[];
     anomalies?: string[];
     summary?: string;
+    picks?: any[];
+    pass?: boolean;
+    wageringPass?: boolean;
+    status?: string;
+    _placeholder?: boolean;
     [key: string]: any;
 }
 
