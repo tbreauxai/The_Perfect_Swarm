@@ -8,25 +8,6 @@ import { globalMetricsCollector, globalUnifiedProfiler } from '../profiler.ts';
 import { globalFeedbackEngine } from '../feedback.ts';
 import { globalKnowledgeGraph } from '../knowledgeGraph.ts';
 import { globalHypothesisLayer, globalLearningRateManager } from '../coordination.ts';
-import type { ClusterDigest } from '../communication.ts';
-
-/**
- * Attaches the cluster digests to the analysis object before it is cached.
- * Mutates in place so the cache keeps the same reference as the live result
- * and later payload fields (tools_called, diagnostics, reconciled picks) are
- * still visible on a cache hit.
- */
-export function attachInterimDigests(
-    finalAnalysis: any,
-    digests?: Record<string, ClusterDigest> | null
-): any {
-    if (!finalAnalysis || typeof finalAnalysis !== 'object' || Array.isArray(finalAnalysis)) {
-        return finalAnalysis;
-    }
-    if (!digests || Object.keys(digests).length === 0) return finalAnalysis;
-    finalAnalysis.interimDigests = digests;
-    return finalAnalysis;
-}
 
 export interface SubComputationCheckParams {
     task: string;

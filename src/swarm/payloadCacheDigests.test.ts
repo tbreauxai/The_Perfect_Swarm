@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it } from 'vitest';
-import { globalPayloadCache } from './cache.ts';
-import { attachInterimDigests, resolveEarlyCacheHit } from './engine/cachingPipeline.ts';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { globalPayloadCache, globalSemanticCache } from './cache.ts';
+import { globalTieredCache } from './tieredCache.ts';
+import { cacheCompletedAnalysis } from './cache/cachePayload.ts';
+import { resolveEarlyCacheHit } from './engine/cachingPipeline.ts';
 import { SwarmContext } from './context.ts';
 
 const digests = {
@@ -16,36 +18,60 @@ const digests = {
     },
 } as any;
 
+const cacheParams = {
+    finalAnalysis: { analysis: 'Pass on this slate.', wageringPass: true, picks: [] },
+    digests,
+    cacheKey: 'cache-key-specialist-digests',
+    task: 'All specialist proposers must pass on this slate.',
+    data: 'board',
+    agentConfigVersion: 'v1',
+    cacheQuery: 'cache-query',
+    tieredCacheEnabled: true,
+};
+
 describe('payload cache specialist digests', () => {
-    afterEach(() => {
+    beforeEach(() => {
         globalPayloadCache.clear();
+        globalSemanticCache.clear();
+        globalTieredCache.clear();
+        process.env.SEMANTIC_CACHE_ENABLED = 'true';
     });
 
-    it('stores interimDigests on the cached analysis without replacing its reference', () => {
+    afterEach(() => {
+        delete process.env.SEMANTIC_CACHE_ENABLED;
+        globalPayloadCache.clear();
+        globalSemanticCache.clear();
+        globalTieredCache.clear();
+    });
+
+    it('writes interimDigests to payload, semantic and tiered caches', () => {
         const analysis = { analysis: 'Pass on this slate.', wageringPass: true, picks: [] };
-        const cached = attachInterimDigests(analysis, digests);
+        const cached = cacheCompletedAnalysis({ ...cacheParams, finalAnalysis: analysis });
 
         expect(cached).toBe(analysis);
-        expect(cached.interimDigests).toEqual(digests);
-        expect(cached.analysis).toBe('Pass on this slate.');
+        expect((globalPayloadCache.get(cacheParams.cacheKey) as any)?.interimDigests).toEqual(digests);
+
+        const semantic = globalSemanticCache.findMatch(cacheParams.task, {
+            data: cacheParams.data,
+            threshold: 0.8,
+        });
+        expect(semantic.hit).toBe(true);
+        expect((semantic.entry?.payload as any)?.interimDigests).toEqual(digests);
+
+        const tiered = globalTieredCache.lookup(cacheParams.cacheQuery);
+        expect(tiered.found).toBe(true);
+        expect((tiered.value as any)?.interimDigests).toEqual(digests);
     });
 
     it('returns interimDigests on a payload cache hit', async () => {
-        const cacheKey = 'cache-key-specialist-digests';
-        globalPayloadCache.set(
-            cacheKey,
-            attachInterimDigests(
-                { analysis: 'Pass on this slate.', wageringPass: true, picks: [] },
-                digests,
-            ),
-        );
+        cacheCompletedAnalysis(cacheParams);
 
         const result = await resolveEarlyCacheHit({
-            task: 'All specialist proposers must pass on this slate.',
-            data: 'board',
-            cacheKey,
-            cacheQuery: 'cache-query',
-            agentConfigVersion: 'v1',
+            task: cacheParams.task,
+            data: cacheParams.data,
+            cacheKey: cacheParams.cacheKey,
+            cacheQuery: cacheParams.cacheQuery,
+            agentConfigVersion: cacheParams.agentConfigVersion,
             tieredCacheEnabled: false,
             forceFullSwarm: false,
             bypassCache: false,
@@ -53,8 +79,8 @@ describe('payload cache specialist digests', () => {
             targetAppId: 'duelodds',
             context: new SwarmContext(),
             params: {
-                task: 'All specialist proposers must pass on this slate.',
-                data: 'board',
+                task: cacheParams.task,
+                data: cacheParams.data,
             } as any,
         });
 

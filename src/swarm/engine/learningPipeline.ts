@@ -14,7 +14,6 @@ import {
     truncateCleanText
 } from '../memory/memorySanitizer.ts';
 import type { TaskComplexity } from '../router.ts';
-import { globalPayloadCache, globalSemanticCache, isSemanticCacheEnabled } from '../cache.ts';
 import { globalMetricsCollector, globalUnifiedProfiler, type SwarmBaselineReport } from '../profiler.ts';
 import { globalTieredCache, SelectiveSnapshotter, type TieredLookupResult } from '../tieredCache.ts';
 import { globalFeedbackEngine, analystLedger, isPipelineAccuracyRole } from '../feedback.ts';
@@ -27,7 +26,7 @@ import {
     type TaskDecompositionPlan
 } from '../coordination.ts';
 import { arbitrateAndPropagateCoordination } from './coordinationPipeline.ts';
-import { attachInterimDigests } from './cachingPipeline.ts';
+import { cacheCompletedAnalysis } from '../cache/cachePayload.ts';
 import type { ClusterDigest } from '../communication.ts';
 import type { SchedulerExecutionResult } from '../scheduler.ts';
 import type { HierarchyMetrics } from '../hierarchy.ts';
@@ -305,11 +304,16 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
 
     if (finalAnalysis && !finalAnalysis.ui_title?.toLowerCase().includes("error")) {
         if (!params.bypassCache) {
-            const cacheableAnalysis = attachInterimDigests(finalAnalysis, latestClusterDigests);
-            globalPayloadCache.set(cacheKey, cacheableAnalysis);
-            if (isSemanticCacheEnabled()) {
-                globalSemanticCache.set(task, cacheableAnalysis, { data, configVersion: agentConfigVersion });
-            }
+            cacheCompletedAnalysis({
+                finalAnalysis,
+                digests: latestClusterDigests,
+                cacheKey,
+                task,
+                data,
+                agentConfigVersion,
+                cacheQuery,
+                tieredCacheEnabled
+            });
         }
     }
 
@@ -390,7 +394,6 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
 
     let workflowSnapshotId: string | undefined;
     if (tieredCacheEnabled && finalAnalysis) {
-        globalTieredCache.set(cacheQuery, attachInterimDigests(finalAnalysis, latestClusterDigests), cacheQuery);
         if (settings?.tieredCacheSettings?.enableStateSnapshots !== false) {
             const snapId = `snap-${Date.now()}-${crypto.randomUUID()}`;
             workflowSnapshotId = snapId;
