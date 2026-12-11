@@ -63,6 +63,26 @@ describe('per-row calibrated ensemble', () => {
     expect(digest.fallback.pooledProbability).toBeGreaterThan(0);
   });
 
+  it('extracts percentage confidence and event_id from live-shaped reports', () => {
+    const shaped = [
+      [{ picks: [{ row: 'R1', event_id: 'nba-401909601', confidence: 74 }] }],
+      [{ picks: [{ row: 'R1', event_id: 'nba-401909601', confidence: 73 }] }]
+    ] as any[][];
+    const digest = computePerRowCalibratedEnsemble(shaped, analysts.slice(0, 2));
+    const row = digest.rows['nba-401909601::R1']!;
+    expect(row.ensembleProb).toBeCloseTo(0.735, 3);
+    expect(row.seatVotes).toHaveLength(2);
+    expect(row.seatAgreement).toBe(1);
+  });
+
+  it('does not give a single seat full agreement credit', () => {
+    const digest = computePerRowCalibratedEnsemble(
+      [[{ picks: [{ row: 'R9', eventId: 'nba-1', trueWinProbability: 0.62 }] }]],
+      analysts.slice(0, 1)
+    );
+    expect(digest.rows['nba-1::R9']!.seatAgreement).toBe(0.5);
+  });
+
   it('copies per-row signals onto verdict_v1 picks', () => {
     vi.stubEnv('SWARM_VERDICT_V1', '1');
     const signal = computePerRowCalibratedEnsemble(reports, analysts).rows['nba-1::R1']!;

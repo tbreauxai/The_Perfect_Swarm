@@ -149,14 +149,30 @@ describe('S0b: Golden-run replay harness with stubbed SimulatedAdapter', () => {
         'src/__repro__/golden/wf-golden-parlay-001/fixture.json'
       );
       const { fixture, result } = await runGoldenReplay(fixturePath);
-      expect(result.finalAnalysis.verdict_v1).toEqual({
-        picks: result.finalAnalysis.picks.map((p: any) => ({
+      const verdict = result.finalAnalysis.verdict_v1;
+      expect(verdict.picks).toHaveLength(result.finalAnalysis.picks.length);
+      for (let i = 0; i < result.finalAnalysis.picks.length; i++) {
+        const p = result.finalAnalysis.picks[i];
+        const vp = verdict.picks[i];
+        expect(vp).toMatchObject({
           row: p.row ?? null,
           eventId: p.eventId ?? p.event_id ?? null,
           side: p.side ?? null,
           market: p.market ?? null,
           line: p.line ?? p.spread ?? p.total ?? null
-        })),
+        });
+        expect(vp.ensembleProb).toBeGreaterThan(0);
+        expect(vp.ensembleProb).toBeLessThan(1);
+        expect(vp.ci95[0]).toBeLessThan(vp.ci95[1]);
+        expect(vp.seatVotes.length).toBeGreaterThan(0);
+        expect(vp.proposingSeats.length).toBeGreaterThan(0);
+      }
+      expect({
+        vetoedLegs: verdict.vetoedLegs,
+        criticApproved: verdict.criticApproved,
+        wageringPass: verdict.wageringPass,
+        contractVersion: verdict.contractVersion
+      }).toEqual({
         vetoedLegs: [],
         criticApproved: fixture.expected.criticApproved,
         wageringPass: false,

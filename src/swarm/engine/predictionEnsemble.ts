@@ -315,6 +315,12 @@ function pickProbability(pk: any): number | undefined {
         const p = openProb(pk?.[key]);
         if (p !== undefined) return p;
     }
+    const confidence = openProb(pk?.confidence);
+    if (confidence !== undefined) return confidence;
+    const rawConfidence = Number(pk?.confidence);
+    if (Number.isFinite(rawConfidence) && rawConfidence > 1 && rawConfidence <= 100) {
+        return rawConfidence / 100;
+    }
     const scorecardProb = openProb(pk?.scorecard?.confidence);
     return scorecardProb;
 }
@@ -410,7 +416,7 @@ export function computePerRowCalibratedEnsemble(
             seatVotes,
             proposingSeats: [...new Set(group.votes.map((v) => v.seat))],
             alignedPillars: Math.max(...group.votes.map((v) => v.alignedPillars)) as 0 | 1 | 2 | 3 | 4,
-            seatAgreement: Number((sameSide / group.votes.length).toFixed(4)),
+            seatAgreement: Number((group.votes.length >= 2 ? sameSide / group.votes.length : 0.5).toFixed(4)),
             sampleSize: group.votes.length
         };
     }

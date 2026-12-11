@@ -134,7 +134,7 @@ import {
 } from "./partialResult.ts";
 import { pickMatchesVetoedTarget, runDeepAnalysisVerification } from "./verificationPipeline.ts";
 import { runLearningPipeline } from "./learningPipeline.ts";
-import { detectUncitedBlanketCriticVeto, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass } from "../tools/criticAudit.ts";
+import { detectUncitedBlanketCriticVeto, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass } from "../tools/criticAudit.ts";
 import { isScorecardMode } from "./scorecard.ts";
 import { buildBlackboard } from "./blackboard.ts";
 import {
@@ -1520,10 +1520,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         workflowLifecycleResult?.success === false &&
                         finalPicksArr.length > 0 &&
                         !survivingOverlapVeto;
-                    const ensembleSignals = computePerRowCalibratedEnsemble(
-                        clusterResult.allAnalystReports,
-                        analysts
-                    ).rows;
+                    const ensembleSignals = isSwarmVerdictV1Enabled()
+                        ? computePerRowCalibratedEnsemble(
+                            clusterResult.allAnalystReports,
+                            analysts
+                        ).rows
+                        : undefined;
                     reconcileFinalVerdictAndPicks(finalAnalysis, {
                         criticPass1Approved: stage2CriticApproved,
                         criticVerdictApproved: stage2CriticApproved,
