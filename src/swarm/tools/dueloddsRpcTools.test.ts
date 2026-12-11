@@ -419,6 +419,51 @@ describe('DuelOdds Database RPC Tools', () => {
       expect(estimateTokens(res.summary)).toBeLessThanOrEqual(250);
     });
 
+    it('calls v2 with opponent context and reports dispersion and splits', async () => {
+      const mockFetch = vi.fn(async (url: string, init: any) => {
+        expect(url).toContain('/rest/v1/rpc/get_player_prop_splits_v2');
+        const body = JSON.parse(init.body);
+        expect(body.p_opponent_abbr).toBe('BBB');
+        return new Response(
+          JSON.stringify({
+            sample_size: 4,
+            mean: 35,
+            median: 35,
+            iqr: 20,
+            variance: 166.67,
+            overdispersion: 4.762,
+            without_out_starters_mean: 40,
+            without_out_starters_games: 2,
+            opponent_abbr: 'BBB',
+            opponent_defense_allowed_mean: 15,
+            opponent_defense_sample: 6,
+            hit_rate_pct: 75,
+            home_hit_rate_pct: 75,
+            away_hit_rate_pct: 75,
+            recent_logs: [
+              { date: '2026-11-07', val: 50, min: 34, home: false },
+              { date: '2026-11-05', val: 40, min: 33, home: true },
+              { date: '2026-11-03', val: 30, min: 31, home: false },
+              { date: '2026-11-01', val: 20, min: 30, home: true }
+            ]
+          }),
+          { status: 200 }
+        );
+      });
+
+      const res = await (getPlayerPropSplitsTool as any).execute(
+        { player_id: 'p1', stat_category: 'points', line: 25, opponent_abbr: 'bbb' },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.data.overdispersion).toBe(4.762);
+      expect(res.summary).toContain('Shape: Var 166.67 | s²/μ 4.762 (overdispersed)');
+      expect(res.summary).toContain('Out-starters 40 (2)');
+      expect(res.summary).toContain('BBB def 15 (6)');
+      expect(estimateTokens(res.summary)).toBeLessThanOrEqual(250);
+    });
+
     it('returns empty-valid result when sample_size is 0', async () => {
       const mockFetch = vi.fn(async () =>
         new Response(

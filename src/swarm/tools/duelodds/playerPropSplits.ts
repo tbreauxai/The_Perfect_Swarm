@@ -31,6 +31,10 @@ export const getPlayerPropSplitsTool: SwarmTool = {
     line: {
       type: 'number',
       description: 'Target line (e.g. 265.5)'
+    },
+    opponent_abbr: {
+      type: 'string',
+      description: 'Optional opponent abbreviation for defensive allowance'
     }
   },
   execute: async (args: Record<string, any>, context?: { fetchFn?: typeof fetch; env?: Record<string, string | undefined> }) => {
@@ -70,13 +74,18 @@ export const getPlayerPropSplitsTool: SwarmTool = {
       };
     }
 
+    const opponentAbbr =
+      typeof args.opponent_abbr === 'string' && args.opponent_abbr.trim()
+        ? args.opponent_abbr.trim().toUpperCase()
+        : null;
     const rpcRes = await callSupabaseRpc(
-      'get_player_prop_splits_v1',
+      opponentAbbr ? 'get_player_prop_splits_v2' : 'get_player_prop_splits_v1',
       {
         p_player_id: playerId,
         p_stat_category: statCategory,
         ...(args.last_n !== undefined ? { p_last_n: Math.trunc(args.last_n) } : {}),
-        ...(args.line !== undefined ? { p_line: args.line } : {})
+        ...(args.line !== undefined ? { p_line: args.line } : {}),
+        ...(opponentAbbr ? { p_opponent_abbr: opponentAbbr } : {})
       },
       { fetchFn: context?.fetchFn, env: context?.env }
     );
@@ -110,6 +119,33 @@ export const getPlayerPropSplitsTool: SwarmTool = {
     const median = d.median ?? 'N/A';
     const iqr = d.iqr ?? 'N/A';
     const lineTarget = args.line ?? d.line ?? 'N/A';
+    const num = (value: unknown): number | null => {
+      if (value === null || value === undefined) return null;
+      const n = Number(value);
+      return Number.isFinite(n) ? n : null;
+    };
+    const variance = num(d.variance);
+    const overdispersion = num(d.overdispersion);
+    const withoutOutMean = num(d.without_out_starters_mean);
+    const withoutOutGames = num(d.without_out_starters_games) ?? 0;
+    const opponentDefense = num(d.opponent_defense_allowed_mean);
+    const opponentSample = num(d.opponent_defense_sample) ?? 0;
+    const opponentAbbrOut = typeof d.opponent_abbr === 'string' ? d.opponent_abbr : null;
+
+    const shape: string[] = [];
+    if (variance !== null) shape.push(`Var ${variance}`);
+    if (overdispersion !== null) {
+      shape.push(
+        `s²/μ ${overdispersion} (${overdispersion > 1.15 ? 'overdispersed' : 'Poisson-like'})`
+      );
+    }
+    if (withoutOutMean !== null) {
+      shape.push(`Out-starters ${withoutOutMean}${withoutOutGames ? ` (${withoutOutGames})` : ''}`);
+    }
+    if (opponentDefense !== null) {
+      shape.push(`${opponentAbbrOut ?? 'Opp'} def ${opponentDefense}${opponentSample ? ` (${opponentSample})` : ''}`);
+    }
+
     const recentLogs = Array.isArray(d.recent_logs)
       ? d.recent_logs
           .slice(0, 5)
@@ -121,6 +157,7 @@ export const getPlayerPropSplitsTool: SwarmTool = {
       `[PLAYER PROP SPLITS: ${playerId} | ${statCategory}]`,
       `Sample: ${sampleSize} | Mean: ${mean} | Median: ${median} | IQR: ${iqr}`,
       `Hit Rate: ${hitRate} (Home: ${homeHitRate} | Away: ${awayHitRate}) Over ${lineTarget}`,
+      ...(shape.length > 0 ? [`Shape: ${shape.join(' | ')}`] : []),
       `Recent: [${recentLogs}]`
     ].join('\n');
 
