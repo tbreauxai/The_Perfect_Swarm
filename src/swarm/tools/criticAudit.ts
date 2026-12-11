@@ -772,6 +772,57 @@ export function resolveFinalCriticApproved(
   return true;
 }
 
+export interface VerdictEnsembleSignal {
+  ensembleProb?: number;
+  ci95?: [number, number];
+  seatVotes?: Array<{ seat: string; prob: number; weight?: number }>;
+  proposingSeats?: string[];
+  alignedPillars?: number;
+}
+
+const ensembleSignalKey = (eventId: string | null, row: string | null): string =>
+  `${eventId || '*'}::${row || '*'}`;
+
+const openUnit = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 1;
+
+function applyEnsembleSignal(pick: VerdictV1Pick, signal?: VerdictEnsembleSignal): VerdictV1Pick {
+  if (!signal) return pick;
+  if (openUnit(signal.ensembleProb)) pick.ensembleProb = signal.ensembleProb;
+  const ci = signal.ci95;
+  if (
+    Array.isArray(ci) &&
+    ci.length === 2 &&
+    ci.every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0 && v < 1) &&
+    ci[0] <= ci[1]
+  ) {
+    pick.ci95 = [ci[0], ci[1]];
+  }
+  if (
+    Array.isArray(signal.seatVotes) &&
+    signal.seatVotes.length > 0 &&
+    signal.seatVotes.every((v) => v && typeof v.seat === 'string' && openUnit(v.prob))
+  ) {
+    pick.seatVotes = signal.seatVotes.map((v) => ({
+      seat: v.seat,
+      prob: v.prob,
+      ...(typeof v.weight === 'number' && Number.isFinite(v.weight) ? { weight: v.weight } : {})
+    }));
+  }
+  if (
+    typeof signal.alignedPillars === 'number' &&
+    Number.isInteger(signal.alignedPillars) &&
+    signal.alignedPillars >= 0 &&
+    signal.alignedPillars <= 4
+  ) {
+    pick.alignedPillars = signal.alignedPillars as 0 | 1 | 2 | 3 | 4;
+  }
+  if (Array.isArray(signal.proposingSeats) && signal.proposingSeats.every((s) => typeof s === 'string')) {
+    pick.proposingSeats = [...new Set(signal.proposingSeats)];
+  }
+  return pick;
+}
+
 export interface ReconcileFinalVerdictOptions {
   criticPass1Approved?: boolean;
   criticVerdictApproved?: boolean;
@@ -789,6 +840,8 @@ export interface ReconcileFinalVerdictOptions {
   rowMap?: Map<string, RowOptionEntry>;
   headers?: GameHeader[];
   slateText?: string;
+  /** Per-row ensemble estimates, keyed `eventId::rowId`; missing rows stay unchanged. */
+  ensembleSignals?: Record<string, VerdictEnsembleSignal>;
 }
 
 /**
@@ -891,7 +944,15 @@ function buildVerdictV1FromReconciled(
         : typeof rawLine === 'string' && rawLine.trim()
           ? rawLine.trim()
           : null;
-    return { row, eventId, side, market, line };
+    const pick: VerdictV1Pick = { row, eventId, side, market, line };
+    const signals = options?.ensembleSignals;
+    const signal = signals
+      ? signals[ensembleSignalKey(eventId, row)] ??
+        signals[ensembleSignalKey(eventId, null)] ??
+        signals[ensembleSignalKey(null, row)] ??
+        signals[ensembleSignalKey(null, null)]
+      : undefined;
+    return applyEnsembleSignal(pick, signal);
   });
 
   const rawVetoed = Array.isArray(options?.vetoedLegs)

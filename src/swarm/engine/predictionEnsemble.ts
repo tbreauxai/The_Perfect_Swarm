@@ -242,3 +242,178 @@ export function computeCalibratedEnsemble(
         seatWeights
     };
 }
+
+export interface PerRowSeatVote {
+    seat: string;
+    prob: number;
+    weight: number;
+}
+
+export interface PerRowEnsembleEstimate {
+    key: string;
+    eventId: string | null;
+    rowId: string | null;
+    ensembleProb: number;
+    ci95: [number, number];
+    seatVotes: PerRowSeatVote[];
+    proposingSeats: string[];
+    alignedPillars: 0 | 1 | 2 | 3 | 4;
+    seatAgreement: number;
+    sampleSize: number;
+}
+
+export interface PerRowEnsembleDigest {
+    rows: Record<string, PerRowEnsembleEstimate>;
+    fallback: CalibratedEnsembleDigest;
+    totalRows: number;
+}
+
+const openProb = (value: unknown): number | undefined => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 && n < 1 ? n : undefined;
+};
+
+const rowIdOf = (pk: any): string | null => {
+    const raw = pk?.row ?? pk?.rowId ?? null;
+    if (typeof raw === 'string' && /^R\d+$/i.test(raw.trim())) return raw.trim().toUpperCase();
+    return null;
+};
+
+export const ensembleSignalKey = (
+    eventId: string | null | undefined,
+    rowId: string | null | undefined
+): string => `${eventId?.trim() || '*'}::${rowId?.trim().toUpperCase() || '*'}`;
+
+function seatPicks(report: any): any[] {
+    if (!report || typeof report !== 'object') return [];
+    const out: any[] = [];
+    if (Array.isArray(report.picks)) out.push(...report.picks);
+    if (report.scorecard?.pick) out.push(report.scorecard.pick);
+    if (Array.isArray(report.scorecards)) {
+        for (const sc of report.scorecards) {
+            if (sc?.pick) out.push(sc.pick);
+            if (Array.isArray(sc?.picks)) out.push(...sc.picks);
+        }
+    }
+    if (rowIdOf(report)) out.push(report);
+    return out;
+}
+
+function pickProbability(pk: any): number | undefined {
+    for (const key of [
+        'trueWinProbability',
+        'trueProbability',
+        'trueProb',
+        'winProbability',
+        'win_prob_home',
+        'winProbHome',
+        'ensembleProb',
+        'probability',
+        'fairProbability',
+        'fairProb'
+    ]) {
+        const p = openProb(pk?.[key]);
+        if (p !== undefined) return p;
+    }
+    const scorecardProb = openProb(pk?.scorecard?.confidence);
+    return scorecardProb;
+}
+
+/**
+ * Pools each `(eventId, rowId)` across seats in log-odds space. A pick with only
+ * an event id falls back to `eventId::*`; a pick with no ids uses `game::*`.
+ * The single-scalar digest remains the fallback for reports without row picks.
+ */
+export function computePerRowCalibratedEnsemble(
+    allAnalystReports: any[][],
+    analysts: Agent[]
+): PerRowEnsembleDigest {
+    const fallback = computeCalibratedEnsemble(allAnalystReports, analysts);
+    const activeCount = Math.min(allAnalystReports.length, analysts.length);
+    const providerCounts = new Map<string, number>();
+    for (let i = 0; i < activeCount; i++) {
+        const provider = (analysts[i]?.provider || 'unknown').toLowerCase();
+        providerCounts.set(provider, (providerCounts.get(provider) || 0) + 1);
+    }
+
+    type Vote = {
+        seat: string;
+        prob: number;
+        weight: number;
+        alignedPillars: 0 | 1 | 2 | 3 | 4;
+    };
+    const grouped = new Map<string, { eventId: string | null; rowId: string | null; votes: Vote[] }>();
+
+    for (let i = 0; i < activeCount; i++) {
+        const analyst = analysts[i];
+        const seat = String(analyst?.role || `Analyst ${i + 1}`);
+        const provider = (analyst?.provider || 'unknown').toLowerCase();
+        const report = allAnalystReports[i] || [];
+        const citations = (report as any[]).reduce((sum, r) => sum + countVerifiedCitations(r), 0);
+        const baseSkill = Math.max(0.35, Math.min(0.98, globalSpecialistProfiler.getCapabilityScore(seat) || 0.75));
+        const citationBoost = Math.min(0.20, citations * 0.03);
+        const diversity = 1 / Math.sqrt(providerCounts.get(provider) || 1);
+        const weight = (baseSkill + citationBoost) * diversity;
+
+        const seen = new Set<string>();
+        for (const r of report as any[]) {
+            for (const pk of seatPicks(r)) {
+                const prob = pickProbability(pk);
+                if (prob === undefined) continue;
+                const parentEvent = r?.eventId ?? r?.event_id ?? null;
+                const parentRow = r?.row ?? r?.rowId ?? null;
+                const eventIdRaw = pk?.eventId ?? pk?.event_id ?? parentEvent;
+                const eventId = typeof eventIdRaw === 'string' && eventIdRaw.trim() ? eventIdRaw.trim() : null;
+                const rowId = rowIdOf(pk) ?? rowIdOf({ row: parentRow });
+                const key = ensembleSignalKey(eventId, rowId);
+                if (seen.has(key)) continue;
+                seen.add(key);
+                const pillarsRaw = Number(pk?.alignedPillars);
+                const alignedPillars = (
+                    Number.isFinite(pillarsRaw) ? Math.max(0, Math.min(4, Math.floor(pillarsRaw))) : 0
+                ) as 0 | 1 | 2 | 3 | 4;
+                const group = grouped.get(key) || { eventId, rowId, votes: [] };
+                group.votes.push({ seat, prob, weight, alignedPillars });
+                grouped.set(key, group);
+            }
+        }
+    }
+
+    const rows: Record<string, PerRowEnsembleEstimate> = {};
+    for (const [key, group] of grouped) {
+        const totalWeight = group.votes.reduce((sum, v) => sum + v.weight, 0) || 1;
+        const weightedZ = group.votes.reduce((sum, v) => sum + v.weight * logit(v.prob), 0) / totalWeight;
+        const ensembleProb = Number(invLogit(weightedZ).toFixed(4));
+        const variance = group.votes.reduce(
+            (sum, v) => sum + v.weight * (logit(v.prob) - weightedZ) ** 2,
+            0
+        ) / totalWeight;
+        const stdErr = Math.max(0.03, Math.sqrt(variance / Math.max(1, group.votes.length - 1)));
+        const ci95: [number, number] = [
+            Number(Math.max(0.01, invLogit(weightedZ - 1.96 * stdErr)).toFixed(4)),
+            Number(Math.min(0.99, invLogit(weightedZ + 1.96 * stdErr)).toFixed(4))
+        ];
+        const sameSide = group.votes.filter((v) =>
+            ensembleProb >= 0.5 ? v.prob >= 0.5 : v.prob < 0.5
+        ).length;
+        const seatVotes: PerRowSeatVote[] = group.votes.map((v) => ({
+            seat: v.seat,
+            prob: Number(v.prob.toFixed(4)),
+            weight: Number((v.weight / totalWeight).toFixed(4))
+        }));
+        rows[key] = {
+            key,
+            eventId: group.eventId,
+            rowId: group.rowId,
+            ensembleProb,
+            ci95,
+            seatVotes,
+            proposingSeats: [...new Set(group.votes.map((v) => v.seat))],
+            alignedPillars: Math.max(...group.votes.map((v) => v.alignedPillars)) as 0 | 1 | 2 | 3 | 4,
+            seatAgreement: Number((sameSide / group.votes.length).toFixed(4)),
+            sampleSize: group.votes.length
+        };
+    }
+
+    return { rows, fallback, totalRows: Object.keys(rows).length };
+}

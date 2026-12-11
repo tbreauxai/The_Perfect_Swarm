@@ -110,8 +110,15 @@ import {
     formatDistilledGuardrailsBlock,
     type DistilledDomainGuardrail
 } from "../feedback/offlineReflection.ts";
-import { computeCalibratedEnsemble, countVerifiedCitations, type CalibratedEnsembleDigest } from "./predictionEnsemble.ts";
-export { computeCalibratedEnsemble, countVerifiedCitations, type CalibratedEnsembleDigest };
+import { computeCalibratedEnsemble, computePerRowCalibratedEnsemble, countVerifiedCitations, type CalibratedEnsembleDigest } from "./predictionEnsemble.ts";
+export {
+  computeCalibratedEnsemble,
+  computePerRowCalibratedEnsemble,
+  countVerifiedCitations,
+  type CalibratedEnsembleDigest,
+  type PerRowEnsembleDigest,
+  type PerRowEnsembleEstimate
+} from "./predictionEnsemble.ts";
 import { bindCortexAndTools } from "./cortexBinding.ts";
 import { resolveExperimentVariant, resolveSwarmAgents } from "./agentResolution.ts";
 import { resolveMemoryGrounding } from "./memoryGrounding.ts";
@@ -1513,6 +1520,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         workflowLifecycleResult?.success === false &&
                         finalPicksArr.length > 0 &&
                         !survivingOverlapVeto;
+                    const ensembleSignals = computePerRowCalibratedEnsemble(
+                        clusterResult.allAnalystReports,
+                        analysts
+                    ).rows;
                     reconcileFinalVerdictAndPicks(finalAnalysis, {
                         criticPass1Approved: stage2CriticApproved,
                         criticVerdictApproved: stage2CriticApproved,
@@ -1531,7 +1542,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         vetoedLegs: vetoLegsForReconcile,
                         seatScorecards: stageSeatScorecards,
                         rowMap: rowMapForReconcile,
-                        headers: headersForReconcile
+                        headers: headersForReconcile,
+                        ensembleSignals
                     });
                 } else if (!isMorningPayload && !isBettingReconcileWorkflow && profilingResult.universalFrame && !profilingResult.universalFrame.isCompactSlate && profilingResult.universalFrame.rowCount > 0) {
                     const toolOutputsForAudit = (context.events || [])
