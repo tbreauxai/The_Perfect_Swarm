@@ -163,12 +163,28 @@ export interface SeedManifest {
   [key: string]: unknown;
 }
 
+export interface VerdictV1SeatVote {
+  seat: string;
+  prob: number;
+  weight?: number;
+}
+
 export interface VerdictV1Pick {
   row: string | null;
   eventId: string | null;
   side: string | null;
   market: string | null;
   line: number | string | null;
+  /** Optional additive signals. Older clients ignore them; absent means "no signal". */
+  ensembleProb?: number;
+  /** [low, high], same tuple shape as mathGrounding's ci95. */
+  ci95?: [number, number];
+  /** Per-seat probabilities; `proposingSeats` can be derived from this list. */
+  seatVotes?: VerdictV1SeatVote[];
+  /** 0..4 aligned dossier pillars. */
+  alignedPillars?: 0 | 1 | 2 | 3 | 4;
+  /** Seat names only; use `seatVotes` when probabilities are available. */
+  proposingSeats?: string[];
 }
 
 export interface VerdictV1VetoedLeg {
@@ -178,6 +194,7 @@ export interface VerdictV1VetoedLeg {
 }
 
 export interface VerdictV1 {
+  // v1 stays backward compatible: every new pick field is optional.
   picks: VerdictV1Pick[];
   vetoedLegs: VerdictV1VetoedLeg[];
   criticApproved: boolean;

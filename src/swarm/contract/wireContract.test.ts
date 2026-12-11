@@ -11,7 +11,9 @@ import {
   MAX_UNIQUE_ENTITIES,
   MAX_ENVELOPE_METADATA_BYTES,
   ALLOWED_SNAPSHOT_REF_KEYS,
-  SCORECARD_ROW_ID
+  SCORECARD_ROW_ID,
+  type VerdictV1,
+  type VerdictV1Pick
 } from './wireContract.ts';
 import {
   MAX_ENVELOPE_METADATA_BYTES as SCOPE_MAX_BYTES,
@@ -54,6 +56,34 @@ describe('S1: wireContract v1 & drift pin', () => {
       safe: 2800,
       slimSwarmRequestOmits: ['asOf', 'purpose', 'snapshotRefs']
     });
+  });
+
+  it('keeps the optional per-pick signals additive and JSON-safe', () => {
+    const pick: VerdictV1Pick = {
+      row: 'R1',
+      eventId: 'evt-1',
+      side: 'home',
+      market: 'h2h',
+      line: null,
+      ensembleProb: 0.61,
+      ci95: [0.55, 0.67],
+      seatVotes: [{ seat: 'quant', prob: 0.62, weight: 1 }],
+      alignedPillars: 3,
+      proposingSeats: ['quant', 'market']
+    };
+    const verdict: VerdictV1 = {
+      picks: [pick],
+      vetoedLegs: [],
+      criticApproved: true,
+      wageringPass: true,
+      contractVersion: CONTRACT_VERSION
+    };
+    const roundTrip = JSON.parse(JSON.stringify(verdict)) as VerdictV1;
+    expect(roundTrip.picks[0]).toEqual(pick);
+
+    // The old shape still compiles: all new fields are optional.
+    const legacy: VerdictV1Pick = { row: null, eventId: null, side: null, market: null, line: null };
+    expect(legacy).toEqual({ row: null, eventId: null, side: null, market: null, line: null });
   });
 
   it('validates fixtures/wire_contract_20_game_sample.json against slim-v1 and historyScope', () => {
