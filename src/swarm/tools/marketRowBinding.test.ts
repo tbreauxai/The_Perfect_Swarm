@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   hydratePickFromBoundRow,
   hydratePicksFromBoundRows,
+  checkRowSideBinding,
   type HydratePickFromBoundRowResult,
   type RowOptionEntry,
   extractRowOptions
@@ -12,6 +13,57 @@ function buildRowMap(slateText: string): Map<string, RowOptionEntry> {
   const headers = parseGameHeaders(slateText);
   return extractRowOptions([slateText], headers);
 }
+
+describe('checkRowSideBinding - team record text is not a spread line', () => {
+  const mlRow: RowOptionEntry = {
+    rowId: 'R10',
+    text: 'ML Tennessee Volunteers(-138)',
+    sport: 'basketball_ncaab',
+    away: 'Tennessee Volunteers',
+    home: 'Purdue Boilermakers',
+  };
+
+  it('accepts a moneyline row cited with record/margin prose (live wf-1797018337928)', () => {
+    const res = checkRowSideBinding(
+      'R10',
+      'TENN 8-2 (+11.1 margin) vs PUR 1-4 L5, fair -138 ML',
+      mlRow,
+    );
+    expect(res.valid).toBe(true);
+  });
+
+  it('accepts record prose and a truncated margin note on an ML row', () => {
+    const sasRow: RowOptionEntry = {
+      rowId: 'R20',
+      text: 'ML San Antonio Spurs(-126)',
+      sport: 'basketball_nba',
+      away: 'San Antonio Spurs',
+      home: 'Boston Celtics',
+    };
+    expect(checkRowSideBinding('R20', 'SAS 8-2 (+9.9 margin) vs BOS 5-5, fair -126 ML', sasRow).valid).toBe(true);
+    expect(checkRowSideBinding('R20', 'SAS 8-2 (+9', sasRow).valid).toBe(true);
+  });
+
+  it('accepts a shorter team label that resolves to the same team name', () => {
+    const res = checkRowSideBinding(
+      'R11',
+      'Tennessee St ML -650 strong favorite',
+      {
+        rowId: 'R11',
+        text: 'ML Tennessee St Tigers(-650)',
+        sport: 'basketball_ncaab',
+        away: 'Western Illinois Leathernecks',
+        home: 'Tennessee St Tigers'
+      }
+    );
+    expect(res.valid).toBe(true);
+  });
+
+  it('still rejects a real spread pick on a moneyline row', () => {
+    const res = checkRowSideBinding('R10', 'Tennessee Volunteers +11.5', mlRow);
+    expect(res.valid).toBe(false);
+  });
+});
 
 describe('hydratePickFromBoundRow', () => {
   const slate = `event_id=nhl-401892843 | sport=nhl | Anaheim @ Colorado | commence=2026-10-10T19:00:00Z | options: R48 Colorado Avalanche -1.5 (-110), R49 Anaheim Ducks +1.5 (+105), R50 Over 6.5 (-110), R51 Under 6.5 (-110), R52 Colorado Avalanche ML (-166), R53 Anaheim Ducks ML (+140)`;

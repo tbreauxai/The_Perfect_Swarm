@@ -463,6 +463,8 @@ function stripNonSpreadParentheses(text: string): string {
     if (/^R\d+$/i.test(trimmed)) return ' '.repeat(full.length);
     if (/^\d{1,2}-\d{1,2}(?:-\d{1,2})?$/.test(trimmed)) return ' '.repeat(full.length);
     if (/\b(?:ml|moneyline|money\s*line|h2h|o\/u|over|under|total)\b/i.test(trimmed)) return ' '.repeat(full.length);
+    // Form/record notes (e.g. "(+11.1 margin)", "(8-2 L5)") are not betting lines.
+    if (/\b(?:margin|record|form|trend)\b/i.test(trimmed) || /\b[LW]\d+\b/.test(trimmed)) return ' '.repeat(full.length);
     if (/^[+-]\d{3,}(?:\.\d+)?$/.test(trimmed)) return ' '.repeat(full.length);
     return full;
   });
@@ -539,6 +541,10 @@ export function isolatePickSideLabel(rawSideText: string, rowId?: string): strin
       cutIdx = idx;
     }
   };
+
+  // 0. Team record / margin note ("SAS 8-2 (+9.9 margin)") is form text, not a line.
+  const recordMatch = /\s+\d+-\d+(?=\s|$|\()/.exec(cleaned);
+  if (recordMatch) considerCut(recordMatch.index);
 
   // 1. Em-dash / en-dash delimiter
   const dashMatch = /(?:\s+[—–]\s*|[—–](?!\s*\d))/.exec(cleaned);
@@ -637,6 +643,7 @@ export function checkRowSideBinding(
   if (rowTeam && pickTeam) {
     const sameTeam =
       rowTeam.canonical === pickTeam.canonical ||
+      rowTeam.name.toLowerCase() === pickTeam.name.toLowerCase() ||
       (rowTeam.canonical.startsWith('city:') && pickTeam.name.toLowerCase().includes(rowTeam.name.toLowerCase())) ||
       (pickTeam.canonical.startsWith('city:') && rowTeam.name.toLowerCase().includes(pickTeam.name.toLowerCase()));
     if (!sameTeam) {

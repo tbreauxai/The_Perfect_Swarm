@@ -140,6 +140,7 @@ import { buildBlackboard } from "./blackboard.ts";
 import {
   executeScorecardSynthesis,
   emptySynthesisResult,
+  collectScorecardProposedPicks,
 } from "./scorecardManager.ts";
 import { parseGameHeaders, filterPicksByCoverage } from "../context/gameHeaders.ts";
 import { buildVerifierEvidence } from "./verifierEvidence.ts";
@@ -1526,6 +1527,20 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             analysts
                         ).rows
                         : undefined;
+                    const proposedPicksForReconcile = (() => {
+                        const merged = [
+                            ...stageSpecialistPicks,
+                            ...(blackboard ? collectScorecardProposedPicks((blackboard as any).scorecards, rowMapForReconcile) : []),
+                        ];
+                        const seenRows = new Set<string>();
+                        return merged.filter((pk: any) => {
+                            const row = String(pk?.row ?? pk?.rowId ?? pk?.id ?? '').toUpperCase();
+                            if (!row) return true;
+                            if (seenRows.has(row)) return false;
+                            seenRows.add(row);
+                            return true;
+                        });
+                    })();
                     reconcileFinalVerdictAndPicks(finalAnalysis, {
                         criticPass1Approved: stage2CriticApproved,
                         criticVerdictApproved: stage2CriticApproved,
@@ -1545,6 +1560,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         seatScorecards: stageSeatScorecards,
                         rowMap: rowMapForReconcile,
                         headers: headersForReconcile,
+                        proposedPicks: proposedPicksForReconcile.length > 0 ? proposedPicksForReconcile : undefined,
                         ensembleSignals
                     });
                 } else if (!isMorningPayload && !isBettingReconcileWorkflow && profilingResult.universalFrame && !profilingResult.universalFrame.isCompactSlate && profilingResult.universalFrame.rowCount > 0) {

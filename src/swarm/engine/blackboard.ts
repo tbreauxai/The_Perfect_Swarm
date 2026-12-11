@@ -139,7 +139,7 @@ export function buildBlackboard(p: {
         }
     });
     const { citedRows, header, unknownRows } = buildCitedRows(p.data, collectCitedRowIds(scorecards));
-    const board = boardTable(p.data);
+    const board = boardTable(p.data) || compactSlateBoard(p.data);
     return {
         brief: p.brief,
         scorecards,
@@ -165,6 +165,16 @@ export function renderScorecardLines(scorecards: BlackboardScorecard[]): string 
 export function renderCitedRows(bb: Pick<Blackboard, 'citedRows' | 'header'>): string {
     if (bb.citedRows.length === 0) return '(no rows cited)';
     return [bb.header, ...bb.citedRows.map(r => r.line)].filter(Boolean).join('\n');
+}
+
+/** Compact slate lines (`event_id=... | rows=R1:...`) when the data is not an R# table. */
+export function compactSlateBoard(data: string, maxEvents = 24): string {
+    return (data || '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^event_id\s*=/i.test(line))
+        .slice(0, maxEvents)
+        .join('\n');
 }
 
 /** Capped board table from the request data. The manager gets this on every scorecard run. */

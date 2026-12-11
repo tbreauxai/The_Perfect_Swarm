@@ -132,6 +132,11 @@ function collectApprovedFallbackPicks(
     const roleLabel = String(rep.seat || rep.role || "").toLowerCase();
     if (roleLabel.includes("critic") || roleLabel.includes("risk")) return;
     if (Array.isArray(rep.picks)) candidates.push(...rep.picks);
+    // Scorecard seats put their ticket in the scorecard, not in report.picks.
+    if (Array.isArray(rep.scorecard?.picks)) candidates.push(...rep.scorecard.picks);
+    for (const row of rep.scorecard?.parlay?.rows || []) {
+      candidates.push(typeof row === 'string' ? { row } : row);
+    }
   };
   pushFromReport(best.report);
   if (candidates.length === 0 && Array.isArray(criticContext.allAnalystReports)) {
@@ -205,6 +210,50 @@ export function buildPartialFinalAnalysis(
           picks: approvedPicks,
           criticApproved: true,
           wageringPass: false,
+          verified: false,
+          partial: true,
+          degraded: degradedList,
+          scorecards,
+          sourceAnalyst: {
+            seatId: best.seatId,
+            role: best.role,
+            provider: best.provider,
+          },
+          analystReport: rep,
+        };
+      }
+    }
+
+    // A veto may only remove a leg it names. Only when a veto actually happened
+    // (and the critic ran) do we keep the unvetoed proposed leg instead of a pass.
+    // A merit pass with no veto, or a dead critic, still fails closed.
+    const hasVetoEvidence = Boolean(
+      (Array.isArray(criticContext.vetoedLegs) && criticContext.vetoedLegs.length > 0) ||
+        (Array.isArray(criticContext.vetoTexts) && criticContext.vetoTexts.some((t: any) => typeof t === 'string' && t.trim())),
+    );
+    if (hasVetoEvidence && criticContext.criticRan === true) {
+      const unvetoedPicks = collectApprovedFallbackPicks(best, criticContext);
+      if (unvetoedPicks.length > 0) {
+        const kept = unvetoedPicks[0];
+        const keptLabel = formatConcisePickLabel(kept) || String(kept.row || 'the proposed leg');
+        const summary = `Manager synthesis unavailable (partial fallback); kept the unvetoed proposed leg ${keptLabel} as a single wager.`;
+        const survivor: any = guardManagerResponse(
+          {
+            ui_title: "Single Wager (Partial Fallback)",
+            summary,
+            components: [],
+          },
+          "Single Wager",
+        );
+        return {
+          ...survivor,
+          summary,
+          analysis: summary,
+          picks: [kept],
+          criticApproved: false,
+          wageringPass: false,
+          pass: false,
+          downgradedToSingle: true,
           verified: false,
           partial: true,
           degraded: degradedList,

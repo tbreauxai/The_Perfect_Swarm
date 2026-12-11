@@ -1422,6 +1422,7 @@ export async function executeManagerSynthesis(
             vetoedLegs: syncVetoedLegs,
             seatScorecards: groundingContext?.seatScorecards,
             initialPicks: initialPicksSnapshot,
+            proposedPicks: Array.isArray(groundingContext?.specialistPicks) && groundingContext.specialistPicks.length > 0 ? groundingContext.specialistPicks : undefined,
             headers: parseGameHeaders(syncBoardSource),
             slateText: syncBoardSource
         });
@@ -1446,6 +1447,7 @@ export async function executeManagerSynthesis(
             vetoedLegs: syncVetoedLegs,
             seatScorecards: groundingContext?.seatScorecards,
             initialPicks: initialPicksSnapshot,
+            proposedPicks: Array.isArray(groundingContext?.specialistPicks) && groundingContext.specialistPicks.length > 0 ? groundingContext.specialistPicks : undefined,
             headers: parseGameHeaders(syncBoardSource),
             slateText: syncBoardSource
         });

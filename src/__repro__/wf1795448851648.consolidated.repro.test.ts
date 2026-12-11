@@ -557,11 +557,13 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
         vetoTexts: ['Unverified spread line'],
         seatScorecards: [{ seat: 'Risk Critic', verdict: 'veto', criticApproved: false, wageringPass: true }],
       });
-      expect(criticVetoRes.picks).toEqual([]);
+      // A veto that names no proposed leg must not remove the proposed leg.
+      expect(criticVetoRes.picks).toHaveLength(1);
       expect(criticVetoRes.criticApproved).toBe(false);
-      expect(criticVetoRes.wageringPass).toBe(true);
+      expect(criticVetoRes.wageringPass).toBe(false);
       expect(criticVetoRes.verified).toBe(false);
       expect(criticVetoRes.partial).toBe(true);
+      expect(criticVetoRes.downgradedToSingle).toBe(true);
     });
   });
 

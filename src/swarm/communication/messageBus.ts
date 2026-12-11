@@ -399,7 +399,11 @@ export class HierarchicalMessageBus {
                 rep.wageringPass === false ||
                 /error|fail|timeout|abort/.test(status);
             if (failed) continue;
-            const hasPicks = Array.isArray(rep.picks) && rep.picks.length > 0;
+            const scorecard = (rep as any).scorecard;
+            const hasPicks =
+                (Array.isArray(rep.picks) && rep.picks.length > 0) ||
+                (Array.isArray(scorecard?.picks) && scorecard.picks.length > 0) ||
+                (Array.isArray(scorecard?.parlay?.rows) && scorecard.parlay.rows.length > 0);
             if (hasPicks) {
                 proposalsByRole.add(role);
                 continue;

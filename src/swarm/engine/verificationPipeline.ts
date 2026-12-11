@@ -1387,6 +1387,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             vetoedLegs: vetoLegsForSync,
             seatScorecards: p.seatScorecards,
             initialPicks: initialPicksSnapshot,
+            proposedPicks: Array.isArray(p.specialistPicks) && p.specialistPicks.length > 0 ? p.specialistPicks : undefined,
             rowMap: reconcileRowMap
         });
         if (finalAnalysis.picks.length === 0 && finalAnalysis.wageringPass === true) {

@@ -17,6 +17,8 @@ import {
   type SynthesisPipelineResult,
 } from "./synthesisPipeline.ts";
 import { parseGameHeaders, filterPicksByCoverage } from "../context/gameHeaders.ts";
+import { extractVetoedLegTargets, mergeVetoedLegTargets } from "../tools/claimGrounding.ts";
+import { extractRowOptions } from "../tools/marketRowBinding.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
 
 /**
@@ -62,6 +64,39 @@ export function emptySynthesisResult(): SynthesisPipelineResult {
     workflowPromptTokensSaved: 0,
     workflowDeduplicatedCount: 0,
   };
+}
+
+/**
+ * Legs proposed by seats in scorecard mode. A seat can cite picks directly or put its
+ * ticket rows in `parlay.rows`; both are proposals a veto may remove.
+ */
+export function collectScorecardProposedPicks(scorecards: any[], rowMap?: Map<string, any>): any[] {
+  const out: any[] = [];
+  const seen = new Set<string>();
+  const push = (raw: unknown) => {
+    const isObj = Boolean(raw) && typeof raw === 'object';
+    const row = isObj ? (raw as any).row ?? (raw as any).rowId ?? (raw as any).id : raw;
+    const id = typeof row === 'string' ? row.trim().toUpperCase() : '';
+    if (/^R\d+$/.test(id)) {
+      if (seen.has(id)) return;
+      seen.add(id);
+      const entry = rowMap?.get(id);
+      const base: any = isObj ? { ...(raw as any), row: id } : { row: id };
+      if (entry) {
+        if (!base.side) base.side = entry.text;
+        if (!base.eventId && entry.eventId) base.eventId = entry.eventId;
+      }
+      out.push(base);
+      return;
+    }
+    if (isObj) out.push(raw);
+  };
+  for (const sc of Array.isArray(scorecards) ? scorecards : []) {
+    if (!sc || typeof sc !== 'object' || sc.unstructured) continue;
+    for (const pk of Array.isArray(sc.picks) ? sc.picks : []) push(pk);
+    for (const row of Array.isArray(sc.parlay?.rows) ? sc.parlay.rows : []) push(row);
+  }
+  return out;
 }
 
 /**
@@ -118,12 +153,30 @@ export async function executeScorecardSynthesis(p: {
     prompt: `Manager prompt: ${managerPrompt.length} chars, ${blackboard.scorecards.length} scorecard(s), ${blackboard.citedRows.length} cited row(s), critic: ${blackboard.critic ? "yes" : "no"}`,
     durationMs: 0,
   });
-  const specialistPicks = blackboard.scorecards.flatMap((sc: any) =>
-    sc && !sc.unstructured && Array.isArray(sc.picks) ? sc.picks : []
-  );
+  const criticHeaders = parseGameHeaders(blackboard.board || blackboard.brief);
+  const criticRowMap = extractRowOptions([blackboard.board || blackboard.brief], criticHeaders);
+  const specialistPicks = collectScorecardProposedPicks(blackboard.scorecards, criticRowMap);
   const criticVerdictApproved = blackboard.critic && !(blackboard.critic as any).unstructured
     ? Boolean((blackboard.critic as any).approve_all || ((blackboard.critic as any).verdict !== 'veto'))
     : undefined;
+  // An unstructured critic veto must still name rows, so its targets can be matched
+  // against the proposal. Without this, a pass has no veto data to audit.
+  const criticVetoTexts = (() => {
+    const c: any = blackboard.critic;
+    if (!c) return [] as string[];
+    if (c.unstructured) return [String(c.text || '')].filter(Boolean);
+    if (c.verdict === 'veto' || c.approve_all === false) {
+      return [String(c.summary || c.verdict || c.notes || '')].filter(Boolean);
+    }
+    return [] as string[];
+  })();
+  const criticStructuredVetoedLegs = Array.isArray((blackboard.critic as any)?.vetoedLegs)
+    ? (blackboard.critic as any).vetoedLegs
+    : [];
+  const criticVetoedLegs = mergeVetoedLegTargets(
+    criticStructuredVetoedLegs,
+    criticVetoTexts.length > 0 ? extractVetoedLegTargets(criticVetoTexts, criticHeaders, criticRowMap) : []
+  );
   const result = await executeManagerSynthesis(
     managerAgent,
     managerPrompt,
@@ -136,6 +189,8 @@ export async function executeScorecardSynthesis(p: {
       ...(blackboard.board ? { rawBoard: blackboard.board } : {}),
       ...(specialistPicks.length > 0 ? { specialistPicks } : {}),
       ...(typeof criticVerdictApproved === 'boolean' ? { criticVerdictApproved } : {}),
+      ...(criticVetoTexts.length > 0 ? { criticVetoes: criticVetoTexts } : {}),
+      ...(criticVetoedLegs.length > 0 ? { vetoedLegs: criticVetoedLegs } : {}),
     },
   );
 

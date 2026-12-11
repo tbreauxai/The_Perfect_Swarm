@@ -161,6 +161,19 @@ export function isGeminiProjectWideFailure(err: unknown): boolean {
     if (isFreeTierZeroLimitError(msg)) {
       return false;
     }
+    // A per-model daily quota (quotaId ...PerProjectPerModel...) only cools that model.
+    if (/per[\s_-]*model/i.test(msg)) {
+      return false;
+    }
+    // Explicit project-wide / daily evidence wins, even when a zero limit is quoted.
+    if (isExplicitDailyRpdError(msg) || /project.*(?:quota|limit|exhaust)/i.test(msg)) {
+      return true;
+    }
+    // A zero limit for one model is model-scoped. It must not lock every Gemini
+    // model for the rest of the day; other models on the same key still work.
+    if (/\blimit\s*:\s*0\b/i.test(msg) || /quota_limit_value["']?\s*[:=]\s*["']?0\b/i.test(msg)) {
+      return false;
+    }
     if (
       isExplicitDailyRpdError(msg) ||
       /\blimit\s*:\s*0\b/i.test(msg) ||
@@ -178,7 +191,7 @@ export function isGeminiProjectWideFailure(err: unknown): boolean {
 
 export function isFreeTierZeroLimitError(message: string): boolean {
   const msg = message || "";
-  return /free_tier/i.test(msg) && /\blimit\s*:\s*0\b/i.test(msg);
+  return /free[-_ ]tier/i.test(msg) && /\blimit\s*:\s*0\b/i.test(msg);
 }
 
 export interface BillingOrAuthErrorInfo {

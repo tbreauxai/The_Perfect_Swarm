@@ -6,7 +6,7 @@ import {
   type RowOptionEntry
 } from './marketRowBinding.ts';
 import { ESPN_TEAMS, matchTeamByLabel } from './injuryAttribution.ts';
-import { normalizePassIfAllLegsVetoed, type VetoedLegTarget } from './claimGrounding.ts';
+import { normalizePassIfAllLegsVetoed, pickMatchesVetoedTarget, type VetoedLegTarget } from './claimGrounding.ts';
 import {
   CONTRACT_VERSION,
   type VerdictV1,
@@ -842,6 +842,8 @@ export interface ReconcileFinalVerdictOptions {
   slateText?: string;
   /** Per-row ensemble estimates, keyed `eventId::rowId`; missing rows stay unchanged. */
   ensembleSignals?: Record<string, VerdictEnsembleSignal>;
+  /** Legs proposed by analyst seats. When set, a veto may only remove a proposed leg. */
+  proposedPicks?: any[];
 }
 
 /**
@@ -1016,6 +1018,102 @@ export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
   return consistent;
 }
 
+function proposedPickRank(pk: any): number {
+  for (const val of [pk?.evPercentage, pk?.edgePct, pk?.evPct]) {
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+  }
+  const edgeText = String(pk?.edge ?? '').match(/-?\d+(?:\.\d+)?/);
+  if (edgeText) return parseFloat(edgeText[0]);
+  if (typeof pk?.confidence === 'number' && Number.isFinite(pk.confidence)) {
+    return pk.confidence <= 1 ? pk.confidence : pk.confidence / 100;
+  }
+  return 0;
+}
+
+function proposedRowId(pk: any): string {
+  const raw = pk?.row ?? pk?.rowId ?? pk?.id;
+  return typeof raw === 'string' && /^R\d+$/i.test(raw.trim()) ? raw.trim().toUpperCase() : '';
+}
+
+function normalizeMatchText(text: string): string {
+  return ` ${String(text || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim()} `;
+}
+
+/** The row's own side label, e.g. `ML Tennessee St Tigers(-650)` -> `tennessee st tigers`. */
+function proposalSidePhrase(entry: RowOptionEntry): string {
+  return entry.text
+    .replace(/^\s*(?:ML|SPR|SPREAD|TOT|TOTAL|PROP)\s+/i, '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[+-]\d+(?:\.\d+)?/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * A veto text names a proposed leg only when the full team phrase appears in it.
+ * "Tennessee Volunteers" must not veto a Tennessee St leg, and short names like
+ * "Army" or "Duke" must still match their own row.
+ */
+function vetoTextNamesProposalRow(
+  text: string,
+  entry: RowOptionEntry | undefined,
+  options?: { allTeamLabels?: string[]; priceCounts?: Map<number, number> }
+): boolean {
+  const allTeamLabels = options?.allTeamLabels || [];
+  if (!text || !entry?.text) return false;
+  const haystack = normalizeMatchText(text);
+  const side = proposalSidePhrase(entry);
+  const sideWords = side.toLowerCase().split(/\s+/).filter(Boolean);
+  const phrases = new Set<string>();
+  if (side) phrases.add(side);
+  const contextTeams = [entry.away, entry.home].filter((t): t is string => Boolean(t));
+  const team = resolveTeamFromText(entry.text, entry.sport || '', contextTeams);
+  if (team?.name) phrases.add(team.name);
+  // Two-word school head ("tennessee st") matches; a single school word does not.
+  if (sideWords.length >= 3) {
+    const head = sideWords.slice(0, -1).join(' ');
+    if (head.length >= 4) phrases.add(head);
+  }
+  for (const phrase of phrases) {
+    const needle = normalizeMatchText(phrase);
+    if (needle.trim().length >= 3 && haystack.includes(needle)) return true;
+  }
+  // Short team names ("Army", "Duke") match only when no other proposed team shares the word.
+  const first = sideWords[0];
+  if (first && first.length >= 3 && haystack.includes(normalizeMatchText(first))) {
+    const conflicts = allTeamLabels.some((other) => {
+      if (other.toLowerCase() === side.toLowerCase()) return false;
+      const otherFirst = other.toLowerCase().split(/\s+/)[0] || '';
+      return otherFirst === first || otherFirst.startsWith(`${first} `);
+    });
+    if (!conflicts) return true;
+  }
+  // Price only when the row price is unique among the proposals and the text names no other team.
+  const odds = entry.text.match(/\(([+-]\d{2,4})\)/);
+  if (!odds?.[1]) return false;
+  const price = Math.abs(parseInt(odds[1], 10));
+  if (!Number.isFinite(price) || options?.priceCounts?.get(price) !== 1) return false;
+  const namesOtherTeam = allTeamLabels.some(
+    (label) => normalizeMatchText(label) !== normalizeMatchText(side) && haystack.includes(normalizeMatchText(label))
+  );
+  if (namesOtherTeam) return false;
+  return new RegExp(`(^|[^0-9])${price}([^0-9]|$)`).test(text);
+}
+
+function pickBestProposedSurvivor(picks: any[]): any | undefined {
+  let best: any;
+  let bestRank = -Infinity;
+  for (const pk of picks) {
+    if (!pk || typeof pk !== 'object') continue;
+    const rank = proposedPickRank(pk);
+    if (rank > bestRank) {
+      best = pk;
+      bestRank = rank;
+    }
+  }
+  return best ?? picks.find((pk) => pk && typeof pk === 'object');
+}
+
 function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
   finalAnalysis: T,
   options?: ReconcileFinalVerdictOptions
@@ -1042,6 +1140,71 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
       rep.verified === false ||
       rep.verification?.success === false
   );
+
+  const proposedPicks = Array.isArray(options?.proposedPicks) ? options!.proposedPicks! : [];
+  const requestedVetoes = Array.isArray(options?.vetoedLegs) ? options!.vetoedLegs! : [];
+  const vetoTexts = Array.isArray(options?.vetoTexts) ? options.vetoTexts : [];
+  const rowMap = options?.rowMap;
+  // A veto may only remove legs that were actually proposed. A veto that names another row
+  // cannot turn a proposed ticket into a pass.
+  const relevantVetoedLegs = proposedPicks.length > 0
+    ? requestedVetoes.filter((v) => proposedPicks.some((pk) => pickMatchesVetoedTarget(pk, v)))
+    : requestedVetoes;
+  const vetoTextBlob = vetoTexts.join(' ');
+  const textVetoedRows = new Set<string>();
+  const allTeamLabels = rowMap
+    ? Array.from(new Set(Array.from(rowMap.values()).map((e) => proposalSidePhrase(e).toLowerCase()).filter(Boolean)))
+    : [];
+  const priceCounts = new Map<number, number>();
+  for (const pk of proposedPicks) {
+    const rowId = proposedRowId(pk);
+    const odds = rowMap?.get(rowId)?.text.match(/\(([+-]\d{2,4})\)/);
+    if (!odds?.[1]) continue;
+    const price = Math.abs(parseInt(odds[1], 10));
+    priceCounts.set(price, (priceCounts.get(price) || 0) + 1);
+  }
+  if (vetoTextBlob.trim()) {
+    for (const pk of proposedPicks) {
+      const rowId = proposedRowId(pk);
+      if (rowId && vetoTextNamesProposalRow(vetoTextBlob, rowMap?.get(rowId), { allTeamLabels, priceCounts })) textVetoedRows.add(rowId);
+    }
+  }
+  const isLegVetoed = (pk: any): boolean => {
+    const rowId = proposedRowId(pk);
+    if (rowId && textVetoedRows.has(rowId)) return true;
+    return relevantVetoedLegs.some((v) => pickMatchesVetoedTarget(pk, v));
+  };
+  const survivingProposedPicks = proposedPicks.filter((pk) => !isLegVetoed(pk));
+
+  // A compiled ticket may keep a leg the critic vetoed. Remove only the vetoed legs.
+  let compiledSurvivorsKept = false;
+  if (Array.isArray(rep.picks) && rep.picks.length > 0 && (relevantVetoedLegs.length > 0 || textVetoedRows.size > 0)) {
+    const compiled = rep.picks as any[];
+    const kept = compiled.filter((pk) => !isLegVetoed(pk));
+    if (kept.length !== compiled.length) {
+      rep.picks = kept;
+      if (kept.length === 1 && compiled.length >= 2) rep.downgradedToSingle = true;
+      if (kept.length > 0) {
+        compiledSurvivorsKept = true;
+        rep.wageringPass = false;
+        rep.pass = false;
+        if (Array.isArray(rep.scorecards)) {
+          rep.scorecards = rep.scorecards.map((sc: any) =>
+            isRiskCriticScorecard(sc)
+              ? {
+                  ...sc,
+                  seat: sc.seat || 'Risk Critic',
+                  verdict: 'approve',
+                  criticApproved: true,
+                  wageringPass: false,
+                  notes: 'Vetoed legs removed; surviving legs kept.'
+                }
+              : sc
+          );
+        }
+      }
+    }
+  }
 
   const currentPicksCount = Array.isArray(rep.picks) ? rep.picks.length : 0;
   const authoritativelyApproved =
@@ -1077,9 +1240,72 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     hadDeterministicVetoes
   });
 
-  rep.criticApproved = resolvedApproved;
+  const approved = resolvedApproved || compiledSurvivorsKept;
+  rep.criticApproved = approved;
 
-  if (!resolvedApproved) {
+  // Keep an unvetoed proposed leg instead of a pass. Cover the case where the Manager
+  // compiled picks: [] while the Critic named no proposed leg (foreign or uncited veto).
+  const passText = [rep.summary, rep.analysis, rep.reason].filter((s: any) => typeof s === 'string').join(' ');
+  const nothingCited = relevantVetoedLegs.length === 0 && textVetoedRows.size === 0;
+  const claimsUncitedVeto =
+    nothingCited &&
+    /(?:vetoed all proposed|all proposed selections were vetoed|no specific legs proposed|no specific proposed legs)/i.test(passText);
+  const hasVetoEvidence =
+    requestedVetoes.length > 0 ||
+    vetoTexts.length > 0 ||
+    claimsUncitedVeto ||
+    // A prior reconcile kept a survivor that a later coverage filter dropped.
+    rep.downgradedToSingle === true;
+  const verificationFailed =
+    options?.verificationSuccess === false ||
+    rep.verified === false ||
+    rep.verification?.success === false;
+  // Never override an approved pass or a failed verification with a survivor.
+  const canRestore = options?.criticAuditFailed !== true && !approved && !verificationFailed;
+  if (canRestore && hasVetoEvidence && currentPicksCount === 0 && survivingProposedPicks.length > 0) {
+    const best = pickBestProposedSurvivor(survivingProposedPicks);
+    if (best) {
+      const survivorRow = String(best.row ?? best.rowId ?? best.id ?? '').trim().toUpperCase();
+      const survivorLabel =
+        normalizeWhitespace(
+          String(best.side ?? best.pick ?? best.selection ?? best.team ?? survivorRow ?? '')
+        ) || survivorRow || 'the proposed leg';
+      const vetoedLabels = relevantVetoedLegs
+        .map((v) => [v.teamLabel, v.rowId ? `(${v.rowId})` : ''].filter(Boolean).join(' ').trim())
+        .filter(Boolean);
+      const reasonText = vetoedLabels.length > 0
+        ? `Risk Critic vetoed ${vetoedLabels.join(', ')}; kept the unvetoed proposed leg ${survivorLabel} as a single wager.`
+        : `Risk Critic named no proposed leg in its veto; kept ${survivorLabel} as a single wager.`;
+      rep.picks = [best];
+      rep.criticApproved = true;
+      rep.wageringPass = false;
+      rep.pass = false;
+      rep.downgradedToSingle = true;
+      rep.ui_title = 'Single Wager';
+      if (rep.status === 'no_play') delete rep.status;
+      rep.summary = reasonText;
+      rep.analysis = reasonText;
+      rep.reason = reasonText;
+      if (Array.isArray(rep.scorecards)) {
+        rep.scorecards = rep.scorecards.map((sc: any) => {
+          if (!isRiskCriticScorecard(sc)) return sc;
+          return {
+            ...sc,
+            seat: sc.seat || 'Risk Critic',
+            verdict: 'approve',
+            criticApproved: true,
+            wageringPass: false,
+            notes: vetoedLabels.length > 0
+              ? `Vetoed ${vetoedLabels.join(', ')}; ${survivorLabel} stayed clean.`
+              : `${survivorLabel} stayed clean; no proposed leg was vetoed.`
+          };
+        });
+      }
+      return finalAnalysis;
+    }
+  }
+
+  if (!approved) {
     const syncRejectedScorecards = () => {
       if (!Array.isArray(rep.scorecards)) return;
       rep.scorecards = rep.scorecards.map((sc: any) => {
@@ -1125,12 +1351,13 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     const initialCount = Math.max(
       options?.initialPicks?.length ?? 0,
       currentPicksCount,
-      options?.vetoedLegs?.length ?? 0
+      relevantVetoedLegs.length,
+      proposedPicks.length
     );
     const hadAnyCandidateOrPicks =
       initialCount > 0 ||
       Boolean(options?.vetoTexts?.length) ||
-      Boolean(options?.vetoedLegs?.length);
+      Boolean(relevantVetoedLegs.length);
 
     rep.picks = [];
     if (Array.isArray(rep.components)) {
@@ -1147,7 +1374,9 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
       });
     }
 
-    if (hadAnyCandidateOrPicks) {
+    // A pass with no veto evidence must not claim a veto. Without this guard the
+    // fallback reason ("did not approve") becomes a fabricated veto rationale.
+    if (hadAnyCandidateOrPicks && (requestedVetoes.length > 0 || vetoTexts.length > 0)) {
       const normalizedVetoTexts =
         Array.isArray(options?.vetoTexts) && options.vetoTexts.length > 0
           ? options.vetoTexts
@@ -1156,7 +1385,7 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
               : ['All proposed selections were vetoed by the Risk Critic.']);
       normalizePassIfAllLegsVetoed(rep, Math.max(initialCount, 1), true, {
         vetoTexts: normalizedVetoTexts,
-        vetoedLegs: options?.vetoedLegs,
+        vetoedLegs: relevantVetoedLegs,
         seatScorecards: options?.seatScorecards,
         criticApproved: false
       });

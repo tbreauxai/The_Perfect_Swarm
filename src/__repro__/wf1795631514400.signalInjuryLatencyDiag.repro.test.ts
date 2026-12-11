@@ -413,7 +413,9 @@ describe('wf-1795631514400: S1 model_signal guard + scorecards, S2 injury parity
       // Also verify helper classification directly
       expect(isGeminiProjectWideFailure({ status: 400, message: 'INVALID_ARGUMENT' })).toBe(true);
       expect(isGeminiProjectWideFailure({ status: 403, message: 'PERMISSION_DENIED' })).toBe(true);
-      expect(isGeminiProjectWideFailure({ status: 429, message: 'Quota exceeded, limit: 0' })).toBe(true);
+      // A model-scoped zero limit cools that model; it must not lock all Gemini models.
+      expect(isGeminiProjectWideFailure({ status: 429, message: 'Quota exceeded, limit: 0' })).toBe(false);
+      expect(isGeminiProjectWideFailure({ status: 429, message: 'Gemini project quota exhausted for this project' })).toBe(true);
       expect(isGeminiProjectWideFailure({ status: 503, message: 'Service Unavailable' })).toBe(false);
     });
 
