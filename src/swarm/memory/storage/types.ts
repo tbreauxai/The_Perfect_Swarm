@@ -167,7 +167,7 @@ export function matchesScopedMemoryFilter(
         const itemSport = payload.sport || payload.sportKey || payload.sport_key || payload.domain;
         const normReqSport = normalizeMemorySportToken(options.sport);
         const normItemSport = normalizeMemorySportToken(itemSport);
-        const isGenericBettingLesson = normItemSport === 'multi' || normItemSport === 'multi-sport' || normItemSport === 'parlay' || normItemSport === 'general' || normItemSport === 'odds';
+        const isGenericBettingLesson = normItemSport === 'multi' || normItemSport === 'multi-sport' || normItemSport === 'parlay' || normItemSport === 'sports-betting' || normItemSport === 'sports_betting' || normItemSport === 'general' || normItemSport === 'odds';
         if (!itemSport || (!isGenericBettingLesson && normItemSport !== normReqSport)) {
             return false;
         }

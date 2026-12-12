@@ -178,4 +178,19 @@ describe('Memory Tag Utilities', () => {
             )
         ).toBe(false);
     });
+
+    it('treats sports-betting as a generic lesson sport so single-sport queries keep those lessons', () => {
+        expect(
+            matchesScopedMemoryFilter(
+                { appId: 'duelodds', domain: 'odds', sport: 'sports-betting', memoryType: 'graded_lesson' },
+                { appId: 'duelodds', domain: 'odds', sport: 'nba' }
+            )
+        ).toBe(true);
+        expect(
+            matchesScopedMemoryFilter(
+                { appId: 'duelodds', domain: 'odds', sport: 'mlb', memoryType: 'graded_lesson' },
+                { appId: 'duelodds', domain: 'odds', sport: 'nba' }
+            )
+        ).toBe(false);
+    });
 });
