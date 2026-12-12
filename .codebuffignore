@@ -1,0 +1,8 @@
+node_modules/
+dist/
+coverage/
+package-lock.json
+modules_output.json
+.env
+.env.*
+*.log
