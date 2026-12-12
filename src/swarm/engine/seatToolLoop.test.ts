@@ -3,7 +3,7 @@ import {
   runSeatWithTools,
   getRoleToolNames,
   getSeatCallDeadlineMs,
-  GRADING_CALL_DEADLINE_MS
+  OFFLINE_CALL_DEADLINE_MS
 } from './seatToolLoop.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import type { SwarmTool } from '../tools/types.ts';
@@ -46,10 +46,42 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
   });
 
   it('gives a grading seat a longer deadline and leaves chat seats at 20s', () => {
-    expect(getSeatCallDeadlineMs('groq', 'a2', 'Grading Analyst')).toBe(GRADING_CALL_DEADLINE_MS);
-    expect(getSeatCallDeadlineMs('cloudflare', 'cf-fallback', 'Cloudflare Grading Fallback')).toBe(GRADING_CALL_DEADLINE_MS);
+    expect(getSeatCallDeadlineMs('groq', 'a2', 'Grading Analyst')).toBe(OFFLINE_CALL_DEADLINE_MS);
+    expect(getSeatCallDeadlineMs('cloudflare', 'cf-fallback', 'Cloudflare Grading Fallback')).toBe(OFFLINE_CALL_DEADLINE_MS);
     expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer')).toBe(20000);
     expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic')).toBe(45000);
+  });
+
+  it('gives the morning judge Groq seat the same longer deadline', () => {
+    expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer', true)).toBe(OFFLINE_CALL_DEADLINE_MS);
+    expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer', false)).toBe(20000);
+    expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic', true)).toBe(OFFLINE_CALL_DEADLINE_MS);
+  });
+
+  it('keeps a morning judge seat alive past the 20s Groq call deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const registry = new ToolRegistry([createMockTool('get_market_movement')]);
+      const mockAgent: any = {
+        provider: 'groq',
+        role: 'Market Proposer',
+        run: vi.fn(() => new Promise((resolve) => setTimeout(() => resolve('Judge JSON after limiter wait.'), 60000)))
+      };
+
+      const pending = runSeatWithTools({
+        agent: mockAgent,
+        seat: 'a2',
+        prompt: 'Judge this game',
+        registry,
+        runConfig: { groqMode: 'morning', responseMimeType: 'application/json' }
+      });
+      await vi.advanceTimersByTimeAsync(65000);
+      const res = await pending;
+
+      expect(res.report).toBe('Judge JSON after limiter wait.');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('correctly maps seat roles to tools', () => {
