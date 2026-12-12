@@ -33,6 +33,11 @@ export const PROVIDER_CALL_DEADLINES: Record<string, number> = {
 
 export const CRITIC_CALL_DEADLINE_MS = 45000;
 export const SEAT_DEADLINE_MS = 75000;
+// Grading runs offline, so it can wait out a provider token window instead of aborting.
+// The limiter allows a 65s budget wait (DEFAULT_STRICT_BUDGET_WAIT_MS), then Groq caps the
+// request at 18s. The grading seat needs both inside one call, and two rounds at the worst case.
+export const GRADING_CALL_DEADLINE_MS = 90000;
+export const GRADING_SEAT_DEADLINE_MS = 210000;
 
 export function isCriticSeatName(seat: string): boolean {
   const norm = String(seat || '').toLowerCase().trim();
@@ -43,9 +48,16 @@ export function getProviderCallDeadlineMs(provider: string): number {
   return PROVIDER_CALL_DEADLINES[provider] ?? PROVIDER_CALL_DEADLINES.others ?? 30000;
 }
 
-export function getSeatCallDeadlineMs(provider: string, seat?: string): number {
+export function isGradingRoleName(role?: string): boolean {
+  return /grading/i.test(String(role || '').trim());
+}
+
+export function getSeatCallDeadlineMs(provider: string, seat?: string, role?: string): number {
   const base = getProviderCallDeadlineMs(provider);
   if (base < 5000) return base;
+  if (isGradingRoleName(role)) {
+    return Math.max(base, GRADING_CALL_DEADLINE_MS);
+  }
   if (seat && isCriticSeatName(seat)) {
     return Math.max(base, CRITIC_CALL_DEADLINE_MS);
   }
@@ -189,9 +201,11 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     ? (agent as any).getFallbacks()
     : (agent as any).fallbacks) || params.runConfig?.fallbackProviders || [];
   const targetCount = 1 + (Array.isArray(fallbackList) ? fallbackList.length : 0);
-  const effectiveSeatDeadlineMs = isCriticSeatName(seat)
-    ? Math.max(SEAT_DEADLINE_MS, CRITIC_CALL_DEADLINE_MS * Math.max(2, targetCount) + 15000)
-    : SEAT_DEADLINE_MS;
+  const effectiveSeatDeadlineMs = isGradingRoleName(agent.role)
+    ? Math.max(SEAT_DEADLINE_MS, GRADING_SEAT_DEADLINE_MS)
+    : isCriticSeatName(seat)
+      ? Math.max(SEAT_DEADLINE_MS, CRITIC_CALL_DEADLINE_MS * Math.max(2, targetCount) + 15000)
+      : SEAT_DEADLINE_MS;
 
   const seatStartAt = Date.now();
   const seatDeadlineAt = seatStartAt + effectiveSeatDeadlineMs;
@@ -236,7 +250,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       throw err;
     }
 
-    const perTargetDeadlineMs = getSeatCallDeadlineMs(agent.provider, seat);
+    const perTargetDeadlineMs = getSeatCallDeadlineMs(agent.provider, seat, agent.role);
     const callTimeoutMs = targetCount > 1 && perTargetDeadlineMs >= 5000
       ? Math.min(perTargetDeadlineMs * targetCount + 2000, remainingSeatMs)
       : Math.min(perTargetDeadlineMs, remainingSeatMs);

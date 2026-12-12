@@ -1,5 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
-import { runSeatWithTools, getRoleToolNames } from './seatToolLoop.ts';
+import {
+  runSeatWithTools,
+  getRoleToolNames,
+  getSeatCallDeadlineMs,
+  GRADING_CALL_DEADLINE_MS
+} from './seatToolLoop.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import type { SwarmTool } from '../tools/types.ts';
 
@@ -15,6 +20,38 @@ function createMockTool(name: string, summary: string = `[${name} summary]`): Sw
 }
 
 describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
+  it('keeps a grading seat alive past the 20s Groq call deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const registry = new ToolRegistry([createMockTool('get_market_movement')]);
+      const mockAgent: any = {
+        provider: 'groq',
+        role: 'Grading Analyst',
+        run: vi.fn(() => new Promise((resolve) => setTimeout(() => resolve('Late autopsy rule.'), 21000)))
+      };
+
+      const pending = runSeatWithTools({
+        agent: mockAgent,
+        seat: 'a2',
+        prompt: 'Grade this lost bet',
+        registry
+      });
+      await vi.advanceTimersByTimeAsync(25000);
+      const res = await pending;
+
+      expect(res.report).toBe('Late autopsy rule.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('gives a grading seat a longer deadline and leaves chat seats at 20s', () => {
+    expect(getSeatCallDeadlineMs('groq', 'a2', 'Grading Analyst')).toBe(GRADING_CALL_DEADLINE_MS);
+    expect(getSeatCallDeadlineMs('cloudflare', 'cf-fallback', 'Cloudflare Grading Fallback')).toBe(GRADING_CALL_DEADLINE_MS);
+    expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer')).toBe(20000);
+    expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic')).toBe(45000);
+  });
+
   it('correctly maps seat roles to tools', () => {
     expect(getRoleToolNames('a1')).toEqual(['get_matchup_fundamentals', 'get_player_prop_splits']);
     expect(getRoleToolNames('a2')).toEqual(['get_market_movement']);
