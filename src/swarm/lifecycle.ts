@@ -1154,7 +1154,7 @@ export class AnalysisLifecycle {
                     verification.feedback = (!missingPicksVetoTriggered && !injuryVetoTriggered)
                         ? lockMsg
                         : dedupeVetoMessages([verification.feedback, lockMsg]).join(' ') || lockMsg;
-                } else if (hasEmptyPicks && proposerRowLockAudit.unvetoedRows.length > 0 && initialCriticVetoes.length === 0) {
+                } else if (hasEmptyPicks && proposerRowLockAudit.unvetoedRows.length > 0) {
                     const distinctApprovedEventIds = new Set(
                         proposerRowLockAudit.unvetoedRows
                             .map((r) => initRowMap.get(String(r).toUpperCase())?.eventId || String(r).toUpperCase())
@@ -1537,7 +1537,12 @@ export class AnalysisLifecycle {
                     }
                 }
 
-                if (hasEmptyPicks && zeroPickCorrections.length > 0 && typeof currentProposal === 'object') {
+                if (
+                    hasEmptyPicks &&
+                    zeroPickCorrections.length > 0 &&
+                    typeof currentProposal === 'object' &&
+                    !proposerRowLockVetoTriggered
+                ) {
                     const uniqueCorrections = Array.from(new Set(zeroPickCorrections));
                     const correctionsText = `Corrections: ${uniqueCorrections.join('; ')}.`;
                     const curSummary = typeof (currentProposal as any).summary === 'string'

@@ -568,7 +568,7 @@ describe('Swarm Fix: Pull tools before passing', () => {
     }
   });
 
-  it('(6) User Test: 0-pick pass with missing-data + ungrounded form claims is rewritten in place on Attempt 1 with Corrections while Stage 1 tools cover all games', async () => {
+  it('(6) User Test: 0-pick pass is rejected when critic-approved proposer rows exist; the retry compiles the 4-leg card', async () => {
     const toolStatsById: Record<string, { home: string; away: string; hWl: string; aWl: string; hNet: number; aNet: number }> = {
       'nba-401910101': { home: 'MIL', away: 'POR', hWl: '6-4', aWl: '4-6', hNet: 4.1, aNet: -2.5 },
       'nhl-401892801': { home: 'SEA', away: 'VAN', hWl: '6-4', aWl: '5-5', hNet: 0.9, aNet: 0.1 },
@@ -723,14 +723,15 @@ describe('Swarm Fix: Pull tools before passing', () => {
         } as any
       });
 
-      // Attempt 1 0-pick pass with bad prose claims is rewritten in place with Corrections (no veto/retry)
-      expect(managerCalls).toBe(1);
+      // Attempt 1's 0-pick pass is rejected because the critic approved the proposer rows.
+      // Attempt 2 compiles the grounded 4-leg card.
+      expect(managerCalls).toBe(2);
       expect(managerPrompts[0]).toContain('Tool pull status (6 slate games):');
 
       const fa = result.finalAnalysis;
       expect(fa.verified).toBe(true);
-      expect(fa.picks).toEqual([]);
-      expect(fa.summary).toContain('Corrections:');
+      expect(fa.wageringPass).toBe(false);
+      expect(new Set((fa.picks || []).map((p: any) => p.row))).toEqual(new Set(['R2', 'R7', 'R8', 'R11']));
 
       // Trace shows Executed Tool events from Stage 1 across the discussed games
       const executedToolEvents = result.events.filter((e: any) => String(e.action || '').startsWith('Executed Tool:'));

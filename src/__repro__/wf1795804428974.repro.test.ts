@@ -220,6 +220,60 @@ describe('wf-1795804428974 Manager / Verifier fixes', () => {
     expect(panicGuardRes.finalAnalysis.picks.map((p: any) => p.row)).toEqual(['R95', 'R90']);
   });
 
+  it('row-lock exhaustion compiles critic-approved rows instead of returning a pass', async () => {
+    const manager = new Agent('GodView Compiler', 'manager', 'simulated', 'mock-key');
+    const critic = new Agent('Verification Critic', 'verifier', 'simulated', 'mock-key');
+    vi.spyOn(critic, 'run').mockResolvedValue(JSON.stringify({ pass: true, feedback: 'Critic approved R95 and R90.' }));
+    vi.spyOn(manager, 'run')
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          summary: 'Backing R7. Boston is relatively healthy.',
+          picks: [{ row: 'R7', event_id: 'nba-4019903', side: 'Chicago Bulls +4.5', market: 'spread', line: 4.5, confidence: 0.72, reason: 'Bulls home dog.', reasonSource: 'matchup_fundamentals' }],
+          scorecards: [],
+          components: [],
+          wageringPass: false,
+          criticApproved: true,
+        })
+      )
+      .mockResolvedValueOnce(
+        JSON.stringify({
+          summary: 'Bottom-line call: pass; no playable wagers.',
+          picks: [],
+          scorecards: [],
+          components: [{ type: 'DataTable', props: { title: 'Recommendations', columns: [{ key: 'pick' }], rows: [] } }],
+          wageringPass: true,
+          criticApproved: true,
+        })
+      );
+
+    const res = await runDeepAnalysisVerification({
+      task: 'Construct an optimal 2-leg parlay from ALLOWED_PROPOSER_ROWS.',
+      rawInput: SLATE_TEXT,
+      effectiveDynamicPrompt: `Game Slate:\n${SLATE_TEXT}`,
+      effectiveCompiledReports: '[Quant Proposer] R95 Boston Celtics -5.5 | [Market Proposer] R90 Denver Nuggets ML',
+      effectiveHistoricalContext: '',
+      managerAgent: manager,
+      analysts: [],
+      dedicatedCriticAgent: critic,
+      context: new SwarmContext(),
+      coveredEventIds: ['nba-4019901', 'nba-4019902'],
+      toolResults: EVIDENCE_TEXT,
+      specialistPicks: SIX_PROPOSER_PICKS.slice(0, 2),
+      hadProposedPicks: true,
+      criticVerdictApproved: true,
+      // A veto of an unrelated row must not turn the 0-pick pass into a verified pass.
+      criticVetoes: ['R7 vetoed: Chicago Bulls +4.5.'],
+    });
+
+    expect(res.lifecycleResult.success).toBe(false);
+    expect(res.finalAnalysis.verified).toBe(true);
+    expect(res.finalAnalysis.criticApproved).toBe(true);
+    expect(res.finalAnalysis.wageringPass).toBe(false);
+    expect(res.finalAnalysis.picks.map((p: any) => p.row)).toEqual(['R95', 'R90']);
+    expect(String(res.finalAnalysis.summary)).toContain('Proceed with unvetoed proposer selections');
+    expect(String(res.finalAnalysis.analysis)).toContain('R95');
+  });
+
   it('caps Groq openai/gpt-oss-120b reasoning_effort to "low" on the manager seat when unset or "high"', async () => {
     expect(resolveGroqGptOss120bReasoningEffort({ role: 'GodView Compiler', agentId: 'manager', config: {} })).toBe('low');
     expect(resolveGroqGptOss120bReasoningEffort({ role: 'GodView Compiler', agentId: 'manager', config: { reasoning_effort: 'high' } })).toBe('low');

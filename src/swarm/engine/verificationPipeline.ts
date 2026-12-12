@@ -40,6 +40,7 @@ import { getCriticEmptyHealthRule } from './constants.ts';
 import {
     CRITIC_AUDIT_RULE,
     enforceCriticAuditOnFinalAnalysis,
+    extractSpecialistPicksFromSources,
     hydrateMissingPicksFromSpecialists,
     isMissingPicksSchemaViolationFeedback,
     reconcileFinalVerdictAndPicks,
@@ -895,27 +896,52 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                     p.criticVerdictApproved === true ||
                     finalAnalysis.criticApproved === true);
 
-            if (canAttemptHydrationRecovery) {
-                const candidate = JSON.parse(JSON.stringify(finalAnalysis));
-                let hydration = hydrateMissingPicksFromSpecialists(candidate, {
+            const hasEmptyFinalPicks = !Array.isArray(finalAnalysis.picks) || finalAnalysis.picks.length === 0;
+            const lastAttemptRowLock = isProposerRowLockFeedback(lastAttemptFeedback);
+            const rowLockRecoveryPool = lastAttemptRowLock && hasEmptyFinalPicks
+                ? extractUnvetoedProposerRowSet({
                     specialistPicks: p.specialistPicks,
-                    compiledReportsText: effectiveCompiledReports,
-                    headers: parsedHeaders,
-                    slateText: boardSourceForSanitize,
+                    analystReports: effectiveCompiledReports,
                     vetoedLegs: combinedVetoedLegs,
-                    coveredEventIds: p.coveredEventIds,
-                    criticVerdictApproved: p.criticVerdictApproved
-                });
-                if (!hydration.hydrated && isProposerRowLockFeedback(lastAttemptFeedback) && Array.isArray(p.specialistPicks) && p.specialistPicks.length > 0) {
-                    const rowLockPool = extractUnvetoedProposerRowSet({
+                    headers: parsedHeaders,
+                    boardSource: boardSourceForSanitize
+                })
+                : { unvetoedRows: [] as string[] };
+            const rowLockRecoveryRowMap = rowLockRecoveryPool.unvetoedRows.length > 0
+                ? extractRowOptions([boardSourceForSanitize], parsedHeaders)
+                : new Map();
+            const rowLockRecoveryEventIds = new Set(
+                rowLockRecoveryPool.unvetoedRows
+                    .map((r) => rowLockRecoveryRowMap.get(String(r).toUpperCase())?.eventId)
+                    .filter(Boolean)
+            );
+            // A row-lock retry loop must not end in a pass when the critic left 2+ approved rows
+            // across 2+ games. This stays separate from the schema hydration gate, which requires
+            // an explicitly approved critic verdict and no other veto text.
+            const canAttemptRowLockRecovery =
+                lastAttemptRowLock &&
+                hasEmptyFinalPicks &&
+                p.criticVerdictApproved !== false &&
+                rowLockRecoveryPool.unvetoedRows.length >= 2 &&
+                rowLockRecoveryEventIds.size >= 2;
+
+            if (canAttemptHydrationRecovery || canAttemptRowLockRecovery) {
+                const candidate = JSON.parse(JSON.stringify(finalAnalysis));
+                let hydration = canAttemptHydrationRecovery
+                    ? hydrateMissingPicksFromSpecialists(candidate, {
                         specialistPicks: p.specialistPicks,
-                        analystReports: effectiveCompiledReports,
-                        vetoedLegs: combinedVetoedLegs,
+                        compiledReportsText: effectiveCompiledReports,
                         headers: parsedHeaders,
-                        boardSource: boardSourceForSanitize
-                    });
-                    const unvetoedSet = new Set(rowLockPool.unvetoedRows);
-                    const rawPool = p.specialistPicks.filter((pk: any) => {
+                        slateText: boardSourceForSanitize,
+                        vetoedLegs: combinedVetoedLegs,
+                        coveredEventIds: p.coveredEventIds,
+                        criticVerdictApproved: p.criticVerdictApproved
+                    })
+                    : { hydrated: false, hydratedPicks: [] as any[], citedRows: [] as string[] };
+                const specialistPool = extractSpecialistPicksFromSources(p.specialistPicks, effectiveCompiledReports);
+                if (!hydration.hydrated && isProposerRowLockFeedback(lastAttemptFeedback) && specialistPool.length > 0) {
+                    const unvetoedSet = new Set(rowLockRecoveryPool.unvetoedRows);
+                    const rawPool = specialistPool.filter((pk: any) => {
                         const r = String(pk?.row || pk?.rowId || pk?.id || '').trim().toUpperCase();
                         return Boolean(r && unvetoedSet.has(r));
                     });
@@ -931,16 +957,12 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                         candidate.pass = false;
                         candidate.criticApproved = true;
                         if (candidate.status === 'no_play') delete candidate.status;
-                        if (typeof candidate.summary === 'string' && /\b(?:pass|no\s+playable|no\s+bets?|insufficient\s+data)\b/i.test(candidate.summary)) {
-                            candidate.summary = `Proceed with unvetoed proposer selections: ${dedupedPool.map((pk: any) => `${pk.side || pk.pick || pk.team || pk.row} (${pk.row})`).join(', ')}.`;
-                        }
-                        if (Array.isArray(candidate.scorecards)) {
-                            candidate.scorecards = candidate.scorecards.map((sc: any) =>
-                                sc && /risk|critic/i.test(String(sc.seat || '')) && sc.verdict === 'veto'
-                                    ? { ...sc, verdict: 'approve', notes: 'Approved unvetoed proposer pool.' }
-                                    : sc
-                            );
-                        }
+                        // The manager's pass prose and dashboard can contradict the recovered legs
+                        // (pass language, ungrounded claims). Replace them with the recovered picks.
+                        const recoveredLine = `Proceed with unvetoed proposer selections: ${dedupedPool.map((pk: any) => `${pk.side || pk.pick || pk.team || pk.row} (${pk.row})`).join(', ')}.`;
+                        candidate.summary = recoveredLine;
+                        candidate.analysis = recoveredLine;
+                        candidate.components = [];
                         hydration = {
                             hydrated: true,
                             hydratedPicks: candidate.picks,
