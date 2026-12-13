@@ -51,8 +51,8 @@ describe('get_market_movement snapshot consensus', () => {
         consensus_meta: CONSENSUS,
         consensus_snapshot_at: '2026-12-13T04:44:58.000Z',
         line_snapshots: [
-          { snapshot_at: '2026-12-01T18:00:00Z', book: 'fanduel', spread: -7.5 },
-          { snapshot_at: '2026-12-02T18:00:00Z', book: 'fanduel', spread: -8.5 },
+          { snapshot_at: '2026-12-13T02:44:58Z', book: 'fanduel', spread: -7.5 },
+          { snapshot_at: '2026-12-13T05:44:58Z', book: 'fanduel', spread: -8.5 },
         ],
       },
     });
@@ -66,6 +66,9 @@ describe('get_market_movement snapshot consensus', () => {
     expect(result.consensus_meta).toEqual(CONSENSUS);
     expect(result.consensus_snapshot_at).toBe('2026-12-13T04:44:58.000Z');
     expect(result.consensus_stale).toBe(false);
+    expect(result.line_snapshot_at).toBe('2026-12-13T05:44:58.000Z');
+    expect(result.line_stale).toBe(false);
+    expect(result.summary).toContain('| as of 2026-12-13T05:44:58Z (1h old)');
     expect(result.summary).toContain(
       'Consensus: 4-book sample | med spread -8.5 | med total 227.5 | home devig 75.3% | IQR 0.4pp | as of 2026-12-13T04:44:58Z (2h old)',
     );
@@ -86,6 +89,8 @@ describe('get_market_movement snapshot consensus', () => {
     expect(result.consensus_meta).toBeNull();
     expect(result.consensus_snapshot_at).toBeNull();
     expect(result.consensus_stale).toBeNull();
+    expect(result.line_snapshot_at).toBeNull();
+    expect(result.line_stale).toBeNull();
     expect(result.summary).toContain('| Divergence: single_book');
     expect(result.summary).not.toContain('Divergence: Divergence');
     expect(result.summary).not.toContain('Consensus:');
@@ -159,6 +164,28 @@ describe('get_market_movement snapshot consensus', () => {
     expect(result.consensus_meta).toEqual(CONSENSUS);
     expect(result.consensus_stale).toBe(true);
     expect(result.summary).toContain('as of 2026-12-12T20:44:58Z (10h old) | STALE: older than 6h');
+  });
+
+  it('marks the main line snapshot as stale', async () => {
+    rpc.mockResolvedValue({
+      ok: true,
+      data: {
+        ...BASE_DATA,
+        line_snapshots: [
+          { snapshot_at: '2026-12-12T20:44:58Z', book: 'fanduel', spread: -8.5 },
+        ],
+      },
+    });
+
+    const result = await getMarketMovementTool.execute(
+      { game_id: 'nba-401900001', market_type: 'all' },
+      {},
+    );
+
+    expect(result.success).toBe(true);
+    expect(result.line_snapshot_at).toBe('2026-12-12T20:44:58.000Z');
+    expect(result.line_stale).toBe(true);
+    expect(result.summary).toContain('| as of 2026-12-12T20:44:58Z (10h old) | STALE: older than 6h');
   });
 
   it('keeps a consensus at the 6-hour limit current', async () => {

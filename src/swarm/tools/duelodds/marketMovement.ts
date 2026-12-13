@@ -16,8 +16,8 @@ interface SnapshotConsensusMeta {
   iqr_prob: number | null;
 }
 
-/** A consensus sample older than this cannot read as the current line. */
-const CONSENSUS_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+/** A consensus or line sample older than this cannot read as the current line. */
+const SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
 
 function readSnapshotAt(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -230,19 +230,23 @@ export const getMarketMovementTool: SwarmTool = {
       if (Number.isFinite(parsed) && String(v).trim() !== '') return fmtSigned(parsed);
       return String(v);
     };
-    const consensusAgeMs = (iso: string): number | null => {
+    const snapshotAgeMs = (iso: string): number | null => {
       const ms = Date.now() - Date.parse(iso);
       return Number.isFinite(ms) ? Math.max(0, ms) : null;
     };
-    const consensusAge = (ms: number): string => {
+    const snapshotAge = (ms: number): string => {
       const mins = Math.floor(ms / 60000);
       if (mins < 60) return `${mins}m old`;
       const hours = Math.floor(mins / 60);
       if (hours < 48) return `${hours}h old`;
       return `${Math.floor(hours / 24)}d old`;
     };
-    const consensusAgeMsValue = consensusSnapshotAt ? consensusAgeMs(consensusSnapshotAt) : null;
-    const consensusStale = consensusAgeMsValue !== null && consensusAgeMsValue > CONSENSUS_MAX_AGE_MS;
+    const consensusAgeMsValue = consensusSnapshotAt ? snapshotAgeMs(consensusSnapshotAt) : null;
+    const consensusStale = consensusAgeMsValue !== null && consensusAgeMsValue > SNAPSHOT_MAX_AGE_MS;
+    // The newest FanDuel row owns the Open/Current line, so its time shows the line age.
+    const lineSnapshotAt = readSnapshotAt(lastSnap?.snapshot_at);
+    const lineAgeMs = lineSnapshotAt ? snapshotAgeMs(lineSnapshotAt) : null;
+    const lineStale = lineAgeMs !== null && lineAgeMs > SNAPSHOT_MAX_AGE_MS;
     const consensusParts: string[] = [];
     if (consensusMeta) {
       consensusParts.push(`${consensusMeta.books_n}-book sample`);
@@ -251,7 +255,7 @@ export const getMarketMovementTool: SwarmTool = {
       if (consensusMeta.med_devig_home !== null) consensusParts.push(`home devig ${(consensusMeta.med_devig_home * 100).toFixed(1)}%`);
       if (consensusMeta.iqr_prob !== null) consensusParts.push(`IQR ${(consensusMeta.iqr_prob * 100).toFixed(1)}pp`);
       if (consensusSnapshotAt && consensusAgeMsValue !== null) {
-        consensusParts.push(`as of ${consensusSnapshotAt.replace('.000Z', 'Z')} (${consensusAge(consensusAgeMsValue)})`);
+        consensusParts.push(`as of ${consensusSnapshotAt.replace('.000Z', 'Z')} (${snapshotAge(consensusAgeMsValue)})`);
       }
       if (consensusStale) consensusParts.push('STALE: older than 6h');
     }
@@ -505,6 +509,9 @@ export const getMarketMovementTool: SwarmTool = {
     };
     const openPriceSuffix = formatPriceSuffix(rawOpenPrice);
     const currPriceSuffix = formatPriceSuffix(rawCurrPrice);
+    const lineFreshness = lineSnapshotAt && lineAgeMs !== null
+      ? ` | as of ${lineSnapshotAt.replace('.000Z', 'Z')} (${snapshotAge(lineAgeMs)})${lineStale ? ' | STALE: older than 6h' : ''}`
+      : '';
 
     const openResolved = isSpreadPrimary
       ? resolveSpreadPair(explicitOpenSpreadHome ?? firstSnap.spread_home, openSpreadAway, bareOpenSpread ?? opening.line ?? d.open_line, openMlHome ?? currMlHome, openMlAway ?? currMlAway)
@@ -550,8 +557,8 @@ export const getMarketMovementTool: SwarmTool = {
 
     if (snapshotsTracked === 1 || snapshotsTracked < 2) {
       const lineDisplay = currLine !== 'N/A' || currPrice !== 'N/A'
-        ? `Current: ${currDisplay}${currPriceSuffix}`
-        : `Line: ${openDisplay}${openPriceSuffix}`;
+        ? `Current: ${currDisplay}${currPriceSuffix}${lineFreshness}`
+        : `Line: ${openDisplay}${openPriceSuffix}${lineFreshness}`;
       const summaryLines = [
         `[MARKET MOVEMENT: ${gameId} | ${marketType}] 1 snapshot, no history.`,
         lineDisplay
@@ -569,6 +576,8 @@ export const getMarketMovementTool: SwarmTool = {
         consensus_meta: consensusMeta,
         consensus_snapshot_at: consensusSnapshotAt,
         consensus_stale: consensusMeta ? consensusStale : null,
+        line_snapshot_at: lineSnapshotAt,
+        line_stale: lineSnapshotAt ? lineStale : null,
         data: d,
         summary: summaryLines.join('\n')
       };
@@ -835,7 +844,7 @@ export const getMarketMovementTool: SwarmTool = {
     const deltaSuffix = typeof delta === 'number' ? ` | Delta: ${delta}` : '';
     const summaryLines = [
       `[MARKET MOVEMENT: ${gameId} | ${marketType}]`,
-      `Open: ${openDisplay}${openPriceSuffix} -> Current: ${currDisplay}${currPriceSuffix}${deltaSuffix}`
+      `Open: ${openDisplay}${openPriceSuffix} -> Current: ${currDisplay}${currPriceSuffix}${deltaSuffix}${lineFreshness}`
     ];
     if (extraMarketParts.length > 0) {
       summaryLines.push(extraMarketParts.join(' | '));
@@ -851,6 +860,8 @@ export const getMarketMovementTool: SwarmTool = {
       consensus_meta: consensusMeta,
       consensus_snapshot_at: consensusSnapshotAt,
       consensus_stale: consensusMeta ? consensusStale : null,
+      line_snapshot_at: lineSnapshotAt,
+      line_stale: lineSnapshotAt ? lineStale : null,
       data: d,
       summary: summaryLines.join('\n')
     };
