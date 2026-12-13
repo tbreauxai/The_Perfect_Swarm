@@ -59,13 +59,15 @@ export function checkSubComputationCache(params: SubComputationCheckParams): Swa
 export interface TieredCacheCheckParams {
     query: string;
     task: string;
+    /** TEN-13: the caller app is part of the tiered cache identity. */
+    appId?: string;
     similarityThreshold?: number;
     context: SwarmContext;
 }
 
 export function checkTieredCacheLookup(params: TieredCacheCheckParams): TieredLookupResult {
-    const { query, task, similarityThreshold, context } = params;
-    const lookup = globalTieredCache.lookup(query, { similarityThreshold });
+    const { query, task, appId, similarityThreshold, context } = params;
+    const lookup = globalTieredCache.lookup(query, { similarityThreshold, appId });
     if (lookup.found && lookup.value) {
         context.addEvent({
             agentRole: 'Tiered Cache Engine',
@@ -145,6 +147,7 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
         const lookup = checkTieredCacheLookup({
             query: cacheQuery,
             task,
+            appId: targetAppId,
             similarityThreshold: settings?.tieredCacheSettings?.l2SimilarityThreshold,
             context
         });

@@ -61,10 +61,17 @@ describe('SwarmEngine: Baseline Profiling & Metrics Collection Integration', () 
 
     it('records tiered cache hit telemetry into unifiedBaselines', async () => {
         const query = 'cached tiered query for profiling';
-        globalTieredCache.set(query, {
-            ui_title: 'Tiered Cached Profiler Result',
-            components: []
-        });
+        // TEN-13: the entry belongs to the app that will read it. A request
+        // with no app id resolves to 'perfect-swarm'.
+        globalTieredCache.set(
+            query,
+            {
+                ui_title: 'Tiered Cached Profiler Result',
+                components: []
+            },
+            query,
+            { appId: 'perfect-swarm' }
+        );
 
         const result = await executeSwarmWorkflow({
             task: query,

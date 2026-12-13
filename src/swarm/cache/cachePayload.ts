@@ -134,7 +134,8 @@ export function cacheCompletedAnalysis(params: CacheCompletedAnalysisParams): an
         }
     }
     if (params.tieredCacheEnabled) {
-        globalTieredCache.set(params.cacheQuery, analysis, params.cacheQuery);
+        // TEN-13: the tiered entry is owned by the same app as the payload key.
+        globalTieredCache.set(params.cacheQuery, analysis, params.cacheQuery, { appId });
     }
     return analysis;
 }

@@ -31,6 +31,9 @@ import {
     type GameContextStoreReadResult
 } from '../../morning/gameContext.ts';
 
+/** TEN-09: one message shape for every closed game-context path. */
+const GAME_CONTEXT_DISABLED = 'Game context disabled for this app';
+
 function emitHistoryContextObservabilityLog(
     route: 'analyze' | 'stream',
     scope: TrustedRetrievalScope,
@@ -70,7 +73,8 @@ async function resolveSlimOrReject(
     scope?: TrustedRetrievalScope,
     env?: Record<string, any>,
     fetchFn: typeof fetch = fetch,
-    routeName: 'analyze' | 'stream' = 'analyze'
+    routeName: 'analyze' | 'stream' = 'analyze',
+    allowDuelOddsContext = true
 ): Promise<
     | {
           ok: true;
@@ -81,7 +85,7 @@ async function resolveSlimOrReject(
           sport: string;
           storeRead?: GameContextStoreReadResult;
       }
-    | { ok: false; status: 400 | 422; error: string; reason?: string }
+    | { ok: false; status: 400 | 403 | 422; error: string; reason?: string }
 > {
     if (isSeedManifestRequest(body)) {
         const manifestErr = validateSeedManifestRequest(body);
@@ -96,6 +100,11 @@ async function resolveSlimOrReject(
             date: '',
             sport: body.sport
         };
+    }
+    // TEN-09: both the store read below and the on-demand fallback are DuelOdds
+    // capabilities. A generic app must fetch no game context on either path.
+    if (!allowDuelOddsContext) {
+        return { ok: false, status: 403, error: GAME_CONTEXT_DISABLED, reason: 'forbidden_app' };
     }
     const useStoreForSlim = Boolean(
         scope &&
@@ -283,6 +292,13 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     data = seedManifestStubData(body);
                     slimMeta = { eventIds: [body.game_id], sport: body.sport };
                 } else if (isSlimRequest) {
+                    // TEN-09: slim-v1 always pulls game context (store or on-demand).
+                    if (!profile.capabilities.dueloddsContext) {
+                        return c.json(
+                            { error: GAME_CONTEXT_DISABLED, reason: 'forbidden_app', appId: tenant.appId },
+                            403
+                        );
+                    }
                     const slimScope = resolveTrustedRetrievalScope({
                         body,
                         callerAppId,
@@ -307,7 +323,8 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                         slimScope.ok ? slimScope.scope : undefined,
                         env,
                         fetch,
-                        'stream'
+                        'stream',
+                        profile.capabilities.dueloddsContext
                     );
                     if (slim.ok === false) {
                         if (slim.status === 400) {
@@ -356,6 +373,13 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 }
 
                 if (!isSlimRequest && scopeCheck.scope.usesContextStore) {
+                    // TEN-09: the non-slim game-context read is DuelOdds-only.
+                    if (!profile.capabilities.dueloddsContext) {
+                        return c.json(
+                            { error: GAME_CONTEXT_DISABLED, reason: 'forbidden_app', appId: tenant.appId },
+                            403
+                        );
+                    }
                     const storeRead = await readGameContextFromStore(
                         getSupabaseReadOnlyConfig(env),
                         scopeCheck.scope
@@ -588,6 +612,13 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 data = seedManifestStubData(body);
                 slimMeta = { eventIds: [body.game_id], sport: body.sport };
             } else if (isSlimRequest) {
+                // TEN-09: slim-v1 always pulls game context (store or on-demand).
+                if (!profile.capabilities.dueloddsContext) {
+                    return c.json(
+                        { error: GAME_CONTEXT_DISABLED, reason: 'forbidden_app', appId: tenant.appId },
+                        403
+                    );
+                }
                 const slimScope = resolveTrustedRetrievalScope({
                     body,
                     callerAppId,
@@ -612,7 +643,8 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     slimScope.ok ? slimScope.scope : undefined,
                     env,
                     fetch,
-                    'analyze'
+                    'analyze',
+                    profile.capabilities.dueloddsContext
                 );
                 if (slim.ok === false) {
                     if (slim.status === 400) {
@@ -661,6 +693,13 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             }
 
             if (!isSlimRequest && scopeCheck.scope.usesContextStore) {
+                // TEN-09: the non-slim game-context read is DuelOdds-only.
+                if (!profile.capabilities.dueloddsContext) {
+                    return c.json(
+                        { error: GAME_CONTEXT_DISABLED, reason: 'forbidden_app', appId: tenant.appId },
+                        403
+                    );
+                }
                 const storeRead = await readGameContextFromStore(
                     getSupabaseReadOnlyConfig(env),
                     scopeCheck.scope

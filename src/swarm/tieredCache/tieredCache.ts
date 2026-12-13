@@ -53,13 +53,13 @@ export class TieredCache<T = any> {
      */
     lookup(
         query: string,
-        optionsOrEmbedding?: Float32Array | number[] | { rawEmbedding?: Float32Array | number[]; similarityThreshold?: number }
+        optionsOrEmbedding?: Float32Array | number[] | { rawEmbedding?: Float32Array | number[]; similarityThreshold?: number; appId?: string }
     ): TieredLookupResult<T> {
         const start = Date.now();
-        const key = query.trim().toLowerCase();
 
         let rawEmbedding: Float32Array | number[] | undefined;
         let threshold = this.l2Threshold;
+        let appId = '';
 
         if (Array.isArray(optionsOrEmbedding) || optionsOrEmbedding instanceof Float32Array) {
             rawEmbedding = optionsOrEmbedding;
@@ -68,8 +68,15 @@ export class TieredCache<T = any> {
             if (typeof optionsOrEmbedding.similarityThreshold === 'number') {
                 threshold = optionsOrEmbedding.similarityThreshold;
             }
+            if (typeof optionsOrEmbedding.appId === 'string') {
+                appId = optionsOrEmbedding.appId.trim();
+            }
         }
 
+        // TEN-13: the query key is namespaced by app, so an L1 or L3 entry can
+        // only be read by the app that wrote it. An app-less caller sees only
+        // app-less entries.
+        const key = appId ? `${appId}::${query.trim().toLowerCase()}` : query.trim().toLowerCase();
         // 1. L1 Hot LRU Check (Exact match)
         const l1Hit = this.l1Map.get(key);
         if (l1Hit) {
@@ -103,6 +110,7 @@ export class TieredCache<T = any> {
                 for (let i = 0; i < len; i++) {
                     const item = items[i];
                     if (!item || !item.sq8Vector) continue;
+                    if ((item.appId || '') !== appId) continue;
                     const sim = VectorQuantizer.asymmetricCosineSimilarity(queryVec, item.sq8Vector);
                     if (sim > bestSim) {
                         bestSim = sim;
@@ -115,6 +123,7 @@ export class TieredCache<T = any> {
                 for (let i = 0; i < len; i++) {
                     const item = items[i];
                     if (!item || !item.binaryVector) continue;
+                    if ((item.appId || '') !== appId) continue;
                     const sim = VectorQuantizer.binaryCosineSimilarity(queryBin, item.binaryVector);
                     if (sim > bestSim) {
                         bestSim = sim;
@@ -130,7 +139,7 @@ export class TieredCache<T = any> {
                 this.savedTokens += Math.max(10, Math.ceil(query.length / 4));
 
                 // Promote to L1
-                this.promoteToL1(bestMatch.key, bestMatch.value);
+                this.promoteToL1(bestMatch.key, bestMatch.value, appId);
                 this.promotions++;
 
                 return {
@@ -152,7 +161,7 @@ export class TieredCache<T = any> {
             try {
                 const restoredVal = JSON.parse(decompressedStr) as T;
                 // Promote to L2 and L1
-                this.promoteToL1(key, restoredVal);
+                this.promoteToL1(key, restoredVal, appId);
                 this.promotions++;
 
                 return {
@@ -188,7 +197,7 @@ export class TieredCache<T = any> {
      */
     get(
         query: string,
-        optionsOrEmbedding?: Float32Array | number[] | { rawEmbedding?: Float32Array | number[]; similarityThreshold?: number }
+        optionsOrEmbedding?: Float32Array | number[] | { rawEmbedding?: Float32Array | number[]; similarityThreshold?: number; appId?: string }
     ): TieredLookupResult<T> {
         return this.lookup(query, optionsOrEmbedding);
     }
@@ -196,8 +205,11 @@ export class TieredCache<T = any> {
     /**
      * Stores an entry directly into L1 with semantic quantization into L2.
      */
-    set(key: string, value: T, textForSemanticIndexing?: string): void {
-        const normKey = key.trim().toLowerCase();
+    set(key: string, value: T, textForSemanticIndexing?: string, options?: { appId?: string }): void {
+        // TEN-13: every stored entry is owned by one app, and the L1/L3 key is
+        // namespaced by that app.
+        const appId = typeof options?.appId === 'string' ? options.appId.trim() : '';
+        const normKey = appId ? `${appId}::${key.trim().toLowerCase()}` : key.trim().toLowerCase();
         const text = typeof textForSemanticIndexing === 'string'
             ? textForSemanticIndexing
             : (typeof value === 'string' ? value : JSON.stringify(value || normKey));
@@ -211,6 +223,7 @@ export class TieredCache<T = any> {
 
         this.l1Map.set(normKey, {
             key: normKey,
+            appId,
             value,
             createdAt: Date.now(),
             lastAccessed: Date.now()
@@ -227,6 +240,7 @@ export class TieredCache<T = any> {
         const existingIdx = this.l2Items.findIndex(item => item.key === normKey);
         const l2Item: L2Item<T> = {
             key: normKey,
+            appId,
             text,
             value,
             sq8Vector: sq8,
@@ -242,7 +256,7 @@ export class TieredCache<T = any> {
                 // Demote oldest L2 item to L3
                 const oldest = this.l2Items.shift();
                 if (oldest) {
-                    this.demoteToL3(oldest.key, oldest.value);
+                    this.demoteToL3(oldest.key, oldest.value, oldest.appId || '');
                     this.demotions++;
                 }
             }
@@ -300,7 +314,7 @@ export class TieredCache<T = any> {
     /**
      * Promotes an item to L1 hot cache.
      */
-    private promoteToL1(key: string, value: T): void {
+    private promoteToL1(key: string, value: T, appId = ''): void {
         if (!this.l1Map.has(key)) {
             while (this.l1Map.size >= this.l1Max) {
                 this.demoteOldestL1();
@@ -308,6 +322,7 @@ export class TieredCache<T = any> {
         }
         this.l1Map.set(key, {
             key,
+            appId,
             value,
             createdAt: Date.now(),
             lastAccessed: Date.now()
@@ -332,7 +347,7 @@ export class TieredCache<T = any> {
             const item = this.l1Map.get(oldestKey);
             this.l1Map.delete(oldestKey);
             if (item) {
-                this.demoteToL3(item.key, item.value);
+                this.demoteToL3(item.key, item.value, item.appId || '');
                 this.demotions++;
             }
         }
@@ -341,7 +356,7 @@ export class TieredCache<T = any> {
     /**
      * Demotes an item to L3 cold compressed snapshot storage.
      */
-    private demoteToL3(key: string, value: T): void {
+    private demoteToL3(key: string, value: T, appId = ''): void {
         while (this.l3Map.size >= this.l3Max) {
             // Evict oldest L3
             const firstKey = this.l3Map.keys().next().value;
@@ -356,6 +371,7 @@ export class TieredCache<T = any> {
         const comp = SelectiveSnapshotter.compressPayload(serialized);
         this.l3Map.set(key, {
             key,
+            appId,
             compressed: comp,
             createdAt: Date.now()
         });

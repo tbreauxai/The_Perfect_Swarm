@@ -281,7 +281,7 @@ export async function executeFastPath(
         }
 
         if (tieredCacheEnabled && finalAnalysis) {
-            globalTieredCache.set(cacheQuery, finalAnalysis, cacheQuery);
+            globalTieredCache.set(cacheQuery, finalAnalysis, cacheQuery, { appId: targetAppId });
         }
 
         const profilingSettings = settings?.profilingSettings;
