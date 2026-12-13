@@ -181,26 +181,29 @@ describe('SemanticBaselineCache: O(log n) Vector Search', () => {
         cache.set('Audit authentication token security and JWT expiration', {
             ui_title: 'Auth Audit Report',
             components: []
-        });
+        }, { appId: 'test-app', dataHash: 'd' });
 
         expect(cache.getIndexMetrics().size).toBe(1);
         expect(cache.getIndexMetrics().timeComplexity).toBe('O(log n)');
 
-        const match = cache.findMatch('Auditing authentication tokens security and JWT expiration times');
+        const match = cache.findMatch('Auditing authentication tokens security and JWT expiration times', {
+            appId: 'test-app',
+            dataHash: 'd'
+        });
         expect(match.hit).toBe(true);
         expect(match.similarity).toBeGreaterThan(0.80);
         expect(match.entry?.payload.ui_title).toBe('Auth Audit Report');
     });
 
     it('evicts and clears cleanly from vector index', () => {
-        cache.set('Task 1', { data: 'val 1' });
-        cache.set('Task 2', { data: 'val 2' });
+        cache.set('Task 1', { data: 'val 1' }, { appId: 'test-app', dataHash: 'd' });
+        cache.set('Task 2', { data: 'val 2' }, { appId: 'test-app', dataHash: 'd' });
         expect(cache.getIndexMetrics().size).toBe(2);
 
         cache.clear();
         expect(cache.getIndexMetrics().size).toBe(0);
 
-        const match = cache.findMatch('Task 1');
+        const match = cache.findMatch('Task 1', { appId: 'test-app', dataHash: 'd' });
         expect(match.hit).toBe(false);
     });
 });

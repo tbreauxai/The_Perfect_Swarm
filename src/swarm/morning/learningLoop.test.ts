@@ -274,7 +274,7 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
     for (const seat of attributedSeats) {
       const rec = analystLedger.getRecord('duelodds', seat);
       expect(rec?.wins).toBe(1);
-      const prof = globalSpecialistProfiler.getProfile(seat);
+      const prof = globalSpecialistProfiler.getProfile(`duelodds:${seat}`);
       expect(prof?.accuracyWins).toBe(1);
     }
     expect(analystLedger.getRecord('duelodds', 'GodView Compiler')).toBeUndefined();

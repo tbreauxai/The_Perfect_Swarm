@@ -76,6 +76,8 @@ export interface TieredLookupResult<T = any> {
 
 export interface L1Item<T> {
     key: string;
+    /** TEN-13: owner app. An entry is never served to another app. */
+    appId?: string;
     value: T;
     createdAt: number;
     lastAccessed: number;
@@ -83,6 +85,8 @@ export interface L1Item<T> {
 
 export interface L2Item<T> {
     key: string;
+    /** TEN-13: owner app. L2 proximity search never crosses apps. */
+    appId?: string;
     text: string;
     value: T;
     sq8Vector?: SQ8Vector;
@@ -93,6 +97,8 @@ export interface L2Item<T> {
 
 export interface L3Item<T> {
     key: string;
+    /** TEN-13: owner app. */
+    appId?: string;
     compressed: CompressedPayload;
     metadata?: Record<string, any>;
     createdAt: number;

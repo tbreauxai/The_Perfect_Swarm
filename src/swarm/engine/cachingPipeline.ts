@@ -1,6 +1,7 @@
 import { globalDomainSubComputationCache } from '../optimization.ts';
 import { globalTieredCache, type TieredLookupResult } from '../tieredCache.ts';
 import { globalSemanticCache, globalPayloadCache, isSemanticCacheEnabled, type SemanticMatchResult } from '../cache.ts';
+import { stableDataHash } from '../cache/semanticBaselineCache.ts';
 import { SwarmContext } from '../context.ts';
 import type { SwarmWorkflowResult, SwarmWorkflowParams, SwarmFeedbackReport } from './types.ts';
 import type { SwarmEngineSettings } from '../types.ts';
@@ -58,13 +59,15 @@ export function checkSubComputationCache(params: SubComputationCheckParams): Swa
 export interface TieredCacheCheckParams {
     query: string;
     task: string;
+    /** TEN-13: the caller app is part of the tiered cache identity. */
+    appId?: string;
     similarityThreshold?: number;
     context: SwarmContext;
 }
 
 export function checkTieredCacheLookup(params: TieredCacheCheckParams): TieredLookupResult {
-    const { query, task, similarityThreshold, context } = params;
-    const lookup = globalTieredCache.lookup(query, { similarityThreshold });
+    const { query, task, appId, similarityThreshold, context } = params;
+    const lookup = globalTieredCache.lookup(query, { similarityThreshold, appId });
     if (lookup.found && lookup.value) {
         context.addEvent({
             agentRole: 'Tiered Cache Engine',
@@ -86,6 +89,8 @@ export function checkTieredCacheLookup(params: TieredCacheCheckParams): TieredLo
 
 export interface SemanticCacheCheckParams {
     task: string;
+    /** TEN-05: the caller app is part of the cache identity. */
+    appId: string;
     data?: string;
     configVersion?: string;
 }
@@ -94,8 +99,10 @@ export function checkSemanticCacheMatch(params: SemanticCacheCheckParams): Seman
     if (!isSemanticCacheEnabled()) {
         return { hit: false, similarity: 0 };
     }
-    const { task, data, configVersion } = params;
+    const { task, appId, data, configVersion } = params;
     return globalSemanticCache.findMatch(task, {
+        appId,
+        dataHash: stableDataHash(data),
         data,
         threshold: 0.80,
         configVersion
@@ -140,6 +147,7 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
         const lookup = checkTieredCacheLookup({
             query: cacheQuery,
             task,
+            appId: targetAppId,
             similarityThreshold: settings?.tieredCacheSettings?.l2SimilarityThreshold,
             context
         });
@@ -311,9 +319,11 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
     }
 
     // 0c. Semantic Match Cache
-    const semanticMatch: SemanticMatchResult = (forceFullSwarm || tieredCacheEnabled || bypassCache || !isSemanticCacheEnabled())
+    const semanticEnabledForApp =
+        isSemanticCacheEnabled() && (p.params.profile?.cache.semantic ?? true);
+    const semanticMatch: SemanticMatchResult = (forceFullSwarm || tieredCacheEnabled || bypassCache || !semanticEnabledForApp)
         ? { hit: false, similarity: 0 }
-        : checkSemanticCacheMatch({ task, data, configVersion: agentConfigVersion });
+        : checkSemanticCacheMatch({ task, appId: targetAppId, data, configVersion: agentConfigVersion });
 
     if (semanticMatch.hit && semanticMatch.entry) {
         context.addEvent({

@@ -194,14 +194,21 @@ export class PayloadCache {
     /**
      * Looks up an existing analysis payload matching the semantic intent of the task.
      */
-    findSemanticMatch<T = any>(task: string, options?: { data?: string; threshold?: number }): SemanticMatchResult<T> {
+    findSemanticMatch<T = any>(
+        task: string,
+        options?: { appId?: string; dataHash?: string; data?: string; threshold?: number }
+    ): SemanticMatchResult<T> {
         return this.getSemanticCache().findMatch<T>(task, options);
     }
 
     /**
      * Stores an analysis payload into the semantic baseline cache.
      */
-    setSemantic<T = any>(task: string, payload: T, options?: { data?: string; ttlMs?: number; metadata?: Record<string, any> }): void {
+    setSemantic<T = any>(
+        task: string,
+        payload: T,
+        options?: { appId?: string; dataHash?: string; data?: string; ttlMs?: number; metadata?: Record<string, any> }
+    ): void {
         this.getSemanticCache().set<T>(task, payload, options);
     }
 

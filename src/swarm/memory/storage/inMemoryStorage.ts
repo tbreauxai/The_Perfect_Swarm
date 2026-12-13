@@ -239,6 +239,16 @@ export class InMemoryStorageAdapter implements StorageBackend {
         return this.points.length < originalLen;
     }
 
+    async deleteOwned(id: string, appId: string): Promise<boolean> {
+        const owner = String(appId || '').trim();
+        if (!owner) return false;
+        const pt = this.points.find(p => p.id === id);
+        if (!pt) return false;
+        const pointApp = String(pt.payload.originApp || pt.payload.appId || pt.payload.app_id || '').trim();
+        if (pointApp !== owner) return false;
+        return this.delete([id]);
+    }
+
     async wipe(appId?: string): Promise<boolean> {
         if (!appId) {
             this.points.length = 0;

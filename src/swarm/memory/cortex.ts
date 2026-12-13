@@ -13,6 +13,7 @@ import { collectCortexDiagnostics } from './diagnostics.ts';
 import { globalTelemetryCollector } from '../telemetry.ts';
 import { InMemoryStorageAdapter } from './storage/inMemoryStorage.ts';
 import { QdrantStorageAdapter, toValidQdrantId } from './storage/qdrantStorage.ts';
+import { hashString } from '../cache/payloadCache.ts';
 import { matchesScopedMemoryFilter, type StorageBackend } from './storage/types.ts';
 import { RrfRanker } from './ranking/rrfRanker.ts';
 import { CortexPersistenceManager } from './persistence/cortexPersistence.ts';
@@ -444,14 +445,14 @@ export class MemoryCortex {
         const now = payload.date || new Date().toISOString();
         const memoryType: MemoryType = 'graded_lesson';
         const content = payload.reason || payload.rule || JSON.stringify(payload);
-        const validId = toValidQdrantId(lessonId);
 
         const normalizedLessonDomain = normalizeDomain(
             payload.domain || payload.sportKey || payload.sport_key || payload.sport || 'general',
             content
         );
+        const scopedValidId = toValidQdrantId(hashString(`${originApp}:${lessonId}`));
         const pointPayload = {
-            id: validId,
+            id: scopedValidId,
             lessonId,
             betId: payload.betId || payload.pickId || lessonId,
             sportKey: payload.sportKey,
@@ -496,7 +497,7 @@ export class MemoryCortex {
 
         const sparseVector = SparseTokenizer.encode(content);
         const point: StoredMemoryPoint = {
-            id: lessonId,
+            id: scopedValidId,
             denseVector,
             sparseVector,
             payload: pointPayload
@@ -506,14 +507,15 @@ export class MemoryCortex {
         if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
             const qdrantPoint: StoredMemoryPoint = {
                 ...point,
-                id: validId
+                id: scopedValidId
             };
             const qdrantStored = await this.qdrantStorage.store(qdrantPoint, false);
             if (qdrantStored) storedId = lessonId;
         }
 
         if (!storedId) {
-            storedId = await this.inMemoryStorage.store(point, false);
+            const memStored = await this.inMemoryStorage.store(point, false);
+            if (memStored) storedId = lessonId;
         }
 
         if (storedId) {
@@ -524,10 +526,23 @@ export class MemoryCortex {
         return storedId;
     }
 
+    /**
+     * TEN-01/TEN-16: the trusted `trustedAppId` is the only write authority.
+     * A lesson's own `originApp`/`appId`/`app_id` is ignored, and point IDs are
+     * scoped by app so two apps can use the same lessonId without colliding.
+     */
     async ingestLessons(
         lessons: Array<Record<string, any>>,
-        defaultAppId?: string
+        trustedAppId: string,
+        options?: { allowShared?: boolean }
     ): Promise<{ ingested: number; ids: string[]; collectionName: string; embedModel: string }> {
+        if (!trustedAppId || !String(trustedAppId).trim()) {
+            throw new Error('trustedAppId is required');
+        }
+        const appId = String(trustedAppId).trim();
+        if ((appId === 'global' || appId === 'shared') && options?.allowShared !== true) {
+            throw new Error('shared_write_forbidden');
+        }
         if (!Array.isArray(lessons) || lessons.length === 0) {
             return {
                 ingested: 0,
@@ -537,7 +552,7 @@ export class MemoryCortex {
             };
         }
 
-        const appNs = defaultAppId || this.defaultAppId;
+        const appNs = appId;
         await this.initialize(appNs, { createIfMissing: true });
         const now = new Date().toISOString();
         const embedModel = this.getEmbedModel();
@@ -547,11 +562,19 @@ export class MemoryCortex {
             const raw = lessons[i];
             if (!raw || typeof raw !== 'object') continue;
             const lessonId = String(raw.lessonId || raw.lesson_id || raw.id || `lesson-${i}-${raw.eventId || raw.sport || 'general'}`).trim();
-            const deterministicId = toValidQdrantId(lessonId);
+            const deterministicId = toValidQdrantId(hashString(`${appNs}:${lessonId}`));
             const content = String(raw.content || raw.reason || raw.rule || raw.summary || JSON.stringify(raw)).trim();
             if (!content) continue;
 
-            const originApp = String(raw.originApp || raw.appId || raw.app_id || appNs).trim();
+            const requestedApp = raw.originApp || raw.appId || raw.app_id;
+            if (requestedApp && String(requestedApp).trim() !== appNs) {
+                // Log the attempt only. Lesson content and the value never leave this line.
+                console.warn('[Cortex] ingest_appid_override_ignored', {
+                    requested: String(requestedApp).trim(),
+                    trustedAppId: appNs
+                });
+            }
+            const originApp = appNs;
             const sportVal = typeof raw.sport === 'string' ? raw.sport : (typeof raw.sportKey === 'string' ? raw.sportKey : undefined);
             const domain = normalizeDomain(raw.domain || sportVal || 'general', content);
             const clvVal = typeof raw.clv === 'number'
@@ -586,6 +609,7 @@ export class MemoryCortex {
                 content,
                 originApp,
                 appId: originApp,
+                app_id: originApp,
                 domain,
                 memoryType: normalizeMemoryType(raw.memoryType || 'graded_lesson', raw),
                 entityIds,
@@ -620,6 +644,44 @@ export class MemoryCortex {
             collectionName: this.collectionName,
             embedModel
         };
+    }
+
+    /**
+     * TEN-02: delete only when the stored point belongs to `appId`. A legacy
+     * unscoped `duelodds` point ID is still matched, but only for its owner.
+     */
+    async deleteOwned(lessonId: string, appId: string): Promise<boolean> {
+        if (!appId || !String(appId).trim()) return false;
+        const owner = String(appId).trim();
+        await this.initialize(owner, { createIfMissing: false });
+        const candidateIds = new Set<string>([
+            toValidQdrantId(hashString(`${owner}:${lessonId}`)),
+            toValidQdrantId(lessonId)
+        ]);
+        for (const id of candidateIds) {
+            let point: any = null;
+            if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
+                point = await this.qdrantStorage.get(id);
+            }
+            if (!point) point = await this.inMemoryStorage.get(id);
+            if (!point?.payload) continue;
+            const pointApp = String(
+                point.payload.originApp || point.payload.appId || point.payload.app_id || ''
+            ).trim();
+            if (pointApp !== owner) continue;
+            let deleted = false;
+            if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
+                deleted = await this.qdrantStorage.delete([id]);
+            }
+            const memDeleted = await this.inMemoryStorage.delete([id]);
+            if (memDeleted) deleted = true;
+            if (deleted) {
+                this.semanticCache.clear();
+                await this.savePersistFileIfConfigured();
+            }
+            return deleted;
+        }
+        return false;
     }
 
     async deletePoint(id: string): Promise<boolean> {

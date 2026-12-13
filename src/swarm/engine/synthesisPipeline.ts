@@ -17,6 +17,7 @@ import {
 } from './consensusPipeline.ts';
 import { compileDebateDigest } from './coordinationPipeline.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
+import { getAppProfile } from '../appProfiles.ts';
 import { seatBudget } from '../context/promptBudget.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage } from '../context/gameHeaders.ts';
 import { formatRunDebugOutputDigest, recordRunDebugAgreement, recordRunDebugSeat, recordRunDebugDrop, recordRunDebugEdit } from './runDebugRecord.ts';
@@ -190,10 +191,17 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
     let workflowDeduplicatedCount = 0;
 
     const isMorningJudge = (settings as any)?.responseSchema === 'morning_judge';
+    // TEN-12: the DuelOdds shape follows the profile capability, not a name.
+    const runAppId =
+        (params as any)?.profile?.appId ||
+        (params as any)?.retrievalScope?.callerAppId ||
+        (params as any)?.callerAppId ||
+        (params as any)?.originApp ||
+        (params as any)?.appId ||
+        (settings as any)?.appId;
+
     const isBettingRun = isMorningJudge
-        || (params as any)?.originApp === 'duelodds'
-        || (params as any)?.callerAppId === 'duelodds'
-        || (params as any)?.appId === 'duelodds'
+        || Boolean(runAppId && getAppProfile(runAppId).capabilities.dueloddsContext)
         || (params as any)?.isBettingRun === true;
 
     const totalChunkReports = allAnalystReports.reduce((sum, r) => sum + (r ? r.length : 0), 0);

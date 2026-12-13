@@ -15,7 +15,9 @@ import type { SwarmWorkflowResult, SwarmWorkflowParams } from './types.ts';
 import { ANALYST_SYSTEM_INSTRUCTION } from './constants.ts';
 import { partitionTaskAndContract, formatUserTaskSection } from './analystExecution.ts';
 import { MemoryCortex, normalizeDomain, extractEntityIds } from '../memory.ts';
-import { ToolRegistry, globalToolRegistry } from '../tools/index.ts';
+import { ToolRegistry } from '../tools/index.ts';
+import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
+import { stableDataHash } from '../cache/semanticBaselineCache.ts';
 import { guardAnalystResponse } from '../parser.ts';
 
 export async function executeFastPath(
@@ -33,17 +35,19 @@ export async function executeFastPath(
     let workflowPromptTokensSaved = 0;
     let workflowDeduplicatedCount = 0;
 
+    const trustedToolObjects =
+        Array.isArray(params.tools) && params.tools.some((t: any) => t && typeof t === 'object' && typeof (t as any).execute === 'function');
     const toolRegistry: ToolRegistry = toolRegistryParam instanceof ToolRegistry
         ? toolRegistryParam
         : (params.tools instanceof ToolRegistry
             ? params.tools
-            : (Array.isArray(params.tools)
-                ? new ToolRegistry(params.tools)
-                : (settings?.tools instanceof ToolRegistry
-                    ? settings.tools
-                    : (Array.isArray(settings?.tools)
-                        ? new ToolRegistry(settings.tools)
-                        : globalToolRegistry))));
+            : (trustedToolObjects
+                ? new ToolRegistry(params.tools as any)
+                : (Array.isArray(params.tools)
+                    ? createToolRegistryForApp(getAppProfile(targetAppId), params.tools as any)
+                    : (settings?.tools instanceof ToolRegistry
+                        ? settings.tools
+                        : createToolRegistryForApp(getAppProfile(targetAppId))))));
 
     const fastAnalyst = analysts[0];
     if (!fastAnalyst) {
@@ -194,7 +198,12 @@ export async function executeFastPath(
             if (!bypassCache) {
                 globalPayloadCache.set(cacheKey, finalAnalysis);
                 if (isSemanticCacheEnabled()) {
-                    globalSemanticCache.set(task, finalAnalysis, { data, configVersion: agentConfigVersion });
+                    globalSemanticCache.set(task, finalAnalysis, {
+                        appId: targetAppId,
+                        dataHash: stableDataHash(data),
+                        data,
+                        configVersion: agentConfigVersion
+                    });
                 }
             }
             if (memoryCortex) {
@@ -272,7 +281,7 @@ export async function executeFastPath(
         }
 
         if (tieredCacheEnabled && finalAnalysis) {
-            globalTieredCache.set(cacheQuery, finalAnalysis, cacheQuery);
+            globalTieredCache.set(cacheQuery, finalAnalysis, cacheQuery, { appId: targetAppId });
         }
 
         const profilingSettings = settings?.profilingSettings;

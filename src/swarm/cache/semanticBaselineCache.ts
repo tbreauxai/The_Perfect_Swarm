@@ -8,6 +8,37 @@ import type {
 import { SemanticSimilarityEngine } from './semanticSimilarityEngine.ts';
 import { hashString } from './payloadCache.ts';
 
+/** Deterministic key sorting so two equal payloads always hash the same. */
+export function sortKeysDeep(value: unknown): unknown {
+    if (Array.isArray(value)) return value.map(sortKeysDeep);
+    if (value && typeof value === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+            out[key] = sortKeysDeep((value as Record<string, unknown>)[key]);
+        }
+        return out;
+    }
+    return value;
+}
+
+export function stableDataHash(value: unknown): string {
+    if (value === undefined || value === null) return '';
+    if (typeof value === 'string') return value;
+    try {
+        return JSON.stringify(sortKeysDeep(value));
+    } catch {
+        return String(value);
+    }
+}
+
+let semanticContractWarned = false;
+
+function warnSemanticCacheContract(op: string): void {
+    if (semanticContractWarned) return;
+    semanticContractWarned = true;
+    console.warn(`[SemanticCache] ${op} ignored: appId and dataHash are required.`);
+}
+
 /**
  * Returns false by default unless SEMANTIC_CACHE_ENABLED is explicitly enabled ('true', '1', 'on', 'yes').
  */
@@ -42,14 +73,29 @@ export class SemanticBaselineCache {
     set<T = any>(
         task: string,
         payload: T,
-        options?: { data?: string; ttlMs?: number; metadata?: Record<string, any>; estimatedTokens?: number; configVersion?: string }
+        options?: {
+            appId?: string;
+            dataHash?: string;
+            data?: string;
+            ttlMs?: number;
+            metadata?: Record<string, any>;
+            estimatedTokens?: number;
+            configVersion?: string;
+        }
     ): void {
         const now = Date.now();
         const duration = options?.ttlMs ?? this.defaultTtlMs;
         const normalizedTask = SemanticSimilarityEngine.normalizeText(task);
         if (!normalizedTask) return;
+        // TEN-05: fail closed. No owner or no data hash means no cache write.
+        const appId = typeof options?.appId === 'string' ? options.appId.trim() : '';
+        if (!appId || options?.dataHash === undefined) {
+            warnSemanticCacheContract('set');
+            return;
+        }
+        const dataHash = String(options.dataHash);
 
-        const id = hashString(`semantic:${normalizedTask}`).substring(0, 32);
+        const id = hashString(`semantic:${appId}:${normalizedTask}:${dataHash}`).substring(0, 32);
 
         if (this.entries.has(id)) {
             this.entries.delete(id);
@@ -65,6 +111,8 @@ export class SemanticBaselineCache {
 
         const entry: SemanticCacheEntry<T> = {
             id,
+            appId,
+            dataHash,
             task,
             dataSample: (options?.data || '').substring(0, 500),
             normalizedTask,
@@ -86,10 +134,19 @@ export class SemanticBaselineCache {
 
     findMatch<T = any>(
         task: string,
-        options?: { data?: string; threshold?: number; configVersion?: string }
+        options?: { appId?: string; dataHash?: string; data?: string; threshold?: number; configVersion?: string }
     ): SemanticMatchResult<T> {
         const threshold = options?.threshold ?? this.similarityThreshold;
         const now = Date.now();
+
+        // TEN-05: a caller without an app or data hash never gets a hit.
+        const appId = typeof options?.appId === 'string' ? options.appId.trim() : '';
+        if (!appId || options?.dataHash === undefined) {
+            warnSemanticCacheContract('findMatch');
+            this.missesCount++;
+            return { hit: false, similarity: 0 };
+        }
+        const dataHash = String(options.dataHash);
 
         if (!task || this.entries.size === 0) {
             this.missesCount++;
@@ -115,6 +172,8 @@ export class SemanticBaselineCache {
         }
 
         for (const entry of candidateEntries) {
+            // Exact owner and input-data match are required before any similarity check.
+            if (entry.appId !== appId || entry.dataHash !== dataHash) continue;
             if (now > entry.expiresAt) {
                 this.entries.delete(entry.id);
                 this.vectorIndex.delete(entry.id);

@@ -115,7 +115,7 @@ export async function gradeAndRecordFinalGames(
       // 2. Feed into analyst ledger & UCB1 specialist capability profiler for all participating seats
       for (const seat of attributedSeats) {
         analystLedger.recordOutcome('duelodds', seat, outcome);
-        globalSpecialistProfiler.recordAccuracy(seat, outcome);
+        globalSpecialistProfiler.recordAccuracy(seat, outcome, 'duelodds');
       }
 
       const isPush = outcome === 'push' || homeScore === awayScore;

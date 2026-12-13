@@ -13,6 +13,8 @@ import { discoverLiveModels, LiveModelsError, redactSecretValues } from '../live
 import type { ServerRouteContext } from './types.ts';
 import { resolveEnvironment, handleServerError } from './helpers.ts';
 import { scopeAppId, forbiddenAppResponse } from '../appAuth.ts';
+import { requireTenant, resolveTenantRequest, tenantErrorResponse } from '../tenant.ts';
+import { createToolRegistryForApp, getAppProfile } from '../../appProfiles.ts';
 
 export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
     const { defaultCortex } = ctx;
@@ -65,7 +67,11 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
 
     app.get('/api/swarm/capabilities', (c) => {
         const env = resolveEnvironment(c);
-        return c.json(buildSwarmCapabilitiesManifest({ env }));
+        const tenant = requireTenant(c, ctx.defaultSettings?.appId);
+        if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
+        return c.json(
+            buildSwarmCapabilitiesManifest({ env, toolRegistry: createToolRegistryForApp(getAppProfile(tenant.appId)) })
+        );
     });
 
     app.get('/api/swarm/openapi.json', (c) => {
@@ -79,10 +85,23 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
         } catch {
             // fallback to default serverUrl
         }
-        return c.json(buildSwarmOpenApiSpec({ env, serverUrl }));
+        const tenant = requireTenant(c, ctx.defaultSettings?.appId);
+        if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
+        return c.json(
+            buildSwarmOpenApiSpec({
+                env,
+                serverUrl,
+                toolRegistry: createToolRegistryForApp(getAppProfile(tenant.appId))
+            })
+        );
     });
 
     app.get('/api/swarm/metrics', (c) => {
+        const resolved = resolveTenantRequest(c, c.req.query("appId"), { fallbackAppId: ctx.defaultSettings?.appId });
+        if (!resolved.ok) {
+            return tenantErrorResponse(c, resolved, typeof c.req.query('appId') === 'string' ? c.req.query('appId') : undefined);
+        }
+        const metricsAppId = resolved.targetAppId;
         const payloadStats = globalPayloadCache.getStats();
         const semanticStats = globalSemanticCache.getStats();
         const tieredMetrics = globalTieredCache.getMetrics();
@@ -95,8 +114,10 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
         const snapshot = globalTelemetryCollector.getSnapshot();
         return c.json({
             ...snapshot,
-            analystAccuracy: analystLedger.getMetrics(),
-            specialistProfiles: globalSpecialistProfiler.getAllProfiles()
+            appId: metricsAppId,
+            analystAccuracy: analystLedger.getMetrics(metricsAppId),
+            specialistProfiles: globalSpecialistProfiler.getAllProfiles(metricsAppId),
+            globalCache: { payload: payloadStats, semantic: semanticStats, tiered: tieredMetrics, actionPlan: actionPlanStats }
         });
     });
 
@@ -113,13 +134,24 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
             if (rawLessons.length === 0) {
                 return c.json({ error: 'Request body must include non-empty lessons[] array' }, 400);
             }
-            // Writes never cross namespaces: a body appId the caller may not use is
-            // ignored and the lesson lands in the caller's own namespace, as before.
-            const appScope = scopeAppId(c, body?.appId);
-            const callerAppId = (c as any).get?.('callerAppId') as string | undefined;
-            const targetAppId = appScope.ok ? appScope.appId : callerAppId;
-            const result = await cortex.ingestLessons(rawLessons, targetAppId);
-            return c.json({ ok: true, ...result });
+            // TEN-01: a write lands in the trusted namespace only. A foreign
+            // target is 403, and `global`/`shared` needs admin + sharedWrite.
+            const resolved = resolveTenantRequest(c, body?.appId, { write: true, fallbackAppId: ctx.defaultSettings?.appId });
+            if (!resolved.ok) {
+                return tenantErrorResponse(
+                    c,
+                    resolved,
+                    typeof body?.appId === 'string' ? body.appId : undefined
+                );
+            }
+            if (!resolved.profile.capabilities.ingest) {
+                return c.json({ error: 'Ingest disabled for this app', reason: 'forbidden_app', appId: resolved.tenant.appId }, 403);
+            }
+            const isSharedTarget = resolved.targetAppId === 'global' || resolved.targetAppId === 'shared';
+            const result = await cortex.ingestLessons(rawLessons, resolved.targetAppId, {
+                allowShared: isSharedTarget
+            });
+            return c.json({ ok: true, appId: resolved.targetAppId, ...result });
         } catch (err: any) {
             return handleServerError('Cortex Ingest', err, c);
         }
@@ -130,13 +162,15 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
 
     app.get('/api/swarm/cortex/diagnostics', async (c) => {
         try {
-            const appScope = scopeAppId(c, c.req.query('appId'));
-            if (!appScope.ok) return forbiddenAppResponse(c, appScope.appId);
+            const resolved = resolveTenantRequest(c, c.req.query("appId"), { fallbackAppId: ctx.defaultSettings?.appId });
+            if (!resolved.ok) {
+                return tenantErrorResponse(c, resolved, typeof c.req.query('appId') === 'string' ? c.req.query('appId') : undefined);
+            }
             const cortex = defaultCortex;
             if (!cortex) {
                 return c.json({ error: 'Cortex not initialized' }, 503);
             }
-            const diagnostics = await buildCortexDiagnostics(cortex, appScope.appId);
+            const diagnostics = await buildCortexDiagnostics(cortex, resolved.targetAppId);
             return c.json(diagnostics);
         } catch (err: any) {
             return handleServerError('Cortex Diagnostics', err, c);

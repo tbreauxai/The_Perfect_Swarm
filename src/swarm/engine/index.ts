@@ -10,6 +10,8 @@ import { SwarmEngine } from "./SwarmEngine.ts";
 export { SwarmEngine };
 export * from "./toolExecutionHelper.ts";
 import { executeFastPath } from "./fastPath.ts";
+import { getAppProfile } from "../appProfiles.ts";
+import { recordRunDebugOwner } from "./runDebugRecord.ts";
 import { checkSubComputationCache, resolveEarlyCacheHit } from "./cachingPipeline.ts";
 import { attachInterimDigests, attachStructuredPassResult } from "../cache/cachePayload.ts";
 import { runDataProfilingPipeline } from "./profilingPipeline.ts";
@@ -202,7 +204,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         }
 
         const targetAppId = params.retrievalScope?.callerAppId || params.callerAppId || params.originApp || settings?.appId || 'perfect-swarm';
-        const includeShared = settings?.includeSharedMemory !== false;
+        // TEN-09: shared memory is opt-in per app profile. A request setting can
+        // no longer turn it on for another app.
+        const resolvedProfile = params.profile || getAppProfile(targetAppId);
+        // Downstream pipelines read the same server-side profile.
+        params.profile = resolvedProfile;
+        const includeShared = resolvedProfile.memory.includeShared;
         const qdrantUrl = settings?.qdrantUrl;
 
         // 0. Apply dynamic RL default policy
@@ -234,6 +241,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         }
 
         const { memoryCortex, toolRegistry } = bindCortexAndTools(params, params.settings || settings, defaultAi, targetAppId);
+        const runContextId = (context as any)?.id;
+        if (typeof runContextId === 'string' && runContextId) {
+            recordRunDebugOwner(runContextId, targetAppId);
+        }
 
         const isTwoHopSlateRun =
             !params.seedManifest &&
@@ -378,7 +389,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             preloadedGameContext: params.preloadedGameContext,
         });
 
-        const tieredCacheEnabled = settings?.tieredCacheSettings?.enabled === true;
+        // The tiered cache stays opt-in per request, but a profile can deny it.
+        const tieredCacheEnabled =
+            settings?.tieredCacheSettings?.enabled === true && resolvedProfile.cache.tiered;
         const cacheQuery = `${task}\n${data || ''}`.trim();
 
         // 0b & 0c. Check Tiered, Payload, and Semantic Caches

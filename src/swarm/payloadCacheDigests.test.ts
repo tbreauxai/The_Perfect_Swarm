@@ -5,6 +5,7 @@ import { cacheCompletedAnalysis } from './cache/cachePayload.ts';
 import { resolveEarlyCacheHit } from './engine/cachingPipeline.ts';
 import { runLearningPipeline } from './engine/learningPipeline.ts';
 import { SwarmContext } from './context.ts';
+import { stableDataHash } from './cache/semanticBaselineCache.ts';
 
 const digests = {
     Quant: {
@@ -20,6 +21,7 @@ const digests = {
 } as any;
 
 const cacheParams = {
+    appId: 'duelodds',
     finalAnalysis: { analysis: 'Pass on this slate.', wageringPass: true, picks: [] },
     digests,
     cacheKey: 'cache-key-specialist-digests',
@@ -71,13 +73,15 @@ describe('payload cache specialist digests', () => {
         expect((globalPayloadCache.get(cacheParams.cacheKey) as any)?.interimDigests).toEqual(digests);
 
         const semantic = globalSemanticCache.findMatch(cacheParams.task, {
+            appId: cacheParams.appId,
+            dataHash: stableDataHash(cacheParams.data),
             data: cacheParams.data,
             threshold: 0.8,
         });
         expect(semantic.hit).toBe(true);
         expect((semantic.entry?.payload as any)?.interimDigests).toEqual(digests);
 
-        const tiered = globalTieredCache.lookup(cacheParams.cacheQuery);
+        const tiered = globalTieredCache.lookup(cacheParams.cacheQuery, { appId: cacheParams.appId });
         expect(tiered.found).toBe(true);
         expect((tiered.value as any)?.interimDigests).toEqual(digests);
     });
@@ -115,13 +119,15 @@ describe('payload cache specialist digests', () => {
         expect((globalPayloadCache.get(cacheParams.cacheKey) as any)?.interimDigests).toEqual(digests);
 
         const semantic = globalSemanticCache.findMatch(cacheParams.task, {
+            appId: cacheParams.appId,
+            dataHash: stableDataHash(cacheParams.data),
             data: cacheParams.data,
             threshold: 0.8,
         });
         expect(semantic.hit).toBe(true);
         expect((semantic.entry?.payload as any)?.interimDigests).toEqual(digests);
 
-        const tiered = globalTieredCache.lookup(cacheParams.cacheQuery);
+        const tiered = globalTieredCache.lookup(cacheParams.cacheQuery, { appId: cacheParams.appId });
         expect(tiered.found).toBe(true);
         expect((tiered.value as any)?.interimDigests).toEqual(digests);
     });
@@ -161,11 +167,13 @@ describe('payload cache specialist digests', () => {
 
         expect(globalPayloadCache.get(cacheKey)).toBeNull();
         const semantic = globalSemanticCache.findMatch(cacheParams.task, {
+            appId: cacheParams.appId,
+            dataHash: stableDataHash(cacheParams.data),
             data: cacheParams.data,
             threshold: 0.8,
         });
         expect(semantic.hit).toBe(false);
-        expect(globalTieredCache.lookup(cacheQuery).found).toBe(false);
+        expect(globalTieredCache.lookup(cacheQuery, { appId: cacheParams.appId }).found).toBe(false);
         expect(globalTieredCache.getMetrics().l3Entries).toBe(l3Before);
     });
 
@@ -323,6 +331,70 @@ describe('payload cache specialist digests', () => {
         });
 
         expect(result?.finalAnalysis?.interimDigests).toEqual(digests);
+    });
+
+    it('keeps tiered and payload entries private to the app that wrote them', async () => {
+        const task = 'Same question from two apps';
+        const data = 'same board';
+        const cacheQuery = `${task}\n${data}`;
+        const dueloddsKey = buildSwarmCacheKey({ task, data, appId: 'duelodds', deepAnalysis: false });
+        const ainvestorKey = buildSwarmCacheKey({ task, data, appId: 'ainvestor', deepAnalysis: false });
+        expect(ainvestorKey.cacheKey).not.toBe(dueloddsKey.cacheKey);
+
+        const analysis = { analysis: 'DuelOdds answer', wageringPass: true, picks: [] };
+        cacheCompletedAnalysis({
+            ...cacheParams,
+            appId: 'duelodds',
+            finalAnalysis: analysis,
+            cacheKey: dueloddsKey.cacheKey,
+            task,
+            data,
+            agentConfigVersion: dueloddsKey.agentConfigVersion,
+            cacheQuery,
+            tieredCacheEnabled: true,
+        });
+
+        expect(globalTieredCache.lookup(cacheQuery, { appId: 'duelodds' }).found).toBe(true);
+        expect(globalTieredCache.lookup(cacheQuery, { appId: 'ainvestor' }).found).toBe(false);
+
+        // L2 proximity search must not cross apps either.
+        (globalTieredCache as any).l1Map.clear();
+        expect(
+            globalTieredCache.lookup(`${task} wording changed`, { appId: 'duelodds', similarityThreshold: 0.5 }).found
+        ).toBe(true);
+        expect(
+            globalTieredCache.lookup(`${task} wording changed`, { appId: 'ainvestor', similarityThreshold: 0.5 }).found
+        ).toBe(false);
+
+        const foreign = await resolveEarlyCacheHit({
+            ...cacheHitParams,
+            task,
+            data,
+            cacheKey: ainvestorKey.cacheKey,
+            cacheQuery,
+            agentConfigVersion: ainvestorKey.agentConfigVersion,
+            tieredCacheEnabled: true,
+            targetAppId: 'ainvestor',
+            workflowStartTime: Date.now(),
+            context: new SwarmContext(),
+            params: { task, data } as any,
+        });
+        expect(foreign).toBeNull();
+
+        const own = await resolveEarlyCacheHit({
+            ...cacheHitParams,
+            task,
+            data,
+            cacheKey: dueloddsKey.cacheKey,
+            cacheQuery,
+            agentConfigVersion: dueloddsKey.agentConfigVersion,
+            tieredCacheEnabled: true,
+            targetAppId: 'duelodds',
+            workflowStartTime: Date.now(),
+            context: new SwarmContext(),
+            params: { task, data } as any,
+        });
+        expect(own?.finalAnalysis).toBe(analysis);
     });
 
     describe('payload fingerprint and conversation history', () => {

@@ -27,6 +27,7 @@ import {
 import { parseGameHeaders } from '../context/gameHeaders.ts';
 import { normalizeMemorySportToken } from '../memory/storage/types.ts';
 import { normalizeDomain } from '../memory/tags.ts';
+import { getAppProfile } from '../appProfiles.ts';
 
 /** Shape of the contrastive post-mortem block returned by the memory cortex. */
 type ContrastivePostMortems = { wins: any[]; losses: any[]; formattedBlock: string };
@@ -158,6 +159,10 @@ async function revalidateLessonsWithSqlFacts(
     fetchFn: typeof fetch = fetch
 ): Promise<any[]> {
     if (lessons.length === 0) return lessons;
+    // TEN-12: only the DuelOdds profile may read DuelOdds lesson facts.
+    if (!getAppProfile(lessons[0]?.originApp || lessons[0]?.appId).capabilities.dueloddsContext) {
+        return lessons;
+    }
     const readCfg = getSupabaseReadOnlyConfig();
     if (!readCfg) return lessons;
 
@@ -233,6 +238,8 @@ export async function resolveMemoryGrounding(
 
     const scope = p.retrievalScope;
     const trustedAppId = scope?.callerAppId || targetAppId;
+    // Server-side profile for this tenant. Request settings cannot change it.
+    const appProfile = getAppProfile(trustedAppId);
     const readDomain = p.domain || p.settings?.domain;
     const explicitEntities = scope?.entityIds?.length
         ? scope.entityIds
@@ -404,7 +411,7 @@ export async function resolveMemoryGrounding(
             try {
                 const cortexName = qdrantUrl ? 'Qdrant/HybridCortex' : 'Local/InMemoryCortex';
                 const effectiveIncludeShared = hasScopeConstraints ? false : includeShared;
-                const effectivePublicOnly = hasScopeConstraints || trustedAppId === 'duelodds';
+                const effectivePublicOnly = hasScopeConstraints || appProfile.memory.publicLessons;
                 const maxLessonsCap = Math.min(
                     MAX_PUBLIC_LESSONS_PER_EVENT * Math.max(1, explicitEvents?.length || 1),
                     9
@@ -476,7 +483,7 @@ export async function resolveMemoryGrounding(
 
                 const revalidatedRetrieved =
                     !disableMemoryRetrieval &&
-                    (scope?.optionalContext?.includes('lessons') || trustedAppId === 'duelodds')
+                    (scope?.optionalContext?.includes('lessons') || appProfile.capabilities.dueloddsContext)
                         ? await revalidateLessonsWithSqlFacts(rawRetrieved, effectiveAsOf)
                         : rawRetrieved;
 
@@ -580,10 +587,9 @@ export async function resolveMemoryGrounding(
                     contextStoreInjected ||
                     task.includes('[SUPABASE LIVE MARKET STEAM') ||
                     String(p.data || '').includes('[SUPABASE LIVE MARKET STEAM');
-                const isSportsOrDuelOdds =
-                    trustedAppId === 'duelodds' ||
-                    (typeof readDomain === 'string' && /sport|bet|odds/i.test(readDomain)) ||
-                    /\b(event_?id|spread|moneyline|over\/under|duelodds)\b/i.test(task);
+                // TEN-12/TEN-15: never infer DuelOdds ownership from keywords.
+                // Only the profile capability allows a DuelOdds Supabase pull.
+                const isSportsOrDuelOdds = appProfile.capabilities.dueloddsContext;
 
                 if (!disableMemoryRetrieval && !alreadyHasSupabaseContext && !isTwoHopOrCurated && isSportsOrDuelOdds) {
                     if (!supaCfg) {

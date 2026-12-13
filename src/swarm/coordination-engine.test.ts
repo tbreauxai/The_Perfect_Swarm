@@ -151,7 +151,9 @@ describe('SwarmEngine Hierarchical Coordination Integration', () => {
 
     it('should attach coordination metadata on tiered cache hit', async () => {
         // Preload cache entry
-        globalTieredCache.set('Cached Query', { ui_title: 'Cached Fast Result' }, 'Cached Query');
+        globalTieredCache.set('Cached Query', { ui_title: 'Cached Fast Result' }, 'Cached Query', {
+            appId: 'test-coord-cache'
+        });
 
         const result = await executeSwarmWorkflow({
             task: 'Cached Query',

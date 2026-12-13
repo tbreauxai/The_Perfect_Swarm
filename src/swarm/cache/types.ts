@@ -33,6 +33,10 @@ export interface FingerprintOptions {
 
 export interface SemanticCacheEntry<T = any> {
     id: string;
+    /** Owning app. A miss when it does not match the caller. */
+    appId: string;
+    /** Hash of the input data. A miss when it does not match. */
+    dataHash: string;
     task: string;
     dataSample: string;
     normalizedTask: string;

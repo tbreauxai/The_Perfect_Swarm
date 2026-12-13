@@ -20,7 +20,9 @@ import { globalAsyncJobs, wantsAsync, newJobId } from '../asyncJobs.ts';
 import { getSupabaseConfig, fetchOnDemandSupabaseContext } from '../../morning/supabase.ts';
 import { buildDefaultAgents } from '../../morning/index.ts';
 import { isSlimSwarmRequest, validateSlimSwarmRequest, slimIdsStubData, isSeedManifestRequest, validateSeedManifestRequest, seedManifestStubData, type SeedManifest } from '../slimPayload.ts';
-import { globalToolRegistry, type ToolRegistry } from '../../tools/index.ts';
+import { type ToolRegistry } from '../../tools/index.ts';
+import { createToolRegistryForApp, getAppProfile, profileSettings, type AppProfile } from '../../appProfiles.ts';
+import { requireTenant } from '../tenant.ts';
 import { resolveTrustedRetrievalScope, type TrustedRetrievalScope } from '../../engine/historyScope.ts';
 import {
     getSupabaseReadOnlyConfig,
@@ -28,6 +30,9 @@ import {
     verifyAndAttachJudgmentProvenance,
     type GameContextStoreReadResult
 } from '../../morning/gameContext.ts';
+
+/** TEN-09: one message shape for every closed game-context path. */
+const GAME_CONTEXT_DISABLED = 'Game context disabled for this app';
 
 function emitHistoryContextObservabilityLog(
     route: 'analyze' | 'stream',
@@ -68,7 +73,8 @@ async function resolveSlimOrReject(
     scope?: TrustedRetrievalScope,
     env?: Record<string, any>,
     fetchFn: typeof fetch = fetch,
-    routeName: 'analyze' | 'stream' = 'analyze'
+    routeName: 'analyze' | 'stream' = 'analyze',
+    allowDuelOddsContext = true
 ): Promise<
     | {
           ok: true;
@@ -79,7 +85,7 @@ async function resolveSlimOrReject(
           sport: string;
           storeRead?: GameContextStoreReadResult;
       }
-    | { ok: false; status: 400 | 422; error: string; reason?: string }
+    | { ok: false; status: 400 | 403 | 422; error: string; reason?: string }
 > {
     if (isSeedManifestRequest(body)) {
         const manifestErr = validateSeedManifestRequest(body);
@@ -94,6 +100,11 @@ async function resolveSlimOrReject(
             date: '',
             sport: body.sport
         };
+    }
+    // TEN-09: both the store read below and the on-demand fallback are DuelOdds
+    // capabilities. A generic app must fetch no game context on either path.
+    if (!allowDuelOddsContext) {
+        return { ok: false, status: 403, error: GAME_CONTEXT_DISABLED, reason: 'forbidden_app' };
     }
     const useStoreForSlim = Boolean(
         scope &&
@@ -221,9 +232,18 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             const edgeSettings = buildEdgeSettings(env);
 
             const { callerAppId, originApp } = resolveAppIds(c, defaultSettings);
+            const tenant = requireTenant(c, ctx.defaultSettings?.appId);
+            if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
+            const profile: AppProfile = getAppProfile(tenant.appId);
+            if (!profile.capabilities.stream) {
+                return c.json({ error: 'Stream disabled for this app', reason: 'forbidden_app', appId: tenant.appId }, 403);
+            }
 
             if (c.req.method === 'POST') {
                 const body = await c.req.json().catch(() => ({}));
+                if (body.cortex || body.memoryCortex || body.defaultAi) {
+                    return c.json({ error: 'Server-controlled parameter rejected', reason: 'forbidden_setting' }, 400);
+                }
                 const url = new URL(c.req.url);
                 const requestBypass =
                     Boolean(body?.bypassCache) ||
@@ -272,6 +292,13 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     data = seedManifestStubData(body);
                     slimMeta = { eventIds: [body.game_id], sport: body.sport };
                 } else if (isSlimRequest) {
+                    // TEN-09: slim-v1 always pulls game context (store or on-demand).
+                    if (!profile.capabilities.dueloddsContext) {
+                        return c.json(
+                            { error: GAME_CONTEXT_DISABLED, reason: 'forbidden_app', appId: tenant.appId },
+                            403
+                        );
+                    }
                     const slimScope = resolveTrustedRetrievalScope({
                         body,
                         callerAppId,
@@ -296,7 +323,8 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                         slimScope.ok ? slimScope.scope : undefined,
                         env,
                         fetch,
-                        'stream'
+                        'stream',
+                        profile.capabilities.dueloddsContext
                     );
                     if (slim.ok === false) {
                         if (slim.status === 400) {
@@ -345,6 +373,13 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 }
 
                 if (!isSlimRequest && scopeCheck.scope.usesContextStore) {
+                    // TEN-09: the non-slim game-context read is DuelOdds-only.
+                    if (!profile.capabilities.dueloddsContext) {
+                        return c.json(
+                            { error: GAME_CONTEXT_DISABLED, reason: 'forbidden_app', appId: tenant.appId },
+                            403
+                        );
+                    }
                     const storeRead = await readGameContextFromStore(
                         getSupabaseReadOnlyConfig(env),
                         scopeCheck.scope
@@ -408,7 +443,10 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 if (body.metadata) {
                     console.log('[SwarmServer Stream Metadata]:', body.metadata);
                 }
-                const sanitizedSettings = sanitizeClientSettings(body.settings, edgeSettings, defaultSettings);
+                const sanitizedSettings = sanitizeClientSettings(body.settings, edgeSettings, {
+                    ...defaultSettings,
+                    ...profileSettings(profile)
+                });
                 sanitizedSettings.appId = originApp;
                 delete sanitizedSettings.userId;
                 delete sanitizedSettings.ownerId;
@@ -425,12 +463,15 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     data: prependCalibrationToData(data, originApp),
                     originApp,
                     callerAppId,
-                    domain: body.domain || body.settings?.domain,
+                    domain: body.domain || body.settings?.domain || profile.domain,
                     settings: sanitizedSettings,
-                    defaultAi: body.defaultAi || defaultAi,
-                    cortex: body.cortex || body.memoryCortex || defaultCortex,
-                    memoryCortex: body.memoryCortex || body.cortex || defaultCortex,
-                    tools: isSeedManifest ? globalToolRegistry.scoped(body.available_tools || []) : body.tools,
+                    defaultAi,
+                    cortex: defaultCortex,
+                    memoryCortex: defaultCortex,
+                    profile,
+                    tools: isSeedManifest
+                        ? createToolRegistryForApp(profile, body.available_tools)
+                        : createToolRegistryForApp(profile, body.tools),
                     enableDeepAnalysis: body.enableDeepAnalysis,
                     forceFullSwarm: body.forceFullSwarm,
                     speculativeParallel: body.speculativeParallel,
@@ -526,6 +567,15 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 body?.nocache === 1 ||
                 body?.nocache === '1';
             const { callerAppId, originApp } = resolveAppIds(c, defaultSettings);
+            const tenant = requireTenant(c, ctx.defaultSettings?.appId);
+            if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
+            const profile: AppProfile = getAppProfile(tenant.appId);
+            if (!profile.capabilities.analyze) {
+                return c.json({ error: 'Analyze disabled for this app', reason: 'forbidden_app', appId: tenant.appId }, 403);
+            }
+            if (body.cortex || body.memoryCortex || body.defaultAi) {
+                return c.json({ error: 'Server-controlled parameter rejected', reason: 'forbidden_setting' }, 400);
+            }
             const isSeedManifest = isSeedManifestRequest(body);
             if (isSeedManifest) {
                 const manifestErr = validateSeedManifestRequest(body);
@@ -562,6 +612,13 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 data = seedManifestStubData(body);
                 slimMeta = { eventIds: [body.game_id], sport: body.sport };
             } else if (isSlimRequest) {
+                // TEN-09: slim-v1 always pulls game context (store or on-demand).
+                if (!profile.capabilities.dueloddsContext) {
+                    return c.json(
+                        { error: GAME_CONTEXT_DISABLED, reason: 'forbidden_app', appId: tenant.appId },
+                        403
+                    );
+                }
                 const slimScope = resolveTrustedRetrievalScope({
                     body,
                     callerAppId,
@@ -586,7 +643,8 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     slimScope.ok ? slimScope.scope : undefined,
                     env,
                     fetch,
-                    'analyze'
+                    'analyze',
+                    profile.capabilities.dueloddsContext
                 );
                 if (slim.ok === false) {
                     if (slim.status === 400) {
@@ -635,6 +693,13 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             }
 
             if (!isSlimRequest && scopeCheck.scope.usesContextStore) {
+                // TEN-09: the non-slim game-context read is DuelOdds-only.
+                if (!profile.capabilities.dueloddsContext) {
+                    return c.json(
+                        { error: GAME_CONTEXT_DISABLED, reason: 'forbidden_app', appId: tenant.appId },
+                        403
+                    );
+                }
                 const storeRead = await readGameContextFromStore(
                     getSupabaseReadOnlyConfig(env),
                     scopeCheck.scope
@@ -700,7 +765,10 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 console.log('[SwarmServer Analyze Metadata]:', body.metadata);
             }
 
-            const sanitizedSettings = sanitizeClientSettings(body.settings, edgeSettings, defaultSettings);
+            const sanitizedSettings = sanitizeClientSettings(body.settings, edgeSettings, {
+                ...defaultSettings,
+                ...profileSettings(profile)
+            });
             sanitizedSettings.appId = originApp;
             delete sanitizedSettings.userId;
             delete sanitizedSettings.ownerId;
@@ -739,12 +807,15 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 data: prependCalibrationToData(data, originApp),
                 originApp,
                 callerAppId,
-                domain: body.domain || body.settings?.domain,
+                domain: body.domain || body.settings?.domain || profile.domain,
                 settings: sanitizedSettings,
-                defaultAi: body.defaultAi || defaultAi,
-                cortex: body.cortex || body.memoryCortex || defaultCortex,
-                memoryCortex: body.memoryCortex || body.cortex || defaultCortex,
-                tools: isSeedManifest ? globalToolRegistry.scoped(body.available_tools || []) : body.tools,
+                defaultAi,
+                cortex: defaultCortex,
+                memoryCortex: defaultCortex,
+                profile,
+                tools: isSeedManifest
+                    ? createToolRegistryForApp(profile, body.available_tools)
+                    : createToolRegistryForApp(profile, body.tools),
                 enableDeepAnalysis: body.enableDeepAnalysis,
                 forceFullSwarm: body.forceFullSwarm,
                 speculativeParallel: body.speculativeParallel,

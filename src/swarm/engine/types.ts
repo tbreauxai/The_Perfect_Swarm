@@ -36,6 +36,8 @@ export interface SwarmWorkflowParams {
     callerAppId?: string;
     domain?: string;
     settings?: SwarmEngineSettings;
+    /** Server-only app profile. Never comes from a request body. */
+    profile?: import('../appProfiles.ts').AppProfile;
     defaultAi?: GoogleGenAI;
     enableDeepAnalysis?: boolean;
     forceFullSwarm?: boolean;

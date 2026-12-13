@@ -310,6 +310,8 @@ describe('Swarm Server & Feedback Attribution', () => {
             }
         ];
 
+        // P0-F: applying observations writes global policy, so it needs an admin app.
+        vi.stubEnv('SWARM_ADMIN_APPS', 'test-app');
         const postRes = await fetch(`${baseUrl}/api/swarm/calibrate`, {
             method: 'POST',
             headers: {

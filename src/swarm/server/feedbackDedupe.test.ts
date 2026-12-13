@@ -217,9 +217,10 @@ describe('Feedback Route Workflow Deduplication & Lesson Upsert/Delete', () => {
         expect(res1.status).toBe(200);
 
         const inMemoryPoints = cortex.fallbackStore;
-        const savedLesson = inMemoryPoints.find(p => p.id === lessonId);
+        // TEN-02: the stored point id is app-scoped; the logical lessonId lives in the payload.
+        const savedLesson = inMemoryPoints.find(p => (p.payload as any)?.lessonId === lessonId);
         expect(savedLesson).toBeDefined();
-        expect(savedLesson?.id).toBe(lessonId);
+        expect(savedLesson?.id).not.toBe(lessonId);
         expect(savedLesson?.payload?.type).toBe('graded_lesson');
         expect(savedLesson?.payload?.reason).toBe('Underdogs cover in divisional weather games');
 
@@ -236,6 +237,6 @@ describe('Feedback Route Workflow Deduplication & Lesson Upsert/Delete', () => {
         expect(data2.deleted).toBe(lessonId);
 
         const afterDeletePoints = cortex.fallbackStore;
-        expect(afterDeletePoints.find(p => p.id === lessonId)).toBeUndefined();
+        expect(afterDeletePoints.find(p => (p.payload as any)?.lessonId === lessonId)).toBeUndefined();
     });
 });
