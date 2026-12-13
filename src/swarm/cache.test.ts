@@ -63,8 +63,8 @@ describe('SemanticBaselineCache', () => {
         const task = 'Audit system performance under high concurrency';
         const payload = { result: 'p99 latency 12ms' };
 
-        cache.set(task, payload);
-        const match = cache.findMatch(task);
+        cache.set(task, payload, { appId: 'test-app', dataHash: 'data-1' });
+        const match = cache.findMatch(task, { appId: 'test-app', dataHash: 'data-1' });
 
         expect(match.hit).toBe(true);
         expect(match.similarity).toBe(1.0);
@@ -76,8 +76,8 @@ describe('SemanticBaselineCache', () => {
         const rewordedTask = 'Audit auth token security and JWT expiration';
         const payload = { analysis: 'Security baseline verified' };
 
-        cache.set(baseTask, payload, { data: 'sample data block' });
-        const match = cache.findMatch(rewordedTask);
+        cache.set(baseTask, payload, { appId: 'test-app', dataHash: 'sample data block', data: 'sample data block' });
+        const match = cache.findMatch(rewordedTask, { appId: 'test-app', dataHash: 'sample data block' });
 
         expect(match.hit).toBe(true);
         expect(match.similarity).toBeGreaterThanOrEqual(0.80);
@@ -90,8 +90,8 @@ describe('SemanticBaselineCache', () => {
     });
 
     it('rejects match below threshold and registers a cache miss', () => {
-        cache.set('Analyze database query indexing bottlenecks', { optimized: true });
-        const match = cache.findMatch('Render frontend react buttons in dark mode');
+        cache.set('Analyze database query indexing bottlenecks', { optimized: true }, { appId: 'test-app', dataHash: 'd' });
+        const match = cache.findMatch('Render frontend react buttons in dark mode', { appId: 'test-app', dataHash: 'd' });
 
         expect(match.hit).toBe(false);
         expect(match.similarity).toBeLessThan(0.80);
@@ -103,7 +103,7 @@ describe('SemanticBaselineCache', () => {
 
     it('evicts oldest entries when exceeding maxEntries limit (LRU)', () => {
         for (let i = 0; i < 12; i++) {
-            cache.set(`Task query number ${i}`, { id: i });
+            cache.set(`Task query number ${i}`, { id: i }, { appId: 'test-app', dataHash: 'd' });
         }
 
         const stats = cache.getStats();
@@ -113,10 +113,10 @@ describe('SemanticBaselineCache', () => {
 
     it('expires stale entries after TTL', async () => {
         const shortLru = new SemanticBaselineCache({ maxEntries: 10, defaultTtlMs: 20 });
-        shortLru.set('Transient query task', { ok: true });
+        shortLru.set('Transient query task', { ok: true }, { appId: 'test-app', dataHash: 'd' });
 
         await new Promise(r => setTimeout(r, 40));
-        const match = shortLru.findMatch('Transient query task');
+        const match = shortLru.findMatch('Transient query task', { appId: 'test-app', dataHash: 'd' });
         expect(match.hit).toBe(false);
     });
 });
@@ -127,8 +127,11 @@ describe('PayloadCache Integration with Semantic Baseline Cache', () => {
         const task = 'Optimize memory consumption in worker pool';
         const payload = { memoryScore: 98 };
 
-        pc.setSemantic(task, payload);
-        const match = pc.findSemanticMatch('Optimizing memory consumption in worker pool');
+        pc.setSemantic(task, payload, { appId: 'test-app', dataHash: 'd' });
+        const match = pc.findSemanticMatch('Optimizing memory consumption in worker pool', {
+            appId: 'test-app',
+            dataHash: 'd'
+        });
 
         expect(match.hit).toBe(true);
         expect(match.entry?.payload).toEqual(payload);
@@ -172,7 +175,7 @@ describe('Engine Step 0c Semantic Cache Integration', () => {
             data: 'test payload',
             forceFullSwarm: false,
             settings: {
-                appId: 'test-semantic-cache',
+                appId: 'duelodds',
                 agents: [
                     { id: 'manager', role: 'Manager Node', provider: 'custom-mock', apiKey: 'k-mgr', model: 'mock-mgr' },
                     { id: 'sec', role: 'Security Analyst', provider: 'custom-mock', apiKey: 'k-sec', model: 'mock-sec' }
@@ -191,7 +194,7 @@ describe('Engine Step 0c Semantic Cache Integration', () => {
             data: 'test payload',
             forceFullSwarm: false,
             settings: {
-                appId: 'test-semantic-cache',
+                appId: 'duelodds',
                 agents: [
                     { id: 'manager', role: 'Manager Node', provider: 'custom-mock', apiKey: 'k-mgr', model: 'mock-mgr' },
                     { id: 'sec', role: 'Security Analyst', provider: 'custom-mock', apiKey: 'k-sec', model: 'mock-sec' }

@@ -42,12 +42,13 @@ describe('Semantic cache disable (SEMANTIC_CACHE_ENABLED) & per-request bypass',
         globalSemanticCache.set(
             'best 3-leg parlay today.',
             { analysis: 'Cached parlay' },
-            { data: 'board-1', configVersion: 'v1' },
+            { appId: 'duelodds', dataHash: 'board-1', data: 'board-1', configVersion: 'v1' },
         );
 
         expect(
             checkSemanticCacheMatch({
                 task: 'best 3-leg parlay today.',
+                appId: 'duelodds',
                 data: 'board-1',
                 configVersion: 'v1',
             }),
@@ -57,6 +58,7 @@ describe('Semantic cache disable (SEMANTIC_CACHE_ENABLED) & per-request bypass',
         expect(
             checkSemanticCacheMatch({
                 task: 'best 3-leg parlay today.',
+                appId: 'duelodds',
                 data: 'board-1',
                 configVersion: 'v1',
             }).hit,
@@ -65,6 +67,7 @@ describe('Semantic cache disable (SEMANTIC_CACHE_ENABLED) & per-request bypass',
         process.env.SEMANTIC_CACHE_ENABLED = 'false';
         const res = checkSemanticCacheMatch({
             task: 'best 3-leg parlay today.',
+            appId: 'duelodds',
             data: 'board-1',
             configVersion: 'v1',
         });
@@ -75,7 +78,7 @@ describe('Semantic cache disable (SEMANTIC_CACHE_ENABLED) & per-request bypass',
         globalSemanticCache.set(
             'best 3-leg parlay today.',
             { analysis: 'Cached parlay' },
-            { data: 'board-1', configVersion: 'v1' },
+            { appId: 'duelodds', dataHash: 'board-1', data: 'board-1', configVersion: 'v1' },
         );
 
         const baseParams = {

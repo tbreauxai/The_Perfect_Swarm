@@ -733,6 +733,33 @@ export class QdrantStorageAdapter implements StorageBackend {
         }
     }
 
+    async deleteOwned(id: string, appId: string): Promise<boolean> {
+        if (!this.client || !this.available || !id || !appId) return false;
+        try {
+            await this.withTimeout(
+                this.client.delete(this.collectionName, {
+                    wait: true,
+                    filter: {
+                        must: [
+                            { has_id: [id] },
+                            {
+                                should: [
+                                    { key: 'originApp', match: { value: appId } },
+                                    { key: 'appId', match: { value: appId } },
+                                    { key: 'app_id', match: { value: appId } }
+                                ]
+                            }
+                        ]
+                    }
+                } as any)
+            );
+            return true;
+        } catch (err: any) {
+            console.warn(`[QdrantStorageAdapter] Owned delete error: ${formatQdrantError(err)}`);
+            return false;
+        }
+    }
+
     async wipe(appId?: string): Promise<boolean> {
         if (!this.client || !this.available) return false;
         const targetCollection = this.getTargetCollection(appId);

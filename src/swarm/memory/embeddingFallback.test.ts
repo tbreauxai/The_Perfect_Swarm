@@ -50,7 +50,8 @@ describe('Embedding Provider Fallback Non-Mutation Tests', () => {
         expect((cortex as any).embeddingProvider).toBe(mockGeminiProvider);
 
         // Verify stored point has valid 768-dim vector from fallback
-        const savedPoint = cortex.fallbackStore.find(p => p.id === lessonId);
+        // P0-B: the point id is scoped by app, so match the logical lesson id.
+        const savedPoint = cortex.fallbackStore.find(p => p.payload.lessonId === lessonId);
         expect(savedPoint).toBeDefined();
         expect(savedPoint?.denseVector).toHaveLength(768);
     });

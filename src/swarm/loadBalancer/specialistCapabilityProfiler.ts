@@ -212,9 +212,11 @@ export class SpecialistCapabilityProfiler {
      * Records prediction/bet outcome accuracy (win, loss, push) for an analyst role.
      * Distinct from execution reliability: does not penalize execution completion rate or mark failures.
      */
-    recordAccuracy(agentRole: string, outcome: 'win' | 'loss' | 'push' | number): void {
-        const key = (agentRole || '').trim();
-        if (!key) return;
+    recordAccuracy(agentRole: string, outcome: 'win' | 'loss' | 'push' | number, appId?: string): void {
+        const role = (agentRole || '').trim();
+        if (!role) return;
+        // TEN-07/TEN-14: an app-scoped accuracy record cannot drift another app's seat.
+        const key = appId && String(appId).trim() ? `${String(appId).trim()}:${role}` : role;
 
         const profile = this.getOrCreateProfile(key);
 
@@ -316,10 +318,12 @@ export class SpecialistCapabilityProfiler {
         };
     }
 
-    getAllProfiles(): Record<string, SpecialistCapabilityProfile> {
+    getAllProfiles(appId?: string): Record<string, SpecialistCapabilityProfile> {
         const result: Record<string, SpecialistCapabilityProfile> = {};
+        const prefix = appId && String(appId).trim() ? `${String(appId).trim()}:` : undefined;
         for (const [k, p] of this.profiles.entries()) {
-            result[k] = {
+            if (prefix && !k.startsWith(prefix)) continue;
+            result[prefix ? k.slice(prefix.length) : k] = {
                 ...p,
                 domainStats: { ...p.domainStats }
             };

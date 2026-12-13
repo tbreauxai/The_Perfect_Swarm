@@ -20,7 +20,9 @@ import { globalAsyncJobs, wantsAsync, newJobId } from '../asyncJobs.ts';
 import { getSupabaseConfig, fetchOnDemandSupabaseContext } from '../../morning/supabase.ts';
 import { buildDefaultAgents } from '../../morning/index.ts';
 import { isSlimSwarmRequest, validateSlimSwarmRequest, slimIdsStubData, isSeedManifestRequest, validateSeedManifestRequest, seedManifestStubData, type SeedManifest } from '../slimPayload.ts';
-import { globalToolRegistry, type ToolRegistry } from '../../tools/index.ts';
+import { type ToolRegistry } from '../../tools/index.ts';
+import { createToolRegistryForApp, getAppProfile, profileSettings, type AppProfile } from '../../appProfiles.ts';
+import { requireTenant } from '../tenant.ts';
 import { resolveTrustedRetrievalScope, type TrustedRetrievalScope } from '../../engine/historyScope.ts';
 import {
     getSupabaseReadOnlyConfig,
@@ -221,9 +223,18 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             const edgeSettings = buildEdgeSettings(env);
 
             const { callerAppId, originApp } = resolveAppIds(c, defaultSettings);
+            const tenant = requireTenant(c, ctx.defaultSettings?.appId);
+            if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
+            const profile: AppProfile = getAppProfile(tenant.appId);
+            if (!profile.capabilities.stream) {
+                return c.json({ error: 'Stream disabled for this app', reason: 'forbidden_app', appId: tenant.appId }, 403);
+            }
 
             if (c.req.method === 'POST') {
                 const body = await c.req.json().catch(() => ({}));
+                if (body.cortex || body.memoryCortex || body.defaultAi) {
+                    return c.json({ error: 'Server-controlled parameter rejected', reason: 'forbidden_setting' }, 400);
+                }
                 const url = new URL(c.req.url);
                 const requestBypass =
                     Boolean(body?.bypassCache) ||
@@ -408,7 +419,10 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 if (body.metadata) {
                     console.log('[SwarmServer Stream Metadata]:', body.metadata);
                 }
-                const sanitizedSettings = sanitizeClientSettings(body.settings, edgeSettings, defaultSettings);
+                const sanitizedSettings = sanitizeClientSettings(body.settings, edgeSettings, {
+                    ...defaultSettings,
+                    ...profileSettings(profile)
+                });
                 sanitizedSettings.appId = originApp;
                 delete sanitizedSettings.userId;
                 delete sanitizedSettings.ownerId;
@@ -425,12 +439,15 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     data: prependCalibrationToData(data, originApp),
                     originApp,
                     callerAppId,
-                    domain: body.domain || body.settings?.domain,
+                    domain: body.domain || body.settings?.domain || profile.domain,
                     settings: sanitizedSettings,
-                    defaultAi: body.defaultAi || defaultAi,
-                    cortex: body.cortex || body.memoryCortex || defaultCortex,
-                    memoryCortex: body.memoryCortex || body.cortex || defaultCortex,
-                    tools: isSeedManifest ? globalToolRegistry.scoped(body.available_tools || []) : body.tools,
+                    defaultAi,
+                    cortex: defaultCortex,
+                    memoryCortex: defaultCortex,
+                    profile,
+                    tools: isSeedManifest
+                        ? createToolRegistryForApp(profile, body.available_tools)
+                        : createToolRegistryForApp(profile, body.tools),
                     enableDeepAnalysis: body.enableDeepAnalysis,
                     forceFullSwarm: body.forceFullSwarm,
                     speculativeParallel: body.speculativeParallel,
@@ -526,6 +543,15 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 body?.nocache === 1 ||
                 body?.nocache === '1';
             const { callerAppId, originApp } = resolveAppIds(c, defaultSettings);
+            const tenant = requireTenant(c, ctx.defaultSettings?.appId);
+            if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
+            const profile: AppProfile = getAppProfile(tenant.appId);
+            if (!profile.capabilities.analyze) {
+                return c.json({ error: 'Analyze disabled for this app', reason: 'forbidden_app', appId: tenant.appId }, 403);
+            }
+            if (body.cortex || body.memoryCortex || body.defaultAi) {
+                return c.json({ error: 'Server-controlled parameter rejected', reason: 'forbidden_setting' }, 400);
+            }
             const isSeedManifest = isSeedManifestRequest(body);
             if (isSeedManifest) {
                 const manifestErr = validateSeedManifestRequest(body);
@@ -700,7 +726,10 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 console.log('[SwarmServer Analyze Metadata]:', body.metadata);
             }
 
-            const sanitizedSettings = sanitizeClientSettings(body.settings, edgeSettings, defaultSettings);
+            const sanitizedSettings = sanitizeClientSettings(body.settings, edgeSettings, {
+                ...defaultSettings,
+                ...profileSettings(profile)
+            });
             sanitizedSettings.appId = originApp;
             delete sanitizedSettings.userId;
             delete sanitizedSettings.ownerId;
@@ -739,12 +768,15 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 data: prependCalibrationToData(data, originApp),
                 originApp,
                 callerAppId,
-                domain: body.domain || body.settings?.domain,
+                domain: body.domain || body.settings?.domain || profile.domain,
                 settings: sanitizedSettings,
-                defaultAi: body.defaultAi || defaultAi,
-                cortex: body.cortex || body.memoryCortex || defaultCortex,
-                memoryCortex: body.memoryCortex || body.cortex || defaultCortex,
-                tools: isSeedManifest ? globalToolRegistry.scoped(body.available_tools || []) : body.tools,
+                defaultAi,
+                cortex: defaultCortex,
+                memoryCortex: defaultCortex,
+                profile,
+                tools: isSeedManifest
+                    ? createToolRegistryForApp(profile, body.available_tools)
+                    : createToolRegistryForApp(profile, body.tools),
                 enableDeepAnalysis: body.enableDeepAnalysis,
                 forceFullSwarm: body.forceFullSwarm,
                 speculativeParallel: body.speculativeParallel,

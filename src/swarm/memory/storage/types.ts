@@ -50,6 +50,8 @@ export interface StorageBackend {
     setPayload(id: string, payload: Partial<Record<string, any>>): Promise<boolean>;
     search(queryDense: number[], options: StorageQueryOptions, querySparse?: SparseVector): Promise<StorageQueryResult[]>;
     delete(ids: string[]): Promise<boolean>;
+    /** Delete only when the point belongs to `appId`. */
+    deleteOwned?(id: string, appId: string): Promise<boolean>;
     wipe(appId?: string): Promise<boolean>;
     scroll(filter?: StorageFilterOptions): Promise<StoredMemoryPoint[]>;
     getIndexMetrics?(): VectorIndexMetrics;

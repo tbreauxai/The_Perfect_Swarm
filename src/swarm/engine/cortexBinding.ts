@@ -2,7 +2,8 @@ import { GoogleGenAI } from '@google/genai';
 import { MemoryCortex } from '../memory.ts';
 import type { SwarmWorkflowParams } from './types.ts';
 import type { SwarmEngineSettings } from '../types.ts';
-import { ToolRegistry, globalToolRegistry } from '../tools/index.ts';
+import { ToolRegistry } from '../tools/index.ts';
+import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
 import { sanitizeApiKey } from './utils.ts';
 import { getOrCreateDefaultCortex } from './cortex.ts';
 import { resolveCortexCollectionName } from '../memory/memorySanitizer.ts';
@@ -75,15 +76,20 @@ export function bindCortexAndTools(
         }
     }
 
+    // P0-G: no production path falls back to the global registry. A caller that
+    // names tools may only narrow the profile allow-list.
+    const profile = params.profile || getAppProfile(targetAppId);
+    // An in-process SwarmTool array is trusted server code. An HTTP body can only
+    // supply names, and names are always narrowed by the profile allow-list.
+    const trustedToolObjects =
+        Array.isArray(params.tools) && params.tools.some((t: any) => t && typeof t === 'object' && typeof (t as any).execute === 'function');
     const toolRegistry: ToolRegistry = params.tools instanceof ToolRegistry
         ? params.tools
-        : (Array.isArray(params.tools)
-            ? new ToolRegistry(params.tools)
-            : (settings?.tools instanceof ToolRegistry
-                ? settings.tools
-                : (Array.isArray(settings?.tools)
-                    ? new ToolRegistry(settings.tools)
-                    : globalToolRegistry)));
+        : (trustedToolObjects
+            ? new ToolRegistry(params.tools as any)
+            : (Array.isArray(params.tools)
+                ? createToolRegistryForApp(profile, params.tools as any)
+                : createToolRegistryForApp(profile)));
 
     // Morning judge already injects steam/calibration; search_lessons → Qdrant hangs CI multi-game runs.
     const isMorningJudge = settings?.responseSchema === 'morning_judge';

@@ -305,6 +305,15 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
     if (finalAnalysis && !finalAnalysis.ui_title?.toLowerCase().includes("error")) {
         if (!params.bypassCache) {
             cacheCompletedAnalysis({
+                semanticEnabled: params.profile?.cache.semantic,
+                appId:
+                    targetAppId ||
+                    params.profile?.appId ||
+                    params.retrievalScope?.callerAppId ||
+                    params.callerAppId ||
+                    params.originApp ||
+                    (params.settings as any)?.appId ||
+                    'perfect-swarm',
                 finalAnalysis,
                 digests: latestClusterDigests,
                 cacheKey,

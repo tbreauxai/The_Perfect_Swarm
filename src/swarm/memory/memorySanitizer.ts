@@ -1,3 +1,5 @@
+import { getAppProfile } from '../appProfiles.ts';
+
 export const DEFAULT_CORTEX_COLLECTION = 'pwa_swarm_dev_cortex_v4';
 
 export const LEGACY_CORTEX_COLLECTIONS = new Set<string>([
@@ -10,6 +12,16 @@ export const MAX_RESULT_SUMMARY_CHARS = 240;
 export const MAX_LESSON_FEEDBACK_CHARS = 300;
 export const MAX_MEMORY_SNIPPET_CHARS = 350;
 export const MAX_CORTEX_MEMORY_BLOCK_CHARS = 1200;
+
+/**
+ * TEN-12: DuelOdds-only sanitizer rules follow the app profile capability,
+ * never the app name in a payload.
+ */
+export function isDuelOddsOwnedRecord(record: any): boolean {
+    const appId = String(record?.originApp || record?.appId || '').trim();
+    if (!appId) return false;
+    return getAppProfile(appId).capabilities.dueloddsContext;
+}
 
 export function resolveCortexCollectionName(collectionName?: string): string {
     const trimmed = typeof collectionName === 'string' ? collectionName.trim() : '';
@@ -252,8 +264,7 @@ export function isSafeExemplarRecord(record: any): boolean {
     if (record.outcome === 'loss' || record.outcome === 'push') return false;
 
     const isSportsJudgment =
-        record.originApp === 'duelodds' ||
-        record.appId === 'duelodds' ||
+        isDuelOddsOwnedRecord(record) ||
         record.memoryType === 'judgment' ||
         record.memory_type === 'judgment' ||
         typeof record.picksCount === 'number';
@@ -297,8 +308,7 @@ export function isSafeRetrievedBaseline(record: any): boolean {
 
     if (
         record.fastPath === true &&
-        record.originApp !== 'duelodds' &&
-        record.appId !== 'duelodds' &&
+        !isDuelOddsOwnedRecord(record) &&
         typeof record.picksCount !== 'number' &&
         !Array.isArray(record.picks)
     ) {
@@ -311,8 +321,7 @@ export function isSafeRetrievedBaseline(record: any): boolean {
         typeof record.picksCount === 'number' ||
         Array.isArray(record.picks);
     const hasSportsOrDueloddsScope =
-        record.originApp === 'duelodds' ||
-        record.appId === 'duelodds' ||
+        isDuelOddsOwnedRecord(record) ||
         typeof record.picksCount === 'number' ||
         Array.isArray(record.picks);
 

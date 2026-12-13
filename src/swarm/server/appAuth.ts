@@ -145,12 +145,35 @@ export function forbiddenAppResponse(c: any, appId: string) {
     return c.json({ error: 'Forbidden app namespace', reason: 'forbidden_app', appId }, 403);
 }
 
+/** Admin powers come from SWARM_ADMIN_APPS, never from a `*` allow-list. */
+export function isAdminApp(appId: string | undefined | null, env?: Record<string, any>): boolean {
+    if (!appId) return false;
+    const source = env || (typeof process !== 'undefined' ? (process.env as Record<string, any>) : {});
+    const raw = source?.SWARM_ADMIN_APPS;
+    if (typeof raw !== 'string' || !raw.trim()) return false;
+    return raw
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean)
+        .includes(String(appId).trim());
+}
+
 export function readAuthEnv(env: Record<string, any> | undefined): { tokens: Map<string, AppTokenEntry>; required: boolean } {
     const source = env || {};
     const tokens = parseAppTokens(source.SWARM_APP_TOKENS);
     const disabled = source.SWARM_AUTH_DISABLED === 'true' && source.NODE_ENV !== 'production';
     const required = !disabled;
     return { tokens, required };
+}
+
+let authDisabledWarned = false;
+
+function warnAuthDisabledOnce(appId: string): void {
+    if (authDisabledWarned) return;
+    authDisabledWarned = true;
+    console.warn(
+        `[SwarmAuth] SWARM_AUTH_DISABLED=true (non-production). Requests act as local tenant '${appId}'.`
+    );
 }
 
 export function createAppAuthMiddleware() {
@@ -162,7 +185,16 @@ export function createAppAuthMiddleware() {
         if (c.req.method === 'OPTIONS' || path === '/api/health' || !path.startsWith('/api/')) return next();
         const env = Object.assign({}, typeof process !== 'undefined' ? process.env : {}, c.env || {});
         const { tokens, required } = readAuthEnv(env);
-        if (!required) return next();
+        if (!required) {
+            // Development only: one local tenant, so requireTenant(c) stays pure
+            // and no route has to special-case auth being off.
+            const localAppId = String(env.SWARM_DEFAULT_APP_ID || 'perfect-swarm').trim() || 'perfect-swarm';
+            c.set('callerAppId', localAppId);
+            c.set('callerAllow', [localAppId]);
+            c.set('callerIsAdmin', false);
+            warnAuthDisabledOnce(localAppId);
+            return next();
+        }
         if (tokens.size === 0) {
             return c.json({ error: 'auth not configured' }, 503);
         }
@@ -176,6 +208,7 @@ export function createAppAuthMiddleware() {
         }
         c.set('callerAppId', caller.appId);
         c.set('callerAllow', caller.allow);
+        c.set('callerIsAdmin', isAdminApp(caller.appId, env));
         await next();
     };
 }

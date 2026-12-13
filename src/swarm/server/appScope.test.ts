@@ -85,7 +85,9 @@ describe('app namespace scoping', () => {
     it('rejects a foreign namespace in a calibrate body', async () => {
         const res = await post('/api/swarm/calibrate', 'token-a', { appId: 'app-b' });
         expect(res.status).toBe(403);
-        expect(await res.json()).toMatchObject({ reason: 'forbidden_app', appId: 'app-b' });
+        // P0-F: the generic profile cannot calibrate at all, so the guard answers
+        // for the caller before any namespace work.
+        expect(await res.json()).toMatchObject({ reason: 'forbidden_app' });
     });
 
     it('rejects a foreign namespace on the cortex diagnostics read', async () => {
@@ -94,12 +96,21 @@ describe('app namespace scoping', () => {
         expect(await res.json()).toMatchObject({ reason: 'forbidden_app', appId: 'app-b' });
     });
 
-    it('keeps an ingest write inside the caller own namespace', async () => {
+    it('rejects an ingest write to a foreign namespace', async () => {
         const res = await post('/api/cortex/ingest', 'token-a', {
             appId: 'app-b',
             lessons: [{ lesson: 'scoped write' }]
         });
-        // Writes are redirected to the caller's namespace rather than rejected.
-        expect(res.status).not.toBe(403);
+        // P0-B: a write is never redirected into another namespace.
+        expect(res.status).toBe(403);
+        expect(await res.json()).toMatchObject({ reason: 'forbidden_app' });
+    });
+
+    it('stores a lesson appId override under the caller namespace', async () => {
+        const res = await post('/api/cortex/ingest', 'token-a', {
+            lessons: [{ lesson: 'override write', appId: 'app-b' }]
+        });
+        expect(res.status).toBe(200);
+        expect(await res.json()).toMatchObject({ appId: 'app-a' });
     });
 });

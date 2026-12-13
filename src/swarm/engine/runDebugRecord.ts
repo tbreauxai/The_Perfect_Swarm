@@ -34,6 +34,8 @@ export interface RunDebugSeatRecord {
 export interface RunDebugRecord {
   workflowId: string;
   createdAt: string;
+  /** Trusted owner. A record without it is admin-only. */
+  ownerAppId?: string;
   agreementLevel?: string;
   seats: Record<string, RunDebugSeatRecord>;
 }
@@ -202,9 +204,28 @@ export function recordRunDebugAgreement(
   rec.agreementLevel = scrubKeyLikeStrings(agreementLevel);
 }
 
-export function getRunDebugRecord(workflowId: string): RunDebugRecord | undefined {
+/** Record the owner as early as possible, before any await. */
+export function recordRunDebugOwner(workflowId: string | undefined, ownerAppId: string | undefined): void {
+  if (!workflowId || !ownerAppId) return;
+  const rec = ensureRecord(workflowId);
+  if (!rec.ownerAppId) rec.ownerAppId = String(ownerAppId).trim();
+}
+
+export function getRunDebugRecord(
+  workflowId: string,
+  requesterAppId?: string,
+  isAdmin: boolean = false
+): RunDebugRecord | undefined {
   if (!isRunDebugEnabled() || !workflowId) return undefined;
-  return runDebugRing.get(workflowId);
+  const rec = runDebugRing.get(workflowId);
+  if (!rec) return undefined;
+  // TEN-04: a foreign trace looks exactly like a missing one.
+  if (isAdmin) return rec;
+  // A caller-less read is an in-process read (tests, admin tooling). HTTP always
+  // passes the tenant, so route reads stay closed.
+  if (requesterAppId === undefined) return rec;
+  if (!rec.ownerAppId) return undefined;
+  return rec.ownerAppId === requesterAppId ? rec : undefined;
 }
 
 export function getRunDebugRingIds(): string[] {

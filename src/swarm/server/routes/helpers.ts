@@ -14,6 +14,28 @@ export const FORBIDDEN_CLIENT_SECRET_KEYS = [
     'apiKey'
 ] as const;
 
+/** Server-only settings. A request value is ignored, never used. */
+export const REJECTED_CLIENT_SETTINGS = [
+    'persistPath',
+    'collectionName',
+    'collectionNameTemplate',
+    'isolatedStore',
+    'autoSave'
+] as const;
+
+/** Kept as a named alias for the P0 contract. */
+export const STRIPPED_CLIENT_SECRET_KEYS = FORBIDDEN_CLIENT_SECRET_KEYS;
+
+const warnedServerControlledKeys = new Set<string>();
+
+function warnServerControlledSetting(key: string, appId?: string): void {
+    if (warnedServerControlledKeys.has(key)) return;
+    warnedServerControlledKeys.add(key);
+    console.warn(
+        `[SwarmSettings] Ignoring server-controlled setting '${key}' from a request${appId ? ` (app=${appId})` : ''}.`
+    );
+}
+
 export function sanitizeAgent(agent: any): any {
     if (!agent || typeof agent !== 'object') return agent;
     const forbidden = new Set<string>(FORBIDDEN_CLIENT_SECRET_KEYS);
@@ -55,6 +77,7 @@ export function buildEdgeSettings(env: Record<string, any>): Record<string, any>
 export function resolveAppIds(c: any, defaultSettings: Record<string, any> = {}): { callerAppId?: string; originApp: string } {
     const callerAppId = (c as any).get?.('callerAppId') as string | undefined;
     const serverDefaultAppId = defaultSettings.appId || 'perfect-swarm';
+    // Trusted identity wins. The request can never move the namespace.
     const originApp = callerAppId || serverDefaultAppId;
     return { callerAppId, originApp };
 }
@@ -134,10 +157,18 @@ export function sanitizeClientSettings(
     defaultSettings: Record<string, any> = {}
 ): Record<string, any> {
     const forbidden = new Set<string>(FORBIDDEN_CLIENT_SECRET_KEYS);
+    // TEN-06: path/collection settings and qdrant targets are server or profile
+    // only. A temporary strip keeps an older client payload working; hard
+    // rejection lands after the consumer ships the change.
+    const serverControlled = new Set<string>([...REJECTED_CLIENT_SETTINGS, 'qdrantCollectionName', 'qdrantUrl', 'qdrantApiKey']);
     const cleanSettings: Record<string, any> = {};
 
     if (rawSettings && typeof rawSettings === 'object') {
         for (const [key, value] of Object.entries(rawSettings)) {
+            if (serverControlled.has(key)) {
+                warnServerControlledSetting(key, defaultSettings?.appId);
+                continue;
+            }
             if (!forbidden.has(key) && value !== "" && value !== null && value !== undefined) {
                 cleanSettings[key] = value;
             }

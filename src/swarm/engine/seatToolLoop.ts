@@ -183,10 +183,23 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     ? rawBaseTools.filter(t => t !== 'get_environment_and_weather')
     : rawBaseTools;
   const hasBaseTools = baseTools.some(t => registry.has(t));
-  const candidateNames = hasBaseTools ? [...baseTools] : registry.list().map(t => t.name);
+  // A generic app has no DuelOdds base tools. Keep its seat schema compact so the
+  // seat prompt stays inside the provider budget.
+  const GENERIC_SEAT_TOOLS = ['calculator', 'data_filter'];
+  const genericCandidates = GENERIC_SEAT_TOOLS.filter(t => registry.has(t));
+  const candidateNames = hasBaseTools
+    ? [...baseTools]
+    : (genericCandidates.length > 0
+        ? genericCandidates
+        : registry.list().map(t => t.name).slice(0, 6));
 
   const scopedRegistry = hasBaseTools ? registry.scoped(candidateNames) : registry;
-  const nativeTools = scopedRegistry.toOpenAiTools();
+  // A generic app keeps every allowed tool for execution, but its seat prompt
+  // carries only a small schema so it stays inside the provider budget.
+  const nativeToolList = scopedRegistry.toOpenAiTools();
+  const nativeTools = hasBaseTools || nativeToolList.length <= 4
+    ? nativeToolList
+    : nativeToolList.slice(0, 2);
   const toolSchemasStr = JSON.stringify(nativeTools);
 
   const isCriticSeat = (s: string) => isCriticSeatName(s);

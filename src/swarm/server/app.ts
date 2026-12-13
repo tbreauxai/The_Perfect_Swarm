@@ -8,6 +8,8 @@ import type { SwarmServerOptions, SwarmServerApp } from './types.ts';
 import { restoreLearningState } from './learningState.ts';
 import { ensureCatalogProbeFresh, probeAllProviders } from './modelsProvider.ts';
 import { createAppAuthMiddleware } from './appAuth.ts';
+import { requireTenant } from './tenant.ts';
+import { getAppProfile } from '../appProfiles.ts';
 import { getRunDebugRecord } from '../engine/runDebugRecord.ts';
 import { createCorsMiddleware } from './cors.ts';
 import { initFeedbackDedupe } from './feedbackDedupe.ts';
@@ -171,8 +173,14 @@ export function createSwarmServer(options: SwarmServerOptions = {}): SwarmServer
     registerAnalyzeRoutes(app, routeCtx);
 
     app.get('/api/debug/runs/:workflowId', (c) => {
+        const tenant = requireTenant(c);
+        if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
+        const profile = getAppProfile(tenant.appId);
+        if (!profile.capabilities.debugTrace) {
+            return c.json({ error: 'Not found' }, 404);
+        }
         const wfId = c.req.param('workflowId');
-        const rec = getRunDebugRecord(wfId);
+        const rec = getRunDebugRecord(wfId, tenant.appId, tenant.isAdmin);
         if (!rec) {
             return c.json({ error: 'Not found' }, 404);
         }

@@ -5,6 +5,7 @@ import { cacheCompletedAnalysis } from './cache/cachePayload.ts';
 import { resolveEarlyCacheHit } from './engine/cachingPipeline.ts';
 import { runLearningPipeline } from './engine/learningPipeline.ts';
 import { SwarmContext } from './context.ts';
+import { stableDataHash } from './cache/semanticBaselineCache.ts';
 
 const digests = {
     Quant: {
@@ -20,6 +21,7 @@ const digests = {
 } as any;
 
 const cacheParams = {
+    appId: 'duelodds',
     finalAnalysis: { analysis: 'Pass on this slate.', wageringPass: true, picks: [] },
     digests,
     cacheKey: 'cache-key-specialist-digests',
@@ -71,6 +73,8 @@ describe('payload cache specialist digests', () => {
         expect((globalPayloadCache.get(cacheParams.cacheKey) as any)?.interimDigests).toEqual(digests);
 
         const semantic = globalSemanticCache.findMatch(cacheParams.task, {
+            appId: cacheParams.appId,
+            dataHash: stableDataHash(cacheParams.data),
             data: cacheParams.data,
             threshold: 0.8,
         });
@@ -115,6 +119,8 @@ describe('payload cache specialist digests', () => {
         expect((globalPayloadCache.get(cacheParams.cacheKey) as any)?.interimDigests).toEqual(digests);
 
         const semantic = globalSemanticCache.findMatch(cacheParams.task, {
+            appId: cacheParams.appId,
+            dataHash: stableDataHash(cacheParams.data),
             data: cacheParams.data,
             threshold: 0.8,
         });
@@ -161,6 +167,8 @@ describe('payload cache specialist digests', () => {
 
         expect(globalPayloadCache.get(cacheKey)).toBeNull();
         const semantic = globalSemanticCache.findMatch(cacheParams.task, {
+            appId: cacheParams.appId,
+            dataHash: stableDataHash(cacheParams.data),
             data: cacheParams.data,
             threshold: 0.8,
         });

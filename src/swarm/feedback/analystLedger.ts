@@ -83,8 +83,15 @@ export class AnalystLedger {
     }
   }
 
-  public getMetrics(): Record<string, AnalystLedgerRecord> {
-    return Object.fromEntries([...this.records].filter(([key]) => !isPipelineAccuracyRole(key)));
+  public getMetrics(appId?: string): Record<string, AnalystLedgerRecord> {
+    // Ledger keys already carry the app (`appId:role`). The filter keeps a caller
+    // to its own records and preserves the existing key shape.
+    const prefix = appId && String(appId).trim() ? `${String(appId).trim()}:` : undefined;
+    return Object.fromEntries(
+      [...this.records].filter(
+        ([key]) => !isPipelineAccuracyRole(key) && (!prefix || key.startsWith(prefix))
+      )
+    );
   }
 
   public getRecord(appId: string, agentRole: string): AnalystLedgerRecord | undefined {

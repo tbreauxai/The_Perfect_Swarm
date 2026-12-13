@@ -5,6 +5,7 @@ import {
     isSemanticCacheEnabled,
 } from '../cache.ts';
 import { globalTieredCache } from '../tieredCache.ts';
+import { stableDataHash } from './semanticBaselineCache.ts';
 
 /**
  * Builds the structured pass result from the digest counts. The client uses
@@ -95,6 +96,10 @@ export function attachInterimDigests(
 }
 
 export interface CacheCompletedAnalysisParams {
+    /** TEN-05: every semantic cache entry is owned by one app. */
+    appId?: string;
+    /** Profile cache switch. Payload and tiered writes still happen. */
+    semanticEnabled?: boolean;
     finalAnalysis: any;
     digests?: Record<string, ClusterDigest> | null;
     cacheKey: string;
@@ -113,12 +118,20 @@ export function cacheCompletedAnalysis(params: CacheCompletedAnalysisParams): an
     const analysis = attachInterimDigests(params.finalAnalysis, params.digests);
     if (!analysis) return analysis;
 
+    // The payload fingerprint already carries appId (see buildSwarmCacheKey).
     globalPayloadCache.set(params.cacheKey, analysis);
-    if (isSemanticCacheEnabled()) {
-        globalSemanticCache.set(params.task, analysis, {
-            data: params.data,
-            configVersion: params.agentConfigVersion,
-        });
+    const appId = String(params.appId || '').trim();
+    if (isSemanticCacheEnabled() && params.semanticEnabled !== false) {
+        if (!appId) {
+            console.warn('[Cache] semantic write skipped: appId is required.');
+        } else {
+            globalSemanticCache.set(params.task, analysis, {
+                appId,
+                dataHash: stableDataHash(params.data),
+                data: params.data,
+                configVersion: params.agentConfigVersion,
+            });
+        }
     }
     if (params.tieredCacheEnabled) {
         globalTieredCache.set(params.cacheQuery, analysis, params.cacheQuery);

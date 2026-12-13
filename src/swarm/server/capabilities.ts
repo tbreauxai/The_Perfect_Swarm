@@ -9,7 +9,7 @@ import {
   CONTRACT_VERSION,
   WIRE_CONTRACT_V1_DESCRIPTOR
 } from '../contract/wireContract.ts';
-import { globalToolRegistry, type ToolRegistry } from '../tools/index.ts';
+import { genericBuiltinTools, ToolRegistry } from '../tools/index.ts';
 
 export interface SwarmEndpointSpec {
   id: string;
@@ -82,7 +82,9 @@ export function buildSwarmCapabilitiesManifest(options?: {
   toolRegistry?: ToolRegistry;
 }): SwarmCapabilitiesManifest {
   const env = options?.env || (typeof process !== 'undefined' ? process.env : {});
-  const registry = options?.toolRegistry || globalToolRegistry;
+  // P0-G: the embedded default is the app-neutral catalog only. A DuelOdds
+  // catalog comes from the caller's scoped registry.
+  const registry = options?.toolRegistry || new ToolRegistry(genericBuiltinTools);
 
   const activeProviders = Object.entries(DEFAULT_PROVIDER_MODELS).map(([provider, defaultModel]) => {
     const keys = PROVIDER_ENV_KEYS[provider] || [];

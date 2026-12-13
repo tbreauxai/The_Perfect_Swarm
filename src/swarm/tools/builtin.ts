@@ -33,7 +33,8 @@ export * from './forecastingTools.ts';
 export * from './supabaseTools.ts';
 export * from './dueloddsRpcTools.ts';
 
-export const standardBuiltinTools: SwarmTool[] = [
+/** App-neutral tools. Every app may use them. */
+export const genericBuiltinTools: SwarmTool[] = [
     calculatorTool,
     statsSummaryTool,
     regexMatchTool,
@@ -49,7 +50,11 @@ export const standardBuiltinTools: SwarmTool[] = [
     holtWintersForecastTool,
     autocorrelationRegimeTool,
     kellyEdgeSizerTool,
-    monteCarloBootstrapTool,
+    monteCarloBootstrapTool
+];
+
+/** DuelOdds-only tools. They need `profile.tools.duelodds`. */
+export const dueloddsBuiltinTools: SwarmTool[] = [
     getGameContextTool,
     dueloddsSupabaseLookupTool,
     getMatchupFundamentalsTool,
@@ -58,6 +63,12 @@ export const standardBuiltinTools: SwarmTool[] = [
     getEnvironmentAndWeatherTool,
     getMarketMovementTool,
     getHistoricalLessonsTool
+];
+
+/** Every built-in tool, in one registry. Tests and admin paths use this. */
+export const standardBuiltinTools: SwarmTool[] = [
+    ...genericBuiltinTools,
+    ...dueloddsBuiltinTools
 ];
 
 export { getGameContextTool } from './gameContextTool.ts';

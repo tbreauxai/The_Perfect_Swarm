@@ -8,9 +8,22 @@ import {
 import type { ServerRouteContext } from './types.ts';
 import { resolveEnvironment, isDebugCorrelationEnabled, handleServerError, resolveAppIds } from './helpers.ts';
 import { globalAsyncJobs, wantsAsync, newJobId } from '../asyncJobs.ts';
+import { requireTenant, tenantErrorResponse } from '../tenant.ts';
+import { DUELODDS_APP_ID, getAppProfile } from '../../appProfiles.ts';
+import { resolveEnvironment as readEnv } from './helpers.ts';
 
 export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void {
     app.post('/api/swarm/morning', async (c) => {
+        // TEN-03: the morning slate writes DuelOdds rows and holds one global
+        // lock. Check the tenant before the lock so a foreign app changes nothing.
+        const tenant = requireTenant(c, ctx.defaultSettings?.appId);
+        if (!tenant) return tenantErrorResponse(c, { status: 401, reason: 'missing_caller_app' });
+        const profile = getAppProfile(tenant.appId);
+        const envForMorning = readEnv(c);
+        const dueloddsAppId = String(envForMorning.DUELODDS_APP_ID || DUELODDS_APP_ID).trim();
+        if (tenant.appId !== dueloddsAppId || !profile.capabilities.morning) {
+            return tenantErrorResponse(c, { status: 403, reason: 'forbidden_app' }, tenant.appId);
+        }
         // R3-S1: single-flight. A second call while a run is in flight returns 202 and does no work.
         if (!tryAcquireMorningLock()) {
             return c.json({ status: 'already_running' }, 202);

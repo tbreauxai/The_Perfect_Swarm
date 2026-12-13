@@ -1,6 +1,7 @@
 import type { SeedManifest } from '../server/slimPayload.ts';
 import type { TriagePlan, TriageToolCall } from './triagePlanner.ts';
-import { globalToolRegistry, type ToolRegistry, type SwarmTool } from '../tools/index.ts';
+import { type ToolRegistry, type SwarmTool } from '../tools/index.ts';
+import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
 import { globalGameQueryCache, GameQueryCache } from '../cache/gameQueryCache.ts';
 import { estimateTokens } from '../providers/limiter.ts';
 
@@ -32,6 +33,8 @@ export interface CuratedDossier {
 
 export interface TriageExecutorOptions {
   toolRegistry?: ToolRegistry;
+  /** Tenant that owns the run, used only to build a fail-closed registry. */
+  appId?: string;
   cache?: GameQueryCache;
   env?: Record<string, string | undefined>;
   fetchFn?: typeof fetch;
@@ -149,7 +152,8 @@ export async function executeTriage(
   options?: TriageExecutorOptions
 ): Promise<CuratedDossier> {
   const startTime = Date.now();
-  const registry = options?.toolRegistry || globalToolRegistry;
+  // P0-G: fail closed. A missing registry gives the app-neutral tool set only.
+  const registry = options?.toolRegistry || createToolRegistryForApp(getAppProfile(options?.appId));
   const cache = options?.cache || globalGameQueryCache;
   const timeoutMs = options?.timeoutMs ?? TOOL_EXECUTION_TIMEOUT_MS;
 

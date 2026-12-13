@@ -6,7 +6,8 @@ import {
   recordRunDebugDrop,
   recordRunDebugEdit,
   recordRunDebugFailover,
-  recordRunDebugSeat
+  recordRunDebugSeat,
+  recordRunDebugOwner
 } from './runDebugRecord.ts';
 import { createSwarmServer } from '../server/app.ts';
 
@@ -72,12 +73,14 @@ describe('runDebugRecord (S11)', () => {
     for (let i = 2; i <= 11; i++) {
       recordRunDebugSeat(`wf-${i}`, 'critic', { promptChars: 1000 + i, limitChars: 5600, provider: 'groq' });
     }
+    // P0-D: a trace without an owner is admin-only, so give the served run its owner.
+    recordRunDebugOwner('wf-11', 'duelodds');
     expect(getRunDebugRingIds()).toHaveLength(10);
     expect(getRunDebugRecord('wf-1')).toBeUndefined();
     expect(getRunDebugRecord('wf-11')).toBeDefined();
 
     // Route GET /api/debug/runs/:workflowId behind appAuth
-    process.env.SWARM_APP_TOKENS = JSON.stringify({ testapp: 'test-token-123' });
+    process.env.SWARM_APP_TOKENS = JSON.stringify({ duelodds: 'test-token-123' });
     const app = createSwarmServer();
     const unauth = await app.request('/api/debug/runs/wf-11');
     expect(unauth.status).toBe(401);

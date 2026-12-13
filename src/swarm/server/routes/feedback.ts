@@ -19,6 +19,8 @@ import {
 import type { ServerRouteContext } from './types.ts';
 import { handleServerError } from './helpers.ts';
 import { scopeAppId, forbiddenAppResponse } from '../appAuth.ts';
+import { requireTenant } from '../tenant.ts';
+import { getAppProfile } from '../../appProfiles.ts';
 
 const VALID_OUTCOMES = ['win', 'loss', 'push'] as const;
 
@@ -122,6 +124,9 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
 
     app.post('/api/swarm/feedback', async (c) => {
         const callerAppId = (c as any).get('callerAppId') as string | undefined;
+        const tenant = requireTenant(c, ctx.defaultSettings?.appId);
+        if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
+        const profile = getAppProfile(tenant.appId);
         let dedupKey: string | undefined = undefined;
 
         try {
@@ -147,11 +152,19 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
             } = body;
             const pickId = body.pickId || body.pick_id;
 
+            // TEN-02: identity and capability are checked before any delete.
             if (deleteLessonId) {
-                if (defaultCortex) {
-                    await defaultCortex.deletePoint(deleteLessonId);
+                if (!profile.capabilities.deleteLesson) {
+                    return c.json({ error: 'Lesson delete disabled for this app', reason: 'forbidden_app', appId: tenant.appId }, 403);
                 }
-                return c.json({ ok: true, deleted: deleteLessonId });
+                const deleted = defaultCortex
+                    ? await defaultCortex.deleteOwned(String(deleteLessonId), tenant.appId)
+                    : false;
+                if (!deleted) {
+                    // A foreign lesson looks exactly like a missing one.
+                    return c.json({ error: 'Lesson not found' }, 404);
+                }
+                return c.json({ ok: true, deleted: deleteLessonId, appId: tenant.appId });
             }
 
             const normalized = normalizeGeneralizedOutcome({
@@ -265,7 +278,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 for (const role of seatRoles) {
                     if (isPipelineAccuracyRole(role)) continue;
                     analystLedger.recordOutcome(originApp, role, effectiveOutcome);
-                    globalSpecialistProfiler.recordAccuracy(role, effectiveOutcome);
+                    globalSpecialistProfiler.recordAccuracy(role, effectiveOutcome, originApp);
                 }
             }
 
@@ -401,16 +414,27 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
         try {
             const body = await c.req.json().catch(() => ({}));
             const { appId, observations, iterations = 400, autoApply = true, minSamples = 2 } = body;
+            const tenant = requireTenant(c, ctx.defaultSettings?.appId);
+            if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
+            const profile = getAppProfile(tenant.appId);
+            if (!profile.learning.calibrate && !tenant.isAdmin) {
+                return c.json({ error: 'Calibration disabled for this app', reason: 'forbidden_app', appId: tenant.appId }, 403);
+            }
             // Without an explicit namespace a caller calibrates only its own; a
             // foreign one is rejected unless the token's allow-list covers it.
             const appScope = scopeAppId(c, appId);
             if (!appScope.ok) return forbiddenAppResponse(c, appScope.appId);
+            if (Array.isArray(observations) && observations.length > 0 && !tenant.isAdmin) {
+                return c.json({ error: 'Admin required for explicit observations', reason: 'admin_required' }, 403);
+            }
+            // A non-admin can never write process-global policy weights.
+            const effectiveAutoApply = tenant.isAdmin || profile.learning.applyPolicy ? autoApply : false;
 
             let result;
             if (Array.isArray(observations) && observations.length > 0) {
-                result = globalFeedbackEngine.calibrateRewardWeights(observations, { iterations, autoApply });
+                result = globalFeedbackEngine.calibrateRewardWeights(observations, { iterations, autoApply: effectiveAutoApply });
             } else {
-                result = globalFeedbackEngine.calibrateFromKnowledgeRepository({ appId: appScope.appId, minSamples, iterations, autoApply });
+                result = globalFeedbackEngine.calibrateFromKnowledgeRepository({ appId: appScope.appId, minSamples, iterations, autoApply: effectiveAutoApply });
                 if (!result) {
                     return c.json({
                         ok: false,
