@@ -263,6 +263,14 @@ export const getMarketMovementTool: SwarmTool = {
       if (consensusStale) consensusParts.push(STALE_LABEL);
     }
     const consensusDisplay = consensusParts.length > 0 ? `Consensus: ${consensusParts.join(' | ')}` : null;
+    // The header keeps the stale warning next to the event id after evidence compaction.
+    const staleHeaderParts: string[] = [];
+    if (lineStale) staleHeaderParts.push('line');
+    if (consensusStale) staleHeaderParts.push('consensus');
+    const staleHeaderSuffix = staleHeaderParts.length > 0
+      ? ` STALE: ${staleHeaderParts.join(' and ')} older than ${SNAPSHOT_MAX_AGE_HOURS}h - do not use for a pick`
+      : '';
+    const summaryHeader = `[MARKET MOVEMENT: ${gameId} | ${marketType}]${staleHeaderSuffix}`;
 
     const formatMlPair = (homeVal: unknown, awayVal: unknown): string => {
       const parts: string[] = [];
@@ -563,7 +571,7 @@ export const getMarketMovementTool: SwarmTool = {
         ? `Current: ${currDisplay}${currPriceSuffix}${lineFreshness}`
         : `Line: ${openDisplay}${openPriceSuffix}${lineFreshness}`;
       const summaryLines = [
-        `[MARKET MOVEMENT: ${gameId} | ${marketType}] 1 snapshot, no history.`,
+        `${summaryHeader} 1 snapshot, no history.`,
         lineDisplay
       ];
       if (extraMarketParts.length > 0) {
@@ -846,7 +854,7 @@ export const getMarketMovementTool: SwarmTool = {
 
     const deltaSuffix = typeof delta === 'number' ? ` | Delta: ${delta}` : '';
     const summaryLines = [
-      `[MARKET MOVEMENT: ${gameId} | ${marketType}]`,
+      summaryHeader,
       `Open: ${openDisplay}${openPriceSuffix} -> Current: ${currDisplay}${currPriceSuffix}${deltaSuffix}${lineFreshness}`
     ];
     if (extraMarketParts.length > 0) {

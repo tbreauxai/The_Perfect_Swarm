@@ -926,6 +926,8 @@ export async function fetchTwoHopSlateDossier(
           summary: rawSummary,
           ...(res.data !== undefined ? { data: res.data } : {}),
           ...(Array.isArray(res.markets_covered) ? { markets_covered: res.markets_covered } : {}),
+          ...(typeof (res as any).line_stale === 'boolean' ? { line_stale: (res as any).line_stale } : {}),
+          ...(typeof (res as any).consensus_stale === 'boolean' ? { consensus_stale: (res as any).consensus_stale } : {}),
         });
       }
     }

@@ -54,6 +54,7 @@ import { auditInjuryAttribution, sanitizeMisattributedPicksAndText } from '../to
 import {
     auditClaimGrounding,
     auditCriticPremiseContradictions,
+    collectStaleMarketEventIds,
     dedupeVetoMessages,
     detectIntraSeatDuplicateLegs,
     mergeVetoedClaims,
@@ -1757,6 +1758,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         headers: mergedHeadersForRowCheck,
                         skipRowSideCheck: marketHasRowSideVeto,
                         ...(curatedDossierForGrounding !== undefined ? { curatedDossier: curatedDossierForGrounding } : {}),
+                        marketToolRecords,
                         ...optimalAuditOpts
                     }
                 );
@@ -1770,7 +1772,12 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     groundingTargetProposal,
                     premiseEvidence,
                     fullRawSource || renderedHeadersText,
-                    { headers: mergedHeadersForRowCheck, skipRowSideCheck: marketHasRowSideVeto, ...optimalAuditOpts }
+                    {
+                        headers: mergedHeadersForRowCheck,
+                        skipRowSideCheck: marketHasRowSideVeto,
+                        staleMarketEventIds: collectStaleMarketEventIds(marketToolRecords),
+                        ...optimalAuditOpts
+                    }
                 );
                 const groundingAuditPassed = groundingAudit.pass && premiseAudit.pass;
                 if (!groundingAuditPassed) {

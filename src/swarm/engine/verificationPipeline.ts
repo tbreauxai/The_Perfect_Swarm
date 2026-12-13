@@ -18,6 +18,7 @@ import {
     VETO_STICKS_RULE,
     auditClaimGrounding,
     auditCriticPremiseContradictions,
+    collectStaleMarketEventIds,
     dedupePicksByDistinctEventId,
     dedupeVetoMessages,
     enforceSteamAndPriceGuards,
@@ -992,13 +993,16 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                         candidate,
                         combinedVerifiedToolResults,
                         boardSourceForSanitize,
-                        { headers: parsedHeaders }
+                        { headers: parsedHeaders, marketToolRecords: combinedMarketToolRecords }
                     ).pass;
                     const premiseOk = auditCriticPremiseContradictions(
                         candidate,
                         combinedVerifiedToolResults,
                         boardSourceForSanitize,
-                        { headers: parsedHeaders }
+                        {
+                            headers: parsedHeaders,
+                            staleMarketEventIds: collectStaleMarketEventIds(combinedMarketToolRecords)
+                        }
                     ).pass;
                     const rowLockOk = auditProposerRowLock(candidate, {
                         specialistPicks: p.specialistPicks,

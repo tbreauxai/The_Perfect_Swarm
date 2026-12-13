@@ -10,7 +10,7 @@ import { extractAuthoritativeInjuries, splitAuditClausesOutsideParens } from '..
 import { extractRowOptions } from '../marketRowBinding.ts';
 import type { RowPriceTier } from '../marketRowBinding.ts';
 
-import { auditCriticPremiseContradictions } from './criticPremiseContradictions.ts';
+import { auditCriticPremiseContradictions, collectStaleMarketEventIds } from './criticPremiseContradictions.ts';
 import { buildCleanEvidenceForNumericCheck, extractSuccessfulEvidenceText } from './evidenceNumeric.ts';
 import { findUngroundedFormClaimDetailInClause } from './formClaims.ts';
 import { extractGroundedRecordsWithSlate } from './groundedRecords.ts';
@@ -40,6 +40,7 @@ export function auditClaimGrounding(
     riskProfile?: string;
     allowParlay?: boolean;
     task?: string;
+    marketToolRecords?: unknown[];
   }
 ): GroundingAuditResult {
   if (!proposal) return { pass: true, violations: [], flags: [] };
@@ -311,6 +312,7 @@ export function auditClaimGrounding(
   const premiseAudit = auditCriticPremiseContradictions(proposal, combinedEvidenceInput, slateText, {
     headers,
     skipRowSideCheck: options?.skipRowSideCheck,
+    staleMarketEventIds: collectStaleMarketEventIds(options?.marketToolRecords),
     ...(options?.riskProfile ? { riskProfile: options.riskProfile } : {}),
     ...(options?.allowParlay !== undefined ? { allowParlay: options.allowParlay } : {}),
     ...(options?.task ? { task: options.task } : {})

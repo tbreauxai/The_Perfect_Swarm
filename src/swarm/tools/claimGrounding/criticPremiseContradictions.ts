@@ -21,8 +21,38 @@ import { buildVetoTargetFromPick } from './vetoRewrites.ts';
 import { mergeVetoedClaims, mergeVetoedLegTargets } from './vetoTargets.ts';
 
 /**
+ * Reads the stale market marker the tool puts next to the event id in each
+ * `[MARKET MOVEMENT: <id> | <market>]` header.
+ */
+/**
+ * Reads the stale flags from structured get_market_movement tool records.
+ * This is the primary source; the header text parse is the fallback.
+ */
+export function collectStaleMarketEventIds(records: unknown[] | undefined): Set<string> {
+  const ids = new Set<string>();
+  for (const rec of Array.isArray(records) ? records : []) {
+    const r = rec as any;
+    if (!r || r.tool !== 'get_market_movement' || !r.eventId) continue;
+    if (r.line_stale === true || r.consensus_stale === true) ids.add(String(r.eventId));
+  }
+  return ids;
+}
+
+export function parseStaleMarketEventIds(text: string): Set<string> {
+  const ids = new Set<string>();
+  if (!text) return ids;
+  const re = /\[MARKET MOVEMENT:\s*([^\s|\]]+)[^\]]*\]\s*STALE\b/gi;
+  for (const match of text.matchAll(re)) {
+    const id = (match[1] || '').trim();
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+/**
  * Deterministically audits proposed picks and rationales for contra-steam misreads,
- * symmetric/disadvantaged-injury misreads, and COMPACT SLATE `model_signal` misreads.
+ * symmetric/disadvantaged-injury misreads, COMPACT SLATE `model_signal` misreads,
+ * and picks priced off a stale market snapshot.
  */
 export function auditCriticPremiseContradictions(
   proposal: any,
@@ -34,6 +64,7 @@ export function auditCriticPremiseContradictions(
     riskProfile?: string;
     allowParlay?: boolean;
     task?: string;
+    staleMarketEventIds?: Iterable<string>;
   }
 ): GroundingAuditResult {
   if (!proposal) return { pass: true, violations: [], flags: [] };
@@ -44,7 +75,11 @@ export function auditCriticPremiseContradictions(
   const rowMap = extractRowOptions([slateText], headers);
   const modelSignals = parseCompactSlateModelSignals(slateText, headers);
   const successfulEvidence = extractSuccessfulEvidenceText(evidenceText);
-  if (!successfulEvidence && rowMap.size === 0 && headers.length === 0 && modelSignals.size === 0) {
+  const staleMarketEventIds = parseStaleMarketEventIds(evidenceText);
+  for (const id of options?.staleMarketEventIds ?? []) {
+    if (id) staleMarketEventIds.add(String(id));
+  }
+  if (!successfulEvidence && rowMap.size === 0 && headers.length === 0 && modelSignals.size === 0 && staleMarketEventIds.size === 0) {
     return { pass: true, violations: [], flags: [] };
   }
 
@@ -62,7 +97,7 @@ export function auditCriticPremiseContradictions(
   const steamEntries = successfulEvidence ? parseSteamEntriesFromEvidence(successfulEvidence, headers, candidates) : [];
   const injuryBalances = successfulEvidence ? parseInjuryBalanceFromEvidence(successfulEvidence, headers, allInjuries, candidates) : new Map();
 
-  if (rowMap.size === 0 && steamEntries.length === 0 && injuryBalances.size === 0 && modelSignals.size === 0) {
+  if (rowMap.size === 0 && steamEntries.length === 0 && injuryBalances.size === 0 && modelSignals.size === 0 && staleMarketEventIds.size === 0) {
     return { pass: true, violations: [], flags: [] };
   }
 
@@ -86,6 +121,23 @@ export function auditCriticPremiseContradictions(
     reasonTexts: string[],
     seatContextTexts: string[] = []
   ) => {
+    // 0a. A stale market snapshot cannot price a bet: veto before any premise check.
+    if (staleMarketEventIds.size > 0 && pk && typeof pk === 'object') {
+      const rawId = (pk as any).eventId ?? (pk as any).event_id;
+      const pkEventId = typeof rawId === 'string'
+        ? rawId.trim()
+        : (getEventIdForPick(pk, headers) || '');
+      if (pkEventId && staleMarketEventIds.has(pkEventId)) {
+        const msg = `stale_market_snapshot: Pick "${sideText || pkEventId}" (${pkEventId}) is priced off a market snapshot marked STALE (line or consensus older than the freshness limit).`;
+        addFinding(
+          'stale_market_snapshot',
+          msg,
+          buildVetoTargetFromPick(pk, headers, rowMap, candidates, msg)
+        );
+        return;
+      }
+    }
+
     // 0. Deterministic row_side_mismatch pre-check BEFORE resolving rowEntry.eventId,
     // contra_steam_misread, symmetric_injury_misread, or duplicate_leg checks.
     const rowCheck = checkPickRowSideBinding(pk, rowMap);

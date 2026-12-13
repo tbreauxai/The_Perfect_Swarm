@@ -690,7 +690,9 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
               eventId: targetGameId,
               summary: res.summary.trim(),
               ...(res.data !== undefined ? { data: res.data } : {}),
-              ...(Array.isArray((res as any).markets_covered) ? { markets_covered: (res as any).markets_covered } : {})
+              ...(Array.isArray((res as any).markets_covered) ? { markets_covered: (res as any).markets_covered } : {}),
+              ...(typeof (res as any).line_stale === 'boolean' ? { line_stale: (res as any).line_stale } : {}),
+              ...(typeof (res as any).consensus_stale === 'boolean' ? { consensus_stale: (res as any).consensus_stale } : {})
             });
           }
         }

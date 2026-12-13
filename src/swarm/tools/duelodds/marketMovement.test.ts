@@ -160,7 +160,9 @@ describe('get_market_movement snapshot consensus', () => {
     expect(result.success).toBe(true);
     expect(result.consensus_meta).toEqual(CONSENSUS);
     expect(result.consensus_stale).toBe(true);
+    expect(result.summary).toContain('Consensus: 4-book sample');
     expect(result.summary).toContain('as of 2026-12-12T20:44:58Z (10h old) | STALE: older than 6h');
+    expect(result.summary).toContain('] STALE: consensus older than 6h - do not use for a pick');
   });
 
   it('marks the main line snapshot as stale', async () => {
@@ -181,6 +183,7 @@ describe('get_market_movement snapshot consensus', () => {
     expect(result.line_snapshot_at).toBe('2026-12-12T20:44:58.000Z');
     expect(result.line_stale).toBe(true);
     expect(result.summary).toContain('| as of 2026-12-12T20:44:58Z (10h old) | STALE: older than 6h');
+    expect(result.summary).toContain('] STALE: line older than 6h - do not use for a pick');
   });
 
   it('keeps a consensus at the 6-hour limit current', async () => {
