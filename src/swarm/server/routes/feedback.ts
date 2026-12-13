@@ -196,19 +196,38 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 });
             }
 
-            // 2. Query in-memory knowledge repository (scoped to originApp)
-            const allWorkflowRecords = globalFeedbackEngine.getKnowledgeRepository().queryOutcomes().filter((o: any) => o.workflowId === workflowId);
+            // 2. Query in-memory knowledge repository (scoped to originApp). A cold boot starts
+            // with an empty repository, so read the saved outcome record back from Qdrant.
+            const repository = globalFeedbackEngine.getKnowledgeRepository();
+            const allWorkflowRecords = repository.queryOutcomes().filter((o: any) => o.workflowId === workflowId);
             const workflowRecords = allWorkflowRecords.filter((o: any) => {
                 const recordApp = o.appId || o.originApp;
                 return Boolean(recordApp && recordApp === originApp);
             });
+            let durableRecord: any = null;
+            if (workflowRecords.length === 0) {
+                const learningStore = repository.getLearningStore();
+                if (learningStore) {
+                    try {
+                        durableRecord = await learningStore.loadOutcomeByWorkflowId(workflowId, originApp);
+                    } catch {
+                        durableRecord = null;
+                    }
+                    const recordApp = durableRecord?.appId || durableRecord?.originApp;
+                    if (durableRecord && recordApp !== originApp) durableRecord = null;
+                }
+            }
 
-            if (!gradeResult.found && workflowRecords.length === 0) {
+            if (!gradeResult.found && workflowRecords.length === 0 && !durableRecord) {
                 return c.json({ error: 'Workflow not found' }, 404);
             }
 
             // 3. Handle idempotency
-            if (gradeResult.alreadyProcessed || workflowRecords.some((o: any) => o.feedbackProcessed)) {
+            if (
+                gradeResult.alreadyProcessed ||
+                workflowRecords.some((o: any) => o.feedbackProcessed) ||
+                durableRecord?.feedbackProcessed === true
+            ) {
                 return c.json({ ok: true, duplicate: true, message: 'Feedback already processed', workflowId, alreadyProcessed: true });
             }
 
@@ -230,19 +249,27 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
             let compositeReward: number | undefined = undefined;
             let components: any = undefined;
 
-            if (workflowRecords.length > 0) {
-                const workflowRecord = workflowRecords[0];
+            // Seat proposals come from the live record, else from the saved outcome. A cold boot
+            // must still credit the seats that made the call.
+            const seatRoles: string[] = [
+                ...(((workflowRecords[0] as any)?.agentRoles as string[]) || []),
+                ...((Array.isArray(durableRecord?.agentRoles) ? durableRecord.agentRoles : []) as string[]),
+            ].filter(
+                (role, index, all) =>
+                    typeof role === 'string' && role.trim().length > 0 && all.indexOf(role) === index,
+            );
 
+            if (seatRoles.length > 0) {
                 compositeReward = accuracyScore;
                 components = { accuracyReward: accuracyScore };
-
-                const roles = ((workflowRecord as any).agentRoles || []).filter(Boolean);
-                for (const role of roles) {
+                for (const role of seatRoles) {
                     if (isPipelineAccuracyRole(role)) continue;
                     analystLedger.recordOutcome(originApp, role, effectiveOutcome);
                     globalSpecialistProfiler.recordAccuracy(role, effectiveOutcome);
                 }
+            }
 
+            if (workflowRecords.length > 0) {
                 for (const r of workflowRecords) {
                     (r as any).feedbackProcessed = true;
                     (r as any).gradedAt = gradedAt || Date.now();
@@ -265,13 +292,25 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     if (oddsBucket !== undefined) (r as any).oddsBucket = oddsBucket;
                     if (lessonId !== undefined) (r as any).lessonId = lessonId;
                     if (closingLineValue !== undefined) (r as any).closingLineValue = closingLineValue;
-                    globalFeedbackEngine.getKnowledgeRepository().persistOutcome(r as any);
+                    repository.persistOutcome(r as any);
                 }
+            } else if (durableRecord) {
+                durableRecord.feedbackProcessed = true;
+                durableRecord.outcome = effectiveOutcome;
+                durableRecord.gradedAt = gradedAt || Date.now();
+                if (!durableRecord.metrics) durableRecord.metrics = {};
+                durableRecord.metrics.accuracyScore = accuracyScore;
+                if (Number.isFinite(statedProbability)) durableRecord.predictedProbability = statedProbability;
+                if (sportKey) durableRecord.sportKey = sportKey;
+                if (market) durableRecord.market = market;
+                if (pickId) durableRecord.pickId = pickId;
+                // Record it in memory too, so a retry with a different body sees it as processed.
+                await repository.recordOutcome(durableRecord);
             }
 
             let immediateGuardrail: DistilledDomainGuardrail | undefined;
             if (normalized.shouldReflect) {
-                const effectiveDomain = String(domain || sportKey || (workflowRecords[0] as any)?.domain || 'general_tabular').trim();
+                const effectiveDomain = String(domain || sportKey || (workflowRecords[0] as any)?.domain || durableRecord?.domain || 'general_tabular').trim();
                 const ruleSummary = normalized.correctionText
                     ? `Enforce caller correction (${effectiveDomain}): ${normalized.correctionText}`
                     : normalized.numericErrorRatio !== undefined
@@ -304,7 +343,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                         numericPredicted: normalized.numericPredicted,
                         correctionText: normalized.correctionText,
                         reason,
-                        workflowRecord: workflowRecords[0],
+                        workflowRecord: workflowRecords[0] ?? durableRecord,
                         cortex: defaultCortex
                     }).catch(err => {
                         console.warn('[OfflineReflection] Non-blocking reflection failed:', err);
@@ -346,6 +385,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 ...(immediateGuardrail ? { distilledGuardrail: immediateGuardrail } : {}),
                 compositeReward: compositeReward ?? accuracyScore,
                 components: components ?? { accuracyReward: accuracyScore },
+                ledgerUpdated: seatRoles.length > 0,
                 calibration: fitCalibration(observationsForApp(originApp))
             });
         } catch (err: any) {

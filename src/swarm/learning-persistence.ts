@@ -170,6 +170,9 @@ export class QdrantLearningStore {
         if (typeof this.client.createPayloadIndex === 'function') {
             const indexes: Array<{ field_name: string; field_schema: 'integer' | 'keyword' }> = [
                 { field_name: 'ts', field_schema: 'integer' },
+                { field_name: 'kind', field_schema: 'keyword' },
+                { field_name: 'workflowId', field_schema: 'keyword' },
+                { field_name: 'appId', field_schema: 'keyword' },
                 { field_name: 'rule_type', field_schema: 'keyword' },
                 { field_name: 'sport', field_schema: 'keyword' },
                 { field_name: 'market_type', field_schema: 'keyword' }
@@ -439,6 +442,54 @@ export class QdrantLearningStore {
         } catch (err) {
             this.warn('queryRoutingRules', err);
             return [];
+        }
+    }
+
+    /**
+     * Read the saved outcome record for one workflow. Used when the in-memory repository is empty
+     * after a redeploy, so feedback still finds the seat proposals it needs for the ledger.
+     */
+    public async loadOutcomeByWorkflowId(
+        workflowId: string,
+        appId?: string
+    ): Promise<Record<string, any> | null> {
+        const wf = (workflowId || '').trim();
+        if (!wf) return null;
+        const ok = await this.readyPromise;
+        if (!ok || !this.client) return null;
+
+        const must: any[] = [
+            { key: 'kind', match: { value: 'outcome' } },
+            { key: 'workflowId', match: { value: wf } }
+        ];
+        if (appId) must.push({ key: 'appId', match: { value: appId } });
+
+        try {
+            const res: any = await withTimeout(
+                this.client.scroll(this.collection, {
+                    filter: { must },
+                    limit: 20,
+                    with_payload: true,
+                    with_vector: false
+                }),
+                QDRANT_TIMEOUT_MS,
+                'loadOutcomeByWorkflowId'
+            );
+            const matches = (res?.points || []).filter((pt: any) => {
+                const data = pt?.payload?.data;
+                if (!data || data.workflowId !== wf) return false;
+                if (!appId) return true;
+                return (data.appId || data.originApp) === appId;
+            });
+            // A workflow can own several outcome records; the newest one holds the current seats.
+            const newest = matches.sort((a: any, b: any) => {
+                const at = (pt: any) => Number(pt?.payload?.data?.timestamp ?? pt?.payload?.ts ?? 0);
+                return at(b) - at(a);
+            })[0];
+            return newest?.payload?.data ?? null;
+        } catch (err) {
+            this.warn('loadOutcomeByWorkflowId', err);
+            return null;
         }
     }
 
