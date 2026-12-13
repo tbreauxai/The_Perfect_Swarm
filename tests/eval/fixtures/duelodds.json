@@ -1,0 +1,105 @@
+{
+  "appId": "duelodds",
+  "cases": [
+    {
+      "id": "duelodds-nfl-spread-lessons",
+      "appId": "duelodds",
+      "recordedFrom": "Deterministic replay of triagePipeline.test.ts sampleManifest (NFL spread, injury tags).",
+      "manifest": {
+        "manifest_version": "v2-seed",
+        "candidate_id": "eval-do-kc-bal-spread",
+        "game_id": "eval-game-kc-bal",
+        "sport": "americanfootball_nfl",
+        "market_type": "spread",
+        "pricing": {
+          "selection": "KC -3.5",
+          "book_odds": -110,
+          "fair_prob": 0.54,
+          "line": -3.5
+        },
+        "flags": {
+          "is_dome": false,
+          "hours_to_kickoff": 4,
+          "has_active_injury_tags": true
+        },
+        "available_tools": [
+          "get_injury_and_roster_delta",
+          "get_market_movement",
+          "get_historical_lessons"
+        ]
+      },
+      "allowLessonRead": true,
+      "lessons": [
+        "MANDATORY: get_injury_and_roster_delta for NFL spreads"
+      ],
+      "toolResults": {
+        "get_injury_and_roster_delta": {
+          "success": true,
+          "summary": "[INJURIES: eval-game-kc-bal] Away LT out; home guard questionable."
+        },
+        "get_market_movement": {
+          "success": true,
+          "summary": "[MARKET MOVEMENT: eval-game-kc-bal] Opened -3.0, now -3.5."
+        }
+      },
+      "expect": {
+        "lessonsRead": true,
+        "requiredToolCalls": [
+          "get_injury_and_roster_delta"
+        ],
+        "tenantToolsExclude": [],
+        "minSections": 2,
+        "dossierIncludes": [
+          "Curated Matchup Dossier",
+          "INJURIES"
+        ]
+      }
+    },
+    {
+      "id": "duelodds-dome-no-weather",
+      "appId": "duelodds",
+      "recordedFrom": "Deterministic replay of the dome short-circuit in triagePipeline.test.ts.",
+      "manifest": {
+        "manifest_version": "v2-seed",
+        "candidate_id": "eval-do-dome-total",
+        "game_id": "eval-game-dome",
+        "sport": "basketball_nba",
+        "market_type": "total",
+        "pricing": {
+          "selection": "Over 221.5",
+          "book_odds": -105,
+          "fair_prob": 0.51,
+          "line": 221.5
+        },
+        "flags": {
+          "is_dome": true,
+          "hours_to_kickoff": 6,
+          "has_active_injury_tags": false
+        },
+        "available_tools": [
+          "get_environment_and_weather",
+          "get_market_movement",
+          "get_historical_lessons"
+        ]
+      },
+      "allowLessonRead": true,
+      "lessons": [],
+      "toolResults": {
+        "get_market_movement": {
+          "success": true,
+          "summary": "[MARKET MOVEMENT: eval-game-dome] Total held at 221.5."
+        }
+      },
+      "expect": {
+        "lessonsRead": true,
+        "forbiddenToolCalls": [
+          "get_environment_and_weather"
+        ],
+        "minSections": 1,
+        "dossierIncludes": [
+          "MARKET MOVEMENT"
+        ]
+      }
+    }
+  ]
+}

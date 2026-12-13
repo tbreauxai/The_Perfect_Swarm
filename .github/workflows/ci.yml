@@ -39,5 +39,8 @@ jobs:
       - name: Run automated test suite
         run: npm test
 
+      - name: Accuracy eval gate
+        run: npm run eval:accuracy
+
       - name: Verify package tarball
         run: npm pack --dry-run

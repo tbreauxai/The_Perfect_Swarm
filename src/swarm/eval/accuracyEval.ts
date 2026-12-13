@@ -1,0 +1,250 @@
+/**
+ * P2: deterministic per-app accuracy eval.
+ *
+ * Each case is a recorded run: a seed manifest, the lessons it may read, the
+ * recorded tool results, and the expected outcome. The replay uses the
+ * tenant-scoped registry and never calls a model, the network or Qdrant.
+ */
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import type { SeedManifest } from '../server/slimPayload.ts';
+import { planTriage } from '../engine/triagePlanner.ts';
+import { executeTriage } from '../engine/triageExecutor.ts';
+import { GameQueryCache } from '../cache/gameQueryCache.ts';
+import { ToolRegistry } from '../tools/registry.ts';
+import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
+
+export interface RecordedToolResult {
+    success: boolean;
+    summary: string;
+}
+
+export interface EvalCase {
+    id: string;
+    appId: string;
+    /** Where the case came from. Kept truthful so a reviewer can trace it. */
+    recordedFrom: string;
+    manifest: SeedManifest;
+    /** Lessons the case's ranker would have seen, when the app may read them. */
+    lessons?: string[];
+    /** Whether the app's profile allows get_historical_lessons. */
+    allowLessonRead?: boolean;
+    toolResults?: Record<string, RecordedToolResult>;
+    expect: {
+        requiredToolCalls?: string[];
+        forbiddenToolCalls?: string[];
+        lessonsRead?: boolean;
+        tenantToolsExclude?: string[];
+        forbiddenSuccess?: string[];
+        minSections?: number;
+        dossierIncludes?: string[];
+    };
+}
+
+export interface CaseResult {
+    id: string;
+    appId: string;
+    passed: boolean;
+    failures: string[];
+    toolsPlanned: string[];
+}
+
+export interface AppEvalResult {
+    appId: string;
+    passed: number;
+    total: number;
+    rate: number;
+}
+
+export interface Baseline {
+    minPassRate: number;
+}
+
+export interface GateResult {
+    ok: boolean;
+    failures: string[];
+}
+
+export interface EvalSuite {
+    cases: EvalCase[];
+    baselines: Record<string, Baseline>;
+}
+
+/** A fetch stub that serves the recorded lessons, or records a forbidden call. */
+function createLessonFetch(testCase: EvalCase, onNetworkCall: () => void): typeof fetch {
+    return (async (url: string | URL | Request) => {
+        onNetworkCall();
+        if (!testCase.allowLessonRead) throw new Error('eval_network_forbidden');
+        const rows = (testCase.lessons || []).map((text, index) => ({
+            id: `eval-${testCase.id}-${index}`,
+            rule_type: 'routing_rule',
+            sport: testCase.manifest.sport,
+            market_type: testCase.manifest.market_type,
+            content: text,
+            lesson: text,
+            tags: []
+        }));
+        const target = String(url);
+        const ruleType = new URL(target).searchParams.get('rule_type');
+        return {
+            ok: true,
+            status: 200,
+            json: async () => (ruleType === 'eq.routing_rule' ? rows : [])
+        } as any;
+    }) as any;
+}
+
+export async function runEvalCase(testCase: EvalCase): Promise<CaseResult> {
+    const failures: string[] = [];
+    let networkCalls = 0;
+
+    const plan = await planTriage(testCase.manifest, {
+        appId: testCase.appId,
+        // Present so the lessons tool reaches the stub; the stub is the only
+        // "network" and it never leaves the process.
+        env: {
+            SUPABASE_URL: 'https://eval.invalid',
+            SUPABASE_SERVICE_ROLE_KEY: 'eval-service-role-key'
+        },
+        fetchFn: createLessonFetch(testCase, () => { networkCalls += 1; })
+    });
+    const planned = plan.tool_calls.map((call) => call.tool);
+
+    if (testCase.expect.lessonsRead !== undefined) {
+        const read = networkCalls > 0;
+        if (read !== testCase.expect.lessonsRead) {
+            failures.push(`lessons read ${read}, expected ${testCase.expect.lessonsRead}`);
+        }
+    }
+    for (const tool of testCase.expect.requiredToolCalls || []) {
+        if (!planned.includes(tool)) failures.push(`missing required tool ${tool}`);
+    }
+    for (const tool of testCase.expect.forbiddenToolCalls || []) {
+        if (planned.includes(tool)) failures.push(`planned forbidden tool ${tool}`);
+    }
+
+    const tenantRegistry = createToolRegistryForApp(getAppProfile(testCase.appId));
+    const tenantTools = tenantRegistry.list().map((tool) => tool.name);
+    for (const tool of testCase.expect.tenantToolsExclude || []) {
+        if (tenantTools.includes(tool)) failures.push(`tenant registry holds ${tool}`);
+    }
+
+    // The analysis path may only run tools the tenant registry holds.
+    const registry = new ToolRegistry();
+    for (const [name, result] of Object.entries(testCase.toolResults || {})) {
+        if (!tenantRegistry.has(name)) continue;
+        registry.register({
+            name,
+            description: `recorded ${name}`,
+            parameters: {},
+            execute: async () => result
+        });
+    }
+    const dossier = await executeTriage(plan, testCase.manifest, {
+        toolRegistry: registry,
+        cache: new GameQueryCache({ ttlMs: 1000 }),
+        timeoutMs: 500
+    });
+
+    const successful = dossier.sections.filter((section) => section.success).map((section) => section.tool);
+    for (const tool of testCase.expect.forbiddenSuccess || []) {
+        if (successful.includes(tool)) failures.push(`forbidden tool ${tool} succeeded`);
+    }
+    if (testCase.expect.minSections !== undefined && successful.length < testCase.expect.minSections) {
+        failures.push(`${successful.length} section(s), expected at least ${testCase.expect.minSections}`);
+    }
+    for (const text of testCase.expect.dossierIncludes || []) {
+        if (!dossier.markdown.includes(text)) failures.push(`dossier lacks "${text}"`);
+    }
+
+    return {
+        id: testCase.id,
+        appId: testCase.appId,
+        passed: failures.length === 0,
+        failures,
+        toolsPlanned: planned
+    };
+}
+
+export function summarize(caseResults: CaseResult[]): AppEvalResult[] {
+    const byApp = new Map<string, CaseResult[]>();
+    for (const result of caseResults) {
+        const list = byApp.get(result.appId) || [];
+        list.push(result);
+        byApp.set(result.appId, list);
+    }
+    return Array.from(byApp.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([appId, results]) => {
+            const passed = results.filter((result) => result.passed).length;
+            const total = results.length;
+            return { appId, passed, total, rate: total === 0 ? 0 : passed / total };
+        });
+}
+
+/** Fail closed: a missing baseline, a missing app or an empty set is a failure. */
+export function evaluateGate(
+    results: AppEvalResult[],
+    baselines: Record<string, Baseline>
+): GateResult {
+    const failures: string[] = [];
+    for (const result of results) {
+        const baseline = baselines[result.appId];
+        if (!baseline) {
+            failures.push(`${result.appId}: no baseline`);
+            continue;
+        }
+        if (!Number.isFinite(baseline.minPassRate)) {
+            failures.push(`${result.appId}: baseline minPassRate is not a number`);
+            continue;
+        }
+        if (result.total === 0) {
+            failures.push(`${result.appId}: empty eval set`);
+            continue;
+        }
+        if (result.rate < baseline.minPassRate) {
+            failures.push(
+                `${result.appId}: ${(result.rate * 100).toFixed(1)}% below ${(baseline.minPassRate * 100).toFixed(1)}% baseline`
+            );
+        }
+    }
+    for (const appId of Object.keys(baselines)) {
+        if (!results.some((result) => result.appId === appId)) {
+            failures.push(`${appId}: eval set missing`);
+        }
+    }
+    return { ok: failures.length === 0, failures };
+}
+
+export function loadEvalSuite(dir: string = join(process.cwd(), 'tests/eval')): EvalSuite {
+    const fixtureDir = join(dir, 'fixtures');
+    const baselineDir = join(dir, 'baselines');
+    const cases: EvalCase[] = [];
+    for (const name of readdirSync(fixtureDir).filter((entry) => entry.endsWith('.json')).sort()) {
+        const parsed = JSON.parse(readFileSync(join(fixtureDir, name), 'utf8'));
+        const list: EvalCase[] = Array.isArray(parsed) ? parsed : parsed.cases;
+        if (!Array.isArray(list)) throw new Error(`eval fixture ${name} has no cases array`);
+        cases.push(...list);
+    }
+    const baselines: Record<string, Baseline> = {};
+    for (const name of readdirSync(baselineDir).filter((entry) => entry.endsWith('.json')).sort()) {
+        const appId = name.replace(/\.json$/, '');
+        baselines[appId] = JSON.parse(readFileSync(join(baselineDir, name), 'utf8'));
+    }
+    return { cases, baselines };
+}
+
+export async function runEvalSuite(dir?: string): Promise<{
+    suite: EvalSuite;
+    results: CaseResult[];
+    apps: AppEvalResult[];
+    gate: GateResult;
+}> {
+    const suite = loadEvalSuite(dir);
+    const results: CaseResult[] = [];
+    for (const testCase of suite.cases) {
+        results.push(await runEvalCase(testCase));
+    }
+    const apps = summarize(results);
+    return { suite, results, apps, gate: evaluateGate(apps, suite.baselines) };
+}

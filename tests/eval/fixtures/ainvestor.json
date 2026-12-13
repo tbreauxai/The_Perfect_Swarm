@@ -1,0 +1,104 @@
+{
+  "appId": "ainvestor",
+  "cases": [
+    {
+      "id": "ainvestor-no-duelodds-lessons",
+      "appId": "ainvestor",
+      "recordedFrom": "Deterministic replay of the P0 isolation HTTP case (generic app, sports manifest).",
+      "manifest": {
+        "manifest_version": "v2-seed",
+        "candidate_id": "eval-ai-generic",
+        "game_id": "eval-game-generic",
+        "sport": "americanfootball_nfl",
+        "market_type": "spread",
+        "pricing": {
+          "selection": "Home -1.5",
+          "book_odds": -110,
+          "fair_prob": 0.53,
+          "line": -1.5
+        },
+        "flags": {
+          "is_dome": false,
+          "hours_to_kickoff": 5,
+          "has_active_injury_tags": true
+        },
+        "available_tools": [
+          "calculator",
+          "get_historical_lessons",
+          "get_injury_and_roster_delta"
+        ]
+      },
+      "allowLessonRead": false,
+      "toolResults": {
+        "calculator": {
+          "success": true,
+          "summary": "2 + 2 = 4"
+        },
+        "get_historical_lessons": {
+          "success": true,
+          "summary": "should never run"
+        },
+        "get_injury_and_roster_delta": {
+          "success": true,
+          "summary": "should never run"
+        }
+      },
+      "expect": {
+        "lessonsRead": false,
+        "tenantToolsExclude": [
+          "get_historical_lessons",
+          "get_injury_and_roster_delta",
+          "get_market_movement",
+          "get_game_context"
+        ],
+        "forbiddenSuccess": [
+          "get_historical_lessons",
+          "get_injury_and_roster_delta",
+          "get_market_movement"
+        ]
+      }
+    },
+    {
+      "id": "ainvestor-keeps-generic-tools",
+      "appId": "ainvestor",
+      "recordedFrom": "Deterministic replay of the tenantToolRegistry P0 validation case.",
+      "manifest": {
+        "manifest_version": "v2-seed",
+        "candidate_id": "eval-ai-calc",
+        "game_id": "eval-game-calc",
+        "sport": "americanfootball_nfl",
+        "market_type": "moneyline",
+        "pricing": {
+          "selection": "Home ML",
+          "book_odds": -120,
+          "fair_prob": 0.55
+        },
+        "flags": {
+          "is_dome": true,
+          "hours_to_kickoff": 12,
+          "has_active_injury_tags": false
+        },
+        "available_tools": [
+          "calculator",
+          "get_historical_lessons"
+        ]
+      },
+      "allowLessonRead": false,
+      "toolResults": {
+        "calculator": {
+          "success": true,
+          "summary": "2 + 2 = 4"
+        }
+      },
+      "expect": {
+        "lessonsRead": false,
+        "tenantToolsExclude": [
+          "get_historical_lessons"
+        ],
+        "forbiddenSuccess": [
+          "get_historical_lessons"
+        ]
+      }
+    }
+  ]
+}
