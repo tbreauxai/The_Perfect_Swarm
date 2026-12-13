@@ -17,7 +17,9 @@ interface SnapshotConsensusMeta {
 }
 
 /** A consensus or line sample older than this cannot read as the current line. */
-const SNAPSHOT_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+const SNAPSHOT_MAX_AGE_HOURS = 6;
+const SNAPSHOT_MAX_AGE_MS = SNAPSHOT_MAX_AGE_HOURS * 60 * 60 * 1000;
+const STALE_LABEL = `STALE: older than ${SNAPSHOT_MAX_AGE_HOURS}h`;
 
 function readSnapshotAt(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -244,7 +246,8 @@ export const getMarketMovementTool: SwarmTool = {
     const consensusAgeMsValue = consensusSnapshotAt ? snapshotAgeMs(consensusSnapshotAt) : null;
     const consensusStale = consensusAgeMsValue !== null && consensusAgeMsValue > SNAPSHOT_MAX_AGE_MS;
     // The newest FanDuel row owns the Open/Current line, so its time shows the line age.
-    const lineSnapshotAt = readSnapshotAt(lastSnap?.snapshot_at);
+    const lineSnapshotAt =
+      readSnapshotAt((d as any).latest_snapshot_at) ?? readSnapshotAt(lastSnap?.snapshot_at);
     const lineAgeMs = lineSnapshotAt ? snapshotAgeMs(lineSnapshotAt) : null;
     const lineStale = lineAgeMs !== null && lineAgeMs > SNAPSHOT_MAX_AGE_MS;
     const consensusParts: string[] = [];
@@ -257,7 +260,7 @@ export const getMarketMovementTool: SwarmTool = {
       if (consensusSnapshotAt && consensusAgeMsValue !== null) {
         consensusParts.push(`as of ${consensusSnapshotAt.replace('.000Z', 'Z')} (${snapshotAge(consensusAgeMsValue)})`);
       }
-      if (consensusStale) consensusParts.push('STALE: older than 6h');
+      if (consensusStale) consensusParts.push(STALE_LABEL);
     }
     const consensusDisplay = consensusParts.length > 0 ? `Consensus: ${consensusParts.join(' | ')}` : null;
 
@@ -510,7 +513,7 @@ export const getMarketMovementTool: SwarmTool = {
     const openPriceSuffix = formatPriceSuffix(rawOpenPrice);
     const currPriceSuffix = formatPriceSuffix(rawCurrPrice);
     const lineFreshness = lineSnapshotAt && lineAgeMs !== null
-      ? ` | as of ${lineSnapshotAt.replace('.000Z', 'Z')} (${snapshotAge(lineAgeMs)})${lineStale ? ' | STALE: older than 6h' : ''}`
+      ? ` | as of ${lineSnapshotAt.replace('.000Z', 'Z')} (${snapshotAge(lineAgeMs)})${lineStale ? ` | ${STALE_LABEL}` : ''}`
       : '';
 
     const openResolved = isSpreadPrimary

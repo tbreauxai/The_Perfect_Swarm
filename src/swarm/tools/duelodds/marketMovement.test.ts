@@ -50,10 +50,7 @@ describe('get_market_movement snapshot consensus', () => {
         ...BASE_DATA,
         consensus_meta: CONSENSUS,
         consensus_snapshot_at: '2026-12-13T04:44:58.000Z',
-        line_snapshots: [
-          { snapshot_at: '2026-12-13T02:44:58Z', book: 'fanduel', spread: -7.5 },
-          { snapshot_at: '2026-12-13T05:44:58Z', book: 'fanduel', spread: -8.5 },
-        ],
+        latest_snapshot_at: '2026-12-13T05:44:58.000Z',
       },
     });
 
@@ -171,9 +168,7 @@ describe('get_market_movement snapshot consensus', () => {
       ok: true,
       data: {
         ...BASE_DATA,
-        line_snapshots: [
-          { snapshot_at: '2026-12-12T20:44:58Z', book: 'fanduel', spread: -8.5 },
-        ],
+        latest_snapshot_at: '2026-12-12T20:44:58.000Z',
       },
     });
 
