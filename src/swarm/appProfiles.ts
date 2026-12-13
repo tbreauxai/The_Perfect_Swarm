@@ -146,9 +146,44 @@ function builtinProfiles(): Record<string, AppProfile> {
 
 const PROFILES = builtinProfiles();
 
-/** Resolve the profile for an app. Unknown apps get the safe generic default. */
+/** A saved-profile source. The server registers the JSON store at boot. */
+export interface AppProfileSource {
+    get(appId: string): AppProfile | undefined;
+}
+
+const profileSources: AppProfileSource[] = [];
+
+/** Register a saved-profile source. A later source wins over an earlier one. */
+export function registerAppProfileSource(source: AppProfileSource): void {
+    if (!profileSources.includes(source)) profileSources.push(source);
+}
+
+export function resetAppProfileSources(): void {
+    profileSources.length = 0;
+}
+
+function normalizeAppId(appId: string | undefined | null): string {
+    return (appId || DEFAULT_APP_ID).trim() || DEFAULT_APP_ID;
+}
+
+/** The built-in profile, or undefined for an app the server does not know. */
+export function getBuiltinAppProfile(appId: string | undefined | null): AppProfile | undefined {
+    return PROFILES[normalizeAppId(appId)];
+}
+
+/** Safe generic default for an unknown app. Not saved anywhere. */
+export function createSafeDefaultProfile(appId: string | undefined | null): AppProfile {
+    const id = normalizeAppId(appId);
+    return baseProfile(id, id);
+}
+
+/** Resolve the profile for an app. A saved profile beats the built-in one. */
 export function getAppProfile(appId: string | undefined | null): AppProfile {
-    const id = (appId || DEFAULT_APP_ID).trim() || DEFAULT_APP_ID;
+    const id = normalizeAppId(appId);
+    for (let i = profileSources.length - 1; i >= 0; i--) {
+        const saved = profileSources[i]?.get(id);
+        if (saved) return saved;
+    }
     const found = PROFILES[id];
     if (found) return found;
     const generic = baseProfile(id, id);

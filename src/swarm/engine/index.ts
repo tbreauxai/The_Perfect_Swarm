@@ -213,7 +213,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         const qdrantUrl = settings?.qdrantUrl;
 
         // 0. Apply dynamic RL default policy
-        const bestPolicy = globalFeedbackEngine.getPolicyOptimizer().getBestPolicy();
+        const bestPolicy = globalFeedbackEngine.getPolicyOptimizer(targetAppId).getBestPolicy();
         if (settings) {
             if (settings.cacheSettings) {
                 settings.cacheSettings.semanticThreshold = settings.cacheSettings.semanticThreshold ?? bestPolicy.cacheSemanticThreshold;

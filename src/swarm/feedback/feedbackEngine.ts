@@ -120,10 +120,11 @@ export class ContinuousFeedbackEngine {
             }
         }
 
-        // 3. Propose & Update Policy
-        const proposed = this.policyOptimizer.proposeNextParameters();
-        const parametersUsed = params.parametersUsed || this.policyOptimizer.getCurrentPolicy();
-        const updateResult = this.policyOptimizer.updateWithFeedback(reward, parametersUsed, proposed);
+        // 3. Propose & Update Policy. P1: the run's app owns its optimizer.
+        const optimizer = this.getPolicyOptimizer(appId);
+        const proposed = optimizer.proposeNextParameters();
+        const parametersUsed = params.parametersUsed || optimizer.getCurrentPolicy();
+        const updateResult = optimizer.updateWithFeedback(reward, parametersUsed, proposed);
 
         if (updateResult.updated) {
             this.repository.recordPolicyEvolution(updateResult.generation, updateResult.currentPolicy, reward.compositeReward);
@@ -156,8 +157,21 @@ export class ContinuousFeedbackEngine {
         };
     }
 
-    public getPolicyOptimizer(): PolicyOptimizer {
-        return this.policyOptimizer;
+    private appPolicyOptimizers = new Map<string, PolicyOptimizer>();
+
+    /**
+     * P1: one optimizer per app. A new app starts from the shared best policy.
+     * No app id, or the default app, keeps the process-wide optimizer.
+     */
+    public getPolicyOptimizer(appId?: string | null): PolicyOptimizer {
+        const id = String(appId || '').trim();
+        if (!id || id === 'perfect-swarm') return this.policyOptimizer;
+        let optimizer = this.appPolicyOptimizers.get(id);
+        if (!optimizer) {
+            optimizer = new PolicyOptimizer(this.policyOptimizer.getBestPolicy());
+            this.appPolicyOptimizers.set(id, optimizer);
+        }
+        return optimizer;
     }
 
     public getDriftDetector(): ConceptDriftDetector {

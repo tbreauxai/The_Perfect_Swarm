@@ -49,7 +49,7 @@ describe('Production / Staging Server Wrapper App', () => {
         const res = await app.request('/api/health');
         expect(res.status).toBe(200);
         const data = await res.json();
-        expect(data).toEqual({ status: 'ok', edge: true });
+        expect(data).toEqual({ status: 'ok', edge: true, profiles: 'degraded' });
     });
 
     it('blocks disallowed origin on preflight with 403', async () => {

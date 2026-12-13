@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createAdaptorServer, type ServerType } from '@hono/node-server';
-import { getOrCreateDefaultCortex } from '../engine/index.ts';
+import { getCortexForTenant } from './tenantCortex.ts';
 import { createTelemetryMiddleware } from '../telemetry.ts';
 import { initBenchmarker } from '../benchmark.ts';
 import type { SwarmServerOptions, SwarmServerApp } from './types.ts';
@@ -19,8 +19,10 @@ import {
     registerAnalyzeRoutes,
     registerFeedbackRoutes,
     registerMorningRoutes,
-    registerModelsRoutes
+    registerModelsRoutes,
+    registerAppsRoutes
 } from './routes/index.ts';
+import { appProfileStore } from './appProfileStore.ts';
 
 // Re-export all route helpers for 100% backward compatibility
 export * from './routes/helpers.ts';
@@ -55,7 +57,7 @@ export function createSwarmServer(options: SwarmServerOptions = {}): SwarmServer
     const app = new Hono() as SwarmServerApp;
     const defaultSettings = options.defaultSettings || {};
     const defaultAi = options.defaultAi;
-    const defaultCortex = options.defaultCortex || getOrCreateDefaultCortex(defaultSettings.appId || 'perfect-swarm', defaultAi);
+    const defaultCortex = options.defaultCortex || getCortexForTenant(defaultSettings.appId || 'perfect-swarm', defaultAi);
     let nodeServer: ServerType | null = null;
 
     if (typeof process !== 'undefined' && process.env) {
@@ -151,7 +153,11 @@ export function createSwarmServer(options: SwarmServerOptions = {}): SwarmServer
     });
 
     app.get('/api/health', (c) => {
-        return c.json({ status: 'ok', edge: true });
+        return c.json({
+            status: 'ok',
+            edge: true,
+            profiles: appProfileStore.isPersistent() ? 'ready' : 'degraded'
+        });
     });
 
     const swarmBodyLimit = bodyLimit({
@@ -170,6 +176,7 @@ export function createSwarmServer(options: SwarmServerOptions = {}): SwarmServer
     registerFeedbackRoutes(app, routeCtx);
     registerMorningRoutes(app, routeCtx);
     registerModelsRoutes(app, routeCtx);
+    registerAppsRoutes(app, routeCtx);
     registerAnalyzeRoutes(app, routeCtx);
 
     app.get('/api/debug/runs/:workflowId', (c) => {
