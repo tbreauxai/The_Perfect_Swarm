@@ -120,7 +120,6 @@ async function runSseServerTests() {
         if (notFoundRes.status !== 404) throw new Error(`Expected 404 for unknown API path, got ${notFoundRes.status}`);
         const notFoundJson = await notFoundRes.json();
         if (notFoundJson.error !== 'Not found') throw new Error(`Expected { error: 'Not found' }, got ${JSON.stringify(notFoundJson)}`);
-
         console.log('✓ Strict CORS, Security Headers, and API 404 JSON verified.');
 
         // Step C: Validation error for missing task
@@ -161,7 +160,6 @@ async function runSseServerTests() {
                     buffer += chunk.toString('utf8');
                     const lines = buffer.split('\n\n');
                     buffer = lines.pop() || '';
-
                     for (const block of lines) {
                         if (block.startsWith(':connected')) {
                             console.log('  → SSE handshake received: :connected');
@@ -263,11 +261,6 @@ async function runSseServerTests() {
             body: JSON.stringify({
                 task: 'Synthesize cluster metrics',
                 data: 'status=ready',
-                defaultAi: {
-                    provider: 'test-mock-server',
-                    model: 'mock-1',
-                    apiKey: 'mock-key'
-                },
                 settings: {
                     appId: 'duelodds',
                     agents: [
