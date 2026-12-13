@@ -1,5 +1,6 @@
 import type { SeedManifest } from '../server/slimPayload.ts';
-import { getHistoricalLessonsTool } from '../tools/dueloddsRpcTools.ts';
+import type { ToolRegistry } from '../tools/registry.ts';
+import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
 import { Agent } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
 import { parseJsonSafe } from '../parser.ts';
@@ -29,9 +30,16 @@ export interface TriagePlannerOptions {
   env?: Record<string, string | undefined>;
   fetchFn?: typeof fetch;
   /**
-   * Pre-fetched historical lessons. If not provided, getHistoricalLessonsTool is queried.
+   * Pre-fetched historical lessons. If not provided, the tenant-scoped
+   * `get_historical_lessons` tool is queried when the app profile allows it.
    */
   lessons?: string[];
+  /**
+   * Tenant-scoped tools. Defaults to the fail-closed registry for `appId`.
+   */
+  toolRegistry?: ToolRegistry;
+  /** App that owns the run, used only to build the default registry. */
+  appId?: string;
 }
 
 const MAX_TOOL_BUDGET = 3;
@@ -189,12 +197,17 @@ export async function planTriage(
 ): Promise<TriagePlan> {
   const env = options?.env || (typeof process !== 'undefined' ? process.env : {});
   const context = options?.context || new SwarmContext();
+  // P0-G: lessons are read through the tenant's scoped registry. A profile
+  // without `tools.duelodds` does not hold the tool, so triage cannot read
+  // another app's lessons and no app id is passed in by hand.
+  const registry = options?.toolRegistry || createToolRegistryForApp(getAppProfile(options?.appId));
 
   // 1. Fetch historical lessons if not provided
   let lessons = options?.lessons || [];
-  if (lessons.length === 0) {
+  const lessonsTool = lessons.length === 0 ? registry.get('get_historical_lessons') : undefined;
+  if (lessonsTool) {
     try {
-      const lessonRes = await getHistoricalLessonsTool.execute(
+      const lessonRes = await lessonsTool.execute(
         {
           sport: manifest.sport,
           market_type: manifest.market_type,

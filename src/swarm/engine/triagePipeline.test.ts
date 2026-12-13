@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { SeedManifest } from '../server/slimPayload.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { planTriage, buildDeterministicTriagePlan } from './triagePlanner.ts';
+import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
 import { executeTriage, TOOL_EXECUTION_TIMEOUT_MS } from './triageExecutor.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import type { SwarmTool } from '../tools/index.ts';
@@ -147,7 +148,9 @@ describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
         return new Response('[]', { status: 200 });
       });
 
+      // P0-G: lessons follow the tenant registry, so this reads as DuelOdds.
       const plan = await planTriage(sampleManifest, {
+        toolRegistry: createToolRegistryForApp(getAppProfile('duelodds')),
         env: {
           SUPABASE_URL: 'https://mock.supabase.co',
           SUPABASE_SERVICE_ROLE_KEY: 'mock-service-role-key'
@@ -164,6 +167,7 @@ describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
       const fetchFn = vi.fn();
 
       const plan = await planTriage(sampleManifest, {
+        toolRegistry: createToolRegistryForApp(getAppProfile('duelodds')),
         env: { SUPABASE_URL: 'https://mock.supabase.co' },
         fetchFn: fetchFn as any
       });

@@ -564,7 +564,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 // 1. Triage Plan
                 const plan = await planTriage(params.seedManifest, {
                     context,
-                    env
+                    env,
+                    // P0-G: lessons follow the tenant's scoped registry.
+                    toolRegistry,
+                    appId: targetAppId
                 });
                 hop1Plan = plan;
                 params.hop1Plan = plan;
