@@ -78,7 +78,16 @@ export function resolveTenantRequest(
     return { ok: false, status: 403, reason: 'forbidden_app' };
 }
 
-export function tenantErrorResponse(c: any, result: { status: 401 | 403; reason: string }, appId?: string) {
+export function tenantErrorResponse(
+    c: any,
+    result: ResolvedTenantRequest | { status: 401 | 403; reason: string },
+    appId?: string
+) {
+    // The declaration build runs with strict mode off, so it does not narrow the
+    // discriminated union at the call sites. Check the error shape here instead.
+    if (!('status' in result)) {
+        return c.json({ error: 'Unexpected tenant state' }, 500);
+    }
     if (result.status === 401) {
         return c.json({ error: 'Unauthorized', reason: result.reason }, 401);
     }
