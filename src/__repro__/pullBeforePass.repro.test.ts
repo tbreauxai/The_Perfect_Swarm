@@ -608,8 +608,8 @@ describe('Swarm Fix: Pull tools before passing', () => {
             latest: { spread: -5.5, total: 228.5, ml_home: -215, ml_away: 180 },
             line_delta: 1,
             line_snapshots: [
-              { spread: -4.5, total: 225.5, ml_home: -190, ml_away: 160, snapshot_at: '2026-11-19T10:00:00Z' },
-              { spread: -5.5, total: 228.5, ml_home: -215, ml_away: 180, snapshot_at: '2026-11-19T16:00:00Z' }
+              { spread: -4.5, total: 225.5, ml_home: -190, ml_away: 160, snapshot_at: new Date(Date.now() - 2 * 3600e3).toISOString() },
+              { spread: -5.5, total: 228.5, ml_home: -215, ml_away: 180, snapshot_at: new Date(Date.now() - 1 * 3600e3).toISOString() }
             ]
           }),
           { status: 200 }
@@ -624,8 +624,8 @@ describe('Swarm Fix: Pull tools before passing', () => {
           latest: { spread: -3.5, total: 221.5, ml_home: -155, ml_away: 135 },
           line_delta: 1,
           line_snapshots: [
-            { spread: -2.5, total: 220.0, ml_home: -140, ml_away: 120, snapshot_at: '2026-11-19T10:00:00Z' },
-            { spread: -3.5, total: 221.5, ml_home: -155, ml_away: 135, snapshot_at: '2026-11-19T16:00:00Z' }
+            { spread: -2.5, total: 220.0, ml_home: -140, ml_away: 120, snapshot_at: new Date(Date.now() - 2 * 3600e3).toISOString() },
+            { spread: -3.5, total: 221.5, ml_home: -155, ml_away: 135, snapshot_at: new Date(Date.now() - 1 * 3600e3).toISOString() }
           ]
         }),
         { status: 200 }
