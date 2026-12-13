@@ -16,6 +16,11 @@ import {
 
 const PRIVILEGED = new Set<string>(PRIVILEGED_PROFILE_FIELDS);
 
+/** Explicit guard: the declaration build does not narrow the union by itself. */
+function isRejected(result: ReturnType<typeof parseProfilePatch>): result is { ok: false; issues: string[] } {
+    return result.ok === false;
+}
+
 function readTargetAppId(c: any): string {
     return String(c.req.param('appId') || '').trim();
 }
@@ -72,7 +77,7 @@ export function registerAppsRoutes(app: Hono, _ctx: ServerRouteContext): void {
         }
 
         const parsed = parseProfilePatch(body);
-        if (!parsed.ok) {
+        if (isRejected(parsed)) {
             return c.json({ error: 'Invalid profile', reason: 'invalid_profile', issues: parsed.issues }, 400);
         }
 
