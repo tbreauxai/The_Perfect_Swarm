@@ -7,8 +7,7 @@ import type {
     MemorySnapshot,
     ImportMemoriesOptions,
     ImportMemoriesResult,
-    StoredMemoryPoint,
-    SparseVector
+    StoredMemoryPoint
 } from '../types.ts';
 
 export interface CortexPersistenceConfig {
@@ -190,7 +189,7 @@ export class CortexPersistenceManager {
                 if (this.embedder) {
                     denseVec = await this.embedder(content);
                 } else {
-                    denseVec = new Array(768).fill(0);
+                    denseVec = Array.from({ length: 768 }, () => 0);
                 }
             }
 

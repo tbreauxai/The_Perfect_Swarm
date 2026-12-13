@@ -1,5 +1,5 @@
 import type { StorageBackend } from '../storage/types.ts';
-import type { ConsolidationOptions, ConsolidationResult, StoredMemoryPoint } from '../types.ts';
+import type { ConsolidationOptions, ConsolidationResult } from '../types.ts';
 import {
     containsLegacyContractBoilerplate,
     isZeroBetPassRecord,

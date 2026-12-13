@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { MemoryCortex } from './cortex.ts';
 import { type EmbeddingProvider } from './types.ts';
 

@@ -42,7 +42,7 @@ describe('Cortex Learning Loop (S1: gemini-embedding-2, S2: multi-sport domains 
                 embedContent: vi.fn(async (req: any) => {
                     capturedRequests.push(req);
                     return {
-                        embeddings: [{ values: new Array(768).fill(0.1) }]
+                        embeddings: [{ values: Array.from({ length: 768 }, () => 0.1) }]
                     };
                 })
             }
@@ -77,7 +77,7 @@ describe('Cortex Learning Loop (S1: gemini-embedding-2, S2: multi-sport domains 
                         throw new Error('404 NOT_FOUND: model gemini-embedding-2 not found');
                     }
                     return {
-                        embeddings: [{ values: new Array(768).fill(0.2) }]
+                        embeddings: [{ values: Array.from({ length: 768 }, () => 0.2) }]
                     };
                 })
             }
@@ -140,7 +140,7 @@ describe('Cortex Learning Loop (S1: gemini-embedding-2, S2: multi-sport domains 
             collectionName: 'pwa_swarm_dev_cortex_v4',
             client: fakeQdrant
         });
-        const hits = await storage.search(new Array(768).fill(0.1), {
+        const hits = await storage.search(Array.from({ length: 768 }, () => 0.1), {
             appId: 'duelodds',
             domain: 'multi-sport',
             domains: ['nfl', 'nhl']
@@ -271,7 +271,7 @@ describe('Cortex Learning Loop (S1: gemini-embedding-2, S2: multi-sport domains 
         const okClient: any = {
             models: {
                 embedContent: vi.fn(async () => ({
-                    embeddings: [{ values: new Array(768).fill(0.15) }]
+                    embeddings: [{ values: Array.from({ length: 768 }, () => 0.15) }]
                 }))
             }
         };

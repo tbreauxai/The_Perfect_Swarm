@@ -94,7 +94,6 @@ describe('Memory Tag Utilities', () => {
     });
     it('decays stale judgments exponentially with age while keeping facts stable', () => {
         const now = 1700000000000;
-        const thirtyDaysMs = 30 * 24 * 60 * 60 * 1000;
         const sixtyDaysMs = 60 * 24 * 60 * 60 * 1000;
 
         const candidates = [

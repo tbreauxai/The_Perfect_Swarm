@@ -82,6 +82,15 @@ function formatBoundedLessonRule(item: any): string {
 const SPECIFIC_SPORT_QUERY_REGEX = /\b(?:nfl|nba|nhl|mlb|ncaaf|ncaab|wnba|football|basketball|hockey|baseball|cfb|cbb)\b/i;
 const SPECIFIC_MARKET_QUERY_REGEX = /\b(?:spread|moneyline|ml|total|over\/under|puckline|totals)\b/i;
 
+/** A caller-supplied domain (e.g. "c++") must never become a RegExp syntax error. */
+function escapeRegexToken(token: string): string {
+    return token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function containsToken(text: string, token: string): boolean {
+    return new RegExp(`\\b${escapeRegexToken(token)}\\b`, 'i').test(text);
+}
+
 /**
  * Enriches generic prompts (e.g. "what's the best 3 leg parlay to place today?") with active
  * domain/sport & market keywords (e.g. "ncaaf nhl parlay spread moneyline") so dense and sparse
@@ -122,13 +131,13 @@ export function buildEnrichedCortexQuery(
     const hasSportInQuery = SPECIFIC_SPORT_QUERY_REGEX.test(baseTask);
     const hasMarketInQuery = SPECIFIC_MARKET_QUERY_REGEX.test(baseTask);
     const isGeneric = !hasSportInQuery || !hasMarketInQuery;
-    if (!isGeneric && domainTokens.every(d => new RegExp(`\\b${d}\\b`, 'i').test(baseTask))) {
+    if (!isGeneric && domainTokens.every(d => containsToken(baseTask, d))) {
         return baseTask;
     }
 
     const extra: string[] = [];
     for (const d of domainTokens) {
-        if (!new RegExp(`\\b${d}\\b`, 'i').test(baseTask)) {
+        if (!containsToken(baseTask, d)) {
             extra.push(d);
         }
     }

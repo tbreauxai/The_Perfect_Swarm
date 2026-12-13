@@ -1,5 +1,4 @@
 import { QdrantClient } from '@qdrant/js-client-rest';
-import { GoogleGenAI } from '@google/genai';
 import { type VectorIndexMetrics } from '../vectorIndex.ts';
 import { SemanticCacheInterceptor, type SemanticCacheStats } from '../semanticCacheInterceptor.ts';
 import { ActionPlanCacheInterceptor, type ActionPlanCacheStats, type ActionPlan, type ActionPlanInput, type ActionPlanCacheLookupResult } from '../actionPlanCache.ts';
@@ -484,6 +483,8 @@ export class MemoryCortex {
         try {
             denseVector = await this.embeddingProvider.embed(content);
         } catch (firstErr: any) {
+            this.lastEmbedError = String(firstErr?.message || firstErr || '');
+            console.warn(`[MemoryCortex] Primary embedder failed (${this.lastEmbedError}); retrying once.`);
             try {
                 denseVector = await this.embeddingProvider.embed(content);
             } catch (retryErr: any) {

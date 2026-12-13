@@ -6,7 +6,7 @@ import { djb2Index } from '../utils/hash.ts';
  */
 export class SparseTokenizer {
     static encode(text: string, vocabSize: number = 10000): SparseVector {
-        const tokens = text.toLowerCase().match(/[+-]?\d+(?:\.\d+)?|[a-z0-9_\/]+/gi) || [];
+        const tokens = text.toLowerCase().match(/[+-]?\d+(?:\.\d+)?|[a-z0-9_/]+/gi) || [];
         const termFreqs: Record<number, number> = {};
 
         for (const token of tokens) {

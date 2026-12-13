@@ -41,8 +41,7 @@ export async function exportMemoriesSnapshot(
     const snapshotPoints: MemorySnapshotPoint[] = [];
 
     // 1. In-memory fallback points
-    if (ctx.fallbackStore.length > 0) {
-        for (const pt of ctx.fallbackStore) {
+    for (const pt of ctx.fallbackStore) {
             if (appId && pt.payload.appId !== appId) continue;
             if (minRating !== undefined && (pt.payload.qualityRating ?? 0) < minRating) continue;
             if (verifiedOnly && !pt.payload.verified) continue;
@@ -54,7 +53,6 @@ export async function exportMemoriesSnapshot(
                 denseVector: includeVectors ? pt.denseVector : undefined,
                 sparseVector: includeVectors ? pt.sparseVector : undefined
             });
-        }
     }
 
     // 2. Qdrant points if available

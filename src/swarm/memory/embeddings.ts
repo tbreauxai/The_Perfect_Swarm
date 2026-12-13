@@ -145,19 +145,22 @@ export class DeterministicLocalEmbeddingProvider implements EmbeddingProvider {
     readonly dimension = 768;
 
     static computeVector(text: string, dimension: number = 768): number[] {
-        const vector = new Array(dimension).fill(0);
-        const tokens = (text || '').toLowerCase().match(/[+-]?\d+(?:\.\d+)?|[a-z0-9_\/]+/gi) || [];
+        const vector = Array.from({ length: dimension }, () => 0);
+        const tokens = (text || '').toLowerCase().match(/[+-]?\d+(?:\.\d+)?|[a-z0-9_/]+/gi) || [];
         if (tokens.length === 0) return vector;
 
         for (const token of tokens) {
             const index = djb2Index(token, dimension);
-            vector[index] += 1;
+            vector[index] = (vector[index] ?? 0) + 1;
         }
 
         let sumSq = 0;
-        for (let i = 0; i < dimension; i++) sumSq += vector[i] * vector[i];
+        for (let i = 0; i < dimension; i++) {
+            const value = vector[i] ?? 0;
+            sumSq += value * value;
+        }
         const norm = Math.sqrt(sumSq) || 1;
-        for (let i = 0; i < dimension; i++) vector[i] /= norm;
+        for (let i = 0; i < dimension; i++) vector[i] = (vector[i] ?? 0) / norm;
 
         return vector;
     }

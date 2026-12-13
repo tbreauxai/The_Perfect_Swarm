@@ -30,7 +30,7 @@ export function formatQdrantError(err: any): string {
     }
     const sanitized = detail
         .replace(/api[_-]?key=[^&\s]+/gi, 'api_key=***')
-        .replace(/bearer\s+[a-zA-Z0-9_\-\.]+/gi, 'Bearer ***');
+        .replace(/bearer\s+[a-zA-Z0-9_.-]+/gi, 'Bearer ***');
     const truncated = sanitized.length > 300 ? sanitized.slice(0, 297) + '...' : sanitized;
     return `status=${status} detail=${truncated}`;
 }
@@ -150,7 +150,7 @@ export class QdrantStorageAdapter implements StorageBackend {
                     checkCompatibility: false
                 });
                 this.available = true;
-            } catch (err: any) {
+            } catch {
                 console.warn(`[MemoryCortex] Invalid Qdrant URL '${config.url}', vector memory will run in disabled mode.`);
                 this.available = false;
             }
