@@ -16,6 +16,12 @@ interface SnapshotConsensusMeta {
   iqr_prob: number | null;
 }
 
+function readSnapshotAt(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const t = Date.parse(value);
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
 function readSnapshotConsensus(value: unknown): SnapshotConsensusMeta | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
@@ -123,6 +129,9 @@ export const getMarketMovementTool: SwarmTool = {
       readSnapshotConsensus((d as any).consensus_meta) ??
       readSnapshotConsensus(lastSnap?.consensus_meta) ??
       null;
+    const consensusSnapshotAt = consensusMeta
+      ? (readSnapshotAt((d as any).consensus_snapshot_at) ?? readSnapshotAt(lastSnap?.snapshot_at) ?? null)
+      : null;
     const consensusBookTotal = consensusMeta ? consensusMeta.books_n + 1 : 0;
 
     const opening = typeof d.opening === 'object' && d.opening !== null ? d.opening : {};
@@ -218,6 +227,15 @@ export const getMarketMovementTool: SwarmTool = {
       if (Number.isFinite(parsed) && String(v).trim() !== '') return fmtSigned(parsed);
       return String(v);
     };
+    const consensusAge = (iso: string): string | null => {
+      const ms = Date.now() - Date.parse(iso);
+      if (!Number.isFinite(ms)) return null;
+      const mins = Math.max(0, Math.floor(ms / 60000));
+      if (mins < 60) return `${mins}m old`;
+      const hours = Math.floor(mins / 60);
+      if (hours < 48) return `${hours}h old`;
+      return `${Math.floor(hours / 24)}d old`;
+    };
     const consensusParts: string[] = [];
     if (consensusMeta) {
       consensusParts.push(`${consensusMeta.books_n}-book sample`);
@@ -225,6 +243,10 @@ export const getMarketMovementTool: SwarmTool = {
       if (consensusMeta.med_total !== null) consensusParts.push(`med total ${consensusMeta.med_total}`);
       if (consensusMeta.med_devig_home !== null) consensusParts.push(`home devig ${(consensusMeta.med_devig_home * 100).toFixed(1)}%`);
       if (consensusMeta.iqr_prob !== null) consensusParts.push(`IQR ${(consensusMeta.iqr_prob * 100).toFixed(1)}pp`);
+      if (consensusSnapshotAt) {
+        const age = consensusAge(consensusSnapshotAt);
+        consensusParts.push(`as of ${consensusSnapshotAt.replace('.000Z', 'Z')}${age ? ` (${age})` : ''}`);
+      }
     }
     const consensusDisplay = consensusParts.length > 0 ? `Consensus: ${consensusParts.join(' | ')}` : null;
 
@@ -538,6 +560,7 @@ export const getMarketMovementTool: SwarmTool = {
         market_type: marketType,
         markets_covered: marketsCovered,
         consensus_meta: consensusMeta,
+        consensus_snapshot_at: consensusSnapshotAt,
         data: d,
         summary: summaryLines.join('\n')
       };
@@ -818,6 +841,7 @@ export const getMarketMovementTool: SwarmTool = {
       market_type: marketType,
       markets_covered: marketsCovered,
       consensus_meta: consensusMeta,
+      consensus_snapshot_at: consensusSnapshotAt,
       data: d,
       summary: summaryLines.join('\n')
     };

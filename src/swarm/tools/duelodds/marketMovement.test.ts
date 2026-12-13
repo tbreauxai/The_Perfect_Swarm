@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('./rpcClient.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./rpcClient.ts')>();
@@ -35,6 +35,12 @@ const CONSENSUS = {
 describe('get_market_movement snapshot consensus', () => {
   beforeEach(() => {
     rpc.mockReset();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-13T06:44:58Z'));
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('reads the stored consensus_meta and reports it with a multi-book divergence', async () => {
@@ -43,6 +49,7 @@ describe('get_market_movement snapshot consensus', () => {
       data: {
         ...BASE_DATA,
         consensus_meta: CONSENSUS,
+        consensus_snapshot_at: '2026-12-13T04:44:58.000Z',
         line_snapshots: [
           { snapshot_at: '2026-12-01T18:00:00Z', book: 'fanduel', spread: -7.5 },
           { snapshot_at: '2026-12-02T18:00:00Z', book: 'fanduel', spread: -8.5 },
@@ -57,8 +64,9 @@ describe('get_market_movement snapshot consensus', () => {
 
     expect(result.success).toBe(true);
     expect(result.consensus_meta).toEqual(CONSENSUS);
+    expect(result.consensus_snapshot_at).toBe('2026-12-13T04:44:58.000Z');
     expect(result.summary).toContain(
-      'Consensus: 4-book sample | med spread -8.5 | med total 227.5 | home devig 75.3% | IQR 0.4pp',
+      'Consensus: 4-book sample | med spread -8.5 | med total 227.5 | home devig 75.3% | IQR 0.4pp | as of 2026-12-13T04:44:58Z (2h old)',
     );
     expect(result.summary).toContain('Divergence: none');
     expect(result.summary).not.toContain('single_book');
@@ -74,6 +82,7 @@ describe('get_market_movement snapshot consensus', () => {
 
     expect(result.success).toBe(true);
     expect(result.consensus_meta).toBeNull();
+    expect(result.consensus_snapshot_at).toBeNull();
     expect(result.summary).toContain('| Divergence: single_book');
     expect(result.summary).not.toContain('Divergence: Divergence');
     expect(result.summary).not.toContain('Consensus:');
@@ -98,6 +107,7 @@ describe('get_market_movement snapshot consensus', () => {
 
     expect(result.success).toBe(true);
     expect(result.consensus_meta).toBeNull();
+    expect(result.consensus_snapshot_at).toBeNull();
     expect(result.summary).not.toContain('Consensus:');
     expect(result.summary).toContain('| Divergence: single_book');
   });
@@ -120,7 +130,9 @@ describe('get_market_movement snapshot consensus', () => {
 
     expect(result.success).toBe(true);
     expect(result.consensus_meta).toEqual(CONSENSUS);
+    expect(result.consensus_snapshot_at).toBe('2026-12-02T18:00:00.000Z');
     expect(result.summary).toContain('Consensus: 4-book sample');
+    expect(result.summary).toContain('as of 2026-12-02T18:00:00Z (10d old)');
     expect(result.summary).toContain('Divergence: none');
   });
 });
