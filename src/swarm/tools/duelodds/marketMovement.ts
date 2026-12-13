@@ -7,6 +7,33 @@ import type { SwarmTool } from '../types.ts';
 import { matchTeamByLabel } from '../injuryAttribution.ts';
 import { callSupabaseRpc, isCanonicalOrHexId, isOptionCitationId, isRpcEmptyResult } from './rpcClient.ts';
 
+/** Compact cross-book consensus stored on each FanDuel line snapshot. */
+interface SnapshotConsensusMeta {
+  books_n: number;
+  med_spread: number | null;
+  med_total: number | null;
+  med_devig_home: number | null;
+  iqr_prob: number | null;
+}
+
+function readSnapshotConsensus(value: unknown): SnapshotConsensusMeta | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const num = (v: unknown): number | null => {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const books = num(raw.books_n);
+  if (books === null || books < 1) return null;
+  return {
+    books_n: Math.floor(books),
+    med_spread: num(raw.med_spread),
+    med_total: num(raw.med_total),
+    med_devig_home: num(raw.med_devig_home),
+    iqr_prob: num(raw.iqr_prob)
+  };
+}
+
 /**
  * Tool 5: get_market_movement
  * Parameters: game_id: string, market_type: string
@@ -91,6 +118,12 @@ export const getMarketMovementTool: SwarmTool = {
       : [];
     const firstSnap = sortedSnapshots[0] || {};
     const lastSnap = sortedSnapshots[sortedSnapshots.length - 1] || {};
+    // Only the newest snapshot owns consensus; an older row's meta is stale.
+    const consensusMeta =
+      readSnapshotConsensus((d as any).consensus_meta) ??
+      readSnapshotConsensus(lastSnap?.consensus_meta) ??
+      null;
+    const consensusBookTotal = consensusMeta ? consensusMeta.books_n + 1 : 0;
 
     const opening = typeof d.opening === 'object' && d.opening !== null ? d.opening : {};
     const latest = typeof d.latest === 'object' && d.latest !== null ? d.latest : {};
@@ -185,6 +218,16 @@ export const getMarketMovementTool: SwarmTool = {
       if (Number.isFinite(parsed) && String(v).trim() !== '') return fmtSigned(parsed);
       return String(v);
     };
+    const consensusParts: string[] = [];
+    if (consensusMeta) {
+      consensusParts.push(`${consensusMeta.books_n}-book sample`);
+      if (consensusMeta.med_spread !== null) consensusParts.push(`med spread ${fmtSigned(consensusMeta.med_spread)}`);
+      if (consensusMeta.med_total !== null) consensusParts.push(`med total ${consensusMeta.med_total}`);
+      if (consensusMeta.med_devig_home !== null) consensusParts.push(`home devig ${(consensusMeta.med_devig_home * 100).toFixed(1)}%`);
+      if (consensusMeta.iqr_prob !== null) consensusParts.push(`IQR ${(consensusMeta.iqr_prob * 100).toFixed(1)}pp`);
+    }
+    const consensusDisplay = consensusParts.length > 0 ? `Consensus: ${consensusParts.join(' | ')}` : null;
+
     const formatMlPair = (homeVal: unknown, awayVal: unknown): string => {
       const parts: string[] = [];
       if (hasVal(homeVal)) parts.push(`ml_home ${homeLabel} ${fmtOddsOrLine(homeVal)}`);
@@ -487,12 +530,14 @@ export const getMarketMovementTool: SwarmTool = {
       if (extraMarketParts.length > 0) {
         summaryLines.push(extraMarketParts.join(' | '));
       }
+      if (consensusDisplay) summaryLines.push(consensusDisplay);
 
       return {
         success: true,
         game_id: gameId,
         market_type: marketType,
         markets_covered: marketsCovered,
+        consensus_meta: consensusMeta,
         data: d,
         summary: summaryLines.join('\n')
       };
@@ -707,19 +752,33 @@ export const getMarketMovementTool: SwarmTool = {
         .filter(Boolean)
     );
     const booksTrackedRaw = toNum(d.books_tracked ?? d.distinct_books);
-    const booksTracked = booksTrackedRaw !== null
-      ? booksTrackedRaw
-      : (distinctBooksFromSnaps.size > 0 ? distinctBooksFromSnaps.size : 1);
+    const booksTracked = Math.max(
+      booksTrackedRaw !== null
+        ? booksTrackedRaw
+        : (distinctBooksFromSnaps.size > 0 ? distinctBooksFromSnaps.size : 1),
+      consensusBookTotal,
+      1
+    );
     const rawBook = String(d.book ?? '').trim().toLowerCase();
+    // The RPC may already send a "Divergence: ..." label; keep one label in the summary.
+    const rawDivergence = typeof (d.cross_book_divergence || d.divergence) === 'string'
+      ? String(d.cross_book_divergence || d.divergence).trim()
+      : '';
+    const cleanedDivergence = rawDivergence.replace(/^divergence:\s*/i, '');
+    const explicitDivergenceText =
+      cleanedDivergence !== '' && !/^none$/i.test(cleanedDivergence)
+        ? cleanedDivergence
+        : null;
+    // A stored multi-book consensus outranks an RPC default of single_book.
+    const explicitIsSingleBook =
+      Boolean(explicitDivergenceText) && /^single_book$/i.test(explicitDivergenceText || '');
     const explicitDivergence =
-      typeof (d.cross_book_divergence || d.divergence) === 'string' &&
-      String(d.cross_book_divergence || d.divergence).trim() !== '' &&
-      !/^none$/i.test(String(d.cross_book_divergence || d.divergence).trim())
-        ? String(d.cross_book_divergence || d.divergence).trim()
+      explicitDivergenceText && !(explicitIsSingleBook && consensusBookTotal >= 2)
+        ? explicitDivergenceText
         : null;
     const isSingleBook =
       booksTracked < 2 ||
-      (rawBook === 'fanduel' && distinctBooksFromSnaps.size < 2);
+      (rawBook === 'fanduel' && distinctBooksFromSnaps.size < 2 && consensusBookTotal < 2);
     const divergence = explicitDivergence ?? (isSingleBook ? 'single_book' : 'none');
 
     const isNbaOrNfl =
@@ -751,12 +810,14 @@ export const getMarketMovementTool: SwarmTool = {
       summaryLines.push(extraMarketParts.join(' | '));
     }
     summaryLines.push(`Steam: ${steamDisplay} | Divergence: ${divergence}${extendedMoveTag}`);
+    if (consensusDisplay) summaryLines.push(consensusDisplay);
 
     return {
       success: true,
       game_id: gameId,
       market_type: marketType,
       markets_covered: marketsCovered,
+      consensus_meta: consensusMeta,
       data: d,
       summary: summaryLines.join('\n')
     };
