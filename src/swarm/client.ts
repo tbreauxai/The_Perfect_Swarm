@@ -62,6 +62,8 @@ export interface AnalyzeRequest {
     forceFullSwarm?: boolean;
     triageMode?: 'two-hop' | 'legacy';
     allowParlay?: boolean;
+    allowSameGame?: boolean;
+    sgpEventIds?: string[];
     eventIds?: string[];
     date?: string;
     sport?: string;
@@ -271,6 +273,8 @@ export class SwarmClient {
             speculativeParallel: request.speculativeParallel,
             triageMode: request.triageMode,
             allowParlay: request.allowParlay,
+            allowSameGame: request.allowSameGame,
+            sgpEventIds: request.sgpEventIds,
             eventIds: request.eventIds,
             date: request.date,
             sport: request.sport,
@@ -297,6 +301,8 @@ export class SwarmClient {
             forceFullSwarm: request.forceFullSwarm ?? this.defaultSettings.forceFullSwarm,
             ...(request.triageMode ? { triageMode: request.triageMode } : {}),
             ...(request.allowParlay !== undefined ? { allowParlay: request.allowParlay } : {}),
+            ...(request.allowSameGame !== undefined ? { allowSameGame: request.allowSameGame } : {}),
+            ...(Array.isArray(request.sgpEventIds) ? { sgpEventIds: request.sgpEventIds } : {}),
             ...(request.eventIds ? { eventIds: request.eventIds } : {}),
             ...(request.date ? { date: request.date } : {}),
             ...(request.sport ? { sport: request.sport } : {}),

@@ -484,6 +484,10 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     ...(typeof body.allowParlay === 'boolean' || scopeCheck.scope.purpose === 'parlay'
                         ? { allowParlay: body.allowParlay ?? scopeCheck.scope.purpose === 'parlay' }
                         : {}),
+                    ...(typeof body.allowSameGame === 'boolean' ? { allowSameGame: body.allowSameGame } : {}),
+                    ...(Array.isArray(body.sgpEventIds)
+                        ? { sgpEventIds: body.sgpEventIds.filter((id: unknown) => typeof id === 'string') }
+                        : {}),
                     eventIds: isSeedManifest ? [body.game_id] : (scopeCheck.scope.eventIds.length > 0 ? scopeCheck.scope.eventIds : slimMeta.eventIds),
                     date: scopeCheck.scope.date ?? slimMeta.date,
                     sport: isSeedManifest ? body.sport : (scopeCheck.scope.sport ?? slimMeta.sport),
@@ -827,6 +831,10 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 domains: Array.isArray(body.domains) ? body.domains : undefined,
                 ...(typeof body.allowParlay === 'boolean' || scopeCheck.scope.purpose === 'parlay'
                     ? { allowParlay: body.allowParlay ?? scopeCheck.scope.purpose === 'parlay' }
+                    : {}),
+                ...(typeof body.allowSameGame === 'boolean' ? { allowSameGame: body.allowSameGame } : {}),
+                ...(Array.isArray(body.sgpEventIds)
+                    ? { sgpEventIds: body.sgpEventIds.filter((id: unknown) => typeof id === 'string') }
                     : {}),
                 eventIds: isSeedManifest ? [body.game_id] : (scopeCheck.scope.eventIds.length > 0 ? scopeCheck.scope.eventIds : slimMeta.eventIds),
                 date: scopeCheck.scope.date ?? slimMeta.date,

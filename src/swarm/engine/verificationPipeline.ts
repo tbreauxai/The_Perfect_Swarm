@@ -305,6 +305,8 @@ export interface VerificationPipelineParams {
     activeEventIds?: string[];
     seatScorecards?: any[];
     specialistPicks?: any[];
+    allowSameGame?: boolean;
+    sgpEventIds?: string[];
     callerScorecards?: CallerScorecardPayload;
 }
 

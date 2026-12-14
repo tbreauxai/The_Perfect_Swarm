@@ -79,11 +79,6 @@ export function dedupePicksByDistinctEventId<T = any>(
   });
 
   const allowSameGame = options.allowSameGame === true;
-  const sgpEventIds = new Set(
-    (Array.isArray(options.sgpEventIds) ? options.sgpEventIds : [])
-      .map((id) => String(id || '').trim().toLowerCase())
-      .filter(Boolean)
-  );
   const seenKeys = new Set<string>();
   const kept: T[] = [];
   for (const pk of sorted) {
@@ -97,13 +92,9 @@ export function dedupePicksByDistinctEventId<T = any>(
       undefined;
     if (evId) {
       const normEvent = evId.toLowerCase();
-      // A leg the SGP pairing needs is never dropped here.
-      if (sgpEventIds.has(normEvent)) {
-        kept.push(pk);
-        continue;
-      }
       // Event + market family: same-game legs survive only when the SGP caller
       // allows them; otherwise the legacy one-leg-per-event rule still applies.
+      // `sgpEventIds` never overrides that permission; it only marks the pairing.
       const family = pickMarketFamily(pk);
       const key = allowSameGame
         ? `${normEvent}|${family}${family === 'prop' ? `:${propIdentity(pk)}` : ''}`
@@ -115,7 +106,7 @@ export function dedupePicksByDistinctEventId<T = any>(
   }
 
   const distinctSlateCap = distinctHeaderEvents.size > 0 ? distinctHeaderEvents.size : kept.length;
-  const cap = allowSameGame || sgpEventIds.size > 0 ? kept.length : distinctSlateCap;
+  const cap = allowSameGame ? kept.length : distinctSlateCap;
   const effectiveCap = typeof maxLegs === 'number' && maxLegs > 0
     ? Math.min(maxLegs, cap)
     : cap;

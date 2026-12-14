@@ -78,6 +78,10 @@ export interface SwarmWorkflowParams {
     triageMode?: 'two-hop' | 'legacy';
     domains?: string[];
     allowParlay?: boolean;
+    /** Wave 4: the SGP caller permits same-game legs. */
+    allowSameGame?: boolean;
+    /** Wave 4: events whose legs the SGP pairing needs. */
+    sgpEventIds?: string[];
     callerScorecards?: CallerScorecardPayload;
 }
 

@@ -50,10 +50,18 @@ describe('dedupePicksByDistinctEventId', () => {
     expect((kept[0] as any).row).toBe('R1');
   });
 
-  it('never drops a leg the SGP pairing needs', () => {
+  it('keeps the pairing legs when both the SGP permission and the event set are present', () => {
     const kept = dedupePicksByDistinctEventId([moneyline, spread, otherGame], headers, '', undefined, {
+      allowSameGame: true,
       sgpEventIds: ['evt-1'],
     });
     expect(kept.map((pk: any) => pk.row)).toEqual(['R1', 'R2', 'R3']);
+  });
+
+  it('does not let sgpEventIds alone permit same-game legs', () => {
+    const kept = dedupePicksByDistinctEventId([moneyline, spread, otherGame], headers, '', undefined, {
+      sgpEventIds: ['evt-1'],
+    });
+    expect(kept.map((pk: any) => pk.row)).toEqual(['R1', 'R3']);
   });
 });

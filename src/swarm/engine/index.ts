@@ -1211,6 +1211,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 context,
                                 settings,
                                 coveredEventIds: coveredEventIdsList,
+                                ...(typeof params.allowSameGame === 'boolean' ? { allowSameGame: params.allowSameGame } : {}),
+                                ...(Array.isArray(params.sgpEventIds) ? { sgpEventIds: params.sgpEventIds } : {}),
                                 toolRegistry,
                                 queryCache: globalGameQueryCache,
                                 ...(Array.isArray(activeIdsForVerification) ? { activeEventIds: activeIdsForVerification } : {}),
