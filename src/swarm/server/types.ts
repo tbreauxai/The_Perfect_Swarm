@@ -2,6 +2,7 @@ import type { Hono } from 'hono';
 import type { ServerType } from '@hono/node-server';
 import type { GoogleGenAI } from '@google/genai';
 import type { MemoryCortex } from '../memory.ts';
+import type { AppProfileBackend } from './appProfileStore.ts';
 
 export interface SwarmServerOptions {
     port?: number;
@@ -9,6 +10,8 @@ export interface SwarmServerOptions {
     defaultSettings?: any;
     defaultAi?: GoogleGenAI;
     defaultCortex?: MemoryCortex;
+    /** Test/embedding seam. Defaults to the boot-selected profile store. */
+    profileStore?: AppProfileBackend;
     cors?: boolean;
 }
 

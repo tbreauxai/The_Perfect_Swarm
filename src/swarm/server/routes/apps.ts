@@ -25,18 +25,20 @@ function readTargetAppId(c: any): string {
     return String(c.req.param('appId') || '').trim();
 }
 
-export function registerAppsRoutes(app: Hono, _ctx: ServerRouteContext): void {
+export function registerAppsRoutes(app: Hono, ctx: ServerRouteContext): void {
+    const store = ctx.profileStore || appProfileStore;
+
     app.get('/api/swarm/apps', (c) => {
         const tenant = requireTenant(c);
         if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
         if (!tenant.isAdmin) return c.json({ error: 'Admin required', reason: 'admin_required' }, 403);
-        return c.json({ apps: appProfileStore.list() });
+        return c.json({ apps: store.list() });
     });
 
     app.get('/api/swarm/apps/self/profile', (c) => {
         const tenant = requireTenant(c);
         if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
-        return c.json({ appId: tenant.appId, profile: appProfileStore.get(tenant.appId) });
+        return c.json({ appId: tenant.appId, profile: store.get(tenant.appId) });
     });
 
     app.get('/api/swarm/apps/:appId/profile', (c) => {
@@ -47,7 +49,7 @@ export function registerAppsRoutes(app: Hono, _ctx: ServerRouteContext): void {
         if (appId !== tenant.appId && !tenant.isAdmin) {
             return c.json({ error: 'Forbidden app profile', reason: 'forbidden_app', appId }, 403);
         }
-        return c.json({ appId, profile: appProfileStore.get(appId) });
+        return c.json({ appId, profile: store.get(appId) });
     });
 
     app.put('/api/swarm/apps/:appId/profile', async (c) => {
@@ -92,7 +94,7 @@ export function registerAppsRoutes(app: Hono, _ctx: ServerRouteContext): void {
         }
 
         try {
-            const profile = appProfileStore.update(appId, parsed.patch, tenant.appId);
+            const profile = await store.update(appId, parsed.patch, tenant.appId);
             return c.json({ appId, profile });
         } catch (err) {
             if (err instanceof ProfileStoreUnavailableError) {
