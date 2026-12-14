@@ -107,7 +107,8 @@ function extractSeatProbabilityAndEdge(reports: any[]): { prob?: number; edge?: 
  */
 export function computeCalibratedEnsemble(
     allAnalystReports: any[][],
-    analysts: Agent[]
+    analysts: Agent[],
+    appId?: string
 ): CalibratedEnsembleDigest {
     const activeCount = Math.min(allAnalystReports.length, analysts.length);
     const rawSeats: Array<{
@@ -133,7 +134,7 @@ export function computeCalibratedEnsemble(
         const { prob, edge, citations } = extractSeatProbabilityAndEdge(allAnalystReports[i] || []);
 
         // Historical capability/Brier proxy from globalSpecialistProfiler (0.35..0.98)
-        const baseSkill = Math.max(0.35, Math.min(0.98, globalSpecialistProfiler.getCapabilityScore(role) || 0.75));
+        const baseSkill = Math.max(0.35, Math.min(0.98, globalSpecialistProfiler.getCapabilityScore(role, undefined, { appId }) || 0.75));
         // Evidence & cross-provider independence boost
         const citationBoost = Math.min(0.20, citations * 0.03);
         const providerFreq = providerCounts.get(provider) || 1;
@@ -332,9 +333,10 @@ function pickProbability(pk: any): number | undefined {
  */
 export function computePerRowCalibratedEnsemble(
     allAnalystReports: any[][],
-    analysts: Agent[]
+    analysts: Agent[],
+    appId?: string
 ): PerRowEnsembleDigest {
-    const fallback = computeCalibratedEnsemble(allAnalystReports, analysts);
+    const fallback = computeCalibratedEnsemble(allAnalystReports, analysts, appId);
     const activeCount = Math.min(allAnalystReports.length, analysts.length);
     const providerCounts = new Map<string, number>();
     for (let i = 0; i < activeCount; i++) {
@@ -356,7 +358,7 @@ export function computePerRowCalibratedEnsemble(
         const provider = (analyst?.provider || 'unknown').toLowerCase();
         const report = allAnalystReports[i] || [];
         const citations = (report as any[]).reduce((sum, r) => sum + countVerifiedCitations(r), 0);
-        const baseSkill = Math.max(0.35, Math.min(0.98, globalSpecialistProfiler.getCapabilityScore(seat) || 0.75));
+        const baseSkill = Math.max(0.35, Math.min(0.98, globalSpecialistProfiler.getCapabilityScore(seat, undefined, { appId }) || 0.75));
         const citationBoost = Math.min(0.20, citations * 0.03);
         const diversity = 1 / Math.sqrt(providerCounts.get(provider) || 1);
         const weight = (baseSkill + citationBoost) * diversity;

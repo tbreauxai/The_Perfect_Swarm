@@ -785,7 +785,7 @@ export function extractAnalystConsensus(
         };
     }
 
-    const calibratedEnsemble = computeCalibratedEnsemble(allAnalystReports, analysts);
+    const calibratedEnsemble = computeCalibratedEnsemble(allAnalystReports, analysts, options?.appId);
     const citationCountsBySeat: Record<string, number> = {};
     for (const sw of calibratedEnsemble.seatWeights) {
         citationCountsBySeat[sw.seatRole] = sw.verifiedCitationsCount;

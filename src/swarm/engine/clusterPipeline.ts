@@ -187,6 +187,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
         managerAgent,
         chunks,
         settings,
+        appId: targetAppId,
         context
     });
     let hierarchicalEscalationCount = 0;
@@ -304,7 +305,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                 assignments: routingPlan.assignments,
                 specialistSummary: routingPlan.specialistSummary,
                 tokenBudgets: globalTokenBudgetManager.getMetrics(),
-                capabilityProfiles: globalSpecialistProfiler.getAllProfiles(),
+                capabilityProfiles: globalSpecialistProfiler.getAllProfiles(targetAppId),
                 nodeCapacity: globalNodeCapacityManager.getAllNodeMetrics()
             },
             durationMs: 0
@@ -495,7 +496,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                         staggerDelayMs: 25,
                     conflictOptions: {
                         strategy: settings?.conflictResolutionStrategy || 'conservative_pessimistic',
-                        capabilityScorer: (role) => globalSpecialistProfiler.getCapabilityScore(role)
+                        capabilityScorer: (role) => globalSpecialistProfiler.getCapabilityScore(role, undefined, { appId: targetAppId })
                     }
                 });
 
