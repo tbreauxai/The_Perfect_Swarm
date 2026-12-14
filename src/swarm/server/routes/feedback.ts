@@ -17,7 +17,8 @@ import {
     markFeedbackProcessed
 } from '../feedbackDedupe.ts';
 import type { ServerRouteContext } from './types.ts';
-import { handleServerError } from './helpers.ts';
+import { handleServerError, resolveEnvironment } from './helpers.ts';
+import { runGradeBackfill, GradeBackfillError } from '../../morning/gradeBackfill.ts';
 import { scopeAppId, forbiddenAppResponse } from '../appAuth.ts';
 import { requireTenant } from '../tenant.ts';
 import { getAppProfile } from '../../appProfiles.ts';
@@ -143,6 +144,31 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 parameters: proposal.parameters
             }))
         });
+    });
+
+    /**
+     * Admin-only grade backfill for one past date. Grades only games ESPN reports as completed,
+     * from the same slate fetcher and the same gradeAndRecordFinalGames the morning run uses.
+     */
+    app.post('/api/swarm/learning/grade-backfill', async (c) => {
+        const tenant = requireTenant(c, ctx.defaultSettings?.appId);
+        if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
+        if (!tenant.isAdmin) return c.json({ error: 'Admin required', reason: 'admin_required' }, 403);
+        const body = await c.req.json().catch(() => ({}));
+        const date = String(c.req.query('date') || body?.date || '').trim();
+        const parsedMs = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T00:00:00Z`) : Number.NaN;
+        if (!Number.isFinite(parsedMs) || new Date(parsedMs).toISOString().slice(0, 10) !== date) {
+            return c.json({ error: 'Invalid date (expected YYYY-MM-DD)', reason: 'invalid_date' }, 400);
+        }
+        try {
+            const result = await runGradeBackfill({ date, env: resolveEnvironment(c) });
+            return c.json(result);
+        } catch (err: any) {
+            if (err instanceof GradeBackfillError) {
+                return c.json({ error: err.message, reason: err.reason }, err.status as any);
+            }
+            return handleServerError('Grade backfill', err, c);
+        }
     });
 
     app.post('/api/swarm/feedback', async (c) => {

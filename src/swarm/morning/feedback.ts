@@ -43,7 +43,12 @@ export async function gradeAndRecordFinalGames(
   gameDate: string,
   fetchFn: typeof fetch = fetch,
   /** v2: JUDGMENT_SCHEMA_V2 grades on win_prob_home_code and skips rows without math_version. */
-  options?: { cortex?: MemoryCortex; v2?: boolean }
+  options?: {
+    cortex?: MemoryCortex;
+    v2?: boolean;
+    /** Rows already graded by an earlier backfill call. Absent = grade every non-final row, as before. */
+    skipEventIds?: Set<string>;
+  }
 ): Promise<FinalGameOutcome[]> {
   const settledOutcomes: FinalGameOutcome[] = [];
 
@@ -79,6 +84,7 @@ export async function gradeAndRecordFinalGames(
   }
 
   for (const judgment of unfinalizedJudgments) {
+    if (options?.skipEventIds?.has(String(judgment.event_id))) continue;
     const scoreData = completedGamesMap.get(judgment.event_id);
     if (!scoreData) continue;
     if (options?.v2 && (judgment.math_version == null || judgment.win_prob_home_code == null)) continue;
