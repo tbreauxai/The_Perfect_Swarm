@@ -15,6 +15,7 @@ import { resolveEnvironment, handleServerError } from './helpers.ts';
 import { scopeAppId, forbiddenAppResponse } from '../appAuth.ts';
 import { requireTenant, resolveTenantRequest, tenantErrorResponse } from '../tenant.ts';
 import { createToolRegistryForApp, getAppProfile } from '../../appProfiles.ts';
+import { resolveCortexForRequest } from '../tenantCortex.ts';
 
 export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
     const { defaultCortex } = ctx;
@@ -123,10 +124,6 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
 
     const handleCortexIngest = async (c: any) => {
         try {
-            const cortex = defaultCortex;
-            if (!cortex) {
-                return c.json({ error: 'Cortex not initialized' }, 503);
-            }
             const body = await c.req.json().catch(() => ({}));
             const rawLessons = Array.isArray(body?.lessons)
                 ? body.lessons
@@ -147,6 +144,15 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
             if (!resolved.profile.capabilities.ingest) {
                 return c.json({ error: 'Ingest disabled for this app', reason: 'forbidden_app', appId: resolved.tenant.appId }, 403);
             }
+            const cortex = resolveCortexForRequest(
+                resolved.targetAppId,
+                ctx.defaultSettings?.appId,
+                defaultCortex,
+                ctx.defaultAi
+            );
+            if (!cortex) {
+                return c.json({ error: 'Cortex not initialized' }, 503);
+            }
             const isSharedTarget = resolved.targetAppId === 'global' || resolved.targetAppId === 'shared';
             const result = await cortex.ingestLessons(rawLessons, resolved.targetAppId, {
                 allowShared: isSharedTarget
@@ -166,7 +172,12 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
             if (!resolved.ok) {
                 return tenantErrorResponse(c, resolved, typeof c.req.query('appId') === 'string' ? c.req.query('appId') : undefined);
             }
-            const cortex = defaultCortex;
+            const cortex = resolveCortexForRequest(
+                resolved.targetAppId,
+                ctx.defaultSettings?.appId,
+                defaultCortex,
+                ctx.defaultAi
+            );
             if (!cortex) {
                 return c.json({ error: 'Cortex not initialized' }, 503);
             }

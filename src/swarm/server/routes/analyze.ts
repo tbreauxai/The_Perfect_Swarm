@@ -28,6 +28,7 @@ import {
 import { SwarmContext } from '../../context.ts';
 import { globalAsyncJobs, wantsAsync, newJobId } from '../asyncJobs.ts';
 import { getSupabaseConfig, fetchOnDemandSupabaseContext } from '../../morning/supabase.ts';
+import { resolveCortexForRequest } from '../tenantCortex.ts';
 import { buildDefaultAgents } from '../../morning/index.ts';
 import { isSlimSwarmRequest, validateSlimSwarmRequest, slimIdsStubData, isSeedManifestRequest, validateSeedManifestRequest, seedManifestStubData, type SeedManifest } from '../slimPayload.ts';
 import { type ToolRegistry } from '../../tools/index.ts';
@@ -248,6 +249,8 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             if (!profile.capabilities.stream) {
                 return c.json({ error: 'Stream disabled for this app', reason: 'forbidden_app', appId: tenant.appId }, 403);
             }
+            // P1: the cortex follows the caller, not the boot default.
+            const tenantCortex = resolveCortexForRequest(tenant.appId, defaultSettings.appId, defaultCortex, defaultAi);
 
             if (c.req.method === 'POST') {
                 const body = await c.req.json().catch(() => ({}));
@@ -476,8 +479,8 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     domain: body.domain || body.settings?.domain || profile.domain,
                     settings: sanitizedSettings,
                     defaultAi,
-                    cortex: defaultCortex,
-                    memoryCortex: defaultCortex,
+                    cortex: tenantCortex,
+                    memoryCortex: tenantCortex,
                     profile,
                     tools: isSeedManifest
                         ? createToolRegistryForApp(profile, body.available_tools)
@@ -549,7 +552,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     domain,
                     settings: getSettings,
                     defaultAi,
-                    cortex: defaultCortex,
+                    cortex: resolveCortexForRequest(originApp, defaultSettings.appId, defaultCortex, defaultAi),
                     bypassCache: getBypass,
                     ...(getScope.ok ? { retrievalScope: getScope.scope } : {})
                 };
@@ -599,6 +602,8 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             if (!profile.capabilities.analyze) {
                 return c.json({ error: 'Analyze disabled for this app', reason: 'forbidden_app', appId: tenant.appId }, 403);
             }
+            // P1: the cortex follows the caller, not the boot default.
+            const tenantCortex = resolveCortexForRequest(tenant.appId, defaultSettings.appId, defaultCortex, defaultAi);
             if (body.cortex || body.memoryCortex || body.defaultAi) {
                 return c.json({ error: 'Server-controlled parameter rejected', reason: 'forbidden_setting' }, 400);
             }
@@ -836,8 +841,8 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 domain: body.domain || body.settings?.domain || profile.domain,
                 settings: sanitizedSettings,
                 defaultAi,
-                cortex: defaultCortex,
-                memoryCortex: defaultCortex,
+                cortex: tenantCortex,
+                memoryCortex: tenantCortex,
                 profile,
                 tools: isSeedManifest
                     ? createToolRegistryForApp(profile, body.available_tools)

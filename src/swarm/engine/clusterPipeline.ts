@@ -917,7 +917,9 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             analysts,
             allAnalystReports,
             coordinationSettings,
-            context
+            context,
+            appId: targetAppId,
+            workflowId: (context as any)?.id
         });
     }
 

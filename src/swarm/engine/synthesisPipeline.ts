@@ -342,7 +342,10 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         ? `Critic Result:\n${typeof criticResult === 'string' ? criticResult : JSON.stringify(criticResult, null, 2)}\n\n`
         : '';
 
-    const debateDigest = compileDebateDigest(criticResult);
+    const debateDigest = compileDebateDigest(criticResult, {
+        appId: String((settings as any)?.appId || ''),
+        workflowId: (context as any)?.id
+    });
     const debateSection = debateDigest ? `${debateDigest}\n\n` : '';
 
     let evidenceChars = 0;

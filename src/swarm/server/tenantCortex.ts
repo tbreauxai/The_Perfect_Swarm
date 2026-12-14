@@ -40,6 +40,28 @@ export function getCortexForTenant(appId: string | undefined | null, aiClient?: 
     return cortex;
 }
 
+/**
+ * Pick the cortex for one request. The server's own app keeps the injected
+ * cortex (tests and local wiring); every other app resolves from its profile, so
+ * a `dedicated` profile takes effect without a reboot.
+ */
+export function resolveCortexForRequest(
+    appId: string | undefined | null,
+    defaultAppId: string | undefined | null,
+    injected?: MemoryCortex,
+    aiClient?: GoogleGenAI
+): MemoryCortex {
+    const id = String(appId || '').trim() || 'perfect-swarm';
+    const defaultId = String(defaultAppId || '').trim() || 'perfect-swarm';
+    if (injected && id === defaultId) return injected;
+    // A dedicated profile always gets its own collection, even in a sandbox.
+    if (getAppProfile(id).memory.collectionMode === 'dedicated') return getCortexForTenant(id, aiClient);
+    // An isolated (sandbox/test/backtest) cortex is shared by design; a live
+    // injected cortex only serves its own app id.
+    if (injected?.isIsolated) return injected;
+    return getCortexForTenant(id, aiClient);
+}
+
 export function resetTenantCortexesForTests(): void {
     tenantCortexes.clear();
 }

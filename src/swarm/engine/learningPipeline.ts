@@ -20,8 +20,8 @@ import { globalFeedbackEngine, analystLedger, isPipelineAccuracyRole } from '../
 import { globalLoadBalancer } from '../loadBalancer.ts';
 import { globalKnowledgeGraph } from '../knowledgeGraph.ts';
 import {
+    getHypothesisLayer,
     globalLearningRateManager,
-    globalHypothesisLayer,
     globalShapedRewardPolicy,
     type TaskDecompositionPlan
 } from '../coordination.ts';
@@ -218,7 +218,9 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
             finalAnalysis,
             managerRole: managerAgent.role || 'Manager Node',
             coordinationSettings,
-            context
+            context,
+            appId: targetAppId,
+            workflowId: (context as any)?.id
         });
     }
 
@@ -592,7 +594,7 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
                 };
             } else {
                 const noveltyScore = Math.max(0, 1.0 - (p.workflowTieredCacheHit?.similarity ?? 0));
-                const redundancyCount = globalHypothesisLayer.getHypotheses('refuted').length;
+                const redundancyCount = getHypothesisLayer(targetAppId, (context as any)?.id).getHypotheses('refuted').length;
                 workflowShapedReward = globalShapedRewardPolicy.calculateShapedReward({
                     extrinsicReward: extrinsic,
                     noveltyScore,
@@ -610,7 +612,7 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
             }
             updatedRates[managerAgent.role || 'Manager Node'] = globalLearningRateManager.getLearningRate(managerAgent.role || 'Manager Node');
 
-            const bestPolicy = globalFeedbackEngine.getPolicyOptimizer().getBestPolicy();
+            const bestPolicy = globalFeedbackEngine.getPolicyOptimizer(targetAppId).getBestPolicy();
             for (const key of Object.keys(updatedRates)) {
                 updatedRates[key] = bestPolicy.explorationFactor;
             }

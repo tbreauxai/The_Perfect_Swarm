@@ -16,6 +16,7 @@ export class ContinuousFeedbackEngine {
     private static instance: ContinuousFeedbackEngine;
     private policyOptimizer: PolicyOptimizer;
     private driftDetector: ConceptDriftDetector;
+    private appDriftDetectors = new Map<string, ConceptDriftDetector>();
     private repository: SwarmKnowledgeRepository;
 
     public constructor(options?: {
@@ -86,24 +87,26 @@ export class ContinuousFeedbackEngine {
         // 1. Calculate Reward Signal
         const reward = this.policyOptimizer.calculateReward(metrics);
 
-        // 2. Evaluate Concept Drift
+        // 2. Evaluate Concept Drift. P1: drift is per app; one tenant's shift
+        // cannot raise alerts for another.
+        const driftDetector = this.getDriftDetector(appId);
         const activeAlerts: DriftAlert[] = [];
-        const latAlert = this.driftDetector.recordLatencyObservation(metrics.durationMs);
+        const latAlert = driftDetector.recordLatencyObservation(metrics.durationMs);
         if (latAlert) activeAlerts.push(latAlert);
 
         if (metrics.qualityScore !== undefined) {
             const isPush = Boolean((metrics as any).isPush || (metrics as any).outcome === 'push' || (params as any).outcome === 'push');
-            const qualAlert = this.driftDetector.recordQualityObservation(metrics.qualityScore, { isPush });
+            const qualAlert = driftDetector.recordQualityObservation(metrics.qualityScore, { isPush });
             if (qualAlert) activeAlerts.push(qualAlert);
         }
 
         if (params.embedding) {
-            const embAlert = this.driftDetector.recordEmbeddingObservation(params.embedding);
+            const embAlert = driftDetector.recordEmbeddingObservation(params.embedding);
             if (embAlert) activeAlerts.push(embAlert);
         }
 
         if (params.inputData) {
-            const valRes = this.driftDetector.validateDataPayload(params.inputData);
+            const valRes = driftDetector.validateDataPayload(params.inputData);
             if (!valRes.valid) {
                 activeAlerts.push({
                     id: crypto.randomUUID(),
@@ -174,27 +177,35 @@ export class ContinuousFeedbackEngine {
         return optimizer;
     }
 
-    public getDriftDetector(): ConceptDriftDetector {
-        return this.driftDetector;
+    /** One drift detector per app; the default app keeps the process-wide one. */
+    public getDriftDetector(appId?: string | null): ConceptDriftDetector {
+        const id = String(appId || '').trim();
+        if (!id || id === 'perfect-swarm') return this.driftDetector;
+        let detector = this.appDriftDetectors.get(id);
+        if (!detector) {
+            detector = new ConceptDriftDetector();
+            this.appDriftDetectors.set(id, detector);
+        }
+        return detector;
     }
 
     public getKnowledgeRepository(): SwarmKnowledgeRepository {
         return this.repository;
     }
 
-    public getRewardWeights(): RewardWeights {
-        return this.policyOptimizer.getWeights();
+    public getRewardWeights(appId?: string | null): RewardWeights {
+        return this.getPolicyOptimizer(appId).getWeights();
     }
 
-    public setRewardWeights(weights: Partial<RewardWeights>): void {
-        this.policyOptimizer.setWeights(weights);
+    public setRewardWeights(weights: Partial<RewardWeights>, appId?: string | null): void {
+        this.getPolicyOptimizer(appId).setWeights(weights);
     }
 
     public calibrateRewardWeights(
         observations: GradedOutcomeObservation[],
-        options?: { iterations?: number; autoApply?: boolean }
+        options?: { iterations?: number; autoApply?: boolean; appId?: string }
     ): CalibrationResult {
-        return this.policyOptimizer.calibrateRewardWeights(observations, options);
+        return this.getPolicyOptimizer(options?.appId).calibrateRewardWeights(observations, options);
     }
 
     public calibrateFromKnowledgeRepository(options?: {
@@ -217,7 +228,7 @@ export class ContinuousFeedbackEngine {
                 : [];
         });
 
-        return this.policyOptimizer.calibrateRewardWeights(observations, {
+        return this.getPolicyOptimizer(options?.appId).calibrateRewardWeights(observations, {
             iterations: options?.iterations,
             autoApply: options?.autoApply
         });
@@ -226,6 +237,8 @@ export class ContinuousFeedbackEngine {
     public reset(): void {
         this.policyOptimizer.reset();
         this.driftDetector.reset();
+        for (const detector of this.appDriftDetectors.values()) detector.reset();
+        this.appDriftDetectors.clear();
         this.repository.clear();
     }
 }
