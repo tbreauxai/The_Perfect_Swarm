@@ -118,7 +118,9 @@ export async function runGradedLessonLearning(input: {
             );
             summary.proposalsMade += 1;
 
-            const marked = await cortex.markGradedLessonFeedbackProcessed(lesson.lessonId || lesson.id, appId);
+            // Mark by the point id: a legacy `lessonId` may be a string such as
+            // `lesson:failure_reflection:wf-1:abc`, which Qdrant rejects.
+            const marked = await cortex.markGradedLessonFeedbackProcessed(lesson.id, appId);
             if (marked) {
                 summary.lessonsProcessed += 1;
             } else {

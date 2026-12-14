@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { MemoryCortex, DeterministicLocalEmbeddingProvider } from '../memory.ts';
 import { normalizeDomain } from './tags.ts';
 
@@ -73,6 +73,19 @@ describe('cortex write hygiene', () => {
 
         await expect(cortex.markGradedLessonFeedbackProcessed('old-lesson', 'duelodds')).resolves.toBe(true);
         await expect(cortex.listUnprocessedGradedLessons({ appId: 'duelodds' })).resolves.toEqual([]);
+    });
+
+    it('never sends a legacy non-UUID lesson id to SetPayload', async () => {
+        const setPayload = vi.fn().mockResolvedValue(true);
+        (cortex as any).qdrantStorage = { isAvailable: true, setPayload };
+        const legacy = 'lesson:failure_reflection:wf-1:abc';
+
+        await expect(cortex.markGradedLessonFeedbackProcessed(legacy, 'duelodds')).resolves.toBe(true);
+
+        const ids = setPayload.mock.calls.map((call) => String(call[0]));
+        expect(ids).not.toContain(legacy);
+        expect(ids.length).toBeGreaterThan(0);
+        expect(ids.every((id) => /^\d+$/.test(id) || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))).toBe(true);
     });
 
     it('skips a lesson that has no gradedAt, date, timestamp or createdAt', async () => {

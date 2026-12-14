@@ -57,6 +57,16 @@ export function lessonPointId(appId: string, lessonId: string | null | undefined
     return toValidQdrantId(hashString(key));
 }
 
+/** Qdrant accepts only an unsigned integer or a UUID as a point id. */
+export function isValidQdrantPointId(id: string | number): boolean {
+    const value = String(id ?? '').trim();
+    if (/^\d+$/.test(value)) return true;
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+/** Older lessons may carry a legacy string id such as `lesson:failure_reflection:wf-1:abc`. */
+let invalidPointIdLogged = false;
+
 /**
  * Lesson timestamp: gradedAt when present, else the older date, timestamp or
  * createdAt field. Returns undefined when the point has none of them.
@@ -722,15 +732,33 @@ export class MemoryCortex {
     /** Mark one graded lesson as processed by the feedback pass. */
     async markGradedLessonFeedbackProcessed(lessonIdOrPointId: string, appId?: string): Promise<boolean> {
         const app = String(appId || this.defaultAppId).trim();
+        const raw = String(lessonIdOrPointId || '').trim();
+        if (!raw) return false;
         const updates = { feedbackProcessed: true, lastSeen: new Date().toISOString() };
+        // The caller passes the point id when it has one. A legacy string lesson
+        // id is not a Qdrant point id; keep the derived-hash pass for the
+        // in-memory store and for callers that still pass a lesson id.
+        const candidates: string[] = [];
+        for (const id of [raw, lessonPointId(app, raw, '')]) {
+            if (id && !candidates.includes(id)) candidates.push(id);
+        }
         let updated = false;
-        // Lesson ids are scoped per app; a content-keyed lesson has no lesson id,
-        // so the caller may pass the point id instead.
-        for (const id of [lessonPointId(app, lessonIdOrPointId, ''), String(lessonIdOrPointId)]) {
+        for (const id of candidates) {
             if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
-                updated = (await this.qdrantStorage.setPayload(id, updates)) || updated;
+                if (isValidQdrantPointId(id)) {
+                    if (await this.qdrantStorage.setPayload(id, updates)) {
+                        updated = true;
+                        break;
+                    }
+                } else if (!invalidPointIdLogged) {
+                    invalidPointIdLogged = true;
+                    console.debug(`[MemoryCortex] Skipping a non point id for setPayload: ${id}`);
+                }
             }
-            updated = (await this.inMemoryStorage.setPayload(id, updates)) || updated;
+            if (await this.inMemoryStorage.setPayload(id, updates)) {
+                updated = true;
+                break;
+            }
         }
         if (updated) {
             this.semanticCache.clear();
