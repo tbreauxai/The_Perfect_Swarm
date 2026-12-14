@@ -27,7 +27,7 @@ import {
   type SupabaseConfig
 } from './supabase.ts';
 import { gradeAndRecordFinalGames } from './feedback.ts';
-import type { MorningBatchResult, SlateGame } from './types.ts';
+import type { MorningBatchResult, MorningSkippedGame, SlateGame } from './types.ts';
 import { morningClaimKey, type MorningClaimStore } from "./singleFlight.ts";
 import { executeSwarmWorkflow } from '../engine/index.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
@@ -106,6 +106,39 @@ export interface MorningSlateOptions {
   /** Clock for claims (tests). */
   now?: () => number;
 }
+
+/** Per-run guard for Render Free: a hard game cap and a wall-clock budget, both overridable from env. */
+export const MORNING_DEFAULT_MAX_GAMES_PER_RUN = 40;
+export const MORNING_DEFAULT_RUN_BUDGET_MS = 25 * 60 * 1000;
+
+export interface MorningRunLimits {
+  maxGames: number;
+  budgetMs: number;
+}
+
+/** Reads MORNING_RUN_MAX_GAMES / MORNING_RUN_BUDGET_MS; a missing or invalid value keeps the default. */
+export function readMorningRunLimits(env: Record<string, string | undefined> = {}): MorningRunLimits {
+  const maxRaw = Number(env.MORNING_RUN_MAX_GAMES);
+  const budgetRaw = Number(env.MORNING_RUN_BUDGET_MS);
+  return {
+    maxGames: Number.isFinite(maxRaw) && maxRaw > 0 ? Math.floor(maxRaw) : MORNING_DEFAULT_MAX_GAMES_PER_RUN,
+    budgetMs: Number.isFinite(budgetRaw) && budgetRaw > 0 ? Math.floor(budgetRaw) : MORNING_DEFAULT_RUN_BUDGET_MS
+  };
+}
+
+/** A game can only be judged when the board posted at least one price for it. */
+export function hasPostedPrice(game: SlateGame): boolean {
+  const o = game.oddsSnapshot;
+  if (!o) return false;
+  return o.spread != null || o.overUnder != null || o.homeMoneyLine != null || o.awayMoneyLine != null;
+}
+
+/** Skip reasons that still count as a judged slate (the game needs no work from this run). */
+export const MORNING_ACCOUNTED_SKIP_REASONS: ReadonlySet<string> = new Set([
+  'already_judged_today',
+  'validation_failed',
+  'no_price'
+]);
 
 /**
  * Executes the complete morning slate pipeline:
@@ -187,23 +220,31 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     ...gamesToJudge.map((g) => ({ game: g, isReplace: false }))
   ];
 
-  // R3-S1: judge only unclaimed games. A game claimed in the last 20 minutes is skipped; every other game is
-  // claimed now, before any LLM call, so an overlapping run can't pick it up.
-  let skippedClaimed = 0;
-  const unclaimedGames = claims
-    ? gamesToProcess.filter(({ game }) => {
-        const key = morningClaimKey(gameDate, game.eventId);
-        if (claims.isClaimed(key, now())) {
-          skippedClaimed++;
-          return false;
-        }
-        claims.claim(key, now());
-        return true;
-      })
-    : gamesToProcess;
+  // Every game left out of the loop stays explainable: an existing swarm row, or no posted price.
+  const skippedGames: MorningSkippedGame[] = [];
+  const noteSkip = (game: SlateGame, reason: MorningSkippedGame['reason']) => {
+    skippedGames.push({ eventId: game.eventId, reason });
+  };
 
+  const selectedIds = new Set(gamesToProcess.map(({ game }) => game.eventId));
+  for (const game of slate.games) {
+    if (selectedIds.has(game.eventId)) continue;
+    const existing = existingJudgments?.get(game.eventId);
+    noteSkip(game, existing?.validation_flag === 'validation_failed' ? 'validation_failed' : 'already_judged_today');
+  }
+
+  // A game with no posted price cannot be judged: the judge would have to invent a line. Skip it and say why.
+  const pricedGames = gamesToProcess.filter(({ game }) => hasPostedPrice(game));
+  for (const { game } of gamesToProcess) {
+    if (!hasPostedPrice(game)) noteSkip(game, 'no_price');
+  }
+
+  const { maxGames, budgetMs } = readMorningRunLimits(env);
+  const runStartedAt = now();
+  let skippedClaimed = 0;
   let judgedCount = 0;
   let replacedCount = 0;
+  let capped = false;
 
   // 3. Run Swarm analyze for each game (no direct fallback)
   // Strict constraint: only one Groq seat allowed to prevent exhausting the 8,000 TPM bucket
@@ -218,8 +259,38 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
 
   const participatingSeatRoles = singleGroqSeatAgents.map(a => a.role);
 
-  for (const item of unclaimedGames) {
-    const { game, isReplace } = item;
+  for (let index = 0; index < pricedGames.length; index++) {
+    // Cap and budget are checked before each game: the run stops cleanly and the rest is reported as skipped,
+    // never counted as judged. Those games stay unclaimed, so the next run judges them.
+    const limitReached =
+      judgedCount + replacedCount >= maxGames
+        ? 'run_cap_reached'
+        : now() - runStartedAt >= budgetMs
+          ? 'run_budget_exceeded'
+          : null;
+    if (limitReached) {
+      capped = true;
+      for (const rest of pricedGames.slice(index)) noteSkip(rest.game, limitReached);
+      console.warn(
+        `[Morning Slate] ${limitReached}: ${judgedCount + replacedCount} of ${pricedGames.length} priced games done; ${pricedGames.length - index} left for the next run`
+      );
+      break;
+    }
+
+    const { game, isReplace } = pricedGames[index]!;
+
+    // R3-S1: judge only unclaimed games. The claim is taken per game, right before its LLM calls, so a run that
+    // stops early (cap, budget or a killed instance) never blocks the rest of the slate for the 20-minute TTL.
+    if (claims) {
+      const key = morningClaimKey(gameDate, game.eventId);
+      if (claims.isClaimed(key, now())) {
+        skippedClaimed++;
+        noteSkip(game, 'claimed_by_another_run');
+        continue;
+      }
+      claims.claim(key, now());
+    }
+
     // Independent games: do not let game N's TPM window block game N+1 for up to a minute.
     globalProviderLimiter.clearTokenLogs();
     try {
@@ -290,6 +361,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
             eventId: game.eventId,
             error: `judge v2 output rejected (${f.reason}); failure ${count} of 2 (see [MorningJudge] warning)`
           });
+          noteSkip(game, 'judge_output_rejected');
           continue;
         }
         const j = (v2Result as { judgment: any }).judgment;
@@ -321,6 +393,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           eventId: game.eventId,
           error: "judge output missing, malformed or inconsistent (see [MorningJudge] warning)"
         });
+        noteSkip(game, 'judge_output_invalid');
         continue;
       }
 
@@ -343,6 +416,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         eventId: game.eventId,
         error: err?.message || String(err)
       });
+      noteSkip(game, 'judge_error');
     }
   }
 
@@ -365,13 +439,27 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     console.warn('[Morning Swarm] Final game grading feedback failed:', feedbackErr);
   }
 
+  // The shortfall must be explainable: every priced game is either judged, already judged, or reported with a reason.
+  const complete = skippedGames.every((s) => MORNING_ACCOUNTED_SKIP_REASONS.has(s.reason));
+  console.log(
+    `[Morning Slate] date=${gameDate} slate=${slate.games.length} priced=${pricedGames.length} judged=${judgedCount + replacedCount} skipped=${skippedGames.length} complete=${complete} capped=${capped} maxGames=${maxGames} budgetMs=${budgetMs} elapsedMs=${now() - runStartedAt}`
+  );
+  for (const skip of skippedGames) {
+    console.log(`[Morning Slate] skipped event=${skip.eventId} reason=${skip.reason}`);
+  }
+
   return {
-    ok: errors.length === 0,
+    ok: errors.length === 0 && complete,
+    complete,
     gameDate,
+    slateGames: slate.games.length,
+    pricedGames: pricedGames.length,
     judged: judgedCount,
     replaced: replacedCount,
     skipped: skippedCount,
     skippedClaimed,
+    skippedGames,
+    capped,
     snapshots: snapshotsCount,
     errors,
     settled: settledCount

@@ -312,16 +312,26 @@ The Render service owns the morning-judgment pipeline. A single authenticated AP
 - **Auth**: `Authorization: Bearer <SWARM_APP_TOKEN>`
 - **Body** (optional): `{ "date": "YYYY-MM-DD" }` (defaults to today in `America/Chicago`)
 - **Single-flight**: only one run at a time. A call that arrives while a run is in flight returns `202 {"status":"already_running"}` and does no work.
-- **Dedupe**: each run judges only games with no swarm judgment today (an `awaiting_lines` row is re-judged once, when lines arrive) and skips games another run claimed in the last 20 minutes (`skippedClaimed`).
+- **Dedupe**: each run judges only games with no swarm judgment today (an `awaiting_lines` row is re-judged once, when lines arrive) and skips games another run claimed in the last 20 minutes (`skippedClaimed`). A claim is taken per game, right before its LLM calls, so a run that stops early never blocks the rest of the slate.
+- **Coverage**: every slate game that has a posted price is judged. A game with no price is skipped (`no_price`). `MORNING_RUN_MAX_GAMES` (default 40) and `MORNING_RUN_BUDGET_MS` (default 25 min) stop a long slate cleanly: the games not reached come back as skipped with `run_cap_reached` or `run_budget_exceeded`, they are not claimed, and the next run judges them.
+- **Shortfall report**: every run logs one summary line (`slate`, `priced`, `judged`, `skipped`, `complete`, `capped`, `elapsedMs`) plus one line per skipped game with its reason. `complete` is false when any priced game got no judgment.
 - **Response**:
 ```json
 {
   "ok": true,
+  "complete": true,
   "gameDate": "2026-10-15",
+  "slateGames": 21,
+  "pricedGames": 19,
   "judged": 14,
   "replaced": 2,
   "skipped": 5,
   "skippedClaimed": 0,
+  "skippedGames": [
+    { "eventId": "nba-401584000", "reason": "no_price" },
+    { "eventId": "nhl-401892506", "reason": "already_judged_today" }
+  ],
+  "capped": false,
   "snapshots": 16,
   "errors": [],
   "settled": 8
