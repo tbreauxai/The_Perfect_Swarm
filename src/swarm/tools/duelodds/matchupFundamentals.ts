@@ -9,6 +9,52 @@ import { callSupabaseRpc, isCanonicalOrHexId, isOptionCitationId, isRpcEmptyResu
 import { normalizeSportTeamAbbr } from './teamAbbr.ts';
 
 /**
+ * L5: a team-trend fetch that fails must never look like "no games". The RPC payload can carry the upstream
+ * provider failure (a 403/429 from the odds provider, an add-on league the key does not cover, a plan cap).
+ * Pull that reason out so the tool can report a named missing input instead of an empty result.
+ */
+export function extractTeamTrendsFailure(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const d = payload as Record<string, any>;
+
+  const text = (value: unknown): string | null => {
+    if (typeof value !== 'string') return null;
+    const clean = value.replace(/\s+/g, ' ').trim();
+    return clean ? clean.slice(0, 200) : null;
+  };
+
+  for (const key of ['reason', 'missing_reason', 'error', 'detail', 'message']) {
+    const found = text(d[key]);
+    if (found) return found;
+  }
+
+  const errors = d.errors;
+  const fromErrors = text(errors);
+  if (fromErrors) return fromErrors;
+  if (errors && typeof errors === 'object') {
+    const parts = Object.values(errors)
+      .map((value) => text(value))
+      .filter((value): value is string => Boolean(value));
+    if (parts.length > 0) return parts.join('; ').slice(0, 200);
+  }
+
+  // Snapshot source: a form section marked missing carries the provider reason.
+  for (const section of [d.form, d.h2h]) {
+    if (section && typeof section === 'object') {
+      const status = text(section.status);
+      const sectionReason = text(section.reason);
+      if (sectionReason && (status === 'missing' || status === 'error')) return sectionReason;
+    }
+  }
+  return null;
+}
+
+/** One log line per failed team-trend fetch: endpoint, status and reason. */
+function logMissingTeamTrends(endpoint: string, status: number | null, reason: string): void {
+  console.warn(`[TeamTrends] missing input endpoint=${endpoint} status=${status ?? 'unknown'} reason=${reason}`);
+}
+
+/**
  * Tool 1: get_matchup_fundamentals
  * Parameters: game_id: string, window?: 'L5' | 'L10' | 'season'
  */
@@ -69,15 +115,43 @@ export const getMatchupFundamentalsTool: SwarmTool = {
     );
 
     if (!rpcRes.ok) {
+      const endpoint = rpcRes.endpoint || 'rpc:get_matchup_fundamentals_v1';
+      const reason = rpcRes.reason || rpcRes.error;
+      logMissingTeamTrends(endpoint, rpcRes.status ?? null, reason);
       return {
         success: false,
         error: rpcRes.error,
         message: rpcRes.message,
+        missingInput: {
+          source: 'team_trends',
+          endpoint,
+          status: rpcRes.status ?? null,
+          reason
+        },
         summary: `Error fetching matchup fundamentals for ${gameId}: ${rpcRes.message}`
       };
     }
 
     const d = rpcRes.data || {};
+
+    // A provider failure inside a 200 body is a missing input, never "no games".
+    const upstreamFailure = extractTeamTrendsFailure(d);
+    if (upstreamFailure) {
+      const endpoint = rpcRes.endpoint || 'rpc:get_matchup_fundamentals_v1';
+      logMissingTeamTrends(endpoint, 200, upstreamFailure);
+      return {
+        success: false,
+        error: 'team_trends_unavailable',
+        message: `Team trends unavailable for ${gameId}: ${upstreamFailure}`,
+        missingInput: {
+          source: 'team_trends',
+          endpoint,
+          status: 200,
+          reason: upstreamFailure
+        },
+        summary: `Error fetching matchup fundamentals for ${gameId}: team trends unavailable (${upstreamFailure})`
+      };
+    }
     const displayWindow = windowVal || 'season';
 
     if (isRpcEmptyResult(d)) {

@@ -77,8 +77,25 @@ export function isRpcEmptyResult(d: unknown): boolean {
 }
 
 export type SupabaseRpcCallResult<T = any> =
-  | { ok: true; data: T; error?: undefined; message?: undefined }
-  | { ok: false; error: string; message: string; data?: undefined };
+  | { ok: true; data: T; endpoint?: string; error?: undefined; message?: undefined }
+  | {
+      ok: false;
+      error: string;
+      message: string;
+      /** HTTP status from PostgREST, or 0 for a network failure. */
+      status?: number;
+      /** The exact URL that failed, so a log line names the endpoint. */
+      endpoint?: string;
+      /** Short, printable reason (response body or network message). */
+      reason?: string;
+      data?: undefined;
+    };
+
+/** One-line printable reason from a failed response body. */
+function printableReason(text: string, fallback: string): string {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  return (clean || fallback).slice(0, 200);
+}
 
 /**
  * Executes a Supabase RPC function via PostgREST POST /rest/v1/rpc/<rpcName>.
@@ -104,8 +121,9 @@ export async function callSupabaseRpc<T = any>(
   }
 
   const startMs = Date.now();
+  const endpoint = `${cfg.supabaseUrl}/rest/v1/rpc/${rpcName}`;
   try {
-    const res = await fetchFn(`${cfg.supabaseUrl}/rest/v1/rpc/${rpcName}`, {
+    const res = await fetchFn(endpoint, {
       method: 'POST',
       headers: {
         apikey: cfg.key,
@@ -119,25 +137,33 @@ export async function callSupabaseRpc<T = any>(
     const ms = Date.now() - startMs;
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      console.log(`[RPC] fn=${rpcName} status=${res.status} empty=true ms=${ms}`);
+      const reason = printableReason(errText, `http_${res.status}`);
+      console.log(`[RPC] endpoint=${endpoint} fn=${rpcName} status=${res.status} empty=true reason=${reason} ms=${ms}`);
       return {
         ok: false,
         error: `rpc_failed_${res.status}`,
-        message: `Supabase RPC ${rpcName} failed [${res.status}]: ${errText}`
+        message: `Supabase RPC ${rpcName} failed [${res.status}]: ${errText}`,
+        status: res.status,
+        endpoint,
+        reason
       };
     }
 
     const data = (await res.json().catch((): null => null)) as T;
     const empty = isRpcEmptyResult(data);
-    console.log(`[RPC] fn=${rpcName} status=${res.status} empty=${empty} ms=${ms}`);
-    return { ok: true, data };
+    console.log(`[RPC] endpoint=${endpoint} fn=${rpcName} status=${res.status} empty=${empty} ms=${ms}`);
+    return { ok: true, data, endpoint };
   } catch (err: any) {
     const ms = Date.now() - startMs;
-    console.log(`[RPC] fn=${rpcName} status=network empty=true ms=${ms}`);
+    const reason = printableReason(String(err?.message || err), 'network_error');
+    console.log(`[RPC] endpoint=${cfg.supabaseUrl}/rest/v1/rpc/${rpcName} fn=${rpcName} status=network empty=true reason=${reason} ms=${ms}`);
     return {
       ok: false,
       error: 'rpc_network_error',
-      message: `Supabase RPC ${rpcName} network error: ${err?.message || err}`
+      message: `Supabase RPC ${rpcName} network error: ${err?.message || err}`,
+      status: 0,
+      endpoint: `${cfg.supabaseUrl}/rest/v1/rpc/${rpcName}`,
+      reason
     };
   }
 }
