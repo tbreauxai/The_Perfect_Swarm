@@ -171,27 +171,81 @@ export async function fetchLeagueScoreboard(
 }
 
 /**
- * Fetches the day's full slate across all configured ESPN leagues.
+ * Bare ESPN event id: 'mens-college-basketball-401922235' -> '401922235'. A stored judgment keeps the
+ * league prefix, the ESPN payload uses the bare id; match on the digits.
+ */
+export function espnBareEventId(value: unknown): string {
+  const raw = String(value ?? '').trim();
+  if (!raw) return '';
+  const m = raw.match(/(\d+)$/);
+  return m?.[1] ?? raw;
+}
+
+/** Shifts an ESPN YYYYMMDD board date by whole days. */
+function shiftEspnDate(espnDate: string, days: number): string {
+  const y = Number(espnDate.slice(0, 4));
+  const m = Number(espnDate.slice(4, 6));
+  const d = Number(espnDate.slice(6, 8));
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return espnDate;
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10).replace(/-/g, '');
+}
+
+export interface DaySlateOptions {
+  /**
+   * Extra ESPN board days on each side of the requested date. Default 0: the morning run asks for its own
+   * date only. A backfill uses 1 because the ESPN board is Eastern-day based and a Central-time game can
+   * sit on the board day before or after its game_date.
+   */
+  previousDays?: number;
+  nextDays?: number;
+}
+
+/**
+ * Fetches the day's full slate across all configured ESPN leagues, optionally with neighbour board days.
  */
 export async function fetchDaySlate(
   dateInput?: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  options: DaySlateOptions = {}
 ): Promise<{ gameDate: string; activeSports: string[]; games: SlateGame[] }> {
   const { gameDate, espnDate } = sanitizeDateStrings(dateInput);
+  const previousDays = Math.max(0, Math.min(7, Math.floor(options.previousDays ?? 0)));
+  const nextDays = Math.max(0, Math.min(7, Math.floor(options.nextDays ?? 0)));
+
+  // Requested board first so a duplicate event keeps the requested date.
+  const boards: Array<{ espnDate: string; gameDate: string }> = [];
+  for (let i = previousDays; i >= 1; i--) {
+    const shifted = shiftEspnDate(espnDate, -i);
+    boards.push({ espnDate: shifted, gameDate: `${shifted.slice(0, 4)}-${shifted.slice(4, 6)}-${shifted.slice(6, 8)}` });
+  }
+  boards.push({ espnDate, gameDate });
+  for (let i = 1; i <= nextDays; i++) {
+    const shifted = shiftEspnDate(espnDate, i);
+    boards.push({ espnDate: shifted, gameDate: `${shifted.slice(0, 4)}-${shifted.slice(4, 6)}-${shifted.slice(6, 8)}` });
+  }
+
+  const tasks: Array<{ cfg: EspnLeagueConfig; board: { espnDate: string; gameDate: string } }> = [];
+  for (const cfg of ESPN_LEAGUES) {
+    for (const board of boards) tasks.push({ cfg, board });
+  }
 
   const results = await Promise.allSettled(
-    ESPN_LEAGUES.map((cfg) => fetchLeagueScoreboard(cfg, espnDate, gameDate, fetchFn))
+    tasks.map(({ cfg, board }) => fetchLeagueScoreboard(cfg, board.espnDate, board.gameDate, fetchFn))
   );
 
   const allGames: SlateGame[] = [];
+  const seenEventIds = new Set<string>();
   const activeSportsSet = new Set<string>();
 
   results.forEach((res, index) => {
-    if (res.status === 'fulfilled' && res.value.length > 0) {
-      const cfg = ESPN_LEAGUES[index];
-      if (!cfg) return;
-      activeSportsSet.add(cfg.sportKey);
-      allGames.push(...res.value);
+    if (res.status !== 'fulfilled' || res.value.length === 0) return;
+    const task = tasks[index];
+    if (!task) return;
+    activeSportsSet.add(task.cfg.sportKey);
+    for (const game of res.value) {
+      if (seenEventIds.has(game.eventId)) continue;
+      seenEventIds.add(game.eventId);
+      allGames.push(game);
     }
   });
 
