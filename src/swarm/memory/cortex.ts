@@ -49,6 +49,14 @@ import {
     extractEntityIds
 } from './types.ts';
 
+/** Stable point id for a lesson: the lesson id when present, else the content hash. */
+export function lessonPointId(appId: string, lessonId: string | null | undefined, content: string): string {
+    const app = String(appId || 'default').trim();
+    const id = String(lessonId || '').trim();
+    const key = id ? `${app}:${id}` : `${app}:content:${String(content || '').trim()}`;
+    return toValidQdrantId(hashString(key));
+}
+
 export class MemoryCortex {
     private inMemoryStorage: InMemoryStorageAdapter;
     private qdrantStorage: QdrantStorageAdapter | null = null;
@@ -285,26 +293,41 @@ export class MemoryCortex {
         const memoryType = normalizeMemoryType(sanitized.metadata.memoryType, sanitized.metadata);
         const entityIds = extractEntityIds(sanitized.content, sanitized.metadata.entityIds);
         const now = new Date().toISOString();
+        const rawLessonId = (sanitized.metadata as any)?.lessonId ?? (sanitized.metadata as any)?.lesson_id;
+        const lessonId = typeof rawLessonId === 'string' && rawLessonId.trim() ? rawLessonId.trim() : undefined;
+        const lessonWrite = memoryType === 'graded_lesson' || Boolean(lessonId);
+        // A lesson is keyed by its lesson id, else by a hash of its content, so a
+        // second write bumps the existing point instead of inserting a copy.
+        const stableId = lessonWrite ? lessonPointId(appId, lessonId, sanitized.content) : undefined;
+        if (stableId && await this.bumpExistingLesson(stableId, sanitized.content)) {
+            return stableId;
+        }
 
+        const {
+            app_id: _legacyAppId,
+            memory_type: _legacyMemoryType,
+            ...metaRest
+        } = sanitized.metadata as Record<string, any>;
         const pointPayload = {
             frequency: 1,
             qualityRating: sanitized.metadata.qualityRating ?? 0.5,
             verified: memoryType === 'fact',
             timestamp: now,
             lastSeen: now,
-            ...sanitized.metadata,
+            ...metaRest,
             content: sanitized.content,
             originApp,
             appId,
             domain,
             memoryType,
+            ...(lessonId ? { lessonId } : {}),
             entityIds,
             embedModel: this.getEmbedModel()
         };
 
         const denseVector = await this.safeEmbed(sanitized.content);
         const sparseVector = SparseTokenizer.encode(sanitized.content);
-        const pointId = crypto.randomUUID();
+        const pointId = stableId || crypto.randomUUID();
 
         const point: StoredMemoryPoint = {
             id: pointId,
@@ -359,6 +382,11 @@ export class MemoryCortex {
                 const domain = item.metadata.domain ? normalizeDomain(item.metadata.domain, item.content) : 'general';
                 const memoryType = normalizeMemoryType(item.metadata.memoryType, item.metadata);
                 const entityIds = extractEntityIds(item.content, item.metadata.entityIds);
+                const {
+                    app_id: _legacyAppId,
+                    memory_type: _legacyMemoryType,
+                    ...metaRest
+                } = item.metadata as Record<string, any>;
 
                 return {
                     id,
@@ -370,7 +398,7 @@ export class MemoryCortex {
                         verified: memoryType === 'fact',
                         timestamp: now,
                         lastSeen: now,
-                        ...item.metadata,
+                        ...metaRest,
                         content: item.content,
                         originApp,
                         appId,
@@ -428,7 +456,6 @@ export class MemoryCortex {
                 isZeroBetPassRecord(existingPayload);
             if (!isLossOrPass) {
                 updates.memoryType = 'fact';
-                updates.memory_type = 'fact';
             }
         }
 
@@ -447,22 +474,76 @@ export class MemoryCortex {
         return updated;
     }
 
+    /** Bump a lesson that already exists instead of embedding and inserting it again. */
+    private async bumpExistingLesson(id: string, expectedContent?: string): Promise<boolean> {
+        const existing =
+            (this.qdrantStorage && this.qdrantStorage.isAvailable ? await this.qdrantStorage.get(id) : null) ??
+            (await this.inMemoryStorage.get(id));
+        if (!existing) return false;
+        if (expectedContent !== undefined && existing.payload.content !== expectedContent) return false;
+        const updates = {
+            frequency: ((existing.payload.frequency as number) || 1) + 1,
+            lastSeen: new Date().toISOString()
+        };
+        if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
+            await this.qdrantStorage.setPayload(id, updates);
+        }
+        await this.inMemoryStorage.setPayload(id, updates);
+        this.semanticCache.clear();
+        await this.savePersistFileIfConfigured();
+        return true;
+    }
+
     async upsertGradedLesson(lessonId: string, payload: Record<string, any>): Promise<string | null> {
         await this.initialize();
-        const originApp = payload.app_id || payload.originApp || payload.appId || this.defaultAppId;
-        const now = payload.date || new Date().toISOString();
+        const originApp = payload.appId || payload.app_id || payload.originApp || this.defaultAppId;
+        const now = payload.gradedAt || payload.date || new Date().toISOString();
         const memoryType: MemoryType = 'graded_lesson';
-        const content = payload.reason || payload.rule || JSON.stringify(payload);
+        const content = payload.content || payload.reason || payload.rule || JSON.stringify(payload);
 
         const normalizedLessonDomain = normalizeDomain(
             payload.domain || payload.sportKey || payload.sport_key || payload.sport || 'general',
             content
         );
-        const scopedValidId = toValidQdrantId(hashString(`${originApp}:${lessonId}`));
+        // Same id scheme as before for lesson ids, so existing points are updated in place.
+        const scopedValidId = lessonPointId(originApp, lessonId, content);
+        const existing =
+            (this.qdrantStorage && this.qdrantStorage.isAvailable ? await this.qdrantStorage.get(scopedValidId) : null) ??
+            (await this.inMemoryStorage.get(scopedValidId));
+        if (existing && existing.payload.content === content) {
+            const prev = (existing.payload || {}) as Record<string, any>;
+            const updates: Record<string, any> = {
+                frequency: ((prev.frequency as number) || 1) + 1,
+                lastSeen: new Date().toISOString(),
+                ...(prev.gradedAt ? {} : { gradedAt: now }),
+                ...(payload.feedbackProcessed === true ? { feedbackProcessed: true } : {}),
+                ...(payload.outcome ? { outcome: payload.outcome } : {}),
+                ...(typeof payload.qualityRating === 'number' ? { qualityRating: payload.qualityRating } : {})
+            };
+            if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
+                await this.qdrantStorage.setPayload(scopedValidId, updates);
+            }
+            await this.inMemoryStorage.setPayload(scopedValidId, updates);
+            this.semanticCache.clear();
+            await this.savePersistFileIfConfigured();
+            return lessonId;
+        }
+
+        // Write one name per field. Old snake_case input is still accepted above,
+        // but it never reaches the stored payload.
+        const {
+            app_id: _legacyAppId,
+            memory_type: _legacyMemoryType,
+            appId: _payloadAppId,
+            originApp: _payloadOriginApp,
+            ...rest
+        } = payload as Record<string, any>;
         const pointPayload = {
+            ...rest,
             id: scopedValidId,
             lessonId,
             betId: payload.betId || payload.pickId || lessonId,
+            workflowId: payload.workflowId,
             sportKey: payload.sportKey,
             rule: payload.rule,
             reason: payload.reason,
@@ -471,21 +552,20 @@ export class MemoryCortex {
             category: payload.category || 'betting_lesson',
             date: now,
             type: 'graded_lesson',
-            app_id: originApp,
             appId: originApp,
             originApp,
             domain: normalizedLessonDomain,
             memoryType,
-            memory_type: memoryType,
             closingLineValue: payload.closingLineValue,
             content,
-            frequency: 1,
+            gradedAt: now,
+            feedbackProcessed: payload.feedbackProcessed === true,
+            frequency: existing ? (((existing.payload.frequency as number) || 1) + 1) : 1,
             qualityRating: payload.qualityRating ?? 0.85,
             verified: true,
-            timestamp: now,
+            timestamp: payload.timestamp || now,
             lastSeen: now,
-            embedModel: this.getEmbedModel(),
-            ...payload
+            embedModel: this.getEmbedModel()
         };
 
         let denseVector: number[];
@@ -532,6 +612,80 @@ export class MemoryCortex {
         }
 
         return storedId;
+    }
+
+    /**
+     * Graded lessons the learning loop has not processed yet. Qdrant is read
+     * first; the in-memory store covers local and test runs.
+     */
+    async listUnprocessedGradedLessons(options?: {
+        appId?: string;
+        limit?: number;
+    }): Promise<Array<{ id: string; lessonId?: string; appId: string; gradedAt?: string }>> {
+        await this.initialize(options?.appId);
+        const limit = Math.max(1, Math.min(500, options?.limit ?? 100));
+        const targetApp = options?.appId ? String(options.appId).trim() : undefined;
+        const out: Array<{ id: string; lessonId?: string; appId: string; gradedAt?: string }> = [];
+        const seen = new Set<string>();
+
+        const collect = (id: string, payload: Record<string, any>) => {
+            if (seen.has(id)) return;
+            const memoryType = payload.memoryType || payload.memory_type;
+            if (memoryType !== 'graded_lesson') return;
+            if (payload.feedbackProcessed === true) return;
+            const itemApp = String(payload.appId || payload.app_id || payload.originApp || '').trim();
+            if (targetApp && itemApp !== targetApp) return;
+            seen.add(id);
+            out.push({
+                id,
+                ...(payload.lessonId ? { lessonId: String(payload.lessonId) } : {}),
+                appId: itemApp,
+                ...(payload.gradedAt ? { gradedAt: String(payload.gradedAt) } : {})
+            });
+        };
+
+        if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
+            const qClient = this.qdrantStorage.getRawClient();
+            if (qClient) {
+                try {
+                    const must: any[] = [{ key: 'memoryType', match: { value: 'graded_lesson' } }];
+                    if (targetApp) must.push({ key: 'appId', match: { value: targetApp } });
+                    const res: any = await (qClient as any).scroll(this.collectionName, {
+                        limit,
+                        filter: {
+                            must,
+                            must_not: [{ key: 'feedbackProcessed', match: { value: true } }]
+                        },
+                        with_payload: true,
+                        with_vector: false
+                    });
+                    for (const pt of res?.points || []) collect(String(pt.id), pt.payload || {});
+                } catch (err: any) {
+                    console.warn(`[MemoryCortex] listUnprocessedGradedLessons error: ${err?.message || err}`);
+                }
+            }
+        }
+
+        for (const pt of this.fallbackStore) collect(pt.id, (pt.payload || {}) as Record<string, any>);
+        return out.slice(0, limit);
+    }
+
+    /** Mark one graded lesson as processed by the feedback pass. */
+    async markGradedLessonFeedbackProcessed(lessonId: string, appId?: string): Promise<boolean> {
+        const app = String(appId || this.defaultAppId).trim();
+        const id = lessonPointId(app, lessonId, '');
+        const updates = { feedbackProcessed: true, lastSeen: new Date().toISOString() };
+        let updated = false;
+        if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
+            updated = await this.qdrantStorage.setPayload(id, updates);
+        }
+        const inMemoryUpdated = await this.inMemoryStorage.setPayload(id, updates);
+        updated = updated || inMemoryUpdated;
+        if (updated) {
+            this.semanticCache.clear();
+            await this.savePersistFileIfConfigured();
+        }
+        return updated;
     }
 
     /**
@@ -595,6 +749,19 @@ export class MemoryCortex {
                     ? 'loss'
                     : (rawOutcome === 'push' ? 'push' : undefined));
             const entityIds = extractEntityIds(content, Array.isArray(raw.entityIds) ? raw.entityIds : undefined);
+            const memoryType = normalizeMemoryType(raw.memoryType || 'graded_lesson', raw);
+            // Old snake_case input is accepted, then dropped: one name per field.
+            const {
+                app_id: _rawLegacyAppId,
+                memory_type: _rawLegacyMemoryType,
+                appId: _rawAppId,
+                ...rawRest
+            } = raw as Record<string, any>;
+
+            if (await this.bumpExistingLesson(deterministicId, content)) {
+                ids.push(deterministicId);
+                continue;
+            }
 
             const denseVector = await this.safeEmbed(content);
             const sparseVector = SparseTokenizer.encode(content);
@@ -606,7 +773,7 @@ export class MemoryCortex {
                 verified: true,
                 timestamp: raw.timestamp || raw.gradedAt || raw.date || now,
                 lastSeen: now,
-                ...raw,
+                ...rawRest,
                 lessonId,
                 ...(sportVal ? { sport: sportVal } : {}),
                 ...(raw.market ? { market: raw.market } : {}),
@@ -617,9 +784,11 @@ export class MemoryCortex {
                 content,
                 originApp,
                 appId: originApp,
-                app_id: originApp,
                 domain,
-                memoryType: normalizeMemoryType(raw.memoryType || 'graded_lesson', raw),
+                memoryType,
+                ...(memoryType === 'graded_lesson'
+                    ? { gradedAt: raw.gradedAt || raw.date || now, feedbackProcessed: raw.feedbackProcessed === true }
+                    : {}),
                 entityIds,
                 embedModel
             };

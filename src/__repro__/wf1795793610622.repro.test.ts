@@ -281,8 +281,8 @@ describe('wf-1795793610622 — Fix 2: HybridCortex Query Enrichment & Qdrant Pay
   });
 
   it('2b. normalizeDomain & matchesScopedMemoryFilter accept Odds-API sports, app_id, and reusable backfilled lessons when eventIds are present', () => {
-    expect(normalizeDomain('americanfootball_ncaaf')).toBe('ncaaf');
-    expect(normalizeDomain('icehockey_nhl')).toBe('nhl');
+    expect(normalizeDomain('americanfootball_ncaaf')).toBe('americanfootball_ncaaf');
+    expect(normalizeDomain('icehockey_nhl')).toBe('icehockey_nhl');
 
     const backfillPayload = {
       app_id: 'duelodds',
@@ -298,7 +298,7 @@ describe('wf-1795793610622 — Fix 2: HybridCortex Query Enrichment & Qdrant Pay
 
     const tags = normalizeMemoryPayload(backfillPayload, 'duelodds');
     expect(tags.originApp).toBe('duelodds');
-    expect(tags.domain).toBe('ncaaf');
+    expect(tags.domain).toBe('americanfootball_ncaaf');
     expect(tags.memoryType).toBe('graded_lesson');
 
     // Today's slate eventIds must NOT filter out historical reusable lessons

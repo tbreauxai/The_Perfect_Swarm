@@ -257,8 +257,9 @@ Output strictly valid JSON matching this schema:
     // 3. Store in Memory Cortex
     const pointPayload = {
         id: lessonId,
+        lessonId,
         workflowId: input.workflowId,
-        app_id: input.originApp || 'swarm',
+        appId: input.originApp || 'swarm',
         originApp: input.originApp || 'swarm',
         domain,
         rule,
@@ -271,7 +272,9 @@ Output strictly valid JSON matching this schema:
         category: 'failure_reflection' as const,
         outcome: input.outcome,
         type: 'graded_lesson',
-        memory_type: 'graded_lesson',
+        memoryType: 'graded_lesson',
+        gradedAt: nowIso,
+        feedbackProcessed: true,
         date: nowIso
     };
 

@@ -263,6 +263,36 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 return c.json({ ok: true, duplicate: true, message: 'Feedback already processed', workflowId, alreadyProcessed: true });
             }
 
+            // Write the graded lesson first, unprocessed. The feedback pass below
+            // is the only thing that marks it processed, so a crash leaves it
+            // visible to the learning loop.
+            let lessonStored = false;
+            if (lessonId) {
+                const storedLesson = await tenantCortex.upsertGradedLesson(lessonId, {
+                    id: lessonId,
+                    lessonId,
+                    workflowId,
+                    betId: pickId || (body as any).betId || lessonId,
+                    sportKey,
+                    domain: domain || sportKey,
+                    rule: (body as any).rule || normalized.correctionText || reason,
+                    reason,
+                    reasonSource,
+                    oddsBucket,
+                    category: (body as any).category || 'betting_lesson',
+                    date: gradedAt || new Date().toISOString(),
+                    gradedAt: typeof gradedAt === 'string' ? gradedAt : new Date().toISOString(),
+                    type: 'graded_lesson',
+                    appId: originApp,
+                    memoryType: 'graded_lesson',
+                    feedbackProcessed: false,
+                    closingLineValue,
+                    outcome: effectiveOutcome,
+                    qualityRating: accuracyScore
+                });
+                lessonStored = Boolean(storedLesson);
+            }
+
             const score = outcomeToScore(effectiveOutcome);
             const statedProbability = Number(predictedProbability);
             if (score != null && Number.isFinite(statedProbability) && statedProbability > 0 && statedProbability < 1) {
@@ -361,6 +391,14 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 console.warn('[Feedback] Learning update failed:', learningErr?.message || learningErr);
             }
 
+            if (lessonStored && !queuedForRetry) {
+                try {
+                    await tenantCortex.markGradedLessonFeedbackProcessed(lessonId, originApp);
+                } catch (markErr: any) {
+                    console.warn('[Feedback] Lesson mark failed:', markErr?.message || markErr);
+                }
+            }
+
             if (workflowRecords.length > 0) {
                 for (const r of workflowRecords) {
                     (r as any).feedbackProcessed = true;
@@ -441,27 +479,6 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                         console.warn('[OfflineReflection] Non-blocking reflection failed:', err);
                     });
                 }
-            }
-
-            if (lessonId) {
-                await tenantCortex.upsertGradedLesson(lessonId, {
-                    id: lessonId,
-                    betId: pickId || (body as any).betId || lessonId,
-                    sportKey,
-                    domain: domain || sportKey,
-                    rule: (body as any).rule || normalized.correctionText || reason,
-                    reason,
-                    reasonSource,
-                    oddsBucket,
-                    category: (body as any).category || 'betting_lesson',
-                    date: gradedAt || new Date().toISOString(),
-                    type: 'graded_lesson',
-                    app_id: originApp,
-                    memory_type: 'graded_lesson',
-                    closingLineValue,
-                    outcome: effectiveOutcome,
-                    qualityRating: accuracyScore
-                });
             }
 
             markFeedbackProcessed(dedupKey);

@@ -4,18 +4,35 @@ export type SwarmDomain = typeof VALID_DOMAINS[number];
 export const VALID_MEMORY_TYPES = ['fact', 'judgment', 'semantic_cache', 'golden_exemplar', 'reflexion_rule', 'graded_lesson'] as const;
 export type MemoryType = typeof VALID_MEMORY_TYPES[number];
 
+/**
+ * One domain vocabulary for sports. The odds-API sport key is the stored
+ * value; short names are read and mapped on the way in. `multi` is stored as
+ * `multi-sport`. Non-sport domains pass through unchanged.
+ */
 export const SPORT_DOMAIN_ALIASES: Record<string, string> = {
-    americanfootball_nfl: 'nfl',
-    basketball_nba: 'nba',
-    baseball_mlb: 'mlb',
-    icehockey_nhl: 'nhl',
-    americanfootball_ncaaf: 'ncaaf',
-    basketball_ncaab: 'ncaab',
-    basketball_wnba: 'wnba',
-    college_football: 'ncaaf',
-    cfb: 'ncaaf',
-    cbb: 'ncaab',
-    ncaam: 'ncaab'
+    americanfootball_nfl: 'americanfootball_nfl',
+    nfl: 'americanfootball_nfl',
+    basketball_nba: 'basketball_nba',
+    nba: 'basketball_nba',
+    baseball_mlb: 'baseball_mlb',
+    mlb: 'baseball_mlb',
+    icehockey_nhl: 'icehockey_nhl',
+    nhl: 'icehockey_nhl',
+    hockey: 'icehockey_nhl',
+    americanfootball_ncaaf: 'americanfootball_ncaaf',
+    ncaaf: 'americanfootball_ncaaf',
+    college_football: 'americanfootball_ncaaf',
+    cfb: 'americanfootball_ncaaf',
+    basketball_ncaab: 'basketball_ncaab',
+    ncaab: 'basketball_ncaab',
+    ncaam: 'basketball_ncaab',
+    cbb: 'basketball_ncaab',
+    basketball_wnba: 'basketball_wnba',
+    wnba: 'basketball_wnba',
+    multi: 'multi-sport',
+    multi_sport: 'multi-sport',
+    multisport: 'multi-sport',
+    'multi-sport': 'multi-sport'
 };
 
 export function normalizeDomain(domain?: string | null, fallbackText?: string): string {
