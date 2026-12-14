@@ -87,6 +87,34 @@ describe('per-app run limits', () => {
         expect(globalRunLimiter.activeCount('duelodds')).toBe(0);
     });
 
+    it('reports the slots in use and the ceiling on the metrics route', async () => {
+        vi.stubEnv('SWARM_AUTH_DISABLED', 'true');
+        vi.stubEnv('SWARM_DEFAULT_APP_ID', 'duelodds');
+        const app = createSwarmServer({
+            defaultCortex: new MemoryCortex({ defaultAppId: 'duelodds', isolatedStore: true })
+        });
+
+        const idle = await app.request('/api/swarm/metrics');
+        expect(idle.status).toBe(200);
+        expect((await idle.json()).runLimits).toEqual({
+            appId: 'duelodds',
+            activeRuns: 0,
+            maxConcurrentRuns: 8,
+            retryAfterSeconds: RUN_LIMIT_RETRY_AFTER_SECONDS
+        });
+
+        const releases = Array.from({ length: 3 }, () => globalRunLimiter.tryAcquire('duelodds', 8));
+        const busy = await app.request('/api/swarm/metrics');
+        expect((await busy.json()).runLimits).toEqual({
+            appId: 'duelodds',
+            activeRuns: 3,
+            maxConcurrentRuns: 8,
+            retryAfterSeconds: RUN_LIMIT_RETRY_AFTER_SECONDS
+        });
+
+        for (const release of releases) release?.();
+    });
+
     it('caps the pending async queue', async () => {
         const jobs = [0, 1].map(() => {
             let resolve!: () => void;
