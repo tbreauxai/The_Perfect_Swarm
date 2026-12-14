@@ -145,15 +145,16 @@ export function isMarketSeatName(seat: string): boolean {
 
 export function getRoleToolNames(seat: string): string[] {
   if (isQuantSeatName(seat)) {
-    return ['get_matchup_fundamentals', 'get_player_prop_splits'];
+    return ['get_matchup_fundamentals', 'get_player_prop_splits', 'get_environment_and_weather'];
   }
   if (isMarketSeatName(seat)) {
-    return ['get_market_movement'];
+    return ['get_market_movement', 'get_environment_and_weather'];
   }
   if (isCriticSeatName(seat)) {
     return ['get_injury_and_roster_delta', 'get_market_movement', 'get_matchup_fundamentals', 'get_environment_and_weather'];
   }
-  return ['get_matchup_fundamentals', 'get_market_movement'];
+  // P7: a proposer needs the outdoor physics too, not only the critic.
+  return ['get_matchup_fundamentals', 'get_market_movement', 'get_environment_and_weather'];
 }
 
 export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<SeatToolLoopResult> {
@@ -176,11 +177,9 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
 
   const baseBudget = params.budget || seatBudget(agent.provider);
   const rawBaseTools = getRoleToolNames(seat);
-  const allCriticGamesIndoor =
-    isCriticSeatName(seat) &&
-    gameIds.length > 0 &&
-    gameIds.every(gId => isIndoorLeagueGame(gId));
-  const baseTools = allCriticGamesIndoor
+  // P7: no weather call for a roofed game, for any seat.
+  const allGamesIndoor = gameIds.length > 0 && gameIds.every(gId => isIndoorLeagueGame(gId));
+  const baseTools = allGamesIndoor
     ? rawBaseTools.filter(t => t !== 'get_environment_and_weather')
     : rawBaseTools;
   const hasBaseTools = baseTools.some(t => registry.has(t));

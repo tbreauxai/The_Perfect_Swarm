@@ -846,6 +846,40 @@ export interface ReconcileFinalVerdictOptions {
   proposedPicks?: any[];
   /** Settled per-leg outcomes from the graded feedback loop; stamps `legOutcome` on matching picks. */
   legOutcomes?: Array<Record<string, any>>;
+  /** Graded loss twins for this setup. With more loss twins than win twins the thin spot must pass. */
+  lossTwins?: number;
+  /** Graded win twins for this setup. */
+  winTwins?: number;
+}
+
+/**
+ * P9b loss-twin pre-mortem: a setup that resembles graded losses more than graded wins is a
+ * pass when every proposed pick carries fewer than 3 aligned pillars. Read-only: no vector writes.
+ */
+function enforceLossTwinGate<T extends Record<string, any>>(
+  analysis: T,
+  lossTwins?: number,
+  winTwins?: number,
+): void {
+  if (!analysis || !Array.isArray((analysis as any).picks) || (analysis as any).picks.length === 0) return;
+  const losses = Number(lossTwins);
+  const wins = Number(winTwins);
+  if (!Number.isFinite(losses) || !Number.isFinite(wins) || losses <= wins) return;
+
+  const rep = analysis as Record<string, any>;
+  const pillarCounts = rep.picks
+    .map((p: any) => Number(p?.alignedPillars ?? p?.pillarCount))
+    .filter((n: number) => Number.isFinite(n));
+  if (pillarCounts.length === 0 || pillarCounts.some((n: number) => n >= 3)) return;
+
+  const blockedPicks = rep.picks.length;
+  rep.picks = [];
+  rep.criticApproved = false;
+  rep.wageringPass = true;
+  rep.pass = true;
+  rep.lossTwinBlock = { lossTwins: losses, winTwins: wins, blockedPicks };
+  const prefix = typeof rep.reason === 'string' && rep.reason.trim() ? `${rep.reason.trim()} ` : '';
+  rep.reason = `${prefix}Pass: this setup matches ${losses} graded losses against ${wins} wins on a sub-3-pillar spot.`.trim();
 }
 
 /**
@@ -1433,6 +1467,7 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     syncRejectedScorecards();
     stripContradictoryWagerProseOnPass(finalAnalysis);
     applyLegOutcomeStamps(finalAnalysis, options?.legOutcomes);
+    enforceLossTwinGate(finalAnalysis, options?.lossTwins, options?.winTwins);
     return finalAnalysis;
   }
 
@@ -1455,6 +1490,7 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     stripContradictoryWagerProseOnPass(finalAnalysis);
   }
   applyLegOutcomeStamps(finalAnalysis, options?.legOutcomes);
+  enforceLossTwinGate(finalAnalysis, options?.lossTwins, options?.winTwins);
 
   return finalAnalysis;
 }

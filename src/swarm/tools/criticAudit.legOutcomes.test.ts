@@ -35,4 +35,31 @@ describe('reconcileFinalVerdictAndPicks per-leg outcomes', () => {
     });
     expect(out.picks[0].legOutcome).toBeUndefined();
   });
+
+  it('passes a sub-3-pillar ticket when loss twins dominate', () => {
+    const out: any = reconcileFinalVerdictAndPicks(
+      { ...analysis(), picks: [{ row: 'R1', side: 'Lakers', alignedPillars: 2 }] },
+      { lossTwins: 4, winTwins: 1 },
+    );
+    expect(out.picks).toHaveLength(0);
+    expect(out.wageringPass).toBe(true);
+    expect(out.lossTwinBlock).toMatchObject({ lossTwins: 4, winTwins: 1 });
+  });
+
+  it('keeps a 3-pillar ticket even when loss twins dominate', () => {
+    const out: any = reconcileFinalVerdictAndPicks(
+      { ...analysis(), picks: [{ row: 'R1', side: 'Lakers', alignedPillars: 3 }] },
+      { lossTwins: 4, winTwins: 1 },
+    );
+    expect(out.picks).toHaveLength(1);
+    expect(out.picks[0].legOutcome).toBeUndefined();
+  });
+
+  it('keeps the ticket when win twins dominate', () => {
+    const out: any = reconcileFinalVerdictAndPicks(
+      { ...analysis(), picks: [{ row: 'R1', side: 'Lakers', alignedPillars: 1 }] },
+      { lossTwins: 1, winTwins: 3 },
+    );
+    expect(out.picks).toHaveLength(1);
+  });
 });

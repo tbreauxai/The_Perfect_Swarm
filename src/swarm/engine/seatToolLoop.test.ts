@@ -85,8 +85,9 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
   });
 
   it('correctly maps seat roles to tools', () => {
-    expect(getRoleToolNames('a1')).toEqual(['get_matchup_fundamentals', 'get_player_prop_splits']);
-    expect(getRoleToolNames('a2')).toEqual(['get_market_movement']);
+    // P7: outdoor physics reaches the proposer seats too; an indoor game still filters it out.
+    expect(getRoleToolNames('a1')).toEqual(['get_matchup_fundamentals', 'get_player_prop_splits', 'get_environment_and_weather']);
+    expect(getRoleToolNames('a2')).toEqual(['get_market_movement', 'get_environment_and_weather']);
     expect(getRoleToolNames('critic')).toEqual(['get_injury_and_roster_delta', 'get_market_movement', 'get_matchup_fundamentals', 'get_environment_and_weather']);
   });
 

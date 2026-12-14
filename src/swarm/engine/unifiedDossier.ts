@@ -129,6 +129,10 @@ export function compressDossierPillarSummary(tool: string, summary: string): str
 export interface QualitativePillarEvaluation {
   pillarCount: number;
   alignedPillarCount: number;
+  /** Total (over/under) lean from the dossier text, or null when nothing speaks to the total. */
+  totalLeanSide?: 'over' | 'under' | null;
+  /** 0..4 total-side signals that agree with `totalLeanSide`. */
+  totalAlignedPillarCount?: number;
   winningSide?: 'home' | 'away' | null;
   winningTeam?: string;
   homePillarCount?: number;
@@ -646,9 +650,44 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
   );
   const restTrapSide = detectRestTrapSide(fund, mkt, inj);
 
+  // P7: total-side pillars. Only signals that are actually in the dossier count, so a
+  // missing weather line or a missing total never fabricates a lean.
+  const totalVotes: Array<'over' | 'under'> = [];
+  const totalSteamDirection = /\bover\b/i.test(totalSteamTag)
+    ? 'over'
+    : /\bunder\b/i.test(totalSteamTag)
+      ? 'under'
+      : null;
+  if (totalSteamDirection) totalVotes.push(totalSteamDirection);
+
+  const totalLineMatch = `${mkt} ${fund}`.match(/\b(?:total|o\/u)\s*[:=]?\s*(\d{2,3}(?:\.\d)?)/i);
+  const totalLine = totalLineMatch ? Number(totalLineMatch[1]) : null;
+  if (totalLine !== null && avgPf !== null) {
+    // Two teams at their average scoring pace against the posted total: a 4-point gap is a real lean.
+    const paceGap = avgPf * 2 - totalLine;
+    if (Math.abs(paceGap) >= 4) totalVotes.push(paceGap > 0 ? 'over' : 'under');
+  }
+
+  if (!isUncertainQuestionable && outCountDiff >= 2) {
+    // A cluster of outs on one side removes scoring, so the total leans under.
+    totalVotes.push('under');
+  }
+
+  const totalLeanSide: 'over' | 'under' | null =
+    totalVotes.length === 0
+      ? null
+      : totalVotes.filter((v) => v === 'over').length >= totalVotes.filter((v) => v === 'under').length
+        ? 'over'
+        : 'under';
+  const totalAlignedPillarCount = totalLeanSide
+    ? Math.min(4, totalVotes.filter((v) => v === totalLeanSide).length)
+    : 0;
+
   return {
     pillarCount: alignedPillarCount,
     alignedPillarCount,
+    totalLeanSide,
+    totalAlignedPillarCount,
     winningSide,
     winningTeam,
     homePillarCount: homeCount,
