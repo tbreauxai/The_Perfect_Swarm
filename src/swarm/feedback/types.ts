@@ -41,7 +41,10 @@ export interface RewardSignal {
 export interface GradedOutcomeObservation {
     metrics: PerformanceMetricsSnapshot;
     outcome: 'win' | 'loss' | 'push' | number; // 'win'=1.0, 'loss'=0.0, 'push'=0.5, or continuous target [0, 1]
-    weight?: number; // Sample weighting, default 1.0
+    weight?: number; // Sample weighting, default 1.0; 0 skips the row in calibration
+    /** Market-aware label; raw outcome stays in `rawOutcome`. */
+    marketLabel?: string | null;
+    rawOutcome?: 'win' | 'loss' | 'push';
 }
 
 export interface CalibrationResult {

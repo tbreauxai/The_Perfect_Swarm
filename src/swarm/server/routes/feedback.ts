@@ -24,6 +24,7 @@ import { requireTenant } from '../tenant.ts';
 import { getAppProfile } from '../../appProfiles.ts';
 import { resolveCortexForRequest } from '../tenantCortex.ts';
 import { getPendingLearningRun, isLearningPromotionEnabled } from '../../feedback/learningLoop.ts';
+import { deriveMarketLabel } from '../../feedback/marketLabel.ts';
 import { getFeedbackOutbox } from '../feedbackOutbox.ts';
 
 const VALID_OUTCOMES = ['win', 'loss', 'push'] as const;
@@ -250,6 +251,24 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
             }
             const effectiveOutcome = normalized.effectiveOutcome;
             const accuracyScore = normalized.accuracyScore ?? 0.5;
+            const finiteOptional = (value: unknown): number | undefined => {
+                if (value === null || value === undefined || value === '') return undefined;
+                const num = Number(value);
+                return Number.isFinite(num) ? num : undefined;
+            };
+            const numericClv = finiteOptional(closingLineValue);
+            const numericPredictedProb = finiteOptional(predictedProbability);
+            const oddsBucketPrice = typeof oddsBucket === 'string' || typeof oddsBucket === 'number'
+                ? oddsBucket
+                : undefined;
+            const marketLabelInfo = deriveMarketLabel({
+                outcome: effectiveOutcome,
+                closingLineValue: numericClv,
+                priceAtPick: oddsBucketPrice,
+                bookOdds: oddsBucketPrice,
+                fairProb: numericPredictedProb,
+                predictedProbability: numericPredictedProb
+            });
 
             if (!callerAppId) {
                 return c.json({ error: 'Unauthorized: missing callerAppId' }, 401);
@@ -275,7 +294,11 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     workflowId,
                     originApp,
                     outcome: effectiveOutcome,
-                    gradedAt
+                    gradedAt,
+                    ...(numericClv !== undefined ? { closingLineValue: numericClv } : {}),
+                    ...(oddsBucketPrice !== undefined ? { priceAtPick: oddsBucketPrice } : {}),
+                    ...(numericPredictedProb !== undefined ? { predictedProbability: numericPredictedProb } : {}),
+                    ...(marketLabelInfo.marketLabel ? { marketLabel: marketLabelInfo.marketLabel } : {})
                 });
             }
 
@@ -337,8 +360,12 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     appId: originApp,
                     memoryType: 'graded_lesson',
                     feedbackProcessed: false,
-                    closingLineValue,
+                    closingLineValue: numericClv,
                     outcome: effectiveOutcome,
+                    rawOutcome: effectiveOutcome,
+                    marketLabel: marketLabelInfo.marketLabel,
+                    ...(oddsBucketPrice !== undefined ? { priceAtPick: oddsBucketPrice } : {}),
+                    ...(numericPredictedProb !== undefined ? { predictedProbability: numericPredictedProb } : {}),
                     qualityRating: accuracyScore
                 });
                 lessonStored = Boolean(storedLesson);
@@ -573,6 +600,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     if (oddsBucket !== undefined) (r as any).oddsBucket = oddsBucket;
                     if (lessonId !== undefined) (r as any).lessonId = lessonId;
                     if (closingLineValue !== undefined) (r as any).closingLineValue = closingLineValue;
+                    (r as any).marketLabel = marketLabelInfo.marketLabel;
                     if (legOutcomes.length > 0) (r as any).legOutcomes = legOutcomes;
                     if (seatProposals.length > 0) (r as any).seatProposals = seatProposals;
                     if (ensembleProbSignal !== null) (r as any).ensembleProb = ensembleProbSignal;
@@ -590,6 +618,8 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 if (sportKey) durableRecord.sportKey = sportKey;
                 if (market) durableRecord.market = market;
                 if (pickId) durableRecord.pickId = pickId;
+                durableRecord.marketLabel = marketLabelInfo.marketLabel;
+                if (numericClv !== undefined) durableRecord.closingLineValue = numericClv;
                 if (legOutcomes.length > 0) durableRecord.legOutcomes = legOutcomes;
                 if (seatProposals.length > 0) durableRecord.seatProposals = seatProposals;
                 if (ensembleProbSignal !== null) durableRecord.ensembleProb = ensembleProbSignal;
@@ -648,6 +678,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 ok: true,
                 workflowId,
                 outcome: effectiveOutcome,
+                marketLabel: marketLabelInfo.marketLabel,
                 accuracyScore,
                 ...(normalized.rubricScore !== undefined ? { rubricScore: normalized.rubricScore } : {}),
                 ...(normalized.numericErrorRatio !== undefined ? { numericErrorRatio: normalized.numericErrorRatio } : {}),

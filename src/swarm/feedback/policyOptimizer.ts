@@ -11,6 +11,16 @@ import { getDefaultLearningStore } from '../learning-persistence.ts';
 
 let shadowPersistWarned = false;
 
+/** Rows with no market label carry weight 0 and are skipped by calibration. */
+function usableObservations(observations: GradedOutcomeObservation[] | undefined): GradedOutcomeObservation[] {
+    if (!Array.isArray(observations)) return [];
+    return observations.filter((obs) => {
+        if (!obs || typeof obs !== 'object') return false;
+        if (obs.weight === undefined) return true;
+        return Number.isFinite(obs.weight) && obs.weight > 0;
+    });
+}
+
 function warnShadowPersistOnce(err: any): void {
     if (shadowPersistWarned) return;
     shadowPersistWarned = true;
@@ -373,16 +383,17 @@ export class PolicyOptimizer {
         observations: GradedOutcomeObservation[],
         customWeights?: RewardWeights
     ): { correlation: number; mse: number } {
-        if (!observations || observations.length === 0) {
+        const usable = usableObservations(observations);
+        if (usable.length === 0) {
             return { correlation: 0, mse: 0 };
         }
 
         const weights = customWeights || this.weights;
-        const n = observations.length;
+        const n = usable.length;
         const xs: number[] = [];
         const ys: number[] = [];
 
-        for (const obs of observations) {
+        for (const obs of usable) {
             const rawReward = this.calculateCompositeRewardWithWeights(obs.metrics, weights);
             const predNorm = Math.max(0, Math.min(1, (rawReward + 1) / 2));
 
@@ -439,15 +450,16 @@ export class PolicyOptimizer {
         observations: GradedOutcomeObservation[],
         options?: { iterations?: number; autoApply?: boolean }
     ): CalibrationResult {
-        const initial = this.computeCorrelation(observations, this.weights);
-        if (!observations || observations.length < 2) {
+        const usable = usableObservations(observations);
+        const initial = this.computeCorrelation(usable, this.weights);
+        if (usable.length < 2) {
             return {
                 optimalWeights: { ...this.weights },
                 initialCorrelation: initial.correlation,
                 calibratedCorrelation: initial.correlation,
                 initialMse: initial.mse,
                 calibratedMse: initial.mse,
-                sampleSize: observations ? observations.length : 0,
+                sampleSize: usable.length,
                 applied: false
             };
         }
@@ -498,7 +510,7 @@ export class PolicyOptimizer {
                 candidate.tokenSavings = Math.max(MIN_BOUNDS.tokenSavings, Math.round(remainder * 1000) / 1000);
             }
 
-            const evalRes = this.computeCorrelation(observations, candidate);
+            const evalRes = this.computeCorrelation(usable, candidate);
             const score = evalRes.correlation - (evalRes.mse * 0.5);
 
             if (score > bestScore) {
@@ -521,7 +533,7 @@ export class PolicyOptimizer {
             calibratedCorrelation: bestCorr,
             initialMse: initial.mse,
             calibratedMse: bestMse,
-            sampleSize: observations.length,
+            sampleSize: usable.length,
             applied: autoApply && improved
         };
     }

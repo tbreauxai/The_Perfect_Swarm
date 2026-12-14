@@ -228,7 +228,8 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
         });
     }
 
-    if (memoryCortex && finalAnalysis && !finalAnalysis.ui_title?.toLowerCase().includes("error") && !isZeroBetPassAnalysis(finalAnalysis)) {
+    if (memoryCortex && finalAnalysis && !finalAnalysis.ui_title?.toLowerCase().includes("error")) {
+        const isPass = isZeroBetPassAnalysis(finalAnalysis);
         const qualityRating = workflowLifecycleResult?.computedRating;
         const verified = workflowLifecycleResult ? workflowLifecycleResult.success : false;
         const feedback = stripContractBoilerplate(
@@ -251,14 +252,30 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
         );
         const resultSummary = stripContractBoilerplate(rawSummary, MAX_RESULT_SUMMARY_CHARS) || 'Analysis complete';
         const picksCount = Array.isArray(finalAnalysis.picks) ? finalAnalysis.picks.length : undefined;
-        const content = formatLearnedVerdictContent(userPrompt || task, finalAnalysis, feedback, {
-            userPrompt,
-            domain,
-            domains: explicitDomains,
-            mode
-        });
+        const pricing = (params as any).pricing;
+        const priceAtPick = typeof pricing?.book_odds === 'number' ? pricing.book_odds : undefined;
+        const fairProbAtPick = typeof pricing?.fair_prob === 'number' ? pricing.fair_prob : undefined;
         const workflowId = (context as any).id || (params as any).workflowId;
-        const meta = {
+        const passResult = (finalAnalysis as any).passResult;
+        const passReason = typeof passResult?.passReason === 'string' && passResult.passReason.trim()
+            ? passResult.passReason.trim()
+            : (finalAnalysis.wageringPass === true ? 'wagering_pass' : 'unknown');
+        const passReasonText = stripContractBoilerplate(rawSummary, MAX_RESULT_SUMMARY_CHARS) || passReason;
+        const cleanTask = extractCleanUserPrompt(task, rawUserPrompt, MAX_USER_PROMPT_CHARS);
+        const content = isPass
+            ? truncateCleanText([
+                cleanTask ? `Task: ${cleanTask}` : '',
+                `Result: PASS (${passReason})`,
+                `PassReason: ${passReason}`,
+                `Reason: ${passReasonText}`
+            ].filter(Boolean).join('\n'), 480)
+            : formatLearnedVerdictContent(userPrompt || task, finalAnalysis, feedback, {
+                userPrompt,
+                domain,
+                domains: explicitDomains,
+                mode
+            });
+        const meta: Record<string, any> = {
             workflowId,
             originApp: writeOriginApp,
             appId: writeOriginApp,
@@ -273,11 +290,23 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
             qualityRating,
             userPrompt,
             task: userPrompt,
-            resultSummary,
-            lesson: feedback || undefined,
-            feedback: feedback || undefined,
-            ...(picksCount !== undefined ? { picksCount } : {}),
-            isWageringPass: false,
+            resultSummary: isPass ? `PASS (${passReason}): ${passReasonText}`.slice(0, MAX_RESULT_SUMMARY_CHARS) : resultSummary,
+            lesson: isPass ? passReasonText : (feedback || undefined),
+            feedback: isPass ? passReasonText : (feedback || undefined),
+            ...(picksCount !== undefined ? { picksCount: isPass ? 0 : picksCount } : {}),
+            ...(priceAtPick !== undefined ? { priceAtPick } : {}),
+            ...(fairProbAtPick !== undefined ? { fairProbAtPick } : {}),
+            ...(isPass
+                ? {
+                    recordKind: 'pass_lesson' as const,
+                    isWageringPass: true,
+                    wageringPass: true,
+                    pass: true,
+                    outcome: 'pass' as const,
+                    passReason,
+                    passText: passReasonText
+                }
+                : { isWageringPass: false }),
             attempts: workflowLifecycleResult?.attempts || 1,
             fastPath: false
         };

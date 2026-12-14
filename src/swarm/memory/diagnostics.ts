@@ -65,7 +65,8 @@ export async function collectCortexDiagnostics(
         storageByDomain[domain] = (storageByDomain[domain] || 0) + 1;
         storageByRole[role] = (storageByRole[role] || 0) + 1;
 
-        const isGraded = payload.feedbackProcessed === true || payload.outcome !== undefined || payload.gradedAt !== undefined;
+        const isPassRecord = payload.isWageringPass === true || payload.wageringPass === true || payload.pass === true || payload.outcome === 'pass' || payload.recordKind === 'pass_lesson' || payload.memoryType === 'pass_lesson';
+        const isGraded = !isPassRecord && (payload.feedbackProcessed === true || payload.outcome !== undefined || payload.gradedAt !== undefined);
         if (isGraded) {
             gradedCount++;
             if (payload.outcome === 'win' || payload.qualityRating === 1.0) {
@@ -119,30 +120,40 @@ export async function collectCortexDiagnostics(
         try {
             if (typeof (ctx.qdrant as any).count === 'function') {
                 const totalFilter = combineFilter(appIdCondition);
+                const passExclusion = [
+                    { key: 'outcome', match: { value: 'pass' } },
+                    { key: 'isWageringPass', match: { value: true } },
+                    { key: 'wageringPass', match: { value: true } },
+                    { key: 'recordKind', match: { value: 'pass_lesson' } }
+                ];
                 const gradedFilter = combineFilter(appIdCondition, {
                     should: [
                         { must_not: [{ is_empty: { key: 'gradedAt' } }] },
                         { key: 'feedbackProcessed', match: { value: true } },
                         { must_not: [{ is_empty: { key: 'outcome' } }] }
-                    ]
+                    ],
+                    must_not: passExclusion
                 });
                 const winsFilter = combineFilter(appIdCondition, {
                     should: [
                         { key: 'outcome', match: { value: 'win' } },
                         { key: 'qualityRating', range: { gte: 1.0, lte: 1.0 } }
-                    ]
+                    ],
+                    must_not: passExclusion
                 });
                 const lossesFilter = combineFilter(appIdCondition, {
                     should: [
                         { key: 'outcome', match: { value: 'loss' } },
                         { key: 'qualityRating', range: { gte: 0.0, lte: 0.0 } }
-                    ]
+                    ],
+                    must_not: passExclusion
                 });
                 const pushesFilter = combineFilter(appIdCondition, {
                     should: [
                         { key: 'outcome', match: { value: 'push' } },
                         { key: 'qualityRating', range: { gte: 0.5, lte: 0.5 } }
-                    ]
+                    ],
+                    must_not: passExclusion
                 });
 
                 const [totalRes, gradedRes, winsRes, lossesRes, pushesRes]: any[] = await Promise.all([

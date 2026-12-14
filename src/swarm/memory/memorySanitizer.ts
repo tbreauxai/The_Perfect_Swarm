@@ -171,6 +171,22 @@ export function isZeroBetPassAnalysis(finalAnalysis: any): boolean {
     return false;
 }
 
+/** A pass lesson explicitly stored by the engine; kept out of bet counts, but readable as a lesson. */
+export function isStoredPassLesson(record: any): boolean {
+    if (!record || typeof record !== 'object') return false;
+    if (record.recordKind !== 'pass_lesson' && record.memoryType !== 'pass_lesson') return false;
+    const hasPositiveWagers =
+        (typeof record.picksCount === 'number' && record.picksCount > 0) ||
+        (Array.isArray(record.picks) && record.picks.length > 0);
+    if (hasPositiveWagers) return false;
+    return (
+        record.outcome === 'pass' ||
+        record.pass === true ||
+        record.wageringPass === true ||
+        record.isWageringPass === true
+    );
+}
+
 export function isZeroBetPassRecord(record: any): boolean {
     if (!record || typeof record !== 'object') return false;
     if (record.isWageringPass === true || record.wageringPass === true) return true;
@@ -283,7 +299,8 @@ export function isSafeExemplarRecord(record: any): boolean {
 
 export function isSafeRetrievedBaseline(record: any): boolean {
     if (!record || typeof record !== 'object') return false;
-    if (isZeroBetPassRecord(record)) return false;
+    const storedPassLesson = isStoredPassLesson(record);
+    if (!storedPassLesson && isZeroBetPassRecord(record)) return false;
     if (
         containsLegacyContractBoilerplate(record.rule) ||
         containsLegacyContractBoilerplate(record.reason) ||
@@ -293,6 +310,7 @@ export function isSafeRetrievedBaseline(record: any): boolean {
     ) {
         return false;
     }
+    if (storedPassLesson) return true;
 
     const isExplicitLessonOrRule =
         record.memoryType === 'graded_lesson' ||
@@ -374,7 +392,8 @@ export function sanitizeMemoryWrite(
     metadata: Record<string, any>;
     blocked: boolean;
 } {
-    if (isZeroBetPassRecord({ content, ...metadata })) {
+    const passCandidate = { content, ...metadata };
+    if (isZeroBetPassRecord(passCandidate) && !isStoredPassLesson(passCandidate)) {
         return {
             content: '',
             metadata: { ...metadata },

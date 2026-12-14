@@ -17,6 +17,12 @@ import { hashString } from '../cache/payloadCache.ts';
 import { buildMemoryConflictKey } from './conflictKey.ts';
 import { matchesScopedMemoryFilter, type StorageBackend } from './storage/types.ts';
 import { RrfRanker } from './ranking/rrfRanker.ts';
+import {
+    deriveMarketLabel,
+    isMarketLabel,
+    readMarketLabel,
+    type MarketLabel
+} from '../feedback/marketLabel.ts';
 import { CortexPersistenceManager } from './persistence/cortexPersistence.ts';
 import { CortexConsolidator } from './consolidation/cortexConsolidator.ts';
 import {
@@ -92,6 +98,19 @@ export function readLessonTimestamp(payload: Record<string, any>): string | unde
         }
     }
     return undefined;
+}
+
+function resolveMarketLabelFromRecords(primary: Record<string, any>, fallback?: Record<string, any>, outcomeOverride?: string): MarketLabel | null {
+    if (isMarketLabel(primary.marketLabel)) return primary.marketLabel;
+    const result = deriveMarketLabel({
+        outcome: outcomeOverride ?? primary.outcome ?? fallback?.outcome,
+        closingLineValue: primary.closingLineValue ?? primary.clv ?? fallback?.closingLineValue ?? fallback?.clv,
+        priceAtPick: primary.priceAtPick ?? primary.oddsBucket ?? primary.bookOdds ?? primary.book_odds ?? fallback?.priceAtPick ?? fallback?.oddsBucket ?? fallback?.bookOdds ?? fallback?.book_odds,
+        bookOdds: primary.bookOdds ?? primary.book_odds ?? primary.oddsBucket ?? fallback?.bookOdds ?? fallback?.book_odds ?? fallback?.oddsBucket,
+        fairProb: primary.fairProb ?? primary.fairProbAtPick ?? primary.fair_prob ?? fallback?.fairProb ?? fallback?.fairProbAtPick ?? fallback?.fair_prob,
+        predictedProbability: primary.predictedProbability ?? fallback?.predictedProbability
+    });
+    return result.marketLabel;
 }
 
 export class MemoryCortex {
@@ -542,6 +561,7 @@ export class MemoryCortex {
             payload.domain || payload.sportKey || payload.sport_key || payload.sport || 'general',
             content
         );
+        const resolvedMarketLabel = resolveMarketLabelFromRecords(payload);
         // Same id scheme as before for lesson ids, so existing points are updated in place.
         const scopedValidId = lessonPointId(originApp, lessonId, content);
         const existing =
@@ -555,6 +575,8 @@ export class MemoryCortex {
                 ...(prev.gradedAt ? {} : { gradedAt: now }),
                 ...(payload.feedbackProcessed === true ? { feedbackProcessed: true } : {}),
                 ...(payload.outcome ? { outcome: payload.outcome } : {}),
+                ...(resolvedMarketLabel ? { marketLabel: resolvedMarketLabel } : {}),
+                ...(payload.closingLineValue !== undefined ? { closingLineValue: payload.closingLineValue } : {}),
                 ...(typeof payload.qualityRating === 'number' ? { qualityRating: payload.qualityRating } : {})
             };
             if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
@@ -594,6 +616,8 @@ export class MemoryCortex {
             domain: normalizedLessonDomain,
             memoryType,
             closingLineValue: payload.closingLineValue,
+            marketLabel: resolvedMarketLabel,
+            rawOutcome: payload.rawOutcome ?? (typeof payload.outcome === 'string' ? payload.outcome : null),
             content,
             gradedAt: now,
             feedbackProcessed: payload.feedbackProcessed === true,
@@ -668,6 +692,7 @@ export class MemoryCortex {
         appId: string;
         gradedAt: string;
         outcome?: string;
+        marketLabel?: string | null;
         qualityRating?: number;
     }>> {
         await this.initialize(options?.appId);
@@ -679,6 +704,7 @@ export class MemoryCortex {
             appId: string;
             gradedAt: string;
             outcome?: string;
+            marketLabel?: string | null;
             qualityRating?: number;
         }> = [];
         const seen = new Set<string>();
@@ -699,6 +725,7 @@ export class MemoryCortex {
                 appId: itemApp,
                 gradedAt,
                 ...(payload.outcome !== undefined ? { outcome: String(payload.outcome) } : {}),
+                marketLabel: readMarketLabel(payload),
                 ...(typeof payload.qualityRating === 'number' ? { qualityRating: payload.qualityRating } : {})
             });
         };
@@ -1230,7 +1257,12 @@ export class MemoryCortex {
         margin?: number;
         predictedProbability?: number;
         settledSummary?: string;
-    }): Promise<{ found: boolean; alreadyProcessed: boolean; point?: any; updatedScore?: number }> {
+        closingLineValue?: number;
+        priceAtPick?: number | string;
+        bookOdds?: number | string;
+        fairProb?: number;
+        marketLabel?: string;
+    }): Promise<{ found: boolean; alreadyProcessed: boolean; point?: any; updatedScore?: number; marketLabel?: MarketLabel | null }> {
         await this.initialize();
         const targetWorkflowId = options.workflowId.trim();
         const targetOriginApp = options.originApp.trim();
@@ -1241,6 +1273,17 @@ export class MemoryCortex {
 
         let matchedPoint: any = null;
         let isAlreadyProcessed = false;
+        let resolvedMarketLabel: MarketLabel | null | undefined;
+        const resolveFor = (existing: Record<string, any>): MarketLabel | null => resolveMarketLabelFromRecords({
+            ...existing,
+            outcome: options.outcome,
+            ...(isMarketLabel(options.marketLabel) ? { marketLabel: options.marketLabel } : {}),
+            ...(options.closingLineValue !== undefined ? { closingLineValue: options.closingLineValue } : {}),
+            ...(options.priceAtPick !== undefined ? { priceAtPick: options.priceAtPick } : {}),
+            ...(options.bookOdds !== undefined ? { bookOdds: options.bookOdds } : {}),
+            ...(options.fairProb !== undefined ? { fairProb: options.fairProb } : {}),
+            ...(options.predictedProbability !== undefined ? { predictedProbability: options.predictedProbability } : {})
+        }, existing, options.outcome);
 
         for (const pt of this.fallbackStore) {
             const itemWorkflowId = pt.payload.workflowId;
@@ -1249,10 +1292,16 @@ export class MemoryCortex {
                 matchedPoint = pt;
                 if (pt.payload.feedbackProcessed === true) {
                     isAlreadyProcessed = true;
+                    resolvedMarketLabel = readMarketLabel(pt.payload);
                 } else {
+                    const label = resolveFor((pt.payload || {}) as Record<string, any>);
+                    resolvedMarketLabel = label;
                     pt.payload.qualityRating = outcomeScore;
                     pt.payload.memoryType = 'fact';
                     pt.payload.outcome = options.outcome;
+                    pt.payload.rawOutcome = options.outcome;
+                    pt.payload.marketLabel = label;
+                    if (options.closingLineValue !== undefined) pt.payload.closingLineValue = options.closingLineValue;
                     pt.payload.gradedAt = nowIso;
                     pt.payload.feedbackProcessed = true;
                     pt.payload.verified = outcomeScore >= 0.8;
@@ -1295,11 +1344,17 @@ export class MemoryCortex {
                             matchedPoint = matchedPoint || qPoint;
                             if (qPayload.feedbackProcessed === true) {
                                 isAlreadyProcessed = true;
+                                resolvedMarketLabel = resolvedMarketLabel ?? readMarketLabel(qPayload);
                             } else {
+                                const label = resolveFor(qPayload);
+                                resolvedMarketLabel = label;
                                 await this.qdrantStorage.setPayload(qPoint.id, {
                                     qualityRating: outcomeScore,
                                     memoryType: 'fact',
                                     outcome: options.outcome,
+                                    rawOutcome: options.outcome,
+                                    marketLabel: label,
+                                    ...(options.closingLineValue !== undefined ? { closingLineValue: options.closingLineValue } : {}),
                                     gradedAt: nowIso,
                                     feedbackProcessed: true,
                                     verified: outcomeScore >= 0.8,
@@ -1327,7 +1382,8 @@ export class MemoryCortex {
             found: true,
             alreadyProcessed: isAlreadyProcessed,
             point: matchedPoint.payload || matchedPoint,
-            updatedScore: outcomeScore
+            updatedScore: outcomeScore,
+            marketLabel: resolvedMarketLabel ?? readMarketLabel(matchedPoint?.payload || matchedPoint)
         };
     }
 
