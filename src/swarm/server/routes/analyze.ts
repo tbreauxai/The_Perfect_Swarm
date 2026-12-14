@@ -3,6 +3,16 @@ import { executeSwarmWorkflow, SwarmEngine, type SwarmWorkflowParams } from '../
 import { MemoryCortex } from '../../memory/index.ts';
 import { prependCalibrationToData } from '../../feedback/probabilityCalibration.ts';
 import { handleSwarmSse } from '../streaming.ts';
+import {
+    globalRunLimiter,
+    runLimitResponse,
+    createRunAbort,
+    RUN_LIMIT_RETRY_AFTER_SECONDS
+} from '../runLimits.ts';
+import { isAbortError } from '../../utils/abort.ts';
+
+/** A backtest slate is an operator tool, not a batch import. */
+export const MAX_BACKTEST_SLATE = 25;
 import type { ServerRouteContext } from './types.ts';
 import {
     resolveEnvironment,
@@ -547,7 +557,19 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 return c.json({ error: 'Method Not Allowed' }, 405);
             }
 
-            return handleSwarmSse(c, params);
+            const runAppId = params.callerAppId || originApp || defaultSettings.appId || 'perfect-swarm';
+            const runProfile = params.profile || getAppProfile(runAppId);
+            const releaseRun = globalRunLimiter.tryAcquire(runAppId, runProfile.limits.maxConcurrentRuns);
+            if (!releaseRun) {
+                return runLimitResponse(c, runAppId, runProfile.limits.maxConcurrentRuns);
+            }
+            try {
+                // The SSE handler owns the run signal (client disconnect and deadline).
+                return await handleSwarmSse(c, params, releaseRun);
+            } catch (err) {
+                releaseRun();
+                throw err;
+            }
         } catch (err: any) {
             return handleServerError('Stream', err, c);
         }
@@ -856,17 +878,42 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     : {})
             } as SwarmWorkflowParams;
 
+            const releaseRun = globalRunLimiter.tryAcquire(tenant.appId, profile.limits.maxConcurrentRuns);
+            if (!releaseRun) {
+                return runLimitResponse(c, tenant.appId, profile.limits.maxConcurrentRuns);
+            }
+            const runAbort = createRunAbort(env, (c.req as any).raw?.signal);
+            workflowParams.signal = runAbort.signal;
+
             if (asyncMode) {
                 const workflowId = (context as any).id as string;
-                globalAsyncJobs.start(workflowId, originApp, async () => {
-                    const result = await executeSwarmWorkflow(workflowParams);
-                    // Same body the sync path would send (serializeSwarmResult normalizes status/degraded/bigint).
-                    const shim = {
-                        newResponse: (b: string) => new Response(b),
-                        json: (o: unknown) => new Response(JSON.stringify(o))
-                    };
-                    return await serializeSwarmResult(shim, result).json();
+                const started = globalAsyncJobs.start(workflowId, originApp, async () => {
+                    try {
+                        const result = await executeSwarmWorkflow(workflowParams);
+                        // Same body the sync path would send (serializeSwarmResult normalizes status/degraded/bigint).
+                        const shim = {
+                            newResponse: (b: string) => new Response(b),
+                            json: (o: unknown) => new Response(JSON.stringify(o))
+                        };
+                        return await serializeSwarmResult(shim, result).json();
+                    } finally {
+                        runAbort.cleanup();
+                        releaseRun();
+                    }
                 });
+                if (!started) {
+                    runAbort.cleanup();
+                    releaseRun();
+                    c.header('Retry-After', String(RUN_LIMIT_RETRY_AFTER_SECONDS));
+                    return c.json(
+                        {
+                            error: 'Async job queue is full',
+                            reason: 'async_queue_full',
+                            retryAfterSeconds: RUN_LIMIT_RETRY_AFTER_SECONDS
+                        },
+                        429
+                    );
+                }
                 c.header('Preference-Applied', 'respond-async');
                 c.header('Location', `/api/swarm/analyze/status/${workflowId}`);
                 if (isDebugCorrelationEnabled(env)) {
@@ -879,8 +926,20 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             try {
                 result = await executeSwarmWorkflow(workflowParams);
             } catch (workflowErr: any) {
+                if (isAbortError(workflowErr) || runAbort.signal.aborted) {
+                    return c.json(
+                        {
+                            error: 'Run aborted',
+                            reason: String(runAbort.signal.reason || workflowErr?.message || 'run_aborted')
+                        },
+                        408
+                    );
+                }
                 console.error('[SwarmServer Analyze Workflow Error]:', workflowErr);
                 return c.json({ error: workflowErr.message || 'Swarm workflow execution failed' }, 500);
+            } finally {
+                runAbort.cleanup();
+                releaseRun();
             }
 
             const singlePreloadedRow =
@@ -950,6 +1009,17 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
 
             if (!slate || slate.length === 0) {
                 return c.json({ error: 'Missing or empty slate array in request body' }, 400);
+            }
+            if (slate.length > MAX_BACKTEST_SLATE) {
+                return c.json(
+                    {
+                        error: 'Backtest slate too large',
+                        reason: 'backtest_slate_too_large',
+                        max: MAX_BACKTEST_SLATE,
+                        count: slate.length
+                    },
+                    413
+                );
             }
 
             const { callerAppId, originApp } = resolveAppIds(c, defaultSettings);

@@ -1,0 +1,137 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+    AppRunLimiter,
+    globalRunLimiter,
+    RUN_LIMIT_RETRY_AFTER_SECONDS
+} from './runLimits.ts';
+import { AsyncJobStore } from './asyncJobs.ts';
+import { createSwarmServer } from './app.ts';
+import { MemoryCortex } from '../memory.ts';
+import { isAbortError } from '../utils/abort.ts';
+import { executeSwarmWorkflow } from '../engine/index.ts';
+import { GeminiAdapter } from '../providers/gemini.ts';
+
+afterEach(() => {
+    globalRunLimiter.reset();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+});
+
+describe('per-app run limits', () => {
+    it('counts and releases one app at a time', () => {
+        const limiter = new AppRunLimiter();
+        const first = limiter.tryAcquire('app-a', 1);
+        expect(first).not.toBeNull();
+        expect(limiter.activeCount('app-a')).toBe(1);
+        expect(limiter.tryAcquire('app-a', 1)).toBeNull();
+        expect(limiter.tryAcquire('app-b', 1)).not.toBeNull();
+
+        first?.();
+        first?.(); // idempotent
+        expect(limiter.activeCount('app-a')).toBe(0);
+        expect(limiter.tryAcquire('app-a', 1)).not.toBeNull();
+    });
+
+    it('returns 429 with Retry-After at the profile limit', async () => {
+        vi.stubEnv('SWARM_AUTH_DISABLED', 'true');
+        vi.stubEnv('SWARM_DEFAULT_APP_ID', 'duelodds');
+        const app = createSwarmServer({
+            defaultCortex: new MemoryCortex({ defaultAppId: 'duelodds', isolatedStore: true })
+        });
+
+        // duelodds ships with maxConcurrentRuns: 8.
+        const releases = Array.from({ length: 8 }, () => globalRunLimiter.tryAcquire('duelodds', 8));
+        expect(releases.every(Boolean)).toBe(true);
+
+        const res = await app.request('/api/swarm/analyze', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ task: 'limit probe', data: 'x' })
+        });
+        expect(res.status).toBe(429);
+        expect(res.headers.get('retry-after')).toBe(String(RUN_LIMIT_RETRY_AFTER_SECONDS));
+        const body = await res.json();
+        expect(body.reason).toBe('run_limit_exceeded');
+        expect(body.limit).toBe(8);
+
+        for (const release of releases) release?.();
+        expect(globalRunLimiter.activeCount('duelodds')).toBe(0);
+    });
+
+    it('caps the pending async queue', async () => {
+        const jobs = [0, 1].map(() => {
+            let resolve!: () => void;
+            const promise = new Promise<void>((done) => { resolve = done; });
+            return { promise, resolve };
+        });
+        const store = new AsyncJobStore(() => 0, 2);
+
+        expect(store.start('job-1', 'app-a', () => jobs[0]!.promise)).toBe(true);
+        expect(store.start('job-2', 'app-a', () => jobs[1]!.promise)).toBe(true);
+        expect(store.start('job-3', 'app-a', () => new Promise<void>(() => {}))).toBe(false);
+        expect(store.pendingCount()).toBe(2);
+
+        for (const job of jobs) job.resolve();
+        await store.drain();
+        expect(store.pendingCount()).toBe(0);
+    });
+
+    it('caps the backtest slate', async () => {
+        vi.stubEnv('SWARM_AUTH_DISABLED', 'true');
+        vi.stubEnv('SWARM_DEFAULT_APP_ID', 'perfect-swarm');
+        const app = createSwarmServer({
+            defaultCortex: new MemoryCortex({ defaultAppId: 'perfect-swarm', isolatedStore: true })
+        });
+        const slate = Array.from({ length: 26 }, (_, i) => ({ gameId: `g-${i}`, data: 'x' }));
+        const res = await app.request('/api/swarm/backtest', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ slate })
+        });
+        expect(res.status).toBe(413);
+        const body = await res.json();
+        expect(body.reason).toBe('backtest_slate_too_large');
+        expect(body.max).toBe(25);
+    });
+});
+
+describe('run abort', () => {
+    it('stops an already-aborted run before provider calls', async () => {
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}', { status: 200 }));
+        const controller = new AbortController();
+        controller.abort('client_disconnected');
+
+        let caught: any;
+        try {
+            await executeSwarmWorkflow({
+                task: 'abort probe',
+                data: 'x',
+                settings: {},
+                signal: controller.signal
+            } as any);
+        } catch (err) {
+            caught = err;
+        }
+        expect(isAbortError(caught)).toBe(true);
+        expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('skips the Gemini call when its signal is already aborted', async () => {
+        const generateContent = vi.fn();
+        const adapter = new GeminiAdapter();
+        let caught: any;
+        try {
+            await adapter.call({
+                modelName: 'gemini-4-flash',
+                prompt: 'abort probe',
+                apiKey: 'test-key',
+                aiClient: { models: { generateContent } } as any,
+                signal: AbortSignal.abort()
+            });
+        } catch (err) {
+            caught = err;
+        }
+        expect(isAbortError(caught)).toBe(true);
+        expect(generateContent).not.toHaveBeenCalled();
+    });
+});

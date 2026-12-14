@@ -1,4 +1,5 @@
 import { sanitizeApiKey, validateProviderKey, resolveProvider, type ProviderResolution } from "./utils.ts";
+import { throwIfAborted } from "../utils/abort.ts";
 export { sanitizeApiKey, validateProviderKey, resolveProvider, type ProviderResolution };
 import { ANALYST_SYSTEM_INSTRUCTION, MANAGER_SYSTEM_INSTRUCTION } from "./constants.ts";
 export { ANALYST_SYSTEM_INSTRUCTION, MANAGER_SYSTEM_INSTRUCTION };
@@ -188,6 +189,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
     const scorecardMode = isScorecardMode(params, settings);
 
     try {
+        // A client disconnect or run deadline stops the run before any provider call.
+        const runSignal = params.signal;
+        throwIfAborted(runSignal);
+        (context as any).abortSignal = runSignal;
         const optSettings = settings?.optimizationSettings;
         const optimizationEnabled = optSettings?.enabled !== false;
 
