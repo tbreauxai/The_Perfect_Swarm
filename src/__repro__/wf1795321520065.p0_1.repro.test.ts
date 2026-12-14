@@ -167,7 +167,7 @@ describe('wf-1795321520065 P0-1: HybridCortex Sanitization, Pass Blocking & v3 M
         });
 
         expect(storeSpy).toHaveBeenCalledTimes(1);
-        expect(cortex.fallbackCount).toBe(1);
+        await vi.waitFor(() => expect(cortex.fallbackCount).toBe(1));
         const storedPass = cortex.fallbackStore[0]?.payload as Record<string, any>;
         expect(storedPass.recordKind).toBe('pass_lesson');
         expect(storedPass.passReason).toBe('wagering_pass');
