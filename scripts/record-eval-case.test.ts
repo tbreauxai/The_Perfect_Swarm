@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildRecordedOutcomeCase, buildRunQuery, readStoredRow } from './record-eval-case.ts';
+import { buildEvalCase, buildRecordedOutcomeCase, buildRunQuery, readStoredRow } from './record-eval-case.ts';
 
 function storedRow(): { workflow_id: string; created_at: string; payload: unknown } {
     const path = join(process.cwd(), 'scripts/__fixtures__/run-debug-wf-1797223398547.json');
@@ -45,6 +45,55 @@ describe('record-eval-case stored run', () => {
             criticApproved: true,
             agreementLevel: 'strong'
         });
+    });
+
+    it('builds a full replay case from a row with a manifest and tool results', () => {
+        const manifest = {
+            manifest_version: 'v2-seed',
+            candidate_id: 'eval-do-buf-gb',
+            game_id: 'eval-game-buf-gb',
+            sport: 'americanfootball_nfl',
+            market_type: 'moneyline',
+            pricing: { selection: 'Buffalo Bills', book_odds: 106, fair_prob: 0.5 },
+            flags: { is_dome: false, hours_to_kickoff: 4, has_active_injury_tags: false },
+            available_tools: ['get_injury_and_roster_delta', 'get_market_movement']
+        };
+        const row = {
+            workflow_id: 'wf-full-1',
+            created_at: '2026-12-14T05:00:00.000Z',
+            payload: {
+                schemaVersion: 2,
+                ownerAppId: 'duelodds',
+                workflowId: 'wf-full-1',
+                createdAt: '2026-12-14T05:00:00.000Z',
+                agreementLevel: 'strong',
+                manifest,
+                toolResults: [
+                    { tool: 'get_injury_and_roster_delta', success: true, summary: '[INJURIES] away LT out' },
+                    { tool: 'get_market_movement', success: false, summary: 'TOOL_TIMEOUT' }
+                ],
+                seats: {
+                    manager: { outputDigest: '{"picks":[]}' },
+                    distiller: {
+                        toolResults: [{ tool: 'get_market_movement', success: true, summary: 'seat copy loses' }]
+                    }
+                }
+            }
+        };
+
+        const run = readStoredRow(row);
+        expect(run.manifest).toEqual(manifest);
+        expect(run.toolResults).toEqual({
+            get_injury_and_roster_delta: { success: true, summary: '[INJURIES] away LT out' },
+            get_market_movement: { success: false, summary: 'TOOL_TIMEOUT' }
+        });
+
+        const testCase = buildEvalCase(run, run.manifest);
+        expect(testCase.manifest).toEqual(manifest);
+        expect(testCase.toolResults).toEqual(run.toolResults);
+        expect(testCase.expect.requiredToolCalls).toEqual(['get_injury_and_roster_delta', 'get_market_movement']);
+        expect(testCase.expect.minSections).toBe(2);
+        expect(testCase.recordedFrom).toContain('with 2 stored tool result(s)');
     });
 
     it('rejects a row that has no payload', () => {

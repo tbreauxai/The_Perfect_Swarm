@@ -19,6 +19,37 @@ export interface ParsedRecordedOutcome {
     criticApproved: boolean;
 }
 
+export interface StoredToolResult {
+    tool: string;
+    success: boolean;
+    summary: string;
+}
+
+/**
+ * Read the structured tool results a v2 run stored: the run-level list first,
+ * then each seat's list. One entry per tool; the first entry wins.
+ */
+export function readStoredToolResults(payload: any): StoredToolResult[] {
+    const out: StoredToolResult[] = [];
+    const seen = new Set<string>();
+    const push = (entry: any): void => {
+        if (!entry || typeof entry !== 'object') return;
+        const tool = typeof entry.tool === 'string' ? entry.tool.trim() : '';
+        if (!tool || seen.has(tool)) return;
+        seen.add(tool);
+        out.push({
+            tool,
+            success: entry.success === true,
+            summary: String(entry.summary || '').slice(0, 600)
+        });
+    };
+    if (Array.isArray(payload?.toolResults)) payload.toolResults.forEach(push);
+    for (const seat of Object.values<any>(payload?.seats || {})) {
+        if (Array.isArray(seat?.toolResults)) seat.toolResults.forEach(push);
+    }
+    return out;
+}
+
 function readBooleanField(text: string, key: string, from: number): boolean | undefined {
     const match = new RegExp(`"${key}"\\s*:\\s*(true|false)`).exec(text.slice(from));
     if (!match) return undefined;

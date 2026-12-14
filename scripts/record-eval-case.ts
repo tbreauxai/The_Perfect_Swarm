@@ -25,7 +25,7 @@
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import type { EvalCase } from '../src/swarm/eval/accuracyEval.ts';
-import { parseRecordedOutcome } from '../src/swarm/eval/recordedOutcome.ts';
+import { parseRecordedOutcome, readStoredToolResults } from '../src/swarm/eval/recordedOutcome.ts';
 import { DUELODDS_TOOL_NAMES, GENERIC_TOOL_NAMES, getAppProfile } from '../src/swarm/appProfiles.ts';
 
 export const RUN_DEBUG_TABLE = 'swarm_run_debug';
@@ -45,6 +45,8 @@ export interface StoredRun {
     appId: string;
     toolResults: Record<string, { success: boolean; summary: string }>;
     unmappedHeaders: string[];
+    /** Seed manifest the run stored (v2 payloads only). */
+    manifest?: any;
     /** Manager output digest: the only outcome record in the row. */
     managerDigest: string;
     agreementLevel: string;
@@ -115,10 +117,16 @@ export function readStoredRun(payload: any, fallbackWorkflowId: string, fallback
     const appId = String(payload.ownerAppId || '').trim();
     if (!appId) throw new Error(`stored run has no payload.ownerAppId, so its app is unknown`);
     const toolResults: StoredRun['toolResults'] = {};
+    // Structured results from a v2 payload win over parsing the text blobs.
+    for (const result of readStoredToolResults(payload)) {
+        toolResults[result.tool] = { success: result.success, summary: result.summary };
+    }
     const unmappedHeaders: string[] = [];
     for (const seat of Object.values<any>(payload.seats || {})) {
         const found = extractToolResults(String(seat?.toolResultsSent || ''));
-        Object.assign(toolResults, found.toolResults);
+        for (const [tool, result] of Object.entries(found.toolResults)) {
+            if (!toolResults[tool]) toolResults[tool] = result;
+        }
         unmappedHeaders.push(...found.unmappedHeaders);
     }
     return {
@@ -127,6 +135,7 @@ export function readStoredRun(payload: any, fallbackWorkflowId: string, fallback
         appId,
         toolResults,
         unmappedHeaders,
+        ...(payload.manifest && typeof payload.manifest === 'object' ? { manifest: payload.manifest } : {}),
         managerDigest: String(payload.seats?.manager?.outputDigest || ''),
         agreementLevel: String(payload.agreementLevel || '')
     };
@@ -154,7 +163,9 @@ export function buildEvalCase(run: StoredRun, manifest: any): EvalCase {
     return {
         id: `${run.appId}-${run.workflowId}`,
         appId: run.appId,
-        recordedFrom: `Supabase ${RUN_DEBUG_TABLE} ${run.workflowId} recorded ${run.createdAt} (app ${run.appId}).`,
+        recordedFrom:
+            `Supabase ${RUN_DEBUG_TABLE} ${run.workflowId} recorded ${run.createdAt} (app ${run.appId}) ` +
+            `with ${tools.length} stored tool result(s).`,
         manifest,
         ...(tools.length > 0 ? { toolResults: run.toolResults } : {}),
         expect: {
@@ -275,21 +286,29 @@ async function main(): Promise<void> {
     const run = await fetchStoredRun(workflowId, args.app ? String(args.app).trim() : undefined);
     if (!getAppProfile(run.appId)) throw new Error(`no app profile for ${run.appId}`);
 
+    const toolCount = Object.keys(run.toolResults).length;
+    const manifest = manifestPath ? readManifest(manifestPath) : run.manifest;
     let testCase: EvalCase;
-    if (manifestPath) {
-        testCase = buildEvalCase(run, readManifest(manifestPath));
+    if (manifest && toolCount > 0) {
+        testCase = buildEvalCase(run, manifest);
+        console.error(
+            `[record-eval-case] built a full replay case with ${toolCount} stored tool result(s) and ` +
+                (manifestPath ? 'the --manifest file.' : 'the manifest stored in the payload.')
+        );
     } else {
         const outcomeCase = buildRecordedOutcomeCase(run);
         if (!outcomeCase) {
             throw new Error(
-                `stored run ${workflowId} has no parsable manager outcome and no --manifest, ` +
-                    'so it cannot become an eval case. Pass the seed manifest or use a run that stored an outcome.'
+                `stored run ${workflowId} has no parsable manager outcome, ` +
+                    `${toolCount} tool result(s) and ${manifest ? 'a' : 'no'} manifest, ` +
+                    'so it cannot become an eval case. Nothing is written.'
             );
         }
         testCase = outcomeCase;
         console.error(
-            '[record-eval-case] no --manifest, so the case cannot replay the run; it asserts the recorded outcome only. ' +
-                'Pass the seed manifest to build a full replay case with the stored tool results.'
+            '[record-eval-case] the run has ' +
+                (manifest ? 'a manifest but no tool results' : 'no manifest and no tool results') +
+                '; the case asserts the recorded outcome only.'
         );
     }
 
@@ -299,10 +318,10 @@ async function main(): Promise<void> {
                 Array.from(new Set(run.unmappedHeaders)).join(', ')
         );
     }
-    if (Object.keys(run.toolResults).length === 0) {
+    if (toolCount === 0) {
         console.error('[record-eval-case] the stored run holds no tool evidence; the case has no tool results.');
     }
-    if (!manifestPath) {
+    if (!manifestPath && !run.manifest) {
         console.error(
             '[record-eval-case] lessons are not stored in ' + RUN_DEBUG_TABLE + '; the case carries none.'
         );

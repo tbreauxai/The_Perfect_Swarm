@@ -172,7 +172,7 @@ import { getHypothesisLayer, globalLearningRateManager } from '../coordination.t
 import { globalTieredCache } from '../tieredCache.ts';
 import { beginLearningRun, applyTunableParameters } from '../feedback/learningLoop.ts';
 import { isRunDebugPersistEnabled, persistRunDebugRecord } from './runDebugPersist.ts';
-import { recordRunDebugAgreement } from './runDebugRecord.ts';
+import { recordRunDebugAgreement, recordRunDebugManifest, recordRunDebugRunToolResults } from './runDebugRecord.ts';
 import { buildCompactRunDiagnostics, type CompactRunDiagnostics } from './runDiagnostics.ts';
 export { buildCompactRunDiagnostics, type CompactRunDiagnostics };
 
@@ -230,6 +230,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         const runContextId = (context as any)?.id;
         if (typeof runContextId === 'string' && runContextId) {
             recordRunDebugOwner(runContextId, targetAppId);
+            // v2: keep the seed manifest so a stored run can become a replay case.
+            if (params.seedManifest) recordRunDebugManifest(runContextId, params.seedManifest);
         }
 
         const isTwoHopSlateRun =
@@ -634,6 +636,11 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         dossier: curatedDossier
                     });
                 }
+            }
+
+            // v2: keep the real tool calls of the run (name, success, summary).
+            if (runContextId && curatedDossier && Array.isArray(curatedDossier.sections) && curatedDossier.sections.length > 0) {
+                recordRunDebugRunToolResults(runContextId, curatedDossier.sections);
             }
 
             // Hop 2 Specialist Debate Start Event

@@ -1,4 +1,23 @@
+import type { SeedManifest } from '../server/slimPayload.ts';
+
 const MAX_RUN_DEBUG_RECORDS = 10;
+const MAX_TOOL_RESULTS = 32;
+
+/** v2 adds the seed manifest and structured per-seat/run tool results. */
+export const RUN_DEBUG_SCHEMA_VERSION = 2;
+
+export interface RunDebugToolResult {
+  tool: string;
+  success: boolean;
+  /** Trimmed the same way `toolResultsSent` blocks are trimmed. */
+  summary: string;
+}
+
+export interface RunDebugToolResultInput {
+  tool: string;
+  success?: boolean;
+  summary: string;
+}
 
 export interface RunDebugEdit {
   check: string;
@@ -25,6 +44,8 @@ export interface RunDebugSeatRecord {
   postFailoverProvider?: string;
   postFailoverLimitChars?: number;
   toolResultsSent?: string;
+  /** Real tool results this seat used: name, success flag and summary. */
+  toolResults?: RunDebugToolResult[];
   outputDigest?: string;
   verdict?: RunDebugVerdict;
   droppedBlocks: string[];
@@ -32,10 +53,16 @@ export interface RunDebugSeatRecord {
 }
 
 export interface RunDebugRecord {
+  /** Absent in older payloads; those read as version 1. */
+  schemaVersion: number;
   workflowId: string;
   createdAt: string;
   /** Trusted owner. A record without it is admin-only. */
   ownerAppId?: string;
+  /** Seed manifest the run started from, stored as sent. */
+  manifest?: SeedManifest;
+  /** Real tool calls of the run: name, success flag and trimmed summary. */
+  toolResults?: RunDebugToolResult[];
   agreementLevel?: string;
   seats: Record<string, RunDebugSeatRecord>;
 }
@@ -64,12 +91,31 @@ function ensureRecord(workflowId: string): RunDebugRecord {
     }
   }
   rec = {
+    schemaVersion: RUN_DEBUG_SCHEMA_VERSION,
     workflowId,
     createdAt: new Date().toISOString(),
     seats: {}
   };
   runDebugRing.set(workflowId, rec);
   return rec;
+}
+
+function cleanToolResults(input: RunDebugToolResultInput[]): RunDebugToolResult[] {
+  const out: RunDebugToolResult[] = [];
+  for (const item of input) {
+    if (!item || typeof item !== 'object') continue;
+    const tool = scrubKeyLikeStrings(String(item.tool || '')).trim();
+    if (!tool || out.length >= MAX_TOOL_RESULTS) continue;
+    // One entry per tool keeps the payload small; findings for other games are
+    // already in the run's seats and text evidence.
+    if (out.some((entry) => entry.tool === tool)) continue;
+    out.push({
+      tool,
+      success: item.success === true,
+      summary: scrubKeyLikeStrings(String(item.summary || '')).slice(0, 600)
+    });
+  }
+  return out;
 }
 
 function ensureSeat(rec: RunDebugRecord, seatKey: string, defaults?: Partial<RunDebugSeatRecord>): RunDebugSeatRecord {
@@ -109,6 +155,11 @@ export function recordRunDebugSeat(
   if (typeof data.postFailoverLimitChars === 'number') seat.postFailoverLimitChars = data.postFailoverLimitChars;
   if (typeof data.toolResultsSent === 'string') {
     seat.toolResultsSent = scrubKeyLikeStrings(data.toolResultsSent);
+  }
+  if (Array.isArray(data.toolResults)) {
+    // A seat can report once per chunk; merge so earlier tools are kept.
+    const clean = cleanToolResults([...(seat.toolResults ?? []), ...data.toolResults]);
+    if (clean.length > 0) seat.toolResults = clean;
   }
   if (typeof data.outputDigest === 'string') {
     seat.outputDigest = scrubKeyLikeStrings(data.outputDigest).slice(0, 600);
@@ -202,6 +253,37 @@ export function recordRunDebugAgreement(
   if (!isRunDebugEnabled() || !workflowId || !agreementLevel) return;
   const rec = ensureRecord(workflowId);
   rec.agreementLevel = scrubKeyLikeStrings(agreementLevel);
+}
+
+/** Record the seed manifest the run started from, before any await. */
+export function recordRunDebugManifest(
+  workflowId: string | undefined,
+  manifest: SeedManifest | undefined
+): void {
+  if (!isRunDebugEnabled() || !workflowId || !manifest || typeof manifest !== 'object') return;
+  ensureRecord(workflowId).manifest = manifest;
+}
+
+/** Record the real tool calls of the run, not one seat's text blob. */
+export function recordRunDebugRunToolResults(
+  workflowId: string | undefined,
+  results: RunDebugToolResultInput[]
+): void {
+  if (!isRunDebugEnabled() || !workflowId || !Array.isArray(results)) return;
+  const clean = cleanToolResults(results);
+  if (clean.length > 0) ensureRecord(workflowId).toolResults = clean;
+}
+
+/** Record the real tool results one seat used. */
+export function recordRunDebugToolResults(
+  workflowId: string | undefined,
+  seatKey: string,
+  results: RunDebugToolResultInput[]
+): void {
+  if (!isRunDebugEnabled() || !workflowId || !seatKey || !Array.isArray(results)) return;
+  const seat = ensureSeat(ensureRecord(workflowId), seatKey);
+  const clean = cleanToolResults([...(seat.toolResults ?? []), ...results]);
+  if (clean.length > 0) seat.toolResults = clean;
 }
 
 /** Record the owner as early as possible, before any await. */

@@ -6,6 +6,8 @@ import {
   recordRunDebugDrop,
   recordRunDebugEdit,
   recordRunDebugFailover,
+  recordRunDebugManifest,
+  recordRunDebugRunToolResults,
   recordRunDebugSeat
 } from './runDebugRecord.ts';
 import { isRunDebugPersistEnabled, persistRunDebugRecord } from './runDebugPersist.ts';
@@ -75,6 +77,19 @@ describe('runDebugPersist (S0 / S2)', () => {
       reason: 'stripped'
     });
     recordRunDebugFailover('wf-persist-1', 'manager', 'gemini', 24000);
+    recordRunDebugManifest('wf-persist-1', {
+      manifest_version: 'v2-seed',
+      candidate_id: 'c1',
+      game_id: 'g1',
+      sport: 'americanfootball_nfl',
+      market_type: 'moneyline',
+      pricing: { selection: 'Buffalo Bills', book_odds: 106, fair_prob: 0.5 },
+      flags: { is_dome: false, hours_to_kickoff: 4, has_active_injury_tags: false },
+      available_tools: ['get_market_movement']
+    } as any);
+    recordRunDebugRunToolResults('wf-persist-1', [
+      { tool: 'get_market_movement', success: true, summary: '[MARKET MOVEMENT] opened -3, now -3.5' }
+    ]);
 
     const calls: Array<{ url: string; init: RequestInit }> = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -107,6 +122,11 @@ describe('runDebugPersist (S0 / S2)', () => {
     expect(parsed.payload.seats.manager.droppedBlocks).toContain('Cluster Digests');
     expect(parsed.payload.seats.manager.edits).toHaveLength(1);
     expect(parsed.payload.seats.manager.toolResultsSent).toContain('[trimmed]');
+    expect(parsed.payload.schemaVersion).toBe(2);
+    expect(parsed.payload.manifest.candidate_id).toBe('c1');
+    expect(parsed.payload.toolResults).toEqual([
+      { tool: 'get_market_movement', success: true, summary: '[MARKET MOVEMENT] opened -3, now -3.5' }
+    ]);
 
     expect(deleteCall.init.method).toBe('DELETE');
     expect(deleteCall.url).toMatch(/^https:\/\/example\.supabase\.co\/rest\/v1\/swarm_run_debug\?created_at=lt\./);
