@@ -101,12 +101,47 @@ describe('graded lesson learning pass', () => {
         expect(globalFeedbackEngine.getPolicyOptimizer('duelodds').getShadowProposals()).toHaveLength(1);
     });
 
+    it('marks old lessons by their point id even when lessonId is a legacy string', async () => {
+        const cortex = makeCortex();
+        for (const n of [1, 2, 3]) {
+            await cortex.store(`Legacy lesson ${n}: fade NHL totals without goalie news.`, {
+                appId: 'duelodds',
+                memoryType: 'graded_lesson',
+                lessonId: `lesson:failure_reflection:wf-1:abc${n}`,
+                domain: 'nhl',
+                outcome: 'loss',
+                qualityRating: 0
+            });
+        }
+        for (const point of cortex.fallbackStore) {
+            const payload = point.payload as Record<string, any>;
+            delete payload.gradedAt;
+            delete payload.feedbackProcessed;
+            payload.date = '2026-11-02T00:00:00.000Z';
+        }
+
+        const summary = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-learn-legacy'
+        });
+
+        expect(summary).toEqual({
+            lessonsSeen: 3,
+            proposalsMade: 3,
+            lessonsProcessed: 3,
+            lessonsFailed: 0
+        });
+        expect(cortex.fallbackStore.every((point) => point.payload.feedbackProcessed === true)).toBe(true);
+    });
+
     it('leaves a lesson that throws unprocessed and still processes the other', async () => {
         const cortex = makeCortex();
         await seedTwo(cortex);
+        const pointB = cortex.fallbackStore.find((pt) => pt.payload.lessonId === 'lesson-b')!;
         const original = cortex.markGradedLessonFeedbackProcessed.bind(cortex);
         vi.spyOn(cortex, 'markGradedLessonFeedbackProcessed').mockImplementation(async (id: string, appId?: string) => {
-            if (String(id).includes('lesson-b')) throw new Error('mark failed');
+            if (String(id) === String(pointB.id)) throw new Error('mark failed');
             return original(id, appId);
         });
 
