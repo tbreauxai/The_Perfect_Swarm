@@ -11,7 +11,7 @@ import { globalAsyncJobs, wantsAsync, newJobId } from '../asyncJobs.ts';
 import { requireTenant, tenantErrorResponse } from '../tenant.ts';
 import { DUELODDS_APP_ID, getAppProfile } from '../../appProfiles.ts';
 import { resolveEnvironment as readEnv } from './helpers.ts';
-import { RUN_LIMIT_RETRY_AFTER_SECONDS } from '../runLimits.ts';
+import { globalRunLimiter, runLimitResponse, RUN_LIMIT_RETRY_AFTER_SECONDS } from '../runLimits.ts';
 
 export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void {
     app.post('/api/swarm/morning', async (c) => {
@@ -25,8 +25,15 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
         if (tenant.appId !== dueloddsAppId || !profile.capabilities.morning) {
             return tenantErrorResponse(c, { status: 403, reason: 'forbidden_app' }, tenant.appId);
         }
+        // One per-app run quota for every entry point: sync and async morning runs
+        // count against limits.maxConcurrentRuns exactly like the swarm routes.
+        const releaseRun = globalRunLimiter.tryAcquire(tenant.appId, profile.limits.maxConcurrentRuns);
+        if (!releaseRun) {
+            return runLimitResponse(c, tenant.appId, profile.limits.maxConcurrentRuns);
+        }
         // R3-S1: single-flight. A second call while a run is in flight returns 202 and does no work.
         if (!tryAcquireMorningLock()) {
+            releaseRun();
             return c.json({ status: 'already_running' }, 202);
         }
         if (wantsAsync(c)) {
@@ -42,10 +49,12 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                         return await runMorningSlate({ dateInput: body?.date, env, claims: morningClaims });
                     } finally {
                         releaseMorningLock();
+                        releaseRun();
                     }
                 });
                 if (!started) {
                     releaseMorningLock();
+                    releaseRun();
                     c.header('Retry-After', String(RUN_LIMIT_RETRY_AFTER_SECONDS));
                     return c.json(
                         { error: 'Async job queue is full', reason: 'async_queue_full' },
@@ -54,6 +63,7 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                 }
             } catch (err: any) {
                 releaseMorningLock();
+                releaseRun();
                 return handleServerError('Morning Slate', err, c);
             }
             c.header('Preference-Applied', 'respond-async');
@@ -80,6 +90,7 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
             return handleServerError('Morning Slate', err, c);
         } finally {
             releaseMorningLock();
+            releaseRun();
         }
     });
 }

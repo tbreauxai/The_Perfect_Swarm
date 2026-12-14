@@ -58,6 +58,35 @@ describe('per-app run limits', () => {
         expect(globalRunLimiter.activeCount('duelodds')).toBe(0);
     });
 
+    it('returns 429 from the morning async entry when the app is at its limit', async () => {
+        vi.stubEnv('SWARM_AUTH_DISABLED', 'true');
+        vi.stubEnv('SWARM_DEFAULT_APP_ID', 'duelodds');
+        const app = createSwarmServer({
+            defaultCortex: new MemoryCortex({ defaultAppId: 'duelodds', isolatedStore: true })
+        });
+
+        const releases = Array.from({ length: 8 }, () => globalRunLimiter.tryAcquire('duelodds', 8));
+        expect(releases.every(Boolean)).toBe(true);
+
+        const res = await app.request('/api/swarm/morning', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Prefer: 'respond-async' },
+            body: JSON.stringify({ date: '2026-12-14' })
+        });
+        expect(res.status).toBe(429);
+        expect(res.headers.get('retry-after')).toBe(String(RUN_LIMIT_RETRY_AFTER_SECONDS));
+        expect(await res.json()).toEqual({
+            error: 'Too many concurrent runs',
+            reason: 'run_limit_exceeded',
+            appId: 'duelodds',
+            limit: 8,
+            retryAfterSeconds: RUN_LIMIT_RETRY_AFTER_SECONDS
+        });
+
+        for (const release of releases) release?.();
+        expect(globalRunLimiter.activeCount('duelodds')).toBe(0);
+    });
+
     it('caps the pending async queue', async () => {
         const jobs = [0, 1].map(() => {
             let resolve!: () => void;
