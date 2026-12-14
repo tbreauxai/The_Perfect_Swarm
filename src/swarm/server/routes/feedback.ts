@@ -383,6 +383,14 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 (role, index, all) =>
                     typeof role === 'string' && role.trim().length > 0 && all.indexOf(role) === index,
             );
+            const normalizeLedgerMarket = (value: unknown): string | null => {
+                const raw = String(value ?? '').trim().toLowerCase();
+                if (!raw) return null;
+                if (raw === 'h2h' || raw === 'moneyline' || raw === 'ml') return 'moneyline';
+                if (raw === 'spreads' || raw === 'spread') return 'spread';
+                if (raw === 'totals' || raw === 'total') return 'total';
+                return raw;
+            };
             const legOutcomeValue = (value: unknown): 'win' | 'loss' | 'push' | null => {
                 const raw = String(value ?? '').trim().toLowerCase();
                 if (raw === 'won' || raw === 'win') return 'win';
@@ -417,14 +425,19 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 perLegCredits += 1;
                 for (const role of seats) {
                     if (isPipelineAccuracyRole(role)) continue;
-                    analystLedger.recordOutcome(originApp, role, legOutcome, {
+                    // Per-leg credit lands on the stratified row only; the seat's base accuracy
+                    // row gets one result per workflow below, not one per leg.
+                    analystLedger.recordScopedOutcome(originApp, role, legOutcome, {
                         sport: typeof leg?.sportKey === 'string' ? leg.sportKey : (typeof sportKey === 'string' ? sportKey : null),
-                        market: typeof leg?.market === 'string' ? leg.market : (typeof market === 'string' ? market : null),
+                        market: normalizeLedgerMarket(typeof leg?.market === 'string' ? leg.market : market),
                         at: gradedMs,
                     });
-                    globalSpecialistProfiler.recordAccuracy(role, legOutcome, originApp);
                     creditedSeats.add(role);
                 }
+            }
+            for (const role of creditedSeats) {
+                analystLedger.recordOutcome(originApp, role, effectiveOutcome);
+                globalSpecialistProfiler.recordAccuracy(role, effectiveOutcome, originApp);
             }
 
             if (perLegCredits > 0) {

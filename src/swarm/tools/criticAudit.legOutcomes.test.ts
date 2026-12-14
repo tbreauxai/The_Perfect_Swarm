@@ -36,6 +36,28 @@ describe('reconcileFinalVerdictAndPicks per-leg outcomes', () => {
     expect(out.picks[0].legOutcome).toBeUndefined();
   });
 
+  it('never stamps a near-miss side like Over 221 onto Over 221.5', () => {
+    const out: any = reconcileFinalVerdictAndPicks(
+      { ...analysis(), picks: [{ row: 'R1', eventId: 'evt-1', side: 'Over 221.5' }] },
+      { legOutcomes: [{ eventId: 'evt-1', pickName: 'Over 221', outcome: 'loss' }] },
+    );
+    expect(out.picks[0].legOutcome).toBeUndefined();
+  });
+
+  it('strips wager prose when the loss-twin gate passes the ticket', () => {
+    const out: any = reconcileFinalVerdictAndPicks(
+      {
+        ...analysis(),
+        summary: 'Place the Lakers parlay now.',
+        picks: [{ row: 'R1', side: 'Lakers', alignedPillars: 1 }],
+      },
+      { lossTwins: 3, winTwins: 0 },
+    );
+    expect(out.picks).toHaveLength(0);
+    expect(out.wageringPass).toBe(true);
+    expect(String(out.summary ?? '')).not.toMatch(/place the lakers parlay/i);
+  });
+
   it('passes a sub-3-pillar ticket when loss twins dominate', () => {
     const out: any = reconcileFinalVerdictAndPicks(
       { ...analysis(), picks: [{ row: 'R1', side: 'Lakers', alignedPillars: 2 }] },

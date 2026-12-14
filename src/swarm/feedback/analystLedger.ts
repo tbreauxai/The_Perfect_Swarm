@@ -9,7 +9,7 @@ const PIPELINE_ACCURACY_ROLES = new Set([
   'godview compiler',
 ]);
 
-const LEDGER_DECAY_DAYS = 21;
+const LEDGER_HALF_LIFE_DAYS = 21;
 
 export function isPipelineAccuracyRole(role: string | undefined | null): boolean {
   const key = (role || '').trim().toLowerCase();
@@ -77,12 +77,31 @@ export class AnalystLedger {
     if (isPipelineAccuracyRole(agentRole)) return;
     const now = Number.isFinite(Number(scope?.at)) ? Number(scope?.at) : Date.now();
     this.recordAt(`${appId}:${agentRole}`, outcome, undefined, now);
+    this.recordScopedOutcome(appId, agentRole, outcome, scope);
+  }
 
+  /**
+   * Writes only the `${appId}:${role}:${sport}:${market}` row. The feedback route uses this
+   * per leg, so a 3-leg parlay does not count three times on the seat's base accuracy row.
+   */
+  public recordScopedOutcome(
+    appId: string,
+    agentRole: string,
+    outcome: 'win' | 'loss' | 'push',
+    scope?: { sport?: string | null; market?: string | null; at?: number },
+  ): void {
+    if (isPipelineAccuracyRole(agentRole)) return;
     const sport = String(scope?.sport ?? '').trim().toLowerCase();
     const market = String(scope?.market ?? '').trim().toLowerCase();
-    if (sport && market) {
-      this.recordAt(`${appId}:${agentRole}:${sport}:${market}`, outcome, LEDGER_DECAY_DAYS, now);
-    }
+    if (!sport || !market) return;
+    const now = Number.isFinite(Number(scope?.at)) ? Number(scope?.at) : Date.now();
+    this.recordAt(`${appId}:${agentRole}:${sport}:${market}`, outcome, LEDGER_HALF_LIFE_DAYS, now);
+  }
+
+  /** Stratified rows for one seat, keyed `${appId}:${role}:${sport}:${market}`. */
+  public getScopedMetrics(appId: string, agentRole: string): Record<string, AnalystLedgerRecord> {
+    const prefix = `${appId}:${agentRole}:`;
+    return Object.fromEntries([...this.records].filter(([key]) => key.startsWith(prefix)));
   }
 
   private recordAt(
@@ -100,7 +119,8 @@ export class AnalystLedger {
     else if (outcome === 'loss') record.losses += 1;
     else if (outcome === 'push') record.pushes += 1;
 
-    record.lastUpdated = now;
+    // A late grade for an old workflow must not rewind the row and double the next decay.
+    record.lastUpdated = Math.max(record.lastUpdated, now);
     if (decayDays && decayDays > 0) record.decayDays = decayDays;
     this.records.set(key, record);
 
@@ -114,11 +134,11 @@ export class AnalystLedger {
     }
   }
 
-  /** Exponential decay: each day since the last update multiplies the counters by exp(-1/days). */
+  /** Exponential decay with `decayDays` as a half-life: 21 days halves the counters. */
   private applyDecay(record: AnalystLedgerRecord, decayDays: number, now: number): void {
     const ageDays = Math.max(0, (now - record.lastUpdated) / 86_400_000);
     if (ageDays <= 0) return;
-    const factor = Math.exp(-ageDays / decayDays);
+    const factor = Math.exp((-Math.LN2 * ageDays) / decayDays);
     const round = (v: number) => Math.round(v * factor * 10_000) / 10_000;
     record.wins = round(record.wins);
     record.losses = round(record.losses);
@@ -131,7 +151,11 @@ export class AnalystLedger {
     const prefix = appId && String(appId).trim() ? `${String(appId).trim()}:` : undefined;
     return Object.fromEntries(
       [...this.records].filter(
-        ([key]) => !isPipelineAccuracyRole(key) && (!prefix || key.startsWith(prefix))
+        ([key]) =>
+          !isPipelineAccuracyRole(key) &&
+          // Base rows only: a 4-part key is a sport/market stratum, not a seat.
+          key.split(':').length === 2 &&
+          (!prefix || key.startsWith(prefix))
       )
     );
   }

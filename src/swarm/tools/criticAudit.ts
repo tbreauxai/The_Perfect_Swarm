@@ -880,6 +880,8 @@ function enforceLossTwinGate<T extends Record<string, any>>(
   rep.lossTwinBlock = { lossTwins: losses, winTwins: wins, blockedPicks };
   const prefix = typeof rep.reason === 'string' && rep.reason.trim() ? `${rep.reason.trim()} ` : '';
   rep.reason = `${prefix}Pass: this setup matches ${losses} graded losses against ${wins} wins on a sub-3-pillar spot.`.trim();
+  // Keep the file's own invariant: a pass never keeps wager prose.
+  stripContradictoryWagerProseOnPass(analysis);
 }
 
 /**
@@ -907,7 +909,8 @@ function applyLegOutcomeStamps<T extends Record<string, any>>(
       const legEvent = norm(leg.eventId);
       if (legEvent && pickEvent && legEvent !== pickEvent) return false;
       const legSide = norm(leg.pickName ?? leg.side);
-      return Boolean(legSide && pickSide && (legSide === pickSide || pickSide.includes(legSide) || legSide.includes(pickSide)));
+      // Exact side only: `Over 221` must not stamp `Over 221.5`.
+      return Boolean(legSide && pickSide && legSide === pickSide);
     });
     const outcome = norm(match?.outcome);
     if (outcome === 'win' || outcome === 'loss' || outcome === 'push') {
