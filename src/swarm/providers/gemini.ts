@@ -4,6 +4,7 @@ import { globalTelemetryCollector, estimateTokens } from '../telemetry.ts';
 import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
+import { createAbortError, throwIfAborted } from '../utils/abort.ts';
 
 export function isGemini3Or4Model(modelName: string): boolean {
     const norm = String(modelName || '').replace(/^models\//i, '').trim().toLowerCase();
@@ -144,6 +145,7 @@ export class GeminiAdapter implements ProviderAdapter {
     readonly providerName = 'gemini';
 
     async call(options: ProviderCallOptions): Promise<string> {
+        throwIfAborted(options.signal);
         let client = options.aiClient;
         const key = cleanToken(options.apiKey);
 
@@ -165,11 +167,24 @@ export class GeminiAdapter implements ProviderAdapter {
         const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000; // 30s default: fail fast on free-tier stalls instead of hanging for 2 minutes
 
         const executeGeneration = async (cfg: any): Promise<any> => {
+            throwIfAborted(options.signal);
             let timeoutId: any;
+            let removeAbortListener: (() => void) | undefined;
             const timeoutPromise = new Promise<never>((_, reject) => {
                 timeoutId = setTimeout(() => {
                     reject(new Error(`[TIMEOUT] Gemini request timed out after ${timeoutMs}ms.`));
                 }, timeoutMs);
+            });
+            const abortPromise = new Promise<never>((_, reject) => {
+                const signal = options.signal;
+                if (!signal) return;
+                const onAbort = () => reject(createAbortError('Run aborted'));
+                if (signal.aborted) {
+                    onAbort();
+                    return;
+                }
+                signal.addEventListener('abort', onAbort, { once: true });
+                removeAbortListener = () => signal.removeEventListener('abort', onAbort);
             });
             try {
                 return await Promise.race([
@@ -178,10 +193,12 @@ export class GeminiAdapter implements ProviderAdapter {
                         contents: options.prompt,
                         config: cfg
                     }),
-                    timeoutPromise
+                    timeoutPromise,
+                    abortPromise
                 ]);
             } finally {
                 clearTimeout(timeoutId);
+                removeAbortListener?.();
             }
         };
 

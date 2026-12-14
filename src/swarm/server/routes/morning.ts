@@ -11,6 +11,7 @@ import { globalAsyncJobs, wantsAsync, newJobId } from '../asyncJobs.ts';
 import { requireTenant, tenantErrorResponse } from '../tenant.ts';
 import { DUELODDS_APP_ID, getAppProfile } from '../../appProfiles.ts';
 import { resolveEnvironment as readEnv } from './helpers.ts';
+import { RUN_LIMIT_RETRY_AFTER_SECONDS } from '../runLimits.ts';
 
 export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void {
     app.post('/api/swarm/morning', async (c) => {
@@ -36,13 +37,21 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                 const env = resolveEnvironment(c);
                 const { originApp } = resolveAppIds(c, ctx.defaultSettings);
                 workflowId = newJobId('morning', Date.now());
-                globalAsyncJobs.start(workflowId, originApp, async () => {
+                const started = globalAsyncJobs.start(workflowId, originApp, async () => {
                     try {
                         return await runMorningSlate({ dateInput: body?.date, env, claims: morningClaims });
                     } finally {
                         releaseMorningLock();
                     }
                 });
+                if (!started) {
+                    releaseMorningLock();
+                    c.header('Retry-After', String(RUN_LIMIT_RETRY_AFTER_SECONDS));
+                    return c.json(
+                        { error: 'Async job queue is full', reason: 'async_queue_full' },
+                        429
+                    );
+                }
             } catch (err: any) {
                 releaseMorningLock();
                 return handleServerError('Morning Slate', err, c);

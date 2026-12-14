@@ -17,6 +17,16 @@ export interface AsyncJobRecord {
 
 export const ASYNC_JOB_TTL_MS = 60 * 60 * 1000;
 export const ASYNC_JOB_MAX_ENTRIES = 500;
+/** A full queue rejects new jobs; it never grows without bound. */
+export const ASYNC_JOB_MAX_PENDING = 100;
+
+export class AsyncQueueFullError extends Error {
+    readonly code = 'async_queue_full';
+    constructor(message = 'The async job queue is full.') {
+        super(message);
+        this.name = 'AsyncQueueFullError';
+    }
+}
 
 /** True when the request opts in with `Prefer: respond-async`. */
 export function wantsAsync(c: any): boolean {
@@ -32,14 +42,29 @@ export class AsyncJobStore {
     private readonly jobs = new Map<string, AsyncJobRecord>();
     private readonly inflight = new Set<Promise<void>>();
     private readonly now: () => number;
+    private readonly maxPending: number;
 
-    constructor(now: () => number = Date.now) {
+    constructor(now: () => number = Date.now, maxPending: number = ASYNC_JOB_MAX_PENDING) {
         this.now = now;
+        this.maxPending = Math.max(1, Math.floor(Number(maxPending) || ASYNC_JOB_MAX_PENDING));
     }
 
-    /** Registers a pending job and runs it in the background. Never throws; failures land as status 'error'. */
-    start(id: string, ownerAppId: string, run: () => Promise<unknown>): void {
+    /** Pending jobs, newest last. */
+    pendingCount(): number {
+        let count = 0;
+        for (const job of this.jobs.values()) {
+            if (job.status === 'pending') count++;
+        }
+        return count;
+    }
+
+    /**
+     * Registers a pending job and runs it in the background. Returns false when
+     * the queue is full. Never throws; run failures land as status 'error'.
+     */
+    start(id: string, ownerAppId: string, run: () => Promise<unknown>): boolean {
         this.prune();
+        if (this.pendingCount() >= this.maxPending) return false;
         this.jobs.set(id, { status: 'pending', ownerAppId, createdAt: this.now() });
         const p: Promise<void> = Promise.resolve()
             .then(run)
@@ -59,6 +84,7 @@ export class AsyncJobStore {
                 this.inflight.delete(p);
             });
         this.inflight.add(p);
+        return true;
     }
 
     /** The job as seen by its owner; undefined if unknown, expired, or owned by another app. */

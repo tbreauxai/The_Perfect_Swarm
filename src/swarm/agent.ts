@@ -32,6 +32,7 @@ import { globalPayloadCache, PayloadCache } from './cache.ts';
 import { parseJsonSafe, parseJsonSafeWithStatus, guardManagerResponse, guardAnalystResponse } from './parser.ts';
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
+import { throwIfAborted, isAbortError } from './utils/abort.ts';
 
 export { DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 
@@ -270,6 +271,8 @@ export class Agent {
 
     async run(prompt: string, context: SwarmContext, config?: AgentRunConfig): Promise<any> {
         const startTime = Date.now();
+        const runSignal = config?.signal || ((context as any)?.abortSignal as AbortSignal | undefined);
+        throwIfAborted(runSignal);
         const eventRole = config?.agentRoleOverride || this.role;
         const roleNorm = this.role.toLowerCase();
         const isCriticRole = roleNorm.includes('critic') || roleNorm.includes('risk');
@@ -313,6 +316,7 @@ export class Agent {
         let lastFailedModel = this.modelName;
 
         for (let targetIdx = 0; targetIdx < targetChain.length; targetIdx++) {
+            throwIfAborted(runSignal);
             const currentTarget = targetChain[targetIdx];
             if (currentTarget === undefined) continue;
             const isFallback = targetIdx > 0;
@@ -546,6 +550,7 @@ export class Agent {
             const maxRetries = (config?.noRetry || (isQuantRole && currentTarget.provider === 'nvidia') || (isQuantRole && currentTarget.provider === 'gemini')) ? 1 : 2;
 
             for (let attempt = 1; attempt <= maxRetries; attempt++) {
+                throwIfAborted(runSignal);
                 const attemptStartTime = Date.now();
                 try {
                     const adapter = ProviderRegistry.get(currentTarget.provider);
@@ -720,6 +725,7 @@ export class Agent {
                                         timeoutMs: targetTimeoutMs,
                                         role: this.role,
                                         agentId: this.id,
+                                        signal: runSignal,
                                         onHeaders: (headers) => {
                                             capturedHeaders = headers;
                                             globalTokenBudgetManager.applyProviderHeaders(currentTarget.provider, headers, targetModel);
@@ -858,6 +864,9 @@ export class Agent {
 
                     return parsedOutput;
                 } catch (err: any) {
+                    // An aborted run never retries or fails over.
+                    throwIfAborted(runSignal);
+                    if (isAbortError(err)) throw err;
                     lastError = err;
                     lastFailedProvider = currentTarget.provider;
                     lastFailedModel = currentTarget.modelName || this.modelName;

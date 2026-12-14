@@ -2,6 +2,7 @@ import { parseStandardResponse, type ProviderAdapter, type ProviderCallOptions }
 import { parseRetryAfterHeader, parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { isBlockedBuiltinTool } from '../tools/blockedBuiltin.ts';
 import { isBillingOrAuthError } from './limiter.ts';
+import { combineAbortSignals, createAbortError, throwIfAborted } from '../utils/abort.ts';
 
 function makeHttpError(message: string, status: number): Error & { status: number } {
     const err = new Error(message) as Error & { status: number };
@@ -96,6 +97,7 @@ export async function executeOpenAiCompatibleChat(
         : undefined;
 
     const makeRequest = async (useJson: boolean): Promise<Response> => {
+        throwIfAborted(options.signal);
         const sanitizedExtraBody = config.extraBody ? { ...config.extraBody } : undefined;
         if (sanitizedExtraBody && 'tool_choice' in sanitizedExtraBody) {
             const extraTc = String(sanitizedExtraBody.tool_choice ?? '').toLowerCase().trim();
@@ -124,7 +126,7 @@ export async function executeOpenAiCompatibleChat(
             method: 'POST',
             headers,
             body: JSON.stringify(bodyPayload),
-            signal: AbortSignal.timeout(config.timeoutMs)
+            signal: combineAbortSignals(config.timeoutMs, options.signal)
         });
     };
 
@@ -132,6 +134,7 @@ export async function executeOpenAiCompatibleChat(
         try {
             return await makeRequest(useJson);
         } catch (err: any) {
+            if (options.signal?.aborted) throw createAbortError('Run aborted');
             if (config.retryOnTimeout && (err?.name === 'TimeoutError' || err?.name === 'AbortError')) {
                 console.warn(`[${providerLabel}] Request timed out after ${config.timeoutMs}ms for '${options.modelName}'; retrying once.`);
                 try {
@@ -178,6 +181,7 @@ export async function executeOpenAiCompatibleChat(
             }
         }
     } catch (err: any) {
+        if (options.signal?.aborted) throw createAbortError('Run aborted');
         if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
             const msg = config.formatTimeoutError
                 ? config.formatTimeoutError(config.timeoutMs, providerLabel)
