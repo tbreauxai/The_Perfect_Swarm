@@ -6,6 +6,7 @@ import { globalFeedbackEngine, analystLedger, isPipelineAccuracyRole } from '../
 import { globalSpecialistProfiler } from '../loadBalancer.ts';
 import type { MemoryCortex } from '../memory.ts';
 import { querySupabase, type SupabaseConfig } from './supabase.ts';
+import { espnBareEventId } from './espnSlate.ts';
 import type { SlateGame } from './types.ts';
 
 export interface FinalGameOutcome {
@@ -48,18 +49,25 @@ export async function gradeAndRecordFinalGames(
     v2?: boolean;
     /** Rows already graded by an earlier backfill call. Absent = grade every non-final row, as before. */
     skipEventIds?: Set<string>;
+    /**
+     * Backfill only: label prefix for a judgment with no workflow_id (a DuelOdds baseline judgment with no
+     * swarm run). The row is graded and the learning records use `prefix + event_id`, so the loop can tell
+     * these apart from real runs. Absent = such a row is not graded, as before.
+     */
+    baselineWorkflowPrefix?: string;
   }
 ): Promise<FinalGameOutcome[]> {
   const settledOutcomes: FinalGameOutcome[] = [];
 
-  // Match completed games from the current slate
+  // Match completed games from the current slate. A stored event id keeps its league prefix
+  // ('nhl-401892922') while the ESPN payload also carries the bare id ('401892922'); index both.
   const completedGamesMap = new Map<string, { homeScore: number; awayScore: number }>();
   for (const g of games) {
     if (g.rawEvent?.completed && g.rawEvent?.homeScore != null && g.rawEvent?.awayScore != null) {
-      completedGamesMap.set(g.eventId, {
-        homeScore: g.rawEvent.homeScore,
-        awayScore: g.rawEvent.awayScore
-      });
+      const score = { homeScore: g.rawEvent.homeScore, awayScore: g.rawEvent.awayScore };
+      completedGamesMap.set(g.eventId, score);
+      const bare = espnBareEventId(g.rawEvent?.id ?? g.eventId);
+      if (bare && !completedGamesMap.has(bare)) completedGamesMap.set(bare, score);
     }
   }
 
@@ -85,7 +93,10 @@ export async function gradeAndRecordFinalGames(
 
   for (const judgment of unfinalizedJudgments) {
     if (options?.skipEventIds?.has(String(judgment.event_id))) continue;
-    const scoreData = completedGamesMap.get(judgment.event_id);
+    const storedEventId = String(judgment.event_id ?? '').trim();
+    const scoreData =
+      completedGamesMap.get(storedEventId) ??
+      (storedEventId ? completedGamesMap.get(espnBareEventId(storedEventId)) : undefined);
     if (!scoreData) continue;
     if (options?.v2 && (judgment.math_version == null || judgment.win_prob_home_code == null)) continue;
 
@@ -93,7 +104,10 @@ export async function gradeAndRecordFinalGames(
     const outcome: 'win' | 'loss' | 'push' = homeScore > awayScore ? 'win' : homeScore < awayScore ? 'loss' : 'push';
     const score = outcomeToScore(outcome);
     const winProbHome = Number((options?.v2 ? judgment.win_prob_home_code : judgment.win_prob_home) ?? 0.5);
-    const workflowId = judgment.workflow_id;
+    // A baseline judgment has no swarm run. It is graded only when the caller supplies a label prefix.
+    const workflowId =
+      (judgment.workflow_id == null ? '' : String(judgment.workflow_id).trim()) ||
+      (options?.baselineWorkflowPrefix ? `${options.baselineWorkflowPrefix}${storedEventId}` : '');
     const sportKey = judgment.sport || 'unknown';
 
     // Determine participating seats from model_snapshot if present, plus default 4-seat Morning topology
