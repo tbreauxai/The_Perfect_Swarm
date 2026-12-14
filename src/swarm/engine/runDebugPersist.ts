@@ -52,6 +52,21 @@ function cloneAndCapPayload(rec: RunDebugRecord): RunDebugRecord {
         seat.toolResultsSent = '[trimmed]';
       }
     }
+    serialized = JSON.stringify(copy);
+  }
+
+  // Structured tool results and the manifest come last: drop them only when
+  // the payload is still over the cap, so a normal run keeps a replayable case.
+  if (serialized.length > MAX_PAYLOAD_BYTES) {
+    for (const key of seatKeys) {
+      const seat = copy.seats[key];
+      if (seat) delete seat.toolResults;
+    }
+    delete copy.toolResults;
+    serialized = JSON.stringify(copy);
+  }
+  if (serialized.length > MAX_PAYLOAD_BYTES) {
+    delete copy.manifest;
   }
 
   return copy;

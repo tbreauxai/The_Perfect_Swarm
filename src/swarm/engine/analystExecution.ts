@@ -1469,6 +1469,16 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 }
             }
             (resData as any).toolEvidenceItems = baseEvidenceItems;
+            if (baseEvidenceItems.length > 0) {
+                // v2: structured results, not only the prompt text blob.
+                recordRunDebugSeat((context as any)?.id, seat, {
+                    toolResults: baseEvidenceItems.map(item => ({
+                        tool: item.tool,
+                        success: true,
+                        summary: item.summary
+                    }))
+                });
+            }
             const seatToolTrace: ToolCallTraceEntry[] = mergeToolCallTraceEntries([
                 ...(dossier ? dossier.rawToolCallTrace : []),
                 ...(Array.isArray((scorecardReport as any)?.toolCallTrace) ? (scorecardReport as any).toolCallTrace : []),
