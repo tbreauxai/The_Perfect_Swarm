@@ -9,6 +9,7 @@
  */
 import { globalFeedbackEngine } from '../feedback.ts';
 import type { GradedOutcomeObservation } from './types.ts';
+import { isMarketLabel, marketTargetFromLabel, normalizeRawOutcome } from './marketLabel.ts';
 
 export const MAX_GRADED_LESSONS_PER_RUN = 50;
 
@@ -17,7 +18,9 @@ export interface GradedLessonEntry {
     lessonId?: string;
     appId: string;
     gradedAt?: string;
+    /** Raw graded outcome, kept alongside the market label. */
     outcome?: string;
+    marketLabel?: string | null;
     qualityRating?: number;
 }
 
@@ -35,6 +38,10 @@ export interface GradedLessonLearningSummary {
     proposalCount: number;
     /** Parameters of the newest shadow proposal. */
     latestProposal?: Record<string, number>;
+    /** Lessons that carried a valid market label. */
+    marketLabeledSeen: number;
+    /** Old outcome-only lessons; stored as-is, skipped by market-weighted calibration. */
+    unlabeledSkipped: number;
 }
 
 const EMPTY_SUMMARY: GradedLessonLearningSummary = {
@@ -42,7 +49,9 @@ const EMPTY_SUMMARY: GradedLessonLearningSummary = {
     proposalsMade: 0,
     lessonsProcessed: 0,
     lessonsFailed: 0,
-    proposalCount: 0
+    proposalCount: 0,
+    marketLabeledSeen: 0,
+    unlabeledSkipped: 0
 };
 
 function outcomeTarget(outcome: string | undefined, qualityRating: number | undefined): GradedOutcomeObservation['outcome'] {
@@ -57,6 +66,9 @@ function toObservation(lesson: GradedLessonEntry): GradedOutcomeObservation {
     const accuracyScore = typeof lesson.qualityRating === 'number'
         ? Math.max(0, Math.min(1, lesson.qualityRating))
         : undefined;
+    const rawOutcome = normalizeRawOutcome(lesson.outcome);
+    const marketLabel = isMarketLabel(lesson.marketLabel) ? lesson.marketLabel : null;
+    const marketTarget = marketLabel ? marketTargetFromLabel(marketLabel) : null;
     return {
         metrics: {
             workflowId: lesson.lessonId || lesson.id,
@@ -72,7 +84,11 @@ function toObservation(lesson: GradedLessonEntry): GradedOutcomeObservation {
             anomalyCount: 0,
             timestamp: lesson.gradedAt ? (Date.parse(lesson.gradedAt) || Date.now()) : Date.now()
         },
-        outcome: outcomeTarget(lesson.outcome, lesson.qualityRating)
+        ...(rawOutcome ? { rawOutcome } : {}),
+        marketLabel,
+        outcome: marketTarget !== null ? marketTarget : outcomeTarget(lesson.outcome, lesson.qualityRating),
+        // Legacy rows with no market label stay stored untouched and are skipped by weighting.
+        weight: marketLabel ? 1 : 0
     };
 }
 
@@ -100,13 +116,19 @@ export async function runGradedLessonLearning(input: {
         return { ...EMPTY_SUMMARY };
     }
 
-    const summary: GradedLessonLearningSummary = { ...EMPTY_SUMMARY, lessonsSeen: lessons.length };
+    const marketLabeledSeen = lessons.filter((lesson) => isMarketLabel(lesson.marketLabel)).length;
+    const summary: GradedLessonLearningSummary = {
+        ...EMPTY_SUMMARY,
+        lessonsSeen: lessons.length,
+        marketLabeledSeen,
+        unlabeledSkipped: lessons.length - marketLabeledSeen
+    };
     const optimizer = globalFeedbackEngine.getPolicyOptimizer(appId);
 
     // Shadow-only: measure the weights the lessons imply, never apply them here.
     try {
         const observations = lessons.map(toObservation);
-        if (observations.length >= 2) {
+        if (summary.marketLabeledSeen >= 2) {
             optimizer.calibrateRewardWeights(observations, { autoApply: false, iterations: 200 });
         }
     } catch (err: any) {

@@ -118,7 +118,7 @@ describe('wf-1795321520065 P0-1: HybridCortex Sanitization, Pass Blocking & v3 M
         expect(directContent).not.toContain('=== COMPACT SLATE ===');
     });
 
-    it('never writes or promotes a 0-bet wageringPass run (even with 0.98 rating) into VALIDATED WINNING PATTERNS or Learning Exemplars', async () => {
+    it('stores a 0-bet wageringPass run as a pass lesson without promoting it into VALIDATED WINNING PATTERNS or Learning Exemplars', async () => {
         const cortex = new MemoryCortex({
             defaultAppId: 'duelodds',
             isolatedStore: true,
@@ -128,7 +128,7 @@ describe('wf-1795321520065 P0-1: HybridCortex Sanitization, Pass Blocking & v3 M
         const ctx = new SwarmContext();
         (ctx as any).id = 'wf-1795298894431';
 
-        // 1. RunLearningPipeline blocks 0-bet pass completely
+        // 1. RunLearningPipeline stores the pass decision with its pass reason
         await runLearningPipeline({
             task: "what's the best parlay to place today?",
             data: '',
@@ -166,8 +166,13 @@ describe('wf-1795321520065 P0-1: HybridCortex Sanitization, Pass Blocking & v3 M
             workflowDeduplicatedCount: 0
         });
 
-        expect(storeSpy).not.toHaveBeenCalled();
-        expect(cortex.fallbackCount).toBe(0);
+        expect(storeSpy).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(cortex.fallbackCount).toBe(1));
+        const storedPass = cortex.fallbackStore[0]?.payload as Record<string, any>;
+        expect(storedPass.recordKind).toBe('pass_lesson');
+        expect(storedPass.passReason).toBe('wagering_pass');
+        expect(storedPass.outcome).toBe('pass');
+        expect(storedPass.passText).toContain('No bets qualify tonight.');
 
         // 2. Direct MemoryCortex.store also blocks wageringPass / picksCount: 0
         const directPassId = await cortex.store('Result: Pregame Analysis: Strategic Pass', {

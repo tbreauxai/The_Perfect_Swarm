@@ -12,7 +12,16 @@ export interface MemoryMetadata {
     domain?: SwarmDomain | string;
     memoryType?: MemoryType;
     entityIds?: string[];
-    outcome?: 'win' | 'loss' | 'push';
+    outcome?: 'win' | 'loss' | 'push' | 'pass';
+    /** Market-aware label kept alongside the raw win/loss outcome. */
+    marketLabel?: string | null;
+    recordKind?: 'pass_lesson' | string;
+    isWageringPass?: boolean;
+    passReason?: string;
+    passText?: string;
+    priceAtPick?: number;
+    fairProbAtPick?: number;
+    closingLineValue?: number;
     gradedAt?: string;
     feedbackProcessed?: boolean;
     agentRole?: string;
