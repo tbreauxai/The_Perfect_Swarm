@@ -69,6 +69,38 @@ describe('graded lesson learning pass', () => {
         expect(globalFeedbackEngine.getPolicyOptimizer('duelodds').getShadowProposals()).toHaveLength(2);
     });
 
+    it('processes an old-shaped lesson that has only a date', async () => {
+        const cortex = makeCortex();
+        await cortex.store('Old lesson: fade NHL totals after a late goalie change.', {
+            appId: 'duelodds',
+            memoryType: 'graded_lesson',
+            lessonId: 'old-lesson',
+            domain: 'nhl',
+            outcome: 'win',
+            verified: true
+        });
+        const point = cortex.fallbackStore.find((pt) => pt.payload.lessonId === 'old-lesson');
+        const payload = point!.payload as Record<string, any>;
+        delete payload.gradedAt;
+        delete payload.feedbackProcessed;
+        payload.date = '2026-11-01T00:00:00.000Z';
+
+        const summary = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-learn-old'
+        });
+
+        expect(summary).toEqual({
+            lessonsSeen: 1,
+            proposalsMade: 1,
+            lessonsProcessed: 1,
+            lessonsFailed: 0
+        });
+        expect(point!.payload.feedbackProcessed).toBe(true);
+        expect(globalFeedbackEngine.getPolicyOptimizer('duelodds').getShadowProposals()).toHaveLength(1);
+    });
+
     it('leaves a lesson that throws unprocessed and still processes the other', async () => {
         const cortex = makeCortex();
         await seedTwo(cortex);

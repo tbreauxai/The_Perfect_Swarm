@@ -57,6 +57,33 @@ export function lessonPointId(appId: string, lessonId: string | null | undefined
     return toValidQdrantId(hashString(key));
 }
 
+/**
+ * Lesson timestamp: gradedAt when present, else the older date, timestamp or
+ * createdAt field. Returns undefined when the point has none of them.
+ */
+export function readLessonTimestamp(payload: Record<string, any>): string | undefined {
+    for (const key of ['gradedAt', 'date', 'timestamp', 'createdAt']) {
+        const raw = payload?.[key];
+        if (raw === undefined || raw === null || raw === '') continue;
+        if (typeof raw === 'number') {
+            const date = new Date(raw < 1e12 ? raw * 1000 : raw);
+            if (!Number.isNaN(date.getTime())) return date.toISOString();
+            continue;
+        }
+        if (typeof raw === 'string') {
+            const text = raw.trim();
+            if (/^\d+$/.test(text)) {
+                const date = new Date(Number(text) < 1e12 ? Number(text) * 1000 : Number(text));
+                if (!Number.isNaN(date.getTime())) return date.toISOString();
+                continue;
+            }
+            const date = new Date(text);
+            return Number.isNaN(date.getTime()) ? text : date.toISOString();
+        }
+    }
+    return undefined;
+}
+
 export class MemoryCortex {
     private inMemoryStorage: InMemoryStorageAdapter;
     private qdrantStorage: QdrantStorageAdapter | null = null;
@@ -617,6 +644,10 @@ export class MemoryCortex {
     /**
      * Graded lessons the learning loop has not processed yet. Qdrant is read
      * first; the in-memory store covers local and test runs.
+     *
+     * Older lessons have no gradedAt and no feedbackProcessed. Their date,
+     * timestamp or createdAt is the lesson timestamp; a lesson with none of
+     * them is skipped.
      */
     async listUnprocessedGradedLessons(options?: {
         appId?: string;
@@ -625,7 +656,7 @@ export class MemoryCortex {
         id: string;
         lessonId?: string;
         appId: string;
-        gradedAt?: string;
+        gradedAt: string;
         outcome?: string;
         qualityRating?: number;
     }>> {
@@ -636,7 +667,7 @@ export class MemoryCortex {
             id: string;
             lessonId?: string;
             appId: string;
-            gradedAt?: string;
+            gradedAt: string;
             outcome?: string;
             qualityRating?: number;
         }> = [];
@@ -649,12 +680,14 @@ export class MemoryCortex {
             if (payload.feedbackProcessed === true) return;
             const itemApp = String(payload.appId || payload.app_id || payload.originApp || '').trim();
             if (targetApp && itemApp !== targetApp) return;
+            const gradedAt = readLessonTimestamp(payload);
+            if (!gradedAt) return;
             seen.add(id);
             out.push({
                 id,
                 ...(payload.lessonId ? { lessonId: String(payload.lessonId) } : {}),
                 appId: itemApp,
-                ...(payload.gradedAt ? { gradedAt: String(payload.gradedAt) } : {}),
+                gradedAt,
                 ...(payload.outcome !== undefined ? { outcome: String(payload.outcome) } : {}),
                 ...(typeof payload.qualityRating === 'number' ? { qualityRating: payload.qualityRating } : {})
             });
