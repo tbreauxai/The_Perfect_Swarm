@@ -7,7 +7,15 @@ import type {
     CalibrationResult
 } from './types.ts';
 import { DEFAULT_TUNABLE_PARAMETERS, PARAMETER_BOUNDS } from './types.ts';
-import { QdrantLearningStore } from '../learning-persistence.ts';
+import { getDefaultLearningStore } from '../learning-persistence.ts';
+
+let shadowPersistWarned = false;
+
+function warnShadowPersistOnce(err: any): void {
+    if (shadowPersistWarned) return;
+    shadowPersistWarned = true;
+    console.warn('[PolicyOptimizer] Shadow proposal persist failed — proposals stay in memory:', err?.message || err);
+}
 export interface ShadowPolicyProposal {
     workflowId: string;
     parameters: TunableParameters;
@@ -42,6 +50,8 @@ export class PolicyOptimizer {
     private successfulMutations: number = 0;
     private totalMutations: number = 0;
     private shadowProposals: ShadowPolicyProposal[] = [];
+    private appId: string = 'perfect-swarm';
+    private learningStore: any = null;
 
     private weights: RewardWeights = {
         quality: 0.35,
@@ -207,14 +217,51 @@ export class PolicyOptimizer {
         this.currentPolicy = { ...params };
     }
 
+    public setAppId(appId: string): void {
+        this.appId = String(appId || 'perfect-swarm').trim() || 'perfect-swarm';
+    }
+
+    public getAppId(): string {
+        return this.appId;
+    }
+
+    /** Inject a store in tests; the default store is used otherwise. */
+    public setLearningStore(store: any): void {
+        this.learningStore = store || null;
+    }
+
     public recordShadowProposal(workflowId: string, parameters: TunableParameters, reward?: number): void {
-        this.shadowProposals.push({
+        const proposal: ShadowPolicyProposal = {
             workflowId: workflowId || 'unknown',
             parameters: { ...parameters },
             ...(reward !== undefined ? { reward } : {}),
             createdAt: Date.now()
-        });
+        };
+        this.shadowProposals.push(proposal);
         if (this.shadowProposals.length > 200) this.shadowProposals.shift();
+        this.persistShadowProposal(proposal);
+    }
+
+    /** Append-only write; a failure never reaches the run. */
+    private persistShadowProposal(proposal: ShadowPolicyProposal): void {
+        let store: any;
+        try {
+            store = this.learningStore || getDefaultLearningStore();
+        } catch {
+            return;
+        }
+        if (!store || typeof store.saveShadowProposal !== 'function') return;
+        try {
+            Promise.resolve(store.saveShadowProposal({
+                appId: this.appId,
+                workflowId: proposal.workflowId,
+                createdAt: proposal.createdAt,
+                ...(proposal.reward !== undefined ? { reward: proposal.reward } : {}),
+                parameters: { ...proposal.parameters }
+            })).catch(warnShadowPersistOnce);
+        } catch (err) {
+            warnShadowPersistOnce(err);
+        }
     }
 
     public getShadowProposals(): ShadowPolicyProposal[] {

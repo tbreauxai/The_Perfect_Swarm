@@ -28,6 +28,8 @@ const VECTOR_SIZE = 8;
 const QDRANT_TIMEOUT_MS = 8000;
 const BATCH_FLUSH_WINDOW_MS = 35;
 const MAX_BATCH_SIZE = 50;
+const SHADOW_PROPOSAL_KIND = 'shadow_proposal';
+export const SHADOW_PROPOSAL_CAP = 500;
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -93,6 +95,18 @@ export interface LearningStoreConfig {
     client?: any;
     debounceMs?: number;
     maxBatchSize?: number;
+    /** Newest shadow proposals kept per app. */
+    shadowProposalCap?: number;
+    /** Trim every N shadow writes for an app; 0 disables the periodic trim. */
+    shadowTrimEvery?: number;
+}
+
+export interface ShadowProposalRecord {
+    appId: string;
+    workflowId: string;
+    createdAt: number;
+    reward?: number;
+    parameters: Record<string, number>;
 }
 
 export interface RestoredLearningState {
@@ -112,6 +126,9 @@ export class QdrantLearningStore {
     private flushTimer: any = null;
     private debounceMs: number;
     private maxBatchSize: number;
+    private shadowProposalCap: number;
+    private shadowTrimEvery: number;
+    private shadowWriteCounts = new Map<string, number>();
 
     constructor(config: LearningStoreConfig = {}) {
         const safeEnv: Record<string, string | undefined> =
@@ -119,6 +136,8 @@ export class QdrantLearningStore {
         this.collection = config.collection || LEARNING_COLLECTION;
         this.debounceMs = config.debounceMs ?? BATCH_FLUSH_WINDOW_MS;
         this.maxBatchSize = config.maxBatchSize ?? MAX_BATCH_SIZE;
+        this.shadowProposalCap = Math.max(1, config.shadowProposalCap ?? SHADOW_PROPOSAL_CAP);
+        this.shadowTrimEvery = Math.max(0, config.shadowTrimEvery ?? 50);
 
         if (config.client) {
             this.client = config.client;
@@ -505,6 +524,133 @@ export class QdrantLearningStore {
         } catch (err) {
             this.warn('loadOutcomeByWorkflowId', err);
             return null;
+        }
+    }
+
+    /**
+     * Persist one shadow policy proposal. The point id is stable per app and
+     * workflow, so a re-write replaces the record and never duplicates it.
+     */
+    public async saveShadowProposal(proposal: ShadowProposalRecord): Promise<void> {
+        const appId = String(proposal?.appId || 'perfect-swarm').trim() || 'perfect-swarm';
+        const workflowId = String(proposal?.workflowId || '').trim();
+        if (!workflowId) return;
+        const createdAt = Number(proposal.createdAt) || Date.now();
+        const reward = typeof proposal.reward === 'number' ? proposal.reward : undefined;
+        const parameters = proposal.parameters && typeof proposal.parameters === 'object'
+            ? { ...proposal.parameters }
+            : {};
+        const textId = `shadow:${appId}:${workflowId}`;
+        await this.upsert(toUuidV5(textId), {
+            kind: SHADOW_PROPOSAL_KIND,
+            appId,
+            workflowId,
+            key: textId,
+            originalKey: textId,
+            ts: createdAt,
+            ...(reward !== undefined ? { reward } : {}),
+            data: { workflowId, appId, createdAt, ...(reward !== undefined ? { reward } : {}), parameters }
+        });
+
+        const writes = (this.shadowWriteCounts.get(appId) || 0) + 1;
+        this.shadowWriteCounts.set(appId, writes);
+        if (this.shadowTrimEvery > 0 && writes % this.shadowTrimEvery === 0) {
+            this.trimShadowProposals(appId).catch((err) => this.warn('trimShadowProposals', err));
+        }
+    }
+
+    private async scrollShadowProposalPoints(appId: string): Promise<Array<{ id: string; createdAt: number }>> {
+        await this.flush();
+        const ok = await this.readyPromise;
+        if (!ok || !this.client) return [];
+        const out: Array<{ id: string; createdAt: number }> = [];
+        let offset: any = undefined;
+        for (;;) {
+            const res: any = await withTimeout(
+                this.client.scroll(this.collection, {
+                    filter: { must: [
+                        { key: 'kind', match: { value: SHADOW_PROPOSAL_KIND } },
+                        { key: 'appId', match: { value: appId } }
+                    ] },
+                    limit: 500,
+                    offset,
+                    with_payload: true,
+                    with_vector: false
+                }),
+                QDRANT_TIMEOUT_MS,
+                'scrollShadowProposals'
+            );
+            for (const pt of res?.points || []) {
+                const payload = pt?.payload || {};
+                out.push({
+                    id: String(pt.id),
+                    createdAt: Number(payload.createdAt ?? payload.ts ?? payload.data?.createdAt ?? 0)
+                });
+            }
+            offset = res?.next_page_offset;
+            if (offset === undefined || offset === null) break;
+        }
+        return out;
+    }
+
+    /** Keep the newest `keep` shadow proposals for one app; returns how many were deleted. */
+    public async trimShadowProposals(appId: string, keep: number = this.shadowProposalCap): Promise<number> {
+        const id = String(appId || 'perfect-swarm').trim() || 'perfect-swarm';
+        const keepCount = Math.max(1, keep);
+        const points = await this.scrollShadowProposalPoints(id);
+        if (points.length <= keepCount) return 0;
+        const ordered = [...points].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+        const deleteIds = ordered.slice(0, ordered.length - keepCount).map((pt) => pt.id);
+        const ok = await this.readyPromise;
+        if (!ok || !this.client || deleteIds.length === 0) return 0;
+        try {
+            await withTimeout(this.client.delete(this.collection, { points: deleteIds }), QDRANT_TIMEOUT_MS, 'deleteShadowProposals');
+            return deleteIds.length;
+        } catch (err) {
+            this.warn('deleteShadowProposals', err);
+            return 0;
+        }
+    }
+
+    /** Newest-first shadow proposals for one app. Never throws. */
+    public async listShadowProposals(options: { appId?: string; limit?: number } = {}): Promise<ShadowProposalRecord[]> {
+        const appId = String(options.appId || 'perfect-swarm').trim() || 'perfect-swarm';
+        const limit = Math.max(1, Math.min(this.shadowProposalCap, Math.floor(options.limit ?? 50)));
+        const ok = await this.readyPromise;
+        if (!ok || !this.client) return [];
+        try {
+            await this.flush();
+            const points = await this.scrollShadowProposalPoints(appId);
+            if (points.length === 0) return [];
+            const ordered = [...points].sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
+            const picks = ordered.slice(0, limit);
+            const ids = picks.map((pt) => pt.id);
+            const res: any = await withTimeout(
+                this.client.retrieve(this.collection, { ids, with_payload: true, with_vector: false }),
+                QDRANT_TIMEOUT_MS,
+                'retrieveShadowProposals'
+            );
+            const byId = new Map<string, any>();
+            for (const pt of res || []) byId.set(String(pt.id), pt.payload || {});
+            return picks.flatMap((pick) => {
+                const payload = byId.get(pick.id);
+                if (!payload) return [];
+                const data = payload.data || {};
+                const createdAt = Number(data.createdAt ?? payload.createdAt ?? payload.ts) || pick.createdAt;
+                const workflowId = String(data.workflowId ?? payload.workflowId ?? '');
+                const parameters = data.parameters && typeof data.parameters === 'object' ? data.parameters : {};
+                const reward = typeof data.reward === 'number' ? data.reward : (typeof payload.reward === 'number' ? payload.reward : undefined);
+                return [{
+                    appId,
+                    workflowId,
+                    createdAt,
+                    ...(reward !== undefined ? { reward } : {}),
+                    parameters: { ...parameters }
+                }];
+            });
+        } catch (err) {
+            this.warn('listShadowProposals', err);
+            return [];
         }
     }
 

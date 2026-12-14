@@ -57,12 +57,14 @@ describe('graded lesson learning pass', () => {
             workflowId: 'wf-learn-1'
         });
 
-        expect(summary).toEqual({
+        expect(summary).toMatchObject({
             lessonsSeen: 2,
             proposalsMade: 2,
             lessonsProcessed: 2,
-            lessonsFailed: 0
+            lessonsFailed: 0,
+            proposalCount: 2
         });
+        expect(summary.latestProposal).toBeDefined();
         const lessons = cortex.fallbackStore.filter((pt) => pt.payload.memoryType === 'graded_lesson');
         expect(lessons).toHaveLength(2);
         expect(lessons.every((pt) => pt.payload.feedbackProcessed === true)).toBe(true);
@@ -91,11 +93,12 @@ describe('graded lesson learning pass', () => {
             workflowId: 'wf-learn-old'
         });
 
-        expect(summary).toEqual({
+        expect(summary).toMatchObject({
             lessonsSeen: 1,
             proposalsMade: 1,
             lessonsProcessed: 1,
-            lessonsFailed: 0
+            lessonsFailed: 0,
+            proposalCount: 1
         });
         expect(point!.payload.feedbackProcessed).toBe(true);
         expect(globalFeedbackEngine.getPolicyOptimizer('duelodds').getShadowProposals()).toHaveLength(1);
@@ -126,13 +129,39 @@ describe('graded lesson learning pass', () => {
             workflowId: 'wf-learn-legacy'
         });
 
-        expect(summary).toEqual({
+        expect(summary).toMatchObject({
             lessonsSeen: 3,
             proposalsMade: 3,
             lessonsProcessed: 3,
-            lessonsFailed: 0
+            lessonsFailed: 0,
+            proposalCount: 3
         });
         expect(cortex.fallbackStore.every((point) => point.payload.feedbackProcessed === true)).toBe(true);
+    });
+
+    it('keeps the run green when the proposal write fails', async () => {
+        const cortex = makeCortex();
+        await seedTwo(cortex);
+        globalFeedbackEngine.getPolicyOptimizer('duelodds').setLearningStore({
+            saveShadowProposal: async () => {
+                throw new Error('write failed');
+            }
+        });
+
+        const summary = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-learn-write-fails'
+        });
+
+        expect(summary).toMatchObject({
+            lessonsSeen: 2,
+            proposalsMade: 2,
+            lessonsProcessed: 2,
+            lessonsFailed: 0
+        });
+        const lessons = cortex.fallbackStore.filter((pt) => pt.payload.memoryType === 'graded_lesson');
+        expect(lessons.every((pt) => pt.payload.feedbackProcessed === true)).toBe(true);
     });
 
     it('leaves a lesson that throws unprocessed and still processes the other', async () => {

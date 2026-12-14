@@ -185,13 +185,35 @@ export class ContinuousFeedbackEngine {
      */
     public getPolicyOptimizer(appId?: string | null): PolicyOptimizer {
         const id = String(appId || '').trim();
-        if (!id || id === 'perfect-swarm') return this.policyOptimizer;
+        if (!id || id === 'perfect-swarm') {
+            this.policyOptimizer.setAppId('perfect-swarm');
+            return this.policyOptimizer;
+        }
         let optimizer = this.appPolicyOptimizers.get(id);
         if (!optimizer) {
             optimizer = new PolicyOptimizer(this.policyOptimizer.getBestPolicy());
+            optimizer.setAppId(id);
             this.appPolicyOptimizers.set(id, optimizer);
         }
         return optimizer;
+    }
+
+    /** Newest persisted shadow proposals for one app. Never throws. */
+    public async getRecentShadowProposals(options: { appId?: string; limit?: number } = {}): Promise<Array<{
+        appId: string;
+        workflowId: string;
+        createdAt: number;
+        reward?: number;
+        parameters: Record<string, number>;
+    }>> {
+        const appId = String(options.appId || '').trim() || 'perfect-swarm';
+        const store = this.repository.getLearningStore();
+        if (!store || typeof (store as any).listShadowProposals !== 'function') return [];
+        try {
+            return await (store as any).listShadowProposals({ appId, limit: options.limit });
+        } catch {
+            return [];
+        }
     }
 
     /** One drift detector per app; the default app keeps the process-wide one. */
