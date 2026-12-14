@@ -46,6 +46,53 @@ describe('cortex write hygiene', () => {
         await expect(cortex.listUnprocessedGradedLessons({ appId: 'duelodds' })).resolves.toEqual([]);
     });
 
+    it('lists an old-shaped lesson that has date but no gradedAt or feedbackProcessed', async () => {
+        await cortex.store('Old lesson: fade NHL totals after a late goalie change.', {
+            appId: 'duelodds',
+            memoryType: 'graded_lesson',
+            lessonId: 'old-lesson',
+            domain: 'nhl',
+            outcome: 'win',
+            verified: true
+        });
+        const point = cortex.fallbackStore.find((pt) => pt.payload.lessonId === 'old-lesson');
+        expect(point).toBeDefined();
+        // Shape of the 193 points written before this fix.
+        const payload = point!.payload as Record<string, any>;
+        delete payload.gradedAt;
+        delete payload.feedbackProcessed;
+        payload.date = '2026-11-01T00:00:00.000Z';
+
+        const pending = await cortex.listUnprocessedGradedLessons({ appId: 'duelodds' });
+        expect(pending).toHaveLength(1);
+        expect(pending[0]).toMatchObject({
+            lessonId: 'old-lesson',
+            gradedAt: '2026-11-01T00:00:00.000Z',
+            outcome: 'win'
+        });
+
+        await expect(cortex.markGradedLessonFeedbackProcessed('old-lesson', 'duelodds')).resolves.toBe(true);
+        await expect(cortex.listUnprocessedGradedLessons({ appId: 'duelodds' })).resolves.toEqual([]);
+    });
+
+    it('skips a lesson that has no gradedAt, date, timestamp or createdAt', async () => {
+        await cortex.store('Undated lesson with no usable timestamp.', {
+            appId: 'duelodds',
+            memoryType: 'graded_lesson',
+            lessonId: 'undated-lesson',
+            domain: 'nba'
+        });
+        const point = cortex.fallbackStore.find((pt) => pt.payload.lessonId === 'undated-lesson');
+        const payload = point!.payload as Record<string, any>;
+        delete payload.gradedAt;
+        delete payload.feedbackProcessed;
+        delete payload.date;
+        delete payload.timestamp;
+        delete payload.createdAt;
+
+        await expect(cortex.listUnprocessedGradedLessons({ appId: 'duelodds' })).resolves.toEqual([]);
+    });
+
     it('bumps frequency on the second write of the same lesson', async () => {
         const meta = {
             appId: 'duelodds',
