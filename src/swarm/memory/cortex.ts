@@ -621,11 +621,25 @@ export class MemoryCortex {
     async listUnprocessedGradedLessons(options?: {
         appId?: string;
         limit?: number;
-    }): Promise<Array<{ id: string; lessonId?: string; appId: string; gradedAt?: string }>> {
+    }): Promise<Array<{
+        id: string;
+        lessonId?: string;
+        appId: string;
+        gradedAt?: string;
+        outcome?: string;
+        qualityRating?: number;
+    }>> {
         await this.initialize(options?.appId);
         const limit = Math.max(1, Math.min(500, options?.limit ?? 100));
         const targetApp = options?.appId ? String(options.appId).trim() : undefined;
-        const out: Array<{ id: string; lessonId?: string; appId: string; gradedAt?: string }> = [];
+        const out: Array<{
+            id: string;
+            lessonId?: string;
+            appId: string;
+            gradedAt?: string;
+            outcome?: string;
+            qualityRating?: number;
+        }> = [];
         const seen = new Set<string>();
 
         const collect = (id: string, payload: Record<string, any>) => {
@@ -640,7 +654,9 @@ export class MemoryCortex {
                 id,
                 ...(payload.lessonId ? { lessonId: String(payload.lessonId) } : {}),
                 appId: itemApp,
-                ...(payload.gradedAt ? { gradedAt: String(payload.gradedAt) } : {})
+                ...(payload.gradedAt ? { gradedAt: String(payload.gradedAt) } : {}),
+                ...(payload.outcome !== undefined ? { outcome: String(payload.outcome) } : {}),
+                ...(typeof payload.qualityRating === 'number' ? { qualityRating: payload.qualityRating } : {})
             });
         };
 
@@ -671,16 +687,18 @@ export class MemoryCortex {
     }
 
     /** Mark one graded lesson as processed by the feedback pass. */
-    async markGradedLessonFeedbackProcessed(lessonId: string, appId?: string): Promise<boolean> {
+    async markGradedLessonFeedbackProcessed(lessonIdOrPointId: string, appId?: string): Promise<boolean> {
         const app = String(appId || this.defaultAppId).trim();
-        const id = lessonPointId(app, lessonId, '');
         const updates = { feedbackProcessed: true, lastSeen: new Date().toISOString() };
         let updated = false;
-        if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
-            updated = await this.qdrantStorage.setPayload(id, updates);
+        // Lesson ids are scoped per app; a content-keyed lesson has no lesson id,
+        // so the caller may pass the point id instead.
+        for (const id of [lessonPointId(app, lessonIdOrPointId, ''), String(lessonIdOrPointId)]) {
+            if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
+                updated = (await this.qdrantStorage.setPayload(id, updates)) || updated;
+            }
+            updated = (await this.inMemoryStorage.setPayload(id, updates)) || updated;
         }
-        const inMemoryUpdated = await this.inMemoryStorage.setPayload(id, updates);
-        updated = updated || inMemoryUpdated;
         if (updated) {
             this.semanticCache.clear();
             await this.savePersistFileIfConfigured();

@@ -172,7 +172,8 @@ import { getHypothesisLayer, globalLearningRateManager } from '../coordination.t
 import { globalTieredCache } from '../tieredCache.ts';
 import { beginLearningRun, applyTunableParameters } from '../feedback/learningLoop.ts';
 import { isRunDebugPersistEnabled, persistRunDebugRecord } from './runDebugPersist.ts';
-import { recordRunDebugAgreement, recordRunDebugManifest, recordRunDebugRunToolResults } from './runDebugRecord.ts';
+import { recordRunDebugAgreement, recordRunDebugLearning, recordRunDebugManifest, recordRunDebugRunToolResults } from './runDebugRecord.ts';
+import { runGradedLessonLearning } from '../feedback/gradedLessonLearning.ts';
 import { buildCompactRunDiagnostics, type CompactRunDiagnostics } from './runDiagnostics.ts';
 export { buildCompactRunDiagnostics, type CompactRunDiagnostics };
 
@@ -232,6 +233,13 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             recordRunDebugOwner(runContextId, targetAppId);
             // v2: keep the seed manifest so a stored run can become a replay case.
             if (params.seedManifest) recordRunDebugManifest(runContextId, params.seedManifest);
+            // Feed unprocessed graded lessons into the shadow learning loop.
+            const gradedLessonLearning = await runGradedLessonLearning({
+                cortex: memoryCortex,
+                appId: targetAppId,
+                workflowId: runContextId
+            });
+            recordRunDebugLearning(runContextId, gradedLessonLearning);
         }
 
         const isTwoHopSlateRun =

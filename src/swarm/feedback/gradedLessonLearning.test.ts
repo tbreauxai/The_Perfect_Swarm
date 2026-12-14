@@ -1,0 +1,133 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MemoryCortex, DeterministicLocalEmbeddingProvider } from '../memory.ts';
+import { globalFeedbackEngine } from '../feedback.ts';
+import { resetLearningRunsForTests } from './learningLoop.ts';
+import { runGradedLessonLearning } from './gradedLessonLearning.ts';
+
+function makeCortex(): MemoryCortex {
+    MemoryCortex.clearFallbackStore('test_graded_lesson_learning');
+    return new MemoryCortex({
+        collectionName: 'test_graded_lesson_learning',
+        defaultAppId: 'duelodds',
+        isolatedStore: true,
+        embeddingProvider: new DeterministicLocalEmbeddingProvider()
+    });
+}
+
+async function seedTwo(cortex: MemoryCortex): Promise<void> {
+    await cortex.upsertGradedLesson('lesson-a', {
+        appId: 'duelodds',
+        domain: 'nhl',
+        reason: 'NHL totals drift after a late goalie change',
+        outcome: 'loss',
+        qualityRating: 0,
+        gradedAt: '2026-12-14T00:00:00.000Z'
+    });
+    await cortex.upsertGradedLesson('lesson-b', {
+        appId: 'duelodds',
+        domain: 'nba',
+        reason: 'NBA player props fade after a back-to-back',
+        outcome: 'win',
+        qualityRating: 1,
+        gradedAt: '2026-12-14T01:00:00.000Z'
+    });
+}
+
+beforeEach(() => {
+    globalFeedbackEngine.reset();
+    resetLearningRunsForTests();
+    vi.unstubAllEnvs();
+    delete process.env.SWARM_LEARNING_PROMOTION;
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
+    globalFeedbackEngine.reset();
+    resetLearningRunsForTests();
+});
+
+describe('graded lesson learning pass', () => {
+    it('makes shadow proposals for unprocessed lessons and marks both processed', async () => {
+        const cortex = makeCortex();
+        await seedTwo(cortex);
+
+        const summary = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-learn-1'
+        });
+
+        expect(summary).toEqual({
+            lessonsSeen: 2,
+            proposalsMade: 2,
+            lessonsProcessed: 2,
+            lessonsFailed: 0
+        });
+        const lessons = cortex.fallbackStore.filter((pt) => pt.payload.memoryType === 'graded_lesson');
+        expect(lessons).toHaveLength(2);
+        expect(lessons.every((pt) => pt.payload.feedbackProcessed === true)).toBe(true);
+        expect(globalFeedbackEngine.getPolicyOptimizer('duelodds').getShadowProposals()).toHaveLength(2);
+    });
+
+    it('leaves a lesson that throws unprocessed and still processes the other', async () => {
+        const cortex = makeCortex();
+        await seedTwo(cortex);
+        const original = cortex.markGradedLessonFeedbackProcessed.bind(cortex);
+        vi.spyOn(cortex, 'markGradedLessonFeedbackProcessed').mockImplementation(async (id: string, appId?: string) => {
+            if (String(id).includes('lesson-b')) throw new Error('mark failed');
+            return original(id, appId);
+        });
+
+        const summary = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-learn-2'
+        });
+
+        expect(summary.lessonsSeen).toBe(2);
+        expect(summary.proposalsMade).toBe(2);
+        expect(summary.lessonsProcessed).toBe(1);
+        expect(summary.lessonsFailed).toBe(1);
+        const byId = new Map(cortex.fallbackStore.map((pt) => [pt.payload.lessonId, pt.payload]));
+        expect(byId.get('lesson-a')?.feedbackProcessed).toBe(true);
+        expect(byId.get('lesson-b')?.feedbackProcessed).toBe(false);
+    });
+
+    it('takes at most the per-run cap and leaves the rest pending', async () => {
+        const cortex = makeCortex();
+        await seedTwo(cortex);
+
+        const summary = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-learn-3',
+            limit: 1
+        });
+
+        expect(summary.lessonsSeen).toBe(1);
+        expect(summary.lessonsProcessed).toBe(1);
+        const pending = await cortex.listUnprocessedGradedLessons({ appId: 'duelodds' });
+        expect(pending).toHaveLength(1);
+    });
+
+    it('applies nothing live when SWARM_LEARNING_PROMOTION is unset', async () => {
+        delete process.env.SWARM_LEARNING_PROMOTION;
+        const cortex = makeCortex();
+        await seedTwo(cortex);
+
+        const optimizer = globalFeedbackEngine.getPolicyOptimizer('duelodds');
+        const beforePolicy = optimizer.getBestPolicy();
+        const beforeWeights = optimizer.getWeights();
+
+        const summary = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-learn-4'
+        });
+
+        expect(summary.proposalsMade).toBe(2);
+        expect(optimizer.getBestPolicy()).toEqual(beforePolicy);
+        expect(optimizer.getWeights()).toEqual(beforeWeights);
+        expect(optimizer.getShadowProposals().length).toBeGreaterThanOrEqual(2);
+    });
+});
