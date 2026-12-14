@@ -34,6 +34,28 @@ export interface SpecialistCapabilityProfile {
     lastUpdated: number;
 }
 
+/**
+ * True when an app id carries no tenant: empty, missing, or the cross-app
+ * `global` scope used by diagnostics. Only reads use this to decide the legacy fallback.
+ */
+export function isUnknownAppId(appId?: string | null): boolean {
+    const id = String(appId ?? '').trim().toLowerCase();
+    return id.length === 0 || id === 'global';
+}
+
+/**
+ * Single source of truth for capability-profile keys. The writer (`recordAccuracy`)
+ * and every reader call this. A known app is app-scoped as `${appId}:${role}`; an
+ * unknown app id keeps the bare role (the legacy profile shape).
+ * TEN-07/TEN-14: an app-scoped accuracy record must never drift another app's seat.
+ */
+export function capabilityProfileKey(role: string, appId?: string | null): string {
+    const trimmedRole = (role || '').trim();
+    if (!trimmedRole) return '';
+    if (isUnknownAppId(appId)) return trimmedRole;
+    return `${String(appId).trim()}:${trimmedRole}`;
+}
+
 export interface CapabilityProfilerConfig {
     explorationConstant?: number;      // c in UCB1 formula: UCB1 = mu_i + c * sqrt(2 * ln(N) / N_i), default 0.707
     emaAlpha?: number;                 // Smoothing factor for latency EMA (default 0.25)
@@ -215,8 +237,9 @@ export class SpecialistCapabilityProfiler {
     recordAccuracy(agentRole: string, outcome: 'win' | 'loss' | 'push' | number, appId?: string): void {
         const role = (agentRole || '').trim();
         if (!role) return;
-        // TEN-07/TEN-14: an app-scoped accuracy record cannot drift another app's seat.
-        const key = appId && String(appId).trim() ? `${String(appId).trim()}:${role}` : role;
+        // Same key builder as every reader, so read and write cannot drift.
+        const key = capabilityProfileKey(role, appId);
+        if (!key) return;
 
         const profile = this.getOrCreateProfile(key);
 
@@ -247,11 +270,27 @@ export class SpecialistCapabilityProfiler {
     }
 
     /**
+     * Resolves a profile for a reader. The app-scoped key wins. The bare-role key is
+     * read as a legacy fallback (`fallback: legacy bare-role key`) only when the app
+     * id is unknown, so a known app never reads another app's seat.
+     */
+    private lookupProfile(agentRole: string, appId?: string): SpecialistCapabilityProfile | undefined {
+        const role = (agentRole || '').trim();
+        if (!role) return undefined;
+        const scoped = this.profiles.get(capabilityProfileKey(role, appId));
+        if (scoped) return scoped;
+        // fallback: legacy bare-role key (written before app scoping, or by a caller with no app id)
+        if (isUnknownAppId(appId)) return this.profiles.get(role);
+        return undefined;
+    }
+
+    /**
      * Calculates Upper Confidence Bound (UCB1) capability score for an agent role.
      * Balances empirical performance (exploitation) with exploration uncertainty.
      */
-    getUcb1Score(agentRole: string, domain?: string): number {
-        const profile = this.getOrCreateProfile(agentRole);
+    getUcb1Score(agentRole: string, domain?: string, appId?: string): number {
+        const profile = this.lookupProfile(agentRole, appId)
+            ?? this.getOrCreateProfile(capabilityProfileKey(agentRole, appId));
 
         // Untried specialists receive an optimistic exploration bonus to ensure trial
         if (profile.trials === 0) {
@@ -283,8 +322,8 @@ export class SpecialistCapabilityProfiler {
      * Calculates empirical capability score based on verification rewards and task completion rate
      * without Multi-Armed Bandit exploration inflation. Blends prediction accuracy when historical outcomes exist.
      */
-    getCapabilityScore(agentRole: string, domain?: string, options?: { accuracyWeight?: number }): number {
-        const profile = this.profiles.get((agentRole || '').trim());
+    getCapabilityScore(agentRole: string, domain?: string, options?: { accuracyWeight?: number; appId?: string }): number {
+        const profile = this.lookupProfile(agentRole, options?.appId);
         if (!profile || profile.trials === 0) {
             if (profile && profile.totalAccreditedOutcomes > 0) {
                 return profile.accuracyScore;
@@ -309,8 +348,8 @@ export class SpecialistCapabilityProfiler {
         return Math.round(executionScore * 1000) / 1000;
     }
 
-    getProfile(agentRole: string): SpecialistCapabilityProfile | undefined {
-        const p = this.profiles.get((agentRole || '').trim());
+    getProfile(agentRole: string, appId?: string): SpecialistCapabilityProfile | undefined {
+        const p = this.lookupProfile(agentRole, appId);
         if (!p) return undefined;
         return {
             ...p,

@@ -17,6 +17,14 @@ import {
     type HierarchicalRouteDecision
 } from '../hierarchy.ts';
 
+/**
+ * Capability scorer bound to one app. Cluster and hierarchy routing read the
+ * app-scoped seat profile here, so a seat's losses move this app's weights only.
+ */
+export function seatCapabilityScorer(appId?: string): (role: string) => number {
+    return (role) => globalSpecialistProfiler.getCapabilityScore(role, undefined, { appId });
+}
+
 export interface ClusterTopologySetupResult {
     topology: SwarmTopology;
     analystClusterMap: Map<string, string>;
@@ -32,9 +40,11 @@ export function setupClusterTopology(params: {
     managerAgent: Agent;
     chunks: string[];
     settings?: SwarmEngineSettings;
+    appId?: string;
     context: SwarmContext;
 }): ClusterTopologySetupResult {
-    const { task, data, analysts, managerAgent, chunks, settings, context } = params;
+    const { task, data, analysts, managerAgent, chunks, settings, appId, context } = params;
+    const capabilityScorer = seatCapabilityScorer(appId);
 
     const rootManagerId = managerAgent.id || managerAgent.role || 'manager';
     const specialistInputs: SpecialistNodeInput[] = analysts.map(a => ({
@@ -48,7 +58,7 @@ export function setupClusterTopology(params: {
         specialists: specialistInputs,
         task,
         rootNodeId: rootManagerId,
-        capabilityScorer: (role) => globalSpecialistProfiler.getCapabilityScore(role),
+        capabilityScorer,
         capacityHeadroomGetter: (nodeKey) => globalNodeCapacityManager.getNodeHeadroom(nodeKey)
     });
 
@@ -79,7 +89,7 @@ export function setupClusterTopology(params: {
                 chk,
                 i,
                 tree,
-                (role) => globalSpecialistProfiler.getCapabilityScore(role)
+                (role) => capabilityScorer(role)
             );
             hierarchicalDecisions.push(decision);
             if (decision.delegationChain.length > 1) {

@@ -1551,7 +1551,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     const ensembleSignals = isSwarmVerdictV1Enabled()
                         ? computePerRowCalibratedEnsemble(
                             clusterResult.allAnalystReports,
-                            analysts
+                            analysts,
+                            targetAppId
                         ).rows
                         : undefined;
                     const proposedPicksForReconcile = (() => {

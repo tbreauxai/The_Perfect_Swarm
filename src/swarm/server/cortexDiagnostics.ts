@@ -28,7 +28,8 @@ export async function buildCortexDiagnostics(cortex: MemoryCortex, appId?: strin
     const outcomeRecords = globalFeedbackEngine.getKnowledgeRepository().queryOutcomes({ appId: targetCalibrationApp, limit: 100 });
     const brierTrend = buildBrierTrendSeries(targetCalibrationApp, outcomeRecords as any[]);
     const ledgerMetrics = analystLedger.getMetrics();
-    const specialistProfiles = globalSpecialistProfiler.getAllProfiles();
+    // App-scoped reads: profile keys are `${appId}:${role}`, stripped here by getAllProfiles.
+    const specialistProfiles = globalSpecialistProfiler.getAllProfiles(targetCalibrationApp);
 
     const seatAccuracy: Array<{
         appId: string;
@@ -57,8 +58,8 @@ export async function buildCortexDiagnostics(cortex: MemoryCortex, appId?: strin
             pushes: rec.pushes || 0,
             total,
             winRate,
-            ucb1Score: globalSpecialistProfiler.getUcb1Score(role),
-            capabilityScore: globalSpecialistProfiler.getCapabilityScore(role)
+            ucb1Score: globalSpecialistProfiler.getUcb1Score(role, undefined, entryApp),
+            capabilityScore: globalSpecialistProfiler.getCapabilityScore(role, undefined, { appId: entryApp })
         });
     }
 
@@ -75,8 +76,8 @@ export async function buildCortexDiagnostics(cortex: MemoryCortex, appId?: strin
             pushes: prof.accuracyPushes || 0,
             total,
             winRate: prof.accuracyScore ?? 0.5,
-            ucb1Score: globalSpecialistProfiler.getUcb1Score(role),
-            capabilityScore: globalSpecialistProfiler.getCapabilityScore(role)
+            ucb1Score: globalSpecialistProfiler.getUcb1Score(role, undefined, targetCalibrationApp),
+            capabilityScore: globalSpecialistProfiler.getCapabilityScore(role, undefined, { appId: targetCalibrationApp })
         });
     }
 
