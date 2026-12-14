@@ -26,6 +26,8 @@ export class SpeculativeExecutionCoordinator {
     ): Promise<SpeculativeExecutionResult<TOutput>> {
         const startTime = Date.now();
         const maxConcurrency = Math.max(1, options?.maxConcurrency ?? 4);
+        const batchThreshold = Math.max(1, Math.floor(options?.batchThreshold ?? 1));
+        const effectiveConcurrency = tasks.length < batchThreshold ? 1 : maxConcurrency;
         const staggerDelayMs = options?.staggerDelayMs ?? 20;
 
         if (tasks.length === 0) {
@@ -103,7 +105,7 @@ export class SpeculativeExecutionCoordinator {
                 }
             };
 
-            const numWorkers = Math.min(queue.length, maxConcurrency);
+            const numWorkers = Math.min(queue.length, effectiveConcurrency);
             for (let w = 0; w < numWorkers; w++) {
                 executingPromises.push(worker());
             }

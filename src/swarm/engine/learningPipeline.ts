@@ -64,6 +64,8 @@ export interface LearningPipelineParams {
     latestClusterDigests?: Record<string, ClusterDigest>;
     workflowDecompositionPlan?: TaskDecompositionPlan;
     parametersUsed?: any;
+    proposedParameters?: any;
+    promotionEnabled?: boolean;
 }
 
 export interface LearningPipelineResult {
@@ -207,7 +209,9 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
         workflowHierarchyMetrics,
         workflowTieredCacheHit,
         latestClusterDigests,
-        parametersUsed
+        parametersUsed,
+        proposedParameters,
+        promotionEnabled
     } = p;
 
     const coordinationSettings = settings?.coordinationSettings;
@@ -515,7 +519,9 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
                 }, 0),
                 finalInsightSnippet: typeof finalAnalysis === 'string' ? finalAnalysis.slice(0, 150) : (finalAnalysis?.ui_title || JSON.stringify(finalAnalysis).slice(0, 150)),
                 inputData: data,
-                parametersUsed: parametersUsed
+                parametersUsed: parametersUsed,
+                proposedParameters,
+                promotionEnabled
             });
 
             workflowFeedbackReport = {

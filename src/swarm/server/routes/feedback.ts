@@ -22,6 +22,8 @@ import { scopeAppId, forbiddenAppResponse } from '../appAuth.ts';
 import { requireTenant } from '../tenant.ts';
 import { getAppProfile } from '../../appProfiles.ts';
 import { resolveCortexForRequest } from '../tenantCortex.ts';
+import { getPendingLearningRun, isLearningPromotionEnabled } from '../../feedback/learningLoop.ts';
+import { getFeedbackOutbox } from '../feedbackOutbox.ts';
 
 const VALID_OUTCOMES = ['win', 'loss', 'push'] as const;
 
@@ -128,6 +130,19 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
         const tenant = requireTenant(c, ctx.defaultSettings?.appId);
         if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
         const profile = getAppProfile(tenant.appId);
+        // Retry any learning update that failed on an earlier request.
+        try {
+            await getFeedbackOutbox().drain(async (payload) => {
+                await globalFeedbackEngine.processFeedback({
+                    ...payload,
+                    durationMs: payload.durationMs ?? 0,
+                    targetTier: payload.targetTier ?? 'complex',
+                    recordOutcome: false
+                });
+            });
+        } catch (drainErr: any) {
+            console.warn('[FeedbackOutbox] Drain failed:', drainErr?.message || drainErr);
+        }
         // P1: lesson reads and writes land in the caller's cortex.
         const tenantCortex =
             ctx.cortexForApp?.(tenant.appId) ||
@@ -286,6 +301,66 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 }
             }
 
+            // The graded result is the real reward signal. Send it to this app's
+            // optimizer only; the parameter set is the one the run actually used.
+            const gradedRecord: any = workflowRecords[0] ?? durableRecord;
+            const pendingRun = getPendingLearningRun(workflowId);
+            let policyUpdated = false;
+            let queuedForRetry = false;
+            try {
+                const fbResult = await globalFeedbackEngine.processFeedback({
+                    workflowId,
+                    task: gradedRecord?.task || 'Graded feedback',
+                    appId: originApp,
+                    durationMs: Number(gradedRecord?.metrics?.durationMs) || 0,
+                    targetTier: gradedRecord?.metrics?.targetTier || 'complex',
+                    tokenSavings: Number(gradedRecord?.metrics?.tokenSavings) || 0,
+                    tokensConsumed: Number(gradedRecord?.metrics?.tokensConsumed) || 0,
+                    qualityScore: gradedRecord?.metrics?.qualityScore,
+                    accuracyScore,
+                    errorCount: Number(gradedRecord?.metrics?.errorCount) || 0,
+                    hardErrorCount: gradedRecord?.metrics?.hardErrorCount,
+                    failoverCount: gradedRecord?.metrics?.failoverCount,
+                    anomalyCount: Number(gradedRecord?.metrics?.anomalyCount) || 0,
+                    outcome: effectiveOutcome,
+                    agentRoles: seatRoles,
+                    parametersUsed: gradedRecord?.parametersUsed || globalFeedbackEngine.getPolicyOptimizer(originApp).getCurrentPolicy(),
+                    proposedParameters: pendingRun?.proposedParameters,
+                    promotionEnabled: pendingRun?.promotionEnabled ?? isLearningPromotionEnabled(),
+                    recordOutcome: false
+                });
+                compositeReward = fbResult.reward.compositeReward;
+                components = fbResult.reward.components;
+                policyUpdated = fbResult.policyUpdated;
+            } catch (learningErr: any) {
+                try {
+                    await getFeedbackOutbox().enqueue({
+                        workflowId,
+                        task: gradedRecord?.task || 'Graded feedback',
+                        appId: originApp,
+                        outcome: effectiveOutcome,
+                        accuracyScore,
+                        durationMs: Number(gradedRecord?.metrics?.durationMs) || 0,
+                        targetTier: gradedRecord?.metrics?.targetTier || 'complex',
+                        tokenSavings: Number(gradedRecord?.metrics?.tokenSavings) || 0,
+                        tokensConsumed: Number(gradedRecord?.metrics?.tokensConsumed) || 0,
+                        qualityScore: gradedRecord?.metrics?.qualityScore,
+                        errorCount: Number(gradedRecord?.metrics?.errorCount) || 0,
+                        hardErrorCount: gradedRecord?.metrics?.hardErrorCount,
+                        failoverCount: gradedRecord?.metrics?.failoverCount,
+                        anomalyCount: Number(gradedRecord?.metrics?.anomalyCount) || 0,
+                        agentRoles: seatRoles,
+                        parametersUsed: gradedRecord?.parametersUsed || globalFeedbackEngine.getPolicyOptimizer(originApp).getCurrentPolicy(),
+                        proposedParameters: pendingRun?.proposedParameters,
+                        promotionEnabled: pendingRun?.promotionEnabled ?? isLearningPromotionEnabled()
+                    });
+                    queuedForRetry = true;
+                } catch (outboxErr: any) {
+                    console.warn('[FeedbackOutbox] Enqueue failed:', outboxErr?.message || outboxErr);
+                }
+                console.warn('[Feedback] Learning update failed:', learningErr?.message || learningErr);
+            }
+
             if (workflowRecords.length > 0) {
                 for (const r of workflowRecords) {
                     (r as any).feedbackProcessed = true;
@@ -403,6 +478,8 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 compositeReward: compositeReward ?? accuracyScore,
                 components: components ?? { accuracyReward: accuracyScore },
                 ledgerUpdated: seatRoles.length > 0,
+                policyUpdated,
+                ...(queuedForRetry ? { queuedForRetry: true } : {}),
                 calibration: fitCalibration(observationsForApp(originApp))
             });
         } catch (err: any) {

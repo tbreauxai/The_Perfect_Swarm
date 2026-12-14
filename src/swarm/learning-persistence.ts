@@ -100,6 +100,7 @@ export interface RestoredLearningState {
     ledger: Record<string, Record<string, any>>;
     profiles: Record<string, Record<string, any>>;
     policies: { generation: number; policy: any; reward: number; timestamp: number }[];
+    optimizers: Record<string, any>;
 }
 
 export class QdrantLearningStore {
@@ -307,6 +308,20 @@ export class QdrantLearningStore {
         });
     }
 
+    /** Persist one optimizer snapshot per app, keyed `optimizer:<appId>`. */
+    public saveOptimizerSnapshot(appId: string, snapshot: Record<string, any>): Promise<void> {
+        const id = (appId || 'perfect-swarm').trim() || 'perfect-swarm';
+        const textId = `optimizer:${id}`;
+        return this.upsert(toUuidV5(textId), {
+            kind: 'optimizer',
+            appId: id,
+            key: id,
+            originalKey: textId,
+            ts: Date.now(),
+            data: snapshot
+        });
+    }
+
     /** Persist one policy-genealogy generation. */
     public savePolicyGeneration(generation: number, policy: any, reward: number): Promise<void> {
         const textId = `policy:gen:${generation}`;
@@ -499,7 +514,7 @@ export class QdrantLearningStore {
      * Default undefined loads all historical records (full restore for cold starts).
      */
     public async loadAll(sinceTimestamp?: number): Promise<RestoredLearningState> {
-        const state: RestoredLearningState = { outcomes: [], ledger: {}, profiles: {}, policies: [] };
+        const state: RestoredLearningState = { outcomes: [], ledger: {}, profiles: {}, policies: [], optimizers: {} };
         const ok = await this.readyPromise;
         if (!ok || !this.client) return state;
 
@@ -527,6 +542,7 @@ export class QdrantLearningStore {
                     else if (p.kind === 'ledger' && p.key && p.data) state.ledger[p.key] = p.data;
                     else if (p.kind === 'profile' && (p.role || p.key) && p.data) state.profiles[p.role || p.key] = p.data;
                     else if (p.kind === 'policy' && p.data) state.policies.push(p.data);
+                    else if (p.kind === 'optimizer' && (p.appId || p.key) && p.data) state.optimizers[p.appId || p.key] = p.data;
                 }
                 offset = res?.next_page_offset;
                 if (offset === undefined || offset === null) break;

@@ -17,9 +17,10 @@ export async function restoreLearningState(store?: QdrantLearningStore): Promise
     outcomes: number;
     ledgerEntries: number;
     profiles: number;
+    optimizers?: number;
     supabaseCalibrated?: number;
 }> {
-    const empty = { restored: false, outcomes: 0, ledgerEntries: 0, profiles: 0, supabaseCalibrated: 0 };
+    const empty = { restored: false, outcomes: 0, ledgerEntries: 0, profiles: 0, optimizers: 0, supabaseCalibrated: 0 };
     try {
         // Attach before the first await. A feedback POST can wake a sleeping instance while this
         // restore is still running; the store is what finds the saved outcome and keeps the
@@ -43,13 +44,15 @@ export async function restoreLearningState(store?: QdrantLearningStore): Promise
             }
             return { ...empty, supabaseCalibrated };
         }
-        const [outcomes, ledgerEntries, profiles] = await Promise.all([
+        const [outcomes, ledgerEntries, profiles, restoredState] = await Promise.all([
             repo.restoreFromLearningStore(),
             analystLedger.restoreFromLearningStore(),
-            globalSpecialistProfiler.restoreFromLearningStore()
+            globalSpecialistProfiler.restoreFromLearningStore(),
+            s.loadAll()
         ]);
-        console.log(`[SwarmServer] Learning state restored from durable store: ${outcomes} outcome records, ${ledgerEntries} ledger entries, ${profiles} specialist profiles, ${supabaseCalibrated} Supabase calibration samples.`);
-        return { restored: true, outcomes, ledgerEntries, profiles, supabaseCalibrated };
+        const optimizers = globalFeedbackEngine.restoreOptimizers(restoredState.optimizers);
+        console.log(`[SwarmServer] Learning state restored from durable store: ${outcomes} outcome records, ${ledgerEntries} ledger entries, ${profiles} specialist profiles, ${optimizers} optimizer snapshots, ${supabaseCalibrated} Supabase calibration samples.`);
+        return { restored: true, outcomes, ledgerEntries, profiles, optimizers, supabaseCalibrated };
     } catch (err: any) {
         console.warn('[SwarmServer] Learning-state restore failed (continuing in-memory):', err?.message || err);
         return empty;

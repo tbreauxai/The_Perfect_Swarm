@@ -8,7 +8,7 @@ import type {
     GradedOutcomeObservation,
     CalibrationResult
 } from './types.ts';
-import { PolicyOptimizer } from './policyOptimizer.ts';
+import { PolicyOptimizer, type PolicyOptimizerSnapshot } from './policyOptimizer.ts';
 import { ConceptDriftDetector } from './conceptDriftDetector.ts';
 import { SwarmKnowledgeRepository } from './knowledgeRepository.ts';
 import { QdrantLearningStore } from '../learning-persistence.ts';
@@ -54,6 +54,13 @@ export class ContinuousFeedbackEngine {
         inputData?: any;
         agentRoles?: string[];
         parametersUsed?: TunableParameters;
+        /** The set chosen before the run; accepted only when it matches parametersUsed. */
+        proposedParameters?: TunableParameters;
+        /** False in shadow mode: measure the proposal without changing live policy. */
+        promotionEnabled?: boolean;
+        outcome?: 'win' | 'loss' | 'push';
+        /** Feedback grading already has an outcome row; skip a duplicate record. */
+        recordOutcome?: boolean;
     }): Promise<{
         reward: RewardSignal;
         tunedParameters: TunableParameters;
@@ -95,7 +102,7 @@ export class ContinuousFeedbackEngine {
         if (latAlert) activeAlerts.push(latAlert);
 
         if (metrics.qualityScore !== undefined) {
-            const isPush = Boolean((metrics as any).isPush || (metrics as any).outcome === 'push' || (params as any).outcome === 'push');
+            const isPush = Boolean(params.outcome === 'push' || (metrics as any).isPush || (metrics as any).outcome === 'push');
             const qualAlert = driftDetector.recordQualityObservation(metrics.qualityScore, { isPush });
             if (qualAlert) activeAlerts.push(qualAlert);
         }
@@ -123,15 +130,23 @@ export class ContinuousFeedbackEngine {
             }
         }
 
-        // 3. Propose & Update Policy. P1: the run's app owns its optimizer.
+        // 3. Update the policy with the exact set the run used. The candidate was
+        // chosen before the run; this method never guesses a new one afterwards.
         const optimizer = this.getPolicyOptimizer(appId);
-        const proposed = optimizer.proposeNextParameters();
-        const parametersUsed = params.parametersUsed || optimizer.getCurrentPolicy();
-        const updateResult = optimizer.updateWithFeedback(reward, parametersUsed, proposed);
+        const parametersUsed = params.parametersUsed
+            ? { ...params.parametersUsed }
+            : optimizer.getCurrentPolicy();
+        const proposed = params.proposedParameters;
+        const promotionEnabled = params.promotionEnabled !== false;
+        const updateResult = optimizer.updateWithFeedback(reward, parametersUsed, proposed, {
+            allowPromotion: promotionEnabled,
+            workflowId: params.workflowId
+        });
 
         if (updateResult.updated) {
             this.repository.recordPolicyEvolution(updateResult.generation, updateResult.currentPolicy, reward.compositeReward);
         }
+        this.persistOptimizerSnapshot(appId);
 
         // 4. Log to Shared Knowledge Repository
         const outcomeId = `outcome-${Date.now()}-${crypto.randomUUID()}`;
@@ -143,13 +158,15 @@ export class ContinuousFeedbackEngine {
             finalInsightSnippet: params.finalInsightSnippet || '',
             metrics,
             reward,
-            parametersUsed: updateResult.currentPolicy,
+            parametersUsed,
             driftAlerts: activeAlerts,
             agentRoles: params.agentRoles || [],
             timestamp: Date.now()
         };
 
-        await this.repository.recordOutcome(record);
+        if (params.recordOutcome !== false) {
+            await this.repository.recordOutcome(record);
+        }
 
         return {
             reward,
@@ -191,6 +208,37 @@ export class ContinuousFeedbackEngine {
 
     public getKnowledgeRepository(): SwarmKnowledgeRepository {
         return this.repository;
+    }
+
+    /** One optimizer snapshot per app, including the default app. */
+    public snapshotOptimizers(): Record<string, PolicyOptimizerSnapshot> {
+        const snapshots: Record<string, PolicyOptimizerSnapshot> = {
+            'perfect-swarm': this.policyOptimizer.snapshot()
+        };
+        for (const [appId, optimizer] of this.appPolicyOptimizers) {
+            snapshots[appId] = optimizer.snapshot();
+        }
+        return snapshots;
+    }
+
+    public restoreOptimizers(snapshots: Record<string, PolicyOptimizerSnapshot> | undefined | null): number {
+        if (!snapshots || typeof snapshots !== 'object') return 0;
+        let restored = 0;
+        for (const [appId, snapshot] of Object.entries(snapshots)) {
+            if (!snapshot) continue;
+            const optimizer = this.getPolicyOptimizer(appId);
+            optimizer.restore(snapshot);
+            restored++;
+        }
+        return restored;
+    }
+
+    public persistOptimizerSnapshot(appId: string): void {
+        const store = this.repository.getLearningStore();
+        if (!store || typeof (store as any).saveOptimizerSnapshot !== 'function') return;
+        const optimizer = this.getPolicyOptimizer(appId);
+        (store as any).saveOptimizerSnapshot(appId || 'perfect-swarm', optimizer.snapshot())
+            .catch((err: any) => console.warn('[SwarmFeedback] Optimizer snapshot persist failed:', err?.message || err));
     }
 
     public getRewardWeights(appId?: string | null): RewardWeights {
@@ -236,6 +284,7 @@ export class ContinuousFeedbackEngine {
 
     public reset(): void {
         this.policyOptimizer.reset();
+        this.appPolicyOptimizers.clear();
         this.driftDetector.reset();
         for (const detector of this.appDriftDetectors.values()) detector.reset();
         this.appDriftDetectors.clear();
