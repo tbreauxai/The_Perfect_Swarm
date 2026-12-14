@@ -1,9 +1,14 @@
 /**
- * P1: JSON-backed per-app profile store.
+ * P1: per-app profile store.
  *
- * One file, one record per app id. Save is atomic: write a temp file, fsync it,
- * then rename over the old file. Reads never fail the server: a missing record
- * falls back to the built-in profile and then to the safe generic default.
+ * The store sits behind `AppProfileBackend`. Two durable backends exist:
+ * - `AppProfileStore` writes one JSON file atomically (temp file, fsync, rename).
+ * - `SupabaseProfileStore` keeps the same records in the `swarm_app_profiles`
+ *   table through the Supabase REST API. The migration is checked in but must
+ *   be approved and applied before this backend can report ready.
+ *
+ * With no durable path the store keeps the built-in profiles and refuses
+ * writes. A failed write never removes an existing record.
  */
 import {
     closeSync,
@@ -28,6 +33,7 @@ import {
 const RECORD_VERSION = 1;
 const FILE_NAME = 'swarm-app-profiles.json';
 const SECRET_KEY = /(key|token|secret|password|authorization)/i;
+const SUPABASE_TABLE = 'swarm_app_profiles';
 
 /** Fields an app owner may change. Everything else needs an admin. */
 export const PRIVILEGED_PROFILE_FIELDS = ['memory', 'tools', 'capabilities', 'learning', 'limits'] as const;
@@ -85,6 +91,24 @@ export type ProfilePatch = z.infer<typeof ProfilePatchSchema>;
 export type ProfilePatchResult =
     | { ok: true; patch: ProfilePatch }
     | { ok: false; issues: string[] };
+
+export interface ProfileReadiness {
+    ok: boolean;
+    reason?: string;
+}
+
+/** The storage contract shared by the file, Supabase and in-memory stores. */
+export interface AppProfileBackend {
+    readonly kind: 'file' | 'supabase' | 'memory';
+    isPersistent(): boolean;
+    /** Synchronous cache read. A durable backend fills the cache before ready. */
+    get(appId: string | undefined | null): AppProfile | undefined;
+    list(): AppProfile[];
+    update(appId: string, patch: ProfilePatch, actor?: string): AppProfile | Promise<AppProfile>;
+    /** Load durable records. Safe to call more than once. */
+    initialize?(): Promise<void>;
+    readiness(): Promise<ProfileReadiness>;
+}
 
 function findSecretKey(value: unknown, path: string = ''): string | undefined {
     if (Array.isArray(value)) {
@@ -148,21 +172,37 @@ function isProfileRecord(value: unknown): value is AppProfile {
     return candidate.version === 1 && typeof candidate.appId === 'string' && Boolean(candidate.tools) && Boolean(candidate.capabilities);
 }
 
+const KNOWN_APP_IDS = ['duelodds', 'ainvestor', 'perfect-swarm'] as const;
+
+function listedAppIds(records: Map<string, AppProfile>): string[] {
+    return Array.from(new Set([...records.keys(), ...KNOWN_APP_IDS])).sort();
+}
+
 export interface AppProfileStoreOptions {
     /** Explicit file path. An empty string means "no persistent path". */
     filePath?: string;
     env?: Record<string, string | undefined>;
+    /** Test seam: replace the atomic file write. */
+    writeText?: (path: string, payload: string) => void;
 }
 
-export class AppProfileStore {
+/** JSON file backend. Also serves as the in-memory backend when no path exists. */
+export class AppProfileStore implements AppProfileBackend {
     private records = new Map<string, AppProfile>();
     private loaded = false;
+    private loadError?: string;
     private readonly explicitPath?: string;
     private readonly env?: Record<string, string | undefined>;
+    private readonly writeText?: (path: string, payload: string) => void;
 
     constructor(options: AppProfileStoreOptions = {}) {
         this.explicitPath = options.filePath;
         this.env = options.env;
+        this.writeText = options.writeText;
+    }
+
+    get kind(): 'file' | 'memory' {
+        return this.resolvedPath() ? 'file' : 'memory';
     }
 
     private environment(): Record<string, string | undefined> {
@@ -193,7 +233,8 @@ export class AppProfileStore {
         try {
             raw = readFileSync(path, 'utf8');
         } catch (err: any) {
-            console.error('[appProfileStore] read failed:', err?.message || err);
+            this.loadError = err?.message || String(err);
+            console.error('[appProfileStore] read failed:', this.loadError);
             return;
         }
         try {
@@ -205,6 +246,7 @@ export class AppProfileStore {
                     this.records.set(appId, record);
                 }
             }
+            this.loadError = undefined;
         } catch (err: any) {
             const corrupt = `${path}.corrupt-${Date.now()}.json`;
             try {
@@ -212,6 +254,7 @@ export class AppProfileStore {
             } catch {
                 // Keep booting even when the bad file cannot be moved.
             }
+            this.loadError = `corrupt profile file moved to ${corrupt}`;
             console.error(
                 `[appProfileStore] corrupt profile file moved to ${corrupt}:`,
                 err?.message || err
@@ -233,40 +276,45 @@ export class AppProfileStore {
     /** Saved and built-in profiles, one per app id, sorted by id. */
     list(): AppProfile[] {
         this.load();
-        const ids = new Set<string>(this.records.keys());
-        for (const id of ['duelodds', 'ainvestor', 'perfect-swarm']) ids.add(id);
-        return Array.from(ids)
-            .sort()
-            .map((id) => this.get(id));
+        return listedAppIds(this.records).map((id) => this.get(id));
     }
 
-    /** Save one app record. Atomic; fails closed with no persistent path. */
+    /** Save one app record. Atomic; a failed write leaves the old record intact. */
     update(appId: string, patch: ProfilePatch, actor?: string): AppProfile {
         const id = (appId || '').trim();
         if (!id) throw new Error('app id is required');
         this.load();
         const next = mergeProfile(this.get(id), patch);
-        this.records.set(id, next);
-        try {
-            this.persist();
-        } catch (err) {
-            this.records.delete(id);
-            throw err;
-        }
+        // Write the next map before committing it. A failed write cannot remove
+        // the saved record that was there before this call.
+        const nextRecords = new Map(this.records);
+        nextRecords.set(id, next);
+        this.persist(nextRecords);
+        this.records = nextRecords;
         console.log(
             `[appProfileStore] profile_update app=${id} actor=${actor || 'unknown'} fields=${Object.keys(patch).join(',')}`
         );
         return { ...next };
     }
 
-    private persist(): void {
+    private persist(records: Map<string, AppProfile> = this.records): void {
         const path = this.resolvedPath();
         if (!path) throw new ProfileStoreUnavailableError();
         const payload = JSON.stringify(
-            { version: RECORD_VERSION, apps: Object.fromEntries(this.records) },
+            { version: RECORD_VERSION, apps: Object.fromEntries(records) },
             null,
             2
         );
+        if (this.writeText) {
+            try {
+                this.writeText(path, payload);
+            } catch (err: any) {
+                throw new ProfileStoreUnavailableError(
+                    `Profile save failed: ${err?.message || String(err)}`
+                );
+            }
+            return;
+        }
         const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
         try {
             mkdirSync(dirname(path), { recursive: true });
@@ -284,9 +332,245 @@ export class AppProfileStore {
             );
         }
     }
+
+    async readiness(): Promise<ProfileReadiness> {
+        const path = this.resolvedPath();
+        if (!path) return { ok: false, reason: 'no_persistent_profile_path' };
+        this.load();
+        if (this.loadError) return { ok: false, reason: this.loadError };
+        return { ok: true };
+    }
 }
 
-export const appProfileStore = new AppProfileStore();
+export interface SupabaseProfileStoreOptions {
+    url?: string;
+    serviceKey?: string;
+    table?: string;
+    fetchFn?: typeof fetch;
+    env?: Record<string, string | undefined>;
+}
+
+interface SupabaseProfileRow {
+    app_id?: unknown;
+    profile?: unknown;
+}
+
+/** Supabase REST backend. Reads cache rows; writes commit only on a 2xx reply. */
+export class SupabaseProfileStore implements AppProfileBackend {
+    readonly kind = 'supabase' as const;
+    private records = new Map<string, AppProfile>();
+    private initialized = false;
+    private initPromise?: Promise<void>;
+    private readonly url?: string;
+    private readonly serviceKey?: string;
+    private readonly table: string;
+    private readonly fetchFn: typeof fetch;
+    private lastError?: string;
+
+    constructor(options: SupabaseProfileStoreOptions = {}) {
+        const env = options.env || (typeof process !== 'undefined' ? process.env as Record<string, string | undefined> : {});
+        this.url = (options.url ?? env.SUPABASE_URL)?.trim().replace(/\/+$/, '') || undefined;
+        this.serviceKey = (options.serviceKey ?? env.SUPABASE_SERVICE_ROLE_KEY ?? env.SUPABASE_SERVICE_KEY)?.trim() || undefined;
+        this.table = (options.table ?? env.SWARM_APP_PROFILES_TABLE ?? SUPABASE_TABLE).trim() || SUPABASE_TABLE;
+        this.fetchFn = options.fetchFn || fetch;
+    }
+
+    isPersistent(): boolean {
+        return Boolean(this.url && this.serviceKey);
+    }
+
+    private headers(extra: Record<string, string> = {}): Record<string, string> {
+        return {
+            apikey: this.serviceKey || '',
+            Authorization: `Bearer ${this.serviceKey || ''}`,
+            'Content-Type': 'application/json',
+            ...extra
+        };
+    }
+
+    async initialize(): Promise<void> {
+        if (this.initialized) return;
+        if (!this.initPromise) {
+            this.initPromise = this.load().finally(() => {
+                this.initialized = true;
+            });
+        }
+        return this.initPromise;
+    }
+
+    private async load(): Promise<void> {
+        if (!this.url || !this.serviceKey) {
+            this.lastError = 'supabase_profile_store_not_configured';
+            return;
+        }
+        try {
+            const res = await this.fetchFn(
+                `${this.url}/rest/v1/${this.table}?select=app_id,profile`,
+                { headers: this.headers(), signal: AbortSignal.timeout(5000) }
+            );
+            if (!res.ok) {
+                this.lastError = res.status === 404 ? 'profile_table_missing' : `profile_store_http_${res.status}`;
+                return;
+            }
+            const rows = await res.json();
+            if (!Array.isArray(rows)) {
+                this.lastError = 'profile_store_bad_payload';
+                return;
+            }
+            const next = new Map<string, AppProfile>();
+            for (const row of rows as SupabaseProfileRow[]) {
+                if (typeof row?.app_id !== 'string') continue;
+                if (isProfileRecord(row.profile) && row.profile.appId === row.app_id) {
+                    next.set(row.app_id, row.profile);
+                }
+            }
+            this.records = next;
+            this.lastError = undefined;
+        } catch (err: any) {
+            this.lastError = `profile_store_unreachable: ${err?.message || String(err)}`;
+        }
+    }
+
+    get(appId: string | undefined | null): AppProfile | undefined {
+        const id = (appId || 'perfect-swarm').trim() || 'perfect-swarm';
+        void this.initialize();
+        const saved = this.records.get(id);
+        if (saved) return { ...saved };
+        const builtin = getBuiltinAppProfile(id);
+        if (builtin) return builtin;
+        return createSafeDefaultProfile(id);
+    }
+
+    list(): AppProfile[] {
+        void this.initialize();
+        return listedAppIds(this.records).map((id) => this.get(id) as AppProfile);
+    }
+
+    async update(appId: string, patch: ProfilePatch, actor?: string): Promise<AppProfile> {
+        const id = (appId || '').trim();
+        if (!id) throw new Error('app id is required');
+        if (!this.url || !this.serviceKey) throw new ProfileStoreUnavailableError('Supabase profile store is not configured.');
+        await this.initialize();
+        const next = mergeProfile(this.get(id) || createSafeDefaultProfile(id), patch);
+        let res: Response;
+        try {
+            res = await this.fetchFn(
+                `${this.url}/rest/v1/${this.table}?on_conflict=app_id`,
+                {
+                    method: 'POST',
+                    headers: this.headers({ Prefer: 'resolution=merge-duplicates,return=minimal' }),
+                    body: JSON.stringify([{ app_id: id, profile: next, updated_at: new Date().toISOString() }]),
+                    signal: AbortSignal.timeout(8000)
+                }
+            );
+        } catch (err: any) {
+            throw new ProfileStoreUnavailableError(`Profile save failed: ${err?.message || String(err)}`);
+        }
+        if (!res.ok) {
+            let text = '';
+            try {
+                text = typeof (res as any).text === 'function' ? await (res as any).text() : '';
+            } catch {
+                text = '';
+            }
+            throw new ProfileStoreUnavailableError(
+                `Profile save failed: HTTP ${res.status}${text ? ` ${text.slice(0, 200)}` : ''}`
+            );
+        }
+        this.records.set(id, next);
+        console.log(
+            `[appProfileStore] profile_update backend=supabase app=${id} actor=${actor || 'unknown'} fields=${Object.keys(patch).join(',')}`
+        );
+        return { ...next };
+    }
+
+    async readiness(): Promise<ProfileReadiness> {
+        if (!this.url || !this.serviceKey) return { ok: false, reason: 'supabase_profile_store_not_configured' };
+        await this.initialize();
+        if (this.lastError) return { ok: false, reason: this.lastError };
+        try {
+            const res = await this.fetchFn(
+                `${this.url}/rest/v1/${this.table}?select=app_id&limit=1`,
+                { headers: this.headers(), signal: AbortSignal.timeout(5000) }
+            );
+            if (!res.ok) {
+                return {
+                    ok: false,
+                    reason: res.status === 404 ? 'profile_table_missing' : `profile_store_http_${res.status}`
+                };
+            }
+            return { ok: true };
+        } catch (err: any) {
+            return { ok: false, reason: `profile_store_unreachable: ${err?.message || String(err)}` };
+        }
+    }
+}
+
+/**
+ * Facade the server uses. The configured backend decides where a save lands.
+ * `update` is sync for the file store and async for Supabase, so callers await it.
+ */
+export class ProfileStore implements AppProfileBackend {
+    private readonly backend: AppProfileBackend;
+
+    constructor(backend: AppProfileBackend) {
+        this.backend = backend;
+    }
+
+    get kind(): 'file' | 'supabase' | 'memory' {
+        return this.backend.kind;
+    }
+
+    isPersistent(): boolean {
+        return this.backend.isPersistent();
+    }
+
+    get(appId: string | undefined | null): AppProfile | undefined {
+        return this.backend.get(appId);
+    }
+
+    list(): AppProfile[] {
+        return this.backend.list();
+    }
+
+    update(appId: string, patch: ProfilePatch, actor?: string): AppProfile | Promise<AppProfile> {
+        return this.backend.update(appId, patch, actor);
+    }
+
+    async initialize(): Promise<void> {
+        await this.backend.initialize?.();
+    }
+
+    readiness(): Promise<ProfileReadiness> {
+        return this.backend.readiness();
+    }
+}
+
+/**
+ * Pick the backend once at boot.
+ * - `SWARM_PROFILE_STORE=supabase` uses the DB when URL and service key exist.
+ * - `SWARM_PROFILE_STORE=memory` keeps profiles in process memory only.
+ * - Anything else uses the JSON file when a path is configured, else memory.
+ */
+export function createProfileBackend(
+    env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env as Record<string, string | undefined> : {},
+    options: AppProfileStoreOptions = {}
+): AppProfileBackend {
+    const mode = (env.SWARM_PROFILE_STORE || '').trim().toLowerCase();
+    if (mode === 'supabase') {
+        const store = new SupabaseProfileStore({ env });
+        if (store.isPersistent()) return store;
+        console.warn('[appProfileStore] SWARM_PROFILE_STORE=supabase needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY; using the file store.');
+    }
+    if (mode === 'memory') {
+        return new AppProfileStore({ ...options, env, filePath: '' });
+    }
+    return new AppProfileStore({ ...options, env });
+}
+
+export const appProfileStore = new ProfileStore(createProfileBackend());
 
 // The rest of P0 reads the saved profile through getAppProfile().
-registerAppProfileSource(appProfileStore);
+registerAppProfileSource({
+    get: (appId: string) => appProfileStore.get(appId)
+});

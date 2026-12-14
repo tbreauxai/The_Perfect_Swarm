@@ -65,6 +65,8 @@ export interface SwarmWorkflowParams {
     onStage?: (stagePayload: SwarmStagePayload) => void;
     onPartialResult?: (partialResult: any) => void;
     context?: SwarmContext;
+    /** Client disconnect or deadline; stops provider calls. */
+    signal?: AbortSignal;
     cortex?: MemoryCortex;
     memoryCortex?: MemoryCortex;
     tools?: SwarmTool[] | ToolRegistry;

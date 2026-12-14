@@ -6,6 +6,7 @@ import { buildCompactRunDiagnostics } from '../engine/runDiagnostics.ts';
 import { SwarmContext } from '../context.ts';
 import { isDebugCorrelationEnabled, resolveEnvironment } from './routes/helpers.ts';
 import type { SwarmEvent } from '../types.ts';
+import { createRunAbort } from './runLimits.ts';
 
 /**
  * Parses provider and model strings from SwarmEvent.modelName formats such as
@@ -52,7 +53,8 @@ export function parseEventProviderModel(
  */
 export async function handleSwarmSse(
     c: Context,
-    params: SwarmWorkflowParams
+    params: SwarmWorkflowParams,
+    onSettled?: () => void
 ) {
     const runContext = params.context || new SwarmContext();
     let workflowId: string = String((runContext as any).id || `wf-${Date.now()}`);
@@ -65,8 +67,11 @@ export async function handleSwarmSse(
     return streamSSE(c, async (stream) => {
         const runStartedAt = Date.now();
         let isClosed = false;
+        // One signal for this stream: client disconnect and run deadline stop providers.
+        const runAbort = createRunAbort(typeof process !== 'undefined' ? process.env : {});
         stream.onAbort(() => {
             isClosed = true;
+            runAbort.abort('client_disconnected');
         });
 
         // Periodic keepalive heartbeat comment (15s) below client idle timeout
@@ -152,6 +157,7 @@ export async function handleSwarmSse(
         let deadlineTimer: any;
         const deadlinePromise = new Promise<never>((_, reject) => {
             deadlineTimer = setTimeout(() => {
+                runAbort.abort('run_timeout');
                 reject(new Error('run_timeout'));
             }, runDeadlineMs);
         });
@@ -161,6 +167,7 @@ export async function handleSwarmSse(
             const executor = (params as any).workflowExecutor || executeSwarmWorkflow;
             const workflowPromise = executor({
                 ...params,
+                signal: params.signal || runAbort.signal,
                 onEvent: async (event: SwarmEvent) => {
                     trackEvent(event);
                     await sendEvent('swarm_event', event);
@@ -263,6 +270,8 @@ export async function handleSwarmSse(
         } finally {
             if (deadlineTimer) clearTimeout(deadlineTimer);
             clearInterval(heartbeatInterval);
+            runAbort.cleanup();
+            onSettled?.();
         }
     });
 }

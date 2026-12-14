@@ -58,7 +58,14 @@ export function createSwarmServer(options: SwarmServerOptions = {}): SwarmServer
     const defaultSettings = options.defaultSettings || {};
     const defaultAi = options.defaultAi;
     const defaultCortex = options.defaultCortex || getCortexForTenant(defaultSettings.appId || 'perfect-swarm', defaultAi);
+    const profileStore = options.profileStore || appProfileStore;
     let nodeServer: ServerType | null = null;
+
+    // Load durable records before traffic. /api/ready waits on the same load, so
+    // a Render health check holds traffic until the saved profiles are present.
+    Promise.resolve(profileStore.initialize?.()).catch((err) =>
+        console.warn('[SwarmServer] Profile store load failed:', err?.message || err)
+    );
 
     if (typeof process !== 'undefined' && process.env) {
         initBenchmarker(process.env);
@@ -156,8 +163,33 @@ export function createSwarmServer(options: SwarmServerOptions = {}): SwarmServer
         return c.json({
             status: 'ok',
             edge: true,
-            profiles: appProfileStore.isPersistent() ? 'ready' : 'degraded'
+            profiles: profileStore.isPersistent() ? 'ready' : 'degraded'
         });
+    });
+
+    // Render health check. 503 until the profile store and the cortex are usable.
+    // /api/health stays 200 for the keep-awake ping and older clients.
+    app.get('/api/ready', async (c) => {
+        let profiles: { ok: boolean; reason?: string };
+        try {
+            profiles = await profileStore.readiness();
+        } catch (err: any) {
+            profiles = { ok: false, reason: err?.message || String(err) };
+        }
+        const cortex = defaultCortex?.isAvailable
+            ? { ok: true }
+            : { ok: false, reason: 'cortex_unavailable' };
+        const ok = profiles.ok && cortex.ok;
+        return c.json(
+            {
+                status: ok ? 'ready' : 'degraded',
+                profiles: profiles.ok ? 'ready' : 'degraded',
+                cortex: cortex.ok ? 'ready' : 'degraded',
+                ...(profiles.ok ? {} : { profileReason: profiles.reason }),
+                ...(cortex.ok ? {} : { cortexReason: cortex.reason })
+            },
+            ok ? 200 : 503
+        );
     });
 
     const swarmBodyLimit = bodyLimit({
@@ -171,6 +203,7 @@ export function createSwarmServer(options: SwarmServerOptions = {}): SwarmServer
         defaultCortex,
         cortexForApp: (appId: string) =>
             resolveCortexForRequest(appId, defaultSettings.appId, defaultCortex, defaultAi),
+        profileStore,
         swarmBodyLimit
     };
 

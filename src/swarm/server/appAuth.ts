@@ -182,7 +182,7 @@ export function createAppAuthMiddleware() {
         const path = c.req.path || '/';
         // Only API routes are authenticated. The dashboard HTML must load
         // before the browser can attach the token from localStorage.
-        if (c.req.method === 'OPTIONS' || path === '/api/health' || !path.startsWith('/api/')) return next();
+        if (c.req.method === 'OPTIONS' || path === '/api/health' || path === '/api/ready' || !path.startsWith('/api/')) return next();
         const env = Object.assign({}, typeof process !== 'undefined' ? process.env : {}, c.env || {});
         const { tokens, required } = readAuthEnv(env);
         if (!required) {

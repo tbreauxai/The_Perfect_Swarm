@@ -192,6 +192,8 @@ export interface AgentRunConfig {
         exclude?: boolean;
     };
     timeoutMs?: number;
+    /** Stops this seat's provider call when the run is aborted. */
+    signal?: AbortSignal;
     fallbackProviders?: ProviderCredential[];
     zodSchema?: any;
     /** Optional OpenAI-compatible function calling schema for providers that support native tools. */
@@ -213,6 +215,7 @@ export interface ProviderCallOptions {
     timeoutMs?: number;
     role?: string;
     agentId?: string;
+    signal?: AbortSignal;
     onHeaders?: (headers: any) => void;
 }
 
