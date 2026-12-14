@@ -1,0 +1,35 @@
+{
+  "seats": {
+    "manager": {
+      "role": "Manager Node",
+      "seat": "manager",
+      "edits": [],
+      "model": "gemini-3.5-flash-lite",
+      "provider": "gemini",
+      "limitChars": 128000,
+      "promptChars": 11524,
+      "outputDigest": "{\"ui_title\":\"Single Wager\",\"summary\":\"Risk Critic named no proposed leg in its veto; kept Buffalo Bills as a single wager.\",\"picks\":[{\"market\":\"moneyline\",\"team\":\"Buffalo Bills\",\"row\":\"R2\"}],\"wageringPass\":false,\"criticApproved\":true,\"scorecards\":[{\"seat\":\"Risk Critic\",\"verdict\":\"approve\",\"notes\":\"Buffalo Bills stayed clean; no proposed leg was vetoed.\",\"criticApproved\":true,\"wageringPass\":false},{\"seat\":\"Intel Distiller\",\"verdict\":\"propose\",\"picksCount\":2,\"notes\":\"The current slate presents a matchup between the Buffalo Bills (10-2, +106.0 differential) and Green Bay Packers (7-5, +5.0 differ",
+      "droppedBlocks": [],
+      "toolResultsSent": "=== SWARM EMPIRICAL WIN CALIBRATION ===\nCite only verbatim; not an App-computed count; never a pick edge.\nSwarm-owned win calibration for duelodds from 89 graded predictions.\nStated 51.0% vs hit 52.8% (underconfident, +1.8 pp). Brier 0.255. Logit bias 0.059.\nStart from the calibrated probability. Do not add win probability back to manufacture edge.\nA win/loss reputation score is not a win probability."
+    },
+    "distiller": {
+      "role": "Intel Distiller",
+      "seat": "distiller",
+      "edits": [],
+      "model": "gemini-3.1-flash-lite",
+      "provider": "gemini",
+      "limitChars": 28000,
+      "headerChars": 1259,
+      "promptChars": 8025,
+      "headerBudget": 8400,
+      "outputDigest": "{\"insights\":[\"The current slate presents a matchup between the Buffalo Bills (10-2, +106.0 differential) and Green Bay Packers (7-5, +5.0 differential) in the NFL, alongside a Tampa Bay Lightning (18-10, +0.2 differential) versus St. Louis Blues (17-14, -0.1 differential) NHL clash. The Bills maintain a superior point differential and away record compared to the Packers. In the NHL matchup, the Lightning (W1) are trending better than the struggling Blues (L3). Based on the provided data in [ROW_2] and [ROW_3], the Bills exhibit a stronger fundamental profile for a potential moneyline play, whi",
+      "droppedBlocks": [],
+      "pricedHeaders": 0,
+      "toolResultsSent": ""
+    }
+  },
+  "createdAt": "2026-12-14T04:43:18.555Z",
+  "ownerAppId": "duelodds",
+  "workflowId": "wf-1797223398547",
+  "agreementLevel": "strong"
+}
