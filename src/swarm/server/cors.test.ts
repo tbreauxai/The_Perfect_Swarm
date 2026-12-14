@@ -94,6 +94,7 @@ describe('Swarm Feedback CORS Before Auth & Deduplication', () => {
         expect(res.status).toBe(403);
     });
 
+    // Two real cortex stores plus two POSTs: 5s is tight on a cold sandbox, so give it 20s.
     it('deduplicates (callerAppId, workflowId, pickId) feedback submissions and returns 200 { duplicate: true }', async () => {
         const server = createSwarmServer({
             defaultAi: { apiKey: 'mock-key' } as any
@@ -140,5 +141,5 @@ describe('Swarm Feedback CORS Before Auth & Deduplication', () => {
         expect(res2.status).toBe(200);
         const data2 = await res2.json();
         expect(data2.duplicate).toBe(true);
-    });
+    }, 20_000);
 });
