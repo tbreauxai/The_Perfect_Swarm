@@ -414,6 +414,33 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     .map((p: any) => String(p.role).trim());
                 return [...new Set([...(explicit as string[]), ...matched])];
             };
+            // 3.1: the three verdict signals, normalized once. An absent or malformed value
+            // stays absent; a JSON null must never become 0.
+            const finiteSignalNumber = (value: unknown): number | null => {
+                if (value === null || value === undefined || value === '') return null;
+                const parsed = Number(value);
+                return Number.isFinite(parsed) ? parsed : null;
+            };
+            const ensembleProbSignal = finiteSignalNumber(ensembleProbRaw);
+            const ci95Signal = ((): [number, number] | null => {
+                if (!Array.isArray(ci95Raw) || ci95Raw.length !== 2) return null;
+                const low = finiteSignalNumber(ci95Raw[0]);
+                const high = finiteSignalNumber(ci95Raw[1]);
+                if (low === null || high === null || low > high) return null;
+                return [low, high];
+            })();
+            const seatVotesSignal = Array.isArray(seatVotesRaw)
+                ? seatVotesRaw
+                      .filter(
+                          (vote: any) =>
+                              vote &&
+                              typeof vote === 'object' &&
+                              typeof vote.seat === 'string' &&
+                              vote.seat.trim().length > 0 &&
+                              finiteSignalNumber(vote.prob) !== null,
+                      )
+                      .map((vote: any) => ({ seat: String(vote.seat).trim(), prob: Number(vote.prob) }))
+                : [];
             const gradedMs = Number.isFinite(Date.parse(String(gradedAt))) ? Date.parse(String(gradedAt)) : Date.now();
             const creditedSeats = new Set<string>();
             let perLegCredits = 0;
@@ -548,11 +575,9 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     if (closingLineValue !== undefined) (r as any).closingLineValue = closingLineValue;
                     if (legOutcomes.length > 0) (r as any).legOutcomes = legOutcomes;
                     if (seatProposals.length > 0) (r as any).seatProposals = seatProposals;
-                    if (Number.isFinite(Number(ensembleProbRaw))) (r as any).ensembleProb = Number(ensembleProbRaw);
-                    if (Array.isArray(ci95Raw) && ci95Raw.length === 2 && ci95Raw.every((v: unknown) => Number.isFinite(Number(v)))) {
-                        (r as any).ci95 = ci95Raw.map((v: unknown) => Number(v));
-                    }
-                    if (Array.isArray(seatVotesRaw)) (r as any).seatVotes = seatVotesRaw;
+                    if (ensembleProbSignal !== null) (r as any).ensembleProb = ensembleProbSignal;
+                    if (ci95Signal) (r as any).ci95 = ci95Signal;
+                    if (seatVotesSignal.length > 0) (r as any).seatVotes = seatVotesSignal;
                     repository.persistOutcome(r as any);
                 }
             } else if (durableRecord) {
@@ -567,11 +592,9 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 if (pickId) durableRecord.pickId = pickId;
                 if (legOutcomes.length > 0) durableRecord.legOutcomes = legOutcomes;
                 if (seatProposals.length > 0) durableRecord.seatProposals = seatProposals;
-                if (Number.isFinite(Number(ensembleProbRaw))) durableRecord.ensembleProb = Number(ensembleProbRaw);
-                if (Array.isArray(ci95Raw) && ci95Raw.length === 2 && ci95Raw.every((v: unknown) => Number.isFinite(Number(v)))) {
-                    durableRecord.ci95 = ci95Raw.map((v: unknown) => Number(v));
-                }
-                if (Array.isArray(seatVotesRaw)) durableRecord.seatVotes = seatVotesRaw;
+                if (ensembleProbSignal !== null) durableRecord.ensembleProb = ensembleProbSignal;
+                if (ci95Signal) durableRecord.ci95 = ci95Signal;
+                if (seatVotesSignal.length > 0) durableRecord.seatVotes = seatVotesSignal;
                 // Record it in memory too, so a retry with a different body sees it as processed.
                 await repository.recordOutcome(durableRecord);
             }
