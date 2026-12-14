@@ -215,6 +215,11 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 oddsBucket,
                 lessonId,
                 closingLineValue,
+                legOutcomes: legOutcomesRaw,
+                seatProposals: seatProposalsRaw,
+                ensembleProb: ensembleProbRaw,
+                ci95: ci95Raw,
+                seatVotes: seatVotesRaw,
                 deleteLessonId
             } = body;
             const pickId = body.pickId || body.pick_id;
@@ -357,8 +362,20 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
             let compositeReward: number | undefined = undefined;
             let components: any = undefined;
 
-            // Seat proposals come from the live record, else from the saved outcome. A cold boot
-            // must still credit the seats that made the call.
+            // Seat proposals come from the request, the live record, else the saved outcome.
+            // A cold boot must still credit the seats that made the call.
+            const persistedProposals = [
+                ...(Array.isArray((workflowRecords[0] as any)?.seatProposals) ? (workflowRecords[0] as any).seatProposals : []),
+                ...(Array.isArray(durableRecord?.seatProposals) ? durableRecord.seatProposals : []),
+            ];
+            const seatProposals = [
+                ...(Array.isArray(seatProposalsRaw) ? seatProposalsRaw : []),
+                ...persistedProposals,
+            ].filter((p: any) => p && typeof p.role === 'string' && p.role.trim().length > 0);
+            const legOutcomes = [
+                ...(Array.isArray(legOutcomesRaw) ? legOutcomesRaw : []),
+                ...(Array.isArray(durableRecord?.legOutcomes) ? durableRecord.legOutcomes : []),
+            ];
             const seatRoles: string[] = [
                 ...(((workflowRecords[0] as any)?.agentRoles as string[]) || []),
                 ...((Array.isArray(durableRecord?.agentRoles) ? durableRecord.agentRoles : []) as string[]),
@@ -366,8 +383,55 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 (role, index, all) =>
                     typeof role === 'string' && role.trim().length > 0 && all.indexOf(role) === index,
             );
+            const legOutcomeValue = (value: unknown): 'win' | 'loss' | 'push' | null => {
+                const raw = String(value ?? '').trim().toLowerCase();
+                if (raw === 'won' || raw === 'win') return 'win';
+                if (raw === 'lost' || raw === 'loss') return 'loss';
+                if (raw === 'push' || raw === 'pushed' || raw === 'void') return 'push';
+                return null;
+            };
+            const seatNamesForLeg = (leg: any): string[] => {
+                const explicit = Array.isArray(leg?.proposingSeats)
+                    ? leg.proposingSeats.filter((s: unknown) => typeof s === 'string' && s.trim().length > 0)
+                    : [];
+                const legEvent = String(leg?.eventId ?? '').trim().toLowerCase();
+                const legSide = String(leg?.pickName ?? leg?.side ?? '').trim().toLowerCase();
+                const matched = seatProposals
+                    .filter((p: any) => {
+                        const pEvent = String(p.eventId ?? '').trim().toLowerCase();
+                        const pSide = String(p.side ?? p.pickName ?? '').trim().toLowerCase();
+                        if (legEvent && pEvent && legEvent !== pEvent) return false;
+                        return Boolean(legSide && pSide && legSide === pSide);
+                    })
+                    .map((p: any) => String(p.role).trim());
+                return [...new Set([...(explicit as string[]), ...matched])];
+            };
+            const gradedMs = Number.isFinite(Date.parse(String(gradedAt))) ? Date.parse(String(gradedAt)) : Date.now();
+            const creditedSeats = new Set<string>();
+            let perLegCredits = 0;
+            for (const leg of legOutcomes) {
+                const legOutcome = legOutcomeValue(leg?.outcome);
+                if (!legOutcome) continue;
+                const seats = seatNamesForLeg(leg);
+                if (seats.length === 0) continue;
+                perLegCredits += 1;
+                for (const role of seats) {
+                    if (isPipelineAccuracyRole(role)) continue;
+                    analystLedger.recordOutcome(originApp, role, legOutcome, {
+                        sport: typeof leg?.sportKey === 'string' ? leg.sportKey : (typeof sportKey === 'string' ? sportKey : null),
+                        market: typeof leg?.market === 'string' ? leg.market : (typeof market === 'string' ? market : null),
+                        at: gradedMs,
+                    });
+                    globalSpecialistProfiler.recordAccuracy(role, legOutcome, originApp);
+                    creditedSeats.add(role);
+                }
+            }
 
-            if (seatRoles.length > 0) {
+            if (perLegCredits > 0) {
+                compositeReward = accuracyScore;
+                components = { accuracyReward: accuracyScore, perLegSeats: creditedSeats.size };
+            } else if (seatRoles.length > 0) {
+                // Legacy path: no per-leg attribution, so the whole room shares the result.
                 compositeReward = accuracyScore;
                 components = { accuracyReward: accuracyScore };
                 for (const role of seatRoles) {
@@ -376,6 +440,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     globalSpecialistProfiler.recordAccuracy(role, effectiveOutcome, originApp);
                 }
             }
+            const learningSeatRoles = creditedSeats.size > 0 ? [...creditedSeats] : seatRoles;
 
             // The graded result is the real reward signal. Send it to this app's
             // optimizer only; the parameter set is the one the run actually used.
@@ -399,7 +464,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     failoverCount: gradedRecord?.metrics?.failoverCount,
                     anomalyCount: Number(gradedRecord?.metrics?.anomalyCount) || 0,
                     outcome: effectiveOutcome,
-                    agentRoles: seatRoles,
+                    agentRoles: learningSeatRoles,
                     parametersUsed: gradedRecord?.parametersUsed || globalFeedbackEngine.getPolicyOptimizer(originApp).getCurrentPolicy(),
                     proposedParameters: pendingRun?.proposedParameters,
                     promotionEnabled: pendingRun?.promotionEnabled ?? isLearningPromotionEnabled(),
@@ -425,7 +490,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                         hardErrorCount: gradedRecord?.metrics?.hardErrorCount,
                         failoverCount: gradedRecord?.metrics?.failoverCount,
                         anomalyCount: Number(gradedRecord?.metrics?.anomalyCount) || 0,
-                        agentRoles: seatRoles,
+                        agentRoles: learningSeatRoles,
                         parametersUsed: gradedRecord?.parametersUsed || globalFeedbackEngine.getPolicyOptimizer(originApp).getCurrentPolicy(),
                         proposedParameters: pendingRun?.proposedParameters,
                         promotionEnabled: pendingRun?.promotionEnabled ?? isLearningPromotionEnabled()
@@ -468,6 +533,13 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     if (oddsBucket !== undefined) (r as any).oddsBucket = oddsBucket;
                     if (lessonId !== undefined) (r as any).lessonId = lessonId;
                     if (closingLineValue !== undefined) (r as any).closingLineValue = closingLineValue;
+                    if (legOutcomes.length > 0) (r as any).legOutcomes = legOutcomes;
+                    if (seatProposals.length > 0) (r as any).seatProposals = seatProposals;
+                    if (Number.isFinite(Number(ensembleProbRaw))) (r as any).ensembleProb = Number(ensembleProbRaw);
+                    if (Array.isArray(ci95Raw) && ci95Raw.length === 2 && ci95Raw.every((v: unknown) => Number.isFinite(Number(v)))) {
+                        (r as any).ci95 = ci95Raw.map((v: unknown) => Number(v));
+                    }
+                    if (Array.isArray(seatVotesRaw)) (r as any).seatVotes = seatVotesRaw;
                     repository.persistOutcome(r as any);
                 }
             } else if (durableRecord) {
@@ -480,6 +552,13 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 if (sportKey) durableRecord.sportKey = sportKey;
                 if (market) durableRecord.market = market;
                 if (pickId) durableRecord.pickId = pickId;
+                if (legOutcomes.length > 0) durableRecord.legOutcomes = legOutcomes;
+                if (seatProposals.length > 0) durableRecord.seatProposals = seatProposals;
+                if (Number.isFinite(Number(ensembleProbRaw))) durableRecord.ensembleProb = Number(ensembleProbRaw);
+                if (Array.isArray(ci95Raw) && ci95Raw.length === 2 && ci95Raw.every((v: unknown) => Number.isFinite(Number(v)))) {
+                    durableRecord.ci95 = ci95Raw.map((v: unknown) => Number(v));
+                }
+                if (Array.isArray(seatVotesRaw)) durableRecord.seatVotes = seatVotesRaw;
                 // Record it in memory too, so a retry with a different body sees it as processed.
                 await repository.recordOutcome(durableRecord);
             }
@@ -540,7 +619,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 ...(immediateGuardrail ? { distilledGuardrail: immediateGuardrail } : {}),
                 compositeReward: compositeReward ?? accuracyScore,
                 components: components ?? { accuracyReward: accuracyScore },
-                ledgerUpdated: seatRoles.length > 0,
+                ledgerUpdated: learningSeatRoles.length > 0,
                 policyUpdated,
                 ...(queuedForRetry ? { queuedForRetry: true } : {}),
                 calibration: fitCalibration(observationsForApp(originApp))

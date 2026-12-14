@@ -844,6 +844,42 @@ export interface ReconcileFinalVerdictOptions {
   ensembleSignals?: Record<string, VerdictEnsembleSignal>;
   /** Legs proposed by analyst seats. When set, a veto may only remove a proposed leg. */
   proposedPicks?: any[];
+  /** Settled per-leg outcomes from the graded feedback loop; stamps `legOutcome` on matching picks. */
+  legOutcomes?: Array<Record<string, any>>;
+}
+
+/**
+ * Stamps `legOutcome` (win/loss/push) on each final pick from the settled per-leg outcomes,
+ * matched by row id, then event id plus side. Never adds or removes a pick.
+ */
+function applyLegOutcomeStamps<T extends Record<string, any>>(
+  analysis: T,
+  legOutcomes?: Array<Record<string, any>>,
+): void {
+  if (!analysis || !Array.isArray(legOutcomes) || legOutcomes.length === 0) return;
+  const picks = Array.isArray((analysis as any).picks) ? (analysis as any).picks : [];
+  if (picks.length === 0) return;
+  const norm = (value: unknown) => String(value ?? '').trim().toLowerCase();
+
+  for (const pick of picks) {
+    if (!pick || typeof pick !== 'object') continue;
+    const pickRow = norm(pick.row ?? pick.rowId ?? pick.id);
+    const pickEvent = norm(pick.eventId);
+    const pickSide = norm(pick.side ?? pick.pick ?? pick.selection ?? pick.pickName);
+    const match = legOutcomes.find((leg) => {
+      if (!leg || typeof leg !== 'object') return false;
+      const legRow = norm(leg.pickId ?? leg.rowId ?? leg.row);
+      if (legRow && pickRow && legRow === pickRow) return true;
+      const legEvent = norm(leg.eventId);
+      if (legEvent && pickEvent && legEvent !== pickEvent) return false;
+      const legSide = norm(leg.pickName ?? leg.side);
+      return Boolean(legSide && pickSide && (legSide === pickSide || pickSide.includes(legSide) || legSide.includes(pickSide)));
+    });
+    const outcome = norm(match?.outcome);
+    if (outcome === 'win' || outcome === 'loss' || outcome === 'push') {
+      pick.legOutcome = outcome;
+    }
+  }
 }
 
 /**
@@ -1396,6 +1432,7 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     if (!rep.status) rep.status = 'no_play';
     syncRejectedScorecards();
     stripContradictoryWagerProseOnPass(finalAnalysis);
+    applyLegOutcomeStamps(finalAnalysis, options?.legOutcomes);
     return finalAnalysis;
   }
 
@@ -1417,6 +1454,7 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
   if (rep.wageringPass === true && survivingCount === 0) {
     stripContradictoryWagerProseOnPass(finalAnalysis);
   }
+  applyLegOutcomeStamps(finalAnalysis, options?.legOutcomes);
 
   return finalAnalysis;
 }

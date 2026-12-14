@@ -9,6 +9,8 @@ const PIPELINE_ACCURACY_ROLES = new Set([
   'godview compiler',
 ]);
 
+const LEDGER_DECAY_DAYS = 21;
+
 export function isPipelineAccuracyRole(role: string | undefined | null): boolean {
   const key = (role || '').trim().toLowerCase();
   if (!key) return false;
@@ -61,16 +63,45 @@ export class AnalystLedger {
     return this.import(state.ledger);
   }
 
-  public recordOutcome(appId: string, agentRole: string, outcome: 'win' | 'loss' | 'push'): void {
+  /**
+   * Records one graded outcome for a seat. With `scope.sport` and `scope.market`, the
+   * call also lands on the stratified `${appId}:${role}:${sport}:${market}` row, which
+   * decays with a 21-day half-life so stale form fades instead of pinning a seat forever.
+   */
+  public recordOutcome(
+    appId: string,
+    agentRole: string,
+    outcome: 'win' | 'loss' | 'push',
+    scope?: { sport?: string | null; market?: string | null; at?: number },
+  ): void {
     if (isPipelineAccuracyRole(agentRole)) return;
-    const key = `${appId}:${agentRole}`;
+    const now = Number.isFinite(Number(scope?.at)) ? Number(scope?.at) : Date.now();
+    this.recordAt(`${appId}:${agentRole}`, outcome, undefined, now);
+
+    const sport = String(scope?.sport ?? '').trim().toLowerCase();
+    const market = String(scope?.market ?? '').trim().toLowerCase();
+    if (sport && market) {
+      this.recordAt(`${appId}:${agentRole}:${sport}:${market}`, outcome, LEDGER_DECAY_DAYS, now);
+    }
+  }
+
+  private recordAt(
+    key: string,
+    outcome: 'win' | 'loss' | 'push',
+    decayDays: number | undefined,
+    now: number,
+  ): void {
     const record = this.records.get(key) || { wins: 0, losses: 0, pushes: 0, lastUpdated: 0 };
-    
+    if (decayDays && decayDays > 0 && record.lastUpdated > 0) {
+      this.applyDecay(record, decayDays, now);
+    }
+
     if (outcome === 'win') record.wins += 1;
     else if (outcome === 'loss') record.losses += 1;
     else if (outcome === 'push') record.pushes += 1;
-    
-    record.lastUpdated = Date.now();
+
+    record.lastUpdated = now;
+    if (decayDays && decayDays > 0) record.decayDays = decayDays;
     this.records.set(key, record);
 
     if (this.learningStore) {
@@ -81,6 +112,17 @@ export class AnalystLedger {
     if (this.autoSave && this.persistPath) {
       this.scheduleAutoSave();
     }
+  }
+
+  /** Exponential decay: each day since the last update multiplies the counters by exp(-1/days). */
+  private applyDecay(record: AnalystLedgerRecord, decayDays: number, now: number): void {
+    const ageDays = Math.max(0, (now - record.lastUpdated) / 86_400_000);
+    if (ageDays <= 0) return;
+    const factor = Math.exp(-ageDays / decayDays);
+    const round = (v: number) => Math.round(v * factor * 10_000) / 10_000;
+    record.wins = round(record.wins);
+    record.losses = round(record.losses);
+    record.pushes = round(record.pushes);
   }
 
   public getMetrics(appId?: string): Record<string, AnalystLedgerRecord> {

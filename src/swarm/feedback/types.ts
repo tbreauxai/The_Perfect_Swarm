@@ -132,4 +132,6 @@ export interface AnalystLedgerRecord {
     losses: number;
     pushes: number;
     lastUpdated: number;
+    /** Set on sport/market-scoped rows: exponential recency decay in days (21 for seat strata). */
+    decayDays?: number;
 }
