@@ -145,10 +145,12 @@ export function isMarketSeatName(seat: string): boolean {
 
 export function getRoleToolNames(seat: string): string[] {
   if (isQuantSeatName(seat)) {
-    return ['get_matchup_fundamentals', 'get_player_prop_splits', 'get_environment_and_weather'];
+    return ['get_matchup_fundamentals', 'get_player_prop_splits'];
   }
   if (isMarketSeatName(seat)) {
-    return ['get_market_movement', 'get_environment_and_weather'];
+    // The market seat sits at its provider prompt budget; weather stays with the critic and the
+    // general proposer, whose prompts have room for the extra schema.
+    return ['get_market_movement'];
   }
   if (isCriticSeatName(seat)) {
     return ['get_injury_and_roster_delta', 'get_market_movement', 'get_matchup_fundamentals', 'get_environment_and_weather'];

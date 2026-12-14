@@ -49,10 +49,13 @@ describe('total-side dossier pillars (P7)', () => {
 });
 
 describe('proposer weather scope (P7)', () => {
-  it('gives proposer and market seats the weather tool', () => {
+  it('gives the general proposer and the critic the weather tool', () => {
     expect(getRoleToolNames('Analyst')).toContain('get_environment_and_weather');
-    expect(getRoleToolNames('Market & Steam Specialist')).toContain('get_environment_and_weather');
-    expect(getRoleToolNames('Quant Specialist')).toContain('get_environment_and_weather');
     expect(getRoleToolNames('Risk Critic')).toContain('get_environment_and_weather');
+  });
+
+  it('keeps the tight-budget seats free of the extra schema', () => {
+    expect(getRoleToolNames('Market & Steam Specialist')).not.toContain('get_environment_and_weather');
+    expect(getRoleToolNames('Quant Specialist')).not.toContain('get_environment_and_weather');
   });
 });
