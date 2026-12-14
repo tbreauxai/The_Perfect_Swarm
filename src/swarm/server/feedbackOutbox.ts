@@ -159,7 +159,11 @@ export class SupabaseFeedbackOutbox implements FeedbackOutboxBackend {
 }
 
 export class FeedbackOutbox {
-    constructor(public readonly backend: FeedbackOutboxBackend) {}
+    public readonly backend: FeedbackOutboxBackend;
+
+    constructor(backend: FeedbackOutboxBackend) {
+        this.backend = backend;
+    }
 
     enqueue(payload: FeedbackOutboxPayload, now?: Date): Promise<FeedbackOutboxRow> {
         return this.backend.enqueue(payload, now);
