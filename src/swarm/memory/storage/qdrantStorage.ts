@@ -476,13 +476,13 @@ export class QdrantStorageAdapter implements StorageBackend {
         try {
             const expandSportDomainValues = (rawValues: string[]): string[] => {
                 const CANONICAL_TO_ODDS_API: Record<string, string[]> = {
-                    nfl: ['nfl', 'americanfootball_nfl'],
-                    nba: ['nba', 'basketball_nba'],
-                    mlb: ['mlb', 'baseball_mlb'],
-                    nhl: ['nhl', 'icehockey_nhl'],
-                    ncaaf: ['ncaaf', 'americanfootball_ncaaf', 'college_football', 'cfb'],
-                    ncaab: ['ncaab', 'basketball_ncaab', 'cbb'],
-                    wnba: ['wnba', 'basketball_wnba']
+                    americanfootball_nfl: ['americanfootball_nfl', 'nfl'],
+                    basketball_nba: ['basketball_nba', 'nba'],
+                    baseball_mlb: ['baseball_mlb', 'mlb'],
+                    icehockey_nhl: ['icehockey_nhl', 'nhl'],
+                    americanfootball_ncaaf: ['americanfootball_ncaaf', 'ncaaf', 'college_football', 'cfb'],
+                    basketball_ncaab: ['basketball_ncaab', 'ncaab', 'cbb'],
+                    basketball_wnba: ['basketball_wnba', 'wnba']
                 };
                 const expanded = new Set<string>();
                 for (const rv of rawValues) {

@@ -266,7 +266,6 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
             ...(explicitDomains && explicitDomains.length > 0 ? { domains: explicitDomains } : {}),
             mode,
             memoryType: 'judgment' as const,
-            memory_type: 'judgment',
             entityIds,
             agentRole: managerAgent?.role || 'Manager Node',
             complexity,

@@ -48,7 +48,8 @@ describe('Meta-Learning Failure Reflection (offline)', () => {
         expect(calledPayload.rule).toBe('Do not extrapolate momentum across liquidity regime shifts.');
         expect(calledPayload.category).toBe('failure_reflection');
         expect(calledPayload.outcome).toBe('loss');
-        expect(calledPayload.memory_type).toBe('graded_lesson');
+        expect(calledPayload.memoryType).toBe('graded_lesson');
+        expect(calledPayload.gradedAt).toBeDefined();
     });
 
     it('falls back to heuristic preventative rule when agent throws', async () => {

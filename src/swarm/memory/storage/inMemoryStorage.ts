@@ -162,7 +162,7 @@ export class InMemoryStorageAdapter implements StorageBackend {
         const readerApp = options.appId || options.originApp;
         const requestedDomain = options.domain ? normalizeDomain(options.domain) : undefined;
         const isSportsReaderDomain = Boolean(
-            requestedDomain && ['nfl', 'nba', 'mlb', 'nhl', 'ncaaf', 'ncaab', 'wnba', 'multi-sport', 'multi', 'parlay'].includes(requestedDomain)
+            requestedDomain && ['americanfootball_nfl', 'basketball_nba', 'baseball_mlb', 'icehockey_nhl', 'americanfootball_ncaaf', 'basketball_ncaab', 'basketball_wnba', 'multi-sport', 'parlay'].includes(requestedDomain)
         );
         const requestedDomains =
             Array.isArray(options.domains) && options.domains.length > 0

@@ -117,7 +117,8 @@ export function buildEnrichedCortexQuery(
     };
 
     for (const d of options.domains || []) {
-        addToken(normalizeDomain(d));
+        // Domain is stored with the odds-API key; query text uses the short token.
+        addToken(normalizeMemorySportToken(normalizeDomain(d)));
     }
     if (options.sport) {
         addToken(normalizeMemorySportToken(options.sport));
@@ -125,7 +126,7 @@ export function buildEnrichedCortexQuery(
     if (domainTokens.length === 0 && options.data) {
         const parsed = parseGameHeaders(options.data);
         for (const h of parsed) {
-            if (h.sport) addToken(normalizeDomain(h.sport));
+            if (h.sport) addToken(normalizeMemorySportToken(normalizeDomain(h.sport)));
         }
     }
 
@@ -292,12 +293,16 @@ export async function resolveMemoryGrounding(
             String(effectiveDomain || '').trim().toLowerCase() === 'multi-sport'
     );
     const appliedDomains = (() => {
-        const base =
-            inferredDomainsFromEvents && inferredDomainsFromEvents.length > 0
-                ? [...inferredDomainsFromEvents]
-                : effectiveDomain
-                  ? [normalizeDomain(String(effectiveDomain))]
-                  : [];
+        const base = Array.from(
+            new Set(
+                (inferredDomainsFromEvents && inferredDomainsFromEvents.length > 0
+                    ? inferredDomainsFromEvents
+                    : effectiveDomain
+                      ? [effectiveDomain]
+                      : []
+                ).map((d) => normalizeMemorySportToken(normalizeDomain(String(d))))
+            )
+        );
         if (isMultiDomainOrParlay && !base.includes('multi')) {
             base.push('multi');
         }

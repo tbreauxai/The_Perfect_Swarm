@@ -24,7 +24,8 @@ describe('tenant ingest isolation', () => {
         expect(stored).toHaveLength(1);
         expect(stored[0].payload.originApp).toBe('ainvestor');
         expect(stored[0].payload.appId).toBe('ainvestor');
-        expect(stored[0].payload.app_id).toBe('ainvestor');
+        expect(stored[0].payload.appId).toBe('ainvestor');
+        expect(stored[0].payload.app_id).toBeUndefined();
     });
 
     it('keeps the same lessonId in two apps as two points', async () => {
