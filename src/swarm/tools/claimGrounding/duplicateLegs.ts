@@ -12,6 +12,37 @@ import type { RowOptionEntry } from '../marketRowBinding.ts';
 import { buildTeamDescriptors, findTeamMentionsInText } from './teamDescriptors.ts';
 import { rxGroup } from './groundingRules.ts';
 
+export interface DedupePicksOptions {
+  /** The SGP caller already pairs these legs, so same-game legs may stay. */
+  allowSameGame?: boolean;
+  /** Events whose legs the SGP pairing needs; never dropped by this pass. */
+  sgpEventIds?: string[];
+}
+
+export type PickMarketFamily = 'moneyline' | 'spread' | 'total' | 'prop' | 'other';
+
+/** Market family for the SGP-aware dedupe key (event + family). */
+export function pickMarketFamily(pk: any): PickMarketFamily {
+  if (!pk || typeof pk !== 'object') return 'other';
+  if (pk.player_id || pk.playerId || pk.playerName || pk.player || pk.stat_category || pk.propType) {
+    return 'prop';
+  }
+  const text = [pk.marketFamily, pk.market, pk.pickName, pk.pick, pk.side, pk.selection, pk.market_type]
+    .filter((v) => typeof v === 'string')
+    .join(' ')
+    .toLowerCase();
+  if (/moneyline|money line|\bml\b|\bh2h\b/.test(text)) return 'moneyline';
+  if (/spread|handicap|run line|puck line/.test(text)) return 'spread';
+  if (/total|over\/under|\bo\/u\b|\bover\b|\bunder\b/.test(text)) return 'total';
+  if (/prop|player/.test(text)) return 'prop';
+  return 'other';
+}
+
+const propIdentity = (pk: any): string => {
+  const raw = pk?.player_id ?? pk?.playerId ?? pk?.playerName ?? pk?.player ?? pk?.propPlayer ?? '';
+  return String(raw || '').trim().toLowerCase().replace(/\s+/g, '_');
+};
+
 export interface IntraSeatDuplicateLegViolation {
   seat: string;
   eventId: string;
@@ -35,7 +66,8 @@ export function dedupePicksByDistinctEventId<T = any>(
   picks: T[],
   headers: GameHeader[] = [],
   slateText: string = '',
-  maxLegs?: number
+  maxLegs?: number,
+  options: DedupePicksOptions = {}
 ): T[] {
   if (!Array.isArray(picks) || picks.length === 0) return [];
   const rowMap = extractRowOptions(slateText ? [slateText] : [], headers);
@@ -46,7 +78,13 @@ export function dedupePicksByDistinctEventId<T = any>(
     return cb - ca;
   });
 
-  const seenEventIds = new Set<string>();
+  const allowSameGame = options.allowSameGame === true;
+  const sgpEventIds = new Set(
+    (Array.isArray(options.sgpEventIds) ? options.sgpEventIds : [])
+      .map((id) => String(id || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const seenKeys = new Set<string>();
   const kept: T[] = [];
   for (const pk of sorted) {
     if (!pk || typeof pk !== 'object') continue;
@@ -58,16 +96,29 @@ export function dedupePicksByDistinctEventId<T = any>(
       String((pk as any).event_id || (pk as any).eventId || (pk as any).game_id || '').trim() ||
       undefined;
     if (evId) {
-      if (seenEventIds.has(evId)) continue;
-      seenEventIds.add(evId);
+      const normEvent = evId.toLowerCase();
+      // A leg the SGP pairing needs is never dropped here.
+      if (sgpEventIds.has(normEvent)) {
+        kept.push(pk);
+        continue;
+      }
+      // Event + market family: same-game legs survive only when the SGP caller
+      // allows them; otherwise the legacy one-leg-per-event rule still applies.
+      const family = pickMarketFamily(pk);
+      const key = allowSameGame
+        ? `${normEvent}|${family}${family === 'prop' ? `:${propIdentity(pk)}` : ''}`
+        : normEvent;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
     }
     kept.push(pk);
   }
 
   const distinctSlateCap = distinctHeaderEvents.size > 0 ? distinctHeaderEvents.size : kept.length;
+  const cap = allowSameGame || sgpEventIds.size > 0 ? kept.length : distinctSlateCap;
   const effectiveCap = typeof maxLegs === 'number' && maxLegs > 0
-    ? Math.min(maxLegs, distinctSlateCap)
-    : distinctSlateCap;
+    ? Math.min(maxLegs, cap)
+    : cap;
   return kept.slice(0, Math.max(1, effectiveCap));
 }
 

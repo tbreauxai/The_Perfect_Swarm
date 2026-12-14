@@ -14,6 +14,7 @@ import { globalTelemetryCollector } from '../telemetry.ts';
 import { InMemoryStorageAdapter } from './storage/inMemoryStorage.ts';
 import { QdrantStorageAdapter, toValidQdrantId } from './storage/qdrantStorage.ts';
 import { hashString } from '../cache/payloadCache.ts';
+import { buildMemoryConflictKey } from './conflictKey.ts';
 import { matchesScopedMemoryFilter, type StorageBackend } from './storage/types.ts';
 import { RrfRanker } from './ranking/rrfRanker.ts';
 import { CortexPersistenceManager } from './persistence/cortexPersistence.ts';
@@ -858,7 +859,8 @@ export class MemoryCortex {
 
         const mergedMap = new Map<string, any>();
         for (const c of [...candidates, ...fallbackCandidates]) {
-            const key = String(c.lessonId || c.eventId || c.workflowId || c.id || c.content || Math.random());
+            const key = buildMemoryConflictKey(c, readerApp)
+                || String(c.lessonId || c.eventId || c.workflowId || c.id || c.content || Math.random());
             if (!mergedMap.has(key)) {
                 mergedMap.set(key, c);
             }

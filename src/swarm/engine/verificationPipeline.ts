@@ -950,7 +950,10 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                         ? filterPicksByCoverage(rawPool, p.coveredEventIds, parsedHeaders)
                         : rawPool;
                     const dedupedPool = coveredPool.length > 1
-                        ? dedupePicksByDistinctEventId(coveredPool, parsedHeaders, boardSourceForSanitize)
+                        ? dedupePicksByDistinctEventId(coveredPool, parsedHeaders, boardSourceForSanitize, undefined, {
+                            allowSameGame: (p as any)?.allowSameGame === true,
+                            ...(Array.isArray((p as any)?.sgpEventIds) ? { sgpEventIds: (p as any).sgpEventIds } : {})
+                        })
                         : coveredPool;
                     if (dedupedPool.length > 0) {
                         candidate.picks = JSON.parse(JSON.stringify(dedupedPool));
@@ -1221,7 +1224,10 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
     }
 
     if (Array.isArray(finalAnalysis?.picks) && finalAnalysis.picks.length > 1) {
-        finalAnalysis.picks = dedupePicksByDistinctEventId(finalAnalysis.picks, parsedHeaders, rawInput || task || headersText);
+        finalAnalysis.picks = dedupePicksByDistinctEventId(finalAnalysis.picks, parsedHeaders, rawInput || task || headersText, undefined, {
+            allowSameGame: (p as any)?.allowSameGame === true,
+            ...(Array.isArray((p as any)?.sgpEventIds) ? { sgpEventIds: (p as any).sgpEventIds } : {})
+        });
     }
 
     const isBettingVerificationWorkflow = Boolean(

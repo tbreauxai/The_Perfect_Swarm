@@ -23,6 +23,7 @@ import {
   type ToolCallTraceEntry
 } from '../tools/pullBeforePass.ts';
 import { isIndoorLeagueGame } from '../tools/dueloddsRpcTools.ts';
+import { buildGameScopedPropPrefetchCalls, planHeaderAndPropBudget } from './prefetchBudget.ts';
 
 export const PROVIDER_CALL_DEADLINES: Record<string, number> = {
   groq: 20000,
@@ -394,23 +395,27 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     const coreTools = ['get_injury_and_roster_delta', 'get_matchup_fundamentals'].filter(t => availableTools.includes(t));
     const extraTools = availableTools.filter(t => t !== 'get_injury_and_roster_delta' && t !== 'get_matchup_fundamentals');
 
-    for (const gId of targetGames) {
-      for (const t of coreTools) {
-        if (calls.length >= budget.maxToolCalls) break;
-        calls.push({ tool: t, parameters: { game_id: gId } });
-      }
-      if (calls.length >= budget.maxToolCalls) break;
+    // Wave 3: game headers get their own slice of the same run budget, the two
+    // deep-dive games first, and prop work uses what is left. The quota is unchanged.
+    const headerPlan = planHeaderAndPropBudget({
+      targetGames,
+      deepDiveGames: targetGames.slice(0, 2),
+      headerTools: coreTools,
+      maxCalls,
+    });
+    for (const header of headerPlan.headerCalls) {
+      calls.push({ tool: header.tool, parameters: { game_id: header.gameId } });
     }
 
-    for (const gId of targetGames) {
-      if (calls.length >= budget.maxToolCalls) break;
+    for (const gId of headerPlan.orderedGames) {
+      if (calls.length >= maxCalls) break;
       for (const t of extraTools) {
-        if (calls.length >= budget.maxToolCalls) break;
+        if (calls.length >= maxCalls) break;
         if (t === 'get_player_prop_splits') {
           const propsForGame = params.propParamsByGame?.[gId];
           if (Array.isArray(propsForGame) && propsForGame.length > 0) {
             for (const prop of propsForGame) {
-              if (calls.length >= budget.maxToolCalls) break;
+              if (calls.length >= maxCalls) break;
               if (prop?.player_id && prop?.stat_category) {
                 calls.push({
                   tool: t,
@@ -432,6 +437,24 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
           calls.push({ tool: t, parameters: { game_id: gId } });
         }
       }
+    }
+
+    // Wave 3: named-game prop prefetch beside the existing path. A run that names one
+    // or two games fetches those props now instead of a second round trip.
+    if (registry.has('get_player_prop_splits') && targetGames.length >= 1 && targetGames.length <= 2) {
+      const already = new Set(
+        calls
+          .filter((c) => c.tool === 'get_player_prop_splits')
+          .map((c) => `${String(c.parameters.game_id)}|${String(c.parameters.player_id)}|${String(c.parameters.stat_category)}`)
+      );
+      const scopedProps = buildGameScopedPropPrefetchCalls({
+        gameIds: targetGames,
+        propParamsByGame: params.propParamsByGame,
+        maxCalls: Math.max(0, maxCalls - calls.length),
+      }).filter(
+        (c) => !already.has(`${String(c.parameters.game_id)}|${String(c.parameters.player_id)}|${String(c.parameters.stat_category)}`)
+      );
+      calls.push(...scopedProps);
     }
     return calls;
   };

@@ -1579,11 +1579,18 @@ export class AnalysisLifecycle {
                         proposerRowLockAudit?.rejectedTargets
                     );
                     if (combinedRejectedTargets.length > 0) {
+                        const rawMinLegs = (rawData as any)?.ticketSpec?.legs?.min
+                            ?? (rawData as any)?.minLegs;
+                        const repairMinLegs = typeof rawMinLegs === 'object'
+                            ? Number(rawMinLegs?.value)
+                            : Number(rawMinLegs);
                         const repairPlan = planDeterministicLegRepair({
                             picks: (currentProposal as any).picks,
                             rejectedTargets: combinedRejectedTargets,
                             allowedRows: proposerRowLockAudit?.unvetoedRows,
-                            headers: allParsedHeaders
+                            headers: allParsedHeaders,
+                            ...(Number.isFinite(repairMinLegs) && repairMinLegs > 0 ? { minLegs: repairMinLegs } : {}),
+                            ...(Array.isArray((rawData as any)?.swapCandidates) ? { swapCandidates: (rawData as any).swapCandidates } : {})
                         });
                         if (
                             repairPlan.outcome === 'drop_to_parlay' ||
