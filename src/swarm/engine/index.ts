@@ -170,7 +170,7 @@ import { buildSwarmCacheKey } from '../cache.ts';
 import { globalKnowledgeGraph } from '../knowledgeGraph.ts';
 import { getHypothesisLayer, globalLearningRateManager } from '../coordination.ts';
 import { globalTieredCache } from '../tieredCache.ts';
-import { globalFeedbackEngine } from '../feedback.ts';
+import { beginLearningRun, applyTunableParameters } from '../feedback/learningLoop.ts';
 import { isRunDebugPersistEnabled, persistRunDebugRecord } from './runDebugPersist.ts';
 import { recordRunDebugAgreement } from './runDebugRecord.ts';
 import { buildCompactRunDiagnostics, type CompactRunDiagnostics } from './runDiagnostics.ts';
@@ -178,7 +178,8 @@ export { buildCompactRunDiagnostics, type CompactRunDiagnostics };
 
 export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise<SwarmWorkflowResult> {
     const workflowStartTime = Date.now();
-    const { task, data, settings, defaultAi, enableDeepAnalysis, complexityOverride, onEvent } = params;
+    const { task, data, defaultAi, enableDeepAnalysis, complexityOverride, onEvent } = params;
+    let settings = params.settings;
     const context = params.context || new SwarmContext();
     if (!(context as any).id) {
         (context as any).id = `wf-${Date.now()}`;
@@ -217,33 +218,13 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         const includeShared = resolvedProfile.memory.includeShared;
         const qdrantUrl = settings?.qdrantUrl;
 
-        // 0. Apply dynamic RL default policy
-        const bestPolicy = globalFeedbackEngine.getPolicyOptimizer(targetAppId).getBestPolicy();
-        if (settings) {
-            if (settings.cacheSettings) {
-                settings.cacheSettings.semanticThreshold = settings.cacheSettings.semanticThreshold ?? bestPolicy.cacheSemanticThreshold;
-            } else {
-                settings.cacheSettings = { semanticThreshold: bestPolicy.cacheSemanticThreshold };
-            }
-
-            if (settings.optimizationSettings) {
-                settings.optimizationSettings.compressionTargetReductionRatio = settings.optimizationSettings.compressionTargetReductionRatio ?? bestPolicy.compressionTargetReductionRatio;
-            } else {
-                settings.optimizationSettings = { compressionTargetReductionRatio: bestPolicy.compressionTargetReductionRatio };
-            }
-
-            if (settings.clusterSettings) {
-                settings.clusterSettings.schedulerMaxConcurrency = settings.clusterSettings.schedulerMaxConcurrency ?? bestPolicy.schedulerMaxConcurrency;
-            } else {
-                settings.clusterSettings = { schedulerMaxConcurrency: bestPolicy.schedulerMaxConcurrency };
-            }
-        } else {
-            (params as any).settings = {
-                cacheSettings: { semanticThreshold: bestPolicy.cacheSemanticThreshold },
-                optimizationSettings: { compressionTargetReductionRatio: bestPolicy.compressionTargetReductionRatio },
-                clusterSettings: { schedulerMaxConcurrency: bestPolicy.schedulerMaxConcurrency }
-            };
-        }
+        // 0. Choose the learning policy before the run. Shadow mode keeps the
+        // live policy and records the proposal; live mode applies the proposal.
+        const learningRun = beginLearningRun(targetAppId, String((context as any).id || `wf-${Date.now()}`));
+        if (!settings) settings = {};
+        applyTunableParameters(settings, learningRun.parametersUsed);
+        params.settings = settings;
+        (params as any).learningRun = learningRun;
 
         const { memoryCortex, toolRegistry } = bindCortexAndTools(params, params.settings || settings, defaultAi, targetAppId);
         const runContextId = (context as any)?.id;
@@ -1402,7 +1383,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 workflowHierarchyMetrics: clusterResult.workflowHierarchyMetrics,
                 latestClusterDigests: clusterResult.latestClusterDigests,
                 workflowDecompositionPlan: profilingResult.workflowDecompositionPlan,
-                parametersUsed: bestPolicy
+                parametersUsed: learningRun.parametersUsed,
+                proposedParameters: learningRun.proposedParameters,
+                promotionEnabled: learningRun.promotionEnabled
             });
 
             const degraded = getDegraded(context);

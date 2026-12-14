@@ -83,6 +83,8 @@ export interface SpeculativeExecutionResult<TOutput = any> {
 
 export interface SpeculativeOptions {
     maxConcurrency?: number;      // default: 4
+    /** Below this many tasks, run serially instead of speculatively. */
+    batchThreshold?: number;      // default: 1
     staggerDelayMs?: number;      // small jitter between launches (default: 50ms)
     conflictOptions?: ConflictResolutionOptions;
     slotAcquirer?: (key: string) => { release: () => void } | null;

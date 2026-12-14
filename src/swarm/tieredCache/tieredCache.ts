@@ -48,6 +48,17 @@ export class TieredCache<T = any> {
         this.quantMode = config?.quantizationMode ?? 'sq8';
     }
 
+    /** Apply a learned L1 capacity without rebuilding the cache. */
+    setL1MaxEntries(maxEntries: number): void {
+        const next = Math.max(1, Math.floor(maxEntries));
+        this.l1Max = next;
+        while (this.l1Map.size > this.l1Max) {
+            const oldest = this.l1Map.keys().next().value;
+            if (oldest === undefined) break;
+            this.l1Map.delete(oldest);
+        }
+    }
+
     /**
      * Look up an item across L1 -> L2 -> L3 tiers with automatic promotion.
      */

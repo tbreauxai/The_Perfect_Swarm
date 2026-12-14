@@ -8,6 +8,26 @@ import type {
 } from './types.ts';
 import { DEFAULT_TUNABLE_PARAMETERS, PARAMETER_BOUNDS } from './types.ts';
 import { QdrantLearningStore } from '../learning-persistence.ts';
+export interface ShadowPolicyProposal {
+    workflowId: string;
+    parameters: TunableParameters;
+    reward?: number;
+    createdAt: number;
+}
+
+export interface PolicyOptimizerSnapshot {
+    currentPolicy: TunableParameters;
+    bestPolicy: TunableParameters;
+    bestReward: number;
+    rewardHistory: number[];
+    generation: number;
+    mutationStep: number;
+    successfulMutations: number;
+    totalMutations: number;
+    weights: RewardWeights;
+    shadowProposals: ShadowPolicyProposal[];
+}
+
 /**
  * Evaluates composite reward signals and tunes swarm policy parameters using evolutionary mutation
  * ((1+lambda)-ES) and contextual exploration-exploitation.
@@ -21,6 +41,7 @@ export class PolicyOptimizer {
     private mutationStep: number = 0.1; // Adapts via 1/5th success rule
     private successfulMutations: number = 0;
     private totalMutations: number = 0;
+    private shadowProposals: ShadowPolicyProposal[] = [];
 
     private weights: RewardWeights = {
         quality: 0.35,
@@ -110,12 +131,18 @@ export class PolicyOptimizer {
     /**
      * Updates policy using evolutionary selection and Rechenberg's 1/5th adaptation rule.
      */
-    public updateWithFeedback(reward: RewardSignal, parametersUsed: TunableParameters, proposedParams?: TunableParameters): {
+    public updateWithFeedback(
+        reward: RewardSignal,
+        parametersUsed: TunableParameters,
+        proposedParams?: TunableParameters,
+        options?: { allowPromotion?: boolean; workflowId?: string }
+    ): {
         updated: boolean;
         currentPolicy: TunableParameters;
         generation: number;
         mutationStep: number;
     } {
+        const allowPromotion = options?.allowPromotion !== false;
         const score = reward.compositeReward;
         this.rewardHistory.push(score);
         if (this.rewardHistory.length > 1000) {
@@ -138,22 +165,22 @@ export class PolicyOptimizer {
             }
         }
 
-        // Check if the proposal was the one used
-        const usedMatchesProposal = proposedParams && Object.keys(proposedParams).every(k =>
-            (parametersUsed as any)[k] === (proposedParams as any)[k]
+        // The candidate is the set chosen before the run. Without a separate
+        // proposal, the used set is the candidate (no post-run guess).
+        const candidate = proposedParams ?? parametersUsed;
+        const usedMatchesProposal = Object.keys(candidate).every(k =>
+            (parametersUsed as any)[k] === (candidate as any)[k]
         );
 
-        if (usedMatchesProposal && score > this.bestReward) {
+        if (allowPromotion && usedMatchesProposal && score > this.bestReward) {
             this.bestReward = score;
-            this.bestPolicy = { ...proposedParams };
-            this.currentPolicy = { ...proposedParams };
+            this.bestPolicy = { ...candidate };
+            this.currentPolicy = { ...candidate };
             this.successfulMutations++;
             updated = true;
-        } else if (!proposedParams) {
-             if (score > this.bestReward) {
-                 this.bestReward = score;
-                 this.bestPolicy = { ...this.currentPolicy };
-             }
+        } else if (!allowPromotion) {
+            // Shadow mode measures the proposal but leaves live policy untouched.
+            this.recordShadowProposal(options?.workflowId || '', candidate, score);
         }
 
         // Rechenberg 1/5 rule every 10 iterations
@@ -175,6 +202,56 @@ export class PolicyOptimizer {
         };
     }
 
+    /** Pin the exact set chosen for one run. Does not change the best policy. */
+    public setRunPolicy(params: TunableParameters): void {
+        this.currentPolicy = { ...params };
+    }
+
+    public recordShadowProposal(workflowId: string, parameters: TunableParameters, reward?: number): void {
+        this.shadowProposals.push({
+            workflowId: workflowId || 'unknown',
+            parameters: { ...parameters },
+            ...(reward !== undefined ? { reward } : {}),
+            createdAt: Date.now()
+        });
+        if (this.shadowProposals.length > 200) this.shadowProposals.shift();
+    }
+
+    public getShadowProposals(): ShadowPolicyProposal[] {
+        return this.shadowProposals.map((p) => ({ ...p, parameters: { ...p.parameters } }));
+    }
+
+    public snapshot(): PolicyOptimizerSnapshot {
+        return {
+            currentPolicy: { ...this.currentPolicy },
+            bestPolicy: { ...this.bestPolicy },
+            bestReward: this.bestReward,
+            rewardHistory: [...this.rewardHistory],
+            generation: this.generation,
+            mutationStep: this.mutationStep,
+            successfulMutations: this.successfulMutations,
+            totalMutations: this.totalMutations,
+            weights: { ...this.weights },
+            shadowProposals: this.shadowProposals.map((p) => ({ ...p, parameters: { ...p.parameters } }))
+        };
+    }
+
+    public restore(snapshot: PolicyOptimizerSnapshot | null | undefined): void {
+        if (!snapshot) return;
+        this.currentPolicy = { ...DEFAULT_TUNABLE_PARAMETERS, ...snapshot.currentPolicy };
+        this.bestPolicy = { ...this.currentPolicy, ...snapshot.bestPolicy };
+        this.bestReward = typeof snapshot.bestReward === 'number' ? snapshot.bestReward : -Infinity;
+        this.rewardHistory = Array.isArray(snapshot.rewardHistory) ? [...snapshot.rewardHistory] : [];
+        this.generation = Number(snapshot.generation) || 0;
+        this.mutationStep = Number(snapshot.mutationStep) || 0.1;
+        this.successfulMutations = Number(snapshot.successfulMutations) || 0;
+        this.totalMutations = Number(snapshot.totalMutations) || 0;
+        this.weights = { ...this.weights, ...(snapshot.weights || {}) };
+        this.shadowProposals = Array.isArray(snapshot.shadowProposals)
+            ? snapshot.shadowProposals.map((p) => ({ ...p, parameters: { ...p.parameters } }))
+            : [];
+    }
+
     public proposeNextParameters(): TunableParameters {
         // Epsilon-greedy evolutionary exploration
         if (Math.random() < this.currentPolicy.explorationFactor) {
@@ -185,6 +262,10 @@ export class PolicyOptimizer {
 
     public getCurrentPolicy(): TunableParameters {
         return { ...this.currentPolicy };
+    }
+
+    public setExplorationFactor(value: number): void {
+        this.currentPolicy = { ...this.currentPolicy, explorationFactor: value };
     }
 
     public getBestPolicy(): TunableParameters {
@@ -205,6 +286,7 @@ export class PolicyOptimizer {
         this.mutationStep = 0.1;
         this.successfulMutations = 0;
         this.totalMutations = 0;
+        this.shadowProposals = [];
     }
 
     public getWeights(): RewardWeights {

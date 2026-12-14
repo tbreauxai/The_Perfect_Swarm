@@ -93,18 +93,19 @@ export interface SemanticCacheCheckParams {
     appId: string;
     data?: string;
     configVersion?: string;
+    similarityThreshold?: number;
 }
 
 export function checkSemanticCacheMatch(params: SemanticCacheCheckParams): SemanticMatchResult {
     if (!isSemanticCacheEnabled()) {
         return { hit: false, similarity: 0 };
     }
-    const { task, appId, data, configVersion } = params;
+    const { task, appId, data, configVersion, similarityThreshold } = params;
     return globalSemanticCache.findMatch(task, {
         appId,
         dataHash: stableDataHash(data),
         data,
-        threshold: 0.80,
+        threshold: similarityThreshold ?? 0.80,
         configVersion
     });
 }
@@ -192,7 +193,9 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
                         errorCount: 0,
                         finalInsightSnippet: typeof lookup.value === 'string' ? lookup.value.slice(0, 150) : (lookup.value?.ui_title || 'Tiered Cache Hit'),
                         inputData: data,
-                        parametersUsed: globalFeedbackEngine.getPolicyOptimizer(targetAppId).getBestPolicy()
+                        parametersUsed: (params as any).learningRun?.parametersUsed ?? globalFeedbackEngine.getPolicyOptimizer(targetAppId).getBestPolicy(),
+                        proposedParameters: (params as any).learningRun?.proposedParameters,
+                        promotionEnabled: (params as any).learningRun?.promotionEnabled
                     });
                     cacheHitFeedbackReport = {
                         reward: fbResult.reward,
@@ -323,7 +326,13 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
         isSemanticCacheEnabled() && (p.params.profile?.cache.semantic ?? true);
     const semanticMatch: SemanticMatchResult = (forceFullSwarm || tieredCacheEnabled || bypassCache || !semanticEnabledForApp)
         ? { hit: false, similarity: 0 }
-        : checkSemanticCacheMatch({ task, appId: targetAppId, data, configVersion: agentConfigVersion });
+        : checkSemanticCacheMatch({
+            task,
+            appId: targetAppId,
+            data,
+            configVersion: agentConfigVersion,
+            similarityThreshold: settings?.cacheSettings?.semanticThreshold
+        });
 
     if (semanticMatch.hit && semanticMatch.entry) {
         context.addEvent({

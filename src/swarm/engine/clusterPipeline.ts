@@ -489,9 +489,10 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                     }];
                 });
 
-                const specResult = await speculativeCoordinator.executeSpeculative(specTasks, {
-                    maxConcurrency,
-                    staggerDelayMs: 25,
+                                    const specResult = await speculativeCoordinator.executeSpeculative(specTasks, {
+                        maxConcurrency,
+                        batchThreshold: settings?.speculativeBatchThreshold,
+                        staggerDelayMs: 25,
                     conflictOptions: {
                         strategy: settings?.conflictResolutionStrategy || 'conservative_pessimistic',
                         capabilityScorer: (role) => globalSpecialistProfiler.getCapabilityScore(role)

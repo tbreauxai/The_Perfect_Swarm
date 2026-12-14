@@ -71,6 +71,8 @@ export interface SwarmEngineSettings {
     disableFastPath?: boolean;
     speculativeParallel?: boolean;
     maxSpeculativeConcurrency?: number;
+    /** Minimum ready tasks before speculative fan-out uses the batch lane. */
+    speculativeBatchThreshold?: number;
     conflictResolutionStrategy?: 'confidence_weighted' | 'conservative_pessimistic' | 'majority_consensus' | 'deduplicate_union';
     critic?: AgentConfig;
     agents?: AgentConfig[];

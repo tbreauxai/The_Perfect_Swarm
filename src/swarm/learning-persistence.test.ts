@@ -133,6 +133,20 @@ describe('QdrantLearningStore', () => {
         });
     });
 
+    it('saves and restores one optimizer snapshot per app', async () => {
+        const fake = makeFakeQdrant();
+        const store = new QdrantLearningStore({ client: fake as any, collection: 'test_optimizer' });
+        await store.whenReady();
+
+        await store.saveOptimizerSnapshot('duelodds', { generation: 4, bestReward: 0.8 });
+        await store.saveOptimizerSnapshot('ainvestor', { generation: 2, bestReward: 0.6 });
+        await store.flush();
+
+        const loaded = await store.loadAll();
+        expect(loaded.optimizers.duelodds?.generation).toBe(4);
+        expect(loaded.optimizers.ainvestor?.bestReward).toBe(0.6);
+    });
+
     it('returns null rather than throwing when catalog retrieval fails', async () => {
         const fake = makeFakeQdrant();
         fake.retrieve = async () => { throw new Error('unavailable'); };
