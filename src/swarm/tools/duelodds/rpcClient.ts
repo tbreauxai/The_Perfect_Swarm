@@ -77,7 +77,16 @@ export function isRpcEmptyResult(d: unknown): boolean {
 }
 
 export type SupabaseRpcCallResult<T = any> =
-  | { ok: true; data: T; endpoint?: string; error?: undefined; message?: undefined }
+  | {
+      ok: true;
+      data: T;
+      endpoint?: string;
+      /** Always absent on success; declared here so a caller can read it without narrowing. */
+      status?: number;
+      reason?: string;
+      error?: undefined;
+      message?: undefined;
+    }
   | {
       ok: false;
       error: string;
