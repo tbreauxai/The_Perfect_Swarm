@@ -9,6 +9,7 @@ import {
   recordRunDebugSeat,
   recordRunDebugOwner,
   recordRunDebugManifest,
+  recordRunDebugLearning,
   recordRunDebugRunToolResults,
   recordRunDebugToolResults,
   RUN_DEBUG_SCHEMA_VERSION
@@ -65,9 +66,21 @@ describe('runDebugRecord (S11)', () => {
     recordRunDebugToolResults('wf-v2', 'manager', [
       { tool: 'get_market_movement', success: true, summary: 'opened -3, now -3.5' }
     ]);
+    recordRunDebugLearning('wf-v2', {
+      lessonsSeen: 2,
+      proposalsMade: 2,
+      lessonsProcessed: 1,
+      lessonsFailed: 1
+    });
 
     const rec = getRunDebugRecord('wf-v2');
     expect(rec?.schemaVersion).toBe(RUN_DEBUG_SCHEMA_VERSION);
+    expect(rec?.learning).toEqual({
+      lessonsSeen: 2,
+      proposalsMade: 2,
+      lessonsProcessed: 1,
+      lessonsFailed: 1
+    });
     expect(RUN_DEBUG_SCHEMA_VERSION).toBe(2);
     expect(rec?.manifest).toEqual(manifest);
     expect(rec?.toolResults).toEqual([

@@ -52,6 +52,13 @@ export interface RunDebugSeatRecord {
   edits: RunDebugEdit[];
 }
 
+export interface RunDebugLearningSummary {
+  lessonsSeen: number;
+  proposalsMade: number;
+  lessonsProcessed: number;
+  lessonsFailed: number;
+}
+
 export interface RunDebugRecord {
   /** Absent in older payloads; those read as version 1. */
   schemaVersion: number;
@@ -64,6 +71,8 @@ export interface RunDebugRecord {
   /** Real tool calls of the run: name, success flag and trimmed summary. */
   toolResults?: RunDebugToolResult[];
   agreementLevel?: string;
+  /** Graded lesson pass: shows whether the loop ran with input. */
+  learning?: RunDebugLearningSummary;
   seats: Record<string, RunDebugSeatRecord>;
 }
 
@@ -253,6 +262,20 @@ export function recordRunDebugAgreement(
   if (!isRunDebugEnabled() || !workflowId || !agreementLevel) return;
   const rec = ensureRecord(workflowId);
   rec.agreementLevel = scrubKeyLikeStrings(agreementLevel);
+}
+
+/** Record how many graded lessons the learning pass saw and closed. */
+export function recordRunDebugLearning(
+  workflowId: string | undefined,
+  summary: RunDebugLearningSummary
+): void {
+  if (!isRunDebugEnabled() || !workflowId || !summary) return;
+  ensureRecord(workflowId).learning = {
+    lessonsSeen: Number(summary.lessonsSeen) || 0,
+    proposalsMade: Number(summary.proposalsMade) || 0,
+    lessonsProcessed: Number(summary.lessonsProcessed) || 0,
+    lessonsFailed: Number(summary.lessonsFailed) || 0
+  };
 }
 
 /** Record the seed manifest the run started from, before any await. */
