@@ -8,7 +8,7 @@ import type { SwarmEngineSettings } from '../types.ts';
 import { globalMetricsCollector, globalUnifiedProfiler } from '../profiler.ts';
 import { globalFeedbackEngine } from '../feedback.ts';
 import { globalKnowledgeGraph } from '../knowledgeGraph.ts';
-import { globalHypothesisLayer, globalLearningRateManager } from '../coordination.ts';
+import { getHypothesisLayer, globalLearningRateManager } from '../coordination.ts';
 
 export interface SubComputationCheckParams {
     task: string;
@@ -192,7 +192,7 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
                         errorCount: 0,
                         finalInsightSnippet: typeof lookup.value === 'string' ? lookup.value.slice(0, 150) : (lookup.value?.ui_title || 'Tiered Cache Hit'),
                         inputData: data,
-                        parametersUsed: globalFeedbackEngine.getPolicyOptimizer().getBestPolicy()
+                        parametersUsed: globalFeedbackEngine.getPolicyOptimizer(targetAppId).getBestPolicy()
                     });
                     cacheHitFeedbackReport = {
                         reward: fbResult.reward,
@@ -224,8 +224,8 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
                     knowledgeGraphVersion: globalKnowledgeGraph.getVersion(),
                     totalNodes: globalKnowledgeGraph.getStats().totalNodes,
                     totalEdges: globalKnowledgeGraph.getStats().totalEdges,
-                    hypothesesCount: globalHypothesisLayer.getHypotheses().length,
-                    validatedHypothesesCount: globalHypothesisLayer.getHypotheses('validated').length,
+                    hypothesesCount: getHypothesisLayer(targetAppId, (context as any).id).getHypotheses().length,
+                    validatedHypothesesCount: getHypothesisLayer(targetAppId, (context as any).id).getHypotheses('validated').length,
                     agentLearningRates: Object.fromEntries(
                         globalLearningRateManager.getAllStates().map(s => [s.agentId, s.learningRate])
                     )
@@ -284,7 +284,7 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
                     errorCount: 0,
                     finalInsightSnippet: typeof cachedAnalysis === 'string' ? cachedAnalysis.slice(0, 150) : (cachedAnalysis?.ui_title || 'Payload Cache Hit'),
                     inputData: data,
-                    parametersUsed: globalFeedbackEngine.getPolicyOptimizer().getBestPolicy()
+                    parametersUsed: globalFeedbackEngine.getPolicyOptimizer(targetAppId).getBestPolicy()
                 });
                 payloadCacheFeedbackReport = {
                     reward: fbResult.reward,
@@ -309,8 +309,8 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
                 knowledgeGraphVersion: globalKnowledgeGraph.getVersion(),
                 totalNodes: globalKnowledgeGraph.getStats().totalNodes,
                 totalEdges: globalKnowledgeGraph.getStats().totalEdges,
-                hypothesesCount: globalHypothesisLayer.getHypotheses().length,
-                validatedHypothesesCount: globalHypothesisLayer.getHypotheses('validated').length,
+                hypothesesCount: getHypothesisLayer(targetAppId, (context as any).id).getHypotheses().length,
+                validatedHypothesesCount: getHypothesisLayer(targetAppId, (context as any).id).getHypotheses('validated').length,
                 agentLearningRates: Object.fromEntries(
                     globalLearningRateManager.getAllStates().map(s => [s.agentId, s.learningRate])
                 )
@@ -374,7 +374,7 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
                     errorCount: 0,
                     finalInsightSnippet: typeof semanticMatch.entry.payload === 'string' ? semanticMatch.entry.payload.slice(0, 150) : (semanticMatch.entry.payload?.ui_title || 'Semantic Cache Hit'),
                     inputData: data,
-                    parametersUsed: globalFeedbackEngine.getPolicyOptimizer().getBestPolicy()
+                    parametersUsed: globalFeedbackEngine.getPolicyOptimizer(targetAppId).getBestPolicy()
                 });
                 semanticCacheFeedbackReport = {
                     reward: fbResult.reward,
@@ -399,8 +399,8 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
                 knowledgeGraphVersion: globalKnowledgeGraph.getVersion(),
                 totalNodes: globalKnowledgeGraph.getStats().totalNodes,
                 totalEdges: globalKnowledgeGraph.getStats().totalEdges,
-                hypothesesCount: globalHypothesisLayer.getHypotheses().length,
-                validatedHypothesesCount: globalHypothesisLayer.getHypotheses('validated').length,
+                hypothesesCount: getHypothesisLayer(targetAppId, (context as any).id).getHypotheses().length,
+                validatedHypothesesCount: getHypothesisLayer(targetAppId, (context as any).id).getHypotheses('validated').length,
                 agentLearningRates: Object.fromEntries(
                     globalLearningRateManager.getAllStates().map(s => [s.agentId, s.learningRate])
                 )

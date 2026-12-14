@@ -21,6 +21,7 @@ import { handleServerError } from './helpers.ts';
 import { scopeAppId, forbiddenAppResponse } from '../appAuth.ts';
 import { requireTenant } from '../tenant.ts';
 import { getAppProfile } from '../../appProfiles.ts';
+import { resolveCortexForRequest } from '../tenantCortex.ts';
 
 const VALID_OUTCOMES = ['win', 'loss', 'push'] as const;
 
@@ -120,13 +121,18 @@ export function normalizeGeneralizedOutcome(params: {
 }
 
 export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void {
-    const { defaultCortex } = ctx;
+    const { defaultAi, defaultCortex } = ctx;
 
     app.post('/api/swarm/feedback', async (c) => {
         const callerAppId = (c as any).get('callerAppId') as string | undefined;
         const tenant = requireTenant(c, ctx.defaultSettings?.appId);
         if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
         const profile = getAppProfile(tenant.appId);
+        // P1: lesson reads and writes land in the caller's cortex.
+        const tenantCortex =
+            ctx.cortexForApp?.(tenant.appId) ||
+            defaultCortex ||
+            resolveCortexForRequest(tenant.appId, ctx.defaultSettings?.appId, defaultCortex, defaultAi);
         let dedupKey: string | undefined = undefined;
 
         try {
@@ -157,9 +163,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 if (!profile.capabilities.deleteLesson) {
                     return c.json({ error: 'Lesson delete disabled for this app', reason: 'forbidden_app', appId: tenant.appId }, 403);
                 }
-                const deleted = defaultCortex
-                    ? await defaultCortex.deleteOwned(String(deleteLessonId), tenant.appId)
-                    : false;
+                const deleted = await tenantCortex.deleteOwned(String(deleteLessonId), tenant.appId);
                 if (!deleted) {
                     // A foreign lesson looks exactly like a missing one.
                     return c.json({ error: 'Lesson not found' }, 404);
@@ -200,8 +204,8 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
 
             // 1. Grade the point in MemoryCortex
             let gradeResult = { found: false, alreadyProcessed: false };
-            if (defaultCortex) {
-                gradeResult = await defaultCortex.gradeMemoryByWorkflowId({
+            {
+                gradeResult = await tenantCortex.gradeMemoryByWorkflowId({
                     workflowId,
                     originApp,
                     outcome: effectiveOutcome,
@@ -345,7 +349,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 };
                 recordDistilledGuardrail(immediateGuardrail);
 
-                if (defaultCortex) {
+                {
                     triggerOfflineFailureReflection({
                         workflowId,
                         originApp,
@@ -357,15 +361,15 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                         correctionText: normalized.correctionText,
                         reason,
                         workflowRecord: workflowRecords[0] ?? durableRecord,
-                        cortex: defaultCortex
+                        cortex: tenantCortex
                     }).catch(err => {
                         console.warn('[OfflineReflection] Non-blocking reflection failed:', err);
                     });
                 }
             }
 
-            if (lessonId && defaultCortex) {
-                await defaultCortex.upsertGradedLesson(lessonId, {
+            if (lessonId) {
+                await tenantCortex.upsertGradedLesson(lessonId, {
                     id: lessonId,
                     betId: pickId || (body as any).betId || lessonId,
                     sportKey,
@@ -432,14 +436,18 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
 
             let result;
             if (Array.isArray(observations) && observations.length > 0) {
-                result = globalFeedbackEngine.calibrateRewardWeights(observations, { iterations, autoApply: effectiveAutoApply });
+                result = globalFeedbackEngine.calibrateRewardWeights(observations, {
+                    iterations,
+                    autoApply: effectiveAutoApply,
+                    appId: appScope.appId
+                });
             } else {
                 result = globalFeedbackEngine.calibrateFromKnowledgeRepository({ appId: appScope.appId, minSamples, iterations, autoApply: effectiveAutoApply });
                 if (!result) {
                     return c.json({
                         ok: false,
                         error: `Insufficient graded samples in knowledge repository (minimum required: ${minSamples})`,
-                        currentWeights: globalFeedbackEngine.getRewardWeights()
+                        currentWeights: globalFeedbackEngine.getRewardWeights(appScope.appId)
                     }, 400);
                 }
             }
@@ -447,7 +455,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
             return c.json({
                 ok: true,
                 ...result,
-                currentWeights: globalFeedbackEngine.getRewardWeights()
+                currentWeights: globalFeedbackEngine.getRewardWeights(appScope.appId)
             });
         } catch (err: any) {
             return handleServerError('Calibrate', err, c);
@@ -460,7 +468,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
         const allOutcomes = globalFeedbackEngine.getKnowledgeRepository().queryOutcomes({ appId: appScope.appId, limit: 1000 });
         const gradedCount = allOutcomes.filter((o: any) => o.feedbackProcessed).length;
         return c.json({
-            currentWeights: globalFeedbackEngine.getRewardWeights(),
+            currentWeights: globalFeedbackEngine.getRewardWeights(appScope.appId),
             totalGradedOutcomes: gradedCount
         });
     });

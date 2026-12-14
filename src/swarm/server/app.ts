@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { createAdaptorServer, type ServerType } from '@hono/node-server';
-import { getCortexForTenant } from './tenantCortex.ts';
+import { getCortexForTenant, resolveCortexForRequest } from './tenantCortex.ts';
 import { createTelemetryMiddleware } from '../telemetry.ts';
 import { initBenchmarker } from '../benchmark.ts';
 import type { SwarmServerOptions, SwarmServerApp } from './types.ts';
@@ -169,6 +169,8 @@ export function createSwarmServer(options: SwarmServerOptions = {}): SwarmServer
         defaultSettings,
         defaultAi,
         defaultCortex,
+        cortexForApp: (appId: string) =>
+            resolveCortexForRequest(appId, defaultSettings.appId, defaultCortex, defaultAi),
         swarmBodyLimit
     };
 

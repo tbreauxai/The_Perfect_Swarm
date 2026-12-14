@@ -167,7 +167,7 @@ import { globalMetricsCollector } from '../profiler.ts';
 import { ModelRouter, type TaskComplexity } from '../router.ts';
 import { buildSwarmCacheKey } from '../cache.ts';
 import { globalKnowledgeGraph } from '../knowledgeGraph.ts';
-import { globalLearningRateManager, globalHypothesisLayer } from '../coordination.ts';
+import { getHypothesisLayer, globalLearningRateManager } from '../coordination.ts';
 import { globalTieredCache } from '../tieredCache.ts';
 import { globalFeedbackEngine } from '../feedback.ts';
 import { isRunDebugPersistEnabled, persistRunDebugRecord } from './runDebugPersist.ts';
@@ -1671,8 +1671,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     knowledgeGraphVersion: globalKnowledgeGraph.getVersion(),
                     totalNodes: globalKnowledgeGraph.getStats().totalNodes,
                     totalEdges: globalKnowledgeGraph.getStats().totalEdges,
-                    hypothesesCount: globalHypothesisLayer.getHypotheses().length,
-                    validatedHypothesesCount: globalHypothesisLayer.getHypotheses('validated').length,
+                    hypothesesCount: getHypothesisLayer(targetAppId, (context as any)?.id).getHypotheses().length,
+                    validatedHypothesesCount: getHypothesisLayer(targetAppId, (context as any)?.id).getHypotheses('validated').length,
                     taskDecomposition: profilingResult.workflowDecompositionPlan,
                     agentLearningRates: Object.fromEntries(
                         globalLearningRateManager.getAllStates().map(s => [s.agentId, s.learningRate])

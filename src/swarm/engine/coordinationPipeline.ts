@@ -1,5 +1,5 @@
 import {
-    globalHypothesisLayer,
+    getHypothesisLayer,
     globalMessageChannel,
     type Hypothesis
 } from '../coordination.ts';
@@ -12,10 +12,15 @@ export interface InteragentPublishParams {
     allAnalystReports: any[][];
     coordinationSettings?: any;
     context: SwarmContext;
+    /** Tenant owning this run. */
+    appId?: string;
+    /** Run id; hypotheses never cross runs. */
+    workflowId?: string;
 }
 
 export function publishInteragentCoordination(params: InteragentPublishParams): number {
     const { analysts, allAnalystReports, coordinationSettings, context } = params;
+    const layer = getHypothesisLayer(params.appId, params.workflowId || (context as any)?.id);
     let totalHypothesesProposed = 0;
 
     for (let a = 0; a < analysts.length; a++) {
@@ -39,7 +44,7 @@ export function publishInteragentCoordination(params: InteragentPublishParams): 
 
             if (coordinationSettings?.hypothesisValidation !== false) {
                 if (rep.primaryHypothesis && typeof rep.primaryHypothesis === 'string' && rep.primaryHypothesis.trim().length > 0) {
-                    globalHypothesisLayer.proposeHypothesis({
+                    layer.proposeHypothesis({
                         claim: rep.primaryHypothesis.trim(),
                         proposedBy: analyst.role,
                         confidence: 0.75,
@@ -48,7 +53,7 @@ export function publishInteragentCoordination(params: InteragentPublishParams): 
                     totalHypothesesProposed++;
                 }
                 if (rep.counterHypothesis && typeof rep.counterHypothesis === 'string' && rep.counterHypothesis.trim().length > 0) {
-                    globalHypothesisLayer.proposeHypothesis({
+                    layer.proposeHypothesis({
                         claim: `[Counter-Hypothesis]: ${rep.counterHypothesis.trim()}`,
                         proposedBy: analyst.role,
                         confidence: 0.60,
@@ -61,7 +66,7 @@ export function publishInteragentCoordination(params: InteragentPublishParams): 
                 for (const ins of candidateInsights.slice(0, 2)) {
                     const claim = typeof ins === 'string' ? ins : (ins.description || ins.title || JSON.stringify(ins));
                     if (claim && claim.length > 5) {
-                        globalHypothesisLayer.proposeHypothesis({
+                        layer.proposeHypothesis({
                             claim,
                             proposedBy: analyst.role,
                             confidence: 0.70,
@@ -82,7 +87,7 @@ export function publishInteragentCoordination(params: InteragentPublishParams): 
             prompt: `Specialists proposed ${totalHypothesesProposed} hypotheses for hierarchical arbitration`,
             output: {
                 proposedCount: totalHypothesesProposed,
-                pendingHypotheses: globalHypothesisLayer.getHypotheses('proposed').length
+                pendingHypotheses: layer.getHypotheses('proposed').length
             },
             durationMs: 0
         });
@@ -96,6 +101,8 @@ export interface ArbitrateCoordinationParams {
     managerRole: string;
     coordinationSettings?: any;
     context: SwarmContext;
+    appId?: string;
+    workflowId?: string;
 }
 
 export function arbitrateAndPropagateCoordination(params: ArbitrateCoordinationParams): Hypothesis[] {
@@ -104,12 +111,13 @@ export function arbitrateAndPropagateCoordination(params: ArbitrateCoordinationP
         return [];
     }
 
-    const proposed = globalHypothesisLayer.getHypotheses('proposed');
+    const layer = getHypothesisLayer(params.appId, params.workflowId || (context as any)?.id);
+    const proposed = layer.getHypotheses('proposed');
     const validatedThisRun: Hypothesis[] = [];
     const isVerifiedSuccess = !finalAnalysis?.ui_title?.toLowerCase().includes("error");
 
     for (const h of proposed) {
-        const validated = globalHypothesisLayer.validateHypothesis(h.id, {
+        const validated = layer.validateHypothesis(h.id, {
             isValid: isVerifiedSuccess,
             validatedBy: managerRole || 'Manager Node',
             feedback: isVerifiedSuccess ? 'Corroborated by synthesized swarm findings' : 'Refuted by synthesis failure'
@@ -142,8 +150,11 @@ export function arbitrateAndPropagateCoordination(params: ArbitrateCoordinationP
  * Compiles proposed and surviving hypotheses, counter-arguments, and critic refutations
  * into a structured Debate Digest prompt block for the Manager Node.
  */
-export function compileDebateDigest(criticFeedback?: any): string {
-    const hypotheses = globalHypothesisLayer.getHypotheses();
+export function compileDebateDigest(
+    criticFeedback?: any,
+    scope?: { appId?: string; workflowId?: string }
+): string {
+    const hypotheses = getHypothesisLayer(scope?.appId, scope?.workflowId).getHypotheses();
     if (!hypotheses || hypotheses.length === 0) return '';
 
     const lines: string[] = ['[Debate Digest & Dialectic Synthesis]:'];

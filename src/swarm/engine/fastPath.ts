@@ -10,7 +10,7 @@ import { globalMetricsCollector, globalUnifiedProfiler } from '../profiler.ts';
 import { globalTieredCache } from '../tieredCache.ts';
 import { globalFeedbackEngine } from '../feedback.ts';
 import { globalKnowledgeGraph } from '../knowledgeGraph.ts';
-import { globalHypothesisLayer, globalLearningRateManager } from '../coordination.ts';
+import { getHypothesisLayer, globalLearningRateManager } from '../coordination.ts';
 import type { SwarmWorkflowResult, SwarmWorkflowParams } from './types.ts';
 import { ANALYST_SYSTEM_INSTRUCTION } from './constants.ts';
 import { partitionTaskAndContract, formatUserTaskSection } from './analystExecution.ts';
@@ -333,7 +333,7 @@ export async function executeFastPath(
                     errorCount: 0,
                     finalInsightSnippet: typeof finalAnalysis === 'string' ? finalAnalysis.slice(0, 150) : (finalAnalysis?.ui_title || JSON.stringify(finalAnalysis).slice(0, 150)),
                     inputData: data,
-                    parametersUsed: globalFeedbackEngine.getPolicyOptimizer().getBestPolicy()
+                    parametersUsed: globalFeedbackEngine.getPolicyOptimizer(targetAppId).getBestPolicy()
                 });
                 fastPathFeedbackReport = {
                     reward: fbResult.reward,
@@ -376,8 +376,8 @@ export async function executeFastPath(
                 knowledgeGraphVersion: globalKnowledgeGraph.getVersion(),
                 totalNodes: globalKnowledgeGraph.getStats().totalNodes,
                 totalEdges: globalKnowledgeGraph.getStats().totalEdges,
-                hypothesesCount: globalHypothesisLayer.getHypotheses().length,
-                validatedHypothesesCount: globalHypothesisLayer.getHypotheses('validated').length,
+                hypothesesCount: getHypothesisLayer(targetAppId, (context as any).id).getHypotheses().length,
+                validatedHypothesesCount: getHypothesisLayer(targetAppId, (context as any).id).getHypotheses('validated').length,
                 agentLearningRates: Object.fromEntries(
                     globalLearningRateManager.getAllStates().map(s => [s.agentId, s.learningRate])
                 )

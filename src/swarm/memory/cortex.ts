@@ -60,6 +60,7 @@ export class MemoryCortex {
     private collectionName: string;
     private collectionNameTemplate?: string;
     private defaultAppId: string;
+    private isolatedStoreMode: boolean = false;
     private initialized: boolean = false;
     private persistenceLoaded: boolean = false;
     private storesSinceConsolidation: number = 0;
@@ -84,6 +85,7 @@ export class MemoryCortex {
         this.collectionNameTemplate = config.collectionNameTemplate;
         this.collectionName = resolveCortexCollectionName(config.collectionName);
         this.defaultAppId = config.defaultAppId || 'default';
+        this.isolatedStoreMode = config.isolatedStore === true;
         this.autoConsolidateThreshold = config.autoConsolidateThreshold !== undefined ? config.autoConsolidateThreshold : 50;
         this.autoConsolidationOptions = config.autoConsolidationOptions;
         this.persistPath = config.persistPath;
@@ -177,6 +179,11 @@ export class MemoryCortex {
 
     get isAvailable(): boolean {
         return this.qdrantStorage?.isAvailable ?? false;
+    }
+
+    /** An isolated cortex is a sandbox; request scoping may share it. */
+    get isIsolated(): boolean {
+        return this.isolatedStoreMode;
     }
 
     set isAvailable(val: boolean) {
