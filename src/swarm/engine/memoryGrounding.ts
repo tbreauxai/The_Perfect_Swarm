@@ -69,6 +69,11 @@ export interface MemoryGroundingResult {
     historicalContext: string;
     actionPlanBypassedQdrant: boolean;
     gameContextResult?: GameContextStoreReadResult;
+    /**
+     * P9b: graded win/loss twins that the cortex returned for this setup. The critic audit
+     * needs both counts, so the live call site can pass them into the loss-twin gate.
+     */
+    contrastiveTwinCounts?: { wins: number; losses: number };
 }
 
 function formatBoundedLessonRule(item: any): string {
@@ -364,6 +369,7 @@ export async function resolveMemoryGrounding(
 
     let historicalContext = '';
     let actionPlanBypassedQdrant = false;
+    let contrastiveTwinCounts: { wins: number; losses: number } | undefined;
 
     if (memoryCortex) {
         try {
@@ -495,6 +501,12 @@ export async function resolveMemoryGrounding(
                 const retrieved = revalidatedRetrieved
                     .filter((m: any) => isSafeRetrievedBaseline(m))
                     .slice(0, maxLessonsCap);
+
+                // P9b: read-only twin counts for the loss-twin gate. No vector writes.
+                contrastiveTwinCounts = {
+                    wins: Array.isArray(contrastive?.wins) ? contrastive.wins.length : 0,
+                    losses: Array.isArray(contrastive?.losses) ? contrastive.losses.length : 0
+                };
 
                 const sanitizeFormattedSection = (rawSection: string): string => {
                     if (!rawSection || typeof rawSection !== 'string') return '';
@@ -701,6 +713,7 @@ export async function resolveMemoryGrounding(
     return {
         historicalContext,
         actionPlanBypassedQdrant,
-        ...(gameContextResult ? { gameContextResult } : {})
+        ...(gameContextResult ? { gameContextResult } : {}),
+        ...(contrastiveTwinCounts ? { contrastiveTwinCounts } : {})
     };
 }

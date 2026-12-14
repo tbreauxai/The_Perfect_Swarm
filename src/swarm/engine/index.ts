@@ -470,7 +470,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             });
 
             // Step 3: Targeted Memory Grounding + Pre-Execution Deterministic Math Grounding
-            const { historicalContext: rawHistoricalContext } = await resolveMemoryGrounding({
+            const { historicalContext: rawHistoricalContext, contrastiveTwinCounts } = await resolveMemoryGrounding({
                 memoryCortex,
                 task,
                 data,
@@ -1229,7 +1229,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 ...(verifierToolResults ? { toolResults: verifierToolResults } : {}),
                                 ...(allToolEvidenceItems.length > 0 ? { toolEvidenceItems: allToolEvidenceItems } : {}),
                                 ...(synthesisResult.appComputedCounts ? { appComputedCounts: synthesisResult.appComputedCounts } : {}),
-                                ...(params.callerScorecards ? { callerScorecards: params.callerScorecards } : {})
+                                ...(params.callerScorecards ? { callerScorecards: params.callerScorecards } : {}),
+                                ...(contrastiveTwinCounts
+                                    ? { lossTwins: contrastiveTwinCounts.losses, winTwins: contrastiveTwinCounts.wins }
+                                    : {})
                             });
                             finalAnalysis = verificationResult.finalAnalysis;
                             workflowLifecycleResult = verificationResult.lifecycleResult;
@@ -1261,6 +1264,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     ...(stageSeatScorecards.length > 0 ? { seatScorecards: stageSeatScorecards } : {}),
                                     ...(stageSpecialistPicks.length > 0 ? { specialistPicks: stageSpecialistPicks } : {}),
                                     ...(synthesisResult.effectiveCompiledReports ? { compiledReportsText: synthesisResult.effectiveCompiledReports } : {}),
+                                    ...(contrastiveTwinCounts
+                                        ? { lossTwins: contrastiveTwinCounts.losses, winTwins: contrastiveTwinCounts.wins }
+                                        : {}),
                                     ...(stage2CriticAuditFailed ? { criticAuditFailed: true } : {}),
                                     ...(stage2UnauditedLegs.length > 0 ? { unauditedLegs: stage2UnauditedLegs } : {}),
                                     ...(stage1HadProposedPicks ? { hadProposedPicks: true } : {}),
@@ -1582,7 +1588,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         rowMap: rowMapForReconcile,
                         headers: headersForReconcile,
                         proposedPicks: proposedPicksForReconcile.length > 0 ? proposedPicksForReconcile : undefined,
-                        ensembleSignals
+                        ensembleSignals,
+                        ...(contrastiveTwinCounts
+                            ? { lossTwins: contrastiveTwinCounts.losses, winTwins: contrastiveTwinCounts.wins }
+                            : {})
                     });
                 } else if (!isMorningPayload && !isBettingReconcileWorkflow && profilingResult.universalFrame && !profilingResult.universalFrame.isCompactSlate && profilingResult.universalFrame.rowCount > 0) {
                     const toolOutputsForAudit = (context.events || [])
