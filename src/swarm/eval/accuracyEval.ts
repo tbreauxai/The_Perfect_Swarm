@@ -13,10 +13,30 @@ import { executeTriage } from '../engine/triageExecutor.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
+import { parseRecordedOutcome } from './recordedOutcome.ts';
 
 export interface RecordedToolResult {
     success: boolean;
     summary: string;
+}
+
+export interface RecordedOutcomeEvidence {
+    /** Seat key the text came from. */
+    seat: string;
+    /** Payload field, e.g. `outputDigest`. */
+    field: string;
+    /** The stored text, verbatim. */
+    text: string;
+    /** Run-level agreement, stored outside the seat text. */
+    agreementLevel: string;
+}
+
+export interface RecordedOutcomeExpectation {
+    pickCount: number;
+    picks: Array<{ market: string; team: string; row?: string }>;
+    wageringPass: boolean;
+    criticApproved: boolean;
+    agreementLevel: string;
 }
 
 export interface EvalCase {
@@ -24,7 +44,10 @@ export interface EvalCase {
     appId: string;
     /** Where the case came from. Kept truthful so a reviewer can trace it. */
     recordedFrom: string;
-    manifest: SeedManifest;
+    /** Required to replay a run. Absent for a recorded-outcome-only case. */
+    manifest?: SeedManifest;
+    /** Stored outcome text. A case with this does not replay; it asserts the record. */
+    recordedOutcome?: RecordedOutcomeEvidence;
     /** Lessons the case's ranker would have seen, when the app may read them. */
     lessons?: string[];
     /** Whether the app's profile allows get_historical_lessons. */
@@ -38,6 +61,8 @@ export interface EvalCase {
         forbiddenSuccess?: string[];
         minSections?: number;
         dossierIncludes?: string[];
+        /** Asserts the outcome stored in `recordedOutcome` instead of replaying. */
+        recordedOutcome?: RecordedOutcomeExpectation;
     };
 }
 
@@ -71,15 +96,15 @@ export interface EvalSuite {
 }
 
 /** A fetch stub that serves the recorded lessons, or records a forbidden call. */
-function createLessonFetch(testCase: EvalCase, onNetworkCall: () => void): typeof fetch {
+function createLessonFetch(testCase: EvalCase, manifest: SeedManifest, onNetworkCall: () => void): typeof fetch {
     return (async (url: string | URL | Request) => {
         onNetworkCall();
         if (!testCase.allowLessonRead) throw new Error('eval_network_forbidden');
         const rows = (testCase.lessons || []).map((text, index) => ({
             id: `eval-${testCase.id}-${index}`,
             rule_type: 'routing_rule',
-            sport: testCase.manifest.sport,
-            market_type: testCase.manifest.market_type,
+            sport: manifest.sport,
+            market_type: manifest.market_type,
             content: text,
             lesson: text,
             tags: []
@@ -94,11 +119,67 @@ function createLessonFetch(testCase: EvalCase, onNetworkCall: () => void): typeo
     }) as any;
 }
 
+/** Compare a stored outcome with the outcome the fixture expects. No model call. */
+function runRecordedOutcomeCase(testCase: EvalCase): CaseResult {
+    const failures: string[] = [];
+    const expected = testCase.expect.recordedOutcome!;
+    const evidence = testCase.recordedOutcome;
+    if (!evidence) {
+        failures.push('expect.recordedOutcome needs recordedOutcome evidence');
+    } else {
+        const parsed = parseRecordedOutcome(evidence.text);
+        if (!parsed) {
+            failures.push(`recorded ${evidence.seat}.${evidence.field} is not parsable`);
+        } else {
+            if (parsed.picks.length !== expected.pickCount) {
+                failures.push(`recorded ${parsed.picks.length} pick(s), expected ${expected.pickCount}`);
+            }
+            for (let i = 0; i < Math.max(parsed.picks.length, expected.picks.length); i += 1) {
+                const actualPick = parsed.picks[i];
+                const expectedPick = expected.picks[i];
+                if (!actualPick || !expectedPick) {
+                    failures.push(`pick ${i + 1}: recorded ${actualPick ? 'one' : 'none'}, expected ${expectedPick ? 'one' : 'none'}`);
+                    continue;
+                }
+                for (const key of ['market', 'team', 'row'] as const) {
+                    if (actualPick[key] !== expectedPick[key]) {
+                        failures.push(
+                            `pick ${i + 1} ${key} "${actualPick[key] ?? ''}", expected "${expectedPick[key] ?? ''}"`
+                        );
+                    }
+                }
+            }
+            if (parsed.wageringPass !== expected.wageringPass) {
+                failures.push(`wageringPass ${parsed.wageringPass}, expected ${expected.wageringPass}`);
+            }
+            if (parsed.criticApproved !== expected.criticApproved) {
+                failures.push(`criticApproved ${parsed.criticApproved}, expected ${expected.criticApproved}`);
+            }
+            if (evidence.agreementLevel !== expected.agreementLevel) {
+                failures.push(`agreementLevel "${evidence.agreementLevel}", expected "${expected.agreementLevel}"`);
+            }
+        }
+    }
+    return { id: testCase.id, appId: testCase.appId, passed: failures.length === 0, failures, toolsPlanned: [] };
+}
+
 export async function runEvalCase(testCase: EvalCase): Promise<CaseResult> {
+    if (testCase.expect.recordedOutcome) return runRecordedOutcomeCase(testCase);
+
     const failures: string[] = [];
     let networkCalls = 0;
+    const manifest = testCase.manifest;
+    if (!manifest) {
+        return {
+            id: testCase.id,
+            appId: testCase.appId,
+            passed: false,
+            failures: ['case has no manifest to replay and no recordedOutcome'],
+            toolsPlanned: []
+        };
+    }
 
-    const plan = await planTriage(testCase.manifest, {
+    const plan = await planTriage(manifest, {
         appId: testCase.appId,
         // Present so the lessons tool reaches the stub; the stub is the only
         // "network" and it never leaves the process.
@@ -106,7 +187,7 @@ export async function runEvalCase(testCase: EvalCase): Promise<CaseResult> {
             SUPABASE_URL: 'https://eval.invalid',
             SUPABASE_SERVICE_ROLE_KEY: 'eval-service-role-key'
         },
-        fetchFn: createLessonFetch(testCase, () => { networkCalls += 1; })
+        fetchFn: createLessonFetch(testCase, manifest, () => { networkCalls += 1; })
     });
     const planned = plan.tool_calls.map((call) => call.tool);
 
@@ -140,7 +221,7 @@ export async function runEvalCase(testCase: EvalCase): Promise<CaseResult> {
             execute: async () => result
         });
     }
-    const dossier = await executeTriage(plan, testCase.manifest, {
+    const dossier = await executeTriage(plan, manifest, {
         toolRegistry: registry,
         cache: new GameQueryCache({ ttlMs: 1000 }),
         timeoutMs: 500

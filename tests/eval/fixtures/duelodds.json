@@ -100,6 +100,32 @@
           "MARKET MOVEMENT"
         ]
       }
+    },
+    {
+      "id": "duelodds-recorded-wf-1797223398547",
+      "appId": "duelodds",
+      "recordedFrom": "Supabase swarm_run_debug wf-1797223398547 recorded 2026-12-14T04:43:18.555Z (app duelodds). The run stored no seed manifest and no tool results; this case asserts the recorded manager outcome only.",
+      "recordedOutcome": {
+        "seat": "manager",
+        "field": "outputDigest",
+        "text": "{\"ui_title\":\"Single Wager\",\"summary\":\"Risk Critic named no proposed leg in its veto; kept Buffalo Bills as a single wager.\",\"picks\":[{\"market\":\"moneyline\",\"team\":\"Buffalo Bills\",\"row\":\"R2\"}],\"wageringPass\":false,\"criticApproved\":true,\"scorecards\":[{\"seat\":\"Risk Critic\",\"verdict\":\"approve\",\"notes\":\"Buffalo Bills stayed clean; no proposed leg was vetoed.\",\"criticApproved\":true,\"wageringPass\":false},{\"seat\":\"Intel Distiller\",\"verdict\":\"propose\",\"picksCount\":2,\"notes\":\"The current slate presents a matchup between the Buffalo Bills (10-2, +106.0 differential) and Green Bay Packers (7-5, +5.0 differ",
+        "agreementLevel": "strong"
+      },
+      "expect": {
+        "recordedOutcome": {
+          "pickCount": 1,
+          "picks": [
+            {
+              "market": "moneyline",
+              "team": "Buffalo Bills",
+              "row": "R2"
+            }
+          ],
+          "wageringPass": false,
+          "criticApproved": true,
+          "agreementLevel": "strong"
+        }
+      }
     }
   ]
 }
