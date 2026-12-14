@@ -81,6 +81,8 @@ export interface PillarConsensusCandidate {
         priceTier: RowPriceTier | 'unknown';
     };
     alignedPillarCount: number;
+    /** Total-side pillars that agree with an over/under pick; absent for side picks. */
+    totalAlignedPillarCount?: number;
     callerTag: 'VERIFIED_ANCHOR' | 'BLOCKED_TRAP' | 'COLD_SPOT' | 'NONE';
     hasDirectionalConflict: boolean;
     recommendedAction: 'prioritize' | 'caution' | 'block';
@@ -597,6 +599,21 @@ export function computePillarWeightedConsensus(params: {
         if (marketSteam === 'toward') { score += 0.14; alignedPillarCount++; }
         else if (marketSteam === 'against') score -= 0.14;
 
+        // P7 hook: a total pick is scored by the dossier's total-side pillars, not only by steam.
+        // Steam is already one of those pillars, so it is not counted twice here.
+        const isTotalPick = bucket.sideRole === 'over' || bucket.sideRole === 'under';
+        const totalPillars = isTotalPick && evalInfo ? Math.min(4, evalInfo.totalAlignedPillarCount ?? 0) : 0;
+        const totalPillarAgreement = isTotalPick && evalInfo?.totalLeanSide === bucket.sideRole
+            ? Math.max(0, totalPillars - (evalInfo.totalSteamTag ? 1 : 0))
+            : 0;
+        const totalPillarOpposed = isTotalPick && Boolean(evalInfo?.totalLeanSide) && evalInfo?.totalLeanSide !== bucket.sideRole;
+        if (totalPillarAgreement > 0) {
+            score += Math.min(3, totalPillarAgreement) * 0.06;
+            alignedPillarCount += Math.min(3, totalPillarAgreement);
+        } else if (totalPillarOpposed) {
+            score -= 0.10;
+        }
+
         if (priceTier === 'value') score += 0.08;
         else if (priceTier === 'fair') score += 0.04;
         else if (priceTier === 'taxed') score -= 0.08;
@@ -692,6 +709,7 @@ export function computePillarWeightedConsensus(params: {
         const rationaleBits = [
             `${bucket.seats.length}/${proposerDenom} seat vote(s)`,
             `${alignedPillarCount} aligned pillar(s)`,
+            ...(isTotalPick && totalPillars > 0 ? [`total_pillars=${totalPillars}`] : []),
             `steam=${marketSteam}`,
             `price=${priceTier}`,
             ...(callerTag !== 'NONE' ? [`tag=${callerTag}`] : []),
@@ -713,6 +731,7 @@ export function computePillarWeightedConsensus(params: {
                 priceTier
             },
             alignedPillarCount,
+            ...(totalPillarAgreement > 0 ? { totalAlignedPillarCount: totalPillars } : {}),
             callerTag,
             hasDirectionalConflict,
             recommendedAction,

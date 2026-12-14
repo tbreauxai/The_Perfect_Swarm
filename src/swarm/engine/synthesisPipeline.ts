@@ -1157,6 +1157,10 @@ export async function executeManagerSynthesis(
         seatScorecards?: any[];
         specialistPicks?: any[];
         compiledReportsText?: string;
+        /** P9b: graded loss twins from the cortex; more losses than wins gates a thin spot. */
+        lossTwins?: number;
+        /** P9b: graded win twins from the cortex. */
+        winTwins?: number;
     }
 ): Promise<any> {
     const baseManagerInstruction = (settings as any)?.managerInstruction
@@ -1435,7 +1439,9 @@ export async function executeManagerSynthesis(
             initialPicks: initialPicksSnapshot,
             proposedPicks: Array.isArray(groundingContext?.specialistPicks) && groundingContext.specialistPicks.length > 0 ? groundingContext.specialistPicks : undefined,
             headers: parseGameHeaders(syncBoardSource),
-            slateText: syncBoardSource
+            slateText: syncBoardSource,
+            ...(typeof groundingContext?.lossTwins === 'number' ? { lossTwins: groundingContext.lossTwins } : {}),
+            ...(typeof groundingContext?.winTwins === 'number' ? { winTwins: groundingContext.winTwins } : {})
         });
         syncCompilerProseWithFinalPicks(finalResult, {
             initialPicks: initialPicksSnapshot,
@@ -1460,7 +1466,9 @@ export async function executeManagerSynthesis(
             initialPicks: initialPicksSnapshot,
             proposedPicks: Array.isArray(groundingContext?.specialistPicks) && groundingContext.specialistPicks.length > 0 ? groundingContext.specialistPicks : undefined,
             headers: parseGameHeaders(syncBoardSource),
-            slateText: syncBoardSource
+            slateText: syncBoardSource,
+            ...(typeof groundingContext?.lossTwins === 'number' ? { lossTwins: groundingContext.lossTwins } : {}),
+            ...(typeof groundingContext?.winTwins === 'number' ? { winTwins: groundingContext.winTwins } : {})
         });
         if (finalResult.picks.length === 0 && finalResult.wageringPass === true) {
             stripContradictoryWagerProseOnPass(finalResult);

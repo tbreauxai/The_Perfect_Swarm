@@ -6,12 +6,16 @@ import { executeToolWithCacheAndTimeout, TOOL_EXECUTION_TIMEOUT_MS } from './tri
 import type { ToolEvidenceItem } from './seatToolLoop.ts';
 import type { MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { isEmptyToolSummary, type ToolCallTraceEntry } from '../tools/pullBeforePass.ts';
+import { isIndoorLeagueGame } from '../tools/duelodds/environmentWeather.ts';
 
 const TWO_HOP_DOSSIER_TOOLS = [
   'get_matchup_fundamentals',
   'get_injury_and_roster_delta',
   'get_market_movement',
 ] as const;
+
+/** P7: outdoor physics only. Never fetched for a roofed game or an indoor league. */
+export const OUTDOOR_WEATHER_TOOL = 'get_environment_and_weather';
 
 export interface UnifiedDossierSection {
   tool: string;
@@ -40,6 +44,8 @@ export interface UnifiedGameDossierEntry {
   fundamentals?: string;
   injuries?: string;
   market?: string;
+  /** Outdoor-only weather line. Absent for indoor leagues and roofed games. */
+  weather?: string;
   hasDirectionalSteam: boolean;
   outCountDiff: number;
   netMarginGap: number;
@@ -673,6 +679,9 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
     totalVotes.push('under');
   }
 
+  const weatherLean = weatherTotalVote(entry.weather);
+  if (weatherLean) totalVotes.push(weatherLean);
+
   const totalLeanSide: 'over' | 'under' | null =
     totalVotes.length === 0
       ? null
@@ -707,6 +716,35 @@ export function evaluateQualitativePillars(entry: UnifiedGameDossierEntry): Qual
     healthSide,
     steamSide,
   };
+}
+
+/**
+ * P7: one total-side vote from an outdoor weather line. A dome, a roofed venue or a missing
+ * line returns null, so weather never fabricates a lean. Wind, rain and cold all suppress scoring.
+ */
+export function weatherTotalVote(weather?: string): 'under' | null {
+  const text = String(weather || '');
+  if (!text || text === 'Unavailable') return null;
+  if (/\b(?:indoor|dome|climate-controlled|not applicable)\b/i.test(text)) return null;
+  const windMatch = text.match(/Wind:\s*(\d+)\s*mph/i);
+  const precipMatch = text.match(/Precip:\s*(\d+)\s*%/i);
+  const tempMatch = text.match(/Temp:\s*(-?\d+)\s*°F/i);
+  const windMph = windMatch?.[1] !== undefined ? Number(windMatch[1]) : null;
+  const precipPct = precipMatch?.[1] !== undefined ? Number(precipMatch[1]) : null;
+  const tempF = tempMatch?.[1] !== undefined ? Number(tempMatch[1]) : null;
+  const isSevereWind = windMph !== null && Number.isFinite(windMph) && windMph >= 15;
+  const isWet = precipPct !== null && Number.isFinite(precipPct) && precipPct >= 50;
+  const isCold = tempF !== null && Number.isFinite(tempF) && tempF <= 32;
+  return isSevereWind || isWet || isCold ? 'under' : null;
+}
+
+/** One short weather line for the dossier text; drops the per-tool banner. */
+export function compactWeatherSummary(summary?: string): string {
+  const text = String(summary || '')
+    .replace(/\[ENVIRONMENT & WEATHER:[^\]]*\]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text || 'Unavailable';
 }
 
 function extractNumericMargins(text?: string): number[] {
@@ -790,6 +828,7 @@ export async function fetchTwoHopSlateDossier(
 ): Promise<UnifiedSlateDossier> {
   const startTime = Date.now();
   const availableTools = TWO_HOP_DOSSIER_TOOLS.filter((t) => toolRegistry.has(t));
+  const hasWeatherTool = toolRegistry.has(OUTDOOR_WEATHER_TOOL);
   const activeEventIds = activeHeaders.map((h) => h.eventId).filter(Boolean);
   const timeoutMs = options?.timeoutMs ?? HOP1_TOOL_EXECUTION_TIMEOUT_MS;
   const maxConcurrency = Math.max(
@@ -842,6 +881,10 @@ export async function fetchTwoHopSlateDossier(
             ? { game_id: h.eventId, market_type: 'all' }
             : { game_id: h.eventId },
       });
+    }
+    // P7: the weather call is outdoor-only. A roofed game or an indoor league never spends it.
+    if (hasWeatherTool && h.eventId && !isIndoorLeagueGame(h.eventId, h.sport)) {
+      calls.push({ header: h, tool: OUTDOOR_WEATHER_TOOL, parameters: { game_id: h.eventId } });
     }
   }
 
@@ -998,6 +1041,8 @@ export async function fetchTwoHopSlateDossier(
       } else if (call.tool === 'get_market_movement') {
         entry.market = compact || 'Unavailable';
         entry.hasDirectionalSteam = /\bSteam:\s*(?!neutral\b|N\/A\b)/i.test(entry.market);
+      } else if (call.tool === OUTDOOR_WEATHER_TOOL) {
+        entry.weather = res.success && rawSummary ? compactWeatherSummary(rawSummary) : 'Unavailable';
       }
     }
   }
@@ -1073,6 +1118,9 @@ function formatSingleGameEntry(
     lines.push(`Rows: ${entry.rows.trim()}`);
   }
   lines.push(`Fundamentals: ${fund}`, `Injuries: ${inj}`, `Market: ${mkt}`);
+  if (entry.weather && entry.weather !== 'Unavailable') {
+    lines.push(`Weather: ${entry.weather}`);
+  }
   return lines.join('\n');
 }
 

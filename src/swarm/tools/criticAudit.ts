@@ -1301,6 +1301,8 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
         };
       });
     }
+    // P9b: a clean approval still cannot carry a thin spot that graded losses dominate.
+    enforceLossTwinGate(finalAnalysis, options?.lossTwins, options?.winTwins);
     return finalAnalysis;
   }
 

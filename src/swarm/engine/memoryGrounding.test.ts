@@ -115,6 +115,28 @@ describe('HybridCortex retrieval wiring', () => {
         expect(summary?.recordsFound).toBe(1);
     });
 
+    it('returns the graded twin counts the loss-twin gate needs', async () => {
+        const cortex = createStubCortex([{ id: 'lesson-3', rule: 'Outdoor unders travel well.' }]);
+        cortex.retrieveContrastivePostMortems.mockImplementation(async () => ({
+            wins: [{ id: 'win-1' }],
+            losses: [{ id: 'loss-1' }, { id: 'loss-2' }],
+            formattedBlock: 'GRADED LOSS POST-MORTEMS\n- loss-1\n- loss-2'
+        }));
+
+        const result = await resolveMemoryGrounding({
+            memoryCortex: cortex as any,
+            task: 'NFL total value on A at B',
+            targetAppId: 'test-app',
+            includeShared: false,
+            bypassCache: false,
+            domains: ['nfl'],
+            toolRegistry: new ToolRegistry(),
+            context: new SwarmContext()
+        });
+
+        expect(result.contrastiveTwinCounts).toEqual({ wins: 1, losses: 2 });
+    });
+
     it('sends a specific task to retrieval unchanged', async () => {
         const cortex = createStubCortex([{ id: 'lesson-2', rule: 'NFL home dogs cover often.' }]);
 
