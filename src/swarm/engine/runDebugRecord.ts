@@ -57,6 +57,10 @@ export interface RunDebugLearningSummary {
   proposalsMade: number;
   lessonsProcessed: number;
   lessonsFailed: number;
+  /** Shadow proposals the optimizer holds for this app after the pass. */
+  proposalCount?: number;
+  /** Parameters of the newest shadow proposal. */
+  latestProposal?: Record<string, number>;
 }
 
 export interface RunDebugRecord {
@@ -270,12 +274,19 @@ export function recordRunDebugLearning(
   summary: RunDebugLearningSummary
 ): void {
   if (!isRunDebugEnabled() || !workflowId || !summary) return;
-  ensureRecord(workflowId).learning = {
+  const learning: RunDebugLearningSummary = {
     lessonsSeen: Number(summary.lessonsSeen) || 0,
     proposalsMade: Number(summary.proposalsMade) || 0,
     lessonsProcessed: Number(summary.lessonsProcessed) || 0,
     lessonsFailed: Number(summary.lessonsFailed) || 0
   };
+  if (summary.proposalCount !== undefined) {
+    learning.proposalCount = Number(summary.proposalCount) || 0;
+  }
+  if (summary.latestProposal) {
+    learning.latestProposal = { ...summary.latestProposal };
+  }
+  ensureRecord(workflowId).learning = learning;
 }
 
 /** Record the seed manifest the run started from, before any await. */

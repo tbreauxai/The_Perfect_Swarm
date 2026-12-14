@@ -70,7 +70,9 @@ describe('runDebugRecord (S11)', () => {
       lessonsSeen: 2,
       proposalsMade: 2,
       lessonsProcessed: 1,
-      lessonsFailed: 1
+      lessonsFailed: 1,
+      proposalCount: 9,
+      latestProposal: { cacheL1MaxEntries: 321 }
     });
 
     const rec = getRunDebugRecord('wf-v2');
@@ -79,7 +81,9 @@ describe('runDebugRecord (S11)', () => {
       lessonsSeen: 2,
       proposalsMade: 2,
       lessonsProcessed: 1,
-      lessonsFailed: 1
+      lessonsFailed: 1,
+      proposalCount: 9,
+      latestProposal: { cacheL1MaxEntries: 321 }
     });
     expect(RUN_DEBUG_SCHEMA_VERSION).toBe(2);
     expect(rec?.manifest).toEqual(manifest);

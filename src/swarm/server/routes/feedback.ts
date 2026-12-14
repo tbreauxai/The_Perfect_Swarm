@@ -125,6 +125,26 @@ export function normalizeGeneralizedOutcome(params: {
 export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void {
     const { defaultAi, defaultCortex } = ctx;
 
+    /** Admin-only read of the persisted shadow proposals. */
+    app.get('/api/swarm/learning/proposals', async (c) => {
+        const tenant = requireTenant(c, ctx.defaultSettings?.appId);
+        if (!tenant) return c.json({ error: 'Unauthorized', reason: 'missing_caller_app' }, 401);
+        if (!tenant.isAdmin) return c.json({ error: 'Admin required', reason: 'admin_required' }, 403);
+        const appId = String(c.req.query('appId') || tenant.appId).trim();
+        const requested = Number(c.req.query('limit'));
+        const limit = Number.isFinite(requested) && requested > 0 ? Math.min(500, Math.floor(requested)) : 50;
+        const proposals = await globalFeedbackEngine.getRecentShadowProposals({ appId, limit });
+        return c.json({
+            count: proposals.length,
+            proposals: proposals.map((proposal) => ({
+                workflowId: proposal.workflowId,
+                createdAt: proposal.createdAt,
+                ...(proposal.reward !== undefined ? { reward: proposal.reward } : {}),
+                parameters: proposal.parameters
+            }))
+        });
+    });
+
     app.post('/api/swarm/feedback', async (c) => {
         const callerAppId = (c as any).get('callerAppId') as string | undefined;
         const tenant = requireTenant(c, ctx.defaultSettings?.appId);

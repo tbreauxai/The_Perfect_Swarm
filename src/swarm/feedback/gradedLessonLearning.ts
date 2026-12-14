@@ -31,13 +31,18 @@ export interface GradedLessonLearningSummary {
     proposalsMade: number;
     lessonsProcessed: number;
     lessonsFailed: number;
+    /** Shadow proposals the optimizer holds after the pass. */
+    proposalCount: number;
+    /** Parameters of the newest shadow proposal. */
+    latestProposal?: Record<string, number>;
 }
 
 const EMPTY_SUMMARY: GradedLessonLearningSummary = {
     lessonsSeen: 0,
     proposalsMade: 0,
     lessonsProcessed: 0,
-    lessonsFailed: 0
+    lessonsFailed: 0,
+    proposalCount: 0
 };
 
 function outcomeTarget(outcome: string | undefined, qualityRating: number | undefined): GradedOutcomeObservation['outcome'] {
@@ -132,6 +137,11 @@ export async function runGradedLessonLearning(input: {
             console.warn(`[GradedLessonLearning] lesson ${lesson.lessonId || lesson.id} failed:`, err?.message || err);
         }
     }
+
+    const shadow = optimizer.getShadowProposals();
+    summary.proposalCount = shadow.length;
+    const latest = shadow[shadow.length - 1];
+    if (latest) summary.latestProposal = { ...latest.parameters };
 
     return summary;
 }
