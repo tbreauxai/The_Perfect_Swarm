@@ -2,7 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     AppRunLimiter,
     globalRunLimiter,
-    RUN_LIMIT_RETRY_AFTER_SECONDS
+    RUN_LIMIT_RETRY_AFTER_SECONDS,
+    DEFAULT_RUN_DEADLINE_MS,
+    OFFLINE_RUN_DEADLINE_MS,
+    createRunAbort,
+    readRunDeadlineMs
 } from './runLimits.ts';
 import { AsyncJobStore } from './asyncJobs.ts';
 import { createSwarmServer } from './app.ts';
@@ -175,6 +179,51 @@ describe('run abort', () => {
         }
         expect(isAbortError(caught)).toBe(true);
         expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('keeps the 240s default for ordinary synchronous runs', () => {
+        expect(readRunDeadlineMs({})).toBe(DEFAULT_RUN_DEADLINE_MS);
+        expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '300000' })).toBe(300000);
+    });
+
+    it('gives morning_judge and async runs at least 750s', () => {
+        expect(readRunDeadlineMs({}, { morningJudge: true })).toBe(OFFLINE_RUN_DEADLINE_MS);
+        expect(readRunDeadlineMs({}, { async: true })).toBe(OFFLINE_RUN_DEADLINE_MS);
+        expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '60000' }, { async: true })).toBe(
+            OFFLINE_RUN_DEADLINE_MS
+        );
+        expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '900000' }, { async: true })).toBe(900000);
+    });
+
+    it('does not fire the async run deadline before 750s', () => {
+        vi.useFakeTimers();
+        try {
+            const runAbort = createRunAbort({ SWARM_RUN_DEADLINE_MS: '240000' }, undefined, {
+                async: true
+            });
+            vi.advanceTimersByTime(DEFAULT_RUN_DEADLINE_MS + 1);
+            expect(runAbort.signal.aborted).toBe(false);
+            vi.advanceTimersByTime(OFFLINE_RUN_DEADLINE_MS - DEFAULT_RUN_DEADLINE_MS - 1);
+            expect(runAbort.signal.aborted).toBe(true);
+            expect(runAbort.signal.reason).toBe('run_deadline_exceeded');
+            runAbort.cleanup();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('still fires the default deadline for an ordinary synchronous run', () => {
+        vi.useFakeTimers();
+        try {
+            const runAbort = createRunAbort({});
+            vi.advanceTimersByTime(DEFAULT_RUN_DEADLINE_MS - 1);
+            expect(runAbort.signal.aborted).toBe(false);
+            vi.advanceTimersByTime(1);
+            expect(runAbort.signal.aborted).toBe(true);
+            runAbort.cleanup();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('skips the Gemini call when its signal is already aborted', async () => {

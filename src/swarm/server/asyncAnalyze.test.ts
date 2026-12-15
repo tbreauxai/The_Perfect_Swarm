@@ -74,6 +74,68 @@ describe("async /api/swarm/analyze", () => {
         expect((await makeApp("other").fetch(new Request(statusUrl))).status).toBe(404);
     });
 
+    it("client disconnect after 202 does not cancel the async run", async () => {
+        let finish!: (value: any) => void;
+        let seenSignal: AbortSignal | undefined;
+        execMock.mockImplementation((p: any) => new Promise((resolve) => {
+            seenSignal = p.signal;
+            finish = resolve;
+        }));
+        const app = makeApp();
+        const controller = new AbortController();
+        const req = new Request("http://localhost/api/swarm/analyze", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Prefer: "respond-async" },
+            body: JSON.stringify({
+                task: "judge",
+                data: { g: 1 },
+                agents: [{ id: "a1", role: "Analyst", provider: "simulated", model: "mock" }],
+            }),
+            signal: controller.signal,
+        });
+        const res = await app.fetch(req);
+        expect(res.status).toBe(202);
+        const { workflowId } = await res.json();
+        await vi.waitFor(() => expect(execMock).toHaveBeenCalledTimes(1));
+        expect(seenSignal).toBeInstanceOf(AbortSignal);
+
+        controller.abort("client_disconnected");
+        await Promise.resolve();
+        expect(seenSignal?.aborted).toBe(false);
+
+        finish({ workflowId, finalAnalysis: { ok: true } });
+        await globalAsyncJobs.drain();
+        const done = await (await app.fetch(new Request(`http://localhost/api/swarm/analyze/status/${workflowId}`))).json();
+        expect(done.status).toBe("done");
+        expect(done.result).toMatchObject({ workflowId, finalAnalysis: { ok: true } });
+    });
+
+    it("gives an async run at least 750s before the run deadline", async () => {
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        vi.setSystemTime(T0);
+        let finish!: (value: any) => void;
+        let seenSignal: AbortSignal | undefined;
+        execMock.mockImplementation((p: any) => new Promise((resolve) => {
+            seenSignal = p.signal;
+            finish = resolve;
+        }));
+        const app = makeApp();
+        const res = await app.fetch(post("respond-async"));
+        expect(res.status).toBe(202);
+        for (let i = 0; i < 10 && !seenSignal; i++) await Promise.resolve();
+        expect(execMock).toHaveBeenCalledTimes(1);
+
+        vi.advanceTimersByTime(240001);
+        expect(seenSignal?.aborted).toBe(false);
+        vi.advanceTimersByTime(750000 - 240001);
+        expect(seenSignal?.aborted).toBe(true);
+        expect(seenSignal?.reason).toBe("run_deadline_exceeded");
+
+        finish({ workflowId: "wf-deadline", finalAnalysis: {} });
+        await vi.advanceTimersByTimeAsync(0);
+        await globalAsyncJobs.drain();
+    });
+
     it("workflow error is caught and reported as status error", async () => {
         vi.spyOn(console, "error").mockImplementation(() => {});
         execMock.mockRejectedValue(new Error("groq 429"));

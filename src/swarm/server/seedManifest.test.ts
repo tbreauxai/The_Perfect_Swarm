@@ -17,6 +17,7 @@ vi.mock('../engine/index.ts', async (orig) => {
 });
 
 import { registerAnalyzeRoutes } from './routes/analyze.ts';
+import { globalAsyncJobs } from './asyncJobs.ts';
 import { SEED_MANIFEST_VERSION, isSeedManifestRequest, validateSeedManifestRequest, seedManifestStubData } from './slimPayload.ts';
 import type { SeedManifest } from './slimPayload.ts';
 import { ToolRegistry } from '../tools/registry.ts';
@@ -248,6 +249,28 @@ describe('SeedManifest Route Handling (/api/swarm/analyze and /api/swarm/stream)
     expect(executedWorkflowParams.pricing.selection).toBe('KC');
     expect(executedWorkflowParams.pricing.book_odds).toBe(-130);
     expect(executedWorkflowParams.flags.is_dome).toBe(false);
+  });
+
+  it('applies SeedManifest post-processing on async analyze completion', async () => {
+    execMock.mockResolvedValueOnce({
+      workflowId: 'wf-async-seed',
+      finalAnalysis: { verdict: 'VALUE_FOUND', confidence: 0.82 },
+      tools_called: ['calculator']
+    } as any);
+    const app = mockApp();
+    const manifest = createValidSeedManifest();
+    const res = await app.request('/api/swarm/analyze', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Prefer: 'respond-async' },
+      body: JSON.stringify(manifest)
+    });
+    expect(res.status).toBe(202);
+    const { workflowId } = await res.json();
+    await globalAsyncJobs.drain();
+    const status = await (await app.request(`/api/swarm/analyze/status/${workflowId}`)).json();
+    expect(status.status).toBe('done');
+    expect(status.result.finalAnalysis.candidate_id).toBe('cand-kc-buf-ml');
+    expect(status.result.finalAnalysis.tools_called).toEqual(['calculator']);
   });
 
   it('scopes ToolRegistry to manifest.available_tools', async () => {

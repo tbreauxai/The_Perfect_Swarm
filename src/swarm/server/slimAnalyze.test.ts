@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import { registerAnalyzeRoutes } from './routes/analyze.ts';
+import { globalAsyncJobs } from './asyncJobs.ts';
 import type { UnavailableContextReason } from '../morning/gameContext.ts';
 
 function mockApp(customAi?: any) {
@@ -420,6 +421,56 @@ describe('slim-v1 /analyze + /stream', () => {
       expect(body.finalAnalysis.context_snapshot_id).toBe('00000000-0000-4000-8000-000000000010');
       expect(body.finalAnalysis.context_hash).toBe(readyRow.content_hash);
     }
+  });
+
+  it('bet-chat slim-v1 async run applies context provenance post-processing', async () => {
+    const readyRow = buildValidRpcRow();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        new Response(
+          JSON.stringify({
+            schema_ver: 1,
+            as_of: '2025-11-06T18:00:00.000Z',
+            results: [readyRow]
+          }),
+          { status: 200 }
+        )
+      )
+    );
+    const app = mockApp();
+    const res = await app.request('/api/swarm/analyze', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Prefer: 'respond-async' },
+      body: JSON.stringify({
+        payload: 'slim-v1',
+        task: 'Evaluate KC vs BUF',
+        date: '2025-11-06',
+        sport: 'americanfootball_nfl',
+        eventIds: ['nfl-1'],
+        settings: { disableMemoryRetrieval: true },
+        retrievalContext: {
+          version: 1,
+          purpose: 'bet-chat',
+          asOf: '2025-11-06T18:00:00.000Z',
+          requiredContext: ['game', 'odds', 'form'],
+          groups: [
+            {
+              sport: 'americanfootball_nfl',
+              date: '2025-11-06',
+              eventIds: ['nfl-1']
+            }
+          ]
+        }
+      })
+    });
+    expect(res.status).toBe(202);
+    const { workflowId } = await res.json();
+    await globalAsyncJobs.drain();
+    const status = await (await app.request(`/api/swarm/analyze/status/${workflowId}`)).json();
+    expect(status.status).toBe('done');
+    expect(status.result.finalAnalysis.context_snapshot_id).toBe('00000000-0000-4000-8000-000000000010');
+    expect(status.result.finalAnalysis.context_hash).toBe(readyRow.content_hash);
   });
 
   it('full request with data + requiredContext returns 422 history_context_unavailable when required section is missing', async () => {
