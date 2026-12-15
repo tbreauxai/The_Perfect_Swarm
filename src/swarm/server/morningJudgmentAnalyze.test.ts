@@ -74,6 +74,56 @@ describe("POST /api/swarm/analyze morning-judgment default seats (S2)", () => {
     expect(groqCount).toBe(1);
   });
 
+  it("forces enableDeepAnalysis false for morning-judgment runs and logs the override once", async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    execMock.mockResolvedValue({ workflowId: "wf-morning-force-false", finalAnalysis: {} });
+
+    const res = await makeApp().fetch(
+      new Request("http://localhost/api/swarm/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          task: "Judge NBA game",
+          data: { eventId: "nba-1" },
+          agents: [],
+          metadata: { source: "duelodds-morning-judgment" },
+          enableDeepAnalysis: true,
+          settings: { enableDeepAnalysis: true },
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const passed = execMock.mock.calls[0]?.[0];
+    expect(passed?.enableDeepAnalysis).toBe(false);
+    expect(passed?.settings?.enableDeepAnalysis).toBe(false);
+    const overrideLogs = warn.mock.calls.filter((c) => String(c[0]).includes('enableDeepAnalysis=true'));
+    expect(overrideLogs).toHaveLength(1);
+  });
+
+  it("keeps enableDeepAnalysis true on non-morning on-demand runs", async () => {
+    execMock.mockResolvedValue({ workflowId: "wf-on-demand-true", finalAnalysis: {} });
+
+    const res = await makeApp().fetch(
+      new Request("http://localhost/api/swarm/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          task: "Analyze general query",
+          data: { q: 1 },
+          agents: [{ id: "a1", role: "Analyst", provider: "simulated", model: "mock" }],
+          enableDeepAnalysis: true,
+          settings: { enableDeepAnalysis: true },
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const passed = execMock.mock.calls[0]?.[0];
+    expect(passed?.enableDeepAnalysis).toBe(true);
+    expect(passed?.settings?.enableDeepAnalysis).toBe(true);
+  });
+
   it("leaves explicit agents untouched even when metadata.source is duelodds-morning-judgment", async () => {
     execMock.mockResolvedValue({ workflowId: "wf-custom-1", finalAnalysis: {} });
     const customAgents = [

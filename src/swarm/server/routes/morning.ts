@@ -46,7 +46,13 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                 workflowId = newJobId('morning', Date.now());
                 const started = globalAsyncJobs.start(workflowId, originApp, async () => {
                     try {
-                        return await runMorningSlate({ dateInput: body?.date, env, claims: morningClaims });
+                        return await runMorningSlate({
+                            dateInput: body?.date,
+                            env,
+                            claims: morningClaims,
+                            ...(body?.enableDeepAnalysis !== undefined ? { enableDeepAnalysis: Boolean(body.enableDeepAnalysis) } : {}),
+                            ...(body?.settings && typeof body.settings === 'object' ? { settings: body.settings } : {})
+                        });
                     } finally {
                         releaseMorningLock();
                         releaseRun();
@@ -79,7 +85,9 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
             const result = await runMorningSlate({
                 dateInput: body?.date,
                 env,
-                claims: morningClaims
+                claims: morningClaims,
+                ...(body?.enableDeepAnalysis !== undefined ? { enableDeepAnalysis: Boolean(body.enableDeepAnalysis) } : {}),
+                ...(body?.settings && typeof body.settings === 'object' ? { settings: body.settings } : {})
             });
             if (isDebugCorrelationEnabled(env)) {
                 const wfId = String((result as any)?.workflowId || newJobId('morning', Date.now()));

@@ -107,6 +107,15 @@ export interface MorningSlateOptions {
   now?: () => number;
   /** Override the run-level deadline (tests); defaults to the morning run budget. */
   runDeadlineMs?: number;
+  /** Incoming deep analysis flag; morning runs force this false. */
+  enableDeepAnalysis?: boolean;
+  /** Incoming settings checked for an overridden deep analysis flag. */
+  settings?: { enableDeepAnalysis?: boolean; [key: string]: any };
+  /** Incoming context checked for an overridden deep analysis flag. */
+  context?: {
+    enableDeepAnalysis?: boolean;
+    settings?: { enableDeepAnalysis?: boolean; [key: string]: any };
+  };
 }
 
 /** Per-run guard for Render Free: a hard game cap and a wall-clock budget, both overridable from env. */
@@ -218,6 +227,18 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   } = options;
 
   const { gameDate } = sanitizeDateStrings(dateInput);
+
+  // O17: morning games never run the slow deep-analysis verification loop.
+  // Set it explicitly here and pass it to every per-game request; ignore incoming true values.
+  const morningEnableDeepAnalysis = false;
+  const incomingDeepAnalysis =
+    options.enableDeepAnalysis === true ||
+    options.settings?.enableDeepAnalysis === true ||
+    options.context?.enableDeepAnalysis === true ||
+    options.context?.settings?.enableDeepAnalysis === true;
+  if (incomingDeepAnalysis) {
+    console.warn('[Morning Slate] enableDeepAnalysis=true was requested; forcing enableDeepAnalysis=false for morning runs');
+  }
 
   // Build default agents from available provider keys
   const agents = buildDefaultAgents(env);
@@ -481,12 +502,14 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         // Every game is judged fresh: no semantic/payload cache hit can copy another game's verdict.
         bypassCache: true,
         signal: runAbort.signal,
+        enableDeepAnalysis: morningEnableDeepAnalysis,
         // Morning already injects steam/calibration via fetchPregameLearningContext. Cortex retrieve
         // has been observed to hang on the 2nd+ game in a slate when Qdrant is unreachable (CI).
         disableMemoryRetrieval: true,
         settings: {
           domain: 'sports-betting',
           responseSchema: 'morning_judge',
+          enableDeepAnalysis: morningEnableDeepAnalysis,
           managerInstruction,
           systemPrompts: {
             manager: managerInstruction,
