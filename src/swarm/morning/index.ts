@@ -558,6 +558,9 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           continue;
         }
         const j = (v2Result as { judgment: any }).judgment;
+        if (j.side === 'pass') {
+          console.log(`[MorningJudge] pass event=${game.eventId} matchup=${game.awayTeam} @ ${game.homeTeam}`);
+        }
         if (cfg) {
           await awaitRunStep(`upsert_judgment:${game.eventId}`, () =>
             upsertGameJudgmentV2(

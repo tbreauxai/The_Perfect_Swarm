@@ -362,6 +362,102 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     expect(res.report).toContain('picks');
   });
 
+  it.each([
+    { label: 'groqMode morning', runConfig: { groqMode: 'morning', responseMimeType: 'application/json' } },
+    { label: 'responseSchema morning_judge', runConfig: { responseSchema: 'morning_judge' } }
+  ])('keeps the first morning pass without an anti-pass re-run ($label)', async ({ runConfig }) => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const registry = new ToolRegistry([
+        {
+          name: 'get_market_movement',
+          description: 'mkt',
+          parameters: { game_id: { type: 'string', description: 'id', required: true } },
+          execute: vi.fn(async ({ game_id }: any) => ({
+            success: true,
+            summary: `[MARKET MOVEMENT: ${game_id} | all]\nOpen: -3.5 | Current: -4.5\nSteam: neutral | Divergence: none\nML: -180 / +155 (${game_id})\nTotal: 221.5`
+          }))
+        }
+      ]);
+      const passOutput = JSON.stringify({ pass: true, verdict: 'no_play', reason: 'no market data fetched' });
+      const mockAgent: any = {
+        provider: 'groq',
+        run: vi.fn(async () => passOutput)
+      };
+
+      const res = await runSeatWithTools({
+        agent: mockAgent,
+        seat: 'a2',
+        prompt: 'Check market movement for nfl-123',
+        gameIds: ['nfl-123'],
+        registry,
+        runConfig
+      });
+
+      expect(res.rounds).toBe(1);
+      expect(res.report).toBe(passOutput);
+      expect(mockAgent.run).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls.some((c) => String(c[0]).includes('morning pass'))).toBe(true);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('keeps a morning pass without prefetch re-run for a non-betting seat', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const registry = new ToolRegistry([createMockTool('get_market_movement')]);
+      const passOutput = JSON.stringify({ pass: true, verdict: 'no_play', reason: 'no market data' });
+      const mockAgent: any = {
+        provider: 'groq',
+        role: 'Analyst',
+        run: vi.fn(async () => passOutput)
+      };
+
+      const res = await runSeatWithTools({
+        agent: mockAgent,
+        seat: 'analyst',
+        prompt: 'Analyze nfl-123',
+        gameIds: ['nfl-123'],
+        registry,
+        runConfig: { groqMode: 'morning' }
+      });
+
+      expect(res.rounds).toBe(1);
+      expect(res.report).toBe(passOutput);
+      expect(mockAgent.run).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls.some((c) => String(c[0]).includes('morning pass'))).toBe(true);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('still retries a morning seat after a Groq native tool 400 error', async () => {
+    const registry = new ToolRegistry([createMockTool('get_market_movement', 'Prefetched movement: -2.5')]);
+    const mockAgent: any = {
+      provider: 'groq',
+      role: 'Analyst',
+      run: vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Groq 400 Bad Request: tool_use_failed'))
+        .mockResolvedValueOnce('Report using prefetched tool results.')
+    };
+
+    const res = await runSeatWithTools({
+      agent: mockAgent,
+      seat: 'analyst',
+      prompt: 'Check market movement for nfl-123',
+      gameId: 'nfl-123',
+      registry,
+      runConfig: { groqMode: 'morning' }
+    });
+
+    expect(res.rounds).toBe(1);
+    expect(res.report).toBe('Report using prefetched tool results.');
+    expect(mockAgent.run).toHaveBeenCalledTimes(2);
+    expect(mockAgent.run.mock.calls[1][0]).toContain('Prefetched movement: -2.5');
+  });
+
   it('does not re-run a2 when it passes but prefetched market data is empty', async () => {
     const registry = new ToolRegistry([
       {
