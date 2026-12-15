@@ -655,7 +655,8 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
   };
 
   const executeCalls = async (calls: { tool: string; parameters: Record<string, unknown> }[]) => {
-    const callsToRun = calls.slice(0, budget.maxToolCalls);
+    const remainingToolBudget = Math.max(0, budget.maxToolCalls - executedTools.length);
+    const callsToRun = calls.slice(0, remainingToolBudget);
     let nextIdx = 0;
     const workers = Array.from({ length: Math.min(4, callsToRun.length) }, async () => {
       while (nextIdx < callsToRun.length) {
@@ -766,17 +767,23 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     return cfg;
   };
 
-  const buildFittedUserPrompt = (toolResultsText: string): string => {
+  const buildFittedUserPrompt = (toolResultsText: string, toolSchemas?: string): string => {
     const assembled = assertPromptFits(agent.provider, {
       systemInstruction,
+      ...(toolSchemas ? { toolSchemas } : {}),
       prompt: round2BasePrompt,
       toolResults: toolResultsText
     });
+    let userPrompt = assembled;
     const sysTrimmed = systemInstruction?.trim();
-    if (sysTrimmed && assembled.startsWith(sysTrimmed)) {
-      return assembled.slice(sysTrimmed.length).replace(/^\n+/, '');
+    if (sysTrimmed && userPrompt.startsWith(sysTrimmed)) {
+      userPrompt = userPrompt.slice(sysTrimmed.length).replace(/^\n+/, '');
     }
-    return assembled;
+    const schemaTrimmed = toolSchemas?.trim();
+    if (schemaTrimmed && userPrompt.startsWith(schemaTrimmed)) {
+      userPrompt = userPrompt.slice(schemaTrimmed.length).replace(/^\n+/, '');
+    }
+    return userPrompt;
   };
 
   if (willPrefetchBettingSeat) {
@@ -833,6 +840,41 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     };
   }
 
+  // The Risk Critic gets its role tools prefetched into its first call. Before this, a critic that
+  // answered without calling a tool had its whole first LLM call discarded and was called again
+  // with the prefetched evidence. Now the evidence is in that call, and its verdict is reused.
+  const isStrict = Boolean(params.runConfig?.zodSchema || (params.runConfig as any)?.schema);
+  const criticPrefetchEligible =
+    isCriticSeatName(seat) &&
+    gameIds.length > 0 &&
+    hasBaseTools;
+  let criticToolResultsSummary = '';
+  if (criticPrefetchEligible) {
+    const prefetchCalls = buildPrefetchCalls(getPrefetchToolsForSeat());
+    criticToolResultsSummary = prefetchCalls.length > 0 ? await executeCalls(prefetchCalls) : '';
+  }
+  const buildCriticRound1Prompt = (): string => {
+    if (!criticPrefetchEligible) return prompt;
+    const round1ToolSchemas = nativeTools.length > 0 && !isStrict ? toolSchemasStr : '';
+    const overhead = `Tool results:\n\n\n${finalInstruction}`.length;
+    const toolResultsRoom = Math.max(
+      0,
+      budget.maxPromptChars -
+        (systemInstruction?.length || 0) -
+        round1ToolSchemas.length -
+        round2BasePrompt.length -
+        overhead -
+        16
+    );
+    const summary = criticToolResultsSummary.length > toolResultsRoom
+      ? criticToolResultsSummary.slice(0, toolResultsRoom).trimEnd()
+      : criticToolResultsSummary;
+    const toolResultsText = summary
+      ? `Tool results:\n${summary}\n\n${finalInstruction}`
+      : finalInstruction;
+    return buildFittedUserPrompt(toolResultsText, round1ToolSchemas || undefined);
+  };
+
   let round1Output = '';
   try {
     const r1Config: any = {
@@ -840,7 +882,6 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       systemInstruction,
       ...params.runConfig
     };
-    const isStrict = Boolean(params.runConfig?.zodSchema || (params.runConfig as any)?.schema);
     if (nativeTools.length > 0 && !isStrict) {
       r1Config.tools = nativeTools;
       r1Config.toolChoice = 'auto';
@@ -850,7 +891,10 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       delete r1Config.tools;
       delete r1Config.toolChoice;
     }
-    round1Output = await runAgentWithDeadline(prompt, r1Config);
+    round1Output = await runAgentWithDeadline(
+      criticPrefetchEligible ? buildCriticRound1Prompt() : prompt,
+      r1Config
+    );
   } catch (err: any) {
     const msg = String(err?.message || err);
     const msgLower = msg.toLowerCase();
@@ -902,17 +946,65 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
   }
 
   // If no valid tool calls in Round 1:
-  // - For Critic with scoped gameIds & tools, automatically fall back to scoped prefetch + Round 2 JSON verdict.
+  // - For a Critic seat with prefetched evidence, reuse its Round 1 verdict when it is a usable
+  //   JSON verdict. Only retry without tools when Round 1 returned no usable verdict.
   // - For non-critic seats attempting to pass or claim missing data without pulling tools, prefetch first.
   // - Otherwise, Round 1 output is final.
   if (toolCalls.length === 0) {
+    if (criticPrefetchEligible) {
+      const reusableRound1 = (() => {
+        const trimmed = typeof round1Output === 'string' ? round1Output.trim() : '';
+        if (!trimmed) return false;
+        const unfenced = trimmed.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        try {
+          const parsed = JSON.parse(unfenced);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+          return ['pass', 'criticApproved', 'wageringPass', 'verdict', 'scorecard', 'scorecards', 'approved', 'flags'].some(
+            key => key in parsed
+          );
+        } catch {
+          return false;
+        }
+      })();
+      if (reusableRound1) {
+        return {
+          report: round1Output,
+          rounds: 1,
+          toolCallsExecuted: executedTools,
+          coveredEventIds: Array.from(coveredEventIds),
+          toolEvidence: criticToolResultsSummary,
+          toolEvidenceItems: getMergedToolEvidenceItems(),
+          ...(marketToolRecords.length > 0 ? { marketToolRecords } : {}),
+          toolCallTrace,
+          ...(finalPromptSent !== undefined ? { finalPromptSent } : {})
+        };
+      }
+      const round2Prompt = buildFittedUserPrompt(
+        criticToolResultsSummary
+          ? `Tool results:\n${criticToolResultsSummary}\n\n${jsonOnlySuffix} ${finalInstruction}`
+          : `${jsonOnlySuffix} ${finalInstruction}`
+      );
+      const round2Output = await runAgentWithDeadline(round2Prompt, buildNoToolsConfig());
+      return {
+        report: round2Output,
+        rounds: 2,
+        toolCallsExecuted: executedTools,
+        coveredEventIds: Array.from(coveredEventIds),
+        toolEvidence: criticToolResultsSummary,
+        toolEvidenceItems: getMergedToolEvidenceItems(),
+        ...(marketToolRecords.length > 0 ? { marketToolRecords } : {}),
+        toolCallTrace,
+        ...(finalPromptSent !== undefined ? { finalPromptSent } : {})
+      };
+    }
+
     const shouldPrefetchForPass =
       !isCriticSeat(seat) &&
       gameIds.length > 0 &&
       hasBaseTools &&
       looksLikePassOrMissingDataClaim(round1Output);
 
-    if ((isCriticSeat(seat) && gameIds.length > 0 && hasBaseTools) || shouldPrefetchForPass) {
+    if (shouldPrefetchForPass) {
       const prefetchCalls = buildPrefetchCalls(getPrefetchToolsForSeat());
       const toolResultsSummary = prefetchCalls.length > 0 ? await executeCalls(prefetchCalls) : '';
       const round2Prompt = buildFittedUserPrompt(
