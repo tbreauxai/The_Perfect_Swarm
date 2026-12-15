@@ -64,6 +64,11 @@ export function isOfflineSeatRun(role?: string, runConfig?: any): boolean {
   );
 }
 
+/** True for morning_judge runs (the engine sets groqMode 'morning' from responseSchema). */
+export function isMorningSchemaRun(runConfig?: any): boolean {
+  return runConfig?.groqMode === 'morning' || runConfig?.responseSchema === 'morning_judge';
+}
+
 export function getSeatCallDeadlineMs(provider: string, seat?: string, role?: string, offline?: boolean): number {
   const base = getProviderCallDeadlineMs(provider);
   if (base < 5000) return base;
@@ -807,13 +812,20 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
 
     const output = await runAgentWithDeadline(prefetchedPrompt, buildNoToolsConfig());
 
+    // O18: morning_judge keeps the first pass result and never runs the anti-pass re-run.
+    const isMorningSchema = isMorningSchemaRun(params.runConfig);
+    const passLikeOutput = looksLikePassOrMissingDataClaim(output);
+    if (isMorningSchema && passLikeOutput) {
+      console.log(`[SeatToolLoop] morning pass accepted without anti-pass re-run seat=${seat}`);
+    }
+
     // Step 3: Anti-pass check — if a2 (Market Proposer) punts despite having
     // prefetched market movement data, re-run with a stronger instruction to
-    // use the prefetched data rather than passing.
+    // use the prefetched data rather than passing. Not for morning_judge runs.
     const hasMarketData = marketToolRecords.some(
       (r) => typeof r.summary === 'string' && !isEmptyToolSummary(r.summary)
     );
-    if (looksLikePassOrMissingDataClaim(output) && hasMarketData) {
+    if (!isMorningSchema && passLikeOutput && hasMarketData) {
       const marketDataSummary = marketToolRecords
         .map((r) => `${r.eventId}: ${r.summary || ''}`)
         .join('\n');
@@ -1005,11 +1017,18 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       };
     }
 
+    // O18: morning_judge keeps the first pass result; no pass-triggered re-run.
+    const passLikeRound1 = looksLikePassOrMissingDataClaim(round1Output);
+    if (!isCriticSeat(seat) && isMorningSchemaRun(params.runConfig) && passLikeRound1) {
+      console.log(`[SeatToolLoop] morning pass accepted without anti-pass re-run seat=${seat}`);
+    }
+
     const shouldPrefetchForPass =
+      !isMorningSchemaRun(params.runConfig) &&
       !isCriticSeat(seat) &&
       gameIds.length > 0 &&
       hasBaseTools &&
-      looksLikePassOrMissingDataClaim(round1Output);
+      passLikeRound1;
 
     if (shouldPrefetchForPass) {
       const prefetchCalls = buildPrefetchCalls(getPrefetchToolsForSeat());

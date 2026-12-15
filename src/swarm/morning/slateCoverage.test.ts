@@ -311,6 +311,35 @@ describe('morning slate coverage and skip reasons', () => {
     expect(overrideLogs).toHaveLength(1);
   });
 
+  it('keeps a morning v2 pass result, does not re-run it, and logs the pass', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const events = [espnEvent('g1')];
+    const executeWorkflowFn = vi.fn().mockResolvedValue({
+      workflowId: 'wf-pass',
+      finalAnalysis: JSON.stringify({
+        side: 'pass',
+        projMargin: 3,
+        projTotal: 48,
+        totalLean: 'pass',
+        confidence: 0.5,
+        reasons: ['Close game']
+      })
+    });
+
+    const result = await runMorningSlate({
+      dateInput: '2026-10-15',
+      env: { ...ENV, JUDGMENT_SCHEMA_V2: 'true' },
+      fetchFn: slateFetch(events),
+      executeWorkflowFn
+    });
+
+    expect(executeWorkflowFn).toHaveBeenCalledTimes(1);
+    expect(result.judged).toBe(1);
+    expect(result.errors).toEqual([]);
+    expect(log.mock.calls.some((c) => String(c[0]).includes('[MorningJudge] pass'))).toBe(true);
+    expect(log.mock.calls.some((c) => String(c[0]).includes('nfl-g1'))).toBe(true);
+  });
+
   it('reads the run limits from env and falls back to the defaults', () => {
     expect(readMorningRunLimits({})).toEqual({ maxGames: 40, budgetMs: 25 * 60 * 1000 });
     expect(readMorningRunLimits({ MORNING_RUN_MAX_GAMES: '7', MORNING_RUN_BUDGET_MS: '90000' })).toEqual({
