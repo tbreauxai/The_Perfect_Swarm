@@ -1,5 +1,6 @@
 import { globalFeedbackEngine } from '../../feedback.ts';
 import { hydrateFromOutcomeRecords } from '../../feedback/probabilityCalibration.ts';
+import { checkAnalystReadiness } from '../../engine/agentResolution.ts';
 
 export const FORBIDDEN_CLIENT_SECRET_KEYS = [
     'geminiApiKey',
@@ -149,6 +150,23 @@ export function serializeSwarmResult(c: any, result: any): Response {
 export function handleServerError(context: string, err: any, c: any) {
     console.error(`[SwarmServer ${context} Error]:`, err);
     return c.json({ error: err?.message || 'Internal Server Error' }, 500);
+}
+
+/**
+ * Refuses a run before it takes a slot when it cannot seat one analyst.
+ * Returns a 400 response, or null when the run may start.
+ */
+export function refuseUnreadyAnalysts(c: any, settings: Record<string, any> | undefined) {
+    const readiness = checkAnalystReadiness(settings as any);
+    if (readiness.ok) return null;
+    return c.json(
+        {
+            error: readiness.message,
+            reason: readiness.reason,
+            missingAnalysts: readiness.missing
+        },
+        400
+    );
 }
 
 export function sanitizeClientSettings(

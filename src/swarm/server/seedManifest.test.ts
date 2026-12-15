@@ -163,6 +163,13 @@ describe('SeedManifest Route Handling (/api/swarm/analyze and /api/swarm/stream)
             active: true,
             provider: 'simulated',
             model: 'simulated-model'
+          },
+          {
+            id: 'a1',
+            role: 'Analyst',
+            active: true,
+            provider: 'simulated',
+            model: 'simulated-model'
           }
         ]
       },

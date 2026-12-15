@@ -46,7 +46,11 @@ describe('per-app run limits', () => {
         const res = await app.request('/api/swarm/analyze', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ task: 'limit probe', data: 'x' })
+            body: JSON.stringify({
+                task: 'limit probe',
+                data: 'x',
+                agents: [{ id: 'a1', role: 'Analyst', provider: 'simulated', model: 'mock' }]
+            })
         });
         expect(res.status).toBe(429);
         expect(res.headers.get('retry-after')).toBe(String(RUN_LIMIT_RETRY_AFTER_SECONDS));

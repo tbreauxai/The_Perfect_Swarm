@@ -100,7 +100,7 @@ describe("POST /api/swarm/analyze morning-judgment default seats (S2)", () => {
     expect(passedSettings?.responseSchema).toBeUndefined();
   });
 
-  it("leaves unrelated no-agents analyze requests unchanged", async () => {
+  it("refuses an unrelated no-agents analyze request instead of running it", async () => {
     execMock.mockResolvedValue({ workflowId: "wf-other-1", finalAnalysis: {} });
 
     const res = await makeApp().fetch(
@@ -116,9 +116,9 @@ describe("POST /api/swarm/analyze morning-judgment default seats (S2)", () => {
       }),
     );
 
-    expect(res.status).toBe(200);
-    const passedSettings = execMock.mock.calls[0]?.[0]?.settings;
-    expect(passedSettings?.agents).toEqual([]);
-    expect(passedSettings?.responseSchema).toBeUndefined();
+    expect(res.status).toBe(400);
+    expect((await res.json()).reason).toBe("analyst_not_configured");
+    // No seats injected, and no run started.
+    expect(execMock).not.toHaveBeenCalled();
   });
 });
