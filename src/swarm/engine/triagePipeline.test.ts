@@ -219,6 +219,80 @@ describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
       expect(toolNames).toContain('get_player_prop_splits');
     });
 
+    it('passes a real stat_category and opponent_abbr from the manifest to player prop splits', () => {
+      const propManifest: SeedManifest = {
+        ...sampleManifest,
+        market_type: 'player_prop',
+        stat_category: 'receiving_yards',
+        opponent_abbr: 'buf',
+        pricing: {
+          selection: 'Travis Kelce Over 65.5 Rec Yds',
+          book_odds: -115,
+          fair_prob: 0.55,
+          line: 65.5
+        }
+      };
+
+      const plan = buildDeterministicTriagePlan(propManifest);
+      const propCall = plan.tool_calls.find((c) => c.tool === 'get_player_prop_splits');
+      expect(propCall).toBeDefined();
+      expect(propCall?.parameters.stat_category).toBe('receiving_yards');
+      expect(propCall?.parameters.stat_category).not.toBe('default');
+      expect(propCall?.parameters.opponent_abbr).toBe('BUF');
+    });
+
+    it('carries stat_category and opponent_abbr when a routing lesson mandates player prop splits', () => {
+      const propManifest: SeedManifest = {
+        ...sampleManifest,
+        market_type: 'player_prop',
+        stat_category: 'rec_yds',
+        opponent_abbr: 'BUF',
+        pricing: {
+          selection: 'Travis Kelce Over 65.5 Rec Yds',
+          book_odds: -115,
+          fair_prob: 0.55,
+          line: 65.5
+        }
+      };
+
+      const plan = buildDeterministicTriagePlan(propManifest, ['Always inspect prop splits for player props.']);
+      const propCall = plan.tool_calls.find((c) => c.tool === 'get_player_prop_splits');
+      expect(propCall).toBeDefined();
+      expect(propCall?.parameters.stat_category).toBe('rec_yds');
+      expect(propCall?.parameters.stat_category).not.toBe('default');
+      expect(propCall?.parameters.opponent_abbr).toBe('BUF');
+    });
+
+    it('falls back to a sensible stat_category and never default when the manifest has none', () => {
+      const propManifest: SeedManifest = {
+        ...sampleManifest,
+        sport: 'basketball_nba',
+        market_type: 'player_prop',
+        pricing: {
+          selection: 'Jayson Tatum Over 29.5 Points',
+          book_odds: -110,
+          fair_prob: 0.52,
+          line: 29.5
+        }
+      };
+
+      const plan = buildDeterministicTriagePlan(propManifest);
+      const propCall = plan.tool_calls.find((c) => c.tool === 'get_player_prop_splits');
+      expect(propCall).toBeDefined();
+      expect(propCall?.parameters.stat_category).toBe('points');
+      expect(propCall?.parameters.stat_category).not.toBe('default');
+
+      const defaultCategoryManifest: SeedManifest = {
+        ...propManifest,
+        stat_category: 'default',
+        pricing: { ...propManifest.pricing, selection: 'Player Over 8.5 Rebounds' }
+      };
+      const fallbackPlan = buildDeterministicTriagePlan(defaultCategoryManifest);
+      const fallbackCall = fallbackPlan.tool_calls.find((c) => c.tool === 'get_player_prop_splits');
+      expect(fallbackCall?.parameters.stat_category).toBe('rebounds');
+      expect(fallbackCall?.parameters.stat_category).not.toBe('default');
+    });
+
     it('filters out any tool not in available_tools whitelist', async () => {
       const restrictedManifest: SeedManifest = {
         ...sampleManifest,

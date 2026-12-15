@@ -41,8 +41,8 @@ describe('Contract: DuelOdds Tool RPC Signatures & PostgREST p*-Params', () => {
     {
       name: 'getPlayerPropSplitsTool',
       tool: getPlayerPropSplitsTool,
-      expectedRpc: 'get_player_prop_splits_v1',
-      allArgs: { player_id: 'p-15', stat_category: 'pass_yds', last_n: 10, line: 265.5 },
+      expectedRpc: 'get_player_prop_splits_v2',
+      allArgs: { player_id: 'p-15', stat_category: 'pass_yds', last_n: 10, line: 265.5, opponent_abbr: 'buf' },
       minArgs: { player_id: 'p-15', stat_category: 'pass_yds' }
     },
     {
@@ -115,7 +115,7 @@ describe('Contract: DuelOdds Tool RPC Signatures & PostgREST p*-Params', () => {
       expect(capturedBody).toEqual({ p_game_id: 'g-123' });
     });
 
-    it('getPlayerPropSplitsTool with no last_n and no line sends only p_player_id and p_stat_category', async () => {
+    it('getPlayerPropSplitsTool with no last_n, line, or opponent sends p_player_id, p_stat_category, and p_opponent_abbr: null', async () => {
       let capturedBody: Record<string, unknown> = {};
       const mockFetch = vi.fn(async (_url: string, init: any) => {
         capturedBody = JSON.parse(init.body);
@@ -125,7 +125,7 @@ describe('Contract: DuelOdds Tool RPC Signatures & PostgREST p*-Params', () => {
         { player_id: 'p-15', stat_category: 'pass_yds' },
         { fetchFn: mockFetch as any, env: mockValidEnv }
       );
-      expect(capturedBody).toEqual({ p_player_id: 'p-15', p_stat_category: 'pass_yds' });
+      expect(capturedBody).toEqual({ p_player_id: 'p-15', p_stat_category: 'pass_yds', p_opponent_abbr: null });
     });
   });
   }

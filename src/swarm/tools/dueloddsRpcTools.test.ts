@@ -377,14 +377,15 @@ describe('DuelOdds Database RPC Tools', () => {
       expect(res3.error).toBe('invalid_last_n');
     });
 
-    it('calls get_player_prop_splits_v1 and formats hit rate, median, variance, and logs <= 250 tokens', async () => {
+    it('calls get_player_prop_splits_v2 without opponent_abbr and formats hit rate, median, variance, and logs <= 250 tokens', async () => {
       const mockFetch = vi.fn(async (url: string, init: any) => {
-        expect(url).toContain('/rest/v1/rpc/get_player_prop_splits_v1');
+        expect(url).toContain('/rest/v1/rpc/get_player_prop_splits_v2');
         const body = JSON.parse(init.body);
         expect(body.p_player_id).toBe('p-mahomes-15');
         expect(body.p_stat_category).toBe('pass_yds');
         expect(body.p_last_n).toBe(10);
         expect(body.p_line).toBe(265.5);
+        expect(body.p_opponent_abbr).toBeNull();
         return new Response(
           JSON.stringify({
             sample_size: 10,
@@ -423,6 +424,9 @@ describe('DuelOdds Database RPC Tools', () => {
       const mockFetch = vi.fn(async (url: string, init: any) => {
         expect(url).toContain('/rest/v1/rpc/get_player_prop_splits_v2');
         const body = JSON.parse(init.body);
+        expect(body.p_player_id).toBe('p1');
+        expect(body.p_stat_category).toBe('points');
+        expect(body.p_line).toBe(25);
         expect(body.p_opponent_abbr).toBe('BBB');
         return new Response(
           JSON.stringify({
