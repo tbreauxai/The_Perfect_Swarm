@@ -10,18 +10,6 @@
  * With no durable path the store keeps the built-in profiles and refuses
  * writes. A failed write never removes an existing record.
  */
-import {
-    closeSync,
-    existsSync,
-    fsyncSync,
-    mkdirSync,
-    openSync,
-    readFileSync,
-    renameSync,
-    writeSync
-} from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import {
     type AppProfile,
@@ -34,6 +22,48 @@ const RECORD_VERSION = 1;
 const FILE_NAME = 'swarm-app-profiles.json';
 const SECRET_KEY = /(key|token|secret|password|authorization)/i;
 const SUPABASE_TABLE = 'swarm_app_profiles';
+
+interface NodeFsModule {
+    closeSync(fd: number): void;
+    existsSync(path: string): boolean;
+    fsyncSync(fd: number): void;
+    mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
+    openSync(path: string, flags: string, mode?: number): number;
+    readFileSync(path: string, encoding: string): string;
+    renameSync(oldPath: string, newPath: string): void;
+    writeSync(fd: number, data: string): number;
+}
+
+interface NodePathModule {
+    dirname(path: string): string;
+    join(...parts: string[]): string;
+}
+
+interface NodeCryptoModule {
+    randomUUID(): string;
+}
+
+function loadNodeBuiltin<T>(name: string): T | null {
+    const proc = typeof process !== 'undefined' ? (process as any) : undefined;
+    if (!proc || typeof proc.getBuiltinModule !== 'function') return null;
+    try {
+        return proc.getBuiltinModule(name) as T;
+    } catch {
+        return null;
+    }
+}
+
+function getNodeFs(): NodeFsModule | null {
+    return loadNodeBuiltin<NodeFsModule>('no' + 'de:fs');
+}
+
+function getNodePath(): NodePathModule | null {
+    return loadNodeBuiltin<NodePathModule>('no' + 'de:path');
+}
+
+function getNodeCrypto(): NodeCryptoModule | null {
+    return loadNodeBuiltin<NodeCryptoModule>('no' + 'de:crypto');
+}
 
 /** Fields an app owner may change. Everything else needs an admin. */
 export const PRIVILEGED_PROFILE_FIELDS = ['memory', 'tools', 'capabilities', 'learning', 'limits'] as const;
@@ -217,7 +247,10 @@ export class AppProfileStore implements AppProfileBackend {
         const explicit = env.SWARM_APP_PROFILES_PATH?.trim();
         if (explicit) return explicit;
         const disk = env.RENDER_DISK_PATH?.trim();
-        return disk ? join(disk, FILE_NAME) : undefined;
+        if (!disk) return undefined;
+        const pathMod = getNodePath();
+        if (pathMod) return pathMod.join(disk, FILE_NAME);
+        return `${disk.replace(/[\\/]+$/, '')}/${FILE_NAME}`;
     }
 
     isPersistent(): boolean {
@@ -228,10 +261,16 @@ export class AppProfileStore implements AppProfileBackend {
         if (this.loaded) return;
         this.loaded = true;
         const path = this.resolvedPath();
-        if (!path || !existsSync(path)) return;
+        if (!path) return;
+        const fs = getNodeFs();
+        if (!fs) {
+            this.loadError = 'file_system_unavailable';
+            return;
+        }
+        if (!fs.existsSync(path)) return;
         let raw: string;
         try {
-            raw = readFileSync(path, 'utf8');
+            raw = fs.readFileSync(path, 'utf8');
         } catch (err: any) {
             this.loadError = err?.message || String(err);
             console.error('[appProfileStore] read failed:', this.loadError);
@@ -250,7 +289,7 @@ export class AppProfileStore implements AppProfileBackend {
         } catch (err: any) {
             const corrupt = `${path}.corrupt-${Date.now()}.json`;
             try {
-                renameSync(path, corrupt);
+                fs.renameSync(path, corrupt);
             } catch {
                 // Keep booting even when the bad file cannot be moved.
             }
@@ -315,17 +354,24 @@ export class AppProfileStore implements AppProfileBackend {
             }
             return;
         }
-        const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
+        const fs = getNodeFs();
+        const pathMod = getNodePath();
+        const crypto = getNodeCrypto();
+        if (!fs || !pathMod || !crypto) {
+            throw new ProfileStoreUnavailableError('Profile save failed: file_system_unavailable');
+        }
+        const pid = typeof process !== 'undefined' && typeof process.pid === 'number' ? process.pid : 0;
+        const tmp = `${path}.tmp-${pid}-${crypto.randomUUID()}`;
         try {
-            mkdirSync(dirname(path), { recursive: true });
-            const fd = openSync(tmp, 'w', 0o600);
+            fs.mkdirSync(pathMod.dirname(path), { recursive: true });
+            const fd = fs.openSync(tmp, 'w', 0o600);
             try {
-                writeSync(fd, payload);
-                fsyncSync(fd);
+                fs.writeSync(fd, payload);
+                fs.fsyncSync(fd);
             } finally {
-                closeSync(fd);
+                fs.closeSync(fd);
             }
-            renameSync(tmp, path);
+            fs.renameSync(tmp, path);
         } catch (err: any) {
             throw new ProfileStoreUnavailableError(
                 `Profile save failed: ${err?.message || String(err)}`

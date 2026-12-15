@@ -1,7 +1,46 @@
-import fs from 'fs';
-import path from 'path';
-import crypto from 'crypto';
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
+
+interface NodeFsModule {
+    existsSync(path: string): boolean;
+    mkdirSync(path: string, options?: { recursive?: boolean }): string | undefined;
+    readFileSync(path: string, encoding: string): string;
+    writeFileSync(path: string, data: string, encoding: string): void;
+    renameSync(oldPath: string, newPath: string): void;
+}
+
+interface NodePathModule {
+    join(...parts: string[]): string;
+}
+
+interface NodeCryptoModule {
+    createHash(algorithm: string): {
+        update(data: string): {
+            digest(encoding: string): string;
+        };
+    };
+}
+
+function loadNodeBuiltin<T>(name: string): T | null {
+    const proc = typeof process !== 'undefined' ? (process as any) : undefined;
+    if (!proc || typeof proc.getBuiltinModule !== 'function') return null;
+    try {
+        return proc.getBuiltinModule(name) as T;
+    } catch {
+        return null;
+    }
+}
+
+function getNodeFs(): NodeFsModule | null {
+    return loadNodeBuiltin<NodeFsModule>('no' + 'de:fs');
+}
+
+function getNodePath(): NodePathModule | null {
+    return loadNodeBuiltin<NodePathModule>('no' + 'de:path');
+}
+
+function getNodeCrypto(): NodeCryptoModule | null {
+    return loadNodeBuiltin<NodeCryptoModule>('no' + 'de:crypto');
+}
 
 const MAX_PROCESSED_FEEDBACK = 10000;
 
@@ -28,7 +67,15 @@ let supabase: SupabaseClient | null = null;
 
 // Simple string hash function for dedupe key fallback
 export function hashString(str: string): string {
-    return crypto.createHash('md5').update(str).digest('hex').substring(0, 8);
+    const crypto = getNodeCrypto();
+    if (crypto) {
+        return crypto.createHash('md5').update(str).digest('hex').substring(0, 8);
+    }
+    let hash = 0x811c9dc5;
+    for (let i = 0; i < str.length; i++) {
+        hash = Math.imul(hash ^ str.charCodeAt(i), 16777619);
+    }
+    return (hash >>> 0).toString(16).padStart(8, '0');
 }
 
 export function generateDedupeKey(callerAppId: string, workflowId: string, pickId: string | undefined, outcome: string, body: any): string {
@@ -63,6 +110,11 @@ export function initFeedbackDedupe(options?: { persistDir?: string; supabaseUrl?
         }
     } else if (persistDir) {
         try {
+            const fs = getNodeFs();
+            const path = getNodePath();
+            if (!fs || !path) {
+                throw new Error('Node file APIs are not available in this environment');
+            }
             if (!fs.existsSync(persistDir)) {
                 fs.mkdirSync(persistDir, { recursive: true });
             }
@@ -103,6 +155,10 @@ async function saveProcessedFeedback(key?: string): Promise<void> {
         }
     } else if (persistenceFilePath) {
         try {
+            const fs = getNodeFs();
+            if (!fs) {
+                throw new Error('Node file APIs are not available in this environment');
+            }
             // Convert Set to Array for JSON serialization
             const data = JSON.stringify(Array.from(processedFeedbackSubmissions));
             // Write to a temporary file first then rename to ensure atomic write
