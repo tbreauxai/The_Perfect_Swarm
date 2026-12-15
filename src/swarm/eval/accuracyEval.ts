@@ -5,8 +5,6 @@
  * recorded tool results, and the expected outcome. The replay uses the
  * tenant-scoped registry and never calls a model, the network or Qdrant.
  */
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
 import type { SeedManifest } from '../server/slimPayload.ts';
 import { planTriage } from '../engine/triagePlanner.ts';
 import { executeTriage } from '../engine/triageExecutor.ts';
@@ -93,6 +91,25 @@ export interface GateResult {
 export interface EvalSuite {
     cases: EvalCase[];
     baselines: Record<string, Baseline>;
+}
+
+interface EvalFsModule {
+    readFileSync(path: string, encoding: string): string;
+    readdirSync(path: string): string[];
+}
+
+interface EvalPathModule {
+    join(...parts: string[]): string;
+}
+
+function loadNodeBuiltin<T>(name: string): T | null {
+    const proc = typeof process !== 'undefined' ? (process as any) : undefined;
+    if (!proc || typeof proc.getBuiltinModule !== 'function') return null;
+    try {
+        return proc.getBuiltinModule(name) as T;
+    } catch {
+        return null;
+    }
 }
 
 /** A fetch stub that serves the recorded lessons, or records a forbidden call. */
@@ -297,20 +314,27 @@ export function evaluateGate(
     return { ok: failures.length === 0, failures };
 }
 
-export function loadEvalSuite(dir: string = join(process.cwd(), 'tests/eval')): EvalSuite {
-    const fixtureDir = join(dir, 'fixtures');
-    const baselineDir = join(dir, 'baselines');
+export function loadEvalSuite(dir?: string): EvalSuite {
+    const fs = loadNodeBuiltin<EvalFsModule>('no' + 'de:fs');
+    const path = loadNodeBuiltin<EvalPathModule>('no' + 'de:path');
+    if (!fs || !path) {
+        throw new Error('[accuracyEval] Eval suite loading is not supported in this environment.');
+    }
+    const cwd = typeof process !== 'undefined' && typeof process.cwd === 'function' ? process.cwd() : '.';
+    const suiteDir = dir ?? path.join(cwd, 'tests/eval');
+    const fixtureDir = path.join(suiteDir, 'fixtures');
+    const baselineDir = path.join(suiteDir, 'baselines');
     const cases: EvalCase[] = [];
-    for (const name of readdirSync(fixtureDir).filter((entry) => entry.endsWith('.json')).sort()) {
-        const parsed = JSON.parse(readFileSync(join(fixtureDir, name), 'utf8'));
+    for (const name of fs.readdirSync(fixtureDir).filter((entry) => entry.endsWith('.json')).sort()) {
+        const parsed = JSON.parse(fs.readFileSync(path.join(fixtureDir, name), 'utf8'));
         const list: EvalCase[] = Array.isArray(parsed) ? parsed : parsed.cases;
         if (!Array.isArray(list)) throw new Error(`eval fixture ${name} has no cases array`);
         cases.push(...list);
     }
     const baselines: Record<string, Baseline> = {};
-    for (const name of readdirSync(baselineDir).filter((entry) => entry.endsWith('.json')).sort()) {
+    for (const name of fs.readdirSync(baselineDir).filter((entry) => entry.endsWith('.json')).sort()) {
         const appId = name.replace(/\.json$/, '');
-        baselines[appId] = JSON.parse(readFileSync(join(baselineDir, name), 'utf8'));
+        baselines[appId] = JSON.parse(fs.readFileSync(path.join(baselineDir, name), 'utf8'));
     }
     return { cases, baselines };
 }
