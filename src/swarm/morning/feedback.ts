@@ -55,6 +55,8 @@ export async function gradeAndRecordFinalGames(
      * these apart from real runs. Absent = such a row is not graded, as before.
      */
     baselineWorkflowPrefix?: string;
+    /** Run-level deadline signal; aborted fetches keep their soft-failure behavior. */
+    signal?: AbortSignal;
   }
 ): Promise<FinalGameOutcome[]> {
   const settledOutcomes: FinalGameOutcome[] = [];
@@ -83,7 +85,8 @@ export async function gradeAndRecordFinalGames(
         cfg,
         `game_judgments?game_date=eq.${encodeURIComponent(gameDate)}&status=neq.final&select=${options?.v2 ? 'event_id,workflow_id,win_prob_home_code,math_version,sport,home_team,away_team&math_version=not.is.null' : 'event_id,workflow_id,win_prob_home,sport,home_team,away_team'}`,
         { method: 'GET', headers: { Prefer: 'return=representation' } },
-        fetchFn
+        fetchFn,
+        options?.signal
       );
       unfinalizedJudgments = Array.isArray(data) ? data : [];
     } catch (err) {
@@ -213,7 +216,8 @@ export async function gradeAndRecordFinalGames(
                 brier,
               })
             },
-            fetchFn
+            fetchFn,
+            options?.signal
           );
         } catch (patchErr) {
           console.warn(`[Morning Feedback] Failed to patch game_judgments status for ${judgment.event_id}:`, patchErr);

@@ -59,10 +59,12 @@ export async function querySupabase(
   cfg: SupabaseConfig,
   path: string,
   init: RequestInit = {},
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<any> {
   const res = await fetchFn(`${cfg.supabaseUrl}/rest/v1/${path}`, {
     ...init,
+    ...(signal ? { signal } : {}),
     headers: {
       apikey: cfg.supabaseServiceKey,
       Authorization: `Bearer ${cfg.supabaseServiceKey}`,
@@ -97,7 +99,8 @@ export async function partitionSlateGames(
   gameDate: string,
   fetchFn: typeof fetch = fetch,
   /** JUDGMENT_SCHEMA_V2: also read the v2 bookkeeping columns. Off = the select is exactly as before. */
-  v2: boolean = false
+  v2: boolean = false,
+  signal?: AbortSignal
 ): Promise<{
   gamesToJudge: SlateGame[];
   gamesToReplace: SlateGame[];
@@ -120,7 +123,8 @@ export async function partitionSlateGames(
       cfg,
       `game_judgments?game_date=eq.${encodeURIComponent(gameDate)}&select=event_id,judge_source,workflow_id,status,win_prob_home,likely_winner,home_team,away_team${v2 ? ',schema_version,side,rejudge_count,validation_flag' : ''}`,
       { method: 'GET', headers: { Prefer: 'return=representation' } },
-      fetchFn
+      fetchFn,
+      signal
     );
     rows = Array.isArray(data) ? data : [];
   } catch (err) {
@@ -182,7 +186,8 @@ export async function upsertGameJudgment(
   game: SlateGame,
   judgment: MorningJudgeOutput,
   modelSnapshot: Record<string, any>,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<void> {
   if (judgment.winProbHome === 0.5 && judgment.fairSpread === 0 && !judgment.isExplicit) {
     throw new Error(`Refusing to write default 50%/0 judgment for ${game.eventId}: not explicitly returned by judge`);
@@ -228,7 +233,8 @@ export async function upsertGameJudgment(
       },
       body: JSON.stringify(row)
     },
-    fetchFn
+    fetchFn,
+    signal
   );
 }
 
@@ -254,7 +260,12 @@ function v2BaseRow(game: SlateGame): Record<string, any> {
   };
 }
 
-async function postJudgmentRow(cfg: SupabaseConfig, row: Record<string, any>, fetchFn: typeof fetch): Promise<void> {
+async function postJudgmentRow(
+  cfg: SupabaseConfig,
+  row: Record<string, any>,
+  fetchFn: typeof fetch,
+  signal?: AbortSignal
+): Promise<void> {
   await querySupabase(
     cfg,
     'game_judgments?on_conflict=game_date,event_id',
@@ -263,7 +274,8 @@ async function postJudgmentRow(cfg: SupabaseConfig, row: Record<string, any>, fe
       headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
       body: JSON.stringify(row)
     },
-    fetchFn
+    fetchFn,
+    signal
   );
 }
 
@@ -278,7 +290,8 @@ export async function upsertGameJudgmentV2(
   modelSnapshot: Record<string, any>,
   workflowId: string | null | undefined,
   fetchFn: typeof fetch = fetch,
-  toolsCalled?: string[]
+  toolsCalled?: string[],
+  signal?: AbortSignal
 ): Promise<void> {
   const likelyWinner = judgment.side === 'home' ? game.homeTeam : judgment.side === 'away' ? game.awayTeam : null;
   await postJudgmentRow(cfg, {
@@ -299,7 +312,7 @@ export async function upsertGameJudgmentV2(
     reasons: judgment.reasons,
     validation_flag: null,
     tools_called: Array.isArray(toolsCalled) ? toolsCalled : []
-  }, fetchFn);
+  }, fetchFn, signal);
 }
 
 /**
@@ -311,7 +324,8 @@ export async function recordRejectedJudgmentV2(
   cfg: SupabaseConfig,
   game: SlateGame,
   priorRejudgeCount: number,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<number> {
   const count = (Number.isFinite(priorRejudgeCount) && priorRejudgeCount > 0 ? Math.floor(priorRejudgeCount) : 0) + 1;
   // Never 'judged': a placeholder / rejected row is 'awaiting_lines' (allowed by game_judgments_status_check), which
@@ -323,7 +337,7 @@ export async function recordRejectedJudgmentV2(
     row.validation_flag = 'validation_failed';
     row.judged_at = new Date().toISOString();
   }
-  await postJudgmentRow(cfg, row, fetchFn);
+  await postJudgmentRow(cfg, row, fetchFn, signal);
   return count;
 }
 
@@ -337,7 +351,8 @@ export async function recordRejectedJudgmentV2(
 export async function insertBaselineLineSnapshots(
   cfg: SupabaseConfig,
   games: SlateGame[],
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<number> {
   if (isSwarmMarketDataReadOnly()) {
     return 0;
@@ -363,7 +378,8 @@ export async function insertBaselineLineSnapshots(
         cfg,
         `line_snapshots?event_id=eq.${encodeURIComponent(game.eventId)}&order=snapshot_at.desc&limit=1&select=spread,total,ml_home,ml_away`,
         { method: 'GET', headers: { Prefer: 'return=representation' } },
-        fetchFn
+        fetchFn,
+        signal
       );
 
       if (Array.isArray(existing) && existing.length > 0) {
@@ -390,6 +406,7 @@ export async function insertBaselineLineSnapshots(
         `line_snapshots?game_date=eq.${encodeURIComponent(game.gameDate)}&event_id=eq.${encodeURIComponent(game.eventId)}&is_baseline=eq.true&select=id&limit=1`,
         { method: "GET", headers: { Prefer: "return=representation" } },
         fetchFn,
+        signal,
       );
       const hasBaseline = Array.isArray(baseline) && baseline.length > 0;
 
@@ -417,11 +434,13 @@ export async function insertBaselineLineSnapshots(
           },
           body: JSON.stringify(snapshotRow)
         },
-        fetchFn
+        fetchFn,
+        signal
       );
 
       inserted++;
     } catch (err) {
+      if (signal?.aborted) break;
       // Non-fatal logging for line snapshot insert
       console.warn(`[Morning Line Snapshot] Failed to insert for ${game.eventId}:`, err);
     }
@@ -438,7 +457,8 @@ export async function hydrateCalibrationFromSupabase(
   cfg: SupabaseConfig | null,
   fetchFn: typeof fetch = fetch,
   /** JUDGMENT_SCHEMA_V2: calibrate on DuelOdds' code probability; rows without math_version are skipped. */
-  v2: boolean = false
+  v2: boolean = false,
+  signal?: AbortSignal
 ): Promise<number> {
   if (!cfg) return 0;
   try {
@@ -448,7 +468,8 @@ export async function hydrateCalibrationFromSupabase(
         ? 'game_judgments?status=eq.final&brier=not.is.null&math_version=not.is.null&order=judged_at.desc&limit=200&select=event_id,workflow_id,win_prob_home_code,math_version,sport,result,judged_at'
         : 'game_judgments?status=eq.final&brier=not.is.null&order=judged_at.desc&limit=200&select=event_id,workflow_id,win_prob_home,sport,result,judged_at',
       { method: 'GET', headers: { Prefer: 'return=representation' } },
-      fetchFn
+      fetchFn,
+      signal
     );
     if (!Array.isArray(rows)) return 0;
 
@@ -486,7 +507,8 @@ export async function fetchPregameLearningContext(
   game: SlateGame,
   fetchFn: typeof fetch = fetch,
   /** JUDGMENT_SCHEMA_V2: history from win_prob_home_code + proj_margin; rows without math_version are skipped. */
-  v2: boolean = false
+  v2: boolean = false,
+  signal?: AbortSignal
 ): Promise<PregameLearningContext> {
   const empty: PregameLearningContext = {
     lineMovement: null,
@@ -505,7 +527,8 @@ export async function fetchPregameLearningContext(
       cfg,
       `line_snapshots?${eventFilter}&order=snapshot_at.desc&limit=${PREGAME_LINE_HISTORY_LIMIT}&select=${PREGAME_LINE_HISTORY_SELECT}`,
       { method: 'GET', headers: { Prefer: 'return=representation' } },
-      fetchFn
+      fetchFn,
+      signal
     );
 
     const newestFirst = Array.isArray(newestRows)
@@ -521,7 +544,8 @@ export async function fetchPregameLearningContext(
         cfg,
         `line_snapshots?${eventFilter}&is_baseline=eq.true&order=snapshot_at.desc&limit=1&select=${PREGAME_LINE_HISTORY_SELECT}`,
         { method: 'GET', headers: { Prefer: 'return=representation' } },
-        fetchFn
+        fetchFn,
+        signal
       );
       const baseline = Array.isArray(baselineRows) ? baselineRows[0] : null;
       if (baseline) {
@@ -587,7 +611,8 @@ export async function fetchPregameLearningContext(
       cfg,
       `game_judgments?status=eq.final&sport=eq.${encodeURIComponent(game.sport)}&order=game_date.desc&limit=40&select=${v2 ? 'home_team,away_team,win_prob_home_code,proj_margin,math_version,result,brier&math_version=not.is.null' : 'home_team,away_team,win_prob_home,fair_spread,result,brier'}`,
       { method: 'GET', headers: { Prefer: 'return=representation' } },
-      fetchFn
+      fetchFn,
+      signal
     );
 
     if (Array.isArray(settledRows) && settledRows.length > 0) {

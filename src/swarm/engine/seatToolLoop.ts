@@ -24,6 +24,7 @@ import {
 } from '../tools/pullBeforePass.ts';
 import { isIndoorLeagueGame } from '../tools/dueloddsRpcTools.ts';
 import { buildGameScopedPropPrefetchCalls, planHeaderAndPropBudget } from './prefetchBudget.ts';
+import { combineSignals } from '../utils/abort.ts';
 
 export const PROVIDER_CALL_DEADLINES: Record<string, number> = {
   groq: 20000,
@@ -173,6 +174,11 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     options
   } = params;
 
+  const parentSignal = combineSignals(
+    (params.runConfig as any)?.signal as AbortSignal | undefined,
+    (params.context as any)?.abortSignal as AbortSignal | undefined
+  );
+
   const gameIds: string[] = (params.gameIds && params.gameIds.length > 0)
     ? params.gameIds
     : (gameId && gameId !== 'unknown-game' ? [gameId] : []);
@@ -284,9 +290,10 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       ? perTargetDeadlineMs
       : Math.max(1000, perTargetDeadlineMs - 2000);
     const controller = new AbortController();
+    const callSignal = combineSignals(parentSignal, controller.signal) ?? controller.signal;
     const configWithSignal = {
       ...cfg,
-      signal: controller.signal,
+      signal: callSignal,
       timeoutMs: requestTimeoutMs
     };
 

@@ -16,6 +16,29 @@ export function throwIfAborted(signal?: AbortSignal): void {
     throw createAbortError(typeof reason === 'string' && reason.trim() ? reason : 'Run aborted');
 }
 
+/** Combines multiple abort signals into one signal that aborts when any input aborts. */
+export function combineSignals(
+    ...signals: Array<AbortSignal | undefined | null>
+): AbortSignal | undefined {
+    const active = signals.filter((s): s is AbortSignal => Boolean(s));
+    if (active.length === 0) return undefined;
+    if (active.length === 1) return active[0]!;
+    const anyFn = (AbortSignal as any).any;
+    if (typeof anyFn === 'function') return anyFn(active) as AbortSignal;
+    const controller = new AbortController();
+    const forward = (source: AbortSignal) => {
+        if (!controller.signal.aborted) controller.abort((source as any).reason);
+    };
+    for (const source of active) {
+        if (source.aborted) {
+            forward(source);
+            break;
+        }
+        source.addEventListener('abort', () => forward(source), { once: true });
+    }
+    return controller.signal;
+}
+
 /**
  * One signal for a provider call: the caller's abort plus the provider timeout.
  * Falls back to a manual controller where AbortSignal.any is missing.

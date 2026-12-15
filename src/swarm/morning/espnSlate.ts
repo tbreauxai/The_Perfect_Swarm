@@ -72,7 +72,8 @@ export async function fetchLeagueScoreboard(
   cfg: EspnLeagueConfig,
   espnDate: string,
   gameDate: string,
-  fetchFn: typeof fetch = fetch
+  fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<SlateGame[]> {
   const url = `https://site.api.espn.com/apis/site/v2/sports/${cfg.sport}/${cfg.league}/scoreboard?dates=${espnDate}`;
   try {
@@ -80,7 +81,8 @@ export async function fetchLeagueScoreboard(
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ThePerfectSwarm/1.0',
         Accept: 'application/json'
-      }
+      },
+      ...(signal ? { signal } : {})
     });
 
     if (!res.ok) {
@@ -198,6 +200,8 @@ export interface DaySlateOptions {
    */
   previousDays?: number;
   nextDays?: number;
+  /** Run-level deadline signal; abort is a soft failure per league fetch. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -230,7 +234,7 @@ export async function fetchDaySlate(
   }
 
   const results = await Promise.allSettled(
-    tasks.map(({ cfg, board }) => fetchLeagueScoreboard(cfg, board.espnDate, board.gameDate, fetchFn))
+    tasks.map(({ cfg, board }) => fetchLeagueScoreboard(cfg, board.espnDate, board.gameDate, fetchFn, options.signal))
   );
 
   const allGames: SlateGame[] = [];

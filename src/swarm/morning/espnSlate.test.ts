@@ -68,4 +68,16 @@ describe('fetchLeagueScoreboard moneyline parsing (S4)', () => {
     expect(games[2]?.oddsSnapshot?.homeMoneyLine).toBeNull();
     expect(games[2]?.oddsSnapshot?.awayMoneyLine).toBeNull();
   });
+
+  it('passes the AbortSignal to fetch and treats an aborted league fetch as a soft failure', async () => {
+    const controller = new AbortController();
+    const fetchFn: any = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(init?.signal).toBe(controller.signal);
+      controller.abort('run_deadline_exceeded');
+      throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    });
+
+    const games = await fetchLeagueScoreboard(cfg, '20261116', '2026-11-16', fetchFn, controller.signal);
+    expect(games).toEqual([]);
+  });
 });
