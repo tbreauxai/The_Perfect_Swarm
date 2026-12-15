@@ -10,6 +10,9 @@ export interface SupabaseConfig {
   supabaseServiceKey: string;
 }
 
+const PREGAME_LINE_HISTORY_LIMIT = 2;
+const PREGAME_LINE_HISTORY_SELECT = 'spread,total,ml_home,is_baseline';
+
 export interface PregameLearningContext {
   lineMovement: {
     snapshotsCount: number;
@@ -495,16 +498,38 @@ export async function fetchPregameLearningContext(
   let lineMovement: PregameLearningContext['lineMovement'] = null;
   let teamHistory: PregameLearningContext['teamHistory'] = null;
 
-  // 1. Line movement lookup from line_snapshots
+  // 1. Line movement lookup from line_snapshots (newest 2 rows only)
   try {
-    const snaps = await querySupabase(
+    const eventFilter = `event_id=eq.${encodeURIComponent(game.eventId)}`;
+    const newestRows = await querySupabase(
       cfg,
-      `line_snapshots?event_id=eq.${encodeURIComponent(game.eventId)}&order=snapshot_at.asc&select=spread,total,ml_home,ml_away,snapshot_at,is_baseline`,
+      `line_snapshots?${eventFilter}&order=snapshot_at.desc&limit=${PREGAME_LINE_HISTORY_LIMIT}&select=${PREGAME_LINE_HISTORY_SELECT}`,
       { method: 'GET', headers: { Prefer: 'return=representation' } },
       fetchFn
     );
 
-    if (Array.isArray(snaps) && snaps.length > 0) {
+    const newestFirst = Array.isArray(newestRows)
+      ? newestRows.slice(0, PREGAME_LINE_HISTORY_LIMIT)
+      : [];
+    let snaps = newestFirst.slice().reverse();
+
+    // The capped read can miss an older baseline row. Fetch only that row so
+    // opening-to-current movement still starts from the true baseline, keeping
+    // at most two rows: baseline + newest.
+    if (snaps.length > 0 && !snaps.some((s: any) => s.is_baseline)) {
+      const baselineRows = await querySupabase(
+        cfg,
+        `line_snapshots?${eventFilter}&is_baseline=eq.true&order=snapshot_at.desc&limit=1&select=${PREGAME_LINE_HISTORY_SELECT}`,
+        { method: 'GET', headers: { Prefer: 'return=representation' } },
+        fetchFn
+      );
+      const baseline = Array.isArray(baselineRows) ? baselineRows[0] : null;
+      if (baseline) {
+        snaps = [baseline, newestFirst[0]];
+      }
+    }
+
+    if (snaps.length > 0) {
       const baselineRow = snaps.find((s: any) => s.is_baseline) || snaps[0];
       const latestRow = snaps[snaps.length - 1];
 

@@ -155,23 +155,20 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
     const fetchMock = vi.fn().mockImplementation(async (url: string) => {
       const u = String(url);
       if (u.includes('line_snapshots?event_id=')) {
+        // Supabase returns newest-first: latest row then baseline row.
         return new Response(
           JSON.stringify([
-            {
-              spread: -4.5,
-              total: 221.5,
-              ml_home: -190,
-              ml_away: 160,
-              snapshot_at: '2026-10-24T12:00:00Z',
-              is_baseline: true
-            },
             {
               spread: -6.5,
               total: 224.5,
               ml_home: -250,
-              ml_away: 205,
-              snapshot_at: '2026-10-24T18:00:00Z',
               is_baseline: false
+            },
+            {
+              spread: -4.5,
+              total: 221.5,
+              ml_home: -190,
+              is_baseline: true
             }
           ]),
           { status: 200 }
@@ -205,7 +202,17 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
 
     const pregame = await fetchPregameLearningContext(cfg, sampleGame, fetchMock as unknown as typeof fetch);
 
+    const lineHistoryUrls = fetchMock.mock.calls
+      .map((call) => String(call[0]))
+      .filter((u) => u.includes('line_snapshots?'));
+    expect(lineHistoryUrls).toHaveLength(1);
+    const lineHistoryQuery = new URL(lineHistoryUrls[0]!);
+    expect(lineHistoryQuery.searchParams.get('order')).toBe('snapshot_at.desc');
+    expect(lineHistoryQuery.searchParams.get('limit')).toBe('2');
+    expect(lineHistoryQuery.searchParams.get('select')).toBe('spread,total,ml_home,is_baseline');
+
     expect(pregame.lineMovement).not.toBeNull();
+    expect(pregame.lineMovement?.snapshotsCount).toBe(2);
     expect(pregame.lineMovement?.openingSpread).toBe(-4.5);
     expect(pregame.lineMovement?.currentSpread).toBe(-6.5);
     expect(pregame.lineMovement?.spreadDelta).toBe(-2);
@@ -215,6 +222,55 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
     expect(pregame.teamHistory?.losses).toBe(1);
     expect(pregame.formattedBlock).toContain('[SUPABASE LIVE MARKET STEAM & TEAM CALIBRATION HISTORY]');
     expect(pregame.formattedBlock).toContain('Signal=home_steam');
+  });
+
+  it('caps line history to 2 rows and keeps an older baseline plus the newest row', async () => {
+    const requestedUrls: string[] = [];
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      const u = String(url);
+      requestedUrls.push(u);
+      if (u.includes('line_snapshots?event_id=') && u.includes('is_baseline=eq.true')) {
+        return new Response(
+          JSON.stringify([
+            { spread: -2.5, total: 214.5, ml_home: -120, is_baseline: true }
+          ]),
+          { status: 200 }
+        );
+      }
+      if (u.includes('line_snapshots?event_id=')) {
+        // Simulate newest-first response; baseline is older than newest 2 rows.
+        return new Response(
+          JSON.stringify([
+            { spread: -6.5, total: 224.5, ml_home: -250, is_baseline: false },
+            { spread: -5.0, total: 220.5, ml_home: -180, is_baseline: false },
+            { spread: -2.5, total: 214.5, ml_home: -120, is_baseline: true }
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    const pregame = await fetchPregameLearningContext(cfg, sampleGame, fetchMock as unknown as typeof fetch);
+
+    const lineHistoryUrls = requestedUrls.filter((u) => u.includes('line_snapshots?'));
+    expect(lineHistoryUrls).toHaveLength(2);
+    const newestQuery = new URL(lineHistoryUrls[0]!);
+    expect(newestQuery.searchParams.get('order')).toBe('snapshot_at.desc');
+    expect(newestQuery.searchParams.get('limit')).toBe('2');
+    expect(newestQuery.searchParams.get('select')).toBe('spread,total,ml_home,is_baseline');
+    const baselineQuery = new URL(lineHistoryUrls[1]!);
+    expect(baselineQuery.searchParams.get('is_baseline')).toBe('eq.true');
+    expect(baselineQuery.searchParams.get('limit')).toBe('1');
+    expect(baselineQuery.searchParams.get('select')).toBe('spread,total,ml_home,is_baseline');
+
+    expect(pregame.lineMovement?.snapshotsCount).toBe(2);
+    expect(pregame.lineMovement?.openingSpread).toBe(-2.5);
+    expect(pregame.lineMovement?.currentSpread).toBe(-6.5);
+    expect(pregame.lineMovement?.spreadDelta).toBe(-4);
+    expect(pregame.lineMovement?.openingTotal).toBe(214.5);
+    expect(pregame.lineMovement?.currentTotal).toBe(224.5);
+    expect(pregame.lineMovement?.steamDirection).toBe('home_steam');
   });
 
   it('hydrates probability calibration from settled Supabase game_judgments rows and attributes settled games to Morning analyst seats, not the compiler', async () => {
