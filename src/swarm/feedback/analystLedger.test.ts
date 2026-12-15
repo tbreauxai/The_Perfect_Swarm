@@ -35,6 +35,78 @@ describe('AnalystLedger pipeline-role isolation', () => {
   });
 });
 
+describe('AnalystLedger import merge', () => {
+  const DAY = 86_400_000;
+  const T0 = 1_800_000_000_000;
+  const SPORT = 'basketball_nba';
+  const MARKET = 'spread';
+  const KEY = 'duelodds:Quant Specialist:basketball_nba:spread';
+
+  it('does not let a stale import overwrite a decayed row', () => {
+    const ledger = new AnalystLedger();
+    ledger.recordScopedOutcome('duelodds', 'Quant Specialist', 'win', {
+      sport: SPORT,
+      market: MARKET,
+      at: T0,
+    });
+    ledger.recordScopedOutcome('duelodds', 'Quant Specialist', 'loss', {
+      sport: SPORT,
+      market: MARKET,
+      at: T0 + 21 * DAY,
+    });
+    ledger.import({
+      [KEY]: { wins: 1, losses: 0, pushes: 0, lastUpdated: T0, decayDays: 21 },
+    });
+    const row = ledger.getScopedMetrics('duelodds', 'Quant Specialist')[KEY];
+    expect(row?.wins).toBeCloseTo(0.5, 3);
+    expect(row?.losses).toBe(1);
+    expect(row?.lastUpdated).toBe(T0 + 21 * DAY);
+    expect(row?.decayDays).toBe(21);
+  });
+
+  it('keeps decayDays when importing an exported row', () => {
+    const source = new AnalystLedger();
+    source.recordScopedOutcome('duelodds', 'Quant Specialist', 'win', {
+      sport: SPORT,
+      market: MARKET,
+      at: T0,
+    });
+    const restored = new AnalystLedger();
+    expect(restored.import(source.export())).toBe(1);
+    const row = restored.getScopedMetrics('duelodds', 'Quant Specialist')[KEY];
+    expect(row?.wins).toBe(1);
+    expect(row?.decayDays).toBe(21);
+  });
+
+  it('replaces counters when the imported row is genuinely newer', () => {
+    const ledger = new AnalystLedger();
+    for (let i = 0; i < 5; i++) {
+      ledger.recordScopedOutcome('duelodds', 'Quant Specialist', 'win', {
+        sport: SPORT,
+        market: MARKET,
+        at: T0,
+      });
+    }
+    expect(ledger.getScopedMetrics('duelodds', 'Quant Specialist')[KEY]?.wins).toBe(5);
+
+    ledger.import({
+      [KEY]: {
+        wins: 1,
+        losses: 2,
+        pushes: 0.5,
+        lastUpdated: T0 + DAY,
+        decayDays: 14,
+      },
+    });
+    const row = ledger.getScopedMetrics('duelodds', 'Quant Specialist')[KEY];
+    expect(row?.wins).toBe(1);
+    expect(row?.losses).toBe(2);
+    expect(row?.pushes).toBe(0.5);
+    expect(row?.lastUpdated).toBe(T0 + DAY);
+    expect(row?.decayDays).toBe(14);
+  });
+});
+
 describe('AnalystLedger per-sport/market strata', () => {
   const DAY = 86_400_000;
 
