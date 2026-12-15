@@ -79,6 +79,70 @@ function emitHistoryContextObservabilityLog(
     console.info('[HistoryContextReader]', JSON.stringify(summary));
 }
 
+type FinalizedAnalyzeResult =
+    | { ok: true; result: any }
+    | { ok: false; reason: string; message: string };
+
+/** Explicit predicate keeps narrowing in the d.ts build where strictNullChecks is off. */
+function isFinalizedAnalyzeFailure(
+    finalized: FinalizedAnalyzeResult
+): finalized is { ok: false; reason: string; message: string } {
+    return finalized.ok === false;
+}
+
+/**
+ * Same result post-processing for synchronous and async analyze runs:
+ * attach/verify single-event context provenance, then stamp SeedManifest fields.
+ */
+function finalizeAnalyzeResult(
+    result: any,
+    opts: {
+        preloadedGameContext?: GameContextStoreReadResult;
+        isSeedManifest: boolean;
+        candidateId?: string;
+    }
+): FinalizedAnalyzeResult {
+    const { preloadedGameContext, isSeedManifest, candidateId } = opts;
+    const singlePreloadedRow =
+        preloadedGameContext?.status === 'ok' ? preloadedGameContext.results[0] : undefined;
+
+    if (
+        preloadedGameContext?.status === 'ok' &&
+        preloadedGameContext.results.length === 1 &&
+        singlePreloadedRow !== undefined &&
+        result?.finalAnalysis &&
+        typeof result.finalAnalysis === 'object'
+    ) {
+        const singleEventId = singlePreloadedRow.event_id;
+        const analysisObj = result.finalAnalysis as Record<string, unknown>;
+        const prov = verifyAndAttachJudgmentProvenance(
+            {
+                event_id:
+                    typeof analysisObj.event_id === 'string' && analysisObj.event_id.trim()
+                        ? analysisObj.event_id
+                        : singleEventId,
+                ...analysisObj
+            },
+            preloadedGameContext.byEventId
+        );
+        if (!prov.ok) {
+            return { ok: false, reason: prov.reason, message: prov.message };
+        }
+        result.finalAnalysis = prov.judgment;
+    }
+
+    if (isSeedManifest && result?.finalAnalysis && typeof result.finalAnalysis === 'object') {
+        if (!result.finalAnalysis.candidate_id) {
+            result.finalAnalysis.candidate_id = candidateId;
+        }
+        if (!result.finalAnalysis.tools_called) {
+            result.finalAnalysis.tools_called = Array.isArray(result.tools_called) ? result.tools_called : [];
+        }
+    }
+
+    return { ok: true, result };
+}
+
 /** Slim-v1: pull by eventIds before workflow; 422 slim_pull_* for DuelOdds fallback/proxy retry. */
 async function resolveSlimOrReject(
     body: any,
@@ -831,6 +895,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
 
             hydrateAppOutcomes(originApp);
 
+            const isMorningJudge = (sanitizedSettings as any).responseSchema === 'morning_judge';
             const asyncMode = wantsAsync(c);
             const context = new SwarmContext();
             if (asyncMode) {
@@ -898,7 +963,11 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             if (!releaseRun) {
                 return runLimitResponse(c, tenant.appId, profile.limits.maxConcurrentRuns);
             }
-            const runAbort = createRunAbort(env, (c.req as any).raw?.signal);
+            const runAbort = createRunAbort(
+                env,
+                asyncMode ? undefined : (c.req as any).raw?.signal,
+                { async: asyncMode, morningJudge: isMorningJudge }
+            );
             workflowParams.signal = runAbort.signal;
 
             if (asyncMode) {
@@ -906,12 +975,24 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 const started = globalAsyncJobs.start(workflowId, originApp, async () => {
                     try {
                         const result = await executeSwarmWorkflow(workflowParams);
+                        const finalized = finalizeAnalyzeResult(result, {
+                            preloadedGameContext,
+                            isSeedManifest,
+                            candidateId: body.candidate_id
+                        });
+                        if (isFinalizedAnalyzeFailure(finalized)) {
+                            throw new Error(
+                                finalized.message
+                                    ? `${finalized.reason}: ${finalized.message}`
+                                    : finalized.reason
+                            );
+                        }
                         // Same body the sync path would send (serializeSwarmResult normalizes status/degraded/bigint).
                         const shim = {
                             newResponse: (b: string) => new Response(b),
                             json: (o: unknown) => new Response(JSON.stringify(o))
                         };
-                        return await serializeSwarmResult(shim, result).json();
+                        return await serializeSwarmResult(shim, finalized.result).json();
                     } finally {
                         runAbort.cleanup();
                         releaseRun();
@@ -958,43 +1039,15 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 releaseRun();
             }
 
-            const singlePreloadedRow =
-                preloadedGameContext?.status === 'ok' ? preloadedGameContext.results[0] : undefined;
-
-            if (
-                preloadedGameContext?.status === 'ok' &&
-                preloadedGameContext.results.length === 1 &&
-                singlePreloadedRow !== undefined &&
-                result?.finalAnalysis &&
-                typeof result.finalAnalysis === 'object'
-            ) {
-                const singleEventId = singlePreloadedRow.event_id;
-                const analysisObj = result.finalAnalysis as Record<string, unknown>;
-                const prov = verifyAndAttachJudgmentProvenance(
-                    {
-                        event_id:
-                            typeof analysisObj.event_id === 'string' && analysisObj.event_id.trim()
-                                ? analysisObj.event_id
-                                : singleEventId,
-                        ...analysisObj
-                    },
-                    preloadedGameContext.byEventId
-                );
-                if (!prov.ok) {
-                    return c.json({ error: prov.reason, detail: prov.message }, 422);
-                }
-                result.finalAnalysis = prov.judgment;
+            const finalized = finalizeAnalyzeResult(result, {
+                preloadedGameContext,
+                isSeedManifest,
+                candidateId: body.candidate_id
+            });
+            if (isFinalizedAnalyzeFailure(finalized)) {
+                return c.json({ error: finalized.reason, detail: finalized.message }, 422);
             }
-
-            if (isSeedManifest && result?.finalAnalysis && typeof result.finalAnalysis === 'object') {
-                if (!result.finalAnalysis.candidate_id) {
-                    result.finalAnalysis.candidate_id = body.candidate_id;
-                }
-                if (!result.finalAnalysis.tools_called) {
-                    result.finalAnalysis.tools_called = Array.isArray(result.tools_called) ? result.tools_called : [];
-                }
-            }
-            return serializeSwarmResult(c, result);
+            return serializeSwarmResult(c, finalized.result);
         } catch (err: any) {
             return handleServerError('Analyze', err, c);
         }

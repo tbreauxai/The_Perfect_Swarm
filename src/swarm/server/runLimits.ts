@@ -6,6 +6,15 @@
 
 export const RUN_LIMIT_RETRY_AFTER_SECONDS = 5;
 export const DEFAULT_RUN_DEADLINE_MS = 240000;
+/** Offline morning/grading seats can run 3 x 210s; async pollers wait up to 720s. */
+export const OFFLINE_RUN_DEADLINE_MS = 750000;
+
+export interface RunDeadlineOptions {
+    /** Prefer: respond-async runs continue after the HTTP reply. */
+    async?: boolean;
+    /** Offline morning_judge runs use longer seat deadlines. */
+    morningJudge?: boolean;
+}
 
 export class AppRunLimiter {
     private active = new Map<string, number>();
@@ -53,15 +62,23 @@ export function runLimitResponse(c: any, appId: string, limit: number) {
     );
 }
 
-export function readRunDeadlineMs(env?: Record<string, any>): number {
+export function readRunDeadlineMs(
+    env?: Record<string, any>,
+    options: RunDeadlineOptions = {}
+): number {
     const raw = Number(env?.SWARM_RUN_DEADLINE_MS);
-    return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_RUN_DEADLINE_MS;
+    const configured = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_RUN_DEADLINE_MS;
+    if (options.async || options.morningJudge) {
+        return Math.max(configured, OFFLINE_RUN_DEADLINE_MS);
+    }
+    return configured;
 }
 
 /** One controller per run: deadline plus an optional client-disconnect signal. */
 export function createRunAbort(
     env: Record<string, any> | undefined,
-    clientSignal?: AbortSignal | null
+    clientSignal?: AbortSignal | null,
+    options: RunDeadlineOptions = {}
 ): { signal: AbortSignal; abort: (reason?: string) => void; cleanup: () => void } {
     const controller = new AbortController();
     const abort = (reason?: string) => {
@@ -75,7 +92,7 @@ export function createRunAbort(
         if (clientSignal.aborted) clientListener();
         else clientSignal.addEventListener('abort', clientListener, { once: true });
     }
-    const timer = setTimeout(() => abort('run_deadline_exceeded'), readRunDeadlineMs(env));
+    const timer = setTimeout(() => abort('run_deadline_exceeded'), readRunDeadlineMs(env, options));
     if (typeof (timer as any).unref === 'function') (timer as any).unref();
     return {
         signal: controller.signal,

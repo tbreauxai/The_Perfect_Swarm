@@ -6,7 +6,7 @@ import { buildCompactRunDiagnostics } from '../engine/runDiagnostics.ts';
 import { SwarmContext } from '../context.ts';
 import { isDebugCorrelationEnabled, resolveEnvironment } from './routes/helpers.ts';
 import type { SwarmEvent } from '../types.ts';
-import { createRunAbort } from './runLimits.ts';
+import { createRunAbort, readRunDeadlineMs } from './runLimits.ts';
 
 /**
  * Parses provider and model strings from SwarmEvent.modelName formats such as
@@ -67,8 +67,13 @@ export async function handleSwarmSse(
     return streamSSE(c, async (stream) => {
         const runStartedAt = Date.now();
         let isClosed = false;
+        const morningJudge = (params.settings as any)?.responseSchema === 'morning_judge';
         // One signal for this stream: client disconnect and run deadline stop providers.
-        const runAbort = createRunAbort(typeof process !== 'undefined' ? process.env : {});
+        const runAbort = createRunAbort(
+            typeof process !== 'undefined' ? process.env : {},
+            undefined,
+            { morningJudge }
+        );
         stream.onAbort(() => {
             isClosed = true;
             runAbort.abort('client_disconnected');
@@ -99,10 +104,10 @@ export async function handleSwarmSse(
             }
         };
 
-        const defaultRunDeadline = 240000;
-        const runDeadlineMs = (typeof process !== 'undefined' && process.env?.SWARM_RUN_DEADLINE_MS)
-            ? Number(process.env.SWARM_RUN_DEADLINE_MS) || defaultRunDeadline
-            : defaultRunDeadline;
+        const runDeadlineMs = readRunDeadlineMs(
+            typeof process !== 'undefined' ? process.env : {},
+            { morningJudge }
+        );
 
         let lastStageSeen: string = 'init';
         let observedHop1ToolsMs: number | undefined;
