@@ -7,6 +7,7 @@ import {
 } from './marketRowBinding.ts';
 import { ESPN_TEAMS, matchTeamByLabel } from './injuryAttribution.ts';
 import { normalizePassIfAllLegsVetoed, pickMatchesVetoedTarget, type VetoedLegTarget } from './claimGrounding.ts';
+import { normalizeFinalPickStakes } from './pickStakes.ts';
 import {
   CONTRACT_VERSION,
   type VerdictV1,
@@ -1075,6 +1076,9 @@ export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
     if (resolvedRowMap.size > 0) {
       hydratePicksFromBoundRows((consistent as Record<string, any>).picks, resolvedRowMap, resolvedHeaders);
     }
+  }
+  if (consistent && typeof consistent === 'object') {
+    normalizeFinalPickStakes(consistent as Record<string, any>);
   }
   if (
     isSwarmVerdictV1Enabled() &&

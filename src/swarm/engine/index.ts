@@ -15,6 +15,7 @@ import { getAppProfile } from "../appProfiles.ts";
 import { recordRunDebugOwner } from "./runDebugRecord.ts";
 import { checkSubComputationCache, resolveEarlyCacheHit } from "./cachingPipeline.ts";
 import { attachInterimDigests, attachStructuredPassResult } from "../cache/cachePayload.ts";
+import { normalizeFinalPickStakes } from "../tools/pickStakes.ts";
 import { runDataProfilingPipeline } from "./profilingPipeline.ts";
 import {
     extractAnalystConsensus,
@@ -1617,6 +1618,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 }
             }
 
+            normalizeFinalPickStakes(finalAnalysis);
             attachStructuredPassResult(finalAnalysis, clusterResult.latestClusterDigests);
             const liveFinalAnalysis =
                 finalAnalysis &&

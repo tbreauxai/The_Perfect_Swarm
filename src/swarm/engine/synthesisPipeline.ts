@@ -28,6 +28,7 @@ import {
     extractCompactCallerScorecards
 } from './analystExecution.ts';
 import { sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
+import { normalizeFinalPickStakes } from '../tools/pickStakes.ts';
 import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditProposerRowLock, extractRowOptions, type MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { estimateTokens } from '../providers/limiter.ts';
 import { GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from '../providers/groq.ts';
@@ -1478,6 +1479,7 @@ export async function executeManagerSynthesis(
     if (groundingContext?.agreementLevel) {
         recordRunDebugAgreement((context as any)?.id, groundingContext.agreementLevel);
     }
+    normalizeFinalPickStakes(finalResult);
     recordRunDebugSeat((context as any)?.id, 'manager', {
         outputDigest: formatRunDebugOutputDigest(finalResult)
     });
