@@ -112,6 +112,7 @@ describe('Capabilities & OpenAPI Discovery Endpoints', () => {
         body: JSON.stringify({
           task: 'Analyze slate',
           data: 'R1 Celtics -3.5',
+          agents: [{ id: 'a1', role: 'Analyst', provider: 'simulated', model: 'mock' }],
           callerScorecards
         })
       })

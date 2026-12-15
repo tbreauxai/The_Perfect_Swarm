@@ -42,7 +42,11 @@ describe("DEBUG_CORRELATION X-Workflow-Id header (W1-SW-CORR)", () => {
       new Request("http://localhost/api/swarm/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "judge", data: { g: 1 } }),
+        body: JSON.stringify({
+          task: "judge",
+          data: { g: 1 },
+          agents: [{ id: "a1", role: "Analyst", provider: "simulated", model: "mock" }],
+        }),
       }),
     );
     expect(syncRes.status).toBe(200);
@@ -52,7 +56,11 @@ describe("DEBUG_CORRELATION X-Workflow-Id header (W1-SW-CORR)", () => {
       new Request("http://localhost/api/swarm/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json", Prefer: "respond-async" },
-        body: JSON.stringify({ task: "judge", data: { g: 1 } }),
+        body: JSON.stringify({
+          task: "judge",
+          data: { g: 1 },
+          agents: [{ id: "a1", role: "Analyst", provider: "simulated", model: "mock" }],
+        }),
       }),
     );
     expect(asyncRes.status).toBe(202);
@@ -70,7 +78,11 @@ describe("DEBUG_CORRELATION X-Workflow-Id header (W1-SW-CORR)", () => {
       new Request("http://localhost/api/swarm/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "judge", data: { g: 1 } }),
+        body: JSON.stringify({
+          task: "judge",
+          data: { g: 1 },
+          agents: [{ id: "a1", role: "Analyst", provider: "simulated", model: "mock" }],
+        }),
       }),
     );
     expect(sseRes.status).toBe(200);
@@ -89,7 +101,11 @@ describe("DEBUG_CORRELATION X-Workflow-Id header (W1-SW-CORR)", () => {
       new Request("http://localhost/api/swarm/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "judge", data: { g: 1 } }),
+        body: JSON.stringify({
+          task: "judge",
+          data: { g: 1 },
+          agents: [{ id: "a1", role: "Analyst", provider: "simulated", model: "mock" }],
+        }),
       }),
     );
     expect(syncRes.status).toBe(200);
@@ -100,7 +116,11 @@ describe("DEBUG_CORRELATION X-Workflow-Id header (W1-SW-CORR)", () => {
       new Request("http://localhost/api/swarm/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json", Prefer: "respond-async" },
-        body: JSON.stringify({ task: "judge", data: { g: 1 } }),
+        body: JSON.stringify({
+          task: "judge",
+          data: { g: 1 },
+          agents: [{ id: "a1", role: "Analyst", provider: "simulated", model: "mock" }],
+        }),
       }),
     );
     expect(asyncRes.status).toBe(202);
@@ -118,7 +138,11 @@ describe("DEBUG_CORRELATION X-Workflow-Id header (W1-SW-CORR)", () => {
       new Request("http://localhost/api/swarm/stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ task: "judge", data: { g: 1 } }),
+        body: JSON.stringify({
+          task: "judge",
+          data: { g: 1 },
+          agents: [{ id: "a1", role: "Analyst", provider: "simulated", model: "mock" }],
+        }),
       }),
     );
     expect(sseRes.status).toBe(200);

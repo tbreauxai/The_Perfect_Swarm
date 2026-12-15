@@ -23,7 +23,11 @@ const post = (prefer?: string) =>
     new Request("http://localhost/api/swarm/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(prefer ? { Prefer: prefer } : {}) },
-        body: JSON.stringify({ task: "judge", data: { g: 1 } }),
+        body: JSON.stringify({
+            task: "judge",
+            data: { g: 1 },
+            agents: [{ id: "a1", role: "Analyst", provider: "simulated", model: "mock" }],
+        }),
     });
 
 describe("async /api/swarm/analyze", () => {

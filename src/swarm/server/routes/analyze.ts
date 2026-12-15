@@ -23,7 +23,8 @@ import {
     sanitizeClientSettings,
     sanitizeAgent,
     serializeSwarmResult,
-    handleServerError
+    handleServerError,
+    refuseUnreadyAnalysts
 } from './helpers.ts';
 import { SwarmContext } from '../../context.ts';
 import { globalAsyncJobs, wantsAsync, newJobId } from '../asyncJobs.ts';
@@ -560,6 +561,11 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 return c.json({ error: 'Method Not Allowed' }, 405);
             }
 
+            // A run that cannot seat one analyst is a client configuration fault.
+            // Refuse it here, before it takes a run slot.
+            const analystRefusal = refuseUnreadyAnalysts(c, (params as any).settings);
+            if (analystRefusal) return analystRefusal;
+
             const runAppId = params.callerAppId || originApp || defaultSettings.appId || 'perfect-swarm';
             const runProfile = params.profile || getAppProfile(runAppId);
             const releaseRun = globalRunLimiter.tryAcquire(runAppId, runProfile.limits.maxConcurrentRuns);
@@ -882,6 +888,11 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                       }
                     : {})
             } as SwarmWorkflowParams;
+
+            // Refuse an unconfigured run with a named 400 before it takes a slot,
+            // so it never counts against the app's concurrency ceiling.
+            const analystRefusal = refuseUnreadyAnalysts(c, sanitizedSettings);
+            if (analystRefusal) return analystRefusal;
 
             const releaseRun = globalRunLimiter.tryAcquire(tenant.appId, profile.limits.maxConcurrentRuns);
             if (!releaseRun) {

@@ -57,6 +57,74 @@ export function resolveExperimentVariant(
     return { activeExperiment, activeVariant };
 }
 
+export interface AnalystGap {
+    role: string;
+    provider: string;
+}
+
+export type AnalystReadiness =
+    // The declaration build compiles the staged copy with strictNullChecks off,
+    // where `ok` does not narrow, so both sides declare the same fields.
+    | { ok: true; reason?: undefined; message?: undefined; missing?: undefined }
+    | {
+          ok: false;
+          reason: 'analyst_not_configured' | 'analyst_key_missing';
+          message: string;
+          missing: AnalystGap[];
+      };
+
+function isMockProvider(provider: string): boolean {
+    const p = String(provider || '').toLowerCase();
+    return p === 'simulated' || p === 'mock' || p === 'custom-mock' || p.includes('mock') || p.includes('simulated');
+}
+
+/**
+ * Cheap preflight for a run route: can this run seat at least one analyst?
+ *
+ * A missing analyst or a missing provider key is a client configuration fault,
+ * not a server fault, so the route must answer a named 4xx before it takes a
+ * run slot. Mirrors the analyst filter in resolveSwarmAgents without building
+ * the agents.
+ */
+export function checkAnalystReadiness(settings: SwarmEngineSettings | undefined): AnalystReadiness {
+    const rawAgents: AgentConfig[] = Array.isArray(settings?.agents) ? settings.agents : [];
+    const managerConfig = rawAgents.find(
+        (a: AgentConfig) => a.id === 'manager' || a.role === 'Manager Node' || a.role === 'GodView Compiler'
+    );
+    const analystConfigs = rawAgents.filter(
+        (a: AgentConfig) => a !== managerConfig && a.id !== 'manager' && a.provider !== 'none'
+    );
+
+    if (analystConfigs.length === 0) {
+        return {
+            ok: false,
+            reason: 'analyst_not_configured',
+            message:
+                'No Analyst agents are configured for this app. Add at least one Analyst agent with a provider and model before starting a run.',
+            missing: []
+        };
+    }
+
+    const missing: AnalystGap[] = [];
+    for (const ac of analystConfigs) {
+        const { key } = resolveProvider(ac.provider, settings);
+        const finalKey = ac.apiKey ? sanitizeApiKey(ac.apiKey) : key;
+        if (!finalKey && !isMockProvider(ac.provider)) {
+            missing.push({ role: String(ac.role || ac.id || 'Analyst'), provider: String(ac.provider || '') });
+        }
+    }
+
+    if (missing.length === 0) return { ok: true };
+
+    const named = missing.map((m) => `${m.role} (${m.provider})`).join(', ');
+    return {
+        ok: false,
+        reason: 'analyst_key_missing',
+        message: `Missing API key for analyst ${named}. Set the provider key on the server before starting a run.`,
+        missing
+    };
+}
+
 export interface ResolvedSwarmAgents {
     managerAgent: Agent;
     analysts: Agent[];
