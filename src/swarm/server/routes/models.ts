@@ -8,7 +8,7 @@ import { analystLedger } from '../../feedback.ts';
 import { globalSpecialistProfiler } from '../../loadBalancer.ts';
 import { buildCortexDiagnostics } from '../cortexDiagnostics.ts';
 import { buildSwarmCapabilitiesManifest, buildSwarmOpenApiSpec } from '../capabilities.ts';
-import { ensureCatalogProbeFresh, fetchProviderModels } from '../modelsProvider.ts';
+import { getProviderCatalogSnapshot } from '../modelsProvider.ts';
 import { discoverLiveModels, LiveModelsError, redactSecretValues } from '../liveModels.ts';
 import type { ServerRouteContext } from './types.ts';
 import { resolveEnvironment, handleServerError } from './helpers.ts';
@@ -52,11 +52,19 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
             }
 
             const env = resolveEnvironment(c);
-            ensureCatalogProbeFresh(env).catch((err) =>
-                console.warn('[catalog] request catch-up failed:', err?.message || err)
-            );
-            // Model listing uses server secrets only; ignore x-provider-key
-            const models = await fetchProviderModels(provider, undefined, env, { boundedWaitMs: 8000 });
+            // Model listing reads only the in-memory catalogue snapshot. Background
+            // startup/timer probes keep it fresh and never block this request.
+            const snapshot = getProviderCatalogSnapshot(provider, env);
+            c.header('X-Catalog-Status', snapshot.status);
+            c.header('X-Catalog-TTL-Ms', String(snapshot.ttlMs));
+            if (snapshot.lastProbeAt) {
+                c.header('X-Catalog-Last-Probe', new Date(snapshot.lastProbeAt).toISOString());
+            }
+            // Model listing uses server secrets only; ignore x-provider-key.
+            const models = snapshot.models.map((model: any) => ({
+                ...model,
+                catalogStatus: snapshot.status
+            }));
             return c.json(models);
         } catch (err: any) {
             return handleServerError('Models', err, c);

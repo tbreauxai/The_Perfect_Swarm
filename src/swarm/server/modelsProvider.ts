@@ -70,7 +70,20 @@ export function isAllowedFreeTierGeminiModel(id: string): boolean {
     return /^(?:gemini-3\.[1-9]-flash(?:-lite)?|gemma-4-\d+b(?:-a\d+b)?-it)$/i.test(norm);
 }
 
-const catalogCache = new Map<string, { models: any[]; at: number }>();
+export const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000; // short TTL for cached catalogue reads; refresh runs in the background
+export type CatalogProbeStatus = 'unchecked' | 'fresh' | 'stale';
+
+export interface ProviderCatalogSnapshot {
+    provider: string;
+    models: any[];
+    status: CatalogProbeStatus;
+    ttlMs: number;
+    refreshing: boolean;
+    lastProbeAt?: number;
+    error?: string;
+}
+
+const catalogCache = new Map<string, { models: any[]; at: number; probedAt?: number }>();
 const inFlightProbes = new Map<string, Promise<any[]>>();
 export interface ProviderCatalogState {
     models: any[];
@@ -88,6 +101,8 @@ let catalogStateLoaded = false;
 let catalogStateLoadPromise: Promise<ModelCatalogState> | null = null;
 let probeAllPromise: Promise<void> | null = null;
 let catchUpPromise: Promise<void> | null = null;
+let catalogLastRefreshAt: number | undefined;
+let catalogLastError: string | undefined;
 
 export function clearCatalogCache(): void {
     catalogCache.clear();
@@ -100,6 +115,8 @@ export function clearCatalogCache(): void {
     catalogStateLoadPromise = null;
     probeAllPromise = null;
     catchUpPromise = null;
+    catalogLastRefreshAt = undefined;
+    catalogLastError = undefined;
 }
 
 async function loadCatalogState(store: QdrantLearningStore = getDefaultLearningStore()): Promise<ModelCatalogState> {
@@ -162,8 +179,10 @@ function catalogWithFallback(provider: string): any[] {
 export function applyDailyProbe(
     previous: ProviderCatalogState | undefined,
     probed: any[],
-    provider: string
+    provider: string,
+    options: { countStrikes?: boolean } = {}
 ): ProviderCatalogState {
+    const countStrikes = options.countStrikes !== false;
     const models = new Map((previous?.models || []).filter((model) => model?.id).map((model) => [model.id, model]));
     const strikes = { ...(previous?.strikes || {}) };
     const fixedCatalog = Object.hasOwn(FIXED_CATALOGS, provider.toLowerCase());
@@ -176,7 +195,7 @@ export function applyDailyProbe(
         if (fixedCatalog) {
             models.set(id, { ...model, available: true, degraded: false });
         } else if (model.availability === 'ok' || model.availability === 'limited') {
-            strikes[id] = 0;
+            if (countStrikes) strikes[id] = 0;
             const { degraded: _oldDegraded, ...existing } = old || {};
             models.set(id, {
                 ...existing,
@@ -185,6 +204,17 @@ export function applyDailyProbe(
                 ...(model.availability === 'limited' ? { degraded: true } : {})
             });
         } else if (model.availability === 'dead') {
+            if (!countStrikes) {
+                if (old) {
+                    models.set(id, {
+                        ...old,
+                        ...model,
+                        available: false,
+                        degraded: true
+                    });
+                }
+                continue;
+            }
             const strikeCount = (strikes[id] || 0) + 1;
             strikes[id] = strikeCount;
             if (strikeCount >= 3) {
@@ -216,6 +246,7 @@ export async function fetchProviderModels(
         forceRefresh?: boolean;
         boundedWaitMs?: number;
         deferCatalogPersist?: boolean;
+        countStrikes?: boolean;
         learningStore?: QdrantLearningStore;
     }
 ): Promise<any[]> {
@@ -243,15 +274,24 @@ export async function fetchProviderModels(
             const listed = await listProviderModels(prov, clientKey, env);
             const ranked = await rankModelsForAccount(prov, listed, apiKey, true);
             await loadCatalogState(store);
-            const next = applyDailyProbe(catalogState.providers[prov], ranked, prov);
+            const next = applyDailyProbe(catalogState.providers[prov], ranked, prov, {
+                countStrikes: options?.countStrikes
+            });
             catalogState.providers[prov] = next;
             const result = next.models.length || Object.keys(next.strikes).length
                 ? next.models
                 : fallbackCatalog(prov);
-            catalogCache.set(cacheKey, { models: result, at: Date.now() });
+            const probedAt = Date.now();
+            catalogCache.set(cacheKey, { models: result, at: probedAt, probedAt });
             if (!options?.deferCatalogPersist) {
-                catalogState.lastProbeAt = Date.now();
-                await store.saveCatalogState(catalogState);
+                catalogLastRefreshAt = probedAt;
+                catalogState.lastProbeAt = probedAt;
+                try {
+                    await store.saveCatalogState(catalogState);
+                } catch (err: any) {
+                    catalogLastError = err?.message || String(err);
+                    console.warn('[catalog] persisted state save failed:', catalogLastError);
+                }
             }
             return result;
         } finally {
@@ -277,39 +317,122 @@ export async function fetchProviderModels(
 
 const CATALOG_PROVIDERS = ['groq', 'gemini', 'openrouter', 'mistral', 'nvidia', 'cloudflare'];
 
+export interface ProbeAllOptions {
+    /** Daily probes update strikes and persist state; short-TTL refreshes only refresh the in-memory catalogue. */
+    daily?: boolean;
+    now?: number;
+}
+
 /**
- * Probe every provider once. The morning and night schedule calls this.
- * A picker open reads the cache this fills and does not probe.
+ * Probe every provider once. The morning/night schedule and the short-TTL
+ * background refresher call this. Request handlers only read the cached snapshot.
  */
 async function runProbeAllProviders(
     env: Record<string, any> = {},
-    store: QdrantLearningStore = getDefaultLearningStore()
+    store: QdrantLearningStore = getDefaultLearningStore(),
+    options: ProbeAllOptions = {}
 ): Promise<void> {
-    await loadCatalogState(store);
-    for (const provider of CATALOG_PROVIDERS) {
-        try {
-            await fetchProviderModels(provider, undefined, env, {
-                forceRefresh: true,
-                deferCatalogPersist: true,
-                learningStore: store
-            });
-        } catch (err: any) {
-            console.warn(`[catalog] scheduled probe failed for ${provider}:`, err?.message || err);
+    const daily = options.daily !== false;
+    const failures: string[] = [];
+    try {
+        await loadCatalogState(store);
+        for (const provider of CATALOG_PROVIDERS) {
+            try {
+                await fetchProviderModels(provider, undefined, env, {
+                    forceRefresh: true,
+                    deferCatalogPersist: true,
+                    learningStore: store,
+                    countStrikes: daily
+                });
+            } catch (err: any) {
+                const msg = err?.message || String(err);
+                failures.push(`${provider}: ${msg}`);
+                console.warn(`[catalog] scheduled probe failed for ${provider}:`, msg);
+            }
         }
+        const finishedAt = options.now ?? Date.now();
+        catalogLastRefreshAt = finishedAt;
+        catalogLastError = failures.length > 0 ? failures.join('; ') : undefined;
+        if (daily) {
+            catalogState.lastProbeAt = finishedAt;
+            try {
+                await store.saveCatalogState(catalogState);
+            } catch (err: any) {
+                catalogLastError = err?.message || String(err);
+                console.warn('[catalog] persisted state save failed:', catalogLastError);
+            }
+        }
+    } catch (err: any) {
+        catalogLastError = err?.message || String(err);
+        console.warn('[catalog] scheduled probe failed:', catalogLastError);
     }
-    catalogState.lastProbeAt = Date.now();
-    await store.saveCatalogState(catalogState);
 }
 
 export function probeAllProviders(
     env: Record<string, any> = {},
-    store: QdrantLearningStore = getDefaultLearningStore()
+    store: QdrantLearningStore = getDefaultLearningStore(),
+    options: ProbeAllOptions = {}
 ): Promise<void> {
     if (probeAllPromise) return probeAllPromise;
-    probeAllPromise = runProbeAllProviders(env, store).finally(() => {
+    probeAllPromise = runProbeAllProviders(env, store, options).finally(() => {
         probeAllPromise = null;
     });
     return probeAllPromise;
+}
+
+/**
+ * Background catalogue refresh on a short TTL. Request handlers never call
+ * this; server startup and the background timer do.
+ */
+export async function refreshProviderCatalogIfStale(
+    env: Record<string, any> = {},
+    store: QdrantLearningStore = getDefaultLearningStore(),
+    now: number = Date.now()
+): Promise<boolean> {
+    if (probeAllPromise) {
+        await probeAllPromise.catch(() => {});
+        return true;
+    }
+    await loadCatalogState(store);
+    const lastRefreshAt = catalogLastRefreshAt ?? catalogState.lastProbeAt;
+    if (typeof lastRefreshAt === 'number' && now - lastRefreshAt < CATALOG_CACHE_TTL_MS) {
+        return false;
+    }
+    await probeAllProviders(env, store, { daily: false, now });
+    return true;
+}
+
+/**
+ * Synchronous cached catalogue read for request handlers. It never awaits a
+ * provider probe or persistence read. A cold cache returns static fallback
+ * models with status 'unchecked' until the background refresh completes.
+ */
+export function getProviderCatalogSnapshot(
+    provider: string,
+    env: Record<string, any> = {},
+    options: { now?: number } = {}
+): ProviderCatalogSnapshot {
+    const prov = String(provider || '').toLowerCase();
+    const now = options.now ?? Date.now();
+    const apiKey = keyFor(prov, env);
+    const cacheKey = `${prov}:${apiKey ? apiKey.slice(-6) : 'unkeyed'}`;
+    const cached = catalogCache.get(cacheKey);
+    const stored = catalogState.providers[prov];
+    const probedAt = cached?.probedAt ?? (stored ? catalogState.lastProbeAt : undefined);
+    const hasProbe = typeof probedAt === 'number';
+    const status: CatalogProbeStatus = !hasProbe
+        ? 'unchecked'
+        : (now - probedAt < CATALOG_CACHE_TTL_MS ? 'fresh' : 'stale');
+    const models = cached?.models ?? (catalogStateLoaded ? catalogWithFallback(prov) : fallbackCatalog(prov));
+    return {
+        provider: prov,
+        models,
+        status,
+        ttlMs: CATALOG_CACHE_TTL_MS,
+        refreshing: Boolean(probeAllPromise),
+        ...(hasProbe ? { lastProbeAt: probedAt } : {}),
+        ...(catalogLastError ? { error: catalogLastError } : {})
+    };
 }
 
 export function ensureCatalogProbeFresh(
@@ -322,7 +445,11 @@ export function ensureCatalogProbeFresh(
         await loadCatalogState(store);
         const lastProbeAt = catalogState.lastProbeAt;
         if (typeof lastProbeAt === 'number' && now - lastProbeAt <= 24 * 60 * 60 * 1000) return;
-        await probeAllProviders(env, store);
+        try {
+            await probeAllProviders(env, store);
+        } catch (err: any) {
+            console.warn('[catalog] catch-up failed:', err?.message || err);
+        }
     })().finally(() => {
         catchUpPromise = null;
     });
