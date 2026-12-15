@@ -105,6 +105,8 @@ export interface MorningSlateOptions {
   claims?: MorningClaimStore;
   /** Clock for claims (tests). */
   now?: () => number;
+  /** Override the run-level deadline (tests); defaults to the morning run budget. */
+  runDeadlineMs?: number;
 }
 
 /** Per-run guard for Render Free: a hard game cap and a wall-clock budget, both overridable from env. */
@@ -139,6 +141,60 @@ export const MORNING_ACCOUNTED_SKIP_REASONS: ReadonlySet<string> = new Set([
   'validation_failed',
   'no_price'
 ]);
+
+class MorningRunTimeoutError extends Error {
+  readonly step: string;
+  readonly timeoutMs: number;
+  constructor(step: string, timeoutMs: number) {
+    super(`Morning run timed out after ${timeoutMs}ms during ${step}`);
+    this.name = 'MorningRunTimeoutError';
+    this.step = step;
+    this.timeoutMs = timeoutMs;
+  }
+}
+
+function isMorningRunTimeoutError(err: unknown): err is MorningRunTimeoutError {
+  return Boolean(err && typeof err === 'object' && (err as Error).name === 'MorningRunTimeoutError');
+}
+
+function buildTimedOutMorningResult(args: {
+  gameDate: string;
+  step: string;
+  timeoutMs: number;
+  errors: Array<{ eventId: string; error: string }>;
+  slateGames?: number;
+  pricedGames?: number;
+  judged?: number;
+  replaced?: number;
+  skipped?: number;
+  skippedClaimed?: number;
+  skippedGames?: MorningSkippedGame[];
+  snapshots?: number;
+  settled?: number;
+}): MorningBatchResult {
+  return {
+    ok: false,
+    complete: false,
+    status: 'timed_out',
+    timedOut: true,
+    timedOutStep: args.step,
+    gameDate: args.gameDate,
+    ...(args.slateGames !== undefined ? { slateGames: args.slateGames } : {}),
+    ...(args.pricedGames !== undefined ? { pricedGames: args.pricedGames } : {}),
+    judged: args.judged ?? 0,
+    replaced: args.replaced ?? 0,
+    skipped: args.skipped ?? 0,
+    ...(args.skippedClaimed !== undefined ? { skippedClaimed: args.skippedClaimed } : {}),
+    skippedGames: args.skippedGames ?? [],
+    capped: false,
+    snapshots: args.snapshots ?? 0,
+    errors: [
+      ...args.errors,
+      { eventId: 'run', error: `Morning run timed out after ${args.timeoutMs}ms during ${args.step}` }
+    ],
+    settled: args.settled ?? 0
+  };
+}
 
 /**
  * Executes the complete morning slate pipeline:
@@ -181,12 +237,71 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     };
   }
 
+  const { maxGames, budgetMs } = readMorningRunLimits(env);
+  const configuredDeadlineMs = Number(options.runDeadlineMs);
+  const runDeadlineMs = Number.isFinite(configuredDeadlineMs) && configuredDeadlineMs > 0
+    ? Math.floor(configuredDeadlineMs)
+    : budgetMs;
   const errors: Array<{ eventId: string; error: string }> = [];
 
+  // One controller and deadline timer for the whole morning run. The timer aborts
+  // in-flight fetches/agent calls and rejects the active step even if a caller ignores the signal.
+  const runAbort = new AbortController();
+  let activeStep = 'initializing';
+  let deadlineTimedOut = false;
+  let deadlineStep = '';
+  let rejectDeadline: ((err: MorningRunTimeoutError) => void) | undefined;
+  const deadlinePromise = new Promise<never>((_, reject) => {
+    rejectDeadline = reject;
+  });
+  deadlinePromise.catch(() => {});
+  const deadlineTimer = setTimeout(() => {
+    deadlineTimedOut = true;
+    deadlineStep = activeStep;
+    runAbort.abort('run_deadline_exceeded');
+    console.error(`[Morning Slate] Run deadline exceeded after ${runDeadlineMs}ms while running ${deadlineStep}; aborting in-flight calls`);
+    rejectDeadline?.(new MorningRunTimeoutError(deadlineStep, runDeadlineMs));
+  }, runDeadlineMs);
+  if (typeof (deadlineTimer as any).unref === 'function') (deadlineTimer as any).unref();
+  const clearRunDeadline = () => clearTimeout(deadlineTimer);
+
+  const awaitRunStep = async <T>(step: string, work: () => Promise<T>): Promise<T> => {
+    activeStep = step;
+    if (deadlineTimedOut || runAbort.signal.aborted) {
+      throw new MorningRunTimeoutError(deadlineStep || step, runDeadlineMs);
+    }
+    try {
+      const value = await Promise.race([work(), deadlinePromise]);
+      if (deadlineTimedOut || runAbort.signal.aborted) {
+        throw new MorningRunTimeoutError(deadlineStep || step, runDeadlineMs);
+      }
+      return value;
+    } catch (err) {
+      if (deadlineTimedOut) throw new MorningRunTimeoutError(deadlineStep || step, runDeadlineMs);
+      throw err;
+    }
+  };
+
   // 1. Fetch ESPN slate
-  const slate = await fetchDaySlate(dateInput, fetchFn);
+  let slate: Awaited<ReturnType<typeof fetchDaySlate>>;
+  try {
+    slate = await awaitRunStep('fetch_slate', () => fetchDaySlate(dateInput, fetchFn, { signal: runAbort.signal }));
+  } catch (err: any) {
+    if (deadlineTimedOut || isMorningRunTimeoutError(err)) {
+      clearRunDeadline();
+      return buildTimedOutMorningResult({
+        gameDate,
+        step: deadlineStep || err?.step || 'fetch_slate',
+        timeoutMs: runDeadlineMs,
+        errors
+      });
+    }
+    clearRunDeadline();
+    throw err;
+  }
 
   if (!slate.games || slate.games.length === 0) {
+    clearRunDeadline();
     return {
       ok: true,
       gameDate,
@@ -205,15 +320,44 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   const v2 = isJudgmentSchemaV2(env);
   // JUDGMENT_FACTORS (default off): only with v2. Off = the v2 prompt and parse exactly as before.
   const factors = v2 && isJudgmentFactors(env);
-  if (cfg) {
-    await hydrateCalibrationFromSupabase(cfg, fetchFn, v2).catch(() => 0);
+  let partitionResult: Awaited<ReturnType<typeof partitionSlateGames>> = {
+    gamesToJudge: [],
+    gamesToReplace: [],
+    skippedCount: 0,
+    existingJudgments: new Map()
+  };
+  try {
+    if (cfg) {
+      try {
+        await awaitRunStep('hydrate_calibration', () => hydrateCalibrationFromSupabase(cfg, fetchFn, v2, runAbort.signal));
+      } catch (err) {
+        if (deadlineTimedOut || isMorningRunTimeoutError(err)) throw err;
+      }
+    }
+    partitionResult = await awaitRunStep('partition_slate', () =>
+      partitionSlateGames(cfg, slate.games, gameDate, fetchFn, v2, runAbort.signal)
+    );
+  } catch (err: any) {
+    if (deadlineTimedOut || isMorningRunTimeoutError(err)) {
+      clearRunDeadline();
+      return buildTimedOutMorningResult({
+        gameDate,
+        step: deadlineStep || err?.step || 'partition_slate',
+        timeoutMs: runDeadlineMs,
+        errors,
+        slateGames: slate.games.length,
+        pricedGames: 0
+      });
+    }
+    clearRunDeadline();
+    throw err;
   }
   const {
     gamesToJudge,
     gamesToReplace,
     skippedCount,
     existingJudgments
-  } = await partitionSlateGames(cfg, slate.games, gameDate, fetchFn, v2);
+  } = partitionResult;
 
   const gamesToProcess: Array<{ game: SlateGame; isReplace: boolean }> = [
     ...gamesToReplace.map((g) => ({ game: g, isReplace: true })),
@@ -239,7 +383,14 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     if (!hasPostedPrice(game)) noteSkip(game, 'no_price');
   }
 
-  const { maxGames, budgetMs } = readMorningRunLimits(env);
+  const markDeadlineSkips = (fromIndex: number) => {
+    for (const { game: restGame } of pricedGames.slice(fromIndex)) {
+      if (!skippedGames.some((s) => s.eventId === restGame.eventId)) {
+        noteSkip(restGame, 'run_deadline_exceeded');
+      }
+    }
+  };
+
   const runStartedAt = now();
   let skippedClaimed = 0;
   let judgedCount = 0;
@@ -260,6 +411,12 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   const participatingSeatRoles = singleGroqSeatAgents.map(a => a.role);
 
   for (let index = 0; index < pricedGames.length; index++) {
+    if (deadlineTimedOut || runAbort.signal.aborted) {
+      deadlineTimedOut = true;
+      markDeadlineSkips(index);
+      break;
+    }
+
     // Cap and budget are checked before each game: the run stops cleanly and the rest is reported as skipped,
     // never counted as judged. Those games stay unclaimed, so the next run judges them.
     const limitReached =
@@ -295,9 +452,16 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     globalProviderLimiter.clearTokenLogs();
     try {
       // Fetch live line-movement steam delta and team-specific calibration history from Supabase when configured
-      const pregameContext: PregameLearningContext = cfg
-        ? await fetchPregameLearningContext(cfg, game, fetchFn, v2).catch((): PregameLearningContext => ({ lineMovement: null, teamHistory: null, formattedBlock: '' }))
-        : { lineMovement: null, teamHistory: null, formattedBlock: '' };
+      let pregameContext: PregameLearningContext = { lineMovement: null, teamHistory: null, formattedBlock: '' };
+      if (cfg) {
+        try {
+          pregameContext = await awaitRunStep(`pregame_context:${game.eventId}`, () =>
+            fetchPregameLearningContext(cfg, game, fetchFn, v2, runAbort.signal)
+          );
+        } catch (ctxErr) {
+          if (deadlineTimedOut || isMorningRunTimeoutError(ctxErr)) throw ctxErr;
+        }
+      }
 
       // Proposers receive lean board, baseline, and live Supabase steam/calibration context; manager receives JSON contract via JUDGE_MANAGER_INSTRUCTION
       const baseTask = v2 ? buildProposerPromptV2(game) : buildProposerPrompt(game);
@@ -308,13 +472,15 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       const baseData = formatGameToColumnar(game);
       const data = pregameContext.formattedBlock ? `${baseData}\n\n${pregameContext.formattedBlock}` : baseData;
 
-      const workflowResult: any = await executeWorkflowFn({
+      const workflowResult: any = await awaitRunStep(`judge_workflow:${game.eventId}`, () =>
+        executeWorkflowFn({
         task,
         data,
         originApp: 'duelodds',
         callerAppId: 'duelodds',
         // Every game is judged fresh: no semantic/payload cache hit can copy another game's verdict.
         bypassCache: true,
+        signal: runAbort.signal,
         // Morning already injects steam/calibration via fetchPregameLearningContext. Cortex retrieve
         // has been observed to hang on the 2nd+ game in a slate when Qdrant is unreachable (CI).
         disableMemoryRetrieval: true,
@@ -338,7 +504,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           qdrantUrl: env.QDRANT_URL,
           qdrantApiKey: env.QDRANT_API_KEY
         }
-      });
+      }));
 
       if (v2) {
         const rawFa = workflowResult?.finalAnalysis ?? workflowResult;
@@ -355,7 +521,11 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           // No in-run retry and no extra call. Failure 1: rejudge_count 1, re-judged next run.
           // Failure 2: stored as 'pass' with validation_flag 'validation_failed' and never re-judged.
           const prior = Number(existingJudgments?.get(game.eventId)?.rejudge_count ?? 0);
-          const count = cfg ? await recordRejectedJudgmentV2(cfg, game, prior, fetchFn) : prior + 1;
+          const count = cfg
+            ? await awaitRunStep(`record_rejected:${game.eventId}`, () =>
+                recordRejectedJudgmentV2(cfg, game, prior, fetchFn, runAbort.signal)
+              )
+            : prior + 1;
           const f = v2Result as { reason: string };
           errors.push({
             eventId: game.eventId,
@@ -366,7 +536,18 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         }
         const j = (v2Result as { judgment: any }).judgment;
         if (cfg) {
-          await upsertGameJudgmentV2(cfg, game, j, computeModelSnapshotV2(j, participatingSeatRoles), workflowResult?.workflowId, fetchFn, toolsCalled);
+          await awaitRunStep(`upsert_judgment:${game.eventId}`, () =>
+            upsertGameJudgmentV2(
+              cfg,
+              game,
+              j,
+              computeModelSnapshotV2(j, participatingSeatRoles),
+              workflowResult?.workflowId,
+              fetchFn,
+              toolsCalled,
+              runAbort.signal
+            )
+          );
         }
         if (isReplace) {
           replacedCount++;
@@ -401,7 +582,9 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
 
       // 4. Upsert game_judgment row
       if (cfg) {
-        await upsertGameJudgment(cfg, game, parsed, modelSnapshot, fetchFn);
+        await awaitRunStep(`upsert_judgment:${game.eventId}`, () =>
+          upsertGameJudgment(cfg, game, parsed, modelSnapshot, fetchFn, runAbort.signal)
+        );
       }
 
       if (isReplace) {
@@ -410,6 +593,12 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         judgedCount++;
       }
     } catch (err: any) {
+      if (deadlineTimedOut || isMorningRunTimeoutError(err) || (err?.name === 'AbortError' && runAbort.signal.aborted)) {
+        deadlineTimedOut = true;
+        if (!deadlineStep) deadlineStep = err?.step || activeStep;
+        markDeadlineSkips(index);
+        break;
+      }
       // Rule: Do not add a direct-judge fallback. If a game fails, leave it and retry it on the next run.
       console.error(`[Morning Swarm] Error judging ${game.eventId}:`, err?.message || err);
       errors.push({
@@ -420,23 +609,79 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     }
   }
 
+  if (deadlineTimedOut || runAbort.signal.aborted) {
+    clearRunDeadline();
+    return buildTimedOutMorningResult({
+      gameDate,
+      step: deadlineStep || activeStep || 'judge_workflow',
+      timeoutMs: runDeadlineMs,
+      errors,
+      slateGames: slate.games.length,
+      pricedGames: pricedGames.length,
+      judged: judgedCount,
+      replaced: replacedCount,
+      skipped: skippedCount,
+      skippedClaimed,
+      skippedGames,
+      snapshots: 0,
+      settled: 0
+    });
+  }
+
   // 5. Write line_snapshots (first seen lines)
   let snapshotsCount = 0;
+  let timedOutAfterLoop = false;
   if (cfg) {
     try {
-      snapshotsCount = await insertBaselineLineSnapshots(cfg, slate.games, fetchFn);
+      snapshotsCount = await awaitRunStep('insert_line_snapshots', () =>
+        insertBaselineLineSnapshots(cfg, slate.games, fetchFn, runAbort.signal)
+      );
     } catch (snapshotErr: any) {
-      console.warn('[Morning Swarm] Line snapshots insertion failed:', snapshotErr);
+      if (deadlineTimedOut || isMorningRunTimeoutError(snapshotErr)) {
+        timedOutAfterLoop = true;
+      } else {
+        console.warn('[Morning Swarm] Line snapshots insertion failed:', snapshotErr);
+      }
     }
   }
 
   // 6. Learn from finished games
   let settledCount = 0;
-  try {
-    const settled = await gradeAndRecordFinalGames(cfg, slate.games, gameDate, fetchFn, v2 ? { v2 } : undefined);
-    settledCount = settled.length;
-  } catch (feedbackErr: any) {
-    console.warn('[Morning Swarm] Final game grading feedback failed:', feedbackErr);
+  if (!timedOutAfterLoop) {
+    try {
+      const settled = await awaitRunStep('grade_final_games', () =>
+        gradeAndRecordFinalGames(cfg, slate.games, gameDate, fetchFn, {
+          ...(v2 ? { v2 } : {}),
+          signal: runAbort.signal
+        })
+      );
+      settledCount = settled.length;
+    } catch (feedbackErr: any) {
+      if (deadlineTimedOut || isMorningRunTimeoutError(feedbackErr)) {
+        timedOutAfterLoop = true;
+      } else {
+        console.warn('[Morning Swarm] Final game grading feedback failed:', feedbackErr);
+      }
+    }
+  }
+
+  if (timedOutAfterLoop || deadlineTimedOut || runAbort.signal.aborted) {
+    clearRunDeadline();
+    return buildTimedOutMorningResult({
+      gameDate,
+      step: deadlineStep || activeStep || 'post_game',
+      timeoutMs: runDeadlineMs,
+      errors,
+      slateGames: slate.games.length,
+      pricedGames: pricedGames.length,
+      judged: judgedCount,
+      replaced: replacedCount,
+      skipped: skippedCount,
+      skippedClaimed,
+      skippedGames,
+      snapshots: snapshotsCount,
+      settled: settledCount
+    });
   }
 
   // The shortfall must be explainable: every priced game is either judged, already judged, or reported with a reason.
@@ -448,6 +693,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     console.log(`[Morning Slate] skipped event=${skip.eventId} reason=${skip.reason}`);
   }
 
+  clearRunDeadline();
   return {
     ok: errors.length === 0 && complete,
     complete,

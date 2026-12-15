@@ -84,6 +84,34 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     }
   });
 
+  it('threads the parent run AbortSignal into the seat agent call', async () => {
+    const runController = new AbortController();
+    let seenSignal: AbortSignal | undefined;
+    const mockAgent: any = {
+      provider: 'groq',
+      role: 'Quant Proposer',
+      run: vi.fn(async (_p: string, _ctx: any, cfg: any) => {
+        seenSignal = cfg?.signal;
+        return 'Final report.';
+      })
+    };
+    const context: any = { abortSignal: runController.signal, addEvent: vi.fn(), events: [] };
+
+    await runSeatWithTools({
+      agent: mockAgent,
+      seat: 'a1',
+      prompt: 'Analyze',
+      registry: new ToolRegistry([createMockTool('get_market_movement')]),
+      context,
+      runConfig: {}
+    });
+
+    expect(seenSignal).toBeInstanceOf(AbortSignal);
+    expect(seenSignal?.aborted).toBe(false);
+    runController.abort('run_deadline_exceeded');
+    expect(seenSignal?.aborted).toBe(true);
+  });
+
   it('correctly maps seat roles to tools', () => {
     // P7: outdoor physics reaches the general proposer; the market seat keeps its tight budget.
     expect(getRoleToolNames('a1')).toEqual(['get_matchup_fundamentals', 'get_player_prop_splits']);

@@ -73,6 +73,7 @@ export interface MorningSkippedGame {
     | 'claimed_by_another_run'
     | 'run_cap_reached'
     | 'run_budget_exceeded'
+    | 'run_deadline_exceeded'
     | 'judge_output_rejected'
     | 'judge_output_invalid'
     | 'judge_error';
@@ -97,6 +98,12 @@ export interface MorningBatchResult {
   skippedGames?: MorningSkippedGame[];
   /** True when a run cap or the run budget stopped the slate early. */
   capped?: boolean;
+  /** Set only when the run-level deadline stopped the run. */
+  status?: 'timed_out';
+  /** True when the run-level deadline stopped the run. */
+  timedOut?: boolean;
+  /** Step that was running when the deadline fired. */
+  timedOutStep?: string;
   snapshots: number;
   errors: Array<{ eventId: string; error: string }>;
   settled?: number;

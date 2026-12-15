@@ -185,6 +185,106 @@ describe('morning slate coverage and skip reasons', () => {
     expect(result.ok).toBe(false);
   });
 
+  it('aborts in-flight calls at the run deadline and returns timed_out status', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const events = [espnEvent('g1'), espnEvent('g2')];
+      const fetchSignals: Array<AbortSignal | undefined> = [];
+      const baseFetch = slateFetch(events) as any;
+      const fetchFn = vi.fn((url: any, init?: RequestInit) => {
+        fetchSignals.push(init?.signal ?? undefined);
+        return baseFetch(url);
+      }) as unknown as typeof fetch;
+      let workflowSignal: AbortSignal | undefined;
+      let workflowAborted = false;
+      let workflowStarted = false;
+      const executeWorkflowFn: any = vi.fn((params: any) => {
+        workflowSignal = params.signal;
+        workflowStarted = true;
+        params.signal.addEventListener('abort', () => {
+          workflowAborted = true;
+        }, { once: true });
+        return new Promise(() => {});
+      });
+
+      const runPromise = runMorningSlate({
+        dateInput: '2026-10-15',
+        env: ENV,
+        fetchFn,
+        executeWorkflowFn,
+        runDeadlineMs: 5000
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      for (let i = 0; i < 20 && !workflowStarted; i++) await Promise.resolve();
+      expect(workflowStarted).toBe(true);
+      expect(workflowSignal).toBeInstanceOf(AbortSignal);
+      expect(workflowSignal?.aborted).toBe(false);
+      expect(fetchSignals.length).toBeGreaterThan(0);
+      expect(fetchSignals.every((sig) => sig === workflowSignal)).toBe(true);
+
+      vi.advanceTimersByTime(5000);
+      const result = await runPromise;
+
+      expect(workflowAborted).toBe(true);
+      expect(workflowSignal?.aborted).toBe(true);
+      expect(result.ok).toBe(false);
+      expect(result.complete).toBe(false);
+      expect(result.status).toBe('timed_out');
+      expect(result.timedOut).toBe(true);
+      expect(result.timedOutStep).toBe('judge_workflow:nfl-g1');
+      expect(result.judged).toBe(0);
+      expect(result.skippedGames).toEqual([
+        { eventId: 'nfl-g1', reason: 'run_deadline_exceeded' },
+        { eventId: 'nfl-g2', reason: 'run_deadline_exceeded' }
+      ]);
+      expect(errorSpy.mock.calls.flat().join(' ')).toContain('judge_workflow:nfl-g1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('normal morning run completes, passes the signal, and clears the deadline timer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const events = [espnEvent('g1')];
+      const fetchSignals: Array<AbortSignal | undefined> = [];
+      const baseFetch = slateFetch(events) as any;
+      const fetchFn = vi.fn((url: any, init?: RequestInit) => {
+        fetchSignals.push(init?.signal ?? undefined);
+        return baseFetch(url);
+      }) as unknown as typeof fetch;
+      let workflowSignal: AbortSignal | undefined;
+      const executeWorkflowFn: any = vi.fn(async (params: any) => {
+        workflowSignal = params.signal;
+        return JUDGE_REPLY('Home g1');
+      });
+
+      const runPromise = runMorningSlate({
+        dateInput: '2026-10-15',
+        env: ENV,
+        fetchFn,
+        executeWorkflowFn,
+        runDeadlineMs: 5000
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const result = await runPromise;
+
+      expect(result.ok).toBe(true);
+      expect(result.judged).toBe(1);
+      expect(result.status).toBeUndefined();
+      expect(result.timedOut).toBeUndefined();
+      expect(workflowSignal).toBeInstanceOf(AbortSignal);
+      expect(workflowSignal?.aborted).toBe(false);
+      expect(fetchSignals.every((sig) => sig === workflowSignal)).toBe(true);
+
+      vi.advanceTimersByTime(10000);
+      expect(workflowSignal?.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reads the run limits from env and falls back to the defaults', () => {
     expect(readMorningRunLimits({})).toEqual({ maxGames: 40, budgetMs: 25 * 60 * 1000 });
     expect(readMorningRunLimits({ MORNING_RUN_MAX_GAMES: '7', MORNING_RUN_BUDGET_MS: '90000' })).toEqual({
