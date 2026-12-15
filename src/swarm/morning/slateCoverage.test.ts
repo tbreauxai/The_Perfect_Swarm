@@ -285,6 +285,32 @@ describe('morning slate coverage and skip reasons', () => {
     }
   });
 
+  it('forces enableDeepAnalysis false on every morning game and logs an incoming true override once', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const events = [espnEvent('g1'), espnEvent('g2')];
+    const executeWorkflowFn = enginesFor(events);
+
+    const result = await runMorningSlate({
+      dateInput: '2026-10-15',
+      env: ENV,
+      fetchFn: slateFetch(events),
+      executeWorkflowFn,
+      enableDeepAnalysis: true,
+      settings: { enableDeepAnalysis: true },
+      context: { enableDeepAnalysis: true, settings: { enableDeepAnalysis: true } }
+    });
+
+    expect(result.ok).toBe(true);
+    expect(result.judged).toBe(2);
+    expect(executeWorkflowFn).toHaveBeenCalledTimes(2);
+    for (const call of executeWorkflowFn.mock.calls) {
+      expect(call[0].enableDeepAnalysis).toBe(false);
+      expect(call[0].settings.enableDeepAnalysis).toBe(false);
+    }
+    const overrideLogs = warn.mock.calls.filter((c) => String(c[0]).includes('enableDeepAnalysis=true'));
+    expect(overrideLogs).toHaveLength(1);
+  });
+
   it('reads the run limits from env and falls back to the defaults', () => {
     expect(readMorningRunLimits({})).toEqual({ maxGames: 40, budgetMs: 25 * 60 * 1000 });
     expect(readMorningRunLimits({ MORNING_RUN_MAX_GAMES: '7', MORNING_RUN_BUDGET_MS: '90000' })).toEqual({

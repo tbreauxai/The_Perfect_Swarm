@@ -896,6 +896,13 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             hydrateAppOutcomes(originApp);
 
             const isMorningJudge = (sanitizedSettings as any).responseSchema === 'morning_judge';
+            const incomingEnableDeepAnalysis = body.enableDeepAnalysis === true || sanitizedSettings.enableDeepAnalysis === true;
+            if (isMorningJudge) {
+                if (incomingEnableDeepAnalysis) {
+                    console.warn('[SwarmServer Analyze] enableDeepAnalysis=true was requested; forcing enableDeepAnalysis=false for morning_judge run');
+                }
+                sanitizedSettings.enableDeepAnalysis = false;
+            }
             const asyncMode = wantsAsync(c);
             const context = new SwarmContext();
             if (asyncMode) {
@@ -918,7 +925,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 tools: isSeedManifest
                     ? createToolRegistryForApp(profile, body.available_tools)
                     : createToolRegistryForApp(profile, body.tools),
-                enableDeepAnalysis: body.enableDeepAnalysis,
+                enableDeepAnalysis: isMorningJudge ? false : body.enableDeepAnalysis,
                 forceFullSwarm: body.forceFullSwarm,
                 speculativeParallel: body.speculativeParallel,
                 maxSpeculativeConcurrency: body.maxSpeculativeConcurrency,
