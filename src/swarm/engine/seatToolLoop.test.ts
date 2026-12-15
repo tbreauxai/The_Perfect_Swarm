@@ -172,6 +172,33 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     expect(fallbackPrompt).toContain('Prefetched movement: -2.5');
   });
 
+  it('reuses a Risk Critic Round 1 verdict after prefetching role evidence with one LLM call', async () => {
+    const injury = createMockTool('get_injury_and_roster_delta', 'Injury report');
+    const registry = new ToolRegistry([injury]);
+    const verdict = JSON.stringify({ pass: true, criticApproved: true, verdict: 'All legs verified', flags: [] });
+    const mockAgent: any = {
+      id: 'critic',
+      role: 'Risk Critic',
+      provider: 'groq',
+      run: vi.fn(async () => verdict)
+    };
+
+    const res = await runSeatWithTools({
+      agent: mockAgent,
+      seat: 'critic',
+      prompt: 'Audit R1',
+      gameIds: ['nfl-401'],
+      registry
+    });
+
+    expect(mockAgent.run).toHaveBeenCalledTimes(1);
+    expect(res.rounds).toBe(1);
+    expect(res.report).toBe(verdict);
+    expect(res.toolCallsExecuted).toEqual(['get_injury_and_roster_delta']);
+    expect(res.toolEvidence).toContain('Injury report');
+    expect(mockAgent.run.mock.calls[0][0]).toContain('Injury report');
+  });
+
   it('returns toolEvidenceItems for successful calls only and omits errors', async () => {
     const registry = new ToolRegistry([
       {
