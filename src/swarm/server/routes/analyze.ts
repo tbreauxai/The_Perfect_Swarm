@@ -83,6 +83,13 @@ type FinalizedAnalyzeResult =
     | { ok: true; result: any }
     | { ok: false; reason: string; message: string };
 
+/** Explicit predicate keeps narrowing in the d.ts build where strictNullChecks is off. */
+function isFinalizedAnalyzeFailure(
+    finalized: FinalizedAnalyzeResult
+): finalized is { ok: false; reason: string; message: string } {
+    return finalized.ok === false;
+}
+
 /**
  * Same result post-processing for synchronous and async analyze runs:
  * attach/verify single-event context provenance, then stamp SeedManifest fields.
@@ -973,7 +980,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                             isSeedManifest,
                             candidateId: body.candidate_id
                         });
-                        if (!finalized.ok) {
+                        if (isFinalizedAnalyzeFailure(finalized)) {
                             throw new Error(
                                 finalized.message
                                     ? `${finalized.reason}: ${finalized.message}`
@@ -1037,7 +1044,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 isSeedManifest,
                 candidateId: body.candidate_id
             });
-            if (!finalized.ok) {
+            if (isFinalizedAnalyzeFailure(finalized)) {
                 return c.json({ error: finalized.reason, detail: finalized.message }, 422);
             }
             return serializeSwarmResult(c, finalized.result);
