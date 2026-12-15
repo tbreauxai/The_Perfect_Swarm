@@ -54,7 +54,7 @@ export class AnalystLedger {
 
   /**
    * Restore ledger entries from durable storage. Merges with any in-memory
-   * entries by taking the max of each counter (safe against double-restore).
+   * entries by newest lastUpdated (equal timestamps keep the max counters).
    * Returns the number of keys restored.
    */
   public async restoreFromLearningStore(): Promise<number> {
@@ -225,15 +225,52 @@ export class AnalystLedger {
       parsed = data;
     }
 
+    const numeric = (value: unknown): number => {
+      const n = Number(value ?? 0);
+      return Number.isFinite(n) ? n : 0;
+    };
     let count = 0;
     for (const [key, val] of Object.entries(parsed)) {
       if (!val || typeof val !== 'object') continue;
       if (isPipelineAccuracyRole(key)) continue;
-      const existing = this.records.get(key) || { wins: 0, losses: 0, pushes: 0, lastUpdated: 0 };
-      existing.wins = Math.max(existing.wins, Number(val.wins || 0));
-      existing.losses = Math.max(existing.losses, Number(val.losses || 0));
-      existing.pushes = Math.max(existing.pushes, Number(val.pushes || 0));
-      existing.lastUpdated = Math.max(existing.lastUpdated, Number(val.lastUpdated || Date.now()));
+
+      const incomingWins = numeric(val.wins);
+      const incomingLosses = numeric(val.losses);
+      const incomingPushes = numeric(val.pushes);
+      const rawUpdated = Number(val.lastUpdated);
+      const hasTimestamp = Number.isFinite(rawUpdated) && rawUpdated > 0;
+      const rawDecayDays = Number(val.decayDays);
+      const hasDecayDays = Number.isFinite(rawDecayDays) && rawDecayDays > 0;
+
+      const existing = this.records.get(key);
+      if (!existing) {
+        this.records.set(key, {
+          wins: incomingWins,
+          losses: incomingLosses,
+          pushes: incomingPushes,
+          lastUpdated: hasTimestamp ? rawUpdated : Date.now(),
+          ...(hasDecayDays ? { decayDays: rawDecayDays } : {}),
+        });
+        count++;
+        continue;
+      }
+
+      // A newer row wins outright; never let an older pre-decay snapshot raise a decayed counter.
+      if (hasTimestamp && rawUpdated > existing.lastUpdated) {
+        existing.wins = incomingWins;
+        existing.losses = incomingLosses;
+        existing.pushes = incomingPushes;
+        existing.lastUpdated = rawUpdated;
+        if (hasDecayDays) existing.decayDays = rawDecayDays;
+      } else if (hasTimestamp && rawUpdated === existing.lastUpdated) {
+        existing.wins = Math.max(existing.wins, incomingWins);
+        existing.losses = Math.max(existing.losses, incomingLosses);
+        existing.pushes = Math.max(existing.pushes, incomingPushes);
+        if (hasDecayDays) existing.decayDays = rawDecayDays;
+      } else if (hasDecayDays && existing.decayDays === undefined) {
+        existing.decayDays = rawDecayDays;
+      }
+
       this.records.set(key, existing);
       count++;
     }
