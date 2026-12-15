@@ -8,7 +8,7 @@ import { callSupabaseRpc } from './rpcClient.ts';
 
 /**
  * Tool 3: get_player_prop_splits
- * Parameters: player_id: string, stat_category: string, last_n?: number, line?: number
+ * Parameters: player_id: string, stat_category: string, last_n?: number, line?: number, opponent_abbr?: string
  */
 export const getPlayerPropSplitsTool: SwarmTool = {
   name: 'get_player_prop_splits',
@@ -79,13 +79,13 @@ export const getPlayerPropSplitsTool: SwarmTool = {
         ? args.opponent_abbr.trim().toUpperCase()
         : null;
     const rpcRes = await callSupabaseRpc(
-      opponentAbbr ? 'get_player_prop_splits_v2' : 'get_player_prop_splits_v1',
+      'get_player_prop_splits_v2',
       {
         p_player_id: playerId,
         p_stat_category: statCategory,
         ...(args.last_n !== undefined ? { p_last_n: Math.trunc(args.last_n) } : {}),
         ...(args.line !== undefined ? { p_line: args.line } : {}),
-        ...(opponentAbbr ? { p_opponent_abbr: opponentAbbr } : {})
+        p_opponent_abbr: opponentAbbr
       },
       { fetchFn: context?.fetchFn, env: context?.env }
     );

@@ -23,6 +23,15 @@
         { "name": "p_line", "type": "NUMERIC", "required": false }
       ]
     },
+    "get_player_prop_splits_v2": {
+      "args": [
+        { "name": "p_player_id", "type": "TEXT", "required": true },
+        { "name": "p_stat_category", "type": "TEXT", "required": true },
+        { "name": "p_last_n", "type": "INT", "required": false },
+        { "name": "p_line", "type": "NUMERIC", "required": false },
+        { "name": "p_opponent_abbr", "type": "TEXT", "required": false }
+      ]
+    },
     "get_environment_and_weather_v1": {
       "args": [
         { "name": "p_game_id", "type": "TEXT", "required": true }

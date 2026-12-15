@@ -44,6 +44,83 @@ export interface TriagePlannerOptions {
 
 const MAX_TOOL_BUDGET = 3;
 
+const SELECTION_STAT_CATEGORY_PATTERNS: Array<[RegExp, string]> = [
+  [/\b(?:pass(?:ing)?\s*(?:yds?|yards?))\b/i, 'pass_yds'],
+  [/\b(?:pass(?:ing)?\s*(?:tds?|touchdowns?))\b/i, 'pass_td'],
+  [/\b(?:rush(?:ing)?\s*(?:yds?|yards?))\b/i, 'rush_yds'],
+  [/\b(?:rush(?:ing)?\s*(?:tds?|touchdowns?))\b/i, 'rush_td'],
+  [/\b(?:rec(?:eiving)?\s*(?:yds?|yards?))\b/i, 'rec_yds'],
+  [/\b(?:rec(?:eiving)?\s*(?:tds?|touchdowns?))\b/i, 'rec_td'],
+  [/\b(?:receptions?|recs?)\b/i, 'receptions'],
+  [/\b(?:points?|pts?)\b/i, 'points'],
+  [/\b(?:rebounds?|rebs?)\b/i, 'rebounds'],
+  [/\b(?:assists?|asts?)\b/i, 'assists'],
+  [/\b(?:3[- ]?pointers?|threes?|3pm)\b/i, 'threes'],
+  [/\b(?:strikeouts?|ks?)\b/i, 'strikeouts'],
+  [/\b(?:shots? on goal|sog)\b/i, 'shots_on_goal'],
+  [/\b(?:saves?)\b/i, 'saves'],
+  [/\b(?:hits?)\b/i, 'hits'],
+  [/\b(?:goals?)\b/i, 'goals']
+];
+
+function manifestPropContainers(manifest: SeedManifest): Array<Record<string, any>> {
+  const containers: Array<Record<string, any>> = [manifest as Record<string, any>];
+  for (const key of ['pricing', 'prop', 'player_prop', 'playerProp', 'prop_context', 'propContext']) {
+    const value = (manifest as any)[key];
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      containers.push(value as Record<string, any>);
+    }
+  }
+  return containers;
+}
+
+function readManifestPropString(manifest: SeedManifest, keys: string[]): string | null {
+  for (const container of manifestPropContainers(manifest)) {
+    for (const key of keys) {
+      const value = container[key];
+      if (typeof value !== 'string') continue;
+      const trimmed = value.trim();
+      if (!trimmed || trimmed.toLowerCase() === 'default') continue;
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+function resolvePropStatCategory(manifest: SeedManifest): string {
+  const explicit = readManifestPropString(manifest, ['stat_category', 'statCategory', 'prop_type', 'propType']);
+  if (explicit) return explicit;
+
+  const selection = typeof manifest.pricing?.selection === 'string' ? manifest.pricing.selection : '';
+  for (const [pattern, category] of SELECTION_STAT_CATEGORY_PATTERNS) {
+    if (pattern.test(selection)) return category;
+  }
+
+  const sport = String(manifest.sport || '').toLowerCase();
+  if (sport.includes('basketball')) return 'points';
+  if (sport.includes('baseball')) return 'hits';
+  if (sport.includes('hockey')) return 'points';
+  if (sport.includes('soccer')) return 'goals';
+  if (sport.includes('football')) return 'pass_yds';
+  return 'points';
+}
+
+function resolvePropOpponentAbbr(manifest: SeedManifest): string | null {
+  const raw = readManifestPropString(manifest, ['opponent_abbr', 'opponentAbbr', 'opponent', 'opp']);
+  return raw ? raw.toUpperCase() : null;
+}
+
+function buildPropSplitParameters(manifest: SeedManifest): Record<string, any> {
+  const params: Record<string, any> = {
+    player_id: manifest.pricing.selection,
+    stat_category: resolvePropStatCategory(manifest),
+    line: manifest.pricing.line
+  };
+  const opponentAbbr = resolvePropOpponentAbbr(manifest);
+  if (opponentAbbr) params.opponent_abbr = opponentAbbr;
+  return params;
+}
+
 /**
  * Extracts tools explicitly mandated or strongly signaled by routing lessons.
  */
@@ -107,9 +184,7 @@ export function buildDeterministicTriagePlan(
     if (tool === 'get_market_movement') params.market_type = manifest.market_type;
     if (tool === 'get_matchup_fundamentals') params.window = 'L10';
     if (tool === 'get_player_prop_splits') {
-      params.player_id = manifest.pricing.selection;
-      params.stat_category = 'default';
-      params.line = manifest.pricing.line;
+      Object.assign(params, buildPropSplitParameters(manifest));
     }
     calls.push({ tool, parameters: params });
   }
@@ -129,11 +204,7 @@ export function buildDeterministicTriagePlan(
     if (!calls.some(c => c.tool === 'get_player_prop_splits')) {
       calls.push({
         tool: 'get_player_prop_splits',
-        parameters: {
-          player_id: manifest.pricing.selection,
-          stat_category: 'default',
-          line: manifest.pricing.line
-        }
+        parameters: buildPropSplitParameters(manifest)
       });
     }
   }
@@ -315,6 +386,16 @@ Return ONLY a valid JSON object matching this schema:
         if (!params.game_id && toolName !== 'get_historical_lessons') {
           params.game_id = manifest.game_id;
         }
+        if (toolName === 'get_player_prop_splits') {
+          const category = typeof params.stat_category === 'string' ? params.stat_category.trim() : '';
+          if (!category || category.toLowerCase() === 'default') {
+            params.stat_category = resolvePropStatCategory(manifest);
+          }
+          const opponentAbbr = resolvePropOpponentAbbr(manifest);
+          if (opponentAbbr && (typeof params.opponent_abbr !== 'string' || !params.opponent_abbr.trim())) {
+            params.opponent_abbr = opponentAbbr;
+          }
+        }
 
         validatedCalls.push({
           tool: toolName,
@@ -333,6 +414,7 @@ Return ONLY a valid JSON object matching this schema:
           const mParams: Record<string, any> = { game_id: manifest.game_id };
           if (mTool === 'get_market_movement') mParams.market_type = manifest.market_type;
           if (mTool === 'get_matchup_fundamentals') mParams.window = 'L10';
+          if (mTool === 'get_player_prop_splits') Object.assign(mParams, buildPropSplitParameters(manifest));
           validatedCalls.push({ tool: mTool, parameters: mParams });
         }
       }
