@@ -170,6 +170,72 @@ describe('Consensus Pipeline & Disagreement Arbitration', () => {
         expect(promptBlock).toContain('High variance detected across specialist predictions');
     });
 
+    it('does not pool probabilities across different events on a multi-game slate', () => {
+        const sharedInsight = 'Strong value edge on the slate with clear market support.';
+        const reports = [
+            [{
+                summary: sharedInsight,
+                insights: [sharedInsight],
+                picks: [{ row: 'R1', eventId: 'nba-1', side: 'Home ML', trueWinProbability: 0.74 }]
+            }],
+            [{
+                summary: sharedInsight,
+                insights: [sharedInsight],
+                picks: [{ row: 'R1', eventId: 'nba-2', side: 'Away ML', trueWinProbability: 0.52 }]
+            }]
+        ];
+        const digest = extractAnalystConsensus(
+            reports,
+            [mockAnalyst1, mockAnalyst2],
+            'Judge two-game slate'
+        );
+
+        expect(digest.isContested).toBe(false);
+        expect(digest.sampleStdDev).toBeUndefined();
+        expect(digest.sampleVariance).toBeUndefined();
+        expect(digest.perRowEnsemble?.rows['nba-1::R1']?.ensembleProb).toBeCloseTo(0.74, 3);
+        expect(digest.perRowEnsemble?.rows['nba-2::R1']?.ensembleProb).toBeCloseTo(0.52, 3);
+
+        const promptBlock = renderPromptConsensusBlock(digest);
+        expect(promptBlock).toContain('nba-1::R1');
+        expect(promptBlock).toContain('nba-2::R1');
+        expect(promptBlock).not.toContain('[CONTESTED_CONSENSUS]');
+    });
+
+    it('still pools and contests two seats on the same event and row when they differ enough', () => {
+        const sharedInsight = 'Strong value edge on the slate with clear market support.';
+        const reports = [
+            [{
+                summary: sharedInsight,
+                insights: [sharedInsight],
+                picks: [{ row: 'R1', eventId: 'nba-1', side: 'Home ML', trueWinProbability: 0.74 }]
+            }],
+            [{
+                summary: sharedInsight,
+                insights: [sharedInsight],
+                picks: [{ row: 'R1', eventId: 'nba-1', side: 'Home ML', trueWinProbability: 0.52 }]
+            }]
+        ];
+        const digest = extractAnalystConsensus(
+            reports,
+            [mockAnalyst1, mockAnalyst2],
+            'Judge single game'
+        );
+        const row = digest.perRowEnsemble?.rows['nba-1::R1'];
+
+        expect(row?.sampleSize).toBe(2);
+        expect(row?.ensembleProb).toBeGreaterThan(0.52);
+        expect(row?.ensembleProb).toBeLessThan(0.74);
+        expect(digest.isContested).toBe(true);
+        expect(digest.sampleStdDev).toBeGreaterThan(0.15);
+        expect(digest.sampleVariance).toBeGreaterThan(0.02);
+        expect(digest.confidenceScore).toBeLessThanOrEqual(0.65);
+
+        const promptBlock = renderPromptConsensusBlock(digest);
+        expect(promptBlock).toContain('nba-1::R1');
+        expect(promptBlock).toContain('[CONTESTED_CONSENSUS]');
+    });
+
     it('sets agreementLevel to strong when all non-critic seats return picks=[]', () => {
         const quant = new Agent('Quant Proposer', 'm1', 'groq' as any, 'k1');
         const market = new Agent('Market Proposer', 'm2', 'openrouter' as any, 'k2');

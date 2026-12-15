@@ -15,12 +15,13 @@ import { extractRowOptions, extractRowPriceTiers, type RowPriceTier } from '../t
 import { evaluateQualitativePillars, type UnifiedGameDossierEntry } from './unifiedDossier.ts';
 import type { CallerScorecardRuleset } from './callerScorecards.ts';
 import {
-    computeCalibratedEnsemble,
+    computePerRowCalibratedEnsemble,
     countVerifiedCitations,
-    type CalibratedEnsembleDigest
+    type CalibratedEnsembleDigest,
+    type PerRowEnsembleDigest
 } from './predictionEnsemble.ts';
 
-export type { CalibratedEnsembleDigest };
+export type { CalibratedEnsembleDigest, PerRowEnsembleDigest };
 
 export interface SeatConflictProposal {
     seatRole: string;
@@ -51,6 +52,7 @@ export interface AnalystConsensusDigest {
     verifiedCitationsCount?: number;
     citationCountsBySeat?: Record<string, number>;
     calibratedEnsemble?: CalibratedEnsembleDigest;
+    perRowEnsemble?: PerRowEnsembleDigest;
     sampleVariance?: number;
     sampleStdDev?: number;
     isContested?: boolean;
@@ -785,7 +787,8 @@ export function extractAnalystConsensus(
         };
     }
 
-    const calibratedEnsemble = computeCalibratedEnsemble(allAnalystReports, analysts, options?.appId);
+    const perRowEnsemble = computePerRowCalibratedEnsemble(allAnalystReports, analysts, options?.appId);
+    const calibratedEnsemble = perRowEnsemble.fallback;
     const citationCountsBySeat: Record<string, number> = {};
     for (const sw of calibratedEnsemble.seatWeights) {
         citationCountsBySeat[sw.seatRole] = sw.verifiedCitationsCount;
@@ -805,7 +808,8 @@ export function extractAnalystConsensus(
             summaryText: `Single specialist analysis [${analysts[0]?.role}]: ${singleInsights.length} findings extracted.`,
             verifiedCitationsCount: calibratedEnsemble.totalVerifiedCitations,
             citationCountsBySeat,
-            calibratedEnsemble
+            calibratedEnsemble,
+            perRowEnsemble
         };
     }
 
@@ -1033,25 +1037,39 @@ export function extractAnalystConsensus(
     }
 
     // 3. Compute Numerical Prediction Variance & Calibrated Variance Clamping
-    const numericPredictions: number[] = [];
-    for (let i = 0; i < activeAnalystCount; i++) {
-        const rawProb = calibratedEnsemble.seatWeights[i]?.rawProbability;
-        if (typeof rawProb === 'number' && Number.isFinite(rawProb)) {
-            numericPredictions.push(rawProb);
+    // Pool only same eventId::rowId seats; different games on a slate must not look contested.
+    const perRowProbabilityGroups = Object.values(perRowEnsemble.rows)
+        .map((row) => row.seatVotes.map((vote) => vote.prob).filter((p) => Number.isFinite(p)))
+        .filter((probs) => probs.length >= 2);
+    const fallbackPredictions: number[] = [];
+    if (perRowProbabilityGroups.length === 0 && perRowEnsemble.totalRows === 0) {
+        for (let i = 0; i < activeAnalystCount; i++) {
+            const rawProb = calibratedEnsemble.seatWeights[i]?.rawProbability;
+            if (typeof rawProb === 'number' && Number.isFinite(rawProb)) {
+                fallbackPredictions.push(rawProb);
+            }
         }
     }
+
+    const varianceGroups = perRowProbabilityGroups.length > 0
+        ? perRowProbabilityGroups
+        : (fallbackPredictions.length >= 2 ? [fallbackPredictions] : []);
 
     let sampleVariance: number | undefined;
     let sampleStdDev: number | undefined;
     let isContested = false;
 
-    if (numericPredictions.length >= 2) {
-        const mean = numericPredictions.reduce((acc, v) => acc + v, 0) / numericPredictions.length;
-        const sumSqDiff = numericPredictions.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0);
-        sampleVariance = sumSqDiff / (numericPredictions.length - 1);
-        sampleStdDev = Math.sqrt(sampleVariance);
+    if (varianceGroups.length > 0) {
+        for (const predictions of varianceGroups) {
+            const mean = predictions.reduce((acc, v) => acc + v, 0) / predictions.length;
+            const sumSqDiff = predictions.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0);
+            const variance = sumSqDiff / (predictions.length - 1);
+            const stdDev = Math.sqrt(variance);
+            sampleVariance = Math.max(sampleVariance ?? 0, variance);
+            sampleStdDev = Math.max(sampleStdDev ?? 0, stdDev);
+        }
 
-        if (sampleStdDev > 0.15 || sampleVariance > 0.02) {
+        if ((sampleStdDev ?? 0) > 0.15 || (sampleVariance ?? 0) > 0.02) {
             isContested = true;
         }
     } else if (agreementLevel === 'divergent') {
@@ -1128,6 +1146,7 @@ export function extractAnalystConsensus(
         verifiedCitationsCount: calibratedEnsemble.totalVerifiedCitations,
         citationCountsBySeat,
         calibratedEnsemble,
+        perRowEnsemble,
         sampleVariance,
         sampleStdDev,
         isContested,
@@ -1146,7 +1165,23 @@ export function renderPromptConsensusBlock(digest: AnalystConsensusDigest): stri
         `[Cross-Analyst Consensus & Arbitration (Agreement: ${(digest.consensusScore * 100).toFixed(0)}%, Evidence-Weighted: ${((digest.evidenceWeightedScore ?? digest.consensusScore) * 100).toFixed(0)}%, Level: ${digest.agreementLevel}, Confidence: ${digest.confidenceScore})]:`
     ];
 
-    if (digest.calibratedEnsemble) {
+    const perRowRows = digest.perRowEnsemble
+        ? Object.values(digest.perRowEnsemble.rows)
+        : [];
+    if (perRowRows.length > 0) {
+        lines.push('• Brier-Calibrated Log-Odds Ensemble (per event/row):');
+        for (const row of perRowRows.slice(0, 6)) {
+            const label = `${row.eventId || '*'}::${row.rowId || '*'}`;
+            lines.push(
+                `  - ${label}: Pooled Probability=${(row.ensembleProb * 100).toFixed(1)}% ` +
+                `(95% Credible Band: [${(row.ci95[0] * 100).toFixed(1)}%, ${(row.ci95[1] * 100).toFixed(1)}%], ` +
+                `Seats: ${row.sampleSize})`
+            );
+        }
+        if (perRowRows.length > 6) {
+            lines.push(`  - ... ${perRowRows.length - 6} more row(s)`);
+        }
+    } else if (digest.calibratedEnsemble) {
         const ens = digest.calibratedEnsemble;
         const hasProbSeats = ens.seatWeights.some(s => s.rawProbability !== undefined);
         if (hasProbSeats) {
@@ -1156,12 +1191,13 @@ export function renderPromptConsensusBlock(digest: AnalystConsensusDigest): stri
                 `Raw Mean: ${(ens.rawMeanProbability * 100).toFixed(1)}%, Extremizing k=${ens.extremizingFactorK}, Pooled Edge: ${ens.pooledEdgePercent}%)`
             );
         }
-        if (ens.totalVerifiedCitations > 0) {
-            const seatCitText = ens.seatWeights
-                .map(s => `${s.seatRole}: ${s.verifiedCitationsCount} cit (w=${(s.normalizedWeight * 100).toFixed(0)}%)`)
-                .join(', ');
-            lines.push(`• Verified Evidence & Seat Calibration Weights: ${seatCitText}`);
-        }
+    }
+    if (digest.calibratedEnsemble && digest.calibratedEnsemble.totalVerifiedCitations > 0) {
+        const ens = digest.calibratedEnsemble;
+        const seatCitText = ens.seatWeights
+            .map(s => `${s.seatRole}: ${s.verifiedCitationsCount} cit (w=${(s.normalizedWeight * 100).toFixed(0)}%)`)
+            .join(', ');
+        lines.push(`• Verified Evidence & Seat Calibration Weights: ${seatCitText}`);
     }
 
     if (digest.unanimousFindings.length > 0) {
