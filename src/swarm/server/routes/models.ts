@@ -16,6 +16,7 @@ import { scopeAppId, forbiddenAppResponse } from '../appAuth.ts';
 import { requireTenant, resolveTenantRequest, tenantErrorResponse } from '../tenant.ts';
 import { createToolRegistryForApp, getAppProfile } from '../../appProfiles.ts';
 import { resolveCortexForRequest } from '../tenantCortex.ts';
+import { globalRunLimiter, RUN_LIMIT_RETRY_AFTER_SECONDS } from '../runLimits.ts';
 
 export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
     const { defaultCortex } = ctx;
@@ -113,9 +114,18 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
         globalTelemetryCollector.syncCacheMetrics(totalHits, totalMisses);
 
         const snapshot = globalTelemetryCollector.getSnapshot();
+        // D3: the per-app run limiter was invisible, so a live 429 could only be
+        // seen by firing runs. Report the slots in use against the profile ceiling.
+        const runLimits = {
+            appId: metricsAppId,
+            activeRuns: globalRunLimiter.activeCount(metricsAppId),
+            maxConcurrentRuns: getAppProfile(metricsAppId).limits.maxConcurrentRuns,
+            retryAfterSeconds: RUN_LIMIT_RETRY_AFTER_SECONDS
+        };
         return c.json({
             ...snapshot,
             appId: metricsAppId,
+            runLimits,
             analystAccuracy: analystLedger.getMetrics(metricsAppId),
             specialistProfiles: globalSpecialistProfiler.getAllProfiles(metricsAppId),
             globalCache: { payload: payloadStats, semantic: semanticStats, tiered: tieredMetrics, actionPlan: actionPlanStats }
