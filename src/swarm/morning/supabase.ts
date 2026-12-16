@@ -311,7 +311,7 @@ export async function upsertGameJudgmentV2(
 }
 
 /**
- * JUDGMENT_SCHEMA_V2 rejection bookkeeping (no in-run retry). Failure 1: the row gets rejudge_count 1 and no side,
+ * JUDGMENT_SCHEMA_V2 rejection bookkeeping (after the one in-run validation retry). Failure 1: the row gets rejudge_count 1 and no side,
  * so the next run judges it again. Failure 2: side 'pass' + validation_flag 'validation_failed', never re-judged.
  * Returns the new rejudge_count.
  */

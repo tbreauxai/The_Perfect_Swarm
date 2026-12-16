@@ -792,9 +792,11 @@ describe('Morning Slate Engine - Unit & Integration Tests', () => {
       expect(result.ok).toBe(false);
       expect(result.judged).toBe(0);
       expect(result.replaced).toBe(0);
-      expect(result.errors).toEqual([
-        { eventId: 'nfl-game-unjudged-1', error: 'judge output missing, malformed or inconsistent (see [MorningJudge] warning)' }
-      ]);
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]?.eventId).toBe('nfl-game-unjudged-1');
+      expect(result.errors[0]?.error).toContain('judge output missing, malformed or inconsistent after 2 attempts');
+      expect(result.errors[0]?.error).toContain('missing winProbHome/fairSpread');
+      expect(mockExecuteWorkflow).toHaveBeenCalledTimes(2);
     });
 
     it('enforces single Groq seat rule when multiple Groq agents are configured', async () => {

@@ -251,13 +251,14 @@ describe("JUDGMENT_SCHEMA_V2 on: mislabeled side/totalLean is corrected, not rej
   });
 });
 
-describe("JUDGMENT_SCHEMA_V2 on: rejections (no in-run retry)", () => {
-  it("failure 1: one call, rejudge_count 1, no side, game re-judged next run", async () => {
+describe("JUDGMENT_SCHEMA_V2 on: rejections (one validation retry, then fallback)", () => {
+  it("failure 1: two calls with validation error, rejudge_count 1, no side, game re-judged next run", async () => {
     const { result, judgmentWrites, executeWorkflowFn } = await runSlate({
       flag: "1",
       reply: BAD_V2,
     });
-    expect(executeWorkflowFn).toHaveBeenCalledTimes(1);
+    expect(executeWorkflowFn).toHaveBeenCalledTimes(2);
+    expect(String(executeWorkflowFn.mock.calls[1]?.[0]?.task)).toContain("total_vs_market");
     expect(result.ok).toBe(false);
     expect(result.errors[0]?.error).toContain("total_vs_market");
     expect(judgmentWrites).toHaveLength(1);
@@ -309,11 +310,12 @@ describe("JUDGMENT_SCHEMA_V2 on: rejections (no in-run retry)", () => {
         validation_flag: null as string | null,
       },
     ];
-    const { judgmentWrites } = await runSlate({
+    const { judgmentWrites, executeWorkflowFn } = await runSlate({
       flag: "1",
       rows,
       reply: BAD_V2,
     });
+    expect(executeWorkflowFn).toHaveBeenCalledTimes(2);
     expect(judgmentWrites).toHaveLength(1);
     expect(judgmentWrites[0]).toMatchObject({
       rejudge_count: 2,
