@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { compileSynthesisPrompt, executeManagerSynthesis } from './synthesisPipeline.ts';
+import { createRunMemoryBudget } from './memoryGrounding.ts';
 import { Agent } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
 import type { ClusterDigest } from '../communication.ts';
@@ -352,6 +353,68 @@ describe('O19 manager prompt scopes reports and context to the current game', ()
             expect(debugSpy).not.toHaveBeenCalled();
         } finally {
             debugSpy.mockRestore();
+        }
+    });
+
+    it('returns the no-lessons shape, reason, and one log line when the shared run budget is spent', () => {
+        const manager = createMockAgent('Executive Manager', 'groq');
+        const runBudget = createRunMemoryBudget({ lessonLimit: 2 });
+        runBudget.usedLessons = 2;
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        try {
+            const compiled = compileSynthesisPrompt({
+                task: 'Evaluate slate',
+                rawInput: '',
+                analysts: [createMockAgent('Quant Analyst', 'groq')],
+                managerAgent: manager,
+                allAnalystReports: [[]],
+                clusterDigests: {},
+                historicalContext: 'Retrieved 2 lessons: NEVER_SHOW_THIS_LESSON',
+                context: new SwarmContext(),
+                params: { task: 'Evaluate slate' } as any,
+                bypassCache: true,
+                runBudget,
+                memoryCaller: 'manager_critic_synthesis'
+            });
+
+            expect(compiled.effectiveHistoricalContext).toBe('');
+            expect(compiled.effectiveDynamicPrompt).not.toContain('NEVER_SHOW_THIS_LESSON');
+            expect(compiled.reason).toBe('lesson_limit_reached');
+            expect(compiled.memoryBudget?.runBudget).toBe(runBudget);
+            expect(warn).toHaveBeenCalledTimes(1);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('keeps historical lessons when the shared run budget has lessons left', () => {
+        const manager = createMockAgent('Executive Manager', 'groq');
+        const runBudget = createRunMemoryBudget({ lessonLimit: 2 });
+        runBudget.usedLessons = 1;
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        try {
+            const compiled = compileSynthesisPrompt({
+                task: 'Evaluate slate',
+                rawInput: '',
+                analysts: [createMockAgent('Quant Analyst', 'groq')],
+                managerAgent: manager,
+                allAnalystReports: [[]],
+                clusterDigests: {},
+                historicalContext: 'Retrieved 1 lessons: KEEP_THIS_LESSON',
+                context: new SwarmContext(),
+                params: { task: 'Evaluate slate' } as any,
+                bypassCache: true,
+                runBudget,
+                memoryCaller: 'manager_critic_synthesis'
+            });
+
+            expect(compiled.effectiveHistoricalContext).toContain('KEEP_THIS_LESSON');
+            expect(compiled.reason).toBeUndefined();
+            expect(warn).not.toHaveBeenCalled();
+        } finally {
+            warn.mockRestore();
         }
     });
 });

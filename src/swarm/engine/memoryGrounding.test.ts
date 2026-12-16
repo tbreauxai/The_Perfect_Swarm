@@ -3,6 +3,7 @@ import {
     buildEnrichedCortexQuery,
     createRunMemoryBudget,
     createSeatMemoryBudget,
+    guardCallerMemoryBudget,
     resolveMemoryGrounding,
     type SeatMemoryBudget
 } from './memoryGrounding.ts';
@@ -554,6 +555,124 @@ describe('S3c seat allowances and run cap', () => {
             expect(results.filter((result) => result.historicalContext.includes('Retrieved 3'))).toHaveLength(1);
             expect(results.filter((result) => result.reason === 'lesson_limit_reached')).toHaveLength(2);
             expect(warn).toHaveBeenCalledTimes(2);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+});
+
+describe('S3d shared run budget for other callers', () => {
+    const commonParams = {
+        task: 'NFL spread value on KC at BUF',
+        targetAppId: 'test-app',
+        includeShared: false,
+        bypassCache: false,
+        domains: ['nfl'],
+        toolRegistry: new ToolRegistry(),
+        context: new SwarmContext()
+    };
+
+    it.each([
+        ['manager_critic_synthesis'],
+        ['deep_verification'],
+        ['betting_reconcile']
+    ])('returns the clean no-lessons shape and one log line for a spent run budget at %s', async (caller) => {
+        const runBudget = createRunMemoryBudget({ lessonLimit: 2 });
+        runBudget.usedLessons = 2;
+        const cortex = createStubCortex([{ id: 'lesson-1', rule: 'Should not be read.' }]);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        try {
+            const result = await resolveMemoryGrounding({
+                ...commonParams,
+                memoryCortex: cortex as any,
+                runBudget,
+                memoryCaller: caller
+            });
+
+            expect(result.historicalContext).toBe('');
+            expect(result.actionPlanBypassedQdrant).toBe(false);
+            expect(result.reason).toBe('lesson_limit_reached');
+            expect(result.memoryBudget?.seat).toBe(caller);
+            expect(result.memoryBudget?.runBudget).toBe(runBudget);
+            expect(cortex.retrieve).not.toHaveBeenCalled();
+            expect(cortex.retrieveExemplars).not.toHaveBeenCalled();
+            expect(cortex.retrieveContrastivePostMortems).not.toHaveBeenCalled();
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(String(warn.mock.calls[0]?.[0])).toContain('lesson_limit_reached');
+            expect(String(warn.mock.calls[0]?.[0])).toContain(`seat=${caller}`);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('shares one run cap across non-seat caller reads and stops the next caller', async () => {
+        const runBudget = createRunMemoryBudget({ lessonLimit: 3 });
+        const cortex = createStubCortex([
+            { id: 'lesson-1', rule: 'Lesson one.' },
+            { id: 'lesson-2', rule: 'Lesson two.' },
+            { id: 'lesson-3', rule: 'Lesson three.' }
+        ]);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        try {
+            const synthesis = await resolveMemoryGrounding({
+                ...commonParams,
+                memoryCortex: cortex as any,
+                runBudget,
+                memoryCaller: 'manager_critic_synthesis'
+            });
+            const verification = await resolveMemoryGrounding({
+                ...commonParams,
+                memoryCortex: cortex as any,
+                runBudget,
+                memoryCaller: 'deep_verification'
+            });
+
+            expect(synthesis.historicalContext).toContain('Retrieved 3 relevant historical baselines');
+            expect(synthesis.memoryBudget?.runBudget).toBe(runBudget);
+            expect(runBudget.usedLessons).toBe(3);
+            expect(verification.historicalContext).toBe('');
+            expect(verification.reason).toBe('lesson_limit_reached');
+            expect(cortex.retrieve).toHaveBeenCalledTimes(1);
+            expect(warn).toHaveBeenCalledTimes(1);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('accepts a raw RunMemoryBudget in memoryBudget without throwing', async () => {
+        const runBudget = createRunMemoryBudget({ lessonLimit: 1 });
+        const cortex = createStubCortex([{ id: 'lesson-1', rule: 'Only one lesson.' }]);
+
+        const result = await resolveMemoryGrounding({
+            ...commonParams,
+            memoryCortex: cortex as any,
+            memoryBudget: runBudget,
+            memoryCaller: 'manager_critic_synthesis'
+        });
+
+        expect(result.historicalContext).toContain('Retrieved 1 relevant historical baselines');
+        expect(result.reason).toBeUndefined();
+        expect(result.memoryBudget?.runBudget).toBe(runBudget);
+        expect(runBudget.usedLessons).toBe(1);
+    });
+
+    it('guardCallerMemoryBudget returns the spent no-lessons result and one log line', () => {
+        const runBudget = createRunMemoryBudget({ lessonLimit: 0 });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        try {
+            const guard = guardCallerMemoryBudget({
+                runBudget,
+                memoryCaller: 'betting_reconcile'
+            });
+
+            expect(guard.spentResult?.historicalContext).toBe('');
+            expect(guard.spentResult?.actionPlanBypassedQdrant).toBe(false);
+            expect(guard.spentResult?.reason).toBe('lesson_limit_reached');
+            expect(guard.budget?.seat).toBe('betting_reconcile');
+            expect(warn).toHaveBeenCalledTimes(1);
         } finally {
             warn.mockRestore();
         }

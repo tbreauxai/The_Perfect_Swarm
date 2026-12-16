@@ -59,6 +59,11 @@ import {
 } from './callerScorecards.ts';
 
 import type { Provider, ProviderCredential, SwarmEngineSettings } from '../types.ts';
+import {
+    guardCallerMemoryBudget,
+    type RunMemoryBudget,
+    type SeatMemoryBudget
+} from './memoryGrounding.ts';
 
 function parseProviderModelPair(modelName?: string): { provider: string; model: string } | null {
     const raw = String(modelName || '').trim();
@@ -312,11 +317,18 @@ export interface VerificationPipelineParams {
     lossTwins?: number;
     /** P9b: graded win twins from the cortex. */
     winTwins?: number;
+    /** S3d: shared run budget for memory lessons; spent budget returns no-lessons shape. */
+    memoryBudget?: SeatMemoryBudget | RunMemoryBudget;
+    runBudget?: RunMemoryBudget;
+    memoryCaller?: string;
 }
 
 export interface VerificationPipelineResult {
     finalAnalysis: any;
     lifecycleResult: any;
+    /** S3d: set only when the shared memory budget is spent. */
+    reason?: string;
+    memoryBudget?: SeatMemoryBudget;
 }
 
 const CONTRADICTORY_RECOMMENDATION_PROSE_REGEX =
@@ -617,6 +629,13 @@ export async function runDeepAnalysisVerification(
         settings: paramSettings
     } = p;
     const settings = settingsOverride || paramSettings;
+    const memoryGuard = guardCallerMemoryBudget({
+        memoryBudget: p.memoryBudget,
+        runBudget: p.runBudget,
+        memoryCaller: p.memoryCaller || 'deep_verification',
+        eventCount: Array.isArray(p.activeEventIds) ? p.activeEventIds.length : undefined
+    });
+    const historicalBaselinesForVerification = memoryGuard.spentResult ? '' : effectiveHistoricalContext;
 
     // Select critic: Prefer dedicated critic, then cross-provider analyst (different from manager), then first analyst.
     // Decouple Critic Verification from Risk Critic Pass 1's Groq bucket when Pass 1 ran on the same Groq model or bucket is throttled.
@@ -666,7 +685,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             fullBoard: rawInput || task,
             allHeaders: parsedHeaders,
             analystReports: effectiveCompiledReports,
-            historicalBaselines: effectiveHistoricalContext,
+            historicalBaselines: historicalBaselinesForVerification,
             coveredEventIds: p.coveredEventIds,
             ...(p.toolResults ? { toolResults: p.toolResults } : {}),
             ...(p.toolEvidenceItems && p.toolEvidenceItems.length > 0 ? { toolEvidenceItems: p.toolEvidenceItems } : {}),
@@ -1457,6 +1476,9 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
 
     return {
         finalAnalysis,
-        lifecycleResult
+        lifecycleResult,
+        ...(memoryGuard.spentResult
+            ? { reason: memoryGuard.spentResult.reason, memoryBudget: memoryGuard.budget }
+            : {})
     };
 }

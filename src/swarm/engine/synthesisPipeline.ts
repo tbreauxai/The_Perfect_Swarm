@@ -54,6 +54,11 @@ import {
 import { syncCompilerProseWithFinalPicks } from '../tools/compilerProseSync.ts';
 import { buildScopedUnifiedDossier } from './unifiedDossier.ts';
 import { parseCallerScorecardRuleset } from './callerScorecards.ts';
+import {
+    guardCallerMemoryBudget,
+    type RunMemoryBudget,
+    type SeatMemoryBudget
+} from './memoryGrounding.ts';
 
 export const MANAGER_MAX_PROMPT_CHARS = 32000;
 
@@ -77,6 +82,10 @@ export interface SynthesisPipelineParams {
     universalFramePromptBlock?: string;
     personaDirectiveBlock?: string;
     distilledGuardrailsBlock?: string;
+    /** S3d: shared run budget for memory lessons; spent budget returns no-lessons shape. */
+    memoryBudget?: SeatMemoryBudget | RunMemoryBudget;
+    runBudget?: RunMemoryBudget;
+    memoryCaller?: string;
 }
 
 export interface SynthesisPipelineResult {
@@ -88,6 +97,9 @@ export interface SynthesisPipelineResult {
     workflowCompressedPromptTokens: number;
     workflowPromptTokensSaved: number;
     workflowDeduplicatedCount: number;
+    /** S3d: set only when the shared memory budget is spent. */
+    reason?: string;
+    memoryBudget?: SeatMemoryBudget;
 }
 
 export function getManagerContextTokenCeiling(provider?: string): number {
@@ -520,12 +532,19 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         params
     } = p;
 
+    const memoryGuard = guardCallerMemoryBudget({
+        memoryBudget: p.memoryBudget,
+        runBudget: p.runBudget,
+        memoryCaller: p.memoryCaller || 'manager_critic_synthesis',
+        eventCount: Array.isArray((params as any)?.eventIds) ? ((params as any).eventIds as unknown[]).length : undefined
+    });
+    const effectiveHistoricalContextInput = memoryGuard.spentResult ? '' : historicalContext;
     const rawInputForConflict = p.rawInput || (params as any)?.rawInput || '';
     const parsedHeadersForScope = parseGameHeaders(rawInputForConflict || task, (params as any)?.eventIds);
     const currentGameId = resolveCurrentManagerGameId(params, parsedHeadersForScope);
     const reportScope = scopeManagerReportsToCurrentGame(rawAllAnalystReports, currentGameId, parsedHeadersForScope);
     const allAnalystReports = reportScope.reports;
-    const scopedHistoricalContext = scopeManagerContextTextToCurrentGame(historicalContext, currentGameId, parsedHeadersForScope);
+    const scopedHistoricalContext = scopeManagerContextTextToCurrentGame(effectiveHistoricalContextInput, currentGameId, parsedHeadersForScope);
 
     let workflowOriginalPromptTokens = 0;
     let workflowCompressedPromptTokens = 0;
@@ -1444,8 +1463,11 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
     return {
         effectiveDynamicPrompt,
         effectiveCompiledReports,
-        effectiveHistoricalContext,
+        effectiveHistoricalContext: memoryGuard.spentResult ? '' : effectiveHistoricalContext,
         ...(appComputedCountsLine ? { appComputedCounts: appComputedCountsLine } : {}),
+        ...(memoryGuard.spentResult
+            ? { reason: memoryGuard.spentResult.reason, memoryBudget: memoryGuard.budget }
+            : {}),
         workflowOriginalPromptTokens,
         workflowCompressedPromptTokens,
         workflowPromptTokensSaved,

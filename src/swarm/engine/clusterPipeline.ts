@@ -50,6 +50,7 @@ import { evaluateEarlyExit } from './earlyExit.ts';
 import type { UnifiedSlateDossier } from './unifiedDossier.ts';
 import type { UniversalDataFrame } from './universalNormalizer.ts';
 import type { SynthesizedPersonaPlan } from './personaSynthesizer.ts';
+import type { RunMemoryBudget } from './memoryGrounding.ts';
 
 export interface ClusterPipelineParams {
     task: string;
@@ -75,6 +76,8 @@ export interface ClusterPipelineParams {
     universalFramePromptBlock?: string;
     personaPlan?: SynthesizedPersonaPlan;
     distilledGuardrailsBlock?: string;
+    /** S3d: shared workflow run budget for every seat. */
+    runMemoryBudget?: RunMemoryBudget;
 }
 
 export interface ClusterPipelineResult {
@@ -344,6 +347,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             universalFramePromptBlock: p.universalFramePromptBlock,
             personaPlan: p.personaPlan,
             distilledGuardrailsBlock: p.distilledGuardrailsBlock,
+            runMemoryBudget: p.runMemoryBudget,
             onSeatVisibility: (v) => {
                 seatVisibilityList.push(v);
             },

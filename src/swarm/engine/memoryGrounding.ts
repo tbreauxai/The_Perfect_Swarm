@@ -94,6 +94,35 @@ export function createSeatMemoryBudget(
     };
 }
 
+export interface CallerMemoryBudgetInput {
+    memoryBudget?: SeatMemoryBudget | RunMemoryBudget;
+    runBudget?: RunMemoryBudget;
+    memoryCaller?: string;
+    eventCount?: number;
+}
+
+function isSeatMemoryBudget(budget: SeatMemoryBudget | RunMemoryBudget): budget is SeatMemoryBudget {
+    return 'seat' in budget || 'usedRetrievals' in budget;
+}
+
+/** S3d: let any memory caller pass one shared run budget, with or without a seat record. */
+export function resolveCallerMemoryBudget(input: CallerMemoryBudgetInput): SeatMemoryBudget | undefined {
+    const budgetInput = input.memoryBudget;
+    const explicitRunBudget =
+        input.runBudget ?? (budgetInput && !isSeatMemoryBudget(budgetInput) ? budgetInput : undefined);
+    if (budgetInput && isSeatMemoryBudget(budgetInput)) {
+        if (explicitRunBudget && !budgetInput.runBudget) {
+            budgetInput.runBudget = explicitRunBudget;
+        }
+        return budgetInput;
+    }
+    if (!explicitRunBudget) return undefined;
+    return createSeatMemoryBudget(input.memoryCaller || 'memory_grounding', {
+        eventCount: input.eventCount,
+        runBudget: explicitRunBudget
+    });
+}
+
 export function recordSeatMemoryUse(
     budget: SeatMemoryBudget | undefined,
     use: { lessons?: number; retrievals?: number }
@@ -187,7 +216,11 @@ export interface MemoryGroundingParams {
     curatedDossierActive?: boolean;
     allowParlay?: boolean;
     /** S3a-S3c: optional per-seat budget with shared run cap; lesson limits are enforced, retrieval limit is not. */
-    memoryBudget?: SeatMemoryBudget;
+    memoryBudget?: SeatMemoryBudget | RunMemoryBudget;
+    /** S3d: shared run budget for callers without a seat record. */
+    runBudget?: RunMemoryBudget;
+    /** S3d: label used in the spent-budget log line for a caller budget. */
+    memoryCaller?: string;
 }
 
 export interface MemoryGroundingResult {
@@ -218,6 +251,21 @@ function spentSeatMemoryResult(budget: SeatMemoryBudget): MemoryGroundingResult 
         memoryBudget: budget,
         reason: 'lesson_limit_reached'
     };
+}
+
+export interface CallerMemoryBudgetGuard {
+    budget?: SeatMemoryBudget;
+    spentResult?: MemoryGroundingResult;
+}
+
+/** S3d: shared budget guard for non-retrieval callers. Logs once and returns the no-lessons shape. */
+export function guardCallerMemoryBudget(input: CallerMemoryBudgetInput): CallerMemoryBudgetGuard {
+    const budget = resolveCallerMemoryBudget(input);
+    if (!budget) return {};
+    if (isSeatMemoryBudgetSpent(budget)) {
+        return { budget, spentResult: spentSeatMemoryResult(budget) };
+    }
+    return { budget };
 }
 
 function formatBoundedLessonRule(item: any): string {
@@ -375,10 +423,6 @@ async function revalidateLessonsWithSqlFacts(
 export async function resolveMemoryGrounding(
     p: MemoryGroundingParams
 ): Promise<MemoryGroundingResult> {
-    if (p.memoryBudget && isSeatMemoryBudgetSpent(p.memoryBudget)) {
-        return spentSeatMemoryResult(p.memoryBudget);
-    }
-
     const {
         memoryCortex,
         task,
@@ -401,6 +445,15 @@ export async function resolveMemoryGrounding(
     const explicitEvents = scope?.eventIds?.length
         ? scope.eventIds
         : p.eventIds || (p.eventId ? [p.eventId] : undefined);
+    const callerMemoryBudget = resolveCallerMemoryBudget({
+        memoryBudget: p.memoryBudget,
+        runBudget: p.runBudget,
+        memoryCaller: p.memoryCaller,
+        eventCount: explicitEvents?.length
+    });
+    if (callerMemoryBudget && isSeatMemoryBudgetSpent(callerMemoryBudget)) {
+        return spentSeatMemoryResult(callerMemoryBudget);
+    }
     const inferredDomainsFromEvents = (() => {
         if (Array.isArray(p.domains) && p.domains.length > 0) {
             return Array.from(new Set(p.domains.map((d) => normalizeDomain(String(d || ''))).filter(Boolean)));
@@ -570,14 +623,14 @@ export async function resolveMemoryGrounding(
             let reservedLessons = 0;
             let reservedLessonBudget: SeatMemoryBudget | undefined;
             try {
-                if (p.memoryBudget && isSeatMemoryBudgetSpent(p.memoryBudget)) {
-                    return spentSeatMemoryResult(p.memoryBudget);
+                if (callerMemoryBudget && isSeatMemoryBudgetSpent(callerMemoryBudget)) {
+                    return spentSeatMemoryResult(callerMemoryBudget);
                 }
                 const cortexName = qdrantUrl ? 'Qdrant/HybridCortex' : 'Local/InMemoryCortex';
                 const effectiveIncludeShared = hasScopeConstraints ? false : includeShared;
                 const effectivePublicOnly = hasScopeConstraints || appProfile.memory.publicLessons;
                 const maxLessonsCap = memoryLessonLimitForEvents(explicitEvents?.length);
-                const remainingLessons = remainingSeatMemoryLessons(p.memoryBudget);
+                const remainingLessons = remainingSeatMemoryLessons(callerMemoryBudget);
                 const lessonReadLimit =
                     remainingLessons === undefined
                         ? maxLessonsCap
@@ -621,17 +674,17 @@ export async function resolveMemoryGrounding(
                 }
 
                 const countRetrievalCall = <T>(run: () => Promise<T>): Promise<T> => {
-                    recordSeatMemoryUse(p.memoryBudget, { retrievals: 1 });
+                    recordSeatMemoryUse(callerMemoryBudget, { retrievals: 1 });
                     return run();
                 };
 
                 let lessonReadCap = lessonReadLimit;
-                if (!disableMemoryRetrieval && p.memoryBudget) {
-                    reservedLessons = reserveSeatMemoryLessons(p.memoryBudget, lessonReadLimit);
+                if (!disableMemoryRetrieval && callerMemoryBudget) {
+                    reservedLessons = reserveSeatMemoryLessons(callerMemoryBudget, lessonReadLimit);
                     if (reservedLessons === 0) {
-                        return spentSeatMemoryResult(p.memoryBudget);
+                        return spentSeatMemoryResult(callerMemoryBudget);
                     }
-                    reservedLessonBudget = p.memoryBudget;
+                    reservedLessonBudget = callerMemoryBudget;
                     lessonReadCap = reservedLessons;
                 }
 
@@ -899,6 +952,6 @@ export async function resolveMemoryGrounding(
         actionPlanBypassedQdrant,
         ...(gameContextResult ? { gameContextResult } : {}),
         ...(contrastiveTwinCounts ? { contrastiveTwinCounts } : {}),
-        ...(p.memoryBudget ? { memoryBudget: p.memoryBudget } : {})
+        ...(callerMemoryBudget ? { memoryBudget: callerMemoryBudget } : {})
     };
 }
