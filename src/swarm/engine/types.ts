@@ -17,6 +17,7 @@ import type { SeedManifest, SeedManifestPricing, SeedManifestFlags } from "../se
 import type { GameContextStoreReadResult } from "../morning/gameContext.ts";
 import type { CompactRunDiagnostics } from "./runDiagnostics.ts";
 import type { CallerScorecardPayload } from "./callerScorecards.ts";
+import type { RunMemoryBudget } from "./memoryGrounding.ts";
 export type { RetrievalContextEnvelope, SnapshotRef, TrustedRetrievalScope };
 export interface SwarmStagePayload {
     stage: 'routing' | 'cluster_aggregation' | 'partial_prediction' | 'manager_synthesis' | 'critic_verification' | 'completed' | 'scorecard' | 'critic_scorecard' | 'wave_progress' | 'hop1_plan' | 'hop1_exec' | 'curated_dossier' | 'analyst_start';
@@ -69,6 +70,8 @@ export interface SwarmWorkflowParams {
     signal?: AbortSignal;
     cortex?: MemoryCortex;
     memoryCortex?: MemoryCortex;
+    /** S3d: optional shared run budget (inspection/tests). Fresh default is created per run. */
+    runMemoryBudget?: RunMemoryBudget;
     tools?: SwarmTool[] | ToolRegistry;
     seedManifest?: SeedManifest;
     candidateId?: string;

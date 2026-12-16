@@ -52,6 +52,7 @@ import { seatBudget } from '../context/promptBudget.ts';
 import {
     createRunMemoryBudget,
     createSeatMemoryBudget,
+    type RunMemoryBudget,
     type SeatMemoryBudget
 } from './memoryGrounding.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat, recordRunDebugEdit } from './runDebugRecord.ts';
@@ -151,6 +152,8 @@ export interface AnalystExecutorConfig {
     distilledGuardrailsBlock?: string;
     /** S3a: called once when a seat's memory budget record is created. */
     onMemoryBudget?: (budget: SeatMemoryBudget) => void;
+    /** S3d: shared run budget from the workflow; a fresh one is made when omitted. */
+    runMemoryBudget?: RunMemoryBudget;
     /** Callback invoked after each seat executes to capture per-seat input preview and token count */
     onSeatVisibility?: (seatTelemetry: {
         seat: string;
@@ -508,7 +511,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
     const sharedInjuryItemsByGame = new Map<string, ToolEvidenceItem>();
     const sharedInjuryTraceByGame = new Map<string, ToolCallTraceEntry>();
     // One run cap shared by all seats in this executor, and one separate allowance per seat key.
-    const runMemoryBudget = createRunMemoryBudget();
+    const runMemoryBudget = config.runMemoryBudget ?? createRunMemoryBudget();
     const seatMemoryBudgets = new Map<string, SeatMemoryBudget>();
 
     const getSeatMemoryBudget = (seatKey: string): SeatMemoryBudget => {

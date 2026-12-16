@@ -125,7 +125,7 @@ export {
 } from "./predictionEnsemble.ts";
 import { bindCortexAndTools } from "./cortexBinding.ts";
 import { resolveExperimentVariant, resolveSwarmAgents } from "./agentResolution.ts";
-import { resolveMemoryGrounding } from "./memoryGrounding.ts";
+import { createRunMemoryBudget, guardCallerMemoryBudget, resolveMemoryGrounding } from "./memoryGrounding.ts";
 import { runClusterPipeline } from "./clusterPipeline.ts";
 import { compileSynthesisPrompt, executeManagerSynthesis } from "./synthesisPipeline.ts";
 import {
@@ -229,6 +229,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         (params as any).learningRun = learningRun;
 
         const { memoryCortex, toolRegistry } = bindCortexAndTools(params, params.settings || settings, defaultAi, targetAppId);
+        // S3d: one shared run budget for every memory caller in this workflow.
+        const runMemoryBudget = params.runMemoryBudget ?? createRunMemoryBudget();
         const runContextId = (context as any)?.id;
         if (typeof runContextId === 'string' && runContextId) {
             recordRunDebugOwner(runContextId, targetAppId);
@@ -481,6 +483,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 qdrantUrl,
                 toolRegistry,
                 context,
+                runBudget: runMemoryBudget,
+                memoryCaller: 'memory_grounding',
                 domain: params.domain || settings?.domain,
                 domains: params.domains || (settings as any)?.domains,
                 disableMemoryRetrieval: Boolean(params.disableMemoryRetrieval || settings?.disableMemoryRetrieval),
@@ -681,6 +685,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 optimizationEnabled,
                 coordinationEnabled,
                 bypassCache,
+                runMemoryBudget,
                 unifiedDossier: unifiedSlateDossier,
                 universalFrame: profilingResult.universalFrame,
                 universalFramePromptBlock: profilingResult.universalFramePromptBlock,
@@ -1097,6 +1102,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     context,
                     params,
                     bypassCache,
+                    runBudget: runMemoryBudget,
+                    memoryCaller: 'manager_critic_synthesis',
                     verifierEvidence,
                     ...(allToolCallTrace.length > 0 ? { toolCallTrace: allToolCallTrace } : {}),
                     ...(stage2VetoedLegs.length > 0 ? { vetoedLegs: stage2VetoedLegs } : {}),
@@ -1216,6 +1223,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 ...(typeof params.allowSameGame === 'boolean' ? { allowSameGame: params.allowSameGame } : {}),
                                 ...(Array.isArray(params.sgpEventIds) ? { sgpEventIds: params.sgpEventIds } : {}),
                                 toolRegistry,
+                                runBudget: runMemoryBudget,
+                                memoryCaller: 'deep_verification',
                                 queryCache: globalGameQueryCache,
                                 ...(Array.isArray(activeIdsForVerification) ? { activeEventIds: activeIdsForVerification } : {}),
                                 ...(marketToolRecords.length > 0 ? { marketToolRecords } : {}),
@@ -1570,6 +1579,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             return true;
                         });
                     })();
+                    const reconcileMemoryGuard = guardCallerMemoryBudget({
+                        runBudget: runMemoryBudget,
+                        memoryCaller: 'betting_reconcile',
+                        eventCount: headersForReconcile.length
+                    });
+                    const reconcileTwins = reconcileMemoryGuard.spentResult ? undefined : contrastiveTwinCounts;
                     reconcileFinalVerdictAndPicks(finalAnalysis, {
                         criticPass1Approved: stage2CriticApproved,
                         criticVerdictApproved: stage2CriticApproved,
@@ -1591,8 +1606,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         headers: headersForReconcile,
                         proposedPicks: proposedPicksForReconcile.length > 0 ? proposedPicksForReconcile : undefined,
                         ensembleSignals,
-                        ...(contrastiveTwinCounts
-                            ? { lossTwins: contrastiveTwinCounts.losses, winTwins: contrastiveTwinCounts.wins }
+                        ...(reconcileTwins
+                            ? { lossTwins: reconcileTwins.losses, winTwins: reconcileTwins.wins }
                             : {})
                     });
                 } else if (!isMorningPayload && !isBettingReconcileWorkflow && profilingResult.universalFrame && !profilingResult.universalFrame.isCompactSlate && profilingResult.universalFrame.rowCount > 0) {
