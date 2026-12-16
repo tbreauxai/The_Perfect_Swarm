@@ -1,5 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
-import { buildEnrichedCortexQuery, resolveMemoryGrounding } from './memoryGrounding.ts';
+import {
+    buildEnrichedCortexQuery,
+    createSeatMemoryBudget,
+    resolveMemoryGrounding,
+    type SeatMemoryBudget
+} from './memoryGrounding.ts';
+import { createAnalystExecutor } from './analystExecution.ts';
 import { SwarmContext } from '../context.ts';
 import { ToolRegistry } from '../tools/index.ts';
 
@@ -152,5 +158,152 @@ describe('HybridCortex retrieval wiring', () => {
         });
 
         expect(cortex.retrieve.mock.calls[0]?.[0]).toBe('NFL spread value on KC at BUF');
+    });
+});
+
+describe('S3a per-seat memory budget', () => {
+    it('creates one budget per seat and reuses it for later chunks', async () => {
+        const gameData = 'event_id=nba-1 | sport=nba | AWAY @ HOME';
+        const budgets: SeatMemoryBudget[] = [];
+        const makeAnalyst = (id: string, role: string) => ({
+            id,
+            role,
+            provider: 'groq',
+            modelName: 'test-model',
+            setSystemInstruction: vi.fn(),
+            run: vi.fn(async () =>
+                JSON.stringify({ summary: 'ok', analysis: 'ok', picks: [], insights: [], anomalies: [] })
+            )
+        });
+        const executeAnalyst = createAnalystExecutor({
+            task: 'Analyze this game',
+            chunks: [gameData],
+            profile: {},
+            historicalContext: '',
+            targetAppId: 'test-app',
+            context: new SwarmContext(),
+            toolRegistry: new ToolRegistry(),
+            analystClusterMap: new Map(),
+            bypassCache: true,
+            eventIds: ['nba-1', 'nba-2'],
+            onMemoryBudget: (budget) => budgets.push(budget)
+        });
+
+        const a1 = makeAnalyst('a1', 'Quant Specialist');
+        const a2 = makeAnalyst('a2', 'Market Specialist');
+        await executeAnalyst(a1 as any, gameData, 0);
+        await executeAnalyst(a1 as any, gameData, 0);
+        await executeAnalyst(a2 as any, gameData, 0);
+
+        expect(budgets).toHaveLength(2);
+        expect(budgets.map((b) => b.seat)).toEqual(['a1', 'a2']);
+        expect(budgets[0]).not.toBe(budgets[1]);
+        expect(budgets[0]).toMatchObject({
+            lessonLimit: 6,
+            retrievalLimit: 3,
+            usedLessons: 0,
+            usedRetrievals: 0
+        });
+
+        const firstBudget = budgets[0] as SeatMemoryBudget;
+        const secondBudget = budgets[1] as SeatMemoryBudget;
+        await resolveMemoryGrounding({
+            memoryCortex: createStubCortex([
+                { id: 'lesson-1', rule: 'NFL home dogs cover often.' }
+            ]) as any,
+            task: 'NFL spread value on KC at BUF',
+            targetAppId: 'test-app',
+            includeShared: false,
+            bypassCache: false,
+            domains: ['nfl'],
+            toolRegistry: new ToolRegistry(),
+            context: new SwarmContext(),
+            memoryBudget: firstBudget
+        });
+
+        expect(firstBudget.usedRetrievals).toBe(3);
+        expect(firstBudget.usedLessons).toBe(1);
+        expect(secondBudget.usedRetrievals).toBe(0);
+        expect(secondBudget.usedLessons).toBe(0);
+    });
+
+    it('counts the retrieval calls and lessons kept by memory grounding', async () => {
+        const records = [
+            { id: 'lesson-1', rule: 'NFL home dogs cover often.' },
+            { id: 'lesson-2', rule: 'Outdoor unders travel well.' }
+        ];
+        const cortex = createStubCortex(records);
+        const budget = createSeatMemoryBudget('a1');
+
+        const result = await resolveMemoryGrounding({
+            memoryCortex: cortex as any,
+            task: 'NFL spread value on KC at BUF',
+            targetAppId: 'test-app',
+            includeShared: false,
+            bypassCache: false,
+            domains: ['nfl'],
+            toolRegistry: new ToolRegistry(),
+            context: new SwarmContext(),
+            memoryBudget: budget
+        });
+
+        const callsMade =
+            cortex.retrieve.mock.calls.length +
+            cortex.retrieveExemplars.mock.calls.length +
+            cortex.retrieveContrastivePostMortems.mock.calls.length;
+        expect(callsMade).toBe(3);
+        expect(budget.usedRetrievals).toBe(callsMade);
+        expect(budget.usedLessons).toBe(records.length);
+        expect(result.memoryBudget).toBe(budget);
+    });
+
+    it('leaves counts unchanged when memory retrieval is disabled', async () => {
+        const cortex = createStubCortex([{ id: 'lesson-1', rule: 'Should not be read.' }]);
+        const budget = createSeatMemoryBudget('critic');
+
+        const result = await resolveMemoryGrounding({
+            memoryCortex: cortex as any,
+            task: 'NFL spread value on KC at BUF',
+            targetAppId: 'test-app',
+            includeShared: false,
+            bypassCache: false,
+            domains: ['nfl'],
+            disableMemoryRetrieval: true,
+            toolRegistry: new ToolRegistry(),
+            context: new SwarmContext(),
+            memoryBudget: budget
+        });
+
+        expect(cortex.retrieve).not.toHaveBeenCalled();
+        expect(cortex.retrieveExemplars).not.toHaveBeenCalled();
+        expect(cortex.retrieveContrastivePostMortems).not.toHaveBeenCalled();
+        expect(budget.usedRetrievals).toBe(0);
+        expect(budget.usedLessons).toBe(0);
+        expect(result.historicalContext).toContain('No prior matching historical baselines');
+    });
+
+    it('keeps historical context identical with and without a budget', async () => {
+        const records = [{ id: 'lesson-1', rule: 'NFL home dogs cover often.' }];
+        const common = {
+            task: 'NFL spread value on KC at BUF',
+            targetAppId: 'test-app',
+            includeShared: false,
+            bypassCache: false,
+            domains: ['nfl'],
+            toolRegistry: new ToolRegistry(),
+            context: new SwarmContext()
+        };
+
+        const baseline = await resolveMemoryGrounding({
+            ...common,
+            memoryCortex: createStubCortex(records) as any
+        });
+        const withBudget = await resolveMemoryGrounding({
+            ...common,
+            memoryCortex: createStubCortex(records) as any,
+            memoryBudget: createSeatMemoryBudget('a1')
+        });
+
+        expect(withBudget.historicalContext).toBe(baseline.historicalContext);
     });
 });

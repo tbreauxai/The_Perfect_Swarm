@@ -35,6 +35,49 @@ const EMPTY_CONTRASTIVE_POST_MORTEMS: ContrastivePostMortems = { wins: [], losse
 
 export const MAX_PUBLIC_LESSONS_PER_EVENT = 3;
 export const MAX_LESSON_RULE_CHARS = 160;
+export const MAX_LESSONS_PER_RETRIEVAL = 9;
+export const DEFAULT_MEMORY_RETRIEVAL_LIMIT = 3;
+
+/**
+ * S3a: per-seat memory budget. For now it records what existing retrieval calls
+ * used; limits are carried for later enforcement but are not applied yet.
+ */
+export interface SeatMemoryBudget {
+    seat: string;
+    lessonLimit: number;
+    retrievalLimit: number;
+    usedLessons: number;
+    usedRetrievals: number;
+}
+
+export function memoryLessonLimitForEvents(eventCount?: number): number {
+    return Math.min(
+        MAX_PUBLIC_LESSONS_PER_EVENT * Math.max(1, eventCount || 1),
+        MAX_LESSONS_PER_RETRIEVAL
+    );
+}
+
+export function createSeatMemoryBudget(
+    seat: string,
+    options: { eventCount?: number; lessonLimit?: number; retrievalLimit?: number } = {}
+): SeatMemoryBudget {
+    return {
+        seat,
+        lessonLimit: options.lessonLimit ?? memoryLessonLimitForEvents(options.eventCount),
+        retrievalLimit: Math.max(0, options.retrievalLimit ?? DEFAULT_MEMORY_RETRIEVAL_LIMIT),
+        usedLessons: 0,
+        usedRetrievals: 0
+    };
+}
+
+export function recordSeatMemoryUse(
+    budget: SeatMemoryBudget | undefined,
+    use: { lessons?: number; retrievals?: number }
+): void {
+    if (!budget) return;
+    budget.usedLessons += Math.max(0, Math.floor(use.lessons || 0));
+    budget.usedRetrievals += Math.max(0, Math.floor(use.retrievals || 0));
+}
 
 export interface MemoryGroundingParams {
     memoryCortex?: MemoryCortex;
@@ -63,6 +106,8 @@ export interface MemoryGroundingParams {
     triageMode?: 'two-hop' | 'legacy';
     curatedDossierActive?: boolean;
     allowParlay?: boolean;
+    /** S3a: optional per-seat budget; only counted, not enforced. */
+    memoryBudget?: SeatMemoryBudget;
 }
 
 export interface MemoryGroundingResult {
@@ -74,6 +119,8 @@ export interface MemoryGroundingResult {
      * needs both counts, so the live call site can pass them into the loss-twin gate.
      */
     contrastiveTwinCounts?: { wins: number; losses: number };
+    /** S3a: the budget passed in, with counts from this grounding call. */
+    memoryBudget?: SeatMemoryBudget;
 }
 
 function formatBoundedLessonRule(item: any): string {
@@ -423,10 +470,7 @@ export async function resolveMemoryGrounding(
                 const cortexName = qdrantUrl ? 'Qdrant/HybridCortex' : 'Local/InMemoryCortex';
                 const effectiveIncludeShared = hasScopeConstraints ? false : includeShared;
                 const effectivePublicOnly = hasScopeConstraints || appProfile.memory.publicLessons;
-                const maxLessonsCap = Math.min(
-                    MAX_PUBLIC_LESSONS_PER_EVENT * Math.max(1, explicitEvents?.length || 1),
-                    9
-                );
+                const maxLessonsCap = memoryLessonLimitForEvents(explicitEvents?.length);
 
                 context.addEvent({
                     agentRole: 'System Orchestrator',
@@ -465,6 +509,11 @@ export async function resolveMemoryGrounding(
                     (memoryCortex as any).resetTelemetryState();
                 }
 
+                const countRetrievalCall = <T>(run: () => Promise<T>): Promise<T> => {
+                    recordSeatMemoryUse(p.memoryBudget, { retrievals: 1 });
+                    return run();
+                };
+
                 const [rawRetrieved, exemplars, contrastive]: [
                     any[],
                     string,
@@ -472,23 +521,29 @@ export async function resolveMemoryGrounding(
                 ] = disableMemoryRetrieval
                     ? [[], '', EMPTY_CONTRASTIVE_POST_MORTEMS]
                     : await Promise.all([
-                          memoryCortex
-                              .retrieve(cortexSearchQuery, scopedQueryOpts, maxLessonsCap)
-                              .catch((): any[] => []),
-                          memoryCortex
-                              .retrieveExemplars(cortexSearchQuery, {
-                                  ...scopedQueryOpts,
-                                  limit: 2,
-                                  minRating: 0.7
-                              })
-                              .catch(() => ''),
+                          countRetrievalCall((): Promise<any[]> =>
+                              memoryCortex
+                                  .retrieve(cortexSearchQuery, scopedQueryOpts, maxLessonsCap)
+                                  .catch((): any[] => [])
+                          ),
+                          countRetrievalCall((): Promise<string> =>
+                              memoryCortex
+                                  .retrieveExemplars(cortexSearchQuery, {
+                                      ...scopedQueryOpts,
+                                      limit: 2,
+                                      minRating: 0.7
+                                  })
+                                  .catch(() => '')
+                          ),
                           typeof (memoryCortex as any).retrieveContrastivePostMortems === 'function'
-                              ? (memoryCortex as any)
-                                    .retrieveContrastivePostMortems(cortexSearchQuery, {
-                                        ...scopedQueryOpts,
-                                        limit: 3
-                                    })
-                                    .catch(() => EMPTY_CONTRASTIVE_POST_MORTEMS)
+                              ? countRetrievalCall((): Promise<ContrastivePostMortems> =>
+                                    (memoryCortex as any)
+                                        .retrieveContrastivePostMortems(cortexSearchQuery, {
+                                            ...scopedQueryOpts,
+                                            limit: 3
+                                        })
+                                        .catch(() => EMPTY_CONTRASTIVE_POST_MORTEMS)
+                                )
                               : Promise.resolve(EMPTY_CONTRASTIVE_POST_MORTEMS)
                       ]);
 
@@ -501,6 +556,7 @@ export async function resolveMemoryGrounding(
                 const retrieved = revalidatedRetrieved
                     .filter((m: any) => isSafeRetrievedBaseline(m))
                     .slice(0, maxLessonsCap);
+                recordSeatMemoryUse(p.memoryBudget, { lessons: retrieved.length });
 
                 // P9b: read-only twin counts for the loss-twin gate. No vector writes.
                 contrastiveTwinCounts = {
@@ -714,6 +770,7 @@ export async function resolveMemoryGrounding(
         historicalContext,
         actionPlanBypassedQdrant,
         ...(gameContextResult ? { gameContextResult } : {}),
-        ...(contrastiveTwinCounts ? { contrastiveTwinCounts } : {})
+        ...(contrastiveTwinCounts ? { contrastiveTwinCounts } : {}),
+        ...(p.memoryBudget ? { memoryBudget: p.memoryBudget } : {})
     };
 }

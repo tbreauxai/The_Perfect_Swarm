@@ -49,6 +49,7 @@ import {
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { executeToolWithCacheAndTimeout } from './triageExecutor.ts';
 import { seatBudget } from '../context/promptBudget.ts';
+import { createSeatMemoryBudget, type SeatMemoryBudget } from './memoryGrounding.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat, recordRunDebugEdit } from './runDebugRecord.ts';
 import { auditInjuryAttribution, sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
 import {
@@ -144,6 +145,8 @@ export interface AnalystExecutorConfig {
     personaPlan?: SynthesizedPersonaPlan;
     /** Distilled domain guardrails retrieved from prior failure reflections */
     distilledGuardrailsBlock?: string;
+    /** S3a: called once when a seat's memory budget record is created. */
+    onMemoryBudget?: (budget: SeatMemoryBudget) => void;
     /** Callback invoked after each seat executes to capture per-seat input preview and token count */
     onSeatVisibility?: (seatTelemetry: {
         seat: string;
@@ -500,6 +503,18 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
     const sharedInjuryPrefetchMap = new Map<string, Promise<string>>();
     const sharedInjuryItemsByGame = new Map<string, ToolEvidenceItem>();
     const sharedInjuryTraceByGame = new Map<string, ToolCallTraceEntry>();
+    const seatMemoryBudgets = new Map<string, SeatMemoryBudget>();
+
+    const getSeatMemoryBudget = (seatKey: string): SeatMemoryBudget => {
+        const existing = seatMemoryBudgets.get(seatKey);
+        if (existing) return existing;
+        const budget = createSeatMemoryBudget(seatKey, {
+            eventCount: Array.isArray(config.eventIds) ? config.eventIds.length : undefined
+        });
+        seatMemoryBudgets.set(seatKey, budget);
+        config.onMemoryBudget?.(budget);
+        return budget;
+    };
 
     const mapLimit = async <T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> => {
         const out: R[] = new Array(items.length);
@@ -618,6 +633,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         proposedAuditContext?: ProposedPicksAuditContext
     ) {
         const seatKey = (analyst as any).id || analyst.role;
+        getSeatMemoryBudget(seatKey);
         if (!seatOrder.has(seatKey)) seatOrder.set(seatKey, seatOrder.size);
         const startDelay = (seatOrder.get(seatKey) ?? 0) * staggerMs;
         if (startDelay > 0) {
