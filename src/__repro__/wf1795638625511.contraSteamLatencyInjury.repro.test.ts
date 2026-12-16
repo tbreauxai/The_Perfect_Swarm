@@ -227,7 +227,7 @@ describe('wf-1795638625511 S1 — Contra-Steam & Split-Seat Guard', () => {
 });
 
 describe('wf-1795638625511 S2 — 15s a1 NVIDIA Timeout & Verifier Routing', () => {
-  it('S2.1: caps a1 NVIDIA timeout at 15,000ms and fails over immediately to gemini-3.5-flash-lite', async () => {
+  it('S2.1: caps a1 non-Ultra NVIDIA timeout at 15,000ms and fails over immediately to gemini-3.5-flash-lite', async () => {
     expect(QUANT_NVIDIA_TIMEOUT_MS).toBe(15000);
 
     const prevNvidia = ProviderRegistry.get('nvidia');
@@ -253,7 +253,7 @@ describe('wf-1795638625511 S2 — 15s a1 NVIDIA Timeout & Verifier Routing', () 
 
       const a1 = new Agent(
         'Quant Proposer',
-        'nvidia/nemotron-3-ultra-550b',
+        'nvidia/llama-3.3-nemotron-super-49b-v1.5',
         'nvidia',
         'nvapi-test',
         undefined,

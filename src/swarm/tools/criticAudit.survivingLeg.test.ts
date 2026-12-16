@@ -34,7 +34,7 @@ const rowMap = new Map<string, any>([
 ]);
 
 describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () => {
-  it('keeps the best proposed leg when the veto names only rows outside the proposal', () => {
+  it('fails closed to NO PLAY when the veto names only rows outside the proposal', () => {
     const out: any = reconcileFinalVerdictAndPicks(passReport(), {
       criticPass1Approved: false,
       criticVerdictApproved: false,
@@ -45,14 +45,11 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
       proposedPicks: proposals
     });
 
-    expect(out.picks).toHaveLength(1);
-    expect(out.picks[0].row).toBe('R20');
-    expect(out.wageringPass).toBe(false);
-    expect(out.criticApproved).toBe(true);
-    expect(out.pass).toBe(false);
-    expect(out.status).toBeUndefined();
-    expect(out.downgradedToSingle).toBe(true);
-    expect(String(out.summary)).toContain('kept');
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.criticApproved).toBe(false);
+    expect(out.pass).toBe(true);
+    expect(out.status).toBe('no_play');
   });
 
   it('keeps the surviving proposed leg when one proposed leg is vetoed', () => {
@@ -84,7 +81,7 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
     expect(out.criticApproved).toBe(false);
   });
 
-  it('keeps the best proposed leg when the critic veto cites no leg', () => {
+  it('fails closed to NO PLAY when the critic veto cites no leg', () => {
     const out: any = reconcileFinalVerdictAndPicks(passReport(), {
       criticPass1Approved: false,
       criticVerdictApproved: false,
@@ -92,12 +89,12 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
       proposedPicks: proposals
     });
 
-    expect(out.picks).toHaveLength(1);
-    expect(out.picks[0].row).toBe('R20');
-    expect(out.wageringPass).toBe(false);
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.criticApproved).toBe(false);
   });
 
-  it('keeps a proposed leg when the pass claims a veto that cites no leg', () => {
+  it('fails closed to NO PLAY when the pass claims a blanket veto that cites no leg', () => {
     const report = {
       ...passReport(),
       summary: 'Bottom-line call: pass. The Risk Critic vetoed all proposed selections.',
@@ -109,12 +106,12 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
       proposedPicks: proposals
     });
 
-    expect(out.picks).toHaveLength(1);
-    expect(out.picks[0].row).toBe('R20');
-    expect(out.wageringPass).toBe(false);
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.criticApproved).toBe(false);
   });
 
-  it('restores a survivor dropped by a later coverage filter', () => {
+  it('does not restore a survivor dropped by a later coverage filter without an explicit row exception', () => {
     const report = { ...passReport(), downgradedToSingle: true, picks: [] as any[] };
     const out: any = reconcileFinalVerdictAndPicks(report, {
       criticPass1Approved: true,
@@ -122,9 +119,86 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
       proposedPicks: proposals
     });
 
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.criticApproved).toBe(false);
+  });
+
+  it('restores a survivor when the critic explicitly approved that row', () => {
+    const report = { ...passReport(), downgradedToSingle: true, picks: [] as any[] };
+    const out: any = reconcileFinalVerdictAndPicks(report, {
+      criticPass1Approved: false,
+      criticVerdictApproved: false,
+      approvedRowIds: ['R20'],
+      proposedPicks: proposals
+    });
+
     expect(out.picks).toHaveLength(1);
     expect(out.picks[0].row).toBe('R20');
     expect(out.wageringPass).toBe(false);
+    expect(out.criticApproved).toBe(true);
+    expect(String(out.summary)).toContain('explicitly approved');
+  });
+
+  it('fails closed to NO PLAY for a blanket critic scorecard with status no_play and picks []', () => {
+    const report = {
+      ...passReport(),
+      criticApproved: true,
+      wageringPass: false,
+      pass: false,
+      scorecards: [
+        {
+          seat: 'Risk Critic',
+          status: 'no_play',
+          picks: [],
+          verdict: 'veto',
+          criticApproved: false,
+          wageringPass: true
+        }
+      ]
+    };
+    const out: any = reconcileFinalVerdictAndPicks(report, {
+      criticPass1Approved: true,
+      criticVerdictApproved: true,
+      criticBlanketVeto: true,
+      vetoTexts: ['Risk Critic issued a blanket NO PLAY veto with no approved picks.'],
+      proposedPicks: proposals
+    });
+
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.criticApproved).toBe(false);
+    expect(out.pass).toBe(true);
+    expect(out.status).toBe('no_play');
+  });
+
+  it('fails closed to NO PLAY for a picks [] scorecard without an explicit veto flag', () => {
+    const report = {
+      ...passReport(),
+      criticApproved: true,
+      wageringPass: false,
+      pass: false,
+      picks: [{ row: 'R20' }, { row: 'R10' }],
+      scorecards: [
+        {
+          seat: 'Risk Critic',
+          status: 'ok',
+          picks: [],
+          criticApproved: false,
+          wageringPass: true
+        }
+      ]
+    };
+    const out: any = reconcileFinalVerdictAndPicks(report, {
+      criticPass1Approved: false,
+      criticVerdictApproved: false,
+      proposedPicks: proposals
+    });
+
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.criticApproved).toBe(false);
+    expect(out.status).toBe('no_play');
   });
 
   it('passes when the veto text names every proposed team', () => {
@@ -153,26 +227,46 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
     expect(out.picks[0].row).toBe('R20');
   });
 
-  it('drops a cited vetoed leg from a compiled ticket and keeps the other', () => {
+  it('drops a cited vetoed leg from a compiled ticket and recomputes stale leg labels', () => {
     const report = {
       ...passReport(),
-      picks: [{ row: 'R20' }, { row: 'R10' }],
+      ui_title: '3-Leg Parlay',
+      summary: '3-leg parlay: R20, R10, R12.',
+      analysis: '3-leg parlay: R20, R10, R12.',
+      picks: [{ row: 'R20' }, { row: 'R10' }, { row: 'R12' }],
       pass: false,
       wageringPass: false,
-      criticApproved: true
+      criticApproved: true,
+      components: [
+        { type: 'MetricCard', props: { title: 'Parlay Legs', value: '3' } },
+        { type: 'DataTable', props: { title: 'Selected Wagers', rows: [{ row: 'R20' }, { row: 'R10' }, { row: 'R12' }] } }
+      ],
+      scorecards: [{ seat: 'Risk Critic', verdict: 'approve', criticApproved: true, wageringPass: false }]
     };
     const out: any = reconcileFinalVerdictAndPicks(report, {
       criticPass1Approved: true,
       criticVerdictApproved: true,
       hadDeterministicVetoes: true,
-      vetoedLegs: [{ rowId: 'R20', teamAliases: [], reason: 'injury risk' }],
-      proposedPicks: proposals,
+      vetoedLegs: [
+        { rowId: 'R20', teamAliases: [], reason: 'injury risk' },
+        { rowId: 'R12', teamAliases: [], reason: 'bad price' }
+      ],
+      proposedPicks: [...proposals, { row: 'R12', side: 'ML Duke Blue Devils(-200)', edge: '+2.0%' }],
       rowMap
     });
 
     expect(out.picks).toHaveLength(1);
     expect(out.picks[0].row).toBe('R10');
     expect(out.wageringPass).toBe(false);
+    expect(out.ui_title).toBe('Single Wager');
+    expect(String(out.summary)).not.toMatch(/3[- ]leg/i);
+    const metric = out.components.find((c: any) => c.type === 'MetricCard');
+    expect(String(metric.props.value)).toBe('1');
+    const table = out.components.find((c: any) => c.type === 'DataTable' && /Selected Wagers/.test(String(c.props?.title || '')));
+    if (table) {
+      expect(table.props.rows).toHaveLength(1);
+      expect(table.props.rows[0].row).toBe('R10');
+    }
   });
 
   it('does not restore a leg when the critic audit failed', () => {

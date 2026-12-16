@@ -239,4 +239,26 @@ describe("ProviderLimiter (PS2)", () => {
     expect(limiter.isAvailable("groq", "openai/gpt-oss-20b")).toBe(true);
     expect(limiter.isContended("groq", "openai/gpt-oss-20b")).toBe(false);
   });
+
+  it("timeouts never open a model cooldown; rate-limit and overload cooldowns stay intact", () => {
+    const clock = makeClock(Date.UTC(2026, 9, 16, 12, 0, 0));
+    const limiter = new ProviderLimiter(undefined, clock.now, clock.sleep);
+
+    for (const msg of [
+      "[TIMEOUT] Request timed out after 55000ms",
+      "AbortError timed out",
+      "network timeout",
+    ]) {
+      limiter.recordFailure("nvidia", "nemotron-3-ultra-550b-a55b", msg, true, 12000);
+      expect(limiter.getSkipReason("nvidia", "nemotron-3-ultra-550b-a55b")).toBeNull();
+    }
+
+    limiter.recordFailure("gemini", "gemini-3.5-flash-lite", "429 rate limit exceeded", true, 1000);
+    expect(limiter.getSkipReason("gemini", "gemini-3.5-flash-lite")).toContain("model on cooldown");
+
+    limiter.recordFailure("groq", "openai/gpt-oss-120b", "503 overloaded", true, 1000);
+    limiter.recordFailure("groq", "openai/gpt-oss-120b", "503 overloaded", true, 1000);
+    limiter.recordFailure("groq", "openai/gpt-oss-120b", "503 overloaded", true, 1000);
+    expect(limiter.getSkipReason("groq", "openai/gpt-oss-120b")).toContain("circuit open");
+  });
 });

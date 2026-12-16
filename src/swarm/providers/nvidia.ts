@@ -2,6 +2,9 @@ import { cleanToken, buildStandardMessages, isKnownReasoningModel, type Provider
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 
 export const QUANT_NVIDIA_TIMEOUT_MS = 15000;
+export const NVIDIA_ULTRA_TIMEOUT_MS = 55000;
+export const NVIDIA_ULTRA_MIN_TIMEOUT_MS = 45000;
+export const NVIDIA_ULTRA_MAX_TIMEOUT_MS = 60000;
 
 export class NvidiaAdapter implements ProviderAdapter {
     readonly providerName = 'nvidia';
@@ -15,11 +18,14 @@ export class NvidiaAdapter implements ProviderAdapter {
         const isReasoning =
             isKnownReasoningModel(options.modelName) ||
             /nemotron|deepseek-r1|qwq/i.test(options.modelName || '');
-        const isQuantOrUltra =
-            /quant|\ba1\b/i.test(String(options.role || '')) ||
-            /nemotron.*ultra|550b/i.test(options.modelName || '');
-        const requestedTimeout = options.timeoutMs || options.config?.timeoutMs || (isQuantOrUltra ? QUANT_NVIDIA_TIMEOUT_MS : 25000);
-        const timeoutMs = isQuantOrUltra ? Math.min(requestedTimeout, QUANT_NVIDIA_TIMEOUT_MS) : requestedTimeout;
+        const isUltra = /nemotron.*ultra|550b/i.test(String(options.modelName || ''));
+        const isQuant = /quant|\ba1\b/i.test(String(options.role || ''));
+        const isQuantOrUltra = isQuant || isUltra;
+        const requestedTimeout = options.timeoutMs || options.config?.timeoutMs || (isUltra ? NVIDIA_ULTRA_TIMEOUT_MS : (isQuant ? QUANT_NVIDIA_TIMEOUT_MS : 25000));
+        // Ultra gets a slow-model budget (45-60s). Quant a1 on non-Ultra NVIDIA stays fast-failover at 15s.
+        const timeoutMs = isUltra
+            ? Math.min(Math.max(requestedTimeout, NVIDIA_ULTRA_MIN_TIMEOUT_MS), NVIDIA_ULTRA_MAX_TIMEOUT_MS)
+            : (isQuant ? Math.min(requestedTimeout, QUANT_NVIDIA_TIMEOUT_MS) : requestedTimeout);
         const requestedMaxTokens = options.config?.maxTokens || (isReasoning ? 4096 : 2048);
         // S2: Never cap NVIDIA reasoning models below 4096 tokens so thinking streams cannot truncate JSON output
         const maxTokens = isReasoning
@@ -45,7 +51,8 @@ export class NvidiaAdapter implements ProviderAdapter {
             isJson,
             timeoutMs,
             extraBody,
-            retryOnTimeout: !isQuantOrUltra,
+            // Retry a timeout once for Ultra (and other non-quant models); keep quant a1 single-attempt.
+            retryOnTimeout: isUltra || !isQuant,
             format429Error: (_status, errorText) => `[RATE_LIMIT_429] NVIDIA rate limit: ${errorText}`,
             format500Error: (status, errorText) => `[SERVER_ERROR_${status}] NVIDIA: ${errorText}`
         });

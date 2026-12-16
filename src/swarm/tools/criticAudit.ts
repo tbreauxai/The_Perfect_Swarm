@@ -669,9 +669,19 @@ export function resolveFinalCriticApproved(
     verificationApproved?: boolean;
     hadFullVeto?: boolean;
     hadDeterministicVetoes?: boolean;
+    criticUnavailable?: boolean;
+    criticStatus?: string;
+    criticBlanketVeto?: boolean;
   }
 ): boolean {
   evaluateCriticEmptyHealthFlags(finalAnalysis);
+  if (
+    options?.criticUnavailable === true ||
+    String(options?.criticStatus || finalAnalysis?.criticStatus || '').trim().toLowerCase() === 'unavailable' ||
+    finalAnalysis?.criticUnavailable === true
+  ) {
+    return false;
+  }
   if (
     options?.criticPass === false ||
     (finalAnalysis?.pass === false && finalAnalysis?.wageringPass !== false)
@@ -686,7 +696,7 @@ export function resolveFinalCriticApproved(
   ) {
     return false;
   }
-  if (options?.hadFullVeto === true) {
+  if (options?.hadFullVeto === true || options?.criticBlanketVeto === true || finalAnalysis?.criticBlanketVeto === true) {
     return false;
   }
 
@@ -729,7 +739,8 @@ export function resolveFinalCriticApproved(
         }
         return (
           SCORECARD_VETO_VERDICT_REGEX.test(String(sc.verdict || '').trim()) ||
-          (isRiskCriticScorecard(sc) && sc.criticApproved === false)
+          (isRiskCriticScorecard(sc) && sc.criticApproved === false) ||
+          (isRiskCriticScorecard(sc) && isBlanketCriticScorecard(sc))
         );
       });
       if (hasEffectiveVeto) return false;
@@ -756,20 +767,22 @@ export function resolveFinalCriticApproved(
     finalAnalysis?.verification?.success === true ||
     options?.verificationSuccess === true
   ) {
-    return true;
-  }
-  if (typeof finalAnalysis?.criticApproved === 'boolean') {
-    return finalAnalysis.criticApproved;
+    return survivingPicks > 0;
   }
   if (
+    finalAnalysis?.pass === true ||
+    finalAnalysis?.wageringPass === true ||
     finalAnalysis?.ui_title === 'Insufficient data' ||
-    finalAnalysis?.ui_title === 'Pass — Unaudited Proposal'
+    finalAnalysis?.ui_title === 'Pass — Unaudited Proposal' ||
+    /\bno[\s_-]?play\b|risk critic unavailable/i.test(String(finalAnalysis?.ui_title || ''))
   ) {
     return false;
   }
-  if (finalAnalysis?.wageringPass === true) {
-    return true;
+  if (typeof finalAnalysis?.criticApproved === 'boolean') {
+    return finalAnalysis.criticApproved === true && survivingPicks > 0;
   }
+  // No explicit failure/degraded/blanket signal and no pass marker: preserve the
+  // legacy no-critic hydration path (manager omitted picks; specialist picks fill in).
   return true;
 }
 
@@ -831,6 +844,11 @@ export interface ReconcileFinalVerdictOptions {
   hadDeterministicVetoes?: boolean;
   hadFullVeto?: boolean;
   criticAuditFailed?: boolean;
+  criticUnavailable?: boolean;
+  criticStatus?: string;
+  criticBlanketVeto?: boolean;
+  approvedRowIds?: string[];
+  approvedRows?: string[];
   verificationSuccess?: boolean;
   verificationApproved?: boolean;
   vetoTexts?: string[];
@@ -1059,6 +1077,31 @@ export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
   options?: ReconcileFinalVerdictOptions
 ): T {
   const result = reconcileFinalVerdictAndPicksCore(finalAnalysis, options);
+  const vetoRelated = Boolean(
+    options?.hadDeterministicVetoes ||
+    options?.criticAuditFailed ||
+    options?.criticUnavailable ||
+    options?.criticBlanketVeto ||
+    options?.criticVerdictApproved === false ||
+    options?.criticPass1Approved === false ||
+    options?.hadFullVeto ||
+    (Array.isArray(options?.deterministicVetoes) && options!.deterministicVetoes!.length > 0) ||
+    (Array.isArray(options?.vetoedLegs) && options!.vetoedLegs!.length > 0) ||
+    (Array.isArray(options?.vetoTexts) && options!.vetoTexts!.some((t) => !/^Deterministic verification passed/i.test(String(t || '').trim())))
+  );
+  if (vetoRelated) {
+    recomputeFinalComponentsAndScorecards(result, {
+      hadDeterministicVetoes: true,
+      criticUnavailable: options?.criticAuditFailed === true || options?.criticUnavailable === true,
+      criticBlanketVeto: options?.criticBlanketVeto === true,
+      criticStatus: options?.criticStatus,
+      criticReason: typeof (result as any)?.reason === 'string' ? (result as any).reason : undefined,
+      approvedRowIds: [
+        ...(Array.isArray(options?.approvedRowIds) ? options!.approvedRowIds! : []),
+        ...(Array.isArray(options?.approvedRows) ? options!.approvedRows! : [])
+      ]
+    });
+  }
   const consistent = assertScorecardVerdictConsistency(result);
   if (
     consistent &&
@@ -1265,6 +1308,7 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
         compiledSurvivorsKept = true;
         rep.wageringPass = false;
         rep.pass = false;
+        if (rep.status === 'no_play') delete rep.status;
         if (Array.isArray(rep.scorecards)) {
           rep.scorecards = rep.scorecards.map((sc: any) =>
             isRiskCriticScorecard(sc)
@@ -1312,6 +1356,9 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
 
   const resolvedApproved = resolveFinalCriticApproved(rep, {
     criticAuditFailed: options?.criticAuditFailed,
+    criticUnavailable: options?.criticUnavailable,
+    criticStatus: options?.criticStatus,
+    criticBlanketVeto: options?.criticBlanketVeto,
     criticVerdictApproved: pass1Approved,
     verificationSuccess: options?.verificationSuccess,
     verificationApproved: options?.verificationApproved,
@@ -1322,27 +1369,52 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
   const approved = resolvedApproved || compiledSurvivorsKept;
   rep.criticApproved = approved;
 
-  // Keep an unvetoed proposed leg instead of a pass. Cover the case where the Manager
-  // compiled picks: [] while the Critic named no proposed leg (foreign or uncited veto).
+  // Keep an unvetoed proposed leg only when the Critic gave an explicit row-specific
+  // decision: either it vetoed specific proposed row(s) and left this one clean, or it
+  // explicitly approved this row. A blanket no_play / picks:[] veto (or foreign/uncited
+  // veto) without row-specific exceptions is NO PLAY, never an approval or single wager.
   const passText = [rep.summary, rep.analysis, rep.reason].filter((s: any) => typeof s === 'string').join(' ');
-  const nothingCited = relevantVetoedLegs.length === 0 && textVetoedRows.size === 0;
-  const claimsUncitedVeto =
-    nothingCited &&
-    /(?:vetoed all proposed|all proposed selections were vetoed|no specific legs proposed|no specific proposed legs)/i.test(passText);
-  const hasVetoEvidence =
-    requestedVetoes.length > 0 ||
-    vetoTexts.length > 0 ||
-    claimsUncitedVeto ||
-    // A prior reconcile kept a survivor that a later coverage filter dropped.
-    rep.downgradedToSingle === true;
+  const vetoContextText = [passText, ...vetoTexts].join(' ');
+  const claimsBlanketAllVeto = /(?:vetoed\s+all(?:\s+proposed)?\s+(?:picks|legs|selections)|all(?:\s+proposed)?\s+(?:picks|legs|selections)\s+(?:were\s+)?vetoed|blanket\s+(?:slate\s+)?veto|no\s+specific\s+(?:legs?|picks?)\s+proposed|issued\s+a\s+blanket)/i.test(vetoContextText);
+  const criticUnavailable =
+    options?.criticUnavailable === true ||
+    options?.criticAuditFailed === true ||
+    String(options?.criticStatus || rep.criticStatus || '').trim().toLowerCase() === 'unavailable' ||
+    rep.criticUnavailable === true;
+  const criticBlanketVeto =
+    options?.criticBlanketVeto === true ||
+    rep.criticBlanketVeto === true ||
+    (Array.isArray(rep.scorecards) &&
+      rep.scorecards.some((sc: any) => isRiskCriticScorecard(sc) && isBlanketCriticScorecard(sc)));
+  const approvedRowIds = new Set<string>(
+    [
+      ...(Array.isArray(options?.approvedRowIds) ? options!.approvedRowIds! : []),
+      ...(Array.isArray(options?.approvedRows) ? options!.approvedRows! : []),
+      ...(Array.isArray(rep.approvedRowIds) ? rep.approvedRowIds : []),
+      ...(Array.isArray(rep.approvedRows) ? rep.approvedRows : [])
+    ]
+      .map((r) => String(r || '').trim().toUpperCase())
+      .filter((r) => /^R\d+$/.test(r))
+  );
+  const explicitRowVetoCount = relevantVetoedLegs.length + textVetoedRows.size;
+  const approvedExceptionPool = survivingProposedPicks.filter((pk) => approvedRowIds.has(proposedRowId(pk)));
+  const explicitVetoExceptionAllowed =
+    explicitRowVetoCount > 0 &&
+    !claimsBlanketAllVeto &&
+    !criticBlanketVeto &&
+    options?.hadFullVeto !== true &&
+    !criticUnavailable;
+  const survivorPool = explicitVetoExceptionAllowed
+    ? survivingProposedPicks
+    : (!criticUnavailable ? approvedExceptionPool : []);
   const verificationFailed =
     options?.verificationSuccess === false ||
     rep.verified === false ||
     rep.verification?.success === false;
   // Never override an approved pass or a failed verification with a survivor.
-  const canRestore = options?.criticAuditFailed !== true && !approved && !verificationFailed;
-  if (canRestore && hasVetoEvidence && currentPicksCount === 0 && survivingProposedPicks.length > 0) {
-    const best = pickBestProposedSurvivor(survivingProposedPicks);
+  const canRestore = !criticUnavailable && !approved && !verificationFailed;
+  if (canRestore && currentPicksCount === 0 && survivorPool.length > 0) {
+    const best = pickBestProposedSurvivor(survivorPool);
     if (best) {
       const survivorRow = String(best.row ?? best.rowId ?? best.id ?? '').trim().toUpperCase();
       const survivorLabel =
@@ -1352,13 +1424,21 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
       const vetoedLabels = relevantVetoedLegs
         .map((v) => [v.teamLabel, v.rowId ? `(${v.rowId})` : ''].filter(Boolean).join(' ').trim())
         .filter(Boolean);
-      const reasonText = vetoedLabels.length > 0
-        ? `Risk Critic vetoed ${vetoedLabels.join(', ')}; kept the unvetoed proposed leg ${survivorLabel} as a single wager.`
-        : `Risk Critic named no proposed leg in its veto; kept ${survivorLabel} as a single wager.`;
+      const vetoedTextLabels = Array.from(textVetoedRows).map((rowId) => `(${rowId})`);
+      const allVetoedLabels = vetoedLabels.length > 0 ? vetoedLabels : vetoedTextLabels;
+      const explicitlyApproved = approvedRowIds.has(proposedRowId(best));
+      const reasonText = allVetoedLabels.length > 0
+        ? `Risk Critic vetoed ${allVetoedLabels.join(', ')}; kept the unvetoed proposed leg ${survivorLabel} as a single wager.`
+        : explicitlyApproved
+          ? `Risk Critic explicitly approved ${survivorLabel}${survivorRow ? ` (${survivorRow})` : ''} as a row-specific exception; kept as a single wager.`
+          : `Risk Critic left ${survivorLabel} unvetoed with row-specific clarity; kept as a single wager.`;
       rep.picks = [best];
       rep.criticApproved = true;
       rep.wageringPass = false;
       rep.pass = false;
+      delete rep.criticUnavailable;
+      delete rep.criticBlanketVeto;
+      if (rep.criticStatus && String(rep.criticStatus).toLowerCase() === 'unavailable') delete rep.criticStatus;
       rep.downgradedToSingle = true;
       rep.ui_title = 'Single Wager';
       if (rep.status === 'no_play') delete rep.status;
@@ -1374,9 +1454,9 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
             verdict: 'approve',
             criticApproved: true,
             wageringPass: false,
-            notes: vetoedLabels.length > 0
-              ? `Vetoed ${vetoedLabels.join(', ')}; ${survivorLabel} stayed clean.`
-              : `${survivorLabel} stayed clean; no proposed leg was vetoed.`
+            notes: allVetoedLabels.length > 0
+              ? `Vetoed ${allVetoedLabels.join(', ')}; ${survivorLabel} stayed clean.`
+              : `${survivorLabel} explicitly approved as a row-specific exception.`
           };
         });
       }
@@ -1472,8 +1552,25 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     rep.criticApproved = false;
     rep.wageringPass = true;
     rep.pass = true;
-    if (!rep.status) rep.status = 'no_play';
+    rep.status = 'no_play';
     syncRejectedScorecards();
+    if (criticUnavailable) {
+      const unavailableMsg = 'NO PLAY: Risk Critic is unavailable (failed or degraded); no valid critic approval exists, so this run fails closed.';
+      rep.ui_title = 'NO PLAY — Risk Critic Unavailable';
+      rep.criticStatus = 'unavailable';
+      rep.criticUnavailable = true;
+      rep.reason = unavailableMsg;
+      rep.summary = unavailableMsg;
+      rep.analysis = unavailableMsg;
+    } else if (criticBlanketVeto && options?.preserveCleanSubsetPicks !== true) {
+      const blanketMsg = /blanket|NO PLAY|no row-specific/i.test(String(rep.reason || ''))
+        ? String(rep.reason)
+        : 'NO PLAY: Risk Critic issued a blanket veto with no approved picks and no row-specific exceptions.';
+      rep.ui_title = 'NO PLAY';
+      rep.reason = blanketMsg;
+      rep.summary = blanketMsg;
+      rep.analysis = blanketMsg;
+    }
     stripContradictoryWagerProseOnPass(finalAnalysis);
     applyLegOutcomeStamps(finalAnalysis, options?.legOutcomes);
     enforceLossTwinGate(finalAnalysis, options?.lossTwins, options?.winTwins);
@@ -2007,5 +2104,467 @@ export function detectUncitedBlanketCriticVeto(options: {
   }
 
   return { isUncitedBlanketVeto: false };
+}
+
+/** True for critic seat ids/roles such as `critic`, `Risk Critic`, `Verification Critic`. */
+export function isCriticSeatLabel(label: unknown): boolean {
+  const norm = String(label ?? '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+  if (!norm) return false;
+  return norm === 'risk' || /\bcritic\b/.test(norm) || /\brisk\s+auditor\b/.test(norm);
+}
+
+/**
+ * A scorecard critic veto with no approved picks: `status: 'no_play'`, `picks: []`,
+ * `status: 'unavailable'`, or an explicit blanket veto marker. This is never approval.
+ */
+export function isBlanketCriticScorecard(sc: any): boolean {
+  if (!sc || typeof sc !== 'object') return false;
+  const status = String(sc.status || '').trim().toLowerCase();
+  const verdict = String(sc.verdict || '').trim().toLowerCase();
+  if (status === 'no_play' || status === 'no play' || status === 'unavailable') return true;
+  if (sc.criticApproved === false && sc.approve_all === false) return true;
+  if (sc.approve_all === false) return true;
+  if (Array.isArray(sc.picks) && sc.picks.length === 0) {
+    if (sc.approve_all === true) return false;
+    if (status === 'ok' && /^(?:approve|approved)$/.test(verdict) && sc.criticApproved !== false) return false;
+    if (/^(?:approve|approved)$/.test(verdict) && sc.criticApproved !== false) return false;
+    return true;
+  }
+  if (/^(?:veto|vetoed|reject|rejected)$/.test(verdict)) {
+    const explicit = sc.vetoedLegs ?? sc.vetoedRowIds ?? sc.vetoedRows;
+    if (Array.isArray(explicit) && explicit.length === 0) return true;
+    const notes = String(sc.notes ?? sc.note ?? sc.reason ?? sc.summary ?? '');
+    if (sc.approve_all === false && !/\bR\d+\b/i.test(notes)) return true;
+  }
+  return false;
+}
+
+function normalizeSeatLabelKey(value: unknown): string {
+  return String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+/**
+ * Post-filter final scorecards to seats that actually produced parsed output.
+ * Manager-generated scorecards for a failed/degraded/absent seat are removed.
+ */
+export function filterFinalScorecardsToParsedSeats<T extends Record<string, any>>(
+  finalAnalysis: T,
+  options: {
+    parsedSeats?: Array<{ seat?: unknown; role?: unknown; id?: unknown; name?: unknown } | string>;
+    degradedSeats?: string[];
+  }
+): T {
+  if (!finalAnalysis || typeof finalAnalysis !== 'object') return finalAnalysis;
+  const rep = finalAnalysis as Record<string, any>;
+  if (!Array.isArray(rep.scorecards)) return finalAnalysis;
+  const degradedKeys = new Set(
+    (options.degradedSeats || []).map((d) => normalizeSeatLabelKey(d)).filter(Boolean)
+  );
+  const allowedKeys = new Set<string>();
+  for (const entry of options.parsedSeats || []) {
+    const labels = typeof entry === 'string'
+      ? [entry]
+      : [entry?.seat, entry?.role, entry?.id, entry?.name].filter((v) => v !== undefined && v !== null && String(v).trim());
+    const keys = labels.map(normalizeSeatLabelKey).filter(Boolean);
+    if (keys.length === 0) continue;
+    if (keys.some((k) => degradedKeys.has(k))) continue;
+    for (const key of keys) allowedKeys.add(key);
+  }
+  rep.scorecards = rep.scorecards.filter((sc: any) => {
+    if (!sc || typeof sc !== 'object' || sc.unstructured) return false;
+    const key = normalizeSeatLabelKey(sc.seat ?? sc.role ?? sc.name ?? '');
+    return Boolean(key && allowedKeys.has(key));
+  });
+  return finalAnalysis;
+}
+
+function shapePickRowId(pk: any): string {
+  const raw = String(pk?.row ?? pk?.rowId ?? pk?.id ?? '').trim().toUpperCase();
+  return /^R\d+$/.test(raw) ? raw : '';
+}
+
+function rewriteLegCountText(value: string, picksCount: number): string {
+  if (typeof value !== 'string' || !value) return value;
+  const n = Math.max(0, picksCount);
+  return value
+    .replace(/\b\d+\s*[-‑–]\s*legs?\b/gi, (matched) => {
+      if (n <= 0) return 'no-play';
+      const sep = matched.match(/\s*[-‑–]\s*/)?.[0] ?? '-';
+      const legWord = /Leg/.test(matched) ? 'Leg' : 'leg';
+      return `${n}${sep}${legWord}`;
+    })
+    .replace(/\b\d+\s+leg\s+parlay\b/gi, () => (n <= 0 ? 'no-play slate' : `${n}-leg parlay`))
+    .replace(/\b\d+\s+legs?\b/gi, (matched) => {
+      if (n <= 0) return 'no-play';
+      const legWord = /\blegs\b/i.test(matched) ? 'legs' : 'leg';
+      return `${n} ${legWord}`;
+    });
+}
+
+export interface RecomputeFinalComponentsOptions {
+  hadDeterministicVetoes?: boolean;
+  criticUnavailable?: boolean;
+  criticStatus?: string;
+  criticBlanketVeto?: boolean;
+  criticReason?: string;
+  approvedRowIds?: string[];
+}
+
+/**
+ * After any deterministic veto (or critic-unavailable fail-closed), sync top-level
+ * verdict fields, components, and scorecards to the final pick count so stale
+ * `3-Leg` labels, removed-leg rows, or stale approvals cannot remain.
+ */
+export function recomputeFinalComponentsAndScorecards<T extends Record<string, any>>(
+  finalAnalysis: T,
+  options?: RecomputeFinalComponentsOptions
+): T {
+  if (!finalAnalysis || typeof finalAnalysis !== 'object' || Array.isArray(finalAnalysis)) return finalAnalysis;
+  const rep = finalAnalysis as Record<string, any>;
+  if ('winProbHome' in rep || 'win_prob_home' in rep) return finalAnalysis;
+
+  const optionsStatus = String(options?.criticStatus || '').trim().toLowerCase();
+  const statusNorm = String(rep.criticStatus || '').trim().toLowerCase();
+  const forceUnavailable =
+    options?.criticUnavailable === true || optionsStatus === 'unavailable' || statusNorm === 'unavailable' || rep.criticUnavailable === true;
+  const forceBlanket = options?.criticBlanketVeto === true || rep.criticBlanketVeto === true || statusNorm === 'blanket_veto';
+
+  if (forceUnavailable) {
+    rep.picks = [];
+    rep.pass = true;
+    rep.wageringPass = true;
+    rep.criticApproved = false;
+    rep.status = 'no_play';
+    rep.criticStatus = 'unavailable';
+    rep.criticUnavailable = true;
+    rep.ui_title = 'NO PLAY — Risk Critic Unavailable';
+    const rawDetail = typeof options?.criticReason === 'string' ? options.criticReason.trim() : '';
+    const reason = rawDetail
+      ? (/\bno\s+play\b/i.test(rawDetail) && /critic|risk/i.test(rawDetail) && /unavailable|failed|degraded/i.test(rawDetail)
+          ? rawDetail
+          : `NO PLAY: ${/critic|risk/i.test(rawDetail) ? rawDetail : `Risk Critic unavailable — ${rawDetail}`}`)
+      : 'NO PLAY: Risk Critic is unavailable (failed or degraded); no valid critic approval exists, so this run fails closed.';
+    rep.reason = reason;
+    rep.summary = reason;
+    rep.analysis = reason;
+    delete rep.downgradedToSingle;
+  } else if (forceBlanket) {
+    rep.picks = [];
+    rep.pass = true;
+    rep.wageringPass = true;
+    rep.criticApproved = false;
+    rep.status = 'no_play';
+    rep.criticBlanketVeto = true;
+    rep.ui_title = 'NO PLAY';
+    const rawDetail = typeof options?.criticReason === 'string' ? options.criticReason.trim() : '';
+    const reason = rawDetail
+      ? (/\bno\s+play\b/i.test(rawDetail) ? rawDetail : `NO PLAY: ${rawDetail}`)
+      : 'NO PLAY: Risk Critic issued a blanket veto with no approved picks and no row-specific exceptions.';
+    rep.reason = reason;
+    rep.summary = reason;
+    rep.analysis = reason;
+    delete rep.downgradedToSingle;
+  } else {
+    if (!Array.isArray(rep.picks)) rep.picks = [];
+    const picksCount = rep.picks.length;
+    const hasPicks = picksCount > 0;
+    const approvedFinal = rep.criticApproved === true && hasPicks && rep.wageringPass !== true;
+
+    if (!hasPicks) {
+      rep.wageringPass = true;
+      rep.pass = true;
+      if (!rep.status) rep.status = 'no_play';
+      if (rep.criticApproved !== true) rep.criticApproved = false;
+    } else if (approvedFinal) {
+      rep.wageringPass = false;
+      if (rep.status === 'no_play') delete rep.status;
+      delete rep.criticBlanketVeto;
+      if (rep.criticStatus && String(rep.criticStatus).toLowerCase() === 'unavailable') delete rep.criticStatus;
+    }
+
+    const activePickRows = new Set(rep.picks.map(shapePickRowId).filter(Boolean));
+    if (typeof rep.ui_title === 'string') {
+      const hadLegCount = /\b\d+\s*[-‑–]\s*legs?\b|\b\d+\s+leg\s+parlay\b/i.test(rep.ui_title);
+      if (!hasPicks) {
+        if (hadLegCount || (/\bparlay\b|\b\d+-leg\b|\bpicks?\b|\bwagers?\b/i.test(rep.ui_title) && !/insufficient|pass|no[\s_-]?play|unavailable|unaudited/i.test(rep.ui_title))) {
+          rep.ui_title = 'Pass';
+        }
+      } else if (picksCount === 1 && hadLegCount) {
+        rep.ui_title = 'Single Wager';
+      } else {
+        rep.ui_title = rewriteLegCountText(rep.ui_title, picksCount);
+      }
+    }
+    for (const key of ['summary', 'analysis', 'reason']) {
+      if (typeof rep[key] === 'string') rep[key] = rewriteLegCountText(rep[key], picksCount);
+    }
+
+    const extractRowIdsFromUnknown = (value: unknown): string[] => {
+      const text = typeof value === 'string' ? value : JSON.stringify(value ?? '');
+      return Array.from(new Set((text.match(/\bR\d+\b/gi) || []).map((r) => r.toUpperCase())));
+    };
+    const isWagerTableTitle = (title: string) =>
+      !SLATE_OVERVIEW_TABLE_TITLE_REGEX.test(title) &&
+      (RECOMMENDATION_TABLE_TITLE_OR_COL_REGEX.test(title) ||
+        /\b(?:selected|recommended|final|active|parlay)\s+(?:legs?|wagers?|picks?|bets?|plays?|card|ticket)\b|\bparlay\s+legs?\b/i.test(title));
+    const isWagerMetric = (title: string, value: unknown) =>
+      /\b(?:legs?|parlay|wagers?|picks?|plays?|selected|card)\b/i.test(`${title} ${String(value ?? '')}`);
+    const isWagerInsightListTitle = (title: string) =>
+      /\b(?:selected|recommended|final|active|parlay)\s+(?:legs?|wagers?|picks?|bets?|plays?|card|ticket)\b|\bparlay\s+legs?\b/i.test(title);
+
+    const srcComponents = Array.isArray(rep.components) ? rep.components : [];
+    const nextComponents: any[] = [];
+    for (const rawComp of srcComponents) {
+      if (!rawComp || typeof rawComp !== 'object') continue;
+      const comp: any = { ...rawComp, props: rawComp.props && typeof rawComp.props === 'object' ? { ...rawComp.props } : rawComp.props };
+      const props = comp.props && typeof comp.props === 'object' ? comp.props : null;
+      const title = String(props?.title ?? comp.title ?? '');
+      const type = String(comp.type || '');
+
+      if (!hasPicks) {
+        if (type === 'DataTable') {
+          if (SLATE_OVERVIEW_TABLE_TITLE_REGEX.test(title)) {
+            nextComponents.push(comp);
+            continue;
+          }
+          if (isWagerTableTitle(title)) continue;
+          const rows = Array.isArray(props?.rows) ? props.rows : [];
+          const hasActiveRows = rows.some((row: any) => {
+            if (!row || typeof row !== 'object') return false;
+            const st = String(row.status ?? row.verdict ?? row.action ?? '').trim();
+            if (st && ROW_PASS_OR_VETO_STATUS_REGEX.test(st)) return false;
+            return extractRowIdsFromUnknown(row).length > 0;
+          });
+          if (hasActiveRows) continue;
+          if (props && typeof props.title === 'string') props.title = rewriteLegCountText(props.title, 0);
+          nextComponents.push(comp);
+        } else if (type === 'MetricCard') {
+          if (isWagerMetric(title, props?.value)) continue;
+          if (props && typeof props.title === 'string') props.title = rewriteLegCountText(props.title, 0);
+          if (props && typeof props.value === 'string') props.value = rewriteLegCountText(props.value, 0);
+          nextComponents.push(comp);
+        } else if (type === 'InsightList') {
+          if (isWagerInsightListTitle(title)) continue;
+          if (props && typeof props.title === 'string') props.title = rewriteLegCountText(props.title, 0);
+          if (props && Array.isArray(props.insights)) {
+            props.insights = props.insights.map((ins: any) => {
+              if (typeof ins === 'string') return rewriteLegCountText(ins, 0);
+              if (ins && typeof ins === 'object' && typeof ins.message === 'string') {
+                return { ...ins, message: rewriteLegCountText(ins.message, 0) };
+              }
+              return ins;
+            });
+          }
+          nextComponents.push(comp);
+        } else {
+          if (props && typeof props.title === 'string') props.title = rewriteLegCountText(props.title, 0);
+          nextComponents.push(comp);
+        }
+        continue;
+      }
+
+      if (type === 'DataTable') {
+        if (SLATE_OVERVIEW_TABLE_TITLE_REGEX.test(title)) {
+          nextComponents.push(comp);
+          continue;
+        }
+        if (isWagerTableTitle(title)) {
+          if (props && typeof props.title === 'string') props.title = rewriteLegCountText(props.title, picksCount);
+          if (props && Array.isArray(props.rows)) {
+            const rows = props.rows;
+            const rowsHaveIds = rows.some((row: any) => extractRowIdsFromUnknown(row).length > 0);
+            if (rowsHaveIds) {
+              const filteredRows = rows.filter((row: any) => {
+                const ids = extractRowIdsFromUnknown(row);
+                return ids.length === 0 || ids.some((id) => activePickRows.has(id));
+              });
+              props.rows = filteredRows;
+              if (filteredRows.length === 0) continue;
+            }
+          }
+          nextComponents.push(comp);
+        } else {
+          nextComponents.push(comp);
+        }
+      } else if (type === 'MetricCard') {
+        if (props && typeof props.title === 'string') props.title = rewriteLegCountText(props.title, picksCount);
+        if (isWagerMetric(title, props?.value)) {
+          if (props) {
+            if (typeof props.value === 'number') props.value = picksCount;
+            else if (typeof props.value === 'string' && /^\s*\d+\s*$/.test(props.value)) props.value = String(picksCount);
+            else if (typeof props.value === 'string') props.value = rewriteLegCountText(props.value, picksCount);
+            if (typeof props.subtitle === 'string') props.subtitle = rewriteLegCountText(props.subtitle, picksCount);
+          }
+        }
+        nextComponents.push(comp);
+      } else if (type === 'InsightList') {
+        if (props && typeof props.title === 'string') props.title = rewriteLegCountText(props.title, picksCount);
+        if (props && Array.isArray(props.insights)) {
+          props.insights = props.insights
+            .map((ins: any) => {
+              if (typeof ins === 'string') return rewriteLegCountText(ins, picksCount);
+              if (ins && typeof ins === 'object' && typeof ins.message === 'string') {
+                return { ...ins, message: rewriteLegCountText(ins.message, picksCount) };
+              }
+              return ins;
+            })
+            .filter((ins: any) => {
+              const text = typeof ins === 'string' ? ins : String(ins?.message ?? '');
+              const ids = extractRowIdsFromUnknown(text);
+              return ids.length === 0 || ids.some((id) => activePickRows.has(id));
+            });
+          if (isWagerInsightListTitle(title) && props.insights.length === 0) continue;
+        }
+        nextComponents.push(comp);
+      } else {
+        if (props && typeof props.title === 'string') props.title = rewriteLegCountText(props.title, picksCount);
+        if (props && typeof props.value === 'string') props.value = rewriteLegCountText(props.value, picksCount);
+        nextComponents.push(comp);
+      }
+    }
+    if (Array.isArray(rep.components)) rep.components = nextComponents;
+
+    if (Array.isArray(rep.scorecards)) {
+      rep.scorecards = rep.scorecards.map((sc: any) => {
+        if (!sc || typeof sc !== 'object') return sc;
+        const next: any = { ...sc };
+        const seat = String(next.seat ?? next.role ?? '');
+        const isCritic = isCriticSeatLabel(seat) || isRiskCriticScorecard(next);
+        const isManager = /\b(?:godview|compiler|manager|orchestrator|synthesis|coordinator)\b/i.test(seat);
+        const verdictNorm = String(next.verdict || '').trim().toLowerCase();
+        if (isCritic) {
+          if (approvedFinal) {
+            next.verdict = 'approve';
+            next.criticApproved = true;
+            next.wageringPass = false;
+            if (String(next.status || '').toLowerCase() === 'no_play' || String(next.status || '').toLowerCase() === 'unavailable') delete next.status;
+          } else {
+            next.verdict = 'veto';
+            next.criticApproved = false;
+            next.wageringPass = true;
+          }
+        } else if (isManager) {
+          if (approvedFinal) {
+            if (!['propose', 'approve', 'approved'].includes(verdictNorm)) next.verdict = 'approve';
+            next.criticApproved = true;
+            next.wageringPass = false;
+          } else if (['approve', 'approved', 'propose'].includes(verdictNorm) || next.criticApproved === true || next.wageringPass === false) {
+            next.verdict = 'pass';
+            next.criticApproved = false;
+            next.wageringPass = true;
+          }
+        }
+        if (typeof next.notes === 'string') next.notes = rewriteLegCountText(next.notes, picksCount);
+        if (isManager || isCritic) {
+          if (typeof next.picksCount === 'number') next.picksCount = picksCount;
+        }
+        return next;
+      });
+    }
+  }
+
+  return finalAnalysis;
+}
+
+/**
+ * Final deterministic guard for critic integrity:
+ * 1) Filter scorecards to actually parsed seats.
+ * 2) Risk Critic failed/degraded/absent => NO PLAY + criticStatus unavailable, criticApproved false.
+ * 3) Blanket critic veto without row-specific exceptions => NO PLAY (never approval/single wager).
+ * 4) Recompute components/scorecards after deterministic vetoes.
+ */
+export function enforceCriticIntegrityOnFinalAnalysis<T extends Record<string, any>>(
+  finalAnalysis: T,
+  options: {
+    parsedSeats?: Array<{ seat?: unknown; role?: unknown; id?: unknown; name?: unknown } | string>;
+    degradedSeats?: string[];
+    criticRequired?: boolean;
+    criticParsed?: boolean;
+    criticUnavailable?: boolean;
+    criticBlanketVeto?: boolean;
+    criticReason?: string;
+    approvedRowIds?: string[];
+    hadDeterministicVetoes?: boolean;
+  }
+): T {
+  if (!finalAnalysis || typeof finalAnalysis !== 'object' || Array.isArray(finalAnalysis)) return finalAnalysis;
+  const rep = finalAnalysis as Record<string, any>;
+  if ('winProbHome' in rep || 'win_prob_home' in rep) return finalAnalysis;
+
+  const degradedSeats = Array.isArray(options.degradedSeats) ? options.degradedSeats : [];
+  const degradedCriticLabels = degradedSeats.filter((s) => isCriticSeatLabel(s));
+  const criticUnavailable =
+    options.criticUnavailable === true ||
+    degradedCriticLabels.length > 0 ||
+    (options.criticRequired === true && options.criticParsed === false);
+
+  const preFilterBlanket =
+    options.criticBlanketVeto === true ||
+    rep.criticBlanketVeto === true ||
+    String(rep.criticStatus || '').trim().toLowerCase() === 'blanket_veto' ||
+    (Array.isArray(rep.scorecards) &&
+      rep.scorecards.some((sc: any) => (isCriticSeatLabel(sc?.seat || sc?.role) || isRiskCriticScorecard(sc)) && isBlanketCriticScorecard(sc)));
+
+  if (Array.isArray(options.parsedSeats)) {
+    filterFinalScorecardsToParsedSeats(finalAnalysis, {
+      parsedSeats: options.parsedSeats,
+      degradedSeats
+    });
+  }
+
+  if (criticUnavailable) {
+    const detail = options.criticReason
+      ? options.criticReason
+      : (degradedCriticLabels.length > 0
+          ? `Risk Critic failed or is degraded (${degradedCriticLabels.join(', ')}).`
+          : 'Risk Critic produced no parsed output.');
+    recomputeFinalComponentsAndScorecards(finalAnalysis, {
+      hadDeterministicVetoes: true,
+      criticUnavailable: true,
+      criticReason: detail
+    });
+    return finalAnalysis;
+  }
+
+  const approvedRowIds = new Set<string>(
+    [
+      ...(Array.isArray(options.approvedRowIds) ? options.approvedRowIds : []),
+      ...(Array.isArray(rep.approvedRowIds) ? rep.approvedRowIds : []),
+      ...(Array.isArray(rep.approvedRows) ? rep.approvedRows : [])
+    ]
+      .map((r) => String(r || '').trim().toUpperCase())
+      .filter((r) => /^R\d+$/.test(r))
+  );
+  const picks = Array.isArray(rep.picks) ? rep.picks : [];
+  const picksCoveredByException =
+    picks.length > 0 && picks.every((pk: any) => approvedRowIds.has(shapePickRowId(pk)));
+  const criticBlanketVeto = preFilterBlanket && !picksCoveredByException;
+
+  if (picksCoveredByException && !criticUnavailable) {
+    rep.criticApproved = true;
+    rep.wageringPass = false;
+    rep.pass = false;
+    delete rep.criticBlanketVeto;
+    delete rep.criticUnavailable;
+  }
+
+  if (criticBlanketVeto) {
+    recomputeFinalComponentsAndScorecards(finalAnalysis, {
+      hadDeterministicVetoes: true,
+      criticBlanketVeto: true,
+      criticReason: options.criticReason
+    });
+    return finalAnalysis;
+  }
+
+  if (options.hadDeterministicVetoes || picksCoveredByException) {
+    recomputeFinalComponentsAndScorecards(finalAnalysis, {
+      hadDeterministicVetoes: true,
+      approvedRowIds: Array.from(approvedRowIds),
+      criticReason: options.criticReason
+    });
+  }
+
+  return finalAnalysis;
 }
 

@@ -16,6 +16,7 @@ import {
 } from '../swarm/tools/dueloddsRpcTools.ts';
 import { ToolRegistry } from '../swarm/tools/registry.ts';
 import { countVerifiedCitations } from '../swarm/engine/predictionEnsemble.ts';
+import { globalMetricsCollector } from '../swarm/profiler.ts';
 
 const env = { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_ANON_KEY: 'mock-anon-key' };
 
@@ -24,6 +25,7 @@ describe('Tool calling regression + Critic 45s deadline & failover citations', (
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    globalMetricsCollector.reset();
     vi.restoreAllMocks();
   });
 
@@ -441,14 +443,19 @@ describe('Tool calling regression + Critic 45s deadline & failover citations', (
       } as any
     });
 
-    // No container.exec anywhere, no tool_choice: none
+    // No container.exec anywhere, no tool_choice: none in this workflow's events or final output
+    // (exclude result.metrics, whose global lastError can retain a previous test's mock error).
     expect(JSON.stringify(result)).not.toContain('container.exec');
-    expect(JSON.stringify(result)).not.toContain('Tool choice is none');
+    const workflowPayload = JSON.stringify({ events: result.events, finalAnalysis: result.finalAnalysis, degraded: result.degraded });
+    expect(workflowPayload).not.toContain('Tool choice is none');
     expect(result.degraded || []).not.toContain('critic');
 
-    // Critic Stage 2 sent _v1 tools with toolChoice: 'auto' and 45s budget, failed over to Cloudflare cleanly
+    // Critic Stage 2 prompt exceeds Groq's budget, so prompt-aware failover skips Groq
+    // and sends _v1 tools with toolChoice: 'auto' directly to Cloudflare.
     const round1CriticCalls = criticRequests.filter(r => r.toolNames.length > 0);
-    expect(round1CriticCalls.length).toBeGreaterThanOrEqual(2);
+    expect(round1CriticCalls.length).toBeGreaterThanOrEqual(1);
+    expect(round1CriticCalls[0].provider).toBe('cloudflare');
+    expect(round1CriticCalls.some(r => r.provider === 'groq')).toBe(false);
     expect(round1CriticCalls[0].toolChoice).toBe('auto');
     expect(round1CriticCalls[0].toolNames).toEqual([
       'get_injury_and_roster_delta_v1',

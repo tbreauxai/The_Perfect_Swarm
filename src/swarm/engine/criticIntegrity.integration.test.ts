@@ -1,0 +1,219 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { executeSwarmWorkflow } from "./index.ts";
+import { ProviderRegistry } from "../providers/registry.ts";
+import {
+  globalTokenBudgetManager,
+  globalSpecialistProfiler,
+  globalNodeCapacityManager,
+} from "../loadBalancer.ts";
+import { globalProviderLimiter } from "../providers/limiter.ts";
+
+const HEADER = "id|event|pick|mkt|line|odds|fairP|modelP|ev";
+const ROWS = Array.from({ length: 20 }, (_, k) => {
+  const id = `R${k + 1}`;
+  return `${id}|Team${k} @ Team${k + 100} 10-16 19:${String(k % 60).padStart(2, "0")}|Team${k}|ml|-|-110|0.512|0.530|1.${k % 6}`;
+});
+const DATA = ["Board legend: id=row id, mkt=market, fairP=no-vig probability", HEADER, ...ROWS].join("\n");
+
+const GOOD_CARD = {
+  seat: "whatever",
+  picks: [{ row: "R3", note: "price moved 12c" }, { row: "R7" }],
+  parlay: { rows: ["R3", "R7"], targetFit: "in" },
+  edge: 2.5,
+  key_risk: "Bullpen usage last 3 days",
+  confidence: 0.6,
+  status: "ok",
+};
+
+const MANAGER = {
+  id: "manager",
+  role: "Manager Node",
+  provider: "ci-manager-mock",
+  apiKey: "k",
+  model: "m",
+};
+const GOOD = {
+  id: "good",
+  role: "Line Analyst",
+  provider: "ci-good-mock",
+  apiKey: "k",
+  model: "m",
+};
+const BAD = {
+  id: "bad",
+  role: "Rambling Analyst",
+  provider: "ci-bad-mock",
+  apiKey: "k",
+  model: "m",
+};
+const CRITIC = {
+  id: "critic",
+  role: "Scorecard Critic",
+  provider: "ci-critic-mock",
+  apiKey: "k",
+  model: "m",
+};
+
+const managerOutput = {
+  ui_title: "2-Leg Parlay",
+  summary: "Legs R3 + R7.",
+  picks: [{ row: "R3" }, { row: "R7" }],
+  wageringPass: false,
+  pass: false,
+  criticApproved: true,
+  scorecards: [
+    { seat: "good", verdict: "approve", notes: "parsed seat scorecard" },
+    { seat: "bad", verdict: "propose", notes: "manager fabricated bad seat" },
+    { seat: "Risk Critic", verdict: "approve", notes: "manager fabricated critic approval" },
+  ],
+};
+
+const baseSettings = (providerOverrides: Record<string, any>, deep: boolean) => ({
+  appId: `ci-${deep ? "deep" : "basic"}-${Date.now()}-${Math.random()}`,
+  agents: [MANAGER, GOOD, BAD],
+  ...(deep ? { critic: CRITIC } : {}),
+  disableFallback: true,
+});
+
+describe("critic integrity engine integration", () => {
+  beforeEach(() => {
+    globalTokenBudgetManager.reset();
+    globalSpecialistProfiler.reset();
+    globalNodeCapacityManager.reset();
+    globalProviderLimiter.reset();
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("MISTRAL_API_KEY", "");
+    vi.stubEnv("GROQ_API_KEY", "");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    globalProviderLimiter.reset();
+  });
+
+  function registerCommon(providers: Record<string, () => Promise<string>>) {
+    for (const [providerName, call] of Object.entries(providers)) {
+      ProviderRegistry.register({ providerName, call } as any);
+    }
+  }
+
+  it("fails closed as NO PLAY partial with criticStatus unavailable when Risk Critic fails, and post-filters fabricated scorecards", async () => {
+    registerCommon({
+      "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
+      "ci-bad-mock": async () => JSON.stringify({ thoughts: "rambling with no schema ".repeat(40) }),
+      "ci-critic-mock": async () => {
+        throw new Error("Mock API Error (400): critic unavailable");
+      },
+      "ci-manager-mock": async () => JSON.stringify(managerOutput),
+    });
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the board",
+      data: DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      settings: baseSettings({}, true),
+    } as any);
+
+    expect(result.status).toBe("partial");
+    expect(result.partial).toBe(true);
+    expect(result.degraded).toContain("critic");
+    expect(result.finalAnalysis.picks).toEqual([]);
+    expect(result.finalAnalysis.criticApproved).toBe(false);
+    expect(result.finalAnalysis.wageringPass).toBe(true);
+    expect(result.finalAnalysis.pass).toBe(true);
+    expect(result.finalAnalysis.status).toBe("no_play");
+    expect(result.finalAnalysis.criticStatus).toBe("unavailable");
+    expect(String(result.finalAnalysis.ui_title)).toMatch(/NO PLAY/i);
+    expect(String(result.finalAnalysis.reason)).toMatch(/Risk Critic (?:is unavailable|failed|degraded)|unavailable/i);
+    expect(String(result.finalAnalysis.summary)).toMatch(/NO PLAY/i);
+
+    const seats = (result.finalAnalysis.scorecards || []).map((sc: any) => String(sc.seat || sc.role || ""));
+    expect(seats).toContain("good");
+    expect(seats).not.toContain("bad");
+    expect(seats.some((s: string) => /critic/i.test(s))).toBe(false);
+  });
+
+  it("fails closed as NO PLAY when a structured Risk Critic returns blanket status no_play and picks []", async () => {
+    registerCommon({
+      "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
+      "ci-bad-mock": async () => JSON.stringify({ thoughts: "rambling with no schema ".repeat(40) }),
+      "ci-critic-mock": async () =>
+        JSON.stringify({
+          seat: "critic",
+          picks: [],
+          edge: 0,
+          key_risk: "R3 line moved; R7 risk elevated",
+          confidence: 0.25,
+          status: "no_play",
+          row_risks: [],
+        }),
+      "ci-manager-mock": async () => JSON.stringify(managerOutput),
+    });
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the board",
+      data: DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      settings: baseSettings({}, true),
+    } as any);
+
+    expect(result.finalAnalysis.picks).toEqual([]);
+    expect(result.finalAnalysis.criticApproved).toBe(false);
+    expect(result.finalAnalysis.wageringPass).toBe(true);
+    expect(result.finalAnalysis.pass).toBe(true);
+    expect(result.finalAnalysis.status).toBe("no_play");
+    expect(result.finalAnalysis.criticBlanketVeto).toBe(true);
+    expect(String(result.finalAnalysis.ui_title)).toMatch(/NO PLAY/i);
+    expect(String(result.finalAnalysis.reason)).toMatch(/blanket|NO PLAY/i);
+    expect(result.finalAnalysis.downgradedToSingle).toBeUndefined();
+
+    const seats = (result.finalAnalysis.scorecards || []).map((sc: any) => String(sc.seat || sc.role || ""));
+    expect(seats).toContain("good");
+    expect(seats).not.toContain("bad");
+    const criticCard = (result.finalAnalysis.scorecards || []).find((sc: any) =>
+      /critic/i.test(String(sc.seat || sc.role || ""))
+    );
+    expect(criticCard?.criticApproved).not.toBe(true);
+  });
+
+  it("keeps a good run but removes manager-generated scorecards for seats that produced no parsed output", async () => {
+    registerCommon({
+      "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
+      "ci-bad-mock": async () => JSON.stringify({ thoughts: "rambling with no schema ".repeat(40) }),
+      "ci-manager-mock": async () =>
+        JSON.stringify({
+          ui_title: "Parlay",
+          summary: "Legs R3 + R7.",
+          components: [],
+          criticApproved: true,
+          scorecards: managerOutput.scorecards,
+        }),
+    });
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the board",
+      data: DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: false,
+      scorecardMode: true,
+      settings: baseSettings({}, false),
+    } as any);
+
+    expect(result.status).toBe("complete");
+    expect(result.finalAnalysis.ui_title).toBe("Parlay");
+    const seats = (result.finalAnalysis.scorecards || []).map((sc: any) => String(sc.seat || sc.role || ""));
+    expect(seats).toContain("good");
+    expect(seats).not.toContain("bad");
+    expect(seats.some((s: string) => /critic/i.test(s))).toBe(false);
+    const badCard = (result.finalAnalysis.scorecards || []).find((sc: any) => String(sc.seat || "") === "bad");
+    expect(badCard).toBeUndefined();
+  });
+});

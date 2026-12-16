@@ -2215,6 +2215,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     )
                 ) {
                     (resData as any).pass = true;
+                    (resData as any).criticApproved = true;
                     const okMsg = 'Verified: cited injury, market, or form claims confirmed by successful run tool trace.';
                     (resData as any).verdict = okMsg;
                     (resData as any).summary = okMsg;
@@ -2271,12 +2272,12 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         (resData as any).verdict || (resData as any).summary || (resData as any).analysis || ''
                     ).trim();
                     console.warn(
-                        `[RiskCritic] Ignoring uncited blanket veto (${blanketVetoCheck.reason}) with 0 cited legs and 0 deterministic failures: ${priorVerdict.slice(0, 220)}`
+                        `[RiskCritic] Blanket uncited veto (${blanketVetoCheck.reason}) with 0 cited legs and 0 deterministic failures; failing closed as NO PLAY: ${priorVerdict.slice(0, 220)}`
                     );
                     recordRunDebugEdit((context as any)?.id, seat, {
                         check: 'detectUncitedBlanketCriticVeto',
                         before: priorVerdict,
-                        after: 'approve',
+                        after: 'no_play',
                         reason: blanketVetoCheck.reason || 'uncited_blanket_veto_zero_legs'
                     });
                     await recordSeatFeedback({
@@ -2291,35 +2292,34 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         kind: 'rewrite',
                         source: 'critic_blanket_veto',
                         reason: `uncited blanket veto with 0 cited legs and 0 deterministic failures (${blanketVetoCheck.reason || 'uncited_blanket_veto_zero_legs'})`,
-                        fix: 'ignored the uncited veto and rewrote the verdict to approve',
+                        fix: 'failed closed the uncited blanket veto as NO PLAY',
                         produced: priorVerdict
                     });
                     context.addEvent({
                         agentRole: analyst.role,
-                        action: 'Ignored Uncited Blanket Critic Veto',
+                        action: 'Blanket Critic Veto — Fail Closed (NO PLAY)',
                         modelName: analyst.modelName,
                         prompt: `reason=${blanketVetoCheck.reason}`,
-                        output: { priorVerdict, vetoedLegs: 0, deterministicFailures: 0 }
+                        output: { priorVerdict, vetoedLegs: 0, deterministicFailures: 0, criticApproved: false }
                     });
-                    const safeSummary = /\bno\s+fatal\b/i.test(priorVerdict)
-                        ? priorVerdict
-                        : 'Verified: no cited leg violations or deterministic failures found.';
-                    (resData as any).pass = true;
-                    (resData as any).criticApproved = true;
-                    (resData as any).wageringPass = proposedLegsForAudit.length === 0;
-                    (resData as any).verdict = 'approve';
-                    (resData as any).summary = safeSummary;
-                    (resData as any).analysis = safeSummary;
-                    (resData as any).flags = [];
+                    const failClosedSummary = /\bno\s+fatal\b/i.test(priorVerdict)
+                        ? `${priorVerdict} Failing closed with NO PLAY because no row-specific veto exception was cited.`
+                        : 'NO PLAY: Risk Critic issued a blanket veto without citing a specific row; failing closed.';
+                    (resData as any).pass = false;
+                    (resData as any).criticApproved = false;
+                    (resData as any).wageringPass = true;
+                    (resData as any).verdict = 'veto';
+                    (resData as any).criticBlanketVeto = true;
+                    (resData as any).summary = failClosedSummary;
+                    (resData as any).analysis = failClosedSummary;
+                    (resData as any).feedback = failClosedSummary;
                     if (Array.isArray((resData as any).scorecards)) {
                         (resData as any).scorecards = (resData as any).scorecards.map((sc: any) =>
                             sc && typeof sc === 'object'
-                                ? { ...sc, verdict: 'approve', criticApproved: true, wageringPass: proposedLegsForAudit.length === 0 }
+                                ? { ...sc, verdict: 'veto', criticApproved: false, wageringPass: true }
                                 : sc
                         );
                     }
-                    stage2VetoedLegs = [];
-                    stage2VetoedClaims = [];
                 }
 
                 if ((resData as any).pass === false) {

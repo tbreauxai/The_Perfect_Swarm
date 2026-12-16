@@ -152,7 +152,7 @@ import {
 } from "./partialResult.ts";
 import { pickMatchesVetoedTarget, runDeepAnalysisVerification } from "./verificationPipeline.ts";
 import { runLearningPipeline } from "./learningPipeline.ts";
-import { detectUncitedBlanketCriticVeto, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass } from "../tools/criticAudit.ts";
+import { detectUncitedBlanketCriticVeto, enforceCriticIntegrityOnFinalAnalysis, isBlanketCriticScorecard, isCriticSeatLabel, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass } from "../tools/criticAudit.ts";
 import { isScorecardMode } from "./scorecard.ts";
 import { buildBlackboard } from "./blackboard.ts";
 import {
@@ -792,6 +792,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             // PS1: only ZERO analyst outputs is fatal (surfaces as swarm_error / HTTP 500).
             // managerFailed = the final answer did NOT come from the manager (the only case that makes the run 'partial').
             let managerFailed = false;
+            let criticIntegrityUnavailable = false;
             if (
                 countAnalystOutputs(clusterResult.allAnalystReports) === 0 &&
                 !(clusterResult.earlyExitTriggered && clusterResult.earlyFinalAnalysis)
@@ -812,7 +813,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             let stage2VetoedClaims: string[] = [];
             let stage2CriticAuditFailed = false;
             let stage2CriticApproved: boolean | undefined = undefined;
+            let stage2CriticBlanketVeto = false;
             let stage1HadProposedPicks = false;
+            const stage2CriticApprovedRows: string[] = [];
             const stageSpecialistPicks: any[] = [];
             const stageSeatScorecards: any[] = [];
 
@@ -1029,6 +1032,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 stage1HadProposedPicks = nonCriticReports.some(r =>
                     (Array.isArray((r as any)?.picks) && (r as any).picks.length > 0) ||
                     Boolean((r as any)?.scorecard?.pick) ||
+                    (Array.isArray((r as any)?.scorecard?.picks) && (r as any).scorecard.picks.length > 0) ||
+                    (Array.isArray((r as any)?.scorecard?.parlay?.rows) && (r as any).scorecard.parlay.rows.length > 0) ||
                     (Array.isArray((r as any)?.scorecards) && (r as any).scorecards.some((s: any) => s?.pick || (Array.isArray(s?.picks) && s.picks.length > 0)))
                 );
                 for (const r of nonCriticReports as any[]) {
@@ -1036,6 +1041,13 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     const cands: any[] = [];
                     if (Array.isArray(r.picks)) cands.push(...r.picks);
                     if (r.scorecard?.pick) cands.push(r.scorecard.pick);
+                    if (Array.isArray(r.scorecard?.picks)) cands.push(...r.scorecard.picks);
+                    if (Array.isArray(r.scorecard?.parlay?.rows)) {
+                        for (const row of r.scorecard.parlay.rows) {
+                            if (typeof row === 'string') cands.push({ row });
+                            else if (row && typeof row === 'object') cands.push(row);
+                        }
+                    }
                     if (Array.isArray(r.scorecards)) {
                         for (const sc of r.scorecards) {
                             if (sc?.pick) cands.push(sc.pick);
@@ -1049,6 +1061,36 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     }
                 }
                 stage2CriticApproved = stage2CriticAuditFailed ? false : undefined;
+                if (scorecardMode) {
+                    const scCritic = (blackboard as any)?.critic;
+                    if (scCritic) {
+                        if (scCritic.unstructured) {
+                            stage2CriticAuditFailed = true;
+                            stage2CriticApproved = false;
+                            const criticText = String(scCritic.text || '').trim();
+                            if (criticText) stage2CriticVetoes.push(criticText);
+                        } else if (isBlanketCriticScorecard(scCritic)) {
+                            stage2CriticApproved = false;
+                            stage2CriticBlanketVeto = true;
+                            stage2CriticVetoes.push('Risk Critic issued a blanket NO PLAY veto with no approved picks.');
+                        } else {
+                            stage2CriticApproved = true;
+                        }
+                        const criticNoPlay = Boolean(scCritic.unstructured) || isBlanketCriticScorecard(scCritic);
+                        stageSeatScorecards.push({
+                            seat: /critic/i.test(String(scCritic.seat || '')) ? String(scCritic.seat) : 'Risk Critic',
+                            verdict: criticNoPlay ? 'veto' : 'approve',
+                            criticApproved: !criticNoPlay,
+                            wageringPass: criticNoPlay,
+                            ...(typeof scCritic.key_risk === 'string' && scCritic.key_risk.trim()
+                                ? { notes: scCritic.key_risk.trim() }
+                                : (scCritic.unstructured && scCritic.text ? { notes: String(scCritic.text).trim() } : {}))
+                        });
+                    } else if (deepAnalysisRequested) {
+                        stage2CriticAuditFailed = true;
+                        stage2CriticApproved = false;
+                    }
+                }
                 for (const cr of criticReports) {
                     const auditMeta = (cr as any)?.criticAudit;
                     if (auditMeta && auditMeta.criticSkippedAudit === true) {
@@ -1059,6 +1101,15 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         }
                         if (typeof auditMeta.auditNote === 'string' && auditMeta.auditNote.trim()) {
                             stage2AuditNote = auditMeta.auditNote.trim();
+                        }
+                    }
+                    for (const rowList of [(cr as any).approvedRowIds, (cr as any).approvedRows]) {
+                        if (!Array.isArray(rowList)) continue;
+                        for (const row of rowList) {
+                            const normRow = String(row || '').trim().toUpperCase();
+                            if (/^R\d+$/.test(normRow) && !stage2CriticApprovedRows.includes(normRow)) {
+                                stage2CriticApprovedRows.push(normRow);
+                            }
                         }
                     }
                     const crVetoedLegs = Array.isArray((cr as any).vetoedLegs) ? (cr as any).vetoedLegs : [];
@@ -1073,23 +1124,17 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     if (blanketCheck.isUncitedBlanketVeto && stage1HadProposedPicks) {
                         const rawVerdictText = String((cr as any).verdict || (cr as any).summary || (cr as any).analysis || '').trim();
                         console.warn(
-                            `[CompilerHandoff] Ignoring uncited blanket Critic veto (${blanketCheck.reason}) with 0 cited legs: ${rawVerdictText.slice(0, 220)}`
+                            `[CompilerHandoff] Blanket uncited Critic veto (${blanketCheck.reason}) with 0 cited legs; failing closed as NO PLAY: ${rawVerdictText.slice(0, 220)}`
                         );
                         context.addEvent({
                             agentRole: 'Compiler Handoff',
-                            action: 'Ignored Uncited Blanket Critic Veto',
+                            action: 'Blanket Critic Veto — Fail Closed (NO PLAY)',
                             modelName: 'DeterministicGuard',
                             prompt: `reason=${blanketCheck.reason}`,
-                            output: { rawVerdictText, vetoedLegs: 0 }
+                            output: { rawVerdictText, vetoedLegs: 0, criticApproved: false }
                         });
-                        (cr as any).pass = true;
-                        (cr as any).criticApproved = true;
-                        (cr as any).wageringPass = false;
-                        (cr as any).verdict = 'approve';
-                        if (stage2CriticApproved === undefined) {
-                            stage2CriticApproved = true;
-                        }
-                        continue;
+                        stage2CriticApproved = false;
+                        stage2CriticBlanketVeto = true;
                     }
                     if (Array.isArray((cr as any).flags)) {
                         for (const flag of (cr as any).flags) {
@@ -1129,7 +1174,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     if (!r || typeof r !== 'object') continue;
                     const seatLabel = String(r.role || r.seat || '').trim() || (isCriticSeat(r) ? 'Risk Critic' : 'Analyst');
                     if (isCriticSeat(r)) {
-                        const isVeto = r.pass === false || r.criticApproved === false || String(r.verdict || '').toLowerCase() === 'veto';
+                        const isVeto = r.pass === false || r.criticApproved === false || String(r.verdict || '').toLowerCase() === 'veto' || r.criticBlanketVeto === true || isBlanketCriticScorecard(r.scorecard);
                         const rawCriticNote = typeof r.verdict === 'string' && r.verdict.trim()
                             ? r.verdict.trim()
                             : (typeof r.summary === 'string' && r.summary.trim() ? r.summary.trim() : '');
@@ -1144,7 +1189,11 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             ...(cleanCriticNote ? { notes: cleanCriticNote } : {})
                         });
                     } else {
-                        const picksCount = Array.isArray(r.picks) ? r.picks.length : 0;
+                        const picksCount = Array.isArray(r.picks)
+                            ? r.picks.length
+                            : (Array.isArray(r.scorecard?.picks)
+                                ? r.scorecard.picks.length
+                                : (Array.isArray(r.scorecard?.parlay?.rows) ? r.scorecard.parlay.rows.length : 0));
                         stageSeatScorecards.push({
                             seat: seatLabel,
                             verdict: picksCount > 0 ? 'propose' : 'pass',
@@ -1157,11 +1206,19 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 if (paramCriticRes) {
                     if (typeof paramCriticRes === 'string' && paramCriticRes.trim()) {
                         const trimmedParam = paramCriticRes.trim();
+                        const dedupedParam = dedupeVetoMessages([trimmedParam]);
+                        stage2CriticVetoes.push(...(dedupedParam.length > 0 ? dedupedParam : [trimmedParam]));
                         if (stage1HadProposedPicks && /\bno\s+fatal\b/i.test(trimmedParam) && !/\bR\d+\b/i.test(trimmedParam)) {
-                            console.warn(`[CompilerHandoff] Ignoring contradictory "No fatal..." paramCriticRes: ${trimmedParam.slice(0, 180)}`);
-                        } else {
-                            const dedupedParam = dedupeVetoMessages([trimmedParam]);
-                            stage2CriticVetoes.push(...(dedupedParam.length > 0 ? dedupedParam : [trimmedParam]));
+                            console.warn(`[CompilerHandoff] Contradictory "No fatal..." paramCriticRes without cited rows; failing closed as NO PLAY: ${trimmedParam.slice(0, 180)}`);
+                            context.addEvent({
+                                agentRole: 'Compiler Handoff',
+                                action: 'Blanket Critic Veto — Fail Closed (NO PLAY)',
+                                modelName: 'DeterministicGuard',
+                                prompt: trimmedParam.slice(0, 220),
+                                output: { rawVerdictText: trimmedParam, vetoedLegs: 0, criticApproved: false }
+                            });
+                            stage2CriticApproved = false;
+                            stage2CriticBlanketVeto = true;
                         }
                     } else if (typeof paramCriticRes === 'object' && paramCriticRes.pass === false) {
                         const paramVetoedLegs = Array.isArray(paramCriticRes.vetoedLegs) ? paramCriticRes.vetoedLegs : [];
@@ -1173,26 +1230,43 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             hasDeterministicFailures: paramVetoedLegs.length > 0 || paramVetoedClaims.length > 0
                         });
                         if (paramBlanket.isUncitedBlanketVeto && stage1HadProposedPicks) {
-                            console.warn(`[CompilerHandoff] Ignoring uncited blanket paramCriticRes veto (${paramBlanket.reason})`);
-                        } else {
-                            if (Array.isArray((paramCriticRes as any).flags)) {
-                                for (const flag of (paramCriticRes as any).flags) {
-                                    const s = String(flag || '').trim();
-                                    if (s && !stage2CriticFlags.includes(s)) stage2CriticFlags.push(s);
+                            console.warn(`[CompilerHandoff] Blanket uncited paramCriticRes veto (${paramBlanket.reason}); failing closed as NO PLAY`);
+                            context.addEvent({
+                                agentRole: 'Compiler Handoff',
+                                action: 'Blanket Critic Veto — Fail Closed (NO PLAY)',
+                                modelName: 'DeterministicGuard',
+                                prompt: `reason=${paramBlanket.reason}`,
+                                output: { vetoedLegs: 0, criticApproved: false }
+                            });
+                            stage2CriticApproved = false;
+                            stage2CriticBlanketVeto = true;
+                        }
+                        for (const rowList of [(paramCriticRes as any).approvedRowIds, (paramCriticRes as any).approvedRows]) {
+                            if (!Array.isArray(rowList)) continue;
+                            for (const row of rowList) {
+                                const normRow = String(row || '').trim().toUpperCase();
+                                if (/^R\d+$/.test(normRow) && !stage2CriticApprovedRows.includes(normRow)) {
+                                    stage2CriticApprovedRows.push(normRow);
                                 }
                             }
-                            const dedupedParts = dedupeVetoMessages([
-                                typeof paramCriticRes.feedback === 'string' ? paramCriticRes.feedback : '',
-                                typeof paramCriticRes.verdict === 'string' ? paramCriticRes.verdict : '',
-                                typeof paramCriticRes.summary === 'string' ? paramCriticRes.summary : ''
-                            ]);
-                            if (dedupedParts.length > 0) stage2CriticVetoes.push(...dedupedParts);
-                            if (Array.isArray(paramCriticRes.vetoedLegs)) {
-                                stage2VetoedLegs = mergeVetoedLegTargets(stage2VetoedLegs, paramCriticRes.vetoedLegs);
+                        }
+                        if (Array.isArray((paramCriticRes as any).flags)) {
+                            for (const flag of (paramCriticRes as any).flags) {
+                                const s = String(flag || '').trim();
+                                if (s && !stage2CriticFlags.includes(s)) stage2CriticFlags.push(s);
                             }
-                            if (Array.isArray(paramCriticRes.vetoedClaims)) {
-                                stage2VetoedClaims = mergeVetoedClaims(stage2VetoedClaims, paramCriticRes.vetoedClaims);
-                            }
+                        }
+                        const dedupedParts = dedupeVetoMessages([
+                            typeof paramCriticRes.feedback === 'string' ? paramCriticRes.feedback : '',
+                            typeof paramCriticRes.verdict === 'string' ? paramCriticRes.verdict : '',
+                            typeof paramCriticRes.summary === 'string' ? paramCriticRes.summary : ''
+                        ]);
+                        if (dedupedParts.length > 0) stage2CriticVetoes.push(...dedupedParts);
+                        if (Array.isArray(paramCriticRes.vetoedLegs)) {
+                            stage2VetoedLegs = mergeVetoedLegTargets(stage2VetoedLegs, paramCriticRes.vetoedLegs);
+                        }
+                        if (Array.isArray(paramCriticRes.vetoedClaims)) {
+                            stage2VetoedClaims = mergeVetoedClaims(stage2VetoedClaims, paramCriticRes.vetoedClaims);
                         }
                     }
                 }
@@ -1424,6 +1498,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                         ? { lossTwins: contrastiveTwinCounts.losses, winTwins: contrastiveTwinCounts.wins }
                                         : {}),
                                     ...(stage2CriticAuditFailed ? { criticAuditFailed: true } : {}),
+                                    ...(stage2CriticBlanketVeto ? { criticBlanketVeto: true } : {}),
+                                    ...(stage2CriticApprovedRows.length > 0 ? { approvedRowIds: stage2CriticApprovedRows } : {}),
                                     ...(stage2UnauditedLegs.length > 0 ? { unauditedLegs: stage2UnauditedLegs } : {}),
                                     ...(stage1HadProposedPicks ? { hadProposedPicks: true } : {}),
                                     ...(typeof stage2CriticApproved === 'boolean' ? { criticVerdictApproved: stage2CriticApproved } : {}),
@@ -1572,7 +1648,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             });
 
             const degraded = getDegraded(context);
-            const status: SwarmRunStatus = managerFailed ? 'partial' : 'complete';
+            let status: SwarmRunStatus = managerFailed ? 'partial' : 'complete';
 
             const toolsCalled = new Set<string>();
             if (params.preloadedGameContext) {
@@ -1759,11 +1835,14 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         deterministicVetoes: repairedCleanPass ? [] : combinedDetVetoes,
                         hadDeterministicVetoes:
                             stage2CriticAuditFailed ||
+                            stage2CriticBlanketVeto ||
                             workflowLifecycleResult?.criticAuditFailed === true ||
                             workflowLifecycleResult?.success === false ||
                             finalAnalysis.verified === false ||
                             (!repairedCleanPass && combinedDetVetoes.length > 0),
                         criticAuditFailed: stage2CriticAuditFailed || workflowLifecycleResult?.criticAuditFailed === true,
+                        criticBlanketVeto: stage2CriticBlanketVeto,
+                        approvedRowIds: stage2CriticApprovedRows.length > 0 ? stage2CriticApprovedRows : undefined,
                         verificationSuccess: workflowLifecycleResult ? workflowLifecycleResult.success !== false : undefined,
                         verificationApproved: repairedCleanPass,
                         preserveCleanSubsetPicks,
@@ -1813,6 +1892,138 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         });
                     }
                 }
+
+                // Critic integrity final guard: filter fabricated scorecards, fail closed when
+                // Risk Critic is unavailable/blanket-vetoing, and recompute vetoed components.
+                if (!isMorningPayload) {
+                    const finalFlatReports = clusterResult.allAnalystReports.flatMap((reps, idx) => {
+                        const analystRole = analysts[idx]?.role;
+                        const analystId = (analysts[idx] as any)?.id;
+                        return (reps || []).filter(Boolean).map((r: any) => {
+                            if (r && typeof r === 'object') {
+                                if (!r.role && analystRole) r.role = analystRole;
+                                if (!r.seat && analystId) r.seat = analystId;
+                            }
+                            return r;
+                        });
+                    });
+                    const finalCriticReports = finalFlatReports.filter((r: any) =>
+                        r && typeof r === 'object' && (isCriticSeatLabel(r.seat) || isCriticSeatLabel(r.role))
+                    );
+                    const finalCriticRes = (params as any)?.criticResult || (params as any)?.criticFeedback || (settings as any)?.criticResult;
+                    const scCriticFinal: any = scorecardMode ? (blackboard as any)?.critic : undefined;
+                    const scCriticStructured = Boolean(scCriticFinal && !scCriticFinal.unstructured);
+                    const scCriticUnavailable = Boolean(
+                        scCriticStructured && String(scCriticFinal.status || '').trim().toLowerCase() === 'unavailable'
+                    );
+                    const scCriticBlanket = !scCriticUnavailable && Boolean(scCriticStructured && isBlanketCriticScorecard(scCriticFinal));
+                    const parsedCriticReports = finalCriticReports.filter((r: any) =>
+                        r._placeholder !== true && r.unstructured !== true && !r.scorecard?.unstructured
+                    );
+                    const criticParsed = scorecardMode
+                        ? (scCriticStructured || parsedCriticReports.length > 0)
+                        : (parsedCriticReports.length > 0 || Boolean(finalCriticRes));
+                    const hasCriticAnalyst = analysts.some((a) =>
+                        isCriticSeatLabel(a.role) || isCriticSeatLabel((a as any).id)
+                    );
+                    const degradedCriticLabels = degraded.filter((s) => isCriticSeatLabel(s));
+                    const criticRequired =
+                        !clusterResult.earlyExitTriggered &&
+                        ((scorecardMode && deepAnalysisRequested) ||
+                            hasCriticAnalyst ||
+                            finalCriticReports.length > 0 ||
+                            Boolean(finalCriticRes) ||
+                            Boolean(scCriticFinal) ||
+                            degradedCriticLabels.length > 0);
+                    const criticUnavailable =
+                        stage2CriticAuditFailed ||
+                        scCriticUnavailable ||
+                        workflowLifecycleResult?.criticAuditFailed === true ||
+                        degradedCriticLabels.length > 0 ||
+                        (criticRequired && !criticParsed);
+                    const repScorecardBlanket = Array.isArray((finalAnalysis as any).scorecards) &&
+                        (finalAnalysis as any).scorecards.some((sc: any) =>
+                            (isCriticSeatLabel(sc?.seat || sc?.role) || /\b(?:risk|critic)\b/i.test(String(sc?.seat || sc?.role || ''))) &&
+                            isBlanketCriticScorecard(sc)
+                        );
+                    const criticBlanketVeto =
+                        stage2CriticBlanketVeto ||
+                        scCriticBlanket ||
+                        (finalAnalysis as any).criticBlanketVeto === true ||
+                        repScorecardBlanket;
+                    const parsedSeats: Array<{ seat?: string; role?: string }> = [];
+                    if (scorecardMode && blackboard) {
+                        for (const sc of (blackboard as any).scorecards || []) {
+                            if (!sc || typeof sc !== 'object' || sc.unstructured) continue;
+                            parsedSeats.push({ seat: String(sc.seat || ''), role: String(sc.role || '') });
+                        }
+                        if (scCriticStructured) {
+                            parsedSeats.push({ seat: String(scCriticFinal.seat || 'critic'), role: 'Risk Critic' });
+                        }
+                    }
+                    for (const r of finalFlatReports as any[]) {
+                        if (!r || typeof r !== 'object' || r._placeholder === true || r.unstructured === true) continue;
+                        if (scorecardMode && !r.scorecard) continue;
+                        parsedSeats.push({ seat: String(r.seat || ''), role: String(r.role || '') });
+                    }
+                    let criticReason: string | undefined;
+                    if (criticUnavailable) {
+                        const labels = degradedCriticLabels.length > 0 ? degradedCriticLabels : ['critic'];
+                        criticReason = `Risk Critic failed or is degraded (${labels.join(', ')}); failing closed with NO PLAY.`;
+                    } else if (criticBlanketVeto) {
+                        const rawDetail = scorecardMode && scCriticStructured
+                            ? String(scCriticFinal.key_risk || scCriticFinal.summary || '').trim()
+                            : (typeof finalCriticRes === 'string'
+                                ? finalCriticRes.trim()
+                                : String((finalCriticRes as any)?.summary || (finalCriticRes as any)?.analysis || (finalCriticRes as any)?.feedback || '').trim());
+                        criticReason = `Risk Critic issued a blanket NO PLAY veto without row-specific exceptions${rawDetail ? `: ${rawDetail}` : ''}.`;
+                    } else if (criticRequired && !criticParsed) {
+                        criticReason = 'Risk Critic produced no parsed output; failing closed with NO PLAY.';
+                    }
+                    enforceCriticIntegrityOnFinalAnalysis(finalAnalysis, {
+                        parsedSeats,
+                        degradedSeats: degraded,
+                        criticRequired,
+                        criticParsed,
+                        criticUnavailable: stage2CriticAuditFailed || scCriticUnavailable || workflowLifecycleResult?.criticAuditFailed === true,
+                        criticBlanketVeto,
+                        criticReason,
+                        approvedRowIds: stage2CriticApprovedRows,
+                        hadDeterministicVetoes: Boolean(
+                            stage2CriticAuditFailed ||
+                            stage2CriticBlanketVeto ||
+                            criticUnavailable ||
+                            criticBlanketVeto ||
+                            stage2CriticVetoes.length > 0 ||
+                            stage2VetoedLegs.length > 0 ||
+                            stage2VetoedClaims.length > 0 ||
+                            (Array.isArray(workflowLifecycleResult?.accumulatedVetoes) && workflowLifecycleResult!.accumulatedVetoes!.length > 0) ||
+                            (Array.isArray(workflowLifecycleResult?.vetoedLegs) && workflowLifecycleResult!.vetoedLegs!.length > 0) ||
+                            (Array.isArray(workflowLifecycleResult?.vetoedClaims) && workflowLifecycleResult!.vetoedClaims!.length > 0)
+                        )
+                    });
+                    if ((finalAnalysis as any).criticStatus === 'unavailable' || (finalAnalysis as any).criticUnavailable === true) {
+                        criticIntegrityUnavailable = true;
+                        if (status === 'complete') status = 'partial';
+                        context.addEvent({
+                            agentRole: 'Critic Integrity Guard',
+                            action: 'Critic Unavailable — Fail Closed (NO PLAY)',
+                            modelName: 'DeterministicGuard',
+                            prompt: criticReason || 'Risk Critic unavailable; failing closed with NO PLAY.',
+                            output: { criticStatus: 'unavailable', criticApproved: false, picks: 0 },
+                            durationMs: 0
+                        });
+                    } else if ((finalAnalysis as any).criticBlanketVeto === true) {
+                        context.addEvent({
+                            agentRole: 'Critic Integrity Guard',
+                            action: 'Blanket Critic Veto — Fail Closed (NO PLAY)',
+                            modelName: 'DeterministicGuard',
+                            prompt: criticReason || 'Blanket critic veto; failing closed with NO PLAY.',
+                            output: { criticApproved: false, picks: 0 },
+                            durationMs: 0
+                        });
+                    }
+                }
             }
 
             normalizeFinalPickStakes(finalAnalysis);
@@ -1831,7 +2042,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             return {
                 workflowId: (context as any).id,
                 status,
-                partial: managerFailed,
+                partial: managerFailed || criticIntegrityUnavailable,
                 degraded,
                 tools_called: toolsCalledList,
                 diagnostics,

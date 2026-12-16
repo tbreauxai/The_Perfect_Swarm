@@ -531,9 +531,17 @@ export function syncCompilerProseWithFinalPicks<T extends Record<string, any>>(
     rep.criticApproved !== false &&
     (options?.vetoedLegs?.length ?? 0) === 0 &&
     (options?.vetoTexts?.length ?? 0) === 0;
+  const hasVetoContext =
+    (options?.vetoedLegs?.length ?? 0) > 0 ||
+    (options?.vetoTexts?.length ?? 0) > 0 ||
+    orphanTargets.length > 0 ||
+    rep.criticBlanketVeto === true ||
+    rep.criticUnavailable === true ||
+    String(rep.criticStatus || '').trim().toLowerCase() === 'unavailable';
   const isFullVetoPass =
     activePicks.length === 0 &&
     !isCoverageOnlyEmpty &&
+    hasVetoContext &&
     (options?.criticApproved === false ||
       rep.criticApproved === false ||
       (orphanTargets.length > 0 &&
