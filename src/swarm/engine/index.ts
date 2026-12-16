@@ -126,6 +126,7 @@ export {
 import { bindCortexAndTools } from "./cortexBinding.ts";
 import { resolveExperimentVariant, resolveSwarmAgents } from "./agentResolution.ts";
 import { createRunMemoryBudget, guardCallerMemoryBudget, resolveMemoryGrounding } from "./memoryGrounding.ts";
+import { isMorningMemoryRetrievalEnabled } from "../morning/memoryFlag.ts";
 import { runClusterPipeline } from "./clusterPipeline.ts";
 import { compileSynthesisPrompt, executeManagerSynthesis } from "./synthesisPipeline.ts";
 import {
@@ -228,10 +229,14 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         params.settings = settings;
         (params as any).learningRun = learningRun;
 
-        // S4a: the morning slate path keeps memory retrieval off and uses one shared slate budget.
+        // S4a/S4b: morning slate memory retrieval is off by default. The flag overrides the gate.
         const isMorningJudgeRun = (settings as any)?.responseSchema === 'morning_judge';
+        const morningMemoryRetrievalEnabled =
+            params.morningMemoryRetrieval ?? isMorningMemoryRetrievalEnabled();
         const disableMemoryRetrieval = Boolean(
-            isMorningJudgeRun || params.disableMemoryRetrieval || settings?.disableMemoryRetrieval
+            (isMorningJudgeRun && !morningMemoryRetrievalEnabled) ||
+            params.disableMemoryRetrieval ||
+            settings?.disableMemoryRetrieval
         );
 
         const { memoryCortex, toolRegistry } = bindCortexAndTools(params, params.settings || settings, defaultAi, targetAppId);
@@ -242,8 +247,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             recordRunDebugOwner(runContextId, targetAppId);
             // v2: keep the seed manifest so a stored run can become a replay case.
             if (params.seedManifest) recordRunDebugManifest(runContextId, params.seedManifest);
-            // S4a: off means no Qdrant lesson reads on the morning slate path.
-            if (!disableMemoryRetrieval) {
+            // S4a/S4b: morning never runs the graded lesson pass (unbounded read plus processed writes).
+            if (!disableMemoryRetrieval && !isMorningJudgeRun) {
                 // Feed unprocessed graded lessons into the shadow learning loop.
                 const gradedLessonLearning = await runGradedLessonLearning({
                     cortex: memoryCortex,
@@ -493,7 +498,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 toolRegistry,
                 context,
                 runBudget: runMemoryBudget,
-                memoryCaller: 'memory_grounding',
+                memoryCaller: isMorningJudgeRun ? 'morning_slate' : 'memory_grounding',
+                singleLessonRead: isMorningJudgeRun,
                 domain: params.domain || settings?.domain,
                 domains: params.domains || (settings as any)?.domains,
                 disableMemoryRetrieval,
@@ -532,7 +538,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     analysts
                 })
                 : undefined;
-            const distilledGuardrails: DistilledDomainGuardrail[] = hasUniversalFrame && !disableMemoryRetrieval
+            const distilledGuardrails: DistilledDomainGuardrail[] = hasUniversalFrame && !disableMemoryRetrieval && !isMorningJudgeRun
                 ? await getDistilledDomainGuardrails({
                     appId: targetAppId,
                     domain: personaPlan?.domainProfile || params.domain || settings?.domain,

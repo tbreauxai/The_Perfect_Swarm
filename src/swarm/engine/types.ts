@@ -48,6 +48,8 @@ export interface SwarmWorkflowParams {
      */
     bypassCache?: boolean;
     disableMemoryRetrieval?: boolean;
+    /** Server-only: evaluated MORNING_MEMORY_RETRIEVAL flag for a morning slate run. Never comes from a request body. */
+    morningMemoryRetrieval?: boolean;
     eventIds?: string[];
     entityIds?: string[];
     retrievalContext?: RetrievalContextEnvelope;
