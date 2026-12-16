@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Agent } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
+import { MemoryCortex } from '../memory.ts';
+import { ProviderRegistry } from '../providers/registry.ts';
 import { AnalysisLifecycle } from '../lifecycle.ts';
+import { executeSwarmWorkflow } from './index.ts';
+import { compileSynthesisPrompt } from './synthesisPipeline.ts';
 import {
     clearSeatFeedbackCache,
     getSeatFeedbackNote,
@@ -232,6 +237,73 @@ describe('AG6 seat feedback lessons and notes', () => {
         } finally {
             warn.mockRestore();
         }
+    });
+
+    it('records a fast-path analyst rejection once and shows the note to that seat on the next run', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        let instructions: string[] = [];
+        let reply = 'Plain text fast reply without JSON syntax.';
+        ProviderRegistry.register({
+            providerName: 'seat-feedback-fast-prov',
+            async call(options: any) {
+                instructions.push(String(options.systemInstruction || ''));
+                return reply;
+            }
+        });
+        try {
+            const cortex = new MemoryCortex({ defaultAppId: 'seat-feedback-fast-app' });
+            const upsertSpy = vi.spyOn(cortex, 'upsertGradedLesson');
+            const agents = [
+                { id: 'manager', role: 'Manager Node', provider: 'seat-feedback-fast-prov', apiKey: 'k', model: 'm' },
+                { id: 'analyst', role: 'Fast Analyst', provider: 'seat-feedback-fast-prov', apiKey: 'k', model: 'm' }
+            ];
+            await executeSwarmWorkflow({
+                task: 'ping healthcheck seat feedback',
+                data: '',
+                forceFullSwarm: false,
+                memoryCortex: cortex,
+                disableMemoryRetrieval: true,
+                settings: { appId: 'seat-feedback-fast-app', agents }
+            });
+            const feedbackWrites = upsertSpy.mock.calls.filter(([, payload]) => payload?.category === 'seat_feedback');
+            expect(feedbackWrites).toHaveLength(1);
+            expect(feedbackWrites[0]![1]!.agentRole).toBe('analyst');
+            expect(feedbackWrites[0]![1]!.feedbackKind).toBe('reject');
+
+            reply = JSON.stringify({ insights: ['Clean reply'], anomalies: [], summary: 'Clean reply' });
+            instructions = [];
+            await executeSwarmWorkflow({
+                task: 'ping healthcheck seat feedback second',
+                data: '',
+                forceFullSwarm: false,
+                memoryCortex: cortex,
+                disableMemoryRetrieval: true,
+                settings: { appId: 'seat-feedback-fast-app', agents }
+            });
+            expect(instructions.join('\n')).toContain('SEAT FEEDBACK FOR ANALYST');
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('injects a manager feedback note into the manager instruction for the next run', () => {
+        const manager = new Agent('Executive Manager', 'mock-model', 'mock-provider' as any, 'k');
+        const note = '=== SEAT FEEDBACK FOR MANAGER ===\n- [nba-1] repair: bad field -> fixed';
+        compileSynthesisPrompt({
+            task: 'Evaluate NBA slate',
+            rawInput: 'event_id=nba-1 | sport=nba | Team A @ Team B | options: R1 Team A -3.5 (-110)',
+            analysts: [],
+            managerAgent: manager,
+            allAnalystReports: [],
+            clusterDigests: {},
+            historicalContext: '',
+            context: new SwarmContext(),
+            params: { task: 'Evaluate NBA slate' } as any,
+            settings: { responseSchema: 'betting_card' } as any,
+            bypassCache: false,
+            managerFeedbackNote: note
+        });
+        expect(manager.getSystemInstruction()).toContain(note);
     });
 
     it('records a gate rejection lesson once for the manager seat', async () => {
