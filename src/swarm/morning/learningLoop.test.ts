@@ -297,7 +297,12 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
               win_prob_home: 0.68,
               sport: 'basketball_nba',
               home_team: 'Boston Celtics',
-              away_team: 'New York Knicks'
+              away_team: 'New York Knicks',
+              likely_winner: 'Boston Celtics',
+              model_snapshot: {
+                participating_seats: [...DEFAULT_MORNING_SWARM_SEATS],
+                seat_picks: { 'Quant Proposer': 'home', 'Market Proposer': 'home' }
+              }
             }
           ]),
           { status: 200 }
@@ -324,8 +329,8 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
     );
 
     expect(settled).toHaveLength(1);
-    const attributedSeats = DEFAULT_MORNING_SWARM_SEATS.filter((seat) => !isPipelineAccuracyRole(seat));
-    expect(attributedSeats).toEqual(['Quant Proposer', 'Market Proposer', 'Risk Critic']);
+    expect(settled[0]?.outcome).toBe('win');
+    const attributedSeats = ['Quant Proposer', 'Market Proposer'];
     expect(isPipelineAccuracyRole('GodView Compiler')).toBe(true);
     for (const seat of attributedSeats) {
       const rec = analystLedger.getRecord('duelodds', seat);
@@ -333,8 +338,34 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
       const prof = globalSpecialistProfiler.getProfile(`duelodds:${seat}`);
       expect(prof?.accuracyWins).toBe(1);
     }
+    expect(analystLedger.getRecord('duelodds', 'Risk Critic')).toBeUndefined();
     expect(analystLedger.getRecord('duelodds', 'GodView Compiler')).toBeUndefined();
     expect(analystLedger.getRecord('duelodds', 'Manager Node')).toBeUndefined();
+  });
+
+  it('hydrates calibration from scores/home_win when result.outcome now holds prediction correctness', async () => {
+    const workflowId = 'wf-f1-hydrate-away-pick';
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify([
+          {
+            event_id: 'nba-f1-hydrate',
+            workflow_id: workflowId,
+            win_prob_home: 0.7,
+            sport: 'basketball_nba',
+            result: { outcome: 'loss', home_win: true, home_score: 110, away_score: 102, margin: 8 },
+            brier: 0.09,
+            judged_at: '2026-10-20T12:00:00Z'
+          }
+        ]),
+        { status: 200 }
+      )
+    );
+
+    const count = await hydrateCalibrationFromSupabase(cfg, fetchMock as unknown as typeof fetch);
+    expect(count).toBe(1);
+    const obs = observationsForApp('duelodds').find((row) => row.workflowId === workflowId);
+    expect(obs?.outcome).toBe(1.0);
   });
 
   it('pulls game_judgments and line_snapshots on-demand via fetchOnDemandSupabaseContext', async () => {

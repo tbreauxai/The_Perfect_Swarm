@@ -7,17 +7,32 @@ import { globalSpecialistProfiler } from '../loadBalancer.ts';
 import type { MemoryCortex } from '../memory.ts';
 import { querySupabase, type SupabaseConfig } from './supabase.ts';
 import { espnBareEventId } from './espnSlate.ts';
+import { extractSeatPicksFromModelSnapshot, resolveJudgmentPickSide } from './judgePrompt.ts';
 import type { SlateGame } from './types.ts';
+
+type OutcomeLabel = 'win' | 'loss' | 'push';
+type PickSide = 'home' | 'away';
+
+export interface SeatOutcome {
+  seat: string;
+  outcome: OutcomeLabel;
+}
 
 export interface FinalGameOutcome {
   eventId: string;
   workflowId: string;
-  outcome: 'win' | 'loss' | 'push';
+  /** Workflow label: correctness of the final pick. */
+  outcome: OutcomeLabel;
+  /** Home-team label: calibration target for P(Home). */
+  probabilityOutcome: OutcomeLabel;
+  homeWin: boolean;
+  predictionCorrect?: boolean;
   winProbHome: number;
   sportKey: string;
   homeScore: number;
   awayScore: number;
   brier?: number | null;
+  seatOutcomes?: SeatOutcome[];
   attributedSeats?: string[];
 }
 
@@ -31,6 +46,22 @@ export const DEFAULT_MORNING_SWARM_SEATS = [
 export function isSwarmFinalGradeReadOnly(env?: Record<string, string | undefined>): boolean {
   const e = env ?? (typeof process !== 'undefined' ? process.env : undefined);
   return e?.SWARM_FINAL_GRADE_READ_ONLY === '1';
+}
+
+function outcomeForPickSide(pick: PickSide, homeScore: number, awayScore: number): OutcomeLabel {
+  if (homeScore === awayScore) return 'push';
+  const homeWon = homeScore > awayScore;
+  const pickWon = pick === 'home' ? homeWon : !homeWon;
+  return pickWon ? 'win' : 'loss';
+}
+
+function predictionOutcomeForSide(
+  side: PickSide | 'pass' | null,
+  homeScore: number,
+  awayScore: number
+): OutcomeLabel {
+  if (side !== 'home' && side !== 'away') return 'push';
+  return outcomeForPickSide(side, homeScore, awayScore);
 }
 
 /**
@@ -83,7 +114,7 @@ export async function gradeAndRecordFinalGames(
       // Query judgments that are not yet marked as 'final'
       const data = await querySupabase(
         cfg,
-        `game_judgments?game_date=eq.${encodeURIComponent(gameDate)}&status=neq.final&select=${options?.v2 ? 'event_id,workflow_id,win_prob_home_code,math_version,sport,home_team,away_team&math_version=not.is.null' : 'event_id,workflow_id,win_prob_home,sport,home_team,away_team'}`,
+        `game_judgments?game_date=eq.${encodeURIComponent(gameDate)}&status=neq.final&select=${options?.v2 ? 'event_id,workflow_id,win_prob_home_code,math_version,sport,home_team,away_team,likely_winner,side,model_snapshot&math_version=not.is.null' : 'event_id,workflow_id,win_prob_home,sport,home_team,away_team,likely_winner,model_snapshot'}`,
         { method: 'GET', headers: { Prefer: 'return=representation' } },
         fetchFn,
         options?.signal
@@ -104,59 +135,74 @@ export async function gradeAndRecordFinalGames(
     if (options?.v2 && (judgment.math_version == null || judgment.win_prob_home_code == null)) continue;
 
     const { homeScore, awayScore } = scoreData;
-    const outcome: 'win' | 'loss' | 'push' = homeScore > awayScore ? 'win' : homeScore < awayScore ? 'loss' : 'push';
-    const score = outcomeToScore(outcome);
+    const isPush = homeScore === awayScore;
+    const homeWin = homeScore > awayScore;
+    // Calibration target for P(Home): home-team perspective.
+    const probabilityOutcome: OutcomeLabel = isPush ? 'push' : homeWin ? 'win' : 'loss';
+    const calibrationScore = outcomeToScore(probabilityOutcome);
     const winProbHome = Number((options?.v2 ? judgment.win_prob_home_code : judgment.win_prob_home) ?? 0.5);
     // A baseline judgment has no swarm run. It is graded only when the caller supplies a label prefix.
     const workflowId =
       (judgment.workflow_id == null ? '' : String(judgment.workflow_id).trim()) ||
       (options?.baselineWorkflowPrefix ? `${options.baselineWorkflowPrefix}${storedEventId}` : '');
     const sportKey = judgment.sport || 'unknown';
+    if (!workflowId) continue;
 
-    // Determine participating seats from model_snapshot if present, plus default 4-seat Morning topology
-    const snapshotSeats: string[] = Array.isArray(judgment.model_snapshot?.participating_seats)
-      ? judgment.model_snapshot.participating_seats
-      : [...DEFAULT_MORNING_SWARM_SEATS];
-    const attributedSeats = Array.from(new Set([
-      ...snapshotSeats,
-      'Quant Specialist'
-    ])).filter((seat) => !isPipelineAccuracyRole(seat));
+    const homeTeam = String(judgment.home_team ?? '');
+    const awayTeam = String(judgment.away_team ?? '');
+    // Workflow label: correctness of the final pick, not the home-team outcome.
+    const pickSide = resolveJudgmentPickSide(judgment);
+    const outcome = predictionOutcomeForSide(pickSide, homeScore, awayScore);
+
+    // Each seat gets the outcome of its own pick. Seats without a known pick get no credit.
+    const seatPicks = extractSeatPicksFromModelSnapshot(judgment.model_snapshot, homeTeam, awayTeam);
+    const seatOutcomes: SeatOutcome[] = [];
+    for (const [seat, side] of Object.entries(seatPicks)) {
+      if (isPipelineAccuracyRole(seat)) continue;
+      seatOutcomes.push({ seat, outcome: outcomeForPickSide(side, homeScore, awayScore) });
+    }
+    const attributedSeats = seatOutcomes.map((entry) => entry.seat);
 
     // 1. Record in probability calibration engine (moves calibration after 8 samples)
     if (workflowId && !workflowId.startsWith('wf-judgment-')) {
-      if (score != null && Number.isFinite(winProbHome) && winProbHome > 0 && winProbHome < 1) {
+      if (calibrationScore != null && Number.isFinite(winProbHome) && winProbHome > 0 && winProbHome < 1) {
         recordProbabilityObservation({
           workflowId,
           appId: 'duelodds',
           predictedProbability: winProbHome,
-          outcome: score,
+          outcome: calibrationScore,
           sportKey,
           gradedAt: new Date().toISOString()
         });
       }
 
-      // 2. Feed into analyst ledger & UCB1 specialist capability profiler for all participating seats
-      for (const seat of attributedSeats) {
-        analystLedger.recordOutcome('duelodds', seat, outcome);
-        globalSpecialistProfiler.recordAccuracy(seat, outcome, 'duelodds');
+      // 2. Feed each credited seat's own pick outcome into the ledger & capability profiler.
+      for (const { seat, outcome: seatOutcome } of seatOutcomes) {
+        analystLedger.recordOutcome('duelodds', seat, seatOutcome);
+        globalSpecialistProfiler.recordAccuracy(seat, seatOutcome, 'duelodds');
       }
 
-      const isPush = outcome === 'push' || homeScore === awayScore;
-      const homeWin = homeScore > awayScore;
       const brier = Number.isFinite(winProbHome)
         ? Math.round(Math.pow(winProbHome - (isPush ? 0.5 : (homeWin ? 1 : 0)), 2) * 1000) / 1000
         : null;
+      const predictionCorrect = outcome === 'push' ? undefined : outcome === 'win';
 
-      // 3. Persist outcome in continuous feedback knowledge repository
+      // 3. Persist outcome in continuous feedback knowledge repository. Store both labels.
       try {
         globalFeedbackEngine.getKnowledgeRepository().persistOutcome({
           workflowId,
           appId: 'duelodds',
           task: `Morning Judgment: ${judgment.away_team} @ ${judgment.home_team}`,
           outcome,
+          probabilityOutcome,
+          homeWin: !isPush && homeWin,
+          ...(predictionCorrect !== undefined ? { predictionCorrect } : {}),
+          homeScore,
+          awayScore,
           predictedProbability: Number.isFinite(winProbHome) ? winProbHome : undefined,
           sportKey,
           agentRoles: attributedSeats,
+          ...(seatOutcomes.length > 0 ? { seatOutcomes } : {}),
           feedbackProcessed: true,
           metrics: {
             accuracyScore: outcome === 'win' ? 1.0 : outcome === 'loss' ? 0.0 : 0.5,
@@ -194,6 +240,7 @@ export async function gradeAndRecordFinalGames(
       // 4. Mark row status = 'final' in Supabase
       // Same shape and Brier formula as the DuelOdds Worker grader (cloudflare/src/morningJudgments.ts), which
       // DuelOdds learningLedgers reads (result.home_win, result.margin, brier). A push counts as home_win false.
+      // result.outcome holds prediction correctness.
       if (cfg && !isSwarmFinalGradeReadOnly()) {
         try {
           await querySupabase(
@@ -228,11 +275,15 @@ export async function gradeAndRecordFinalGames(
         eventId: judgment.event_id,
         workflowId,
         outcome,
+        probabilityOutcome,
+        homeWin: !isPush && homeWin,
+        ...(predictionCorrect !== undefined ? { predictionCorrect } : {}),
         winProbHome,
         sportKey,
         homeScore,
         awayScore,
         brier,
+        ...(seatOutcomes.length > 0 ? { seatOutcomes } : {}),
         attributedSeats
       });
     }
@@ -240,4 +291,3 @@ export async function gradeAndRecordFinalGames(
 
   return settledOutcomes;
 }
-

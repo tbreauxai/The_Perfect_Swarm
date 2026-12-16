@@ -23,10 +23,20 @@ import { runMorningSlate, type MorningBatchResult } from './morning/index.ts';
 import {
     globalFeedbackEngine,
     analystLedger,
+    isPipelineAccuracyRole,
     triggerOfflineFailureReflection,
     type GradedOutcomeObservation
 } from './feedback.ts';
-import { normalizeGeneralizedOutcome } from './server/routes/feedback.ts';
+import {
+    normalizeGeneralizedOutcome,
+    resolveFeedbackPredictionInput,
+    resolveFeedbackProbabilityOutcome,
+    normalizeSeatOutcomeEntries,
+    resolveSeatOutcomesFromPicks,
+    type FeedbackSeatOutcome
+} from './server/routes/feedback.ts';
+import { recordProbabilityObservation, outcomeToScore } from './feedback/probabilityCalibration.ts';
+import { globalSpecialistProfiler } from './loadBalancer.ts';
 import { recordDistilledGuardrail, type DistilledDomainGuardrail } from './feedback/offlineReflection.ts';
 import { globalTelemetryCollector } from './telemetry.ts';
 import {
@@ -135,6 +145,14 @@ export interface FeedbackRequest {
     reasonSource?: string;
     oddsBucket?: string;
     lessonId?: string;
+    predictionCorrect?: boolean;
+    predictionOutcome?: 'win' | 'loss' | 'push';
+    probabilityOutcome?: 'win' | 'loss' | 'push';
+    homeWin?: boolean;
+    homeScore?: number;
+    awayScore?: number;
+    seatOutcomes?: Array<{ seat: string; outcome: 'win' | 'loss' | 'push' }>;
+    seatPicks?: Record<string, string> | Array<{ seat: string; pick: string }>;
 }
 
 export interface CalibrateRequest {
@@ -554,12 +572,32 @@ export class SwarmClient {
             return await res.json();
         }
 
-        const normalized = normalizeGeneralizedOutcome(feedback);
+        const normalized = normalizeGeneralizedOutcome({
+            outcome: resolveFeedbackPredictionInput({
+                outcome: feedback.outcome,
+                predictionOutcome: feedback.predictionOutcome,
+                predictionCorrect: feedback.predictionCorrect
+            }),
+            rubricScore: feedback.rubricScore,
+            numericActual: feedback.numericActual,
+            numericPredicted: feedback.numericPredicted,
+            correctionText: feedback.correctionText
+        });
         if (!normalized.valid || !normalized.effectiveOutcome) {
             throw new Error(normalized.error || 'Invalid feedback payload');
         }
         const effectiveOutcome = normalized.effectiveOutcome;
         const accuracyScore = normalized.accuracyScore ?? 0.5;
+        const numericHomeScore = feedback.homeScore !== undefined && Number.isFinite(Number(feedback.homeScore)) ? Number(feedback.homeScore) : undefined;
+        const numericAwayScore = feedback.awayScore !== undefined && Number.isFinite(Number(feedback.awayScore)) ? Number(feedback.awayScore) : undefined;
+        const calibrationOutcome = resolveFeedbackProbabilityOutcome({
+            probabilityOutcome: feedback.probabilityOutcome,
+            homeWin: feedback.homeWin,
+            homeScore: numericHomeScore,
+            awayScore: numericAwayScore
+        }) ?? effectiveOutcome;
+        const resolvedHomeWin = calibrationOutcome === 'win';
+        const predictionCorrectResolved = effectiveOutcome === 'push' ? undefined : effectiveOutcome === 'win';
 
         const gradeResult = await this.cortex.gradeMemoryByWorkflowId({
             workflowId: feedback.workflowId,
@@ -567,14 +605,54 @@ export class SwarmClient {
             outcome: effectiveOutcome,
             gradedAt: feedback.gradedAt
         });
-        const records = globalFeedbackEngine
-            .getKnowledgeRepository()
+        const repository = globalFeedbackEngine.getKnowledgeRepository();
+        const records = repository
             .queryOutcomes()
-            .filter((o: any) => o.workflowId === feedback.workflowId);
+            .filter((o: any) => o.workflowId === feedback.workflowId && (o.appId || o.originApp) === this.appId);
+        const seatOutcomeMap = new Map<string, 'win' | 'loss' | 'push'>();
+        for (const entry of [
+            ...normalizeSeatOutcomeEntries((records[0] as any)?.seatOutcomes),
+            ...normalizeSeatOutcomeEntries(feedback.seatOutcomes)
+        ]) {
+            seatOutcomeMap.set(entry.seat, entry.outcome);
+        }
+        const persistedSeatPicks = (records[0] as any)?.seatPicks;
+        for (const entry of resolveSeatOutcomesFromPicks(feedback.seatPicks ?? persistedSeatPicks, {
+            isTie: calibrationOutcome === 'push',
+            homeWin: resolvedHomeWin
+        })) {
+            if (!seatOutcomeMap.has(entry.seat)) seatOutcomeMap.set(entry.seat, entry.outcome);
+        }
+        const seatOutcomesForRecord: FeedbackSeatOutcome[] = [...seatOutcomeMap.entries()]
+            .map(([seat, outcome]) => ({ seat, outcome }))
+            .filter((entry) => !isPipelineAccuracyRole(entry.seat));
+        for (const { seat, outcome } of seatOutcomesForRecord) {
+            analystLedger.recordOutcome(this.appId, seat, outcome);
+            globalSpecialistProfiler.recordAccuracy(seat, outcome, this.appId);
+        }
+        const calibrationScore = outcomeToScore(calibrationOutcome);
+        const statedProbability = Number(feedback.predictedProbability);
+        if (calibrationScore != null && Number.isFinite(statedProbability) && statedProbability > 0 && statedProbability < 1) {
+            recordProbabilityObservation({
+                workflowId: feedback.workflowId,
+                appId: this.appId,
+                predictedProbability: statedProbability,
+                outcome: calibrationScore,
+                sportKey: feedback.sportKey,
+                market: feedback.market,
+                gradedAt: feedback.gradedAt || new Date().toISOString()
+            });
+        }
         for (const rec of records) {
-            for (const role of (rec as any).agentRoles || []) {
-                analystLedger.recordOutcome(this.appId, role, effectiveOutcome);
-            }
+            (rec as any).feedbackProcessed = true;
+            (rec as any).outcome = effectiveOutcome;
+            (rec as any).probabilityOutcome = calibrationOutcome;
+            (rec as any).homeWin = resolvedHomeWin;
+            (rec as any).predictionCorrect = predictionCorrectResolved;
+            if (numericHomeScore !== undefined) (rec as any).homeScore = numericHomeScore;
+            if (numericAwayScore !== undefined) (rec as any).awayScore = numericAwayScore;
+            if (seatOutcomesForRecord.length > 0) (rec as any).seatOutcomes = seatOutcomesForRecord;
+            repository.persistOutcome(rec as any);
         }
 
         let distilledGuardrail: DistilledDomainGuardrail | undefined;
@@ -600,7 +678,10 @@ export class SwarmClient {
             ok: gradeResult.found || records.length > 0,
             workflowId: feedback.workflowId,
             outcome: effectiveOutcome,
+            probabilityOutcome: calibrationOutcome,
+            ...(predictionCorrectResolved !== undefined ? { predictionCorrect: predictionCorrectResolved } : {}),
             accuracyScore,
+            ledgerUpdated: seatOutcomesForRecord.length > 0,
             reflectionTriggered: normalized.shouldReflect,
             ...(normalized.rubricScore !== undefined ? { rubricScore: normalized.rubricScore } : {}),
             ...(normalized.numericErrorRatio !== undefined ? { numericErrorRatio: normalized.numericErrorRatio } : {}),

@@ -5,6 +5,7 @@ import {
   formatGameToColumnar,
   parseAndValidateJudgeOutput,
   computeModelSnapshot,
+  deriveSeatPicksFromWorkflowEvents,
   JUDGE_MANAGER_INSTRUCTION,
   buildProposerPromptV2,
   parseAndValidateJudgeOutputV2,
@@ -548,6 +549,13 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         }
       }));
 
+      const seatPicks = deriveSeatPicksFromWorkflowEvents(
+        workflowResult?.events,
+        participatingSeatRoles,
+        game,
+        workflowResult?.finalAnalysis ?? workflowResult
+      );
+
       if (v2) {
         const rawFa = workflowResult?.finalAnalysis ?? workflowResult;
         const toolsCalled: string[] = Array.isArray(rawFa?.tools_called)
@@ -586,7 +594,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
               cfg,
               game,
               j,
-              computeModelSnapshotV2(j, participatingSeatRoles),
+              computeModelSnapshotV2(j, participatingSeatRoles, seatPicks),
               workflowResult?.workflowId,
               fetchFn,
               toolsCalled,
@@ -623,7 +631,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         continue;
       }
 
-      const modelSnapshot = computeModelSnapshot(game, parsed.winProbHome, parsed, participatingSeatRoles);
+      const modelSnapshot = computeModelSnapshot(game, parsed.winProbHome, parsed, participatingSeatRoles, seatPicks);
 
       // 4. Upsert game_judgment row
       if (cfg) {

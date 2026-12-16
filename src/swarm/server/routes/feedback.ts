@@ -124,6 +124,133 @@ export function normalizeGeneralizedOutcome(params: {
     };
 }
 
+type FeedbackOutcomeLabel = 'win' | 'loss' | 'push';
+
+export interface FeedbackSeatOutcome {
+    seat: string;
+    outcome: FeedbackOutcomeLabel;
+}
+
+function feedbackOutcomeLabel(value: unknown): FeedbackOutcomeLabel | null {
+    const raw = String(value ?? '').trim().toLowerCase();
+    if (raw === 'win' || raw === 'won') return 'win';
+    if (raw === 'loss' || raw === 'lost') return 'loss';
+    if (raw === 'push' || raw === 'pushed' || raw === 'void') return 'push';
+    return null;
+}
+
+/** Prediction correctness is the outcome used for memory, accuracy and policy. */
+export function resolveFeedbackPredictionInput(params: {
+    outcome?: unknown;
+    predictionOutcome?: unknown;
+    predictionCorrect?: unknown;
+}): unknown {
+    if (typeof params.predictionCorrect === 'boolean') {
+        const rawOutcome = String(params.outcome ?? '').trim().toLowerCase();
+        if (rawOutcome === 'push') return 'push';
+        return params.predictionCorrect ? 'win' : 'loss';
+    }
+    if (params.predictionOutcome !== undefined && params.predictionOutcome !== null && params.predictionOutcome !== '') {
+        return params.predictionOutcome;
+    }
+    return params.outcome;
+}
+
+function finiteOptionalNumber(value: unknown): number | undefined {
+    if (value === null || value === undefined || value === '') return undefined;
+    const num = Number(value);
+    return Number.isFinite(num) ? num : undefined;
+}
+
+/** Home-perspective outcome for probability calibration (never prediction correctness). */
+export function resolveFeedbackProbabilityOutcome(params: {
+    probabilityOutcome?: unknown;
+    homeWin?: unknown;
+    homeScore?: unknown;
+    awayScore?: unknown;
+}): FeedbackOutcomeLabel | undefined {
+    const explicit = feedbackOutcomeLabel(params.probabilityOutcome);
+    if (explicit) return explicit;
+    const homeScore = finiteOptionalNumber(params.homeScore);
+    const awayScore = finiteOptionalNumber(params.awayScore);
+    if (homeScore !== undefined && awayScore !== undefined) {
+        return homeScore > awayScore ? 'win' : homeScore < awayScore ? 'loss' : 'push';
+    }
+    if (typeof params.homeWin === 'boolean') return params.homeWin ? 'win' : 'loss';
+    return undefined;
+}
+
+export function normalizeSeatOutcomeEntries(value: unknown): FeedbackSeatOutcome[] {
+    const out: FeedbackSeatOutcome[] = [];
+    const add = (seat: unknown, outcome: unknown, predictionCorrect?: unknown) => {
+        if (typeof seat !== 'string' || !seat.trim()) return;
+        const label =
+            feedbackOutcomeLabel(outcome) ??
+            (typeof predictionCorrect === 'boolean' ? (predictionCorrect ? 'win' : 'loss') : null);
+        if (!label) return;
+        const cleanSeat = seat.trim();
+        const idx = out.findIndex((entry) => entry.seat === cleanSeat);
+        if (idx >= 0) out[idx] = { seat: cleanSeat, outcome: label };
+        else out.push({ seat: cleanSeat, outcome: label });
+    };
+    if (Array.isArray(value)) {
+        for (const entry of value) {
+            if (!entry || typeof entry !== 'object') continue;
+            const record = entry as Record<string, unknown>;
+            add(
+                record.seat ?? record.role ?? record.agentRole,
+                record.outcome ?? record.result ?? record.label,
+                record.predictionCorrect
+            );
+        }
+    } else if (value && typeof value === 'object') {
+        for (const [seat, outcome] of Object.entries(value as Record<string, unknown>)) add(seat, outcome);
+    }
+    return out;
+}
+
+export function resolveSeatOutcomesFromPicks(
+    picksRaw: unknown,
+    result: { isTie: boolean; homeWin: boolean }
+): FeedbackSeatOutcome[] {
+    const out: FeedbackSeatOutcome[] = [];
+    const add = (seat: unknown, pick: unknown) => {
+        if (typeof seat !== 'string' || !seat.trim()) return;
+        let side: 'home' | 'away' | null = null;
+        if (typeof pick === 'string') {
+            const raw = pick.trim().toLowerCase();
+            if (raw === 'home' || raw === 'away') side = raw;
+        } else if (pick && typeof pick === 'object') {
+            const record = pick as Record<string, unknown>;
+            const raw = String(record.side ?? record.pick ?? record.lean ?? '').trim().toLowerCase();
+            if (raw === 'home' || raw === 'away') side = raw;
+        }
+        if (!side) return;
+        const outcome: FeedbackOutcomeLabel = result.isTie
+            ? 'push'
+            : (side === 'home') === result.homeWin
+                ? 'win'
+                : 'loss';
+        const cleanSeat = seat.trim();
+        const idx = out.findIndex((entry) => entry.seat === cleanSeat);
+        if (idx >= 0) out[idx] = { seat: cleanSeat, outcome };
+        else out.push({ seat: cleanSeat, outcome });
+    };
+    if (Array.isArray(picksRaw)) {
+        for (const entry of picksRaw) {
+            if (!entry || typeof entry !== 'object') continue;
+            const record = entry as Record<string, unknown>;
+            add(
+                record.seat ?? record.role ?? record.agentRole,
+                record.pick ?? record.side ?? record.lean ?? record.prediction ?? record.selection
+            );
+        }
+    } else if (picksRaw && typeof picksRaw === 'object') {
+        for (const [seat, pick] of Object.entries(picksRaw as Record<string, unknown>)) add(seat, pick);
+    }
+    return out;
+}
+
 export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void {
     const { defaultAi, defaultCortex } = ctx;
 
@@ -216,6 +343,14 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 oddsBucket,
                 lessonId,
                 closingLineValue,
+                predictionCorrect,
+                predictionOutcome: predictionOutcomeRaw,
+                probabilityOutcome: probabilityOutcomeRaw,
+                homeWin: homeWinRaw,
+                homeScore: homeScoreRaw,
+                awayScore: awayScoreRaw,
+                seatOutcomes: seatOutcomesRaw,
+                seatPicks: seatPicksRaw,
                 legOutcomes: legOutcomesRaw,
                 seatProposals: seatProposalsRaw,
                 ensembleProb: ensembleProbRaw,
@@ -239,7 +374,11 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
             }
 
             const normalized = normalizeGeneralizedOutcome({
-                outcome,
+                outcome: resolveFeedbackPredictionInput({
+                    outcome,
+                    predictionOutcome: predictionOutcomeRaw,
+                    predictionCorrect
+                }),
                 rubricScore,
                 numericActual,
                 numericPredicted,
@@ -251,13 +390,19 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
             }
             const effectiveOutcome = normalized.effectiveOutcome;
             const accuracyScore = normalized.accuracyScore ?? 0.5;
-            const finiteOptional = (value: unknown): number | undefined => {
-                if (value === null || value === undefined || value === '') return undefined;
-                const num = Number(value);
-                return Number.isFinite(num) ? num : undefined;
-            };
+            const finiteOptional = (value: unknown): number | undefined => finiteOptionalNumber(value);
             const numericClv = finiteOptional(closingLineValue);
             const numericPredictedProb = finiteOptional(predictedProbability);
+            const numericHomeScore = finiteOptional(homeScoreRaw);
+            const numericAwayScore = finiteOptional(awayScoreRaw);
+            const calibrationOutcome: FeedbackOutcomeLabel = resolveFeedbackProbabilityOutcome({
+                probabilityOutcome: probabilityOutcomeRaw,
+                homeWin: homeWinRaw,
+                homeScore: numericHomeScore,
+                awayScore: numericAwayScore,
+            }) ?? effectiveOutcome;
+            const resolvedHomeWin = calibrationOutcome === 'win';
+            const predictionCorrectResolved = effectiveOutcome === 'push' ? undefined : effectiveOutcome === 'win';
             const oddsBucketPrice = typeof oddsBucket === 'string' || typeof oddsBucket === 'number'
                 ? oddsBucket
                 : undefined;
@@ -371,7 +516,7 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 lessonStored = Boolean(storedLesson);
             }
 
-            const score = outcomeToScore(effectiveOutcome);
+            const score = outcomeToScore(calibrationOutcome);
             const statedProbability = Number(predictedProbability);
             if (score != null && Number.isFinite(statedProbability) && statedProbability > 0 && statedProbability < 1) {
                 recordProbabilityObservation({
@@ -403,13 +548,28 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 ...(Array.isArray(legOutcomesRaw) ? legOutcomesRaw : []),
                 ...(Array.isArray(durableRecord?.legOutcomes) ? durableRecord.legOutcomes : []),
             ];
-            const seatRoles: string[] = [
-                ...(((workflowRecords[0] as any)?.agentRoles as string[]) || []),
-                ...((Array.isArray(durableRecord?.agentRoles) ? durableRecord.agentRoles : []) as string[]),
-            ].filter(
-                (role, index, all) =>
-                    typeof role === 'string' && role.trim().length > 0 && all.indexOf(role) === index,
+            // Per-seat outcomes: explicit seatOutcomes/seatPicks win over legacy whole-room credit.
+            // No seat pick -> no seat ledger writes.
+            const persistedSeatOutcomes = [
+                ...normalizeSeatOutcomeEntries((workflowRecords[0] as any)?.seatOutcomes),
+                ...normalizeSeatOutcomeEntries(durableRecord?.seatOutcomes),
+            ];
+            const requestSeatOutcomes = normalizeSeatOutcomeEntries(seatOutcomesRaw);
+            const seatOutcomeMap = new Map<string, FeedbackOutcomeLabel>();
+            for (const entry of [...persistedSeatOutcomes, ...requestSeatOutcomes]) {
+                seatOutcomeMap.set(entry.seat, entry.outcome);
+            }
+            const persistedSeatPicks = (workflowRecords[0] as any)?.seatPicks ?? durableRecord?.seatPicks;
+            const derivedSeatOutcomes = resolveSeatOutcomesFromPicks(
+                seatPicksRaw ?? persistedSeatPicks,
+                { isTie: calibrationOutcome === 'push', homeWin: resolvedHomeWin }
             );
+            for (const entry of derivedSeatOutcomes) {
+                if (!seatOutcomeMap.has(entry.seat)) seatOutcomeMap.set(entry.seat, entry.outcome);
+            }
+            const seatOutcomesForRecord = [...seatOutcomeMap.entries()]
+                .map(([seat, outcome]) => ({ seat, outcome }))
+                .filter((entry) => !isPipelineAccuracyRole(entry.seat));
             const normalizeLedgerMarket = (value: unknown): string | null => {
                 const raw = String(value ?? '').trim().toLowerCase();
                 if (!raw) return null;
@@ -470,6 +630,9 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 : [];
             const gradedMs = Number.isFinite(Date.parse(String(gradedAt))) ? Date.parse(String(gradedAt)) : Date.now();
             const creditedSeats = new Set<string>();
+            const explicitSeatOutcomes = new Map<string, FeedbackOutcomeLabel>();
+            for (const entry of seatOutcomesForRecord) explicitSeatOutcomes.set(entry.seat, entry.outcome);
+            const legOutcomesBySeat = new Map<string, FeedbackOutcomeLabel[]>();
             let perLegCredits = 0;
             for (const leg of legOutcomes) {
                 const legOutcome = legOutcomeValue(leg?.outcome);
@@ -487,27 +650,33 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                         at: gradedMs,
                     });
                     creditedSeats.add(role);
+                    if (!explicitSeatOutcomes.has(role)) {
+                        const prior = legOutcomesBySeat.get(role) ?? [];
+                        prior.push(legOutcome);
+                        legOutcomesBySeat.set(role, prior);
+                    }
                 }
             }
-            for (const role of creditedSeats) {
-                analystLedger.recordOutcome(originApp, role, effectiveOutcome);
-                globalSpecialistProfiler.recordAccuracy(role, effectiveOutcome, originApp);
+            for (const [seat, outcome] of explicitSeatOutcomes) {
+                analystLedger.recordOutcome(originApp, seat, outcome);
+                globalSpecialistProfiler.recordAccuracy(seat, outcome, originApp);
+                creditedSeats.add(seat);
+            }
+            for (const [seat, outcomes] of legOutcomesBySeat) {
+                const combined: FeedbackOutcomeLabel = outcomes.includes('loss')
+                    ? 'loss'
+                    : outcomes.includes('win')
+                        ? 'win'
+                        : 'push';
+                analystLedger.recordOutcome(originApp, seat, combined);
+                globalSpecialistProfiler.recordAccuracy(seat, combined, originApp);
             }
 
             if (perLegCredits > 0) {
                 compositeReward = accuracyScore;
                 components = { accuracyReward: accuracyScore, perLegSeats: creditedSeats.size };
-            } else if (seatRoles.length > 0) {
-                // Legacy path: no per-leg attribution, so the whole room shares the result.
-                compositeReward = accuracyScore;
-                components = { accuracyReward: accuracyScore };
-                for (const role of seatRoles) {
-                    if (isPipelineAccuracyRole(role)) continue;
-                    analystLedger.recordOutcome(originApp, role, effectiveOutcome);
-                    globalSpecialistProfiler.recordAccuracy(role, effectiveOutcome, originApp);
-                }
             }
-            const learningSeatRoles = creditedSeats.size > 0 ? [...creditedSeats] : seatRoles;
+            const learningSeatRoles = [...creditedSeats];
 
             // The graded result is the real reward signal. Send it to this app's
             // optimizer only; the parameter set is the one the run actually used.
@@ -586,6 +755,12 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                     }
                     (r as any).metrics.accuracyScore = accuracyScore;
                     (r as any).outcome = effectiveOutcome;
+                    (r as any).probabilityOutcome = calibrationOutcome;
+                    (r as any).homeWin = resolvedHomeWin;
+                    (r as any).predictionCorrect = predictionCorrectResolved;
+                    if (numericHomeScore !== undefined) (r as any).homeScore = numericHomeScore;
+                    if (numericAwayScore !== undefined) (r as any).awayScore = numericAwayScore;
+                    if (seatOutcomesForRecord.length > 0) (r as any).seatOutcomes = seatOutcomesForRecord;
                     if (normalized.rubricScore !== undefined) (r as any).rubricScore = normalized.rubricScore;
                     if (normalized.numericActual !== undefined) (r as any).numericActual = normalized.numericActual;
                     if (normalized.numericPredicted !== undefined) (r as any).numericPredicted = normalized.numericPredicted;
@@ -611,6 +786,12 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
             } else if (durableRecord) {
                 durableRecord.feedbackProcessed = true;
                 durableRecord.outcome = effectiveOutcome;
+                durableRecord.probabilityOutcome = calibrationOutcome;
+                durableRecord.homeWin = resolvedHomeWin;
+                durableRecord.predictionCorrect = predictionCorrectResolved;
+                if (numericHomeScore !== undefined) durableRecord.homeScore = numericHomeScore;
+                if (numericAwayScore !== undefined) durableRecord.awayScore = numericAwayScore;
+                if (seatOutcomesForRecord.length > 0) durableRecord.seatOutcomes = seatOutcomesForRecord;
                 durableRecord.gradedAt = gradedAt || Date.now();
                 if (!durableRecord.metrics) durableRecord.metrics = {};
                 durableRecord.metrics.accuracyScore = accuracyScore;
@@ -678,6 +859,8 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                 ok: true,
                 workflowId,
                 outcome: effectiveOutcome,
+                probabilityOutcome: calibrationOutcome,
+                ...(predictionCorrectResolved !== undefined ? { predictionCorrect: predictionCorrectResolved } : {}),
                 marketLabel: marketLabelInfo.marketLabel,
                 accuracyScore,
                 ...(normalized.rubricScore !== undefined ? { rubricScore: normalized.rubricScore } : {}),

@@ -40,7 +40,10 @@ describe('POST /api/swarm/learning/grade-backfill', () => {
         workflow_id: workflowId,
         math_version: 'v2-math',
         win_prob_home_code: 0.7,
-        sport: 'icehockey_nhl'
+        sport: 'icehockey_nhl',
+        home_team: 'Home Team',
+        away_team: 'Away Team',
+        likely_winner: 'Home Team'
     });
 
     const board = (league: string, day: string, events: any[]) => {
