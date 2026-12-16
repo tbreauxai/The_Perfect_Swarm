@@ -630,6 +630,33 @@ function isPlayerConfirmedInEvidence(
 }
 
 /**
+ * Returns player names cited with an injury/status claim in a clause that do not appear in successful evidence.
+ * Thin reusable wrapper around the Critic evidence citations helper.
+ */
+export function findUnconfirmedCitedPlayersInClause(
+  clause: string,
+  headers: GameHeader[],
+  injuries: AuthoritativeInjury[],
+  successfulEvidence: string
+): string[] {
+  if (!clause || !clause.trim()) return [];
+  const normalizedClause = clause.replace(
+    /\b(out|doubtful|questionable|probable|ir|injured|scratched)\b/gi,
+    s => s.toUpperCase()
+  );
+  const teamStopwords = buildTeamStopwords(headers, injuries);
+  const { players } = extractCitedPlayersFromClause(
+    normalizedClause,
+    headers,
+    injuries,
+    teamStopwords
+  );
+  return players
+    .filter(p => !isPlayerConfirmedInEvidence(p.name, p.teamScope, injuries, successfulEvidence))
+    .map(p => p.name);
+}
+
+/**
  * Determines whether a Critic's rejection feedback is a FALSE hallucination / "not in evidence" veto
  * because every cited injury, player, team, record, or game tool claim IS confirmed by successful
  * tool results already present in the run trace.

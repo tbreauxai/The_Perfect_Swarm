@@ -18,6 +18,11 @@ import { isJudgmentSchemaV2 } from './judgment.ts';
 import { isJudgmentFactors } from './factorIds.ts';
 import { isMorningMemoryRetrievalEnabled } from './memoryFlag.ts';
 import {
+  isMorningJudgeVerificationEnabled,
+  verifyMorningJudgeOutput,
+  type MorningJudgeVerificationSummary
+} from './judgeOutputVerifier.ts';
+import {
   getSupabaseConfig,
   partitionSlateGames,
   upsertGameJudgment,
@@ -45,6 +50,7 @@ export * from "./supabase.ts";
 export * from "./feedback.ts";
 export * from "./singleFlight.ts";
 export * from "./memoryFlag.ts";
+export * from "./judgeOutputVerifier.ts";
 
 export interface MorningAgentConfig {
   id: string;
@@ -304,6 +310,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   // MORNING_MEMORY_RETRIEVAL is on, and this cap keeps a large slate from multiplying reads.
   const slateMemoryBudget = options.runMemoryBudget ?? createMorningSlateMemoryBudget();
   const morningMemoryRetrievalEnabled = isMorningMemoryRetrievalEnabled(env);
+  // AG8 (default off): deterministic structural/claim verification after parse, before storage.
+  const morningJudgeVerificationEnabled = isMorningJudgeVerificationEnabled(env);
   const configuredDeadlineMs = Number(options.runDeadlineMs);
   const runDeadlineMs = Number.isFinite(configuredDeadlineMs) && configuredDeadlineMs > 0
     ? Math.floor(configuredDeadlineMs)
@@ -603,10 +611,33 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
               error: `${f.reason}${f.detail ? `: ${f.detail}` : ''}`
             };
           }
+          let v2Judgment = (v2Result as { judgment: any }).judgment;
+          let verification: MorningJudgeVerificationSummary | undefined;
+          if (morningJudgeVerificationEnabled) {
+            const verified = verifyMorningJudgeOutput({
+              judgment: v2Judgment,
+              game,
+              v2: true,
+              pregameBlock: pregameContext.formattedBlock,
+              workflowResult: result
+            });
+            if (!verified.ok) {
+              const failure = verified as { error: string; verification: MorningJudgeVerificationSummary };
+              return {
+                ok: false as const,
+                reason: 'verification_failed',
+                error: failure.error,
+                verification: failure.verification
+              };
+            }
+            v2Judgment = (verified as { judgment: any }).judgment;
+            verification = verified.verification;
+          }
           return {
             ok: true as const,
-            judgment: (v2Result as { judgment: any }).judgment,
-            toolsCalled
+            judgment: v2Judgment,
+            toolsCalled,
+            ...(verification ? { verification } : {})
           };
         }
         const detailed = parseAndValidateJudgeOutputWithError(
@@ -624,13 +655,39 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
             error: detailed.error || 'judge output missing, malformed or inconsistent'
           };
         }
-        return { ok: true as const, parsed: detailed.output };
+        let parsedOutput = detailed.output;
+        let verification: MorningJudgeVerificationSummary | undefined;
+        if (morningJudgeVerificationEnabled) {
+          const verified = verifyMorningJudgeOutput({
+            judgment: parsedOutput,
+            game,
+            v2: false,
+            pregameBlock: pregameContext.formattedBlock,
+            workflowResult: result
+          });
+          if (!verified.ok) {
+            const failure = verified as { error: string; verification: MorningJudgeVerificationSummary };
+            return {
+              ok: false as const,
+              error: failure.error,
+              verification: failure.verification
+            };
+          }
+          parsedOutput = (verified as { judgment: any }).judgment as typeof parsedOutput;
+          verification = verified.verification;
+        }
+        return {
+          ok: true as const,
+          parsed: parsedOutput,
+          ...(verification ? { verification } : {})
+        };
       };
 
       let workflowResult: any = await awaitRunStep(`judge_workflow:${game.eventId}`, () =>
         runJudgeWorkflow(task)
       );
       let validation: ReturnType<typeof validateAttempt> = validateAttempt(workflowResult);
+      let lastVerification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
       const validationErrors: string[] = [];
       let judgeAttempts = 1;
       const firstFailedAnswer = workflowResult?.finalAnalysis ?? workflowResult;
@@ -646,6 +703,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           );
           judgeAttempts += 1;
           validation = validateAttempt(workflowResult);
+          const retryVerification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
+          if (retryVerification) lastVerification = retryVerification;
           if (!validation.ok) {
             validationErrors.push(validation.error);
           } else {
@@ -693,9 +752,12 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           // Failure 1: rejudge_count 1, re-judged next run.
           // Failure 2: stored as 'pass' with validation_flag 'validation_failed' and never re-judged.
           const prior = Number(existingJudgments?.get(game.eventId)?.rejudge_count ?? 0);
+          const rejectedSnapshot = lastVerification
+            ? { judge_verification: lastVerification }
+            : undefined;
           const count = cfg
             ? await awaitRunStep(`record_rejected:${game.eventId}`, () =>
-                recordRejectedJudgmentV2(cfg, game, prior, fetchFn, runAbort.signal)
+                recordRejectedJudgmentV2(cfg, game, prior, fetchFn, runAbort.signal, rejectedSnapshot)
               )
             : prior + 1;
           const finalReason = (validation as { reason?: string }).reason || firstError.split(':')[0];
@@ -729,13 +791,16 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         if (j.side === 'pass') {
           console.log(`[MorningJudge] pass event=${game.eventId} matchup=${game.awayTeam} @ ${game.homeTeam}`);
         }
+        const verification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
+        const snapshotV2 = computeModelSnapshotV2(j, participatingSeatRoles, seatPicks);
+        if (verification) snapshotV2.judge_verification = verification;
         if (cfg) {
           await awaitRunStep(`upsert_judgment:${game.eventId}`, () =>
             upsertGameJudgmentV2(
               cfg,
               game,
               j,
-              computeModelSnapshotV2(j, participatingSeatRoles, seatPicks),
+              snapshotV2,
               workflowResult?.workflowId,
               fetchFn,
               toolsCalled,
@@ -753,7 +818,9 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
 
       const parsed = (validation as { parsed: any }).parsed;
 
+      const verification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
       const modelSnapshot = computeModelSnapshot(game, parsed.winProbHome, parsed, participatingSeatRoles, seatPicks);
+      if (verification) modelSnapshot.judge_verification = verification;
 
       // 4. Upsert game_judgment row
       if (cfg) {

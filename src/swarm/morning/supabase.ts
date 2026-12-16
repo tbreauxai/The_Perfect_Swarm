@@ -320,12 +320,14 @@ export async function recordRejectedJudgmentV2(
   game: SlateGame,
   priorRejudgeCount: number,
   fetchFn: typeof fetch = fetch,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  modelSnapshot?: Record<string, any>
 ): Promise<number> {
   const count = (Number.isFinite(priorRejudgeCount) && priorRejudgeCount > 0 ? Math.floor(priorRejudgeCount) : 0) + 1;
   // Never 'judged': a placeholder / rejected row is 'awaiting_lines' (allowed by game_judgments_status_check), which
   // DuelOdds' unjudged query (status=neq.awaiting_lines) and this partition both treat as not judged yet.
   const row: Record<string, any> = { ...v2BaseRow(game), rejudge_count: count, status: 'awaiting_lines' };
+  if (modelSnapshot) row.model_snapshot = modelSnapshot;
   if (count >= JUDGMENT_V2_MAX_FAILURES) {
     row.judge_source = 'swarm';
     row.side = 'pass';
