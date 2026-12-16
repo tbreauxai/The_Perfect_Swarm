@@ -128,6 +128,7 @@ import { resolveExperimentVariant, resolveSwarmAgents } from "./agentResolution.
 import { createRunMemoryBudget, createSeatMemoryBudget, guardCallerMemoryBudget, resolveMemoryGrounding } from "./memoryGrounding.ts";
 import { getSeatFeedbackNote, recordSeatFeedbackOnChange, snapshotSeatOutput } from "./seatFeedback.ts";
 import { isMorningMemoryRetrievalEnabled } from "../morning/memoryFlag.ts";
+import { isMorningCriticVetoBindingEnabled } from "../morning/criticVetoBinding.ts";
 import {
     isGameEvidencePlanEnabled,
     planGameEvidence,
@@ -805,6 +806,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             let workflowDeduplicatedCount = clusterResult.workflowDeduplicatedCount;
             let workflowConsensus: AnalystConsensusDigest | undefined;
             const stage2CriticVetoes: string[] = [];
+            const stage2CriticFlags: string[] = [];
             let stage2VetoedLegs: VetoedLegTarget[] = [];
             let stage2VetoedClaims: string[] = [];
             let stage2CriticAuditFailed = false;
@@ -1088,6 +1090,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         }
                         continue;
                     }
+                    if (Array.isArray((cr as any).flags)) {
+                        for (const flag of (cr as any).flags) {
+                            const s = String(flag || '').trim();
+                            if (s && !stage2CriticFlags.includes(s)) stage2CriticFlags.push(s);
+                        }
+                    }
                     const verdictStr = typeof (cr as any).verdict === 'string' ? (cr as any).verdict.trim() : '';
                     const explicitVetoVerdict = /^(?:veto|vetoed|reject|rejected|fail|failed)$/i.test(verdictStr);
                     const explicitApproveVerdict = /^(?:approve|approved|pass|passed|accept|accepted)$/i.test(verdictStr);
@@ -1166,6 +1174,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         if (paramBlanket.isUncitedBlanketVeto && stage1HadProposedPicks) {
                             console.warn(`[CompilerHandoff] Ignoring uncited blanket paramCriticRes veto (${paramBlanket.reason})`);
                         } else {
+                            if (Array.isArray((paramCriticRes as any).flags)) {
+                                for (const flag of (paramCriticRes as any).flags) {
+                                    const s = String(flag || '').trim();
+                                    if (s && !stage2CriticFlags.includes(s)) stage2CriticFlags.push(s);
+                                }
+                            }
                             const dedupedParts = dedupeVetoMessages([
                                 typeof paramCriticRes.feedback === 'string' ? paramCriticRes.feedback : '',
                                 typeof paramCriticRes.verdict === 'string' ? paramCriticRes.verdict : '',
@@ -1616,6 +1630,17 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 }
                 if (resolvedFinalSeatVisibility.length > 0 && !Array.isArray(finalAnalysis.seat_visibility)) {
                     finalAnalysis.seat_visibility = resolvedFinalSeatVisibility;
+                }
+                const morningCriticVetoBindingEnabled =
+                    isMorningJudgeRun &&
+                    ((settings as any)?.morningCriticVetoBinding === true || isMorningCriticVetoBindingEnabled());
+                if (morningCriticVetoBindingEnabled && finalAnalysis && typeof finalAnalysis === 'object') {
+                    if (stage2CriticVetoes.length > 0) finalAnalysis.criticVetoes = stage2CriticVetoes;
+                    if (stage2VetoedLegs.length > 0) finalAnalysis.vetoedLegs = stage2VetoedLegs;
+                    if (stage2VetoedClaims.length > 0) finalAnalysis.vetoedClaims = stage2VetoedClaims;
+                    if (stage2CriticFlags.length > 0) finalAnalysis.criticFlags = stage2CriticFlags;
+                    if (typeof stage2CriticApproved === 'boolean') finalAnalysis.criticApproved = stage2CriticApproved;
+                    if (stage2CriticAuditFailed) finalAnalysis.criticAuditFailed = true;
                 }
                 const isMorningPayload =
                     (settings as any)?.responseSchema === 'morning_judge' ||

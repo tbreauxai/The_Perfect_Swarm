@@ -23,6 +23,11 @@ import {
   type MorningJudgeVerificationSummary
 } from './judgeOutputVerifier.ts';
 import {
+  applyMorningCriticVetoBinding,
+  isMorningCriticVetoBindingEnabled,
+  type MorningCriticVetoOutcome
+} from './criticVetoBinding.ts';
+import {
   getSupabaseConfig,
   partitionSlateGames,
   upsertGameJudgment,
@@ -58,6 +63,7 @@ export * from "./feedback.ts";
 export * from "./singleFlight.ts";
 export * from "./memoryFlag.ts";
 export * from "./judgeOutputVerifier.ts";
+export * from "./criticVetoBinding.ts";
 
 export interface MorningAgentConfig {
   id: string;
@@ -319,6 +325,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   const morningMemoryRetrievalEnabled = isMorningMemoryRetrievalEnabled(env);
   // AG8 (default off): deterministic structural/claim verification after parse, before storage.
   const morningJudgeVerificationEnabled = isMorningJudgeVerificationEnabled(env);
+  // AG2 (default off): bind morning judge output to cited stage-2 critic vetoes.
+  const morningCriticVetoBindingEnabled = isMorningCriticVetoBindingEnabled(env);
   // AG10 (default off): deterministic per-game evidence checklist, log-only in morning.
   const gameEvidencePlanEnabled = isGameEvidencePlanEnabled(env);
   const configuredDeadlineMs = Number(options.runDeadlineMs);
@@ -583,7 +591,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         nvidiaApiKey: env.NVIDIA_API_KEY,
         githubToken: env.GITHUB_TOKEN,
         qdrantUrl: env.QDRANT_URL,
-        qdrantApiKey: env.QDRANT_API_KEY
+        qdrantApiKey: env.QDRANT_API_KEY,
+        ...(morningCriticVetoBindingEnabled ? { morningCriticVetoBinding: true } : {})
       };
       const runJudgeWorkflow = (taskForAttempt: string) =>
         executeWorkflowFn({
@@ -607,8 +616,76 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           settings: workflowSettings
         });
 
-      const validateAttempt = (result: any) => {
+      const applyCriticVetoBinding = (result: any): {
+        conflict?: { vetoText: string; reason: string };
+        outcome?: MorningCriticVetoOutcome;
+        judgment?: Record<string, any>;
+      } => {
+        if (!morningCriticVetoBindingEnabled) return {};
         const rawFa = result?.finalAnalysis ?? result;
+        let obj: Record<string, any> | null = null;
+        if (rawFa && typeof rawFa === 'object' && !Array.isArray(rawFa)) {
+          obj = rawFa as Record<string, any>;
+        } else if (typeof rawFa === 'string') {
+          try {
+            const parsed = JSON.parse(rawFa);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              obj = parsed as Record<string, any>;
+            }
+          } catch {
+            // Not JSON; let the normal parser report the malformed output.
+          }
+        }
+        if (!obj) return {};
+        const binding = applyMorningCriticVetoBinding({
+          judgment: obj,
+          game,
+          v2,
+          criticVetoes: Array.isArray(obj.criticVetoes) ? obj.criticVetoes : undefined,
+          vetoedLegs: Array.isArray(obj.vetoedLegs) ? obj.vetoedLegs : undefined,
+          vetoedClaims: Array.isArray(obj.vetoedClaims) ? obj.vetoedClaims : undefined,
+          criticFlags: Array.isArray(obj.criticFlags) ? obj.criticFlags : undefined,
+          criticApproved: typeof obj.criticApproved === 'boolean' ? obj.criticApproved : undefined,
+          criticAuditFailed: obj.criticAuditFailed === true
+        });
+        if (binding.status === 'binding') {
+          return {
+            conflict: { vetoText: binding.vetoText, reason: binding.reason },
+            outcome: binding.outcome
+          };
+        }
+        if (binding.status === 'partial') {
+          return { outcome: binding.outcome, judgment: binding.judgment };
+        }
+        if (binding.status === 'clear') {
+          return { outcome: binding.outcome };
+        }
+        return {};
+      };
+
+      const validateAttempt = (result: any) => {
+        let rawFa = result?.finalAnalysis ?? result;
+        let criticVetoOutcome: MorningCriticVetoOutcome | undefined;
+        if (morningCriticVetoBindingEnabled) {
+          const binding = applyCriticVetoBinding(result);
+          if (binding.conflict) {
+            return {
+              ok: false as const,
+              reason: 'critic_veto_conflict',
+              error: `critic_veto_conflict: ${binding.conflict.vetoText}`,
+              criticVetoOutcome: binding.outcome
+            };
+          }
+          if (binding.outcome) criticVetoOutcome = binding.outcome;
+          if (binding.judgment) {
+            if (result && typeof result === 'object' && 'finalAnalysis' in result) {
+              result.finalAnalysis = binding.judgment;
+            } else if (result && typeof result === 'object') {
+              Object.assign(result, binding.judgment);
+            }
+            rawFa = binding.judgment;
+          }
+        }
         if (v2) {
           const toolsCalled: string[] = Array.isArray(rawFa?.tools_called)
             ? rawFa.tools_called
@@ -624,7 +701,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
             return {
               ok: false as const,
               reason: f.reason,
-              error: `${f.reason}${f.detail ? `: ${f.detail}` : ''}`
+              error: `${f.reason}${f.detail ? `: ${f.detail}` : ''}`,
+              ...(criticVetoOutcome ? { criticVetoOutcome } : {})
             };
           }
           let v2Judgment = (v2Result as { judgment: any }).judgment;
@@ -643,7 +721,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
                 ok: false as const,
                 reason: 'verification_failed',
                 error: failure.error,
-                verification: failure.verification
+                verification: failure.verification,
+                ...(criticVetoOutcome ? { criticVetoOutcome } : {})
               };
             }
             v2Judgment = (verified as { judgment: any }).judgment;
@@ -653,7 +732,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
             ok: true as const,
             judgment: v2Judgment,
             toolsCalled,
-            ...(verification ? { verification } : {})
+            ...(verification ? { verification } : {}),
+            ...(criticVetoOutcome ? { criticVetoOutcome } : {})
           };
         }
         const detailed = parseAndValidateJudgeOutputWithError(
@@ -668,7 +748,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         if (!detailed.output) {
           return {
             ok: false as const,
-            error: detailed.error || 'judge output missing, malformed or inconsistent'
+            error: detailed.error || 'judge output missing, malformed or inconsistent',
+            ...(criticVetoOutcome ? { criticVetoOutcome } : {})
           };
         }
         let parsedOutput = detailed.output;
@@ -686,7 +767,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
             return {
               ok: false as const,
               error: failure.error,
-              verification: failure.verification
+              verification: failure.verification,
+              ...(criticVetoOutcome ? { criticVetoOutcome } : {})
             };
           }
           parsedOutput = (verified as { judgment: any }).judgment as typeof parsedOutput;
@@ -695,7 +777,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         return {
           ok: true as const,
           parsed: parsedOutput,
-          ...(verification ? { verification } : {})
+          ...(verification ? { verification } : {}),
+          ...(criticVetoOutcome ? { criticVetoOutcome } : {})
         };
       };
 
@@ -713,16 +796,22 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       ));
       let validation: ReturnType<typeof validateAttempt> = validateAttempt(workflowResult);
       let lastVerification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
+      let lastCriticVetoOutcome = (validation as { criticVetoOutcome?: MorningCriticVetoOutcome }).criticVetoOutcome;
+      const firstCriticVetoConflict =
+        !validation.ok && (validation as { reason?: string }).reason === 'critic_veto_conflict'
+          ? (validation as { criticVetoOutcome?: MorningCriticVetoOutcome }).criticVetoOutcome
+          : undefined;
       const validationErrors: string[] = [];
       let judgeAttempts = 1;
       const firstFailedAnswer = workflowResult?.finalAnalysis ?? workflowResult;
       const firstFailedWorkflowId = workflowResult?.workflowId;
       if (!validation.ok) {
-        validationErrors.push(validation.error);
-        console.warn(`[MorningJudge] validation failed for ${game.eventId} on attempt 1: ${validation.error}; retrying once`);
+        const attemptError = (validation as { error?: string }).error || 'unknown validation error';
+        validationErrors.push(attemptError);
+        console.warn(`[MorningJudge] validation failed for ${game.eventId} on attempt 1: ${attemptError}; retrying once`);
         if (MORNING_JUDGE_VALIDATION_RETRY_MAX > 0) {
           const previousAnswer = workflowResult?.finalAnalysis ?? workflowResult;
-          const retryTask = buildMorningJudgeRetryTask(task, validation.error, previousAnswer);
+          const retryTask = buildMorningJudgeRetryTask(task, attemptError, previousAnswer);
           workflowResult = attachEvidencePlan(await awaitRunStep(`judge_workflow_retry:${game.eventId}`, () =>
             runJudgeWorkflow(retryTask)
           ));
@@ -730,9 +819,19 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           validation = validateAttempt(workflowResult);
           const retryVerification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
           if (retryVerification) lastVerification = retryVerification;
+          const retryCriticOutcome = (validation as { criticVetoOutcome?: MorningCriticVetoOutcome }).criticVetoOutcome;
+          if (retryCriticOutcome) lastCriticVetoOutcome = retryCriticOutcome;
           if (!validation.ok) {
-            validationErrors.push(validation.error);
+            validationErrors.push((validation as { error?: string }).error || 'unknown validation error');
           } else {
+            if (firstCriticVetoConflict) {
+              lastCriticVetoOutcome = {
+                ...firstCriticVetoConflict,
+                ...(retryCriticOutcome?.stripped_claims ? { stripped_claims: retryCriticOutcome.stripped_claims } : {}),
+                status: 'resolved',
+                attempts: 2
+              };
+            }
             console.warn(`[MorningJudge] validation retry passed for ${game.eventId}`);
             await recordSeatFeedback({
               cortex: options.memoryCortex,
@@ -753,8 +852,9 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       }
 
       if (!validation.ok) {
-        const firstError = validationErrors[0] || validation.error || 'unknown validation error';
-        const retryError = validationErrors[1] || validation.error || firstError;
+        const validationError = (validation as { error?: string }).error || 'unknown validation error';
+        const firstError = validationErrors[0] || validationError || 'unknown validation error';
+        const retryError = validationErrors[1] || validationError || firstError;
         await recordSeatFeedback({
           cortex: options.memoryCortex,
           appId: 'duelodds',
@@ -777,9 +877,16 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           // Failure 1: rejudge_count 1, re-judged next run.
           // Failure 2: stored as 'pass' with validation_flag 'validation_failed' and never re-judged.
           const prior = Number(existingJudgments?.get(game.eventId)?.rejudge_count ?? 0);
-          const rejectedSnapshot = lastVerification
-            ? { judge_verification: lastVerification }
+          const rejectedCriticOutcome = lastCriticVetoOutcome
+            ? { ...lastCriticVetoOutcome, status: 'rejected' as const, attempts: judgeAttempts }
             : undefined;
+          const rejectedSnapshot =
+            lastVerification || rejectedCriticOutcome
+              ? {
+                  ...(lastVerification ? { judge_verification: lastVerification } : {}),
+                  ...(rejectedCriticOutcome ? { critic_veto_binding: rejectedCriticOutcome } : {})
+                }
+              : undefined;
           const count = cfg
             ? await awaitRunStep(`record_rejected:${game.eventId}`, () =>
                 recordRejectedJudgmentV2(cfg, game, prior, fetchFn, runAbort.signal, rejectedSnapshot)
@@ -819,6 +926,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         const verification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
         const snapshotV2 = computeModelSnapshotV2(j, participatingSeatRoles, seatPicks);
         if (verification) snapshotV2.judge_verification = verification;
+        if (lastCriticVetoOutcome) snapshotV2.critic_veto_binding = lastCriticVetoOutcome;
         if (evidencePlan) snapshotV2.evidence_plan = evidencePlan;
         if (cfg) {
           await awaitRunStep(`upsert_judgment:${game.eventId}`, () =>
@@ -847,6 +955,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       const verification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
       const modelSnapshot = computeModelSnapshot(game, parsed.winProbHome, parsed, participatingSeatRoles, seatPicks);
       if (verification) modelSnapshot.judge_verification = verification;
+      if (lastCriticVetoOutcome) modelSnapshot.critic_veto_binding = lastCriticVetoOutcome;
       if (evidencePlan) modelSnapshot.evidence_plan = evidencePlan;
 
       // 4. Upsert game_judgment row
