@@ -353,75 +353,6 @@ export function buildEnrichedCortexQuery(
     return baseTask ? `${baseTask} ${extra.join(' ')}` : extra.join(' ');
 }
 
-async function revalidateLessonsWithSqlFacts(
-    lessons: any[],
-    asOfIso: string | undefined,
-    fetchFn: typeof fetch = fetch
-): Promise<any[]> {
-    if (lessons.length === 0) return lessons;
-    // TEN-12: only the DuelOdds profile may read DuelOdds lesson facts.
-    if (!getAppProfile(lessons[0]?.originApp || lessons[0]?.appId).capabilities.dueloddsContext) {
-        return lessons;
-    }
-    const readCfg = getSupabaseReadOnlyConfig();
-    if (!readCfg) return lessons;
-
-    const lessonIds = lessons
-        .map((l) => String(l?.id || l?.lesson_id || '').trim())
-        .filter(Boolean);
-    if (lessonIds.length === 0) return lessons;
-
-    try {
-        const inList = lessonIds.map((id) => encodeURIComponent(id)).join(',');
-        const filters = [
-            `app_id=eq.duelodds`,
-            `visibility=eq.public`,
-            `lesson_id=in.(${inList})`
-        ];
-        if (asOfIso) {
-            filters.push(`available_at=lte.${encodeURIComponent(asOfIso)}`);
-        }
-        const res = await fetchFn(
-            `${readCfg.supabaseUrl}/rest/v1/app_lesson_facts?${filters.join('&')}&select=lesson_id,app_id,visibility,available_at,updated_at`,
-            {
-                method: 'GET',
-                headers: {
-                    apikey: readCfg.supabasePublishableKey,
-                    Authorization: `Bearer ${readCfg.supabasePublishableKey}`,
-                    Accept: 'application/json'
-                }
-            }
-        );
-        if (!res.ok) return lessons;
-        const rows = await res.json().catch((): unknown => null);
-        if (!Array.isArray(rows) || rows.length === 0) {
-            return lessons;
-        }
-        const asOfMs = asOfIso ? Date.parse(asOfIso) : undefined;
-        const validIds = new Set<string>();
-        for (const r of rows) {
-            if (!r || typeof r !== 'object') continue;
-            if (r.app_id !== 'duelodds' || r.visibility !== 'public') continue;
-            if (asOfMs !== undefined) {
-                const availMs = r.available_at ? Date.parse(String(r.available_at)) : Number.NaN;
-                const updMs = r.updated_at ? Date.parse(String(r.updated_at)) : availMs;
-                if (!Number.isFinite(availMs) || availMs > asOfMs || (Number.isFinite(updMs) && updMs > asOfMs)) {
-                    continue;
-                }
-            }
-            if (typeof r.lesson_id === 'string' && r.lesson_id.trim()) {
-                validIds.add(r.lesson_id.trim());
-            }
-        }
-        return lessons.filter((l) => {
-            const lid = String(l?.id || l?.lesson_id || '').trim();
-            return validIds.has(lid);
-        });
-    } catch {
-        return lessons;
-    }
-}
-
 export async function resolveMemoryGrounding(
     p: MemoryGroundingParams
 ): Promise<MemoryGroundingResult> {
@@ -725,13 +656,7 @@ export async function resolveMemoryGrounding(
                                 )
                       ]);
 
-                const revalidatedRetrieved =
-                    !disableMemoryRetrieval &&
-                    (scope?.optionalContext?.includes('lessons') || appProfile.capabilities.dueloddsContext)
-                        ? await revalidateLessonsWithSqlFacts(rawRetrieved, effectiveAsOf)
-                        : rawRetrieved;
-
-                const retrieved = revalidatedRetrieved
+                const retrieved = rawRetrieved
                     .filter((m: any) => isSafeRetrievedBaseline(m))
                     .slice(0, lessonReadCap);
                 if (reservedLessonBudget) {
