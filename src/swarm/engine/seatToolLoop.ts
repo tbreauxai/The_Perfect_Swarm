@@ -1,10 +1,12 @@
 /**
  * Tool-first seat execution loop.
  *
- * Implements a strict two-round tool loop:
+ * Implements a strict tool loop:
  * Round 1: Native tools scoped strictly to the seat role (toOpenAiTools <= 920 chars).
  * Parallel tool execution via executeToolWithCacheAndTimeout (1500ms timeout).
- * Round 2: Prompt + capped tool results + final instruction (no tools). Max 2 rounds.
+ * Hard-game follow-up: at most one extra tool round for hard games only, capped by
+ * HARD_GAME_FOLLOWUP_MAX_CALLS extra tool calls. Normal games stay on one tool round.
+ * Final round: Prompt + capped tool results + final instruction (no tools).
  * Fallback: If Groq rejects tools (tool-use 400), prefetches role tools and executes 1 round.
  */
 
@@ -24,6 +26,12 @@ import {
 } from '../tools/pullBeforePass.ts';
 import { isIndoorLeagueGame } from '../tools/dueloddsRpcTools.ts';
 import { buildGameScopedPropPrefetchCalls, planHeaderAndPropBudget } from './prefetchBudget.ts';
+import {
+  detectHardGames,
+  filterCoreKeyFactTools,
+  normalizeKeyFactTool,
+  HARD_GAME_FOLLOWUP_MAX_CALLS
+} from './hardGameFollowup.ts';
 import { combineSignals } from '../utils/abort.ts';
 
 export const PROVIDER_CALL_DEADLINES: Record<string, number> = {
@@ -666,8 +674,13 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     return summaryText;
   };
 
-  const executeCalls = async (calls: { tool: string; parameters: Record<string, unknown> }[]) => {
-    const remainingToolBudget = Math.max(0, budget.maxToolCalls - executedTools.length);
+  const executeCalls = async (
+    calls: { tool: string; parameters: Record<string, unknown> }[],
+    runOptions?: { extraCap?: number }
+  ) => {
+    const remainingToolBudget = runOptions?.extraCap !== undefined
+      ? Math.max(0, runOptions.extraCap)
+      : Math.max(0, budget.maxToolCalls - executedTools.length);
     const callsToRun = calls.slice(0, remainingToolBudget);
     let nextIdx = 0;
     const workers = Array.from({ length: Math.min(4, callsToRun.length) }, async () => {
@@ -768,6 +781,8 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     return baseTools.filter(t => registry.has(t));
   };
 
+  const isStrict = Boolean(params.runConfig?.zodSchema || (params.runConfig as any)?.schema);
+
   const buildNoToolsConfig = () => {
     const cfg: any = {
       groqMode: 'chat',
@@ -776,6 +791,24 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     };
     delete cfg.tools;
     delete cfg.toolChoice;
+    return cfg;
+  };
+
+  const buildToolsConfig = (tools: any[]) => {
+    const cfg: any = {
+      groqMode: 'chat',
+      systemInstruction,
+      ...params.runConfig
+    };
+    if (tools.length > 0 && !isStrict) {
+      cfg.tools = tools;
+      cfg.toolChoice = 'auto';
+      delete cfg.responseMimeType;
+      delete cfg.responseSchema;
+    } else {
+      delete cfg.tools;
+      delete cfg.toolChoice;
+    }
     return cfg;
   };
 
@@ -798,11 +831,99 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     return userPrompt;
   };
 
+  const hardGameFollowUpRound = async (
+    currentToolResults: string,
+    expectedTools: string[]
+  ): Promise<{ ran: boolean; toolResults: string }> => {
+    if (isMorningSchemaRun(params.runConfig) || gameIds.length === 0) {
+      return { ran: false, toolResults: currentToolResults };
+    }
+    const availableKeyFactTools = filterCoreKeyFactTools(
+      registry.list().map((tool) => tool.name)
+    );
+    const assessment = detectHardGames({
+      gameIds,
+      expectedTools,
+      availableKeyFactTools,
+      trace: toolCallTrace,
+      priorEvidenceItems: scopedPriorItems
+    });
+    if (assessment.hardGameIds.length === 0 || assessment.followUpTools.length === 0) {
+      return { ran: false, toolResults: currentToolResults };
+    }
+
+    const followUpRegistry = registry.scoped(assessment.followUpTools);
+    const followUpNativeTools = followUpRegistry.toOpenAiTools();
+    if (followUpNativeTools.length === 0 || isStrict) {
+      return { ran: false, toolResults: currentToolResults };
+    }
+
+    const missingLines = assessment.hardGameIds
+      .map((gId) => {
+        const tools = assessment.followUpToolsByGame[gId] || [];
+        return `- ${gId}: ${tools.length > 0 ? tools.join(', ') : 'no untried key-fact tool'}`;
+      })
+      .join('\n');
+    const followUpBody = `HARD GAME FOLLOW-UP: First tool round left missing key facts for these game(s):\n${missingLines}\nMake at most ${HARD_GAME_FOLLOWUP_MAX_CALLS} follow-up tool call(s) for these games only. Do not call tools for other games. Do not write the final answer now.\n\nTool results:\n${currentToolResults || '(none)'}`;
+
+    let followUpPrompt: string;
+    try {
+      followUpPrompt = buildFittedUserPrompt(followUpBody, JSON.stringify(followUpNativeTools));
+    } catch {
+      return { ran: false, toolResults: currentToolResults };
+    }
+
+    let followUpOutput = '';
+    try {
+      followUpOutput = await runAgentWithDeadline(
+        followUpPrompt,
+        buildToolsConfig(followUpNativeTools)
+      );
+    } catch {
+      return { ran: false, toolResults: currentToolResults };
+    }
+
+    const hardGameSet = new Set(assessment.hardGameIds);
+    const allowedByGame = new Map(
+      assessment.hardGameIds.map((gId) => [
+        gId,
+        new Set(assessment.followUpToolsByGame[gId] || [])
+      ])
+    );
+    const followUpCalls = followUpRegistry
+      .parseToolCalls(followUpOutput)
+      .filter((call) => {
+        const gId = String(call.parameters?.game_id ?? call.parameters?.p_game_id ?? '').trim();
+        if (!gId || !hardGameSet.has(gId)) return false;
+        return allowedByGame.get(gId)?.has(normalizeKeyFactTool(call.tool)) === true;
+      })
+      .slice(0, HARD_GAME_FOLLOWUP_MAX_CALLS);
+
+    if (followUpCalls.length === 0) {
+      return { ran: false, toolResults: currentToolResults };
+    }
+
+    const nextToolResults = await executeCalls(followUpCalls, {
+      extraCap: HARD_GAME_FOLLOWUP_MAX_CALLS
+    });
+    return { ran: true, toolResults: nextToolResults };
+  };
+
+  let hardGameFollowUpRan = false;
+
   if (willPrefetchBettingSeat) {
     // Prefetch role tools server-side into maxToolResultChars budget,
     // then run one JSON round with no tools.
     const prefetchCalls = buildPrefetchCalls(getPrefetchToolsForSeat());
-    const toolResultsSummary = prefetchCalls.length > 0 ? await executeCalls(prefetchCalls) : '';
+    let toolResultsSummary = prefetchCalls.length > 0 ? await executeCalls(prefetchCalls) : '';
+    const prefetchFollowUp = await hardGameFollowUpRound(
+      toolResultsSummary,
+      getPrefetchToolsForSeat()
+    );
+    if (prefetchFollowUp.ran) {
+      toolResultsSummary = prefetchFollowUp.toolResults;
+      hardGameFollowUpRan = true;
+    }
 
     const prefetchedPrompt = buildFittedUserPrompt(
       toolResultsSummary
@@ -835,7 +956,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       const reRunOutput = await runAgentWithDeadline(antiPassPrompt, buildNoToolsConfig());
       return {
         report: reRunOutput,
-        rounds: 2,
+        rounds: hardGameFollowUpRan ? 3 : 2,
         toolCallsExecuted: executedTools,
         coveredEventIds: Array.from(coveredEventIds),
         toolEvidence: toolResultsSummary,
@@ -848,7 +969,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
 
     return {
       report: output,
-      rounds: 1,
+      rounds: hardGameFollowUpRan ? 2 : 1,
       toolCallsExecuted: executedTools,
       coveredEventIds: Array.from(coveredEventIds),
       toolEvidence: toolResultsSummary,
@@ -862,7 +983,6 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
   // The Risk Critic gets its role tools prefetched into its first call. Before this, a critic that
   // answered without calling a tool had its whole first LLM call discarded and was called again
   // with the prefetched evidence. Now the evidence is in that call, and its verdict is reused.
-  const isStrict = Boolean(params.runConfig?.zodSchema || (params.runConfig as any)?.schema);
   const criticPrefetchEligible =
     isCriticSeatName(seat) &&
     gameIds.length > 0 &&
@@ -896,20 +1016,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
 
   let round1Output = '';
   try {
-    const r1Config: any = {
-      groqMode: 'chat',
-      systemInstruction,
-      ...params.runConfig
-    };
-    if (nativeTools.length > 0 && !isStrict) {
-      r1Config.tools = nativeTools;
-      r1Config.toolChoice = 'auto';
-      delete r1Config.responseMimeType;
-      delete r1Config.responseSchema;
-    } else {
-      delete r1Config.tools;
-      delete r1Config.toolChoice;
-    }
+    const r1Config = buildToolsConfig(nativeTools);
     round1Output = await runAgentWithDeadline(
       criticPrefetchEligible ? buildCriticRound1Prompt() : prompt,
       r1Config
@@ -1082,6 +1189,13 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     }
   }
 
+  // Hard games get at most one extra follow-up tool round before the final judge.
+  const nativeFollowUp = await hardGameFollowUpRound(toolResultsSummary, candidateNames);
+  if (nativeFollowUp.ran) {
+    toolResultsSummary = nativeFollowUp.toolResults;
+    hardGameFollowUpRan = true;
+  }
+
   // Round 2: prompt + tool results + final instruction (no tools)
   const round2Prompt = buildFittedUserPrompt(
     `Tool results:\n${toolResultsSummary}\n\n${jsonOnlySuffix} ${finalInstruction}`
@@ -1091,7 +1205,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
 
   return {
     report: round2Output,
-    rounds: 2,
+    rounds: hardGameFollowUpRan ? 3 : 2,
     toolCallsExecuted: executedTools,
     coveredEventIds: Array.from(coveredEventIds),
     toolEvidence: toolResultsSummary,
