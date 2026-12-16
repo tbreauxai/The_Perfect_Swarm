@@ -54,6 +54,12 @@ import {
 } from '../tools/criticAudit.ts';
 import { syncCompilerProseWithFinalPicks } from '../tools/compilerProseSync.ts';
 import { buildScopedUnifiedDossier } from './unifiedDossier.ts';
+import {
+    MORNING_JUDGE_BLACKBOARD_RULE,
+    isUsableGameBlackboard,
+    renderJudgeBlackboardView,
+    type GameBlackboard
+} from '../morning/gameBlackboard.ts';
 import { parseCallerScorecardRuleset } from './callerScorecards.ts';
 import {
     guardCallerMemoryBudget,
@@ -665,14 +671,21 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             : workflowConsensus)
         : undefined;
     const isMorningJudgePrompt = (settings as any)?.responseSchema === 'morning_judge';
+    const rawMorningBlackboard = isMorningJudgePrompt ? (settings as any)?.morningGameBlackboard : undefined;
+    const morningBlackboard: GameBlackboard | undefined =
+        rawMorningBlackboard && isUsableGameBlackboard(rawMorningBlackboard)
+            ? (rawMorningBlackboard as GameBlackboard)
+            : undefined;
     const consensusOpts = { morningJudge: isMorningJudgePrompt };
     const consensusPromptBlock = effectiveConsensus ? renderPromptConsensusBlock(effectiveConsensus, consensusOpts) : '';
     const standaloneConflictBlock = !consensusPromptBlock && detectedSeatConflicts.length > 0
         ? renderSeatConflictPromptBlock(detectedSeatConflicts, consensusOpts)
         : '';
-    const consensusSection = [consensusPromptBlock, standaloneConflictBlock].filter(Boolean).join('\n\n')
-        ? `${[consensusPromptBlock, standaloneConflictBlock].filter(Boolean).join('\n\n')}\n\n`
-        : '';
+    const consensusSection = morningBlackboard
+        ? ''
+        : ([consensusPromptBlock, standaloneConflictBlock].filter(Boolean).join('\n\n')
+            ? `${[consensusPromptBlock, standaloneConflictBlock].filter(Boolean).join('\n\n')}\n\n`
+            : '');
     if (workflowConsensus?.agreementLevel) {
         recordRunDebugAgreement((context as any)?.id, workflowConsensus.agreementLevel);
     }
@@ -695,18 +708,23 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
     const managerInstruction = !isMorningJudgePrep && typeof baseManagerInstruction === 'string' && !baseManagerInstruction.includes('NEVER round or estimate PPG')
         ? `${baseManagerInstruction}\n\n${NO_ROUNDED_PPG_RULE}`
         : baseManagerInstruction;
-    const managerInstructionWithFeedback = p.managerFeedbackNote
-        ? `${managerInstruction}\n\n${p.managerFeedbackNote}`
+    const managerInstructionWithBlackboard = morningBlackboard
+        ? `${managerInstruction}\n\n${MORNING_JUDGE_BLACKBOARD_RULE}`
         : managerInstruction;
+    const managerInstructionWithFeedback = p.managerFeedbackNote
+        ? `${managerInstructionWithBlackboard}\n\n${p.managerFeedbackNote}`
+        : managerInstructionWithBlackboard;
     managerAgent.setSystemInstruction(managerInstructionWithFeedback);
 
     const targetCeiling = getManagerContextTokenCeiling(managerAgent.provider);
     const maxChars = targetCeiling * 4;
 
     const criticResult = (params as any)?.criticResult || (params as any)?.criticFeedback || (settings as any)?.criticResult;
-    const criticSection = criticResult
-        ? `Critic Result:\n${typeof criticResult === 'string' ? criticResult : JSON.stringify(criticResult, null, 2)}\n\n`
-        : '';
+    const criticSection = morningBlackboard
+        ? ''
+        : (criticResult
+            ? `Critic Result:\n${typeof criticResult === 'string' ? criticResult : JSON.stringify(criticResult, null, 2)}\n\n`
+            : '');
 
     const debateDigest = compileDebateDigest(criticResult, {
         appId: String((settings as any)?.appId || ''),
@@ -719,6 +737,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
     let appComputedCountsLine: string | undefined;
 
     let dynamicPrompt: string;
+    let morningJudgeViewText = '';
     if (isBettingRun) {
         const rawInput = p.rawInput || (params as any)?.rawInput || '';
         const parsedHeaders = parseGameHeaders(rawInput || task, (params as any)?.eventIds);
@@ -1046,6 +1065,15 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         if (currentGameId && !cappedCompiledReports.trim()) {
             cappedCompiledReports = formatEmptyManagerReportsNote(currentGameId);
         }
+        const morningJudgeView = morningBlackboard
+            ? renderJudgeBlackboardView(morningBlackboard, {
+                maxChars: Math.min(6000, Math.max(1400, Math.floor(maxChars * 0.6)))
+            })
+            : '';
+        const useMorningBoardPrompt = Boolean(morningJudgeView.trim());
+        if (useMorningBoardPrompt) {
+            cappedCompiledReports = morningJudgeView;
+        }
 
         const unionEvidence = typeof p.verifierEvidence === 'string' && p.verifierEvidence.trim()
             ? p.verifierEvidence.trim()
@@ -1124,11 +1152,11 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             return kept.join('\n\n');
         };
 
-        let baselinesText = scopedHistoricalContext ? `Historical Baselines:\n${scopedHistoricalContext}\n\n` : '';
-        let digestsText = scopedClusterDigestText;
+        let baselinesText = !useMorningBoardPrompt && scopedHistoricalContext ? `Historical Baselines:\n${scopedHistoricalContext}\n\n` : '';
+        let digestsText = useMorningBoardPrompt ? '' : scopedClusterDigestText;
         let cappedToolEvidence = scopeAndDedupEvidence(rawToolEvidence);
-        let toolEvidenceSection = cappedToolEvidence ? `Tool evidence:\n${cappedToolEvidence}\n\n` : '';
-        evidenceChars = cappedToolEvidence.length;
+        let toolEvidenceSection = !useMorningBoardPrompt && cappedToolEvidence ? `Tool evidence:\n${cappedToolEvidence}\n\n` : '';
+        evidenceChars = useMorningBoardPrompt ? 0 : cappedToolEvidence.length;
 
         const callerScorecards = parseCallerScorecardRuleset({
             payload: (params as any)?.callerScorecards,
@@ -1231,8 +1259,11 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         })();
         const scorecardsSection = scopedCallerScorecards ? `${scopedCallerScorecards}\n\n` : '';
         const countsBlock = toolStatusLine ? `${appComputedCountsLine}\n${toolStatusLine}` : appComputedCountsLine;
+        const reportsLabel = useMorningBoardPrompt
+            ? 'Game Blackboard (confirmed facts, unresolved conflicts, critic verdicts):'
+            : 'Analyst Reports:';
         const buildBettingPrompt = (bText: string, dText: string, eText: string, reportsText: string = cappedCompiledReports, cSection: string = contractSection) =>
-            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in Game Slate, Tool evidence, or seat summaries.\n${countsBlock}\n\nGame Slate:\n${renderedHeadersText}\n\n${allowedProposerRowsSection}${consensusRankingSection}${allowedRowFactsSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}Analyst Reports:\n${reportsText}`;
+            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in ${useMorningBoardPrompt ? 'Game Blackboard, Game Slate' : 'Game Slate, Tool evidence, or seat summaries'}.\n${countsBlock}\n\nGame Slate:\n${renderedHeadersText}\n\n${useMorningBoardPrompt ? '' : `${allowedProposerRowsSection}${consensusRankingSection}${allowedRowFactsSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}`}${reportsLabel}\n${reportsText}`;
 
         let candidate = buildBettingPrompt(baselinesText, digestsText, toolEvidenceSection);
         if (candidate.length > promptCap) {
@@ -1253,9 +1284,10 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                     evidenceChars = 0;
                     toolEvidenceSection = '';
                 }
-                const reportsSection = findPromptSection(candidate, 'Analyst Reports:');
+                const reportsSection = findPromptSection(candidate, reportsLabel);
                 if (reportsSection) {
                     cappedCompiledReports = reportsSection.core.trim();
+                    if (useMorningBoardPrompt) morningJudgeViewText = cappedCompiledReports;
                 }
             }
         }
@@ -1303,7 +1335,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             const overflow = candidate.length - promptCap;
             if (cappedCompiledReports.length > overflow + 200) {
                 cappedCompiledReports = cappedCompiledReports.slice(0, cappedCompiledReports.length - overflow - 20) + '\n…[reports trimmed]';
-                candidate = replacePromptSectionText(candidate, 'Analyst Reports:', `Analyst Reports:\n${cappedCompiledReports}`);
+                candidate = replacePromptSectionText(candidate, reportsLabel, `${reportsLabel}\n${cappedCompiledReports}`);
             }
             if (candidate.length > promptCap) {
                 const trimmed = trimPromptToLimit(candidate, promptCap, {
@@ -1316,6 +1348,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                 candidate = candidate.slice(0, Math.max(0, promptCap - 16)) + '\n[prompt capped]';
             }
         }
+        if (useMorningBoardPrompt) morningJudgeViewText = cappedCompiledReports;
         dynamicPrompt = candidate;
     } else {
         const { userTask: cleanTask, contractBlock: nonBetContract } = partitionTaskAndContract(
@@ -1360,7 +1393,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
     }
 
     let effectiveDynamicPrompt = dynamicPrompt;
-    let effectiveCompiledReports = typeof verifierCompiledDigest === 'string' ? verifierCompiledDigest : compiledReports;
+    let effectiveCompiledReports = morningJudgeViewText || (typeof verifierCompiledDigest === 'string' ? verifierCompiledDigest : compiledReports);
     let effectiveHistoricalContext = scopedHistoricalContext;
 
     const estimatedPromptTokens = TokenEstimator.estimatePayloadTokens(dynamicPrompt);

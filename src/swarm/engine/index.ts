@@ -129,6 +129,7 @@ import { createRunMemoryBudget, createSeatMemoryBudget, guardCallerMemoryBudget,
 import { getSeatFeedbackNote, recordSeatFeedbackOnChange, snapshotSeatOutput } from "./seatFeedback.ts";
 import { isMorningMemoryRetrievalEnabled } from "../morning/memoryFlag.ts";
 import { isMorningCriticVetoBindingEnabled } from "../morning/criticVetoBinding.ts";
+import { addGameBlackboardEvidenceFacts, isUsableGameBlackboard } from "../morning/gameBlackboard.ts";
 import {
     isGameEvidencePlanEnabled,
     planGameEvidence,
@@ -1193,6 +1194,19 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 stage2VetoedClaims = mergeVetoedClaims(stage2VetoedClaims, paramCriticRes.vetoedClaims);
                             }
                         }
+                    }
+                }
+
+                const rawMorningGameBlackboard = isMorningJudgeRun ? (settings as any)?.morningGameBlackboard : undefined;
+                if (rawMorningGameBlackboard && isUsableGameBlackboard(rawMorningGameBlackboard)) {
+                    try {
+                        addGameBlackboardEvidenceFacts(rawMorningGameBlackboard, {
+                            reports: flatReports,
+                            toolItems: allToolEvidenceItems,
+                            dossiers: [curatedDossier, unifiedSlateDossier]
+                        });
+                    } catch (bbErr: any) {
+                        console.warn('[GameBlackboard] evidence ingest skipped:', bbErr?.message || bbErr);
                     }
                 }
 
