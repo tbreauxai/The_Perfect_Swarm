@@ -468,7 +468,7 @@ describe('wf-1795631514400: S1 model_signal guard + scorecards, S2 injury parity
       expect(calledModels.some((m) => m.startsWith('cloudflare/'))).toBe(false);
     });
 
-    it('a1 (Quant Proposer / NVIDIA 550B) bounds max_tokens <= 1800, sets reasoning_effort, uses 45-60s Ultra timeout with one timeout retry, and fails over cleanly on timeout', async () => {
+    it('a1 (Quant Proposer / NVIDIA 550B) keeps max_tokens >= 4096, keeps thinking on for JSON, uses 60-90s Ultra timeout with one timeout retry, and fails over cleanly on timeout', async () => {
       const capturedBodies: any[] = [];
       let nvidiaFetchCount = 0;
 
@@ -499,14 +499,14 @@ describe('wf-1795631514400: S1 model_signal guard + scorecards, S2 injury parity
           }),
         ).rejects.toThrow(/timed out/i);
 
-        // Ultra retries a timeout once (2 attempts total) with the 45-60s slow-model budget.
-        // S2 (wf-1795635950672): Nemotron reasoning models disable thinking and keep max_tokens >= 4096 so JSON never truncates.
+        // Ultra retries a timeout once (2 attempts total) with the 60-90s slow-model budget.
+        // Stability audit: reasoning JSON calls keep thinking on and max_tokens >= 4096 so JSON never truncates.
         expect(nvidiaFetchCount).toBe(2);
         expect(capturedBodies).toHaveLength(2);
         for (const body of capturedBodies) {
           expect(body.max_tokens).toBeGreaterThanOrEqual(4096);
-          expect(body.reasoning_effort).toBe('none');
-          expect(body.chat_template_kwargs).toEqual({ enable_thinking: false });
+          expect(body.reasoning_effort).toBe('low');
+          expect(body.chat_template_kwargs).toEqual({ enable_thinking: true });
         }
       } finally {
         globalThis.fetch = origFetch;
@@ -556,8 +556,8 @@ describe('wf-1795631514400: S1 model_signal guard + scorecards, S2 injury parity
       expect(res.analysis).toBe('Fast Groq fallback succeeded');
       expect(nvidiaAgentCalls).toBe(1);
       expect(groqCalls).toBe(1);
-      expect(capturedTimeoutMs).toBeGreaterThanOrEqual(45000);
-      expect(capturedTimeoutMs).toBeLessThanOrEqual(60000);
+      expect(capturedTimeoutMs).toBeGreaterThanOrEqual(60000);
+      expect(capturedTimeoutMs).toBeLessThanOrEqual(90000);
       expect(capturedMaxTokens).toBeGreaterThanOrEqual(4096);
     });
   });
@@ -681,7 +681,7 @@ describe('wf-1795631514400: S1 model_signal guard + scorecards, S2 injury parity
       expect(new TextEncoder().encode(serialized).length).toBeLessThan(2048);
     });
 
-    it('enforces strict < 2 KB cap even with 30 verbose failover events', () => {
+    it('keeps all failover entries (no drop under 2 KB) even with 30 verbose failover events', () => {
       const noisyEvents: any[] = Array.from({ length: 30 }, (_, idx) => ({
         id: `fo-${idx}`,
         timestamp: new Date().toISOString(),
@@ -699,7 +699,10 @@ describe('wf-1795631514400: S1 model_signal guard + scorecards, S2 injury parity
       }));
 
       const diag = buildCompactRunDiagnostics({ events: noisyEvents, totalMs: 60000, hop1ToolsMs: 2500 });
-      expect(new TextEncoder().encode(JSON.stringify(diag)).length).toBeLessThan(2048);
+      expect(diag.failovers).toHaveLength(30);
+      expect(diag.failovers.map((f) => f.seat)).toContain('seat_0');
+      expect(diag.failovers.map((f) => f.seat)).toContain('seat_29');
+      expect(new TextEncoder().encode(JSON.stringify(diag)).length).toBeGreaterThan(2048);
     });
 
     it('emits inline diagnostics (seatTimings + failovers) in swarm_error SSE payload when run_timeout fires', async () => {

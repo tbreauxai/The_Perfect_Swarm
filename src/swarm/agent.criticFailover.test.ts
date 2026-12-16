@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { Agent } from './agent.ts';
 import { SwarmContext } from './context.ts';
 import { ProviderRegistry } from './providers/registry.ts';
-import { NvidiaAdapter } from './providers/nvidia.ts';
+import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS } from './providers/nvidia.ts';
 import { GeminiAdapter } from './providers/gemini.ts';
 import { GroqAdapter } from './providers/groq.ts';
 import { CloudflareAdapter } from './providers/cloudflare.ts';
@@ -145,7 +145,7 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
     expect(groqPrompt).toContain('critic prompt compacted');
   });
 
-  it('gives Risk Critic on NVIDIA Ultra 55s, fails over without a model cooldown, and keeps the seat usable', async () => {
+  it('gives Risk Critic on NVIDIA Ultra the 60-90s default timeout, fails over without a model cooldown, and keeps the seat usable', async () => {
     let capturedTimeoutMs: number | undefined;
     let geminiCalls = 0;
     ProviderRegistry.register({
@@ -182,9 +182,110 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
       timeoutMs: 15000,
     });
 
-    expect(capturedTimeoutMs).toBe(55000);
+    expect(capturedTimeoutMs).toBe(NVIDIA_ULTRA_TIMEOUT_MS);
+    expect(capturedTimeoutMs).toBeGreaterThanOrEqual(NVIDIA_ULTRA_MIN_TIMEOUT_MS);
+    expect(capturedTimeoutMs).toBeLessThanOrEqual(NVIDIA_ULTRA_MAX_TIMEOUT_MS);
+    expect(capturedTimeoutMs).toBeGreaterThanOrEqual(60000);
+    expect(capturedTimeoutMs).toBeLessThanOrEqual(90000);
     expect(geminiCalls).toBe(1);
     expect(result.criticApproved).toBe(true);
+    expect(globalProviderLimiter.getSkipReason('nvidia', model)).toBeNull();
+  });
+
+  it('gives Manager Node on NVIDIA Ultra JSON calls the 60-90s timeout', async () => {
+    let capturedTimeoutMs: number | undefined;
+    ProviderRegistry.register({
+      providerName: 'nvidia',
+      async call(opts: any) {
+        capturedTimeoutMs = opts.timeoutMs;
+        return jsonOk();
+      },
+    } as any);
+
+    const agent = new Agent(
+      'Manager Node',
+      'nvidia/nemotron-3-ultra-550b-a55b',
+      'nvidia',
+      'nvapi-test',
+      undefined,
+      [],
+      lbStub,
+      'manager'
+    );
+    const result: any = await agent.run('Compile final analysis', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+      timeoutMs: 15000,
+    });
+
+    expect(result.criticApproved).toBe(true);
+    expect(capturedTimeoutMs).toBe(NVIDIA_ULTRA_TIMEOUT_MS);
+    expect(capturedTimeoutMs).toBeGreaterThanOrEqual(60000);
+    expect(capturedTimeoutMs).toBeLessThanOrEqual(90000);
+  });
+
+  it('gives Manager Node JSON calls on Nemotron 3.5 Super the 60-90s timeout', async () => {
+    let capturedTimeoutMs: number | undefined;
+    ProviderRegistry.register({
+      providerName: 'nvidia',
+      async call(opts: any) {
+        capturedTimeoutMs = opts.timeoutMs;
+        return jsonOk();
+      },
+    } as any);
+
+    const agent = new Agent(
+      'Manager Node',
+      'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      'nvidia',
+      'nvapi-test',
+      undefined,
+      [],
+      lbStub,
+      'manager'
+    );
+    const result: any = await agent.run('Compile final analysis', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+      timeoutMs: 15000,
+    });
+
+    expect(result.criticApproved).toBe(true);
+    expect(capturedTimeoutMs).toBe(NVIDIA_ULTRA_TIMEOUT_MS);
+    expect(capturedTimeoutMs).toBeGreaterThanOrEqual(60000);
+    expect(capturedTimeoutMs).toBeLessThanOrEqual(90000);
+  });
+
+  it('does not open a model cooldown after an Ultra timeout fails without a fallback', async () => {
+    let capturedTimeoutMs: number | undefined;
+    ProviderRegistry.register({
+      providerName: 'nvidia',
+      async call(opts: any) {
+        capturedTimeoutMs = opts.timeoutMs;
+        throw new Error('NVIDIA API timed out after 75000ms [TIMEOUT]');
+      },
+    } as any);
+
+    const model = 'nvidia/nemotron-3-ultra-550b-a55b';
+    const agent = new Agent(
+      'Risk Critic',
+      model,
+      'nvidia',
+      'nvapi-test',
+      undefined,
+      [],
+      lbStub,
+      'critic'
+    );
+    await expect(
+      agent.run('Audit this slate', new SwarmContext(), {
+        responseMimeType: 'application/json',
+        bypassCache: true,
+        timeoutMs: 15000,
+      })
+    ).rejects.toThrow(/timed out|\[TIMEOUT\]/);
+
+    expect(capturedTimeoutMs).toBe(NVIDIA_ULTRA_TIMEOUT_MS);
     expect(globalProviderLimiter.getSkipReason('nvidia', model)).toBeNull();
   });
 });

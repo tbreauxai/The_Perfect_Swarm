@@ -207,7 +207,7 @@ describe('NvidiaAdapter', () => {
         expect(attempts).toBe(2);
     });
 
-    it('gives NVIDIA Ultra a 45-60s timeout (default 55s) and retries a timeout once', async () => {
+    it('gives NVIDIA Ultra a 60-90s timeout (default 75s) and retries a timeout once', async () => {
         const adapter = new NvidiaAdapter();
         const capturedTimeouts: number[] = [];
         const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -240,8 +240,8 @@ describe('NvidiaAdapter', () => {
             });
             expect(attempts).toBe(2);
             expect(capturedTimeouts).toEqual([NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_TIMEOUT_MS]);
-            expect(NVIDIA_ULTRA_TIMEOUT_MS).toBeGreaterThanOrEqual(45000);
-            expect(NVIDIA_ULTRA_TIMEOUT_MS).toBeLessThanOrEqual(60000);
+            expect(NVIDIA_ULTRA_TIMEOUT_MS).toBeGreaterThanOrEqual(60000);
+            expect(NVIDIA_ULTRA_TIMEOUT_MS).toBeLessThanOrEqual(90000);
             expect(result).toBe('Ultra recovered');
 
             capturedTimeouts.length = 0;
@@ -263,6 +263,90 @@ describe('NvidiaAdapter', () => {
             expect(capturedTimeouts[0]).toBe(NVIDIA_ULTRA_MAX_TIMEOUT_MS);
         } finally {
             timeoutSpy.mockRestore();
+        }
+    });
+
+    it('keeps Ultra JSON calls on the 60-90s timeout and thinking on where supported', async () => {
+        const adapter = new NvidiaAdapter();
+        let capturedBody: any = null;
+        const capturedTimeouts: number[] = [];
+        const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+        const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(((ms: number) => {
+            capturedTimeouts.push(ms);
+            return originalTimeout(ms);
+        }) as any);
+        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
+            capturedBody = JSON.parse(opts.body);
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({
+                    choices: [{ message: { content: '{"criticApproved":true}' } }]
+                })
+            } as any;
+        });
+        try {
+            const result = await adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3-ultra-550b-a55b',
+                prompt: 'Audit this slate',
+                role: 'Risk Critic',
+                config: { responseMimeType: 'application/json' },
+                timeoutMs: 15000
+            });
+            expect(capturedBody.response_format).toEqual({ type: 'json_object' });
+            expect(capturedBody.reasoning_effort).toBe('low');
+            expect(capturedBody.chat_template_kwargs?.enable_thinking).toBe(true);
+            expect(capturedTimeouts[0]).toBeGreaterThanOrEqual(NVIDIA_ULTRA_MIN_TIMEOUT_MS);
+            expect(capturedTimeouts[0]).toBeLessThanOrEqual(NVIDIA_ULTRA_MAX_TIMEOUT_MS);
+            expect(capturedTimeouts[0]).toBeGreaterThanOrEqual(60000);
+            expect(capturedTimeouts[0]).toBeLessThanOrEqual(90000);
+            expect(result).toBe('{"criticApproved":true}');
+        } finally {
+            timeoutSpy.mockRestore();
+        }
+    });
+
+    it('gives Manager Node JSON calls on Nemotron 3.5 Super the 60-90s timeout and thinking on', async () => {
+        const adapter = new NvidiaAdapter();
+        let capturedBody: any = null;
+        const capturedTimeouts: number[] = [];
+        const prevFetch = globalThis.fetch;
+        const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+        const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(((ms: number) => {
+            capturedTimeouts.push(ms);
+            return originalTimeout(ms);
+        }) as any);
+        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
+            capturedBody = JSON.parse(opts.body);
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({
+                    choices: [{ message: { content: '{"criticApproved":true}' } }]
+                })
+            } as any;
+        });
+        try {
+            await adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+                prompt: 'Compile the final slate',
+                role: 'Manager Node',
+                config: { responseMimeType: 'application/json' },
+                timeoutMs: 15000
+            });
+            expect(capturedBody.reasoning_effort).toBe('low');
+            expect(capturedBody.chat_template_kwargs?.enable_thinking).toBe(true);
+            expect(capturedTimeouts[0]).toBeGreaterThanOrEqual(NVIDIA_ULTRA_MIN_TIMEOUT_MS);
+            expect(capturedTimeouts[0]).toBeLessThanOrEqual(NVIDIA_ULTRA_MAX_TIMEOUT_MS);
+            expect(capturedTimeouts[0]).toBeGreaterThanOrEqual(60000);
+            expect(capturedTimeouts[0]).toBeLessThanOrEqual(90000);
+        } finally {
+            timeoutSpy.mockRestore();
+            globalThis.fetch = prevFetch;
         }
     });
 
@@ -322,7 +406,9 @@ describe('NvidiaAdapter', () => {
 
         expect(capturedBody).not.toBeNull();
         expect(capturedBody.response_format).toEqual({ type: 'json_object' });
-        expect(capturedBody.reasoning_effort).toBe('none');
+        expect(capturedBody.reasoning_effort).toBe('low');
+        expect(capturedBody.reasoning_effort).not.toBe('none');
+        expect(capturedBody.chat_template_kwargs?.enable_thinking).toBe(true);
         expect(result).toBe('{"reasoning_output":"valid"}');
     });
 });
