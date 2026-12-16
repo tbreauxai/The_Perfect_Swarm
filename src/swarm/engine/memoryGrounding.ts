@@ -37,10 +37,17 @@ export const MAX_PUBLIC_LESSONS_PER_EVENT = 3;
 export const MAX_LESSON_RULE_CHARS = 160;
 export const MAX_LESSONS_PER_RETRIEVAL = 9;
 export const DEFAULT_MEMORY_RETRIEVAL_LIMIT = 3;
+export const DEFAULT_RUN_MEMORY_LESSON_LIMIT = MAX_LESSONS_PER_RETRIEVAL * 2;
+
+/** S3c: one total lesson allowance shared by all seats in a run. */
+export interface RunMemoryBudget {
+    lessonLimit: number;
+    usedLessons: number;
+}
 
 /**
- * S3a: per-seat memory budget. For now it records what existing retrieval calls
- * used; limits are carried for later enforcement but are not applied yet.
+ * S3a-S3c: per-seat memory budget. Each seat has its own allowance and may
+ * reference one shared run budget for the total run lesson cap.
  */
 export interface SeatMemoryBudget {
     seat: string;
@@ -48,6 +55,7 @@ export interface SeatMemoryBudget {
     retrievalLimit: number;
     usedLessons: number;
     usedRetrievals: number;
+    runBudget?: RunMemoryBudget;
 }
 
 export function memoryLessonLimitForEvents(eventCount?: number): number {
@@ -57,16 +65,32 @@ export function memoryLessonLimitForEvents(eventCount?: number): number {
     );
 }
 
+export function createRunMemoryBudget(
+    options: { lessonLimit?: number } = {}
+): RunMemoryBudget {
+    const requested = options.lessonLimit ?? DEFAULT_RUN_MEMORY_LESSON_LIMIT;
+    return {
+        lessonLimit: Number.isFinite(requested) ? Math.max(0, Math.floor(requested)) : 0,
+        usedLessons: 0
+    };
+}
+
 export function createSeatMemoryBudget(
     seat: string,
-    options: { eventCount?: number; lessonLimit?: number; retrievalLimit?: number } = {}
+    options: {
+        eventCount?: number;
+        lessonLimit?: number;
+        retrievalLimit?: number;
+        runBudget?: RunMemoryBudget;
+    } = {}
 ): SeatMemoryBudget {
     return {
         seat,
         lessonLimit: options.lessonLimit ?? memoryLessonLimitForEvents(options.eventCount),
         retrievalLimit: Math.max(0, options.retrievalLimit ?? DEFAULT_MEMORY_RETRIEVAL_LIMIT),
         usedLessons: 0,
-        usedRetrievals: 0
+        usedRetrievals: 0,
+        ...(options.runBudget ? { runBudget: options.runBudget } : {})
     };
 }
 
@@ -75,19 +99,64 @@ export function recordSeatMemoryUse(
     use: { lessons?: number; retrievals?: number }
 ): void {
     if (!budget) return;
-    budget.usedLessons += Math.max(0, Math.floor(use.lessons || 0));
+    const lessons = Math.max(0, Math.floor(use.lessons || 0));
+    budget.usedLessons += lessons;
+    if (lessons > 0 && budget.runBudget) {
+        budget.runBudget.usedLessons += lessons;
+    }
     budget.usedRetrievals += Math.max(0, Math.floor(use.retrievals || 0));
+}
+
+function remainingLessonCount(usedLessons: number, lessonLimit: number): number {
+    const limit = Number.isFinite(lessonLimit) ? Math.max(0, Math.floor(lessonLimit)) : 0;
+    const used = Number.isFinite(usedLessons) ? Math.max(0, Math.floor(usedLessons)) : 0;
+    return Math.max(0, limit - used);
+}
+
+export function remainingRunMemoryLessons(budget: RunMemoryBudget | undefined): number | undefined {
+    if (!budget) return undefined;
+    return remainingLessonCount(budget.usedLessons, budget.lessonLimit);
 }
 
 export function remainingSeatMemoryLessons(budget: SeatMemoryBudget | undefined): number | undefined {
     if (!budget) return undefined;
-    const limit = Number.isFinite(budget.lessonLimit) ? Math.max(0, Math.floor(budget.lessonLimit)) : 0;
-    const used = Number.isFinite(budget.usedLessons) ? Math.max(0, Math.floor(budget.usedLessons)) : 0;
-    return Math.max(0, limit - used);
+    const seatRemaining = remainingLessonCount(budget.usedLessons, budget.lessonLimit);
+    const runRemaining = remainingRunMemoryLessons(budget.runBudget);
+    return runRemaining === undefined ? seatRemaining : Math.min(seatRemaining, runRemaining);
 }
 
 export function isSeatMemoryBudgetSpent(budget: SeatMemoryBudget | undefined): boolean {
     return remainingSeatMemoryLessons(budget) === 0;
+}
+
+export function reserveSeatMemoryLessons(
+    budget: SeatMemoryBudget | undefined,
+    requested: number
+): number {
+    const wanted = Math.max(0, Math.floor(requested || 0));
+    if (!budget) return wanted;
+    const remaining = remainingSeatMemoryLessons(budget);
+    if (remaining === undefined) return 0;
+    const granted = Math.min(wanted, remaining);
+    if (granted <= 0) return 0;
+    budget.usedLessons += granted;
+    if (budget.runBudget) {
+        budget.runBudget.usedLessons += granted;
+    }
+    return granted;
+}
+
+export function releaseSeatMemoryLessons(
+    budget: SeatMemoryBudget | undefined,
+    count: number
+): void {
+    if (!budget) return;
+    const release = Math.max(0, Math.floor(count || 0));
+    if (release <= 0) return;
+    budget.usedLessons = Math.max(0, budget.usedLessons - release);
+    if (budget.runBudget) {
+        budget.runBudget.usedLessons = Math.max(0, budget.runBudget.usedLessons - release);
+    }
 }
 
 export interface MemoryGroundingParams {
@@ -117,7 +186,7 @@ export interface MemoryGroundingParams {
     triageMode?: 'two-hop' | 'legacy';
     curatedDossierActive?: boolean;
     allowParlay?: boolean;
-    /** S3a/S3b: optional per-seat budget; lesson limit is enforced, retrieval limit is not. */
+    /** S3a-S3c: optional per-seat budget with shared run cap; lesson limits are enforced, retrieval limit is not. */
     memoryBudget?: SeatMemoryBudget;
 }
 
@@ -137,8 +206,11 @@ export interface MemoryGroundingResult {
 }
 
 function spentSeatMemoryResult(budget: SeatMemoryBudget): MemoryGroundingResult {
+    const runInfo = budget.runBudget
+        ? ` runUsedLessons=${budget.runBudget.usedLessons} runLessonLimit=${budget.runBudget.lessonLimit}`
+        : '';
     console.warn(
-        `[MemoryGrounding] lesson_limit_reached seat=${budget.seat} usedLessons=${budget.usedLessons} lessonLimit=${budget.lessonLimit}`
+        `[MemoryGrounding] lesson_limit_reached seat=${budget.seat} usedLessons=${budget.usedLessons} lessonLimit=${budget.lessonLimit}${runInfo}`
     );
     return {
         historicalContext: '',
@@ -495,6 +567,8 @@ export async function resolveMemoryGrounding(
         }
 
         if (!actionPlanBypassedQdrant) {
+            let reservedLessons = 0;
+            let reservedLessonBudget: SeatMemoryBudget | undefined;
             try {
                 if (p.memoryBudget && isSeatMemoryBudgetSpent(p.memoryBudget)) {
                     return spentSeatMemoryResult(p.memoryBudget);
@@ -551,6 +625,16 @@ export async function resolveMemoryGrounding(
                     return run();
                 };
 
+                let lessonReadCap = lessonReadLimit;
+                if (!disableMemoryRetrieval && p.memoryBudget) {
+                    reservedLessons = reserveSeatMemoryLessons(p.memoryBudget, lessonReadLimit);
+                    if (reservedLessons === 0) {
+                        return spentSeatMemoryResult(p.memoryBudget);
+                    }
+                    reservedLessonBudget = p.memoryBudget;
+                    lessonReadCap = reservedLessons;
+                }
+
                 const [rawRetrieved, exemplars, contrastive]: [
                     any[],
                     string,
@@ -560,7 +644,7 @@ export async function resolveMemoryGrounding(
                     : await Promise.all([
                           countRetrievalCall((): Promise<any[]> =>
                               memoryCortex
-                                  .retrieve(cortexSearchQuery, scopedQueryOpts, lessonReadLimit)
+                                  .retrieve(cortexSearchQuery, scopedQueryOpts, lessonReadCap)
                                   .catch((): any[] => [])
                           ),
                           countRetrievalCall((): Promise<string> =>
@@ -592,8 +676,11 @@ export async function resolveMemoryGrounding(
 
                 const retrieved = revalidatedRetrieved
                     .filter((m: any) => isSafeRetrievedBaseline(m))
-                    .slice(0, lessonReadLimit);
-                recordSeatMemoryUse(p.memoryBudget, { lessons: retrieved.length });
+                    .slice(0, lessonReadCap);
+                if (reservedLessonBudget) {
+                    releaseSeatMemoryLessons(reservedLessonBudget, reservedLessons - retrieved.length);
+                    reservedLessonBudget = undefined;
+                }
 
                 // P9b: read-only twin counts for the loss-twin gate. No vector writes.
                 contrastiveTwinCounts = {
@@ -778,6 +865,10 @@ export async function resolveMemoryGrounding(
                     durationMs: 12
                 });
             } catch (err: any) {
+                if (reservedLessonBudget) {
+                    releaseSeatMemoryLessons(reservedLessonBudget, reservedLessons);
+                    reservedLessonBudget = undefined;
+                }
                 let errorMessage = err.message || String(err);
                 if (
                     errorMessage.includes("Unexpected token '<'") ||
