@@ -128,6 +128,16 @@ import { resolveExperimentVariant, resolveSwarmAgents } from "./agentResolution.
 import { createRunMemoryBudget, createSeatMemoryBudget, guardCallerMemoryBudget, resolveMemoryGrounding } from "./memoryGrounding.ts";
 import { getSeatFeedbackNote, recordSeatFeedbackOnChange, snapshotSeatOutput } from "./seatFeedback.ts";
 import { isMorningMemoryRetrievalEnabled } from "../morning/memoryFlag.ts";
+import {
+    isGameEvidencePlanEnabled,
+    planGameEvidence,
+    formatEvidencePlanLog,
+    buildGameEvidenceFactsFromHeader,
+    buildGameEvidenceFactsFromDossierEntry,
+    buildGameEvidenceFactsFromPreloadedContext,
+    buildGameEvidenceFactsFromSeedManifest,
+    type GameEvidencePlan
+} from "./evidencePlanner.ts";
 import { runClusterPipeline } from "./clusterPipeline.ts";
 import { compileSynthesisPrompt, executeManagerSynthesis } from "./synthesisPipeline.ts";
 import {
@@ -468,12 +478,22 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         fastResult.finalAnalysis.tools_called = [...fastResult.tools_called];
                     }
                 }
+                if (params.evidencePlan) {
+                    fastResult.evidencePlan = params.evidencePlan;
+                    fastResult.evidencePlans = [params.evidencePlan];
+                    if (fastResult.finalAnalysis && typeof fastResult.finalAnalysis === 'object') {
+                        fastResult.finalAnalysis.evidencePlan = params.evidencePlan;
+                        fastResult.finalAnalysis.evidencePlans = [params.evidencePlan];
+                    }
+                }
                 return fastResult;
             }
         }
 
         let finalAnalysis: any = null;
         let workflowLifecycleResult: any = null;
+        let evidencePlanList: GameEvidencePlan[] = [];
+        let evidencePlansByGame: Record<string, GameEvidencePlan> | undefined;
 
         try {
             // Step 1: Data Profiling & Budgeting Pipeline
@@ -669,6 +689,61 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 }
             }
 
+            // AG10: compute the deterministic per-game evidence checklist only when the flag is on.
+            // Morning passes its own checklist when the morning env flag is on.
+            if (isGameEvidencePlanEnabled(env) || Boolean(params.evidencePlan)) {
+                let evidencePlanProvidedByCaller = false;
+                const addPlan = (plan: GameEvidencePlan) => {
+                    if (!plan || !plan.eventId || evidencePlanList.some((existing) => existing.eventId === plan.eventId)) return;
+                    evidencePlanList.push(plan);
+                };
+                if (params.evidencePlan) {
+                    addPlan(params.evidencePlan);
+                    evidencePlanProvidedByCaller = true;
+                } else if (unifiedSlateDossier?.entries?.length) {
+                    const slateHeaders = parseGameHeaders(
+                        typeof data === 'string' && data.trim() ? data : task,
+                        params.eventIds
+                    );
+                    const headerById = new Map(slateHeaders.map((header) => [header.eventId, header]));
+                    for (const entry of unifiedSlateDossier.entries) {
+                        addPlan(planGameEvidence(buildGameEvidenceFactsFromDossierEntry(entry, headerById.get(entry.eventId))));
+                    }
+                } else if (params.seedManifest) {
+                    addPlan(planGameEvidence(buildGameEvidenceFactsFromSeedManifest(params.seedManifest, curatedDossier)));
+                } else if (params.preloadedGameContext?.status === 'ok') {
+                    for (const row of params.preloadedGameContext.results) {
+                        addPlan(planGameEvidence(buildGameEvidenceFactsFromPreloadedContext(row)));
+                    }
+                } else {
+                    const headers = parseGameHeaders(
+                        typeof data === 'string' && data.trim() ? data : task,
+                        params.eventIds
+                    );
+                    for (const header of headers) {
+                        addPlan(planGameEvidence(buildGameEvidenceFactsFromHeader(header)));
+                    }
+                }
+                if (evidencePlanList.length > 0) {
+                    evidencePlansByGame = Object.fromEntries(evidencePlanList.map((plan) => [plan.eventId, plan]));
+                    if (!evidencePlanProvidedByCaller) {
+                        for (const plan of evidencePlanList) {
+                            console.log(formatEvidencePlanLog(plan));
+                        }
+                    }
+                    for (const plan of evidencePlanList) {
+                        context.addEvent({
+                            agentRole: 'Evidence Planner',
+                            action: plan.ready ? 'Evidence Ready' : 'Evidence Gaps Found',
+                            modelName: 'Local/EvidencePlanner',
+                            prompt: `event=${plan.eventId}`,
+                            output: plan,
+                            durationMs: 0
+                        });
+                    }
+                }
+            }
+
             // v2: keep the real tool calls of the run (name, success, summary).
             if (runContextId && curatedDossier && Array.isArray(curatedDossier.sections) && curatedDossier.sections.length > 0) {
                 recordRunDebugRunToolResults(runContextId, curatedDossier.sections);
@@ -708,7 +783,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 universalFrame: profilingResult.universalFrame,
                 universalFramePromptBlock: profilingResult.universalFramePromptBlock,
                 personaPlan,
-                distilledGuardrailsBlock
+                distilledGuardrailsBlock,
+                ...(evidencePlansByGame ? { evidencePlansByGame } : {})
             });
 
             // PS1: only ZERO analyst outputs is fatal (surfaces as swarm_error / HTTP 500).
@@ -1520,6 +1596,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             if (finalAnalysis && typeof finalAnalysis === 'object') {
                 finalAnalysis.tools_called = [...toolsCalledList];
                 finalAnalysis.diagnostics = diagnostics;
+                if (evidencePlanList.length > 0) {
+                    finalAnalysis.evidencePlans = evidencePlanList;
+                    if (evidencePlanList.length === 1) finalAnalysis.evidencePlan = evidencePlanList[0];
+                }
                 if (hop1Plan && finalAnalysis.hop1Plan === undefined) {
                     finalAnalysis.hop1Plan = hop1Plan;
                 }
@@ -1718,6 +1798,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 diagnostics,
                 ...(hop1Plan ? { hop1Plan } : {}),
                 ...(curatedDossier ? { curatedDossier } : {}),
+                ...(evidencePlanList.length > 0
+                    ? {
+                        evidencePlans: evidencePlanList,
+                        ...(evidencePlanList.length === 1 ? { evidencePlan: evidencePlanList[0] } : {})
+                    }
+                    : {}),
                 ...(resolvedFinalSeatVisibility.length > 0 ? { seat_visibility: resolvedFinalSeatVisibility } : {}),
                 events: context.events,
                 finalAnalysis: liveFinalAnalysis,

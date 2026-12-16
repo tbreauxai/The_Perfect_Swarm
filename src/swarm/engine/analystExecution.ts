@@ -297,6 +297,8 @@ export interface ProposedPicksAuditContext {
     targetGameIds: string[];
     proposerReports?: any[];
     proposedPicks?: any[];
+    /** AG10: unsatisfied evidence-plan items the system did not pull; critic must not veto solely for them. */
+    knownGaps?: string[];
 }
 
 export const USER_TASK_GUARDRAIL =
@@ -1008,6 +1010,15 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     if (body) {
                         seatPrompt += `${chosenPrefix}${body}`;
                     }
+                }
+            }
+
+            if (isCritic && proposedAuditContext?.knownGaps && proposedAuditContext.knownGaps.length > 0) {
+                const knownGapsPrefix = '\n\nKnown gaps (system did not pull; do not veto solely for these missing items): ';
+                const knownGapsRoom = remainingBudget() - knownGapsPrefix.length;
+                if (knownGapsRoom >= 40) {
+                    const body = trimAtCleanBoundary(proposedAuditContext.knownGaps.join('; '), knownGapsRoom);
+                    if (body) seatPrompt += `${knownGapsPrefix}${body}`;
                 }
             }
 

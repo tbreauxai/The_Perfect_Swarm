@@ -18,6 +18,7 @@ import type { GameContextStoreReadResult } from "../morning/gameContext.ts";
 import type { CompactRunDiagnostics } from "./runDiagnostics.ts";
 import type { CallerScorecardPayload } from "./callerScorecards.ts";
 import type { RunMemoryBudget } from "./memoryGrounding.ts";
+import type { GameEvidencePlan } from "./evidencePlanner.ts";
 export type { RetrievalContextEnvelope, SnapshotRef, TrustedRetrievalScope };
 export interface SwarmStagePayload {
     stage: 'routing' | 'cluster_aggregation' | 'partial_prediction' | 'manager_synthesis' | 'critic_verification' | 'completed' | 'scorecard' | 'critic_scorecard' | 'wave_progress' | 'hop1_plan' | 'hop1_exec' | 'curated_dossier' | 'analyst_start';
@@ -90,6 +91,8 @@ export interface SwarmWorkflowParams {
     /** Wave 4: events whose legs the SGP pairing needs. */
     sgpEventIds?: string[];
     callerScorecards?: CallerScorecardPayload;
+    /** AG10: morning passes its deterministic per-game checklist; regular runs compute it in the engine. */
+    evidencePlan?: GameEvidencePlan;
 }
 
 export interface SwarmWorkflowResult {
@@ -175,6 +178,9 @@ export interface SwarmWorkflowResult {
     blackboard?: Blackboard;
     hop1Plan?: any;
     curatedDossier?: any;
+    /** AG10: deterministic per-game evidence checklist (present only when GAME_EVIDENCE_PLAN is on). */
+    evidencePlan?: GameEvidencePlan;
+    evidencePlans?: GameEvidencePlan[];
     /** S4: compact (< 2 KB) inline seat timings + failovers diagnostics */
     diagnostics?: CompactRunDiagnostics;
 }

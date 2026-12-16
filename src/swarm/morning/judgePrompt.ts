@@ -1005,6 +1005,8 @@ const ENGINE_META_KEYS = new Set([
   'wageringPass',
   'verified',
   'verification',
+  'evidencePlan',
+  'evidencePlans',
   '_repaired'
 ]);
 
