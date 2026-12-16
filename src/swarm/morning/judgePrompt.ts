@@ -998,6 +998,11 @@ export function computeModelSnapshot(
 const ENGINE_META_KEYS = new Set([
   'diagnostics',
   'criticApproved',
+  'criticVetoes',
+  'vetoedLegs',
+  'vetoedClaims',
+  'criticFlags',
+  'criticAuditFailed',
   'tools_called',
   'hop1Plan',
   'curatedDossier',
@@ -1018,9 +1023,17 @@ export function parseAndValidateJudgeOutputV2(
   const market = { spread: game.oddsSnapshot?.spread ?? null, total: game.oddsSnapshot?.overUnder ?? null };
   // side (ATS cover vs the home spread) and totalLean are derived from the numbers; a label mismatch is logged, not rejected.
   // The engine adds run metadata to finalAnalysis (diagnostics, criticApproved, ...); the strict judgment schema must see only the judge's keys.
-  const clean = raw && typeof raw === 'object' && !Array.isArray(raw)
-    ? Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter(([k]) => !ENGINE_META_KEYS.has(k)))
-    : raw;
+  let rawObj: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      rawObj = JSON.parse(raw);
+    } catch {
+      rawObj = raw;
+    }
+  }
+  const clean = rawObj && typeof rawObj === 'object' && !Array.isArray(rawObj)
+    ? Object.fromEntries(Object.entries(rawObj as Record<string, unknown>).filter(([k]) => !ENGINE_META_KEYS.has(k)))
+    : rawObj;
   const r = parseDeriveAndValidateJudgmentV2(clean, { eventId: game.eventId, sport: game.sport }, market, opts);
   if (r.ok === false) {
     const f = r as { reason: string; detail: string };
