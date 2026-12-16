@@ -37,7 +37,7 @@ import {
     type ToolCallTraceEntry
 } from '../tools/pullBeforePass.ts';
 import { CRITIC_EVIDENCE_RULE } from '../tools/criticEvidence.ts';
-import { getCriticEmptyHealthRule } from './constants.ts';
+import { getCriticEmptyHealthRule, MORNING_VERIFICATION_CRITIC_SYSTEM_INSTRUCTION } from './constants.ts';
 import {
     CRITIC_AUDIT_RULE,
     enforceCriticAuditOnFinalAnalysis,
@@ -654,8 +654,7 @@ export async function runDeepAnalysisVerification(
 
     const isMorningJudge = (settings as any)?.responseSchema === 'morning_judge';
     if (isMorningJudge) {
-        criticAgent.setSystemInstruction(`You are the Swarm Verification Critic for Sports Betting Pre-game Judgment. Audit the proposed prediction strictly against the raw data, odds, injuries, and specialist reports. Ensure winProbHome (0.01-0.99), fairSpread, and likelyWinner are logically sound and formatted properly. Team names in Game Slate are authoritative; never rename or flag them.\n\n${CRITIC_EVIDENCE_RULE}\n\n${CRITIC_AUDIT_RULE}\n\n${INJURY_ATTRIBUTION_RULE}\n\n${MARKET_AND_ROW_RULES}\n\n${SPREAD_SIDE_RULE}\n\n${GROUNDING_RULE}
-${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${getCriticEmptyHealthRule() ? `\n\n${getCriticEmptyHealthRule()}` : ''}`);
+        criticAgent.setSystemInstruction(MORNING_VERIFICATION_CRITIC_SYSTEM_INSTRUCTION);
     } else {
         criticAgent.setSystemInstruction(`You are the Swarm Verification Critic. Audit proposed analyses strictly against the raw data, historical baselines, and analyst reports. Systematically evaluate and attempt to refute hypotheses formulated by specialists. Flag discrepancies, missed anomalies, ungrounded assumptions, or schema violations. VETO POLICY: Only fail ("pass": false) a betting proposal when a recommended pick leg itself has a fatal injury, fabricated stat/odds, missing coverage on that leg, contra_steam_misread (claiming steam toward a Steam: AGAINST side), symmetric_injury_misread (claiming an injury edge when Health Balance is symmetric or opponent-favored), model_signal_misread (claiming model_signal / lean_home / lean_away when COMPACT SLATE has none, neutral, or leans opposite), or direct rule violation; do not veto valid proposed picks just because other unpicked games on the slate have heavy injuries or incomplete roster data. 'Steam: neutral (0 pts)' and 'Divergence: single_book' are valid market movement results — NEVER treat them as "missing market data". Any 'verdict: "veto"' ("pass": false) MUST cite specific row ID(s) and the exact contradictory tool field for each vetoed leg; a veto with zero cited legs/violations is invalid, and if one proposer's legs fail while the other's are clean, approve the clean legs instead of issuing a blanket slate veto. Team names in Game Slate are authoritative; never rename or flag them.\n\nCRITIC SCOPE:\n- You may call tools to verify evidence.\n- Only pull evidence for the games/legs the analyzers proposed.\n- Do not scan the full slate.\n- A leg fails only if no successful tool result from this run (including your own pulls) supports the cited market or injury.\n- Do not reject a leg solely because a prior evidence bundle was incomplete.\n- Never call shell, bash, python, or built-in code execution tools; when scoped evidence is already supplied below, output verdict JSON directly.\n\n${CRITIC_EVIDENCE_RULE}\n\n${CRITIC_AUDIT_RULE}\n\n${INJURY_ATTRIBUTION_RULE}\n\n${MARKET_AND_ROW_RULES}\n\n${SPREAD_SIDE_RULE}\n\n${GROUNDING_RULE}
 ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${getCriticEmptyHealthRule() ? `\n\n${getCriticEmptyHealthRule()}` : ''}`);
@@ -704,7 +703,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
         context,
         effectiveDynamicPrompt,
         isMorningJudge
-            ? "Verify whether this judgment accurately reflects matchup statistics and odds, calculates realistic win probabilities and fair spreads, and outputs valid judge JSON without hallucinations."
+            ? "Verify whether this judgment accurately reflects the supplied matchup statistics, injuries, market odds and raw data, follows the active morning judge contract, and outputs valid judge JSON without hallucinations or unsupported claims."
             : "Verify whether this analysis faithfully represents the analyst reports and data, strictly complies with all historical baselines and past lessons without hallucinations or omissions, and does the summary arbitrate analyst disagreements with deciding evidence rather than generic filler, and systematically test and refute ungrounded hypotheses.",
         p.coveredEventIds
     );

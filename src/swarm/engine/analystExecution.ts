@@ -32,6 +32,7 @@ import {
     RED_TEAM_ANALYST_SYSTEM_INSTRUCTION,
     CRITIC_VERDICT_SYSTEM_INSTRUCTION,
     COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION,
+    MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION,
     UNCERTAIN_QUESTIONABLE_RULE
 } from './constants.ts';
 import { recordDegraded } from './partialResult.ts';
@@ -669,10 +670,13 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             /red[-_]?team/i.test(analyst.role) ||
             /red[-_]?team/i.test((analyst as any).id || '');
         const isCritic = /critic|\brisk\b/i.test(analyst.role) || /critic|\brisk\b/i.test((analyst as any).id || '');
+        const isMorningJudgeRun = (settings as any)?.responseSchema === 'morning_judge';
         const criticBudget = seatBudget(analyst.provider);
         const isTightCriticBudget = isCritic && criticBudget.maxPromptChars <= 8000;
         const defaultInstruction = isCritic
-            ? (isTightCriticBudget ? COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION : CRITIC_VERDICT_SYSTEM_INSTRUCTION)
+            ? (isMorningJudgeRun
+                ? MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION
+                : (isTightCriticBudget ? COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION : CRITIC_VERDICT_SYSTEM_INSTRUCTION))
             : (isRedTeam ? RED_TEAM_ANALYST_SYSTEM_INSTRUCTION : ANALYST_SYSTEM_INSTRUCTION);
         const customSeatPrompt = !isCritic
             ? (settings?.systemPrompts?.[(analyst as any).id || analyst.role] || settings?.systemPrompts?.[analyst.role])
@@ -685,10 +689,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         const hasExplicitSeatOverride = Boolean(explicitVariantPrompt || customSeatPrompt);
         const seatPersona = config.personaPlan?.seatPersonas?.[(analyst as any).id || analyst.role]
             || config.personaPlan?.seatPersonas?.[analyst.role];
-        if (!hasExplicitSeatOverride && seatPersona && config.universalFrame && !config.universalFrame.isCompactSlate && config.universalFrame.rowCount > 0) {
+        if (!isMorningJudgeRun && !hasExplicitSeatOverride && seatPersona && config.universalFrame && !config.universalFrame.isCompactSlate && config.universalFrame.rowCount > 0) {
             baseInstruction = `${baseInstruction}\n\n${formatPersonaDirectiveBlock(seatPersona, config.distilledGuardrailsBlock)}`;
         }
-        if (!isCritic && !/uncertain_questionable/i.test(baseInstruction)) {
+        if (!isMorningJudgeRun && !isCritic && !/uncertain_questionable/i.test(baseInstruction)) {
             baseInstruction = `${baseInstruction}\n\n${UNCERTAIN_QUESTIONABLE_RULE}`;
         }
         analyst.setSystemInstruction(baseInstruction);
@@ -847,7 +851,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             rawText: rawScorecardsSource
         });
         const hasCallerScorecards = parsedScorecardRuleset.hasScorecards;
-        const roleEmphasisLine = isBettingSeat
+        const roleEmphasisLine = isBettingSeat && !isMorningJudgeRun
             ? ((isQuantSeatName(seat) || /quant/i.test(analyst.role)
                 ? '\n\nRole Emphasis (Quant Proposer): Lead with season/L5 form, splits, net margin, and asymmetric roster health; confirm with market steam.'
                 : '\n\nRole Emphasis (Market Proposer): Lead with directional steam and line movement value; confirm with form and roster health.')
@@ -860,11 +864,13 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         const universalBodyText = isUniversalDataset && config.universalFramePromptBlock
             ? trimAtCleanBoundary(config.universalFramePromptBlock, Math.max(800, headerBudget))
             : renderedHeadersText;
-        const slateSection = (hasAuditContext && parsedHeaders.length === 0)
-            ? '\n\nNo picks were proposed. Confirm pass/no-picks by emitting only verdict JSON {"criticApproved":true,"wageringPass":true,"pass":true,"verdict":"No picks proposed","flags":[],"scorecards":[{"verdict":"approve","notes":"No picks proposed."}]}.'
-            : isUniversalDataset
-                ? `\n\nDataset Context (Universal Normalized Frame):\n${universalBodyText}`
-                : `\n\nGame Slate:\n${renderedHeadersText}`;
+        const slateSection = isMorningJudgeRun
+            ? (renderedHeadersText ? `\n\nGame Slate:\n${renderedHeadersText}` : '')
+            : (hasAuditContext && parsedHeaders.length === 0)
+                ? '\n\nNo picks were proposed. Confirm pass/no-picks by emitting only verdict JSON {"criticApproved":true,"wageringPass":true,"pass":true,"verdict":"No picks proposed","flags":[],"scorecards":[{"verdict":"approve","notes":"No picks proposed."}]}.'
+                : isUniversalDataset
+                    ? `\n\nDataset Context (Universal Normalized Frame):\n${universalBodyText}`
+                    : `\n\nGame Slate:\n${renderedHeadersText}`;
         const analystPrompt = `${formatUserTaskSection(effectiveTaskText)}${contractPrompt}${roleEmphasisLine}${slateSection}${chunkLabel}`;
 
         let effectiveAnalystPrompt = analystPrompt;
@@ -965,8 +971,12 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             if (isCritic && proposedAuditContext?.summaryText) {
                 const avail = remainingBudget();
                 const hasDossierOrEvidence = hasUnifiedDossier || priorRunItems.length > 0;
-                const fullPrefix = '\n\nProposed Picks From Specialist Seats (audit these specific legs for fatal injuries or rule violations; do not veto based on unpicked games):\n';
-                const compactPrefix = '\n\nProposed Picks (audit these legs):\n';
+                const fullPrefix = isMorningJudgeRun
+                    ? '\n\nSpecialist seat readings to audit:\n'
+                    : '\n\nProposed Picks From Specialist Seats (audit these specific legs for fatal injuries or rule violations; do not veto based on unpicked games):\n';
+                const compactPrefix = isMorningJudgeRun
+                    ? '\n\nSpecialist seat readings to audit:\n'
+                    : '\n\nProposed Picks (audit these legs):\n';
                 const reserveForDossier = hasDossierOrEvidence ? Math.min(2200, Math.floor(avail * 0.52)) : 0;
                 const chosenPrefix = avail - reserveForDossier >= fullPrefix.length + 220 ? fullPrefix : compactPrefix;
                 const bodyBudget = Math.min(1200, Math.max(0, avail - reserveForDossier - chosenPrefix.length));
@@ -1221,11 +1231,13 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         registry: emptyCriticAudit ? new ToolRegistry([]) : seatActiveRegistry,
                         context,
                         finalInstruction: isCritic
-                            ? (emptyCriticAudit
-                                ? 'No picks were proposed. Confirm pass/no-picks by emitting only verdict JSON {"criticApproved":true,"wageringPass":true,"pass":true,"verdict":"No picks proposed","flags":[],"scorecards":[{"verdict":"approve","notes":"No picks proposed."}]}. Do not call any tools.'
-                                : (stage1ProposedLegs.length > 0
-                                    ? `Audit all ${stage1ProposedLegs.length} proposed leg(s) against dossier/tool evidence ("No picks to evaluate" is invalid). Any "veto" MUST cite R# row ID(s) + exact tool field; never veto for Steam: neutral (0 pts) or Divergence: single_book. Emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}.`
-                                    : 'Review proposed picks and emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}, adding no picks. Only set "pass":false for fatal injury or cited rule violation with R# row ID + tool field.'))
+                            ? (isMorningJudgeRun
+                                ? 'Audit the specialist seat readings against the supplied evidence and emit only verdict JSON {"criticApproved":boolean,"pass":boolean,"verdict":string,"flags":string[]}. Do not add picks. Only set "pass":false for a cited fatal injury or rule violation.'
+                                : (emptyCriticAudit
+                                    ? 'No picks were proposed. Confirm pass/no-picks by emitting only verdict JSON {"criticApproved":true,"wageringPass":true,"pass":true,"verdict":"No picks proposed","flags":[],"scorecards":[{"verdict":"approve","notes":"No picks proposed."}]}. Do not call any tools.'
+                                    : (stage1ProposedLegs.length > 0
+                                        ? `Audit all ${stage1ProposedLegs.length} proposed leg(s) against dossier/tool evidence ("No picks to evaluate" is invalid). Any "veto" MUST cite R# row ID(s) + exact tool field; never veto for Steam: neutral (0 pts) or Divergence: single_book. Emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}.`
+                                        : 'Review proposed picks and emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}, adding no picks. Only set "pass":false for fatal injury or cited rule violation with R# row ID + tool field.')))
                             : (skipSeatToolsForDossier && hasUnifiedDossier
                                 ? 'Hop-1 matchup fundamentals, injuries, and market movement are already supplied above. Do not say tools have not been called; provide your specialist picks and analysis now in JSON format.'
                                 : 'Provide your specialist analysis now in JSON format.'),
