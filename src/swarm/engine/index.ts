@@ -1118,7 +1118,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     gameId: Array.isArray(params.eventIds) ? params.eventIds[0] : undefined,
                     domain: (settings as any)?.domain,
                     memoryBudget: managerFeedbackBudget,
-                    disableCortexRead: disableMemoryRetrieval
+                    disableCortexRead: disableMemoryRetrieval || isMorningJudgeRun
                 }).catch(() => '');
                 const synthesisResult = blackboard ? emptySynthesisResult() : compileSynthesisPrompt({
                     task,
@@ -1335,7 +1335,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     workflowId: (context as any)?.id,
                                     domain: (settings as any)?.domain,
                                     memoryBudget: createSeatMemoryBudget(managerSeatKey, { runBudget: runMemoryBudget }),
-                                    disableCortexRead: disableMemoryRetrieval
+                                    disableCortexRead: disableMemoryRetrieval || isMorningJudgeRun
                                 }
                             );
                             if (callerRuleset.hasScorecards && finalAnalysis && Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {

@@ -934,7 +934,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 gameId: allGameIds[0] || parsedHeaders[0]?.eventId,
                 domain: (settings as any)?.domain || (config as any)?.domain,
                 memoryBudget: getSeatMemoryBudget(seatKey),
-                disableCortexRead: config.disableMemoryRetrieval === true || Boolean((settings as any)?.disableMemoryRetrieval)
+                disableCortexRead: config.disableMemoryRetrieval === true || isMorningJudgeRun || Boolean((settings as any)?.disableMemoryRetrieval)
             }).catch(() => '');
             if (seatFeedbackNote) {
                 baseInstruction = `${baseInstruction}\n\n${seatFeedbackNote}`;

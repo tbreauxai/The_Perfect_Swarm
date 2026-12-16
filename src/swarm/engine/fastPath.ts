@@ -133,7 +133,7 @@ export async function executeFastPath(
                 seat: fastSeat,
                 gameId: Array.isArray(params.eventIds) ? params.eventIds[0] : undefined,
                 memoryBudget: createSeatMemoryBudget(fastSeat, { runBudget: params.runMemoryBudget }),
-                disableCortexRead: Boolean(params.disableMemoryRetrieval || (settings as any)?.disableMemoryRetrieval)
+                disableCortexRead: Boolean(params.disableMemoryRetrieval || (settings as any)?.disableMemoryRetrieval || (settings as any)?.responseSchema === 'morning_judge')
             }).catch(() => '');
             if (fastSeatNote) fastInstruction = `${fastInstruction}\n\n${fastSeatNote}`;
             fastAnalyst.setSystemInstruction(fastInstruction);

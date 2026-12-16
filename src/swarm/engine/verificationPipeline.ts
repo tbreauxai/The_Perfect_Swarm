@@ -697,7 +697,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             gameId: managerFeedbackGameId,
             domain: p.domain || (settings as any)?.domain,
             memoryBudget: p.memoryBudget as SeatMemoryBudget | undefined,
-            disableCortexRead: p.disableMemoryRetrieval === true || Boolean((settings as any)?.disableMemoryRetrieval)
+            disableCortexRead: p.disableMemoryRetrieval === true || (settings as any)?.responseSchema === 'morning_judge' || Boolean((settings as any)?.disableMemoryRetrieval)
         }).catch(() => '');
     if (managerNote && typeof (managerAgent as any).setSystemInstruction === 'function') {
         managerAgent.setSystemInstruction(managerPriorInstruction ? `${managerPriorInstruction}\n\n${managerNote}` : managerNote);
