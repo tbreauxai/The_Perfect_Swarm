@@ -450,6 +450,30 @@ export async function insertBaselineLineSnapshots(
 }
 
 /**
+ * Calibration target for P(Home) from a stored game result. `result.outcome` now holds
+ * prediction correctness, so derive the home-perspective outcome from scores/margin/home_win
+ * and keep `result.outcome` only as a legacy fallback.
+ */
+export function calibrationOutcomeFromStoredResult(result: any): string {
+  if (!result || typeof result !== 'object') return '';
+  const homeScore = Number(result.home_score);
+  const awayScore = Number(result.away_score);
+  if (result.home_score != null && result.away_score != null && Number.isFinite(homeScore) && Number.isFinite(awayScore)) {
+    return homeScore > awayScore ? 'win' : homeScore < awayScore ? 'loss' : 'push';
+  }
+  const margin = Number(result.margin);
+  if (result.margin != null && Number.isFinite(margin)) {
+    return margin > 0 ? 'win' : margin < 0 ? 'loss' : 'push';
+  }
+  const explicit = String(result.probabilityOutcome ?? result.probability_outcome ?? '').trim().toLowerCase();
+  if (explicit === 'win' || explicit === 'loss' || explicit === 'push') return explicit;
+  const legacyOutcome = String(result.outcome ?? '').trim().toLowerCase();
+  if (result.home_win === true) return 'win';
+  if (result.home_win === false) return legacyOutcome === 'push' ? 'push' : 'loss';
+  return legacyOutcome;
+}
+
+/**
  * Hydrates in-memory probability calibration from settled Supabase `game_judgments` rows
  * so cold restarts immediately recover empirical logit bias and Brier telemetry.
  */
@@ -478,7 +502,7 @@ export async function hydrateCalibrationFromSupabase(
       const wfId = r.workflow_id || `supabase-${r.event_id}`;
       if (v2 && r.math_version == null) continue;
       const prob = Number(v2 ? r.win_prob_home_code : r.win_prob_home);
-      const outcomeStr = r.result?.outcome || (r.result?.home_win === true ? 'win' : r.result?.home_win === false ? 'loss' : '');
+      const outcomeStr = calibrationOutcomeFromStoredResult(r.result);
       const score = outcomeToScore(String(outcomeStr));
       if (!Number.isFinite(prob) || prob <= 0 || prob >= 1 || score == null) continue;
       recordProbabilityObservation({

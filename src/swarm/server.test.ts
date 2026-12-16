@@ -135,7 +135,7 @@ describe('Swarm Server & Feedback Attribution', () => {
         }
     });
 
-    it('records win/loss in analystLedger using real agentRoles instead of fake pipeline nodes', async () => {
+    it('records win/loss in analystLedger for known seat outcomes instead of fake pipeline nodes', async () => {
         const oldTokens = process.env.SWARM_APP_TOKENS;
         process.env.SWARM_APP_TOKENS = 'duelodds:duelodds-token';
         try {
@@ -167,7 +167,8 @@ describe('Swarm Server & Feedback Attribution', () => {
                 },
                 body: JSON.stringify({
                     workflowId,
-                    outcome: 'win'
+                    outcome: 'win',
+                    seatOutcomes: realRoles.map((seat) => ({ seat, outcome: 'win' }))
                 })
             });
 

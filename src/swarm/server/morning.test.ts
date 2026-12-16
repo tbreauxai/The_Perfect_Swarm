@@ -9,6 +9,7 @@ import {
   formatGameToColumnar,
   parseAndValidateJudgeOutput,
   computeModelSnapshot,
+  deriveSeatPicksFromWorkflowEvents,
   partitionSlateGames,
   upsertGameJudgment,
   insertBaselineLineSnapshots,
@@ -230,6 +231,48 @@ describe('Morning Slate Engine - Unit & Integration Tests', () => {
       expect(snapshot.projected_margin).toBe(3.5);
       expect(snapshot.projected_total).toBe(224.5);
       expect(snapshot.derived_from).toBe('swarm_analysis_composite');
+    });
+
+    it('stores seat_picks derived from seat completion events and verdict_v1 seatVotes fallback', () => {
+      const game: SlateGame = {
+        eventId: 'nba-f1-seat-picks',
+        sport: 'basketball_nba',
+        league: 'nba',
+        homeTeam: 'Boston Celtics',
+        awayTeam: 'New York Knicks',
+        commenceTime: '2026-10-15T02:30:00Z',
+        gameDate: '2026-10-15',
+        weatherSnapshot: null,
+        oddsSnapshot: { spread: -3.5, overUnder: 224.5 }
+      };
+      const seats = ['Quant Proposer', 'Market Proposer', 'Risk Critic'];
+      const fromEvents = deriveSeatPicksFromWorkflowEvents(
+        [
+          { agentRole: 'Quant Proposer', action: 'Completed execution', output: { winProbHome: 0.62 } },
+          { agentRole: 'Market Proposer', action: 'Completed execution', output: { likelyWinner: 'New York Knicks' } },
+          { agentRole: 'Risk Critic', action: 'Completed execution', output: { side: 'away' } }
+        ],
+        seats,
+        game
+      );
+      expect(fromEvents).toEqual({ 'Quant Proposer': 'home', 'Market Proposer': 'away' });
+
+      const fromVerdict = deriveSeatPicksFromWorkflowEvents([], seats, game, {
+        verdict_v1: {
+          picks: [{
+            eventId: game.eventId,
+            seatVotes: [
+              { seat: 'Quant Proposer', prob: 0.58 },
+              { seat: 'Market Proposer', prob: 0.42 },
+              { seat: 'Risk Critic', prob: 0.3 }
+            ]
+          }]
+        }
+      });
+      expect(fromVerdict).toEqual({ 'Quant Proposer': 'home', 'Market Proposer': 'away' });
+
+      const snapshot = computeModelSnapshot(game, 0.58, null, seats, fromEvents);
+      expect(snapshot.seat_picks).toEqual(fromEvents);
     });
 
     it('returns null if winProbHome is missing, not a number, or outside 0.01-0.99', () => {
@@ -587,7 +630,8 @@ describe('Morning Slate Engine - Unit & Integration Tests', () => {
             win_prob_home: 0.65,
             sport: 'icehockey_nhl',
             home_team: 'Avalanche',
-            away_team: 'Stars'
+            away_team: 'Stars',
+            likely_winner: 'Avalanche'
           }]), { status: 200 });
         }
         if (url.includes('game_judgments?') && init?.method === 'PATCH') {

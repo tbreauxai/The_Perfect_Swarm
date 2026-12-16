@@ -5,6 +5,9 @@ import {
   type SlateGame,
   type SupabaseConfig,
 } from "../morning/index.ts";
+import { analystLedger } from "../feedback.ts";
+import { globalSpecialistProfiler } from "../loadBalancer.ts";
+import { observationsForApp } from "../feedback/probabilityCalibration.ts";
 
 const cfg: SupabaseConfig = {
   supabaseUrl: "https://mock.supabase.co",
@@ -300,13 +303,15 @@ describe("Morning write-error hotfix", () => {
       return { patches, fetchFn: fetchFn as unknown as typeof fetch };
     }
 
-    const judgment = (eventId: string, winProbHome: any) => ({
+    const judgment = (eventId: string, winProbHome: any, extra: Record<string, any> = {}) => ({
       event_id: eventId,
       workflow_id: `wf-hotfix-${eventId}`,
       win_prob_home: winProbHome,
       sport: "icehockey_nhl",
       home_team: "Avalanche",
       away_team: "Stars",
+      likely_winner: "Avalanche",
+      ...extra,
     });
 
     it("writes status final + result {home_score, away_score, home_win, margin, total, outcome, settled_at} + brier, never final_result", async () => {
@@ -411,6 +416,93 @@ describe("Morning write-error hotfix", () => {
         total: 4,
         outcome: "push",
       });
+    });
+
+    it("home win with one away seat pick: workflow loss, calibration target 1.0, each seat uses its own pick", async () => {
+      analystLedger.clear();
+      globalSpecialistProfiler.reset();
+      const eventId = "nhl-f1-away-pick";
+      const m = judgmentsFetch([
+        judgment(eventId, 0.7, {
+          likely_winner: "Stars",
+          model_snapshot: {
+            participating_seats: ["Quant Proposer", "Market Proposer", "Risk Critic", "GodView Compiler"],
+            seat_picks: { "Quant Proposer": "home", "Market Proposer": "away" },
+          },
+        }),
+      ]);
+      const settled = await gradeAndRecordFinalGames(
+        cfg,
+        [finalGame(eventId, 4, 2)],
+        "2026-10-15",
+        m.fetchFn,
+      );
+
+      expect(settled).toHaveLength(1);
+      expect(settled[0]).toMatchObject({
+        outcome: "loss",
+        predictionCorrect: false,
+        probabilityOutcome: "win",
+        homeWin: true,
+        attributedSeats: ["Quant Proposer", "Market Proposer"],
+      });
+      expect(settled[0]?.seatOutcomes).toEqual([
+        { seat: "Quant Proposer", outcome: "win" },
+        { seat: "Market Proposer", outcome: "loss" },
+      ]);
+      expect(m.patches[0].body.result.outcome).toBe("loss");
+      expect(m.patches[0].body.result.home_win).toBe(true);
+
+      const obs = observationsForApp("duelodds").find((row) => row.workflowId === `wf-hotfix-${eventId}`);
+      expect(obs?.outcome).toBe(1.0);
+      expect(analystLedger.getRecord("duelodds", "Quant Proposer")?.wins).toBe(1);
+      expect(analystLedger.getRecord("duelodds", "Market Proposer")?.losses).toBe(1);
+      expect(analystLedger.getRecord("duelodds", "Quant Specialist")).toBeUndefined();
+      expect(analystLedger.getRecord("duelodds", "Risk Critic")).toBeUndefined();
+    });
+
+    it("home pick with home win: workflow win, predictionCorrect true, calibration target 1.0", async () => {
+      analystLedger.clear();
+      globalSpecialistProfiler.reset();
+      const eventId = "nhl-f1-home-pick";
+      const m = judgmentsFetch([
+        judgment(eventId, 0.7, {
+          likely_winner: "Avalanche",
+          model_snapshot: { seat_picks: { "Quant Proposer": "home" } },
+        }),
+      ]);
+      const settled = await gradeAndRecordFinalGames(
+        cfg,
+        [finalGame(eventId, 4, 2)],
+        "2026-10-15",
+        m.fetchFn,
+      );
+      expect(settled[0]).toMatchObject({
+        outcome: "win",
+        predictionCorrect: true,
+        probabilityOutcome: "win",
+        homeWin: true,
+      });
+      expect(analystLedger.getRecord("duelodds", "Quant Proposer")?.wins).toBe(1);
+      const obs = observationsForApp("duelodds").find((row) => row.workflowId === `wf-hotfix-${eventId}`);
+      expect(obs?.outcome).toBe(1.0);
+    });
+
+    it("no per-seat picks: credits no seat", async () => {
+      analystLedger.clear();
+      globalSpecialistProfiler.reset();
+      const eventId = "nhl-f1-no-picks";
+      const m = judgmentsFetch([judgment(eventId, 0.7)]);
+      const settled = await gradeAndRecordFinalGames(
+        cfg,
+        [finalGame(eventId, 4, 2)],
+        "2026-10-15",
+        m.fetchFn,
+      );
+      expect(settled[0]?.attributedSeats).toEqual([]);
+      expect(settled[0]?.seatOutcomes).toBeUndefined();
+      expect(analystLedger.getMetrics()).toEqual({});
+      expect(globalSpecialistProfiler.getAllProfiles("duelodds")).toEqual({});
     });
 
     it("SWARM_FINAL_GRADE_READ_ONLY=1 records learning outcomes but does not PATCH game_judgments", async () => {

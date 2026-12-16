@@ -539,6 +539,335 @@ export function parseAndValidateJudgeOutput(
   };
 }
 
+export type MorningPickSide = 'home' | 'away';
+
+/** True for roles that do not make a side pick (critic, manager, pipeline). */
+export function isMorningNonPickingRole(role: string): boolean {
+  return /critic|\brisk\b|manager|godview|compiler|synthes|consensus|router|verif/i.test(String(role || ''));
+}
+
+/** Maps a side or team label to home/away. Non-moneyline markets return null. */
+export function morningSideFromText(value: unknown, homeTeam: string, awayTeam: string): MorningPickSide | null {
+  if (typeof value !== 'string') return null;
+  const raw = value.trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+  if (lower === 'home' || lower === 'away') return lower;
+  const homeAwayMoneyline = raw.match(/^(home|away)\s+(?:ml|moneyline|h2h|win)$/i);
+  if (homeAwayMoneyline?.[1]) return homeAwayMoneyline[1].toLowerCase() as MorningPickSide;
+  if (/\b(?:over|under|total|spread|runline|puckline|prop|parlay)\b/i.test(raw)) return null;
+  if (/\s[+-]?\d+(?:\.\d+)?\s*$/.test(raw)) return null;
+  if (homeTeam && areTeamsEqual(raw, homeTeam)) return 'home';
+  if (awayTeam && areTeamsEqual(raw, awayTeam)) return 'away';
+  const homeKey = normalizeTeamName(homeTeam);
+  const awayKey = normalizeTeamName(awayTeam);
+  const rawKey = normalizeTeamName(raw);
+  if (!rawKey) return null;
+  const homeMatch = homeKey.length >= 3 && (rawKey.includes(homeKey) || homeKey.includes(rawKey));
+  const awayMatch = awayKey.length >= 3 && (rawKey.includes(awayKey) || awayKey.includes(rawKey));
+  if (homeMatch && !awayMatch) return 'home';
+  if (awayMatch && !homeMatch) return 'away';
+  return null;
+}
+
+function morningSideFromLabeledText(text: string, homeTeam: string, awayTeam: string): MorningPickSide | 'pass' | null {
+  const match = text.match(/(?:likely[_ ]?winner|predicted[_ ]?winner|winner|pick|lean|side|prediction|moneyline|ml)\s*[:\-]\s*["']?([^\n;|,]{1,80})/i);
+  if (!match) return null;
+  const candidate = (match[1] ?? '').replace(/["'.\s]+$/g, '').trim();
+  if (/^(?:pass|no play|no bet|none)$/i.test(candidate)) return 'pass';
+  return morningSideFromText(candidate, homeTeam, awayTeam);
+}
+
+/**
+ * Reads one seat's pick from its structured output (or text). Returns `pass` when the seat
+ * explicitly passed, and null when no side can be determined.
+ */
+export function resolveMorningSeatPick(
+  input: unknown,
+  homeTeam: string,
+  awayTeam: string,
+  eventId?: string,
+  depth = 0
+): MorningPickSide | 'pass' | null {
+  if (depth > 4 || input === undefined || input === null) return null;
+
+  if (typeof input === 'string') {
+    const raw = input.trim();
+    if (!raw) return null;
+    if (raw.startsWith('{') || raw.startsWith('[')) {
+      try {
+        return resolveMorningSeatPick(JSON.parse(raw), homeTeam, awayTeam, eventId, depth + 1);
+      } catch {
+        // fall through to text parsing
+      }
+    }
+    const direct = morningSideFromText(raw, homeTeam, awayTeam);
+    if (direct) return direct;
+    const labeled = morningSideFromLabeledText(raw, homeTeam, awayTeam);
+    if (labeled) return labeled;
+    if (/^(?:pass|no play|no bet)$/i.test(raw)) return 'pass';
+    return null;
+  }
+
+  if (Array.isArray(input)) {
+    let sawPass = false;
+    for (const item of input) {
+      const side = resolveMorningSeatPick(item, homeTeam, awayTeam, eventId, depth + 1);
+      if (side === 'home' || side === 'away') return side;
+      if (side === 'pass') sawPass = true;
+    }
+    return sawPass ? 'pass' : null;
+  }
+
+  if (typeof input !== 'object') return null;
+  const obj = input as Record<string, any>;
+
+  for (const key of [
+    'side',
+    'pick',
+    'selection',
+    'lean',
+    'prediction',
+    'likelyWinner',
+    'likely_winner',
+    'winner',
+    'predictedWinner',
+    'predicted_winner',
+    'pickName',
+    'pick_name'
+  ]) {
+    const value = obj[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value === 'string') {
+      const lower = value.trim().toLowerCase();
+      if (lower === 'pass' || lower === 'no_play' || lower === 'no play' || lower === 'none') return 'pass';
+      const direct = morningSideFromText(value, homeTeam, awayTeam);
+      if (direct) return direct;
+    } else if (typeof value === 'object' && depth < 3) {
+      const nested = resolveMorningSeatPick(value, homeTeam, awayTeam, eventId, depth + 1);
+      if (nested) return nested;
+    }
+  }
+
+  // Explicit home-perspective probability only (generic confidence is not a side).
+  for (const key of [
+    'winProbHome',
+    'win_prob_home',
+    'homeWinProbability',
+    'home_win_probability',
+    'homeProbability',
+    'home_probability'
+  ]) {
+    const value = obj[key];
+    if (value === undefined || value === null || value === '') continue;
+    const raw = Number(value);
+    if (!Number.isFinite(raw)) continue;
+    const prob = raw > 1 && raw <= 100 ? raw / 100 : raw;
+    if (prob > 0 && prob < 1 && prob !== 0.5) return prob > 0.5 ? 'home' : 'away';
+  }
+
+  for (const picksKey of ['picks', 'scorecards'] as const) {
+    const list = obj[picksKey];
+    if (!Array.isArray(list)) continue;
+    let sawPass = false;
+    for (const item of list) {
+      if (!item) continue;
+      if (typeof item === 'string') {
+        const side = morningSideFromText(item, homeTeam, awayTeam);
+        if (side) return side;
+        if (/^(?:pass|none|no play|no bet)$/i.test(item.trim())) sawPass = true;
+        continue;
+      }
+      if (typeof item !== 'object') continue;
+      const itemEvent = item.eventId ?? item.event_id;
+      if (eventId && itemEvent && String(itemEvent).trim().toLowerCase() !== String(eventId).trim().toLowerCase()) continue;
+      const market = String(item.market ?? item.marketType ?? item.market_type ?? item.betType ?? item.bet_type ?? '').trim();
+      if (market && !/^(?:h2h|ml|moneyline|money line|winner|match winner)$/i.test(market)) continue;
+      const label = item.side ?? item.pick ?? item.selection ?? item.team ?? item.pickName ?? item.pick_name ?? item.winner ?? item.likelyWinner ?? item.likely_winner;
+      if (typeof label === 'string') {
+        const lower = label.trim().toLowerCase();
+        if (lower === 'pass' || lower === 'no play' || lower === 'no_play' || lower === 'none') {
+          sawPass = true;
+          continue;
+        }
+        if (/\b(?:over|under|spread|total|prop|parlay)\b/i.test(label)) continue;
+        const side = morningSideFromText(label, homeTeam, awayTeam);
+        if (side) return side;
+      }
+      if (item.pick && typeof item.pick === 'object' && depth < 3) {
+        const nested = resolveMorningSeatPick(item.pick, homeTeam, awayTeam, eventId, depth + 1);
+        if (nested === 'home' || nested === 'away') return nested;
+        if (nested === 'pass') sawPass = true;
+      }
+    }
+    if (sawPass) return 'pass';
+  }
+
+  for (const nestedKey of ['scorecard', 'recommendation', 'metadata', 'judgment', 'result', 'finalAnalysis', 'output']) {
+    const nestedValue = obj[nestedKey];
+    if (nestedValue === undefined || nestedValue === null) continue;
+    if ((typeof nestedValue === 'object' || typeof nestedValue === 'string') && depth < 3) {
+      const nested = resolveMorningSeatPick(nestedValue, homeTeam, awayTeam, eventId, depth + 1);
+      if (nested) return nested;
+    }
+  }
+
+  for (const textKey of ['summary', 'analysis', 'insights', 'reason', 'rationale', 'verdict', 'notes']) {
+    const value = obj[textKey];
+    if (typeof value === 'string') {
+      const side = morningSideFromLabeledText(value, homeTeam, awayTeam);
+      if (side) return side;
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item !== 'string') continue;
+        const side = morningSideFromLabeledText(item, homeTeam, awayTeam);
+        if (side) return side;
+      }
+    }
+  }
+
+  if (obj.pass === true || obj.wageringPass === true) return 'pass';
+  return null;
+}
+
+/** Final pick side of a game_judgments row: likely_winner team, with side as fallback. */
+export function resolveJudgmentPickSide(judgment: any): MorningPickSide | 'pass' | null {
+  if (!judgment || typeof judgment !== 'object') return null;
+  const homeTeam = String(judgment.home_team ?? judgment.homeTeam ?? '');
+  const awayTeam = String(judgment.away_team ?? judgment.awayTeam ?? '');
+  for (const key of ['likely_winner', 'likelyWinner', 'winner', 'predicted_winner', 'predictedWinner']) {
+    const value = judgment[key];
+    if (value === undefined || value === null || value === '') continue;
+    const lower = String(value).trim().toLowerCase();
+    if (lower === 'pass') return 'pass';
+    const side = morningSideFromText(String(value), homeTeam, awayTeam);
+    if (side) return side;
+  }
+  const sideValue = judgment.side ?? judgment.pick ?? judgment.lean;
+  if (typeof sideValue === 'string') {
+    const lower = sideValue.trim().toLowerCase();
+    if (lower === 'home' || lower === 'away') return lower;
+    if (lower === 'pass') return 'pass';
+    const side = morningSideFromText(sideValue, homeTeam, awayTeam);
+    if (side) return side;
+  }
+  return null;
+}
+
+/** Reads model_snapshot.seat_picks (object or array) into a normalized seat -> side map. */
+export function extractSeatPicksFromModelSnapshot(
+  snapshot: any,
+  homeTeam: string,
+  awayTeam: string
+): Record<string, MorningPickSide> {
+  const picks: Record<string, MorningPickSide> = {};
+  const add = (seat: unknown, pick: unknown) => {
+    if (typeof seat !== 'string' || !seat.trim()) return;
+    const cleanSeat = seat.trim();
+    if (isMorningNonPickingRole(cleanSeat)) return;
+    let side: MorningPickSide | null = null;
+    if (typeof pick === 'string') {
+      side = morningSideFromText(pick, homeTeam, awayTeam);
+    } else if (pick && typeof pick === 'object') {
+      const record = pick as Record<string, any>;
+      const label = record.pick ?? record.side ?? record.lean ?? record.prediction ?? record.selection ?? record.team;
+      if (typeof label === 'string') side = morningSideFromText(label, homeTeam, awayTeam);
+    }
+    if (side) picks[cleanSeat] = side;
+  };
+  const source = snapshot?.seat_picks ?? snapshot?.seatPicks ?? snapshot?.seat_votes ?? snapshot?.seatVotes;
+  if (Array.isArray(source)) {
+    for (const entry of source) {
+      if (!entry || typeof entry !== 'object') continue;
+      const seat = entry.seat ?? entry.role ?? entry.agentRole;
+      if (entry.prob !== undefined) {
+        const prob = Number(entry.prob);
+        if (Number.isFinite(prob) && prob > 0 && prob < 1 && prob !== 0.5) {
+          add(seat, prob > 0.5 ? 'home' : 'away');
+        }
+      } else {
+        add(seat, entry.pick ?? entry.side ?? entry.lean ?? entry.prediction ?? entry.selection);
+      }
+    }
+  } else if (source && typeof source === 'object') {
+    for (const [seat, pick] of Object.entries(source)) add(seat, pick);
+  }
+  return picks;
+}
+
+/**
+ * Derives each participating seat's side pick from workflow completion events, with a fallback
+ * to verdict_v1.picks[].seatVotes. Seats with no known pick are left out.
+ */
+export function deriveSeatPicksFromWorkflowEvents(
+  events: unknown,
+  participatingSeats: string[] | undefined,
+  game: { eventId: string; homeTeam: string; awayTeam: string },
+  finalAnalysis?: unknown
+): Record<string, MorningPickSide> {
+  const allowedSeats = (Array.isArray(participatingSeats) ? participatingSeats : [])
+    .filter((seat): seat is string => typeof seat === 'string' && seat.trim().length > 0 && !isMorningNonPickingRole(seat))
+    .map((seat) => seat.trim());
+  const allowedSet = new Set(allowedSeats);
+  const picks: Record<string, MorningPickSide> = {};
+  const explicitNoPick = new Set<string>();
+
+  for (const event of Array.isArray(events) ? events : []) {
+    if (!event || typeof event !== 'object') continue;
+    const role = String((event as any).agentRole ?? '').trim();
+    if (!role) continue;
+    if (allowedSet.size > 0 && !allowedSet.has(role)) continue;
+    if (isMorningNonPickingRole(role)) continue;
+    if (!String((event as any).action ?? '').startsWith('Completed execution')) continue;
+    const side = resolveMorningSeatPick((event as any).output, game.homeTeam, game.awayTeam, game.eventId);
+    if (side === 'home' || side === 'away') {
+      picks[role] = side;
+      explicitNoPick.delete(role);
+    } else if (side === 'pass') {
+      delete picks[role];
+      explicitNoPick.add(role);
+    }
+  }
+
+  let finalObj: any = finalAnalysis;
+  if (typeof finalObj === 'string') {
+    try {
+      finalObj = JSON.parse(finalObj);
+    } catch {
+      finalObj = null;
+    }
+  }
+  if (finalObj && typeof finalObj === 'object') {
+    const verdict = finalObj.verdict_v1 ?? finalObj.verdictV1;
+    const verdictPicks = Array.isArray(verdict?.picks) ? verdict.picks : [];
+    const matchedPick =
+      verdictPicks.find((pick: any) => String(pick?.eventId ?? pick?.event_id ?? '') === String(game.eventId)) ??
+      (verdictPicks.length === 1 ? verdictPicks[0] : null);
+    const seatVotes = Array.isArray(matchedPick?.seatVotes) ? matchedPick.seatVotes : [];
+    for (const vote of seatVotes) {
+      const seat = String(vote?.seat ?? '').trim();
+      if (!seat || picks[seat] || explicitNoPick.has(seat)) continue;
+      if (allowedSet.size > 0 && !allowedSet.has(seat)) continue;
+      if (isMorningNonPickingRole(seat)) continue;
+      const prob = Number(vote?.prob);
+      if (!Number.isFinite(prob) || prob <= 0 || prob >= 1 || prob === 0.5) continue;
+      picks[seat] = prob > 0.5 ? 'home' : 'away';
+    }
+  }
+
+  if (allowedSeats.length > 0) {
+    const ordered: Record<string, MorningPickSide> = {};
+    for (const seat of allowedSeats) {
+      if (picks[seat]) ordered[seat] = picks[seat];
+    }
+    for (const [seat, side] of Object.entries(picks)) {
+      if (!(seat in ordered)) ordered[seat] = side;
+    }
+    return ordered;
+  }
+  return picks;
+}
+
 /**
  * Computes model snapshot metrics for game_judgments, including participating Swarm seats
  * and argument advocate breakdown for per-seat Brier and accuracy attribution.
@@ -547,7 +876,8 @@ export function computeModelSnapshot(
   game: SlateGame,
   winProbHome: number = 0.5,
   judgment?: MorningJudgeOutput | null,
-  participatingSeats?: string[]
+  participatingSeats?: string[],
+  seatPicks?: Record<string, MorningPickSide>
 ): Record<string, any> {
   const spread = game.oddsSnapshot?.spread ?? null;
   const total = game.oddsSnapshot?.overUnder ?? null;
@@ -567,6 +897,9 @@ export function computeModelSnapshot(
     derived_from: 'swarm_analysis_composite',
     ...(Array.isArray(participatingSeats) && participatingSeats.length > 0
       ? { participating_seats: participatingSeats }
+      : {}),
+    ...(seatPicks && Object.keys(seatPicks).length > 0
+      ? { seat_picks: seatPicks }
       : {}),
     ...(Object.keys(advocateCounts).length > 0
       ? { advocate_breakdown: advocateCounts }
@@ -639,13 +972,20 @@ export function parseAndValidateJudgeOutputV2(
  * Judgment v2 model snapshot: the judge's own projections, no hardcoded 3.5 / 44.5 fallbacks and no
  * model_win_prob_home (DuelOdds derives win_prob_home_code from proj_margin).
  */
-export function computeModelSnapshotV2(judgment: JudgmentV2, participatingSeats?: string[]): Record<string, any> {
+export function computeModelSnapshotV2(
+  judgment: JudgmentV2,
+  participatingSeats?: string[],
+  seatPicks?: Record<string, MorningPickSide>
+): Record<string, any> {
   return {
     projected_margin: judgment.projMargin,
     projected_total: judgment.projTotal,
     derived_from: 'swarm_judgment_v2',
     ...(Array.isArray(participatingSeats) && participatingSeats.length > 0
       ? { participating_seats: participatingSeats }
+      : {}),
+    ...(seatPicks && Object.keys(seatPicks).length > 0
+      ? { seat_picks: seatPicks }
       : {})
   };
 }

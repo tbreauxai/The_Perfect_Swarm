@@ -142,11 +142,43 @@ export function restoreProbabilityObservations(appId: string, rows: ProbabilityO
   observationsByApp.set(appId, merged.slice(-500));
 }
 
+/**
+ * Calibration label (home perspective) from a knowledge outcome record.
+ * New records store `probabilityOutcome` and `homeWin` alongside prediction `outcome`;
+ * legacy records only have `outcome`.
+ */
+export function calibrationOutcomeForRecord(record: any): string {
+  if (!record || typeof record !== 'object') return '';
+  const homeScore = Number(record.homeScore ?? record.home_score);
+  const awayScore = Number(record.awayScore ?? record.away_score);
+  if (
+    (record.homeScore ?? record.home_score) != null &&
+    (record.awayScore ?? record.away_score) != null &&
+    Number.isFinite(homeScore) &&
+    Number.isFinite(awayScore)
+  ) {
+    return homeScore > awayScore ? 'win' : homeScore < awayScore ? 'loss' : 'push';
+  }
+  const explicit = String(record.probabilityOutcome ?? record.probability_outcome ?? '').trim().toLowerCase();
+  if (explicit === 'win' || explicit === 'loss' || explicit === 'push') return explicit;
+  const homeWin =
+    typeof record.homeWin === 'boolean'
+      ? record.homeWin
+      : typeof record.home_win === 'boolean'
+        ? record.home_win
+        : undefined;
+  if (homeWin !== undefined) {
+    if (homeWin) return 'win';
+    return String(record.outcome ?? '').trim().toLowerCase() === 'push' ? 'push' : 'loss';
+  }
+  return String(record.outcome ?? '');
+}
+
 export function hydrateFromOutcomeRecords(appId: string, records: Array<Record<string, any>>): void {
   const rows: ProbabilityObservation[] = [];
   for (const record of records) {
     const predicted = Number(record.predictedProbability);
-    const score = outcomeToScore(String(record.outcome || ''));
+    const score = outcomeToScore(calibrationOutcomeForRecord(record));
     if (!record.workflowId || !Number.isFinite(predicted) || predicted <= 0 || predicted >= 1 || score == null) continue;
     rows.push({
       workflowId: String(record.workflowId),
@@ -199,7 +231,8 @@ export function buildBrierTrendSeries(
     if (obs.some(o => o.workflowId === String(rec.workflowId))) continue;
     const rawConf = Number(rec.predictedProbability ?? rec.predictedConfidence ?? rec.confidence ?? rec.metrics?.qualityScore ?? 0.58);
     const p = rawConf > 1 ? rawConf / 100 : rawConf;
-    const rawOutcome = rec.outcome ?? (typeof rec.metrics?.accuracyScore === 'number'
+    const calibrationLabel = calibrationOutcomeForRecord(rec);
+    const rawOutcome = calibrationLabel || (typeof rec.metrics?.accuracyScore === 'number'
       ? (rec.metrics.accuracyScore >= 0.75 ? 'win' : rec.metrics.accuracyScore <= 0.25 ? 'loss' : 'push')
       : '');
     const score = outcomeToScore(String(rawOutcome || ''));

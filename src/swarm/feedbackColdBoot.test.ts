@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createSwarmServer } from "./server.ts";
 import { globalFeedbackEngine, analystLedger } from "./feedback.ts";
 import { MemoryCortex } from "./memory.ts";
+import { createSwarmClient } from "./client.ts";
+import { globalSpecialistProfiler } from "./loadBalancer.ts";
+import { observationsForApp } from "./feedback/probabilityCalibration.ts";
 
 /**
  * F-15: a free Render instance sleeps between a workflow and its result. When feedback arrives,
@@ -48,6 +51,10 @@ describe("feedback after a cold boot", () => {
       workflowId,
       appId: "duelodds",
       agentRoles: ["Quant Proposer", "Market Proposer"],
+      seatOutcomes: [
+        { seat: "Quant Proposer", outcome: "win" },
+        { seat: "Market Proposer", outcome: "win" },
+      ],
       metrics: {},
       timestamp: Date.now(),
     };
@@ -89,5 +96,50 @@ describe("feedback after a cold boot", () => {
     });
     expect(repeat.status).toBe(200);
     expect(analystLedger.getRecord("duelodds", "Quant Proposer")?.wins).toBe(1);
+  });
+
+  it("embedded submitFeedback: home win with an away seat pick credits each seat its own pick", async () => {
+    const appId = "embedded-f1-app";
+    const workflowId = "wf-embedded-f1-away-pick";
+    analystLedger.clear();
+    globalSpecialistProfiler.reset();
+    repository.clear();
+    await repository.recordOutcome({
+      id: `outcome-${workflowId}`,
+      workflowId,
+      appId,
+      task: "embedded F1 test",
+      finalInsightSnippet: "",
+      metrics: {},
+      agentRoles: ["Quant Proposer", "Market Proposer", "Risk Critic"],
+      timestamp: Date.now(),
+    } as any);
+
+    const client = createSwarmClient({ mode: "embedded", appId });
+    const body = await client.submitFeedback({
+      workflowId,
+      outcome: "loss",
+      predictionCorrect: false,
+      probabilityOutcome: "win",
+      homeWin: true,
+      homeScore: 110,
+      awayScore: 102,
+      predictedProbability: 0.65,
+      seatOutcomes: [
+        { seat: "Quant Proposer", outcome: "win" },
+        { seat: "Market Proposer", outcome: "loss" },
+      ],
+    });
+
+    expect(body).toMatchObject({
+      outcome: "loss",
+      probabilityOutcome: "win",
+      predictionCorrect: false,
+      ledgerUpdated: true,
+    });
+    expect(analystLedger.getRecord(appId, "Quant Proposer")?.wins).toBe(1);
+    expect(analystLedger.getRecord(appId, "Market Proposer")?.losses).toBe(1);
+    expect(analystLedger.getRecord(appId, "Risk Critic")).toBeUndefined();
+    expect(observationsForApp(appId).find((row) => row.workflowId === workflowId)?.outcome).toBe(1.0);
   });
 });
