@@ -65,6 +65,10 @@ export async function getDistilledDomainGuardrails(options: {
     domain?: string;
     cortex?: MemoryCortex;
     limit?: number;
+    /** S4a: morning slate keeps Qdrant lesson retrieval off. */
+    disableMemoryRetrieval?: boolean;
+    /** S4a: shared slate/run lesson budget for Qdrant guardrail reads. */
+    runBudget?: { lessonLimit: number; usedLessons: number };
 }): Promise<DistilledDomainGuardrail[]> {
     const limit = Math.max(1, Math.min(10, options.limit ?? 4));
     const normApp = String(options.appId || 'swarm').trim().toLowerCase();
@@ -77,38 +81,67 @@ export async function getDistilledDomainGuardrails(options: {
         return g.domain.toLowerCase() === normDomain || g.domain.toLowerCase() === 'general_tabular';
     });
 
-    if (matches.length < limit && options.cortex && typeof (options.cortex as any).retrieveMemories === 'function') {
-        try {
-            const retrieved = await (options.cortex as any).retrieveMemories(
-                `failure_reflection guardrail ${normDomain}`,
-                {
-                    appId: options.appId,
-                    domain: options.domain,
-                    limit: limit * 2,
-                    includeShared: false
+    if (
+        !options.disableMemoryRetrieval &&
+        matches.length < limit &&
+        options.cortex &&
+        typeof (options.cortex as any).retrieveMemories === 'function'
+    ) {
+        const budget = options.runBudget;
+        const remainingBudget = budget
+            ? Math.max(
+                  0,
+                  Math.floor(
+                      (Number.isFinite(budget.lessonLimit) ? budget.lessonLimit : 0) -
+                          (Number.isFinite(budget.usedLessons) ? budget.usedLessons : 0)
+                  )
+              )
+            : undefined;
+        if (remainingBudget !== 0) {
+            try {
+                const queryLimit = remainingBudget === undefined
+                    ? limit * 2
+                    : Math.max(1, Math.min(limit * 2, remainingBudget));
+                const retrieved = await (options.cortex as any).retrieveMemories(
+                    `failure_reflection guardrail ${normDomain}`,
+                    {
+                        appId: options.appId,
+                        domain: options.domain,
+                        limit: queryLimit,
+                        includeShared: false
+                    }
+                );
+                if (Array.isArray(retrieved)) {
+                    for (const item of retrieved) {
+                        if (matches.length >= limit) break;
+                        if (budget) {
+                            const used = Number.isFinite(budget.usedLessons) ? Math.floor(budget.usedLessons) : 0;
+                            const cap = Number.isFinite(budget.lessonLimit) ? Math.floor(budget.lessonLimit) : 0;
+                            if (used >= cap) break;
+                        }
+                        if (!item || typeof item !== 'object') continue;
+                        if (item.category !== 'failure_reflection' && item.memory_type !== 'graded_lesson') continue;
+                        const rule = String(item.rule || '').trim();
+                        if (!rule) continue;
+                        if (matches.some(m => m.rule === rule)) continue;
+                        matches.push({
+                            id: String(item.lessonId || item.id || crypto.randomUUID()),
+                            appId: String(item.app_id || item.originApp || options.appId),
+                            domain: String(item.domain || normDomain),
+                            rule,
+                            triggerCondition: String(item.triggerCondition || `domain=${normDomain}`),
+                            verificationCheck: String(item.verificationCheck || item.reason || 'Verify prior guardrail condition before finalizing output.'),
+                            severity: item.severity === 'high' ? 'high' : 'medium',
+                            createdAt: String(item.date || item.timestamp || new Date().toISOString())
+                        });
+                        if (budget) {
+                            budget.usedLessons = Math.max(0, Math.floor(budget.usedLessons || 0)) + 1;
+                        }
+                    }
                 }
-            );
-            if (Array.isArray(retrieved)) {
-                for (const item of retrieved) {
-                    if (!item || typeof item !== 'object') continue;
-                    if (item.category !== 'failure_reflection' && item.memory_type !== 'graded_lesson') continue;
-                    const rule = String(item.rule || '').trim();
-                    if (!rule) continue;
-                    if (matches.some(m => m.rule === rule)) continue;
-                    matches.push({
-                        id: String(item.lessonId || item.id || crypto.randomUUID()),
-                        appId: String(item.app_id || item.originApp || options.appId),
-                        domain: String(item.domain || normDomain),
-                        rule,
-                        triggerCondition: String(item.triggerCondition || `domain=${normDomain}`),
-                        verificationCheck: String(item.verificationCheck || item.reason || 'Verify prior guardrail condition before finalizing output.'),
-                        severity: item.severity === 'high' ? 'high' : 'medium',
-                        createdAt: String(item.date || item.timestamp || new Date().toISOString())
-                    });
-                }
+            } catch {
+                // Non-blocking fallback to in-memory store
             }
-        } catch {
-            // Non-blocking fallback to in-memory store
         }
     }
 

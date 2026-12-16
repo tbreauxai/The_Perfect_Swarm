@@ -30,6 +30,7 @@ import { gradeAndRecordFinalGames } from './feedback.ts';
 import type { MorningBatchResult, MorningSkippedGame, SlateGame } from './types.ts';
 import { morningClaimKey, type MorningClaimStore } from "./singleFlight.ts";
 import { executeSwarmWorkflow } from '../engine/index.ts';
+import { createRunMemoryBudget, type RunMemoryBudget } from '../engine/memoryGrounding.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 
 export * from "./types.ts";
@@ -107,6 +108,8 @@ export interface MorningSlateOptions {
   now?: () => number;
   /** Override the run-level deadline (tests); defaults to the morning run budget. */
   runDeadlineMs?: number;
+  /** S4a: optional shared slate memory budget (inspection/tests). Fresh default is created per slate. */
+  runMemoryBudget?: RunMemoryBudget;
   /** Incoming deep analysis flag; morning runs force this false. */
   enableDeepAnalysis?: boolean;
   /** Incoming settings checked for an overridden deep analysis flag. */
@@ -121,6 +124,12 @@ export interface MorningSlateOptions {
 /** Per-run guard for Render Free: a hard game cap and a wall-clock budget, both overridable from env. */
 export const MORNING_DEFAULT_MAX_GAMES_PER_RUN = 40;
 export const MORNING_DEFAULT_RUN_BUDGET_MS = 25 * 60 * 1000;
+/** S4a: one small lesson cap for the whole slate, not one per game. */
+export const MORNING_SLATE_MEMORY_LESSON_LIMIT = 3;
+
+export function createMorningSlateMemoryBudget(): RunMemoryBudget {
+  return createRunMemoryBudget({ lessonLimit: MORNING_SLATE_MEMORY_LESSON_LIMIT });
+}
 
 export interface MorningRunLimits {
   maxGames: number;
@@ -259,6 +268,9 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   }
 
   const { maxGames, budgetMs } = readMorningRunLimits(env);
+  // S4a: all games in one slate share one run memory budget. Retrieval is off below,
+  // and this cap keeps a large slate from multiplying lesson reads if it is turned on later.
+  const slateMemoryBudget = options.runMemoryBudget ?? createMorningSlateMemoryBudget();
   const configuredDeadlineMs = Number(options.runDeadlineMs);
   const runDeadlineMs = Number.isFinite(configuredDeadlineMs) && configuredDeadlineMs > 0
     ? Math.floor(configuredDeadlineMs)
@@ -505,7 +517,9 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         enableDeepAnalysis: morningEnableDeepAnalysis,
         // Morning already injects steam/calibration via fetchPregameLearningContext. Cortex retrieve
         // has been observed to hang on the 2nd+ game in a slate when Qdrant is unreachable (CI).
+        // S4a: keep lesson retrieval off and share one small slate budget across all games.
         disableMemoryRetrieval: true,
+        runMemoryBudget: slateMemoryBudget,
         settings: {
           domain: 'sports-betting',
           responseSchema: 'morning_judge',
