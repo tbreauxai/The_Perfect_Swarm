@@ -79,6 +79,17 @@ export function recordSeatMemoryUse(
     budget.usedRetrievals += Math.max(0, Math.floor(use.retrievals || 0));
 }
 
+export function remainingSeatMemoryLessons(budget: SeatMemoryBudget | undefined): number | undefined {
+    if (!budget) return undefined;
+    const limit = Number.isFinite(budget.lessonLimit) ? Math.max(0, Math.floor(budget.lessonLimit)) : 0;
+    const used = Number.isFinite(budget.usedLessons) ? Math.max(0, Math.floor(budget.usedLessons)) : 0;
+    return Math.max(0, limit - used);
+}
+
+export function isSeatMemoryBudgetSpent(budget: SeatMemoryBudget | undefined): boolean {
+    return remainingSeatMemoryLessons(budget) === 0;
+}
+
 export interface MemoryGroundingParams {
     memoryCortex?: MemoryCortex;
     task: string;
@@ -106,7 +117,7 @@ export interface MemoryGroundingParams {
     triageMode?: 'two-hop' | 'legacy';
     curatedDossierActive?: boolean;
     allowParlay?: boolean;
-    /** S3a: optional per-seat budget; only counted, not enforced. */
+    /** S3a/S3b: optional per-seat budget; lesson limit is enforced, retrieval limit is not. */
     memoryBudget?: SeatMemoryBudget;
 }
 
@@ -121,6 +132,20 @@ export interface MemoryGroundingResult {
     contrastiveTwinCounts?: { wins: number; losses: number };
     /** S3a: the budget passed in, with counts from this grounding call. */
     memoryBudget?: SeatMemoryBudget;
+    /** S3b: set when grounding stops early without reading lessons. */
+    reason?: string;
+}
+
+function spentSeatMemoryResult(budget: SeatMemoryBudget): MemoryGroundingResult {
+    console.warn(
+        `[MemoryGrounding] lesson_limit_reached seat=${budget.seat} usedLessons=${budget.usedLessons} lessonLimit=${budget.lessonLimit}`
+    );
+    return {
+        historicalContext: '',
+        actionPlanBypassedQdrant: false,
+        memoryBudget: budget,
+        reason: 'lesson_limit_reached'
+    };
 }
 
 function formatBoundedLessonRule(item: any): string {
@@ -278,6 +303,10 @@ async function revalidateLessonsWithSqlFacts(
 export async function resolveMemoryGrounding(
     p: MemoryGroundingParams
 ): Promise<MemoryGroundingResult> {
+    if (p.memoryBudget && isSeatMemoryBudgetSpent(p.memoryBudget)) {
+        return spentSeatMemoryResult(p.memoryBudget);
+    }
+
     const {
         memoryCortex,
         task,
@@ -467,10 +496,18 @@ export async function resolveMemoryGrounding(
 
         if (!actionPlanBypassedQdrant) {
             try {
+                if (p.memoryBudget && isSeatMemoryBudgetSpent(p.memoryBudget)) {
+                    return spentSeatMemoryResult(p.memoryBudget);
+                }
                 const cortexName = qdrantUrl ? 'Qdrant/HybridCortex' : 'Local/InMemoryCortex';
                 const effectiveIncludeShared = hasScopeConstraints ? false : includeShared;
                 const effectivePublicOnly = hasScopeConstraints || appProfile.memory.publicLessons;
                 const maxLessonsCap = memoryLessonLimitForEvents(explicitEvents?.length);
+                const remainingLessons = remainingSeatMemoryLessons(p.memoryBudget);
+                const lessonReadLimit =
+                    remainingLessons === undefined
+                        ? maxLessonsCap
+                        : Math.min(maxLessonsCap, remainingLessons);
 
                 context.addEvent({
                     agentRole: 'System Orchestrator',
@@ -523,7 +560,7 @@ export async function resolveMemoryGrounding(
                     : await Promise.all([
                           countRetrievalCall((): Promise<any[]> =>
                               memoryCortex
-                                  .retrieve(cortexSearchQuery, scopedQueryOpts, maxLessonsCap)
+                                  .retrieve(cortexSearchQuery, scopedQueryOpts, lessonReadLimit)
                                   .catch((): any[] => [])
                           ),
                           countRetrievalCall((): Promise<string> =>
@@ -555,7 +592,7 @@ export async function resolveMemoryGrounding(
 
                 const retrieved = revalidatedRetrieved
                     .filter((m: any) => isSafeRetrievedBaseline(m))
-                    .slice(0, maxLessonsCap);
+                    .slice(0, lessonReadLimit);
                 recordSeatMemoryUse(p.memoryBudget, { lessons: retrieved.length });
 
                 // P9b: read-only twin counts for the loss-twin gate. No vector writes.

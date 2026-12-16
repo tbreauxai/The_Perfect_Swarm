@@ -305,5 +305,102 @@ describe('S3a per-seat memory budget', () => {
         });
 
         expect(withBudget.historicalContext).toBe(baseline.historicalContext);
+        expect(withBudget.reason).toBeUndefined();
+    });
+});
+
+describe('S3b seat lesson limit', () => {
+    const commonParams = {
+        task: 'NFL spread value on KC at BUF',
+        targetAppId: 'test-app',
+        includeShared: false,
+        bypassCache: false,
+        domains: ['nfl'],
+        toolRegistry: new ToolRegistry(),
+        context: new SwarmContext()
+    };
+
+    it('caps a lesson read to the seat lesson limit', async () => {
+        const records = Array.from({ length: 5 }, (_, i) => ({
+            id: `lesson-${i + 1}`,
+            rule: `Lesson ${i + 1} rule.`
+        }));
+        const cortex = createStubCortex(records);
+        const budget = createSeatMemoryBudget('a1', { lessonLimit: 2 });
+
+        const result = await resolveMemoryGrounding({
+            ...commonParams,
+            memoryCortex: cortex as any,
+            memoryBudget: budget
+        });
+
+        expect(cortex.retrieve.mock.calls[0]?.[2]).toBe(2);
+        expect(result.historicalContext).toContain('Retrieved 2 relevant historical baselines');
+        expect(result.historicalContext).not.toContain('Lesson 3 rule');
+        expect(budget.usedLessons).toBe(2);
+        expect(result.reason).toBeUndefined();
+    });
+
+    it('stops repeated reads for one seat at its lesson limit', async () => {
+        const cortex = createStubCortex([{ id: 'lesson-1', rule: 'Only one lesson.' }]);
+        const budget = createSeatMemoryBudget('a1', { lessonLimit: 2 });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        try {
+            const first = await resolveMemoryGrounding({
+                ...commonParams,
+                memoryCortex: cortex as any,
+                memoryBudget: budget
+            });
+            const second = await resolveMemoryGrounding({
+                ...commonParams,
+                memoryCortex: cortex as any,
+                memoryBudget: budget
+            });
+            const third = await resolveMemoryGrounding({
+                ...commonParams,
+                memoryCortex: cortex as any,
+                memoryBudget: budget
+            });
+
+            expect(first.historicalContext).toContain('Only one lesson');
+            expect(second.historicalContext).toContain('Only one lesson');
+            expect(budget.usedLessons).toBe(2);
+            expect(cortex.retrieve.mock.calls.map((call) => call[2])).toEqual([2, 1]);
+            expect(third.historicalContext).toBe('');
+            expect(third.reason).toBe('lesson_limit_reached');
+            expect(cortex.retrieve).toHaveBeenCalledTimes(2);
+            expect(warn).toHaveBeenCalledTimes(1);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('returns an empty result with a reason and one log line when the seat is spent', async () => {
+        const cortex = createStubCortex([{ id: 'lesson-1', rule: 'Should not be read.' }]);
+        const budget = createSeatMemoryBudget('a1', { lessonLimit: 2 });
+        budget.usedLessons = 2;
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        try {
+            const result = await resolveMemoryGrounding({
+                ...commonParams,
+                memoryCortex: cortex as any,
+                memoryBudget: budget
+            });
+
+            expect(result.historicalContext).toBe('');
+            expect(result.actionPlanBypassedQdrant).toBe(false);
+            expect(result.reason).toBe('lesson_limit_reached');
+            expect(result.memoryBudget).toBe(budget);
+            expect(cortex.retrieve).not.toHaveBeenCalled();
+            expect(cortex.retrieveExemplars).not.toHaveBeenCalled();
+            expect(cortex.retrieveContrastivePostMortems).not.toHaveBeenCalled();
+            expect(warn).toHaveBeenCalledTimes(1);
+            expect(String(warn.mock.calls[0]?.[0])).toContain('lesson_limit_reached');
+            expect(String(warn.mock.calls[0]?.[0])).toContain('seat=a1');
+        } finally {
+            warn.mockRestore();
+        }
     });
 });
