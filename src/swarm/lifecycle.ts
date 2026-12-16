@@ -4,6 +4,7 @@ import { parseJsonSafe, guardVerificationResult } from './parser.ts';
 import { redactForLog, sanitizeCompilerProposalOddsAndSummary } from './parser/responseGuards.ts';
 import { groqPromptCharCap, GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from './providers/groq.ts';
 import { estimateTokens } from './providers/limiter.ts';
+import { trimPromptToLimit } from './engine/promptTrimmer.ts';
 import { seatBudget } from './context/promptBudget.ts';
 import { planDeterministicLegRepair } from './engine/legRepair.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat, recordRunDebugDrop, recordRunDebugEdit } from './engine/runDebugRecord.ts';
@@ -373,28 +374,31 @@ export class AnalysisLifecycle {
                 );
                 const trimToBudget = (text: string, targetPromptLen: number): string => {
                     if (text.length <= targetPromptLen) return text;
-                    let pruned = text
-                        .replace(/Cluster Digests:[\s\S]*?(?=\n\n(?:Analyst Reports:|Raw Board:|Tool evidence:|Historical Baselines:|Task:|\[Previous Verification Critique|$))/i, '')
-                        .replace(/Historical Baselines:[\s\S]*?(?=\n\n(?:Analyst Reports:|Raw Board:|Tool evidence:|Task:|\[Previous Verification Critique|$))/i, '');
-                    if (pruned.length <= targetPromptLen) return pruned;
-                    const critiqueIdx = pruned.indexOf('\n\n[Previous Verification Critique');
-                    if (critiqueIdx > 400) {
-                        const suffix = pruned.slice(critiqueIdx);
-                        const baseBudget = Math.max(300, targetPromptLen - suffix.length - 30);
-                        if (baseBudget >= 300) {
-                            return `${pruned.slice(0, baseBudget)}\n[context trimmed]${suffix}`;
+                    return trimPromptToLimit(text, targetPromptLen, {
+                        scope: 'manager_lifecycle',
+                        marker: '\n[context trimmed]',
+                        onDropSection: (section) => recordRunDebugDrop((context as any)?.id, 'manager', section),
+                        residualTrim: (pruned, limit) => {
+                            const critiqueIdx = pruned.indexOf('\n\n[Previous Verification Critique');
+                            if (critiqueIdx > 400) {
+                                const suffix = pruned.slice(critiqueIdx);
+                                const baseBudget = Math.max(300, limit - suffix.length - 30);
+                                if (baseBudget >= 300) {
+                                    return `${pruned.slice(0, baseBudget)}\n[context trimmed]${suffix}`;
+                                }
+                            }
+                            const allowedIdx = pruned.indexOf('\n\nALLOWED_PROPOSER_ROWS:');
+                            if (allowedIdx > 200) {
+                                const allowedEnd = pruned.indexOf('\n\n', allowedIdx + 2);
+                                const allowedBlock = allowedEnd >= 0 ? pruned.slice(allowedIdx, allowedEnd) : pruned.slice(allowedIdx);
+                                if (allowedBlock.length < limit - 250) {
+                                    const headBudget = Math.max(200, limit - allowedBlock.length - 30);
+                                    return `${pruned.slice(0, headBudget)}\n[context trimmed]${allowedBlock}`;
+                                }
+                            }
+                            return `${pruned.slice(0, Math.max(200, limit - 20))}\n[context trimmed]`;
                         }
-                    }
-                    const allowedIdx = pruned.indexOf('\n\nALLOWED_PROPOSER_ROWS:');
-                    if (allowedIdx > 200) {
-                        const allowedEnd = pruned.indexOf('\n\n', allowedIdx + 2);
-                        const allowedBlock = allowedEnd >= 0 ? pruned.slice(allowedIdx, allowedEnd) : pruned.slice(allowedIdx);
-                        if (allowedBlock.length < targetPromptLen - 250) {
-                            const headBudget = Math.max(200, targetPromptLen - allowedBlock.length - 30);
-                            return `${pruned.slice(0, headBudget)}\n[context trimmed]${allowedBlock}`;
-                        }
-                    }
-                    return `${pruned.slice(0, Math.max(200, targetPromptLen - 20))}\n[context trimmed]`;
+                    }).prompt;
                 };
                 const groqMaxCombinedTokens = feedback ? 3800 : 5800;
                 const groqTargetCombinedTokens = feedback ? 3600 : 5600;

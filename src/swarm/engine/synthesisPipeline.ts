@@ -31,6 +31,7 @@ import { sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts
 import { normalizeFinalPickStakes } from '../tools/pickStakes.ts';
 import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditProposerRowLock, extractRowOptions, type MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { estimateTokens } from '../providers/limiter.ts';
+import { findPromptSection, PROMPT_TRIM_MARKER, replacePromptSectionText, trimPromptToLimit } from './promptTrimmer.ts';
 import { GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from '../providers/groq.ts';
 import {
     mergeVetoedClaims,
@@ -113,12 +114,14 @@ export function getManagerContextTokenCeiling(provider?: string): number {
     return 8000;
 }
 
-const TRIM_MARKER = '\n\n[trimmed for manager context ceiling]';
+const TRIM_MARKER = PROMPT_TRIM_MARKER;
 
 /**
  * Fits a Manager prompt inside both the provider's character ceiling and (for Groq)
  * the combined systemInstruction + prompt token budget so primary groq/openai/gpt-oss-120b
  * calls never trip PROMPT_EXCEEDS_LIMIT_REASON or GroqAdapter < 800 max_tokens skip.
+ * AG5: trimming cuts low-value text first, then shrinks memory classes by quota, and only
+ * then falls back to the residual tail cut.
  */
 export function fitManagerPromptToProviderCeiling(
     promptText: string,
@@ -138,33 +141,12 @@ export function fitManagerPromptToProviderCeiling(
     const maxTotalTokens = prov === 'groq' ? 5800 : Number.POSITIVE_INFINITY;
 
     let result = promptText;
-    const isOverBudget = (txt: string): boolean => {
-        if (txt.length > effectiveMaxChars) return true;
-        if (Number.isFinite(maxTotalTokens)) {
-            const combined = systemInstruction ? `${systemInstruction}\n${txt}` : txt;
-            if (estimateTokens(combined) > maxTotalTokens) return true;
-        }
-        return false;
-    };
-
-    if (!isOverBudget(result)) {
-        return { prompt: result, maxChars: effectiveMaxChars };
-    }
-
-    if (result.includes('Cluster Digests:')) {
-        result = result.replace(/Cluster Digests:[\s\S]*?(?=\n\n(?:Analyst Reports|Raw Board|Critic Result|Task:|$))/i, '');
-        onDropSection?.('Cluster Digests');
-    }
-    if (isOverBudget(result) && result.includes('Historical Baselines:')) {
-        result = result.replace(/Historical Baselines:[\s\S]*?(?=\n\n(?:Analyst Reports|Raw Board|Critic Result|Task:|$))/i, '');
-        onDropSection?.('Historical Baselines');
-    }
     if (result.length > effectiveMaxChars) {
-        const trimTarget = Math.max(200, effectiveMaxChars - 120);
-        const lastBreak = Math.max(result.lastIndexOf('\n\n', trimTarget), result.lastIndexOf('\n', trimTarget));
-        const cut = lastBreak > (effectiveMaxChars * 0.5) ? lastBreak : trimTarget;
-        result = result.slice(0, cut) + TRIM_MARKER;
-        onDropSection?.('manager prompt tail');
+        result = trimPromptToLimit(result, effectiveMaxChars, {
+            scope: 'manager',
+            marker: TRIM_MARKER,
+            onDropSection
+        }).prompt;
     }
 
     if (Number.isFinite(maxTotalTokens)) {
@@ -174,9 +156,13 @@ export function fitManagerPromptToProviderCeiling(
             const est = estimateTokens(combined);
             if (est <= maxTotalTokens || result.length <= 800) break;
             const targetLen = Math.max(400, Math.floor(result.length * (maxTotalTokens / Math.max(1, est)) * 0.9) - TRIM_MARKER.length);
-            const lastBreak = Math.max(result.lastIndexOf('\n\n', targetLen), result.lastIndexOf('\n', targetLen));
-            const cut = lastBreak > (targetLen * 0.5) ? lastBreak : targetLen;
-            result = result.slice(0, cut) + TRIM_MARKER;
+            const trimmed = trimPromptToLimit(result, targetLen, {
+                scope: 'manager',
+                marker: TRIM_MARKER,
+                onDropSection
+            }).prompt;
+            if (trimmed === result) break;
+            result = trimmed;
         }
     }
 
@@ -1126,10 +1112,9 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             return kept.join('\n\n');
         };
 
-        const cappedToolEvidence = scopeAndDedupEvidence(rawToolEvidence);
-
         let baselinesText = scopedHistoricalContext ? `Historical Baselines:\n${scopedHistoricalContext}\n\n` : '';
         let digestsText = scopedClusterDigestText;
+        let cappedToolEvidence = scopeAndDedupEvidence(rawToolEvidence);
         let toolEvidenceSection = cappedToolEvidence ? `Tool evidence:\n${cappedToolEvidence}\n\n` : '';
         evidenceChars = cappedToolEvidence.length;
 
@@ -1238,19 +1223,35 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in Game Slate, Tool evidence, or seat summaries.\n${countsBlock}\n\nGame Slate:\n${renderedHeadersText}\n\n${allowedProposerRowsSection}${consensusRankingSection}${allowedRowFactsSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}Analyst Reports:\n${reportsText}`;
 
         let candidate = buildBettingPrompt(baselinesText, digestsText, toolEvidenceSection);
-        if (candidate.length > promptCap && digestsText) {
-            digestsText = '';
-            candidate = buildBettingPrompt(baselinesText, digestsText, toolEvidenceSection);
-        }
-        if (candidate.length > promptCap && baselinesText) {
-            baselinesText = '';
-            candidate = buildBettingPrompt(baselinesText, digestsText, toolEvidenceSection);
+        if (candidate.length > promptCap) {
+            const trimmed = trimPromptToLimit(candidate, promptCap, {
+                scope: 'manager_betting',
+                stopBeforeResidual: true,
+                onDropSection: (section) => recordRunDebugDrop((context as any)?.id, 'manager', section)
+            });
+            if (trimmed.freedChars > 0) {
+                candidate = trimmed.prompt;
+                const evidenceSection = findPromptSection(candidate, 'Tool evidence:');
+                if (evidenceSection) {
+                    cappedToolEvidence = evidenceSection.core.trim();
+                    evidenceChars = cappedToolEvidence.length;
+                    toolEvidenceSection = `Tool evidence:\n${cappedToolEvidence}\n\n`;
+                } else {
+                    cappedToolEvidence = '';
+                    evidenceChars = 0;
+                    toolEvidenceSection = '';
+                }
+                const reportsSection = findPromptSection(candidate, 'Analyst Reports:');
+                if (reportsSection) {
+                    cappedCompiledReports = reportsSection.core.trim();
+                }
+            }
         }
         if (candidate.length > promptCap && toolEvidenceSection) {
             const prefix = 'Tool evidence:\n';
             const suffix = '\n\n';
             const trimMarker = '\n[evidence trimmed]';
-            const restLen = buildBettingPrompt(baselinesText, digestsText, '').length;
+            const restLen = candidate.length - toolEvidenceSection.length;
             const availableForBody = promptCap - restLen - prefix.length - suffix.length;
             const blocks = cappedToolEvidence
                 .split(/\n\n+|\n(?=EVENT\s+)|(?==== GAME DOSSIER:)/)
@@ -1283,14 +1284,21 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                 evidenceChars = 0;
                 evidenceDropped = true;
             }
-            candidate = buildBettingPrompt(baselinesText, digestsText, toolEvidenceSection);
+            candidate = replacePromptSectionText(candidate, 'Tool evidence:', toolEvidenceSection);
         }
         // Final hard backstop: ensure Manager betting prompt never exceeds promptCap (<= 9,000 chars)
         if (candidate.length > promptCap) {
             const overflow = candidate.length - promptCap;
             if (cappedCompiledReports.length > overflow + 200) {
                 cappedCompiledReports = cappedCompiledReports.slice(0, cappedCompiledReports.length - overflow - 20) + '\n…[reports trimmed]';
-                candidate = buildBettingPrompt(baselinesText, digestsText, toolEvidenceSection, cappedCompiledReports);
+                candidate = replacePromptSectionText(candidate, 'Analyst Reports:', `Analyst Reports:\n${cappedCompiledReports}`);
+            }
+            if (candidate.length > promptCap) {
+                const trimmed = trimPromptToLimit(candidate, promptCap, {
+                    scope: 'manager_betting',
+                    onDropSection: (section) => recordRunDebugDrop((context as any)?.id, 'manager', section)
+                });
+                candidate = trimmed.prompt;
             }
             if (candidate.length > promptCap) {
                 candidate = candidate.slice(0, Math.max(0, promptCap - 16)) + '\n[prompt capped]';
