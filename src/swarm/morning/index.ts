@@ -37,6 +37,13 @@ import { gradeAndRecordFinalGames } from './feedback.ts';
 import type { MorningBatchResult, MorningSkippedGame, SlateGame } from './types.ts';
 import { morningClaimKey, type MorningClaimStore } from "./singleFlight.ts";
 import { executeSwarmWorkflow } from '../engine/index.ts';
+import {
+  isGameEvidencePlanEnabled,
+  planGameEvidence,
+  formatEvidencePlanLog,
+  buildGameEvidenceFactsFromMorningGame,
+  type GameEvidencePlan
+} from '../engine/evidencePlanner.ts';
 import { createRunMemoryBudget, type RunMemoryBudget } from '../engine/memoryGrounding.ts';
 import type { MemoryCortex } from '../memory.ts';
 import { recordSeatFeedback, snapshotSeatOutput } from '../engine/seatFeedback.ts';
@@ -312,6 +319,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   const morningMemoryRetrievalEnabled = isMorningMemoryRetrievalEnabled(env);
   // AG8 (default off): deterministic structural/claim verification after parse, before storage.
   const morningJudgeVerificationEnabled = isMorningJudgeVerificationEnabled(env);
+  // AG10 (default off): deterministic per-game evidence checklist, log-only in morning.
+  const gameEvidencePlanEnabled = isGameEvidencePlanEnabled(env);
   const configuredDeadlineMs = Number(options.runDeadlineMs);
   const runDeadlineMs = Number.isFinite(configuredDeadlineMs) && configuredDeadlineMs > 0
     ? Math.floor(configuredDeadlineMs)
@@ -539,6 +548,12 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         }
       }
 
+      let evidencePlan: GameEvidencePlan | undefined;
+      if (gameEvidencePlanEnabled) {
+        evidencePlan = planGameEvidence(buildGameEvidenceFactsFromMorningGame(game, pregameContext));
+        console.log(formatEvidencePlanLog(evidencePlan));
+      }
+
       // Proposers receive lean board, baseline, and live Supabase steam/calibration context; manager receives JSON contract via JUDGE_MANAGER_INSTRUCTION
       const baseTask = v2 ? buildProposerPromptV2(game) : buildProposerPrompt(game);
       const managerInstruction = factors
@@ -587,6 +602,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           disableMemoryRetrieval: !morningMemoryRetrievalEnabled,
           morningMemoryRetrieval: morningMemoryRetrievalEnabled,
           runMemoryBudget: slateMemoryBudget,
+          ...(evidencePlan ? { evidencePlan } : {}),
           ...(options.memoryCortex ? { memoryCortex: options.memoryCortex } : {}),
           settings: workflowSettings
         });
@@ -683,9 +699,18 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         };
       };
 
-      let workflowResult: any = await awaitRunStep(`judge_workflow:${game.eventId}`, () =>
+      const attachEvidencePlan = (result: any) => {
+        if (!evidencePlan || !result || typeof result !== 'object') return result;
+        if (result.evidencePlan === undefined) result.evidencePlan = evidencePlan;
+        if (result.finalAnalysis && typeof result.finalAnalysis === 'object' && result.finalAnalysis.evidencePlan === undefined) {
+          result.finalAnalysis.evidencePlan = evidencePlan;
+        }
+        return result;
+      };
+
+      let workflowResult: any = attachEvidencePlan(await awaitRunStep(`judge_workflow:${game.eventId}`, () =>
         runJudgeWorkflow(task)
-      );
+      ));
       let validation: ReturnType<typeof validateAttempt> = validateAttempt(workflowResult);
       let lastVerification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
       const validationErrors: string[] = [];
@@ -698,9 +723,9 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         if (MORNING_JUDGE_VALIDATION_RETRY_MAX > 0) {
           const previousAnswer = workflowResult?.finalAnalysis ?? workflowResult;
           const retryTask = buildMorningJudgeRetryTask(task, validation.error, previousAnswer);
-          workflowResult = await awaitRunStep(`judge_workflow_retry:${game.eventId}`, () =>
+          workflowResult = attachEvidencePlan(await awaitRunStep(`judge_workflow_retry:${game.eventId}`, () =>
             runJudgeWorkflow(retryTask)
-          );
+          ));
           judgeAttempts += 1;
           validation = validateAttempt(workflowResult);
           const retryVerification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
@@ -794,6 +819,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         const verification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
         const snapshotV2 = computeModelSnapshotV2(j, participatingSeatRoles, seatPicks);
         if (verification) snapshotV2.judge_verification = verification;
+        if (evidencePlan) snapshotV2.evidence_plan = evidencePlan;
         if (cfg) {
           await awaitRunStep(`upsert_judgment:${game.eventId}`, () =>
             upsertGameJudgmentV2(
@@ -821,6 +847,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       const verification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
       const modelSnapshot = computeModelSnapshot(game, parsed.winProbHome, parsed, participatingSeatRoles, seatPicks);
       if (verification) modelSnapshot.judge_verification = verification;
+      if (evidencePlan) modelSnapshot.evidence_plan = evidencePlan;
 
       // 4. Upsert game_judgment row
       if (cfg) {

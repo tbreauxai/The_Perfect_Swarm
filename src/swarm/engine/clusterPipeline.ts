@@ -51,6 +51,7 @@ import type { UnifiedSlateDossier } from './unifiedDossier.ts';
 import type { UniversalDataFrame } from './universalNormalizer.ts';
 import type { SynthesizedPersonaPlan } from './personaSynthesizer.ts';
 import type { RunMemoryBudget } from './memoryGrounding.ts';
+import type { GameEvidencePlan } from './evidencePlanner.ts';
 
 export interface ClusterPipelineParams {
     task: string;
@@ -76,6 +77,8 @@ export interface ClusterPipelineParams {
     universalFramePromptBlock?: string;
     personaPlan?: SynthesizedPersonaPlan;
     distilledGuardrailsBlock?: string;
+    /** AG10: per-game evidence checklists used to pass known gaps to the critic prompt. */
+    evidencePlansByGame?: Record<string, GameEvidencePlan>;
     /** S3d: shared workflow run budget for every seat. */
     runMemoryBudget?: RunMemoryBudget;
 }
@@ -784,13 +787,24 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                     ...otherSummaryLines
                 ];
 
+                const targetGameIds = collectedProposedPicks.length > 0
+                    ? resolveSelectedGameIds(collectedProposedPicks, parsedChunkHeaders)
+                    : resolveSelectedGameIds(auditProposerReports, parsedChunkHeaders);
+                const knownGapGameIds = targetGameIds.length > 0
+                    ? targetGameIds
+                    : Object.keys(p.evidencePlansByGame || {});
+                const knownGaps = knownGapGameIds.flatMap((gameId) => {
+                    const plan = p.evidencePlansByGame?.[gameId];
+                    return plan?.unsatisfiedItems.map(
+                        (item) => `${gameId}: ${item.id} [${item.requiredTool}]`
+                    ) ?? [];
+                });
                 const proposedAuditContext = {
                     summaryText: orderedSummaryLines.join('\n').slice(0, 1200),
-                    targetGameIds: collectedProposedPicks.length > 0
-                        ? resolveSelectedGameIds(collectedProposedPicks, parsedChunkHeaders)
-                        : resolveSelectedGameIds(auditProposerReports, parsedChunkHeaders),
+                    targetGameIds,
                     proposerReports: auditProposerReports,
-                    proposedPicks: collectedProposedPicks
+                    proposedPicks: collectedProposedPicks,
+                    ...(knownGaps.length > 0 ? { knownGaps: knownGaps.slice(0, 12) } : {})
                 };
 
                 // Stage 2: Execute Risk Critic seat(s) with Stage 1 proposed picks context
