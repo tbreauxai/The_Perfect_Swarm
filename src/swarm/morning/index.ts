@@ -11,7 +11,8 @@ import {
   parseAndValidateJudgeOutputV2,
   computeModelSnapshotV2,
   JUDGE_MANAGER_INSTRUCTION_V2,
-  JUDGE_MANAGER_INSTRUCTION_V2_FACTORS
+  JUDGE_MANAGER_INSTRUCTION_V2_FACTORS,
+  morningSeatSystemPrompts
 } from './judgePrompt.ts';
 import { isJudgmentSchemaV2 } from './judgment.ts';
 import { isJudgmentFactors } from './factorIds.ts';
@@ -357,6 +358,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   const v2 = isJudgmentSchemaV2(env);
   // JUDGMENT_FACTORS (default off): only with v2. Off = the v2 prompt and parse exactly as before.
   const factors = v2 && isJudgmentFactors(env);
+  // AG3: each proposer seat gets its own role brief as its system instruction.
+  const morningSeatPrompts = morningSeatSystemPrompts({ v2, factors });
   let partitionResult: Awaited<ReturnType<typeof partitionSlateGames>> = {
     gamesToJudge: [],
     gamesToReplace: [],
@@ -532,6 +535,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           enableDeepAnalysis: morningEnableDeepAnalysis,
           managerInstruction,
           systemPrompts: {
+            ...morningSeatPrompts,
             manager: managerInstruction,
             'GodView Compiler': managerInstruction
           },

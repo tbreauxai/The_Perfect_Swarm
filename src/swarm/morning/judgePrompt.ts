@@ -1,6 +1,7 @@
 import type { MorningArgument, MorningJudgeOutput, SlateGame } from './types.ts';
 import { parseDeriveAndValidateJudgmentV2, type JudgmentV2, type JudgmentV2Result } from './judgment.ts';
 import { REGISTRY_IDS } from './factorIds.ts';
+import { getRoleToolNames } from '../engine/seatToolLoop.ts';
 
 /**
  * Builds a single-line columnar representation for a slate game.
@@ -40,6 +41,61 @@ export function buildProposerPromptV2(game: SlateGame): string {
     'to assess fair lines, spread, total, and win probability from your specialist perspective.',
     'to project the final margin (home minus away) and the game total from your specialist perspective. Do not give probabilities, fair lines, odds or stakes.'
   );
+}
+
+export interface MorningSeatBriefOptions {
+  v2?: boolean;
+  factors?: boolean;
+}
+
+function morningSeatOutputContract(opts: MorningSeatBriefOptions): string {
+  if (!opts.v2) {
+    return 'JSON only: {"side":"home"|"away"|"pass","winProbHome":0.01-0.99,"fairSpread":<home perspective>,"fairTotal":<number|null>,"totalLean":"over"|"under"|"none","summary":"...","insights":["..."],"anomalies":["..."]}. fairSpread negative = home favored.';
+  }
+  const factorPart = opts.factors
+    ? ` Optional "factors": up to 4 {"id":"<registry id>","evidence":{"kind":"espn_field"|"url","ref":"..."}}; ids: ${REGISTRY_IDS.join(',')}.`
+    : '';
+  return `JSON only: {"side":"home"|"away"|"pass","projMargin":<home minus away>,"projTotal":<number>,"totalLean":"over"|"under"|"pass","confidence":0-1,"reasons":["... 1-3"],"summary":"...","insights":["..."],"anomalies":["..."]}. side: home if projMargin >= 0.5, away if <= -0.5, else pass. No probabilities, fair lines, odds or stakes.${factorPart}`;
+}
+
+/**
+ * AG3: deterministic role brief for a morning proposer seat. Sourced from the seat
+ * tool map (getRoleToolNames), the supplied game/pregame context fields, and the
+ * morning judgment contract. No LLM call builds this text.
+ */
+export function buildMorningSeatBrief(
+  role: 'Quant Proposer' | 'Market Proposer',
+  opts: MorningSeatBriefOptions = {}
+): string {
+  const output = morningSeatOutputContract(opts);
+  if (role === 'Quant Proposer') {
+    const tools = getRoleToolNames('Quant Proposer').join(', ');
+    return `ROLE: Quant Proposer (seat a1) for the DuelOdds morning judge.
+LOOK FOR: season and L5 form, net margin, home/away splits, player prop splits, rest/travel and schedule spots, and asymmetric roster health.
+EVIDENCE YOU MUST USE: ${tools} tool results, supplied Injury evidence (Health Balance), the POSTED BOARD, and Team Calibration History. Use only facts returned by tools or supplied in the prompt; never invent a number, injury, or line.
+DO NOT REPEAT: Do not restate, lead with, or copy the Market Proposer's steam, line-movement, or price-value case. Market movement may only confirm or contradict your fundamentals read. Give your own evidence even if both seats pick the same side.
+OUTPUT MUST CONTAIN: ${output}
+COMMON RULES: JSON only, no markdown. When Health Balance is symmetric (0 OUT, 0 Q), claim no health edge. Confirmed OUTs are priced in. Never flip a team or spread sign.`;
+  }
+  const tools = getRoleToolNames('Market Proposer').join(', ');
+  return `ROLE: Market Proposer (seat a2) for the DuelOdds morning judge.
+LOOK FOR: opening-to-current spread, total, and moneyline movement; steam direction and strength; book divergence; and stale lines. Decide if the posted price is ahead of or behind the market move.
+EVIDENCE YOU MUST USE: ${tools} tool results, the POSTED BOARD, and the supplied Line Movement (Signal=home_steam|away_steam|neutral) and Team Calibration History. Read Steam and line deltas literally; use Injury evidence only to explain a move. Steam: neutral (0 pts) and Divergence: single_book are valid results; never claim market data is missing when the tool returned data.
+DO NOT REPEAT: Do not restate, lead with, or copy the Quant Proposer's form, splits, net-margin, or roster-health case. Fundamentals may only confirm or contradict your market read. Give your own evidence even if both seats pick the same side.
+OUTPUT MUST CONTAIN: ${output}
+COMMON RULES: JSON only, no markdown. Use only supplied or tool-returned facts. Never flip a team or spread sign.`;
+}
+
+/** System prompt overrides for the two morning proposer seats (keyed by id and role). */
+export function morningSeatSystemPrompts(opts: MorningSeatBriefOptions = {}): Record<string, string> {
+  const quant = buildMorningSeatBrief('Quant Proposer', opts);
+  const market = buildMorningSeatBrief('Market Proposer', opts);
+  return {
+    a1: quant,
+    'Quant Proposer': quant,
+    a2: market,
+    'Market Proposer': market
+  };
 }
 
 /**
