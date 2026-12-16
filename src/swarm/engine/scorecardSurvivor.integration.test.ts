@@ -50,7 +50,7 @@ describe('compact slate survivor flow', () => {
     const first = reconcileFinalVerdictAndPicks(passReport(), {
       criticPass1Approved: false,
       criticVerdictApproved: false,
-      vetoTexts: ['No specific legs proposed to audit.'],
+      vetoTexts: ['Carolina Hurricanes -410 is too juiced.'],
       proposedPicks: proposals,
       rowMap,
       headers,
@@ -62,12 +62,14 @@ describe('compact slate survivor flow', () => {
     const kept = filterPicksByCoverage(first.picks, ['evt-sas'], headers);
     expect(kept).toHaveLength(1);
 
-    // If the filter still drops it (uncovered event), the final reconcile restores it.
+    // If the filter still drops it (uncovered event), the final reconcile restores it
+    // when the critic gave an explicit row-specific veto exception.
     first.picks = filterPicksByCoverage(first.picks, ['evt-other'], headers);
     expect(first.picks).toHaveLength(0);
     const final = reconcileFinalVerdictAndPicks(first, {
       criticPass1Approved: false,
       criticVerdictApproved: false,
+      vetoTexts: ['Carolina Hurricanes -410 is too juiced.'],
       proposedPicks: proposals,
       rowMap,
       headers,
@@ -75,6 +77,35 @@ describe('compact slate survivor flow', () => {
     expect(final.picks).toHaveLength(1);
     expect(final.picks[0].row).toBe('R20');
     expect(final.wageringPass).toBe(false);
+  });
+
+  it('fails closed to NO PLAY for a blanket no_play / picks: [] critic veto', () => {
+    const bb = buildBlackboard({
+      brief: 'Tonight slate',
+      data: slate,
+      analysts: [{ id: 'a1', role: 'Quant Proposer' } as any],
+      allAnalystReports: [[{ scorecard: { seat: 'a1', picks: [], parlay: { rows: ['R20', 'R26'], targetFit: 'in' }, edge: 2.8, status: 'ok' } }]],
+      degraded: [],
+    });
+    const headers = parseGameHeaders(bb.board || '');
+    const rowMap = extractRowOptions([bb.board || ''], headers);
+    const proposals = collectScorecardProposedPicks(bb.scorecards, rowMap);
+    const out = reconcileFinalVerdictAndPicks(
+      passReport({ scorecards: [{ seat: 'Risk Critic', status: 'no_play', picks: [], verdict: 'veto', criticApproved: false, wageringPass: true }] }),
+      {
+        criticPass1Approved: false,
+        criticVerdictApproved: false,
+        criticBlanketVeto: true,
+        vetoTexts: ['Risk Critic issued a blanket NO PLAY veto with no approved picks.'],
+        proposedPicks: proposals,
+        rowMap,
+        headers,
+      }
+    ) as any;
+    expect(out.picks).toEqual([]);
+    expect(out.criticApproved).toBe(false);
+    expect(out.wageringPass).toBe(true);
+    expect(out.status).toBe('no_play');
   });
 
   it('does not let a Tennessee Volunteers veto remove a Tennessee St leg', () => {
@@ -97,6 +128,7 @@ describe('compact slate survivor flow', () => {
       headers,
     }) as any;
     expect(out.picks.map((p: any) => p.row)).toEqual(['R15']);
+    expect(out.wageringPass).toBe(false);
   });
 
   it('does not let a Tennessee St veto remove a Tennessee Volunteers leg', () => {

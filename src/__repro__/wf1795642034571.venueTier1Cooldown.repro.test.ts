@@ -336,7 +336,7 @@ describe('wf-1795642034571 regressions (S1 venue/fail-closed, S2 Tier-1 Q/DNP, S
     });
   });
 
-  describe('S3: Soft cooldown on consecutive or heavy-prompt timeouts + [COOLDOWN_SKIP]', () => {
+  describe('S3: Timeouts never open a model cooldown (rate-limit/overload cooldowns only)', () => {
     const origNvidia = ProviderRegistry.get('nvidia');
     const origGemini = ProviderRegistry.get('gemini');
 
@@ -351,7 +351,7 @@ describe('wf-1795642034571 regressions (S1 venue/fail-closed, S2 Tier-1 Q/DNP, S
       vi.useRealTimers();
     });
 
-    it('opens 10m cooldown after 1 heavy-prompt (>6000 tok) timeout, skips subsequent call to gemini failover in <50ms, and logs [COOLDOWN_SKIP]', async () => {
+    it('does not open a cooldown after a heavy-prompt timeout, so the next run can try NVIDIA again', async () => {
       const nvidiaCall = vi.fn(async () => {
         throw new Error('Request timed out after 30000ms [TIMEOUT]');
       });
@@ -380,9 +380,9 @@ describe('wf-1795642034571 regressions (S1 venue/fail-closed, S2 Tier-1 Q/DNP, S
       await agent1.run(heavyPrompt, ctx1, { maxRetries: 1, timeoutMs: 30000 });
       expect(nvidiaCall).toHaveBeenCalledTimes(1);
       expect(geminiCall).toHaveBeenCalledTimes(1);
-      expect(globalProviderLimiter.getSkipReason('nvidia', 'nemotron-3-ultra-550b-a55b')).toContain('[COOLDOWN_SKIP]');
+      expect(globalProviderLimiter.getSkipReason('nvidia', 'nemotron-3-ultra-550b-a55b')).toBeNull();
 
-      // Second run immediately afterward must skip NVIDIA in <50ms without calling nvidiaCall again
+      // Second run immediately afterward tries NVIDIA again instead of skipping it for 10 minutes.
       const ctx2 = new SwarmContext();
       (ctx2 as any).id = 'wf-cooldown-run2';
       const agent2 = new Agent(
@@ -395,44 +395,28 @@ describe('wf-1795642034571 regressions (S1 venue/fail-closed, S2 Tier-1 Q/DNP, S
         undefined,
         'a1',
       );
-      const t0 = Date.now();
       await agent2.run('Short follow-up prompt', ctx2, { maxRetries: 1, timeoutMs: 30000 });
-      const elapsedMs = Date.now() - t0;
 
-      expect(elapsedMs).toBeLessThan(50);
-      expect(nvidiaCall).toHaveBeenCalledTimes(1);
+      expect(nvidiaCall).toHaveBeenCalledTimes(2);
       expect(geminiCall).toHaveBeenCalledTimes(2);
-
-      const diag = buildCompactRunDiagnostics({ events: ctx2.events, totalMs: elapsedMs });
-      const cooldownFailover = diag.failovers.find((f) => f.reason === '[COOLDOWN_SKIP]');
-      expect(cooldownFailover).toBeDefined();
-      expect(cooldownFailover?.from).toBe('nvidia/nemotron-3-ultra-550b-a55b');
-      expect(cooldownFailover?.to).toBe('gemini/gemini-3.5-flash-lite');
+      expect(ctx2.events.some((e) => JSON.stringify(e.failover || {}).includes('[COOLDOWN_SKIP]'))).toBe(false);
     });
 
-    it('requires 2 consecutive timeouts on <=6000 token prompts, clears on recordSuccess, and expires after 10 minutes', () => {
+    it('never opens a cooldown on consecutive or repeated timeouts', () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date('2026-04-10T12:00:00.000Z'));
       globalProviderLimiter.reset();
 
-      // 1st light-prompt timeout -> no cooldown yet
       globalProviderLimiter.recordFailure('nvidia', 'nemotron-3-ultra-550b-a55b', 'network timeout', true, 1200);
       expect(globalProviderLimiter.getSkipReason('nvidia', 'nemotron-3-ultra-550b-a55b')).toBeNull();
 
-      // Success resets consecutive count -> next single timeout still does not open cooldown
-      globalProviderLimiter.recordSuccess('nvidia', 'nemotron-3-ultra-550b-a55b');
-      globalProviderLimiter.recordFailure('nvidia', 'nemotron-3-ultra-550b-a55b', 'network timeout', true, 1200);
-      expect(globalProviderLimiter.getSkipReason('nvidia', 'nemotron-3-ultra-550b-a55b')).toBeNull();
-
-      // 2nd consecutive light-prompt timeout -> opens 10m cooldown
       globalProviderLimiter.recordFailure('nvidia', 'nemotron-3-ultra-550b-a55b', 'AbortError timed out', true, 1200);
-      expect(globalProviderLimiter.getSkipReason('nvidia', 'nemotron-3-ultra-550b-a55b')).toContain('[COOLDOWN_SKIP]');
+      expect(globalProviderLimiter.getSkipReason('nvidia', 'nemotron-3-ultra-550b-a55b')).toBeNull();
 
-      // Still active at 9m 59s; expires after 10m 01s
-      vi.advanceTimersByTime(9 * 60 * 1000 + 59 * 1000);
-      expect(globalProviderLimiter.getSkipReason('nvidia', 'nemotron-3-ultra-550b-a55b')).toContain('[COOLDOWN_SKIP]');
+      globalProviderLimiter.recordFailure('nvidia', 'nemotron-3-ultra-550b-a55b', '[TIMEOUT] Request timed out', true, 12000);
+      expect(globalProviderLimiter.getSkipReason('nvidia', 'nemotron-3-ultra-550b-a55b')).toBeNull();
 
-      vi.advanceTimersByTime(2_000);
+      vi.advanceTimersByTime(10 * 60 * 1000 + 1000);
       expect(globalProviderLimiter.getSkipReason('nvidia', 'nemotron-3-ultra-550b-a55b')).toBeNull();
     });
   });

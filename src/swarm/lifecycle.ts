@@ -1567,12 +1567,12 @@ export class AnalysisLifecycle {
                     if (blanketCheck.isUncitedBlanketVeto) {
                         const prevFb = verification.feedback || '';
                         console.warn(
-                            `[LifecycleVerifier] Ignoring uncited blanket veto (${blanketCheck.reason}) with 0 cited legs and 0 deterministic failures: ${prevFb.slice(0, 220)}`
+                            `[LifecycleVerifier] Blanket uncited veto (${blanketCheck.reason}) with 0 cited legs and 0 deterministic failures; failing closed as NO PLAY: ${prevFb.slice(0, 220)}`
                         );
-                        verification.pass = true;
+                        verification.pass = false;
                         verification.feedback = /\bno\s+fatal\b/i.test(prevFb)
-                            ? prevFb
-                            : 'Verified: no cited leg violations or deterministic failures found.';
+                            ? `${prevFb} Failing closed with NO PLAY because no row-specific veto exception was cited.`
+                            : 'NO PLAY: Risk Critic issued a blanket veto without citing a specific row; failing closed.';
                         recordRunDebugEdit((context as any)?.id, 'verifier', {
                             check: 'detectUncitedBlanketCriticVeto',
                             before: prevFb,

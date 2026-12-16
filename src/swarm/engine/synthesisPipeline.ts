@@ -1588,6 +1588,8 @@ export async function executeManagerSynthesis(
         unauditedLegs?: VetoedLegTarget[];
         hadProposedPicks?: boolean;
         criticVerdictApproved?: boolean;
+        criticBlanketVeto?: boolean;
+        approvedRowIds?: string[];
         auditNote?: string;
         agreementLevel?: 'strong' | 'moderate' | 'divergent';
         activeEventIds?: string[];
@@ -1828,6 +1830,8 @@ export async function executeManagerSynthesis(
             const hadFullVeto = initialPickCount > 0 && hadVetoes && Array.isArray(finalResult.picks) && finalResult.picks.length === 0;
             finalResult.criticApproved = resolveFinalCriticApproved(finalResult, {
                 criticAuditFailed: groundingContext?.criticAuditFailed === true,
+                criticUnavailable: groundingContext?.criticAuditFailed === true,
+                criticBlanketVeto: groundingContext?.criticBlanketVeto === true,
                 criticVerdictApproved: groundingContext?.criticVerdictApproved,
                 hadFullVeto,
                 hadDeterministicVetoes: hadVetoes
@@ -1935,9 +1939,11 @@ export async function executeManagerSynthesis(
             criticPass1Approved: groundingContext?.criticVerdictApproved,
             criticVerdictApproved: groundingContext?.criticVerdictApproved,
             deterministicVetoes: syncDetVetoes,
-            hadDeterministicVetoes: groundingContext?.criticAuditFailed === true || syncDetVetoes.length > 0 || hadCoverageZero,
-            hadFullVeto: hadCoverageZero && syncDetVetoes.length > 0,
+            hadDeterministicVetoes: groundingContext?.criticAuditFailed === true || groundingContext?.criticBlanketVeto === true || syncDetVetoes.length > 0 || hadCoverageZero,
+            hadFullVeto: (hadCoverageZero && syncDetVetoes.length > 0) || groundingContext?.criticBlanketVeto === true,
             criticAuditFailed: groundingContext?.criticAuditFailed === true,
+            criticBlanketVeto: groundingContext?.criticBlanketVeto === true,
+            approvedRowIds: groundingContext?.approvedRowIds,
             vetoTexts: groundingContext?.criticVetoes,
             vetoedLegs: syncVetoedLegs,
             seatScorecards: groundingContext?.seatScorecards,
@@ -1962,9 +1968,11 @@ export async function executeManagerSynthesis(
             criticPass1Approved: groundingContext?.criticVerdictApproved,
             criticVerdictApproved: groundingContext?.criticVerdictApproved,
             deterministicVetoes: syncDetVetoes,
-            hadDeterministicVetoes: groundingContext?.criticAuditFailed === true || syncDetVetoes.length > 0 || (initialPicksSnapshot.length > 0 && finalResult.picks.length === 0),
-            hadFullVeto: initialPicksSnapshot.length > 0 && finalResult.picks.length === 0 && syncDetVetoes.length > 0,
+            hadDeterministicVetoes: groundingContext?.criticAuditFailed === true || groundingContext?.criticBlanketVeto === true || syncDetVetoes.length > 0 || (initialPicksSnapshot.length > 0 && finalResult.picks.length === 0),
+            hadFullVeto: (initialPicksSnapshot.length > 0 && finalResult.picks.length === 0 && syncDetVetoes.length > 0) || groundingContext?.criticBlanketVeto === true,
             criticAuditFailed: groundingContext?.criticAuditFailed === true,
+            criticBlanketVeto: groundingContext?.criticBlanketVeto === true,
+            approvedRowIds: groundingContext?.approvedRowIds,
             vetoTexts: groundingContext?.criticVetoes,
             vetoedLegs: syncVetoedLegs,
             seatScorecards: groundingContext?.seatScorecards,

@@ -18,6 +18,7 @@ import {
 } from "./synthesisPipeline.ts";
 import { parseGameHeaders, filterPicksByCoverage } from "../context/gameHeaders.ts";
 import { extractVetoedLegTargets, mergeVetoedLegTargets } from "../tools/claimGrounding.ts";
+import { isBlanketCriticScorecard } from "../tools/criticAudit.ts";
 import { extractRowOptions } from "../tools/marketRowBinding.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
 
@@ -156,27 +157,46 @@ export async function executeScorecardSynthesis(p: {
   const criticHeaders = parseGameHeaders(blackboard.board || blackboard.brief);
   const criticRowMap = extractRowOptions([blackboard.board || blackboard.brief], criticHeaders);
   const specialistPicks = collectScorecardProposedPicks(blackboard.scorecards, criticRowMap);
-  const criticVerdictApproved = blackboard.critic && !(blackboard.critic as any).unstructured
-    ? Boolean((blackboard.critic as any).approve_all || ((blackboard.critic as any).verdict !== 'veto'))
+  const criticEntry: any = blackboard.critic;
+  const criticStructured = Boolean(criticEntry && !criticEntry.unstructured);
+  // `status: no_play` and `picks: []` are critic vetoes, never approval.
+  const criticBlanketVeto = Boolean(criticStructured && isBlanketCriticScorecard(criticEntry));
+  const criticVerdictApproved = criticEntry
+    ? (criticStructured
+        ? !criticBlanketVeto &&
+          criticEntry.approve_all !== false &&
+          String(criticEntry.verdict || '').trim().toLowerCase() !== 'veto'
+        : false)
     : undefined;
   // An unstructured critic veto must still name rows, so its targets can be matched
-  // against the proposal. Without this, a pass has no veto data to audit.
+  // against the proposal. A blanket no_play/picks:[] veto gets a generic veto text with
+  // no row ids so it cannot be rewritten into a single-wager survivor.
   const criticVetoTexts = (() => {
     const c: any = blackboard.critic;
     if (!c) return [] as string[];
     if (c.unstructured) return [String(c.text || '')].filter(Boolean);
+    if (criticBlanketVeto) {
+      const detail = String(c.key_risk || c.summary || c.verdict || '')
+        .replace(/\bR\d+\b/gi, 'the cited row')
+        .trim();
+      return [
+        `Risk Critic issued a blanket NO PLAY veto with no approved picks${detail ? `: ${detail}` : '.'}`
+      ];
+    }
     if (c.verdict === 'veto' || c.approve_all === false) {
       return [String(c.summary || c.verdict || c.notes || '')].filter(Boolean);
     }
     return [] as string[];
   })();
-  const criticStructuredVetoedLegs = Array.isArray((blackboard.critic as any)?.vetoedLegs)
-    ? (blackboard.critic as any).vetoedLegs
-    : [];
-  const criticVetoedLegs = mergeVetoedLegTargets(
-    criticStructuredVetoedLegs,
-    criticVetoTexts.length > 0 ? extractVetoedLegTargets(criticVetoTexts, criticHeaders, criticRowMap) : []
-  );
+  const criticStructuredVetoedLegs = criticBlanketVeto
+    ? []
+    : (Array.isArray(criticEntry?.vetoedLegs) ? criticEntry.vetoedLegs : []);
+  const criticVetoedLegs = criticBlanketVeto
+    ? []
+    : mergeVetoedLegTargets(
+        criticStructuredVetoedLegs,
+        criticVetoTexts.length > 0 ? extractVetoedLegTargets(criticVetoTexts, criticHeaders, criticRowMap) : []
+      );
   const result = await executeManagerSynthesis(
     managerAgent,
     managerPrompt,
@@ -189,6 +209,8 @@ export async function executeScorecardSynthesis(p: {
       ...(blackboard.board ? { rawBoard: blackboard.board } : {}),
       ...(specialistPicks.length > 0 ? { specialistPicks } : {}),
       ...(typeof criticVerdictApproved === 'boolean' ? { criticVerdictApproved } : {}),
+      ...(p.runCritic && (!criticEntry || criticEntry.unstructured) ? { criticAuditFailed: true } : {}),
+      ...(criticBlanketVeto ? { criticBlanketVeto: true } : {}),
       ...(criticVetoTexts.length > 0 ? { criticVetoes: criticVetoTexts } : {}),
       ...(criticVetoedLegs.length > 0 ? { vetoedLegs: criticVetoedLegs } : {}),
     },

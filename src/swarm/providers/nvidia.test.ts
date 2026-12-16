@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { NvidiaAdapter } from './nvidia.ts';
+import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS } from './nvidia.ts';
 import { ProviderRegistry } from './registry.ts';
 
 describe('NvidiaAdapter', () => {
@@ -205,6 +205,96 @@ describe('NvidiaAdapter', () => {
         })).rejects.toThrow(/\[TIMEOUT\] NVIDIA request timed out/);
 
         expect(attempts).toBe(2);
+    });
+
+    it('gives NVIDIA Ultra a 45-60s timeout (default 55s) and retries a timeout once', async () => {
+        const adapter = new NvidiaAdapter();
+        const capturedTimeouts: number[] = [];
+        const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+        const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(((ms: number) => {
+            capturedTimeouts.push(ms);
+            return originalTimeout(ms);
+        }) as any);
+        let attempts = 0;
+        globalThis.fetch = vi.fn().mockImplementation(async () => {
+            attempts++;
+            if (attempts === 1) {
+                const err = new Error('Request timed out');
+                err.name = 'TimeoutError';
+                throw err;
+            }
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({ choices: [{ message: { content: 'Ultra recovered' } }] })
+            } as any;
+        });
+
+        try {
+            const result = await adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3-ultra-550b-a55b',
+                prompt: 'Audit this slate',
+                role: 'Risk Critic'
+            });
+            expect(attempts).toBe(2);
+            expect(capturedTimeouts).toEqual([NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_TIMEOUT_MS]);
+            expect(NVIDIA_ULTRA_TIMEOUT_MS).toBeGreaterThanOrEqual(45000);
+            expect(NVIDIA_ULTRA_TIMEOUT_MS).toBeLessThanOrEqual(60000);
+            expect(result).toBe('Ultra recovered');
+
+            capturedTimeouts.length = 0;
+            await adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3-ultra-550b-a55b',
+                prompt: 'Audit this slate',
+                timeoutMs: 15000
+            });
+            expect(capturedTimeouts[0]).toBe(NVIDIA_ULTRA_MIN_TIMEOUT_MS);
+
+            capturedTimeouts.length = 0;
+            await adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3-ultra-550b-a55b',
+                prompt: 'Audit this slate',
+                timeoutMs: 90000
+            });
+            expect(capturedTimeouts[0]).toBe(NVIDIA_ULTRA_MAX_TIMEOUT_MS);
+        } finally {
+            timeoutSpy.mockRestore();
+        }
+    });
+
+    it('keeps quant a1 on non-Ultra NVIDIA at a single 15s attempt (no timeout retry)', async () => {
+        const adapter = new NvidiaAdapter();
+        const capturedTimeouts: number[] = [];
+        const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+        const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(((ms: number) => {
+            capturedTimeouts.push(ms);
+            return originalTimeout(ms);
+        }) as any);
+        let attempts = 0;
+        globalThis.fetch = vi.fn().mockImplementation(async () => {
+            attempts++;
+            const err = new Error('Request timed out');
+            err.name = 'TimeoutError';
+            throw err;
+        });
+
+        try {
+            await expect(adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/llama-3.3-nemotron-super-49b-v1.5',
+                prompt: 'Quant prompt',
+                role: 'Quant Proposer',
+                timeoutMs: 60000
+            })).rejects.toThrow(/\[TIMEOUT\]/);
+            expect(attempts).toBe(1);
+            expect(capturedTimeouts).toEqual([QUANT_NVIDIA_TIMEOUT_MS]);
+        } finally {
+            timeoutSpy.mockRestore();
+        }
     });
 
     it('sends reasoning_effort and keeps response_format for reasoning models when responseMimeType is json', async () => {

@@ -105,7 +105,7 @@ describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non
     expect(criticRunSpy).not.toHaveBeenCalled();
   });
 
-  it('S2: timeout on NVIDIA aborts with zero retries (1 call), places model on 10m cooldown, and fails over; MANAGER_CHAIN is non-Google-first without gemini-4-hydrogen', async () => {
+  it('S2: timeout on NVIDIA aborts with zero retries (1 call), does not place a timeout cooldown, and fails over; MANAGER_CHAIN is non-Google-first without gemini-4-hydrogen', async () => {
     expect(MANAGER_CHAIN[0]?.provider).not.toBe('gemini');
     expect(MANAGER_CHAIN.some((c) => /gemini-4-hydrogen/i.test(c.model))).toBe(false);
     expect(MANAGER_CHAIN[MANAGER_CHAIN.length - 1]).toEqual({
@@ -150,7 +150,7 @@ describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non
     expect(out).toBeTruthy();
     expect(nvidiaCalls).toBe(1);
     expect(observedTimeoutMs).toBeLessThanOrEqual(18000);
-    expect(globalProviderLimiter.isAvailable('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b')).toBe(false);
+    expect(globalProviderLimiter.isAvailable('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b')).toBe(true);
   });
 
   it('S3 + distinct-game constraint: pipe-delimited R5 health advantage does not bleed onto R2; partial-veto preserves R9; same event_id legs are deduped', async () => {

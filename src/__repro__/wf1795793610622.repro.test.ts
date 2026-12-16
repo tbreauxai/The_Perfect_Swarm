@@ -230,30 +230,41 @@ describe('wf-1795793610622 — Fix 1: Prevent Blanket / Uncited Risk Critic Veto
         ],
       });
 
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('Ignoring uncited blanket veto'));
-      expect(report.pass).toBe(true);
-      expect(report.criticApproved).toBe(true);
-      expect(report.verdict).toBe('approve');
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('failing closed as NO PLAY'));
+      expect(report.pass).toBe(false);
+      expect(report.criticApproved).toBe(false);
+      expect(report.wageringPass).toBe(true);
+      expect(report.verdict).toBe('veto');
+      expect(report.criticBlanketVeto).toBe(true);
+      expect(String(report.summary)).toMatch(/NO PLAY/i);
 
       const finalAnalysis: any = {
         ui_title: '2-Leg Parlay',
         summary: 'Backing R1 Texas Longhorns +3.5 and R3 Carolina Hurricanes ML.',
         picks: [...proposedPicks],
         wageringPass: false,
+        pass: false,
+        criticApproved: true,
       };
       reconcileFinalVerdictAndPicks(finalAnalysis, {
         criticPass1Approved: report.criticApproved,
         criticVerdictApproved: report.criticApproved,
+        criticBlanketVeto: report.criticBlanketVeto === true,
         deterministicVetoes: [],
-        hadDeterministicVetoes: false,
+        hadDeterministicVetoes: true,
         verificationSuccess: true,
         verificationApproved: true,
         initialPicks: proposedPicks,
+        proposedPicks,
+        vetoTexts: [String(report.summary)],
       });
 
-      expect(finalAnalysis.picks).toHaveLength(2);
-      expect(finalAnalysis.criticApproved).toBe(true);
-      expect(finalAnalysis.wageringPass).toBe(false);
+      expect(finalAnalysis.picks).toEqual([]);
+      expect(finalAnalysis.criticApproved).toBe(false);
+      expect(finalAnalysis.wageringPass).toBe(true);
+      expect(finalAnalysis.pass).toBe(true);
+      expect(finalAnalysis.status).toBe('no_play');
+      expect(String(finalAnalysis.summary)).toMatch(/NO PLAY/i);
     } finally {
       warnSpy.mockRestore();
     }

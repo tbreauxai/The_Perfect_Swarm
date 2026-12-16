@@ -1,0 +1,190 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { Agent } from './agent.ts';
+import { SwarmContext } from './context.ts';
+import { ProviderRegistry } from './providers/registry.ts';
+import { NvidiaAdapter } from './providers/nvidia.ts';
+import { GeminiAdapter } from './providers/gemini.ts';
+import { GroqAdapter } from './providers/groq.ts';
+import { CloudflareAdapter } from './providers/cloudflare.ts';
+import { globalProviderLimiter, PROMPT_EXCEEDS_LIMIT_REASON } from './providers/limiter.ts';
+import { globalTokenBudgetManager } from './loadBalancer.ts';
+import { seatBudget } from './context/promptBudget.ts';
+
+const lbStub: any = {
+  calculateScore: () => 0,
+  executeWithTelemetry: (_p: any, fn: () => Promise<any>) => fn(),
+};
+
+const jsonOk = (extra: Record<string, unknown> = {}) =>
+  JSON.stringify({ pass: true, criticApproved: true, verdict: 'approve', summary: 'ok', ...extra });
+
+describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
+  beforeEach(() => {
+    globalProviderLimiter.reset();
+    globalTokenBudgetManager.reset();
+  });
+
+  afterEach(() => {
+    ProviderRegistry.register(new NvidiaAdapter());
+    ProviderRegistry.register(new GeminiAdapter());
+    ProviderRegistry.register(new GroqAdapter());
+    ProviderRegistry.register(new CloudflareAdapter());
+    globalProviderLimiter.reset();
+    globalTokenBudgetManager.reset();
+  });
+
+  it('skips Groq when the critic prompt exceeds its budget and falls to a provider that can take it', async () => {
+    let groqCalls = 0;
+    let cloudflareCalls = 0;
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call() {
+        groqCalls++;
+        return jsonOk();
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'cloudflare',
+      async call() {
+        cloudflareCalls++;
+        return jsonOk();
+      },
+    } as any);
+
+    const agent = new Agent(
+      'Risk Critic',
+      'critic-model',
+      'groq',
+      'groq-test',
+      undefined,
+      [{ provider: 'cloudflare', modelName: 'cf-model', apiKey: 'cf-test' }],
+      lbStub,
+      'critic'
+    );
+    agent.preserveFallbackOrder = true;
+    const context = new SwarmContext();
+    const heavyPrompt = `Audit this slate:\n${'data '.repeat(1500)}`;
+
+    const result: any = await agent.run(heavyPrompt, context, {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+    });
+
+    expect(groqCalls).toBe(0);
+    expect(cloudflareCalls).toBe(1);
+    expect(result.criticApproved).toBe(true);
+    const skipEvent = context.events.find((e) => e.action === 'Provider Skipped' && (e as any).failover?.fromProvider === 'groq');
+    expect(skipEvent).toBeTruthy();
+    expect((skipEvent as any).failover.reason).toBe(PROMPT_EXCEEDS_LIMIT_REASON);
+    expect((skipEvent as any).failover.toProvider).toBe('cloudflare');
+  });
+
+  it('compacts the critic prompt to fit Groq when no later target can accept the raw prompt', async () => {
+    let capturedPrompt = '';
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(opts: any) {
+        capturedPrompt = opts.prompt;
+        return jsonOk();
+      },
+    } as any);
+
+    const agent = new Agent('Risk Critic', 'critic-model', 'groq', 'groq-test', undefined, [], lbStub, 'critic');
+    const heavyPrompt = `HEAD-MARKER ${'slate evidence '.repeat(900)} TAIL-MARKER`;
+    const result: any = await agent.run(heavyPrompt, new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+    });
+
+    expect(result.criticApproved).toBe(true);
+    expect(capturedPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
+    expect(capturedPrompt).toContain('critic prompt compacted');
+    expect(capturedPrompt).toContain('HEAD-MARKER');
+    expect(capturedPrompt).toContain('TAIL-MARKER');
+  });
+
+  it('compacts before retrying a fallback provider that cannot take the raw critic prompt', async () => {
+    let cloudflarePrompt = '';
+    let groqPrompt = '';
+    ProviderRegistry.register({
+      providerName: 'cloudflare',
+      async call(opts: any) {
+        cloudflarePrompt = opts.prompt;
+        throw new Error('Request timed out after 55000ms [TIMEOUT]');
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(opts: any) {
+        groqPrompt = opts.prompt;
+        return jsonOk();
+      },
+    } as any);
+
+    const agent = new Agent(
+      'Risk Critic',
+      'cf-model',
+      'cloudflare',
+      'cf-test',
+      undefined,
+      [{ provider: 'groq', modelName: 'critic-model', apiKey: 'groq-test' }],
+      lbStub,
+      'critic'
+    );
+    agent.preserveFallbackOrder = true;
+    const heavyPrompt = `HEAD ${'evidence '.repeat(1100)} TAIL`;
+
+    const result: any = await agent.run(heavyPrompt, new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+    });
+
+    expect(result.criticApproved).toBe(true);
+    expect(cloudflarePrompt.length).toBe(heavyPrompt.length);
+    expect(groqPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
+    expect(groqPrompt).toContain('critic prompt compacted');
+  });
+
+  it('gives Risk Critic on NVIDIA Ultra 55s, fails over without a model cooldown, and keeps the seat usable', async () => {
+    let capturedTimeoutMs: number | undefined;
+    let geminiCalls = 0;
+    ProviderRegistry.register({
+      providerName: 'nvidia',
+      async call(opts: any) {
+        capturedTimeoutMs = opts.timeoutMs;
+        throw new Error('NVIDIA API timed out after 55000ms [TIMEOUT]');
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call() {
+        geminiCalls++;
+        return jsonOk();
+      },
+    } as any);
+
+    const model = 'nvidia/nemotron-3-ultra-550b-a55b';
+    const agent = new Agent(
+      'Risk Critic',
+      model,
+      'nvidia',
+      'nvapi-test',
+      undefined,
+      [{ provider: 'gemini', modelName: 'gemini-3.5-flash-lite', apiKey: 'gemini-test' }],
+      lbStub,
+      'critic'
+    );
+    agent.preserveFallbackOrder = true;
+
+    const result: any = await agent.run('Audit this slate', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+      timeoutMs: 15000,
+    });
+
+    expect(capturedTimeoutMs).toBe(55000);
+    expect(geminiCalls).toBe(1);
+    expect(result.criticApproved).toBe(true);
+    expect(globalProviderLimiter.getSkipReason('nvidia', model)).toBeNull();
+  });
+});

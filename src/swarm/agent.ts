@@ -11,6 +11,7 @@ import { globalTokenBudgetManager } from './loadBalancer/tokenBudgetManager.ts';
 import {
     globalProviderLimiter,
     estimateTokens,
+    PROVIDER_LIMITS,
     PROVIDER_CALL_TIMEOUT_MS,
     MAX_BUDGET_WAIT_MS,
     DEFAULT_STRICT_BUDGET_WAIT_MS,
@@ -25,6 +26,7 @@ import {
     isGeminiProjectWideFailure
 } from './providers/limiter.ts';
 import { isGemini3Or4Model } from './providers/gemini.ts';
+import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS } from './providers/nvidia.ts';
 import { parseRetryAfterMs } from './utils/httpTimeouts.ts';
 import { isModelDead, DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 import { groqPromptCharCap, isGroqGptOss120b, isManagerSeatRole, resolveGroqGptOss120bReasoningEffort } from './providers/groq.ts';
@@ -95,6 +97,58 @@ function resolveTargetModelName(
     );
 }
 
+/**
+ * Critic prompts are long (slate context + reports). Check the provider's real seat
+ * budget (char cap + input token cap) before trying it, so failover skips providers
+ * like Groq that cannot accept the prompt instead of burning a call or truncating.
+ */
+function criticPromptFitsProvider(provider: string, prompt: string, systemInstruction?: string): boolean {
+    const providerNorm = String(provider || '').toLowerCase();
+    const budget = seatBudget(providerNorm);
+    const totalChars = (systemInstruction?.length || 0) + prompt.length;
+    if (totalChars > budget.maxPromptChars) return false;
+    const tokenCap = PROVIDER_LIMITS[providerNorm]?.maxInputTokens;
+    if (tokenCap !== undefined) {
+        const payload = systemInstruction ? `${systemInstruction}\n${prompt}` : prompt;
+        if (estimateTokens(payload) > tokenCap) return false;
+    }
+    return true;
+}
+
+/**
+ * Compact a critic prompt (preserve head + tail, drop middle) to fit a single
+ * provider budget when no later failover target can accept the raw prompt.
+ */
+function compactCriticPromptForProvider(provider: string, prompt: string, systemInstruction?: string): string {
+    const providerNorm = String(provider || '').toLowerCase();
+    if (criticPromptFitsProvider(providerNorm, prompt, systemInstruction)) return prompt;
+    const budget = seatBudget(providerNorm);
+    const tokenCap = PROVIDER_LIMITS[providerNorm]?.maxInputTokens;
+    const sysLen = systemInstruction ? systemInstruction.length + 1 : 0;
+    const marker = '\n…[critic prompt compacted for provider budget]…\n';
+    let keepChars = Math.max(160, budget.maxPromptChars - sysLen - marker.length - 20);
+    if (tokenCap !== undefined) {
+        keepChars = Math.min(keepChars, Math.max(160, Math.floor(tokenCap * 3.5) - sysLen - marker.length));
+    }
+    const build = (keep: number): string => {
+        const headLen = Math.max(80, Math.ceil(keep * 0.65));
+        const tailLen = Math.max(0, keep - headLen);
+        return prompt.slice(0, headLen) + marker + (tailLen > 0 ? prompt.slice(-tailLen) : '');
+    };
+    let compacted = build(keepChars);
+    let guard = 0;
+    while (!criticPromptFitsProvider(providerNorm, compacted, systemInstruction) && compacted.length > marker.length + 160 && guard < 8) {
+        const payload = systemInstruction ? `${systemInstruction}\n${compacted}` : compacted;
+        const overTokens = tokenCap !== undefined ? Math.max(0, estimateTokens(payload) - tokenCap) : 0;
+        const overChars = Math.max(0, sysLen + compacted.length - budget.maxPromptChars);
+        const cut = Math.max(40, Math.max(overChars, overTokens * 4) + 60);
+        keepChars = Math.max(160, keepChars - cut);
+        compacted = build(keepChars);
+        guard++;
+    }
+    return compacted;
+}
+
 function checkTargetLimits(
     target: { provider: string; modelName?: string },
     defaultModelName: string,
@@ -102,7 +156,8 @@ function checkTargetLimits(
     systemInstruction: string | undefined,
     maxBudgetWait: number,
     groqMode?: 'chat' | 'morning',
-    primaryProvider?: string
+    primaryProvider?: string,
+    criticMode?: boolean
 ): {
     ok: boolean;
     targetModel: string;
@@ -115,6 +170,17 @@ function checkTargetLimits(
         ? resolveTargetModelName(target, primaryProvider, defaultModelName)
         : (target.modelName || defaultModelName);
     const knownSkip = globalProviderLimiter.getSkipReason(String(target.provider), targetModel);
+    if (criticMode && !knownSkip && !criticPromptFitsProvider(String(target.provider), prompt, systemInstruction)) {
+        const payload = systemInstruction ? `${systemInstruction}\n${prompt}` : prompt;
+        return {
+            ok: false,
+            targetModel,
+            reason: PROMPT_EXCEEDS_LIMIT_REASON,
+            needsBudgetWait: false,
+            estimatedTokens: estimateTokens(payload),
+            estimatedWaitMs: UNSATISFIABLE_BUDGET_WAIT_MS
+        };
+    }
     const promptCharCap = target.provider === 'groq' ? groqPromptCharCap(groqMode) : prompt.length;
     const effectivePrompt = target.provider === 'groq' && prompt.length > promptCharCap
         ? prompt.slice(0, promptCharCap)
@@ -184,7 +250,8 @@ function hasHealthyFastAlternative(
     defaultModelName: string,
     prompt: string,
     systemInstruction: string | undefined,
-    groqMode?: 'chat' | 'morning'
+    groqMode?: 'chat' | 'morning',
+    criticMode?: boolean
 ): boolean {
     for (let j = currentIndex + 1; j < targetChain.length; j++) {
         const cand = targetChain[j];
@@ -198,7 +265,8 @@ function hasHealthyFastAlternative(
             systemInstruction,
             FAILOVER_MAX_TPM_WAIT_MS,
             groqMode,
-            primaryProvider
+            primaryProvider,
+            criticMode
         );
         if (candCheck.ok && candCheck.estimatedWaitMs <= FAILOVER_MAX_TPM_WAIT_MS) {
             return true;
@@ -275,7 +343,11 @@ export class Agent {
         throwIfAborted(runSignal);
         const eventRole = config?.agentRoleOverride || this.role;
         const roleNorm = this.role.toLowerCase();
-        const isCriticRole = roleNorm.includes('critic') || roleNorm.includes('risk');
+        const isCriticRole =
+            roleNorm.includes('critic') ||
+            roleNorm.includes('risk') ||
+            /critic/i.test(String(this.id || '')) ||
+            /^You are the Swarm Scorecard Critic\./i.test(String(this.systemInstruction || '').trim());
         const isQuantRole = roleNorm.includes('quant') || this.id === 'a1';
         const rawTimeoutMs = config?.timeoutMs || (isCriticRole ? 45000 : (isQuantRole ? 30000 : PROVIDER_CALL_TIMEOUT_MS));
         const timeoutMs = isQuantRole ? Math.min(rawTimeoutMs, 30000) : rawTimeoutMs; // Fresh budget per target in targetChain (NVIDIA a1 further capped to 15s below)
@@ -303,6 +375,8 @@ export class Agent {
             { provider: this.provider, modelName: this.modelName, apiKey: this.apiKey, aiClient: this.aiClient },
             ...filteredFallbacks
         ];
+        // Critic prompt may be compacted only when no remaining target can take the raw prompt.
+        let activePrompt = prompt;
 
         context.addEvent({
             agentRole: eventRole,
@@ -376,6 +450,31 @@ export class Agent {
                 });
                 continue;
             }
+            // Prompt-aware critic failover: if this target cannot accept the critic prompt,
+            // skip it when a later available target can take the raw prompt; otherwise
+            // compact the prompt (head + tail) so this target can retry it.
+            if (isCriticRole && !criticPromptFitsProvider(String(currentTarget.provider), activePrompt, this.systemInstruction)) {
+                const hasLaterFittingCriticTarget = targetChain.slice(targetIdx + 1).some((cand) => {
+                    if (!cand) return false;
+                    const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
+                    if (isModelDead(String(cand.provider), candModel)) return false;
+                    if (globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) return false;
+                    return criticPromptFitsProvider(String(cand.provider), activePrompt, this.systemInstruction);
+                });
+                if (!hasLaterFittingCriticTarget) {
+                    const compacted = compactCriticPromptForProvider(String(currentTarget.provider), activePrompt, this.systemInstruction);
+                    if (compacted !== activePrompt) {
+                        context.addEvent({
+                            agentRole: eventRole,
+                            action: 'Critic Prompt Compacted for Provider Budget',
+                            modelName: `${currentTarget.provider}/${targetModel}`,
+                            prompt: `Compacted critic prompt from ${prompt.length} to ${compacted.length} chars to fit ${currentTarget.provider} budget before retry.`,
+                            durationMs: 0
+                        });
+                        activePrompt = compacted;
+                    }
+                }
+            }
             // Don't call a provider the limiter already knows will refuse. A circuit,
             // a dead model, or a token budget that needs more than the wait cap is not
             // an error worth logging: move to the next target.
@@ -389,9 +488,10 @@ export class Agent {
                 targetIdx,
                 String(this.provider),
                 this.modelName,
-                prompt,
+                activePrompt,
                 this.systemInstruction,
-                config?.groqMode
+                config?.groqMode,
+                isCriticRole
             );
             const maxBudgetWait = hasFastBackup
                 ? Math.min(baseMaxBudgetWait, FAILOVER_MAX_TPM_WAIT_MS)
@@ -399,11 +499,12 @@ export class Agent {
             const preCheck = checkTargetLimits(
                 currentTarget,
                 this.modelName,
-                prompt,
+                activePrompt,
                 this.systemInstruction,
                 maxBudgetWait,
                 config?.groqMode,
-                String(this.provider)
+                String(this.provider),
+                isCriticRole
             );
             if (!preCheck.ok) {
                 if (!preCheck.needsBudgetWait) {
@@ -420,6 +521,7 @@ export class Agent {
                         if (cand === undefined) continue;
                         const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
                         if (isModelDead(String(cand.provider), candModel)) continue;
+                        if (isCriticRole && !criticPromptFitsProvider(String(cand.provider), activePrompt, this.systemInstruction)) continue;
                         if (!globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) {
                             nextHealthyFallback = cand;
                             nextHealthyFallbackModel = candModel;
@@ -617,7 +719,7 @@ export class Agent {
 
                     const cacheFingerprint = PayloadCache.computeFingerprint(
                         `agent_run:${this.role}`,
-                        prompt,
+                        activePrompt,
                         { model: currentTarget.modelName || this.modelName, maxTokens: effectiveConfig.maxTokens }
                     );
                     
@@ -638,10 +740,10 @@ export class Agent {
                     } else {
                         const targetModel = currentTarget.modelName || (currentTarget.provider === this.provider ? this.modelName : null) || DEFAULT_PROVIDER_MODELS[currentTarget.provider] || this.modelName;
                         // Budget estimate (chars/4) uses what the adapter will actually send: Groq caps the prompt by mode (chat 18k / morning 6k).
-                        const promptCharCap = currentTarget.provider === 'groq' ? groqPromptCharCap(effectiveConfig.groqMode) : prompt.length;
-                        const effectivePrompt = currentTarget.provider === 'groq' && prompt.length > promptCharCap
-                            ? prompt.slice(0, promptCharCap)
-                            : prompt;
+                        const promptCharCap = currentTarget.provider === 'groq' ? groqPromptCharCap(effectiveConfig.groqMode) : activePrompt.length;
+                        const effectivePrompt = currentTarget.provider === 'groq' && activePrompt.length > promptCharCap
+                            ? activePrompt.slice(0, promptCharCap)
+                            : activePrompt;
                         const payloadToEstimate = this.systemInstruction
                             ? `${this.systemInstruction}\n${effectivePrompt}`
                             : effectivePrompt;
@@ -668,19 +770,25 @@ export class Agent {
                                         isQuantRole &&
                                         currentTarget.provider === 'gemini' &&
                                         /gemini-4-hydrogen/i.test(targetModel);
+                                    const isUltraNvidiaTarget =
+                                        currentTarget.provider === 'nvidia' &&
+                                        /nemotron.*ultra|550b/i.test(targetModel);
                                     const isQuantNvidiaTarget =
                                         currentTarget.provider === 'nvidia' &&
-                                        (isQuantRole || /nemotron.*ultra|550b/i.test(targetModel));
+                                        isQuantRole &&
+                                        !isUltraNvidiaTarget;
                                     const isProposerGeminiTarget =
                                         currentTarget.provider === 'gemini' &&
                                         (this.id === 'a1' || this.id === 'a2' || /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || ''));
-                                    const targetTimeoutMs = (isA1GeminiTarget && targetIdx > 0)
-                                        ? Math.min(timeoutMs, 12000)
-                                        : (isA1HydrogenTarget
-                                            ? Math.min(timeoutMs, 20000)
-                                            : (isNonGoogleFastTimeoutProvider
-                                                ? Math.min(isQuantNvidiaTarget ? Math.min(timeoutMs, 15000) : timeoutMs, 18000)
-                                                : (isProposerGeminiTarget ? Math.min(timeoutMs, 20000) : timeoutMs)));
+                                    const targetTimeoutMs = isUltraNvidiaTarget
+                                        ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), NVIDIA_ULTRA_MAX_TIMEOUT_MS)
+                                        : ((isA1GeminiTarget && targetIdx > 0)
+                                            ? Math.min(timeoutMs, 12000)
+                                            : (isA1HydrogenTarget
+                                                ? Math.min(timeoutMs, 20000)
+                                                : (isNonGoogleFastTimeoutProvider
+                                                    ? Math.min(isQuantNvidiaTarget ? Math.min(timeoutMs, 15000) : timeoutMs, 18000)
+                                                    : (isProposerGeminiTarget ? Math.min(timeoutMs, 20000) : timeoutMs))));
                                     const effectiveCallConfig = (() => {
                                         if (currentTarget.provider === 'groq' && isGroqGptOss120b(targetModel) && isManagerSeatRole(this.role, this.id)) {
                                             const cappedEffort = resolveGroqGptOss120bReasoningEffort({
@@ -717,7 +825,7 @@ export class Agent {
                                     })();
                                     const out = await adapter.call({
                                         modelName: targetModel,
-                                        prompt,
+                                        prompt: activePrompt,
                                         systemInstruction: this.systemInstruction,
                                         apiKey: currentTarget.apiKey,
                                         aiClient: currentTarget.aiClient || this.aiClient,
@@ -974,13 +1082,10 @@ export class Agent {
                         errLower.includes('timeout') ||
                         errLower.includes('timed out') ||
                         err?.name === 'AbortError';
+                    // Timeouts never open a 10-minute model cooldown. Retry/failover handles them;
+                    // cooldowns stay scoped to rate-limit/overload/billing failures.
                     if (isTimeout) {
-                        globalProviderLimiter.openModelCooldown(
-                            String(currentTarget.provider),
-                            targetModel,
-                            10 * 60 * 1000,
-                            `[COOLDOWN_SKIP] timeout after ${attemptDurationMs}ms on ${targetModel}`
-                        );
+                        console.warn(`[${this.role}][${currentTarget.provider}] ${targetModel} timed out after ${attemptDurationMs}ms; failing over without model cooldown`);
                     }
                     const isFatal =
                         billingErrorInfo.match ||
@@ -1044,14 +1149,15 @@ export class Agent {
                                 j,
                                 String(this.provider),
                                 this.modelName,
-                                prompt,
+                                activePrompt,
                                 this.systemInstruction,
-                                config?.groqMode
+                                config?.groqMode,
+                                isCriticRole
                             );
                             const candMaxWait = candHasFastBackup
                                 ? Math.min(baseMaxBudgetWait, FAILOVER_MAX_TPM_WAIT_MS)
                                 : baseMaxBudgetWait;
-                            if (checkTargetLimits(cand, this.modelName, prompt, this.systemInstruction, candMaxWait, config?.groqMode, String(this.provider)).ok) {
+                            if (checkTargetLimits(cand, this.modelName, activePrompt, this.systemInstruction, candMaxWait, config?.groqMode, String(this.provider), isCriticRole).ok) {
                                 realFallback = cand;
                                 realFallbackIdx = j;
                                 break;

@@ -28,9 +28,7 @@ export const PROVIDER_LIMITS: Record<string, ProviderLimitConfig> = {
 export const BREAKER_FAILURE_THRESHOLD = 3;
 export const BREAKER_OPEN_MS = 5 * 60 * 1000;
 export const MODEL_COOLDOWN_MS = 60_000;
-export const MODEL_TIMEOUT_COOLDOWN_MS = 10 * 60 * 1000;
 export const BILLING_COOLDOWN_MS = 30 * 60 * 1000;
-export const HEAVY_SLATE_TIMEOUT_TOKENS = 6_000;
 export const DEAD_MODEL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_STRICT_BUDGET_WAIT_MS = 65_000;
 export const INTERACTIVE_MAX_BUDGET_WAIT_MS = 10_000;
@@ -352,7 +350,6 @@ export class ProviderLimiter {
   private modelTokenLogs = new Map<string, Array<{ at: number; tokens: number }>>();
   private deadModels = new Map<string, number>();
   private modelCooldowns = new Map<string, { until: number; reason: string }>();
-  private modelTimeoutCounts = new Map<string, number>();
 
   private readonly limits: Record<string, ProviderLimitConfig>;
   private readonly hasCustomLimits: boolean;
@@ -442,13 +439,12 @@ export class ProviderLimiter {
     if (model) {
       const key = `${provider}::${model}`;
       this.modelCooldowns.delete(key);
-      this.modelTimeoutCounts.delete(key);
     }
     if (!this.isManaged(provider)) return;
     this.state(provider).consecutiveFailures = 0;
   }
 
-  /** Opens a per-model cooldown immediately (e.g., 10-minute cooldown on [TIMEOUT]). */
+  /** Opens a per-model cooldown immediately (e.g., rate-limit/overload cooldowns). */
   openModelCooldown(provider: string, model: string, durationMs: number, reason: string): void {
     const p = String(provider || "").toLowerCase();
     const m = String(model || "").trim();
@@ -479,25 +475,8 @@ export class ProviderLimiter {
     inputTokens: number = 0,
   ): void {
     const t = this.now();
-    const isTimeout = /\[TIMEOUT\]|\btimed?\s*out\b|\btimeout\b|AbortError/i.test(message || "");
-    if (model && isFinalAttempt) {
-      const key = `${provider}::${model}`;
-      if (isTimeout) {
-        const nextCount = (this.modelTimeoutCounts.get(key) ?? 0) + 1;
-        this.modelTimeoutCounts.set(key, nextCount);
-        if (nextCount >= 2 || inputTokens > HEAVY_SLATE_TIMEOUT_TOKENS) {
-          this.modelCooldowns.set(key, {
-            until: t + MODEL_TIMEOUT_COOLDOWN_MS,
-            reason:
-              inputTokens > HEAVY_SLATE_TIMEOUT_TOKENS
-                ? `[COOLDOWN_SKIP] timeout on heavy prompt (${inputTokens} > ${HEAVY_SLATE_TIMEOUT_TOKENS} tokens)`
-                : `[COOLDOWN_SKIP] ${nextCount} consecutive timeouts`,
-          });
-        }
-      } else {
-        this.modelTimeoutCounts.delete(key);
-      }
-    }
+    // Timeouts never open a model cooldown: failover/retry owns them. Cooldowns stay
+    // scoped to rate-limit, overload/5xx, billing, and dead-model failures below.
     const billing = isBillingOrAuthError(message);
     if (billing.match) {
       if (provider === "gemini" && isFreeTierZeroLimitError(message)) {
@@ -852,7 +831,6 @@ export class ProviderLimiter {
     this.modelTokenLogs.clear();
     this.deadModels.clear();
     this.modelCooldowns.clear();
-    this.modelTimeoutCounts.clear();
   }
 }
 
