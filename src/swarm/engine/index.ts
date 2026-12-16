@@ -228,6 +228,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         params.settings = settings;
         (params as any).learningRun = learningRun;
 
+        // S4a: the morning slate path keeps memory retrieval off and uses one shared slate budget.
+        const isMorningJudgeRun = (settings as any)?.responseSchema === 'morning_judge';
+        const disableMemoryRetrieval = Boolean(
+            isMorningJudgeRun || params.disableMemoryRetrieval || settings?.disableMemoryRetrieval
+        );
+
         const { memoryCortex, toolRegistry } = bindCortexAndTools(params, params.settings || settings, defaultAi, targetAppId);
         // S3d: one shared run budget for every memory caller in this workflow.
         const runMemoryBudget = params.runMemoryBudget ?? createRunMemoryBudget();
@@ -236,13 +242,16 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             recordRunDebugOwner(runContextId, targetAppId);
             // v2: keep the seed manifest so a stored run can become a replay case.
             if (params.seedManifest) recordRunDebugManifest(runContextId, params.seedManifest);
-            // Feed unprocessed graded lessons into the shadow learning loop.
-            const gradedLessonLearning = await runGradedLessonLearning({
-                cortex: memoryCortex,
-                appId: targetAppId,
-                workflowId: runContextId
-            });
-            recordRunDebugLearning(runContextId, gradedLessonLearning);
+            // S4a: off means no Qdrant lesson reads on the morning slate path.
+            if (!disableMemoryRetrieval) {
+                // Feed unprocessed graded lessons into the shadow learning loop.
+                const gradedLessonLearning = await runGradedLessonLearning({
+                    cortex: memoryCortex,
+                    appId: targetAppId,
+                    workflowId: runContextId
+                });
+                recordRunDebugLearning(runContextId, gradedLessonLearning);
+            }
         }
 
         const isTwoHopSlateRun =
@@ -487,7 +496,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 memoryCaller: 'memory_grounding',
                 domain: params.domain || settings?.domain,
                 domains: params.domains || (settings as any)?.domains,
-                disableMemoryRetrieval: Boolean(params.disableMemoryRetrieval || settings?.disableMemoryRetrieval),
+                disableMemoryRetrieval,
                 settings,
                 eventIds: params.eventIds,
                 date: params.date,
@@ -523,11 +532,13 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     analysts
                 })
                 : undefined;
-            const distilledGuardrails: DistilledDomainGuardrail[] = hasUniversalFrame
+            const distilledGuardrails: DistilledDomainGuardrail[] = hasUniversalFrame && !disableMemoryRetrieval
                 ? await getDistilledDomainGuardrails({
                     appId: targetAppId,
                     domain: personaPlan?.domainProfile || params.domain || settings?.domain,
-                    cortex: memoryCortex
+                    cortex: memoryCortex,
+                    disableMemoryRetrieval,
+                    ...(isMorningJudgeRun ? { runBudget: runMemoryBudget } : {})
                 })
                 : [];
             const distilledGuardrailsBlock = formatDistilledGuardrailsBlock(distilledGuardrails);

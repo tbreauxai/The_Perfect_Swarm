@@ -880,9 +880,10 @@ export async function resolveMemoryGrounding(
                 const telemetryState = typeof (memoryCortex as any).getTelemetryState === 'function'
                     ? (memoryCortex as any).getTelemetryState()
                     : { collectionName: null, embedModel: null, embedError: null, qdrantError: null, topRawScore: null };
-                const collectionPointCount = typeof (memoryCortex as any).getCollectionPointCount === 'function'
-                    ? await (memoryCortex as any).getCollectionPointCount(trustedAppId).catch((): number | null => null)
-                    : null;
+                const collectionPointCount =
+                    !disableMemoryRetrieval && typeof (memoryCortex as any).getCollectionPointCount === 'function'
+                        ? await (memoryCortex as any).getCollectionPointCount(trustedAppId).catch((): number | null => null)
+                        : null;
                 const embedError = telemetryState.embedError || null;
                 const qdrantError = telemetryState.qdrantError || null;
                 const cortexStatus: 'Success' | 'Empty' | 'Error' = (embedError || qdrantError)
