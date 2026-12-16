@@ -19,6 +19,8 @@ import { ToolRegistry } from '../tools/index.ts';
 import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
 import { stableDataHash } from '../cache/semanticBaselineCache.ts';
 import { guardAnalystResponse } from '../parser.ts';
+import { describeAnalystGuardRepair, getSeatFeedbackNote, recordSeatFeedback } from './seatFeedback.ts';
+import { createSeatMemoryBudget } from './memoryGrounding.ts';
 
 export async function executeFastPath(
     fastPathDecision: any, analysts: Agent[], context: SwarmContext, params: SwarmWorkflowParams, settings: any,
@@ -123,7 +125,18 @@ export async function executeFastPath(
             const baseInstruction = activeVariant?.systemPrompts?.[fastAnalyst.id || fastAnalyst.role]
                 || activeVariant?.systemPrompts?.[fastAnalyst.role]
                 || ANALYST_SYSTEM_INSTRUCTION;
-            fastAnalyst.setSystemInstruction(baseInstruction + toolPrompt);
+            const fastSeat = (fastAnalyst as any).id || fastAnalyst.role;
+            let fastInstruction = baseInstruction + toolPrompt;
+            const fastSeatNote = await getSeatFeedbackNote({
+                cortex: memoryCortex,
+                appId: targetAppId,
+                seat: fastSeat,
+                gameId: Array.isArray(params.eventIds) ? params.eventIds[0] : undefined,
+                memoryBudget: createSeatMemoryBudget(fastSeat, { runBudget: params.runMemoryBudget }),
+                disableCortexRead: Boolean(params.disableMemoryRetrieval || (settings as any)?.disableMemoryRetrieval || (settings as any)?.responseSchema === 'morning_judge')
+            }).catch(() => '');
+            if (fastSeatNote) fastInstruction = `${fastInstruction}\n\n${fastSeatNote}`;
+            fastAnalyst.setSystemInstruction(fastInstruction);
             const { userTask: cleanFastTask, contractBlock: fastContractBlock } = partitionTaskAndContract(
                 task,
                 params.userPrompt ?? params.userQuestion
@@ -175,6 +188,23 @@ export async function executeFastPath(
             const { toolResults, strippedOutput } = toolOutcome;
 
             const guarded = guardAnalystResponse(strippedOutput, fastAnalyst.role);
+            if ((guarded as any)._repaired === true || (guarded as any)._placeholder === true || (Array.isArray((guarded as any).flags) && (guarded as any).flags.length > 0)) {
+                await recordSeatFeedback({
+                    cortex: memoryCortex,
+                    context,
+                    appId: targetAppId,
+                    workflowId: (context as any).id || (params as any).workflowId,
+                    seat: fastSeat,
+                    role: fastAnalyst.role,
+                    gameId: Array.isArray(params.eventIds) ? params.eventIds[0] : undefined,
+                    domain: settings?.domain || (params as any).domain,
+                    kind: (guarded as any)._placeholder === true ? 'reject' : 'repair',
+                    source: 'fast_analyst_guard',
+                    reason: describeAnalystGuardRepair(guarded, fastAnalyst.role),
+                    fix: 'guardAnalystResponse repaired the fast-path reply before use',
+                    produced: String(rawOutput ?? '')
+                });
+            }
             for (const tr of toolResults) {
                 if (tr.success) {
                     guarded.insights.push(`[Tool Result: ${tr.tool}]: ${JSON.stringify(tr.result)}`);

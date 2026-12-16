@@ -1,6 +1,8 @@
 import { Agent } from './agent.ts';
 import { SwarmContext } from './context.ts';
 import { parseJsonSafe, guardVerificationResult } from './parser.ts';
+import type { MemoryCortex } from './memory.ts';
+import { recordSeatFeedback, snapshotSeatOutput } from './engine/seatFeedback.ts';
 import { redactForLog, sanitizeCompilerProposalOddsAndSummary } from './parser/responseGuards.ts';
 import { groqPromptCharCap, GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from './providers/groq.ts';
 import { estimateTokens } from './providers/limiter.ts';
@@ -100,6 +102,10 @@ export interface AnalysisLifecycleOptions {
     queryCache?: GameQueryCache;
     toolOptions?: { env?: Record<string, string | undefined>; fetchFn?: typeof fetch; qdrantClient?: any };
     activeEventIds?: string[];
+    memoryCortex?: MemoryCortex;
+    appId?: string;
+    workflowId?: string;
+    domain?: string;
 }
 
 async function mapLimit<T>(items: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {
@@ -170,6 +176,10 @@ export class AnalysisLifecycle {
     private queryCache?: GameQueryCache;
     private toolOptions?: { env?: Record<string, string | undefined>; fetchFn?: typeof fetch; qdrantClient?: any };
     private activeEventIds?: string[];
+    private memoryCortex?: MemoryCortex;
+    private appId?: string;
+    private workflowId?: string;
+    private domain?: string;
 
     constructor(
         proposer: Agent,
@@ -184,6 +194,37 @@ export class AnalysisLifecycle {
         this.queryCache = options?.queryCache;
         this.toolOptions = options?.toolOptions;
         this.activeEventIds = options?.activeEventIds;
+        this.memoryCortex = options?.memoryCortex;
+        this.appId = options?.appId;
+        this.workflowId = options?.workflowId;
+        this.domain = options?.domain;
+    }
+
+    private async recordProposalFeedback(
+        context: SwarmContext,
+        rawData: any,
+        allParsedHeaders: GameHeader[],
+        input: {
+            kind: 'repair' | 'rewrite' | 'reject';
+            source: string;
+            reason: string;
+            fix: string;
+            produced: string;
+            attempt?: number;
+        }
+    ): Promise<void> {
+        await recordSeatFeedback({
+            cortex: this.memoryCortex,
+            context,
+            appId: this.appId,
+            workflowId: this.workflowId || (context as any)?.id,
+            seat: (this.proposer as any).id || this.proposer.role,
+            role: this.proposer.role,
+            gameId: allParsedHeaders[0]?.eventId || (rawData as any)?.coveredEventIds?.[0],
+            gameIds: allParsedHeaders.map(h => h.eventId),
+            domain: this.domain,
+            ...input
+        });
     }
 
     /**
@@ -1547,6 +1588,7 @@ export class AnalysisLifecycle {
                     typeof currentProposal === 'object' &&
                     !proposerRowLockVetoTriggered
                 ) {
+                    const beforeCorrections = snapshotSeatOutput(currentProposal);
                     const uniqueCorrections = Array.from(new Set(zeroPickCorrections));
                     const correctionsText = `Corrections: ${uniqueCorrections.join('; ')}.`;
                     const curSummary = typeof (currentProposal as any).summary === 'string'
@@ -1565,6 +1607,14 @@ export class AnalysisLifecycle {
                     }
                     verification.pass = true;
                     verification.feedback = `Verified pass after deterministic corrections: ${uniqueCorrections.join('; ')}.`;
+                    await this.recordProposalFeedback(context, rawData, allParsedHeaders, {
+                        kind: 'rewrite',
+                        source: 'lifecycle_deterministic_corrections',
+                        reason: `proposal needed deterministic corrections: ${uniqueCorrections.join('; ')}`,
+                        fix: 'appended deterministic correction notes to proposal summary',
+                        produced: beforeCorrections,
+                        attempt
+                    });
                 }
 
                 if (
@@ -1600,6 +1650,7 @@ export class AnalysisLifecycle {
                             repairPlan.outcome === 'drop_to_parlay' ||
                             repairPlan.outcome === 'downgrade_single'
                         ) {
+                            const beforeLegRepair = snapshotSeatOutput(currentProposal);
                             (currentProposal as any).picks = repairPlan.survivingPicks;
                             (currentProposal as any).wageringPass = false;
                             if (repairPlan.outcome === 'downgrade_single') {
@@ -1621,6 +1672,14 @@ export class AnalysisLifecycle {
                             if (Array.isArray((currentProposal as any).picks) && (currentProposal as any).picks.length > 0) {
                                 verification.pass = true;
                                 verification.feedback = `Deterministic leg repair applied (${repairPlan.outcome}).`;
+                                await this.recordProposalFeedback(context, rawData, allParsedHeaders, {
+                                    kind: 'repair',
+                                    source: 'lifecycle_leg_repair',
+                                    reason: `pick legs hit vetoed or mismatched targets (${repairPlan.outcome})`,
+                                    fix: `dropped invalid legs to ${repairPlan.survivingPicks.length} surviving picks and re-sanitized prose`,
+                                    produced: beforeLegRepair,
+                                    attempt
+                                });
                             }
                         }
                     }
@@ -1893,6 +1952,25 @@ export class AnalysisLifecycle {
                     action: `Verification FAILED on attempt ${attempt}. Feedback: ${feedback}`,
                     modelName: 'local / deterministic-verifier',
                     prompt: "[Internal Verification Result]"
+                });
+                await recordSeatFeedback({
+                    cortex: this.memoryCortex,
+                    context,
+                    appId: this.appId,
+                    workflowId: this.workflowId || (context as any)?.id,
+                    seat: (this.proposer as any).id || this.proposer.role,
+                    role: this.proposer.role,
+                    gameId: allParsedHeaders[0]?.eventId || (rawData as any)?.coveredEventIds?.[0],
+                    gameIds: allParsedHeaders.map(h => h.eventId),
+                    domain: this.domain,
+                    kind: 'reject',
+                    source: 'lifecycle_verifier',
+                    reason: feedback,
+                    fix: attempt < this.maxRetries
+                        ? `retry attempt ${attempt + 1} must use this verifier feedback`
+                        : 'retries exhausted; proposal marked unverified and passed',
+                    produced: snapshotSeatOutput(currentProposal),
+                    attempt
                 });
             }
         }

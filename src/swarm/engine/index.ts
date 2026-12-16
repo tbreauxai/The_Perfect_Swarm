@@ -125,7 +125,8 @@ export {
 } from "./predictionEnsemble.ts";
 import { bindCortexAndTools } from "./cortexBinding.ts";
 import { resolveExperimentVariant, resolveSwarmAgents } from "./agentResolution.ts";
-import { createRunMemoryBudget, guardCallerMemoryBudget, resolveMemoryGrounding } from "./memoryGrounding.ts";
+import { createRunMemoryBudget, createSeatMemoryBudget, guardCallerMemoryBudget, resolveMemoryGrounding } from "./memoryGrounding.ts";
+import { getSeatFeedbackNote, recordSeatFeedbackOnChange, snapshotSeatOutput } from "./seatFeedback.ts";
 import { isMorningMemoryRetrievalEnabled } from "../morning/memoryFlag.ts";
 import { runClusterPipeline } from "./clusterPipeline.ts";
 import { compileSynthesisPrompt, executeManagerSynthesis } from "./synthesisPipeline.ts";
@@ -1105,6 +1106,20 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     }
                 }
 
+                const managerSeatKey = (managerAgent as any).id || managerAgent.role;
+                const managerFeedbackBudget = createSeatMemoryBudget(managerSeatKey, {
+                    eventCount: Array.isArray(params.eventIds) ? params.eventIds.length : undefined,
+                    runBudget: runMemoryBudget
+                });
+                const managerFeedbackNote = await getSeatFeedbackNote({
+                    cortex: memoryCortex,
+                    appId: targetAppId,
+                    seat: managerSeatKey,
+                    gameId: Array.isArray(params.eventIds) ? params.eventIds[0] : undefined,
+                    domain: (settings as any)?.domain,
+                    memoryBudget: managerFeedbackBudget,
+                    disableCortexRead: disableMemoryRetrieval || isMorningJudgeRun
+                }).catch(() => '');
                 const synthesisResult = blackboard ? emptySynthesisResult() : compileSynthesisPrompt({
                     task,
                     rawInput: profilingResult.rawInput,
@@ -1122,6 +1137,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     runBudget: runMemoryBudget,
                     memoryCaller: 'manager_critic_synthesis',
                     verifierEvidence,
+                    ...(managerFeedbackNote ? { managerFeedbackNote } : {}),
                     ...(allToolCallTrace.length > 0 ? { toolCallTrace: allToolCallTrace } : {}),
                     ...(stage2VetoedLegs.length > 0 ? { vetoedLegs: stage2VetoedLegs } : {}),
                     ...(profilingResult.universalFramePromptBlock ? { universalFramePromptBlock: profilingResult.universalFramePromptBlock } : {}),
@@ -1242,6 +1258,15 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 toolRegistry,
                                 runBudget: runMemoryBudget,
                                 memoryCaller: 'deep_verification',
+                                memoryCortex,
+                                targetAppId,
+                                disableMemoryRetrieval,
+                                domain: (settings as any)?.domain,
+                                workflowId: (context as any)?.id,
+                                memoryBudget: createSeatMemoryBudget(managerSeatKey, {
+                                    eventCount: Array.isArray(activeIdsForVerification) ? activeIdsForVerification.length : undefined,
+                                    runBudget: runMemoryBudget
+                                }),
                                 queryCache: globalGameQueryCache,
                                 ...(Array.isArray(activeIdsForVerification) ? { activeEventIds: activeIdsForVerification } : {}),
                                 ...(marketToolRecords.length > 0 ? { marketToolRecords } : {}),
@@ -1304,7 +1329,13 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     ...(availableTools && availableTools.length > 0 ? { availableTools } : {}),
                                     ...(Array.isArray(hop1Plan?.active_event_ids ?? params.eventIds)
                                         ? { activeEventIds: hop1Plan?.active_event_ids ?? params.eventIds }
-                                        : {})
+                                        : {}),
+                                    memoryCortex,
+                                    appId: targetAppId,
+                                    workflowId: (context as any)?.id,
+                                    domain: (settings as any)?.domain,
+                                    memoryBudget: createSeatMemoryBudget(managerSeatKey, { runBudget: runMemoryBudget }),
+                                    disableCortexRead: disableMemoryRetrieval || isMorningJudgeRun
                                 }
                             );
                             if (callerRuleset.hasScorecards && finalAnalysis && Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
@@ -1602,6 +1633,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         eventCount: headersForReconcile.length
                     });
                     const reconcileTwins = reconcileMemoryGuard.spentResult ? undefined : contrastiveTwinCounts;
+                    const beforeIndexReconcile = snapshotSeatOutput(finalAnalysis);
                     reconcileFinalVerdictAndPicks(finalAnalysis, {
                         criticPass1Approved: stage2CriticApproved,
                         criticVerdictApproved: stage2CriticApproved,
@@ -1627,6 +1659,20 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             ? { lossTwins: reconcileTwins.losses, winTwins: reconcileTwins.wins }
                             : {})
                     });
+                    await recordSeatFeedbackOnChange({
+                        cortex: memoryCortex,
+                        context,
+                        appId: targetAppId,
+                        workflowId: (context as any)?.id,
+                        seat: (managerAgent as any).id || managerAgent.role,
+                        role: managerAgent.role,
+                        gameId: headersForReconcile?.[0]?.eventId || (Array.isArray(params.eventIds) ? params.eventIds[0] : undefined),
+                        domain: (settings as any)?.domain,
+                        kind: 'rewrite',
+                        source: 'engine_reconcile_final',
+                        reason: 'manager final verdict and picks did not match verification, veto, or critic state',
+                        fix: 'reconciled final manager verdict and picks in the engine'
+                    }, beforeIndexReconcile, snapshotSeatOutput(finalAnalysis));
                 } else if (!isMorningPayload && !isBettingReconcileWorkflow && profilingResult.universalFrame && !profilingResult.universalFrame.isCompactSlate && profilingResult.universalFrame.rowCount > 0) {
                     const toolOutputsForAudit = (context.events || [])
                         .filter(ev => ev.action === 'Executed Tool')

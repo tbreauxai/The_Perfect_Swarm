@@ -104,6 +104,13 @@ import {
     formatPersonaDirectiveBlock,
     type SynthesizedPersonaPlan
 } from './personaSynthesizer.ts';
+import {
+    describeAnalystGuardRepair,
+    getSeatFeedbackNote,
+    recordSeatFeedback,
+    recordSeatFeedbackOnChange,
+    snapshotSeatOutput
+} from './seatFeedback.ts';
 
 export interface AnalystExecutorConfig {
     task: string;
@@ -155,6 +162,8 @@ export interface AnalystExecutorConfig {
     onMemoryBudget?: (budget: SeatMemoryBudget) => void;
     /** S3d: shared run budget from the workflow; a fresh one is made when omitted. */
     runMemoryBudget?: RunMemoryBudget;
+    /** S4a: morning/slate runs keep cortex reads off; in-process seat notes still apply. */
+    disableMemoryRetrieval?: boolean;
     /** Callback invoked after each seat executes to capture per-seat input preview and token count */
     onSeatVisibility?: (seatTelemetry: {
         seat: string;
@@ -918,6 +927,20 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 allGameIds = auditTargetIds;
             }
 
+            const seatFeedbackNote = await getSeatFeedbackNote({
+                cortex: config.memoryCortex,
+                appId: targetAppId,
+                seat: seatKey,
+                gameId: allGameIds[0] || parsedHeaders[0]?.eventId,
+                domain: (settings as any)?.domain || (config as any)?.domain,
+                memoryBudget: getSeatMemoryBudget(seatKey),
+                disableCortexRead: config.disableMemoryRetrieval === true || isMorningJudgeRun || Boolean((settings as any)?.disableMemoryRetrieval)
+            }).catch(() => '');
+            if (seatFeedbackNote) {
+                baseInstruction = `${baseInstruction}\n\n${seatFeedbackNote}`;
+                analyst.setSystemInstruction(baseInstruction);
+            }
+
             const priorRunItems: ToolEvidenceItem[] = isCritic
                 ? collectSuccessfulEvidenceItems({
                       prePassedItems: [
@@ -1205,7 +1228,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         finalInstruction: scorecardInstruction,
                         gameId: allGameIds[0] || parsedHeaders[0]?.eventId,
                         gameIds: allGameIds,
-                        cache: sharedQueryCache
+                        cache: sharedQueryCache,
+                        memoryCortex: config.memoryCortex,
+                        appId: targetAppId,
+                        workflowId: (context as any).id || (config as any).workflowId,
+                        domain: (settings as any)?.domain
                     });
                     scorecardReport = scorecardToAnalystReport(seatResult, analyst.role);
                     rawOutput = scorecardReport;
@@ -1290,6 +1317,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 hasUnifiedDossier &&
                 proposerPickCount === 0 &&
                 /(?:have not yet called any tools|must fetch fundamentals|will now fetch|not yet fetched|no tools? (?:have been )?called)/i.test(proposerTextForPunt);
+            let seatParseFeedbackRecorded = false;
+            const feedbackGameId = allGameIds[0] || parsedHeaders[0]?.eventId;
             if (isProposerSeat && !scorecardReport && (rawOutputPlaceholder || proposerToolPunt) && proposerPickCount === 0) {
                 const rawSnippetSource =
                     typeof rawOutput === 'string'
@@ -1404,6 +1433,24 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         if (!backupStillPlaceholder) {
                             resData = backupParsed;
                             recovered = true;
+                            await recordSeatFeedback({
+                                cortex: config.memoryCortex,
+                                context,
+                                appId: targetAppId,
+                                workflowId: (context as any).id || (config as any).workflowId,
+                                seat,
+                                role: analyst.role,
+                                gameId: feedbackGameId,
+                                domain: (settings as any)?.domain,
+                                kind: 'reject',
+                                source: 'analyst_failover',
+                                reason: rawOutputPlaceholder
+                                    ? 'unparsed or placeholder proposer reply'
+                                    : 'proposer asked for tools instead of answering',
+                                fix: `failed over once to ${failoverTarget.provider}/${failoverTarget.modelName}`,
+                                produced: rawSnippet
+                            });
+                            seatParseFeedbackRecorded = true;
                         }
                     } catch (backupErr: any) {
                         context.addEvent({
@@ -1426,7 +1473,48 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         prompt: seatPrompt,
                         error: `[PARSE_FAILED:unparsed_json] ${rawSnippet}`
                     });
+                    await recordSeatFeedback({
+                        cortex: config.memoryCortex,
+                        context,
+                        appId: targetAppId,
+                        workflowId: (context as any).id || (config as any).workflowId,
+                        seat,
+                        role: analyst.role,
+                        gameId: feedbackGameId,
+                        domain: (settings as any)?.domain,
+                        kind: 'reject',
+                        source: 'analyst_unparsed',
+                        reason: rawOutputPlaceholder
+                            ? 'unparsed JSON after one backup failover'
+                            : 'proposer did not answer with picks or data',
+                        fix: 'marked parseFailed and skipped the seat answer',
+                        produced: rawSnippet
+                    });
+                    seatParseFeedbackRecorded = true;
                 }
+            }
+            if (
+                !scorecardReport &&
+                !seatParseFeedbackRecorded &&
+                ((resData as any)?._repaired === true ||
+                    (resData as any)?._placeholder === true ||
+                    (Array.isArray((resData as any)?.flags) && (resData as any).flags.length > 0))
+            ) {
+                await recordSeatFeedback({
+                    cortex: config.memoryCortex,
+                    context,
+                    appId: targetAppId,
+                    workflowId: (context as any).id || (config as any).workflowId,
+                    seat,
+                    role: analyst.role,
+                    gameId: feedbackGameId,
+                    domain: (settings as any)?.domain,
+                    kind: (resData as any)?._placeholder === true ? 'reject' : 'repair',
+                    source: 'analyst_guard',
+                    reason: describeAnalystGuardRepair(resData, analyst.role),
+                    fix: 'guardAnalystResponse repaired the reply before use',
+                    produced: rawOutputStr || snapshotSeatOutput(rawOutput)
+                });
             }
             const finalPromptForTelemetry = seatLoopRes?.finalPromptSent || seatPrompt;
             const rMatches = renderedHeadersText.match(/\bR\d+\b/g);
@@ -1576,20 +1664,65 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             ].filter(Boolean).join('\n');
 
             if (!isCritic && combinedInjuryEvidence) {
+                const beforeInjurySanitize = snapshotSeatOutput(resData);
                 sanitizeMisattributedPicksAndText(resData as any, combinedInjuryEvidence, renderedHeadersText);
+                await recordSeatFeedbackOnChange({
+                    cortex: config.memoryCortex,
+                    context,
+                    appId: targetAppId,
+                    workflowId: (context as any).id || (config as any).workflowId,
+                    seat,
+                    role: analyst.role,
+                    gameId: feedbackGameId,
+                    domain: (settings as any)?.domain,
+                    kind: 'rewrite',
+                    source: 'sanitize_injury_attribution',
+                    reason: 'attributed an injury to the wrong team or repeated a misattributed claim',
+                    fix: 'dropped misattributed picks and clauses from the seat report'
+                }, beforeInjurySanitize, snapshotSeatOutput(resData));
             }
             if (!isCritic) {
+                const beforeRowSanitize = snapshotSeatOutput(resData);
                 sanitizeRowMismatchedPicks(resData as any, fullRawSource || renderedHeadersText, mergedHeadersForRowCheck, {
                     toolEvidenceText: marketEvidenceText,
                     toolRecords: marketToolRecords
                 });
+                await recordSeatFeedbackOnChange({
+                    cortex: config.memoryCortex,
+                    context,
+                    appId: targetAppId,
+                    workflowId: (context as any).id || (config as any).workflowId,
+                    seat,
+                    role: analyst.role,
+                    gameId: feedbackGameId,
+                    domain: (settings as any)?.domain,
+                    kind: 'rewrite',
+                    source: 'sanitize_row_mismatch',
+                    reason: 'pick row id, side, or spread sign did not match the slate row binding',
+                    fix: 'dropped or rebound the mismatched pick and prose'
+                }, beforeRowSanitize, snapshotSeatOutput(resData));
                 if (mergedHeadersForRowCheck.length > 0 || Boolean(successfulToolEvidence)) {
+                    const beforeGroundingSanitize = snapshotSeatOutput(resData);
                     sanitizeUngroundedClaims(
                         resData as any,
                         successfulToolEvidence,
                         fullRawSource || renderedHeadersText,
                         { headers: mergedHeadersForRowCheck }
                     );
+                    await recordSeatFeedbackOnChange({
+                        cortex: config.memoryCortex,
+                        context,
+                        appId: targetAppId,
+                        workflowId: (context as any).id || (config as any).workflowId,
+                        seat,
+                        role: analyst.role,
+                        gameId: feedbackGameId,
+                        domain: (settings as any)?.domain,
+                        kind: 'rewrite',
+                        source: 'sanitize_ungrounded_claims',
+                        reason: 'ungrounded health, form, or steam claim or vetoed-leg rewrite',
+                        fix: 'stripped the ungrounded claim or vetoed-leg recommendation'
+                    }, beforeGroundingSanitize, snapshotSeatOutput(resData));
                 }
                 const activeEventIdsForPull = config.eventIds ?? (config.unifiedDossier as any)?.active_event_ids;
                 const availableToolsForSanitize = [
@@ -1618,6 +1751,21 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         after: afterPull,
                         reason: 'Sanitized unverified missing-data claim in proposer output'
                     });
+                    await recordSeatFeedbackOnChange({
+                        cortex: config.memoryCortex,
+                        context,
+                        appId: targetAppId,
+                        workflowId: (context as any).id || (config as any).workflowId,
+                        seat,
+                        role: analyst.role,
+                        gameId: feedbackGameId,
+                        domain: (settings as any)?.domain,
+                        kind: 'rewrite',
+                        source: 'sanitize_pull_before_pass',
+                        reason: 'claimed missing data or uncalled tools without pulling them',
+                        fix: 'stripped the false missing-data claim from the seat report',
+                        produced: beforePull
+                    }, beforePull, afterPull);
                 }
             } else if (isCritic && proposedAuditContext?.summaryText) {
                 let stage2VetoedLegs: VetoedLegTarget[] = [];
@@ -1696,6 +1844,21 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 revisedVerdict: (resData as any).verdict || (resData as any).summary,
                                 revisedPass: (resData as any).pass
                             }
+                        });
+                        await recordSeatFeedback({
+                            cortex: config.memoryCortex,
+                            context,
+                            appId: targetAppId,
+                            workflowId: (context as any).id || (config as any).workflowId,
+                            seat,
+                            role: analyst.role,
+                            gameId: feedbackGameId,
+                            domain: (settings as any)?.domain,
+                            kind: 'rewrite',
+                            source: 'critic_reprompt',
+                            reason: 'invalid "No picks to evaluate" verdict while picks were proposed',
+                            fix: 're-prompted the critic with the proposed leg list and evidence',
+                            produced: initialCriticVerdictText
                         });
                     } catch {
                         // Fall through to deterministic audit and unaudited-leg enforcement below
@@ -2067,6 +2230,21 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         before: priorVerdict,
                         after: 'approve',
                         reason: blanketVetoCheck.reason || 'uncited_blanket_veto_zero_legs'
+                    });
+                    await recordSeatFeedback({
+                        cortex: config.memoryCortex,
+                        context,
+                        appId: targetAppId,
+                        workflowId: (context as any).id || (config as any).workflowId,
+                        seat,
+                        role: analyst.role,
+                        gameId: feedbackGameId,
+                        domain: (settings as any)?.domain,
+                        kind: 'rewrite',
+                        source: 'critic_blanket_veto',
+                        reason: `uncited blanket veto with 0 cited legs and 0 deterministic failures (${blanketVetoCheck.reason || 'uncited_blanket_veto_zero_legs'})`,
+                        fix: 'ignored the uncited veto and rewrote the verdict to approve',
+                        produced: priorVerdict
                     });
                     context.addEvent({
                         agentRole: analyst.role,

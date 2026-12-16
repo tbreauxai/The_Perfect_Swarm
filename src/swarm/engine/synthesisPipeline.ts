@@ -60,6 +60,13 @@ import {
     type RunMemoryBudget,
     type SeatMemoryBudget
 } from './memoryGrounding.ts';
+import type { MemoryCortex } from '../memory.ts';
+import {
+    getSeatFeedbackNote,
+    recordSeatFeedback,
+    recordSeatFeedbackOnChange,
+    snapshotSeatOutput
+} from './seatFeedback.ts';
 
 export const MANAGER_MAX_PROMPT_CHARS = 32000;
 
@@ -83,6 +90,8 @@ export interface SynthesisPipelineParams {
     universalFramePromptBlock?: string;
     personaDirectiveBlock?: string;
     distilledGuardrailsBlock?: string;
+    /** Pre-fetched seat feedback note for the manager's next run. */
+    managerFeedbackNote?: string;
     /** S3d: shared run budget for memory lessons; spent budget returns no-lessons shape. */
     memoryBudget?: SeatMemoryBudget | RunMemoryBudget;
     runBudget?: RunMemoryBudget;
@@ -686,7 +695,10 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
     const managerInstruction = !isMorningJudgePrep && typeof baseManagerInstruction === 'string' && !baseManagerInstruction.includes('NEVER round or estimate PPG')
         ? `${baseManagerInstruction}\n\n${NO_ROUNDED_PPG_RULE}`
         : baseManagerInstruction;
-    managerAgent.setSystemInstruction(managerInstruction);
+    const managerInstructionWithFeedback = p.managerFeedbackNote
+        ? `${managerInstruction}\n\n${p.managerFeedbackNote}`
+        : managerInstruction;
+    managerAgent.setSystemInstruction(managerInstructionWithFeedback);
 
     const targetCeiling = getManagerContextTokenCeiling(managerAgent.provider);
     const maxChars = targetCeiling * 4;
@@ -1449,7 +1461,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
     if (String(managerAgent.provider || '').toLowerCase() === 'groq') {
         effectiveDynamicPrompt = fitManagerPromptToProviderCeiling(
             effectiveDynamicPrompt,
-            managerInstruction,
+            managerInstructionWithFeedback,
             managerAgent.provider,
             maxChars
         ).prompt;
@@ -1553,6 +1565,13 @@ export async function executeManagerSynthesis(
         lossTwins?: number;
         /** P9b: graded win twins from the cortex. */
         winTwins?: number;
+        /** AG6: record manager repair/reject lessons and feed prior manager notes. */
+        memoryCortex?: MemoryCortex;
+        appId?: string;
+        workflowId?: string;
+        domain?: string;
+        memoryBudget?: SeatMemoryBudget;
+        disableCortexRead?: boolean;
     }
 ): Promise<any> {
     const baseManagerInstruction = (settings as any)?.managerInstruction
@@ -1564,9 +1583,20 @@ export async function executeManagerSynthesis(
         || activeVariant?.systemPrompts?.['manager']
         || MANAGER_SYSTEM_INSTRUCTION;
     const isMorningJudge = (settings as any)?.responseSchema === 'morning_judge';
-    const managerInstruction = !isMorningJudge && typeof baseManagerInstruction === 'string' && !baseManagerInstruction.includes('NEVER round or estimate PPG')
+    let managerInstruction = !isMorningJudge && typeof baseManagerInstruction === 'string' && !baseManagerInstruction.includes('NEVER round or estimate PPG')
         ? `${baseManagerInstruction}\n\n${NO_ROUNDED_PPG_RULE}`
         : baseManagerInstruction;
+    const managerSeat = (managerAgent as any).id || managerAgent.role;
+    const managerNote = await getSeatFeedbackNote({
+        cortex: groundingContext?.memoryCortex,
+        appId: groundingContext?.appId,
+        seat: managerSeat,
+        domain: groundingContext?.domain,
+        gameId: Array.isArray(groundingContext?.activeEventIds) ? groundingContext.activeEventIds[0] : undefined,
+        memoryBudget: groundingContext?.memoryBudget,
+        disableCortexRead: groundingContext?.disableCortexRead === true
+    }).catch(() => '');
+    if (managerNote) managerInstruction = `${managerInstruction}\n\n${managerNote}`;
     managerAgent.setSystemInstruction(managerInstruction);
     const zodSchema = isMorningJudge
         ? undefined
@@ -1617,6 +1647,40 @@ export async function executeManagerSynthesis(
     const finalResult = (isMorningJudge || (parsedManagerOutput && typeof parsedManagerOutput === 'object' && ('winProbHome' in parsedManagerOutput || 'win_prob_home' in parsedManagerOutput)))
         ? parsedManagerOutput
         : guardManagerResponse(parsedManagerOutput, "Executive Swarm Synthesis");
+    const managerGameId = (() => {
+        const rawBoard = groundingContext?.rawBoard || safeDynamicPrompt;
+        const parsed = parseGameHeaders(rawBoard);
+        return parsed[0]?.eventId || (Array.isArray(groundingContext?.activeEventIds) ? groundingContext.activeEventIds[0] : undefined);
+    })();
+    const managerFeedbackBase = {
+        cortex: groundingContext?.memoryCortex,
+        context,
+        appId: groundingContext?.appId,
+        workflowId: groundingContext?.workflowId || (context as any)?.id,
+        seat: managerSeat,
+        role: managerAgent.role,
+        gameId: managerGameId,
+        domain: groundingContext?.domain
+    };
+    const recordManagerChange = async (source: string, reason: string, fix: string, before: string, after: string) => {
+        await recordSeatFeedbackOnChange({
+            ...managerFeedbackBase,
+            kind: 'rewrite',
+            source,
+            reason,
+            fix
+        }, before, after);
+    };
+    if ((finalResult as any)?._repaired === true) {
+        await recordSeatFeedback({
+            ...managerFeedbackBase,
+            kind: 'repair',
+            source: 'manager_guard',
+            reason: 'manager reply had malformed or missing schema fields',
+            fix: 'guardManagerResponse repaired the manager response',
+            produced: snapshotSeatOutput(parsedManagerOutput)
+        });
+    }
     const initialPicksSnapshot = Array.isArray(finalResult?.picks) ? [...finalResult.picks] : [];
 
     if (finalResult && typeof finalResult === 'object') {
@@ -1626,11 +1690,15 @@ export async function executeManagerSynthesis(
         const toolEvidenceForGrounding = groundingContext?.toolResults !== undefined
             ? groundingContext.toolResults
             : extractToolEvidenceSection(safeDynamicPrompt);
+        const beforeManagerInjury = snapshotSeatOutput(finalResult);
         sanitizeMisattributedPicksAndText(finalResult, safeDynamicPrompt, safeDynamicPrompt);
+        await recordManagerChange('manager_sanitize_injury_attribution', 'manager attributed an injury to the wrong team or repeated a misattributed claim', 'dropped misattributed picks and clauses from manager report', beforeManagerInjury, snapshotSeatOutput(finalResult));
+        const beforeManagerRow = snapshotSeatOutput(finalResult);
         sanitizeRowMismatchedPicks(finalResult, slateSourceForGrounding, parsedHeaders, {
             toolEvidenceText: toolEvidenceForGrounding,
             toolRecords: groundingContext?.marketToolRecords
         });
+        await recordManagerChange('manager_sanitize_row_mismatch', 'manager pick row id, side, or spread sign did not match the slate row binding', 'dropped or rebound the mismatched manager pick and prose', beforeManagerRow, snapshotSeatOutput(finalResult));
         const criticVetoes = groundingContext?.criticVetoes || [];
         const vetoedLegs = mergeVetoedLegTargets(groundingContext?.vetoedLegs);
         if (Array.isArray(finalResult.picks) && finalResult.picks.length > 0 && ((Array.isArray(groundingContext?.specialistPicks) && groundingContext.specialistPicks.length > 0) || Boolean(groundingContext?.compiledReportsText))) {
@@ -1642,6 +1710,7 @@ export async function executeManagerSynthesis(
                 boardSource: slateSourceForGrounding
             });
             if (!rowLockAudit.pass) {
+                const beforeRowLock = snapshotSeatOutput(finalResult);
                 const allowedSet = new Set(rowLockAudit.unvetoedRows);
                 finalResult.picks = finalResult.picks.filter((pk: any) => {
                     const r = typeof pk === 'string'
@@ -1649,6 +1718,7 @@ export async function executeManagerSynthesis(
                         : String(pk?.row || pk?.rowId || pk?.id || '').trim().toUpperCase();
                     return Boolean(r && allowedSet.has(r));
                 });
+                await recordManagerChange('manager_row_lock_filter', 'manager kept a pick outside the allowed proposer rows or on a vetoed leg', 'filtered manager picks to unvetoed allowed rows', beforeRowLock, snapshotSeatOutput(finalResult));
             }
         }
         const vetoedClaims = mergeVetoedClaims(groundingContext?.vetoedClaims);
@@ -1659,6 +1729,7 @@ export async function executeManagerSynthesis(
             vetoedLegs.length > 0 ||
             vetoedClaims.length > 0
         ) {
+            const beforeManagerGrounding = snapshotSeatOutput(finalResult);
             sanitizeUngroundedClaims(finalResult, toolEvidenceForGrounding, slateSourceForGrounding, {
                 headers: parsedHeaders,
                 vetoTexts: criticVetoes,
@@ -1666,12 +1737,14 @@ export async function executeManagerSynthesis(
                 vetoedClaims,
                 stripVetoedLegRecommendations: true
             });
+            await recordManagerChange('manager_sanitize_ungrounded_claims', 'manager made an ungrounded claim or kept a vetoed-leg recommendation', 'stripped the ungrounded claim or vetoed-leg recommendation from manager output', beforeManagerGrounding, snapshotSeatOutput(finalResult));
         }
         if (
             parsedHeaders.length > 0 ||
             Boolean(toolEvidenceForGrounding) ||
             Boolean(groundingContext?.toolCallTrace?.length)
         ) {
+            const beforeManagerPull = snapshotSeatOutput(finalResult);
             sanitizePullBeforePassClaims(finalResult, toolEvidenceForGrounding, slateSourceForGrounding, {
                 headers: parsedHeaders,
                 toolCallTrace: groundingContext?.toolCallTrace,
@@ -1683,6 +1756,7 @@ export async function executeManagerSynthesis(
                     ? { activeEventIds: groundingContext.activeEventIds }
                     : {})
             });
+            await recordManagerChange('manager_sanitize_pull_before_pass', 'manager claimed missing data or uncalled tools without pulling them', 'stripped the false missing-data claim from manager output', beforeManagerPull, snapshotSeatOutput(finalResult));
         }
         const parsedPromptHeaders = parseGameHeaders(groundingContext?.rawBoard || safeDynamicPrompt);
         const isBettingSynthesis = Boolean(
@@ -1704,6 +1778,7 @@ export async function executeManagerSynthesis(
             /\b(?:PICK\s+OUTPUT\s+CONTRACT|ALLOWED_PROPOSER_ROWS|wageringPass|criticApproved)\b/i.test(safeDynamicPrompt)
         );
         if (isBettingSynthesis && !isMorningJudge) {
+            const beforeManagerVetoNormalize = snapshotSeatOutput(finalResult);
             const hadVetoes = criticVetoes.length > 0 || vetoedLegs.length > 0 || vetoedClaims.length > 0;
             normalizePassIfAllLegsVetoed(finalResult, initialPickCount, hadVetoes, {
                 vetoTexts: criticVetoes,
@@ -1724,6 +1799,7 @@ export async function executeManagerSynthesis(
                 hadFullVeto,
                 hadDeterministicVetoes: hadVetoes
             });
+            await recordManagerChange('manager_veto_audit_enforcement', 'manager pass or critic approval state did not match vetoes or failed critic audit', 'normalized pass state and enforced critic audit on manager picks', beforeManagerVetoNormalize, snapshotSeatOutput(finalResult));
         }
         const isDivergentRun = groundingContext?.agreementLevel === 'divergent'
             || /\bagreement=divergent\b/i.test(safeDynamicPrompt)
@@ -1739,6 +1815,7 @@ export async function executeManagerSynthesis(
                     after: afterDiv,
                     reason: 'Stripped N/N seats agree claim on divergent run'
                 });
+                await recordManagerChange('manager_divergent_agreement', 'manager claimed N/N seats agree on a divergent run', 'stripped the false agreement claim from manager output', beforeDiv, afterDiv);
             }
         }
     }
@@ -1820,6 +1897,7 @@ export async function executeManagerSynthesis(
             ...mergeVetoedClaims(groundingContext?.vetoedClaims)
         ];
         const hadCoverageZero = initialPicksSnapshot.length > 0 && finalResult.picks.length === 0;
+        const beforeManagerReconcile = snapshotSeatOutput(finalResult);
         reconcileFinalVerdictAndPicks(finalResult, {
             criticPass1Approved: groundingContext?.criticVerdictApproved,
             criticVerdictApproved: groundingContext?.criticVerdictApproved,
@@ -1867,6 +1945,7 @@ export async function executeManagerSynthesis(
         if (finalResult.picks.length === 0 && finalResult.wageringPass === true) {
             stripContradictoryWagerProseOnPass(finalResult);
         }
+        await recordManagerChange('manager_reconcile_and_odds_cleanup', 'manager verdict, picks, odds, or summary did not match final veto and critic state', 'reconciled manager verdict and picks and cleaned unsupported proposal odds', beforeManagerReconcile, snapshotSeatOutput(finalResult));
     }
 
     if (groundingContext?.agreementLevel) {

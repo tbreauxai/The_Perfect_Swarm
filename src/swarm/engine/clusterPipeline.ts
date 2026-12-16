@@ -348,6 +348,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             personaPlan: p.personaPlan,
             distilledGuardrailsBlock: p.distilledGuardrailsBlock,
             runMemoryBudget: p.runMemoryBudget,
+            disableMemoryRetrieval: Boolean(params.disableMemoryRetrieval || (settings as any)?.disableMemoryRetrieval),
             onSeatVisibility: (v) => {
                 seatVisibilityList.push(v);
             },
