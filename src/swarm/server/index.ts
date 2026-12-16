@@ -7,3 +7,4 @@ export * from './liveModels.ts';
 export * from './cortexDiagnostics.ts';
 export * from './capabilities.ts';
 export * from './app.ts';
+export * from './controlPlaneStore.ts';
