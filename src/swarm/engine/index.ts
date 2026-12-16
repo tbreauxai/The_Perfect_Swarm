@@ -1061,36 +1061,6 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     }
                 }
                 stage2CriticApproved = stage2CriticAuditFailed ? false : undefined;
-                if (scorecardMode) {
-                    const scCritic = (blackboard as any)?.critic;
-                    if (scCritic) {
-                        if (scCritic.unstructured) {
-                            stage2CriticAuditFailed = true;
-                            stage2CriticApproved = false;
-                            const criticText = String(scCritic.text || '').trim();
-                            if (criticText) stage2CriticVetoes.push(criticText);
-                        } else if (isBlanketCriticScorecard(scCritic)) {
-                            stage2CriticApproved = false;
-                            stage2CriticBlanketVeto = true;
-                            stage2CriticVetoes.push('Risk Critic issued a blanket NO PLAY veto with no approved picks.');
-                        } else {
-                            stage2CriticApproved = true;
-                        }
-                        const criticNoPlay = Boolean(scCritic.unstructured) || isBlanketCriticScorecard(scCritic);
-                        stageSeatScorecards.push({
-                            seat: /critic/i.test(String(scCritic.seat || '')) ? String(scCritic.seat) : 'Risk Critic',
-                            verdict: criticNoPlay ? 'veto' : 'approve',
-                            criticApproved: !criticNoPlay,
-                            wageringPass: criticNoPlay,
-                            ...(typeof scCritic.key_risk === 'string' && scCritic.key_risk.trim()
-                                ? { notes: scCritic.key_risk.trim() }
-                                : (scCritic.unstructured && scCritic.text ? { notes: String(scCritic.text).trim() } : {}))
-                        });
-                    } else if (deepAnalysisRequested) {
-                        stage2CriticAuditFailed = true;
-                        stage2CriticApproved = false;
-                    }
-                }
                 for (const cr of criticReports) {
                     const auditMeta = (cr as any)?.criticAudit;
                     if (auditMeta && auditMeta.criticSkippedAudit === true) {
@@ -1602,6 +1572,37 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             durationMs: 0
                         });
                     }
+                }
+            }
+
+            if (scorecardMode && blackboard) {
+                const scCritic = (blackboard as any)?.critic;
+                if (scCritic) {
+                    if (scCritic.unstructured) {
+                        stage2CriticAuditFailed = true;
+                        stage2CriticApproved = false;
+                        const criticText = String(scCritic.text || '').trim();
+                        if (criticText) stage2CriticVetoes.push(criticText);
+                    } else if (isBlanketCriticScorecard(scCritic)) {
+                        stage2CriticApproved = false;
+                        stage2CriticBlanketVeto = true;
+                        stage2CriticVetoes.push('Risk Critic issued a blanket NO PLAY veto with no approved picks.');
+                    } else {
+                        stage2CriticApproved = true;
+                    }
+                    const criticNoPlay = Boolean(scCritic.unstructured) || isBlanketCriticScorecard(scCritic);
+                    stageSeatScorecards.push({
+                        seat: /critic/i.test(String(scCritic.seat || '')) ? String(scCritic.seat) : 'Risk Critic',
+                        verdict: criticNoPlay ? 'veto' : 'approve',
+                        criticApproved: !criticNoPlay,
+                        wageringPass: criticNoPlay,
+                        ...(typeof scCritic.key_risk === 'string' && scCritic.key_risk.trim()
+                            ? { notes: scCritic.key_risk.trim() }
+                            : (scCritic.unstructured && scCritic.text ? { notes: String(scCritic.text).trim() } : {}))
+                    });
+                } else if (deepAnalysisRequested) {
+                    stage2CriticAuditFailed = true;
+                    stage2CriticApproved = false;
                 }
             }
 
