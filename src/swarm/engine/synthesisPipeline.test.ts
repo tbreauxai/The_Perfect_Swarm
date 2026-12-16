@@ -162,3 +162,196 @@ describe('Adaptive Manager Synthesis & Context Ceiling Protection (synthesisPipe
         expect(finalResult.summary).toContain('Edge looks solid.');
     });
 });
+
+describe('O19 manager prompt scopes reports and context to the current game', () => {
+    function createMockAgent(role: string, provider: string, model: string = 'mock-model') {
+        return new Agent(role, model, provider as any, 'mock-key');
+    }
+
+    const SLATE = 'event_id=nba-1 | sport=nba | BOS @ NYK | options: R1 BOS -4.5 (-110)\nevent_id=nba-2 | sport=nba | LAL @ DEN | options: R2 LAL +3.5 (-110)';
+
+    it('keeps only the current game reports and context, and logs dropped counts', () => {
+        const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+        try {
+            const manager = createMockAgent('Executive Manager', 'openrouter');
+            const analysts = [createMockAgent('Quant Analyst', 'groq'), createMockAgent('Market Analyst', 'groq')];
+            const compiled = compileSynthesisPrompt({
+                task: 'Evaluate game nba-1',
+                rawInput: SLATE,
+                analysts,
+                managerAgent: manager,
+                allAnalystReports: [
+                    [{
+                        role: 'Quant Analyst',
+                        eventId: 'nba-1',
+                        summary: 'CURRENT_GAME_SENTINEL BOS edge',
+                        insights: ['BOS strong'],
+                        coveredEventIds: ['nba-1'],
+                        picks: [{ event_id: 'nba-1', row: 'R1', side: 'BOS -4.5' }]
+                    }],
+                    [{
+                        role: 'Market Analyst',
+                        eventId: 'nba-2',
+                        summary: 'OTHER_GAME_SENTINEL LAL edge',
+                        insights: ['LAL strong'],
+                        coveredEventIds: ['nba-2'],
+                        picks: [{ event_id: 'nba-2', row: 'R2', side: 'LAL +3.5' }]
+                    }]
+                ],
+                clusterDigests: {},
+                historicalContext: 'Current context nba-1.\nOther context nba-2.',
+                context: new SwarmContext(),
+                params: {
+                    task: 'Evaluate game nba-1',
+                    eventIds: ['nba-1'],
+                    callerAppId: 'duelodds',
+                    isBettingRun: true
+                } as any,
+                bypassCache: true
+            });
+
+            expect(compiled.effectiveDynamicPrompt).toContain('CURRENT_GAME_SENTINEL');
+            expect(compiled.effectiveDynamicPrompt).not.toContain('OTHER_GAME_SENTINEL');
+            expect(compiled.effectiveDynamicPrompt).toContain('BOS @ NYK');
+            expect(compiled.effectiveDynamicPrompt).not.toContain('LAL @ DEN');
+            expect(compiled.effectiveDynamicPrompt).toContain('Current context nba-1.');
+            expect(compiled.effectiveDynamicPrompt).not.toContain('Other context nba-2.');
+            expect(compiled.effectiveCompiledReports).toContain('CURRENT_GAME_SENTINEL');
+            expect(compiled.effectiveCompiledReports).not.toContain('OTHER_GAME_SENTINEL');
+
+            const debugLines = debugSpy.mock.calls.map(call => call.map(String).join(' '));
+            expect(debugLines.some(line =>
+                line.includes('current_game=nba-1') &&
+                line.includes('kept=1') &&
+                line.includes('dropped=1') &&
+                line.includes('total=2')
+            )).toBe(true);
+        } finally {
+            debugSpy.mockRestore();
+        }
+    });
+
+    it('handles an empty filtered report list with a short note and no whole-batch fallback', () => {
+        const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+        try {
+            const manager = createMockAgent('Executive Manager', 'openrouter');
+            const analysts = [createMockAgent('Quant Analyst', 'groq')];
+            const compiled = compileSynthesisPrompt({
+                task: 'Evaluate game nba-1',
+                rawInput: SLATE,
+                analysts,
+                managerAgent: manager,
+                allAnalystReports: [[{
+                    role: 'Quant Analyst',
+                    eventId: 'nba-2',
+                    summary: 'OTHER_GAME_SENTINEL only report',
+                    coveredEventIds: ['nba-2'],
+                    picks: []
+                }]],
+                clusterDigests: {},
+                historicalContext: '',
+                context: new SwarmContext(),
+                params: {
+                    task: 'Evaluate game nba-1',
+                    eventIds: ['nba-1'],
+                    callerAppId: 'duelodds',
+                    isBettingRun: true
+                } as any,
+                bypassCache: true
+            });
+
+            expect(compiled.effectiveDynamicPrompt).toContain('(No analyst reports for current game nba-1.)');
+            expect(compiled.effectiveDynamicPrompt).not.toContain('OTHER_GAME_SENTINEL');
+            expect(compiled.effectiveDynamicPrompt).not.toContain('LAL @ DEN');
+            expect(compiled.effectiveCompiledReports).toContain('(No analyst reports for current game nba-1.)');
+            expect(compiled.effectiveCompiledReports).not.toContain('OTHER_GAME_SENTINEL');
+            expect(debugSpy).toHaveBeenCalled();
+            const debugLines = debugSpy.mock.calls.map(call => call.map(String).join(' '));
+            expect(debugLines.some(line =>
+                line.includes('current_game=nba-1') &&
+                line.includes('kept=0') &&
+                line.includes('dropped=1') &&
+                line.includes('total=1')
+            )).toBe(true);
+        } finally {
+            debugSpy.mockRestore();
+        }
+    });
+
+    it('scopes a single-header morning-style run and handles an empty non-betting report list', () => {
+        const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+        try {
+            const manager = createMockAgent('Executive Manager', 'openrouter');
+            const analysts = [createMockAgent('Quant Analyst', 'groq')];
+            const compiled = compileSynthesisPrompt({
+                task: 'Judge single game',
+                rawInput: 'event_id=nba-1 | sport=nba | BOS @ NYK | options: R1 BOS -4.5 (-110)',
+                analysts,
+                managerAgent: manager,
+                allAnalystReports: [[{
+                    role: 'Quant Analyst',
+                    eventId: 'nba-2',
+                    summary: 'OTHER_GAME_SENTINEL stale report',
+                    coveredEventIds: ['nba-2'],
+                    picks: []
+                }]],
+                clusterDigests: {},
+                historicalContext: '',
+                context: new SwarmContext(),
+                params: { task: 'Judge single game' } as any,
+                settings: { responseSchema: 'morning_judge' } as any,
+                bypassCache: true
+            });
+
+            expect(compiled.effectiveDynamicPrompt).toContain('(No analyst reports for current game nba-1.)');
+            expect(compiled.effectiveDynamicPrompt).not.toContain('OTHER_GAME_SENTINEL');
+            expect(compiled.effectiveCompiledReports).toContain('(No analyst reports for current game nba-1.)');
+            expect(compiled.effectiveCompiledReports).not.toContain('OTHER_GAME_SENTINEL');
+            expect(debugSpy).toHaveBeenCalled();
+        } finally {
+            debugSpy.mockRestore();
+        }
+    });
+
+    it('leaves the multi-game slate path unchanged', () => {
+        const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+        try {
+            const manager = createMockAgent('Executive Manager', 'openrouter');
+            const analysts = [createMockAgent('Quant Analyst', 'groq'), createMockAgent('Market Analyst', 'groq')];
+            const compiled = compileSynthesisPrompt({
+                task: 'Evaluate slate',
+                rawInput: SLATE,
+                analysts,
+                managerAgent: manager,
+                allAnalystReports: [
+                    [{
+                        role: 'Quant Analyst',
+                        eventId: 'nba-1',
+                        summary: 'GAME_ONE_SENTINEL edge',
+                        coveredEventIds: ['nba-1'],
+                        picks: [{ event_id: 'nba-1', row: 'R1', side: 'BOS -4.5' }]
+                    }],
+                    [{
+                        role: 'Market Analyst',
+                        eventId: 'nba-2',
+                        summary: 'GAME_TWO_SENTINEL edge',
+                        coveredEventIds: ['nba-2'],
+                        picks: [{ event_id: 'nba-2', row: 'R2', side: 'LAL +3.5' }]
+                    }]
+                ],
+                clusterDigests: {},
+                historicalContext: '',
+                context: new SwarmContext(),
+                params: { task: 'Evaluate slate', callerAppId: 'duelodds', isBettingRun: true } as any,
+                bypassCache: true
+            });
+
+            expect(compiled.effectiveDynamicPrompt).toContain('GAME_ONE_SENTINEL');
+            expect(compiled.effectiveDynamicPrompt).toContain('GAME_TWO_SENTINEL');
+            expect(compiled.effectiveDynamicPrompt).toContain('App-computed counts: games=2');
+            expect(debugSpy).not.toHaveBeenCalled();
+        } finally {
+            debugSpy.mockRestore();
+        }
+    });
+});

@@ -437,7 +437,7 @@ describe('runNov20c repros (wf-1795203442644)', () => {
         const eventBlocks = Array.from({ length: 10 }, (_, i) => {
             const idx = i + 1;
             const pad = `detail${idx} `.repeat(350).trim();
-            return `EVENT nba-4019094${String(idx).padStart(2, '0')} Away${idx} @ Home${idx}\nINJ: Home${idx}: Player${idx} OUT\nMKT: spread -${idx}.5 | ${pad}`;
+            return `EVENT nba-401909401 Away${idx} @ Home${idx}\nINJ: Home${idx}: Player${idx} OUT\nMKT: spread -${idx}.5 | ${pad}`;
         });
         const oversizeEvidence = eventBlocks.join('\n\n');
 

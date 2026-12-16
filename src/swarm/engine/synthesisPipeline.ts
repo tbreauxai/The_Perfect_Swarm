@@ -171,12 +171,346 @@ export function fitManagerPromptToProviderCeiling(
     return { prompt: result, maxChars: effectiveMaxChars };
 }
 
+const MANAGER_EVENT_ID_PATTERN = /\b(?:nba|nfl|nhl|mlb|wnba|ncaab|ncaaf|ncaaw|mls|soccer|mma|ufc|ncaa|mens-college-basketball|womens-college-basketball)-[a-z0-9_-]+\b/gi;
+
+function normalizeManagerEventId(value: unknown): string {
+    return typeof value === 'string' ? value.trim() : '';
+}
+
+function formatEmptyManagerReportsNote(currentGameId: string): string {
+    return `(No analyst reports for current game ${currentGameId}.)`;
+}
+
+function resolveCurrentManagerGameId(
+    params: SwarmWorkflowParams,
+    parsedHeaders: ReturnType<typeof parseGameHeaders>
+): string | null {
+    const canonicalize = (rawId: string): string => {
+        const lower = rawId.toLowerCase();
+        const matched = parsedHeaders.find(h => String(h.eventId || '').toLowerCase() === lower);
+        return matched ? matched.eventId : rawId;
+    };
+    const explicitEventIds = Array.isArray((params as any)?.eventIds)
+        ? ((params as any).eventIds as unknown[]).map(normalizeManagerEventId).filter(Boolean)
+        : [];
+    if (explicitEventIds.length === 1) return canonicalize(explicitEventIds[0]!);
+    if (explicitEventIds.length > 1) return null;
+    const seedGameId = normalizeManagerEventId((params as any)?.seedManifest?.game_id)
+        || normalizeManagerEventId((params as any)?.gameId);
+    if (seedGameId) return canonicalize(seedGameId);
+    const hopIds = Array.isArray((params as any)?.hop1Plan?.active_event_ids)
+        ? ((params as any).hop1Plan.active_event_ids as unknown[]).map(normalizeManagerEventId).filter(Boolean)
+        : [];
+    if (hopIds.length === 1) return canonicalize(hopIds[0]!);
+    const uniqueHeaderIds = Array.from(new Set(
+        parsedHeaders.map(h => normalizeManagerEventId(h.eventId)).filter(Boolean)
+    ));
+    if (uniqueHeaderIds.length === 1) return canonicalize(uniqueHeaderIds[0]!);
+    return null;
+}
+
+function buildManagerRowToEventIdMap(headers: ReturnType<typeof parseGameHeaders>): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const h of headers) {
+        for (const opt of h.options || []) {
+            const id = String(opt?.id || '').toUpperCase().trim();
+            if (id) map.set(id, h.eventId);
+        }
+        const rawMatches = String((h as any).raw || '').match(/\bR\d+\b/gi) || [];
+        for (const rm of rawMatches) {
+            const key = rm.toUpperCase();
+            if (!map.has(key)) map.set(key, h.eventId);
+        }
+    }
+    return map;
+}
+
+function addManagerHeaderTeamTokens(header: any, out: Set<string>): void {
+    const names = [
+        header?.home,
+        header?.away,
+        ...String(header?.matchup || '').split(/\s*(?:@|vs\.?|v\.?)\s*/i)
+    ];
+    for (const name of names) {
+        const lower = String(name || '').trim().toLowerCase();
+        if (!lower) continue;
+        if (lower.length >= 4) out.add(lower);
+        const last = lower.split(/\s+/).pop() || '';
+        if (last.length >= 4) out.add(last);
+    }
+}
+
+function matchManagerHeaderIdsInText(text: string, headers: ReturnType<typeof parseGameHeaders>): Set<string> {
+    const out = new Set<string>();
+    if (!text) return out;
+    const lower = text.toLowerCase();
+    for (const h of headers) {
+        if (!h.eventId) continue;
+        const idLower = h.eventId.toLowerCase();
+        if (idLower.length >= 4 && lower.includes(idLower)) {
+            out.add(idLower);
+            continue;
+        }
+        const tokens = new Set<string>();
+        addManagerHeaderTeamTokens(h, tokens);
+        if (Array.from(tokens).some(token => lower.includes(token))) {
+            out.add(idLower);
+        }
+    }
+    return out;
+}
+
+function extractManagerEventIdsFromText(
+    text: string,
+    knownByLower: Map<string, string>
+): Set<string> {
+    const out = new Set<string>();
+    if (!text) return out;
+    const lower = text.toLowerCase();
+    for (const [lowerId, canonical] of knownByLower) {
+        if (lowerId.length >= 4 && lower.includes(lowerId)) {
+            out.add(canonical.toLowerCase());
+        }
+    }
+    for (const match of text.matchAll(MANAGER_EVENT_ID_PATTERN)) {
+        const token = match[0].trim();
+        if (!token) continue;
+        out.add((knownByLower.get(token.toLowerCase()) || token).toLowerCase());
+    }
+    return out;
+}
+
+function collectManagerPickEventIdsLower(
+    pick: any,
+    headers: ReturnType<typeof parseGameHeaders>,
+    rowToEventId: Map<string, string>,
+    knownByLower: Map<string, string>
+): Set<string> {
+    const ids = new Set<string>();
+    const addId = (raw: unknown) => {
+        const value = normalizeManagerEventId(raw);
+        if (!value) return;
+        ids.add((knownByLower.get(value.toLowerCase()) || value).toLowerCase());
+    };
+    const addText = (text: string) => {
+        if (!text) return;
+        for (const id of extractManagerEventIdsFromText(text, knownByLower)) ids.add(id);
+        for (const id of matchManagerHeaderIdsInText(text, headers)) ids.add(id);
+    };
+    if (!pick) return ids;
+    if (typeof pick === 'string') {
+        const rowKey = pick.match(/\b(R\d+)\b/i)?.[1]?.toUpperCase();
+        const mapped = rowKey ? rowToEventId.get(rowKey) : undefined;
+        if (mapped) addId(mapped);
+        else addText(pick);
+        return ids;
+    }
+    if (typeof pick === 'object') {
+        addId(pick.event_id ?? pick.eventId ?? pick.game_id ?? pick.gameId);
+        const rowKey = String(pick.row ?? pick.rowId ?? pick.row_id ?? '').match(/\b(R\d+)\b/i)?.[1]?.toUpperCase();
+        if (ids.size === 0 && rowKey) {
+            const mapped = rowToEventId.get(rowKey);
+            if (mapped) addId(mapped);
+        }
+        if (Array.isArray(pick.legs)) {
+            for (const leg of pick.legs) {
+                for (const id of collectManagerPickEventIdsLower(leg, headers, rowToEventId, knownByLower)) {
+                    ids.add(id);
+                }
+            }
+        }
+        if (ids.size === 0) {
+            const text = [
+                pick.row,
+                pick.game,
+                pick.match,
+                pick.matchup,
+                pick.side,
+                pick.pick,
+                pick.selection,
+                pick.team,
+                pick.label
+            ].filter(Boolean).map(String).join(' ');
+            addText(text);
+        }
+    }
+    return ids;
+}
+
+function classifyManagerReportForCurrentGame(
+    report: any,
+    currentLower: string,
+    headers: ReturnType<typeof parseGameHeaders>,
+    rowToEventId: Map<string, string>,
+    knownByLower: Map<string, string>
+): { status: 'current' | 'other' | 'unknown'; ids: Set<string> } {
+    const ownershipIds = new Set<string>();
+    const coveredIds = new Set<string>();
+    const addOwnershipId = (raw: unknown) => {
+        const value = normalizeManagerEventId(raw);
+        if (!value) return;
+        ownershipIds.add((knownByLower.get(value.toLowerCase()) || value).toLowerCase());
+    };
+    let text = '';
+    if (typeof report === 'string') {
+        text = report;
+    } else if (report && typeof report === 'object') {
+        addOwnershipId(report.event_id ?? report.eventId ?? report.game_id ?? report.gameId);
+        if (typeof report.event === 'string' && (
+            knownByLower.has(report.event.toLowerCase()) ||
+            new RegExp(`^(?:${MANAGER_EVENT_ID_PATTERN.source})$`, 'i').test(report.event.trim())
+        )) {
+            addOwnershipId(report.event);
+        }
+        const directPicks: any[] = [];
+        if (Array.isArray(report.picks)) directPicks.push(...report.picks);
+        if (report.scorecard && typeof report.scorecard === 'object') {
+            addOwnershipId(report.scorecard.event_id ?? report.scorecard.eventId ?? report.scorecard.game_id ?? report.scorecard.gameId);
+            if (report.scorecard.pick) directPicks.push(report.scorecard.pick);
+        }
+        if (Array.isArray(report.scorecards)) {
+            for (const sc of report.scorecards) {
+                if (!sc || typeof sc !== 'object') continue;
+                addOwnershipId(sc.event_id ?? sc.eventId ?? sc.game_id ?? sc.gameId);
+                if (sc.pick) directPicks.push(sc.pick);
+                if (Array.isArray(sc.picks)) directPicks.push(...sc.picks);
+            }
+        }
+        for (const pick of directPicks) {
+            for (const id of collectManagerPickEventIdsLower(pick, headers, rowToEventId, knownByLower)) {
+                ownershipIds.add(id);
+            }
+        }
+        if (Array.isArray(report.coveredEventIds)) {
+            for (const rawId of report.coveredEventIds) {
+                const value = normalizeManagerEventId(rawId);
+                if (!value) continue;
+                coveredIds.add((knownByLower.get(value.toLowerCase()) || value).toLowerCase());
+            }
+        }
+        text = [
+            report.summary,
+            report.analysis,
+            Array.isArray(report.insights) ? report.insights.join('; ') : '',
+            Array.isArray(report.anomalies) ? report.anomalies.join('; ') : '',
+            report.verdict,
+            report.reason
+        ].filter(Boolean).map(String).join(' ');
+    }
+
+    if (ownershipIds.size > 0) {
+        return { status: ownershipIds.has(currentLower) ? 'current' : 'other', ids: ownershipIds };
+    }
+    if (coveredIds.size > 0) {
+        return { status: coveredIds.has(currentLower) ? 'current' : 'other', ids: coveredIds };
+    }
+    const textIds = new Set<string>([
+        ...extractManagerEventIdsFromText(text, knownByLower),
+        ...matchManagerHeaderIdsInText(text, headers)
+    ]);
+    if (textIds.size > 0) {
+        return { status: textIds.has(currentLower) ? 'current' : 'other', ids: textIds };
+    }
+    return { status: 'unknown', ids: new Set<string>() };
+}
+
+function scopeManagerReportsToCurrentGame(
+    rawReports: any[][],
+    currentGameId: string | null,
+    headers: ReturnType<typeof parseGameHeaders>
+): { reports: any[][]; total: number; kept: number; dropped: number } {
+    const totalReports = rawReports.reduce((sum, reports) => sum + (Array.isArray(reports) ? reports.length : 0), 0);
+    if (!currentGameId) {
+        return { reports: rawReports, total: totalReports, kept: totalReports, dropped: 0 };
+    }
+    const currentLower = currentGameId.toLowerCase();
+    const rowToEventId = buildManagerRowToEventIdMap(headers);
+    const knownByLower = new Map<string, string>();
+    for (const h of headers) {
+        if (h.eventId) knownByLower.set(h.eventId.toLowerCase(), h.eventId);
+    }
+    knownByLower.set(currentLower, currentGameId);
+    const droppedByGame = new Map<string, number>();
+    let keptReports = 0;
+    let droppedReports = 0;
+    const reports = rawReports.map((seatReports) => {
+        const list = Array.isArray(seatReports) ? seatReports : [];
+        const kept: any[] = [];
+        for (const report of list) {
+            const classified = classifyManagerReportForCurrentGame(report, currentLower, headers, rowToEventId, knownByLower);
+            if (classified.status === 'other') {
+                droppedReports++;
+                const otherIds = Array.from(classified.ids).filter(id => id !== currentLower);
+                const label = otherIds.length > 0
+                    ? (knownByLower.get(otherIds[0]!) || otherIds[0]!)
+                    : 'other';
+                droppedByGame.set(label, (droppedByGame.get(label) || 0) + 1);
+                continue;
+            }
+            keptReports++;
+            kept.push(report);
+        }
+        return kept;
+    });
+    if (droppedReports > 0) {
+        const breakdown = Array.from(droppedByGame.entries())
+            .map(([id, count]) => `${id}=${count}`)
+            .join(', ');
+        console.debug(
+            `[ManagerPrompt] current_game=${currentGameId} kept=${keptReports} dropped=${droppedReports} total=${totalReports} (other games' reports dropped${breakdown ? `: ${breakdown}` : ''})`
+        );
+    }
+    return { reports, total: totalReports, kept: keptReports, dropped: droppedReports };
+}
+
+function scopeManagerContextTextToCurrentGame(
+    text: string,
+    currentGameId: string | null,
+    headers: ReturnType<typeof parseGameHeaders>
+): string {
+    if (!text || !currentGameId) return text;
+    const currentLower = currentGameId.toLowerCase();
+    const currentHeader = headers.find(h => String(h.eventId || '').toLowerCase() === currentLower);
+    const currentMarkers = new Set<string>([currentLower]);
+    if (currentHeader) addManagerHeaderTeamTokens(currentHeader, currentMarkers);
+    const knownIds = new Set<string>(headers.map(h => String(h.eventId || '').toLowerCase()).filter(Boolean));
+    knownIds.add(currentLower);
+    const otherByEvent = new Map<string, Set<string>>();
+    for (const h of headers) {
+        const idLower = String(h.eventId || '').toLowerCase();
+        if (!idLower || idLower === currentLower) continue;
+        const markers = new Set<string>();
+        addManagerHeaderTeamTokens(h, markers);
+        otherByEvent.set(idLower, markers);
+    }
+    const kept: string[] = [];
+    for (const line of text.split(/\r?\n/)) {
+        const lower = line.toLowerCase();
+        if (Array.from(currentMarkers).some(marker => lower.includes(marker))) {
+            kept.push(line);
+            continue;
+        }
+        const mentionsKnownOther = Array.from(knownIds).some(id => id !== currentLower && lower.includes(id));
+        if (mentionsKnownOther) continue;
+        const mentionsOtherHeader = Array.from(otherByEvent.entries()).some(([id, markers]) =>
+            id !== currentLower && Array.from(markers).some(marker => marker.length >= 4 && lower.includes(marker))
+        );
+        if (mentionsOtherHeader) continue;
+        const otherEventTokens = Array.from(line.matchAll(MANAGER_EVENT_ID_PATTERN))
+            .map(match => match[0].toLowerCase())
+            .filter(id => id !== currentLower);
+        if (otherEventTokens.length > 0) continue;
+        kept.push(line);
+    }
+    return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPipelineResult {
     const {
         task,
         analysts,
         managerAgent,
-        allAnalystReports,
+        allAnalystReports: rawAllAnalystReports,
         clusterDigests,
         historicalContext,
         workflowConsensus,
@@ -185,6 +519,13 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         context,
         params
     } = p;
+
+    const rawInputForConflict = p.rawInput || (params as any)?.rawInput || '';
+    const parsedHeadersForScope = parseGameHeaders(rawInputForConflict || task, (params as any)?.eventIds);
+    const currentGameId = resolveCurrentManagerGameId(params, parsedHeadersForScope);
+    const reportScope = scopeManagerReportsToCurrentGame(rawAllAnalystReports, currentGameId, parsedHeadersForScope);
+    const allAnalystReports = reportScope.reports;
+    const scopedHistoricalContext = scopeManagerContextTextToCurrentGame(historicalContext, currentGameId, parsedHeadersForScope);
 
     let workflowOriginalPromptTokens = 0;
     let workflowCompressedPromptTokens = 0;
@@ -276,7 +617,9 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                 .join('\n\n');
             return `[${a.role} Report]:\n${combinedStr}`;
         }).filter(Boolean).join('\n\n');
-        var verifierCompiledDigest: string | undefined = verifierDigest;
+        var verifierCompiledDigest: string | undefined = verifierDigest.trim()
+            ? verifierDigest
+            : (currentGameId ? formatEmptyManagerReportsNote(currentGameId) : '');
 
         clusterDigestText = Object.values(clusterDigests).length > 0
             ? `Cluster Digests:\n` + Object.values(clusterDigests).map(d =>
@@ -288,8 +631,11 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             : '';
     }
 
-    const rawInputForConflict = p.rawInput || (params as any)?.rawInput || '';
-    const conflictHeaders = parseGameHeaders(rawInputForConflict || task, (params as any)?.eventIds);
+    if (currentGameId && !compiledReports.trim()) {
+        compiledReports = formatEmptyManagerReportsNote(currentGameId);
+    }
+    const conflictHeaders = parsedHeadersForScope;
+    const scopedClusterDigestText = scopeManagerContextTextToCurrentGame(clusterDigestText, currentGameId, parsedHeadersForScope);
     const detectedSeatConflicts = detectOpposingSeatConflicts(allAnalystReports, analysts, conflictHeaders);
     const effectiveConsensus: AnalystConsensusDigest | undefined = workflowConsensus
         ? (detectedSeatConflicts.length > 0
@@ -468,11 +814,12 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             }
         });
 
-        const hasScopedGames = proposedEventIds.size > 0;
+        const scopedEventIds = currentGameId ? new Set<string>([currentGameId]) : proposedEventIds;
+        const hasScopedGames = scopedEventIds.size > 0;
         const scopedHeaders = hasScopedGames
-            ? parsedHeaders.filter(h => proposedEventIds.has(h.eventId))
+            ? parsedHeaders.filter(h => scopedEventIds.has(h.eventId) || (currentGameId ? h.eventId.toLowerCase() === currentGameId.toLowerCase() : false))
             : parsedHeaders;
-        const effectiveHeaders = scopedHeaders.length > 0 ? scopedHeaders : parsedHeaders;
+        const effectiveHeaders = hasScopedGames ? scopedHeaders : parsedHeaders;
         const slateHeaderBudget = Math.min(8000, Math.max(4800, effectiveHeaders.length * 420));
         const renderedHeadersText = renderHeaders(effectiveHeaders, slateHeaderBudget);
         const headersLength = renderedHeadersText.length;
@@ -490,10 +837,10 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         const rawAllowedProposerRowsDirective = formatAllowedProposerRowsDirective({
             specialistPicks: [...rawProposerPicks, ...extraSpecialistPicks],
             vetoedLegs: normalizedVetoedLegs,
-            headers: effectiveHeaders.length > 0 ? effectiveHeaders : parsedHeaders,
+            headers: effectiveHeaders,
             boardSource: rawInput || task
         });
-        const managerHeaders = effectiveHeaders.length > 0 ? effectiveHeaders : parsedHeaders;
+        const managerHeaders = effectiveHeaders;
         const managerRowMap = extractRowOptions(rawInput ? [rawInput] : [], managerHeaders);
         const consensusCandidates = Array.isArray(workflowConsensus?.pillarCandidates)
             ? workflowConsensus!.pillarCandidates
@@ -583,9 +930,12 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         const agreementPart = workflowConsensus
             ? `, agreement=${workflowConsensus.agreementLevel} ${Math.round(workflowConsensus.consensusScore * 100)}%`
             : '';
-        appComputedCountsLine = `App-computed counts: games=${parsedHeaders.length}, covered=${coveredSet.size}, picks=${picksCount}, seats_parsed=${parsedSeats}/${analysts.length}${agreementPart}`;
+        appComputedCountsLine = `App-computed counts: games=${currentGameId ? effectiveHeaders.length : parsedHeaders.length}, covered=${coveredSet.size}, picks=${picksCount}, seats_parsed=${parsedSeats}/${analysts.length}${agreementPart}`;
+        const toolStatusHeaders = currentGameId
+            ? effectiveHeaders
+            : (parsedHeaders.length > 0 ? parsedHeaders : effectiveHeaders);
         const toolStatusLine = Array.isArray(p.toolCallTrace) && p.toolCallTrace.length > 0
-            ? buildToolCoverageSummaryLine(p.toolCallTrace, parsedHeaders.length > 0 ? parsedHeaders : effectiveHeaders)
+            ? buildToolCoverageSummaryLine(p.toolCallTrace, toolStatusHeaders)
             : '';
 
         const pBudget = seatBudget(managerAgent.provider);
@@ -623,7 +973,10 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             } = r as any;
             const cleaned: Record<string, any> = { ...rest };
             if (Array.isArray(rawCoveredIds) && rawCoveredIds.length > 0 && hasScopedGames) {
-                const scopedCovered = rawCoveredIds.filter((id: any) => proposedEventIds.has(String(id)));
+                const scopedCovered = rawCoveredIds.filter((id: any) =>
+                    scopedEventIds.has(String(id)) ||
+                    (currentGameId ? String(id).toLowerCase() === currentGameId.toLowerCase() : false)
+                );
                 if (scopedCovered.length > 0) cleaned.coveredEventIds = scopedCovered;
             } else if (Array.isArray(rawCoveredIds) && rawCoveredIds.length > 0 && !hasScopedGames) {
                 cleaned.coveredEventIds = rawCoveredIds;
@@ -671,6 +1024,9 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             if (!combinedStr) return null;
             return `[${a.role} Report]:\n${combinedStr}`;
         }).filter(Boolean).join('\n\n');
+        if (currentGameId && !cappedCompiledReports.trim()) {
+            cappedCompiledReports = formatEmptyManagerReportsNote(currentGameId);
+        }
 
         const unionEvidence = typeof p.verifierEvidence === 'string' && p.verifierEvidence.trim()
             ? p.verifierEvidence.trim()
@@ -679,7 +1035,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             ? (params as any).unifiedDossier.entries
             : undefined;
         const scopedUnifiedDossierText = unifiedEntries && hasScopedGames
-            ? buildScopedUnifiedDossier(unifiedEntries, Array.from(proposedEventIds), 20000).text
+            ? buildScopedUnifiedDossier(unifiedEntries, Array.from(scopedEventIds), 20000).text
             : '';
         const rawCuratedDossier = typeof (params as any)?.curatedDossier === 'string' && (params as any).curatedDossier.trim()
             ? (params as any).curatedDossier.trim()
@@ -709,14 +1065,14 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             const seenBlocks = new Set<string>();
             const kept: string[] = [];
             for (const blk of rawBlocks) {
-                // Filter TOP PILLAR CANDIDATES header lines to only proposed games when scoped
+                // Filter TOP PILLAR CANDIDATES header lines to only proposed/current games when scoped
                 if (blk.startsWith('=== TOP PILLAR CANDIDATES') && hasScopedGames) {
                     const lines = blk.split('\n');
                     const filteredLines = [
                         lines[0],
                         ...lines.slice(1).filter((ln) => {
                             const lowerLn = ln.toLowerCase();
-                            return Array.from(proposedEventIds).some(id => lowerLn.includes(id.toLowerCase()));
+                            return Array.from(scopedEventIds).some(id => lowerLn.includes(id.toLowerCase()));
                         })
                     ];
                     if (filteredLines.length > 1) {
@@ -733,7 +1089,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                 if (seenBlocks.has(fp)) continue;
                 if (hasScopedGames) {
                     const lowerBlk = blk.toLowerCase();
-                    const matchesProposed = Array.from(proposedEventIds).some(id => lowerBlk.includes(id.toLowerCase()));
+                    const matchesProposed = Array.from(scopedEventIds).some(id => lowerBlk.includes(id.toLowerCase()));
                     if (!matchesProposed) {
                         // Drop any block belonging to another event or non-proposed game
                         const mentionsOtherKnownEvent = Array.from(allKnownEventIds).some(id => lowerBlk.includes(id));
@@ -751,8 +1107,8 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
 
         const cappedToolEvidence = scopeAndDedupEvidence(rawToolEvidence);
 
-        let baselinesText = historicalContext ? `Historical Baselines:\n${historicalContext}\n\n` : '';
-        let digestsText = clusterDigestText;
+        let baselinesText = scopedHistoricalContext ? `Historical Baselines:\n${scopedHistoricalContext}\n\n` : '';
+        let digestsText = scopedClusterDigestText;
         let toolEvidenceSection = cappedToolEvidence ? `Tool evidence:\n${cappedToolEvidence}\n\n` : '';
         evidenceChars = cappedToolEvidence.length;
 
@@ -763,8 +1119,8 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         }).compactBlock || extractCompactCallerScorecards(rawInputForConflict, 1400);
         const scopedCallerScorecards = (() => {
             if (!callerScorecards) return '';
-            const activeHdrs = effectiveHeaders.length > 0 ? effectiveHeaders : parsedHeaders;
-            if (activeHdrs.length === 0) return callerScorecards;
+            const activeHdrs = hasScopedGames ? effectiveHeaders : (effectiveHeaders.length > 0 ? effectiveHeaders : parsedHeaders);
+            if (activeHdrs.length === 0) return '';
             const activeEventIds = new Set(activeHdrs.map((h) => h.eventId.toLowerCase()));
             const activeTeams = activeHdrs
                 .flatMap((h) => [h.home, h.away])
@@ -939,11 +1295,14 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         if (Array.isArray((params as any)?.specialistPicks)) {
             nonBetProposerPicks.push(...(params as any).specialistPicks);
         }
+        const nonBetScopeHeaders = currentGameId
+            ? conflictHeaders.filter(h => String(h.eventId || '').toLowerCase() === currentGameId.toLowerCase())
+            : conflictHeaders;
         const nonBetAllowedDirective = nonBetProposerPicks.length > 0
             ? formatAllowedProposerRowsDirective({
                 specialistPicks: nonBetProposerPicks,
                 vetoedLegs: p.vetoedLegs,
-                headers: conflictHeaders,
+                headers: nonBetScopeHeaders,
                 boardSource: rawInputForConflict || task
             })
             : '';
@@ -956,12 +1315,12 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         const universalSection = universalSectionParts.length > 0
             ? `\n\n${universalSectionParts.join('\n\n')}`
             : '';
-        dynamicPrompt = `${formatUserTaskSection(cleanTask)}${contractNote}${nonBetAllowedSection}${universalSection}\n\nHistorical Baselines:\n${historicalContext}\n\n${consensusSection}${debateSection}${clusterDigestText}Analyst Reports:\n${compiledReports}`;
+        dynamicPrompt = `${formatUserTaskSection(cleanTask)}${contractNote}${nonBetAllowedSection}${universalSection}\n\nHistorical Baselines:\n${scopedHistoricalContext}\n\n${consensusSection}${debateSection}${scopedClusterDigestText}Analyst Reports:\n${compiledReports}`;
     }
 
     let effectiveDynamicPrompt = dynamicPrompt;
     let effectiveCompiledReports = typeof verifierCompiledDigest === 'string' ? verifierCompiledDigest : compiledReports;
-    let effectiveHistoricalContext = historicalContext;
+    let effectiveHistoricalContext = scopedHistoricalContext;
 
     const estimatedPromptTokens = TokenEstimator.estimatePayloadTokens(dynamicPrompt);
     const shouldCompress = !isBettingRun && Boolean(settings?.compressionSettings?.enabled || estimatedPromptTokens > (targetCeiling * 0.60));
@@ -1014,7 +1373,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             params.userPrompt ?? params.userQuestion
         );
         const synContractNote = synContract ? `\n\nOutput & Slate Contract:\n${synContract}` : '';
-        const rawSynthesisPrompt = `${formatUserTaskSection(cleanSynTask)}${synContractNote}\n\nHistorical Baselines:\n${historicalContext}\n\n${consensusSection}${clusterDigestText}Analyst Reports:\n${effectiveCompiledReports}`;
+        const rawSynthesisPrompt = `${formatUserTaskSection(cleanSynTask)}${synContractNote}\n\nHistorical Baselines:\n${scopedHistoricalContext}\n\n${consensusSection}${scopedClusterDigestText}Analyst Reports:\n${effectiveCompiledReports}`;
         const currentTokens = Math.ceil(rawSynthesisPrompt.length / 4);
 
         if (settings?.compressionSettings?.enabled || currentTokens > (targetCeiling * 0.85)) {
