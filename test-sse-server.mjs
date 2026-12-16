@@ -300,7 +300,12 @@ async function runSseServerTests() {
             },
             body: JSON.stringify({
                 workflowId,
-                outcome: 'win'
+                outcome: 'win',
+                predictionCorrect: true,
+                seatOutcomes: [
+                    { seat: 'Quant Specialist', outcome: 'win' },
+                    { seat: 'Market & Steam Specialist', outcome: 'win' }
+                ]
             })
         });
         if (feedbackRes.status !== 200) throw new Error(`Feedback expected 200, got ${feedbackRes.status}`);
