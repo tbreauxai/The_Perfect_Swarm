@@ -445,41 +445,49 @@ export function crossCheckJudgeOutput(
   return null;
 }
 
+export interface MorningJudgeParseResult {
+  output: MorningJudgeOutput | null;
+  error: string | null;
+}
+
 /**
  * Safely parses and validates the judge output from the Swarm analysis.
  * Strict validation: never defaults missing probabilities or fair spread to 50%/0.
+ * Returns the validation error so the morning judge can retry with that error.
  */
-export function parseAndValidateJudgeOutput(
+export function parseAndValidateJudgeOutputWithError(
   rawResponse: unknown,
   homeTeam: string,
   awayTeam: string,
   sportKey?: string,
   swarmWorkflowId?: string | null,
   market?: JudgeMarketLines
-): MorningJudgeOutput | null {
-  if (!rawResponse) return null;
+): MorningJudgeParseResult {
+  if (!rawResponse) return { output: null, error: 'no judge output was returned' };
 
   const parsed = extractCandidateObject(rawResponse);
-  if (!parsed || typeof parsed !== 'object') return null;
+  if (!parsed || typeof parsed !== 'object') {
+    return { output: null, error: 'judge output is not a valid JSON object or is missing winProbHome/fairSpread' };
+  }
 
   // 1. Validate winProbHome: must be present, number, within 0.01 - 0.99
   const rawWinProbHome = parsed.winProbHome ?? parsed.win_prob_home;
   if (rawWinProbHome === undefined || rawWinProbHome === null || rawWinProbHome === '') {
-    return null;
+    return { output: null, error: 'missing winProbHome' };
   }
   const winProbHomeNum = typeof rawWinProbHome === 'number' ? rawWinProbHome : Number(rawWinProbHome);
   if (!Number.isFinite(winProbHomeNum) || isNaN(winProbHomeNum) || winProbHomeNum < 0.01 || winProbHomeNum > 0.99) {
-    return null;
+    return { output: null, error: 'winProbHome must be a number from 0.01 to 0.99' };
   }
 
   // 2. Validate fairSpread: must be present, valid finite number
   const rawFairSpread = parsed.fairSpread ?? parsed.fair_spread;
   if (rawFairSpread === undefined || rawFairSpread === null || rawFairSpread === '') {
-    return null;
+    return { output: null, error: 'missing fairSpread' };
   }
   const fairSpreadNum = typeof rawFairSpread === 'number' ? rawFairSpread : Number(rawFairSpread);
   if (!Number.isFinite(fairSpreadNum) || isNaN(fairSpreadNum)) {
-    return null;
+    return { output: null, error: 'fairSpread must be a finite number' };
   }
 
   // Win probability normalization & clamping
@@ -521,7 +529,7 @@ export function parseAndValidateJudgeOutput(
       console.warn(
         `[MorningJudge] Rejected judgment for ${normAway} @ ${normHome}: fairTotal ${totalNum} is not positive`,
       );
-      return null;
+      return { output: null, error: `fairTotal ${totalNum} is not positive` };
     }
     fairTotal = totalNum;
   }
@@ -536,7 +544,7 @@ export function parseAndValidateJudgeOutput(
     console.warn(
       `[MorningJudge] Rejected judgment for ${normAway} @ ${normHome}: ${rejection}`,
     );
-    return null;
+    return { output: null, error: rejection };
   }
 
   // Total lean
@@ -581,18 +589,40 @@ export function parseAndValidateJudgeOutput(
   }
 
   return {
-    likelyWinner,
-    winProbHome,
-    winProbAway: finalWinProbAway,
-    fairSpread: fairSpreadNum,
-    fairTotal,
-    totalLean,
-    arguments: args,
-    invalidationConditions,
-    dataAsOf,
-    workflowId,
-    isExplicit: true
+    output: {
+      likelyWinner,
+      winProbHome,
+      winProbAway: finalWinProbAway,
+      fairSpread: fairSpreadNum,
+      fairTotal,
+      totalLean,
+      arguments: args,
+      invalidationConditions,
+      dataAsOf,
+      workflowId,
+      isExplicit: true
+    },
+    error: null
   };
+}
+
+/** Backwards-compatible wrapper: same validation, returns only the parsed output or null. */
+export function parseAndValidateJudgeOutput(
+  rawResponse: unknown,
+  homeTeam: string,
+  awayTeam: string,
+  sportKey?: string,
+  swarmWorkflowId?: string | null,
+  market?: JudgeMarketLines
+): MorningJudgeOutput | null {
+  return parseAndValidateJudgeOutputWithError(
+    rawResponse,
+    homeTeam,
+    awayTeam,
+    sportKey,
+    swarmWorkflowId,
+    market
+  ).output;
 }
 
 export type MorningPickSide = 'home' | 'away';
@@ -965,7 +995,7 @@ export function computeModelSnapshot(
 
 /**
  * Judgment v2 parse (rule a) + validate (rules b, c). Replaces parseAndValidateJudgeOutput + crossCheckJudgeOutput
- * when JUDGMENT_SCHEMA_V2 is on. A rejection logs one warning and returns { ok: false }; nothing is retried in-run.
+ * when JUDGMENT_SCHEMA_V2 is on. A rejection logs one warning and returns { ok: false }; the slate layer retries once.
  */
 const ENGINE_META_KEYS = new Set([
   'diagnostics',

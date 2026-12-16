@@ -3,7 +3,7 @@ import {
   buildJudgePrompt,
   buildProposerPrompt,
   formatGameToColumnar,
-  parseAndValidateJudgeOutput,
+  parseAndValidateJudgeOutputWithError,
   computeModelSnapshot,
   deriveSeatPicksFromWorkflowEvents,
   JUDGE_MANAGER_INSTRUCTION,
@@ -129,6 +129,31 @@ export const MORNING_DEFAULT_MAX_GAMES_PER_RUN = 40;
 export const MORNING_DEFAULT_RUN_BUDGET_MS = 25 * 60 * 1000;
 /** S4a: one small lesson cap for the whole slate, not one per game. */
 export const MORNING_SLATE_MEMORY_LESSON_LIMIT = 3;
+/** AG1: exactly one validation retry for a failed morning judge answer. Constant, not an env var. */
+export const MORNING_JUDGE_VALIDATION_RETRY_MAX = 1;
+const MORNING_JUDGE_RETRY_PREVIOUS_MAX_CHARS = 4000;
+
+/** Builds the single retry prompt: original task + validation error + previous answer. */
+export function buildMorningJudgeRetryTask(
+  originalTask: string,
+  validationError: string,
+  previousAnswer: unknown
+): string {
+  let previousText = '';
+  if (typeof previousAnswer === 'string') {
+    previousText = previousAnswer;
+  } else {
+    try {
+      previousText = JSON.stringify(previousAnswer ?? null);
+    } catch {
+      previousText = String(previousAnswer ?? '');
+    }
+  }
+  const trimmedPrevious = previousText.length > MORNING_JUDGE_RETRY_PREVIOUS_MAX_CHARS
+    ? `${previousText.slice(0, MORNING_JUDGE_RETRY_PREVIOUS_MAX_CHARS)}...[truncated]`
+    : previousText;
+  return `${originalTask}\n\n[RETRY AFTER VALIDATION FAILURE]\nYour previous answer failed validation: ${validationError}\nPrevious answer:\n${trimmedPrevious || '(empty)'}\nFix the validation error and return a complete, corrected standalone answer in the required JSON format.`;
+}
 
 export function createMorningSlateMemoryBudget(): RunMemoryBudget {
   return createRunMemoryBudget({ lessonLimit: MORNING_SLATE_MEMORY_LESSON_LIMIT });
@@ -511,46 +536,150 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       const baseData = formatGameToColumnar(game);
       const data = pregameContext.formattedBlock ? `${baseData}\n\n${pregameContext.formattedBlock}` : baseData;
 
-      const workflowResult: any = await awaitRunStep(`judge_workflow:${game.eventId}`, () =>
-        executeWorkflowFn({
-        task,
-        data,
-        originApp: 'duelodds',
-        callerAppId: 'duelodds',
-        // Every game is judged fresh: no semantic/payload cache hit can copy another game's verdict.
-        bypassCache: true,
-        signal: runAbort.signal,
+      const workflowSettings = {
+        domain: 'sports-betting',
+        responseSchema: 'morning_judge',
         enableDeepAnalysis: morningEnableDeepAnalysis,
-        // Morning already injects steam/calibration via fetchPregameLearningContext. Cortex retrieve
-        // has been observed to hang on the 2nd+ game in a slate when Qdrant is unreachable (CI).
-        // S4a/S4b: lesson retrieval is off by default; the flag turns on one bounded read per game
-        // inside one small shared slate budget.
-        disableMemoryRetrieval: !morningMemoryRetrievalEnabled,
-        morningMemoryRetrieval: morningMemoryRetrievalEnabled,
-        runMemoryBudget: slateMemoryBudget,
-        settings: {
-          domain: 'sports-betting',
-          responseSchema: 'morning_judge',
+        managerInstruction,
+        systemPrompts: {
+          ...morningSeatPrompts,
+          manager: managerInstruction,
+          'GodView Compiler': managerInstruction
+        },
+        agents: singleGroqSeatAgents,
+        geminiApiKey: env.GEMINI_API_KEY,
+        groqApiKey: env.GROQ_API_KEY,
+        openRouterApiKey: env.OPENROUTER_API_KEY,
+        mistralApiKey: env.MISTRAL_API_KEY,
+        cloudflareApiToken: env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_WORKERS_AI_TOKEN,
+        cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID,
+        nvidiaApiKey: env.NVIDIA_API_KEY,
+        githubToken: env.GITHUB_TOKEN,
+        qdrantUrl: env.QDRANT_URL,
+        qdrantApiKey: env.QDRANT_API_KEY
+      };
+      const runJudgeWorkflow = (taskForAttempt: string) =>
+        executeWorkflowFn({
+          task: taskForAttempt,
+          data,
+          originApp: 'duelodds',
+          callerAppId: 'duelodds',
+          // Every game is judged fresh: no semantic/payload cache hit can copy another game's verdict.
+          bypassCache: true,
+          signal: runAbort.signal,
           enableDeepAnalysis: morningEnableDeepAnalysis,
-          managerInstruction,
-          systemPrompts: {
-            ...morningSeatPrompts,
-            manager: managerInstruction,
-            'GodView Compiler': managerInstruction
-          },
-          agents: singleGroqSeatAgents,
-          geminiApiKey: env.GEMINI_API_KEY,
-          groqApiKey: env.GROQ_API_KEY,
-          openRouterApiKey: env.OPENROUTER_API_KEY,
-          mistralApiKey: env.MISTRAL_API_KEY,
-          cloudflareApiToken: env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_WORKERS_AI_TOKEN,
-          cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID,
-          nvidiaApiKey: env.NVIDIA_API_KEY,
-          githubToken: env.GITHUB_TOKEN,
-          qdrantUrl: env.QDRANT_URL,
-          qdrantApiKey: env.QDRANT_API_KEY
+          // Morning already injects steam/calibration via fetchPregameLearningContext. Cortex retrieve
+          // has been observed to hang on the 2nd+ game in a slate when Qdrant is unreachable (CI).
+          // S4a/S4b: lesson retrieval is off by default; the flag turns on one bounded read per game
+          // inside one small shared slate budget.
+          disableMemoryRetrieval: !morningMemoryRetrievalEnabled,
+          morningMemoryRetrieval: morningMemoryRetrievalEnabled,
+          runMemoryBudget: slateMemoryBudget,
+          settings: workflowSettings
+        });
+
+      const validateAttempt = (result: any) => {
+        const rawFa = result?.finalAnalysis ?? result;
+        if (v2) {
+          const toolsCalled: string[] = Array.isArray(rawFa?.tools_called)
+            ? rawFa.tools_called
+            : Array.isArray(result?.tools_called)
+              ? result.tools_called
+              : [];
+          const fa = rawFa && typeof rawFa === 'object' && !Array.isArray(rawFa)
+            ? (({ tools_called: _toolsCalled, ...rest }: any) => rest)(rawFa)
+            : rawFa;
+          const v2Result = parseAndValidateJudgeOutputV2(fa, game, { factors });
+          if (v2Result.ok === false) {
+            const f = v2Result as { reason: string; detail?: string };
+            return {
+              ok: false as const,
+              reason: f.reason,
+              error: `${f.reason}${f.detail ? `: ${f.detail}` : ''}`
+            };
+          }
+          return {
+            ok: true as const,
+            judgment: (v2Result as { judgment: any }).judgment,
+            toolsCalled
+          };
         }
-      }));
+        const detailed = parseAndValidateJudgeOutputWithError(
+          rawFa,
+          game.homeTeam,
+          game.awayTeam,
+          game.sport,
+          result?.workflowId,
+          // ESPN's spread is home perspective like fairSpread; used for the |fair - market| caps (livetest bug 1)
+          { spread: game.oddsSnapshot?.spread ?? null, total: game.oddsSnapshot?.overUnder ?? null }
+        );
+        if (!detailed.output) {
+          return {
+            ok: false as const,
+            error: detailed.error || 'judge output missing, malformed or inconsistent'
+          };
+        }
+        return { ok: true as const, parsed: detailed.output };
+      };
+
+      let workflowResult: any = await awaitRunStep(`judge_workflow:${game.eventId}`, () =>
+        runJudgeWorkflow(task)
+      );
+      let validation: ReturnType<typeof validateAttempt> = validateAttempt(workflowResult);
+      const validationErrors: string[] = [];
+      let judgeAttempts = 1;
+      if (!validation.ok) {
+        validationErrors.push(validation.error);
+        console.warn(`[MorningJudge] validation failed for ${game.eventId} on attempt 1: ${validation.error}; retrying once`);
+        if (MORNING_JUDGE_VALIDATION_RETRY_MAX > 0) {
+          const previousAnswer = workflowResult?.finalAnalysis ?? workflowResult;
+          const retryTask = buildMorningJudgeRetryTask(task, validation.error, previousAnswer);
+          workflowResult = await awaitRunStep(`judge_workflow_retry:${game.eventId}`, () =>
+            runJudgeWorkflow(retryTask)
+          );
+          judgeAttempts += 1;
+          validation = validateAttempt(workflowResult);
+          if (!validation.ok) {
+            validationErrors.push(validation.error);
+          } else {
+            console.warn(`[MorningJudge] validation retry passed for ${game.eventId}`);
+          }
+        }
+      }
+
+      if (!validation.ok) {
+        const firstError = validationErrors[0] || validation.error || 'unknown validation error';
+        const retryError = validationErrors[1] || validation.error || firstError;
+        // Today's fallback is kept after the one retry: log both attempts and carry on.
+        console.warn(
+          `[MorningJudge] both attempts failed for ${game.eventId} (${game.awayTeam} @ ${game.homeTeam}): attempt 1: ${firstError}; attempt 2: ${retryError}`
+        );
+        if (v2) {
+          // Failure 1: rejudge_count 1, re-judged next run.
+          // Failure 2: stored as 'pass' with validation_flag 'validation_failed' and never re-judged.
+          const prior = Number(existingJudgments?.get(game.eventId)?.rejudge_count ?? 0);
+          const count = cfg
+            ? await awaitRunStep(`record_rejected:${game.eventId}`, () =>
+                recordRejectedJudgmentV2(cfg, game, prior, fetchFn, runAbort.signal)
+              )
+            : prior + 1;
+          const finalReason = (validation as { reason?: string }).reason || firstError.split(':')[0];
+          errors.push({
+            eventId: game.eventId,
+            error: `judge v2 output rejected (${finalReason}) after ${judgeAttempts} attempts (attempt 1: ${firstError}; attempt 2: ${retryError}); failure ${count} of 2 (see [MorningJudge] warning)`
+          });
+          noteSkip(game, 'judge_output_rejected');
+          continue;
+        }
+        // Nothing is written for this game (the upsert below is skipped). The game stays claimed for
+        // MORNING_CLAIM_TTL_MS and the next run judges it again.
+        errors.push({
+          eventId: game.eventId,
+          error: `judge output missing, malformed or inconsistent after ${judgeAttempts} attempts (attempt 1: ${firstError}; attempt 2: ${retryError})`
+        });
+        noteSkip(game, 'judge_output_invalid');
+        continue;
+      }
 
       const seatPicks = deriveSeatPicksFromWorkflowEvents(
         workflowResult?.events,
@@ -560,34 +689,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       );
 
       if (v2) {
-        const rawFa = workflowResult?.finalAnalysis ?? workflowResult;
-        const toolsCalled: string[] = Array.isArray(rawFa?.tools_called)
-          ? rawFa.tools_called
-          : Array.isArray(workflowResult?.tools_called)
-            ? workflowResult.tools_called
-            : [];
-        const fa = rawFa && typeof rawFa === 'object' && !Array.isArray(rawFa)
-          ? (({ tools_called: _toolsCalled, ...rest }: any) => rest)(rawFa)
-          : rawFa;
-        const v2Result = parseAndValidateJudgeOutputV2(fa, game, { factors });
-        if (v2Result.ok === false) {
-          // No in-run retry and no extra call. Failure 1: rejudge_count 1, re-judged next run.
-          // Failure 2: stored as 'pass' with validation_flag 'validation_failed' and never re-judged.
-          const prior = Number(existingJudgments?.get(game.eventId)?.rejudge_count ?? 0);
-          const count = cfg
-            ? await awaitRunStep(`record_rejected:${game.eventId}`, () =>
-                recordRejectedJudgmentV2(cfg, game, prior, fetchFn, runAbort.signal)
-              )
-            : prior + 1;
-          const f = v2Result as { reason: string };
-          errors.push({
-            eventId: game.eventId,
-            error: `judge v2 output rejected (${f.reason}); failure ${count} of 2 (see [MorningJudge] warning)`
-          });
-          noteSkip(game, 'judge_output_rejected');
-          continue;
-        }
-        const j = (v2Result as { judgment: any }).judgment;
+        const j = (validation as { judgment: any }).judgment;
+        const toolsCalled: string[] = (validation as { toolsCalled?: string[] }).toolsCalled || [];
         if (j.side === 'pass') {
           console.log(`[MorningJudge] pass event=${game.eventId} matchup=${game.awayTeam} @ ${game.homeTeam}`);
         }
@@ -613,26 +716,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         continue;
       }
 
-      const parsed = parseAndValidateJudgeOutput(
-        workflowResult?.finalAnalysis ?? workflowResult,
-        game.homeTeam,
-        game.awayTeam,
-        game.sport,
-        workflowResult?.workflowId,
-        // ESPN's spread is home perspective like fairSpread; used for the |fair - market| caps (livetest bug 1)
-        { spread: game.oddsSnapshot?.spread ?? null, total: game.oddsSnapshot?.overUnder ?? null }
-      );
-
-      if (!parsed) {
-        // Nothing is written for this game (the upsert below is skipped). No retry or fallback judge in this run:
-        // the game stays claimed for MORNING_CLAIM_TTL_MS and the next run judges it again.
-        errors.push({
-          eventId: game.eventId,
-          error: "judge output missing, malformed or inconsistent (see [MorningJudge] warning)"
-        });
-        noteSkip(game, 'judge_output_invalid');
-        continue;
-      }
+      const parsed = (validation as { parsed: any }).parsed;
 
       const modelSnapshot = computeModelSnapshot(game, parsed.winProbHome, parsed, participatingSeatRoles, seatPicks);
 

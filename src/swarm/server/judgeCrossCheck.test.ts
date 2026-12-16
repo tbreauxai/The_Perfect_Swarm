@@ -215,7 +215,7 @@ describe("runMorningSlate with a rejected judgment", () => {
       executeWorkflowFn: executeWorkflowFn as any,
       claims: createMorningClaimStore(),
     });
-    expect(executeWorkflowFn).toHaveBeenCalledTimes(2);
+    expect(executeWorkflowFn).toHaveBeenCalledTimes(3);
     expect(result.ok).toBe(false);
     expect(result.errors.map((e) => e.eventId)).toEqual(["nfl-g2"]);
     expect(writes.some((b) => b.includes("nfl-g1"))).toBe(true);
