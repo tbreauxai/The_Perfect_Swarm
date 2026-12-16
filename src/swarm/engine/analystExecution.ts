@@ -49,7 +49,11 @@ import {
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { executeToolWithCacheAndTimeout } from './triageExecutor.ts';
 import { seatBudget } from '../context/promptBudget.ts';
-import { createSeatMemoryBudget, type SeatMemoryBudget } from './memoryGrounding.ts';
+import {
+    createRunMemoryBudget,
+    createSeatMemoryBudget,
+    type SeatMemoryBudget
+} from './memoryGrounding.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat, recordRunDebugEdit } from './runDebugRecord.ts';
 import { auditInjuryAttribution, sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
 import {
@@ -503,13 +507,16 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
     const sharedInjuryPrefetchMap = new Map<string, Promise<string>>();
     const sharedInjuryItemsByGame = new Map<string, ToolEvidenceItem>();
     const sharedInjuryTraceByGame = new Map<string, ToolCallTraceEntry>();
+    // One run cap shared by all seats in this executor, and one separate allowance per seat key.
+    const runMemoryBudget = createRunMemoryBudget();
     const seatMemoryBudgets = new Map<string, SeatMemoryBudget>();
 
     const getSeatMemoryBudget = (seatKey: string): SeatMemoryBudget => {
         const existing = seatMemoryBudgets.get(seatKey);
         if (existing) return existing;
         const budget = createSeatMemoryBudget(seatKey, {
-            eventCount: Array.isArray(config.eventIds) ? config.eventIds.length : undefined
+            eventCount: Array.isArray(config.eventIds) ? config.eventIds.length : undefined,
+            runBudget: runMemoryBudget
         });
         seatMemoryBudgets.set(seatKey, budget);
         config.onMemoryBudget?.(budget);

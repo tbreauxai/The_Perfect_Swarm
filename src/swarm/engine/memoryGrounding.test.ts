@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
     buildEnrichedCortexQuery,
+    createRunMemoryBudget,
     createSeatMemoryBudget,
     resolveMemoryGrounding,
     type SeatMemoryBudget
@@ -399,6 +400,160 @@ describe('S3b seat lesson limit', () => {
             expect(warn).toHaveBeenCalledTimes(1);
             expect(String(warn.mock.calls[0]?.[0])).toContain('lesson_limit_reached');
             expect(String(warn.mock.calls[0]?.[0])).toContain('seat=a1');
+        } finally {
+            warn.mockRestore();
+        }
+    });
+});
+
+describe('S3c seat allowances and run cap', () => {
+    const commonParams = {
+        task: 'NFL spread value on KC at BUF',
+        targetAppId: 'test-app',
+        includeShared: false,
+        bypassCache: false,
+        domains: ['nfl'],
+        toolRegistry: new ToolRegistry(),
+        context: new SwarmContext()
+    };
+
+    async function createBudgetsThroughExecutor(ids: string[]): Promise<SeatMemoryBudget[]> {
+        const gameData = 'event_id=nba-1 | sport=nba | AWAY @ HOME';
+        const budgets: SeatMemoryBudget[] = [];
+        const executeAnalyst = createAnalystExecutor({
+            task: 'Analyze this game',
+            chunks: [gameData],
+            profile: {},
+            historicalContext: '',
+            targetAppId: 'test-app',
+            context: new SwarmContext(),
+            toolRegistry: new ToolRegistry(),
+            analystClusterMap: new Map(),
+            bypassCache: true,
+            eventIds: ['nba-1'],
+            onMemoryBudget: (budget) => budgets.push(budget)
+        });
+        for (const id of ids) {
+            const analyst = {
+                id,
+                role: `${id} Analyst`,
+                provider: 'groq',
+                modelName: 'test-model',
+                setSystemInstruction: vi.fn(),
+                run: vi.fn(async () =>
+                    JSON.stringify({ summary: 'ok', analysis: 'ok', picks: [], insights: [], anomalies: [] })
+                )
+            };
+            await executeAnalyst(analyst as any, gameData, 0);
+        }
+        return budgets;
+    }
+
+    it('creates a separate allowance per seat sharing one run cap', async () => {
+        const budgets = await createBudgetsThroughExecutor(['a1', 'a2']);
+
+        expect(budgets).toHaveLength(2);
+        expect(budgets[0]).not.toBe(budgets[1]);
+        expect(budgets.map((budget) => budget.seat)).toEqual(['a1', 'a2']);
+        expect(budgets[0]?.runBudget).toBeDefined();
+        expect(budgets[0]?.runBudget).toBe(budgets[1]?.runBudget);
+        expect(budgets[0]?.runBudget).toMatchObject({ lessonLimit: 18, usedLessons: 0 });
+    });
+
+    it('does not reduce seat B allowance when seat A spends its own', async () => {
+        const budgets = await createBudgetsThroughExecutor(['a1', 'a2']);
+        const firstBudget = budgets[0] as SeatMemoryBudget;
+        const secondBudget = budgets[1] as SeatMemoryBudget;
+        const cortex = createStubCortex([
+            { id: 'lesson-1', rule: 'Lesson one.' },
+            { id: 'lesson-2', rule: 'Lesson two.' },
+            { id: 'lesson-3', rule: 'Lesson three.' }
+        ]);
+
+        const first = await resolveMemoryGrounding({
+            ...commonParams,
+            memoryCortex: cortex as any,
+            memoryBudget: firstBudget
+        });
+        const second = await resolveMemoryGrounding({
+            ...commonParams,
+            memoryCortex: cortex as any,
+            memoryBudget: secondBudget
+        });
+
+        expect(first.historicalContext).toContain('Retrieved 3 relevant historical baselines');
+        expect(firstBudget.usedLessons).toBe(3);
+        expect(second.historicalContext).toContain('Retrieved 3 relevant historical baselines');
+        expect(secondBudget.usedLessons).toBe(3);
+        expect(firstBudget.runBudget?.usedLessons).toBe(6);
+    });
+
+    it('holds one total run cap across many seats that stay under their own limits', async () => {
+        const runBudget = createRunMemoryBudget({ lessonLimit: 5 });
+        const budgets = ['a1', 'a2', 'a3', 'a4'].map((seat) =>
+            createSeatMemoryBudget(seat, { lessonLimit: 3, runBudget })
+        );
+        const cortex = createStubCortex([
+            { id: 'lesson-1', rule: 'Lesson one.' },
+            { id: 'lesson-2', rule: 'Lesson two.' }
+        ]);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        try {
+            const results = [];
+            for (const budget of budgets) {
+                results.push(
+                    await resolveMemoryGrounding({
+                        ...commonParams,
+                        memoryCortex: cortex as any,
+                        memoryBudget: budget
+                    })
+                );
+            }
+
+            expect(runBudget.usedLessons).toBe(5);
+            expect(budgets.reduce((sum, budget) => sum + budget.usedLessons, 0)).toBe(5);
+            expect(budgets.map((budget) => budget.usedLessons)).toEqual([2, 2, 1, 0]);
+            expect(cortex.retrieve.mock.calls.map((call) => call[2])).toEqual([3, 3, 1]);
+            expect(results[2]?.historicalContext).toContain('Retrieved 1 relevant historical baselines');
+            expect(results[3]?.historicalContext).toBe('');
+            expect(results[3]?.reason).toBe('lesson_limit_reached');
+            expect(budgets[3]?.usedLessons).toBeLessThan(budgets[3]?.lessonLimit ?? 0);
+            expect(warn).toHaveBeenCalledTimes(1);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
+    it('holds the run cap when seats read concurrently', async () => {
+        const runBudget = createRunMemoryBudget({ lessonLimit: 3 });
+        const budgets = ['a1', 'a2', 'a3'].map((seat) =>
+            createSeatMemoryBudget(seat, { lessonLimit: 3, runBudget })
+        );
+        const cortex = createStubCortex([
+            { id: 'lesson-1', rule: 'Lesson one.' },
+            { id: 'lesson-2', rule: 'Lesson two.' },
+            { id: 'lesson-3', rule: 'Lesson three.' }
+        ]);
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        try {
+            const results = await Promise.all(
+                budgets.map((budget) =>
+                    resolveMemoryGrounding({
+                        ...commonParams,
+                        memoryCortex: cortex as any,
+                        memoryBudget: budget
+                    })
+                )
+            );
+
+            expect(runBudget.usedLessons).toBe(3);
+            expect(budgets.reduce((sum, budget) => sum + budget.usedLessons, 0)).toBe(3);
+            expect(cortex.retrieve).toHaveBeenCalledTimes(1);
+            expect(results.filter((result) => result.historicalContext.includes('Retrieved 3'))).toHaveLength(1);
+            expect(results.filter((result) => result.reason === 'lesson_limit_reached')).toHaveLength(2);
+            expect(warn).toHaveBeenCalledTimes(2);
         } finally {
             warn.mockRestore();
         }
