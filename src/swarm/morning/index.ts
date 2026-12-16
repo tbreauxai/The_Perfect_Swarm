@@ -14,6 +14,7 @@ import {
 } from './judgePrompt.ts';
 import { isJudgmentSchemaV2 } from './judgment.ts';
 import { isJudgmentFactors } from './factorIds.ts';
+import { isMorningMemoryRetrievalEnabled } from './memoryFlag.ts';
 import {
   getSupabaseConfig,
   partitionSlateGames,
@@ -40,6 +41,7 @@ export * from "./judgment.ts";
 export * from "./supabase.ts";
 export * from "./feedback.ts";
 export * from "./singleFlight.ts";
+export * from "./memoryFlag.ts";
 
 export interface MorningAgentConfig {
   id: string;
@@ -268,9 +270,10 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   }
 
   const { maxGames, budgetMs } = readMorningRunLimits(env);
-  // S4a: all games in one slate share one run memory budget. Retrieval is off below,
-  // and this cap keeps a large slate from multiplying lesson reads if it is turned on later.
+  // S4a/S4b: all games in one slate share one run memory budget. Retrieval is off unless
+  // MORNING_MEMORY_RETRIEVAL is on, and this cap keeps a large slate from multiplying reads.
   const slateMemoryBudget = options.runMemoryBudget ?? createMorningSlateMemoryBudget();
+  const morningMemoryRetrievalEnabled = isMorningMemoryRetrievalEnabled(env);
   const configuredDeadlineMs = Number(options.runDeadlineMs);
   const runDeadlineMs = Number.isFinite(configuredDeadlineMs) && configuredDeadlineMs > 0
     ? Math.floor(configuredDeadlineMs)
@@ -517,8 +520,10 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         enableDeepAnalysis: morningEnableDeepAnalysis,
         // Morning already injects steam/calibration via fetchPregameLearningContext. Cortex retrieve
         // has been observed to hang on the 2nd+ game in a slate when Qdrant is unreachable (CI).
-        // S4a: keep lesson retrieval off and share one small slate budget across all games.
-        disableMemoryRetrieval: true,
+        // S4a/S4b: lesson retrieval is off by default; the flag turns on one bounded read per game
+        // inside one small shared slate budget.
+        disableMemoryRetrieval: !morningMemoryRetrievalEnabled,
+        morningMemoryRetrieval: morningMemoryRetrievalEnabled,
         runMemoryBudget: slateMemoryBudget,
         settings: {
           domain: 'sports-betting',

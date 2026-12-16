@@ -201,6 +201,8 @@ export interface MemoryGroundingParams {
     domain?: string;
     domains?: string[];
     disableMemoryRetrieval?: boolean;
+    /** S4b: morning games get one bounded lesson read and no supplemental memory queries. */
+    singleLessonRead?: boolean;
     settings?: SwarmEngineSettings;
     eventId?: string;
     eventIds?: string[];
@@ -574,7 +576,7 @@ export async function resolveMemoryGrounding(
 
     if (memoryCortex) {
         try {
-            const planLookup: any = bypassCache
+            const planLookup: any = bypassCache || p.singleLessonRead
                 ? { hit: false }
                 : await memoryCortex.lookupActionPlan(task, scopedActionPlanKey);
             if (planLookup.hit && planLookup.actionPlan) {
@@ -700,17 +702,20 @@ export async function resolveMemoryGrounding(
                                   .retrieve(cortexSearchQuery, scopedQueryOpts, lessonReadCap)
                                   .catch((): any[] => [])
                           ),
-                          countRetrievalCall((): Promise<string> =>
-                              memoryCortex
-                                  .retrieveExemplars(cortexSearchQuery, {
-                                      ...scopedQueryOpts,
-                                      limit: 2,
-                                      minRating: 0.7
-                                  })
-                                  .catch(() => '')
-                          ),
-                          typeof (memoryCortex as any).retrieveContrastivePostMortems === 'function'
-                              ? countRetrievalCall((): Promise<ContrastivePostMortems> =>
+                          p.singleLessonRead
+                              ? Promise.resolve('')
+                              : countRetrievalCall((): Promise<string> =>
+                                    memoryCortex
+                                        .retrieveExemplars(cortexSearchQuery, {
+                                            ...scopedQueryOpts,
+                                            limit: 2,
+                                            minRating: 0.7
+                                        })
+                                        .catch(() => '')
+                                ),
+                          p.singleLessonRead || typeof (memoryCortex as any).retrieveContrastivePostMortems !== 'function'
+                              ? Promise.resolve(EMPTY_CONTRASTIVE_POST_MORTEMS)
+                              : countRetrievalCall((): Promise<ContrastivePostMortems> =>
                                     (memoryCortex as any)
                                         .retrieveContrastivePostMortems(cortexSearchQuery, {
                                             ...scopedQueryOpts,
@@ -718,7 +723,6 @@ export async function resolveMemoryGrounding(
                                         })
                                         .catch(() => EMPTY_CONTRASTIVE_POST_MORTEMS)
                                 )
-                              : Promise.resolve(EMPTY_CONTRASTIVE_POST_MORTEMS)
                       ]);
 
                 const revalidatedRetrieved =
@@ -881,7 +885,9 @@ export async function resolveMemoryGrounding(
                     ? (memoryCortex as any).getTelemetryState()
                     : { collectionName: null, embedModel: null, embedError: null, qdrantError: null, topRawScore: null };
                 const collectionPointCount =
-                    !disableMemoryRetrieval && typeof (memoryCortex as any).getCollectionPointCount === 'function'
+                    !disableMemoryRetrieval &&
+                    !p.singleLessonRead &&
+                    typeof (memoryCortex as any).getCollectionPointCount === 'function'
                         ? await (memoryCortex as any).getCollectionPointCount(trustedAppId).catch((): number | null => null)
                         : null;
                 const embedError = telemetryState.embedError || null;
