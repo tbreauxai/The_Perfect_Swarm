@@ -189,8 +189,8 @@ import { beginLearningRun, applyTunableParameters } from '../feedback/learningLo
 import { isRunDebugPersistEnabled, persistRunDebugRecord } from './runDebugPersist.ts';
 import { recordRunDebugAgreement, recordRunDebugLearning, recordRunDebugManifest, recordRunDebugRunToolResults } from './runDebugRecord.ts';
 import { runGradedLessonLearning } from '../feedback/gradedLessonLearning.ts';
-import { buildCompactRunDiagnostics, type CompactRunDiagnostics } from './runDiagnostics.ts';
-export { buildCompactRunDiagnostics, type CompactRunDiagnostics };
+import { buildCompactRunDiagnostics, buildSeatModelSummary, type CompactRunDiagnostics } from './runDiagnostics.ts';
+export { buildCompactRunDiagnostics, buildSeatModelSummary, type CompactRunDiagnostics };
 
 export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise<SwarmWorkflowResult> {
     const workflowStartTime = Date.now();
@@ -363,12 +363,20 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     },
                     durationMs: Date.now() - workflowStartTime
                 });
+                const emptyDiagnostics = buildCompactRunDiagnostics({
+                    events: context.events,
+                    totalMs: Math.max(0, Date.now() - workflowStartTime)
+                });
+                const emptySeatSummary = buildSeatModelSummary(emptyDiagnostics);
                 return {
                     workflowId: (context as any).id,
                     status: 'complete',
                     partial: false,
                     degraded: [],
                     tools_called: [],
+                    diagnostics: emptyDiagnostics,
+                    seat_models: emptySeatSummary.seat_models,
+                    model_substitutions: emptySeatSummary.model_substitutions,
                     hop1Plan: emptyHop1Plan,
                     curatedDossier: emptyDossier,
                     events: context.events,
@@ -1697,6 +1705,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 totalMs: Math.max(0, Date.now() - workflowStartTime),
                 ...(hop1ToolsMs !== undefined ? { hop1ToolsMs } : {})
             });
+            const seatModelSummary = buildSeatModelSummary(diagnostics);
 
             if (finalAnalysis && typeof finalAnalysis === 'object') {
                 finalAnalysis.tools_called = [...toolsCalledList];
@@ -2047,6 +2056,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 degraded,
                 tools_called: toolsCalledList,
                 diagnostics,
+                seat_models: seatModelSummary.seat_models,
+                model_substitutions: seatModelSummary.model_substitutions,
                 ...(hop1Plan ? { hop1Plan } : {}),
                 ...(curatedDossier ? { curatedDossier } : {}),
                 ...(evidencePlanList.length > 0

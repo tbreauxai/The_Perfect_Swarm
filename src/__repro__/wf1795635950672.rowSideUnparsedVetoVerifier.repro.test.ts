@@ -200,7 +200,7 @@ describe('wf-1795635950672: Cross-Sport row_side_mismatch, a1 Unparsed Failover,
   // S2 — NVIDIA Nemotron Reasoning Config & a1 Unparsed Output Failover
   // =========================================================================
   describe('S2: NVIDIA Reasoning Model Payload & Proposer Unparsed-JSON Failover', () => {
-    it('sends chat_template_kwargs.enable_thinking=false and max_tokens>=4096 for nvidia/nemotron-3-ultra-550b-a55b JSON requests', async () => {
+    it('keeps chat_template_kwargs.enable_thinking=true and max_tokens>=4096 for nvidia/nemotron-3-ultra-550b-a55b JSON requests', async () => {
       const capturedBodies: any[] = [];
       const origFetch = globalThis.fetch;
       globalThis.fetch = vi.fn(async (_url: any, init: any) => {
@@ -233,8 +233,8 @@ describe('wf-1795635950672: Cross-Sport row_side_mismatch, a1 Unparsed Failover,
         expect(JSON.parse(out)).toEqual({ picks: [], summary: 'Pass' });
         expect(capturedBodies).toHaveLength(1);
         expect(capturedBodies[0].max_tokens).toBeGreaterThanOrEqual(4096);
-        expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: false });
-        expect(capturedBodies[0].reasoning_effort).toBe('none');
+        expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
+        expect(capturedBodies[0].reasoning_effort).toBe('low');
       } finally {
         globalThis.fetch = origFetch;
       }

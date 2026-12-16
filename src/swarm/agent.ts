@@ -30,6 +30,12 @@ import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS } from './provider
 import { parseRetryAfterMs } from './utils/httpTimeouts.ts';
 import { isModelDead, DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 import { groqPromptCharCap, isGroqGptOss120b, isManagerSeatRole, resolveGroqGptOss120bReasoningEffort } from './providers/groq.ts';
+import {
+    getManagerContextTokenCeiling,
+    isFree1MContextModel,
+    isManagerLongContextRoutingEnabled
+} from './engine/seatIndependence.ts';
+import { findPromptSection, PROMPT_TRIM_MARKER, trimPromptToLimit } from './engine/promptTrimmer.ts';
 import { globalPayloadCache, PayloadCache } from './cache.ts';
 import { parseJsonSafe, parseJsonSafeWithStatus, guardManagerResponse, guardAnalystResponse } from './parser.ts';
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
@@ -147,6 +153,110 @@ function compactCriticPromptForProvider(provider: string, prompt: string, system
         guard++;
     }
     return compacted;
+}
+
+interface ManagerFallbackFitResult {
+    ok: boolean;
+    prompt: string;
+    trimmed?: boolean;
+    refused?: boolean;
+    reason?: string;
+}
+
+function managerPromptEvidenceSnapshot(prompt: string): {
+    toolEvidence: string | null;
+    analystReports: string | null;
+} {
+    return {
+        toolEvidence: findPromptSection(prompt, 'Tool evidence:')?.core.trim() ?? null,
+        analystReports: findPromptSection(prompt, 'Analyst Reports:')?.core.trim() ?? null
+    };
+}
+
+function managerPromptHasEvidenceSections(prompt: string): boolean {
+    const snap = managerPromptEvidenceSnapshot(prompt);
+    return snap.toolEvidence !== null || snap.analystReports !== null;
+}
+
+function managerEvidenceWouldBeLost(before: string, after: string): boolean {
+    const beforeEvidence = managerPromptEvidenceSnapshot(before);
+    const afterEvidence = managerPromptEvidenceSnapshot(after);
+    if (beforeEvidence.toolEvidence !== null && beforeEvidence.toolEvidence !== afterEvidence.toolEvidence) {
+        return true;
+    }
+    if (beforeEvidence.analystReports !== null && beforeEvidence.analystReports !== afterEvidence.analystReports) {
+        return true;
+    }
+    return false;
+}
+
+const MANAGER_GROQ_MAX_TOTAL_TOKENS = 5800;
+
+/**
+ * Manager fallback context safety (behind SWARM_MANAGER_1M_CONTEXT):
+ * - Groq is a narrow short-prompt fallback only; never trim a long manager prompt to fit it.
+ * - Non-Groq fallbacks may trim only low-value text when evidence sections stay intact.
+ * - If trimming would lose Tool evidence / Analyst Reports, refuse the fallback.
+ */
+function fitManagerPromptForFallback(
+    prompt: string,
+    systemInstruction: string | undefined,
+    provider: string,
+    modelName: string,
+    groqMode?: 'chat' | 'morning'
+): ManagerFallbackFitResult {
+    if (!isManagerLongContextRoutingEnabled()) return { ok: true, prompt };
+    if (isFree1MContextModel(provider, modelName)) return { ok: true, prompt };
+
+    const prov = String(provider || '').toLowerCase().trim();
+    const sysLen = systemInstruction?.length || 0;
+    let limitChars = getManagerContextTokenCeiling(provider, modelName) * 4;
+    if (prov === 'groq') {
+        const charCap = groqPromptCharCap(groqMode === 'chat' ? 'chat' : 'morning');
+        const tokenBudgetChars = Math.max(400, MANAGER_GROQ_MAX_TOTAL_TOKENS * 4 - sysLen - 20);
+        limitChars = Math.min(limitChars, charCap, tokenBudgetChars);
+    }
+
+    const payloadForEstimate = systemInstruction ? `${systemInstruction}\n${prompt}` : prompt;
+    const rawFitsChars = sysLen + prompt.length <= limitChars;
+    const rawFitsTokens = prov !== 'groq' || estimateTokens(payloadForEstimate) <= MANAGER_GROQ_MAX_TOTAL_TOKENS;
+    if (rawFitsChars && rawFitsTokens) return { ok: true, prompt };
+
+    // Groq stays a narrow short-prompt fallback only: do not shrink a long prompt for it.
+    if (prov === 'groq') {
+        return {
+            ok: false,
+            prompt,
+            refused: true,
+            reason: managerPromptHasEvidenceSections(prompt)
+                ? 'manager_fallback_evidence_loss'
+                : 'groq_short_prompt_only'
+        };
+    }
+
+    const trimmed = trimPromptToLimit(prompt, limitChars, {
+        scope: 'manager_fallback',
+        marker: PROMPT_TRIM_MARKER
+    }).prompt;
+    if (!trimmed || trimmed === prompt || sysLen + trimmed.length > limitChars) {
+        return {
+            ok: false,
+            prompt,
+            refused: true,
+            reason: managerPromptHasEvidenceSections(prompt)
+                ? 'manager_fallback_evidence_loss'
+                : 'prompt_exceeds_provider_limit'
+        };
+    }
+    if (managerEvidenceWouldBeLost(prompt, trimmed)) {
+        return {
+            ok: false,
+            prompt,
+            refused: true,
+            reason: 'manager_fallback_evidence_loss'
+        };
+    }
+    return { ok: true, prompt: trimmed, trimmed: true };
 }
 
 function checkTargetLimits(
@@ -449,6 +559,82 @@ export class Agent {
                     }
                 });
                 continue;
+            }
+            // Manager fallback safety (behind SWARM_MANAGER_1M_CONTEXT): record safe trims and
+            // refuse any fallback that would drop evidence. Groq only accepts short prompts.
+            if (isManagerSeatRole(this.role, this.id) && isManagerLongContextRoutingEnabled() && targetIdx > 0) {
+                const fallbackFit = fitManagerPromptForFallback(
+                    activePrompt,
+                    this.systemInstruction,
+                    String(currentTarget.provider),
+                    targetModel,
+                    config?.groqMode
+                );
+                if (!fallbackFit.ok) {
+                    const reason = fallbackFit.reason || 'manager_fallback_refused';
+                    const message = reason === 'manager_fallback_evidence_loss'
+                        ? 'Refused manager fallback: trimming would lose evidence'
+                        : (reason === 'groq_short_prompt_only'
+                            ? 'Refused Groq manager fallback: prompt is not a narrow short prompt'
+                            : 'Refused manager fallback: prompt exceeds provider ceiling');
+                    context.addEvent({
+                        agentRole: eventRole,
+                        action: 'Manager Fallback Refused',
+                        modelName: `${currentTarget.provider}/${targetModel}`,
+                        prompt: message,
+                        output: {
+                            provider: currentTarget.provider,
+                            model: targetModel,
+                            reason,
+                            fromChars: activePrompt.length
+                        },
+                        durationMs: 0
+                    });
+                    context.addEvent({
+                        agentRole: eventRole,
+                        action: 'Provider Skipped',
+                        modelName: `${currentTarget.provider}/${targetModel}`,
+                        prompt: `Skipped provider target: ${message}`,
+                        durationMs: 0,
+                        failover: {
+                            fromProvider: String(currentTarget.provider),
+                            fromModel: targetModel,
+                            status: null,
+                            reason,
+                            errorSnippet: message,
+                            durationMs: 0
+                        },
+                        output: {
+                            provider: currentTarget.provider,
+                            model: targetModel,
+                            reason,
+                            errorSnippet: message,
+                            durationMs: 0
+                        }
+                    });
+                    lastFailedProvider = String(currentTarget.provider);
+                    lastFailedModel = targetModel;
+                    lastError = new Error(reason);
+                    continue;
+                }
+                if (fallbackFit.trimmed) {
+                    context.addEvent({
+                        agentRole: eventRole,
+                        action: 'Manager Prompt Trimmed for Fallback',
+                        modelName: `${currentTarget.provider}/${targetModel}`,
+                        prompt: `Manager prompt trimmed from ${activePrompt.length} to ${fallbackFit.prompt.length} chars for fallback ${currentTarget.provider}/${targetModel}; evidence preserved.`,
+                        output: {
+                            provider: currentTarget.provider,
+                            model: targetModel,
+                            beforeChars: activePrompt.length,
+                            afterChars: fallbackFit.prompt.length,
+                            reason: 'fallback_context_ceiling',
+                            evidencePreserved: true
+                        },
+                        durationMs: 0
+                    });
+                    activePrompt = fallbackFit.prompt;
+                }
             }
             // Prompt-aware critic failover: if this target cannot accept the critic prompt,
             // skip it when a later available target can take the raw prompt; otherwise
@@ -770,17 +956,19 @@ export class Agent {
                                         isQuantRole &&
                                         currentTarget.provider === 'gemini' &&
                                         /gemini-4-hydrogen/i.test(targetModel);
-                                    const isUltraNvidiaTarget =
+                                    // Ultra/550b and Nemotron 3.5 Super (the manager 1M route) get the
+                                    // intended 60-90s slow-model timeout so JSON reasoning is not cut off.
+                                    const isSlowNvidiaTarget =
                                         currentTarget.provider === 'nvidia' &&
-                                        /nemotron.*ultra|550b/i.test(targetModel);
+                                        /nemotron.*ultra|550b|nemotron-3\.5-super/i.test(targetModel);
                                     const isQuantNvidiaTarget =
                                         currentTarget.provider === 'nvidia' &&
                                         isQuantRole &&
-                                        !isUltraNvidiaTarget;
+                                        !isSlowNvidiaTarget;
                                     const isProposerGeminiTarget =
                                         currentTarget.provider === 'gemini' &&
                                         (this.id === 'a1' || this.id === 'a2' || /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || ''));
-                                    const targetTimeoutMs = isUltraNvidiaTarget
+                                    const targetTimeoutMs = isSlowNvidiaTarget
                                         ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), NVIDIA_ULTRA_MAX_TIMEOUT_MS)
                                         : ((isA1GeminiTarget && targetIdx > 0)
                                             ? Math.min(timeoutMs, 12000)

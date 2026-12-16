@@ -10,6 +10,14 @@ import { SwarmContext } from '../context.ts';
 import { sanitizeApiKey, validateProviderKey, resolveProvider } from './utils.ts';
 import { buildManagerChain, buildAnalystPool, mergeFallbacks } from './managerChain.ts';
 import { applyMorningProviderPolicy, getMorningPoolProviders } from './morningProviders.ts';
+import {
+    applySeatIndependenceGuard,
+    classifySeatRole,
+    isManagerLongContextRoutingEnabled,
+    isSeatIndependenceEnabled,
+    orderFallbacksForRole,
+    resolveAvailable1MCandidates
+} from './seatIndependence.ts';
 
 const safeEnv = typeof process !== "undefined" ? process.env : {} as Record<string, string | undefined>;
 // 'github' removed: GitHub Models was retired on 2026-07-30, so it can never be a fallback or a pool provider.
@@ -196,30 +204,88 @@ export function resolveSwarmAgents(
         return out;
     };
 
-    const { key: mKey, client: mClient } = resolveProvider(managerConfig.provider, settings, defaultAi);
-    const finalMKey = managerConfig.apiKey ? sanitizeApiKey(managerConfig.apiKey) : mKey;
-    validateProviderKey(managerConfig.provider, finalMKey, managerConfig.role || 'Manager Node');
-    const managerModel = normalizeModelForProvider(
+    const seatIndependenceEnabled = isSeatIndependenceEnabled();
+    const managerLongContextEnabled = isManagerLongContextRoutingEnabled();
+    const isHydrogenModel = (model?: string) => /gemini-4-hydrogen/i.test(String(model || ''));
+
+    interface PendingSeat {
+        seat: string;
+        role: string;
+        kind: 'manager' | 'critic' | 'analyst';
+        provider: Provider;
+        modelName: string;
+        apiKey: string;
+        aiClient?: GoogleGenAI;
+        fallbacks: ProviderCredential[];
+        config?: AgentConfig;
+        isQuantA1?: boolean;
+        peerPrimaryModels?: string[];
+        preserveFallbackOrder?: boolean;
+    }
+
+    // Manager seat: with the off-by-default long-context flag, route to the first
+    // available free 1M-context model (NVIDIA Nemotron 3.5 Super, else best free 1M).
+    let effectiveManagerConfig: AgentConfig = { ...managerConfig };
+    const originalManagerModel = normalizeModelForProvider(
         managerConfig.provider,
         managerConfig.model || (managerConfig as any).modelName
     );
+    let managerModel = originalManagerModel;
+    let effectiveManagerProvider = managerConfig.provider as Provider;
+    let longContextCandidates = isManagerLongContextRoutingEnabled()
+        ? resolveAvailable1MCandidates(settings, defaultAi)
+        : [];
+    if (managerLongContextEnabled && longContextCandidates.length > 0) {
+        const primaryLong = longContextCandidates[0]!;
+        effectiveManagerProvider = primaryLong.provider;
+        managerModel = primaryLong.modelName;
+        effectiveManagerConfig = {
+            ...managerConfig,
+            provider: String(primaryLong.provider),
+            model: primaryLong.modelName
+        };
+        delete (effectiveManagerConfig as any).apiKey;
+    }
+    const managerRerouted = managerModel !== originalManagerModel || effectiveManagerProvider !== managerConfig.provider;
+    const { key: mKey, client: mClient } = resolveProvider(effectiveManagerProvider, settings, defaultAi);
+    const managerLongCandidate = managerRerouted
+        ? longContextCandidates.find((c) => c.provider === effectiveManagerProvider && c.modelName === managerModel)
+        : undefined;
+    const finalMKey = managerRerouted
+        ? (managerLongCandidate?.apiKey || mKey)
+        : (managerConfig.apiKey ? sanitizeApiKey(managerConfig.apiKey) : mKey);
+    const finalMClient = managerLongCandidate?.aiClient || mClient;
+    validateProviderKey(effectiveManagerProvider, finalMKey, managerConfig.role || 'Manager Node');
     const explicitManagerFallbacks = normalizeFallbackList((managerConfig as any).fallbackProviders || (managerConfig as any).fallbacks);
-    const isHydrogenModel = (model?: string) => /gemini-4-hydrogen/i.test(String(model || ''));
-    const managerFallbacks = mergeFallbacks(
+    const managerLongContextFallbacks = managerLongContextEnabled
+        ? longContextCandidates.filter(
+            (c) => !(c.provider === effectiveManagerProvider && c.modelName === managerModel)
+        )
+        : [];
+    const rawManagerFallbacks = mergeFallbacks(
         explicitManagerFallbacks,
-        buildManagerChain(defaultAi, { provider: managerConfig.provider, model: managerModel }),
+        managerLongContextFallbacks,
+        buildManagerChain(defaultAi, { provider: effectiveManagerProvider, model: managerModel }),
         availableFallbacks
     ).filter(f =>
         !isHydrogenModel(f.modelName) &&
-        !(f.provider === managerConfig.provider && (f.modelName || '') === managerModel)
+        !(f.provider === effectiveManagerProvider && (f.modelName || '') === managerModel)
     );
-    const managerAgent = new Agent('Manager Node', managerModel, managerConfig.provider, finalMKey, mClient, managerFallbacks);
-    managerAgent.preserveFallbackOrder = true;
-    managerAgent.id = managerConfig.id || managerConfig.role || 'manager';
-    managerAgent.maxTokens = managerConfig.maxTokens;
-    managerAgent.disableFallback = !!settings?.disableFallback;
+    const managerSeat: PendingSeat = {
+        seat: managerConfig.id || managerConfig.role || 'manager',
+        role: 'Manager Node',
+        kind: 'manager',
+        provider: effectiveManagerProvider,
+        modelName: managerModel,
+        apiKey: finalMKey,
+        aiClient: finalMClient,
+        fallbacks: managerLongContextEnabled || seatIndependenceEnabled
+            ? orderFallbacksForRole('manager', rawManagerFallbacks)
+            : rawManagerFallbacks,
+        config: managerConfig
+    };
 
-    const analysts: Agent[] = [];
+    const analystSeats: PendingSeat[] = [];
     for (const ac of analystConfigs) {
         const { key: aKey, client: aClient } = resolveProvider(ac.provider, settings, defaultAi);
         const finalAKey = ac.apiKey ? sanitizeApiKey(ac.apiKey) : aKey;
@@ -254,23 +320,31 @@ export function resolveSwarmAgents(
             const aFallbacks = peerPrimarySet.size > 0
                 ? rawFallbacks.filter((f) => !f.modelName || !peerPrimarySet.has(f.modelName.toLowerCase()))
                 : rawFallbacks;
-            const analyst = new Agent(ac.role || 'Analyst', aModel, ac.provider, finalAKey, aClient, aFallbacks);
-            if (peerPrimaryModels.length > 0) {
-                analyst.peerPrimaryModels = peerPrimaryModels;
-            }
-            analyst.id = ac.id || ac.role;
-            analyst.maxTokens = ac.maxTokens;
-            analyst.disableFallback = !!(settings?.disableFallback || (ac as any).disableFallback || (ac as any).strictProvider);
-            if (explicitFallbacks.length > 0 || a1GeminiSiblings.length > 0) {
-                analyst.preserveFallbackOrder = true;
-            }
-            analysts.push(analyst);
+            const roleKind = classifySeatRole(ac.role, ac.id);
+            const orderedFallbacks = seatIndependenceEnabled
+                ? orderFallbacksForRole(roleKind, aFallbacks)
+                : aFallbacks;
+            analystSeats.push({
+                seat: ac.id || ac.role || `analyst-${analystSeats.length + 1}`,
+                role: ac.role || 'Analyst',
+                kind: roleKind === 'critic' ? 'critic' : 'analyst',
+                provider: ac.provider as Provider,
+                modelName: aModel,
+                apiKey: finalAKey,
+                aiClient: aClient,
+                fallbacks: orderedFallbacks,
+                config: ac,
+                isQuantA1,
+                peerPrimaryModels: peerPrimaryModels.length > 0 ? peerPrimaryModels : undefined,
+                preserveFallbackOrder:
+                    explicitFallbacks.length > 0 || a1GeminiSiblings.length > 0 || seatIndependenceEnabled
+            });
         } else {
             console.warn(`Skipping ${ac.role}: missing API key for ${ac.provider}`);
         }
     }
 
-    let dedicatedCriticAgent: Agent | null = null;
+    let criticSeat: PendingSeat | null = null;
     if (dedicatedCriticConfig) {
         const { key: cKey, client: cClient } = resolveProvider(dedicatedCriticConfig.provider, settings, defaultAi);
         const finalCKey = dedicatedCriticConfig.apiKey ? sanitizeApiKey(dedicatedCriticConfig.apiKey) : cKey;
@@ -283,12 +357,76 @@ export function resolveSwarmAgents(
                 buildManagerChain(defaultAi, { provider: dedicatedCriticConfig.provider, model: cModel }),
                 availableFallbacks
             ).filter(f => f.provider !== dedicatedCriticConfig.provider && !isHydrogenModel(f.modelName));
-            dedicatedCriticAgent = new Agent(dedicatedCriticConfig.role || 'Verification Critic', cModel, dedicatedCriticConfig.provider, finalCKey, cClient, cFallbacks);
-            dedicatedCriticAgent.id = dedicatedCriticConfig.id || dedicatedCriticConfig.role || 'critic';
-            dedicatedCriticAgent.maxTokens = dedicatedCriticConfig.maxTokens;
-            dedicatedCriticAgent.disableFallback = !!(dedicatedCriticConfig as any).strictProvider;
-            dedicatedCriticAgent.preserveFallbackOrder = true;
+            criticSeat = {
+                seat: dedicatedCriticConfig.id || dedicatedCriticConfig.role || 'critic',
+                role: dedicatedCriticConfig.role || 'Verification Critic',
+                kind: 'critic',
+                provider: dedicatedCriticConfig.provider as Provider,
+                modelName: cModel,
+                apiKey: finalCKey,
+                aiClient: cClient,
+                fallbacks: seatIndependenceEnabled
+                    ? orderFallbacksForRole('critic', cFallbacks)
+                    : cFallbacks,
+                config: dedicatedCriticConfig
+            };
         }
+    }
+
+    const pendingSeats: PendingSeat[] = [
+        managerSeat,
+        ...analystSeats,
+        ...(criticSeat ? [criticSeat] : [])
+    ];
+    if (seatIndependenceEnabled) {
+        applySeatIndependenceGuard(pendingSeats);
+        if (managerSeat.provider !== effectiveManagerProvider || managerSeat.modelName !== managerModel) {
+            effectiveManagerProvider = managerSeat.provider;
+            managerModel = managerSeat.modelName;
+            effectiveManagerConfig = {
+                ...effectiveManagerConfig,
+                provider: String(managerSeat.provider),
+                model: managerSeat.modelName
+            };
+        }
+    }
+
+    const managerAgent = new Agent('Manager Node', managerSeat.modelName, managerSeat.provider, managerSeat.apiKey, managerSeat.aiClient, managerSeat.fallbacks);
+    managerAgent.preserveFallbackOrder = true;
+    managerAgent.id = managerConfig.id || managerConfig.role || 'manager';
+    managerAgent.maxTokens = managerConfig.maxTokens;
+    managerAgent.disableFallback = !!settings?.disableFallback;
+
+    const analysts: Agent[] = [];
+    for (const desc of analystSeats) {
+        const ac = desc.config!;
+        const analyst = new Agent(desc.role, desc.modelName, desc.provider, desc.apiKey, desc.aiClient, desc.fallbacks);
+        if (desc.isQuantA1 && isQuantOpenRouterReasoningEnabled()) {
+            const peerModels = analystSeats
+                .filter((other) => other !== desc)
+                .map((other) => other.modelName)
+                .map((m) => String(m || '').trim())
+                .filter(Boolean);
+            if (peerModels.length > 0) analyst.peerPrimaryModels = peerModels;
+        } else if (desc.peerPrimaryModels && desc.peerPrimaryModels.length > 0) {
+            analyst.peerPrimaryModels = desc.peerPrimaryModels;
+        }
+        analyst.id = ac.id || ac.role;
+        analyst.maxTokens = ac.maxTokens;
+        analyst.disableFallback = !!(settings?.disableFallback || (ac as any).disableFallback || (ac as any).strictProvider);
+        if (desc.preserveFallbackOrder) {
+            analyst.preserveFallbackOrder = true;
+        }
+        analysts.push(analyst);
+    }
+
+    let dedicatedCriticAgent: Agent | null = null;
+    if (criticSeat) {
+        dedicatedCriticAgent = new Agent(criticSeat.role, criticSeat.modelName, criticSeat.provider, criticSeat.apiKey, criticSeat.aiClient, criticSeat.fallbacks);
+        dedicatedCriticAgent.id = criticSeat.config?.id || criticSeat.role || 'critic';
+        dedicatedCriticAgent.maxTokens = criticSeat.config?.maxTokens;
+        dedicatedCriticAgent.disableFallback = !!(criticSeat.config as any)?.strictProvider;
+        dedicatedCriticAgent.preserveFallbackOrder = true;
     }
 
     if (analysts.length === 0) {
@@ -300,6 +438,6 @@ export function resolveSwarmAgents(
         analysts,
         dedicatedCriticAgent,
         managerModel,
-        managerConfig
+        managerConfig: effectiveManagerConfig
     };
 }

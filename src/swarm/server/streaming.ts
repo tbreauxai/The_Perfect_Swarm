@@ -2,7 +2,7 @@ import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { executeSwarmWorkflow, type SwarmWorkflowParams } from '../engine/index.ts';
 import type { SwarmStagePayload } from '../engine/types.ts';
-import { buildCompactRunDiagnostics } from '../engine/runDiagnostics.ts';
+import { buildCompactRunDiagnostics, buildSeatModelSummary } from '../engine/runDiagnostics.ts';
 import { SwarmContext } from '../context.ts';
 import { isDebugCorrelationEnabled, resolveEnvironment } from './routes/helpers.ts';
 import type { SwarmEvent } from '../types.ts';
@@ -259,6 +259,7 @@ export async function handleSwarmSse(
                 ...(observedHop1ToolsMs !== undefined ? { hop1ToolsMs: observedHop1ToolsMs } : {}),
                 activeInFlight: Array.from(inFlightSeats.values())
             });
+            const seatModelSummary = buildSeatModelSummary(diagnostics);
 
             await sendEvent('swarm_error', {
                 error: errorReason,
@@ -269,7 +270,8 @@ export async function handleSwarmSse(
                 activeProvider: stalled.provider,
                 activeModel: stalled.model,
                 elapsedMs,
-                diagnostics
+                diagnostics,
+                ...seatModelSummary
             });
             isClosed = true;
         } finally {

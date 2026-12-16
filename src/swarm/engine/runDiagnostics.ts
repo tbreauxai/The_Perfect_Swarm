@@ -29,6 +29,29 @@ export interface CompactRunDiagnostics {
     failovers: FailoverDiagnostic[];
 }
 
+export interface SeatModelDiagnostic {
+    seat: string;
+    role: string;
+    provider: string;
+    model: string;
+    status: SeatTimingDiagnostic['status'];
+    durationMs: number;
+    substitutions: number;
+    timeouts: number;
+    configured?: string;
+}
+
+export interface ModelSubstitutionDiagnostic {
+    seat: string;
+    from: string;
+    to: string;
+    status: number | null;
+    reason?: string;
+    timeout: boolean;
+    error: string;
+    durationMs: number;
+}
+
 export interface InFlightSeatSnapshot {
     seat: string;
     provider?: string | null;
@@ -75,13 +98,6 @@ function parseProviderAndModel(modelName?: string): { provider: string; model: s
     return { provider: 'unknown', model: segment };
 }
 
-function utf8ByteLength(str: string): number {
-    if (typeof TextEncoder !== 'undefined') {
-        return new TextEncoder().encode(str).length;
-    }
-    return str.length;
-}
-
 function formatEndpoint(provider?: string | null, model?: string | null): string {
     const p = String(provider || '').trim();
     const m = String(model || '').trim();
@@ -95,9 +111,10 @@ function formatEndpoint(provider?: string | null, model?: string | null): string
 }
 
 /**
- * S4: Builds a compact, strictly bounded (< 2 KB) diagnostics object from SwarmContext events
- * for inline emission on `rawFinalAnalysisPayload` (`finalAnalysis.diagnostics`) and `run_timeout`
- * error payloads. Redacts any keys/tokens and caps each error string to <= 160 chars.
+ * S4: Builds a diagnostics object from SwarmContext events for inline emission on
+ * `rawFinalAnalysisPayload` (`finalAnalysis.diagnostics`) and `run_timeout` error payloads.
+ * Redacts keys/tokens and caps each error string to <= 160 chars. Failover and seat timing
+ * entries are never dropped to satisfy a byte cap; full failover diagnostics are retained.
  */
 export function buildCompactRunDiagnostics(params: {
     events: SwarmEvent[];
@@ -109,7 +126,6 @@ export function buildCompactRunDiagnostics(params: {
 }): CompactRunDiagnostics {
     const events = Array.isArray(params.events) ? params.events : [];
     const totalMs = Math.max(0, Math.round(Number.isFinite(params.totalMs) ? params.totalMs : 0));
-    const maxBytes = Math.min(Math.max(512, params.maxBytes ?? MAX_DIAGNOSTICS_BYTES), 2040);
     const nowMs = params.nowMs ?? Date.now();
 
     let inferredHop1Ms = 0;
@@ -437,35 +453,110 @@ export function buildCompactRunDiagnostics(params: {
         ? Math.max(0, Math.round(params.hop1ToolsMs))
         : inferredHop1Ms;
 
-    const result: CompactRunDiagnostics = {
+    return {
         totalMs,
         hop1ToolsMs,
         seatTimings,
         failovers
     };
+}
 
-    // Enforce hard < 2 KB budget cleanly
-    const fits = () => utf8ByteLength(JSON.stringify(result)) <= maxBytes;
-    if (!fits()) {
-        for (const cap of [100, 60, 32]) {
-            for (const f of result.failovers) {
-                f.error = redactErrorSnippet(f.error, cap);
+function parseEndpoint(endpoint: string): { provider: string; model: string } {
+    const raw = String(endpoint || '').trim();
+    const idx = raw.indexOf('/');
+    if (idx <= 0) return { provider: 'unknown', model: raw || 'unknown' };
+    return { provider: raw.slice(0, idx), model: raw.slice(idx + 1) };
+}
+
+function isTimeoutFailover(failover: FailoverDiagnostic | ModelSubstitutionDiagnostic): boolean {
+    const errorText = String((failover as any).error || '');
+    const reasonText = String((failover as any).reason || '');
+    return failover.status === 408 || /(?:timeout|timed out|\[timeout\])/i.test(errorText) || /(?:timeout|timed out)/i.test(reasonText);
+}
+
+/**
+ * Builds the top-level `seat_models` and `model_substitutions` result fields from
+ * the full run diagnostics: each seat's actual provider/model, substitution count,
+ * timeout count, and every substitution/timeout transition in execution order.
+ */
+export function buildSeatModelSummary(diagnostics: CompactRunDiagnostics): {
+    seat_models: Record<string, SeatModelDiagnostic>;
+    model_substitutions: ModelSubstitutionDiagnostic[];
+} {
+    const seatModels: Record<string, SeatModelDiagnostic> = {};
+    for (const st of diagnostics.seatTimings || []) {
+        const previous = seatModels[st.seat];
+        const provider = st.provider && st.provider !== 'unknown'
+            ? st.provider
+            : (previous?.provider || st.provider || 'unknown');
+        const model = st.model && st.model !== 'unknown'
+            ? st.model
+            : (previous?.model || st.model || 'unknown');
+        seatModels[st.seat] = {
+            seat: st.seat,
+            role: st.role || previous?.role || st.seat,
+            provider,
+            model,
+            status: st.status,
+            durationMs: Math.max(0, Math.round(st.durationMs || 0)),
+            substitutions: previous?.substitutions ?? 0,
+            timeouts: previous?.timeouts ?? 0,
+            ...(previous?.configured ? { configured: previous.configured } : {})
+        };
+    }
+
+    const modelSubstitutions: ModelSubstitutionDiagnostic[] = [];
+    for (const failover of diagnostics.failovers || []) {
+        const timeout = isTimeoutFailover(failover);
+        const from = failover.from || 'unknown';
+        const to = failover.to || 'none';
+        const fromParsed = parseEndpoint(from);
+        const toParsed = parseEndpoint(to);
+        const substituted = Boolean(to && to !== 'none' && to !== 'unknown' && to !== from);
+        if (!seatModels[failover.seat]) {
+            const executed = substituted ? toParsed : fromParsed;
+            seatModels[failover.seat] = {
+                seat: failover.seat,
+                role: failover.seat,
+                provider: executed.provider,
+                model: executed.model,
+                status: timeout ? 'timeout' : (substituted ? 'failover' : 'error'),
+                durationMs: Math.max(0, Math.round(failover.durationMs || 0)),
+                substitutions: 0,
+                timeouts: 0,
+                configured: from
+            };
+        }
+        const seat = seatModels[failover.seat]!;
+        if (substituted) {
+            seat.substitutions += 1;
+            if (!seatModels[failover.seat] || seat.provider === 'unknown') {
+                if (toParsed.provider !== 'unknown') {
+                    seat.provider = toParsed.provider;
+                    seat.model = toParsed.model;
+                }
             }
-            if (fits()) break;
+        }
+        if (timeout) seat.timeouts += 1;
+        modelSubstitutions.push({
+            seat: failover.seat,
+            from,
+            to,
+            status: failover.status,
+            ...(failover.reason ? { reason: failover.reason } : {}),
+            timeout,
+            error: failover.error,
+            durationMs: Math.max(0, Math.round(failover.durationMs || 0))
+        });
+    }
+    for (const seat of Object.values(seatModels)) {
+        if (seat.timeouts === 0 && seat.status === 'timeout') {
+            seat.timeouts = 1;
         }
     }
-    while (!fits() && result.failovers.length > 4) {
-        result.failovers.shift();
-    }
-    while (!fits() && result.seatTimings.length > 6) {
-        result.seatTimings.shift();
-    }
-    while (!fits() && result.failovers.length > 1) {
-        result.failovers.shift();
-    }
-    while (!fits() && result.seatTimings.length > 1) {
-        result.seatTimings.shift();
-    }
 
-    return result;
+    return {
+        seat_models: seatModels,
+        model_substitutions: modelSubstitutions
+    };
 }

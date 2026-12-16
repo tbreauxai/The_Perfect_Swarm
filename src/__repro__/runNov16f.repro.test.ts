@@ -13,7 +13,7 @@ describe('runNov16f repro (S1-S4)', () => {
     vi.restoreAllMocks();
   });
 
-  it('S1: nvidia adapter sends reasoning_effort and response_format for Nemotron Ultra JSON seat', async () => {
+  it('S1: nvidia adapter keeps thinking on with response_format for Nemotron Ultra JSON seat', async () => {
     let capturedBody: any = null;
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init: any) => {
       capturedBody = JSON.parse(init.body);
@@ -30,7 +30,8 @@ describe('runNov16f repro (S1-S4)', () => {
       config: { responseMimeType: 'application/json' }
     });
 
-    expect(capturedBody.reasoning_effort).toBe('none');
+    expect(capturedBody.reasoning_effort).toBe('low');
+    expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
     expect(capturedBody.response_format).toEqual({ type: 'json_object' });
   });
 

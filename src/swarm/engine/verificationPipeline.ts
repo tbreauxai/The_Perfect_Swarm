@@ -1539,7 +1539,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
         provider: String(managerAgent.provider),
         model: managerAgent.modelName,
         promptChars: effectiveDynamicPrompt.length,
-        limitChars: getManagerContextTokenCeiling(managerAgent.provider) * 4,
+        limitChars: getManagerContextTokenCeiling(managerAgent.provider, managerAgent.modelName) * 4,
         ...(p.toolResults ? { toolResultsSent: p.toolResults } : {}),
         outputDigest: formatRunDebugOutputDigest(finalAnalysis)
     });

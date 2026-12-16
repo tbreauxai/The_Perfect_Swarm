@@ -21,6 +21,7 @@ import { stableDataHash } from '../cache/semanticBaselineCache.ts';
 import { guardAnalystResponse } from '../parser.ts';
 import { describeAnalystGuardRepair, getSeatFeedbackNote, recordSeatFeedback } from './seatFeedback.ts';
 import { createSeatMemoryBudget } from './memoryGrounding.ts';
+import { buildCompactRunDiagnostics, buildSeatModelSummary } from './runDiagnostics.ts';
 
 export async function executeFastPath(
     fastPathDecision: any, analysts: Agent[], context: SwarmContext, params: SwarmWorkflowParams, settings: any,
@@ -379,11 +380,19 @@ export async function executeFastPath(
             }
         }
 
+        const fastDiagnostics = buildCompactRunDiagnostics({
+            events: context.events,
+            totalMs: workflowDurationMs
+        });
+        const fastSeatSummary = buildSeatModelSummary(fastDiagnostics);
         return {
             workflowId: (context as any).id,
             events: context.events,
             finalAnalysis,
             metrics,
+            diagnostics: fastDiagnostics,
+            seat_models: fastSeatSummary.seat_models,
+            model_substitutions: fastSeatSummary.model_substitutions,
             experiment: activeExperiment && activeVariant ? {
                 experimentId: activeExperiment.id,
                 variantId: activeVariant.variantId,

@@ -15,7 +15,7 @@ import type { Blackboard } from "./blackboard.ts";
 import type { RetrievalContextEnvelope, SnapshotRef, TrustedRetrievalScope } from "./historyScope.ts";
 import type { SeedManifest, SeedManifestPricing, SeedManifestFlags } from "../server/slimPayload.ts";
 import type { GameContextStoreReadResult } from "../morning/gameContext.ts";
-import type { CompactRunDiagnostics } from "./runDiagnostics.ts";
+import type { CompactRunDiagnostics, ModelSubstitutionDiagnostic, SeatModelDiagnostic } from "./runDiagnostics.ts";
 import type { CallerScorecardPayload } from "./callerScorecards.ts";
 import type { RunMemoryBudget } from "./memoryGrounding.ts";
 import type { GameEvidencePlan } from "./evidencePlanner.ts";
@@ -181,8 +181,12 @@ export interface SwarmWorkflowResult {
     /** AG10: deterministic per-game evidence checklist (present only when GAME_EVIDENCE_PLAN is on). */
     evidencePlan?: GameEvidencePlan;
     evidencePlans?: GameEvidencePlan[];
-    /** S4: compact (< 2 KB) inline seat timings + failovers diagnostics */
+    /** S4: inline seat timings + full failover diagnostics (entries are never dropped) */
     diagnostics?: CompactRunDiagnostics;
+    /** Top-level actual seat provider/model with substitution and timeout counts. */
+    seat_models?: Record<string, SeatModelDiagnostic>;
+    /** Top-level model substitutions and timeouts in execution order. */
+    model_substitutions?: ModelSubstitutionDiagnostic[];
 }
 
 export interface SwarmFeedbackReport {

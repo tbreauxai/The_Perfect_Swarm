@@ -33,6 +33,8 @@ import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditPr
 import { estimateTokens } from '../providers/limiter.ts';
 import { findPromptSection, PROMPT_TRIM_MARKER, replacePromptSectionText, trimPromptToLimit } from './promptTrimmer.ts';
 import { GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from '../providers/groq.ts';
+import { getManagerContextTokenCeiling, isFree1MContextModel, isManagerLongContextRoutingEnabled } from './seatIndependence.ts';
+export { getManagerContextTokenCeiling };
 import {
     mergeVetoedClaims,
     mergeVetoedLegTargets,
@@ -116,17 +118,6 @@ export interface SynthesisPipelineResult {
     /** S3d: set only when the shared memory budget is spent. */
     reason?: string;
     memoryBudget?: SeatMemoryBudget;
-}
-
-export function getManagerContextTokenCeiling(provider?: string): number {
-    const p = provider?.toLowerCase() || '';
-    if (p === 'groq') return 6000;
-    if (p === 'mistral') return 8000;
-    if (p === 'openrouter') return 16000;
-    if (p === 'gemini') return 32000;
-    if (p === 'nvidia') return 16000;
-    if (p === 'cloudflare') return 12000;
-    return 8000;
 }
 
 const TRIM_MARKER = PROMPT_TRIM_MARKER;
@@ -716,8 +707,9 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         : managerInstructionWithBlackboard;
     managerAgent.setSystemInstruction(managerInstructionWithFeedback);
 
-    const targetCeiling = getManagerContextTokenCeiling(managerAgent.provider);
+    const targetCeiling = getManagerContextTokenCeiling(managerAgent.provider, managerAgent.modelName);
     const maxChars = targetCeiling * 4;
+    const managerLongContext = isManagerLongContextRoutingEnabled() && isFree1MContextModel(managerAgent.provider, managerAgent.modelName);
 
     const criticResult = (params as any)?.criticResult || (params as any)?.criticFeedback || (settings as any)?.criticResult;
     const criticSection = morningBlackboard
@@ -978,16 +970,22 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
 
         const pBudget = seatBudget(managerAgent.provider);
         const isGroqManager = String(managerAgent.provider || '').toLowerCase().trim() === 'groq';
-        const providerBudgetChars = isGroqManager ? GROQ_CHAT_PROMPT_CHARS : Math.max(pBudget.maxPromptChars, 24000);
-        const promptCap = Math.min(maxChars, providerBudgetChars, MANAGER_MAX_PROMPT_CHARS);
+        const providerBudgetChars = managerLongContext
+            ? maxChars
+            : (isGroqManager ? GROQ_CHAT_PROMPT_CHARS : Math.max(pBudget.maxPromptChars, 24000));
+        const promptCap = managerLongContext
+            ? maxChars
+            : Math.min(maxChars, providerBudgetChars, MANAGER_MAX_PROMPT_CHARS);
         const seatCount = Math.max(1, analysts.length);
-        const perReportCap = Math.max(
-            200,
-            Math.min(
-                1400,
-                Math.floor((promptCap - headersLength - contractSection.length - allowedProposerRowsSection.length - toolStatusLine.length - 1200) / seatCount)
-            )
-        );
+        const perReportCap = managerLongContext
+            ? Number.MAX_SAFE_INTEGER
+            : Math.max(
+                200,
+                Math.min(
+                    1400,
+                    Math.floor((promptCap - headersLength - contractSection.length - allowedProposerRowsSection.length - toolStatusLine.length - 1200) / seatCount)
+                )
+            );
 
         const seenProseFingerprints = new Set<string>();
         const compactAnalystReport = (r: any): string => {
@@ -1488,7 +1486,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         }
     }
 
-    if (isHierarchicalTreeReduction && TokenEstimator.estimatePayloadTokens(effectiveDynamicPrompt) >= 4000) {
+    if (!managerLongContext && isHierarchicalTreeReduction && TokenEstimator.estimatePayloadTokens(effectiveDynamicPrompt) >= 4000) {
         effectiveDynamicPrompt = TokenEstimator.truncateToTokens(effectiveDynamicPrompt, 3900);
     }
     if (String(managerAgent.provider || '').toLowerCase() === 'groq') {
@@ -1637,7 +1635,7 @@ export async function executeManagerSynthesis(
         ? undefined
         : ((settings as any)?.zodSchema || (settings as any)?.responseSchema || ManagerResponseSchema);
 
-    const ceilingTokens = getManagerContextTokenCeiling(managerAgent.provider);
+    const ceilingTokens = getManagerContextTokenCeiling(managerAgent.provider, managerAgent.modelName);
     const baseMaxChars = ceilingTokens * 4;
     const analystSectionIdx = effectiveDynamicPrompt.search(/\n(?:Analyst scorecards\b|Analyst Reports:|Critic scorecard:|Board \(cite these row ids)/);
     let rawDynamicPrompt = analystSectionIdx >= 0
@@ -1659,6 +1657,23 @@ export async function executeManagerSynthesis(
     );
     const maxChars = fitted.maxChars;
     const safeDynamicPrompt = fitted.prompt;
+    if (safeDynamicPrompt !== rawDynamicPrompt) {
+        context.addEvent({
+            agentRole: managerAgent.role,
+            action: 'Manager Prompt Trimmed',
+            modelName: `${managerAgent.provider}/${managerAgent.modelName || 'manager'}`,
+            prompt: `Manager prompt trimmed from ${rawDynamicPrompt.length} to ${safeDynamicPrompt.length} chars to fit ${managerAgent.provider} ceiling (${maxChars} chars).`,
+            output: {
+                provider: managerAgent.provider,
+                model: managerAgent.modelName || 'manager',
+                beforeChars: rawDynamicPrompt.length,
+                afterChars: safeDynamicPrompt.length,
+                limitChars: maxChars,
+                marker: PROMPT_TRIM_MARKER
+            },
+            durationMs: 0
+        });
+    }
 
     recordRunDebugSeat((context as any)?.id, 'manager', {
         role: managerAgent.role,
