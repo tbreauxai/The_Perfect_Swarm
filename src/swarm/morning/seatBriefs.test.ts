@@ -1,8 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   buildMorningSeatBrief,
+  JUDGE_MANAGER_INSTRUCTION,
+  JUDGE_MANAGER_INSTRUCTION_V2,
   morningSeatSystemPrompts
 } from './judgePrompt.ts';
+import {
+  MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION,
+  MORNING_VERIFICATION_CRITIC_SYSTEM_INSTRUCTION
+} from '../engine/constants.ts';
 import { runMorningSlate, resetMorningSingleFlight } from './index.ts';
 import { ProviderRegistry } from '../providers/registry.ts';
 import { globalSemanticCache } from '../cache.ts';
@@ -92,6 +98,54 @@ describe('AG3 morning seat role briefs', () => {
     const v2Factors = buildMorningSeatBrief('Quant Proposer', { v2: true, factors: true });
     expect(v2Factors).toContain('Optional "factors"');
     expect(v2Factors).toContain('inj_qb_out');
+  });
+
+  it('AG4 keeps each rule once and carries no dead parlay or Pillar 3 rules', () => {
+    for (const role of ['Quant Proposer', 'Market Proposer'] as const) {
+      for (const opts of [{}, { v2: true }, { v2: true, factors: true }]) {
+        const brief = buildMorningSeatBrief(role, opts);
+        expect(brief.match(/JSON only/g)).toHaveLength(1);
+        expect(brief.match(/uncertain_questionable/g)).toHaveLength(1);
+        expect(brief.match(/Never flip a team or spread sign/g)).toHaveLength(1);
+        expect(brief).not.toMatch(/Pillar 3|parlay|COMPACT SLATE|model_signal|R#\d+/i);
+      }
+    }
+    const quant = buildMorningSeatBrief('Quant Proposer');
+    expect(quant.match(/never invent a number, injury, or line/gi)).toHaveLength(1);
+    expect(quant.match(/when Health Balance is symmetric/gi)).toHaveLength(1);
+    const market = buildMorningSeatBrief('Market Proposer');
+    expect(market.match(/never invent a number, injury, or line/gi)).toHaveLength(1);
+    expect(market).not.toContain('When Health Balance is symmetric');
+  });
+
+  it('AG4 manager prompts have no dead references or duplicate JSON output rules', () => {
+    for (const range of [
+      'NFL 30-65',
+      'NCAAF 30-80',
+      'NBA 190-260',
+      'NCAAB 110-180',
+      'WNBA 130-190',
+      'MLB 5-14',
+      'NCAA baseball 5-18',
+      'NHL 4-8'
+    ]) {
+      expect(JUDGE_MANAGER_INSTRUCTION).toContain(range);
+    }
+    expect(JUDGE_MANAGER_INSTRUCTION).not.toContain('sport range in prompt rule 3');
+    expect(JUDGE_MANAGER_INSTRUCTION.match(/STRICT JSON ONLY/g)).toHaveLength(1);
+    expect(JUDGE_MANAGER_INSTRUCTION.match(/no text outside the JSON/g)).toHaveLength(1);
+    expect(JUDGE_MANAGER_INSTRUCTION_V2.match(/No other keys/g)).toHaveLength(1);
+    expect(JUDGE_MANAGER_INSTRUCTION_V2).not.toContain('No text outside the JSON');
+  });
+
+  it('AG4 morning critic prompts have no dead pick/row rules or stale v1-only fields', () => {
+    for (const prompt of [MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION, MORNING_VERIFICATION_CRITIC_SYSTEM_INSTRUCTION]) {
+      expect(prompt).toContain('uncertain_questionable');
+      expect(prompt).not.toMatch(/Pillar 3|parlay|COMPACT SLATE|model_signal|evSource|R#\d+|sportsbook leg/i);
+      expect(prompt).not.toMatch(/winProbHome|fairSpread|likelyWinner/);
+    }
+    expect(MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('Swarm Risk Critic');
+    expect(MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('Steam: neutral (0 pts)');
   });
 
   it('maps both ids and roles to the same seat brief and keeps the two roles distinct', () => {
@@ -224,5 +278,28 @@ describe('AG3 morning seat role briefs', () => {
     expect(marketCall!.system).not.toContain('get_matchup_fundamentals');
     expect(quantCall!.system).not.toContain('SPECIALIST PERSONA');
     expect(marketCall!.system).not.toContain('SPECIALIST PERSONA');
+
+    const criticCall = seatCalls.find((c) => c.system.includes('Swarm Risk Critic'));
+    const managerCall = seatCalls.find((c) => c.system.includes('Morning Swarm Judge'));
+    expect(criticCall).toBeDefined();
+    expect(managerCall).toBeDefined();
+    expect(criticCall!.system).toBe(MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+    expect(criticCall!.system).not.toContain('SPECIALIST PERSONA');
+    expect(criticCall!.system).not.toMatch(/Pillar 3|COMPACT SLATE|model_signal|R#\d+/i);
+    expect(criticCall!.prompt).toContain('Specialist seat readings to audit:');
+    expect(criticCall!.prompt).not.toContain('No picks were proposed');
+    expect(criticCall!.prompt).not.toContain('Proposed Picks From Specialist Seats');
+    expect(criticCall!.prompt).not.toContain('R#');
+
+    expect(quantCall!.prompt).not.toContain('Role Emphasis');
+    expect(marketCall!.prompt).not.toContain('Role Emphasis');
+    expect(quantCall!.prompt).not.toContain('Hard distinct-game rule');
+    expect(marketCall!.prompt).not.toContain('Hard distinct-game rule');
+    expect(quantCall!.system.match(/uncertain_questionable/g)).toHaveLength(1);
+    expect(marketCall!.system.match(/uncertain_questionable/g)).toHaveLength(1);
+
+    expect(managerCall!.system).toBe(JUDGE_MANAGER_INSTRUCTION);
+    expect(managerCall!.prompt).not.toMatch(/multi-pillar confluence|prefer unconflicted legs|forcing low-conviction picks/i);
+    expect(managerCall!.prompt).not.toContain('Only recommend picks from covered games');
   });
 });

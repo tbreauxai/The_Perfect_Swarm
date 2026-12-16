@@ -669,9 +669,11 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             }
             : workflowConsensus)
         : undefined;
-    const consensusPromptBlock = effectiveConsensus ? renderPromptConsensusBlock(effectiveConsensus) : '';
+    const isMorningJudgePrompt = (settings as any)?.responseSchema === 'morning_judge';
+    const consensusOpts = { morningJudge: isMorningJudgePrompt };
+    const consensusPromptBlock = effectiveConsensus ? renderPromptConsensusBlock(effectiveConsensus, consensusOpts) : '';
     const standaloneConflictBlock = !consensusPromptBlock && detectedSeatConflicts.length > 0
-        ? renderSeatConflictPromptBlock(detectedSeatConflicts)
+        ? renderSeatConflictPromptBlock(detectedSeatConflicts, consensusOpts)
         : '';
     const consensusSection = [consensusPromptBlock, standaloneConflictBlock].filter(Boolean).join('\n\n')
         ? `${[consensusPromptBlock, standaloneConflictBlock].filter(Boolean).join('\n\n')}\n\n`
@@ -694,7 +696,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         || activeVariant?.systemPrompts?.[managerAgent.role]
         || activeVariant?.systemPrompts?.['manager']
         || MANAGER_SYSTEM_INSTRUCTION;
-    const isMorningJudgePrep = (settings as any)?.responseSchema === 'morning_judge';
+    const isMorningJudgePrep = isMorningJudgePrompt;
     const managerInstruction = !isMorningJudgePrep && typeof baseManagerInstruction === 'string' && !baseManagerInstruction.includes('NEVER round or estimate PPG')
         ? `${baseManagerInstruction}\n\n${NO_ROUNDED_PPG_RULE}`
         : baseManagerInstruction;
@@ -1570,7 +1572,9 @@ export async function executeManagerSynthesis(
         : sanitizePickOutputContractPlaceholders(effectiveDynamicPrompt);
 
     if (coveredEventIds && coveredEventIds.length > 0) {
-        rawDynamicPrompt += `\n\nSpecialist Coverage: Analyst tools only covered event ID(s): ${coveredEventIds.join(', ')}. Only recommend picks from covered games.`;
+        rawDynamicPrompt += isMorningJudge
+            ? `\n\nSpecialist Coverage: Analyst tools covered event ID(s): ${coveredEventIds.join(', ')}.`
+            : `\n\nSpecialist Coverage: Analyst tools only covered event ID(s): ${coveredEventIds.join(', ')}. Only recommend picks from covered games.`;
     }
 
     const fitted = fitManagerPromptToProviderCeiling(

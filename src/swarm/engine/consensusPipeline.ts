@@ -348,7 +348,12 @@ export function findingMentionsSeatConflict(text: string, conflicts: SeatConflic
     return false;
 }
 
-export function renderSeatConflictPromptBlock(conflicts: SeatConflictEntry[]): string {
+export interface ConsensusPromptOptions {
+    /** Morning judge outputs a single-game judgment, not pick legs. */
+    morningJudge?: boolean;
+}
+
+export function renderSeatConflictPromptBlock(conflicts: SeatConflictEntry[], opts: ConsensusPromptOptions = {}): string {
     if (!Array.isArray(conflicts) || conflicts.length === 0) return '';
     const lines: string[] = [
         '[SEAT_CONFLICT — OPPOSING PROPOSER SIDES (DO NOT CALL "Majority Consensus")]:'
@@ -358,8 +363,11 @@ export function renderSeatConflictPromptBlock(conflicts: SeatConflictEntry[]): s
             .map(s => `${s.seatRole} -> ${s.pickLabel} (${s.sideRole})`)
             .join(' vs ');
         const matchupPart = c.matchup ? ` (${c.matchup})` : '';
+        const advice = opts.morningJudge
+            ? 'NEVER describe this split game as "Majority Consensus" or seat agreement.'
+            : 'NEVER describe this split game as "Majority Consensus" or seat agreement; prefer unconflicted legs agreed upon or unopposed by the other proposer.';
         lines.push(
-            `- seat_conflict | event_id=${c.eventId}${matchupPart}: ${sidesDesc}. NEVER describe this split game as "Majority Consensus" or seat agreement; prefer unconflicted legs agreed upon or unopposed by the other proposer.`
+            `- seat_conflict | event_id=${c.eventId}${matchupPart}: ${sidesDesc}. ${advice}`
         );
     }
     return lines.join('\n');
@@ -1158,7 +1166,7 @@ export function extractAnalystConsensus(
 /**
  * Formats the consensus digest and Brier-calibrated ensemble into a prompt block for the Manager Node.
  */
-export function renderPromptConsensusBlock(digest: AnalystConsensusDigest): string {
+export function renderPromptConsensusBlock(digest: AnalystConsensusDigest, opts: ConsensusPromptOptions = {}): string {
     if (!digest || digest.totalAnalysts <= 1) return '';
 
     const lines: string[] = [
@@ -1230,11 +1238,14 @@ export function renderPromptConsensusBlock(digest: AnalystConsensusDigest): stri
     }
 
     if (digest.agreementLevel === 'divergent' && digest.confidenceScore < 0.45) {
-        lines.push('• High Divergence Warning: Specialist opinions sharply diverge with low consensus confidence (< 0.45). Directive: Evaluate a no_play / pass rating rather than forcing low-conviction picks.');
+        const advice = opts.morningJudge
+            ? 'Evaluate a pass rating rather than forcing a low-conviction judgment.'
+            : 'Evaluate a no_play / pass rating rather than forcing low-conviction picks.';
+        lines.push(`• High Divergence Warning: Specialist opinions sharply diverge with low consensus confidence (< 0.45). Directive: ${advice}`);
     }
 
     if (Array.isArray(digest.seatConflicts) && digest.seatConflicts.length > 0) {
-        lines.push(renderSeatConflictPromptBlock(digest.seatConflicts));
+        lines.push(renderSeatConflictPromptBlock(digest.seatConflicts, opts));
     }
 
     if (Array.isArray(digest.pillarCandidates) && digest.pillarCandidates.length > 0) {
@@ -1247,7 +1258,9 @@ export function renderPromptConsensusBlock(digest: AnalystConsensusDigest): stri
         }
     }
 
-    lines.push('Directives: Give highest synthesis weight to Unanimous and Majority findings corroborated by verified citations, multi-pillar confluence, and Brier-calibrated seat weights. Never label a seat_conflict game as Majority Consensus; prefer unconflicted legs agreed upon or unopposed by the other proposer. Address Dissenting Observations if corroborated by data.');
+    lines.push(opts.morningJudge
+        ? 'Directives: Give highest synthesis weight to Unanimous and Majority findings corroborated by verified citations and Brier-calibrated seat weights. Never label a seat_conflict game as Majority Consensus. Address Dissenting Observations if corroborated by data.'
+        : 'Directives: Give highest synthesis weight to Unanimous and Majority findings corroborated by verified citations, multi-pillar confluence, and Brier-calibrated seat weights. Never label a seat_conflict game as Majority Consensus; prefer unconflicted legs agreed upon or unopposed by the other proposer. Address Dissenting Observations if corroborated by data.');
 
     return lines.join('\n');
 }

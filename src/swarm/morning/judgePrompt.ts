@@ -39,7 +39,7 @@ Analyze this matchup thoroughly. Evaluate team strengths, injuries, market movem
 export function buildProposerPromptV2(game: SlateGame): string {
   return buildProposerPrompt(game).replace(
     'to assess fair lines, spread, total, and win probability from your specialist perspective.',
-    'to project the final margin (home minus away) and the game total from your specialist perspective. Do not give probabilities, fair lines, odds or stakes.'
+    'to project the final margin (home minus away) and the game total from your specialist perspective.'
   );
 }
 
@@ -50,12 +50,12 @@ export interface MorningSeatBriefOptions {
 
 function morningSeatOutputContract(opts: MorningSeatBriefOptions): string {
   if (!opts.v2) {
-    return 'JSON only: {"side":"home"|"away"|"pass","winProbHome":0.01-0.99,"fairSpread":<home perspective>,"fairTotal":<number|null>,"totalLean":"over"|"under"|"none","summary":"...","insights":["..."],"anomalies":["..."]}. fairSpread negative = home favored.';
+    return 'JSON only, no markdown: {"side":"home"|"away"|"pass","winProbHome":0.01-0.99,"fairSpread":<home perspective>,"fairTotal":<number|null>,"totalLean":"over"|"under"|"none","summary":"...","insights":["..."],"anomalies":["..."]}. fairSpread negative = home favored.';
   }
   const factorPart = opts.factors
     ? ` Optional "factors": up to 4 {"id":"<registry id>","evidence":{"kind":"espn_field"|"url","ref":"..."}}; ids: ${REGISTRY_IDS.join(',')}.`
     : '';
-  return `JSON only: {"side":"home"|"away"|"pass","projMargin":<home minus away>,"projTotal":<number>,"totalLean":"over"|"under"|"pass","confidence":0-1,"reasons":["... 1-3"],"summary":"...","insights":["..."],"anomalies":["..."]}. side: home if projMargin >= 0.5, away if <= -0.5, else pass. No probabilities, fair lines, odds or stakes.${factorPart}`;
+  return `JSON only, no markdown: {"side":"home"|"away"|"pass","projMargin":<home minus away>,"projTotal":<number>,"totalLean":"over"|"under"|"pass","confidence":0-1,"reasons":["... 1-3"],"summary":"...","insights":["..."],"anomalies":["..."]}. side: home if projMargin >= 0.5, away if <= -0.5, else pass. No probabilities, fair lines, odds or stakes.${factorPart}`;
 }
 
 /**
@@ -72,18 +72,18 @@ export function buildMorningSeatBrief(
     const tools = getRoleToolNames('Quant Proposer').join(', ');
     return `ROLE: Quant Proposer (seat a1) for the DuelOdds morning judge.
 LOOK FOR: season and L5 form, net margin, home/away splits, player prop splits, rest/travel and schedule spots, and asymmetric roster health.
-EVIDENCE YOU MUST USE: ${tools} tool results, supplied Injury evidence (Health Balance), the POSTED BOARD, and Team Calibration History. Use only facts returned by tools or supplied in the prompt; never invent a number, injury, or line.
+EVIDENCE YOU MUST USE: ${tools} tool results, supplied Injury evidence (Health Balance), the POSTED BOARD, and Team Calibration History. Use only tool or supplied facts; never invent a number, injury, or line.
 DO NOT REPEAT: Do not restate, lead with, or copy the Market Proposer's steam, line-movement, or price-value case. Market movement may only confirm or contradict your fundamentals read. Give your own evidence even if both seats pick the same side.
 OUTPUT MUST CONTAIN: ${output}
-COMMON RULES: JSON only, no markdown. When Health Balance is symmetric (0 OUT, 0 Q), claim no health edge. Confirmed OUTs are priced in. Never flip a team or spread sign.`;
+COMMON RULES: Never claim a health edge when Health Balance is symmetric (0 OUT, 0 Q) or uncertain_questionable; confirmed OUTs are priced in. Never flip a team or spread sign.`;
   }
   const tools = getRoleToolNames('Market Proposer').join(', ');
   return `ROLE: Market Proposer (seat a2) for the DuelOdds morning judge.
-LOOK FOR: opening-to-current spread, total, and moneyline movement; steam direction and strength; book divergence; and stale lines. Decide if the posted price is ahead of or behind the market move.
-EVIDENCE YOU MUST USE: ${tools} tool results, the POSTED BOARD, and the supplied Line Movement (Signal=home_steam|away_steam|neutral) and Team Calibration History. Read Steam and line deltas literally; use Injury evidence only to explain a move. Steam: neutral (0 pts) and Divergence: single_book are valid results; never claim market data is missing when the tool returned data.
+LOOK FOR: opening-to-current spread, total, and moneyline movement; steam direction and strength; book divergence; stale lines. Decide if the posted price is ahead of or behind the market move.
+EVIDENCE YOU MUST USE: ${tools} tool results, the POSTED BOARD, and the supplied Line Movement (Signal=home_steam|away_steam|neutral) and Team Calibration History. Read Steam and line deltas literally; use Injury evidence only to explain a move. Steam: neutral (0 pts) and Divergence: single_book are valid results; never call market data missing when the tool returned data. Use only tool or supplied facts; never invent a number, injury, or line.
 DO NOT REPEAT: Do not restate, lead with, or copy the Quant Proposer's form, splits, net-margin, or roster-health case. Fundamentals may only confirm or contradict your market read. Give your own evidence even if both seats pick the same side.
 OUTPUT MUST CONTAIN: ${output}
-COMMON RULES: JSON only, no markdown. Use only supplied or tool-returned facts. Never flip a team or spread sign.`;
+COMMON RULES: Never claim a health edge when Health Balance is uncertain_questionable. Never flip a team or spread sign.`;
 }
 
 /** System prompt overrides for the two morning proposer seats (keyed by id and role). */
@@ -170,7 +170,7 @@ STRICT CONVENTIONS:
  */
 export const JUDGE_MANAGER_INSTRUCTION_V2 = `You are the Morning Swarm Judge (GodView Compiler) for DuelOdds.
 Synthesize the debate into a score projection. Code computes probabilities, fair lines and EV.
-Output STRICT JSON ONLY, no markdown, one raw object with exactly these keys:
+Output STRICT JSON ONLY, no markdown, one raw object with these keys:
 {
   "side": "home",
   "projMargin": 3.5,
@@ -181,11 +181,11 @@ Output STRICT JSON ONLY, no markdown, one raw object with exactly these keys:
 }
 RULES:
 1. "projMargin": projected home score minus away score. Positive = home wins.
-2. "side": "home" if projMargin >= 0.5, "away" if <= -0.5, else "pass".
+2. "side": "home", "away", or "pass". Code derives it from projMargin and the posted spread.
 3. "projTotal": projected combined score, realistic for the sport.
-4. "totalLean": "over" if projTotal is 0.5+ above the posted total, "under" if 0.5+ below, else "pass".
+4. "totalLean": "over", "under", or "pass". Code derives it from projTotal and the posted total.
 5. "confidence": 0 to 1. "reasons": 1 to 3 strings, max 140 chars each.
-6. No other keys: no probabilities, fair lines, odds, EV or stakes. No text outside the JSON.`;
+6. No other keys: no probabilities, fair lines, odds, EV or stakes.`;
 
 /**
  * JUDGMENT_FACTORS (default off, needs JUDGMENT_SCHEMA_V2): the v2 contract plus an optional "factors" list.
@@ -199,9 +199,8 @@ export const JUDGE_MANAGER_INSTRUCTION_V2_FACTORS = JUDGE_MANAGER_INSTRUCTION_V2
 );
 
 export const JUDGE_MANAGER_INSTRUCTION = `You are the Morning Swarm Judge (GodView Compiler) for DuelOdds.
-You must synthesize the full debate and determine fair lines and win probabilities.
-OUTPUT REQUIREMENT:
-Output STRICT JSON ONLY. Do NOT wrap in markdown codeblocks (no \`\`\`json). Output a single raw JSON object matching this exact schema:
+Synthesize the debate into fair lines and win probabilities.
+Output STRICT JSON ONLY: one raw object, no markdown, no text outside the JSON, matching this exact schema:
 {
   "likelyWinner": "<Home Team> or <Away Team>",
   "winProbHome": 0.55,
@@ -222,13 +221,12 @@ Output STRICT JSON ONLY. Do NOT wrap in markdown codeblocks (no \`\`\`json). Out
   ],
   "dataAsOf": "${new Date().toISOString()}"
 }
-
-STRICT CONVENTIONS:
-1. "fairSpread": MUST be from the HOME perspective. Negative means HOME favored, positive means AWAY favored.
-2. "winProbHome" and "winProbAway": Must be numbers between 0.01 and 0.99, summing to 1.00.
-3. "fairTotal": Realistic total inside the sport range in prompt rule 3, or null.
+RULES:
+1. "fairSpread": HOME perspective; negative = HOME favored, positive = AWAY favored. Never flip a team or spread sign.
+2. "winProbHome" and "winProbAway": numbers 0.01-0.99, summing to 1.00.
+3. "fairTotal": realistic sport total (NFL 30-65, NCAAF 30-80, NBA 190-260, NCAAB 110-180, WNBA 130-190, MLB 5-14, NCAA baseball 5-18, NHL 4-8) or null.
 4. "totalLean": "over", "under", or "none".
-5. Do NOT output any explanatory text before or after the JSON.`;
+5. "likelyWinner": either team's name.`;
 
 /**
  * Normalizes a team name for comparison.
