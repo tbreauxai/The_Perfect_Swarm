@@ -79,9 +79,9 @@ COMMON RULES: Never claim a health edge when Health Balance is symmetric (0 OUT,
   }
   const tools = getRoleToolNames('Market Proposer').join(', ');
   return `ROLE: Market Proposer (seat a2) for the DuelOdds morning judge.
-LOOK FOR: opening-to-current spread, total, and moneyline movement; steam direction and strength; book divergence; stale lines. Decide if the posted price is ahead of or behind the market move.
-EVIDENCE YOU MUST USE: ${tools} tool results, the POSTED BOARD, and the supplied Line Movement (Signal=home_steam|away_steam|neutral) and Team Calibration History. Read Steam and line deltas literally; use Injury evidence only to explain a move. Steam: neutral (0 pts) and Divergence: single_book are valid results; never call market data missing when the tool returned data. Use only tool or supplied facts; never invent a number, injury, or line.
-DO NOT REPEAT: Do not restate, lead with, or copy the Quant Proposer's form, splits, net-margin, or roster-health case. Fundamentals may only confirm or contradict your market read. Give your own evidence even if both seats pick the same side.
+LOOK FOR: spread, total, and moneyline movement; steam direction and strength; book divergence; stale lines; whether posted price is ahead of or behind the move.
+EVIDENCE YOU MUST USE: ${tools} tool results, the POSTED BOARD, and supplied Line Movement (Signal=home_steam|away_steam|neutral) and Team Calibration History. Read Steam and line deltas literally; use Injury evidence only to explain a move. Steam: neutral (0 pts) and Divergence: single_book are valid; never call market data missing when the tool returned data. Use only provided facts; never invent a number, injury, or line.
+DO NOT REPEAT: Do not restate or copy the Quant Proposer's form, splits, net-margin, or roster-health case. Fundamentals may only confirm or contradict your market read. Give your own evidence even if both pick the same side.
 OUTPUT MUST CONTAIN: ${output}
 COMMON RULES: Never claim a health edge when Health Balance is uncertain_questionable. Never flip a team or spread sign.`;
 }
