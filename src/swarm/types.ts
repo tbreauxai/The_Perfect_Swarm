@@ -1,5 +1,6 @@
 import type { GoogleGenAI } from '@google/genai';
 import { z } from "zod";
+import type { GameBlackboard } from './morning/gameBlackboard.ts';
 
 export const KNOWN_PROVIDERS = ['gemini', 'groq', 'openrouter', 'github', 'mistral', 'cloudflare', 'nvidia', 'simulated'] as const;
 
@@ -87,6 +88,8 @@ export interface SwarmEngineSettings {
     optimizationSettings?: SwarmOptimizationSettings;
     /** R2: opt-in scorecard + blackboard flow (chat only; morning_judge runs ignore it). */
     scorecardMode?: boolean;
+    /** AG7: per-game morning working memory (present only when MORNING_GAME_BLACKBOARD is on and within pilot cap). */
+    morningGameBlackboard?: GameBlackboard;
     /** R2-S1: analyst max output tokens in scorecard mode (default 800; reasoning models count thinking toward it). Per-request override. */
     scorecardAnalystMaxTokens?: number;
     /** Maximum chunks processed concurrently in a hierarchical wave (default 4). */

@@ -28,6 +28,15 @@ import {
   type MorningCriticVetoOutcome
 } from './criticVetoBinding.ts';
 import {
+  isMorningGameBlackboardEnabled,
+  readMorningGameBlackboardMaxGames,
+  createGameBlackboard,
+  recordJudgeBlackboardStage,
+  buildGameBlackboardPersistence,
+  formatGameBlackboardLog,
+  type GameBlackboard
+} from './gameBlackboard.ts';
+import {
   getSupabaseConfig,
   partitionSlateGames,
   upsertGameJudgment,
@@ -64,6 +73,7 @@ export * from "./singleFlight.ts";
 export * from "./memoryFlag.ts";
 export * from "./judgeOutputVerifier.ts";
 export * from "./criticVetoBinding.ts";
+export * from "./gameBlackboard.ts";
 
 export interface MorningAgentConfig {
   id: string;
@@ -327,6 +337,9 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   const morningJudgeVerificationEnabled = isMorningJudgeVerificationEnabled(env);
   // AG2 (default off): bind morning judge output to cited stage-2 critic vetoes.
   const morningCriticVetoBindingEnabled = isMorningCriticVetoBindingEnabled(env);
+  // AG7 (default off): shared morning GameBlackboard with a per-slate pilot cap.
+  const morningGameBlackboardEnabled = isMorningGameBlackboardEnabled(env);
+  const morningGameBlackboardMaxGames = readMorningGameBlackboardMaxGames(env);
   // AG10 (default off): deterministic per-game evidence checklist, log-only in morning.
   const gameEvidencePlanEnabled = isGameEvidencePlanEnabled(env);
   const configuredDeadlineMs = Number(options.runDeadlineMs);
@@ -489,6 +502,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   let judgedCount = 0;
   let replacedCount = 0;
   let capped = false;
+  let morningGameBlackboardPilotUsed = 0;
 
   // 3. Run Swarm analyze for each game (no direct fallback)
   // Strict constraint: only one Groq seat allowed to prevent exhausting the 8,000 TPM bucket
@@ -542,6 +556,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     }
 
     // Independent games: do not let game N's TPM window block game N+1 for up to a minute.
+    let gameBlackboard: GameBlackboard | undefined;
     globalProviderLimiter.clearTokenLogs();
     try {
       // Fetch live line-movement steam delta and team-specific calibration history from Supabase when configured
@@ -560,6 +575,16 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       if (gameEvidencePlanEnabled) {
         evidencePlan = planGameEvidence(buildGameEvidenceFactsFromMorningGame(game, pregameContext));
         console.log(formatEvidencePlanLog(evidencePlan));
+      }
+
+      if (morningGameBlackboardEnabled && morningGameBlackboardPilotUsed < morningGameBlackboardMaxGames) {
+        try {
+          gameBlackboard = createGameBlackboard(game, pregameContext);
+          morningGameBlackboardPilotUsed += 1;
+        } catch (bbErr: any) {
+          gameBlackboard = undefined;
+          console.warn(`[GameBlackboard] creation skipped event=${game.eventId}:`, bbErr?.message || bbErr);
+        }
       }
 
       // Proposers receive lean board, baseline, and live Supabase steam/calibration context; manager receives JSON contract via JUDGE_MANAGER_INSTRUCTION
@@ -592,7 +617,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         githubToken: env.GITHUB_TOKEN,
         qdrantUrl: env.QDRANT_URL,
         qdrantApiKey: env.QDRANT_API_KEY,
-        ...(morningCriticVetoBindingEnabled ? { morningCriticVetoBinding: true } : {})
+        ...(morningCriticVetoBindingEnabled ? { morningCriticVetoBinding: true } : {}),
+        ...(gameBlackboard ? { morningGameBlackboard: gameBlackboard } : {})
       };
       const runJudgeWorkflow = (taskForAttempt: string) =>
         executeWorkflowFn({
@@ -873,6 +899,13 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         console.warn(
           `[MorningJudge] both attempts failed for ${game.eventId} (${game.awayTeam} @ ${game.homeTeam}): attempt 1: ${firstError}; attempt 2: ${retryError}`
         );
+        if (gameBlackboard) {
+          try {
+            console.log(formatGameBlackboardLog(game.eventId, gameBlackboard));
+          } catch {
+            // Logging must never drop a game.
+          }
+        }
         if (v2) {
           // Failure 1: rejudge_count 1, re-judged next run.
           // Failure 2: stored as 'pass' with validation_flag 'validation_failed' and never re-judged.
@@ -880,11 +913,13 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           const rejectedCriticOutcome = lastCriticVetoOutcome
             ? { ...lastCriticVetoOutcome, status: 'rejected' as const, attempts: judgeAttempts }
             : undefined;
+          const bbPersistence = gameBlackboard ? buildGameBlackboardPersistence(gameBlackboard) : undefined;
           const rejectedSnapshot =
-            lastVerification || rejectedCriticOutcome
+            lastVerification || rejectedCriticOutcome || bbPersistence
               ? {
                   ...(lastVerification ? { judge_verification: lastVerification } : {}),
-                  ...(rejectedCriticOutcome ? { critic_veto_binding: rejectedCriticOutcome } : {})
+                  ...(rejectedCriticOutcome ? { critic_veto_binding: rejectedCriticOutcome } : {}),
+                  ...(bbPersistence ? { game_blackboard: bbPersistence } : {})
                 }
               : undefined;
           const count = cfg
@@ -924,10 +959,30 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           console.log(`[MorningJudge] pass event=${game.eventId} matchup=${game.awayTeam} @ ${game.homeTeam}`);
         }
         const verification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
+        if (gameBlackboard) {
+          try {
+            recordJudgeBlackboardStage(gameBlackboard, {
+              seat: 'manager',
+              inputLength: task.length,
+              output: j
+            });
+          } catch (bbErr: any) {
+            console.warn('[GameBlackboard] judge stage update skipped:', bbErr?.message || bbErr);
+          }
+        }
         const snapshotV2 = computeModelSnapshotV2(j, participatingSeatRoles, seatPicks);
         if (verification) snapshotV2.judge_verification = verification;
         if (lastCriticVetoOutcome) snapshotV2.critic_veto_binding = lastCriticVetoOutcome;
         if (evidencePlan) snapshotV2.evidence_plan = evidencePlan;
+        if (gameBlackboard) {
+          try {
+            const bbPersistence = buildGameBlackboardPersistence(gameBlackboard);
+            if (bbPersistence) snapshotV2.game_blackboard = bbPersistence;
+            console.log(formatGameBlackboardLog(game.eventId, gameBlackboard));
+          } catch (bbErr: any) {
+            console.warn('[GameBlackboard] persistence skipped:', bbErr?.message || bbErr);
+          }
+        }
         if (cfg) {
           await awaitRunStep(`upsert_judgment:${game.eventId}`, () =>
             upsertGameJudgmentV2(
@@ -953,10 +1008,30 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       const parsed = (validation as { parsed: any }).parsed;
 
       const verification = (validation as { verification?: MorningJudgeVerificationSummary }).verification;
+      if (gameBlackboard) {
+        try {
+          recordJudgeBlackboardStage(gameBlackboard, {
+            seat: 'manager',
+            inputLength: task.length,
+            output: parsed
+          });
+        } catch (bbErr: any) {
+          console.warn('[GameBlackboard] judge stage update skipped:', bbErr?.message || bbErr);
+        }
+      }
       const modelSnapshot = computeModelSnapshot(game, parsed.winProbHome, parsed, participatingSeatRoles, seatPicks);
       if (verification) modelSnapshot.judge_verification = verification;
       if (lastCriticVetoOutcome) modelSnapshot.critic_veto_binding = lastCriticVetoOutcome;
       if (evidencePlan) modelSnapshot.evidence_plan = evidencePlan;
+      if (gameBlackboard) {
+        try {
+          const bbPersistence = buildGameBlackboardPersistence(gameBlackboard);
+          if (bbPersistence) modelSnapshot.game_blackboard = bbPersistence;
+          console.log(formatGameBlackboardLog(game.eventId, gameBlackboard));
+        } catch (bbErr: any) {
+          console.warn('[GameBlackboard] persistence skipped:', bbErr?.message || bbErr);
+        }
+      }
 
       // 4. Upsert game_judgment row
       if (cfg) {
@@ -978,6 +1053,13 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         break;
       }
       // Rule: Do not add a direct-judge fallback. If a game fails, leave it and retry it on the next run.
+      if (gameBlackboard) {
+        try {
+          console.log(formatGameBlackboardLog(game.eventId, gameBlackboard));
+        } catch {
+          // Logging must never drop a game.
+        }
+      }
       console.error(`[Morning Swarm] Error judging ${game.eventId}:`, err?.message || err);
       errors.push({
         eventId: game.eventId,

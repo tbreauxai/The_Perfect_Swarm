@@ -101,6 +101,16 @@ import { buildVerifierEvidence } from './verifierEvidence.ts';
 import { parseCallerScorecardRuleset, type CallerScorecardPayload } from './callerScorecards.ts';
 import type { UniversalDataFrame } from './universalNormalizer.ts';
 import {
+    MORNING_CRITIC_BLACKBOARD_RULE,
+    MORNING_PROPOSER_BLACKBOARD_RULE,
+    isUsableGameBlackboard,
+    recordCriticBlackboardStage,
+    recordProposerBlackboardStage,
+    renderCriticBlackboardView,
+    renderProposerBlackboardView,
+    type GameBlackboard
+} from '../morning/gameBlackboard.ts';
+import {
     formatPersonaDirectiveBlock,
     type SynthesizedPersonaPlan
 } from './personaSynthesizer.ts';
@@ -682,6 +692,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             /red[-_]?team/i.test((analyst as any).id || '');
         const isCritic = /critic|\brisk\b/i.test(analyst.role) || /critic|\brisk\b/i.test((analyst as any).id || '');
         const isMorningJudgeRun = (settings as any)?.responseSchema === 'morning_judge';
+        const rawMorningBlackboard = isMorningJudgeRun ? (settings as any)?.morningGameBlackboard : undefined;
+        const morningBlackboard: GameBlackboard | undefined =
+            rawMorningBlackboard && isUsableGameBlackboard(rawMorningBlackboard)
+                ? (rawMorningBlackboard as GameBlackboard)
+                : undefined;
         const criticBudget = seatBudget(analyst.provider);
         const isTightCriticBudget = isCritic && criticBudget.maxPromptChars <= 8000;
         const defaultInstruction = isCritic
@@ -705,6 +720,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         }
         if (!isMorningJudgeRun && !isCritic && !/uncertain_questionable/i.test(baseInstruction)) {
             baseInstruction = `${baseInstruction}\n\n${UNCERTAIN_QUESTIONABLE_RULE}`;
+        }
+        if (morningBlackboard) {
+            baseInstruction = `${baseInstruction}\n\n${isCritic ? MORNING_CRITIC_BLACKBOARD_RULE : MORNING_PROPOSER_BLACKBOARD_RULE}`;
         }
         analyst.setSystemInstruction(baseInstruction);
 
@@ -875,8 +893,16 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         const universalBodyText = isUniversalDataset && config.universalFramePromptBlock
             ? trimAtCleanBoundary(config.universalFramePromptBlock, Math.max(800, headerBudget))
             : renderedHeadersText;
+        const blackboardPromptSection = morningBlackboard && !isCritic
+            ? (() => {
+                const view = renderProposerBlackboardView(morningBlackboard, seat, {
+                    maxChars: Math.min(1800, Math.max(400, headerBudget))
+                });
+                return view ? `\n\n${view}` : '';
+            })()
+            : '';
         const slateSection = isMorningJudgeRun
-            ? (renderedHeadersText ? `\n\nGame Slate:\n${renderedHeadersText}` : '')
+            ? (renderedHeadersText ? `\n\nGame Slate:\n${renderedHeadersText}` : '') + blackboardPromptSection
             : (hasAuditContext && parsedHeaders.length === 0)
                 ? '\n\nNo picks were proposed. Confirm pass/no-picks by emitting only verdict JSON {"criticApproved":true,"wageringPass":true,"pass":true,"verdict":"No picks proposed","flags":[],"scorecards":[{"verdict":"approve","notes":"No picks proposed."}]}.'
                 : isUniversalDataset
@@ -1010,6 +1036,17 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     if (body) {
                         seatPrompt += `${chosenPrefix}${body}`;
                     }
+                }
+            }
+
+            if (morningBlackboard && isCritic) {
+                const viewPrefix = '\n\n';
+                const room = remainingBudget() - viewPrefix.length;
+                if (room >= 80) {
+                    const view = renderCriticBlackboardView(morningBlackboard, {
+                        maxChars: Math.min(2600, room)
+                    });
+                    if (view) seatPrompt += `${viewPrefix}${view}`;
                 }
             }
 
@@ -2314,6 +2351,29 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     if (stage2VetoedClaims.length > 0) {
                         (resData as any).vetoedClaims = stage2VetoedClaims;
                     }
+                }
+            }
+            if (morningBlackboard) {
+                try {
+                    if (isCritic) {
+                        recordCriticBlackboardStage(morningBlackboard, {
+                            seat,
+                            role: analyst.role,
+                            inputLength: finalPromptForTelemetry.length,
+                            report: resData,
+                            rawOutput
+                        });
+                    } else {
+                        recordProposerBlackboardStage(morningBlackboard, {
+                            seat,
+                            role: analyst.role,
+                            inputLength: finalPromptForTelemetry.length,
+                            report: resData,
+                            rawOutput
+                        });
+                    }
+                } catch (bbErr: any) {
+                    console.warn('[GameBlackboard] stage update skipped:', bbErr?.message || bbErr);
                 }
             }
             recordRunDebugSeat((context as any)?.id, seat, {
