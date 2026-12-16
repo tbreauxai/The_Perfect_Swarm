@@ -14,6 +14,8 @@ import { parseJsonSafe } from "../parser.ts";
 import { recordDegraded } from "./partialResult.ts";
 import type { ToolRegistry } from "../tools/index.ts";
 import { runSeatWithTools } from "./seatToolLoop.ts";
+import type { MemoryCortex } from "../memory.ts";
+import { recordSeatFeedback } from "./seatFeedback.ts";
 
 /** R2-S1: analyst max output tokens in scorecard mode (a scorecard is ~150 tokens). */
 export const SCORECARD_ANALYST_MAX_TOKENS = 800;
@@ -252,8 +254,37 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
     gameId?: string;
     gameIds?: string[];
     cache?: any;
+    memoryCortex?: MemoryCortex;
+    appId?: string;
+    workflowId?: string;
+    domain?: string;
 }): Promise<ScorecardSeatResult<T>> {
     const { agent, seat, prompt, context, runConfig } = opts;
+    const recordScorecardFeedback = async (
+        kind: 'repair' | 'reject',
+        source: string,
+        reason: string,
+        fix: string,
+        produced: string
+    ) => {
+        if (!opts.memoryCortex || !opts.appId) return;
+        await recordSeatFeedback({
+            cortex: opts.memoryCortex,
+            context,
+            appId: opts.appId,
+            workflowId: opts.workflowId,
+            seat,
+            role: agent.role,
+            gameId: opts.gameId,
+            gameIds: opts.gameIds,
+            domain: opts.domain,
+            kind,
+            source,
+            reason,
+            fix,
+            produced
+        });
+    };
     const schema = opts.schema || AnalystScorecardSchema;
 
     let seatToolRes: any;
@@ -301,6 +332,13 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
         const second = await agent.run(repairPrompt, context, { ...runConfig, bypassCache: true });
         const v2 = validateScorecard<T>(second, seat, schema);
         if (v2.ok) {
+            await recordScorecardFeedback(
+                'repair',
+                'scorecard_repair',
+                `invalid scorecard: ${v1.error || 'schema validation failed'}`,
+                'validated the corrected scorecard from one repair retry on the same seat',
+                v1.text
+            );
             return {
                 seat,
                 scorecard: v2.scorecard,
@@ -325,6 +363,13 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
     // Auto-repair fallback: If lastText has valid unstructured recommendations with row IDs, preserve as synthesized scorecard
     const vFallback = validateScorecard<T>(lastText, seat, schema);
     if (vFallback.ok) {
+        await recordScorecardFeedback(
+            'repair',
+            'scorecard_synthesize',
+            `invalid scorecard after repair retry: ${v1.error || 'schema validation failed'}`,
+            'synthesized a scorecard from readable unstructured recommendations',
+            lastText
+        );
         return {
             seat,
             scorecard: vFallback.scorecard,
@@ -335,6 +380,13 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
         };
     }
 
+    await recordScorecardFeedback(
+        'reject',
+        'scorecard_unstructured',
+        `invalid scorecard after repair retry: ${v1.error || 'schema validation failed'}`,
+        'kept bounded unstructured text and marked the seat degraded',
+        lastText
+    );
     recordDegraded(context, seat);
     const unstructured = (lastText || '').slice(0, SCORECARD_UNSTRUCTURED_MAX_CHARS);
     context.addEvent({

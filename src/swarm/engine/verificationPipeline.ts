@@ -64,6 +64,13 @@ import {
     type RunMemoryBudget,
     type SeatMemoryBudget
 } from './memoryGrounding.ts';
+import type { MemoryCortex } from '../memory.ts';
+import {
+    getSeatFeedbackNote,
+    recordSeatFeedback,
+    recordSeatFeedbackOnChange,
+    snapshotSeatOutput
+} from './seatFeedback.ts';
 
 function parseProviderModelPair(modelName?: string): { provider: string; model: string } | null {
     const raw = String(modelName || '').trim();
@@ -321,6 +328,12 @@ export interface VerificationPipelineParams {
     memoryBudget?: SeatMemoryBudget | RunMemoryBudget;
     runBudget?: RunMemoryBudget;
     memoryCaller?: string;
+    /** AG6: seat feedback lessons and manager note injection. */
+    memoryCortex?: MemoryCortex;
+    targetAppId?: string;
+    disableMemoryRetrieval?: boolean;
+    domain?: string;
+    workflowId?: string;
 }
 
 export interface VerificationPipelineResult {
@@ -660,11 +673,44 @@ export async function runDeepAnalysisVerification(
 ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${getCriticEmptyHealthRule() ? `\n\n${getCriticEmptyHealthRule()}` : ''}`);
     }
 
+    const managerSeat = (managerAgent as any).id || managerAgent.role;
+    const managerFeedbackGameId = p.coveredEventIds?.[0] || parseGameHeaders(rawInput || task)[0]?.eventId;
+    const managerFeedbackBase = {
+        cortex: p.memoryCortex,
+        context,
+        appId: p.targetAppId,
+        workflowId: p.workflowId || (context as any)?.id,
+        seat: managerSeat,
+        role: managerAgent.role,
+        gameId: managerFeedbackGameId,
+        domain: p.domain || (settings as any)?.domain
+    };
+    const managerPriorInstruction = typeof (managerAgent as any).getSystemInstruction === 'function'
+        ? (managerAgent.getSystemInstruction() || '')
+        : '';
+    const managerNote = managerPriorInstruction.includes('=== SEAT FEEDBACK FOR')
+        ? ''
+        : await getSeatFeedbackNote({
+            cortex: p.memoryCortex,
+            appId: p.targetAppId,
+            seat: managerSeat,
+            gameId: managerFeedbackGameId,
+            domain: p.domain || (settings as any)?.domain,
+            memoryBudget: p.memoryBudget as SeatMemoryBudget | undefined,
+            disableCortexRead: p.disableMemoryRetrieval === true || Boolean((settings as any)?.disableMemoryRetrieval)
+        }).catch(() => '');
+    if (managerNote && typeof (managerAgent as any).setSystemInstruction === 'function') {
+        managerAgent.setSystemInstruction(managerPriorInstruction ? `${managerPriorInstruction}\n\n${managerNote}` : managerNote);
+    }
     const lifecycle = new AnalysisLifecycle(managerAgent, criticAgent, 2, {
         toolRegistry: p.toolRegistry,
         queryCache: p.queryCache,
         toolOptions: p.toolOptions,
-        ...(Array.isArray(p.activeEventIds) ? { activeEventIds: p.activeEventIds } : {})
+        ...(Array.isArray(p.activeEventIds) ? { activeEventIds: p.activeEventIds } : {}),
+        memoryCortex: p.memoryCortex,
+        appId: p.targetAppId,
+        workflowId: p.workflowId || (context as any)?.id,
+        domain: p.domain || (settings as any)?.domain
     });
     context.addEvent({
         agentRole: 'Analysis Lifecycle',
@@ -713,6 +759,25 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
         ? finalProposal
         : guardManagerResponse(finalProposal, "Executive Swarm Synthesis");
 
+    const recordManagerChange = async (source: string, reason: string, fix: string, before: string, after: string) => {
+        await recordSeatFeedbackOnChange({
+            ...managerFeedbackBase,
+            kind: 'rewrite',
+            source,
+            reason,
+            fix
+        }, before, after);
+    };
+    if ((finalAnalysis as any)?._repaired === true) {
+        await recordSeatFeedback({
+            ...managerFeedbackBase,
+            kind: 'repair',
+            source: 'verifier_manager_guard',
+            reason: 'verified manager proposal had malformed or missing schema fields',
+            fix: 'guardManagerResponse repaired the final manager proposal',
+            produced: snapshotSeatOutput(finalProposal)
+        });
+    }
     const initialPicksSnapshot = Array.isArray(finalAnalysis?.picks) ? [...finalAnalysis.picks] : [];
 
     if (finalAnalysis && typeof finalAnalysis === 'object') {
@@ -750,16 +815,20 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
 
         const sanitizeToolResults = combinedVerifiedToolResults || p.toolResults;
         if (sanitizeToolResults) {
+            const beforeVerifierInjury = snapshotSeatOutput(finalAnalysis);
             sanitizeMisattributedPicksAndText(
                 finalAnalysis,
                 sanitizeToolResults,
                 headersText || rawInput || task
             );
+            await recordManagerChange('verifier_sanitize_injury_attribution', 'manager attributed an injury to the wrong team or repeated a misattributed claim', 'dropped misattributed picks and clauses from manager report', beforeVerifierInjury, snapshotSeatOutput(finalAnalysis));
         }
+        const beforeVerifierRow = snapshotSeatOutput(finalAnalysis);
         sanitizeRowMismatchedPicks(finalAnalysis, boardSourceForSanitize, parsedHeaders, {
             toolEvidenceText: combinedVerifiedToolResults,
             toolRecords: combinedMarketToolRecords
         });
+        await recordManagerChange('verifier_sanitize_row_mismatch', 'manager pick row id, side, or spread sign did not match the slate row binding', 'dropped or rebound the mismatched manager pick and prose', beforeVerifierRow, snapshotSeatOutput(finalAnalysis));
         if (
             parsedHeaders.length > 0 ||
             combinedVerifiedToolResults ||
@@ -767,6 +836,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             combinedVetoedLegs.length > 0 ||
             combinedVetoedClaims.length > 0
         ) {
+            const beforeVerifierGrounding = snapshotSeatOutput(finalAnalysis);
             sanitizeUngroundedClaims(finalAnalysis, combinedVerifiedToolResults, boardSourceForSanitize, {
                 headers: parsedHeaders,
                 vetoTexts: combinedVetoTexts,
@@ -774,8 +844,10 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 vetoedClaims: combinedVetoedClaims,
                 stripVetoedLegRecommendations: true
             });
+            await recordManagerChange('verifier_sanitize_ungrounded_claims', 'manager made an ungrounded claim or kept a vetoed-leg recommendation', 'stripped the ungrounded claim or vetoed-leg recommendation from manager output', beforeVerifierGrounding, snapshotSeatOutput(finalAnalysis));
         }
         if (Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
+            const beforeVerifierSteamGuard = snapshotSeatOutput(finalAnalysis);
             const preGuardRowMap = extractRowOptions(boardSourceForSanitize ? [boardSourceForSanitize] : [], parsedHeaders);
             if (preGuardRowMap.size > 0) {
                 hydratePicksFromBoundRows(finalAnalysis.picks, preGuardRowMap, parsedHeaders);
@@ -809,12 +881,14 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                     });
                 }
             }
+            await recordManagerChange('verifier_steam_price_guard', 'manager kept a leg that failed steam or price guardrails', 'dropped or failed closed on the guarded manager legs', beforeVerifierSteamGuard, snapshotSeatOutput(finalAnalysis));
         }
         const callerRuleset = parseCallerScorecardRuleset({
             payload: p.callerScorecards,
             rawText: boardSourceForSanitize
         });
         if (callerRuleset.hasScorecards && Array.isArray(finalAnalysis.picks) && finalAnalysis.picks.length > 0) {
+            const beforeVerifierCallerGuard = snapshotSeatOutput(finalAnalysis);
             const scGuardRes = enforceCallerScorecardGuardrails(finalAnalysis, callerRuleset, {
                 headers: parsedHeaders,
                 slateText: boardSourceForSanitize,
@@ -839,6 +913,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                     output: scGuardRes.audit,
                     durationMs: 0
                 });
+                await recordManagerChange('verifier_caller_scorecard_guard', 'manager pick violated caller scorecard rules or thresholds', 'dropped or flagged the caller-scorecard-invalid manager legs', beforeVerifierCallerGuard, snapshotSeatOutput(finalAnalysis));
             }
         }
         if (parsedHeaders.length > 0 || combinedVerifiedToolResults || combinedToolTrace.length > 0) {
@@ -846,6 +921,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             const availableTools = pullRegistry
                 ? ['get_matchup_fundamentals', 'get_injury_and_roster_delta', 'get_market_movement'].filter(t => pullRegistry.has(t))
                 : undefined;
+            const beforeVerifierPull = snapshotSeatOutput(finalAnalysis);
             sanitizePullBeforePassClaims(finalAnalysis, combinedVerifiedToolResults, boardSourceForSanitize, {
                 headers: parsedHeaders,
                 toolCallTrace: combinedToolTrace,
@@ -853,6 +929,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 marketToolRecords: combinedMarketToolRecords,
                 ...(Array.isArray(p.activeEventIds) ? { activeEventIds: p.activeEventIds } : {})
             });
+            await recordManagerChange('verifier_sanitize_pull_before_pass', 'manager claimed missing data or uncalled tools without pulling them', 'stripped the false missing-data claim from manager output', beforeVerifierPull, snapshotSeatOutput(finalAnalysis));
         }
 
         let hydratedMissingPicksRecovery = false;
@@ -1373,6 +1450,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 CONTRADICTORY_RECOMMENDATION_PROSE_REGEX.test(String(finalAnalysis.summary || '')) ||
                 CONTRADICTORY_RECOMMENDATION_PROSE_REGEX.test(String(finalAnalysis.analysis || '')))
         ) {
+            const beforeVerifierFallback = snapshotSeatOutput(finalAnalysis);
             normalizeRepairedFallbackOutput(finalAnalysis, {
                 reasons: vetoTextsForSync,
                 vetoedLegs: vetoLegsForSync,
@@ -1382,7 +1460,9 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 slateText: rawInput || task || headersText,
                 markUnverified: finalAnalysis.verified === false
             });
+            await recordManagerChange('verifier_repaired_fallback', 'manager returned a repaired empty-pick reply with contradictory pass fields or prose', 'normalized the fallback to a consistent explicit pass with veto reasons', beforeVerifierFallback, snapshotSeatOutput(finalAnalysis));
         }
+        const beforeVerifierReconcile = snapshotSeatOutput(finalAnalysis);
         sanitizeCompilerProposalOddsAndSummary(finalAnalysis);
 
         const isHydratedPassRecovery = Boolean(
@@ -1451,6 +1531,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
         if (finalAnalysis.picks.length === 0 && finalAnalysis.wageringPass === true) {
             stripContradictoryWagerProseOnPass(finalAnalysis);
         }
+        await recordManagerChange('verifier_reconcile_final', 'manager verdict, picks, odds, or prose did not match verification, veto, or critic state', 'reconciled manager verdict and picks and cleaned unsupported proposal odds', beforeVerifierReconcile, snapshotSeatOutput(finalAnalysis));
     }
 
     recordRunDebugSeat((context as any)?.id, 'manager', {

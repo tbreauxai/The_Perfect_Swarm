@@ -657,7 +657,7 @@ export async function resolveMemoryGrounding(
                       ]);
 
                 const retrieved = rawRetrieved
-                    .filter((m: any) => isSafeRetrievedBaseline(m))
+                    .filter((m: any) => isSafeRetrievedBaseline(m) && m?.seatFeedback !== true && m?.category !== 'seat_feedback')
                     .slice(0, lessonReadCap);
                 if (reservedLessonBudget) {
                     releaseSeatMemoryLessons(reservedLessonBudget, reservedLessons - retrieved.length);

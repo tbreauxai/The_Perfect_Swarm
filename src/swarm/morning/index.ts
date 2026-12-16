@@ -33,6 +33,8 @@ import type { MorningBatchResult, MorningSkippedGame, SlateGame } from './types.
 import { morningClaimKey, type MorningClaimStore } from "./singleFlight.ts";
 import { executeSwarmWorkflow } from '../engine/index.ts';
 import { createRunMemoryBudget, type RunMemoryBudget } from '../engine/memoryGrounding.ts';
+import type { MemoryCortex } from '../memory.ts';
+import { recordSeatFeedback, snapshotSeatOutput } from '../engine/seatFeedback.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 
 export * from "./types.ts";
@@ -113,6 +115,8 @@ export interface MorningSlateOptions {
   runDeadlineMs?: number;
   /** S4a: optional shared slate memory budget (inspection/tests). Fresh default is created per slate. */
   runMemoryBudget?: RunMemoryBudget;
+  /** AG6: shared cortex for morning judge seat feedback lessons. */
+  memoryCortex?: MemoryCortex;
   /** Incoming deep analysis flag; morning runs force this false. */
   enableDeepAnalysis?: boolean;
   /** Incoming settings checked for an overridden deep analysis flag. */
@@ -575,6 +579,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           disableMemoryRetrieval: !morningMemoryRetrievalEnabled,
           morningMemoryRetrieval: morningMemoryRetrievalEnabled,
           runMemoryBudget: slateMemoryBudget,
+          ...(options.memoryCortex ? { memoryCortex: options.memoryCortex } : {}),
           settings: workflowSettings
         });
 
@@ -628,6 +633,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       let validation: ReturnType<typeof validateAttempt> = validateAttempt(workflowResult);
       const validationErrors: string[] = [];
       let judgeAttempts = 1;
+      const firstFailedAnswer = workflowResult?.finalAnalysis ?? workflowResult;
+      const firstFailedWorkflowId = workflowResult?.workflowId;
       if (!validation.ok) {
         validationErrors.push(validation.error);
         console.warn(`[MorningJudge] validation failed for ${game.eventId} on attempt 1: ${validation.error}; retrying once`);
@@ -643,6 +650,20 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
             validationErrors.push(validation.error);
           } else {
             console.warn(`[MorningJudge] validation retry passed for ${game.eventId}`);
+            await recordSeatFeedback({
+              cortex: options.memoryCortex,
+              appId: 'duelodds',
+              workflowId: workflowResult?.workflowId || firstFailedWorkflowId,
+              seat: 'manager',
+              role: 'GodView Compiler',
+              gameId: game.eventId,
+              domain: 'sports-betting',
+              kind: 'rewrite',
+              source: 'morning_judge_validation',
+              reason: validationErrors[0] || 'judge output failed validation',
+              fix: 'retried once with validator error and previous answer; retry passed',
+              produced: snapshotSeatOutput(firstFailedAnswer)
+            });
           }
         }
       }
@@ -650,6 +671,20 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       if (!validation.ok) {
         const firstError = validationErrors[0] || validation.error || 'unknown validation error';
         const retryError = validationErrors[1] || validation.error || firstError;
+        await recordSeatFeedback({
+          cortex: options.memoryCortex,
+          appId: 'duelodds',
+          workflowId: workflowResult?.workflowId || firstFailedWorkflowId,
+          seat: 'manager',
+          role: 'GodView Compiler',
+          gameId: game.eventId,
+          domain: 'sports-betting',
+          kind: 'reject',
+          source: 'morning_judge_validation',
+          reason: `${firstError}; retry: ${retryError}`,
+          fix: 'retried once with validation feedback; both attempts rejected and game skipped',
+          produced: snapshotSeatOutput(firstFailedAnswer)
+        });
         // Today's fallback is kept after the one retry: log both attempts and carry on.
         console.warn(
           `[MorningJudge] both attempts failed for ${game.eventId} (${game.awayTeam} @ ${game.homeTeam}): attempt 1: ${firstError}; attempt 2: ${retryError}`

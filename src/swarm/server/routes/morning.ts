@@ -50,6 +50,7 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                             dateInput: body?.date,
                             env,
                             claims: morningClaims,
+                            ...(ctx.cortexForApp ? { memoryCortex: ctx.cortexForApp(dueloddsAppId) } : {}),
                             ...(body?.enableDeepAnalysis !== undefined ? { enableDeepAnalysis: Boolean(body.enableDeepAnalysis) } : {}),
                             ...(body?.settings && typeof body.settings === 'object' ? { settings: body.settings } : {})
                         });
@@ -86,6 +87,7 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                 dateInput: body?.date,
                 env,
                 claims: morningClaims,
+                ...(ctx.cortexForApp ? { memoryCortex: ctx.cortexForApp(dueloddsAppId) } : {}),
                 ...(body?.enableDeepAnalysis !== undefined ? { enableDeepAnalysis: Boolean(body.enableDeepAnalysis) } : {}),
                 ...(body?.settings && typeof body.settings === 'object' ? { settings: body.settings } : {})
             });
