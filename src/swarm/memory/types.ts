@@ -85,6 +85,15 @@ export interface ConsolidationResult {
     pruned: number;
     retained: number;
     prunedIds: string[];
+    decisions?: Array<{
+        action: 'prune' | 'merge' | 'supersede' | 'conflict';
+        id: string;
+        relatedIds?: string[];
+        reason: string;
+    }>;
+    mergedIds?: string[];
+    supersededIds?: string[];
+    conflictIds?: string[];
 }
 
 export interface ExportMemoriesOptions {

@@ -1,6 +1,12 @@
 import type { QdrantClient } from '@qdrant/js-client-rest';
 import type { VectorIndex } from '../vectorIndex.ts';
 import type { StoredMemoryPoint, ConsolidationOptions, ConsolidationResult } from './types.ts';
+import {
+    isMemoryConsolidationV2Enabled,
+    logConsolidationDecisions,
+    planMemoryConsolidationV2,
+    type ConsolidationPlanPoint
+} from './consolidation/consolidationPolicy.ts';
 
 export interface ConsolidationContext {
     fallbackStore: StoredMemoryPoint[];
@@ -18,6 +24,10 @@ export async function executeMemoryConsolidation(
     ctx: ConsolidationContext,
     options?: ConsolidationOptions
 ): Promise<ConsolidationResult> {
+    if (isMemoryConsolidationV2Enabled()) {
+        return executeMemoryConsolidationV2(ctx, options);
+    }
+
     const minRating = options?.minRating ?? 0.40;
     const pruneLowQuality = options?.pruneLowQuality ?? false;
     const appId = options?.appId;
@@ -157,3 +167,141 @@ export async function executeMemoryConsolidation(
         prunedIds
     };
 }
+
+async function executeMemoryConsolidationV2(
+    ctx: ConsolidationContext,
+    options?: ConsolidationOptions
+): Promise<ConsolidationResult> {
+    const appId = options?.appId;
+    const fallbackScoped: StoredMemoryPoint[] = [];
+    for (const pt of ctx.fallbackStore) {
+        const itemApp = pt.payload.originApp || pt.payload.appId;
+        if (appId && itemApp !== appId) continue;
+        fallbackScoped.push(pt);
+    }
+    const fallbackById = new Map<string, StoredMemoryPoint>();
+    for (const pt of fallbackScoped) {
+        fallbackById.set(String(pt.id), pt);
+    }
+
+    const qdrantPoints: Array<{ id: string; payload: Record<string, any> }> = [];
+    if (ctx.qdrant && ctx.isAvailable && typeof (ctx.qdrant as any).scroll === 'function') {
+        try {
+            const scrollFilter: any[] = [];
+            if (appId) {
+                scrollFilter.push({
+                    should: [
+                        { key: 'originApp', match: { value: appId } },
+                        { key: 'appId', match: { value: appId } }
+                    ]
+                });
+            }
+            let nextOffset: any = undefined;
+            for (;;) {
+                const scrollRes: any = await (ctx.qdrant as any).scroll(ctx.collectionName, {
+                    filter: scrollFilter.length > 0 ? { must: scrollFilter } : undefined,
+                    limit: 1000,
+                    offset: nextOffset,
+                    with_payload: true
+                });
+                for (const pt of (scrollRes.points || [])) {
+                    const payload = (pt.payload || {}) as Record<string, any>;
+                    if (appId) {
+                        const itemApp = payload.originApp || payload.appId;
+                        if (itemApp !== appId) continue;
+                    }
+                    qdrantPoints.push({
+                        id: String(pt.id),
+                        payload
+                    });
+                }
+                nextOffset = scrollRes.next_page_offset;
+                if (!nextOffset) break;
+            }
+        } catch (err: any) {
+            console.warn(`[MemoryCortex] ConsolidateMemories Qdrant error: ${err.message || err}`);
+        }
+    }
+    const qdrantById = new Map<string, { id: string; payload: Record<string, any> }>();
+    for (const pt of qdrantPoints) {
+        qdrantById.set(pt.id, pt);
+    }
+
+    const combined = new Map<string, ConsolidationPlanPoint>();
+    for (const pt of fallbackScoped) {
+        combined.set(String(pt.id), {
+            id: String(pt.id),
+            payload: pt.payload as Record<string, any>,
+            denseVector: pt.denseVector
+        });
+    }
+    for (const pt of qdrantPoints) {
+        if (!combined.has(pt.id)) {
+            combined.set(pt.id, { id: pt.id, payload: pt.payload });
+        }
+    }
+
+    const plan = planMemoryConsolidationV2(Array.from(combined.values()), options);
+    const pruneSet = new Set(plan.pruneIds);
+
+    for (const [id, patch] of plan.payloadUpdates) {
+        const fallbackPoint = fallbackById.get(id);
+        if (fallbackPoint) {
+            Object.assign(fallbackPoint.payload, patch);
+        }
+        if (qdrantById.has(id) && ctx.qdrant && typeof (ctx.qdrant as any).setPayload === 'function') {
+            try {
+                await (ctx.qdrant as any).setPayload(ctx.collectionName, {
+                    wait: false,
+                    points: [id],
+                    payload: patch
+                });
+            } catch (err: any) {
+                console.warn(`[MemoryCortex] ConsolidateMemories Qdrant error: ${err.message || err}`);
+            }
+        }
+    }
+
+    const fallbackPruneIds = plan.pruneIds.filter((id) => fallbackById.has(id));
+    if (fallbackPruneIds.length > 0) {
+        const remaining = ctx.fallbackStore.filter((pt) => {
+            const id = String(pt.id);
+            return !(fallbackById.has(id) && pruneSet.has(id));
+        });
+        ctx.fallbackStore.length = 0;
+        ctx.fallbackStore.push(...remaining);
+        for (const pId of fallbackPruneIds) {
+            ctx.vectorIndex.delete(pId);
+        }
+    }
+
+    const qdrantPruneIds = plan.pruneIds.filter((id) => qdrantById.has(id));
+    if (qdrantPruneIds.length > 0 && ctx.qdrant && typeof (ctx.qdrant as any).delete === 'function') {
+        try {
+            await (ctx.qdrant as any).delete(ctx.collectionName, {
+                wait: false,
+                points: qdrantPruneIds
+            });
+        } catch (err: any) {
+            console.warn(`[MemoryCortex] ConsolidateMemories Qdrant error: ${err.message || err}`);
+        }
+    }
+
+    if ((plan.pruneIds.length > 0 || plan.payloadUpdates.size > 0) && typeof ctx.savePersistFileIfConfigured === 'function') {
+        await ctx.savePersistFileIfConfigured();
+    }
+    logConsolidationDecisions(plan.decisions);
+
+    return {
+        inspected: plan.inspected,
+        pruned: plan.pruneIds.length,
+        retained: Math.max(0, plan.inspected - plan.pruneIds.length),
+        prunedIds: plan.pruneIds,
+        decisions: plan.decisions,
+        mergedIds: plan.mergedIds,
+        supersededIds: plan.supersededIds,
+        conflictIds: plan.conflictIds
+    };
+}
+
+export * from './consolidation/consolidationPolicy.ts';
