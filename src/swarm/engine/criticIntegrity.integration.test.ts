@@ -14,6 +14,7 @@ const ROWS = Array.from({ length: 20 }, (_, k) => {
   return `${id}|Team${k} @ Team${k + 100} 10-16 19:${String(k % 60).padStart(2, "0")}|Team${k}|ml|-|-110|0.512|0.530|1.${k % 6}`;
 });
 const DATA = ["Board legend: id=row id, mkt=market, fairP=no-vig probability", HEADER, ...ROWS].join("\n");
+const SLATE_DATA = "event_id=evt-ci | sport=basketball_nba | Team3 @ Team103 | commence=2026-11-06T23:30:00.000Z | rows=R3:ML Team3(-110) price=fair,R7:SPR Team3 -3.5(-110) price=fair";
 
 const GOOD_CARD = {
   seat: "whatever",
@@ -181,6 +182,48 @@ describe("critic integrity engine integration", () => {
       /critic/i.test(String(sc.seat || sc.role || ""))
     );
     expect(criticCard?.criticApproved).not.toBe(true);
+  });
+
+  it("completes a normal scorecard run with deep analysis when the Risk Critic approves", async () => {
+    registerCommon({
+      "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
+      "ci-bad-mock": async () => JSON.stringify({ thoughts: "rambling with no schema ".repeat(40) }),
+      "ci-critic-mock": async () =>
+        JSON.stringify({
+          ...GOOD_CARD,
+          seat: "critic",
+          edge: 1.5,
+          key_risk: "late injury report",
+          status: "ok",
+          row_risks: [
+            { row: "R3", key_risk: "late injury report" },
+            { row: "R7", key_risk: "line movement" },
+          ],
+        }),
+      "ci-manager-mock": async () => JSON.stringify(managerOutput),
+    });
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the DuelOdds board",
+      data: SLATE_DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      settings: { ...baseSettings({}, true), appId: "duelodds" },
+    } as any);
+
+    expect(result.status).toBe("complete");
+    expect(result.partial).toBe(false);
+    expect(result.finalAnalysis.picks?.length).toBe(2);
+    expect(result.finalAnalysis.criticApproved).toBe(true);
+    expect(result.finalAnalysis.wageringPass).toBe(false);
+    expect(result.finalAnalysis.ui_title).toBe("2-Leg Parlay");
+
+    const seats = (result.finalAnalysis.scorecards || []).map((sc: any) => String(sc.seat || sc.role || ""));
+    expect(seats).toContain("good");
+    expect(seats).not.toContain("bad");
+    expect(seats.some((s: string) => /critic/i.test(s))).toBe(true);
   });
 
   it("keeps a good run but removes manager-generated scorecards for seats that produced no parsed output", async () => {
