@@ -26,6 +26,10 @@ import {
 import { CortexPersistenceManager } from './persistence/cortexPersistence.ts';
 import { CortexConsolidator } from './consolidation/cortexConsolidator.ts';
 import {
+    isInactiveConsolidatedMemory,
+    isMemoryConsolidationV2Enabled
+} from './consolidation/consolidationPolicy.ts';
+import {
     DEFAULT_CORTEX_COLLECTION,
     isGradedWagerLoss,
     isGradedWagerWin,
@@ -1082,9 +1086,12 @@ export class MemoryCortex {
             { ...effectiveQueryOptions, query },
             this.defaultAppId
         );
-        const results = rankedResults.filter((item: any) =>
+        const safeResults = rankedResults.filter((item: any) =>
             matchesScopedMemoryFilter(item, effectiveQueryOptions) && isSafeRetrievedBaseline(item)
         );
+        const results = isMemoryConsolidationV2Enabled()
+            ? safeResults.filter((item: any) => !isInactiveConsolidatedMemory(item))
+            : safeResults;
 
         if (results.length > 0) {
             this.semanticCache.set(queryDense, results, cacheNamespace);

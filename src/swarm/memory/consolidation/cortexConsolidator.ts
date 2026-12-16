@@ -1,5 +1,10 @@
 import type { StorageBackend } from '../storage/types.ts';
-import type { ConsolidationOptions, ConsolidationResult } from '../types.ts';
+import type { ConsolidationOptions, ConsolidationResult, StoredMemoryPoint } from '../types.ts';
+import {
+    isMemoryConsolidationV2Enabled,
+    logConsolidationDecisions,
+    planMemoryConsolidationV2
+} from './consolidationPolicy.ts';
 import {
     containsLegacyContractBoilerplate,
     isZeroBetPassRecord,
@@ -26,6 +31,10 @@ export class CortexConsolidator {
      * Consolidates and prunes memories based on minimum quality rating, expiration age, and near-duplicates.
      */
     async consolidate(options?: ConsolidationOptions): Promise<ConsolidationResult> {
+        if (isMemoryConsolidationV2Enabled()) {
+            return this.consolidateV2(options);
+        }
+
         const minRating = options?.minRating ?? 0.40;
         const pruneLowQuality = options?.pruneLowQuality ?? false;
         const appId = options?.appId;
@@ -81,6 +90,44 @@ export class CortexConsolidator {
             pruned: prunedIds.length,
             retained: inspected - prunedIds.length,
             prunedIds
+        };
+    }
+
+    private async consolidateV2(options?: ConsolidationOptions): Promise<ConsolidationResult> {
+        const appId = options?.appId;
+        const points: StoredMemoryPoint[] = await this.storage.scroll(appId ? { appId } : undefined);
+        const plan = planMemoryConsolidationV2(
+            points.map((pt) => ({
+                id: String(pt.id),
+                payload: (pt.payload || {}) as Record<string, any>,
+                denseVector: pt.denseVector
+            })),
+            options
+        );
+
+        let mutated = false;
+        for (const [id, patch] of plan.payloadUpdates) {
+            const updated = await this.storage.setPayload(id, patch);
+            if (updated) mutated = true;
+        }
+        if (plan.pruneIds.length > 0) {
+            const deleted = await this.storage.delete(plan.pruneIds);
+            if (deleted) mutated = true;
+        }
+        if (mutated && this.onSave) {
+            await this.onSave();
+        }
+        logConsolidationDecisions(plan.decisions);
+
+        return {
+            inspected: plan.inspected,
+            pruned: plan.pruneIds.length,
+            retained: Math.max(0, plan.inspected - plan.pruneIds.length),
+            prunedIds: plan.pruneIds,
+            decisions: plan.decisions,
+            mergedIds: plan.mergedIds,
+            supersededIds: plan.supersededIds,
+            conflictIds: plan.conflictIds
         };
     }
 
