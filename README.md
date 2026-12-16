@@ -301,7 +301,7 @@ The Render service owns the morning-judgment pipeline. A single authenticated AP
 2. **Supabase Partitioning**: Reads `game_judgments` in Supabase; preserves existing rows with `judge_source: "swarm"`, while replacing direct, null, or awaiting-line records.
 3. **Pure Swarm Debate & Judging**: Invokes the Swarm analysis path using raw game data and the DuelOdds judge prompt (no prior verdicts, no direct-judge fallback).
 4. **Dashboard-Ready Upsert**: Persists judgments with `judge_source: "swarm"`, authentic `workflow_id`, model snapshot, win probabilities, and fair spreads/totals.
-5. **Baseline Line Snapshots**: Records initial seen bookmaker odds to `line_snapshots` (`is_baseline: true`, omitting `game_id`, with duplicate suppression).
+5. **Read-Only Line Snapshots**: Reads stored `line_snapshots` for pregame line movement. TPS does not write `line_snapshots`. DuelOdds owns writes, and FanDuel is the only baseline writer.
 6. **Continuous Calibration Feedback**: Grades finalized games against official scores and emits learning signals to the calibration engine (`appId: "duelodds"`).
 
 > **Shared database:** this repository also creates `public.swarm_feedback_dedupe` and `public.swarm_run_debug` (`supabase/migrations/`). DuelOdds owns the migration ledger for the shared Supabase project (`supabase/migration_ledger.json`), so record any TPS-owned table there when it is applied.
@@ -332,11 +332,13 @@ The Render service owns the morning-judgment pipeline. A single authenticated AP
     { "eventId": "nhl-401892506", "reason": "already_judged_today" }
   ],
   "capped": false,
-  "snapshots": 16,
+  "snapshots": 0,
   "errors": [],
   "settled": 8
 }
 ```
+
+`snapshots` stays in the response for compatibility and is always `0`.
 
 ### Scheduling
 

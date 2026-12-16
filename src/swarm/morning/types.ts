@@ -49,20 +49,6 @@ export interface MorningJudgeOutput {
   isExplicit?: boolean;
 }
 
-export interface LineSnapshotInsert {
-  event_id: string;
-  game_date: string;
-  sport: string;
-  book: string;
-  market: 'all';
-  spread: number | null;
-  total: number | null;
-  ml_home: number | null;
-  ml_away: number | null;
-  snapshot_at: string;
-  is_baseline: boolean;
-}
-
 /** Why one slate game got no judgment from this run (or needed none). */
 export interface MorningSkippedGame {
   eventId: string;
@@ -104,6 +90,7 @@ export interface MorningBatchResult {
   timedOut?: boolean;
   /** Step that was running when the deadline fired. */
   timedOutStep?: string;
+  /** Kept for response compatibility; The_Perfect_Swarm no longer writes line_snapshots. */
   snapshots: number;
   errors: Array<{ eventId: string; error: string }>;
   settled?: number;
