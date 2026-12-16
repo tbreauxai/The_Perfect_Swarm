@@ -23,7 +23,6 @@ import {
   upsertGameJudgment,
   upsertGameJudgmentV2,
   recordRejectedJudgmentV2,
-  insertBaselineLineSnapshots,
   fetchPregameLearningContext,
   hydrateCalibrationFromSupabase,
   type PregameLearningContext,
@@ -225,7 +224,7 @@ function buildTimedOutMorningResult(args: {
  * 3. Query Supabase game_judgments (skip swarm, replace direct/null)
  * 4. Run swarm analyze path with buildJudgePrompt and settings.agents (no direct fallback)
  * 5. Upsert game_judgments with judge_source: "swarm" and real workflow_id
- * 6. Write line_snapshots (market: "all", is_baseline only on the first row per game_date + event_id, omit game_id, skip identical)
+ * 6. Read line_snapshots only for pregame context; TPS does not write line_snapshots
  * 7. Record feedback for completed games to drive calibration
  * 8. Return structured batch summary
  */
@@ -685,40 +684,23 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     });
   }
 
-  // 5. Write line_snapshots (first seen lines)
-  let snapshotsCount = 0;
-  let timedOutAfterLoop = false;
-  if (cfg) {
-    try {
-      snapshotsCount = await awaitRunStep('insert_line_snapshots', () =>
-        insertBaselineLineSnapshots(cfg, slate.games, fetchFn, runAbort.signal)
-      );
-    } catch (snapshotErr: any) {
-      if (deadlineTimedOut || isMorningRunTimeoutError(snapshotErr)) {
-        timedOutAfterLoop = true;
-      } else {
-        console.warn('[Morning Swarm] Line snapshots insertion failed:', snapshotErr);
-      }
-    }
-  }
-
+  // 5. TPS is read-only for line_snapshots; DuelOdds owns baseline writes.
   // 6. Learn from finished games
   let settledCount = 0;
-  if (!timedOutAfterLoop) {
-    try {
-      const settled = await awaitRunStep('grade_final_games', () =>
-        gradeAndRecordFinalGames(cfg, slate.games, gameDate, fetchFn, {
-          ...(v2 ? { v2 } : {}),
-          signal: runAbort.signal
-        })
-      );
-      settledCount = settled.length;
-    } catch (feedbackErr: any) {
-      if (deadlineTimedOut || isMorningRunTimeoutError(feedbackErr)) {
-        timedOutAfterLoop = true;
-      } else {
-        console.warn('[Morning Swarm] Final game grading feedback failed:', feedbackErr);
-      }
+  let timedOutAfterLoop = false;
+  try {
+    const settled = await awaitRunStep('grade_final_games', () =>
+      gradeAndRecordFinalGames(cfg, slate.games, gameDate, fetchFn, {
+        ...(v2 ? { v2 } : {}),
+        signal: runAbort.signal
+      })
+    );
+    settledCount = settled.length;
+  } catch (feedbackErr: any) {
+    if (deadlineTimedOut || isMorningRunTimeoutError(feedbackErr)) {
+      timedOutAfterLoop = true;
+    } else {
+      console.warn('[Morning Swarm] Final game grading feedback failed:', feedbackErr);
     }
   }
 
@@ -736,7 +718,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       skipped: skippedCount,
       skippedClaimed,
       skippedGames,
-      snapshots: snapshotsCount,
+      snapshots: 0,
       settled: settledCount
     });
   }
@@ -763,7 +745,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     skippedClaimed,
     skippedGames,
     capped,
-    snapshots: snapshotsCount,
+    snapshots: 0,
     errors,
     settled: settledCount
   };

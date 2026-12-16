@@ -12,7 +12,6 @@ import {
   deriveSeatPicksFromWorkflowEvents,
   partitionSlateGames,
   upsertGameJudgment,
-  insertBaselineLineSnapshots,
   gradeAndRecordFinalGames,
   runMorningSlate,
   buildDefaultAgents,
@@ -507,93 +506,6 @@ describe('Morning Slate Engine - Unit & Integration Tests', () => {
       expect(gamesToJudge.map(g => g.eventId)).toEqual(['nfl-3']);
     });
 
-    it('inserts baseline line snapshots and avoids game_id column', async () => {
-      const games: SlateGame[] = [
-        {
-          eventId: 'mlb-100',
-          sport: 'baseball_mlb',
-          league: 'mlb',
-          homeTeam: 'Yankees',
-          awayTeam: 'Red Sox',
-          commenceTime: '2026-10-15T18:00:00Z',
-          gameDate: '2026-10-15',
-          weatherSnapshot: null,
-          oddsSnapshot: {
-            provider: 'DraftKings',
-            spread: -1.5,
-            overUnder: 8.5,
-            homeMoneyLine: -150,
-            awayMoneyLine: 130
-          }
-        }
-      ];
-
-      const insertedBodies: any[] = [];
-      const mockFetch: typeof fetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
-        if (url.includes('line_snapshots?event_id=') && init?.method === 'GET') {
-          // No prior line snapshot exists
-          return new Response(JSON.stringify([]), { status: 200 });
-        }
-        if (url.includes('line_snapshots') && init?.method === 'POST') {
-          insertedBodies.push(JSON.parse(String(init.body)));
-          return new Response(null, { status: 201 });
-        }
-        return new Response(null, { status: 200 });
-      });
-
-      const count = await insertBaselineLineSnapshots(mockCfg, games, mockFetch);
-      expect(count).toBe(1);
-      expect(insertedBodies.length).toBe(1);
-
-      const inserted = insertedBodies[0];
-      expect(inserted.event_id).toBe('mlb-100');
-      expect(inserted.market).toBe('all');
-      expect(inserted.is_baseline).toBe(true);
-      expect(inserted.game_date).toBe('2026-10-15');
-      expect(inserted.spread).toBe(-1.5);
-      expect(inserted.total).toBe(8.5);
-      expect(inserted.ml_home).toBe(-150);
-      expect(inserted.ml_away).toBe(130);
-      expect(inserted).not.toHaveProperty('game_id');
-    });
-
-    it('skips line snapshot if identical line exists', async () => {
-      const games: SlateGame[] = [
-        {
-          eventId: 'mlb-101',
-          sport: 'baseball_mlb',
-          league: 'mlb',
-          homeTeam: 'Dodgers',
-          awayTeam: 'Giants',
-          commenceTime: '2026-10-15T18:00:00Z',
-          gameDate: '2026-10-15',
-          weatherSnapshot: null,
-          oddsSnapshot: {
-            provider: 'DraftKings',
-            spread: -1.5,
-            overUnder: 8.0,
-            homeMoneyLine: -140,
-            awayMoneyLine: 120
-          }
-        }
-      ];
-
-      const mockFetch: typeof fetch = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
-        if (url.includes('line_snapshots?event_id=') && init?.method === 'GET') {
-          // Exactly matching line exists
-          return new Response(JSON.stringify([{
-            spread: -1.5,
-            total: 8.0,
-            ml_home: -140,
-            ml_away: 120
-          }]), { status: 200 });
-        }
-        return new Response(null, { status: 200 });
-      });
-
-      const count = await insertBaselineLineSnapshots(mockCfg, games, mockFetch);
-      expect(count).toBe(0);
-    });
   });
 
   describe('Final Game Settlement & Calibration Feedback', () => {

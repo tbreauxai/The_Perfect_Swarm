@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import {
-  insertBaselineLineSnapshots,
   gradeAndRecordFinalGames,
+  runMorningSlate,
   type SlateGame,
   type SupabaseConfig,
 } from "../morning/index.ts";
@@ -14,238 +14,92 @@ const cfg: SupabaseConfig = {
   supabaseServiceKey: "mock-key",
 };
 
-const nbaGame = (odds: {
-  spread: number | null;
-  overUnder: number | null;
-  homeMoneyLine?: number | null;
-  awayMoneyLine?: number | null;
-}): SlateGame => ({
-  eventId: "nba-401908945",
-  sport: "basketball_nba",
-  league: "nba",
-  homeTeam: "Lakers",
-  awayTeam: "Celtics",
-  commenceTime: "2026-10-16T23:30:00Z",
-  gameDate: "2026-10-16",
-  weatherSnapshot: null,
-  oddsSnapshot: { provider: "DraftKings", ...odds } as any,
-});
-
-/**
- * In-memory line_snapshots table that enforces the live partial unique index
- * line_snapshots_one_baseline (game_date, event_id) WHERE is_baseline: a second baseline gets 409/23505.
- */
-function snapshotTable(seed: any[] = []) {
-  const rows: any[] = [...seed];
-  const conflicts: any[] = [];
-  const fetchFn = vi
-    .fn()
-    .mockImplementation(async (url: string, init?: RequestInit) => {
-      const u = new URL(String(url));
-      const q = u.searchParams;
-      if (u.pathname.endsWith("/line_snapshots") && init?.method === "GET") {
-        const eq = (k: string) => q.get(k)?.replace(/^eq\./, "");
-        let hits = rows.filter((r) => r.event_id === eq("event_id"));
-        if (q.has("game_date"))
-          hits = hits.filter((r) => r.game_date === eq("game_date"));
-        if (q.has("is_baseline"))
-          hits = hits.filter(
-            (r) => String(r.is_baseline) === eq("is_baseline"),
-          );
-        hits = [...hits].sort((a, b) =>
-          String(b.snapshot_at).localeCompare(String(a.snapshot_at)),
-        );
-        return new Response(
-          JSON.stringify(hits.slice(0, Number(q.get("limit") ?? hits.length))),
-          { status: 200 },
-        );
-      }
-      if (u.pathname.endsWith("/line_snapshots") && init?.method === "POST") {
-        const row = JSON.parse(String(init.body));
-        if (
-          row.is_baseline &&
-          rows.some(
-            (r) =>
-              r.is_baseline &&
-              r.game_date === row.game_date &&
-              r.event_id === row.event_id,
-          )
-        ) {
-          conflicts.push(row);
-          return new Response(
-            JSON.stringify({
-              code: "23505",
-              message:
-                'duplicate key value violates unique constraint "line_snapshots_one_baseline"',
-            }),
-            { status: 409 },
-          );
-        }
-        rows.push({ ...row, snapshot_at: row.snapshot_at + `#${rows.length}` });
-        return new Response(null, { status: 201 });
-      }
-      return new Response(null, { status: 200 });
-    });
-  return {
-    rows,
-    conflicts,
-    fetchFn: fetchFn as unknown as typeof fetch,
-    mock: fetchFn,
-  };
-}
-
 describe("Morning write-error hotfix", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  describe("line_snapshots baseline (409/23505 line_snapshots_one_baseline)", () => {
-    it("the first snapshot of the day is the baseline", async () => {
-      const t = snapshotTable();
-      const count = await insertBaselineLineSnapshots(
-        cfg,
-        [nbaGame({ spread: -4.5, overUnder: 221.5 })],
-        t.fetchFn,
-      );
-      expect(count).toBe(1);
-      expect(t.rows).toHaveLength(1);
-      expect(t.rows[0].is_baseline).toBe(true);
-    });
+  describe("line_snapshots read-only guard", () => {
+    it("runMorningSlate reads line_snapshots history and sends zero line_snapshots writes", async () => {
+      const calls: Array<{ url: string; method: string }> = [];
+      const fetchFn = vi
+        .fn()
+        .mockImplementation(async (url: string, init?: RequestInit) => {
+          const u = String(url);
+          const method = String(init?.method || "GET").toUpperCase();
+          calls.push({ url: u, method });
+          if (u.includes("/sports/football/nfl/")) {
+            return new Response(
+              JSON.stringify({
+                events: [
+                  {
+                    id: "401908945",
+                    date: "2026-10-16T23:30:00Z",
+                    competitions: [
+                      {
+                        competitors: [
+                          { homeAway: "home", team: { displayName: "Cowboys" } },
+                          { homeAway: "away", team: { displayName: "Eagles" } },
+                        ],
+                        odds: [
+                          {
+                            provider: { name: "DraftKings" },
+                            spread: -4.5,
+                            overUnder: 48.0,
+                            homeMoneyLine: -180,
+                            awayMoneyLine: 155,
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              }),
+              { status: 200 },
+            );
+          }
+          if (u.includes("apis/site/v2/sports/")) {
+            return new Response(JSON.stringify({ events: [] }), { status: 200 });
+          }
+          if (u.includes("/rest/v1/") && method === "GET") {
+            return new Response(JSON.stringify([]), { status: 200 });
+          }
+          return new Response(null, { status: method === "PATCH" ? 204 : 201 });
+        });
+      const executeWorkflowFn = vi.fn().mockResolvedValue({
+        workflowId: "wf-readonly-guard",
+        finalAnalysis: JSON.stringify({
+          likelyWinner: "Cowboys",
+          winProbHome: 0.56,
+          winProbAway: 0.44,
+          fairSpread: -4.5,
+          fairTotal: 48.0,
+          totalLean: "none",
+          arguments: [],
+        }),
+      });
 
-    it("a moved line is inserted with is_baseline false: no 409, and still exactly one baseline per game", async () => {
-      const t = snapshotTable();
-      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-      expect(
-        await insertBaselineLineSnapshots(
-          cfg,
-          [nbaGame({ spread: -4.5, overUnder: 221.5 })],
-          t.fetchFn,
-        ),
-      ).toBe(1);
-      expect(
-        await insertBaselineLineSnapshots(
-          cfg,
-          [nbaGame({ spread: -5.5, overUnder: 222.5 })],
-          t.fetchFn,
-        ),
-      ).toBe(1);
-      expect(
-        await insertBaselineLineSnapshots(
-          cfg,
-          [nbaGame({ spread: -6, overUnder: 222.5 })],
-          t.fetchFn,
-        ),
-      ).toBe(1);
-
-      expect(t.conflicts).toEqual([]);
-      expect(warn).not.toHaveBeenCalled();
-      expect(t.rows.map((r) => r.is_baseline)).toEqual([true, false, false]);
-      expect(t.rows.filter((r) => r.is_baseline)).toHaveLength(1);
-    });
-
-    it("looks the baseline up by game_date + event_id + is_baseline (the unique index key)", async () => {
-      const t = snapshotTable();
-      await insertBaselineLineSnapshots(
-        cfg,
-        [nbaGame({ spread: -4.5, overUnder: 221.5 })],
-        t.fetchFn,
-      );
-      const urls = t.mock.mock.calls.map((c: any[]) => String(c[0]));
-      expect(
-        urls.some((u: string) =>
-          u.includes(
-            "line_snapshots?game_date=eq.2026-10-16&event_id=eq.nba-401908945&is_baseline=eq.true&select=id&limit=1",
-          ),
-        ),
-      ).toBe(true);
-    });
-
-    it("a baseline from an earlier run today (seeded) makes a moved line non-baseline", async () => {
-      const t = snapshotTable([
-        {
-          event_id: "nba-401908945",
-          game_date: "2026-10-16",
-          spread: -4.5,
-          total: 221.5,
-          ml_home: null,
-          ml_away: null,
-          snapshot_at: "2026-10-16T11:00:00.000Z",
-          is_baseline: true,
+      const result = await runMorningSlate({
+        dateInput: "2026-10-16",
+        env: {
+          GEMINI_API_KEY: "test-gemini-key",
+          SUPABASE_URL: cfg.supabaseUrl,
+          SUPABASE_SERVICE_ROLE_KEY: cfg.supabaseServiceKey,
         },
-      ]);
-      expect(
-        await insertBaselineLineSnapshots(
-          cfg,
-          [nbaGame({ spread: -5.5, overUnder: 221.5 })],
-          t.fetchFn,
-        ),
-      ).toBe(1);
-      expect(t.conflicts).toEqual([]);
-      expect(t.rows[1].is_baseline).toBe(false);
-    });
+        fetchFn: fetchFn as unknown as typeof fetch,
+        executeWorkflowFn,
+      });
 
-    it("null-safe numeric compare: numeric-as-text and null == null count as the same line (skipped, no extra request)", async () => {
-      const t = snapshotTable([
-        {
-          event_id: "nba-401908945",
-          game_date: "2026-10-16",
-          spread: "-4.5",
-          total: "221.5",
-          ml_home: null,
-          ml_away: null,
-          snapshot_at: "2026-10-16T11:00:00.000Z",
-          is_baseline: true,
-        },
-      ]);
-      const count = await insertBaselineLineSnapshots(
-        cfg,
-        [nbaGame({ spread: -4.5, overUnder: 221.5, homeMoneyLine: null })],
-        t.fetchFn,
+      expect(result.ok).toBe(true);
+      expect(result.judged).toBe(1);
+      expect(result.snapshots).toBe(0);
+      const lineCalls = calls.filter((c) =>
+        c.url.includes("/rest/v1/line_snapshots"),
       );
-      expect(count).toBe(0);
-      expect(t.rows).toHaveLength(1);
-      // Only the latest-line read ran; no baseline lookup and no POST.
-      expect(t.mock).toHaveBeenCalledTimes(1);
-    });
-
-    it("null vs a number is a moved line (not treated as equal)", async () => {
-      const t = snapshotTable([
-        {
-          event_id: "nba-401908945",
-          game_date: "2026-10-16",
-          spread: -4.5,
-          total: null,
-          ml_home: null,
-          ml_away: null,
-          snapshot_at: "2026-10-16T11:00:00.000Z",
-          is_baseline: true,
-        },
-      ]);
+      expect(lineCalls.some((c) => c.method === "GET")).toBe(true);
       expect(
-        await insertBaselineLineSnapshots(
-          cfg,
-          [nbaGame({ spread: -4.5, overUnder: 0 })],
-          t.fetchFn,
-        ),
-      ).toBe(1);
-      expect(t.rows[1].is_baseline).toBe(false);
-    });
-
-    it("SWARM_MARKET_DATA_READ_ONLY=1 returns 0 and sends zero line_snapshots POSTs", async () => {
-      vi.stubEnv("SWARM_MARKET_DATA_READ_ONLY", "1");
-      try {
-        const t = snapshotTable();
-        const count = await insertBaselineLineSnapshots(
-          cfg,
-          [nbaGame({ spread: -4.5, overUnder: 221.5, homeMoneyLine: -180, awayMoneyLine: 155 })],
-          t.fetchFn,
-        );
-        expect(count).toBe(0);
-        expect(t.rows).toHaveLength(0);
-        expect(t.mock).not.toHaveBeenCalled();
-      } finally {
-        vi.unstubAllEnvs();
-      }
+        lineCalls.filter((c) => c.method !== "GET" && c.method !== "HEAD"),
+      ).toEqual([]);
     });
   });
 

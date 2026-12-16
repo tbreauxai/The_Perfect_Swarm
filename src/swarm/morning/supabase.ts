@@ -1,4 +1,4 @@
-import type { SlateGame, MorningJudgeOutput, LineSnapshotInsert } from './types.ts';
+import type { SlateGame, MorningJudgeOutput } from './types.ts';
 import type { JudgmentV2 } from './judgment.ts';
 import {
   recordProbabilityObservation,
@@ -45,11 +45,6 @@ export function getSupabaseConfig(env: Record<string, string | undefined> = proc
     return null;
   }
   return { supabaseUrl, supabaseServiceKey };
-}
-
-export function isSwarmMarketDataReadOnly(env?: Record<string, string | undefined>): boolean {
-  const e = env ?? (typeof process !== 'undefined' ? process.env : undefined);
-  return e?.SWARM_MARKET_DATA_READ_ONLY === '1';
 }
 
 /**
@@ -339,114 +334,6 @@ export async function recordRejectedJudgmentV2(
   }
   await postJudgmentRow(cfg, row, fetchFn, signal);
   return count;
-}
-
-/**
- * Writes one line_snapshots row per game with scoreboard odds.
- * Fields: event_id, game_date, sport, book, market: "all", spread, total, ml_home, ml_away, snapshot_at, is_baseline.
- * is_baseline is true only for the first row of a (game_date, event_id); a moved line is inserted with is_baseline: false.
- * (The live partial unique index line_snapshots_one_baseline allows one baseline per game_date + event_id.)
- * Does not send game_id. Skips if an identical line already exists (null-safe, numeric compare).
- */
-export async function insertBaselineLineSnapshots(
-  cfg: SupabaseConfig,
-  games: SlateGame[],
-  fetchFn: typeof fetch = fetch,
-  signal?: AbortSignal
-): Promise<number> {
-  if (isSwarmMarketDataReadOnly()) {
-    return 0;
-  }
-
-  let inserted = 0;
-
-  for (const game of games) {
-    if (!game.oddsSnapshot) continue;
-
-    const spread = game.oddsSnapshot.spread ?? null;
-    const total = game.oddsSnapshot.overUnder ?? null;
-    const ml_home = game.oddsSnapshot.homeMoneyLine ?? null;
-    const ml_away = game.oddsSnapshot.awayMoneyLine ?? null;
-
-    if (spread === null && total === null && ml_home === null && ml_away === null) {
-      continue;
-    }
-
-    try {
-      // Check if identical line already exists
-      const existing = await querySupabase(
-        cfg,
-        `line_snapshots?event_id=eq.${encodeURIComponent(game.eventId)}&order=snapshot_at.desc&limit=1&select=spread,total,ml_home,ml_away`,
-        { method: 'GET', headers: { Prefer: 'return=representation' } },
-        fetchFn,
-        signal
-      );
-
-      if (Array.isArray(existing) && existing.length > 0) {
-        const prev = existing[0];
-        // Null-safe numeric compare: null == null, and "-1.5" (numeric returned as text) == -1.5.
-        const same = (a: unknown, b: unknown) =>
-          (a == null && b == null) ||
-          (a != null && b != null && Number(a) === Number(b));
-        if (
-          same(prev.spread, spread) &&
-          same(prev.total, total) &&
-          same(prev.ml_home, ml_home) &&
-          same(prev.ml_away, ml_away)
-        ) {
-          // Identical line already recorded; skip
-          continue;
-        }
-      }
-
-      // Only the first snapshot of a (game_date, event_id) is the baseline. A second is_baseline row violates the
-      // partial unique index line_snapshots_one_baseline (409/23505), which is what happened when NBA lines moved.
-      const baseline = await querySupabase(
-        cfg,
-        `line_snapshots?game_date=eq.${encodeURIComponent(game.gameDate)}&event_id=eq.${encodeURIComponent(game.eventId)}&is_baseline=eq.true&select=id&limit=1`,
-        { method: "GET", headers: { Prefer: "return=representation" } },
-        fetchFn,
-        signal,
-      );
-      const hasBaseline = Array.isArray(baseline) && baseline.length > 0;
-
-      const snapshotRow: LineSnapshotInsert = {
-        event_id: game.eventId,
-        game_date: game.gameDate,
-        sport: game.sport,
-        book: game.oddsSnapshot.provider || 'ESPN/DraftKings',
-        market: 'all',
-        spread,
-        total,
-        ml_home,
-        ml_away,
-        snapshot_at: new Date().toISOString(),
-        is_baseline: !hasBaseline
-      };
-
-      await querySupabase(
-        cfg,
-        'line_snapshots',
-        {
-          method: 'POST',
-          headers: {
-            Prefer: 'return=minimal'
-          },
-          body: JSON.stringify(snapshotRow)
-        },
-        fetchFn,
-        signal
-      );
-
-      inserted++;
-    } catch (err) {
-      if (signal?.aborted) break;
-      // Non-fatal logging for line snapshot insert
-      console.warn(`[Morning Line Snapshot] Failed to insert for ${game.eventId}:`, err);
-    }
-  }
-
-  return inserted;
 }
 
 /**
