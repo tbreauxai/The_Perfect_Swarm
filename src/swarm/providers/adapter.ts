@@ -229,14 +229,53 @@ export function parseStandardResponse(
         });
     }
 
+    const finishReasonRaw = data?.choices?.[0]?.finish_reason;
+    const finishReason = finishReasonRaw ?? 'unknown';
+    const completionTokens = data?.usage?.completion_tokens ?? 'unknown';
+    const reasoningTokens = data?.usage?.completion_tokens_details?.reasoning_tokens ?? 'unknown';
     const sanitizedOutput = sanitizeModelOutput(outputText, isJson);
     if (!sanitizedOutput.trim()) {
-        const finishReason = data?.choices?.[0]?.finish_reason ?? 'unknown';
-        const completionTokens = data?.usage?.completion_tokens ?? 'unknown';
-        const reasoningTokens = data?.usage?.completion_tokens_details?.reasoning_tokens ?? 'unknown';
-        throw new Error(
+        const emptyErr: any = new Error(
             `[EMPTY_COMPLETION] ${providerName}/${modelToRecord} finish_reason=${finishReason} completion_tokens=${completionTokens} reasoning_tokens=${reasoningTokens}`
         );
+        emptyErr.finishReason = String(finishReason);
+        emptyErr.completionTokens = completionTokens;
+        emptyErr.reasoningTokens = reasoningTokens;
+        throw emptyErr;
+    }
+
+    // A reasoning model can spend the whole max_tokens budget on hidden thinking and
+    // still return finish_reason=length. Reject truncated text instead of passing it on
+    // as a valid reply (or as unstructured scorecard text) so the caller retries cleanly.
+    // Complete JSON is still accepted, matching the Gemini MAX_TOKENS behavior.
+    const isLengthFinish = /length/i.test(String(finishReason));
+    const trimmedRaw = String(outputText || '').trim();
+    const needsCompleteJson =
+        isJson ||
+        trimmedRaw.startsWith('{') ||
+        trimmedRaw.startsWith('[') ||
+        /quant|market|proposer|manager|critic|verifier|analyst/i.test(options.role || '');
+    if (isLengthFinish && needsCompleteJson) {
+        let completeJson = false;
+        try {
+            JSON.parse(sanitizedOutput);
+            completeJson = true;
+        } catch {
+            completeJson = false;
+        }
+        if (!completeJson) {
+            const rawSnippet = (sanitizedOutput || outputText || '[MAX_TOKENS]').replace(/\s+/g, ' ').slice(0, 120);
+            const truncErr: any = new Error(
+                `[PARSE_FAILED:max_tokens] ${providerName}/${modelToRecord} output truncated at finish_reason=${finishReason} completion_tokens=${completionTokens} reasoning_tokens=${reasoningTokens}: ${rawSnippet}`
+            );
+            truncErr.parseFailed = true;
+            truncErr.reason = 'max_tokens';
+            truncErr.finishReason = String(finishReason);
+            truncErr.completionTokens = completionTokens;
+            truncErr.reasoningTokens = reasoningTokens;
+            truncErr.rawSnippet = rawSnippet;
+            throw truncErr;
+        }
     }
 
     return sanitizedOutput;
