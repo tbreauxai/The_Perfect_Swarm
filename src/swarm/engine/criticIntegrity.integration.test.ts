@@ -100,6 +100,7 @@ describe("critic integrity engine integration", () => {
   }
 
   it("fails closed as NO PLAY partial with criticStatus unavailable when Risk Critic fails, and post-filters fabricated scorecards", async () => {
+    vi.stubEnv("SWARM_VERDICT_V1", "1");
     registerCommon({
       "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
       "ci-bad-mock": async () => JSON.stringify({ thoughts: "rambling with no schema ".repeat(40) }),
@@ -131,6 +132,10 @@ describe("critic integrity engine integration", () => {
     expect(String(result.finalAnalysis.ui_title)).toMatch(/NO PLAY/i);
     expect(String(result.finalAnalysis.reason)).toMatch(/Risk Critic (?:is unavailable|failed|degraded)|unavailable/i);
     expect(String(result.finalAnalysis.summary)).toMatch(/NO PLAY/i);
+    expect(result.finalAnalysis.verdict_v1).toBeTruthy();
+    expect(result.finalAnalysis.verdict_v1.picks).toEqual([]);
+    expect(result.finalAnalysis.verdict_v1.criticApproved).toBe(false);
+    expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(true);
 
     const seats = (result.finalAnalysis.scorecards || []).map((sc: any) => String(sc.seat || sc.role || ""));
     expect(seats).toContain("good");
@@ -139,6 +144,7 @@ describe("critic integrity engine integration", () => {
   });
 
   it("fails closed as NO PLAY when a structured Risk Critic returns blanket status no_play and picks []", async () => {
+    vi.stubEnv("SWARM_VERDICT_V1", "1");
     registerCommon({
       "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
       "ci-bad-mock": async () => JSON.stringify({ thoughts: "rambling with no schema ".repeat(40) }),
@@ -174,6 +180,10 @@ describe("critic integrity engine integration", () => {
     expect(String(result.finalAnalysis.ui_title)).toMatch(/NO PLAY/i);
     expect(String(result.finalAnalysis.reason)).toMatch(/blanket|NO PLAY/i);
     expect(result.finalAnalysis.downgradedToSingle).toBeUndefined();
+    expect(result.finalAnalysis.verdict_v1).toBeTruthy();
+    expect(result.finalAnalysis.verdict_v1.picks).toEqual([]);
+    expect(result.finalAnalysis.verdict_v1.criticApproved).toBe(false);
+    expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(true);
 
     const seats = (result.finalAnalysis.scorecards || []).map((sc: any) => String(sc.seat || sc.role || ""));
     expect(seats).toContain("good");
@@ -185,6 +195,7 @@ describe("critic integrity engine integration", () => {
   });
 
   it("completes a normal scorecard run with deep analysis when the Risk Critic approves", async () => {
+    vi.stubEnv("SWARM_VERDICT_V1", "1");
     registerCommon({
       "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
       "ci-bad-mock": async () => JSON.stringify({ thoughts: "rambling with no schema ".repeat(40) }),
@@ -219,6 +230,10 @@ describe("critic integrity engine integration", () => {
     expect(result.finalAnalysis.criticApproved).toBe(true);
     expect(result.finalAnalysis.wageringPass).toBe(false);
     expect(result.finalAnalysis.ui_title).toBe("2-Leg Parlay");
+    expect(result.finalAnalysis.verdict_v1).toBeTruthy();
+    expect(result.finalAnalysis.verdict_v1.picks).toHaveLength(2);
+    expect(result.finalAnalysis.verdict_v1.criticApproved).toBe(true);
+    expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(false);
 
     const seats = (result.finalAnalysis.scorecards || []).map((sc: any) => String(sc.seat || sc.role || ""));
     expect(seats).toContain("good");

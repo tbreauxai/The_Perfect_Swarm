@@ -1022,6 +1022,21 @@ function buildVerdictV1FromReconciled(
   options?: ReconcileFinalVerdictOptions
 ): VerdictV1 {
   const rawPicks = Array.isArray(rep.picks) ? rep.picks : [];
+  const previousPicks = Array.isArray(rep.verdict_v1?.picks)
+    ? rep.verdict_v1.picks
+    : Array.isArray(rep.verdictV1?.picks)
+      ? rep.verdictV1.picks
+      : [];
+  const previousPickFor = (pick: VerdictV1Pick): VerdictV1Pick | undefined =>
+    previousPicks.find((prev: any) => {
+      if (!prev || typeof prev !== 'object') return false;
+      if (pick.row && prev.row) {
+        if (String(prev.row).toUpperCase() !== pick.row) return false;
+        return !pick.eventId || !prev.eventId || prev.eventId === pick.eventId;
+      }
+      return Boolean(pick.eventId && pick.side && prev.eventId === pick.eventId && prev.side === pick.side);
+    });
+  const signalFields = ['ensembleProb', 'ci95', 'seatVotes', 'alignedPillars', 'proposingSeats'] as const;
   const picks: VerdictV1Pick[] = rawPicks.map((pk: any) => {
     const rawRow = pk?.row ?? pk?.rowId ?? pk?.id ?? null;
     const row = typeof rawRow === 'string' && rawRow.trim() ? rawRow.trim().toUpperCase() : null;
@@ -1039,6 +1054,14 @@ function buildVerdictV1FromReconciled(
           ? rawLine.trim()
           : null;
     const pick: VerdictV1Pick = { row, eventId, side, market, line };
+    const previous = previousPickFor(pick);
+    if (previous) {
+      for (const field of signalFields) {
+        if ((previous as any)[field] !== undefined) {
+          (pick as any)[field] = (previous as any)[field];
+        }
+      }
+    }
     const signals = options?.ensembleSignals;
     const signal = signals
       ? signals[ensembleSignalKey(eventId, row)] ??
@@ -1053,7 +1076,9 @@ function buildVerdictV1FromReconciled(
     ? options.vetoedLegs
     : Array.isArray(rep.vetoedLegs)
       ? rep.vetoedLegs
-      : [];
+      : Array.isArray(rep.verdict_v1?.vetoedLegs)
+        ? rep.verdict_v1.vetoedLegs
+        : [];
   const vetoedLegs: VerdictV1VetoedLeg[] = rawVetoed.map((v: any) => {
     const rawRow = v?.rowId ?? v?.row ?? null;
     const row = typeof rawRow === 'string' && rawRow.trim() ? rawRow.trim().toUpperCase() : null;
@@ -1063,13 +1088,36 @@ function buildVerdictV1FromReconciled(
     return { row, eventId, reason };
   });
 
+  const hasPicks = picks.length > 0;
   return {
     picks,
     vetoedLegs,
-    criticApproved: Boolean(rep.criticApproved),
-    wageringPass: Boolean(rep.wageringPass),
+    // Fail-closed/veto outcomes never keep an approved envelope with zero picks.
+    criticApproved: hasPicks && rep.criticApproved === true && rep.wageringPass !== true,
+    wageringPass: hasPicks ? rep.wageringPass === true : true,
     contractVersion: CONTRACT_VERSION
   };
+}
+
+/**
+ * L29: Keep the verdict_v1 contract envelope aligned with the final picks and
+ * critic decision. Called after every pick-clearing fail-closed/veto step and
+ * before returning a workflow result so an earlier reconcile cannot leave
+ * stale picks behind in verdict_v1.
+ */
+export function syncVerdictV1WithFinalAnalysis<T extends Record<string, any>>(
+  finalAnalysis: T,
+  options?: ReconcileFinalVerdictOptions
+): T {
+  if (!finalAnalysis || typeof finalAnalysis !== 'object' || Array.isArray(finalAnalysis)) return finalAnalysis;
+  const rep = finalAnalysis as Record<string, any>;
+  if ('winProbHome' in rep || 'win_prob_home' in rep) return finalAnalysis;
+  const hasExistingEnvelope = 'verdict_v1' in rep || 'verdictV1' in rep;
+  if (!hasExistingEnvelope && !isSwarmVerdictV1Enabled()) return finalAnalysis;
+  const next = buildVerdictV1FromReconciled(rep, options);
+  rep.verdict_v1 = next;
+  if ('verdictV1' in rep) rep.verdictV1 = next;
+  return finalAnalysis;
 }
 
 export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
@@ -1124,16 +1172,12 @@ export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
     normalizeFinalPickStakes(consistent as Record<string, any>);
   }
   if (
-    isSwarmVerdictV1Enabled() &&
     consistent &&
     typeof consistent === 'object' &&
     !('winProbHome' in consistent) &&
     !('win_prob_home' in consistent)
   ) {
-    (consistent as Record<string, any>).verdict_v1 = buildVerdictV1FromReconciled(
-      consistent as Record<string, any>,
-      options
-    );
+    syncVerdictV1WithFinalAnalysis(consistent as Record<string, any>, options);
   }
   return consistent;
 }
@@ -2463,6 +2507,7 @@ export function recomputeFinalComponentsAndScorecards<T extends Record<string, a
     }
   }
 
+  syncVerdictV1WithFinalAnalysis(rep);
   return finalAnalysis;
 }
 
@@ -2565,6 +2610,7 @@ export function enforceCriticIntegrityOnFinalAnalysis<T extends Record<string, a
     });
   }
 
+  syncVerdictV1WithFinalAnalysis(finalAnalysis);
   return finalAnalysis;
 }
 
