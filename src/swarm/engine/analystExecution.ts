@@ -1,5 +1,11 @@
 import { processAndRecordToolCalls } from './toolExecutionHelper.ts';
-import { Agent, isQuantOpenRouterReasoningEnabled, redactErrorSnippet } from '../agent.ts';
+import {
+    Agent,
+    fitCriticPromptToProvider,
+    isQuantOpenRouterReasoningEnabled,
+    redactErrorSnippet,
+    resolveCriticPromptLimitInfo
+} from '../agent.ts';
 import type { SwarmContext } from '../context.ts';
 import type { Provider, SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig } from '../experiment.ts';
@@ -58,6 +64,7 @@ import {
     selectTopPassAuditEventIds,
     summarizeDossierCoverage,
     type DossierDataGap,
+    type UnifiedGameDossierEntry,
     type UnifiedSlateDossier
 } from './unifiedDossier.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
@@ -488,6 +495,82 @@ function trimAtCleanBoundary(text: string, maxChars: number): string {
     return trimmed.slice(0, maxChars).trimEnd();
 }
 
+/**
+ * L39: Tight critic summary compaction. Keeps the complete pick/Side/R# mapping but drops
+ * long proposer rationale prose (the critic audits the cited rows, not the story).
+ */
+function compactCriticPicksSummary(summaryText: string): string {
+    if (!summaryText) return '';
+    return summaryText
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean)
+        .map(line => {
+            if (/^Total Proposed Picks To Audit:/i.test(line)) {
+                return line.replace(/^Total Proposed Picks To Audit:/i, 'Proposed picks to audit:');
+            }
+            if (!line.startsWith('- [')) return line;
+            return line
+                .split(/\s*\|\s*/)
+                .map(segment => segment.replace(/\s+[—–]\s+.*$/, '').replace(/\s+--\s+.*$/, '').trim())
+                .join(' | ');
+        })
+        .join('\n');
+}
+
+/**
+ * L39: Last-resort compact critic dossier when the provider room cannot hold the
+ * compact full formatter. Keeps each target game's cited Rows mapping and the
+ * Health Balance / Steam / Divergence signals in one short block per game.
+ */
+function formatMinimalCriticDossier(
+    entries: UnifiedGameDossierEntry[],
+    citedRowIds: string[],
+    maxChars: number
+): string {
+    if (!Array.isArray(entries) || entries.length === 0 || maxChars <= 0) return '';
+    const citedSet = new Set(citedRowIds.map(id => id.toUpperCase()));
+    const trimFlat = (text: string, cap: number): string => {
+        const flat = String(text || '').replace(/\s+/g, ' ').trim();
+        if (flat.length <= cap) return flat;
+        return trimAtCleanBoundary(flat, cap);
+    };
+    const blocks = entries.map(entry => {
+        const lines = [`=== GAME DOSSIER: ${entry.eventId} ===`];
+        const rowParts = String(entry.rows || '').split('|').map(part => part.trim()).filter(Boolean);
+        const citedParts = citedSet.size > 0
+            ? rowParts.filter(part => {
+                  const matches = part.match(/\bR\d+\b/gi) || [];
+                  return matches.some(id => citedSet.has(id.toUpperCase()));
+              })
+            : [];
+        const rows = citedParts.length > 0 ? citedParts : rowParts.slice(0, 2);
+        if (rows.length > 0) lines.push(`Rows: ${rows.join(' | ')}`);
+        const injuriesText = String(entry.injuries || '');
+        const health = /Health Balance:\s*([^|\n]+)/i.exec(injuriesText)?.[1]?.trim();
+        const summary = /Summary:\s*([^|\n]+)/i.exec(injuriesText)?.[1]?.trim();
+        const injuryBits = [
+            health ? `Health Balance: ${health}` : '',
+            summary ? `Summary: ${summary}` : ''
+        ].filter(Boolean);
+        if (injuryBits.length > 0) lines.push(`Injuries: ${trimFlat(injuryBits.join(' | '), 190)}`);
+        const marketText = String(entry.market || '');
+        const steam = /Steam:\s*([^\n]+)/i.exec(marketText)?.[1]?.trim();
+        const divergence = /Divergence:\s*([^\n|]+)/i.exec(marketText)?.[1]?.trim();
+        const marketBits = [
+            steam ? `Steam: ${steam}` : '',
+            divergence ? `Divergence: ${divergence}` : '',
+            !steam && !divergence ? trimFlat(marketText, 170) : ''
+        ].filter(Boolean);
+        if (marketBits.length > 0) lines.push(`Market: ${trimFlat(marketBits.join(' | '), 200)}`);
+        const fundamentals = trimFlat(String(entry.fundamentals || ''), 120);
+        if (fundamentals) lines.push(`Fundamentals: ${fundamentals}`);
+        return lines.join('\n');
+    });
+    const text = blocks.join('\n\n');
+    return text.length <= maxChars ? text : trimAtCleanBoundary(text, maxChars);
+}
+
 function collectCitedRowIds(proposedAuditContext?: ProposedPicksAuditContext): string[] {
     if (!proposedAuditContext) return [];
     const ids = new Set<string>();
@@ -716,8 +799,31 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             rawMorningBlackboard && isUsableGameBlackboard(rawMorningBlackboard)
                 ? (rawMorningBlackboard as GameBlackboard)
                 : undefined;
-        const criticBudget = seatBudget(analyst.provider);
-        const isTightCriticBudget = isCritic && criticBudget.maxPromptChars <= 8000;
+        const configuredCriticFallbacks = [
+            ...(typeof (analyst as any).getFallbacks === 'function'
+                ? ((analyst as any).getFallbacks() as Array<{ provider: string; modelName?: string }>)
+                : (Array.isArray((analyst as any).fallbacks) ? (analyst as any).fallbacks : [])),
+            ...(Array.isArray((config as any).fallbackProviders) ? (config as any).fallbackProviders : [])
+        ] as Array<{ provider: string; modelName?: string }>;
+        // L39: size the critic prompt for the provider the failover chain will actually call
+        // first (for example Groq when OpenRouter's circuit is open), not the primary seat.
+        const criticPromptLimit = isCritic
+            ? resolveCriticPromptLimitInfo({
+                  provider: String(analyst.provider || ''),
+                  modelName: String((analyst as any).modelName || ''),
+                  fallbacks: configuredCriticFallbacks
+              })
+            : null;
+        const criticEffectiveProvider = criticPromptLimit?.provider || String(analyst.provider || '');
+        const criticBudget = isCritic && criticPromptLimit
+            ? seatBudget(criticEffectiveProvider)
+            : seatBudget(analyst.provider);
+        const criticMaxInputTokens = criticPromptLimit?.maxInputTokens;
+        const isTightCriticBudget = isCritic && (
+            criticBudget.maxPromptChars <= 8000 ||
+            (criticMaxInputTokens !== undefined && criticMaxInputTokens <= 2000) ||
+            Boolean(criticPromptLimit?.tight)
+        );
         const defaultInstruction = isCritic
             ? (isMorningJudgeRun
                 ? MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION
@@ -732,6 +838,13 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             || customSeatPrompt
             || defaultInstruction;
         const hasExplicitSeatOverride = Boolean(explicitVariantPrompt || customSeatPrompt);
+        const seat = (analyst as any).id || analyst.role;
+        const scorecardInstruction = scorecardMode
+            ? (isCritic && isTightCriticBudget
+                ? renderCompactScorecardInstruction(seat)
+                : renderScorecardInstruction(seat))
+            : '';
+        const pagedScorecardInstruction = scorecardMode ? renderCompactScorecardInstruction(seat) : '';
         const seatPersona = config.personaPlan?.seatPersonas?.[(analyst as any).id || analyst.role]
             || config.personaPlan?.seatPersonas?.[analyst.role];
         if (!isMorningJudgeRun && !hasExplicitSeatOverride && seatPersona && config.universalFrame && !config.universalFrame.isCompactSlate && config.universalFrame.rowCount > 0) {
@@ -744,8 +857,6 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             baseInstruction = `${baseInstruction}\n\n${isCritic ? MORNING_CRITIC_BLACKBOARD_RULE : MORNING_PROPOSER_BLACKBOARD_RULE}`;
         }
         analyst.setSystemInstruction(baseInstruction);
-
-        const seat = (analyst as any).id || analyst.role;
         const activeRegistry = (config.disableAdHocTools || !toolRegistry) ? new ToolRegistry([]) : toolRegistry;
         const unifiedDossier = config.unifiedDossier;
         const hasUnifiedDossier = Boolean(
@@ -841,17 +952,34 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             : 0;
 
         const effectiveTaskText = cappedTask;
+        const criticScorecardReserve = isCritic ? scorecardInstruction.length + (scorecardInstruction ? 2 : 0) : 0;
         const criticAvailableRoom = Math.max(
             400,
-            criticBudget.maxPromptChars - baseInstruction.length - criticToolSchemasLen - effectiveTaskText.length - 360
+            criticBudget.maxPromptChars - baseInstruction.length - criticToolSchemasLen - effectiveTaskText.length - 360 - criticScorecardReserve
         );
         let headerBudget = isCritic
-            ? Math.min(2000, Math.max(400, Math.floor(criticAvailableRoom * 0.48)))
+            ? (isTightCriticBudget
+                ? Math.min(1400, Math.max(400, Math.floor(criticAvailableRoom * 0.34)))
+                : Math.min(2000, Math.max(400, Math.floor(criticAvailableRoom * 0.48))))
             : proposerHeaderBudget(analyst.provider);
         const cappedFallbackChunk = chunk && chunk.length > headerBudget ? trimAtCleanBoundary(chunk, headerBudget) : chunk;
         const headerMaxOptions = Math.max(6, ...parsedHeaders.map(h => (h.options || []).length));
+        const focusedCriticHeaderSource = isCritic && isTightCriticBudget && hasAuditContext && citedRIds.length > 0 && parsedHeaders.length > 0
+            ? (() => {
+                  const citedSet = new Set(citedRIds);
+                  return parsedHeaders.map(h => {
+                      const citedOpts = (h.options || []).filter(o => o.id && citedSet.has(o.id.toUpperCase()));
+                      const extraOpts = (h.options || []).filter(o => !o.id || !citedSet.has(o.id.toUpperCase())).slice(0, 2);
+                      return {
+                          ...h,
+                          options: citedOpts.length > 0 ? [...citedOpts, ...extraOpts] : (h.options || []).slice(0, 2)
+                      };
+                  });
+              })()
+            : null;
+        const headerSourceHeaders = focusedCriticHeaderSource || parsedHeaders;
         let renderedHeadersText = parsedHeaders.length > 0
-            ? renderHeaders(parsedHeaders, headerBudget, isCritic ? 6 : headerMaxOptions)
+            ? renderHeaders(headerSourceHeaders, headerBudget, isCritic ? (focusedCriticHeaderSource ? 4 : 6) : headerMaxOptions)
             : (hasAuditContext ? '' : (cappedFallbackChunk || renderHeaders(parsedHeaders, headerBudget)));
 
         if (hasAuditContext && citedRIds.length > 0 && parsedHeaders.length > 0) {
@@ -1042,7 +1170,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             const finalReserve = isCritic ? 260 : 180;
             const schemaReserve = isCritic ? criticToolSchemasLen : (seatActiveRegistry.list().length > 0 ? 0 : 2);
             const remainingBudget = () =>
-                Math.max(0, criticBudget.maxPromptChars - baseInstruction.length - schemaReserve - seatPrompt.length - finalReserve);
+                Math.max(0, criticBudget.maxPromptChars - baseInstruction.length - schemaReserve - seatPrompt.length - finalReserve - criticScorecardReserve);
 
             if (isCritic && proposedAuditContext?.summaryText) {
                 const avail = remainingBudget();
@@ -1053,11 +1181,18 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 const compactPrefix = isMorningJudgeRun
                     ? '\n\nSpecialist seat readings to audit:\n'
                     : '\n\nProposed Picks (audit these legs):\n';
-                const reserveForDossier = hasDossierOrEvidence ? Math.min(2200, Math.floor(avail * 0.52)) : 0;
-                const chosenPrefix = avail - reserveForDossier >= fullPrefix.length + 220 ? fullPrefix : compactPrefix;
+                const reserveForDossier = hasDossierOrEvidence
+                    ? (isTightCriticBudget
+                        ? Math.min(2400, Math.floor(avail * 0.62))
+                        : Math.min(2200, Math.floor(avail * 0.52)))
+                    : 0;
+                const chosenPrefix = (!isTightCriticBudget && avail - reserveForDossier >= fullPrefix.length + 220) ? fullPrefix : compactPrefix;
                 const bodyBudget = Math.min(1200, Math.max(0, avail - reserveForDossier - chosenPrefix.length));
                 if (bodyBudget >= 40) {
-                    const body = trimAtCleanBoundary(proposedAuditContext.summaryText, bodyBudget);
+                    const summaryForPrompt = isTightCriticBudget
+                        ? compactCriticPicksSummary(proposedAuditContext.summaryText)
+                        : proposedAuditContext.summaryText;
+                    const body = trimAtCleanBoundary(summaryForPrompt, bodyBudget);
                     if (body) {
                         seatPrompt += `${chosenPrefix}${body}`;
                     }
@@ -1111,8 +1246,50 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     const dossierPrefix = '\n\nCurated Matchup Dossier:\n';
                     const dossierRoom = remainingBudget() - dossierPrefix.length;
                     if (dossierRoom >= 80) {
-                        const scoped = buildScopedUnifiedDossier(dossier.entries, criticTargetIds, dossierRoom);
-                        if (scoped.text) {
+                        const scopedEntries = criticTargetIds
+                            .map(id => dossier.entries.find(entry => entry.eventId === id))
+                            .filter((entry): entry is UnifiedGameDossierEntry => Boolean(entry));
+                        const targetEntries = scopedEntries.length > 0 ? scopedEntries : dossier.entries;
+                        let scoped: { text: string; sectionsIncluded: number; fullSectionsIncluded?: number; truncated: boolean } | null = null;
+                        if (isTightCriticBudget) {
+                            const compactEntries = targetEntries.map(entry =>
+                                entry.rows ? { ...entry, rows: entry.rows.replace(/\s*\|\s*/g, '|') } : entry
+                            );
+                            const tightAll = formatTightFullSlateDossier(compactEntries, dossierRoom);
+                            if (tightAll && tightAll.sectionsIncluded === compactEntries.length) {
+                                scoped = tightAll;
+                            } else {
+                                // Keep cited Rows mapping + Health Balance / Market signals when the full
+                                // row table cannot fit the tight critic provider.
+                                const citedSet = new Set(citedRIds.map(id => id.toUpperCase()));
+                                const citedEntries = compactEntries.map(entry => {
+                                    if (!entry.rows || citedSet.size === 0) return entry;
+                                    const parts = entry.rows.split('|').map(part => part.trim()).filter(Boolean);
+                                    const kept = parts.filter(part => {
+                                        const matches = part.match(/\bR\d+\b/gi) || [];
+                                        return matches.some(id => citedSet.has(id.toUpperCase()));
+                                    });
+                                    return kept.length > 0 ? { ...entry, rows: kept.join('|') } : entry;
+                                });
+                                const tightCited = formatTightFullSlateDossier(citedEntries, dossierRoom);
+                                if (tightCited && tightCited.sectionsIncluded === citedEntries.length) {
+                                    scoped = tightCited;
+                                } else {
+                                    const minimal = formatMinimalCriticDossier(citedEntries, citedRIds, dossierRoom);
+                                    if (minimal) {
+                                        scoped = {
+                                            text: minimal,
+                                            sectionsIncluded: citedEntries.length,
+                                            fullSectionsIncluded: citedEntries.length,
+                                            truncated: false
+                                        };
+                                    }
+                                }
+                            }
+                        } else {
+                            scoped = buildScopedUnifiedDossier(dossier.entries, criticTargetIds, dossierRoom);
+                        }
+                        if (scoped?.text) {
                             seatPrompt += `${dossierPrefix}${scoped.text}`;
                             seatDossierText = scoped.text;
                             seatDossierChars = scoped.text.length;
@@ -1296,8 +1473,6 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 }
             }
 
-            const scorecardInstruction = scorecardMode ? renderScorecardInstruction(seat) : '';
-            const pagedScorecardInstruction = scorecardMode ? renderCompactScorecardInstruction(seat) : '';
             type PagedSlateTelemetry = {
                 prompts: string[];
                 pageCount: number;
@@ -1495,6 +1670,28 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             if (fullSlatePagingRequired && !pagedSlatePlans) {
                 throw new Error('Full-slate paging required but no valid page plan fit provider budget; refusing truncated single-prompt fallback.');
             }
+            // L39: final hard fit before sending the critic prompt. Fits both the configured
+            // char cap and input-token cap of the first usable critic chain target.
+            if (isCritic && !scorecardMode && criticPromptLimit) {
+                const fit = fitCriticPromptToProvider(criticEffectiveProvider, seatPrompt, baseInstruction);
+                if (fit.compacted) {
+                    context.addEvent({
+                        agentRole: analyst.role,
+                        action: 'Critic Prompt Compacted for Provider Budget',
+                        modelName: `${criticEffectiveProvider}/${(analyst as any).modelName || 'default'}`,
+                        prompt: `Compacted critic prompt from ${seatPrompt.length} to ${fit.prompt.length} chars (${fit.estimatedTokens} est tokens) to fit ${criticEffectiveProvider} budget before send.`,
+                        output: {
+                            provider: criticEffectiveProvider,
+                            fromChars: seatPrompt.length,
+                            toChars: fit.prompt.length,
+                            estimatedTokens: fit.estimatedTokens,
+                            fits: fit.fits
+                        },
+                        durationMs: 0
+                    });
+                    seatPrompt = fit.prompt;
+                }
+            }
             try {
                 if (pagedSlatePlans) {
                     const scorecardMaxTokens = scorecardAnalystMaxTokens(settings);
@@ -1571,29 +1768,52 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     const scorecardMaxTokens = scorecardAnalystMaxTokens(settings);
                     let singleSystemInstruction = baseInstruction;
                     let singlePrompt = seatPrompt;
-                    const singleFixedReserve = 2;
-                    if (
-                        singleSystemInstruction.length + singlePrompt.length + scorecardInstruction.length + singleFixedReserve > criticBudget.maxPromptChars &&
-                        !hasExplicitSeatOverride &&
-                        !isRedTeam &&
-                        !seatPersona
-                    ) {
-                        singleSystemInstruction = COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION;
-                        analyst.setSystemInstruction(singleSystemInstruction);
-                    }
-                    let singlePromptRoom = criticBudget.maxPromptChars - singleSystemInstruction.length - scorecardInstruction.length - singleFixedReserve;
-                    if (singlePromptRoom < 0) {
-                        singleSystemInstruction = COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION;
-                        analyst.setSystemInstruction(singleSystemInstruction);
-                        singlePromptRoom = criticBudget.maxPromptChars - singleSystemInstruction.length - scorecardInstruction.length - singleFixedReserve;
-                    }
-                    if (singlePrompt.length > Math.max(0, singlePromptRoom)) {
-                        singlePrompt = singlePromptRoom > 0 ? trimAtCleanBoundary(singlePrompt, singlePromptRoom) : '';
+                    let scorecardPrompt = singlePrompt + scorecardInstruction;
+                    if (isCritic) {
+                        const fit = fitCriticPromptToProvider(criticEffectiveProvider, scorecardPrompt, singleSystemInstruction);
+                        if (fit.compacted) {
+                            context.addEvent({
+                                agentRole: analyst.role,
+                                action: 'Critic Prompt Compacted for Provider Budget',
+                                modelName: `${criticEffectiveProvider}/${(analyst as any).modelName || 'default'}`,
+                                prompt: `Compacted scorecard critic prompt from ${scorecardPrompt.length} to ${fit.prompt.length} chars (${fit.estimatedTokens} est tokens) to fit ${criticEffectiveProvider} budget before send.`,
+                                output: {
+                                    provider: criticEffectiveProvider,
+                                    fromChars: scorecardPrompt.length,
+                                    toChars: fit.prompt.length,
+                                    estimatedTokens: fit.estimatedTokens,
+                                    fits: fit.fits
+                                },
+                                durationMs: 0
+                            });
+                        }
+                        scorecardPrompt = fit.prompt;
+                    } else {
+                        const singleFixedReserve = 2;
+                        if (
+                            singleSystemInstruction.length + singlePrompt.length + scorecardInstruction.length + singleFixedReserve > criticBudget.maxPromptChars &&
+                            !hasExplicitSeatOverride &&
+                            !isRedTeam &&
+                            !seatPersona
+                        ) {
+                            singleSystemInstruction = COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION;
+                            analyst.setSystemInstruction(singleSystemInstruction);
+                        }
+                        let singlePromptRoom = criticBudget.maxPromptChars - singleSystemInstruction.length - scorecardInstruction.length - singleFixedReserve;
+                        if (singlePromptRoom < 0) {
+                            singleSystemInstruction = COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION;
+                            analyst.setSystemInstruction(singleSystemInstruction);
+                            singlePromptRoom = criticBudget.maxPromptChars - singleSystemInstruction.length - scorecardInstruction.length - singleFixedReserve;
+                        }
+                        if (singlePrompt.length > Math.max(0, singlePromptRoom)) {
+                            singlePrompt = singlePromptRoom > 0 ? trimAtCleanBoundary(singlePrompt, singlePromptRoom) : '';
+                        }
+                        scorecardPrompt = singlePrompt + scorecardInstruction;
                     }
                     const seatResult = await runScorecardSeat({
                         agent: analyst,
                         seat,
-                        prompt: singlePrompt + scorecardInstruction,
+                        prompt: scorecardPrompt,
                         context,
                         runConfig: {
                             ...analystRunConfig,
@@ -1633,6 +1853,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         seat,
                         prompt: seatPrompt,
                         systemInstruction: baseInstruction,
+                        ...(isCritic ? { budget: criticBudget } : {}),
                         registry: emptyCriticAudit ? new ToolRegistry([]) : seatActiveRegistry,
                         context,
                         finalInstruction: isCritic
