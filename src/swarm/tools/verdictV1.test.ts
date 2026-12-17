@@ -63,6 +63,68 @@ describe('W1-SW-VERDICT: SWARM_VERDICT_V1 contract envelope', () => {
     expect(res.headers.get('X-Swarm-Contract')).toBe(String(CONTRACT_VERSION));
   });
 
+  it('L44: explicit critic approval keeps clean approved legs and drops a foreign side-mismatch veto from verdict_v1', () => {
+    vi.stubEnv('SWARM_VERDICT_V1', '1');
+    const picks = [
+      { row: 'R11', eventId: 'nba-40191000', side: 'ML CC(+131)', market: 'moneyline', line: null },
+      { row: 'R24', eventId: 'nba-40191000', side: 'TR -5.5', market: 'spread', line: -5.5 }
+    ];
+    const out: Record<string, any> = reconcileFinalVerdictAndPicks(
+      {
+        picks,
+        criticApproved: true,
+        wageringPass: false,
+        pass: false
+      },
+      {
+        criticPass1Approved: true,
+        criticVerdictApproved: true,
+        hadDeterministicVetoes: true,
+        deterministicVetoes: [
+          { rowId: 'R65', eventId: 'nba-40191000', teamAliases: [], reason: 'row_side_mismatch: fixture +6.5 vs tool -8.5' }
+        ],
+        proposedPicks: picks,
+        vetoedLegs: [
+          {
+            rowId: 'R65',
+            eventId: 'nba-40191000',
+            teamAliases: [],
+            reason: 'row_side_mismatch: fixture row R65 +6.5 vs tool spread -8.5'
+          }
+        ]
+      }
+    );
+
+    expect(out.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+    expect(out.criticApproved).toBe(true);
+    expect(out.wageringPass).toBe(false);
+    expect(out.verdict_v1.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+    expect(out.verdict_v1.criticApproved).toBe(true);
+    expect(out.verdict_v1.wageringPass).toBe(false);
+    expect(out.verdict_v1.vetoedLegs).toEqual([]);
+
+    const outWithoutProposed: Record<string, any> = reconcileFinalVerdictAndPicks(
+      { picks, criticApproved: true, wageringPass: false, pass: false },
+      {
+        criticPass1Approved: true,
+        criticVerdictApproved: true,
+        hadDeterministicVetoes: true,
+        vetoedLegs: [
+          {
+            rowId: 'R65',
+            eventId: 'nba-40191000',
+            teamAliases: [],
+            reason: 'row_side_mismatch: fixture row R65 +6.5 vs tool spread -8.5'
+          }
+        ]
+      }
+    );
+    expect(outWithoutProposed.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+    expect(outWithoutProposed.criticApproved).toBe(true);
+    expect(outWithoutProposed.verdict_v1.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+    expect(outWithoutProposed.verdict_v1.vetoedLegs).toEqual([]);
+  });
+
   it('hydrates generic side:"moneyline" and null metadata on verdict_v1.picks[] from bound R# row', () => {
     vi.stubEnv('SWARM_VERDICT_V1', '1');
     const slate = 'event_id=nhl-401892843 | sport=nhl | Florida @ Tampa Bay | commence=2026-12-03T19:00:00Z | options: R71 Florida Panthers ML (-120), R72 Tampa Bay Lightning ML (+100)';

@@ -373,4 +373,43 @@ describe("critic integrity engine integration", () => {
     const badCard = (result.finalAnalysis.scorecards || []).find((sc: any) => String(sc.seat || "") === "bad");
     expect(badCard).toBeUndefined();
   });
+
+  it("L44: recovers critic-approved cited specialist legs when the manager returns null-shell JSON (Cloudflare malformed repair)", async () => {
+    vi.stubEnv("SWARM_VERDICT_V1", "1");
+    registerCommon({
+      "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
+      "ci-bad-mock": async () => JSON.stringify({ thoughts: "rambling with no schema ".repeat(40) }),
+      "ci-critic-mock": async () =>
+        JSON.stringify({
+          ...GOOD_CARD,
+          seat: "critic",
+          edge: 1.5,
+          key_risk: "late injury report",
+          status: "ok",
+          row_risks: [{ row: "R3", key_risk: "late injury report" }],
+        }),
+      "ci-manager-mock": async () =>
+        JSON.stringify({ _repaired: true, ui_title: null, summary: null, picks: null }),
+    });
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the board",
+      data: DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      settings: baseSettings({}, true),
+    } as any);
+
+    expect(result.finalAnalysis.picks.map((p: any) => p.row)).toEqual(["R3", "R7"]);
+    expect(result.finalAnalysis.criticApproved).toBe(true);
+    expect(result.finalAnalysis.wageringPass).toBe(false);
+    expect(result.finalAnalysis.pass).toBe(false);
+    expect(result.finalAnalysis.status).not.toBe("no_play");
+    expect(result.finalAnalysis.verdict_v1).toBeTruthy();
+    expect(result.finalAnalysis.verdict_v1.picks.map((p: any) => p.row)).toEqual(["R3", "R7"]);
+    expect(result.finalAnalysis.verdict_v1.criticApproved).toBe(true);
+    expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(false);
+  });
 });

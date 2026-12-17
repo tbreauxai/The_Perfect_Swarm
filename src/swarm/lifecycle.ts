@@ -527,7 +527,7 @@ export class AnalysisLifecycle {
                 : (typeof rawData === 'string' ? rawData : '');
 
             let coverageRemovedPicks: any[] = [];
-            if (effectiveCoveredEventIds && currentProposal && Array.isArray(currentProposal.picks)) {
+            if (effectiveCoveredEventIds && effectiveCoveredEventIds.length > 0 && currentProposal && Array.isArray(currentProposal.picks)) {
                 const originalPicksBeforeCoverage = [...currentProposal.picks];
                 const originalCount = originalPicksBeforeCoverage.length;
                 const allowedCoverageIds = verifiedEventIdsSet.size > 0

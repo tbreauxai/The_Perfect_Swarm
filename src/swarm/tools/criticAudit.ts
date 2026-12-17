@@ -1079,14 +1079,27 @@ function buildVerdictV1FromReconciled(
       : Array.isArray(rep.verdict_v1?.vetoedLegs)
         ? rep.verdict_v1.vetoedLegs
         : [];
-  const vetoedLegs: VerdictV1VetoedLeg[] = rawVetoed.map((v: any) => {
-    const rawRow = v?.rowId ?? v?.row ?? null;
-    const row = typeof rawRow === 'string' && rawRow.trim() ? rawRow.trim().toUpperCase() : null;
-    const rawEv = v?.eventId ?? v?.event_id ?? null;
-    const eventId = typeof rawEv === 'string' && rawEv.trim() ? rawEv.trim() : null;
-    const reason = String(v?.reason ?? '');
-    return { row, eventId, reason };
-  });
+  const finalPickRows = new Set(
+    picks.map((pk) => pk.row).filter((r): r is string => typeof r === 'string' && r.length > 0)
+  );
+  // L44: a fixture-row-vs-tool-spread side mismatch on a row outside the clean
+  // approved ticket is stale audit noise, not a veto of the final picks.
+  const isForeignSideMismatchVeto = (v: any, row: string | null, reason: string): boolean => {
+    if (rep.criticApproved !== true || finalPickRows.size === 0) return false;
+    const isSideMismatch = /side[\s_-]*mismatch|spread[\s_-]*(?:value|side|sign)?[\s_-]*mismatch|row[\s_-]*side[\s_-]*mismatch/i.test(reason);
+    if (!isSideMismatch || !row) return false;
+    return !finalPickRows.has(row);
+  };
+  const vetoedLegs: VerdictV1VetoedLeg[] = rawVetoed
+    .map((v: any) => {
+      const rawRow = v?.rowId ?? v?.row ?? null;
+      const row = typeof rawRow === 'string' && rawRow.trim() ? rawRow.trim().toUpperCase() : null;
+      const rawEv = v?.eventId ?? v?.event_id ?? null;
+      const eventId = typeof rawEv === 'string' && rawEv.trim() ? rawEv.trim() : null;
+      const reason = String(v?.reason ?? '');
+      return { row, eventId, reason };
+    })
+    .filter((v: VerdictV1VetoedLeg) => !isForeignSideMismatchVeto(v, v.row || null, v.reason));
 
   const hasPicks = picks.length > 0;
   return {
@@ -1296,13 +1309,16 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
   const deterministicVetoesCount = Array.isArray(options?.deterministicVetoes)
     ? options.deterministicVetoes.length
     : 0;
-  const hadDeterministicVetoes = Boolean(
-    options?.hadDeterministicVetoes ||
-      deterministicVetoesCount > 0 ||
-      options?.criticAuditFailed === true ||
+  const hardFailureSignals = Boolean(
+    options?.criticAuditFailed === true ||
       options?.verificationSuccess === false ||
       rep.verified === false ||
       rep.verification?.success === false
+  );
+  const hadDeterministicVetoesRaw = Boolean(
+    options?.hadDeterministicVetoes ||
+      deterministicVetoesCount > 0 ||
+      hardFailureSignals
   );
 
   const proposedPicks = Array.isArray(options?.proposedPicks) ? options!.proposedPicks! : [];
@@ -1333,6 +1349,27 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
       if (rowId && vetoTextNamesProposalRow(vetoTextBlob, rowMap?.get(rowId), { allTeamLabels, priceCounts })) textVetoedRows.add(rowId);
     }
   }
+  // L44: when the critic explicitly approved clean proposed legs, an unrelated
+  // fixture/tool side-mismatch veto on another row must not flip the
+  // determination to a deterministic veto or drop the ticket.
+  const sideMismatchVetoRx = /side[\s_-]*mismatch|spread[\s_-]*(?:value|side|sign)?[\s_-]*mismatch|row[\s_-]*side[\s_-]*mismatch/i;
+  const vetoComparePicks = proposedPicks.length > 0
+    ? proposedPicks
+    : (Array.isArray(rep.picks) ? rep.picks : []);
+  const foreignSideMismatchVetoes = requestedVetoes.filter((v) =>
+    sideMismatchVetoRx.test(String(v?.reason ?? '')) &&
+    (vetoComparePicks.length === 0 || !vetoComparePicks.some((pk) => pickMatchesVetoedTarget(pk, v)))
+  );
+  const onlyForeignSideMismatchVetoes =
+    pass1Approved === true &&
+    !hardFailureSignals &&
+    vetoComparePicks.length > 0 &&
+    requestedVetoes.length > 0 &&
+    requestedVetoes.every((v) => foreignSideMismatchVetoes.includes(v)) &&
+    textVetoedRows.size === 0 &&
+    options?.criticBlanketVeto !== true &&
+    options?.hadFullVeto !== true;
+  const hadDeterministicVetoes = onlyForeignSideMismatchVetoes ? false : hadDeterministicVetoesRaw;
   const isLegVetoed = (pk: any): boolean => {
     const rowId = proposedRowId(pk);
     if (rowId && textVetoedRows.has(rowId)) return true;

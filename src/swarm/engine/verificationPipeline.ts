@@ -1,13 +1,13 @@
 import { Agent } from '../agent.ts';
 import type { SwarmContext } from '../context.ts';
 import { AnalysisLifecycle } from '../lifecycle.ts';
-import { guardManagerResponse, sanitizeCompilerProposalOddsAndSummary, splitSentencesSafe } from '../parser.ts';
+import { guardManagerResponse, sanitizeCompilerProposalOddsAndSummary, splitSentencesSafe, isMalformedManagerSynthesisOutput } from '../parser.ts';
 import { globalSpecialistProfiler } from '../loadBalancer.ts';
 import { globalTokenBudgetManager } from '../loadBalancer/tokenBudgetManager.ts';
 import { globalProviderLimiter, FAILOVER_MAX_TPM_WAIT_MS } from '../providers/limiter.ts';
 import { isModelDead } from '../server/modelsProvider.ts';
 import { resolveProvider } from './utils.ts';
-import { getManagerContextTokenCeiling } from './synthesisPipeline.ts';
+import { buildManagerRecoveryFromSpecialists, getManagerContextTokenCeiling } from './synthesisPipeline.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat } from './runDebugRecord.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage, type GameHeader } from '../context/gameHeaders.ts';
 import { INJURY_ATTRIBUTION_RULE, auditInjuryAttribution, matchTeamByLabel, sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
@@ -722,7 +722,9 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
     const parsedHeaders = parseGameHeaders(rawInput || task, (p as any)?.params?.eventIds);
     const headersText = renderHeaders(parsedHeaders, 1600);
 
-    const lifecycleResult = await lifecycle.executeAndVerify(
+    let lifecycleResult: any;
+    try {
+        lifecycleResult = await lifecycle.executeAndVerify(
         {
             task,
             dataSample: headersText,
@@ -752,12 +754,82 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             ? "Verify whether this judgment accurately reflects the supplied matchup statistics, injuries, market odds and raw data, follows the active morning judge contract, and outputs valid judge JSON without hallucinations or unsupported claims."
             : "Verify whether this analysis faithfully represents the analyst reports and data, strictly complies with all historical baselines and past lessons without hallucinations or omissions, and does the summary arbitrate analyst disagreements with deciding evidence rather than generic filler, and systematically test and refute ungrounded hypotheses.",
         p.coveredEventIds
-    );
+        );
+    } catch (lifecycleErr) {
+        const recovered = !isMorningJudge
+            ? buildManagerRecoveryFromSpecialists({
+                specialistPicks: p.specialistPicks,
+                compiledReportsText: effectiveCompiledReports,
+                vetoedLegs: p.vetoedLegs,
+                vetoTexts: p.criticVetoes,
+                headers: parsedHeaders,
+                slateText: rawInput || task || headersText,
+                coveredEventIds: p.coveredEventIds,
+                criticVerdictApproved: p.criticVerdictApproved,
+                criticAuditFailed: (p as any).criticAuditFailed === true,
+                scorecards: p.seatScorecards
+            })
+            : null;
+        if (!recovered) throw lifecycleErr;
+        lifecycleResult = {
+            success: true,
+            attempts: 1,
+            finalProposal: recovered,
+            criticFeedback: '',
+            computedRating: 0.35,
+            verifiedEventIds: Array.isArray(p.coveredEventIds) ? p.coveredEventIds : [],
+            criticAuditFailed: false
+        };
+        context.addEvent({
+            agentRole: managerAgent.role,
+            action: 'Manager Verification Recovered from Specialist Picks',
+            modelName: `${managerAgent.provider}/${managerAgent.modelName || 'manager'}`,
+            prompt: 'Manager verification lifecycle failed; recovered critic-approved specialist picks.',
+            output: { picks: Array.isArray(recovered.picks) ? recovered.picks.length : 0 },
+            durationMs: 0
+        });
+    }
 
     const finalProposal = lifecycleResult.finalProposal;
-    const finalAnalysis = isMorningJudge || (finalProposal && typeof finalProposal === 'object' && ('winProbHome' in finalProposal || 'win_prob_home' in finalProposal))
+    let finalAnalysis = isMorningJudge || (finalProposal && typeof finalProposal === 'object' && ('winProbHome' in finalProposal || 'win_prob_home' in finalProposal))
         ? finalProposal
         : guardManagerResponse(finalProposal, "Executive Swarm Synthesis");
+    if (
+        !isMorningJudge &&
+        (isMalformedManagerSynthesisOutput(finalProposal) ||
+            (finalAnalysis &&
+                typeof finalAnalysis === 'object' &&
+                finalAnalysis._repaired === true &&
+                (!Array.isArray(finalAnalysis.picks) || finalAnalysis.picks.length === 0) &&
+                !String(finalAnalysis.summary ?? '').trim() &&
+                !String(finalAnalysis.analysis ?? '').trim() &&
+                !String(finalAnalysis.reason ?? '').trim()))
+    ) {
+        const recovered = buildManagerRecoveryFromSpecialists({
+            specialistPicks: p.specialistPicks,
+            compiledReportsText: effectiveCompiledReports,
+            vetoedLegs: p.vetoedLegs,
+            vetoTexts: p.criticVetoes,
+            headers: parsedHeaders,
+            slateText: rawInput || task || headersText,
+            coveredEventIds: p.coveredEventIds,
+            criticVerdictApproved: p.criticVerdictApproved,
+            criticAuditFailed: (p as any).criticAuditFailed === true,
+            existing: finalAnalysis,
+            scorecards: p.seatScorecards
+        });
+        if (recovered) {
+            finalAnalysis = recovered;
+            context.addEvent({
+                agentRole: managerAgent.role,
+                action: 'Manager Verification Recovered from Specialist Picks',
+                modelName: `${managerAgent.provider}/${managerAgent.modelName || 'manager'}`,
+                prompt: 'Manager reply was malformed or repaired empty; recovered critic-approved specialist picks.',
+                output: { picks: Array.isArray(recovered.picks) ? recovered.picks.length : 0 },
+                durationMs: 0
+            });
+        }
+    }
 
     const recordManagerChange = async (source: string, reason: string, fix: string, before: string, after: string) => {
         await recordSeatFeedbackOnChange({
@@ -987,12 +1059,19 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             const nonSchemaVetoTexts = combinedVetoTexts.filter(
                 t => !isMissingPicksSchemaViolationFeedback(t) && !isProposerRowLockFeedback(t)
             );
+            const isSideMismatchVeto = (text: unknown): boolean =>
+                /side[\s_-]*mismatch|spread[\s_-]*(?:value|side|sign)?[\s_-]*mismatch|row[\s_-]*side[\s_-]*mismatch/i.test(String(text || ''));
+            const onlySideMismatchVetoes =
+                combinedVetoedLegs.every((v) => isSideMismatchVeto(v.reason)) &&
+                nonSchemaVetoTexts.every((t) => isSideMismatchVeto(t));
             const canAttemptHydrationRecovery =
                 (!Array.isArray(finalAnalysis.picks) || finalAnalysis.picks.length === 0) &&
                 p.criticVerdictApproved !== false &&
-                nonSchemaVetoTexts.length === 0 &&
-                combinedVetoedLegs.length === 0 &&
                 combinedVetoedClaims.length === 0 &&
+                (
+                    (nonSchemaVetoTexts.length === 0 && combinedVetoedLegs.length === 0) ||
+                    (p.criticVerdictApproved === true && onlySideMismatchVetoes)
+                ) &&
                 (isMissingPicksSchemaViolationFeedback(lastAttemptFeedback) ||
                     isProposerRowLockFeedback(lastAttemptFeedback) ||
                     p.criticVerdictApproved === true ||
@@ -1313,7 +1392,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
         }
     }
 
-    if (p.coveredEventIds && Array.isArray(finalAnalysis?.picks)) {
+    if (p.coveredEventIds && p.coveredEventIds.length > 0 && Array.isArray(finalAnalysis?.picks)) {
         const originalCount = finalAnalysis.picks.length;
         finalAnalysis.picks = filterPicksByCoverage(finalAnalysis.picks, p.coveredEventIds, parsedHeaders);
         if (finalAnalysis.picks.length === 0 && originalCount > 0) {
@@ -1367,7 +1446,12 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             ...(Array.isArray(lifecycleResult?.accumulatedVetoes) ? lifecycleResult.accumulatedVetoes : [])
         ]).filter(t => !isMissingPicksSchemaViolationFeedback(t));
         const earlyVetoedLegs = mergeVetoedLegTargets(p.vetoedLegs, lifecycleResult?.vetoedLegs);
-        if (earlyCombinedVetoes.length === 0 && earlyVetoedLegs.length === 0 && lifecycleResult?.success !== false) {
+        const isSideMismatchVeto = (text: unknown): boolean =>
+            /side[\s_-]*mismatch|spread[\s_-]*(?:value|side|sign)?[\s_-]*mismatch|row[\s_-]*side[\s_-]*mismatch/i.test(String(text || ''));
+        const onlySideMismatchVetoes =
+            earlyCombinedVetoes.every((t) => isSideMismatchVeto(t)) &&
+            earlyVetoedLegs.every((v) => isSideMismatchVeto(v.reason));
+        if (lifecycleResult?.success !== false && onlySideMismatchVetoes) {
             const lateHydration = hydrateMissingPicksFromSpecialists(finalAnalysis, {
                 specialistPicks: p.specialistPicks,
                 compiledReportsText: effectiveCompiledReports,

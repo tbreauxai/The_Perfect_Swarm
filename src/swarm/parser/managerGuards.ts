@@ -11,7 +11,7 @@ import {
     type ManagerResponse
 } from '../schemas.ts';
 import type { VerificationResult } from '../types.ts';
-import { parseJsonSafe, parseJsonSafeWithStatus } from './parseJsonSafe.ts';
+import { parseJsonSafe, parseJsonSafeWithStatus, parseStrictJsonObject } from './parseJsonSafe.ts';
 import {
     extractFirstSentenceSafe,
     normalizeScorecardsArray,
@@ -20,6 +20,57 @@ import {
     splitSentencesSafe,
     stripApproximateOdds
 } from './normalizationGuards.ts';
+
+/**
+ * L44: A manager payload is only usable when it carries actual response content.
+ * Valid JSON shells with all-null/empty fields (for example
+ * `{ ui_title: null, summary: null, picks: null }`) must be rejected instead of
+ * being repaired into a synthetic empty pass.
+ */
+export function isUsableManagerOutput(input: unknown): boolean {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return false;
+    const raw = input as Record<string, any>;
+    const hasText = (v: unknown): boolean => typeof v === 'string' && v.trim().length > 0;
+    if (hasText(raw.summary) || hasText(raw.analysis) || hasText(raw.reason) || hasText(raw.verdict)) return true;
+    if (Array.isArray(raw.picks)) return true;
+    if (Array.isArray(raw.components) && raw.components.length > 0) return true;
+    if (Array.isArray(raw.scorecards) && raw.scorecards.length > 0) return true;
+    if (Array.isArray(raw.insights) && raw.insights.length > 0) return true;
+    if (Array.isArray(raw.recommendations) && raw.recommendations.length > 0) return true;
+    if (typeof raw.winProbHome === 'number' && Number.isFinite(raw.winProbHome)) return true;
+    if (typeof raw.win_prob_home === 'number' && Number.isFinite(raw.win_prob_home)) return true;
+    if (hasText(raw.title) && (hasText(raw.analysis) || hasText(raw.summary))) return true;
+    // Generic manager-seat JSON calls (probes, fallback tests, non-synthesis tasks)
+    // may use custom fields. They are usable when at least one unknown field carries
+    // a real value; a null/empty manager shell still fails the checks above.
+    const knownManagerKeys = new Set([
+        '_repaired', 'ui_title', 'summary', 'analysis', 'picks', 'wageringPass',
+        'criticApproved', 'pass', 'status', 'reason', 'components', 'scorecards',
+        'metadata', 'winProbHome', 'win_prob_home', 'verdict', 'insights',
+        'recommendations', 'title'
+    ]);
+    const hasMeaningfulValue = (value: unknown): boolean => {
+        if (value === null || value === undefined) return false;
+        if (typeof value === 'string') return value.trim().length > 0;
+        if (Array.isArray(value)) return value.length > 0;
+        if (typeof value === 'object') return Object.keys(value as Record<string, unknown>).length > 0;
+        return true;
+    };
+    return Object.keys(raw).some((key) => !knownManagerKeys.has(key) && hasMeaningfulValue(raw[key]));
+}
+
+/**
+ * L44: True when raw manager output is malformed JSON or a null/empty shell.
+ * Agent.run rejects these before schema repair; synthesis/verification pipelines
+ * use this to route to approved-specialist recovery instead of an empty no_play.
+ */
+export function isMalformedManagerSynthesisOutput(input: unknown): boolean {
+    if (typeof input === 'string') {
+        return !parseStrictJsonObject(input).ok;
+    }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) return true;
+    return !isUsableManagerOutput(input);
+}
 
 /**
  * Domain guard for ManagerResponseSchema: guaranteed valid Generative UI schema.

@@ -217,7 +217,7 @@ export async function executeScorecardSynthesis(p: {
     },
   );
 
-  if (blackboard.coveredEventIds && Array.isArray(result?.picks)) {
+  if (blackboard.coveredEventIds && blackboard.coveredEventIds.length > 0 && Array.isArray(result?.picks)) {
     const headers = parseGameHeaders(blackboard.board || blackboard.brief);
     const originalCount = result.picks.length;
     result.picks = filterPicksByCoverage(result.picks, blackboard.coveredEventIds, headers);

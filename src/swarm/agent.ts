@@ -38,7 +38,7 @@ import {
 } from './engine/seatIndependence.ts';
 import { findPromptSection, PROMPT_TRIM_MARKER, trimPromptToLimit } from './engine/promptTrimmer.ts';
 import { globalPayloadCache, PayloadCache } from './cache.ts';
-import { parseJsonSafe, parseJsonSafeWithStatus, parseStrictJsonObject, guardManagerResponse, guardAnalystResponse } from './parser.ts';
+import { parseJsonSafe, parseJsonSafeWithStatus, parseStrictJsonObject, guardManagerResponse, guardAnalystResponse, isUsableManagerOutput } from './parser.ts';
 import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './engine/constants.ts';
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
@@ -1450,6 +1450,7 @@ export class Agent {
             for (let attempt = 1; attempt <= maxRetries; attempt++) {
                 throwIfAborted(runSignal);
                 const attemptStartTime = Date.now();
+                let attemptCacheFingerprint = '';
                 try {
                     const adapter = ProviderRegistry.get(currentTarget.provider);
                     
@@ -1524,6 +1525,7 @@ export class Agent {
                         targetPrompt,
                         { model: currentTarget.modelName || this.modelName, maxTokens: effectiveConfig.maxTokens }
                     );
+                    attemptCacheFingerprint = cacheFingerprint;
                     
                     let textOutput: string;
                     const cachedText = effectiveConfig.bypassCache ? null : globalPayloadCache.get<string>(cacheFingerprint);
@@ -1671,10 +1673,6 @@ export class Agent {
                         }
                         throw new Error(`[EMPTY_COMPLETION] ${currentTarget.provider}/${targetModel} returned blank output`);
                     }
-                    if (!cachedText && !effectiveConfig.bypassCache) {
-                        globalPayloadCache.set(cacheFingerprint, textOutput);
-                    }
-
                     const durationMs = Date.now() - startTime;
                     let parsedOutput: any = textOutput;
                     let validationSuccess = true;
@@ -1683,6 +1681,7 @@ export class Agent {
                         if (textOutput.includes('```tool_call') || textOutput.includes('[TOOL_CALL') || textOutput.includes('[TOOL_EXECUTION')) {
                             parsedOutput = textOutput;
                         } else {
+                            const isManagerSeat = isManagerSeatRole(this.role, this.id);
                             if (isCriticRole) {
                                 const strictCriticJson = parseStrictJsonObject(textOutput);
                                 if (!strictCriticJson.ok) {
@@ -1696,48 +1695,70 @@ export class Agent {
                                     throw parseErr;
                                 }
                             }
-                            const { data: candidate, repaired: parseRepaired } = parseJsonSafeWithStatus(textOutput);
-                            const hasParsedKeys = candidate && typeof candidate === 'object' && (
-                                Array.isArray(candidate) ? candidate.length > 0 : Object.keys(candidate).length > 0
-                            );
-                            // S2/S3: Treat unparsed/truncated non-JSON output on proposer seats (a1/a2) as parse_failed
-                            // and trigger failover/retry instead of returning status: "ok" with truncated prose & picks: [].
-                            const isProposerSeat =
-                                this.id === 'a1' ||
-                                this.id === 'a2' ||
-                                /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || '');
-                            const hasNativeToolCallInText =
-                                typeof textOutput === 'string' &&
-                                /"tool"\s*:|"tool_calls"\s*:|get_(?:matchup|injury|market|environment|player_prop|historical)/i.test(textOutput);
-                            const rawTrimmedForTrunc = typeof textOutput === 'string' ? textOutput.trim() : '';
-                            const hasTruncatedJson =
-                                Boolean(rawTrimmedForTrunc) &&
-                                (rawTrimmedForTrunc.startsWith('{') || rawTrimmedForTrunc.startsWith('[')) &&
-                                extractLargestValidJson(rawTrimmedForTrunc) === null;
-                            const missingProposerFieldsAfterRepair =
-                                parseRepaired &&
-                                !Array.isArray((candidate as any)?.scorecards) &&
-                                (
-                                    (hasTruncatedJson && (!Array.isArray((candidate as any)?.picks) || (candidate as any).picks.length === 0)) ||
-                                    (
-                                        !Array.isArray((candidate as any)?.picks) &&
-                                        (!Array.isArray((candidate as any)?.insights) || (candidate as any).insights.length === 0)
-                                    )
+                            if (isManagerSeat) {
+                                // L44: never repair malformed/quoted/truncated manager JSON or null-field shells.
+                                // Rejecting here triggers the normal retry/failover chain to a usable manager provider.
+                                const strictManagerJson = parseStrictJsonObject(textOutput);
+                                const managerError = !strictManagerJson.ok
+                                    ? (strictManagerJson.error || 'invalid JSON')
+                                    : (!isUsableManagerOutput(strictManagerJson.data)
+                                        ? 'reply has no usable manager fields (null or empty payload)'
+                                        : '');
+                                if (managerError) {
+                                    const rawSnippet = redactErrorSnippet(String(textOutput || 'empty response'), 120);
+                                    const parseErr: any = new Error(
+                                        `[PARSE_FAILED:unparsed_json] manager reply is not a strict usable JSON object (${managerError}): ${rawSnippet}`
+                                    );
+                                    parseErr.reason = 'unparsed_json';
+                                    parseErr.parseFailed = true;
+                                    parseErr.rawSnippet = rawSnippet;
+                                    throw parseErr;
+                                }
+                                parsedOutput = strictManagerJson.data;
+                            } else {
+                                const { data: candidate, repaired: parseRepaired } = parseJsonSafeWithStatus(textOutput);
+                                const hasParsedKeys = candidate && typeof candidate === 'object' && (
+                                    Array.isArray(candidate) ? candidate.length > 0 : Object.keys(candidate).length > 0
                                 );
-                            if (
-                                (!hasParsedKeys || missingProposerFieldsAfterRepair) &&
-                                isProposerSeat &&
-                                !hasNativeToolCallInText &&
-                                (targetIdx < targetChain.length - 1 || attempt < maxRetries)
-                            ) {
-                                const rawSnippet = redactErrorSnippet(textOutput || 'empty response', 120);
-                                const parseErr: any = new Error(`[PARSE_FAILED:unparsed_json] ${rawSnippet}`);
-                                parseErr.reason = 'unparsed_json';
-                                parseErr.parseFailed = true;
-                                parseErr.rawSnippet = rawSnippet;
-                                throw parseErr;
+                                // S2/S3: Treat unparsed/truncated non-JSON output on proposer seats (a1/a2) as parse_failed
+                                // and trigger failover/retry instead of returning status: "ok" with truncated prose & picks: [].
+                                const isProposerSeat =
+                                    this.id === 'a1' ||
+                                    this.id === 'a2' ||
+                                    /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || '');
+                                const hasNativeToolCallInText =
+                                    typeof textOutput === 'string' &&
+                                    /"tool"\s*:|"tool_calls"\s*:|get_(?:matchup|injury|market|environment|player_prop|historical)/i.test(textOutput);
+                                const rawTrimmedForTrunc = typeof textOutput === 'string' ? textOutput.trim() : '';
+                                const hasTruncatedJson =
+                                    Boolean(rawTrimmedForTrunc) &&
+                                    (rawTrimmedForTrunc.startsWith('{') || rawTrimmedForTrunc.startsWith('[')) &&
+                                    extractLargestValidJson(rawTrimmedForTrunc) === null;
+                                const missingProposerFieldsAfterRepair =
+                                    parseRepaired &&
+                                    !Array.isArray((candidate as any)?.scorecards) &&
+                                    (
+                                        (hasTruncatedJson && (!Array.isArray((candidate as any)?.picks) || (candidate as any).picks.length === 0)) ||
+                                        (
+                                            !Array.isArray((candidate as any)?.picks) &&
+                                            (!Array.isArray((candidate as any)?.insights) || (candidate as any).insights.length === 0)
+                                        )
+                                    );
+                                if (
+                                    (!hasParsedKeys || missingProposerFieldsAfterRepair) &&
+                                    isProposerSeat &&
+                                    !hasNativeToolCallInText &&
+                                    (targetIdx < targetChain.length - 1 || attempt < maxRetries)
+                                ) {
+                                    const rawSnippet = redactErrorSnippet(textOutput || 'empty response', 120);
+                                    const parseErr: any = new Error(`[PARSE_FAILED:unparsed_json] ${rawSnippet}`);
+                                    parseErr.reason = 'unparsed_json';
+                                    parseErr.parseFailed = true;
+                                    parseErr.rawSnippet = rawSnippet;
+                                    throw parseErr;
+                                }
+                                parsedOutput = hasParsedKeys ? candidate : textOutput;
                             }
-                            parsedOutput = hasParsedKeys ? candidate : textOutput;
                             
                             if (config?.zodSchema) {
                                 let parsed = config.zodSchema.safeParse(parsedOutput);
@@ -1789,6 +1810,11 @@ export class Agent {
                         }
                     }
 
+                    // L44: only cache output after strict JSON/manager validation succeeds.
+                    if (!cachedText && !effectiveConfig.bypassCache) {
+                        globalPayloadCache.set(cacheFingerprint, textOutput);
+                    }
+
                     const eventBase = {
                         agentRole: eventRole,
                         action: isFallback ? `Completed execution via failover (${currentTarget.provider})` : 'Completed execution',
@@ -1810,6 +1836,10 @@ export class Agent {
                     lastFailedModel = currentTarget.modelName || this.modelName;
                     const errMsg = err?.message || String(err);
                     const errLower = errMsg.toLowerCase();
+                    // L44: invalidate any cached malformed manager/JSON output before retry or failover.
+                    if (attemptCacheFingerprint && (err?.parseFailed || errMsg.includes('SCHEMA_VALIDATION_FAILED'))) {
+                        globalPayloadCache.invalidate(attemptCacheFingerprint);
+                    }
                     console.warn(`[${this.role}][${currentTarget.provider}] Attempt ${attempt}/${maxRetries} failed:`, errMsg);
 
                     // Auto-correction for schema failures (retry same provider once)
