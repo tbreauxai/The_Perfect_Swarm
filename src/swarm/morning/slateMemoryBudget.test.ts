@@ -79,9 +79,6 @@ function createLessonReadSpyCortex() {
       losses: [],
       formattedBlock: ''
     })),
-    retrieveMemories: vi.fn(async () => [
-      { category: 'failure_reflection', memory_type: 'failure_reflection', rule: 'Guardrail lesson.' }
-    ]),
     listUnprocessedGradedLessons: vi.fn(async () => [
       {
         id: 'graded-1',
@@ -263,7 +260,6 @@ describe('S4a morning slate memory budget', () => {
     expect(ctx.retrieve).not.toHaveBeenCalled();
     expect(ctx.retrieveExemplars).not.toHaveBeenCalled();
     expect(ctx.retrieveContrastivePostMortems).not.toHaveBeenCalled();
-    expect(ctx.retrieveMemories).not.toHaveBeenCalled();
     expect(ctx.listUnprocessedGradedLessons).not.toHaveBeenCalled();
   });
 
@@ -290,7 +286,6 @@ describe('S4a morning slate memory budget', () => {
       expect(ctx.retrieve).not.toHaveBeenCalled();
       expect(ctx.retrieveExemplars).not.toHaveBeenCalled();
       expect(ctx.retrieveContrastivePostMortems).not.toHaveBeenCalled();
-      expect(ctx.retrieveMemories).not.toHaveBeenCalled();
       expect(ctx.listUnprocessedGradedLessons).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledTimes(1);
       expect(String(warn.mock.calls[0]?.[0])).toContain('lesson_limit_reached');
@@ -345,8 +340,8 @@ describe('S4a morning slate memory budget', () => {
 
   it('skips Qdrant guardrail retrieval when memory retrieval is off', async () => {
     const ctx = {
-      retrieveMemories: vi.fn(async () => [
-        { category: 'failure_reflection', memory_type: 'failure_reflection', rule: 'Bad lesson.' }
+      retrieve: vi.fn(async () => [
+        { category: 'failure_reflection', memoryType: 'graded_lesson', rule: 'Bad lesson.' }
       ])
     };
 
@@ -358,14 +353,14 @@ describe('S4a morning slate memory budget', () => {
     });
 
     expect(result).toEqual([]);
-    expect(ctx.retrieveMemories).not.toHaveBeenCalled();
+    expect(ctx.retrieve).not.toHaveBeenCalled();
   });
 
   it('keeps guardrail Qdrant retrieval inside the shared slate budget', async () => {
     const ctx = {
-      retrieveMemories: vi.fn(async () => [
-        { category: 'failure_reflection', memory_type: 'failure_reflection', rule: 'Rule one.' },
-        { category: 'failure_reflection', memory_type: 'failure_reflection', rule: 'Rule two.' }
+      retrieve: vi.fn(async () => [
+        { category: 'failure_reflection', memoryType: 'graded_lesson', rule: 'Rule one.' },
+        { category: 'failure_reflection', memoryType: 'graded_lesson', rule: 'Rule two.' }
       ])
     };
     const runBudget = createMorningSlateMemoryBudget();
@@ -379,7 +374,7 @@ describe('S4a morning slate memory budget', () => {
     });
     expect(first.map((g) => g.rule)).toEqual(['Rule one.']);
     expect(runBudget.usedLessons).toBe(1);
-    expect(ctx.retrieveMemories).toHaveBeenCalledTimes(1);
+    expect(ctx.retrieve).toHaveBeenCalledTimes(1);
 
     runBudget.usedLessons = runBudget.lessonLimit;
     const second = await getDistilledDomainGuardrails({
@@ -389,6 +384,6 @@ describe('S4a morning slate memory budget', () => {
       runBudget
     });
     expect(second).toEqual([]);
-    expect(ctx.retrieveMemories).toHaveBeenCalledTimes(1);
+    expect(ctx.retrieve).toHaveBeenCalledTimes(1);
   });
 });

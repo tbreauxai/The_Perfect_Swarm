@@ -7,6 +7,7 @@ import { globalProviderLimiter } from '../providers/limiter.ts';
 import { isModelDead } from '../server/modelsProvider.ts';
 import { parseJsonSafe } from '../parser/parseJsonSafe.ts';
 import { sanitizeMemoryRecallFields, sanitizeStaleRowReferences } from '../memory/memorySanitizer.ts';
+import { normalizeDomain } from '../memory/tags.ts';
 
 export interface OfflineReflectionInput {
     workflowId?: string;
@@ -75,6 +76,27 @@ export function clearDistilledGuardrails(): void {
     distilledGuardrailsStore.length = 0;
 }
 
+const GENERIC_GUARDRAIL_DOMAINS = new Set(['general', 'general_tabular', 'sports_analytics', 'sports-betting', 'sports_betting']);
+
+/** Maps a stored or requested guardrail domain to its canonical key. */
+function guardrailDomainKey(value: unknown): string {
+    const raw = String(value ?? '').trim();
+    return normalizeDomain(raw || undefined);
+}
+
+/** Generic persona profiles cover every guardrail for the app. */
+function isGenericGuardrailRequest(domainKey: string): boolean {
+    return !domainKey || GENERIC_GUARDRAIL_DOMAINS.has(domainKey);
+}
+
+/** Specific requests match the same domain or a generic guardrail. */
+function matchesGuardrailDomain(itemDomain: unknown, requestedDomainKey: string, genericRequest: boolean): boolean {
+    if (genericRequest) return true;
+    const itemKey = guardrailDomainKey(itemDomain);
+    if (!itemKey || itemKey === 'general' || itemKey === 'general_tabular') return true;
+    return itemKey === requestedDomainKey;
+}
+
 export async function getDistilledDomainGuardrails(options: {
     appId: string;
     domain?: string;
@@ -87,20 +109,21 @@ export async function getDistilledDomainGuardrails(options: {
 }): Promise<DistilledDomainGuardrail[]> {
     const limit = Math.max(1, Math.min(10, options.limit ?? 4));
     const normApp = String(options.appId || 'swarm').trim().toLowerCase();
-    const normDomain = String(options.domain || 'general').trim().toLowerCase();
+    const requestedDomainRaw = typeof options.domain === 'string' ? options.domain.trim() : '';
+    const requestedDomainKey = guardrailDomainKey(requestedDomainRaw);
+    const genericDomainRequest = isGenericGuardrailRequest(requestedDomainKey);
 
     const matches = distilledGuardrailsStore.filter(g => {
         const sameApp = g.appId.toLowerCase() === normApp || g.appId.toLowerCase() === 'global';
         if (!sameApp) return false;
-        if (!options.domain || normDomain === 'general' || normDomain === 'general_tabular') return true;
-        return g.domain.toLowerCase() === normDomain || g.domain.toLowerCase() === 'general_tabular';
+        return matchesGuardrailDomain(g.domain, requestedDomainKey, genericDomainRequest);
     });
 
     if (
         !options.disableMemoryRetrieval &&
         matches.length < limit &&
         options.cortex &&
-        typeof (options.cortex as any).retrieveMemories === 'function'
+        typeof options.cortex.retrieve === 'function'
     ) {
         const budget = options.runBudget;
         const remainingBudget = budget
@@ -117,14 +140,18 @@ export async function getDistilledDomainGuardrails(options: {
                 const queryLimit = remainingBudget === undefined
                     ? limit * 2
                     : Math.max(1, Math.min(limit * 2, remainingBudget));
-                const retrieved = await (options.cortex as any).retrieveMemories(
-                    `failure_reflection guardrail ${normDomain}`,
-                    {
-                        appId: options.appId,
-                        domain: options.domain,
-                        limit: queryLimit,
-                        includeShared: false
-                    }
+                const retrievalOptions = {
+                    appId: options.appId,
+                    ...(genericDomainRequest
+                        ? {}
+                        : { domains: [requestedDomainRaw, 'general', 'general_tabular'] }),
+                    includeShared: false,
+                    limit: queryLimit
+                };
+                const retrieved = await options.cortex.retrieve(
+                    `failure_reflection guardrail ${requestedDomainKey}`,
+                    retrievalOptions,
+                    queryLimit
                 );
                 if (Array.isArray(retrieved)) {
                     for (const item of retrieved) {
@@ -135,19 +162,39 @@ export async function getDistilledDomainGuardrails(options: {
                             if (used >= cap) break;
                         }
                         if (!item || typeof item !== 'object') continue;
-                        if (item.category !== 'failure_reflection' && item.memory_type !== 'graded_lesson') continue;
+                        const category = String(item.category || '').trim().toLowerCase();
+                        const memoryTypes = [item.memoryType, item.memory_type, item.type].map(value =>
+                            String(value || '').trim().toLowerCase()
+                        );
+                        const isGuardrailLesson =
+                            category === 'failure_reflection' ||
+                            memoryTypes.includes('failure_reflection') ||
+                            memoryTypes.includes('graded_lesson');
+                        if (!isGuardrailLesson) continue;
                         const rule = sanitizeStaleRowReferences(String(item.rule || '').trim());
                         if (!rule) continue;
                         if (matches.some(m => m.rule === rule)) continue;
+                        const itemApp = String(item.appId || item.originApp || item.app_id || options.appId).trim();
+                        const itemAppKey = itemApp.toLowerCase();
+                        if (itemAppKey !== normApp && itemAppKey !== 'global') continue;
+                        const itemDomain = String(
+                            item.domain ||
+                            item.sport ||
+                            item.sportKey ||
+                            item.sport_key ||
+                            requestedDomainRaw ||
+                            requestedDomainKey
+                        ).trim();
+                        if (!matchesGuardrailDomain(itemDomain, requestedDomainKey, genericDomainRequest)) continue;
                         matches.push({
                             id: String(item.lessonId || item.id || crypto.randomUUID()),
-                            appId: String(item.app_id || item.originApp || options.appId),
-                            domain: String(item.domain || normDomain),
+                            appId: itemApp,
+                            domain: itemDomain || requestedDomainKey || 'general',
                             rule,
-                            triggerCondition: sanitizeStaleRowReferences(String(item.triggerCondition || `domain=${normDomain}`)),
-                            verificationCheck: sanitizeStaleRowReferences(String(item.verificationCheck || item.reason || 'Verify prior guardrail condition before finalizing output.')),
+                            triggerCondition: sanitizeStaleRowReferences(String(item.triggerCondition || item.trigger_condition || `domain=${requestedDomainKey || 'general'}`)),
+                            verificationCheck: sanitizeStaleRowReferences(String(item.verificationCheck || item.verification_check || item.reason || 'Verify prior guardrail condition before finalizing output.')),
                             severity: item.severity === 'high' ? 'high' : 'medium',
-                            createdAt: String(item.date || item.timestamp || new Date().toISOString())
+                            createdAt: String(item.date || item.gradedAt || item.timestamp || item.createdAt || new Date().toISOString())
                         });
                         if (budget) {
                             budget.usedLessons = Math.max(0, Math.floor(budget.usedLessons || 0)) + 1;
@@ -155,7 +202,7 @@ export async function getDistilledDomainGuardrails(options: {
                     }
                 }
             } catch {
-                // Non-blocking fallback to in-memory store
+                // Fail closed to the in-memory guardrail store when the cortex read fails.
             }
         }
     }
