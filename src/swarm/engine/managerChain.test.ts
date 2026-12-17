@@ -188,6 +188,37 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     ).toEqual(["groq:openai/gpt-oss-20b"]);
   });
 
+  it("L43: chat analyst pool adds server-keyed NVIDIA Super + Cloudflare safety fallbacks without changing seat models", () => {
+    const agents = [
+      { id: "manager", role: "Manager Node", provider: "gemini", model: "gemini-3.5-flash-lite" },
+      { id: "a1", role: "Quant Proposer", provider: "gemini", model: "gemini-3.5-flash-lite" },
+      { id: "a2", role: "Market Proposer", provider: "groq", model: "openai/gpt-oss-120b" },
+    ];
+    const pool = buildAnalystPool(
+      ["gemini", "openrouter", "groq", "mistral", "nvidia", "cloudflare"] as any,
+      {} as any,
+      agents as any,
+    );
+    expect(ids(pool)).toContain("nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b");
+    expect(ids(pool)).toContain("cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+    expect(ids(pool)).toContain("gemini:gemini-3.5-flash-lite");
+    expect(ids(pool)).toContain("groq:openai/gpt-oss-120b");
+    expect(ids(pool)).not.toContain("github");
+
+    const resolved = resolveSwarmAgents({ agents } as any, undefined);
+    const a1 = resolved.analysts.find((a) => a.id === "a1")!;
+    const a2 = resolved.analysts.find((a) => a.id === "a2")!;
+    expect(a1.provider).toBe("gemini");
+    expect(a1.modelName).toBe("gemini-3.5-flash-lite");
+    expect(a2.provider).toBe("groq");
+    expect(a2.modelName).toBe("openai/gpt-oss-120b");
+    for (const seat of [a1, a2]) {
+      const chain = ids(seat.getFallbacks());
+      expect(chain).toContain("nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b");
+      expect(chain).toContain("cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+    }
+  });
+
   it("mergeFallbacks de-duplicates provider+model, keeping the first", () => {
     const merged = mergeFallbacks(
       [{ provider: "gemini", modelName: "a", apiKey: "k" } as any],

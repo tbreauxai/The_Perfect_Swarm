@@ -1375,7 +1375,9 @@ export class Agent {
                         preCheck.estimatedWaitMs || 0
                     )
                 );
-                const waitMs = hasFastBackup && rawWaitMs > 1500 ? 0 : rawWaitMs;
+                // L43: when a healthy fallback can take the call now, do not sleep on a
+                // budget wait (for example Groq TPM exhaustion) before shifting seat.
+                const waitMs = hasFastBackup ? 0 : rawWaitMs;
                 if (Number.isFinite(waitMs) && waitMs > 0) {
                     await new Promise(resolve => setTimeout(resolve, waitMs));
                 }
