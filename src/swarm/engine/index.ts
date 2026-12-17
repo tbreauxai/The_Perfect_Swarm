@@ -152,7 +152,7 @@ import {
 } from "./partialResult.ts";
 import { pickMatchesVetoedTarget, runDeepAnalysisVerification } from "./verificationPipeline.ts";
 import { runLearningPipeline } from "./learningPipeline.ts";
-import { detectUncitedBlanketCriticVeto, enforceCriticIntegrityOnFinalAnalysis, isBlanketCriticScorecard, isCriticSeatLabel, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass } from "../tools/criticAudit.ts";
+import { detectUncitedBlanketCriticVeto, enforceCriticIntegrityOnFinalAnalysis, isBlanketCriticScorecard, isCriticSeatLabel, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass, syncVerdictV1WithFinalAnalysis } from "../tools/criticAudit.ts";
 import { isScorecardMode } from "./scorecard.ts";
 import { buildBlackboard } from "./blackboard.ts";
 import {
@@ -2038,6 +2038,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
 
             normalizeFinalPickStakes(finalAnalysis);
             attachStructuredPassResult(finalAnalysis, clusterResult.latestClusterDigests);
+            // L29: final guard after all veto/fail-closed steps; never leave stale verdict_v1 picks.
+            syncVerdictV1WithFinalAnalysis(finalAnalysis);
             const liveFinalAnalysis =
                 finalAnalysis &&
                 typeof finalAnalysis === 'object' &&

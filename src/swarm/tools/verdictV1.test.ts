@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { reconcileFinalVerdictAndPicks } from './criticAudit.ts';
+import { enforceCriticIntegrityOnFinalAnalysis, reconcileFinalVerdictAndPicks, recomputeFinalComponentsAndScorecards } from './criticAudit.ts';
 import { syncCompilerProseWithFinalPicks } from './compilerProseSync.ts';
 import { CONTRACT_VERSION } from '../contract/wireContract.ts';
 import { serializeSwarmResult } from '../server/routes/helpers.ts';
@@ -121,5 +121,132 @@ describe('W1-SW-VERDICT: SWARM_VERDICT_V1 contract envelope', () => {
         line: null
       }
     ]);
+  });
+
+  it('L29: clears stale verdict_v1 picks when the final critic integrity guard fails closed', () => {
+    vi.stubEnv('SWARM_VERDICT_V1', '1');
+    const out: Record<string, any> = reconcileFinalVerdictAndPicks(
+      {
+        picks: [{ row: 'R1', eventId: 'nba-1', side: 'Home -3.5', market: 'spread', line: -3.5 }],
+        criticApproved: true,
+        wageringPass: false,
+        summary: '2-leg parlay recommended'
+      },
+      { criticPass1Approved: true }
+    );
+    expect(out.verdict_v1.picks).toHaveLength(1);
+
+    enforceCriticIntegrityOnFinalAnalysis(out, {
+      criticUnavailable: true,
+      criticReason: 'Risk Critic failed or is degraded (critic); failing closed with NO PLAY.'
+    });
+
+    expect(out.picks).toEqual([]);
+    expect(out.criticApproved).toBe(false);
+    expect(out.wageringPass).toBe(true);
+    expect(out.criticStatus).toBe('unavailable');
+    expect(out.verdict_v1.picks).toEqual([]);
+    expect(out.verdict_v1.criticApproved).toBe(false);
+    expect(out.verdict_v1.wageringPass).toBe(true);
+    expect(out.verdict_v1.contractVersion).toBe(CONTRACT_VERSION);
+  });
+
+  it('L29: clears stale verdict_v1 picks when a final blanket critic veto fails closed', () => {
+    vi.stubEnv('SWARM_VERDICT_V1', '1');
+    const out: Record<string, any> = reconcileFinalVerdictAndPicks(
+      {
+        picks: [{ row: 'R2', eventId: 'nhl-2', side: 'Away ML', market: 'ml', line: null }],
+        criticApproved: true,
+        wageringPass: false
+      },
+      { criticPass1Approved: true }
+    );
+    expect(out.verdict_v1.picks).toHaveLength(1);
+
+    enforceCriticIntegrityOnFinalAnalysis(out, {
+      criticBlanketVeto: true,
+      criticReason: 'Risk Critic issued a blanket NO PLAY veto without row-specific exceptions.'
+    });
+
+    expect(out.picks).toEqual([]);
+    expect(out.criticApproved).toBe(false);
+    expect(out.wageringPass).toBe(true);
+    expect(out.criticBlanketVeto).toBe(true);
+    expect(out.verdict_v1.picks).toEqual([]);
+    expect(out.verdict_v1.criticApproved).toBe(false);
+    expect(out.verdict_v1.wageringPass).toBe(true);
+  });
+
+  it('L29: clears stale verdict_v1 picks on recompute after picks are emptied', () => {
+    vi.stubEnv('SWARM_VERDICT_V1', '1');
+    const out: Record<string, any> = reconcileFinalVerdictAndPicks(
+      {
+        picks: [{ row: 'R3', eventId: 'nba-3', side: 'Over 221.5', market: 'total', line: 221.5 }],
+        criticApproved: true,
+        wageringPass: false
+      },
+      { criticPass1Approved: true }
+    );
+    expect(out.verdict_v1.picks).toHaveLength(1);
+
+    out.picks = [];
+    out.criticApproved = false;
+    out.wageringPass = true;
+    recomputeFinalComponentsAndScorecards(out, { criticUnavailable: true });
+
+    expect(out.verdict_v1.picks).toEqual([]);
+    expect(out.verdict_v1.criticApproved).toBe(false);
+    expect(out.verdict_v1.wageringPass).toBe(true);
+  });
+
+  it('L29: replaces a pre-existing stale verdict_v1 on final fail-closed reconcile', () => {
+    vi.stubEnv('SWARM_VERDICT_V1', '1');
+    const stalePick = { row: 'R1', eventId: 'nba-1', side: 'Home -3.5', market: 'spread', line: -3.5 };
+    const report: Record<string, any> = {
+      picks: [stalePick],
+      criticApproved: true,
+      wageringPass: false,
+      verdict_v1: {
+        picks: [stalePick],
+        vetoedLegs: [],
+        criticApproved: true,
+        wageringPass: false,
+        contractVersion: CONTRACT_VERSION
+      }
+    };
+    const out: Record<string, any> = reconcileFinalVerdictAndPicks(report, {
+      criticPass1Approved: false,
+      criticAuditFailed: true,
+      vetoedLegs: [{ rowId: 'R1', teamAliases: [], reason: 'critic unavailable' }]
+    });
+
+    expect(out.picks).toEqual([]);
+    expect(out.verdict_v1.picks).toEqual([]);
+    expect(out.verdict_v1.criticApproved).toBe(false);
+    expect(out.verdict_v1.wageringPass).toBe(true);
+    expect(out.verdict_v1.vetoedLegs).toEqual([
+      { row: 'R1', eventId: null, reason: 'critic unavailable' }
+    ]);
+  });
+
+  it('L29: updates an existing verdict_v1 even when SWARM_VERDICT_V1 is unset', () => {
+    const stalePick = { row: 'R4', eventId: 'nba-4', side: 'Home ML', market: 'ml', line: null };
+    const out: Record<string, any> = {
+      picks: [stalePick],
+      criticApproved: true,
+      wageringPass: false,
+      verdict_v1: {
+        picks: [stalePick],
+        vetoedLegs: [],
+        criticApproved: true,
+        wageringPass: false,
+        contractVersion: CONTRACT_VERSION
+      }
+    };
+    enforceCriticIntegrityOnFinalAnalysis(out, { criticUnavailable: true });
+
+    expect(out.verdict_v1.picks).toEqual([]);
+    expect(out.verdict_v1.criticApproved).toBe(false);
+    expect(out.verdict_v1.wageringPass).toBe(true);
   });
 });
