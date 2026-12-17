@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import {
     normalizeUniversalPayload,
     formatUniversalFramePromptBlock
@@ -12,6 +12,10 @@ import {
 import { synthesizeDomainPersonas } from './personaSynthesizer.ts';
 import { verifyUniversalFacts } from './universalFactVerifier.ts';
 import { standardBuiltinTools } from '../tools/builtin.ts';
+import { executeSwarmWorkflow } from './index.ts';
+import { ProviderRegistry } from '../providers/registry.ts';
+import { MemoryCortex } from '../memory.ts';
+import { triggerOfflineFailureReflection, clearDistilledGuardrails } from '../feedback/offlineReflection.ts';
 
 describe('Universal Format Normalizer & Fact Ledger', () => {
     it('normalizes nested JSON arrays into ROW_# DataFrame with dotted columns and rollups', () => {
@@ -191,5 +195,113 @@ describe('Auto-Synthesized Domain Personas & Stage 3 Fact Verifier', () => {
         expect(audit.uncorroboratedNumericClaims).toContain(999412);
         expect(audit.groundingRatio).toBeLessThan(1);
         expect(finalAnalysis.universalGroundingAudit).toEqual(audit);
+    });
+});
+
+describe('L47 compact-slate persona and guardrail loading', () => {
+    afterEach(() => {
+        clearDistilledGuardrails();
+    });
+
+    it('injects the sports persona and reloads stored guardrails for a compact-slate workflow', async () => {
+        const appId = 'l47-compact-app';
+        clearDistilledGuardrails();
+        const cortex = new MemoryCortex({ defaultAppId: appId, isolatedStore: true });
+        await triggerOfflineFailureReflection({
+            workflowId: 'wf-l47-seed-guardrail',
+            originApp: appId,
+            outcome: 'loss',
+            domain: 'basketball_nba',
+            task: 'L47 compact slate task',
+            reason: 'L47 missed a late lineup change.',
+            cortex,
+            agent: {
+                async run() {
+                    return JSON.stringify({
+                        rule: 'L47 guardrail: confirm starting lineups before locking player props.',
+                        reason: 'Late lineup news changed the rotation.',
+                        triggerCondition: 'domain=basketball_nba lineup changes',
+                        verificationCheck: 'Check the official lineup feed before finalizing.',
+                        category: 'failure_reflection'
+                    });
+                }
+            }
+        });
+        // Force the workflow to reload the stored guardrail through MemoryCortex.retrieve.
+        clearDistilledGuardrails();
+
+        const calls: Array<{ role: string; system: string; prompt: string }> = [];
+        ProviderRegistry.register({
+            providerName: 'l47-compact-mock',
+            async call(options: any) {
+                calls.push({
+                    role: String(options.role || ''),
+                    system: String(options.systemInstruction || ''),
+                    prompt: String(options.prompt || '')
+                });
+                if (options.role === 'Manager Node') {
+                    return JSON.stringify({
+                        ui_title: 'Compact slate review',
+                        summary: 'Compact slate reviewed.',
+                        analysis: 'Compact slate reviewed.',
+                        picks: [],
+                        pass: true,
+                        wageringPass: true,
+                        criticApproved: true,
+                        components: []
+                    });
+                }
+                return JSON.stringify({
+                    insights: ['Compact slate reviewed.'],
+                    anomalies: [],
+                    summary: 'Compact slate reviewed.',
+                    confidence: 0.7
+                });
+            }
+        } as any);
+
+        const compactSlate = [
+            '=== COMPACT SLATE ===',
+            'event_id=nba-l47 | sport=basketball_nba | Away @ Home | options: R1 ML Home(-110) price=fair, R2 SPR Away +3.5(-110) price=fair'
+        ].join('\n');
+
+        const result = await executeSwarmWorkflow({
+            task: 'Analyze the compact slate and return a betting card.',
+            data: compactSlate,
+            originApp: appId,
+            callerAppId: appId,
+            forceFullSwarm: true,
+            bypassCache: true,
+            enableDeepAnalysis: false,
+            memoryCortex: cortex,
+            settings: {
+                appId,
+                disableFallback: true,
+                agents: [
+                    { id: 'manager', role: 'Manager Node', provider: 'l47-compact-mock', model: 'mock-m', apiKey: 'k' },
+                    { id: 'a1', role: 'Quant Proposer', provider: 'l47-compact-mock', model: 'mock-m', apiKey: 'k' }
+                ]
+            }
+        });
+
+        expect(result.finalAnalysis).toBeDefined();
+        const personaEvent = result.events.find(
+            (e: any) => e.agentRole === 'Domain Persona Synthesizer' && e.action === 'Domain Persona & Guardrails Synthesized'
+        );
+        expect(personaEvent?.output).toMatchObject({
+            domainProfile: 'sports_analytics',
+            signals: ['compact_slate_detected'],
+            distilledGuardrailsCount: 1
+        });
+
+        const analystCall = calls.find((c) => c.role === 'Quant Proposer');
+        expect(analystCall).toBeDefined();
+        expect(analystCall!.system).toContain('=== SPECIALIST PERSONA: Quantitative & Market Matchup Analyst ===');
+        expect(analystCall!.system).toContain('=== DISTILLED DOMAIN GUARDRAILS (LEARNED FROM PAST ERRORS) ===');
+        expect(analystCall!.system).toContain('L47 guardrail: confirm starting lineups before locking player props.');
+        expect(analystCall!.system).toContain('Check the official lineup feed before finalizing.');
+        expect(analystCall!.prompt).toContain('Game Slate:');
+        expect(analystCall!.prompt).toContain('event_id=nba-l47');
+        expect(analystCall!.prompt).not.toContain('Dataset Context (Universal Normalized Frame):');
     });
 });
