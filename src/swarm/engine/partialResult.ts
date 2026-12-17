@@ -22,6 +22,22 @@ export function getDegraded(context: SwarmContext): string[] {
   return Array.isArray(list) ? [...list] : [];
 }
 
+/** Remove degraded marks for seats matching a predicate (for example a stale critic superseded by a valid later critic). */
+export function clearDegradedWhere(context: SwarmContext, predicate: (seatId: string) => boolean): string[] {
+  const ctx = context as any;
+  const list = ctx[DEGRADED_KEY];
+  if (!Array.isArray(list)) return [];
+  const removed: string[] = [];
+  const kept: unknown[] = [];
+  for (const entry of list) {
+    const id = String(entry);
+    if (predicate(id)) removed.push(id);
+    else kept.push(entry);
+  }
+  if (removed.length > 0) ctx[DEGRADED_KEY] = kept;
+  return removed;
+}
+
 export function countAnalystOutputs(allAnalystReports: any[][]): number {
   return (allAnalystReports || []).reduce(
     (n, reps) =>

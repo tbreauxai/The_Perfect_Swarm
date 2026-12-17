@@ -132,6 +132,7 @@ export async function executeScorecardSynthesis(p: {
         bypassCache,
         settings,
         onStage,
+        analysts: p.analysts,
       });
       if (entry) blackboard.critic = entry;
     }

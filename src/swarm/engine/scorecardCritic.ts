@@ -9,7 +9,8 @@ import {
   type Blackboard,
 } from "./blackboard.ts";
 import { runScorecardSeat, scorecardV2 } from "./scorecard.ts";
-import { recordDegraded } from "./partialResult.ts";
+import { clearDegradedWhere, recordDegraded } from "./partialResult.ts";
+import { isCriticSeatLabel } from "../tools/criticAudit.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
 
 /** The critic's seat id on the blackboard and in degraded[] (also when an analyst is borrowed as critic). */
@@ -61,6 +62,18 @@ JSON only.`;
 
 export type CriticBlackboardEntry = NonNullable<Blackboard["critic"]>;
 
+/** True for critic seat ids/roles, including analyst-list critics that run an early scorecard pass. */
+export function isCriticScorecardLabel(label: unknown): boolean {
+  const text = String(label ?? "").trim();
+  return Boolean(text) && (isCriticSeatLabel(text) || /critic|\brisk\b/i.test(text));
+}
+
+/** True when a blackboard scorecard entry belongs to a critic seat. */
+export function isCriticScorecardEntry(sc: any): boolean {
+  if (!sc || typeof sc !== "object") return false;
+  return isCriticScorecardLabel(sc.seat) || isCriticScorecardLabel(sc.role);
+}
+
 /**
  * Runs the critic once (one repair attempt on invalid output, then unstructured).
  * A critic that fails outright is marked degraded and the run continues without it (PS1).
@@ -72,15 +85,44 @@ export async function runScorecardCritic(p: {
   bypassCache: boolean;
   settings?: SwarmEngineSettings;
   onStage?: (stagePayload: SwarmStagePayload) => void;
+  /** Analyst roster, used to recognize an early critic seat that may have been marked degraded. */
+  analysts?: Agent[];
 }): Promise<CriticBlackboardEntry | undefined> {
   const { critic, blackboard, context, bypassCache, onStage } = p;
   critic.setSystemInstruction(SCORECARD_CRITIC_SYSTEM_INSTRUCTION);
+  // A critic seat in the analyst roster can run an early scorecard pass. The stage-2
+  // critic scorecard supersedes that entry, so keep the stale signal out of the critic prompt.
+  const supersededCriticLabels = new Set<string>([CRITIC_SEAT]);
+  const addCriticSeatLabels = (seat?: unknown, role?: unknown) => {
+    const seatText = String(seat ?? "").trim();
+    const roleText = String(role ?? "").trim();
+    if (isCriticScorecardLabel(seatText) || isCriticScorecardLabel(roleText)) {
+      if (seatText) supersededCriticLabels.add(seatText);
+      if (roleText) supersededCriticLabels.add(roleText);
+    }
+  };
+  addCriticSeatLabels((critic as any).id, critic.role);
+  for (const analyst of p.analysts || []) addCriticSeatLabels((analyst as any)?.id, analyst?.role);
+  for (const sc of blackboard.scorecards) {
+    if (isCriticScorecardEntry(sc)) addCriticSeatLabels((sc as any).seat, (sc as any).role);
+  }
+  const isSupersededCriticLabel = (label: string) =>
+    supersededCriticLabels.has(label) || isCriticScorecardLabel(label);
+  const criticPromptBlackboard: Blackboard =
+    blackboard.scorecards.some(isCriticScorecardEntry) ||
+    blackboard.degraded.some((s) => isSupersededCriticLabel(String(s)))
+      ? {
+          ...blackboard,
+          scorecards: blackboard.scorecards.filter((sc) => !isCriticScorecardEntry(sc)),
+          degraded: blackboard.degraded.filter((s) => !isSupersededCriticLabel(String(s))),
+        }
+      : blackboard;
   let entry: CriticBlackboardEntry | undefined;
   try {
     const result = await runScorecardSeat<CriticScorecard>({
       agent: critic,
       seat: CRITIC_SEAT,
-      prompt: renderCriticPrompt(blackboard),
+      prompt: renderCriticPrompt(criticPromptBlackboard),
       context,
       runConfig: {
         responseMimeType: "application/json",
@@ -91,13 +133,21 @@ export async function runScorecardCritic(p: {
       },
       schema: CriticScorecardSchema,
     });
-    entry = result.scorecard
-      ? result.scorecard
-      : {
-          seat: CRITIC_SEAT,
-          unstructured: true,
-          text: result.unstructured || "",
-        };
+    if (result.scorecard) {
+      entry = result.scorecard;
+      // The stage-2 critic scorecard is authoritative: remove superseded early critic
+      // entries and clear stale critic degraded state so the final guard cannot fail
+      // closed on a failure the later scorecard already recovered from.
+      blackboard.scorecards = blackboard.scorecards.filter((sc) => !isCriticScorecardEntry(sc));
+      blackboard.degraded = blackboard.degraded.filter((s) => !isSupersededCriticLabel(String(s)));
+      clearDegradedWhere(context, isSupersededCriticLabel);
+    } else {
+      entry = {
+        seat: CRITIC_SEAT,
+        unstructured: true,
+        text: result.unstructured || "",
+      };
+    }
   } catch (err: any) {
     recordDegraded(context, CRITIC_SEAT);
     context.addEvent({

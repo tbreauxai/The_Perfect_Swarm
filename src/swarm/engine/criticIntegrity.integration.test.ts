@@ -93,7 +93,7 @@ describe("critic integrity engine integration", () => {
     globalProviderLimiter.reset();
   });
 
-  function registerCommon(providers: Record<string, () => Promise<string>>) {
+  function registerCommon(providers: Record<string, (options?: any) => Promise<string>>) {
     for (const [providerName, call] of Object.entries(providers)) {
       ProviderRegistry.register({ providerName, call } as any);
     }
@@ -224,6 +224,105 @@ describe("critic integrity engine integration", () => {
     expect(seats).toContain("good");
     expect(seats).not.toContain("bad");
     expect(seats.some((s: string) => /critic/i.test(s))).toBe(true);
+  });
+
+  it("lets a later ok critic scorecard supersede an early unstructured critic veto (no NO PLAY, no degraded critic)", async () => {
+    const managerPrompts: string[] = [];
+    const earlyCriticPrompts: string[] = [];
+    const stage2CriticPrompts: string[] = [];
+    registerCommon({
+      "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
+      "ci-critic-mock": async (o: any) => {
+        const prompt = String(o?.prompt || "");
+        if (prompt.includes("Audit the analysts' picks against these rows")) {
+          stage2CriticPrompts.push(prompt);
+          return JSON.stringify({
+            ...GOOD_CARD,
+            seat: "critic",
+            edge: 1.5,
+            key_risk: "late injury report",
+            status: "ok",
+            row_risks: [
+              { row: "R3", key_risk: "late injury report" },
+              { row: "R7", key_risk: "line movement" },
+            ],
+          });
+        }
+        earlyCriticPrompts.push(prompt);
+        return "Vetoed leg 1: the home side is too risky. NO BET.";
+      },
+      "ci-manager-mock": async (o: any) => {
+        managerPrompts.push(String(o?.prompt || ""));
+        return JSON.stringify(managerOutput);
+      },
+    });
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the DuelOdds board",
+      data: SLATE_DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      settings: { ...baseSettings({}, false), appId: "duelodds", agents: [MANAGER, GOOD, CRITIC] },
+    } as any);
+
+    expect(earlyCriticPrompts.length).toBeGreaterThanOrEqual(2);
+    expect(stage2CriticPrompts.length).toBe(1);
+    expect(stage2CriticPrompts[0]).not.toContain("Vetoed leg 1");
+    expect(managerPrompts[0]).not.toContain("Vetoed leg 1");
+    expect(managerPrompts[0]).toContain("late injury report");
+
+    expect(result.status).toBe("complete");
+    expect(result.partial).toBe(false);
+    expect(result.degraded).not.toContain("critic");
+    expect(result.finalAnalysis.picks?.length).toBe(2);
+    expect(result.finalAnalysis.criticApproved).toBe(true);
+    expect(result.finalAnalysis.wageringPass).toBe(false);
+    expect(result.finalAnalysis.criticStatus).toBeUndefined();
+    expect(result.finalAnalysis.criticUnavailable).not.toBe(true);
+    expect(String(result.finalAnalysis.ui_title)).not.toMatch(/NO PLAY/i);
+    expect(
+      (result.events || []).some((e: any) => e.action === "Critic Unavailable — Fail Closed (NO PLAY)")
+    ).toBe(false);
+    expect(result.blackboard.critic.status).toBe("ok");
+    expect(result.blackboard.degraded).not.toContain("critic");
+    expect(
+      (result.blackboard.scorecards || []).some((sc: any) =>
+        /critic/i.test(String(sc.seat || sc.role || ""))
+      )
+    ).toBe(false);
+  });
+
+  it("keeps fail-closed NO PLAY when the stage-2 critic scorecard is also invalid after an early unstructured veto", async () => {
+    registerCommon({
+      "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
+      "ci-critic-mock": async () => "Vetoed leg 1: the home side is too risky. NO BET.",
+      "ci-manager-mock": async () => JSON.stringify(managerOutput),
+    });
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the DuelOdds board",
+      data: SLATE_DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      settings: { ...baseSettings({}, false), appId: "duelodds", agents: [MANAGER, GOOD, CRITIC] },
+    } as any);
+
+    expect(result.status).toBe("partial");
+    expect(result.partial).toBe(true);
+    expect(result.degraded).toContain("critic");
+    expect(result.finalAnalysis.picks).toEqual([]);
+    expect(result.finalAnalysis.criticApproved).toBe(false);
+    expect(result.finalAnalysis.wageringPass).toBe(true);
+    expect(result.finalAnalysis.pass).toBe(true);
+    expect(result.finalAnalysis.status).toBe("no_play");
+    expect(String(result.finalAnalysis.ui_title)).toMatch(/NO PLAY/i);
+    expect(
+      (result.events || []).some((e: any) => e.action === "Critic Unavailable — Fail Closed (NO PLAY)")
+    ).toBe(true);
   });
 
   it("keeps a good run but removes manager-generated scorecards for seats that produced no parsed output", async () => {
