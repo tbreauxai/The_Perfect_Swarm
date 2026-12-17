@@ -1017,6 +1017,17 @@ export function isSwarmVerdictV1Enabled(env?: Record<string, string | undefined>
   return raw === '1' || raw === 'shadow';
 }
 
+const SIDE_MISMATCH_VETO_REASON_RX = /side[\s_-]*mismatch|spread[\s_-]*(?:value|side|sign)?[\s_-]*mismatch|row[\s_-]*side[\s_-]*mismatch/i;
+
+export function isSideMismatchVetoReason(reason: unknown): boolean {
+  return SIDE_MISMATCH_VETO_REASON_RX.test(String(reason ?? ''));
+}
+
+function sideMismatchRowFromReason(reason: string): string | null {
+  const match = String(reason ?? '').match(/\bR\d+\b/i);
+  return match ? match[0].toUpperCase() : null;
+}
+
 function buildVerdictV1FromReconciled(
   rep: Record<string, any>,
   options?: ReconcileFinalVerdictOptions
@@ -1082,13 +1093,32 @@ function buildVerdictV1FromReconciled(
   const finalPickRows = new Set(
     picks.map((pk) => pk.row).filter((r): r is string => typeof r === 'string' && r.length > 0)
   );
-  // L44: a fixture-row-vs-tool-spread side mismatch on a row outside the clean
-  // approved ticket is stale audit noise, not a veto of the final picks.
-  const isForeignSideMismatchVeto = (v: any, row: string | null, reason: string): boolean => {
-    if (rep.criticApproved !== true || finalPickRows.size === 0) return false;
-    const isSideMismatch = /side[\s_-]*mismatch|spread[\s_-]*(?:value|side|sign)?[\s_-]*mismatch|row[\s_-]*side[\s_-]*mismatch/i.test(reason);
-    if (!isSideMismatch || !row) return false;
-    return !finalPickRows.has(row);
+  const proposedPickRows = new Set(
+    (Array.isArray(options?.proposedPicks) ? options.proposedPicks : [])
+      .map((pk: any) => {
+        if (typeof pk === 'string') return sideMismatchRowFromReason(pk);
+        const raw = pk?.row ?? pk?.rowId ?? pk?.id;
+        return typeof raw === 'string' && /^R\d+$/i.test(raw.trim()) ? raw.trim().toUpperCase() : null;
+      })
+      .filter((r): r is string => Boolean(r))
+  );
+  const hasProposedPool = proposedPickRows.size > 0;
+  const explicitApprovalContext =
+    rep.criticApproved === true ||
+    options?.criticVerdictApproved === true ||
+    options?.criticPass1Approved === true;
+  // L44/L56: a fixture-row-vs-tool-spread side mismatch on a row outside the clean
+  // approved ticket is stale audit noise, not a veto of the final picks. Drop it even
+  // when manager/critic approval flags are inconsistent, but keep side-mismatch vetoes
+  // that target a final or proposed leg and keep every non-side-mismatch veto.
+  const isForeignSideMismatchVeto = (row: string | null, reason: string): boolean => {
+    if (!isSideMismatchVetoReason(reason)) return false;
+    const targetRow = row || sideMismatchRowFromReason(reason);
+    if (!targetRow) return false;
+    if (finalPickRows.has(targetRow)) return false;
+    if (hasProposedPool && proposedPickRows.has(targetRow)) return false;
+    if (!hasProposedPool && finalPickRows.size === 0 && !explicitApprovalContext) return false;
+    return true;
   };
   const vetoedLegs: VerdictV1VetoedLeg[] = rawVetoed
     .map((v: any) => {
@@ -1099,7 +1129,7 @@ function buildVerdictV1FromReconciled(
       const reason = String(v?.reason ?? '');
       return { row, eventId, reason };
     })
-    .filter((v: VerdictV1VetoedLeg) => !isForeignSideMismatchVeto(v, v.row || null, v.reason));
+    .filter((v: VerdictV1VetoedLeg) => !isForeignSideMismatchVeto(v.row || null, v.reason));
 
   const hasPicks = picks.length > 0;
   return {
@@ -1352,14 +1382,16 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
   // L44: when the critic explicitly approved clean proposed legs, an unrelated
   // fixture/tool side-mismatch veto on another row must not flip the
   // determination to a deterministic veto or drop the ticket.
-  const sideMismatchVetoRx = /side[\s_-]*mismatch|spread[\s_-]*(?:value|side|sign)?[\s_-]*mismatch|row[\s_-]*side[\s_-]*mismatch/i;
   const vetoComparePicks = proposedPicks.length > 0
     ? proposedPicks
     : (Array.isArray(rep.picks) ? rep.picks : []);
-  const foreignSideMismatchVetoes = requestedVetoes.filter((v) =>
-    sideMismatchVetoRx.test(String(v?.reason ?? '')) &&
-    (vetoComparePicks.length === 0 || !vetoComparePicks.some((pk) => pickMatchesVetoedTarget(pk, v)))
-  );
+  const foreignSideMismatchVetoes = requestedVetoes.filter((v) => {
+    const reason = String(v?.reason ?? '');
+    if (!isSideMismatchVetoReason(reason)) return false;
+    const targetRow = v?.rowId ?? (v as any)?.row ?? sideMismatchRowFromReason(reason);
+    const target = targetRow ? { ...v, rowId: String(targetRow).toUpperCase() } : v;
+    return vetoComparePicks.length === 0 || !vetoComparePicks.some((pk) => pickMatchesVetoedTarget(pk, target));
+  });
   const onlyForeignSideMismatchVetoes =
     pass1Approved === true &&
     !hardFailureSignals &&

@@ -503,4 +503,103 @@ describe('O19 manager prompt scopes reports and context to the current game', ()
         expect(result.criticApproved).toBe(true);
         expect(result.wageringPass).toBe(false);
     });
+
+    it('L55: rejects a valid empty-pick manager pass when the critic scorecard is ok with approved specialist picks', async () => {
+        const manager = createMockAgent('Executive Manager', 'groq', 'llama-3.3-70b-versatile');
+        const slate = 'event_id=nba-40191000 | sport=basketball_nba | Away @ Home | options: R11 ML CC(+131), R24 SPR TR -5.5(-110), R97 SPR UAB +6.5(-110)';
+        vi.spyOn(manager, 'run').mockResolvedValueOnce({
+            ui_title: 'Pass',
+            summary: 'Pass: no qualified wagers on this slate; no bets recommended.',
+            analysis: 'Pass: no qualified wagers on this slate; no bets recommended.',
+            components: [],
+            picks: [],
+            wageringPass: true,
+            pass: true,
+            criticApproved: false
+        });
+        const result = await executeManagerSynthesis(
+            manager,
+            `Task:\n<user_task>\nSynthesize slate\n</user_task>\n${slate}`,
+            new SwarmContext(),
+            undefined,
+            true,
+            undefined,
+            undefined,
+            {
+                rawBoard: slate,
+                specialistPicks: [
+                    { row: 'R11', side: 'ML CC(+131)', eventId: 'nba-40191000', market: 'moneyline', reason: 'R11 row supports CC moneyline.' },
+                    { row: 'R24', side: 'SPR TR -5.5(-110)', eventId: 'nba-40191000', market: 'spread', reason: 'R24 row supports TR -5.5.' }
+                ],
+                criticVerdictApproved: true,
+                criticScorecard: {
+                    seat: 'critic',
+                    status: 'ok',
+                    picks: [{ row: 'R11', note: 'clean' }, { row: 'R24', note: 'clean' }],
+                    edge: 1.5,
+                    key_risk: 'late injury report',
+                    confidence: 0.6
+                },
+                vetoedLegs: [{
+                    rowId: 'R97',
+                    eventId: 'mens-college-basketball-401922236',
+                    teamAliases: ['unc asheville bulldogs'],
+                    reason: 'Veto: Row side mismatch — Row R97 is "SPR UAB +6.5(-110)" (+6.5), does not match picked line (+7).'
+                }]
+            }
+        );
+        expect(result.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+        expect(result.criticApproved).toBe(true);
+        expect(result.wageringPass).toBe(false);
+        expect(result.pass).toBe(false);
+        expect(result.status).not.toBe('no_play');
+        expect(result.managerSynthesisRecovered).toBe(true);
+        expect(result.verdict_v1?.vetoedLegs ?? []).toEqual([]);
+    });
+
+    it('L55: keeps a legitimate manager NO PLAY pass valid when there are no critic-approved picks', async () => {
+        const manager = createMockAgent('Executive Manager', 'groq', 'llama-3.3-70b-versatile');
+        const slate = 'event_id=nba-40191000 | sport=basketball_nba | Away @ Home | options: R11 ML CC(+131), R24 SPR TR -5.5(-110)';
+        vi.spyOn(manager, 'run').mockResolvedValueOnce({
+            ui_title: 'Pass',
+            summary: 'Pass: no qualified wagers on this slate; no bets recommended.',
+            analysis: 'Pass: no qualified wagers on this slate; no bets recommended.',
+            components: [],
+            picks: [],
+            wageringPass: true,
+            pass: true,
+            criticApproved: false
+        });
+        const result = await executeManagerSynthesis(
+            manager,
+            `Task:\n<user_task>\nSynthesize slate\n</user_task>\n${slate}`,
+            new SwarmContext(),
+            undefined,
+            true,
+            undefined,
+            undefined,
+            {
+                rawBoard: slate,
+                specialistPicks: [
+                    { row: 'R11', side: 'ML CC(+131)', eventId: 'nba-40191000', market: 'moneyline', reason: 'R11 row supports CC moneyline.' },
+                    { row: 'R24', side: 'SPR TR -5.5(-110)', eventId: 'nba-40191000', market: 'spread', reason: 'R24 row supports TR -5.5.' }
+                ],
+                criticVerdictApproved: false,
+                criticScorecard: {
+                    seat: 'critic',
+                    status: 'no_play',
+                    picks: [],
+                    edge: 0,
+                    key_risk: 'no approved plays',
+                    confidence: 0.25
+                }
+            }
+        );
+        expect(result.picks).toEqual([]);
+        expect(result.criticApproved).toBe(false);
+        expect(result.wageringPass).toBe(true);
+        expect(result.pass).toBe(true);
+        expect(result.status).toBe('no_play');
+        expect(result.managerSynthesisRecovered).not.toBe(true);
+    });
 });

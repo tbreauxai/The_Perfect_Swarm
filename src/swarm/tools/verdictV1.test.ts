@@ -125,6 +125,85 @@ describe('W1-SW-VERDICT: SWARM_VERDICT_V1 contract envelope', () => {
     expect(outWithoutProposed.verdict_v1.vetoedLegs).toEqual([]);
   });
 
+  it('L56: drops a stale foreign R97 side-mismatch veto from verdict_v1 and keeps real vetoes', () => {
+    vi.stubEnv('SWARM_VERDICT_V1', '1');
+    const picks = [
+      { row: 'R11', eventId: 'nba-401910121', side: 'ML CLE(+130)', market: 'moneyline', line: null },
+      { row: 'R24', eventId: 'nba-401910120', side: 'TOT O 225.5(-110)', market: 'total', line: 225.5 }
+    ];
+    const staleR97 = {
+      rowId: 'R97',
+      eventId: 'mens-college-basketball-401922236',
+      teamLabel: 'UNC Asheville Bulldogs',
+      teamAliases: ['unc asheville bulldogs'],
+      reason: 'Veto: Row side mismatch — Row R97 is "SPR UAB +6.5(-110)" (+6.5), does not match picked line (+7).'
+    };
+
+    const approvedOut: Record<string, any> = reconcileFinalVerdictAndPicks(
+      { picks, criticApproved: true, wageringPass: false, pass: false },
+      {
+        criticPass1Approved: true,
+        criticVerdictApproved: true,
+        hadDeterministicVetoes: true,
+        deterministicVetoes: [staleR97],
+        proposedPicks: picks,
+        vetoedLegs: [staleR97]
+      }
+    );
+    expect(approvedOut.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+    expect(approvedOut.criticApproved).toBe(true);
+    expect(approvedOut.verdict_v1.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+    expect(approvedOut.verdict_v1.vetoedLegs).toEqual([]);
+
+    const passOut: Record<string, any> = reconcileFinalVerdictAndPicks(
+      { picks: [], criticApproved: false, wageringPass: true, pass: true, status: 'no_play' },
+      {
+        criticPass1Approved: false,
+        criticVerdictApproved: false,
+        hadDeterministicVetoes: true,
+        proposedPicks: picks,
+        vetoedLegs: [staleR97]
+      }
+    );
+    expect(passOut.picks).toEqual([]);
+    expect(passOut.wageringPass).toBe(true);
+    expect(passOut.verdict_v1.vetoedLegs).toEqual([]);
+
+    const realSideVeto: Record<string, any> = reconcileFinalVerdictAndPicks(
+      { picks, criticApproved: true, wageringPass: false, pass: false },
+      {
+        criticPass1Approved: true,
+        criticVerdictApproved: true,
+        hadDeterministicVetoes: true,
+        proposedPicks: picks,
+        vetoedLegs: [{
+          rowId: 'R11',
+          eventId: 'nba-401910121',
+          teamAliases: [],
+          reason: 'Veto: Row side mismatch — Row R11 is "ML CLE(+130)", does not match picked side.'
+        }]
+      }
+    );
+    expect(realSideVeto.verdict_v1.vetoedLegs.map((v: any) => v.row)).toEqual(['R11']);
+
+    const realOtherVeto: Record<string, any> = reconcileFinalVerdictAndPicks(
+      { picks, criticApproved: true, wageringPass: false, pass: false },
+      {
+        criticPass1Approved: true,
+        criticVerdictApproved: true,
+        hadDeterministicVetoes: true,
+        proposedPicks: picks,
+        vetoedLegs: [{
+          rowId: 'R97',
+          eventId: 'mens-college-basketball-401922236',
+          teamAliases: [],
+          reason: 'injury_misattribution: wrong team cited'
+        }]
+      }
+    );
+    expect(realOtherVeto.verdict_v1.vetoedLegs.map((v: any) => v.row)).toEqual(['R97']);
+  });
+
   it('hydrates generic side:"moneyline" and null metadata on verdict_v1.picks[] from bound R# row', () => {
     vi.stubEnv('SWARM_VERDICT_V1', '1');
     const slate = 'event_id=nhl-401892843 | sport=nhl | Florida @ Tampa Bay | commence=2026-12-03T19:00:00Z | options: R71 Florida Panthers ML (-120), R72 Tampa Bay Lightning ML (+100)';

@@ -52,6 +52,7 @@ import {
 import {
     enforceCriticAuditOnFinalAnalysis,
     extractSpecialistPicksFromSources,
+    isBlanketCriticScorecard,
     hydrateMissingPicksFromSpecialists,
     reconcileFinalVerdictAndPicks,
     resolveFinalCriticApproved,
@@ -1568,6 +1569,39 @@ export function sanitizeDivergentSeatAgreement(result: any): void {
     }
 }
 
+function scorecardPickRowId(pk: any): string {
+    if (typeof pk === 'string') {
+        const match = pk.match(/\bR\d+\b/i);
+        return match ? match[0].toUpperCase() : '';
+    }
+    const raw = pk?.row ?? pk?.rowId ?? pk?.id;
+    return typeof raw === 'string' && /^R\d+$/i.test(raw.trim()) ? raw.trim().toUpperCase() : '';
+}
+
+/** L55: true only for a structured critic scorecard that is ok and cites at least one row. */
+export function isCriticScorecardOkWithPicks(scorecard: any): boolean {
+    if (!scorecard || typeof scorecard !== 'object' || Array.isArray(scorecard)) return false;
+    if (scorecard.unstructured === true) return false;
+    const status = String(scorecard.status ?? '').trim().toLowerCase();
+    if (status && status !== 'ok') return false;
+    if (scorecard.approve_all === false) return false;
+    const verdict = String(scorecard.verdict ?? '').trim().toLowerCase();
+    if (/^(?:veto|vetoed|reject|rejected|no[\s_-]*play)$/.test(verdict)) return false;
+    if (isBlanketCriticScorecard(scorecard)) return false;
+    const picks = Array.isArray(scorecard.picks) ? scorecard.picks : [];
+    return picks.some((pk: any) => Boolean(scorecardPickRowId(pk)));
+}
+
+/** L55: a valid manager pass with no picks, e.g. picks:[] + wageringPass:true. */
+export function isEmptyManagerPassResult(result: any): boolean {
+    if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
+    if ('winProbHome' in result || 'win_prob_home' in result) return false;
+    if (Array.isArray(result.picks) && result.picks.length > 0) return false;
+    if (result.wageringPass === true || result.pass === true) return true;
+    if (String(result.status ?? '').trim().toLowerCase() === 'no_play') return true;
+    return /^(?:pass|no[\s_-]*play)\b/i.test(String(result.ui_title ?? '').trim());
+}
+
 /**
  * L44: Build a valid synthesis result from critic-approved specialist picks when the
  * manager call fails or returns malformed/null JSON. Only fires when the critic
@@ -1683,6 +1717,8 @@ export async function executeManagerSynthesis(
         seatScorecards?: any[];
         specialistPicks?: any[];
         compiledReportsText?: string;
+        /** L55: stage-2 critic scorecard (ok + cited picks) used to reject empty-pick passes. */
+        criticScorecard?: any;
         /** P9b: graded loss twins from the cortex; more losses than wins gates a thin spot. */
         lossTwins?: number;
         /** P9b: graded win twins from the cortex. */
@@ -1850,6 +1886,34 @@ export async function executeManagerSynthesis(
                     durationMs: 0
                 });
             }
+        }
+    }
+    // L55: a manager pass with empty picks is not accepted when the critic scorecard is ok
+    // with approved picks; recover the valid critic-approved specialist legs instead.
+    const criticScorecardOk = groundingContext?.criticScorecard !== undefined
+        ? isCriticScorecardOkWithPicks(groundingContext.criticScorecard)
+        : groundingContext?.criticVerdictApproved === true;
+    const emptyPassCriticApproved =
+        groundingContext?.criticVerdictApproved !== false &&
+        groundingContext?.criticAuditFailed !== true &&
+        groundingContext?.criticBlanketVeto !== true &&
+        criticScorecardOk;
+    if (!isMorningJudge && isEmptyManagerPassResult(finalResult) && emptyPassCriticApproved) {
+        const recovered = buildManagerRecoveryFromSpecialists({
+            ...recoveryOptions,
+            criticVerdictApproved: true,
+            existing: finalResult
+        });
+        if (recovered) {
+            finalResult = recovered;
+            context.addEvent({
+                agentRole: managerAgent.role,
+                action: 'Manager Synthesis Recovered from Specialist Picks',
+                modelName: `${managerAgent.provider}/${managerAgent.modelName || 'manager'}`,
+                prompt: 'Manager returned an empty-pick pass despite a critic-ok scorecard with approved picks; recovered critic-approved specialist picks.',
+                output: { picks: Array.isArray(recovered.picks) ? recovered.picks.length : 0 },
+                durationMs: 0
+            });
         }
     }
     const managerGameId = (() => {

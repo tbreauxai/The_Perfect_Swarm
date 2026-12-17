@@ -412,4 +412,101 @@ describe("critic integrity engine integration", () => {
     expect(result.finalAnalysis.verdict_v1.criticApproved).toBe(true);
     expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(false);
   });
+
+  it("L55/L56: rejects an empty-pick manager pass with a critic-ok scorecard, recovers approved legs, and drops the stale foreign R97 side-mismatch veto", async () => {
+    vi.stubEnv("SWARM_VERDICT_V1", "1");
+    const data = [
+      "event_id=mens-college-basketball-401922236 | sport=basketball_ncaab | UNC Asheville Bulldogs @ Queens University Royals | rows=R96:SPR QUR -6.5(-110),R97:SPR UAB +6.5(-110),R98:ML QUR(-250),R99:ML UAB(+200)",
+      "event_id=nba-401910121 | sport=basketball_nba | Cleveland Cavaliers @ Orlando Magic | rows=R8:SPR ORL -3.5(-110),R9:SPR CLE +3.5(-110),R10:ML ORL(-150),R11:ML CLE(+130),R12:TOT O 210.5(-110),R13:TOT U 210.5(-110)",
+      "event_id=nba-401910120 | sport=basketball_nba | Golden State Warriors @ Indiana Pacers | rows=R20:SPR IND -4.5(-110),R21:SPR GSW +4.5(-110),R22:ML IND(-180),R23:ML GSW(+155),R24:TOT O 225.5(-110),R25:TOT U 225.5(-110)"
+    ].join("\n");
+    const a1Card = { seat: "a1", picks: [{ row: "R11", note: "value" }, { row: "R24", note: "value" }], parlay: { rows: ["R11", "R24"], targetFit: "in" }, edge: 2.5, key_risk: "risk", confidence: 0.6, status: "ok" };
+    const a2Card = { seat: "a2", picks: [{ row: "R97", note: "UNC Asheville Bulldogs +7.5 looks good" }], edge: 1.5, key_risk: "risk", confidence: 0.55, status: "ok" };
+    const criticOkCard = { seat: "critic", picks: [{ row: "R11", note: "clean" }, { row: "R24", note: "clean" }], edge: 1.5, key_risk: "late news", confidence: 0.6, status: "ok", row_risks: [{ row: "R11", key_risk: "late news" }, { row: "R24", key_risk: "line move" }] };
+    const A1 = { id: "a1", role: "Quant Proposer", provider: "ci-l55-a1", apiKey: "k", model: "m" };
+    const A2 = { id: "a2", role: "Market Proposer", provider: "ci-l55-a2", apiKey: "k", model: "m" };
+    const LIVE_CRITIC = { id: "critic", role: "Risk Critic", provider: "ci-l55-critic", apiKey: "k", model: "m" };
+    registerCommon({
+      "ci-l55-a1": async () => JSON.stringify(a1Card),
+      "ci-l55-a2": async () => JSON.stringify(a2Card),
+      "ci-l55-critic": async () => JSON.stringify(criticOkCard),
+      "ci-l55-manager": async () => JSON.stringify({
+        ui_title: "Pass",
+        summary: "Pass: no qualified wagers on this slate; no bets recommended.",
+        analysis: "Pass: no qualified wagers on this slate; no bets recommended.",
+        picks: [],
+        wageringPass: true,
+        pass: true,
+        criticApproved: false
+      }),
+    });
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the board",
+      data,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      settings: { appId: "ci-l55-l56", agents: [A1, A2, LIVE_CRITIC, { ...MANAGER, provider: "ci-l55-manager" }], disableFallback: true },
+    } as any);
+
+    expect(result.finalAnalysis.picks.map((p: any) => p.row)).toEqual(["R11", "R24"]);
+    expect(result.finalAnalysis.criticApproved).toBe(true);
+    expect(result.finalAnalysis.wageringPass).toBe(false);
+    expect(result.finalAnalysis.pass).toBe(false);
+    expect(result.finalAnalysis.status).not.toBe("no_play");
+    expect(result.finalAnalysis.managerSynthesisRecovered).toBe(true);
+    expect(result.finalAnalysis.verdict_v1.picks.map((p: any) => p.row)).toEqual(["R11", "R24"]);
+    expect(result.finalAnalysis.verdict_v1.criticApproved).toBe(true);
+    expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(false);
+    expect(result.finalAnalysis.verdict_v1.vetoedLegs).toEqual([]);
+    expect((result.events || []).some((e: any) => e.action === "Manager Synthesis Recovered from Specialist Picks")).toBe(true);
+  });
+
+  it("L55: keeps a legitimate manager NO PLAY pass valid when the critic scorecard has no approved picks", async () => {
+    vi.stubEnv("SWARM_VERDICT_V1", "1");
+    registerCommon({
+      "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
+      "ci-bad-mock": async () => JSON.stringify({ thoughts: "rambling with no schema ".repeat(40) }),
+      "ci-critic-mock": async () =>
+        JSON.stringify({
+          seat: "critic",
+          picks: [],
+          edge: 0,
+          key_risk: "no approved plays",
+          confidence: 0.25,
+          status: "no_play",
+          row_risks: [],
+        }),
+      "ci-manager-mock": async () =>
+        JSON.stringify({
+          ui_title: "Pass",
+          summary: "Pass: no qualified wagers on this slate; no bets recommended.",
+          analysis: "Pass: no qualified wagers on this slate; no bets recommended.",
+          picks: [],
+          wageringPass: true,
+          pass: true,
+          criticApproved: false
+        }),
+    });
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the board",
+      data: SLATE_DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      settings: baseSettings({}, true),
+    } as any);
+
+    expect(result.finalAnalysis.picks).toEqual([]);
+    expect(result.finalAnalysis.criticApproved).toBe(false);
+    expect(result.finalAnalysis.wageringPass).toBe(true);
+    expect(result.finalAnalysis.pass).toBe(true);
+    expect(result.finalAnalysis.status).toBe("no_play");
+    expect(result.finalAnalysis.managerSynthesisRecovered).not.toBe(true);
+    expect((result.events || []).some((e: any) => e.action === "Manager Synthesis Recovered from Specialist Picks")).toBe(false);
+  });
 });
