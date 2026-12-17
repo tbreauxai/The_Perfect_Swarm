@@ -209,18 +209,29 @@ function buildHeavyLiveRetestFixture(): LiveShapeFixture {
   return fixture;
 }
 
-async function runMarketSeatWithCalls(
+async function runBettingSeatWithCalls(
   fixture: LiveShapeFixture,
-  input: { task?: string; historicalContext?: string } = {}
+  input: {
+    task?: string;
+    historicalContext?: string;
+    seat?: string;
+    role?: string;
+    provider?: string;
+    modelName?: string;
+  } = {}
 ) {
+  const seat = input.seat ?? 'market';
+  const role = input.role ?? 'Market Proposer';
+  const provider = input.provider ?? 'groq';
+  const modelName = input.modelName ?? (provider === 'groq' ? 'openai/gpt-oss-120b' : 'nvidia/nemotron-3-super-120b-a12b');
   const calls: Array<{ system: string; prompt: string; config: any }> = [];
   const visibility: any[] = [];
   let systemInstruction = '';
   const analyst = {
-    id: 'market',
-    role: 'Market Proposer',
-    provider: 'groq',
-    modelName: 'openai/gpt-oss-120b',
+    id: seat,
+    role,
+    provider,
+    modelName,
     setSystemInstruction(value: string) {
       systemInstruction = value;
     },
@@ -232,7 +243,7 @@ async function runMarketSeatWithCalls(
       const eventMatches = fixture.events.filter(id => prompt.includes(`event_id=${id}`));
       const rowMatch = prompt.match(/Rows:[^\n]*?\b(R\d+)\b/)?.[1] || prompt.match(/\bR\d+\b/)?.[0] || 'R1';
       return JSON.stringify({
-        seat: 'market',
+        seat,
         picks: [{ row: rowMatch, note: `part with ${eventMatches.length} games` }],
         parlay: { rows: [rowMatch], targetFit: 'near' },
         edge: 2.5,
@@ -260,6 +271,13 @@ async function runMarketSeatWithCalls(
   });
   const result: any = await executeAnalyst(analyst as any, fixture.board, 0);
   return { calls, result, visibility };
+}
+
+async function runMarketSeatWithCalls(
+  fixture: LiveShapeFixture,
+  input: { task?: string; historicalContext?: string } = {}
+) {
+  return runBettingSeatWithCalls(fixture, input);
 }
 
 describe('L27 Market Proposer full-slate delivery on tight providers', () => {
@@ -753,6 +771,71 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
     expect(visibility[0].rIdCount).toBe(131);
     expect(visibility[0].dossierSectionsIncluded).toBe(20);
     expect(visibility[0].dossierTruncated).toBe(false);
+  });
+
+  it('L27d: a1 sees all 20 games, 131 rows, and 20 full dossiers on real-shaped NVIDIA slate within limits', async () => {
+    const fixture = buildHeavyLiveRetestFixture();
+    const { calls, result, visibility } = await runBettingSeatWithCalls(fixture, {
+      seat: 'a1',
+      role: 'Quant Proposer',
+      provider: 'nvidia'
+    });
+    const budget = seatBudget('nvidia');
+    const maxInputTokens = PROVIDER_LIMITS.nvidia?.maxInputTokens ?? 8000;
+
+    expect(calls.length).toBe(3);
+    expect(calls.map(c => (c.prompt.match(/event_id=/g) || []).length).sort()).toEqual([6, 7, 7]);
+    for (const call of calls) {
+      expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budget.maxPromptChars);
+      expect(TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`)).toBeLessThanOrEqual(maxInputTokens);
+      expect(call.prompt).toContain('Full Slate Part ');
+      expect(call.prompt).toContain('Game Slate:');
+      expect(call.prompt).toContain('Unified Matchup Dossier:');
+      expect(call.prompt).toContain('=== GAME DOSSIER: ');
+      expect(call.prompt).not.toContain('=== REMAINING SLATE (COMPACT SUMMARIES) ===');
+    }
+
+    // Every game appears exactly once with its own full dossier block and all mandatory signals.
+    const seenEvents: string[] = [];
+    for (const eventId of fixture.events) {
+      const promptsWithGame = calls.filter(c => c.prompt.includes(`event_id=${eventId}`));
+      expect(promptsWithGame.length).toBe(1);
+      const prompt = promptsWithGame[0]!.prompt;
+      expect(prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+      const block = prompt.split(`=== GAME DOSSIER: ${eventId} ===`)[1]?.split('\n\n=== ')[0] || '';
+      expect(block).toContain('Rows:');
+      expect(block).toMatch(/Fundamentals: \S+/);
+      const injuriesLine = block.match(/Injuries:.*/)?.[0] || '';
+      expect(injuriesLine).toContain(`Health Balance: ${fixture.expectedTags[eventId]}`);
+      const marketLine = block.match(/Market:.*/)?.[0] || '';
+      expect(marketLine).toContain('Divergence: fanduel_taxed');
+      expect(marketLine).toContain('(-110)');
+      expect(marketLine).toMatch(/-3\.5/);
+      expect(marketLine).toMatch(/\bSteam:\s*(?:neutral|TOWARD|AGAINST)\b/i);
+      seenEvents.push(eventId);
+    }
+    expect(seenEvents).toEqual(fixture.events);
+    expect(calls.flatMap(c => c.prompt.match(/=== GAME DOSSIER: /g) || [])).toHaveLength(20);
+
+    // All 131 row IDs are visible; no 7th-option rows are dropped from headers or dossier Rows.
+    const promptRowIds = new Set(
+      calls.flatMap(c => Array.from(c.prompt.matchAll(/\bR\d+\b/g)).map(m => m[0]))
+    );
+    for (const rowId of fixture.rows) {
+      expect(promptRowIds.has(rowId)).toBe(true);
+    }
+    expect(promptRowIds.size).toBeGreaterThanOrEqual(131);
+
+    expect(result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
+    expect(result.coveredEventIds.length).toBe(20);
+    expect(visibility.length).toBe(1);
+    expect(visibility[0].rIdCount).toBe(131);
+    expect(visibility[0].dossierSectionsIncluded).toBe(20);
+    expect(visibility[0].dossierFullSectionsIncluded).toBe(20);
+    expect(visibility[0].dossierTruncated).toBe(false);
+    expect(visibility[0].fullSlateParts).toBe(3);
+    expect(visibility[0].fullSlateGames).toBe(20);
+    expect(visibility[0].coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
   });
 
   it('L40b: pages instead of sending an oversized or truncated dossier-free 11-row single prompt', async () => {

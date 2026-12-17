@@ -43,6 +43,7 @@ import { runScorecardSeat, renderScorecardInstruction, renderCompactScorecardIns
 import {
     FULL_SLATE_PAGE_MAX_CALLS,
     countDistinctRowIds,
+    formatTightFullSlateDossier,
     mergeClassicSeatPages,
     mergeScorecardSeatPages,
     planFullSlatePages,
@@ -848,8 +849,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             ? Math.min(2000, Math.max(400, Math.floor(criticAvailableRoom * 0.48)))
             : proposerHeaderBudget(analyst.provider);
         const cappedFallbackChunk = chunk && chunk.length > headerBudget ? trimAtCleanBoundary(chunk, headerBudget) : chunk;
+        const headerMaxOptions = Math.max(6, ...parsedHeaders.map(h => (h.options || []).length));
         let renderedHeadersText = parsedHeaders.length > 0
-            ? renderHeaders(parsedHeaders, headerBudget)
+            ? renderHeaders(parsedHeaders, headerBudget, isCritic ? 6 : headerMaxOptions)
             : (hasAuditContext ? '' : (cappedFallbackChunk || renderHeaders(parsedHeaders, headerBudget)));
 
         if (hasAuditContext && citedRIds.length > 0 && parsedHeaders.length > 0) {
@@ -1148,11 +1150,26 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     const dossierPrefix = '\n\nUnified Matchup Dossier (Hop-1 tools ALREADY prefetched; do NOT call or wait for tools — analyze this data directly):\n';
                     const dossierRoom = remainingBudget() - dossierPrefix.length;
                     if (dossierRoom >= 80) {
-                        const formatted = formatUnifiedPerGameDossier(
-                            dossier.entries,
-                            dossierRoom,
-                            hasCallerScorecards ? { blockedTrapText: rawScorecardsSource } : undefined
+                        // L27 residual: on a large provider (a1/NVIDIA) the legacy heavy-slate formatter
+                        // caps full game dossiers at 10 and emits one-line summaries for the rest, which
+                        // drop Rows/Health Balance/Market signals for those games. Prefer the compact
+                        // all-game formatter so every game keeps its full dossier; if it cannot fit,
+                        // existingSingleCoversAllGames fails and L40b paging takes over.
+                        const compactEntries = dossier.entries.map(entry =>
+                            entry.rows ? { ...entry, rows: entry.rows.replace(/\s*\|\s*/g, '|') } : entry
                         );
+                        const tightFormatted = dossier.entries.length >= 12
+                            ? formatTightFullSlateDossier(compactEntries, dossierRoom)
+                            : null;
+                        const formatted = tightFormatted &&
+                            tightFormatted.sectionsIncluded === dossier.entries.length &&
+                            !tightFormatted.truncated
+                            ? tightFormatted
+                            : formatUnifiedPerGameDossier(
+                                dossier.entries,
+                                dossierRoom,
+                                hasCallerScorecards ? { blockedTrapText: rawScorecardsSource } : undefined
+                            );
                         if (formatted.text) {
                             seatPrompt += `${dossierPrefix}${formatted.text}`;
                             seatDossierText = formatted.text;
@@ -1357,10 +1374,31 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 const renderedEventIds = new Set(
                     Array.from(renderedHeadersText.matchAll(/event_id=([^\s|]+)/g)).map(m => m[1] || '')
                 );
+                const expectedRowIds = new Set(
+                    parsedHeaders.flatMap(h => (h.options || []).map(o => String(o.id || '').toUpperCase()).filter(Boolean))
+                );
+                const deliveredRowIds = new Set(
+                    Array.from(`${renderedHeadersText}\n${seatDossierText}`.matchAll(/\bR\d+\b/g)).map(m => m[0].toUpperCase())
+                );
+                const coversAllRows = expectedRowIds.size === 0 ||
+                    Array.from(expectedRowIds).every(id => deliveredRowIds.has(id));
+                const singlePromptChars = baseInstruction.length + seatPrompt.length + scorecardInstruction.length + toolSchemaReserve;
+                const singleInputTokens = TokenEstimator.estimatePayloadTokens(
+                    `${baseInstruction}\n${seatPrompt}${scorecardInstruction}`
+                );
+                const withinSingleTokenBudget =
+                    providerKey === 'groq' ||
+                    typeof providerMaxInputTokens !== 'number' ||
+                    providerMaxInputTokens <= 0 ||
+                    singleInputTokens <= providerMaxInputTokens;
                 existingSingleCoversAllGames =
                     parsedHeaders.every(h => renderedEventIds.has(h.eventId)) &&
                     !seatDossierTruncated &&
-                    seatDossierSectionsIncluded >= parsedHeaders.length;
+                    seatDossierSectionsIncluded >= parsedHeaders.length &&
+                    seatDossierFullSectionsIncluded >= parsedHeaders.length &&
+                    coversAllRows &&
+                    singlePromptChars <= criticBudget.maxPromptChars &&
+                    withinSingleTokenBudget;
                 const defaultInstructionEligible = !hasExplicitSeatOverride && !isRedTeam && !seatPersona;
                 if (!existingSingleCoversAllGames) {
                     const compactWithFeedback = seatFeedbackNote
@@ -1857,8 +1895,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 });
             }
             const finalPromptForTelemetry = pagedTelemetry?.prompts[0] || seatLoopRes?.finalPromptSent || seatPrompt;
-            const rMatches = renderedHeadersText.match(/\bR\d+\b/g);
-            const rIdCount = rMatches ? new Set(rMatches).size : 0;
+            const rIdCount = countDistinctRowIds(`${renderedHeadersText}\n${seatDossierText}`);
             const seatGapEventIds = pagedTelemetry?.gapEventIds ?? dossierCoverage?.gapEventIds ?? [];
             const seatFundamentalsGapEventIds = pagedTelemetry?.fundamentalsGapEventIds ?? dossierCoverage?.fundamentalsGapEventIds ?? [];
             const seatMarketGapEventIds = pagedTelemetry?.marketGapEventIds ?? dossierCoverage?.marketGapEventIds ?? [];
