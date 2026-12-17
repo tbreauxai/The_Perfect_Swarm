@@ -1,0 +1,634 @@
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+export interface LessonRule {
+  id: string;
+  title: string;
+  text: string;
+  status: string;
+  games: number;
+  wins: number;
+  losses: number;
+  pushes: number;
+  applied: string[];
+  structured: boolean;
+  blockStart?: number;
+  blockEnd?: number;
+  fields?: Record<string, string>;
+}
+
+export interface LessonObservation {
+  id: string;
+  date?: string;
+  text: string;
+  lineStart?: number;
+  lineEnd?: number;
+}
+
+export interface LessonsDocument {
+  path: string;
+  rawText: string;
+  hash: string;
+  version: string;
+  rules: LessonRule[];
+  observations: LessonObservation[];
+}
+
+export interface ShadowLessonApplied {
+  id: string;
+  kind: 'rule' | 'observation';
+  text: string;
+  title?: string;
+  status?: string;
+  games?: number;
+  wins?: number;
+  losses?: number;
+  pushes?: number;
+  applied?: string[];
+  date?: string;
+}
+
+export interface ShadowLessonsSummary {
+  path: string | null;
+  provided: boolean;
+  hash: string | null;
+  version: string | null;
+  ruleCount: number;
+  observationCount: number;
+  rulesApplied: ShadowLessonApplied[];
+  observationsApplied: ShadowLessonApplied[];
+  promptSeats: string[];
+}
+
+export interface RuleLedgerEntry {
+  games: number;
+  wins: number;
+  losses: number;
+  pushes: number;
+  applied: string[];
+}
+
+export interface LessonRuleUpdateRecord {
+  ruleId: string;
+  counted: boolean;
+  result: string | null;
+  gamesBefore: number;
+  gamesAfter: number;
+  winsAfter: number;
+  lossesAfter: number;
+  pushesAfter: number;
+  applied: string[];
+}
+
+interface LineInfo {
+  text: string;
+  start: number;
+  end: number;
+}
+
+function normalizeNewlines(raw: string): string {
+  return raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+function splitLines(raw: string): LineInfo[] {
+  const lines = raw.split('\n');
+  const out: LineInfo[] = [];
+  let offset = 0;
+  for (const text of lines) {
+    out.push({ text, start: offset, end: offset + text.length });
+    offset += text.length + 1;
+  }
+  return out;
+}
+
+function computeHash(rawText: string): { hash: string; version: string } {
+  const hex = createHash('sha256').update(rawText).digest('hex');
+  return { hash: `sha256:${hex}`, version: hex.slice(0, 12) };
+}
+
+function toInt(value: string | undefined, fallback = 0): number {
+  if (!value) return fallback;
+  const n = Number.parseInt(String(value).trim(), 10);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function parseApplied(value: string | undefined): string[] {
+  if (!value) return [];
+  return Array.from(new Set(String(value).split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean)));
+}
+
+function normalizeFieldKey(key: string): string {
+  return key.trim().toLowerCase().replace(/[\s-]+/g, '_');
+}
+
+function parseFieldLine(line: string): { key: string; value: string } | null {
+  const bullet = line.match(/^\s*(?:[-*]|\d+[.)])\s+(.*)$/);
+  const candidate = bullet ? bullet[1]! : line.trim();
+  const m = candidate.match(/^\*{0,2}([A-Za-z][A-Za-z0-9 _-]*?)\*{0,2}\s*:\s*(.*)$/);
+  if (!m) return null;
+  const key = normalizeFieldKey(m[1]!);
+  if (!key) return null;
+  return { key, value: (m[2] || '').trim() };
+}
+
+function renderStructuredRuleBlock(rule: LessonRule): string {
+  const lines = [
+    `### ${rule.id}: ${rule.title || rule.text}`,
+    `- status: ${rule.status}`,
+    `- rule: ${rule.text}`,
+    `- games: ${rule.games}`,
+    `- wins: ${rule.wins}`,
+    `- losses: ${rule.losses}`,
+    `- pushes: ${rule.pushes}`,
+    `- applied: ${rule.applied.join(', ')}`,
+  ];
+  const known = new Set([
+    'status',
+    'rule',
+    'text',
+    'description',
+    'rule_text',
+    'games',
+    'game_count',
+    'wins',
+    'losses',
+    'pushes',
+    'applied',
+    'applied_when',
+    'applied_dates',
+  ]);
+  for (const [key, value] of Object.entries(rule.fields || {})) {
+    if (known.has(key) || !value.trim()) continue;
+    lines.push(`- ${key}: ${value}`);
+  }
+  return lines.join('\n');
+}
+
+function parseStructuredBlock(
+  lines: LineInfo[],
+  headingIndex: number
+): { rule: LessonRule; lastContentLine: number } | null {
+  const heading = lines[headingIndex]!.text;
+  const hm = heading.match(/^(#{2,4})\s+(RULE-[A-Za-z0-9][A-Za-z0-9_-]*)\s*[:—-]?\s*(.*)$/);
+  if (!hm) return null;
+  const level = hm[1]!.length;
+  const id = hm[2]!;
+  const title = (hm[3] || '').trim();
+  const fields: Record<string, string> = {};
+  let lastContentLine = headingIndex;
+  for (let j = headingIndex + 1; j < lines.length; j += 1) {
+    const text = lines[j]!.text;
+    const nextHeading = text.match(/^(#{1,6})\s+/);
+    if (nextHeading && nextHeading[1]!.length <= level) break;
+    if (/^#{1,6}\s+/.test(text)) break;
+    if (text.trim()) {
+      const field = parseFieldLine(text);
+      if (field && !(field.key in fields)) fields[field.key] = field.value;
+      lastContentLine = j;
+    }
+  }
+  const ruleText =
+    fields.rule || fields.text || fields.description || fields.rule_text || title || id;
+  const rule: LessonRule = {
+    id,
+    title: title || ruleText,
+    text: ruleText,
+    status: fields.status || 'active',
+    games: toInt(fields.games ?? fields.game_count, 0),
+    wins: toInt(fields.wins, 0),
+    losses: toInt(fields.losses, 0),
+    pushes: toInt(fields.pushes, 0),
+    applied: parseApplied(fields.applied ?? fields.applied_when ?? fields.applied_dates),
+    structured: true,
+    blockStart: lines[headingIndex]!.start,
+    blockEnd: lines[lastContentLine]!.end,
+    fields,
+  };
+  return { rule, lastContentLine };
+}
+
+function parseRuleLedger(rawText: string): Map<string, RuleLedgerEntry> {
+  const ledger = new Map<string, RuleLedgerEntry>();
+  const lines = splitLines(normalizeNewlines(rawText));
+  for (const line of lines) {
+    const m = line.text.match(
+      /^\s*[-*]\s+(RULE-[A-Za-z0-9][A-Za-z0-9_-]*)\s*\|\s*games:\s*(\d+)\s*\|\s*wins:\s*(\d+)\s*\|\s*losses:\s*(\d+)\s*\|\s*pushes:\s*(\d+)\s*\|\s*applied:\s*(.*)$/
+    );
+    if (!m) continue;
+    ledger.set(m[1]!, {
+      games: toInt(m[2], 0),
+      wins: toInt(m[3], 0),
+      losses: toInt(m[4], 0),
+      pushes: toInt(m[5], 0),
+      applied: parseApplied(m[6]),
+    });
+  }
+  return ledger;
+}
+
+export function parseLessonsMarkdown(rawInput: string, filePath: string = ''): LessonsDocument {
+  const rawText = normalizeNewlines(rawInput);
+  const lines = splitLines(rawText);
+  const rules: LessonRule[] = [];
+  const observations: LessonObservation[] = [];
+  const structuredLineIndices = new Set<number>();
+
+  let i = 0;
+  while (i < lines.length) {
+    const parsed = parseStructuredBlock(lines, i);
+    if (!parsed) {
+      i += 1;
+      continue;
+    }
+    rules.push(parsed.rule);
+    for (let j = i; j <= parsed.lastContentLine; j += 1) structuredLineIndices.add(j);
+    i = parsed.lastContentLine + 1;
+  }
+
+  let section = '';
+  let autoRule = 0;
+  let autoObs = 0;
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    if (structuredLineIndices.has(idx)) continue;
+    const line = lines[idx]!;
+    const text = line.text;
+    const h2 = text.match(/^##\s+(.+?)\s*$/);
+    if (h2) {
+      section = h2[1]!.trim().toLowerCase();
+      continue;
+    }
+    if (/^#{1,6}\s+/.test(text)) continue;
+    const bullet = text.match(/^\s*(?:[-*]|\d+[.)])\s+(.*)$/);
+    if (!bullet) continue;
+    const body = bullet[1]!.trim();
+    if (!body) continue;
+
+    if (/^rule\s+records?$/i.test(section)) {
+      // Rule ledger lines are parsed separately and merged after all sections are read.
+      continue;
+    }
+
+    if (/^(rules?|current rules?|lessons?|rules?\s*&\s*observations?)$/i.test(section)) {
+      const explicit = body.match(/^\[?(RULE-[A-Za-z0-9][A-Za-z0-9_-]*)\]?\s*[:\-—–]?\s*(.*)$/);
+      autoRule += 1;
+      const id = explicit ? explicit[1]! : `RULE-AUTO-${String(autoRule).padStart(3, '0')}`;
+      const ruleTextRaw = explicit ? explicit[2]! : body;
+      const ruleText = ruleTextRaw.replace(/^\*\*(.*)\*\*$/, '$1').trim();
+      if (!ruleText) continue;
+      rules.push({
+        id,
+        title: ruleText,
+        text: ruleText,
+        status: 'active',
+        games: 0,
+        wins: 0,
+        losses: 0,
+        pushes: 0,
+        applied: [],
+        structured: false,
+      });
+      continue;
+    }
+
+    if (/^(observations?|single-game observations?|observations?\s*&\s*notes?|notes?)$/i.test(section)) {
+      let rest = body;
+      let id = '';
+      let date: string | undefined;
+      for (let pass = 0; pass < 3; pass += 1) {
+        if (!id) {
+          const idm = rest.match(/^\[?(OBS-[A-Za-z0-9][A-Za-z0-9_-]*)\]?\s*/);
+          if (idm) {
+            id = idm[1]!;
+            rest = rest.slice(idm[0].length);
+            continue;
+          }
+        }
+        if (!date) {
+          const dm = rest.match(/^\[?(\d{4}-\d{2}-\d{2})\]?\s*/);
+          if (dm) {
+            date = dm[1]!;
+            rest = rest.slice(dm[0].length);
+            continue;
+          }
+        }
+        break;
+      }
+      if (!date) {
+        const anyDate = rest.match(/\b(\d{4}-\d{2}-\d{2})\b/);
+        if (anyDate) date = anyDate[1]!;
+      }
+      autoObs += 1;
+      if (!id) id = `OBS-${String(autoObs).padStart(3, '0')}`;
+      const obsText = rest.replace(/^[:\-—–]\s*/, '').trim();
+      if (!obsText) continue;
+      observations.push({
+        id,
+        ...(date ? { date } : {}),
+        text: obsText,
+        lineStart: line.start,
+        lineEnd: line.end,
+      });
+    }
+  }
+
+  const ledger = parseRuleLedger(rawText);
+  for (const rule of rules) {
+    if (rule.structured) continue;
+    const entry = ledger.get(rule.id);
+    if (!entry) continue;
+    rule.games = entry.games;
+    rule.wins = entry.wins;
+    rule.losses = entry.losses;
+    rule.pushes = entry.pushes;
+    rule.applied = [...entry.applied];
+  }
+
+  const { hash, version } = computeHash(rawText);
+  return { path: filePath, rawText, hash, version, rules, observations };
+}
+
+export async function loadLessonsDocument(filePath: string): Promise<LessonsDocument> {
+  const resolved = path.resolve(filePath);
+  let text: string;
+  try {
+    text = await readFile(resolved, 'utf8');
+  } catch (err: any) {
+    throw new Error(`Could not read lessons file at ${resolved}: ${err?.message || err}`);
+  }
+  return parseLessonsMarkdown(text, resolved);
+}
+
+export function renderLessonsPromptBlock(doc: LessonsDocument): string {
+  if (doc.rules.length === 0 && doc.observations.length === 0) return '';
+  const lines: string[] = [`Jarvis Shadow Lessons (version ${doc.version}, hash ${doc.hash})`];
+  if (doc.rules.length > 0) {
+    lines.push('Rules (apply validated rules; candidate/one-game rules need caution):');
+    for (const rule of doc.rules) {
+      const stats = `${rule.games}G ${rule.wins}-${rule.losses}-${rule.pushes}`;
+      const applied = rule.applied.length > 0 ? `; applied: ${rule.applied.join(', ')}` : '';
+      lines.push(`- [${rule.id}] (${rule.status}; ${stats}${applied}) ${rule.text}`);
+    }
+  }
+  if (doc.observations.length > 0) {
+    lines.push('Observations (single-game context, not validated rules):');
+    for (const obs of doc.observations) {
+      lines.push(`- [${obs.id}]${obs.date ? ` (${obs.date})` : ''} ${obs.text}`);
+    }
+  }
+  lines.push(
+    'Use these lessons when choosing picks. Cite applicable ids in the summary or pick reasoning as [ID]. Do not treat a one-game observation as a validated rule.'
+  );
+  return lines.join('\n');
+}
+
+export function summarizeLessons(
+  doc: LessonsDocument | null | undefined,
+  promptSeats: string[]
+): ShadowLessonsSummary {
+  if (!doc) {
+    return {
+      path: null,
+      provided: false,
+      hash: null,
+      version: null,
+      ruleCount: 0,
+      observationCount: 0,
+      rulesApplied: [],
+      observationsApplied: [],
+      promptSeats: [],
+    };
+  }
+  return {
+    path: doc.path || null,
+    provided: true,
+    hash: doc.hash,
+    version: doc.version,
+    ruleCount: doc.rules.length,
+    observationCount: doc.observations.length,
+    rulesApplied: doc.rules.map((rule) => ({
+      id: rule.id,
+      kind: 'rule',
+      title: rule.title,
+      text: rule.text,
+      status: rule.status,
+      games: rule.games,
+      wins: rule.wins,
+      losses: rule.losses,
+      pushes: rule.pushes,
+      applied: [...rule.applied],
+    })),
+    observationsApplied: doc.observations.map((obs) => ({
+      id: obs.id,
+      kind: 'observation',
+      text: obs.text,
+      ...(obs.date ? { date: obs.date } : {}),
+    })),
+    promptSeats: promptSeats.length > 0 ? [...promptSeats] : [],
+  };
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function joinUpdate(raw: string, block: string, heading: string): string {
+  const headingRx = new RegExp(`^##\\s+${escapeRegExp(heading)}\\s*$`, 'm');
+  const hm = raw.match(headingRx);
+  if (hm && hm.index !== undefined) {
+    const afterHeading = hm.index + hm[0].length;
+    const rest = raw.slice(afterHeading);
+    const next = rest.match(/\n##\s+/);
+    const sectionEnd = next && next.index !== undefined ? afterHeading + next.index : raw.length;
+    const before = raw.slice(0, sectionEnd).replace(/\s*$/, '');
+    const after = raw.slice(sectionEnd).replace(/^\n+/, '');
+    return `${before}\n\n${block}${after ? `\n\n${after}` : '\n'}`;
+  }
+  const base = raw.replace(/\s*$/, '');
+  return `${base ? `${base}\n\n` : ''}## ${heading}\n\n${block}\n`;
+}
+
+/** Insert or replace a marker-delimited managed block inside a markdown section. */
+export function upsertManagedEntry(
+  rawInput: string,
+  heading: string,
+  startMarker: string,
+  endMarker: string,
+  content: string
+): string {
+  const raw = normalizeNewlines(rawInput);
+  const block = `${startMarker}\n${content}\n${endMarker}`;
+  const start = raw.indexOf(startMarker);
+  const end = start >= 0 ? raw.indexOf(endMarker, start + startMarker.length) : -1;
+  if (start >= 0 && end >= 0) {
+    const after = raw.slice(end + endMarker.length).replace(/^\n+/, '');
+    return `${raw.slice(0, start)}${block}${after ? `\n\n${after}` : '\n'}`;
+  }
+  return joinUpdate(raw, block, heading);
+}
+
+function insertLineIntoSection(rawInput: string, sectionRx: RegExp, line: string): string {
+  const raw = normalizeNewlines(rawInput);
+  const lines = splitLines(raw);
+  let headingLine: LineInfo | null = null;
+  for (const l of lines) {
+    if (sectionRx.test(l.text)) {
+      headingLine = l;
+      break;
+    }
+  }
+  if (!headingLine) {
+    const base = raw.replace(/\s*$/, '');
+    const heading = sectionRx.source.includes('Observation') ? '## Observations' : '## Notes';
+    return `${base ? `${base}\n\n` : ''}${heading}\n\n${line}\n`;
+  }
+  const rest = raw.slice(headingLine.end);
+  const next = rest.match(/\n##\s+/);
+  const sectionEnd = next && next.index !== undefined ? headingLine.end + next.index : raw.length;
+  const before = raw.slice(0, sectionEnd).replace(/\s*$/, '');
+  const after = raw.slice(sectionEnd).replace(/^\n+/, '');
+  return `${before}\n${line}${after ? `\n\n${after}` : '\n'}`;
+}
+
+export function upsertObservationLine(
+  rawInput: string,
+  params: { id: string; date: string; text: string }
+): string {
+  const raw = normalizeNewlines(rawInput);
+  const line = `- [${params.date}] [${params.id}] ${params.text}`;
+  const lines = splitLines(raw);
+  const existing = lines.find((l) => l.text.includes(`[${params.id}]`));
+  if (existing) {
+    return `${raw.slice(0, existing.start)}${line}${raw.slice(existing.end)}`;
+  }
+  return insertLineIntoSection(raw, /^##\s+Observations?\b/i, line);
+}
+
+function renderRuleLedger(entries: Map<string, RuleLedgerEntry>): string {
+  return Array.from(entries.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(
+      ([id, entry]) =>
+        `- ${id} | games: ${entry.games} | wins: ${entry.wins} | losses: ${entry.losses} | pushes: ${entry.pushes} | applied: ${entry.applied.join(', ')}`
+    )
+    .join('\n');
+}
+
+export function updateLessonsForAudit(
+  doc: LessonsDocument,
+  params: {
+    date: string;
+    observationId: string;
+    observationText: string;
+    auditBlockContent: string;
+    citedRuleResults: Record<string, 'win' | 'loss' | 'push' | 'pending' | 'no_play'>;
+  }
+): { rawText: string; ruleUpdates: LessonRuleUpdateRecord[] } {
+  const replacements: Array<{ start: number; end: number; text: string }> = [];
+  const ruleUpdates: LessonRuleUpdateRecord[] = [];
+  const ledger = parseRuleLedger(doc.rawText);
+  let ledgerChanged = false;
+
+  for (const rule of doc.rules) {
+    const result = params.citedRuleResults[rule.id] ?? null;
+    const alreadyApplied = rule.applied.includes(params.date);
+    if (!result || result === 'pending' || result === 'no_play' || alreadyApplied) {
+      ruleUpdates.push({
+        ruleId: rule.id,
+        counted: false,
+        result,
+        gamesBefore: rule.games,
+        gamesAfter: rule.games,
+        winsAfter: rule.wins,
+        lossesAfter: rule.losses,
+        pushesAfter: rule.pushes,
+        applied: [...rule.applied],
+      });
+      continue;
+    }
+    const updated: LessonRule = {
+      ...rule,
+      games: rule.games + 1,
+      wins: rule.wins + (result === 'win' ? 1 : 0),
+      losses: rule.losses + (result === 'loss' ? 1 : 0),
+      pushes: rule.pushes + (result === 'push' ? 1 : 0),
+      applied: [...rule.applied, params.date],
+    };
+    if (rule.structured && rule.blockStart !== undefined && rule.blockEnd !== undefined) {
+      replacements.push({
+        start: rule.blockStart,
+        end: rule.blockEnd,
+        text: renderStructuredRuleBlock(updated),
+      });
+    } else {
+      ledger.set(rule.id, {
+        games: updated.games,
+        wins: updated.wins,
+        losses: updated.losses,
+        pushes: updated.pushes,
+        applied: updated.applied,
+      });
+      ledgerChanged = true;
+    }
+    ruleUpdates.push({
+      ruleId: rule.id,
+      counted: true,
+      result,
+      gamesBefore: rule.games,
+      gamesAfter: updated.games,
+      winsAfter: updated.wins,
+      lossesAfter: updated.losses,
+      pushesAfter: updated.pushes,
+      applied: updated.applied,
+    });
+  }
+
+  let raw = doc.rawText;
+  for (const replacement of replacements.sort((a, b) => b.start - a.start)) {
+    raw = `${raw.slice(0, replacement.start)}${replacement.text}${raw.slice(replacement.end)}`;
+  }
+
+  if (ledgerChanged) {
+    raw = upsertManagedEntry(
+      raw,
+      'Rule Records',
+      '<!-- SHADOW-RULE-RECORDS:START -->',
+      '<!-- SHADOW-RULE-RECORDS:END -->',
+      renderRuleLedger(ledger)
+    );
+  }
+
+  raw = upsertObservationLine(raw, {
+    id: params.observationId,
+    date: params.date,
+    text: params.observationText,
+  });
+  raw = upsertManagedEntry(
+    raw,
+    'Daily Audit Log',
+    `<!-- SHADOW-AUDIT:${params.date}:START -->`,
+    `<!-- SHADOW-AUDIT:${params.date}:END -->`,
+    params.auditBlockContent
+  );
+
+  return { rawText: raw, ruleUpdates };
+}
+
+export async function writeLessonsTextSafely(filePath: string, rawText: string): Promise<void> {
+  const resolved = path.resolve(filePath);
+  const dir = path.dirname(resolved);
+  await mkdir(dir, { recursive: true });
+  const tmp = path.join(dir, `.${path.basename(resolved)}.tmp-${process.pid}-${Date.now()}`);
+  await writeFile(tmp, rawText.endsWith('\n') ? rawText : `${rawText}\n`, 'utf8');
+  await rename(tmp, resolved);
+}
+
+export function appendPickLogLineToText(rawInput: string, date: string, line: string): string {
+  return upsertManagedEntry(
+    rawInput,
+    'Daily Pick Log',
+    `<!-- SHADOW-PICK:${date}:START -->`,
+    `<!-- SHADOW-PICK:${date}:END -->`,
+    line
+  );
+}

@@ -19,6 +19,11 @@ import { parseJsonSafe, guardManagerResponse } from '../../src/swarm/parser.ts';
 import { ManagerResponseSchema } from '../../src/swarm/schemas.ts';
 import { AnalystScorecardSchema, CriticScorecardSchema } from '../../src/swarm/types.ts';
 import type { ShadowAgentConfig, ShadowSnapshot } from './adapter.ts';
+import {
+  renderLessonsPromptBlock,
+  summarizeLessons,
+  type LessonsDocument,
+} from './lessons.ts';
 import { buildCriticSeatPrompt, buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
 import type {
   ShadowAttempt,
@@ -45,6 +50,7 @@ const DEFAULT_ROLES: Record<ShadowSeatId, string> = {
 export interface RunShadowSwarmOptions {
   timeoutMs?: number;
   runId?: string;
+  lessons?: LessonsDocument | null;
 }
 
 function errorText(err: unknown): string {
@@ -532,8 +538,9 @@ export async function runShadowSwarm(
     agents.manager = manager;
 
     const analystMaxTokens = scorecardAnalystMaxTokens(snapshot.settings as any);
-    const a1Prompt = buildProposerSeatPrompt(snapshot, 'a1', a1.role, String(a1.provider));
-    const a2Prompt = buildProposerSeatPrompt(snapshot, 'a2', a2.role, String(a2.provider));
+    const lessonsBlock = options.lessons ? renderLessonsPromptBlock(options.lessons) : '';
+    const a1Prompt = buildProposerSeatPrompt(snapshot, 'a1', a1.role, String(a1.provider), lessonsBlock);
+    const a2Prompt = buildProposerSeatPrompt(snapshot, 'a2', a2.role, String(a2.provider), lessonsBlock);
 
     const [a1Outcome, a2Outcome] = await Promise.all([
       executeScorecardSeat({
@@ -611,10 +618,15 @@ export async function runShadowSwarm(
         });
       } else {
         blackboard.critic = criticOutcome.scorecard;
-        const managerPrompt = buildManagerSeatPrompt(snapshot, blackboard, {
-          id: manager.id,
-          role: manager.role,
-        });
+        const managerPrompt = buildManagerSeatPrompt(
+          snapshot,
+          blackboard,
+          {
+            id: manager.id,
+            role: manager.role,
+          },
+          lessonsBlock
+        );
         const managerOutcome = await executeManagerSeat({
           agent: manager,
           prompt: managerPrompt.prompt,
@@ -653,6 +665,11 @@ export async function runShadowSwarm(
 
   const finishedAt = new Date();
   const finalStatus: ShadowFinalStatus = finalManagerResult ? deriveFinalStatus(finalManagerResult) : 'failed';
+  const lessonsPromptBlock = options.lessons ? renderLessonsPromptBlock(options.lessons) : '';
+  const lessonsSummary = summarizeLessons(
+    options.lessons,
+    lessonsPromptBlock ? ['a1', 'a2', 'manager'] : []
+  );
 
   return {
     tool: 'shadow-swarm',
@@ -681,6 +698,7 @@ export async function runShadowSwarm(
     finalStatus,
     finalManagerResult,
     errors,
+    lessons: lessonsSummary,
   };
 }
 

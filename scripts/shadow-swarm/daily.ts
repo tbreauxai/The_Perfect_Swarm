@@ -1,0 +1,609 @@
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { getEventIdForPick, parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
+import type { ShadowSnapshot } from './adapter.ts';
+import type { ShadowRunReport } from './types.ts';
+import {
+  appendPickLogLineToText,
+  loadLessonsDocument,
+  writeLessonsTextSafely,
+  type LessonsDocument,
+  type ShadowLessonApplied,
+} from './lessons.ts';
+
+export interface ShadowPickLeg {
+  rowId: string;
+  eventId: string | null;
+  sport: string | null;
+  matchup: string | null;
+  optionText: string;
+  market: string | null;
+  selection: string | null;
+  line: number | null;
+  oddsAmerican: number | null;
+  oddsDecimal: number | null;
+  pickReason: string | null;
+}
+
+export interface ShadowLessonCitation {
+  id: string;
+  kind: 'rule' | 'observation';
+  text: string;
+}
+
+export interface ShadowLockedPick {
+  tool: 'shadow-swarm-daily-pick';
+  pickId: string;
+  date: string;
+  snapshotId: string | null;
+  runId: string;
+  lockedAt: string;
+  finalStatus: string;
+  status: 'locked' | 'no_play';
+  noPlayReason?: string;
+  reasoning: string;
+  stake: { units: number; source: 'manager' | 'default' };
+  confidence: number;
+  confidenceSource: string;
+  legs: ShadowPickLeg[];
+  parlay: { legCount: number; decimalOdds: number | null; americanOdds: number | null };
+  lessonCitations: ShadowLessonCitation[];
+  lessonsApplied: ShadowLessonApplied[];
+  lessonsHash: string | null;
+  lessonsVersion: string | null;
+  managerReported: {
+    dataIgnored: string[];
+    missingData: string[];
+    nextChanges: string[];
+  };
+  sourceReportFile?: string;
+}
+
+export interface RowCatalogEntry {
+  rowId: string;
+  eventId: string | null;
+  sport: string | null;
+  matchup: string | null;
+  optionText: string;
+  market: string | null;
+  selection: string | null;
+  line: number | null;
+  oddsAmerican: number | null;
+  oddsDecimal: number | null;
+}
+
+export function roundTo(value: number, digits = 4): number {
+  const factor = 10 ** digits;
+  return Math.round(value * factor) / factor;
+}
+
+export function americanToDecimal(odds: number | null | undefined): number | null {
+  if (typeof odds !== 'number' || !Number.isFinite(odds)) return null;
+  if (odds >= 100) return roundTo(1 + odds / 100);
+  if (odds <= -100) return roundTo(1 + 100 / Math.abs(odds));
+  return null;
+}
+
+export function decimalToAmerican(decimal: number | null | undefined): number | null {
+  if (typeof decimal !== 'number' || !Number.isFinite(decimal) || decimal <= 1) return null;
+  if (decimal >= 2) return Math.round((decimal - 1) * 100);
+  return -Math.round(100 / (decimal - 1));
+}
+
+export function impliedProbability(odds: number | null | undefined): number | null {
+  if (typeof odds !== 'number' || !Number.isFinite(odds) || Math.abs(odds) < 100) return null;
+  if (odds > 0) return 100 / (odds + 100);
+  return Math.abs(odds) / (Math.abs(odds) + 100);
+}
+
+function parseOddsFromText(text: string): number | null {
+  const matches = Array.from(text.matchAll(/\(([+-]?\d{2,4})\)/g));
+  if (matches.length === 0) return null;
+  const raw = matches[matches.length - 1]![1]!;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || Math.abs(value) < 100) return null;
+  return value;
+}
+
+function parseNumberAfter(value: string | undefined): number | null {
+  if (!value) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+export function parseOptionText(optionText: string): {
+  market: string | null;
+  selection: string | null;
+  line: number | null;
+  oddsAmerican: number | null;
+} {
+  const oddsAmerican = parseOddsFromText(optionText);
+  const rest = optionText.replace(/\s*\([+-]?\d{2,4}\)\s*/g, ' ').trim();
+  let match = rest.match(/^(SPR|SPREAD)\s+(.+?)\s+([+-]?\d+(?:\.\d+)?)$/i);
+  if (match) {
+    return {
+      market: 'SPR',
+      selection: match[2]!.trim(),
+      line: parseNumberAfter(match[3]),
+      oddsAmerican,
+    };
+  }
+  match = rest.match(/^(ML|MONEYLINE)\s+(.+)$/i);
+  if (match) {
+    return { market: 'ML', selection: match[2]!.trim(), line: null, oddsAmerican };
+  }
+  match = rest.match(/^(TOT|TOTAL|O\/U)\s+([OU])\s*([+-]?\d+(?:\.\d+)?)$/i);
+  if (match) {
+    return {
+      market: 'TOT',
+      selection: match[2]!.toUpperCase(),
+      line: parseNumberAfter(match[3]),
+      oddsAmerican,
+    };
+  }
+  const firstToken = rest.match(/^([A-Za-z][A-Za-z0-9/]*)\b/);
+  const market = firstToken ? firstToken[1]!.toUpperCase() : null;
+  const selection = market ? rest.slice(firstToken![0].length).trim() || null : rest || null;
+  return { market, selection, line: null, oddsAmerican };
+}
+
+/** Indexes compact-slate option rows (and R# table lines as fallback) from snapshot data. */
+export function buildRowCatalog(data: string): Map<string, RowCatalogEntry> {
+  const headers = parseGameHeaders(data, undefined);
+  const catalog = new Map<string, RowCatalogEntry>();
+  for (const header of headers) {
+    for (const option of header.options || []) {
+      if (!option.id || !/^R\d+$/i.test(option.id.trim())) continue;
+      const rowId = option.id.trim().toUpperCase();
+      if (catalog.has(rowId)) continue;
+      const parsed = parseOptionText(option.text);
+      catalog.set(rowId, {
+        rowId,
+        eventId: header.eventId || null,
+        sport: header.sport || null,
+        matchup: `${header.away} @ ${header.home}`,
+        optionText: option.text.trim(),
+        market: parsed.market,
+        selection: parsed.selection,
+        line: parsed.line,
+        oddsAmerican: parsed.oddsAmerican,
+        oddsDecimal: americanToDecimal(parsed.oddsAmerican),
+      });
+    }
+  }
+  for (const rawLine of data.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const tableRow = line.match(/^(R\d+)\s*\|\s*(.+)$/);
+    if (!tableRow) continue;
+    const rowId = tableRow[1]!.toUpperCase();
+    if (catalog.has(rowId)) continue;
+    const optionText = tableRow[2]!.trim();
+    const parsed = parseOptionText(optionText);
+    let eventId: string | null = null;
+    try {
+      const fromPick = getEventIdForPick({ row: rowId }, headers);
+      eventId = fromPick || null;
+    } catch {
+      eventId = null;
+    }
+    const header = eventId ? headers.find((h) => h.eventId === eventId) : undefined;
+    catalog.set(rowId, {
+      rowId,
+      eventId,
+      sport: header?.sport || null,
+      matchup: header ? `${header.away} @ ${header.home}` : null,
+      optionText,
+      market: parsed.market,
+      selection: parsed.selection,
+      line: parsed.line,
+      oddsAmerican: parsed.oddsAmerican,
+      oddsDecimal: americanToDecimal(parsed.oddsAmerican),
+    });
+  }
+  return catalog;
+}
+
+function toStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => (typeof item === 'string' ? item.trim() : item == null ? '' : String(item).trim()))
+      .filter(Boolean);
+  }
+  if (typeof value === 'string' && value.trim()) return [value.trim()];
+  return [];
+}
+
+function extractManagerReported(manager: any): ShadowLockedPick['managerReported'] {
+  const meta = manager && typeof manager.metadata === 'object' && manager.metadata ? manager.metadata : {};
+  return {
+    dataIgnored: toStringArray(
+      manager?.dataIgnored ?? manager?.data_ignored ?? meta.dataIgnored ?? meta.data_ignored ?? meta.ignoredData
+    ),
+    missingData: toStringArray(
+      manager?.missingData ?? manager?.missing_data ?? meta.missingData ?? meta.missing_data
+    ),
+    nextChanges: toStringArray(
+      manager?.nextChanges ?? manager?.next_changes ?? meta.nextChanges ?? meta.next_changes
+    ),
+  };
+}
+
+function extractNumber(...values: unknown[]): number | null {
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value === 'string') {
+      const match = value.match(/-?\d+(?:\.\d+)?/);
+      if (match) {
+        const n = Number(match[0]);
+        if (Number.isFinite(n)) return n;
+      }
+    }
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const obj = value as Record<string, unknown>;
+      const nested = extractNumber(obj.units, obj.value, obj.amount);
+      if (nested !== null) return nested;
+    }
+  }
+  return null;
+}
+
+function extractStake(manager: any): ShadowLockedPick['stake'] {
+  const meta = manager && typeof manager.metadata === 'object' && manager.metadata ? manager.metadata : {};
+  const units = extractNumber(
+    meta.stakeUnits,
+    meta.stake_units,
+    meta.stake,
+    manager?.stakeUnits,
+    manager?.stake_units,
+    manager?.stake
+  );
+  if (units !== null && units > 0) {
+    return { units: roundTo(units, 2), source: 'manager' };
+  }
+  return { units: 1, source: 'default' };
+}
+
+function extractConfidence(manager: any, report: ShadowRunReport): { confidence: number; source: string } {
+  const meta = manager && typeof manager.metadata === 'object' && manager.metadata ? manager.metadata : {};
+  const direct = extractNumber(meta.confidence, manager?.confidence, manager?.parlayConfidence, meta.parlayConfidence);
+  const normalize = (value: number): number => {
+    let n = value;
+    if (n > 1 && n <= 100) n /= 100;
+    if (n < 0) n = 0;
+    if (n > 1) n = 1;
+    return roundTo(n, 3);
+  };
+  if (direct !== null) return { confidence: normalize(direct), source: 'manager' };
+
+  const pickConfidences = Array.isArray(manager?.picks)
+    ? manager.picks
+        .map((pick: any) => (pick && typeof pick === 'object' ? extractNumber(pick.confidence) : null))
+        .filter((n: number | null): n is number => n !== null)
+    : [];
+  if (pickConfidences.length > 0) {
+    const avg = pickConfidences.reduce((sum: number, n: number) => sum + n, 0) / pickConfidences.length;
+    return { confidence: normalize(avg), source: 'pick_average' };
+  }
+
+  const seatConfidences = report.seats
+    .filter((seat) => seat.seat === 'a1' || seat.seat === 'a2' || seat.seat === 'critic')
+    .map((seat) => (seat.parsedJson && typeof seat.parsedJson === 'object' ? Number((seat.parsedJson as any).confidence) : NaN))
+    .filter((n) => Number.isFinite(n));
+  if (seatConfidences.length > 0) {
+    const avg = seatConfidences.reduce((sum, n) => sum + n, 0) / seatConfidences.length;
+    return { confidence: normalize(avg), source: 'scorecard_average' };
+  }
+  return { confidence: 0.5, source: 'default' };
+}
+
+function extractManagerPicks(manager: any): Array<{ rowId: string; reason: string | null }> {
+  const picks = Array.isArray(manager?.picks) ? manager.picks : [];
+  const out: Array<{ rowId: string; reason: string | null }> = [];
+  for (const pick of picks) {
+    if (typeof pick === 'string') {
+      const rowMatch = pick.match(/\bR\d+\b/i);
+      out.push({ rowId: rowMatch ? rowMatch[0].toUpperCase() : '', reason: null });
+      continue;
+    }
+    if (!pick || typeof pick !== 'object') {
+      out.push({ rowId: '', reason: null });
+      continue;
+    }
+    const rawRow = pick.row ?? pick.rowId ?? pick.row_id;
+    let rowId = typeof rawRow === 'string' ? rawRow.trim().toUpperCase() : '';
+    if (!/^R\d+$/.test(rowId)) {
+      const text = [pick.text, pick.selection, pick.side, pick.pick, pick.note].filter((v) => typeof v === 'string').join(' ');
+      const rowMatch = text.match(/\bR\d+\b/i);
+      rowId = rowMatch ? rowMatch[0].toUpperCase() : '';
+    }
+    const reasons = [pick.reason, pick.pickReason, pick.rationale, pick.note].flatMap((value) => {
+      if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter(Boolean);
+      return typeof value === 'string' && value.trim() ? [value.trim()] : [];
+    });
+    if (Array.isArray(pick.reasons)) reasons.push(...pick.reasons.map((v: unknown) => String(v).trim()).filter(Boolean));
+    out.push({ rowId, reason: reasons.length > 0 ? reasons.join(' | ') : null });
+  }
+  return out;
+}
+
+function extractLessonCitations(manager: any, lessons: LessonsDocument | null | undefined): ShadowLessonCitation[] {
+  if (!lessons || !manager) return [];
+  let haystack = '';
+  try {
+    haystack = JSON.stringify(manager);
+  } catch {
+    haystack = String(manager);
+  }
+  const citations: ShadowLessonCitation[] = [];
+  for (const rule of lessons.rules) {
+    if (new RegExp(`(^|[^A-Za-z0-9_-])${rule.id}([^A-Za-z0-9_-]|$)`).test(haystack)) {
+      citations.push({ id: rule.id, kind: 'rule', text: rule.text });
+    }
+  }
+  for (const obs of lessons.observations) {
+    if (new RegExp(`(^|[^A-Za-z0-9_-])${obs.id}([^A-Za-z0-9_-]|$)`).test(haystack)) {
+      citations.push({ id: obs.id, kind: 'observation', text: obs.text });
+    }
+  }
+  return citations;
+}
+
+function lessonsAppliedFromReport(report: ShadowRunReport): ShadowLessonApplied[] {
+  return [...(report.lessons?.rulesApplied || []), ...(report.lessons?.observationsApplied || [])];
+}
+
+export function assertDateString(date: string): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    throw new Error(`Invalid --date "${date}"; expected YYYY-MM-DD`);
+  }
+}
+
+export interface BuildLockedPickParams {
+  report: ShadowRunReport;
+  snapshot: ShadowSnapshot;
+  date: string;
+  lessons?: LessonsDocument | null;
+  now?: Date;
+  reportFile?: string;
+}
+
+export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick {
+  const { report, snapshot, date, lessons, reportFile } = params;
+  assertDateString(date);
+  const lockedAt = (params.now || new Date()).toISOString();
+  const manager = report.finalManagerResult as any;
+  const snapshotKey = snapshot.snapshotId || 'slate';
+  const pickId = `${date}:${snapshotKey}`;
+  const lessonsApplied = lessonsAppliedFromReport(report);
+  const lessonCitations = extractLessonCitations(manager, lessons);
+  const managerReported = extractManagerReported(manager);
+
+  const base = {
+    tool: 'shadow-swarm-daily-pick' as const,
+    pickId,
+    date,
+    snapshotId: snapshot.snapshotId,
+    runId: report.runId,
+    lockedAt,
+    finalStatus: report.finalStatus,
+    lessonsHash: lessons?.hash ?? null,
+    lessonsVersion: lessons?.version ?? null,
+    lessonsApplied,
+    managerReported,
+    ...(reportFile ? { sourceReportFile: reportFile } : {}),
+  };
+
+  const makeNoPlay = (reason: string, reasoning?: string): ShadowLockedPick => ({
+    ...base,
+    status: 'no_play',
+    noPlayReason: reason,
+    reasoning: reasoning || reason,
+    stake: { units: 0, source: 'default' },
+    confidence: 0,
+    confidenceSource: 'no_play',
+    legs: [],
+    parlay: { legCount: 0, decimalOdds: null, americanOdds: null },
+    lessonCitations,
+  });
+
+  if (report.finalStatus !== 'ok' || !manager) {
+    return makeNoPlay(
+      `seat run ended ${report.finalStatus}; no valid ManagerResponse for a 3-leg parlay`,
+      typeof manager?.summary === 'string' ? manager.summary : undefined
+    );
+  }
+  const managerStatus = String(manager.status || '').toLowerCase();
+  if (manager.wageringPass === true || manager.pass === true || managerStatus === 'no_play') {
+    return makeNoPlay(
+      'manager declined to wager (pass/no_play)',
+      typeof manager.summary === 'string' && manager.summary.trim() ? manager.summary.trim() : undefined
+    );
+  }
+
+  const managerPicks = extractManagerPicks(manager);
+  if (managerPicks.length !== 3) {
+    return makeNoPlay(
+      `manager produced ${managerPicks.length} pick(s); a locked daily pick requires exactly 3 legs`,
+      typeof manager.summary === 'string' ? manager.summary.trim() : undefined
+    );
+  }
+  if (managerPicks.some((pick) => !pick.rowId)) {
+    return makeNoPlay(
+      'manager pick is missing a row id; cannot map all 3 legs to snapshot rows',
+      typeof manager.summary === 'string' ? manager.summary.trim() : undefined
+    );
+  }
+  const rowIds = managerPicks.map((pick) => pick.rowId);
+  if (new Set(rowIds).size !== rowIds.length) {
+    return makeNoPlay(
+      'manager picks repeat a row id; a 3-leg parlay needs 3 distinct legs',
+      typeof manager.summary === 'string' ? manager.summary.trim() : undefined
+    );
+  }
+
+  const headers = parseGameHeaders(snapshot.data, undefined);
+  const catalog = buildRowCatalog(snapshot.data);
+  const legs: ShadowPickLeg[] = [];
+  for (const pick of managerPicks) {
+    const entry = catalog.get(pick.rowId);
+    if (!entry) {
+      return makeNoPlay(
+        `manager pick row ${pick.rowId} is not present in the snapshot slate rows`,
+        typeof manager.summary === 'string' ? manager.summary.trim() : undefined
+      );
+    }
+    legs.push({
+      rowId: entry.rowId,
+      eventId: entry.eventId,
+      sport: entry.sport,
+      matchup: entry.matchup,
+      optionText: entry.optionText,
+      market: entry.market,
+      selection: entry.selection,
+      line: entry.line,
+      oddsAmerican: entry.oddsAmerican,
+      oddsDecimal: entry.oddsDecimal,
+      pickReason: pick.reason,
+    });
+  }
+
+  const eventIds = legs.map((leg) => leg.eventId);
+  if (headers.length > 0 && eventIds.some((id) => !id)) {
+    return makeNoPlay(
+      'one or more picked rows could not be mapped to a snapshot event; refusing to lock an ambiguous parlay',
+      typeof manager.summary === 'string' ? manager.summary.trim() : undefined
+    );
+  }
+  const nonNullEvents = eventIds.filter(Boolean);
+  if (new Set(nonNullEvents).size !== nonNullEvents.length) {
+    return makeNoPlay(
+      'picked legs share an event; a 3-leg parlay needs 3 distinct games',
+      typeof manager.summary === 'string' ? manager.summary.trim() : undefined
+    );
+  }
+
+  const stake = extractStake(manager);
+  const { confidence, source: confidenceSource } = extractConfidence(manager, report);
+  let parlayDecimalOdds: number | null = null;
+  if (legs.every((leg) => leg.oddsDecimal !== null)) {
+    parlayDecimalOdds = roundTo(
+      legs.reduce((product, leg) => product * (leg.oddsDecimal as number), 1),
+      4
+    );
+  }
+  const reasoning =
+    (typeof manager.summary === 'string' && manager.summary.trim()) ||
+    (typeof manager.analysis === 'string' && manager.analysis.trim()) ||
+    (typeof manager.reason === 'string' && manager.reason.trim()) ||
+    legs.map((leg) => `${leg.rowId}: ${leg.pickReason || leg.optionText}`).join('; ');
+
+  return {
+    ...base,
+    status: 'locked',
+    reasoning,
+    stake,
+    confidence,
+    confidenceSource,
+    legs,
+    parlay: {
+      legCount: legs.length,
+      decimalOdds: parlayDecimalOdds,
+      americanOdds: decimalToAmerican(parlayDecimalOdds),
+    },
+    lessonCitations,
+  };
+}
+
+export function formatPickLogLine(pick: ShadowLockedPick): string {
+  const clean = (value: string) => value.replace(/\s+/g, ' ').trim();
+  if (pick.status === 'no_play') {
+    return `- ${pick.date} | NO_PLAY | ${pick.pickId} | reason: ${clean(pick.noPlayReason || pick.reasoning)}`;
+  }
+  const legs = pick.legs.map((leg) => `${leg.rowId} ${leg.optionText}`).join(' + ');
+  const citations = pick.lessonCitations.map((c) => c.id).join(', ') || 'none';
+  const reasoning = clean(pick.reasoning).slice(0, 180);
+  return `- ${pick.date} | LOCKED | ${pick.pickId} | ${legs} | stake: ${pick.stake.units}u | confidence: ${pick.confidence} | lessons: ${citations} | ${reasoning}`;
+}
+
+export function dateDirFor(runsDir: string, date: string): string {
+  assertDateString(date);
+  return path.join(path.resolve(runsDir), date);
+}
+
+export function pickPathFor(runsDir: string, date: string): string {
+  return path.join(dateDirFor(runsDir, date), 'pick.json');
+}
+
+export async function assertPickNotLocked(runsDir: string, date: string): Promise<void> {
+  const pickPath = pickPathFor(runsDir, date);
+  try {
+    await access(pickPath);
+  } catch (err: any) {
+    if (err?.code === 'ENOENT') return;
+    throw err;
+  }
+  throw new Error(`Locked pick already exists at ${pickPath}; refusing to overwrite it.`);
+}
+
+export async function writeLockedPickExclusive(
+  runsDir: string,
+  date: string,
+  pick: ShadowLockedPick
+): Promise<string> {
+  const dir = dateDirFor(runsDir, date);
+  await mkdir(dir, { recursive: true });
+  const pickPath = path.join(dir, 'pick.json');
+  try {
+    await writeFile(pickPath, `${JSON.stringify(pick, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+  } catch (err: any) {
+    if (err?.code === 'EEXIST') {
+      throw new Error(`Locked pick already exists at ${pickPath}; refusing to overwrite it.`);
+    }
+    throw err;
+  }
+  return pickPath;
+}
+
+export async function appendPickLogEntry(params: {
+  runsDir: string;
+  date: string;
+  pick: ShadowLockedPick;
+  lessonsPath?: string | null;
+}): Promise<string> {
+  const { runsDir, date, pick, lessonsPath } = params;
+  const line = formatPickLogLine(pick);
+  if (lessonsPath) {
+    const doc = await loadLessonsDocument(lessonsPath);
+    const updated = appendPickLogLineToText(doc.rawText, date, line);
+    await writeLessonsTextSafely(lessonsPath, updated);
+    return path.resolve(lessonsPath);
+  }
+  const dir = dateDirFor(runsDir, date);
+  await mkdir(dir, { recursive: true });
+  const logPath = path.join(dir, 'pick-log.md');
+  let raw = '# Shadow Pick Log\n';
+  try {
+    raw = await readFile(logPath, 'utf8');
+  } catch (err: any) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const updated = appendPickLogLineToText(raw, date, line);
+  await writeFile(logPath, updated.endsWith('\n') ? updated : `${updated}\n`, 'utf8');
+  return logPath;
+}
+
+export async function lockDailyPick(params: {
+  runsDir: string;
+  date: string;
+  pick: ShadowLockedPick;
+  lessonsPath?: string | null;
+}): Promise<{ pickPath: string; logPath: string }> {
+  const pickPath = await writeLockedPickExclusive(params.runsDir, params.date, params.pick);
+  const logPath = await appendPickLogEntry({
+    runsDir: params.runsDir,
+    date: params.date,
+    pick: params.pick,
+    lessonsPath: params.lessonsPath,
+  });
+  return { pickPath, logPath };
+}
