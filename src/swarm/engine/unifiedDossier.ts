@@ -1128,6 +1128,8 @@ export interface FormatUnifiedDossierOptions {
   preserveOrder?: boolean;
   omitIndexHeader?: boolean;
   compactInjuriesOnTightBudget?: boolean;
+  /** L27: keep each game's Rows mapping even in the tightest compact pass (split full-slate pages). */
+  keepRowsOnTightBudget?: boolean;
   maxFullSections?: number;
   blockedTrapText?: string;
 }
@@ -1443,14 +1445,21 @@ export function formatUnifiedPerGameDossier(
   }
 
   if (options?.compactInjuriesOnTightBudget) {
-    const noRowsBodyBudget = maxChars - headerCost - measureFixedOverhead(true);
-    const noRowsPerGameBody = Math.max(45, Math.floor(noRowsBodyBudget / sorted.length));
-    const fundCap = Math.max(15, Math.floor(noRowsPerGameBody * 0.40));
-    const injCap = Math.max(15, Math.floor(noRowsPerGameBody * 0.30));
-    const mktCap = Math.max(15, noRowsPerGameBody - fundCap - injCap);
+    const keepRows = options.keepRowsOnTightBudget === true;
+    const tightBodyBudget = maxChars - headerCost - measureFixedOverhead(!keepRows);
+    const tightPerGameBody = Math.max(keepRows ? 16 : 45, Math.floor(tightBodyBudget / sorted.length));
+    const fundCap = keepRows
+      ? Math.max(12, Math.floor(tightPerGameBody * 0.38))
+      : Math.max(15, Math.floor(tightPerGameBody * 0.40));
+    const injCap = keepRows
+      ? Math.max(12, Math.floor(tightPerGameBody * 0.34))
+      : Math.max(15, Math.floor(tightPerGameBody * 0.30));
+    const mktCap = keepRows
+      ? Math.max(12, tightPerGameBody - fundCap - injCap)
+      : Math.max(15, tightPerGameBody - fundCap - injCap);
     const pass3 = assemble(
       { fund: fundCap, inj: injCap, mkt: mktCap },
-      { compactInjuries: true, omitRows: true },
+      { compactInjuries: true, omitRows: !keepRows },
     );
     if (!pass3.truncated || pass3.sectionsIncluded >= pass1.sectionsIncluded) {
       return pass3;
