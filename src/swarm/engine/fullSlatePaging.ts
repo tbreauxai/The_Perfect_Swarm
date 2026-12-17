@@ -439,7 +439,7 @@ export function formatTightFullSlateDossier(
     // Mandatory signals are fixed; shrink fundamentals first so Health Balance, prices,
     // and Divergence survive instead of triggering the matchup-header fallback.
     let excess = assigned - valueBudget;
-    for (const floor of [48, 32, 20, 12]) {
+    for (const floor of [48, 32, 20, 12, 8, 4, 0]) {
       let changed = true;
       while (excess > 0 && changed) {
         changed = false;
@@ -570,11 +570,12 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
       return renderHeaders(pageHeaders, 1_000_000, maxHeaderOptions);
     }
     return pageHeaders.map(h => {
-      const commence = h.commence ? ` | ${h.commence}` : '';
+      // L40: pipe separators without padding save 6-10 chars/game on paged Groq prompts.
+      const commence = h.commence ? `|${h.commence}` : '';
       const signal = h.modelSignal && (h.modelSignal === 'lean_home' || h.modelSignal === 'lean_away')
-        ? ` | model_signal=${h.modelSignal}`
+        ? `|model_signal=${h.modelSignal}`
         : '';
-      return `event_id=${h.eventId} | ${h.sport} | ${h.away} @ ${h.home}${commence}${signal}`;
+      return `event_id=${h.eventId}|${h.sport}|${h.away} @ ${h.home}${commence}${signal}`;
     }).join('\n');
   };
 
@@ -657,23 +658,43 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
   ): { pages: FullSlatePagePlan[]; totalEstimatedTokens: number } | null => {
     let ranges = fixedRanges;
     if (!ranges) {
-      ranges = [];
-      let start = 0;
-      while (start < headers.length) {
-        if (ranges.length >= maxPages) return null;
-        let bestEnd = -1;
-        const pageEndLimit = Math.min(headers.length, start + maxGamesPerPage);
-        for (let end = start + 1; end <= pageEndLimit; end++) {
-          // The part label uses 1-digit index/total (max 4 pages), so total=1 has the same width here.
-          const candidate = formatPageCandidate(start, end, ranges.length, 1, charBudget);
-          if (!candidate) break;
-          bestEnd = end;
+      // L40: backtracking fit handles uneven live slates where greedy 7-game
+      // pages strand a tail and force a 4th call over the TPM ceiling.
+      const candidateCache = new Map<string, FullSlatePagePlan | null>();
+      const isValidPage = (start: number, end: number): boolean => {
+        const key = `${start}:${end}`;
+        if (candidateCache.has(key)) return Boolean(candidateCache.get(key));
+        // The part label uses 1-digit index/total (max 4 pages), so width matches any real page.
+        const candidate = formatPageCandidate(start, end, 0, 1, charBudget, dossierTrimChars);
+        candidateCache.set(key, candidate);
+        return Boolean(candidate);
+      };
+      const deadStates = new Set<string>();
+      const findRanges = (
+        start: number,
+        used: number,
+        acc: Array<{ start: number; end: number }>
+      ): Array<{ start: number; end: number }> | null => {
+        if (start === headers.length) return acc;
+        if (used >= maxPages) return null;
+        const pagesLeft = maxPages - used;
+        if (headers.length - start > pagesLeft * maxGamesPerPage) return null;
+        const stateKey = `${start}:${used}`;
+        if (deadStates.has(stateKey)) return null;
+        const maxEnd = Math.min(headers.length, start + maxGamesPerPage);
+        for (let end = maxEnd; end > start; end--) {
+          const remaining = headers.length - end;
+          if (remaining > (pagesLeft - 1) * maxGamesPerPage) continue;
+          if (!isValidPage(start, end)) continue;
+          const found = findRanges(end, used + 1, [...acc, { start, end }]);
+          if (found) return found;
         }
-        if (bestEnd < 0) return null;
-        ranges.push({ start, end: bestEnd });
-        start = bestEnd;
-      }
+        deadStates.add(stateKey);
+        return null;
+      };
+      ranges = findRanges(0, 0, []) || undefined;
     }
+    if (!ranges || ranges.length === 0) return null;
 
     const total = ranges.length;
     const pages: FullSlatePagePlan[] = [];

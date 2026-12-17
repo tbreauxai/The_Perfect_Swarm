@@ -517,4 +517,112 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
     expect(calls[0]).toContain('=== GAME DOSSIER: ' + fixtureData.events[19]);
     expect(result.coveredEventIds.length).toBe(20);
   });
+
+  it('L40: heavy live-shape rows page all 20 games instead of the 11-row/0-dossier fallback', async () => {
+    const fixture = buildLiveShapeFixture();
+    // Reproduce the L29 live row-length delta: +6 chars on every row made 7-game pages
+    // miss the old tight budget by a few chars, forcing 4 pages over TPM and the
+    // single-prompt fallback (11 rows / 1,652 slate chars / 0 dossier sections).
+    for (const entry of fixture.dossier.entries) {
+      if (entry.rows) {
+        entry.rows = entry.rows.split(' | ').map(seg => seg + 'xxxxxx').join(' | ');
+      }
+    }
+    const calls: Array<{ system: string; prompt: string }> = [];
+    const visibility: any[] = [];
+    let systemInstruction = '';
+    const analyst = {
+      id: 'market',
+      role: 'Market Proposer',
+      provider: 'groq',
+      modelName: 'openai/gpt-oss-120b',
+      setSystemInstruction(value: string) { systemInstruction = value; },
+      getSystemInstruction() { return systemInstruction; },
+      async run(prompt: string) {
+        calls.push({ system: systemInstruction, prompt });
+        const eventMatches = fixture.events.filter(id => prompt.includes(`event_id=${id}`));
+        const rowMatch = prompt.match(/\bR\d+\b/);
+        return JSON.stringify({
+          seat: 'market',
+          picks: [{ row: rowMatch?.[0] || 'R1', note: `part with ${eventMatches.length} games` }],
+          parlay: { rows: [rowMatch?.[0] || 'R1'], targetFit: 'near' },
+          edge: 2.5,
+          key_risk: `Risk for ${eventMatches[0] || 'slate'}`,
+          confidence: 0.62,
+          status: 'ok'
+        });
+      }
+    };
+    const executeAnalyst = createAnalystExecutor({
+      task: 'Analyze today\'s full 20-game slate and build the best parlay',
+      chunks: [fixture.board],
+      profile: {},
+      historicalContext: '',
+      targetAppId: 'test-app',
+      context: new SwarmContext(),
+      toolRegistry: new ToolRegistry([]),
+      analystClusterMap: new Map(),
+      bypassCache: true,
+      scorecardMode: true,
+      unifiedDossier: fixture.dossier,
+      eventIds: fixture.events,
+      settings: { appId: 'test-app' } as any,
+      onSeatVisibility: (entry) => visibility.push(entry)
+    });
+
+    const result: any = await executeAnalyst(analyst as any, fixture.board, 0);
+    const budgetChars = seatBudget('groq').maxPromptChars;
+    const totalInputTokens = calls.reduce(
+      (sum, call) => sum + TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`),
+      0
+    );
+    expect(calls.length).toBe(3);
+    expect(calls.map(c => (c.prompt.match(/event_id=/g) || []).length).sort()).toEqual([6, 7, 7]);
+    expect(totalInputTokens).toBeLessThanOrEqual(6600);
+    for (const call of calls) {
+      expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budgetChars);
+      expect(call.prompt).toContain('Full Slate Part ');
+      expect(call.prompt).toContain('Game Slate:');
+      expect(call.prompt).toContain('Unified Matchup Dossier');
+    }
+
+    const seenEvents: string[] = [];
+    for (const eventId of fixture.events) {
+      const promptsWithGame = calls.filter(c => c.prompt.includes(`event_id=${eventId}`));
+      expect(promptsWithGame.length).toBe(1);
+      const prompt = promptsWithGame[0]!.prompt;
+      expect(prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+      const block = prompt.split(`=== GAME DOSSIER: ${eventId} ===`)[1]?.split('\n\n=== ')[0] || '';
+      expect(block).toContain('Rows:');
+      expect(block).toMatch(/Fundamentals: \S+/);
+      const injuriesLine = block.match(/Injuries:.*/)?.[0] || '';
+      expect(injuriesLine).toContain(`Health Balance: ${fixture.expectedTags[eventId]}`);
+      const marketLine = block.match(/Market:.*/)?.[0] || '';
+      expect(marketLine).toContain('Divergence: fanduel_taxed');
+      expect(marketLine).toContain('(-110)');
+      expect(marketLine).toMatch(/-3\.5/);
+      expect(marketLine).toMatch(/\bSteam:\s*(?:neutral|TOWARD|AGAINST)\b/i);
+      seenEvents.push(eventId);
+    }
+    expect(seenEvents).toEqual(fixture.events);
+    const promptRowIds = new Set(
+      calls.flatMap(c => Array.from(c.prompt.matchAll(/\bR\d+\b/g)).map(m => m[0]))
+    );
+    for (const rowId of fixture.rows) {
+      expect(promptRowIds.has(rowId)).toBe(true);
+    }
+
+    expect(result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
+    expect(result.coveredEventIds.length).toBe(20);
+    expect(result.scorecard.picks.length).toBe(3);
+    expect(visibility.length).toBe(1);
+    expect(visibility[0].fullSlateParts).toBe(3);
+    expect(visibility[0].fullSlateGames).toBe(20);
+    expect(visibility[0].slateChars).toBeGreaterThan(1652);
+    expect(visibility[0].rIdCount).toBe(131);
+    expect(visibility[0].dossierSectionsIncluded).toBe(20);
+    expect(visibility[0].dossierTruncated).toBe(false);
+    expect(visibility[0].inputChars).toBeGreaterThan(budgetChars);
+    expect(visibility[0].inputChars).toBeLessThanOrEqual(3 * budgetChars);
+  });
 });
