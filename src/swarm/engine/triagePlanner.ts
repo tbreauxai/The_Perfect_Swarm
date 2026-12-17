@@ -5,6 +5,7 @@ import { Agent } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
 import { parseJsonSafe } from '../parser.ts';
 import type { Provider } from '../types.ts';
+import { sanitizeStaleRowReferences } from '../contract/wireContract.ts';
 
 export interface TriageToolCall {
   tool: string;
@@ -172,9 +173,10 @@ export function buildDeterministicTriagePlan(
 ): TriagePlan {
   const available = new Set(manifest.available_tools.map((t) => t.trim()));
   const calls: TriageToolCall[] = [];
+  const safeLessons = lessons.map((lesson) => sanitizeStaleRowReferences(String(lesson ?? '')));
 
   // Step 0: Prioritize mandated tools identified from past post-mortems / routing rules
-  const mandatedTools = extractMandatedTools(lessons, available);
+  const mandatedTools = extractMandatedTools(safeLessons, available);
   for (const tool of mandatedTools) {
     if (tool === 'get_environment_and_weather' && manifest.flags?.is_dome) continue;
     if (calls.some(c => c.tool === tool)) continue;
@@ -250,7 +252,7 @@ export function buildDeterministicTriagePlan(
   return {
     tool_calls: finalCalls,
     reasoning: `Deterministic triage based on manifest flags and routing rules (injury: ${manifest.flags.has_active_injury_tags}, dome: ${manifest.flags.is_dome}, market: ${manifest.market_type}, mandated: [${mandatedTools.join(', ')}]).`,
-    historical_lessons: lessons,
+    historical_lessons: safeLessons,
     candidate_id: manifest.candidate_id,
     game_id: manifest.game_id,
     sport: manifest.sport,
@@ -274,7 +276,7 @@ export async function planTriage(
   const registry = options?.toolRegistry || createToolRegistryForApp(getAppProfile(options?.appId));
 
   // 1. Fetch historical lessons if not provided
-  let lessons = options?.lessons || [];
+  let lessons = (options?.lessons || []).map((lesson) => sanitizeStaleRowReferences(String(lesson ?? '')));
   const lessonsTool = lessons.length === 0 ? registry.get('get_historical_lessons') : undefined;
   if (lessonsTool) {
     try {
@@ -294,7 +296,9 @@ export async function planTriage(
       );
       const lessonRows = Array.isArray(lessonRes?.lessons) ? lessonRes.lessons : [];
       if (lessonRes?.success && lessonRows.length > 0) {
-        lessons = lessonRows.map((l: any) => l.lesson || l.content || JSON.stringify(l));
+        lessons = lessonRows
+          .map((l: any) => String(l.lesson || l.content || JSON.stringify(l)))
+          .map((lesson: string) => sanitizeStaleRowReferences(lesson));
       } else if (lessonRes && lessonRes.success === false) {
         console.warn(
           '[TriagePlanner] Historical lessons unavailable:',

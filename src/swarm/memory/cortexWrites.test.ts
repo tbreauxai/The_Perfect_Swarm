@@ -133,6 +133,107 @@ describe('cortex write hygiene', () => {
         expect(cortex.fallbackStore.find((pt) => pt.id === id3)!.payload.frequency).toBe(2);
     });
 
+    it('strips stale R# row ids from stored lesson text while keeping stable ids and context', async () => {
+        await cortex.upsertGradedLesson('lesson-stale-row', {
+            appId: 'duelodds',
+            domain: 'nba',
+            gameId: 'nba-401',
+            eventId: 'nba-401',
+            selection: 'Celtics -2.5',
+            rule: 'R53: Fade public road favorites in late games.',
+            reason: 'R75 was a trap; R53 repeated the same mistake.',
+            content: 'R53: Fade public road favorites. R75 was a trap.',
+            outcome: 'loss',
+            date: '2026-12-14T02:00:00.000Z'
+        });
+        const graded = cortex.fallbackStore.find((pt) => pt.payload.lessonId === 'lesson-stale-row')!;
+        expect(graded.payload.content).not.toMatch(/\bR\d+\b/);
+        expect(graded.payload.content).toContain('Fade public road favorites');
+        expect(graded.payload.rule).toContain('Fade public road favorites');
+        expect(graded.payload.reason).toContain('was a trap');
+        expect(graded.payload.gameId).toBe('nba-401');
+        expect(graded.payload.eventId).toBe('nba-401');
+        expect(graded.payload.selection).toBe('Celtics -2.5');
+
+        await cortex.store('Prompt: Bet R53 tonight\nResult: R75 missed\nLesson: R53 fade public', {
+            appId: 'duelodds',
+            memoryType: 'graded_lesson',
+            lessonId: 'lesson-store-stale',
+            domain: 'nba',
+            eventId: 'nba-402',
+            selection: 'Over 220.5',
+            lesson: 'R75 check injury reports first',
+            feedback: 'R75 check injury reports first',
+            resultSummary: 'R53 fade public summary',
+            userPrompt: 'Bet R53 tonight'
+        });
+        const stored = cortex.fallbackStore.find((pt) => pt.payload.lessonId === 'lesson-store-stale')!;
+        expect(stored.payload.content).not.toMatch(/\bR\d+\b/);
+        expect(stored.payload.content).toContain('fade public summary');
+        expect(stored.payload.content).toContain('check injury reports');
+        expect(stored.payload.lesson).not.toMatch(/\bR\d+\b/);
+        expect(stored.payload.feedback).toContain('check injury reports');
+        expect(stored.payload.resultSummary).toContain('fade public summary');
+        expect(stored.payload.userPrompt).not.toMatch(/\bR\d+\b/);
+        expect(stored.payload.eventId).toBe('nba-402');
+        expect(stored.payload.selection).toBe('Over 220.5');
+
+        await cortex.ingestLessons(
+            [
+                {
+                    lessonId: 'lesson-ingest-stale',
+                    sport: 'nba',
+                    market: 'spread',
+                    outcome: 'won',
+                    content: 'R53: Back healthy home favorite with value.',
+                    rule: 'R75: Check injury delta before betting.',
+                    eventId: 'nba-403',
+                    selection: 'Celtics -2.5'
+                }
+            ],
+            'duelodds'
+        );
+        const ingested = cortex.fallbackStore.find((pt) => pt.payload.lessonId === 'lesson-ingest-stale')!;
+        expect(ingested.payload.content).not.toMatch(/\bR\d+\b/);
+        expect(ingested.payload.content).toContain('Back healthy home favorite');
+        expect(ingested.payload.rule).toContain('Check injury delta');
+        expect(ingested.payload.eventId).toBe('nba-403');
+        expect(ingested.payload.selection).toBe('Celtics -2.5');
+    });
+
+    it('sanitizes stale R# row ids in legacy memory points on recall', async () => {
+        await cortex.ingestLessons(
+            [
+                {
+                    lessonId: 'legacy-stale-row',
+                    sport: 'basketball_nba',
+                    content: 'Fade public road favorites in late games.',
+                    outcome: 'loss',
+                    eventId: 'nba-401',
+                    selection: 'Celtics -2.5'
+                }
+            ],
+            'duelodds'
+        );
+        const point = cortex.fallbackStore.find((pt) => pt.payload.lessonId === 'legacy-stale-row')!;
+        point.payload.rule = 'R53: Fade public road favorites in late games.';
+        point.payload.reason = 'R75 was a trap.';
+        point.payload.content = 'R53: Fade public road favorites in late games. R75 was a trap.';
+
+        const hits = await cortex.retrieve(
+            'Fade public road favorites in late games. was a trap.',
+            { appId: 'duelodds', domain: 'basketball_nba' },
+            5
+        );
+        const hit = hits.find((item: any) => item.lessonId === 'legacy-stale-row' || item.id === point.id);
+        expect(hit).toBeDefined();
+        expect(hit.rule).not.toMatch(/\bR\d+\b/);
+        expect(hit.content).not.toMatch(/\bR\d+\b/);
+        expect(hit.content).toContain('Fade public road favorites');
+        expect(hit.eventId).toBe('nba-401');
+        expect(hit.selection).toBe('Celtics -2.5');
+    });
+
     it('stores one sports domain vocabulary', () => {
         expect(normalizeDomain('nhl')).toBe('icehockey_nhl');
         expect(normalizeDomain('icehockey_nhl')).toBe('icehockey_nhl');

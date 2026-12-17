@@ -95,6 +95,37 @@ describe('Phase 4: Qdrant Post-Mortem Loop & Routing Rule Ingestion', () => {
       });
       expect(emptyRules.length).toBe(0);
     });
+
+    it('strips stale R# row ids when saving and querying routing rules', async () => {
+      const mockPoints: any[] = [];
+      const mockClient = {
+        getCollections: async () => ({ collections: [{ name: 'swarm_learning' }] }),
+        createCollection: async () => {},
+        createPayloadIndex: async () => {},
+        upsert: async (_col: string, data: any) => {
+          mockPoints.push(...data.points);
+          return { status: 'completed' };
+        },
+        scroll: async () => ({ points: mockPoints })
+      };
+      const store = new QdrantLearningStore({ client: mockClient });
+      await store.whenReady();
+      await store.saveRoutingRule({
+        sport: 'basketball_nba',
+        market_type: 'spread',
+        lesson: 'R53: Fade public road favorites in late games.'
+      });
+      await store.flush();
+      expect(mockPoints[0].payload.lesson).toContain('Fade public road favorites');
+      expect(mockPoints[0].payload.lesson).not.toMatch(/\bR\d+\b/);
+      expect(mockPoints[0].payload.data.lesson).not.toMatch(/\bR\d+\b/);
+
+      // Simulate a rule stored before the sanitizer existed.
+      mockPoints[0].payload.lesson = 'R75: Legacy stale lesson.';
+      const rules = await store.queryRoutingRules({ sport: 'basketball_nba', market_type: 'spread' });
+      expect(rules[0]?.lesson).toContain('Legacy stale lesson');
+      expect(rules[0]?.lesson).not.toMatch(/\bR\d+\b/);
+    });
   });
 
   describe('Task 4.2: Triage Planner Routing Rule Ingestion & Enforcement', () => {

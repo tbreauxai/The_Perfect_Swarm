@@ -28,6 +28,7 @@ import { parseGameHeaders } from '../context/gameHeaders.ts';
 import { normalizeMemorySportToken } from '../memory/storage/types.ts';
 import { normalizeDomain } from '../memory/tags.ts';
 import { getAppProfile } from '../appProfiles.ts';
+import { sanitizeStaleRowReferences } from '../contract/wireContract.ts';
 
 /** Shape of the contrastive post-mortem block returned by the memory cortex. */
 type ContrastivePostMortems = { wins: any[]; losses: any[]; formattedBlock: string };
@@ -276,7 +277,7 @@ function formatBoundedLessonRule(item: any): string {
         .replace(/\s+/g, ' ')
         .trim();
     const cleaned = truncateMemorySnippet(rawCandidate, Math.min(MAX_LESSON_RULE_CHARS, MAX_MEMORY_SNIPPET_CHARS));
-    return cleaned || rawCandidate.slice(0, MAX_LESSON_RULE_CHARS);
+    return sanitizeStaleRowReferences(cleaned || rawCandidate.slice(0, MAX_LESSON_RULE_CHARS));
 }
 
 const SPECIFIC_SPORT_QUERY_REGEX = /\b(?:nfl|nba|nhl|mlb|ncaaf|ncaab|wnba|football|basketball|hockey|baseball|cfb|cbb)\b/i;
@@ -686,9 +687,10 @@ export async function resolveMemoryGrounding(
                                 if (/^\s*\+\s*\[Win/i.test(line) && STRATEGIC_PASS_RESULT_RE.test(line)) {
                                     return '';
                                 }
-                                return line.length > MAX_MEMORY_SNIPPET_CHARS
-                                    ? `${line.slice(0, MAX_MEMORY_SNIPPET_CHARS - 3).trimEnd()}...`
-                                    : line;
+                                const safeLine = sanitizeStaleRowReferences(line);
+                                return safeLine.length > MAX_MEMORY_SNIPPET_CHARS
+                                    ? `${safeLine.slice(0, MAX_MEMORY_SNIPPET_CHARS - 3).trimEnd()}...`
+                                    : safeLine;
                             })
                             .filter(Boolean);
                         const firstFilteredLine = filteredLines[0];

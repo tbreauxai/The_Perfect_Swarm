@@ -10,6 +10,8 @@ import {
     MAX_LESSON_FEEDBACK_CHARS,
     MAX_RESULT_SUMMARY_CHARS,
     MAX_USER_PROMPT_CHARS,
+    sanitizeMemoryRecallFields,
+    sanitizeStaleRowReferences,
     stripContractBoilerplate,
     truncateCleanText
 } from '../memory/memorySanitizer.ts';
@@ -98,17 +100,18 @@ export function formatLearnedVerdictContent(
         mode?: string;
     }
 ): string {
-    const cleanTask =
+    const cleanTask = sanitizeStaleRowReferences(
         extractCleanUserPrompt(task, options?.userPrompt, MAX_USER_PROMPT_CHARS) ||
-        stripContractBoilerplate(task, MAX_USER_PROMPT_CHARS);
-    const cleanFeedback = stripContractBoilerplate(feedback || '', MAX_LESSON_FEEDBACK_CHARS);
+        stripContractBoilerplate(task, MAX_USER_PROMPT_CHARS)
+    );
+    const cleanFeedback = sanitizeStaleRowReferences(stripContractBoilerplate(feedback || '', MAX_LESSON_FEEDBACK_CHARS));
 
     if (!finalAnalysis) {
         const lines: string[] = [];
         if (cleanTask) lines.push(`Task: ${cleanTask}`);
         if (cleanFeedback && cleanFeedback !== 'None') lines.push(`Feedback: ${cleanFeedback}`);
         lines.push('Result: Analysis complete');
-        return truncateCleanText(lines.join('\n'), 480);
+        return truncateCleanText(sanitizeStaleRowReferences(lines.join('\n')), 480);
     }
 
     // Extract candidate DuelOdds / quantitative verdict fields if present directly or nested
@@ -142,7 +145,7 @@ export function formatLearnedVerdictContent(
         if (Array.isArray(candidate.invalidationConditions) && candidate.invalidationConditions.length > 0) {
             lines.push(`Invalidation Risks: ${candidate.invalidationConditions.slice(0, 2).join('; ')}`);
         }
-        return lines.join('\n');
+        return sanitizeStaleRowReferences(lines.join('\n'));
     }
 
     const rawTitle = String(finalAnalysis.summary || finalAnalysis.ui_title || 'Analysis complete');
@@ -174,7 +177,7 @@ export function formatLearnedVerdictContent(
         }
     }
 
-    return truncateCleanText(lines.join('\n'), 480);
+    return truncateCleanText(sanitizeStaleRowReferences(lines.join('\n')), 480);
 }
 
 export async function runLearningPipeline(p: LearningPipelineParams): Promise<LearningPipelineResult> {
@@ -311,15 +314,17 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
             fastPath: false
         };
 
+        const safeContent = sanitizeStaleRowReferences(content);
+        const safeMeta = sanitizeMemoryRecallFields(meta);
         if (params.onMemoryLearned) {
             try {
-                const storedId = await memoryCortex.store(content, meta);
+                const storedId = await memoryCortex.store(safeContent, safeMeta);
                 if (storedId) {
                     params.onMemoryLearned({
                         appId: writeOriginApp,
-                        content,
+                        content: safeContent,
                         id: storedId,
-                        metadata: meta
+                        metadata: safeMeta
                     });
                 }
             } catch (err: any) {
@@ -327,7 +332,7 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
             }
         } else {
             try {
-                memoryCortex.store(content, meta).catch((err: any) => {
+                memoryCortex.store(safeContent, safeMeta).catch((err: any) => {
                     console.warn(`[Swarm] Memory storage failed:`, err);
                 });
             } catch (err: any) {

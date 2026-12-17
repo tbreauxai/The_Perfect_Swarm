@@ -5,6 +5,7 @@
  */
 import type { SwarmTool } from '../types.ts';
 import { resolveSupabaseServiceConfig } from './rpcClient.ts';
+import { sanitizeStaleRowReferences } from '../../contract/wireContract.ts';
 
 /**
  * Tool 6: get_historical_lessons
@@ -156,14 +157,18 @@ export const getHistoricalLessonsTool: SwarmTool = {
       });
 
       if (rows.length > 0) {
-        lessons = rows.slice(0, 5).map((r: any) => ({
-          id: String(r.id),
-          rule_type: r.rule_type ? String(r.rule_type) : undefined,
-          content: r.lesson || r.content || r.rule || 'Historical lesson',
-          lesson: r.lesson ?? r.content,
-          rule: r.rule,
-          tags: Array.isArray(r.tags) ? r.tags : undefined
-        }));
+        lessons = rows.slice(0, 5).map((r: any) => {
+          const rawLesson = r.lesson ?? r.content;
+          const rawRule = r.rule;
+          return {
+            id: String(r.id),
+            rule_type: r.rule_type ? String(r.rule_type) : undefined,
+            content: sanitizeStaleRowReferences(String(r.lesson || r.content || r.rule || 'Historical lesson')),
+            lesson: typeof rawLesson === 'string' ? sanitizeStaleRowReferences(rawLesson) : rawLesson,
+            rule: typeof rawRule === 'string' ? sanitizeStaleRowReferences(rawRule) : rawRule,
+            tags: Array.isArray(r.tags) ? r.tags : undefined
+          };
+        });
         source = 'supabase';
       }
     } catch (error: any) {
@@ -174,7 +179,7 @@ export const getHistoricalLessonsTool: SwarmTool = {
       return failure('supabase_read_failed', message);
     }
 
-    const lessonLines = lessons.map(l => `- [${l.id || 'lesson'}]${l.rule_type ? ` (${l.rule_type})` : ''}: ${l.content || l.lesson || l.rule || 'lesson'}`);
+    const lessonLines = lessons.map(l => sanitizeStaleRowReferences(`- [${l.id || 'lesson'}]${l.rule_type ? ` (${l.rule_type})` : ''}: ${l.content || l.lesson || l.rule || 'lesson'}`));
     const summary = [
       `[HISTORICAL LESSONS: ${sport} | ${marketType}]`,
       lessonLines.length > 0 ? lessonLines.join('\n') : `No historical lessons found for ${sport} / ${marketType}.`

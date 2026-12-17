@@ -9,6 +9,7 @@ import {
     reserveSeatMemoryLessons,
     type SeatMemoryBudget
 } from './memoryGrounding.ts';
+import { sanitizeStaleRowReferences } from '../memory/memorySanitizer.ts';
 
 /** Short seat note cap: a handful of lines, never the full lesson text. */
 export const SEAT_FEEDBACK_NOTE_MAX_LINES = 4;
@@ -70,6 +71,10 @@ function cleanLine(value: unknown, maxChars: number): string {
         .replace(/\s+/g, ' ')
         .trim()
         .slice(0, maxChars);
+}
+
+function cleanLessonLine(value: unknown, maxChars: number): string {
+    return cleanLine(sanitizeStaleRowReferences(String(value ?? '')), maxChars);
 }
 
 function cacheKey(appId: string, seat: string): string {
@@ -140,16 +145,17 @@ export async function recordSeatFeedback(input: SeatFeedbackInput): Promise<stri
     const workflowId = cleanLine(input.workflowId || (input.context as any)?.id || 'no-workflow', 120) || 'no-workflow';
     const gameId = resolveGameId(input);
     const kind: SeatFeedbackKind = input.kind;
-    const reason = cleanLine(input.reason, 180) || 'rule_or_field_violation';
-    const fix = cleanLine(input.fix, 180) || 'repaired by deterministic guard';
-    const produced = cleanLine(input.produced, SEAT_FEEDBACK_SNIPPET_CHARS) || 'unknown output';
-    const rule = cleanLine(input.rule || `Seat ${seat}: ${reason}; fix: ${fix}`, SEAT_FEEDBACK_RULE_CHARS)
+    const reason = cleanLessonLine(input.reason, 180) || 'rule_or_field_violation';
+    const fix = cleanLessonLine(input.fix, 180) || 'repaired by deterministic guard';
+    const produced = cleanLessonLine(input.produced, SEAT_FEEDBACK_SNIPPET_CHARS) || 'unknown output';
+    const rule = cleanLessonLine(input.rule || `Seat ${seat}: ${reason}; fix: ${fix}`, SEAT_FEEDBACK_RULE_CHARS)
         || `Seat ${seat}: ${reason}`;
     const source = cleanLine(input.source, 80) || 'seat_feedback';
+    // Key on sanitized lesson text so the same repair has one stable id across slates.
     const digest = hashString(`${gameId}|${source}|${kind}|${reason}|${fix}|${produced}|${input.attempt ?? ''}`);
     const lessonId = `seat_feedback:${workflowId}:${seat}:${source}:${digest}`;
     const nowIso = new Date().toISOString();
-    const content = `Seat ${seat} (${gameId}): produced "${produced}". Wrong: ${reason}. Fixed: ${fix}.`;
+    const content = sanitizeStaleRowReferences(`Seat ${seat} (${gameId}): produced "${produced}". Wrong: ${reason}. Fixed: ${fix}.`);
 
     let seen = recordedFeedbackByCortex.get(cortex as object);
     if (!seen) {
@@ -168,7 +174,7 @@ export async function recordSeatFeedback(input: SeatFeedbackInput): Promise<stri
         rule,
         reason,
         content,
-        triggerCondition: `seat=${seat}${gameId !== 'unknown-game' ? ` game=${gameId}` : ''}`,
+        triggerCondition: sanitizeStaleRowReferences(`seat=${seat}${gameId !== 'unknown-game' ? ` game=${gameId}` : ''}`),
         verificationCheck: fix,
         severity: kind === 'reject' ? 'high' : 'medium',
         category: 'seat_feedback',
@@ -242,8 +248,8 @@ function itemFromLesson(record: any, fallbackSeat: string, appId: string): SeatF
     const recordSeat = cleanLine(record.agentRole || record.seat || '', 80);
     if (!recordSeat || recordSeat !== fallbackSeat) return null;
     if (record.appId && cleanLine(record.appId, 120) !== appId) return null;
-    const reason = cleanLine(record.wrong || record.reason || record.rule || 'prior answer was repaired', 160);
-    const fix = cleanLine(record.fix || record.verificationCheck || 'follow the corrected rule', 160);
+    const reason = cleanLessonLine(record.wrong || record.reason || record.rule || 'prior answer was repaired', 160);
+    const fix = cleanLessonLine(record.fix || record.verificationCheck || 'follow the corrected rule', 160);
     const gameId = cleanLine(record.gameId || record.eventId || 'unknown-game', 80);
     const kind: SeatFeedbackKind =
         record.feedbackKind === 'reject' || record.feedbackKind === 'rewrite' ? record.feedbackKind : 'repair';
@@ -263,7 +269,7 @@ function formatSeatFeedbackNote(seat: string, items: SeatFeedbackNoteItem[]): st
     const lines: string[] = [`=== SEAT FEEDBACK FOR ${seat.toUpperCase()} (PRIOR REPAIRS/REJECTIONS) ===`];
     const maxBullets = Math.max(0, SEAT_FEEDBACK_NOTE_MAX_LINES - 1);
     for (const item of items.slice(0, maxBullets)) {
-        const line = cleanLine(
+        const line = cleanLessonLine(
             `- [${item.gameId}] ${item.kind}: ${item.reason} -> ${item.fix}`,
             SEAT_FEEDBACK_NOTE_MAX_CHARS
         );

@@ -37,8 +37,10 @@ import {
     isSafeRetrievedBaseline,
     isZeroBetPassRecord,
     resolveCortexCollectionName,
+    sanitizeMemoryRecallFields,
     sanitizeMemoryWrite
 } from './memorySanitizer.ts';
+import { sanitizeStaleRowReferences } from '../contract/wireContract.ts';
 import {
     type MemoryMetadata,
     type RetrievalOptions,
@@ -556,10 +558,11 @@ export class MemoryCortex {
 
     async upsertGradedLesson(lessonId: string, payload: Record<string, any>): Promise<string | null> {
         await this.initialize();
+        payload = sanitizeMemoryRecallFields(payload);
         const originApp = payload.appId || payload.app_id || payload.originApp || this.defaultAppId;
         const now = payload.gradedAt || payload.date || new Date().toISOString();
         const memoryType: MemoryType = 'graded_lesson';
-        const content = payload.content || payload.reason || payload.rule || JSON.stringify(payload);
+        const content = sanitizeStaleRowReferences(String(payload.content || payload.reason || payload.rule || JSON.stringify(payload)));
 
         const normalizedLessonDomain = normalizeDomain(
             payload.domain || payload.sportKey || payload.sport_key || payload.sport || 'general',
@@ -831,11 +834,12 @@ export class MemoryCortex {
         const ids: string[] = [];
 
         for (let i = 0; i < lessons.length; i++) {
-            const raw = lessons[i];
+            let raw = lessons[i];
             if (!raw || typeof raw !== 'object') continue;
+            raw = sanitizeMemoryRecallFields(raw as Record<string, any>);
             const lessonId = String(raw.lessonId || raw.lesson_id || raw.id || `lesson-${i}-${raw.eventId || raw.sport || 'general'}`).trim();
             const deterministicId = toValidQdrantId(hashString(`${appNs}:${lessonId}`));
-            const content = String(raw.content || raw.reason || raw.rule || raw.summary || JSON.stringify(raw)).trim();
+            const content = sanitizeStaleRowReferences(String(raw.content || raw.reason || raw.rule || raw.summary || JSON.stringify(raw)).trim());
             if (!content) continue;
 
             const requestedApp = raw.originApp || raw.appId || raw.app_id;
@@ -1053,7 +1057,7 @@ export class MemoryCortex {
 
         const cachedMatch = this.semanticCache.lookup<any[]>(queryDense, cacheNamespace);
         if (cachedMatch.hit && cachedMatch.payload) {
-            return cachedMatch.payload;
+            return cachedMatch.payload.map((item: any) => sanitizeMemoryRecallFields(item));
         }
 
         const querySparse = SparseTokenizer.encode(query);
@@ -1092,15 +1096,16 @@ export class MemoryCortex {
         const results = isMemoryConsolidationV2Enabled()
             ? safeResults.filter((item: any) => !isInactiveConsolidatedMemory(item))
             : safeResults;
+        const recallSafeResults = results.map((item: any) => sanitizeMemoryRecallFields(item));
 
-        if (results.length > 0) {
-            this.semanticCache.set(queryDense, results, cacheNamespace);
+        if (recallSafeResults.length > 0) {
+            this.semanticCache.set(queryDense, recallSafeResults, cacheNamespace);
         }
 
         const durationMs = Date.now() - startTime;
         globalTelemetryCollector.recordRetrievalLatency(durationMs);
 
-        return results;
+        return recallSafeResults;
     }
 
     async retrieveExemplars(task: string, options?: RetrievalOptions): Promise<string> {
@@ -1176,11 +1181,13 @@ export class MemoryCortex {
             })
             .slice(0, limit);
 
-        const formattedBlock = this.consolidator.formatContrastivePostMortems(wins, losses);
+        const safeWins = wins.map((item: any) => sanitizeMemoryRecallFields(item));
+        const safeLosses = losses.map((item: any) => sanitizeMemoryRecallFields(item));
+        const formattedBlock = this.consolidator.formatContrastivePostMortems(safeWins, safeLosses);
 
         return {
-            wins,
-            losses,
+            wins: safeWins,
+            losses: safeLosses,
             formattedBlock
         };
     }
@@ -1277,6 +1284,9 @@ export class MemoryCortex {
         const nowIso = typeof options.gradedAt === 'string'
             ? options.gradedAt
             : (typeof options.gradedAt === 'number' ? new Date(options.gradedAt).toISOString() : new Date().toISOString());
+        const settledSummary = typeof options.settledSummary === 'string'
+            ? sanitizeStaleRowReferences(options.settledSummary)
+            : options.settledSummary;
 
         let matchedPoint: any = null;
         let isAlreadyProcessed = false;
@@ -1315,7 +1325,7 @@ export class MemoryCortex {
                     if (options.brierScore !== undefined) pt.payload.brierScore = options.brierScore;
                     if (options.margin !== undefined) pt.payload.margin = options.margin;
                     if (options.predictedProbability !== undefined) pt.payload.predictedProbability = options.predictedProbability;
-                    if (options.settledSummary !== undefined) pt.payload.settledSummary = options.settledSummary;
+                    if (settledSummary !== undefined) pt.payload.settledSummary = settledSummary;
                 }
                 break;
             }
@@ -1368,7 +1378,7 @@ export class MemoryCortex {
                                     ...(options.brierScore !== undefined ? { brierScore: options.brierScore } : {}),
                                     ...(options.margin !== undefined ? { margin: options.margin } : {}),
                                     ...(options.predictedProbability !== undefined ? { predictedProbability: options.predictedProbability } : {}),
-                                    ...(options.settledSummary !== undefined ? { settledSummary: options.settledSummary } : {})
+                                    ...(settledSummary !== undefined ? { settledSummary } : {})
                                 });
                             }
                         }
@@ -1385,12 +1395,13 @@ export class MemoryCortex {
 
         await this.savePersistFileIfConfigured();
 
+        const point = matchedPoint.payload || matchedPoint;
         return {
             found: true,
             alreadyProcessed: isAlreadyProcessed,
-            point: matchedPoint.payload || matchedPoint,
+            point: sanitizeMemoryRecallFields(point),
             updatedScore: outcomeScore,
-            marketLabel: resolvedMarketLabel ?? readMarketLabel(matchedPoint?.payload || matchedPoint)
+            marketLabel: resolvedMarketLabel ?? readMarketLabel(point)
         };
     }
 

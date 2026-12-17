@@ -2,6 +2,7 @@ import type { MemoryCortex } from '../memory/cortex.ts';
 import { Agent } from '../agent.ts';
 import { resolveProvider } from '../engine/utils.ts';
 import { parseJsonSafe } from '../parser/parseJsonSafe.ts';
+import { sanitizeMemoryRecallFields, sanitizeStaleRowReferences } from '../memory/memorySanitizer.ts';
 
 export interface OfflineReflectionInput {
     workflowId?: string;
@@ -45,12 +46,22 @@ export interface OfflineReflectionResult {
 const MAX_DISTILLED_GUARDRAILS = 200;
 const distilledGuardrailsStore: DistilledDomainGuardrail[] = [];
 
+function sanitizeGuardrail(guardrail: DistilledDomainGuardrail): DistilledDomainGuardrail {
+    return {
+        ...guardrail,
+        rule: sanitizeStaleRowReferences(guardrail.rule),
+        triggerCondition: sanitizeStaleRowReferences(guardrail.triggerCondition),
+        verificationCheck: sanitizeStaleRowReferences(guardrail.verificationCheck)
+    };
+}
+
 export function recordDistilledGuardrail(guardrail: DistilledDomainGuardrail): void {
+    const safeGuardrail = sanitizeGuardrail(guardrail);
     const duplicate = distilledGuardrailsStore.find(
-        g => g.appId === guardrail.appId && g.domain === guardrail.domain && g.rule === guardrail.rule
+        g => g.appId === safeGuardrail.appId && g.domain === safeGuardrail.domain && g.rule === safeGuardrail.rule
     );
     if (duplicate) return;
-    distilledGuardrailsStore.unshift(guardrail);
+    distilledGuardrailsStore.unshift(safeGuardrail);
     if (distilledGuardrailsStore.length > MAX_DISTILLED_GUARDRAILS) {
         distilledGuardrailsStore.length = MAX_DISTILLED_GUARDRAILS;
     }
@@ -121,7 +132,7 @@ export async function getDistilledDomainGuardrails(options: {
                         }
                         if (!item || typeof item !== 'object') continue;
                         if (item.category !== 'failure_reflection' && item.memory_type !== 'graded_lesson') continue;
-                        const rule = String(item.rule || '').trim();
+                        const rule = sanitizeStaleRowReferences(String(item.rule || '').trim());
                         if (!rule) continue;
                         if (matches.some(m => m.rule === rule)) continue;
                         matches.push({
@@ -129,8 +140,8 @@ export async function getDistilledDomainGuardrails(options: {
                             appId: String(item.app_id || item.originApp || options.appId),
                             domain: String(item.domain || normDomain),
                             rule,
-                            triggerCondition: String(item.triggerCondition || `domain=${normDomain}`),
-                            verificationCheck: String(item.verificationCheck || item.reason || 'Verify prior guardrail condition before finalizing output.'),
+                            triggerCondition: sanitizeStaleRowReferences(String(item.triggerCondition || `domain=${normDomain}`)),
+                            verificationCheck: sanitizeStaleRowReferences(String(item.verificationCheck || item.reason || 'Verify prior guardrail condition before finalizing output.')),
                             severity: item.severity === 'high' ? 'high' : 'medium',
                             createdAt: String(item.date || item.timestamp || new Date().toISOString())
                         });
@@ -145,16 +156,16 @@ export async function getDistilledDomainGuardrails(options: {
         }
     }
 
-    return matches.slice(0, limit);
+    return matches.slice(0, limit).map(sanitizeGuardrail);
 }
 
 export function formatDistilledGuardrailsBlock(guardrails: DistilledDomainGuardrail[]): string {
     if (!Array.isArray(guardrails) || guardrails.length === 0) return '';
     const lines = ['=== DISTILLED DOMAIN GUARDRAILS (LEARNED FROM PAST ERRORS) ==='];
     for (const g of guardrails.slice(0, 4)) {
-        lines.push(`- [${g.domain} | ${g.severity.toUpperCase()}] ${g.rule}`);
+        lines.push(`- [${g.domain} | ${g.severity.toUpperCase()}] ${sanitizeStaleRowReferences(g.rule)}`);
         if (g.verificationCheck) {
-            lines.push(`  Check: ${g.verificationCheck}`);
+            lines.push(`  Check: ${sanitizeStaleRowReferences(g.verificationCheck)}`);
         }
     }
     return lines.join('\n');
@@ -175,10 +186,12 @@ function computeNumericErrorRatio(actual?: number, predicted?: number): number |
 export async function triggerOfflineFailureReflection(
     input: OfflineReflectionInput
 ): Promise<OfflineReflectionResult> {
-    const task = input.task || input.workflowRecord?.task || 'Predictive analysis';
+    const task = sanitizeStaleRowReferences(input.task || input.workflowRecord?.task || 'Predictive analysis');
     const domain = (input.domain || input.workflowRecord?.domain || 'general_tabular').trim();
     const numericErrorRatio = computeNumericErrorRatio(input.numericActual, input.numericPredicted);
-    const correctionNote = input.correctionText?.trim() ? ` Correction: ${input.correctionText.trim()}` : '';
+    const correctionNote = input.correctionText?.trim()
+        ? ` Correction: ${sanitizeStaleRowReferences(input.correctionText.trim())}`
+        : '';
     const numericNote = numericErrorRatio !== undefined
         ? ` Numeric Deviation: predicted=${input.numericPredicted}, actual=${input.numericActual} (error_ratio=${numericErrorRatio}).`
         : '';
@@ -186,8 +199,8 @@ export async function triggerOfflineFailureReflection(
         ? ` Rubric Score: ${input.rubricScore}.`
         : '';
 
-    const reason = (input.reason || input.workflowRecord?.reason || 'Prediction deviated from actual outcome') + correctionNote + numericNote;
-    const summary = input.predictionSummary || input.workflowRecord?.finalAnalysis?.summary || 'N/A';
+    const reason = sanitizeStaleRowReferences((input.reason || input.workflowRecord?.reason || 'Prediction deviated from actual outcome') + correctionNote + numericNote);
+    const summary = sanitizeStaleRowReferences(input.predictionSummary || input.workflowRecord?.finalAnalysis?.summary || 'N/A');
 
     const reflectionPrompt = `You are an expert Swarm Meta-Learning Reflection Agent.
 A previous swarm analysis/prediction failed (Outcome: ${input.outcome}, Domain: ${domain}).${rubricNote}${numericNote}
@@ -244,24 +257,24 @@ Output strictly valid JSON matching this schema:
 
     // 2. Heuristic fallback if LLM was unavailable or output was invalid
     const fallbackRuleBase = input.correctionText?.trim()
-        ? `Enforce caller correction for "${task.slice(0, 80)}": ${input.correctionText.trim().slice(0, 140)}.`
+        ? `Enforce caller correction for "${task.slice(0, 80)}": ${sanitizeStaleRowReferences(input.correctionText.trim()).slice(0, 140)}.`
         : `Preventative Rule: Re-verify unstated assumptions and anomalies for "${task.slice(0, 100)}" before concluding conviction under ${reason.slice(0, 100)}.`;
 
-    const rule = (typeof parsed?.rule === 'string' && parsed.rule.trim().length > 0)
+    const rule = sanitizeStaleRowReferences((typeof parsed?.rule === 'string' && parsed.rule.trim().length > 0)
         ? parsed.rule.trim()
-        : fallbackRuleBase;
+        : fallbackRuleBase);
 
-    const finalReason = (typeof parsed?.reason === 'string' && parsed.reason.trim().length > 0)
+    const finalReason = sanitizeStaleRowReferences((typeof parsed?.reason === 'string' && parsed.reason.trim().length > 0)
         ? parsed.reason.trim()
-        : `Unstated assumption or missed anomaly observed in failed outcome: ${reason}`;
+        : `Unstated assumption or missed anomaly observed in failed outcome: ${reason}`);
 
-    const triggerCondition = (typeof parsed?.triggerCondition === 'string' && parsed.triggerCondition.trim().length > 0)
+    const triggerCondition = sanitizeStaleRowReferences((typeof parsed?.triggerCondition === 'string' && parsed.triggerCondition.trim().length > 0)
         ? parsed.triggerCondition.trim()
-        : `domain=${domain}; task~${task.slice(0, 60)}`;
+        : `domain=${domain}; task~${task.slice(0, 60)}`);
 
-    const verificationCheck = (typeof parsed?.verificationCheck === 'string' && parsed.verificationCheck.trim().length > 0)
+    const verificationCheck = sanitizeStaleRowReferences((typeof parsed?.verificationCheck === 'string' && parsed.verificationCheck.trim().length > 0)
         ? parsed.verificationCheck.trim()
-        : `Cross-check [ROW_#] evidence and deterministic rollups against: ${rule.slice(0, 120)}`;
+        : `Cross-check [ROW_#] evidence and deterministic rollups against: ${rule.slice(0, 120)}`);
 
     const severity: 'high' | 'medium' =
         input.outcome === 'loss' ||
@@ -288,7 +301,7 @@ Output strictly valid JSON matching this schema:
     recordDistilledGuardrail(distilledGuardrail);
 
     // 3. Store in Memory Cortex
-    const pointPayload = {
+    const pointPayload = sanitizeMemoryRecallFields({
         id: lessonId,
         lessonId,
         workflowId: input.workflowId,
@@ -309,7 +322,7 @@ Output strictly valid JSON matching this schema:
         gradedAt: nowIso,
         feedbackProcessed: true,
         date: nowIso
-    };
+    });
 
     let storedId: string | null = null;
     if (input.cortex && typeof input.cortex.upsertGradedLesson === 'function') {

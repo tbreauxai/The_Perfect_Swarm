@@ -22,6 +22,7 @@ import { guardAnalystResponse } from '../parser.ts';
 import { describeAnalystGuardRepair, getSeatFeedbackNote, recordSeatFeedback } from './seatFeedback.ts';
 import { createSeatMemoryBudget } from './memoryGrounding.ts';
 import { buildCompactRunDiagnostics, buildSeatModelSummary } from './runDiagnostics.ts';
+import { sanitizeMemoryRecallFields, sanitizeStaleRowReferences } from '../memory/memorySanitizer.ts';
 
 export async function executeFastPath(
     fastPathDecision: any, analysts: Agent[], context: SwarmContext, params: SwarmWorkflowParams, settings: any,
@@ -238,12 +239,12 @@ export async function executeFastPath(
                 }
             }
             if (memoryCortex) {
-                const content = `Task: ${task}\nResult: ${finalAnalysis.ui_title || 'Fast analysis complete'}`;
+                const content = sanitizeStaleRowReferences(`Task: ${task}\nResult: ${finalAnalysis.ui_title || 'Fast analysis complete'}`);
                 const writeOriginApp = (params as any).originApp || (params as any).callerAppId || targetAppId;
                 const domain = normalizeDomain(settings?.domain || (params as any).domain, task);
                 const entityIds = extractEntityIds(task, (params as any).entityIds || settings?.entityIds);
                 const workflowId = (context as any).id || (params as any).workflowId;
-                const meta = {
+                const meta = sanitizeMemoryRecallFields({
                     workflowId,
                     originApp: writeOriginApp,
                     appId: writeOriginApp,
@@ -258,7 +259,7 @@ export async function executeFastPath(
                     attempts: 1,
                     task,
                     fastPath: true
-                };
+                });
                 try {
                     const storedId = await memoryCortex.store(content, meta);
                     if (params.onMemoryLearned) {

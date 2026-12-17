@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { triggerOfflineFailureReflection } from './offlineReflection.ts';
+import { triggerOfflineFailureReflection, getDistilledDomainGuardrails } from './offlineReflection.ts';
 
 describe('Meta-Learning Failure Reflection (offline)', () => {
     it('executes reflection prompt with agent, parses rule, and upserts graded lesson', async () => {
@@ -85,7 +85,64 @@ describe('Meta-Learning Failure Reflection (offline)', () => {
             throw new Error(`Expected one guardrail upsert, received ${upsertSpy.mock.calls.length}`);
         }
         const [, calledPayload] = fallbackUpsertCall;
-        expect(calledPayload.category).toBe('failure_reflection');
-        expect(calledPayload.outcome).toBe('loss');
+            expect(calledPayload.category).toBe('failure_reflection');
+    expect(calledPayload.outcome).toBe('loss');
+  });
+
+  it('strips stale R# row ids from reflected guardrails and stored lessons', async () => {
+    const upsertSpy = vi.fn().mockResolvedValue('qdrant-point-stale');
+    const result = await triggerOfflineFailureReflection({
+      workflowId: 'wf-stale-row',
+      originApp: 'duelodds',
+      outcome: 'loss',
+      task: 'Analyze R53 against the late slate',
+      reason: 'R75 missed the closing line move',
+      predictionSummary: 'R53 was the strongest side',
+      cortex: { upsertGradedLesson: upsertSpy } as any,
+      agent: {
+        async run() {
+          return JSON.stringify({
+            rule: 'R53: Check late injury news before backing favorites.',
+            reason: 'R75 had a stale line.',
+            triggerCondition: 'R53 outdoor late game',
+            verificationCheck: 'Confirm R75 injury delta before betting.'
+          });
+        }
+      }
     });
+    expect(result.rule).toContain('Check late injury news');
+    expect(result.reason).toContain('stale line');
+    expect(result.distilledGuardrail.rule).not.toMatch(/\bR\d+\b/);
+    expect(result.distilledGuardrail.triggerCondition).not.toMatch(/\bR\d+\b/);
+    expect(result.distilledGuardrail.verificationCheck).not.toMatch(/\bR\d+\b/);
+    const payload = upsertSpy.mock.calls[0]![1]!;
+    expect(payload.rule).not.toMatch(/\bR\d+\b/);
+    expect(payload.reason).not.toMatch(/\bR\d+\b/);
+    expect(payload.triggerCondition).not.toMatch(/\bR\d+\b/);
+    expect(payload.verificationCheck).not.toMatch(/\bR\d+\b/);
+  });
+
+  it('sanitizes stale R# row ids when reading stored guardrails', async () => {
+    const cortex = {
+      retrieveMemories: vi.fn(async () => [
+        {
+          category: 'failure_reflection',
+          rule: 'R53: Old guardrail rule',
+          triggerCondition: 'R75 trigger',
+          verificationCheck: 'R53 verification check',
+          app_id: 'stale-guardrail-app',
+          domain: 'nba'
+        }
+      ])
+    };
+    const guardrails = await getDistilledDomainGuardrails({
+      appId: 'stale-guardrail-app',
+      domain: 'nba',
+      cortex: cortex as any,
+      limit: 4
+    });
+    expect(guardrails[0]?.rule).toContain('Old guardrail rule');
+    expect(guardrails[0]?.verificationCheck).toContain('verification check');
+    expect(JSON.stringify(guardrails)).not.toMatch(/\bR\d+\b/);
+  });
 });

@@ -20,6 +20,7 @@
 
 import crypto from 'crypto';
 import { QdrantClient } from '@qdrant/js-client-rest';
+import { sanitizeStaleRowReferences } from './contract/wireContract.ts';
 
 export const LEARNING_COLLECTION = 'swarm_learning';
 export const LEARNING_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
@@ -408,7 +409,8 @@ export class QdrantLearningStore {
     }): Promise<void> {
         const sport = (rule.sport || '').trim().toLowerCase();
         const marketType = (rule.market_type || '').trim().toLowerCase();
-        const rawId = rule.id || `routing_rule:${sport}:${marketType}:${crypto.createHash('sha1').update(rule.lesson).digest('hex').slice(0, 8)}`;
+        const lesson = sanitizeStaleRowReferences(String(rule.lesson ?? ''));
+        const rawId = rule.id || `routing_rule:${sport}:${marketType}:${crypto.createHash('sha1').update(lesson).digest('hex').slice(0, 8)}`;
         const pointId = ensureUuid(rawId);
         return this.upsert(pointId, {
             kind: 'routing_rule',
@@ -417,12 +419,12 @@ export class QdrantLearningStore {
             market_type: marketType,
             key: rawId,
             originalKey: rawId,
-            lesson: rule.lesson,
+            lesson,
             mandated_tools: Array.isArray(rule.mandated_tools) ? rule.mandated_tools : [],
             confidence: rule.confidence ?? 1.0,
             sample_size: rule.sample_size ?? 1,
             ts: rule.timestamp || Date.now(),
-            data: rule
+            data: { ...rule, lesson }
         });
     }
 
@@ -468,7 +470,7 @@ export class QdrantLearningStore {
                     id: String(pt.id),
                     sport: p.sport || '',
                     market_type: p.market_type || '',
-                    lesson: p.lesson || p.data?.lesson || '',
+                    lesson: sanitizeStaleRowReferences(String(p.lesson || p.data?.lesson || '')),
                     mandated_tools: Array.isArray(p.mandated_tools) ? p.mandated_tools : (p.data?.mandated_tools || []),
                     rule_type: p.rule_type || 'routing_rule'
                 };
