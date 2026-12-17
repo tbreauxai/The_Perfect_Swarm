@@ -74,9 +74,11 @@ export interface SpecialistReportInput {
     anomalies?: string[];
     summary?: string;
     picks?: any[];
+    scorecard?: Record<string, any>;
     pass?: boolean;
     wageringPass?: boolean;
     status?: string;
+    unstructured?: any;
     _placeholder?: boolean;
     [key: string]: any;
 }
