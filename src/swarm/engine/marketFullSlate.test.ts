@@ -196,6 +196,41 @@ function buildLiveShapeFixture() {
 
 type LiveShapeFixture = ReturnType<typeof buildLiveShapeFixture>;
 
+function buildSingleGameLiveFixture(): LiveShapeFixture {
+  const fixture = buildLiveShapeFixture();
+  const eventId = fixture.events[0]!;
+  const headerLine = fixture.board.split('\n')[0]!;
+  const entry = fixture.dossier.entries[0]!;
+  const rows = Array.from(entry.rows!.matchAll(/\bR\d+\b/g)).map(m => m[0]);
+  return {
+    board: headerLine,
+    dossier: {
+      ...fixture.dossier,
+      active_event_ids: [eventId],
+      sections: fixture.dossier.sections.filter(s => s.event_id === eventId),
+      entries: [entry],
+      coveredEventIds: [eventId],
+      gapEventIds: [],
+      fundamentalsGapEventIds: [],
+      marketGapEventIds: [],
+      dataGaps: []
+    },
+    events: [eventId],
+    rows,
+    expectedTags: { [eventId]: fixture.expectedTags[eventId]! }
+  };
+}
+
+function buildSingleGameTask(): string {
+  return [
+    "Analyze today's single-game slate and return the best pick",
+    'Operational Mode: PREGAME SLATE CHAT',
+    'Risk Profile: BALANCED',
+    'INJURY & PARLAY CALIBRATION: Confirmed OUTs are priced in. Pick a 2- to 3-leg parlay when valid; do not force a play.',
+    'PICK OUTPUT CONTRACT: Output strict JSON with analysis, picks, and scorecards citing R#. Each slate row has an id (R1..Rn). Cite rows by id in scorecards and picks.'
+  ].join('\n');
+}
+
 // L40b live-retest shape: 20 games / 131 rows with the row-length + book-marker delta
 // that produced 3 valid pages at 5,551/5,578/5,499 chars but 7,096 estimated tokens
 // (over Groq's 6,600 total cap) on main a19539b2.
@@ -218,12 +253,14 @@ async function runBettingSeatWithCalls(
     role?: string;
     provider?: string;
     modelName?: string;
+    scorecardMode?: boolean;
   } = {}
 ) {
   const seat = input.seat ?? 'market';
   const role = input.role ?? 'Market Proposer';
   const provider = input.provider ?? 'groq';
   const modelName = input.modelName ?? (provider === 'groq' ? 'openai/gpt-oss-120b' : 'nvidia/nemotron-3-super-120b-a12b');
+  const scorecardMode = input.scorecardMode ?? true;
   const calls: Array<{ system: string; prompt: string; config: any }> = [];
   const visibility: any[] = [];
   let systemInstruction = '';
@@ -242,6 +279,16 @@ async function runBettingSeatWithCalls(
       calls.push({ system: systemInstruction, prompt, config });
       const eventMatches = fixture.events.filter(id => prompt.includes(`event_id=${id}`));
       const rowMatch = prompt.match(/Rows:[^\n]*?\b(R\d+)\b/)?.[1] || prompt.match(/\bR\d+\b/)?.[0] || 'R1';
+      if (!scorecardMode) {
+        return JSON.stringify({
+          seat,
+          insights: [`${rowMatch} supported by dossier`],
+          anomalies: [],
+          summary: `Analyzed ${eventMatches.length} game(s)`,
+          analysis: `Dossier-backed read for ${eventMatches[0] || 'slate'}`,
+          picks: [{ row: rowMatch, side: 'home', reason: 'dossier edge' }]
+        });
+      }
       return JSON.stringify({
         seat,
         picks: [{ row: rowMatch, note: `part with ${eventMatches.length} games` }],
@@ -263,7 +310,7 @@ async function runBettingSeatWithCalls(
     toolRegistry: new ToolRegistry([]),
     analystClusterMap: new Map(),
     bypassCache: true,
-    scorecardMode: true,
+    scorecardMode,
     unifiedDossier: fixture.dossier,
     eventIds: fixture.events,
     settings: { appId: 'test-app' } as any,
@@ -881,5 +928,100 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
     expect(visibility[0].fullSlateGames).toBe(20);
     expect(visibility[0].dossierSectionsIncluded).toBe(20);
     expect(visibility[0].dossierTruncated).toBe(false);
+  });
+
+  it('L41: single-game a2 on Groq keeps the GAME DOSSIER with Health Balance and market signals within limits', async () => {
+    const fixture = buildSingleGameLiveFixture();
+    const eventId = fixture.events[0]!;
+    const task = buildSingleGameTask();
+    const { calls, result, visibility } = await runBettingSeatWithCalls(fixture, { task });
+    const budget = seatBudget('groq');
+    const maxInputTokens = PROVIDER_LIMITS.groq?.maxInputTokens ?? 1500;
+
+    expect(calls).toHaveLength(1);
+    const call = calls[0]!;
+    expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budget.maxPromptChars);
+    expect(TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`)).toBeLessThanOrEqual(maxInputTokens);
+    expect(call.prompt).toContain('Game Slate:');
+    expect(call.prompt).toContain(`event_id=${eventId}`);
+    expect(call.prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+    const block = call.prompt.split(`=== GAME DOSSIER: ${eventId} ===`)[1]?.split('\n\n=== ')[0] || '';
+    expect(block).toContain('Rows:');
+    expect(block).toMatch(/Fundamentals: \S+/);
+    expect(block).toContain('Health Balance: uncertain_questionable');
+    const marketLine = block.match(/Market:.*/)?.[0] || '';
+    expect(marketLine).toMatch(/-3\.5/);
+    expect(marketLine).toContain('(-110)');
+    expect(marketLine).toMatch(/\bSteam:\s*(?:neutral|TOWARD|AGAINST)\b/i);
+    expect(marketLine).toContain('Divergence: fanduel_taxed');
+    for (const rowId of fixture.rows) {
+      expect(call.prompt).toContain(rowId);
+    }
+    expect(result.coveredEventIds).toEqual([eventId]);
+    expect(visibility).toHaveLength(1);
+    expect(visibility[0].dossierChars).toBeGreaterThan(0);
+    expect(visibility[0].dossierSectionsIncluded).toBe(1);
+    expect(visibility[0].dossierFullSectionsIncluded).toBe(1);
+    expect(visibility[0].dossierTruncated).toBe(false);
+    expect(visibility[0].rIdCount).toBe(7);
+  });
+
+  it('L41: single-game a2 classic mode on Groq also keeps the dossier within limits', async () => {
+    const fixture = buildSingleGameLiveFixture();
+    const eventId = fixture.events[0]!;
+    const { calls, visibility } = await runBettingSeatWithCalls(fixture, {
+      task: buildSingleGameTask(),
+      scorecardMode: false
+    });
+    const budget = seatBudget('groq');
+    const maxInputTokens = PROVIDER_LIMITS.groq?.maxInputTokens ?? 1500;
+
+    expect(calls).toHaveLength(1);
+    const call = calls[0]!;
+    expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budget.maxPromptChars);
+    expect(TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`)).toBeLessThanOrEqual(maxInputTokens);
+    expect(call.prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+    expect(call.prompt).toContain('Health Balance: uncertain_questionable');
+    expect(call.prompt).toMatch(/Market:.*Divergence: fanduel_taxed/);
+    expect(visibility[0].dossierChars).toBeGreaterThan(0);
+    expect(visibility[0].dossierSectionsIncluded).toBe(1);
+    expect(visibility[0].dossierTruncated).toBe(false);
+  });
+
+  it('L41: single-game a2 and a1 on NVIDIA keep the full dossier within NVIDIA limits', async () => {
+    const fixture = buildSingleGameLiveFixture();
+    const eventId = fixture.events[0]!;
+    const budget = seatBudget('nvidia');
+    const maxInputTokens = PROVIDER_LIMITS.nvidia?.maxInputTokens ?? 8000;
+
+    for (const { seat, role } of [
+      { seat: 'a2', role: 'Market Proposer' },
+      { seat: 'a1', role: 'Quant Proposer' }
+    ]) {
+      const { calls, visibility } = await runBettingSeatWithCalls(fixture, {
+        seat,
+        role,
+        provider: 'nvidia',
+        task: buildSingleGameTask()
+      });
+      expect(calls).toHaveLength(1);
+      const call = calls[0]!;
+      expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budget.maxPromptChars);
+      expect(TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`)).toBeLessThanOrEqual(maxInputTokens);
+      expect(call.prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+      const block = call.prompt.split(`=== GAME DOSSIER: ${eventId} ===`)[1]?.split('\n\n=== ')[0] || '';
+      expect(block).toContain('Rows:');
+      expect(block).toMatch(/Fundamentals: \S+/);
+      expect(block).toContain('Health Balance: uncertain_questionable');
+      const marketLine = block.match(/Market:.*/)?.[0] || '';
+      expect(marketLine).toMatch(/-3\.5/);
+      expect(marketLine).toContain('(-110)');
+      expect(marketLine).toMatch(/\bSteam:\s*(?:neutral|TOWARD|AGAINST)\b/i);
+      expect(marketLine).toContain('Divergence: fanduel_taxed');
+      expect(visibility[0].dossierChars).toBeGreaterThan(0);
+      expect(visibility[0].dossierSectionsIncluded).toBe(1);
+      expect(visibility[0].dossierFullSectionsIncluded).toBe(1);
+      expect(visibility[0].dossierTruncated).toBe(false);
+    }
   });
 });
