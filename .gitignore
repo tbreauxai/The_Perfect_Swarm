@@ -4,6 +4,7 @@ dist/
 .wrangler/
 coverage/
 .live-verify/
+.shadow-swarm/
 .DS_Store
 *.log
 *.tgz
