@@ -389,38 +389,56 @@ export class HierarchicalMessageBus {
         );
         const proposalsByRole = new Set<string>();
         const passesByRole = new Set<string>();
+        const disqualifiedPassRoles = new Set<string>();
         for (const rep of proposerReports) {
             const role = String(rep.specialistRole || '').trim();
             if (!role) continue;
             const status = String(rep.status || '').trim().toLowerCase();
             const failed =
                 rep._placeholder === true ||
+                rep.unstructured === true ||
                 rep.pass === false ||
                 rep.wageringPass === false ||
                 /error|fail|timeout|abort/.test(status);
-            if (failed) continue;
+            if (failed) {
+                disqualifiedPassRoles.add(role);
+                continue;
+            }
             const scorecard = (rep as any).scorecard;
+            const scorecardStatus = String(scorecard?.status || '').trim().toLowerCase();
+            const legacyScorecardPick = scorecard?.pick;
+            const hasLegacyScorecardPick =
+                typeof legacyScorecardPick === 'string'
+                    ? legacyScorecardPick.trim().length > 0
+                    : Boolean(legacyScorecardPick && typeof legacyScorecardPick === 'object');
             const hasPicks =
                 (Array.isArray(rep.picks) && rep.picks.length > 0) ||
                 (Array.isArray(scorecard?.picks) && scorecard.picks.length > 0) ||
-                (Array.isArray(scorecard?.parlay?.rows) && scorecard.parlay.rows.length > 0);
+                (Array.isArray(scorecard?.parlay?.rows) && scorecard.parlay.rows.length > 0) ||
+                hasLegacyScorecardPick;
             if (hasPicks) {
                 proposalsByRole.add(role);
                 continue;
             }
-            const hasOutput = Boolean(rep.summary) || (Array.isArray(rep.insights) && rep.insights.length > 0);
             const isPass =
                 rep.pass === true ||
                 rep.wageringPass === true ||
                 status === 'no_play' ||
-                Array.isArray(rep.picks) ||
-                hasOutput;
-            if (isPass) passesByRole.add(role);
+                scorecardStatus === 'no_play' ||
+                Array.isArray(rep.picks);
+            if (isPass) {
+                passesByRole.add(role);
+            } else {
+                disqualifiedPassRoles.add(role);
+            }
         }
         const specialistSeats = proposerRoles.length;
         const specialistProposals = proposalsByRole.size;
         const specialistPasses = proposerRoles.filter(
-            (role) => !proposalsByRole.has(role) && passesByRole.has(role),
+            (role) =>
+                !proposalsByRole.has(role) &&
+                !disqualifiedPassRoles.has(role) &&
+                passesByRole.has(role),
         ).length;
         const allSpecialistsPassed =
             specialistSeats > 0 && specialistProposals === 0 && specialistPasses === specialistSeats;

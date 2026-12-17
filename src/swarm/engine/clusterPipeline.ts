@@ -662,9 +662,11 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                                 anomalies: rep.anomalies,
                                 summary: rep.summary,
                                 picks: (rep as any).picks,
+                                scorecard: (rep as any).scorecard,
                                 pass: (rep as any).pass,
                                 wageringPass: (rep as any).wageringPass,
                                 status: (rep as any).status,
+                                unstructured: (rep as any).unstructured,
                                 _placeholder: (rep as any)._placeholder
                             });
                         }
@@ -874,9 +876,11 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                 anomalies: rep.anomalies,
                 summary: rep.summary,
                 picks: (rep as any).picks,
+                scorecard: (rep as any).scorecard,
                 pass: (rep as any).pass,
                 wageringPass: (rep as any).wageringPass,
                 status: (rep as any).status,
+                unstructured: (rep as any).unstructured,
                 _placeholder: (rep as any)._placeholder
             });
         }

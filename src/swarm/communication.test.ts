@@ -491,6 +491,121 @@ describe('HierarchicalMessageBus: Multi-Tier Scoped Routing', () => {
         expect(proposed.allSpecialistsPassed).toBe(false);
     });
 
+    it('counts scorecard-mode no_play seats as passes and ignores unstructured prose', () => {
+        const busInstance = new HierarchicalMessageBus();
+        const scorecardPasses = busInstance.aggregateClusterReports('general-pod', [
+            {
+                specialistRole: 'Quant Proposer',
+                summary: 'No play | confidence 0.5',
+                insights: [],
+                scorecard: { seat: 'a1', picks: [], status: 'no_play' }
+            },
+            {
+                specialistRole: 'Market Proposer',
+                summary: 'No play | confidence 0.4',
+                insights: [],
+                scorecard: { seat: 'a2', picks: [], status: 'no_play' }
+            },
+            { specialistRole: 'Risk Critic', pass: true, summary: 'Approve the pass.' }
+        ]);
+
+        expect(scorecardPasses.specialistSeats).toBe(2);
+        expect(scorecardPasses.specialistPasses).toBe(2);
+        expect(scorecardPasses.specialistProposals).toBe(0);
+        expect(scorecardPasses.allSpecialistsPassed).toBe(true);
+
+        const notActuallyPassed = busInstance.aggregateClusterReports('general-pod', [
+            { specialistRole: 'Quant Proposer', summary: 'Interesting board tonight.', insights: ['Maybe value on R3.'] },
+            { specialistRole: 'Market Proposer', summary: 'Raw model text', insights: [], unstructured: true }
+        ]);
+
+        expect(notActuallyPassed.specialistSeats).toBe(2);
+        expect(notActuallyPassed.specialistPasses).toBe(0);
+        expect(notActuallyPassed.specialistProposals).toBe(0);
+        expect(notActuallyPassed.allSpecialistsPassed).toBe(false);
+    });
+
+    it('counts scorecard-mode picks and parlay rows as proposals', () => {
+        const busInstance = new HierarchicalMessageBus();
+        const eightPicks = Array.from({ length: 8 }, (_, idx) => ({ row: `R${idx + 1}` }));
+        const scorecardProposals = busInstance.aggregateClusterReports('general-pod', [
+            {
+                specialistRole: 'Quant Proposer',
+                summary: 'Play | confidence 0.62',
+                insights: ['R128: value', 'R53: value'],
+                scorecard: {
+                    seat: 'a1',
+                    picks: [{ row: 'R128' }, { row: 'R53' }],
+                    edge: 2.8,
+                    key_risk: 'line move',
+                    confidence: 0.62,
+                    status: 'ok'
+                }
+            },
+            {
+                specialistRole: 'Market Proposer',
+                summary: 'Play | confidence 0.58',
+                insights: eightPicks.map((p) => p.row),
+                scorecard: {
+                    seat: 'a2',
+                    picks: eightPicks,
+                    edge: 1.9,
+                    key_risk: 'weather',
+                    confidence: 0.58,
+                    status: 'ok'
+                }
+            },
+            { specialistRole: 'Risk Critic', pass: true, summary: 'Approve both seats.' }
+        ]);
+
+        expect(scorecardProposals.specialistSeats).toBe(2);
+        expect(scorecardProposals.specialistPasses).toBe(0);
+        expect(scorecardProposals.specialistProposals).toBe(2);
+        expect(scorecardProposals.allSpecialistsPassed).toBe(false);
+
+        const parlayOnly = busInstance.aggregateClusterReports('general-pod', [
+            {
+                specialistRole: 'Quant Proposer',
+                summary: 'Play | confidence 0.55',
+                insights: ['Parlay R20 + R26'],
+                scorecard: {
+                    seat: 'a1',
+                    picks: [],
+                    parlay: { rows: ['R20', 'R26'], targetFit: 'in' },
+                    status: 'ok'
+                }
+            }
+        ]);
+
+        expect(parlayOnly.specialistSeats).toBe(1);
+        expect(parlayOnly.specialistPasses).toBe(0);
+        expect(parlayOnly.specialistProposals).toBe(1);
+        expect(parlayOnly.allSpecialistsPassed).toBe(false);
+    });
+
+    it('counts mixed scorecard pass and proposal seats without double counting', () => {
+        const busInstance = new HierarchicalMessageBus();
+        const mixed = busInstance.aggregateClusterReports('general-pod', [
+            {
+                specialistRole: 'Quant Proposer',
+                summary: 'Play | confidence 0.62',
+                insights: ['R128: value', 'R53: value'],
+                scorecard: { seat: 'a1', picks: [{ row: 'R128' }, { row: 'R53' }], status: 'ok' }
+            },
+            {
+                specialistRole: 'Market Proposer',
+                summary: 'No play | confidence 0.45',
+                insights: [],
+                scorecard: { seat: 'a2', picks: [], status: 'no_play' }
+            }
+        ]);
+
+        expect(mixed.specialistSeats).toBe(2);
+        expect(mixed.specialistPasses).toBe(1);
+        expect(mixed.specialistProposals).toBe(1);
+        expect(mixed.allSpecialistsPassed).toBe(false);
+    });
+
     it('does not count failed, rejected, or missing proposers as passes', () => {
         const busInstance = new HierarchicalMessageBus();
         const failed = busInstance.aggregateClusterReports('general-pod', [
@@ -519,6 +634,15 @@ describe('HierarchicalMessageBus: Multi-Tier Scoped Routing', () => {
         expect(missing.specialistSeats).toBe(2);
         expect(missing.specialistPasses).toBe(1);
         expect(missing.allSpecialistsPassed).toBe(false);
+
+        const partialSeat = busInstance.aggregateClusterReports('general-pod', [
+            { specialistRole: 'Quant Proposer', summary: 'No play', scorecard: { seat: 'a1', picks: [], status: 'no_play' } },
+            { specialistRole: 'Quant Proposer', summary: 'Provider timeout', status: 'error' }
+        ]);
+
+        expect(partialSeat.specialistSeats).toBe(1);
+        expect(partialSeat.specialistPasses).toBe(0);
+        expect(partialSeat.allSpecialistsPassed).toBe(false);
     });
 
     it('filters downward broadcast directives by target domains', async () => {
