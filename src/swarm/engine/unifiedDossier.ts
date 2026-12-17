@@ -1201,6 +1201,65 @@ function signalSegmentVariants(seg: string): string[] {
   return variants;
 }
 
+function compactMarketWhitespace(value: unknown): string {
+  return String(value || '').replace(/\s+/g, ' ').trim();
+}
+
+function compactMarketPriceVariant(segment: string): string {
+  const normalized = compactMarketWhitespace(segment);
+  if (!normalized) return '';
+  const short = compactMarketWhitespace(
+    normalized.replace(/\b(home|away)\s+[^\d+-]*?(?=\s*[+-]?\d)/gi, '$1 ')
+  );
+  const ultra = compactMarketWhitespace(
+    short
+      .replace(/\b(?:Spread|Open|Current|Latest|Line|home|away)\b:?/gi, ' ')
+      .replace(/\s*->\s*/g, '->')
+  );
+  return ultra
+    .replace(/^(-?\d+(?:\.\d+)?)->\1(?=\s|\()/, '$1')
+    .replace(/\(([+-]?\d+)\/\1\)/g, '($1)')
+    .replace(/^(-?\d+(?:\.\d+)?)\s*(\([^)]*\))->(-?\d+(?:\.\d+)?)\s*\2$/, '$1->$3 $2');
+}
+
+/**
+ * L27c: builds the smallest Market line that still carries compact prices, Steam
+ * direction, and Divergence (or "Divergence: none" when the data has no tag).
+ */
+function compactMarketSignalText(raw: string, maxChars?: number): string {
+  const compressed = compressDossierPillarSummary('get_market_movement', raw || '');
+  const usable = Boolean(compressed) && !/^(?:unavailable|none|n\/a|no data|unknown)$/i.test(compressed);
+  if (!usable) return compressed || 'Unavailable';
+  const segments = compressed.split(/\s*\|\s*/).map(s => s.trim()).filter(Boolean);
+  const priceSegment =
+    segments.find(s => /^(?:Open|Current|Spread|Line):/i.test(s)) ||
+    segments.find(s => /\b(?:Open|Current|Spread|Line)\s*:.*[+-]?\d/i.test(s)) ||
+    '';
+  const price = compactMarketPriceVariant(priceSegment);
+  const steamSegment = segments.find(s => /^(?:Side\s+|Total\s+)?Steam:/i.test(s)) || segments.find(s => /\bSteam:/i.test(s)) || '';
+  let steamText = compactMarketWhitespace(steamSegment.replace(/\s*\([^)]*\)/g, ' ')) || compactMarketWhitespace(steamSegment);
+  const steamAt = steamText.search(/\bSteam:/i);
+  if (steamAt > 0) steamText = steamText.slice(steamAt);
+  if (steamText.length > 30) {
+    const compactDirection = steamText.match(/^(Steam:\s*(?:TOWARD|AGAINST)\s+(?:home|away))/i)?.[1];
+    if (compactDirection) steamText = compactDirection;
+  }
+  if (!steamText) steamText = 'Steam: none';
+  const divergenceSegment = segments.find(s => /^Divergence:/i.test(s)) || segments.find(s => /\bDivergence:/i.test(s)) || '';
+  let divergenceText = compactMarketWhitespace(divergenceSegment.replace(/\s*\[[^\]]*\]\s*$/g, ' ')) || compactMarketWhitespace(divergenceSegment);
+  const divergenceAt = divergenceText.search(/\bDivergence:/i);
+  if (divergenceAt > 0) divergenceText = divergenceText.slice(divergenceAt);
+  if (!divergenceText) divergenceText = 'Divergence: none';
+  const againstSegment = segments.find(s => /^AGAINST\b:?/i.test(s)) || '';
+  const againstText = compactMarketWhitespace(againstSegment.replace(/\s*\([^)]*\)/g, ' ')) || compactMarketWhitespace(againstSegment);
+  const required = [price, steamText, divergenceText].filter(Boolean).join(' ');
+  if (againstText && steamText && maxChars !== undefined) {
+    const withAgainst = [price, steamText, againstText, divergenceText].filter(Boolean).join(' ');
+    if (withAgainst.length <= maxChars) return withAgainst;
+  }
+  return required;
+}
+
 function trimFieldPreservingSignal(
   value: string,
   maxChars: number,
@@ -1209,6 +1268,10 @@ function trimFieldPreservingSignal(
   const text = String(value || '').replace(/\s+/g, ' ').trim();
   if (maxChars <= 0) return '';
   if (text.length <= maxChars) return text;
+  if (kind === 'market') {
+    const compactMarket = compactMarketSignalText(text, maxChars);
+    if (compactMarket.length <= maxChars) return compactMarket;
+  }
   const segments = text.split(/\s*\|\s*/).filter(Boolean);
   const priority = (seg: string): number => {
     if (/^Health\s*Balance:/i.test(seg)) return 100;
@@ -1316,23 +1379,9 @@ function compactSignalMinimumCaps(entries: UnifiedGameDossierEntry[]): { inj: nu
         inj = Math.max(inj, `Health Balance: ${tag}`.length);
       }
     }
-    const mktRaw = String(entry.market || '');
-    if (mktRaw && mktRaw !== 'None' && mktRaw !== 'Unavailable') {
-      const divRaw = mktRaw.match(/Divergence:\s*([^|\n]+)/i)?.[1]?.trim() || '';
-      const div = divRaw ? `Divergence: ${divRaw.replace(/\s*\[[^\]]*\]\s*$/g, ' ').trim()}` : '';
-      const priceRaw = mktRaw.match(/(?:^|\n)\s*((?:Open|Current|Spread|Line):[^\n|]*)/i)?.[1]?.trim() || '';
-      let price = '';
-      if (priceRaw) {
-        price = priceRaw
-          .replace(/\b(home|away)\s+[^\d+-]*?(?=\s*[+-]?\d)/gi, '$1 ')
-          .replace(/\b(?:Spread|Open|Current|Latest|Line|home|away)\b:?/gi, ' ')
-          .replace(/\s*->\s*/g, ' -> ')
-          .replace(/\s+/g, ' ')
-          .trim();
-      }
-      if (div && price) mkt = Math.max(mkt, price.length + 3 + div.length);
-      else if (div) mkt = Math.max(mkt, div.length);
-      else if (price) mkt = Math.max(mkt, price.length);
+    const compactMarket = compactMarketSignalText(String(entry.market || ''));
+    if (compactMarket && compactMarket !== 'Unavailable' && compactMarket !== 'None') {
+      mkt = Math.max(mkt, compactMarket.length);
     }
   }
   return { inj, mkt };

@@ -3,7 +3,7 @@ import { SwarmContext } from '../context.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { createAnalystExecutor } from './analystExecution.ts';
-import type { UnifiedGameDossierEntry, UnifiedSlateDossier } from './unifiedDossier.ts';
+import { formatUnifiedPerGameDossier, type UnifiedGameDossierEntry, type UnifiedSlateDossier } from './unifiedDossier.ts';
 import { seatBudget } from '../context/promptBudget.ts';
 import { PROVIDER_LIMITS } from '../providers/limiter.ts';
 
@@ -195,7 +195,7 @@ function buildLiveShapeFixture() {
 }
 
 describe('L27 Market Proposer full-slate delivery on tight providers', () => {
-  it('L27b: keeps Health Balance, prices/Divergence, and standard headers on live-shape 20-game Groq slate', async () => {
+  it('L27c: keeps Health Balance, compact prices, Steam, Divergence, and standard headers on live-shape 20-game Groq slate', async () => {
     const fixture = buildLiveShapeFixture();
     const calls: Array<{ system: string; prompt: string; config: any }> = [];
     let systemInstruction = '';
@@ -255,9 +255,11 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
       expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budgetChars);
       expect(call.prompt).not.toMatch(/=== GAME DOSSIER: [^\n]+ \([^\n]+\) ===/);
     }
+    let checkedMarkets = 0;
     for (const eventId of fixture.events) {
       const promptForGame = calls.find(c => c.prompt.includes(`event_id=${eventId}`))?.prompt;
       expect(promptForGame).toBeTruthy();
+      expect(promptForGame).toContain(`=== GAME DOSSIER: ${eventId} ===`);
       const block = promptForGame!.split(`=== GAME DOSSIER: ${eventId} ===`)[1]?.split('\n\n=== ')[0] || '';
       expect(block).toBeTruthy();
       expect(block).toContain('Fundamentals:');
@@ -265,10 +267,14 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
       const injuriesLine = block.match(/Injuries:.*/)?.[0] || '';
       expect(injuriesLine).toContain(`Health Balance: ${fixture.expectedTags[eventId]}`);
       const marketLine = block.match(/Market:.*/)?.[0] || '';
+      expect(marketLine).toBeTruthy();
       expect(marketLine).toContain('Divergence: fanduel_taxed');
       expect(marketLine).toContain('(-110)');
       expect(marketLine).toMatch(/-3\.5/);
+      expect(marketLine).toMatch(/\bSteam:\s*(?:neutral|TOWARD|AGAINST)\b/i);
+      checkedMarkets++;
     }
+    expect(checkedMarkets).toBe(20);
     const promptRowIds = new Set(
       calls.flatMap(c => Array.from(c.prompt.matchAll(/\bR\d+\b/g)).map(m => m[0]))
     );
@@ -277,6 +283,70 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
     }
     expect(result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
     expect(result.coveredEventIds.length).toBe(20);
+  });
+
+  it('L27c: tight fallback keeps compact prices, Steam, and Divergence (or none)', () => {
+    const fixture = buildLiveShapeFixture();
+    const entries = [
+      fixture.dossier.entries[0]!,
+      { ...fixture.dossier.entries[1]!, market: fixture.dossier.entries[1]!.market!.replace(/\s*\|\s*Divergence:[^|]*/i, '') }
+    ];
+    const formatted = formatUnifiedPerGameDossier(entries, 950, {
+      preserveOrder: true,
+      omitIndexHeader: true,
+      compactInjuriesOnTightBudget: true,
+      keepRowsOnTightBudget: true
+    });
+
+    expect(formatted.truncated).toBe(false);
+    expect(formatted.sectionsIncluded).toBe(2);
+    for (const entry of entries) {
+      const block = formatted.text.split(`=== GAME DOSSIER: ${entry.eventId} ===`)[1]?.split('\n\n=== ')[0] || '';
+      const marketLine = block.match(/Market:.*/)?.[0] || '';
+      expect(marketLine).toBeTruthy();
+      expect(marketLine).toContain('(-110)');
+      expect(marketLine).toMatch(/-3\.5/);
+      expect(marketLine).toMatch(/\bSteam:\s*(?:neutral|TOWARD|AGAINST)\b/i);
+    }
+    const withDivergence = formatted.text.split(`=== GAME DOSSIER: ${entries[0]!.eventId} ===`)[1]?.split('\n\n=== ')[0]?.match(/Market:.*/)?.[0] || '';
+    const withoutDivergence = formatted.text.split(`=== GAME DOSSIER: ${entries[1]!.eventId} ===`)[1]?.split('\n\n=== ')[0]?.match(/Market:.*/)?.[0] || '';
+    expect(withDivergence).toContain('Divergence: fanduel_taxed');
+    expect(withoutDivergence).toContain('Divergence: none');
+  });
+
+  it('L27c: fallback keeps all 7 games, rows, Health Balance, and market signals under a tight page budget', () => {
+    const fixture = buildLiveShapeFixture();
+    const entries = fixture.dossier.entries.slice(0, 7).map((entry, index) => ({
+      ...entry,
+      rows: entry.rows ? entry.rows.replace(/\s*\|\s*/g, '|') : entry.rows,
+      ...(index === 0 && entry.market ? { market: entry.market.replace(/\s+/g, ' ').trim() } : {})
+    }));
+    const formatted = formatUnifiedPerGameDossier(entries, 2900, {
+      preserveOrder: true,
+      omitIndexHeader: true,
+      compactInjuriesOnTightBudget: true,
+      keepRowsOnTightBudget: true
+    });
+
+    expect(formatted.truncated).toBe(false);
+    expect(formatted.sectionsIncluded).toBe(7);
+    for (const entry of entries) {
+      const header = `=== GAME DOSSIER: ${entry.eventId} ===`;
+      expect(formatted.text).toContain(header);
+      const block = formatted.text.split(header)[1]?.split('\n\n=== ')[0] || '';
+      expect(block).toContain('Rows:');
+      const injuriesLine = block.match(/Injuries:.*/)?.[0] || '';
+      expect(injuriesLine).toContain('Health Balance:');
+      const marketLine = block.match(/Market:.*/)?.[0] || '';
+      expect(marketLine).toBeTruthy();
+      expect(marketLine).toContain('(-110)');
+      expect(marketLine).toMatch(/-3\.5/);
+      expect(marketLine).toMatch(/\bSteam:\s*(?:neutral|TOWARD|AGAINST)\b/i);
+      expect(marketLine).toContain('Divergence: fanduel_taxed');
+    }
+    for (const rowId of fixture.rows.slice(0, 49)) {
+      expect(formatted.text).toContain(rowId);
+    }
   });
 
   it('splits a 20-game Groq slate into bounded prompts covering every game and dossier block', async () => {

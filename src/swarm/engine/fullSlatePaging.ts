@@ -86,6 +86,11 @@ function compactWhitespace(value: unknown): string {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
+/** L27c: keep every R# row but drop padding around the row separators on tight pages. */
+function compactRowsText(value: unknown): string {
+  return compactWhitespace(value).replace(/\s*\|\s*/g, '|');
+}
+
 function trimCompactText(value: string, maxChars: number): string {
   const text = compactWhitespace(value);
   if (maxChars <= 0) return '';
@@ -255,6 +260,7 @@ function compactMarketFields(entry: UnifiedGameDossierEntry): CompactMarketField
   const compressed = compactWhitespace(
     compressDossierPillarSummary('get_market_movement', entry.market || 'Unavailable')
   );
+  const usable = Boolean(compressed) && !/^(?:unavailable|none|n\/a|no data|unknown)$/i.test(compressed);
   const segments = compressed.split(/\s*\|\s*/).map(s => s.trim()).filter(Boolean);
   const priceSegment =
     segments.find(s => /^Open:/i.test(s)) ||
@@ -264,7 +270,9 @@ function compactMarketFields(entry: UnifiedGameDossierEntry): CompactMarketField
     segments.find(s => /\b(?:Open|Current|Spread|Line)\s*:.*[+-]?\d/i.test(s)) ||
     '';
   const price = compactMarketPrice(priceSegment);
-  const steamFull = segments.find(s => /^Steam:/i.test(s)) || '';
+  const steamSegment = segments.find(s => /^Steam:/i.test(s)) || segments.find(s => /\bSteam:/i.test(s)) || '';
+  const steamAt = steamSegment.search(/\bSteam:/i);
+  const steamFull = steamAt > 0 ? steamSegment.slice(steamAt).trim() : steamSegment;
   let steamShort = compactWhitespace(steamFull.replace(/\s*\([^)]*\)/g, ' ')) || steamFull;
   if (steamShort.length > 30) {
     // Directional steam with long team names: keep direction + side, drop the prose.
@@ -273,25 +281,33 @@ function compactMarketFields(entry: UnifiedGameDossierEntry): CompactMarketField
   }
   const directionMatch = steamFull.match(/\b(TOWARD|AGAINST)\b/i);
   const sideMatch = steamFull.match(/\b(home|away)\b/i);
+  const neutralMatch = steamFull.match(/\bSteam:\s*(neutral)\b/i);
   const steamUltra = !steamFull
     ? ''
-    : /neutral/i.test(steamFull)
-      ? 'Steam: neutral'
+    : neutralMatch
+      ? `Steam: ${neutralMatch[1]}`
       : directionMatch
         ? `Steam: ${directionMatch[1]!.toUpperCase()}${sideMatch ? ` ${sideMatch[1]!.toLowerCase()}` : ''}`
         : steamShort;
   const againstFull = segments.find(s => /^AGAINST\b:?/i.test(s)) || '';
   const againstShort = compactWhitespace(againstFull.replace(/\s*\([^)]*\)/g, ' ')) || againstFull;
-  const divergenceFull = segments.find(s => /^Divergence:/i.test(s)) || '';
-  const divergenceShort = compactWhitespace(divergenceFull.replace(/\s*\[[^\]]*\]\s*$/g, ' ')) || divergenceFull;
+  const divergenceSegment = segments.find(s => /^Divergence:/i.test(s)) || segments.find(s => /\bDivergence:/i.test(s)) || '';
+  const divergenceAt = divergenceSegment.search(/\bDivergence:/i);
+  const rawDivergenceFull = divergenceAt > 0 ? divergenceSegment.slice(divergenceAt).trim() : divergenceSegment;
+  const divergenceFallback = usable ? 'Divergence: none' : '';
+  const divergenceFull = rawDivergenceFull || divergenceFallback;
+  const divergenceShort = rawDivergenceFull
+    ? (compactWhitespace(rawDivergenceFull.replace(/\s*\[[^\]]*\]\s*$/g, ' ')) || rawDivergenceFull)
+    : divergenceFallback;
+  const steamFallback = usable && !steamFull ? 'Steam: none' : '';
   return {
     compressed,
     priceFull: priceSegment,
     priceShort: price.short,
     priceUltra: price.ultra,
-    steamFull,
-    steamShort,
-    steamUltra: steamUltra || steamShort,
+    steamFull: steamFull || steamFallback,
+    steamShort: steamShort || steamFallback,
+    steamUltra: steamUltra || steamShort || steamFallback,
     againstFull,
     againstShort,
     divergenceFull,
@@ -300,63 +316,72 @@ function compactMarketFields(entry: UnifiedGameDossierEntry): CompactMarketField
 }
 
 function minimumMarketText(fields: CompactMarketFields): string {
-  const divergence = fields.divergenceFull || fields.divergenceShort;
   const price = fields.priceUltra || fields.priceShort || fields.priceFull;
-  if (price && divergence) return `${price} ${divergence}`;
-  if (divergence) return divergence;
-  if (price) return price;
-  if (fields.steamShort || fields.steamFull) return fields.steamShort || fields.steamFull;
+  const steam = fields.steamShort || fields.steamUltra || fields.steamFull;
+  const divergence = fields.divergenceShort || fields.divergenceFull;
+  const parts = [price, steam, divergence].filter(Boolean);
+  if (parts.length > 0) return parts.join(' ');
   return trimCompactText(fields.compressed || 'Unavailable', 32);
 }
 
 function formatMarketForCap(fields: CompactMarketFields, cap: number): string {
   const safeCap = Math.max(1, Math.floor(cap));
-  const priceVariants = [fields.priceFull, fields.priceShort, fields.priceUltra].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
-  const steamVariants = [fields.steamFull, fields.steamShort, fields.steamUltra].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
-  const againstVariants = [fields.againstFull, fields.againstShort].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
-  const divergenceVariants = [fields.divergenceFull, fields.divergenceShort].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
-  const priceChoices = priceVariants.length > 0 ? priceVariants.map((v, i) => ({ v, i })) : [{ v: '', i: 0 }];
-  const divChoices = divergenceVariants.length > 0 ? divergenceVariants.map((v, i) => ({ v, i })) : [{ v: '', i: 0 }];
-  const steamChoices = [{ v: '', i: -1 }, ...steamVariants.map((v, i) => ({ v, i }))];
-  const againstChoices = [{ v: '', i: -1 }, ...againstVariants.map((v, i) => ({ v, i }))];
-  const combos: Array<{ parts: string[]; score: number }> = [];
-  for (const div of divChoices) {
-    for (const price of priceChoices) {
-      for (const steam of steamChoices) {
+  const dedupe = (values: string[]): string[] => values.filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
+  // Compact variants come first so every mandatory Market signal fits before richer prose.
+  const priceVariants = dedupe([fields.priceUltra, fields.priceShort, fields.priceFull]);
+  const steamVariants = dedupe([fields.steamShort, fields.steamUltra, fields.steamFull]);
+  const divergenceVariants = dedupe([fields.divergenceShort, fields.divergenceFull]);
+  const againstVariants = dedupe([fields.againstShort, fields.againstFull]);
+  const groupChoices = [
+    [{ v: '', rank: 0 }, ...priceVariants.map((v, i) => ({ v, rank: i + 1 }))],
+    [{ v: '', rank: 0 }, ...steamVariants.map((v, i) => ({ v, rank: i + 1 }))],
+    [{ v: '', rank: 0 }, ...divergenceVariants.map((v, i) => ({ v, rank: i + 1 }))]
+  ];
+  const againstChoices = [{ v: '', rank: 0 }, ...againstVariants.map((v, i) => ({ v, rank: i + 1 }))];
+  const combos: Array<{ joined: string; signals: number; rank: number; hasAgainst: boolean }> = [];
+  for (const price of groupChoices[0]!) {
+    for (const steam of groupChoices[1]!) {
+      for (const divergence of groupChoices[2]!) {
         for (const against of againstChoices) {
           if (against.v && !steam.v) continue;
-          const parts = [price.v, steam.v, against.v, div.v].filter(Boolean);
+          const parts = [price.v, steam.v, against.v, divergence.v].filter(Boolean);
           if (parts.length === 0) continue;
-          const score =
-            (div.v ? (div.i === 0 ? 100 : 80) : 0) +
-            (price.v ? (price.i === 0 ? 50 : price.i === 1 ? 35 : 25) : 0) +
-            (steam.v ? (steam.i === 0 ? 20 : steam.i === 1 ? 12 : 8) : 0) +
-            (against.v ? 3 : 0);
-          combos.push({ parts, score });
+          const joined = parts.join(' ');
+          if (joined.length > safeCap) continue;
+          combos.push({
+            joined,
+            signals: (price.v ? 1 : 0) + (steam.v ? 1 : 0) + (divergence.v ? 1 : 0),
+            rank: price.rank + steam.rank + divergence.rank,
+            hasAgainst: Boolean(against.v)
+          });
         }
       }
     }
   }
-  combos.sort((a, b) => b.score - a.score || a.parts.join(' | ').length - b.parts.join(' | ').length);
-  for (const combo of combos) {
-    const joined = combo.parts.join(' ');
-    if (joined.length <= safeCap) return joined;
-  }
+  combos.sort((a, b) =>
+    b.signals - a.signals ||
+    a.rank - b.rank ||
+    Number(b.hasAgainst) - Number(a.hasAgainst) ||
+    a.joined.length - b.joined.length
+  );
+  if (combos.length > 0) return combos[0]!.joined;
+  const minimal = minimumMarketText(fields);
+  if (minimal.length <= safeCap) return minimal;
   const fallbackCandidates = [
     fields.divergenceShort,
     fields.divergenceFull,
     fields.priceUltra,
     fields.priceShort,
     fields.priceFull,
-    fields.steamUltra,
     fields.steamShort,
+    fields.steamUltra,
     fields.steamFull,
     fields.compressed || 'Unavailable'
   ].filter(Boolean);
   for (const candidate of fallbackCandidates) {
     if (candidate.length <= safeCap) return candidate;
   }
-  return trimCompactText(fields.divergenceFull || fields.priceUltra || fields.steamShort || fields.compressed || 'Unavailable', safeCap);
+  return trimCompactText(fields.divergenceShort || fields.priceUltra || fields.steamShort || fields.compressed || 'Unavailable', safeCap);
 }
 
 export interface TightPageDossierResult {
@@ -459,7 +484,9 @@ export function formatTightFullSlateDossier(
   raiseCaps(metas.map((meta, i) => {
     const market = marketFields[i]!;
     const price = market.priceUltra || market.priceShort || market.priceFull;
-    const parts = [price, market.steamShort, market.divergenceFull || market.divergenceShort].filter(Boolean);
+    const steam = market.steamShort || market.steamUltra || market.steamFull;
+    const divergence = market.divergenceShort || market.divergenceFull;
+    const parts = [price, steam, divergence].filter(Boolean);
     return Math.max(minimumMarketText(market).length, parts.join(' ').length);
   }), 'mkt');
   // 2) Ultra-compact injury Summary counts alongside the mandatory Health Balance tag.
@@ -584,8 +611,11 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
       - Math.max(0, dossierTrimChars);
     if (dossierRoom < 60) return null;
 
-    const formatted = formatTightFullSlateDossier(pageEntries, dossierRoom)
-      || formatUnifiedPerGameDossier(pageEntries, dossierRoom, {
+    const compactEntries = pageEntries.map(entry =>
+      entry.rows ? { ...entry, rows: compactRowsText(entry.rows) } : entry
+    );
+    const formatted = formatTightFullSlateDossier(compactEntries, dossierRoom)
+      || formatUnifiedPerGameDossier(compactEntries, dossierRoom, {
           preserveOrder: true,
           omitIndexHeader: true,
           compactInjuriesOnTightBudget: true,
