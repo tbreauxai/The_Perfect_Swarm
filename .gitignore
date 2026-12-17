@@ -3,6 +3,7 @@ build/
 dist/
 .wrangler/
 coverage/
+.live-verify/
 .DS_Store
 *.log
 *.tgz
