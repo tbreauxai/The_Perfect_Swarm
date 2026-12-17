@@ -174,6 +174,51 @@ describe('live-verify SSE summary extraction', () => {
     expect(summary.blackboard.critic.rowRisks).toEqual([{ row: 'R3', key_risk: 'late injury' }]);
   });
 
+  it('extracts manager failover, recovery, null-repair and final recovery signals', () => {
+    const raw = [
+      sse('swarm_event', {
+        action: 'Completed execution via failover (cloudflare)',
+        agentRole: 'Manager Node',
+      }),
+      sse('swarm_event', {
+        action: 'Manager Synthesis Recovered from Specialist Picks',
+        agentRole: 'Manager Node',
+      }),
+      sse('swarm_event', {
+        action: 'Completed execution',
+        agentRole: 'Manager Node',
+        output: { _repaired: true, ui_title: null, summary: null, picks: null },
+      }),
+      sse('swarm_complete', {
+        workflowId: 'wf-l44',
+        status: 'complete',
+        partial: false,
+        degraded: [],
+        finalAnalysis: {
+          summary:
+            'Risk Critic approved 2-leg parlay: [R11] home; [R24] away. Recovered from specialist scorecards after manager synthesis failed.',
+          picks: [{ row: 'R11', side: 'home', market: 'ML', eventId: 'nba-1' }],
+          wageringPass: false,
+          criticApproved: true,
+          managerSynthesisRecovered: true,
+        },
+      }),
+    ].join('');
+    const frames = parseSse(raw);
+    const summary = extractSummary({
+      fixture: 'main',
+      raw,
+      frames,
+      httpStatus: 200,
+      elapsedMs: 10,
+    });
+    expect(summary.signals.managerFailoverCount).toBe(1);
+    expect(summary.signals.managerRecoveryCount).toBe(1);
+    expect(summary.signals.managerNullRepairCount).toBe(1);
+    expect(summary.finalAnalysis.summary).toContain('Recovered from specialist scorecards');
+    expect(summary.finalAnalysis.managerSynthesisRecovered).toBe(true);
+  });
+
   it('does not flag R# ids from scorecard examples outside the Lessons block', () => {
     const raw = sse('swarm_event', {
       action: 'Completed execution',

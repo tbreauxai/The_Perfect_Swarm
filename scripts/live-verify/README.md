@@ -7,7 +7,7 @@ Tooling-only live regression checks for The Perfect Swarm. It sends fixed fixtur
 Run from `The_Perfect_Swarm/`:
 
 ```bash
-# Full regression: all 9 checks (main + single fixtures)
+# Full regression: all 10 checks (main + single fixtures)
 npm run live:verify -- --mode full
 
 # Quick mode: only checks triggered by changed paths vs origin/main
@@ -40,7 +40,7 @@ Default agents: `a1` Gemini `gemini-3.5-flash-lite`, `a2` Groq `openai/gpt-oss-1
 | Check | Fixtures | Assertions |
 | --- | --- | --- |
 | `L42` | main | No `run_timeout`, `run_deadline_exceeded`, or `All analysts failed`; elapsed, `diagnostics.totalMs`, and seat timings within 240,000 ms. |
-| `L39c` | main, single | Cited rows are nonempty valid `R#` ids covering analyst scorecard rows; zero blanket veto when cited legs are clean; critic `row_risks` valid (main nonempty); every critic compaction event has `systemSwapped:true` and `fits:true` (or no event); critic recovery exists when critic failure signals are present; critic not unavailable/degraded. |
+| `L39c` | main, single | When analysts cite rows: cited rows are nonempty valid `R#` ids covering analyst scorecard rows; zero blanket veto when cited legs are clean; critic `row_risks` valid (main nonempty). All-pass analyst runs allow zero cited rows and empty `row_risks`. Every critic compaction event has `systemSwapped:true` and `fits:true` (or no event); critic recovery exists when critic failure signals are present; critic not unavailable/degraded. |
 | `L41` | single | a2 dossier numbers exact: dossierChars 1601, sections 1, full 1, truncated false, rIdCount 7, inputChars 2963, inputTokens 1051, slateChars 232. |
 | `L27d` | main | a1 rIdCount 131, 20 dossier sections/full sections, 3 pages / 20 games, no truncation. |
 | `L40b` | main | a2 3 pages / 20 games / 131 rows / 20 full dossier sections, inputTokens <= 6600, inputChars <= 16800, zero a2 `prompt_exceeds_provider_limit` skips. |
@@ -48,12 +48,13 @@ Default agents: `a1` Gemini `gemini-3.5-flash-lite`, `a2` Groq `openai/gpt-oss-1
 | `L31` | main, single | Prior-slate lesson lines present, zero `R#` ids on prior-slate lines, lessons blocks present with zero `R#` ids. |
 | `L30` | main, single | `passResult` seat/proposal/pass counts match analyst scorecards; `allSpecialistsPassed` and `passReason` consistent; final picks imply at least one specialist proposal. |
 | `L40` | main | a2 3 pages / 20 games, structured a2 scorecard present, a2 not degraded. |
+| `L44` | main | No manager output repaired to null/empty picks; final picks non-empty and keep R11/R24 coverage; `wageringPass:false`; `criticApproved:true`; `verdict_v1` present with matching picks and consistent flags; `verdict_v1.vetoedLegs` excludes foreign R65 side-mismatch; if manager recovery ran, picks come from analyst scorecards and summary states recovery. |
 
 The runner only executes fixtures needed by selected checks; for example, an `L41`-only run executes `single` only. Checks assert their own signals rather than requiring a fully complete run; the live run status and `degraded` seats are printed in the results and saved in `summary.json` so a partial manager/provider run stays visible.
 
 ## Quick mode path mapping
 
-`--mode quick` runs `git diff --name-only <base>` plus untracked files, then selects checks whose path rules match. Rules are conservative (for example engine paging files trigger `L41`, `L27d`, `L40b`, `L27c`, `L40`; lesson/memory files trigger `L31`; pass accounting files trigger `L30`). If no changed path matches, all checks are skipped and overall is PASS. If git diff fails, checks are skipped and overall is FAIL. Use `--checks` to override.
+`--mode quick` runs `git diff --name-only <base>` plus untracked files, then selects checks whose path rules match. Rules are conservative (for example engine paging files trigger `L41`, `L27d`, `L40b`, `L27c`, `L40`; lesson/memory files trigger `L31`; pass accounting files trigger `L30`; manager recovery/verdict files trigger `L44`). If no changed path matches, all checks are skipped and overall is PASS. If git diff fails, checks are skipped and overall is FAIL. Use `--checks` to override.
 
 ## Provider precheck
 
