@@ -113,6 +113,8 @@ export interface ClusterPipelineResult {
         dossierSectionsIncluded: number;
         dossierFullSectionsIncluded?: number;
         dossierTruncated: boolean;
+        fullSlateParts?: number;
+        fullSlateGames?: number;
     }>;
 }
 

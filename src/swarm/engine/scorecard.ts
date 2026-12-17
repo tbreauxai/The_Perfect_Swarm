@@ -107,6 +107,19 @@ Rules:
 JSON only.`;
 }
 
+/** L27: shorter output contract for full-slate split pages on a tight provider. Same schema and rules. */
+export function renderCompactScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
+    const edgeField = v2 ? '' : ',"edge":3.5';
+    const edgeRule = v2
+        ? 'No edge field (code computes it). '
+        : '"edge" is a number in percent. ';
+    return `\n\nOUTPUT FORMAT (scorecard mode):
+Reply with ONE JSON object only:
+{"seat":"${seat}","picks":[{"row":"R1","note":"max 60 chars"}],"parlay":{"rows":["R1"],"targetFit":"in"}${edgeField},"key_risk":"max 120 chars","confidence":0.62,"status":"ok"}
+Rules: cite rows only from tables (R1..Rn); max 8 picks; parlay optional, targetFit in/near/none; ${edgeRule}"confidence" 0..1; "status" ok or no_play (no_play with picks [] when nothing qualifies).
+JSON only.`;
+}
+
 export interface ScorecardValidation<T> {
     ok: boolean;
     scorecard?: T;

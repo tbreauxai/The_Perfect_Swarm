@@ -238,7 +238,7 @@ export function parseGameHeaders(data: unknown, fallbackEventIds?: string[]): Ga
  * Renders compact headers: one line per game, <= 6 FanDuel options keeping R citation ids.
  * Strictly bounded by maxChars (default 1600).
  */
-export function renderHeaders(headers: GameHeader[], maxChars: number = 1600): string {
+export function renderHeaders(headers: GameHeader[], maxChars: number = 1600, maxOptionsLimit: number = 6): string {
   if (!headers || headers.length === 0) {
     return '';
   }
@@ -253,7 +253,8 @@ export function renderHeaders(headers: GameHeader[], maxChars: number = 1600): s
     return `event_id=${h.eventId} | ${h.sport} | ${h.away} @ ${h.home}${commenceStr}${signalStr}${optsStr}`;
   };
 
-  for (let maxOpts = 6; maxOpts >= 1; maxOpts--) {
+  const optionCeiling = Math.max(1, Math.floor(Number.isFinite(maxOptionsLimit) ? maxOptionsLimit : 6));
+  for (let maxOpts = optionCeiling; maxOpts >= 1; maxOpts--) {
     const lines = headers.map(h => formatLine(h, maxOpts));
     const fullText = lines.join('\n');
     if (fullText.length <= maxChars) {
