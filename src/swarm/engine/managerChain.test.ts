@@ -219,6 +219,37 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     }
   });
 
+  it("L43b: default a1 runs non-Gemini safety fallbacks before automatic Gemini siblings", () => {
+    const agents = [
+      { id: "manager", role: "Manager Node", provider: "gemini", model: "gemini-3.5-flash-lite" },
+      { id: "a1", role: "Quant Proposer", provider: "gemini", model: "gemini-3.5-flash-lite" },
+      { id: "a2", role: "Market Proposer", provider: "groq", model: "openai/gpt-oss-120b" },
+    ];
+    const resolved = resolveSwarmAgents({ agents } as any, undefined);
+    const a1 = resolved.analysts.find((a) => a.id === "a1")!;
+    expect(a1.provider).toBe("gemini");
+    expect(a1.modelName).toBe("gemini-3.5-flash-lite");
+
+    const chain = ids(a1.getFallbacks());
+    const nvidiaIdx = chain.indexOf("nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b");
+    const cloudflareIdx = chain.indexOf("cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+    const hydrogenIdx = chain.indexOf("gemini:gemini-4-hydrogen");
+    const flash38Idx = chain.indexOf("gemini:gemini-3.8-flash");
+    expect(nvidiaIdx).toBeGreaterThanOrEqual(0);
+    expect(cloudflareIdx).toBeGreaterThanOrEqual(0);
+    expect(hydrogenIdx).toBeGreaterThanOrEqual(0);
+    expect(flash38Idx).toBeGreaterThanOrEqual(0);
+    expect(nvidiaIdx).toBeLessThan(hydrogenIdx);
+    expect(nvidiaIdx).toBeLessThan(flash38Idx);
+    expect(cloudflareIdx).toBeLessThan(hydrogenIdx);
+    expect(cloudflareIdx).toBeLessThan(flash38Idx);
+    const groqIdx = chain.findIndex((key) => key.startsWith("groq:"));
+    if (groqIdx >= 0) {
+      expect(groqIdx).toBeLessThan(hydrogenIdx);
+      expect(groqIdx).toBeLessThan(flash38Idx);
+    }
+  });
+
   it("mergeFallbacks de-duplicates provider+model, keeping the first", () => {
     const merged = mergeFallbacks(
       [{ provider: "gemini", modelName: "a", apiKey: "k" } as any],

@@ -402,8 +402,12 @@ export function resolveSwarmAgents(
                     .filter(Boolean)
                 : [];
             const peerPrimarySet = new Set(peerPrimaryModels.map((m) => m.toLowerCase()));
+            // L43b: explicit user Gemini fallbacks keep priority. Automatic a1
+            // Gemini siblings are appended after non-Gemini safety fallbacks below
+            // so slow Gemini 503/timeout loops cannot consume the 75s seat budget
+            // before Groq, NVIDIA Super, or Cloudflare are tried.
             const rawFallbacks = a1GeminiSiblings.length > 0
-                ? mergeFallbacks(explicitFallbacks.filter(f => f.provider === 'gemini'), a1GeminiSiblings, nonSameProviderFallbacks)
+                ? mergeFallbacks(explicitFallbacks.filter(f => f.provider === 'gemini'), nonSameProviderFallbacks)
                 : nonSameProviderFallbacks;
             const aFallbacks = peerPrimarySet.size > 0
                 ? rawFallbacks.filter((f) => !f.modelName || !peerPrimarySet.has(f.modelName.toLowerCase()))
@@ -431,9 +435,12 @@ export function resolveSwarmAgents(
             const withPostNvidiaSafety = postNvidiaSafety.length > 0
                 ? appendUniqueFallbacks(criticFallbacks, postNvidiaSafety)
                 : criticFallbacks;
-            const orderedFallbacks = seatIndependenceEnabled
+            const roleOrderedFallbacks = seatIndependenceEnabled
                 ? orderFallbacksForRole(roleKind, withPostNvidiaSafety)
                 : withPostNvidiaSafety;
+            const orderedFallbacks = a1GeminiSiblings.length > 0
+                ? appendUniqueFallbacks(roleOrderedFallbacks, a1GeminiSiblings)
+                : roleOrderedFallbacks;
             analystSeats.push({
                 seat: ac.id || ac.role || `analyst-${analystSeats.length + 1}`,
                 role: ac.role || 'Analyst',
