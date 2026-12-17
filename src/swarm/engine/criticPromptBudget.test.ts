@@ -9,7 +9,7 @@ import { SwarmContext } from '../context.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { createAnalystExecutor } from './analystExecution.ts';
-import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, CRITIC_SCORECARD_SYSTEM_INSTRUCTION } from './constants.ts';
+import { COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, CRITIC_SCORECARD_SYSTEM_INSTRUCTION } from './constants.ts';
 import {
     PROVIDER_LIMITS,
     PROMPT_EXCEEDS_LIMIT_REASON,
@@ -361,6 +361,7 @@ describe('L39 critic prompt budget and provider fit', () => {
         expect(calls[0]!.prompt.trimEnd().endsWith('JSON only.')).toBe(true);
         expect(res.scorecard).toBeTruthy();
         expect(res.scorecard.picks[0].row).toBe('R1');
+        expect(res.scorecard.row_risks).toEqual([{ row: 'R1', key_risk: 'late scratch risk' }]);
         expect(context.events.some(e => e.action === 'Scorecard Invalid (one repair attempt)')).toBe(false);
         expect(context.events.some(e => e.action === 'Scorecard Unstructured (seat degraded)')).toBe(false);
     });
@@ -399,5 +400,76 @@ describe('L39 critic prompt budget and provider fit', () => {
         expect(fit.prompt).toContain('R95');
         expect(fit.prompt).toContain('Curated Matchup Dossier:');
         expect(fit.prompt).toContain('Health Balance:');
+    });
+
+    it('L39c: scorecard-mode pre-send critic compaction swaps to compact system and logs systemSwapped/fits', async () => {
+        const fixture = buildLiveShapedFixture();
+        let capturedSystem = '';
+        let capturedPrompt = '';
+        ProviderRegistry.register({
+            providerName: 'groq',
+            async call(opts: any) {
+                capturedSystem = opts.systemInstruction || '';
+                capturedPrompt = opts.prompt || '';
+                return JSON.stringify({
+                    seat: 'critic',
+                    picks: [{ row: 'R3', note: 'clean' }],
+                    parlay: { rows: ['R3'], targetFit: 'in' },
+                    edge: 1.5,
+                    key_risk: 'late scratch risk',
+                    confidence: 0.55,
+                    status: 'ok',
+                    row_risks: [{ row: 'R3', key_risk: 'late scratch risk' }],
+                });
+            },
+        } as any);
+        const critic = new Agent('Risk Critic', 'openai/gpt-oss-120b', 'groq', 'gsk-test', undefined, [], lbStub, 'critic');
+        const context = new SwarmContext();
+        const executor = createAnalystExecutor({
+            task: 'Audit this 20-game slate',
+            chunks: [fixture.board],
+            profile: {},
+            historicalContext: '',
+            targetAppId: 'duelodds',
+            context,
+            toolRegistry: new ToolRegistry([]),
+            analystClusterMap: new Map(),
+            bypassCache: true,
+            scorecardMode: true,
+            eventIds: fixture.events,
+            triageMode: 'two-hop',
+            unifiedDossier: fixture.dossier,
+            settings: { agents: [] } as any,
+        });
+        const res: any = await executor(critic as any, fixture.board, 0, {
+            proposedPicks: [
+                { row: 'R3', event_id: fixture.events[1]!, side: 'Home Team 1 -3.5', reason: 'form' },
+                { row: 'R43', event_id: fixture.events[6]!, side: 'Home Team 6 -3.5', reason: 'form' },
+            ],
+            targetGameIds: fixture.events,
+            summaryText: 'Total Proposed Picks To Audit: 2\n- [Quant Proposer] Proposed 2 leg(s): R3 Home Team 1 -3.5 | R43 Home Team 6 -3.5',
+            proposerReports: [{
+                seat: 'a1',
+                role: 'Quant Proposer',
+                summary: 'Quant likes R3 and R43.',
+                analysis: 'Short reasoning.',
+                picks: [
+                    { row: 'R3', event_id: fixture.events[1]!, side: 'Home Team 1 -3.5', reason: 'form' },
+                    { row: 'R43', event_id: fixture.events[6]!, side: 'Home Team 6 -3.5', reason: 'form' },
+                ],
+                scorecards: [],
+                toolEvidenceItems: [],
+            }],
+            knownGaps: [],
+        });
+        expect(res.scorecard).toBeTruthy();
+        const compactEvent = context.events.find(
+            (e: any) => e.action === 'Critic Prompt Compacted for Provider Budget' && e.output?.systemSwapped === true
+        ) as any;
+        expect(compactEvent).toBeTruthy();
+        expect(compactEvent.output.fits).toBe(true);
+        expect(compactEvent.output.systemSwapped).toBe(true);
+        expect(capturedSystem).toBe(COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION);
+        expect(capturedSystem.length + capturedPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
     });
 });

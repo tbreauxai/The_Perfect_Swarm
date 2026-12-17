@@ -39,7 +39,7 @@ import {
 import { findPromptSection, PROMPT_TRIM_MARKER, trimPromptToLimit } from './engine/promptTrimmer.ts';
 import { globalPayloadCache, PayloadCache } from './cache.ts';
 import { parseJsonSafe, parseJsonSafeWithStatus, parseStrictJsonObject, guardManagerResponse, guardAnalystResponse } from './parser.ts';
-import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './engine/constants.ts';
+import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './engine/constants.ts';
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
 import { throwIfAborted, isAbortError } from './utils/abort.ts';
@@ -639,6 +639,16 @@ export function getCompactCriticSystemInstruction(systemInstruction?: string): s
     if (!trimmed) return null;
     if (trimmed === COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION.trim()) return null;
     if (trimmed.includes(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION.trim())) return null;
+    if (trimmed === COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION.trim()) return null;
+    if (trimmed.includes(COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION.trim())) return null;
+    // L39c: scorecard-mode critic systems (stage-1 and stage-2) can swap to the
+    // compact scorecard critic system when a fallback provider's budget is tight.
+    if (/^You are the Swarm (?:Risk Critic in scorecard mode|Scorecard Critic)\./i.test(trimmed)) {
+        const feedbackMatch = trimmed.match(/(=== SEAT FEEDBACK FOR [\s\S]*)$/);
+        return feedbackMatch && feedbackMatch[1]
+            ? `${COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION}\n\n${feedbackMatch[1].trim()}`
+            : COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION;
+    }
     const fullVerdict = CRITIC_VERDICT_SYSTEM_INSTRUCTION.trim();
     const isFullVerdictSystem =
         trimmed === fullVerdict ||

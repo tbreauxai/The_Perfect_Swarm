@@ -129,4 +129,19 @@ describe("R2-S3 blackboard and citedRows", () => {
     expect(bb.degraded).toEqual(["a3"]);
     expect(bb.unknownRows).toEqual([]);
   });
+
+  it('L39c: compact game-header cited rows keep their R# ids for the critic', () => {
+    const compactData = [
+      'event_id=nba-40191000 | sport=basketball_nba | Away @ Home | options: R11 ML CC(+131), R24 SPR TR -5.5(-110)',
+    ].join('\n');
+    const { citedRows, unknownRows } = buildCitedRows(compactData, ['R11', 'R24']);
+    expect(unknownRows).toEqual([]);
+    expect(citedRows[0]?.line).toMatch(/^R11\s*\|\s*ML CC\(\+131\)/);
+    expect(citedRows[1]?.line).toMatch(/^R24\s*\|\s*SPR TR -5\.5\(-110\)/);
+    const rendered = renderCitedRows({
+      citedRows: [{ row: 'R11', line: 'ML CC(+131)' }, { row: 'R24', line: 'R24 | SPR TR -5.5(-110)' }],
+    });
+    expect(rendered).toContain('R11 | ML CC(+131)');
+    expect(rendered).toContain('R24 | SPR TR -5.5(-110)');
+  });
 });

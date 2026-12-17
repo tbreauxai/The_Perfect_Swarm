@@ -14,6 +14,8 @@ import {
 } from "./scorecard.ts";
 import { getDegraded } from "./partialResult.ts";
 import { SwarmContext } from "../context.ts";
+import { Agent } from "../agent.ts";
+import { ProviderRegistry } from "../providers/registry.ts";
 
 const VALID = {
   seat: "a1",
@@ -290,6 +292,75 @@ Edge: 4.2% with confidence: 0.85. Key risk: starting pitcher scratch.
     expect(v.scorecard?.confidence).toBe(0.85);
     expect(v.scorecard?.key_risk).toContain("starting pitcher scratch");
     expect(v.scorecard?.status).toBe("ok");
+  });
+
+  it("L39c: fills missing critic row_risks from picks + key_risk instead of rejecting a valid scorecard", () => {
+    const withoutRisks = {
+      ...VALID,
+      seat: "critic",
+      picks: [{ row: "R12", note: "clean play" }],
+      key_risk: "late scratch",
+    };
+    const v = validateScorecard(JSON.stringify(withoutRisks), "critic", CriticScorecardSchema);
+    expect(v.ok).toBe(true);
+    expect((v.scorecard as any)?.row_risks).toEqual([{ row: "R12", key_risk: "late scratch" }]);
+  });
+
+  it("L39c: critic scorecard validation fails over to a usable fallback provider before degrading", async () => {
+    const calls: string[] = [];
+    const invalid = JSON.stringify({
+      ...VALID,
+      seat: "critic",
+      picks: [{ row: "R12" }],
+      key_risk: "thin line",
+      status: "maybe",
+    });
+    ProviderRegistry.register({
+      providerName: "l39c-bad-critic",
+      async call() {
+        calls.push("bad");
+        return invalid;
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: "l39c-good-critic",
+      async call() {
+        calls.push("good");
+        return JSON.stringify({
+          ...VALID,
+          seat: "critic",
+          picks: [{ row: "R12", note: "clean play" }],
+          key_risk: "thin line",
+          status: "ok",
+          row_risks: [{ row: "R12", key_risk: "thin line" }],
+        });
+      },
+    } as any);
+    const critic = new Agent(
+      "Risk Critic",
+      "bad-model",
+      "l39c-bad-critic" as any,
+      "k",
+      undefined,
+      [{ provider: "l39c-good-critic" as any, modelName: "good-model", apiKey: "k2" }],
+      undefined,
+      "critic",
+    );
+    critic.preserveFallbackOrder = true;
+    const context = new SwarmContext();
+    const res = await runScorecardSeat({
+      agent: critic as any,
+      seat: "critic",
+      prompt: "Audit R12",
+      context,
+      runConfig: { responseMimeType: "application/json", maxTokens: 800 },
+      schema: CriticScorecardSchema,
+    });
+    expect(res.scorecard?.picks[0]?.row).toBe("R12");
+    expect((res.scorecard as any)?.row_risks?.[0]?.row).toBe("R12");
+    expect(getDegraded(context)).not.toContain("critic");
+    expect(calls).toEqual(["bad", "bad", "good"]);
+    expect(context.events.some((e) => e.action === "Critic Scorecard Failover Succeeded")).toBe(true);
   });
 
   it("L39b: rejects quoted/corrupted/truncated critic JSON and never synthesizes from R# prose", () => {

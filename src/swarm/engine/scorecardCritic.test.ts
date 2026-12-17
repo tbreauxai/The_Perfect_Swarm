@@ -154,6 +154,107 @@ describe("scorecard critic provider configuration", () => {
     expect(SCORECARD_CRITIC_SYSTEM_INSTRUCTION).toContain("row_risks");
   });
 
+  it("L39c: renders cited row ids even when the stored line lacks the R# prefix", async () => {
+    let prompt = "";
+    const critic = {
+      id: "critic",
+      role: "Scorecard Critic",
+      provider: "openrouter",
+      modelName: "test-model",
+      setSystemInstruction: vi.fn(),
+      async run(p: string) {
+        prompt = p;
+        return JSON.stringify({
+          seat: "critic",
+          picks: [{ row: "R11", note: "clean" }],
+          edge: 1.2,
+          key_risk: "thin line",
+          confidence: 0.6,
+          status: "ok",
+          row_risks: [{ row: "R11", key_risk: "thin line" }],
+        });
+      },
+    };
+    await runScorecardCritic({
+      critic: critic as any,
+      blackboard: {
+        brief: "audit",
+        scorecards: [
+          {
+            seat: "a1",
+            role: "Quant Proposer",
+            picks: [{ row: "R11" }],
+            edge: 2,
+            key_risk: "thin",
+            confidence: 0.6,
+            status: "ok",
+          } as any,
+        ],
+        degraded: [],
+        citedRows: [{ row: "R11", line: "ML CC(+131)" }],
+        unknownRows: [],
+      },
+      context: new SwarmContext(),
+      bypassCache: false,
+    });
+    expect(prompt).toContain("R11 | ML CC(+131)");
+  });
+
+  it("L39c: reuses a valid early structured critic scorecard when stage-2 output is invalid", async () => {
+    let calls = 0;
+    const critic = {
+      id: "critic",
+      role: "Scorecard Critic",
+      provider: "cloudflare",
+      modelName: "test-model",
+      setSystemInstruction: vi.fn(),
+      async run() {
+        calls++;
+        return '{\\"seat\\":\\"critic\\",\\"picks\\":[{\\"row\\":\\"R12\\"}]}';
+      },
+    };
+    const context = new SwarmContext();
+    const blackboard: any = {
+      brief: "audit",
+      scorecards: [
+        {
+          seat: "a2",
+          role: "Market Proposer",
+          picks: [{ row: "R12" }],
+          edge: 2,
+          key_risk: "thin",
+          confidence: 0.6,
+          status: "ok",
+        },
+        {
+          seat: "critic",
+          role: "Risk Critic",
+          picks: [{ row: "R12", note: "clean play" }],
+          edge: 1.5,
+          key_risk: "late scratch",
+          confidence: 0.6,
+          status: "ok",
+        },
+      ],
+      degraded: [],
+      citedRows: [{ row: "R12", line: "R12 | Home @ Away" }],
+      unknownRows: [],
+    };
+    const entry = await runScorecardCritic({
+      critic: critic as any,
+      blackboard,
+      context,
+      bypassCache: false,
+    });
+    expect(calls).toBe(2);
+    expect(entry).toMatchObject({ status: "ok", picks: [{ row: "R12" }] });
+    expect((entry as any).unstructured).toBeFalsy();
+    expect((entry as any).row_risks).toEqual([{ row: "R12", key_risk: "late scratch" }]);
+    expect(getDegraded(context)).not.toContain("critic");
+    expect(blackboard.scorecards.map((sc: any) => sc.seat)).toEqual(["a2"]);
+    expect(context.events.some((e: any) => e.action === "Critic Scorecard Reused from Early Pass")).toBe(true);
+  });
+
   it("keeps critic degraded state and early entry when the stage-2 scorecard is invalid", async () => {
     const critic = {
       id: "critic",

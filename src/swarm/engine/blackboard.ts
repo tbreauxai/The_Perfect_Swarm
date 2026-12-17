@@ -88,7 +88,11 @@ export function buildCitedRows(data: string, rowIds: string[]): { citedRows: Cit
     for (const row of rowIds) {
         const optionLine = optionMap.get(row);
         if (optionLine !== undefined) {
-            citedRows.push({ row, line: optionLine });
+            // L39c: compact game-header option text drops the R# prefix; keep it so the
+            // critic can match analyst scorecard row ids to the cited rows.
+            const trimmedOption = optionLine.trim();
+            const hasRowId = new RegExp(`^\\s*${row}(?:\\s*\\||\\s*:)`, 'i').test(trimmedOption);
+            citedRows.push({ row, line: hasRowId ? trimmedOption : `${row} | ${trimmedOption}` });
             continue;
         }
         const line = lines.get(row);
@@ -164,7 +168,14 @@ export function renderScorecardLines(scorecards: BlackboardScorecard[]): string 
 
 export function renderCitedRows(bb: Pick<Blackboard, 'citedRows' | 'header'>): string {
     if (bb.citedRows.length === 0) return '(no rows cited)';
-    return [bb.header, ...bb.citedRows.map(r => r.line)].filter(Boolean).join('\n');
+    return [
+        bb.header,
+        ...bb.citedRows.map((r) => {
+            const line = String(r.line || '').trim();
+            const hasRowId = new RegExp(`^\\s*${r.row}(?:\\s*\\||\\s*:)`, 'i').test(line);
+            return hasRowId || !line ? line : `${r.row} | ${line}`;
+        })
+    ].filter(Boolean).join('\n');
 }
 
 /** Compact slate lines (`event_id=... | rows=R1:...`) when the data is not an R# table. */
