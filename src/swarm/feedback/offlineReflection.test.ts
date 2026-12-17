@@ -1,7 +1,43 @@
-import { describe, it, expect, vi } from 'vitest';
-import { triggerOfflineFailureReflection, getDistilledDomainGuardrails } from './offlineReflection.ts';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { triggerOfflineFailureReflection, getDistilledDomainGuardrails, clearDistilledGuardrails } from './offlineReflection.ts';
+import { DEFAULT_PROVIDER_MODELS } from '../agent.ts';
+import { ProviderRegistry } from '../providers/registry.ts';
+import { GeminiAdapter } from '../providers/gemini.ts';
+import { GroqAdapter } from '../providers/groq.ts';
+import { MistralAdapter } from '../providers/mistral.ts';
+import { globalProviderLimiter } from '../providers/limiter.ts';
+
+const REFLECTION_ENV_KEYS = ['GEMINI_API_KEY', 'GROQ_API_KEY', 'MISTRAL_API_KEY'] as const;
+const originalReflectionEnv = Object.fromEntries(REFLECTION_ENV_KEYS.map((key) => [key, process.env[key]]));
+
+function resetReflectionEnv(): void {
+  for (const key of REFLECTION_ENV_KEYS) delete process.env[key];
+}
+
+function restoreReflectionEnv(): void {
+  for (const key of REFLECTION_ENV_KEYS) {
+    const value = originalReflectionEnv[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
 
 describe('Meta-Learning Failure Reflection (offline)', () => {
+  beforeEach(() => {
+    resetReflectionEnv();
+    clearDistilledGuardrails();
+    globalProviderLimiter.reset();
+  });
+
+  afterEach(() => {
+    restoreReflectionEnv();
+    ProviderRegistry.register(new GeminiAdapter());
+    ProviderRegistry.register(new GroqAdapter());
+    ProviderRegistry.register(new MistralAdapter());
+    clearDistilledGuardrails();
+    globalProviderLimiter.reset();
+  });
+
     it('executes reflection prompt with agent, parses rule, and upserts graded lesson', async () => {
         let capturedPrompt = '';
         const mockAgent = {
@@ -144,5 +180,153 @@ describe('Meta-Learning Failure Reflection (offline)', () => {
     expect(guardrails[0]?.rule).toContain('Old guardrail rule');
     expect(guardrails[0]?.verificationCheck).toContain('verification check');
     expect(JSON.stringify(guardrails)).not.toMatch(/\bR\d+\b/);
+  });
+
+  it('L45: resolves the configured free default model when no reflection agent is injected', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini-key';
+    let capturedModel = '';
+    let capturedApiKey = '';
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(options: any) {
+        capturedModel = options.modelName;
+        capturedApiKey = options.apiKey;
+        return JSON.stringify({
+          rule: 'L45 model reflection: verify late injury news before finalizing.',
+          reason: 'L45 model reflection identified a missed injury delta.',
+          triggerCondition: 'domain=probe',
+          verificationCheck: 'Check the injury report delta.',
+          category: 'failure_reflection'
+        });
+      }
+    } as any);
+
+    const upsertSpy = vi.fn().mockResolvedValue('l45-point');
+    const result = await triggerOfflineFailureReflection({
+      workflowId: 'wf-l45-default-model',
+      originApp: 'duelodds',
+      outcome: 'loss',
+      domain: 'probe',
+      task: 'L45 unique task: predict injury impact on late slate',
+      reason: 'L45 unique missed injury delta',
+      cortex: { upsertGradedLesson: upsertSpy } as any
+    });
+
+    expect(capturedModel).toBe(DEFAULT_PROVIDER_MODELS.gemini);
+    expect(capturedModel).not.toBe('default');
+    expect(capturedApiKey).toBe('test-gemini-key');
+    expect(result.rule).toBe('L45 model reflection: verify late injury news before finalizing.');
+    expect(result.reason).toContain('L45 model reflection identified');
+    expect(result.storedId).toBe('l45-point');
+    expect(upsertSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('L45: skips a cooling-down provider and uses the next healthy free default model', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini-key';
+    process.env.GROQ_API_KEY = 'test-groq-key';
+    globalProviderLimiter.openModelCooldown('gemini', String(DEFAULT_PROVIDER_MODELS.gemini), 60_000, 'L45 test cooldown');
+
+    let geminiCalls = 0;
+    let groqModel = '';
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call() {
+        geminiCalls += 1;
+        return JSON.stringify({ rule: 'Gemini should be skipped.', reason: 'Skipped.' });
+      }
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(options: any) {
+        groqModel = options.modelName;
+        return JSON.stringify({
+          rule: 'L45 healthy fallback rule: use the next free provider.',
+          reason: 'L45 groq reflection reason.',
+          category: 'failure_reflection'
+        });
+      }
+    } as any);
+
+    const result = await triggerOfflineFailureReflection({
+      workflowId: 'wf-l45-healthy-provider',
+      originApp: 'duelodds',
+      outcome: 'loss',
+      domain: 'probe',
+      task: 'L45 unique task: skip cooling-down reflection provider',
+      reason: 'L45 unique cooldown path',
+      cortex: { upsertGradedLesson: vi.fn().mockResolvedValue('l45-healthy-point') } as any
+    });
+
+    expect(geminiCalls).toBe(0);
+    expect(groqModel).toBe(DEFAULT_PROVIDER_MODELS.groq);
+    expect(groqModel).not.toBe('default');
+    expect(result.rule).toBe('L45 healthy fallback rule: use the next free provider.');
+  });
+
+  it('L45: fails over to the next configured free provider when the primary model fails', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini-key';
+    process.env.GROQ_API_KEY = 'test-groq-key';
+    const modelsCalled: string[] = [];
+
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(options: any) {
+        modelsCalled.push(options.modelName);
+        throw new Error('Mock API Error (400): primary model unavailable');
+      }
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(options: any) {
+        modelsCalled.push(options.modelName);
+        return JSON.stringify({
+          rule: 'L45 failover reflection rule: continue with the healthy fallback.',
+          reason: 'L45 failover reflection reason.',
+          category: 'failure_reflection'
+        });
+      }
+    } as any);
+
+    const result = await triggerOfflineFailureReflection({
+      workflowId: 'wf-l45-failover',
+      originApp: 'duelodds',
+      outcome: 'loss',
+      domain: 'probe',
+      task: 'L45 unique task: fail over between configured reflection providers',
+      reason: 'L45 unique primary failure',
+      cortex: { upsertGradedLesson: vi.fn().mockResolvedValue('l45-failover-point') } as any
+    });
+
+    expect(modelsCalled).toEqual([DEFAULT_PROVIDER_MODELS.gemini, DEFAULT_PROVIDER_MODELS.groq]);
+    expect(result.rule).toBe('L45 failover reflection rule: continue with the healthy fallback.');
+  });
+
+  it('L45: falls back to the heuristic rule when configured reflection providers are unavailable', async () => {
+    process.env.GEMINI_API_KEY = 'test-gemini-key';
+    let attempts = 0;
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call() {
+        attempts += 1;
+        throw new Error('Mock API Error (400): reflection provider unavailable');
+      }
+    } as any);
+
+    const upsertSpy = vi.fn().mockResolvedValue('l45-heuristic-point');
+    const result = await triggerOfflineFailureReflection({
+      workflowId: 'wf-l45-heuristic',
+      originApp: 'duelodds',
+      outcome: 'loss',
+      domain: 'probe',
+      task: 'L45 unavailable heuristic task',
+      reason: 'L45 unique unavailable provider path',
+      cortex: { upsertGradedLesson: upsertSpy } as any
+    });
+
+    expect(attempts).toBeGreaterThanOrEqual(1);
+    expect(result.rule).toContain('Preventative Rule:');
+    expect(result.rule).toContain('L45 unavailable heuristic task');
+    expect(result.storedId).toBe('l45-heuristic-point');
+    expect(upsertSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { Agent } from "./agent.ts";
+import { Agent, DEFAULT_PROVIDER_MODELS } from "./agent.ts";
 import { SwarmContext } from "./context.ts";
 import { ProviderRegistry } from "./providers/registry.ts";
 import { GeminiAdapter } from "./providers/gemini.ts";
@@ -83,6 +83,41 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
       bypassCache: true,
     });
     expect(result.source).toBe("order-b-mock");
+  });
+
+  it("L45: resolves symbolic default models to provider defaults for primary and fallback targets", async () => {
+    let primaryModel = "";
+    let fallbackModel = "";
+    ProviderRegistry.register({
+      providerName: "gemini",
+      async call(opts: any) {
+        primaryModel = opts.modelName;
+        throw new Error("Mock API Error (400): primary unavailable");
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: "groq",
+      async call(opts: any) {
+        fallbackModel = opts.modelName;
+        return JSON.stringify({ source: "groq" });
+      },
+    } as any);
+    const agent = new Agent(
+      "Meta-Learning Reflection Agent",
+      "default",
+      "gemini",
+      "g-key",
+      undefined,
+      [{ provider: "groq", apiKey: "q-key", modelName: "default" }],
+    );
+    expect(agent.modelName).toBe(DEFAULT_PROVIDER_MODELS.gemini);
+    const result = await agent.run("symbolic default reflection", new SwarmContext(), {
+      responseMimeType: "application/json",
+      bypassCache: true,
+    });
+    expect(primaryModel).toBe(DEFAULT_PROVIDER_MODELS.gemini);
+    expect(fallbackModel).toBe(DEFAULT_PROVIDER_MODELS.groq);
+    expect(result.source).toBe("groq");
   });
 
   it("fails over from an empty completion without emitting a completed empty object", async () => {
