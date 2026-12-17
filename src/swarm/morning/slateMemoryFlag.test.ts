@@ -79,9 +79,6 @@ function createSpyCortex() {
       losses: [],
       formattedBlock: ''
     })),
-    retrieveMemories: vi.fn(async () => [
-      { category: 'failure_reflection', memory_type: 'failure_reflection', rule: 'Guardrail lesson.' }
-    ]),
     listUnprocessedGradedLessons: vi.fn(async () => [
       {
         id: 'graded-1',
@@ -282,7 +279,6 @@ describe('S4b morning memory retrieval flag', () => {
       }
       expect(ctx.retrieveExemplars).not.toHaveBeenCalled();
       expect(ctx.retrieveContrastivePostMortems).not.toHaveBeenCalled();
-      expect(ctx.retrieveMemories).not.toHaveBeenCalled();
       expect(ctx.listUnprocessedGradedLessons).not.toHaveBeenCalled();
       expect(ctx.lookupActionPlan).not.toHaveBeenCalled();
       const spentWarnings = warn.mock.calls.filter((c) =>
@@ -319,7 +315,6 @@ describe('S4b morning memory retrieval flag', () => {
       expect(ctx.retrieve).not.toHaveBeenCalled();
       expect(ctx.retrieveExemplars).not.toHaveBeenCalled();
       expect(ctx.retrieveContrastivePostMortems).not.toHaveBeenCalled();
-      expect(ctx.retrieveMemories).not.toHaveBeenCalled();
       expect(ctx.listUnprocessedGradedLessons).not.toHaveBeenCalled();
       expect(warn).toHaveBeenCalledTimes(1);
       expect(String(warn.mock.calls[0]?.[0])).toContain('lesson_limit_reached');

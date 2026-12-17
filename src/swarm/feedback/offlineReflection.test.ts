@@ -6,6 +6,7 @@ import { GeminiAdapter } from '../providers/gemini.ts';
 import { GroqAdapter } from '../providers/groq.ts';
 import { MistralAdapter } from '../providers/mistral.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
+import { MemoryCortex } from '../memory/cortex.ts';
 
 const REFLECTION_ENV_KEYS = ['GEMINI_API_KEY', 'GROQ_API_KEY', 'MISTRAL_API_KEY'] as const;
 const originalReflectionEnv = Object.fromEntries(REFLECTION_ENV_KEYS.map((key) => [key, process.env[key]]));
@@ -160,13 +161,14 @@ describe('Meta-Learning Failure Reflection (offline)', () => {
 
   it('sanitizes stale R# row ids when reading stored guardrails', async () => {
     const cortex = {
-      retrieveMemories: vi.fn(async () => [
+      retrieve: vi.fn(async () => [
         {
           category: 'failure_reflection',
+          memoryType: 'graded_lesson',
           rule: 'R53: Old guardrail rule',
           triggerCondition: 'R75 trigger',
           verificationCheck: 'R53 verification check',
-          app_id: 'stale-guardrail-app',
+          appId: 'stale-guardrail-app',
           domain: 'nba'
         }
       ])
@@ -328,5 +330,214 @@ describe('Meta-Learning Failure Reflection (offline)', () => {
     expect(result.rule).toContain('L45 unavailable heuristic task');
     expect(result.storedId).toBe('l45-heuristic-point');
     expect(upsertSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('L46: reloads a stored guardrail from the cortex retrieve path after the in-memory store is cleared', async () => {
+    const cortex = new MemoryCortex({ defaultAppId: 'l46-reload-app', isolatedStore: true });
+    const stored = await triggerOfflineFailureReflection({
+      workflowId: 'wf-l46-reload',
+      originApp: 'l46-reload-app',
+      outcome: 'loss',
+      domain: 'nba',
+      task: 'L46 task: predict late injury impact',
+      reason: 'L46 reason: missed late injury news',
+      cortex,
+      agent: {
+        async run() {
+          return JSON.stringify({
+            rule: 'L46 stored guardrail: confirm late injury reports before locking player props.',
+            reason: 'Late injury news changed the rotation.',
+            triggerCondition: 'domain=nba late scratches',
+            verificationCheck: 'Check the final injury report before finalizing.',
+            category: 'failure_reflection'
+          });
+        }
+      }
+    });
+    expect(stored.storedId).toBeTruthy();
+    expect((cortex as any).retrieveMemories).toBeUndefined();
+    expect(typeof cortex.retrieve).toBe('function');
+
+    clearDistilledGuardrails();
+
+    const reloaded = await getDistilledDomainGuardrails({
+      appId: 'l46-reload-app',
+      domain: 'nba',
+      cortex,
+      limit: 4
+    });
+
+    expect(reloaded).toHaveLength(1);
+    expect(reloaded[0]?.rule).toContain('confirm late injury reports');
+    expect(reloaded[0]?.triggerCondition).toContain('late scratches');
+    expect(reloaded[0]?.verificationCheck).toContain('final injury report');
+    expect(reloaded[0]?.severity).toBe('high');
+  });
+
+  it('L46: reloads sport-keyed guardrails for the sports_analytics persona profile', async () => {
+    const cortex = new MemoryCortex({ defaultAppId: 'l46-sports-app', isolatedStore: true });
+    await triggerOfflineFailureReflection({
+      workflowId: 'wf-l46-sports',
+      originApp: 'l46-sports-app',
+      outcome: 'loss',
+      domain: 'basketball_nba',
+      task: 'L46 sports task: predict late lineup impact',
+      reason: 'L46 sports reason: missed late lineup news',
+      cortex,
+      agent: {
+        async run() {
+          return JSON.stringify({
+            rule: 'L46 sports guardrail: confirm starting lineups before locking props.',
+            reason: 'A late lineup change changed the rotation.',
+            triggerCondition: 'domain=basketball_nba',
+            verificationCheck: 'Confirm the official starting lineup.',
+            category: 'failure_reflection'
+          });
+        }
+      }
+    });
+    clearDistilledGuardrails();
+
+    const reloaded = await getDistilledDomainGuardrails({
+      appId: 'l46-sports-app',
+      domain: 'sports_analytics',
+      cortex,
+      limit: 4
+    });
+
+    expect(reloaded).toHaveLength(1);
+    expect(reloaded[0]?.rule).toContain('confirm starting lineups');
+  });
+
+  it('L46: reloads a stored guardrail through the Qdrant retrieve query with app and domain filters', async () => {
+    const pointId = '11111111-1111-4111-8111-111111111111';
+    const queryMock = vi.fn(async (_collection: string, _params: any) => ({
+      points: [
+        {
+          id: pointId,
+          score: 0.92,
+          payload: {
+            id: pointId,
+            lessonId: 'lesson:failure_reflection:wf-l46-qdrant:abc12345',
+            appId: 'l46-qdrant-app',
+            originApp: 'l46-qdrant-app',
+            domain: 'basketball_nba',
+            rule: 'L46 Qdrant guardrail: verify starting lineups before locking player props.',
+            reason: 'L46 Qdrant reason: a late lineup change altered the projection.',
+            triggerCondition: 'domain=basketball_nba lineup changes',
+            verificationCheck: 'Confirm the official starting lineup before output.',
+            severity: 'high',
+            category: 'failure_reflection',
+            outcome: 'loss',
+            type: 'graded_lesson',
+            memoryType: 'graded_lesson',
+            qualityRating: 0.85,
+            verified: true,
+            feedbackProcessed: true,
+            gradedAt: '2026-12-16T10:00:00.000Z',
+            date: '2026-12-16T10:00:00.000Z',
+            content: 'L46 Qdrant content about late lineup verification'
+          }
+        }
+      ]
+    }));
+    const mockClient: any = {
+      getCollections: vi.fn().mockResolvedValue({ collections: [{ name: 'l46_qdrant_cortex' }] }),
+      getCollection: vi.fn().mockResolvedValue({ payload_schema: {} }),
+      createPayloadIndex: vi.fn().mockResolvedValue(true),
+      query: queryMock
+    };
+    const cortex = new MemoryCortex({
+      defaultAppId: 'l46-qdrant-app',
+      collectionName: 'l46_qdrant_cortex',
+      isolatedStore: true
+    });
+    cortex.qdrant = mockClient;
+    clearDistilledGuardrails();
+
+    const guardrails = await getDistilledDomainGuardrails({
+      appId: 'l46-qdrant-app',
+      domain: 'nba',
+      cortex,
+      limit: 4
+    });
+
+    expect(guardrails).toHaveLength(1);
+    expect(guardrails[0]?.rule).toContain('verify starting lineups');
+    expect(guardrails[0]?.verificationCheck).toContain('official starting lineup');
+    expect(guardrails[0]?.severity).toBe('high');
+    expect(cortex.fallbackStore).toHaveLength(0);
+    expect(queryMock).toHaveBeenCalledTimes(1);
+    const mockCall = queryMock.mock.calls[0];
+    expect(mockCall?.[0]).toBe('l46_qdrant_cortex');
+    const queryParams = mockCall?.[1] as any;
+    expect(queryParams?.with_payload).toBe(true);
+    const filter = queryParams?.prefetch?.[0]?.filter;
+    const mustJson = JSON.stringify(filter?.must || []);
+    expect(mustJson).toContain('l46-qdrant-app');
+    expect(mustJson).toContain('basketball_nba');
+    expect(mustJson).not.toContain('"value":"global"');
+    expect(mustJson).not.toContain('"value":"shared"');
+  });
+
+  it('L46: fails closed when the cortex is unavailable or returns no guardrails', async () => {
+    const unavailableCortex = new MemoryCortex({ defaultAppId: 'l46-empty-app', isolatedStore: true });
+    clearDistilledGuardrails();
+
+    expect(unavailableCortex.isAvailable).toBe(false);
+    await expect(
+      getDistilledDomainGuardrails({
+        appId: 'l46-empty-app',
+        domain: 'observability_logs',
+        cortex: unavailableCortex
+      })
+    ).resolves.toEqual([]);
+
+    const emptyCortex = { retrieve: vi.fn(async () => []) };
+    await expect(
+      getDistilledDomainGuardrails({
+        appId: 'l46-empty-app',
+        domain: 'observability_logs',
+        cortex: emptyCortex as any
+      })
+    ).resolves.toEqual([]);
+    expect(emptyCortex.retrieve).toHaveBeenCalledTimes(1);
+  });
+
+  it('L46: keeps an in-memory guardrail and does not throw when the cortex read fails', async () => {
+    const upsertSpy = vi.fn().mockResolvedValue('l46-fail-point');
+    await triggerOfflineFailureReflection({
+      workflowId: 'wf-l46-fail',
+      originApp: 'l46-fail-app',
+      outcome: 'loss',
+      domain: 'observability_logs',
+      task: 'L46 fail-closed task',
+      reason: 'L46 fail-closed reason',
+      cortex: { upsertGradedLesson: upsertSpy } as any,
+      agent: {
+        async run() {
+          return JSON.stringify({
+            rule: 'L46 fail-closed rule: check retry counts before finalizing.',
+            reason: 'Retry amplification was missed.',
+            category: 'failure_reflection'
+          });
+        }
+      }
+    });
+
+    const failingCortex = {
+      retrieve: vi.fn(async () => {
+        throw new Error('Qdrant unavailable');
+      })
+    };
+    const guardrails = await getDistilledDomainGuardrails({
+      appId: 'l46-fail-app',
+      domain: 'observability_logs',
+      cortex: failingCortex as any
+    });
+
+    expect(guardrails).toHaveLength(1);
+    expect(guardrails[0]?.rule).toContain('check retry counts');
+    expect(failingCortex.retrieve).toHaveBeenCalledTimes(1);
   });
 });
