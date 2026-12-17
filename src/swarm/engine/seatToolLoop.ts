@@ -338,7 +338,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
   const toolEvidenceItems: ToolEvidenceItem[] = [];
   const marketToolRecords: MarketEvidenceRecord[] = [];
   const toolCallTrace: ToolCallTraceEntry[] = [];
-  const executedEntries: Array<{ tool: string; targetGameId: string; summary: string }> = [];
+  const executedEntries: Array<{ tool: string; targetGameId: string; summary: string; usable?: boolean }> = [];
   const normalizeToolKey = (tool: string, eventId: string): string =>
     `${String(tool || '').trim().replace(/_v1$/i, '')}::${String(eventId || '').trim()}`;
   const scopedPriorItems: ToolEvidenceItem[] = (() => {
@@ -508,17 +508,18 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     promptRoom >= 600 ? Math.max(600, promptRoom) : promptRoom
   );
 
-  const formatToolResultsWithinBudget = (entries: Array<{ tool?: string; targetGameId: string; summary: string }>): string => {
-    const combinedEntries: Array<{ targetGameId: string; summary: string }> = [];
+  const formatToolResultsWithinBudget = (entries: Array<{ tool?: string; targetGameId: string; summary: string; usable?: boolean }>): string => {
+    const combinedEntries: Array<{ targetGameId: string; summary: string; usable: boolean }> = [];
     const seenKeys = new Map<string, number>();
 
-    const upsertEntry = (tool: string | undefined, targetGameId: string, summary: string) => {
+    const upsertEntry = (tool: string | undefined, targetGameId: string, summary: string, usable = true) => {
       const rawClean = typeof summary === 'string' ? summary.trim() : '';
       if (!rawClean) return;
       let clean = tool ? compactToolLine(tool, rawClean) : rawClean;
       if (tool && targetGameId && targetGameId !== 'unknown-game' && !clean.includes(targetGameId)) {
         clean = clean.replace(/^([A-Z_]+:\s*)/i, `$1[${targetGameId}] `);
       }
+      const incomingUsable = usable && !isEmptyToolSummary(rawClean);
       if (tool && targetGameId && targetGameId !== 'unknown-game') {
         const key = normalizeToolKey(tool, targetGameId);
         const idx = seenKeys.get(key);
@@ -527,20 +528,20 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
           if (prevEntry === undefined) return;
           const prev = prevEntry.summary;
           if ((isEmptyToolSummary(prev) && !isEmptyToolSummary(clean)) || (!isEmptyToolSummary(clean) && clean.length > prev.length)) {
-            combinedEntries[idx] = { targetGameId, summary: clean };
+            combinedEntries[idx] = { targetGameId, summary: clean, usable: incomingUsable };
           }
           return;
         }
         seenKeys.set(key, combinedEntries.length);
       }
-      combinedEntries.push({ targetGameId, summary: clean });
+      combinedEntries.push({ targetGameId, summary: clean, usable: incomingUsable });
     };
 
     for (const e of entries) {
-      upsertEntry(e.tool, e.targetGameId, e.summary);
+      upsertEntry(e.tool, e.targetGameId, e.summary, e.usable ?? !isEmptyToolSummary(e.summary));
     }
     for (const prior of scopedPriorItems) {
-      upsertEntry(prior.tool, prior.eventId, prior.summary);
+      upsertEntry(prior.tool, prior.eventId, prior.summary, !isEmptyToolSummary(prior.summary));
     }
 
     const validEntries = combinedEntries.filter(e => typeof e.summary === 'string' && e.summary.trim().length > 0);
@@ -567,7 +568,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       if (totalChars <= entriesBudget) {
         summaryText = validEntries.map(e => e.summary).join('\n\n');
         for (const e of validEntries) {
-          if (e.targetGameId && e.targetGameId !== 'unknown-game') {
+          if (e.usable && e.targetGameId && e.targetGameId !== 'unknown-game') {
             coveredEventIds.add(e.targetGameId);
           }
         }
@@ -652,7 +653,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
           if (text) {
             parts.push(text);
             const gId = entry.targetGameId;
-            if (gId && gId !== 'unknown-game') {
+            if (entry.usable && gId && gId !== 'unknown-game') {
               coveredEventIds.add(gId);
             }
           }
@@ -760,7 +761,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
           }
         }
         if (typeof res?.summary === 'string' && res.summary.trim().length > 0) {
-          executedEntries.push({ tool: c.tool, targetGameId, summary: res.summary.trim() });
+          executedEntries.push({ tool: c.tool, targetGameId, summary: res.summary.trim(), usable: traceStatus === 'data' });
         }
       }
     });

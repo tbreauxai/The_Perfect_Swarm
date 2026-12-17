@@ -35,6 +35,21 @@ export interface UnifiedDossierTraceEntry {
   cached?: boolean;
 }
 
+export type DossierGapPillar = 'fundamentals' | 'market';
+
+export interface DossierDataGap {
+  eventId: string;
+  gaps: DossierGapPillar[];
+}
+
+export interface DossierCoverageSummary {
+  coveredEventIds: string[];
+  gapEventIds: string[];
+  fundamentalsGapEventIds: string[];
+  marketGapEventIds: string[];
+  dataGaps: DossierDataGap[];
+}
+
 export interface UnifiedGameDossierEntry {
   eventId: string;
   matchup: string;
@@ -46,6 +61,8 @@ export interface UnifiedGameDossierEntry {
   market?: string;
   /** Outdoor-only weather line. Absent for indoor leagues and roofed games. */
   weather?: string;
+  /** Missing or unusable core dossier pillars for this game. */
+  dataGaps?: DossierGapPillar[];
   hasDirectionalSteam: boolean;
   outCountDiff: number;
   netMarginGap: number;
@@ -84,8 +101,76 @@ export interface UnifiedSlateDossier {
   marketToolRecords: MarketToolRecord[];
   rawToolCallTrace: ToolCallTraceEntry[];
   coveredEventIds: string[];
+  gapEventIds?: string[];
+  fundamentalsGapEventIds?: string[];
+  marketGapEventIds?: string[];
+  dataGaps?: DossierDataGap[];
   tokenEstimate: number;
   totalDurationMs: number;
+}
+
+const MISSING_DOSSIER_VALUE_RE = /^(?:unavailable|n\/a|na|not available|no data|missing|unknown|error|failed|not fetched|none)$/i;
+
+/**
+ * L28: a dossier pillar counts as real data only when the value is not a missing/empty placeholder.
+ * Empty tool summaries, failed calls, and literal "Unavailable" values are gaps, not coverage.
+ */
+export function isUsableDossierPillarText(value: unknown): boolean {
+  const raw = String(value ?? '').replace(/\s+/g, ' ').trim();
+  if (!raw) return false;
+  const withoutLabel = raw
+    .replace(/^(?:fundamentals?|market(?:\s+movement)?|injuries|injury(?:\s*&\s*roster\s+delta)?)\s*:\s*/i, '')
+    .trim();
+  if (!withoutLabel) return false;
+  if (MISSING_DOSSIER_VALUE_RE.test(withoutLabel)) return false;
+  if (isEmptyToolSummary(withoutLabel)) return false;
+  if (/^(?:\[?TOOL_(?:ERROR|TIMEOUT)\b|Error\b)/i.test(withoutLabel)) return false;
+  if (/\b(?:no canonical game for|no FanDuel snapshots? tracked|no (?:market\s+)?snapshots? tracked|no game logs available)\b/i.test(withoutLabel)) return false;
+  if (/\b(?:fundamentals?|market(?:\s+movement)?|matchup)\s+(?:data\s+)?(?:is\s+)?(?:unavailable|not available|missing)\b/i.test(withoutLabel) && withoutLabel.length <= 160) return false;
+  return true;
+}
+
+/** Returns the core pillars that are empty or unusable for one game. */
+export function getDossierEntryGaps(entry?: UnifiedGameDossierEntry | null): DossierGapPillar[] {
+  if (!entry) return ['fundamentals', 'market'];
+  const gaps: DossierGapPillar[] = [];
+  if (!isUsableDossierPillarText(entry.fundamentals)) gaps.push('fundamentals');
+  if (!isUsableDossierPillarText(entry.market)) gaps.push('market');
+  return gaps;
+}
+
+/** True only when a game has real fundamentals and market data backing. */
+export function hasRealDossierBacking(entry?: UnifiedGameDossierEntry | null): boolean {
+  return getDossierEntryGaps(entry).length === 0;
+}
+
+export function summarizeDossierCoverage(
+  entries?: UnifiedGameDossierEntry[] | null,
+): DossierCoverageSummary {
+  const summary: DossierCoverageSummary = {
+    coveredEventIds: [],
+    gapEventIds: [],
+    fundamentalsGapEventIds: [],
+    marketGapEventIds: [],
+    dataGaps: [],
+  };
+  const seen = new Set<string>();
+  for (const entry of entries || []) {
+    if (!entry || typeof entry !== 'object') continue;
+    const eventId = String(entry.eventId || '').trim();
+    if (!eventId || seen.has(eventId)) continue;
+    seen.add(eventId);
+    const gaps = getDossierEntryGaps(entry);
+    if (gaps.length === 0) {
+      summary.coveredEventIds.push(eventId);
+      continue;
+    }
+    summary.gapEventIds.push(eventId);
+    if (gaps.includes('fundamentals')) summary.fundamentalsGapEventIds.push(eventId);
+    if (gaps.includes('market')) summary.marketGapEventIds.push(eventId);
+    summary.dataGaps.push({ eventId, gaps });
+  }
+  return summary;
 }
 
 export interface FormattedUnifiedDossier {
@@ -837,28 +922,30 @@ export async function fetchTwoHopSlateDossier(
   );
 
   if (activeHeaders.length === 0 || availableTools.length === 0) {
+    const entries: UnifiedGameDossierEntry[] = activeHeaders.map((h) => {
+      const compactRows = formatCompactDossierRows(h);
+      return {
+        eventId: h.eventId,
+        matchup: `${h.away} @ ${h.home}`,
+        sport: h.sport,
+        ...(compactRows ? { rows: compactRows } : {}),
+        ...(h.modelSignal ? { modelSignal: h.modelSignal } : {}),
+        hasDirectionalSteam: false,
+        outCountDiff: 0,
+        netMarginGap: 0,
+      };
+    }).map((entry) => ({ ...entry, dataGaps: getDossierEntryGaps(entry) }));
+    const coverage = summarizeDossierCoverage(entries);
     return {
       mode: 'two-hop-slate',
       active_event_ids: activeEventIds,
       sections: [],
       tool_call_trace: [],
-      entries: activeHeaders.map((h) => {
-        const compactRows = formatCompactDossierRows(h);
-        return {
-          eventId: h.eventId,
-          matchup: `${h.away} @ ${h.home}`,
-          sport: h.sport,
-          ...(compactRows ? { rows: compactRows } : {}),
-          ...(h.modelSignal ? { modelSignal: h.modelSignal } : {}),
-          hasDirectionalSteam: false,
-          outCountDiff: 0,
-          netMarginGap: 0,
-        };
-      }),
+      entries,
       toolEvidenceItems: [],
       marketToolRecords: [],
       rawToolCallTrace: [],
-      coveredEventIds: [],
+      ...coverage,
       tokenEstimate: 0,
       totalDurationMs: 0,
     };
@@ -952,7 +1039,6 @@ export async function fetchTwoHopSlateDossier(
   const rawToolCallTrace: ToolCallTraceEntry[] = [];
   const toolEvidenceItems: ToolEvidenceItem[] = [];
   const marketToolRecords: MarketToolRecord[] = [];
-  const coveredSet = new Set<string>();
   const entryById = new Map<string, UnifiedGameDossierEntry>();
 
   for (const h of activeHeaders) {
@@ -995,12 +1081,13 @@ export async function fetchTwoHopSlateDossier(
         summary: rawSummary,
         tokenCost,
       });
-      toolEvidenceItems.push({
-        tool: call.tool,
-        eventId,
-        summary: rawSummary,
-      });
-      coveredSet.add(eventId);
+      if (sectionStatus === 'ok') {
+        toolEvidenceItems.push({
+          tool: call.tool,
+          eventId,
+          summary: rawSummary,
+        });
+      }
       if (call.tool === 'get_market_movement') {
         marketToolRecords.push({
           tool: call.tool,
@@ -1026,9 +1113,11 @@ export async function fetchTwoHopSlateDossier(
 
     const entry = entryById.get(eventId);
     if (entry) {
-      const compact = res.success && rawSummary ? compressDossierPillarSummary(call.tool, rawSummary) : undefined;
+      const compact = sectionStatus === 'ok' && rawSummary
+        ? compressDossierPillarSummary(call.tool, rawSummary)
+        : undefined;
       if (call.tool === 'get_matchup_fundamentals') {
-        entry.fundamentals = compact || 'Unavailable';
+        entry.fundamentals = compact && isUsableDossierPillarText(compact) ? compact : 'Unavailable';
         const margins = extractNumericMargins(entry.fundamentals);
         if (margins.length >= 2) {
           entry.netMarginGap = Math.abs((margins[0] ?? 0) - (margins[1] ?? 0));
@@ -1039,25 +1128,30 @@ export async function fetchTwoHopSlateDossier(
           ? 0
           : computeOutCountDiff(entry.injuries);
       } else if (call.tool === 'get_market_movement') {
-        entry.market = compact || 'Unavailable';
+        entry.market = compact && isUsableDossierPillarText(compact) ? compact : 'Unavailable';
         entry.hasDirectionalSteam = /\bSteam:\s*(?!neutral\b|N\/A\b)/i.test(entry.market);
       } else if (call.tool === OUTDOOR_WEATHER_TOOL) {
-        entry.weather = res.success && rawSummary ? compactWeatherSummary(rawSummary) : 'Unavailable';
+        entry.weather = sectionStatus === 'ok' && rawSummary ? compactWeatherSummary(rawSummary) : 'Unavailable';
       }
     }
   }
 
+  const entries = Array.from(entryById.values()).map((entry) => ({
+    ...entry,
+    dataGaps: getDossierEntryGaps(entry),
+  }));
+  const coverage = summarizeDossierCoverage(entries);
   const totalSummaryChars = sections.reduce((sum, s) => sum + s.summary.length, 0);
   return {
     mode: 'two-hop-slate',
     active_event_ids: activeEventIds,
     sections,
     tool_call_trace,
-    entries: Array.from(entryById.values()),
+    entries,
     toolEvidenceItems,
     marketToolRecords,
     rawToolCallTrace,
-    coveredEventIds: Array.from(coveredSet),
+    ...coverage,
     tokenEstimate: Math.ceil(totalSummaryChars / 4),
     totalDurationMs: Date.now() - startTime,
   };
@@ -1118,6 +1212,10 @@ function formatSingleGameEntry(
     lines.push(`Rows: ${entry.rows.trim()}`);
   }
   lines.push(`Fundamentals: ${fund}`, `Injuries: ${inj}`, `Market: ${mkt}`);
+  const gaps = getDossierEntryGaps(entry);
+  if (gaps.length > 0) {
+    lines.push(`Gaps: ${gaps.join(', ')}`);
+  }
   if (entry.weather && entry.weather !== 'Unavailable') {
     lines.push(`Weather: ${entry.weather}`);
   }
@@ -1146,7 +1244,9 @@ function formatCompactOneLineEntry(
   const steamText = steamMatch?.[1];
   const steamPart = steamText !== undefined ? `Steam: ${steamText.trim()}` : 'Steam: NEUTRAL';
   const tagsPart = evalInfo.tags.length > 0 ? evalInfo.tags.join(', ') : `MarginGap ${evalInfo.netMarginGap.toFixed(1)}`;
-  const raw = `- ${entry.eventId} (${entry.matchup}): ${tagsPart} | ${healthPart} | ${steamPart}`;
+  const gaps = getDossierEntryGaps(entry);
+  const gapPart = gaps.length > 0 ? `Gaps: ${gaps.join(', ')} | ` : '';
+  const raw = `- ${entry.eventId} (${entry.matchup}): ${gapPart}${tagsPart} | ${healthPart} | ${steamPart}`;
   if (raw.length <= maxLineChars) return raw;
   return `${raw.slice(0, Math.max(24, maxLineChars - 1)).trimEnd()}…`;
 }
@@ -1418,8 +1518,10 @@ export function formatUnifiedPerGameDossier(
       const rowsLen = !omitRows && item.entry.rows && item.entry.rows.trim()
         ? 1 + `Rows: ${item.entry.rows.trim()}`.length
         : 0;
+      const gaps = getDossierEntryGaps(item.entry);
+      const gapLen = gaps.length > 0 ? 1 + `Gaps: ${gaps.join(', ')}`.length : 0;
       // \nFundamentals: \nInjuries: \nMarket:  => 37 chars
-      return sum + hdrLen + rowsLen + 37;
+      return sum + hdrLen + rowsLen + gapLen + 37;
     }, 0);
     return perEntries + sepOverhead;
   };
@@ -1534,12 +1636,19 @@ export function toSerializableCuratedDossier(
   dossier: UnifiedSlateDossier,
   seatVisibility: Array<Record<string, any>> = [],
 ) {
+  const hasEntries = Array.isArray(dossier.entries) && dossier.entries.length > 0;
+  const coverage = hasEntries ? summarizeDossierCoverage(dossier.entries) : undefined;
   return {
     mode: dossier.mode,
     active_event_ids: dossier.active_event_ids,
     sections: dossier.sections,
     tool_call_trace: dossier.tool_call_trace,
     seat_visibility: seatVisibility,
+    coveredEventIds: coverage ? coverage.coveredEventIds : (dossier.coveredEventIds || []),
+    gapEventIds: coverage ? coverage.gapEventIds : (dossier.gapEventIds || []),
+    fundamentalsGapEventIds: coverage ? coverage.fundamentalsGapEventIds : (dossier.fundamentalsGapEventIds || []),
+    marketGapEventIds: coverage ? coverage.marketGapEventIds : (dossier.marketGapEventIds || []),
+    dataGaps: coverage ? coverage.dataGaps : (dossier.dataGaps || []),
     tokenEstimate: dossier.tokenEstimate,
     totalDurationMs: dossier.totalDurationMs,
   };
