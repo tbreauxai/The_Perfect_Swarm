@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Agent } from "../agent.ts";
+import { Agent, DEFAULT_PROVIDER_MODELS } from "../agent.ts";
 import type { SwarmContext } from "../context.ts";
 import type { AgentRunConfig, SwarmEngineSettings } from "../types.ts";
 import {
@@ -16,6 +16,8 @@ import type { ToolRegistry } from "../tools/index.ts";
 import { runSeatWithTools } from "./seatToolLoop.ts";
 import type { MemoryCortex } from "../memory.ts";
 import { recordSeatFeedback } from "./seatFeedback.ts";
+import { isModelDead } from "../server/modelsProvider.ts";
+import { globalProviderLimiter } from "../providers/limiter.ts";
 
 /** R2-S1: analyst max output tokens in scorecard mode (a scorecard is ~150 tokens). */
 export const SCORECARD_ANALYST_MAX_TOKENS = 800;
@@ -120,6 +122,48 @@ Cite table rows only (R1..Rn)
 Max 8 picks
 Parlay optional targetFit in/near/none
 ${edgeRule}
+Confidence 0..1
+Status ok or no_play
+no_play uses picks []
+JSON only`;
+}
+
+/** L39c: critic scorecard output contract. Adds row_risks required by CriticScorecardSchema. */
+export function renderCriticScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
+    if (v2) return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
+Reply with ONE JSON object and nothing else:
+{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars"}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"key_risk":"max 120 chars","confidence":0.62,"status":"ok","row_risks":[{"row":"R12","key_risk":"max 120 chars"}]}
+Rules:
+- Cite rows ONLY by the row ids from the tables above (R1..Rn). At most 8 picks.
+- "parlay" is optional. targetFit is one of "in", "near", "none".
+- No edge field (code computes it). "confidence" is a number from 0 to 1.
+- Include row_risks: one key_risk per cited row, max 30.
+- "status" is "ok" or "no_play" (use "no_play" with "picks": [] only when nothing qualifies).
+JSON only.`;
+    return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
+Reply with ONE JSON object and nothing else:
+{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars"}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"edge":3.5,"key_risk":"max 120 chars","confidence":0.62,"status":"ok","row_risks":[{"row":"R12","key_risk":"max 120 chars"}]}
+Rules:
+- Cite rows ONLY by the row ids from the tables above (R1..Rn). At most 8 picks.
+- "parlay" is optional. targetFit is one of "in", "near", "none".
+- "edge" is a number in percent. "confidence" is a number from 0 to 1.
+- Include row_risks: one key_risk per cited row, max 30.
+- "status" is "ok" or "no_play" (use "no_play" with "picks": [] only when nothing qualifies).
+JSON only.`;
+}
+
+/** L39c: compact critic scorecard contract for full-slate paged/tight critic prompts. */
+export function renderCompactCriticScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
+    const edgeField = v2 ? '' : ',"edge":3.5';
+    const edgeRule = v2 ? 'No edge field (code computes it). ' : 'edge percent; ';
+    return `\n\nOUTPUT FORMAT (scorecard mode):
+{"seat":"${seat}","picks":[{"row":"R1","note":"max 60 chars"}],"parlay":{"rows":["R1"],"targetFit":"in"}${edgeField},"key_risk":"max 120 chars","confidence":0.62,"status":"ok","row_risks":[{"row":"R1","key_risk":"max 120 chars"}]}
+Rules
+Cite table rows only (R1..Rn)
+Max 8 picks
+Parlay optional targetFit in/near/none
+${edgeRule}
+Include row_risks (one key_risk per cited row, max 30)
 Confidence 0..1
 Status ok or no_play
 no_play uses picks []
@@ -256,6 +300,32 @@ export function validateScorecard<T = AnalystScorecard>(
         if (Number.isFinite(n)) parsed.edge = n;
     }
     if (!parsed.status) parsed.status = 'ok';
+    // L39c: critics sometimes omit row_risks. Fill the mechanical field from the
+    // cited picks and top-level key_risk so a valid scorecard is not rejected.
+    const isCriticSchema = schema === CriticScorecardSchema || schema === CriticScorecardSchemaV2;
+    if (isCriticSchema) {
+        const fallbackRisk = typeof parsed.key_risk === 'string' && parsed.key_risk.trim()
+            ? parsed.key_risk.trim().slice(0, 120)
+            : 'Risk not specified';
+        const parsedPicks = Array.isArray(parsed.picks) ? parsed.picks : [];
+        if (!Array.isArray(parsed.row_risks) || (parsed.row_risks.length === 0 && parsedPicks.length > 0)) {
+            parsed.row_risks = parsedPicks
+                .slice(0, 30)
+                .map((p: any) => ({
+                    row: typeof p?.row === 'string' ? p.row.trim() : '',
+                    key_risk: fallbackRisk
+                }))
+                .filter((r: any) => Boolean(r.row));
+        } else {
+            parsed.row_risks = parsed.row_risks.slice(0, 30).map((r: any) => ({
+                ...(r && typeof r === 'object' ? r : {}),
+                ...(typeof r?.row === 'string' ? { row: r.row.trim() } : {}),
+                key_risk: typeof r?.key_risk === 'string' && r.key_risk.trim()
+                    ? r.key_risk.trim().slice(0, 120)
+                    : fallbackRisk
+            }));
+        }
+    }
     const result = schema.safeParse({ ...parsed, seat });
     if (result.success) {
         return { ok: true, scorecard: result.data as T, text };
@@ -403,6 +473,90 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
             error: repairErr?.message || String(repairErr),
             durationMs: 0
         });
+    }
+
+    // L39c: a malformed critic scorecard must fail over to a usable critic provider
+    // before degrading to Critic Unavailable.
+    const isCriticSchema = schema === CriticScorecardSchema || schema === CriticScorecardSchemaV2;
+    if (isCriticSchema || isCriticAgent) {
+        const rawFallbacks: any[] =
+            typeof (agent as any).getFallbacks === 'function'
+                ? (agent as any).getFallbacks()
+                : (Array.isArray((agent as any).fallbacks) ? (agent as any).fallbacks : []);
+        const systemInstruction =
+            (runConfig as any)?.systemInstruction ||
+            (typeof (agent as any).getSystemInstruction === 'function'
+                ? (agent as any).getSystemInstruction()
+                : (agent as any).systemInstruction);
+        const failoverRepairPrompt = `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${v1.error || 'schema validation failed'}). Reply again with the corrected scorecard JSON only.]`;
+        for (const fb of Array.isArray(rawFallbacks) ? rawFallbacks : []) {
+            if (!fb || !fb.provider) continue;
+            const fbProv = String(fb.provider).toLowerCase();
+            const fbModel = String(fb.modelName || DEFAULT_PROVIDER_MODELS[fbProv] || '').trim();
+            if (!fbModel) continue;
+            if (
+                fbProv === String(agent.provider || '').toLowerCase() &&
+                fbModel.toLowerCase() === String(agent.modelName || '').toLowerCase()
+            ) continue;
+            if (isModelDead(fbProv, fbModel)) continue;
+            if (!globalProviderLimiter.isAvailable(fbProv, fbModel)) continue;
+            if (!fb.apiKey && !fb.aiClient) continue;
+            try {
+                const backupAgent = new Agent(
+                    agent.role,
+                    fbModel,
+                    fb.provider,
+                    fb.apiKey || '',
+                    fb.aiClient,
+                    [],
+                    undefined,
+                    (agent as any).id
+                );
+                backupAgent.preserveFallbackOrder = true;
+                backupAgent.disableFallback = true;
+                if (systemInstruction) backupAgent.setSystemInstruction(systemInstruction);
+                const failoverRaw = await backupAgent.run(failoverRepairPrompt, context, {
+                    ...runConfig,
+                    responseMimeType: 'application/json',
+                    bypassCache: true
+                });
+                const vFailover = validateSeatScorecard(failoverRaw);
+                if (vFailover.ok) {
+                    context.addEvent({
+                        agentRole: agent.role,
+                        action: 'Critic Scorecard Failover Succeeded',
+                        modelName: `${fb.provider} / ${fbModel}`,
+                        prompt: `Critic scorecard failed on ${agent.provider}/${agent.modelName}; recovered on fallback provider ${fb.provider}/${fbModel}.`,
+                        durationMs: 0
+                    });
+                    await recordScorecardFeedback(
+                        'repair',
+                        'scorecard_failover',
+                        `invalid scorecard: ${v1.error || 'schema validation failed'}`,
+                        `validated the corrected scorecard from fallback provider ${fb.provider}/${fbModel}`,
+                        v1.text
+                    );
+                    return {
+                        seat,
+                        scorecard: vFailover.scorecard,
+                        unstructured: vFailover.synthesized ? vFailover.text.slice(0, SCORECARD_UNSTRUCTURED_MAX_CHARS) : undefined,
+                        repaired: true,
+                        coveredEventIds,
+                        toolEvidence
+                    };
+                }
+                lastText = vFailover.text || lastText;
+            } catch (failoverErr: any) {
+                context.addEvent({
+                    agentRole: agent.role,
+                    action: 'Critic Scorecard Failover Failed',
+                    modelName: `${fb.provider} / ${fbModel}`,
+                    prompt: `Critic scorecard failover to ${fb.provider}/${fbModel} failed.`,
+                    error: failoverErr?.message || String(failoverErr),
+                    durationMs: 0
+                });
+            }
+        }
     }
 
     // Auto-repair fallback: If lastText has valid unstructured recommendations with row IDs, preserve as synthesized scorecard

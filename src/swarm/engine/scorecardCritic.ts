@@ -8,7 +8,7 @@ import {
   renderCitedRows,
   type Blackboard,
 } from "./blackboard.ts";
-import { runScorecardSeat, scorecardV2 } from "./scorecard.ts";
+import { runScorecardSeat, scorecardV2, validateScorecard } from "./scorecard.ts";
 import { clearDegradedWhere, recordDegraded } from "./partialResult.ts";
 import { isCriticSeatLabel } from "../tools/criticAudit.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
@@ -120,6 +120,35 @@ export async function runScorecardCritic(p: {
         }
       : blackboard;
   let entry: CriticBlackboardEntry | undefined;
+  const findValidEarlyCriticScorecard = (): CriticScorecard | undefined => {
+    for (const sc of blackboard.scorecards) {
+      if (!isCriticScorecardEntry(sc) || (sc as any).unstructured) continue;
+      const { role: _role, chunk: _chunk, unstructured: _u, ...card } = sc as any;
+      const validated = validateScorecard<CriticScorecard>(
+        card,
+        CRITIC_SEAT,
+        CriticScorecardSchema,
+        scorecardV2(),
+        true
+      );
+      if (validated.ok && validated.scorecard) return validated.scorecard;
+    }
+    return undefined;
+  };
+  const reuseEarlyCriticScorecard = (early: CriticScorecard) => {
+    entry = early;
+    blackboard.scorecards = blackboard.scorecards.filter((sc) => !isCriticScorecardEntry(sc));
+    blackboard.degraded = blackboard.degraded.filter((s) => !isSupersededCriticLabel(String(s)));
+    clearDegradedWhere(context, isSupersededCriticLabel);
+    context.addEvent({
+      agentRole: critic.role,
+      action: "Critic Scorecard Reused from Early Pass",
+      modelName: `${critic.provider} / ${critic.modelName}`,
+      prompt: "Stage-2 critic produced no valid scorecard; preserved the valid early critic scorecard.",
+      output: { seat: CRITIC_SEAT, rowRisks: early.row_risks?.length || 0 },
+      durationMs: 0,
+    });
+  };
   try {
     const result = await runScorecardSeat<CriticScorecard>({
       agent: critic,
@@ -144,24 +173,34 @@ export async function runScorecardCritic(p: {
       blackboard.degraded = blackboard.degraded.filter((s) => !isSupersededCriticLabel(String(s)));
       clearDegradedWhere(context, isSupersededCriticLabel);
     } else {
-      entry = {
-        seat: CRITIC_SEAT,
-        unstructured: true,
-        text: result.unstructured || "",
-      };
+      const early = findValidEarlyCriticScorecard();
+      if (early) {
+        reuseEarlyCriticScorecard(early);
+      } else {
+        entry = {
+          seat: CRITIC_SEAT,
+          unstructured: true,
+          text: result.unstructured || "",
+        };
+      }
     }
   } catch (err: any) {
-    recordDegraded(context, CRITIC_SEAT);
-    context.addEvent({
-      agentRole: critic.role,
-      action: "Scorecard Critic Failed (degraded)",
-      modelName: `${critic.provider} / ${critic.modelName}`,
-      prompt:
-        "Critic exhausted all fallbacks; the manager runs without a critic scorecard.",
-      error: err?.message || String(err),
-      durationMs: 0,
-    });
-    return undefined;
+    const early = findValidEarlyCriticScorecard();
+    if (early) {
+      reuseEarlyCriticScorecard(early);
+    } else {
+      recordDegraded(context, CRITIC_SEAT);
+      context.addEvent({
+        agentRole: critic.role,
+        action: "Scorecard Critic Failed (degraded)",
+        modelName: `${critic.provider} / ${critic.modelName}`,
+        prompt:
+          "Critic exhausted all fallbacks; the manager runs without a critic scorecard.",
+        error: err?.message || String(err),
+        durationMs: 0,
+      });
+      return undefined;
+    }
   }
   try {
     onStage?.({

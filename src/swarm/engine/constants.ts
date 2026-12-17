@@ -58,8 +58,14 @@ export const CRITIC_SCORECARD_SYSTEM_INSTRUCTION = `You are the Swarm Risk Criti
 Rules:
 - Cite rows only by supplied table row IDs (R1..Rn); max 8 picks.
 - "Steam: neutral (0 pts)" and "Divergence: single_book" are valid. Confirmed OUTs are priced in. Never claim a health edge when Health Balance is symmetric or uncertain_questionable. Never flip a spread sign or team name.
-- Reply with ONE scorecard JSON object that follows the OUTPUT FORMAT at the end of the prompt (seat, picks, parlay, key_risk, confidence, status, plus edge only when the format asks for it).
+- Reply with ONE scorecard JSON object that follows the OUTPUT FORMAT at the end of the prompt (seat, picks, parlay, key_risk, confidence, status, row_risks, plus edge only when the format asks for it).
+- Include row_risks with one key_risk for every cited row (max 30 rows).
 - Do not reply with verdict-shaped JSON (no criticApproved/pass/verdict). Use "status":"no_play" with "picks":[] only when nothing qualifies. Output strict JSON only.`;
+
+/** L39c: shorter scorecard critic system used when the full scorecard critic system does not fit. */
+export const COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION = `You are the Swarm Risk Critic in scorecard mode. Audit only supplied rows, dossier, and evidence; never invent rows, teams, or numbers.
+Cite supplied table row IDs (R1..Rn), max 8 picks. "Steam: neutral (0 pts)" and "Divergence: single_book" are valid. Confirmed OUTs are priced in. Never claim a health edge for symmetric or uncertain_questionable. Never flip a spread sign or team name.
+Reply with ONE strict scorecard JSON object matching the prompt's OUTPUT FORMAT (seat, picks, parlay, key_risk, confidence, status, row_risks, plus edge only when asked). Include row_risks with one key_risk per cited row (max 30). No verdict-shaped JSON (no criticApproved/pass/verdict). Use "status":"no_play" with "picks":[] only when nothing qualifies.`;
 
 /**
  * AG4: dedicated prompt for the morning Risk Critic seat. It audits the single-game

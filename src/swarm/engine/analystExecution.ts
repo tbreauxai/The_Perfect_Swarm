@@ -1,6 +1,7 @@
 import { processAndRecordToolCalls } from './toolExecutionHelper.ts';
 import {
     Agent,
+    fitCriticPayloadToProvider,
     fitCriticPromptToProvider,
     isQuantOpenRouterReasoningEnabled,
     redactErrorSnippet,
@@ -45,8 +46,8 @@ import {
     UNCERTAIN_QUESTIONABLE_RULE
 } from './constants.ts';
 import { recordDegraded } from './partialResult.ts';
-import { AnalystScorecardSchema } from '../types.ts';
-import { runScorecardSeat, renderScorecardInstruction, renderCompactScorecardInstruction, scorecardAnalystMaxTokens, scorecardToAnalystReport, validateScorecard } from './scorecard.ts';
+import { AnalystScorecardSchema, CriticScorecardSchema } from '../types.ts';
+import { runScorecardSeat, renderScorecardInstruction, renderCompactScorecardInstruction, renderCriticScorecardInstruction, renderCompactCriticScorecardInstruction, scorecardAnalystMaxTokens, scorecardToAnalystReport, validateScorecard } from './scorecard.ts';
 import {
     FULL_SLATE_PAGE_MAX_CALLS,
     countDistinctRowIds,
@@ -858,11 +859,15 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         const hasExplicitSeatOverride = Boolean(explicitVariantPrompt || customSeatPrompt);
         const seat = (analyst as any).id || analyst.role;
         const scorecardInstruction = scorecardMode
-            ? (isCritic && isTightCriticBudget
-                ? renderCompactScorecardInstruction(seat)
+            ? (isCritic
+                ? (isTightCriticBudget
+                    ? renderCompactCriticScorecardInstruction(seat)
+                    : renderCriticScorecardInstruction(seat))
                 : renderScorecardInstruction(seat))
             : '';
-        const pagedScorecardInstruction = scorecardMode ? renderCompactScorecardInstruction(seat) : '';
+        const pagedScorecardInstruction = scorecardMode
+            ? (isCritic ? renderCompactCriticScorecardInstruction(seat) : renderCompactScorecardInstruction(seat))
+            : '';
         const seatPersona = config.personaPlan?.seatPersonas?.[(analyst as any).id || analyst.role]
             || config.personaPlan?.seatPersonas?.[analyst.role];
         if (!isMorningJudgeRun && !hasExplicitSeatOverride && seatPersona && config.universalFrame && !config.universalFrame.isCompactSlate && config.universalFrame.rowCount > 0) {
@@ -1795,8 +1800,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             // L39: final hard fit before sending the critic prompt. Fits both the configured
             // char cap and input-token cap of the first usable critic chain target.
             if (isCritic && !scorecardMode && criticPromptLimit) {
-                const fit = fitCriticPromptToProvider(criticEffectiveProvider, seatPrompt, baseInstruction);
-                if (fit.compacted) {
+                const fit = fitCriticPayloadToProvider(criticEffectiveProvider, seatPrompt, baseInstruction);
+                if (fit.compacted || fit.systemSwapped) {
                     context.addEvent({
                         agentRole: analyst.role,
                         action: 'Critic Prompt Compacted for Provider Budget',
@@ -1806,12 +1811,19 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             provider: criticEffectiveProvider,
                             fromChars: seatPrompt.length,
                             toChars: fit.prompt.length,
+                            fromSystemChars: baseInstruction.length,
+                            toSystemChars: (fit.systemInstruction || baseInstruction).length,
+                            systemSwapped: fit.systemSwapped,
                             estimatedTokens: fit.estimatedTokens,
                             fits: fit.fits
                         },
                         durationMs: 0
                     });
                     seatPrompt = fit.prompt;
+                    if (fit.systemInstruction) {
+                        baseInstruction = fit.systemInstruction;
+                        analyst.setSystemInstruction(baseInstruction);
+                    }
                 }
             }
             try {
@@ -1833,7 +1845,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                     maxTokens: scorecardMaxTokens,
                                     maxTokensCap: scorecardMaxTokens
                                 },
-                                schema: AnalystScorecardSchema,
+                                schema: isCritic ? CriticScorecardSchema : AnalystScorecardSchema,
                                 registry: seatActiveRegistry,
                                 finalInstruction: pagedScorecardInstruction,
                                 gameId: page.eventIds[0] || allGameIds[0] || parsedHeaders[0]?.eventId,
@@ -1892,8 +1904,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     let singlePrompt = seatPrompt;
                     let scorecardPrompt = singlePrompt + scorecardInstruction;
                     if (isCritic) {
-                        const fit = fitCriticPromptToProvider(criticEffectiveProvider, scorecardPrompt, singleSystemInstruction);
-                        if (fit.compacted) {
+                        const fit = fitCriticPayloadToProvider(criticEffectiveProvider, scorecardPrompt, singleSystemInstruction);
+                        if (fit.compacted || fit.systemSwapped) {
                             context.addEvent({
                                 agentRole: analyst.role,
                                 action: 'Critic Prompt Compacted for Provider Budget',
@@ -1903,6 +1915,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                     provider: criticEffectiveProvider,
                                     fromChars: scorecardPrompt.length,
                                     toChars: fit.prompt.length,
+                                    fromSystemChars: singleSystemInstruction.length,
+                                    toSystemChars: (fit.systemInstruction || singleSystemInstruction).length,
+                                    systemSwapped: fit.systemSwapped,
                                     estimatedTokens: fit.estimatedTokens,
                                     fits: fit.fits
                                 },
@@ -1910,6 +1925,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             });
                         }
                         scorecardPrompt = fit.prompt;
+                        if (fit.systemInstruction) {
+                            singleSystemInstruction = fit.systemInstruction;
+                            analyst.setSystemInstruction(singleSystemInstruction);
+                        }
                     } else {
                         const singleFixedReserve = 2;
                         if (
@@ -1943,7 +1962,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             maxTokens: scorecardMaxTokens,
                             maxTokensCap: scorecardMaxTokens
                         },
-                        schema: AnalystScorecardSchema,
+                        schema: isCritic ? CriticScorecardSchema : AnalystScorecardSchema,
                         registry: seatActiveRegistry,
                         finalInstruction: scorecardInstruction,
                         gameId: allGameIds[0] || parsedHeaders[0]?.eventId,
