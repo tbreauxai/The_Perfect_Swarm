@@ -310,4 +310,66 @@ describe('Phase 1: Failover, Timeout Guards, and Stream Error Handling', () => {
         expect(result.components[1].props.trend).toBe('down');
         expect(result.components[2].props.insights[0].type).toBe('warning');
     });
+
+    it('L44: rejects malformed, quoted, truncated, and null-shell manager JSON and fails over to a usable provider', async () => {
+        const malformedReplies: string[] = [
+            '{"ui_title": null, "summary": null, "picks": null}',
+            '"{\\"ui_title\\":\\"Quoted\\",\\"summary\\":\\"ok\\",\\"picks\\":[]}"',
+            '{"ui_title":"Truncated","summary":"cut off mid-reply'
+        ];
+
+        for (let i = 0; i < malformedReplies.length; i++) {
+            let primaryCalls = 0;
+            let backupCalls = 0;
+            const primaryProvider = `test-l44-manager-bad-${i}` as any;
+            const backupProvider = `test-l44-manager-good-${i}` as any;
+            ProviderRegistry.register({
+                providerName: primaryProvider,
+                async call() {
+                    primaryCalls++;
+                    return malformedReplies[i]!;
+                }
+            });
+            ProviderRegistry.register({
+                providerName: backupProvider,
+                async call() {
+                    backupCalls++;
+                    return JSON.stringify({
+                        ui_title: '2-Leg Parlay',
+                        summary: 'Risk Critic approved R11 and R24.',
+                        analysis: 'R11 and R24.',
+                        picks: [
+                            { row: 'R11', side: 'ML CC(+131)' },
+                            { row: 'R24', side: 'SPR TR -5.5(-110)' }
+                        ],
+                        criticApproved: true,
+                        wageringPass: false,
+                        pass: false,
+                        components: []
+                    });
+                }
+            });
+
+            const agent = new Agent(
+                'Manager Node',
+                'mock-model',
+                primaryProvider,
+                'key-1',
+                undefined,
+                [{ provider: backupProvider, apiKey: 'key-2', modelName: 'backup-model' }]
+            );
+            const result = await agent.run('Synthesize slate', new SwarmContext(), {
+                responseMimeType: 'application/json',
+                zodSchema: ManagerResponseSchema,
+                bypassCache: true
+            });
+
+            expect(primaryCalls).toBe(1);
+            expect(backupCalls).toBe(1);
+            expect(result.picks).toHaveLength(2);
+            expect(result.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+            expect(result.criticApproved).toBe(true);
+            expect(result._repaired).toBeUndefined();
+        }
+    });
 });

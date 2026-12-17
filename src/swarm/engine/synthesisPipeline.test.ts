@@ -417,4 +417,90 @@ describe('O19 manager prompt scopes reports and context to the current game', ()
             warn.mockRestore();
         }
     });
+
+    it('L44: recovers critic-approved cited specialist legs when manager returns null-shell or malformed JSON (fixture R65 conflict must not drop R11/R24)', async () => {
+        const manager = createMockAgent('Executive Manager', 'groq', 'llama-3.3-70b-versatile');
+        const slate = 'event_id=nba-40191000 | sport=basketball_nba | Away @ Home | options: R11 ML CC(+131), R24 SPR TR -5.5(-110), R65 SPR TR +6.5(-110)';
+        const specialistPicks = [
+            { row: 'R11', side: 'ML CC(+131)', eventId: 'nba-40191000', market: 'moneyline', reason: 'R11 row supports CC moneyline.' },
+            { row: 'R24', side: 'SPR TR -5.5(-110)', eventId: 'nba-40191000', market: 'spread', reason: 'R24 row supports TR -5.5.' }
+        ];
+        const groundingContext = {
+            rawBoard: slate,
+            specialistPicks,
+            criticVerdictApproved: true,
+            criticAuditFailed: false,
+            criticBlanketVeto: false,
+            vetoedLegs: [{
+                rowId: 'R65',
+                eventId: 'nba-40191000',
+                teamAliases: [],
+                reason: 'row_side_mismatch: fixture row R65 +6.5 vs tool spread -8.5'
+            }]
+        };
+        const replies: any[] = [
+            { _repaired: true, ui_title: null, summary: null, picks: null },
+            '"{\\"ui_title\\":\\"Broken\\",\\"summary\\":\\"cut'
+        ];
+        for (const reply of replies) {
+            vi.spyOn(manager, 'run').mockResolvedValueOnce(reply);
+            const result = await executeManagerSynthesis(
+                manager,
+                `Task:\n<user_task>\nSynthesize slate\n</user_task>\n${slate}`,
+                new SwarmContext(),
+                undefined,
+                true,
+                undefined,
+                undefined,
+                groundingContext
+            );
+            expect(result.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+            expect(result.criticApproved).toBe(true);
+            expect(result.wageringPass).toBe(false);
+            expect(result.pass).toBe(false);
+            expect(result.managerSynthesisRecovered).toBe(true);
+            expect(result.summary).toContain('R11');
+            expect(result.summary).toContain('R24');
+        }
+    });
+
+    it('L44: hydrates approved cited rows even when an unrelated R65 veto exists', async () => {
+        const manager = createMockAgent('Executive Manager', 'groq', 'llama-3.3-70b-versatile');
+        const slate = 'event_id=nba-40191000 | sport=basketball_nba | Away @ Home | options: R11 ML CC(+131), R24 SPR TR -5.5(-110), R65 SPR TR +6.5(-110)';
+        vi.spyOn(manager, 'run').mockResolvedValueOnce({
+            ui_title: '2-Leg Parlay',
+            summary: 'Recommended legs: R11 and R24. Proceed with this 2-leg parlay.',
+            analysis: 'Recommended legs: R11 and R24. Proceed with this 2-leg parlay.',
+            components: [],
+            criticApproved: true,
+            wageringPass: false,
+            pass: false
+        });
+        const result = await executeManagerSynthesis(
+            manager,
+            `Task:\n<user_task>\nSynthesize slate\n</user_task>\n${slate}`,
+            new SwarmContext(),
+            undefined,
+            true,
+            undefined,
+            undefined,
+            {
+                rawBoard: slate,
+                specialistPicks: [
+                    { row: 'R11', side: 'ML CC(+131)', eventId: 'nba-40191000', market: 'moneyline', reason: 'R11 row supports CC moneyline.' },
+                    { row: 'R24', side: 'SPR TR -5.5(-110)', eventId: 'nba-40191000', market: 'spread', reason: 'R24 row supports TR -5.5.' }
+                ],
+                criticVerdictApproved: true,
+                vetoedLegs: [{
+                    rowId: 'R65',
+                    eventId: 'nba-40191000',
+                    teamAliases: [],
+                    reason: 'spread_side_mismatch: fixture +6.5 vs tool -8.5'
+                }]
+            }
+        );
+        expect(result.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+        expect(result.criticApproved).toBe(true);
+        expect(result.wageringPass).toBe(false);
+    });
 });

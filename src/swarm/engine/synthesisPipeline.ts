@@ -5,7 +5,7 @@ import type { SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig } from '../experiment.ts';
 import type { ClusterDigest } from '../communication.ts';
 import { globalPromptCompressor } from '../compression.ts';
-import { guardManagerResponse, sanitizeCompilerProposalOddsAndSummary } from '../parser.ts';
+import { guardManagerResponse, sanitizeCompilerProposalOddsAndSummary, isMalformedManagerSynthesisOutput } from '../parser.ts';
 import { ManagerResponseSchema } from '../schemas.ts';
 import { MANAGER_SYSTEM_INSTRUCTION, NO_ROUNDED_PPG_RULE } from './constants.ts';
 import {
@@ -19,7 +19,7 @@ import { compileDebateDigest } from './coordinationPipeline.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { getAppProfile } from '../appProfiles.ts';
 import { seatBudget } from '../context/promptBudget.ts';
-import { parseGameHeaders, renderHeaders, filterPicksByCoverage } from '../context/gameHeaders.ts';
+import { parseGameHeaders, renderHeaders, filterPicksByCoverage, type GameHeader } from '../context/gameHeaders.ts';
 import { formatRunDebugOutputDigest, recordRunDebugAgreement, recordRunDebugSeat, recordRunDebugDrop, recordRunDebugEdit } from './runDebugRecord.ts';
 import {
     partitionTaskAndContract,
@@ -29,16 +29,18 @@ import {
 } from './analystExecution.ts';
 import { sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
 import { normalizeFinalPickStakes } from '../tools/pickStakes.ts';
-import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditProposerRowLock, extractRowOptions, type MarketToolRecord } from '../tools/marketRowBinding.ts';
+import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditProposerRowLock, extractRowOptions, checkPickRowSideBinding, type MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { estimateTokens } from '../providers/limiter.ts';
 import { findPromptSection, PROMPT_TRIM_MARKER, replacePromptSectionText, trimPromptToLimit } from './promptTrimmer.ts';
 import { GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from '../providers/groq.ts';
 import { getManagerContextTokenCeiling, isFree1MContextModel, isManagerLongContextRoutingEnabled } from './seatIndependence.ts';
 export { getManagerContextTokenCeiling };
 import {
+    extractVetoedLegTargets,
     mergeVetoedClaims,
     mergeVetoedLegTargets,
     normalizePassIfAllLegsVetoed,
+    pickMatchesVetoedTarget,
     sanitizeUngroundedClaims,
     type VetoedLegTarget
 } from '../tools/claimGrounding.ts';
@@ -49,6 +51,7 @@ import {
 } from '../tools/pullBeforePass.ts';
 import {
     enforceCriticAuditOnFinalAnalysis,
+    extractSpecialistPicksFromSources,
     hydrateMissingPicksFromSpecialists,
     reconcileFinalVerdictAndPicks,
     resolveFinalCriticApproved,
@@ -1565,6 +1568,92 @@ export function sanitizeDivergentSeatAgreement(result: any): void {
     }
 }
 
+/**
+ * L44: Build a valid synthesis result from critic-approved specialist picks when the
+ * manager call fails or returns malformed/null JSON. Only fires when the critic
+ * explicitly approved and at least one unvetoed, row-valid specialist pick survives.
+ */
+export function buildManagerRecoveryFromSpecialists(options: {
+    specialistPicks?: any[];
+    compiledReportsText?: string;
+    vetoedLegs?: VetoedLegTarget[];
+    vetoTexts?: string[];
+    headers?: GameHeader[];
+    slateText?: string;
+    coveredEventIds?: string[];
+    criticVerdictApproved?: boolean;
+    criticAuditFailed?: boolean;
+    criticBlanketVeto?: boolean;
+    existing?: any;
+    scorecards?: any[];
+}): any | null {
+    if (options.criticAuditFailed === true || options.criticBlanketVeto === true) return null;
+    const criticApproved = options.criticVerdictApproved === true || options.existing?.criticApproved === true;
+    if (!criticApproved) return null;
+
+    const slateText = options.slateText || '';
+    const headers = options.headers && options.headers.length > 0
+        ? options.headers
+        : (slateText ? parseGameHeaders(slateText) : []);
+    const rowMap = extractRowOptions(slateText ? [slateText] : [], headers);
+    const vetoTargets = mergeVetoedLegTargets(
+        options.vetoedLegs,
+        extractVetoedLegTargets(options.vetoTexts || [], headers, rowMap)
+    );
+    const pool = extractSpecialistPicksFromSources(options.specialistPicks, options.compiledReportsText);
+    const filtered = pool.filter((pk: any) => {
+        if (vetoTargets.some(v => pickMatchesVetoedTarget(pk, v))) return false;
+        const rowId = String(pk?.row ?? pk?.rowId ?? pk?.id ?? '').trim().toUpperCase();
+        if (rowId && rowMap.has(rowId)) {
+            const binding = checkPickRowSideBinding(pk, rowMap);
+            if (!binding.valid) return false;
+        }
+        return true;
+    });
+    const covered = options.coveredEventIds && options.coveredEventIds.length > 0
+        ? filterPicksByCoverage(filtered, options.coveredEventIds, headers)
+        : filtered;
+    if (covered.length === 0) return null;
+
+    const recoveredPicks = covered.map((pk: any) => {
+        const cloned = JSON.parse(JSON.stringify(pk));
+        const rowId = String(cloned?.row ?? cloned?.rowId ?? cloned?.id ?? '').trim().toUpperCase();
+        if (rowId) cloned.row = rowId;
+        return cloned;
+    });
+    const labels = recoveredPicks
+        .map((pk: any) => {
+            const rowId = String(pk?.row ?? pk?.rowId ?? '').trim().toUpperCase();
+            const side = String(pk?.side ?? pk?.pick ?? pk?.selection ?? pk?.team ?? '').trim();
+            return [rowId ? `[${rowId}]` : '', side].filter(Boolean).join(' ').trim();
+        })
+        .filter(Boolean);
+    const legCountLabel = recoveredPicks.length === 1 ? '1-leg pick' : `${recoveredPicks.length}-leg parlay`;
+    const summary = `Risk Critic approved ${legCountLabel}: ${labels.join('; ')}. Recovered from specialist scorecards after manager synthesis failed.`;
+    const extractedScorecards = Array.isArray(options.existing?.scorecards) && options.existing.scorecards.length > 0
+        ? options.existing.scorecards
+        : options.scorecards;
+    const guarded = guardManagerResponse({
+        ui_title: recoveredPicks.length === 1 ? 'Single Wager' : `${recoveredPicks.length}-Leg Parlay`,
+        summary,
+        analysis: summary,
+        picks: recoveredPicks,
+        criticApproved: true,
+        wageringPass: false,
+        pass: false,
+        components: [],
+        ...(Array.isArray(extractedScorecards) && extractedScorecards.length > 0 ? { scorecards: extractedScorecards } : {})
+    });
+    return {
+        ...guarded,
+        picks: recoveredPicks,
+        criticApproved: true,
+        wageringPass: false,
+        pass: false,
+        managerSynthesisRecovered: true
+    };
+}
+
 export async function executeManagerSynthesis(
     managerAgent: Agent,
     effectiveDynamicPrompt: string,
@@ -1684,19 +1773,85 @@ export async function executeManagerSynthesis(
         toolResultsSent: extractToolEvidenceSection(safeDynamicPrompt)
     });
 
-    const parsedManagerOutput = await managerAgent.run(safeDynamicPrompt, context, {
-        responseMimeType: "application/json",
-        zodSchema,
-        bypassCache,
-        // The morning judge on Groq gets the chat caps too (18k-char prompt, max_tokens = min(2000, 7000 - ceil(chars/4)),
-        // < 800 => skip to the next fallback), so its debate transcript isn't cut at the 6k legacy cap.
-        groqMode: 'chat',
-        ...activeVariant?.parameters
-    });
+    let parsedManagerOutput: any;
+    let managerRunError: any;
+    try {
+        parsedManagerOutput = await managerAgent.run(safeDynamicPrompt, context, {
+            responseMimeType: "application/json",
+            zodSchema,
+            bypassCache,
+            // The morning judge on Groq gets the chat caps too (18k-char prompt, max_tokens = min(2000, 7000 - ceil(chars/4)),
+            // < 800 => skip to the next fallback), so its debate transcript isn't cut at the 6k legacy cap.
+            groqMode: 'chat',
+            ...activeVariant?.parameters
+        });
+    } catch (err) {
+        managerRunError = err;
+    }
 
-    const finalResult = (isMorningJudge || (parsedManagerOutput && typeof parsedManagerOutput === 'object' && ('winProbHome' in parsedManagerOutput || 'win_prob_home' in parsedManagerOutput)))
-        ? parsedManagerOutput
-        : guardManagerResponse(parsedManagerOutput, "Executive Swarm Synthesis");
+    const recoveryBoardSource = groundingContext?.rawBoard || safeDynamicPrompt;
+    const recoveryHeaders = parseGameHeaders(recoveryBoardSource);
+    const recoveryOptions = {
+        specialistPicks: groundingContext?.specialistPicks,
+        compiledReportsText: groundingContext?.compiledReportsText,
+        vetoedLegs: groundingContext?.vetoedLegs,
+        vetoTexts: groundingContext?.criticVetoes,
+        headers: recoveryHeaders,
+        slateText: recoveryBoardSource,
+        coveredEventIds,
+        criticVerdictApproved: groundingContext?.criticVerdictApproved,
+        criticAuditFailed: groundingContext?.criticAuditFailed,
+        criticBlanketVeto: groundingContext?.criticBlanketVeto,
+        scorecards: groundingContext?.seatScorecards
+    };
+    let finalResult: any;
+    if (managerRunError || (!isMorningJudge && isMalformedManagerSynthesisOutput(parsedManagerOutput))) {
+        const recovered = !isMorningJudge
+            ? buildManagerRecoveryFromSpecialists(recoveryOptions)
+            : null;
+        if (recovered) {
+            finalResult = recovered;
+            context.addEvent({
+                agentRole: managerAgent.role,
+                action: 'Manager Synthesis Recovered from Specialist Picks',
+                modelName: `${managerAgent.provider}/${managerAgent.modelName || 'manager'}`,
+                prompt: 'Manager output was malformed or unavailable; recovered critic-approved specialist picks.',
+                output: { picks: Array.isArray(recovered.picks) ? recovered.picks.length : 0 },
+                durationMs: 0
+            });
+        } else if (managerRunError) {
+            throw managerRunError;
+        } else {
+            throw new Error('[PARSE_FAILED:unparsed_json] manager synthesis returned malformed or empty JSON');
+        }
+    } else {
+        finalResult = (isMorningJudge || (parsedManagerOutput && typeof parsedManagerOutput === 'object' && ('winProbHome' in parsedManagerOutput || 'win_prob_home' in parsedManagerOutput)))
+            ? parsedManagerOutput
+            : guardManagerResponse(parsedManagerOutput, "Executive Swarm Synthesis");
+        if (
+            !isMorningJudge &&
+            finalResult &&
+            typeof finalResult === 'object' &&
+            finalResult._repaired === true &&
+            (!Array.isArray(finalResult.picks) || finalResult.picks.length === 0) &&
+            !String(finalResult.summary ?? '').trim() &&
+            !String(finalResult.analysis ?? '').trim() &&
+            !String(finalResult.reason ?? '').trim()
+        ) {
+            const recovered = buildManagerRecoveryFromSpecialists({ ...recoveryOptions, existing: finalResult });
+            if (recovered) {
+                finalResult = recovered;
+                context.addEvent({
+                    agentRole: managerAgent.role,
+                    action: 'Manager Synthesis Recovered from Specialist Picks',
+                    modelName: `${managerAgent.provider}/${managerAgent.modelName || 'manager'}`,
+                    prompt: 'Manager reply was repaired with no picks; recovered critic-approved specialist picks.',
+                    output: { picks: Array.isArray(recovered.picks) ? recovered.picks.length : 0 },
+                    durationMs: 0
+                });
+            }
+        }
+    }
     const managerGameId = (() => {
         const rawBoard = groundingContext?.rawBoard || safeDynamicPrompt;
         const parsed = parseGameHeaders(rawBoard);
@@ -1872,7 +2027,7 @@ export async function executeManagerSynthesis(
         }
     }
 
-    if (coveredEventIds && Array.isArray(finalResult?.picks)) {
+    if (coveredEventIds && coveredEventIds.length > 0 && Array.isArray(finalResult?.picks)) {
         const headers = parseGameHeaders(safeDynamicPrompt);
         const originalCount = finalResult.picks.length;
         finalResult.picks = filterPicksByCoverage(finalResult.picks, coveredEventIds, headers);
@@ -1912,16 +2067,11 @@ export async function executeManagerSynthesis(
         !('winProbHome' in finalResult || 'win_prob_home' in finalResult)
     ) {
         const missingPicksBeforeHydrate = !Array.isArray(finalResult.picks) || finalResult.picks.length === 0;
-        const earlyVetoes = [
-            ...(groundingContext?.criticVetoes || []),
-            ...mergeVetoedLegTargets(groundingContext?.vetoedLegs),
-            ...mergeVetoedClaims(groundingContext?.vetoedClaims)
-        ];
         if (
             missingPicksBeforeHydrate &&
             groundingContext?.criticVerdictApproved !== false &&
             groundingContext?.criticAuditFailed !== true &&
-            earlyVetoes.length === 0
+            groundingContext?.criticBlanketVeto !== true
         ) {
             const hydrateBoard = groundingContext?.rawBoard || safeDynamicPrompt;
             const hydrateHeaders = parseGameHeaders(hydrateBoard);
@@ -1930,7 +2080,7 @@ export async function executeManagerSynthesis(
                 compiledReportsText: groundingContext?.compiledReportsText || safeDynamicPrompt,
                 headers: hydrateHeaders,
                 slateText: hydrateBoard,
-                vetoedLegs: groundingContext?.vetoedLegs,
+                vetoedLegs: mergeVetoedLegTargets(groundingContext?.vetoedLegs),
                 coveredEventIds,
                 criticVerdictApproved: groundingContext?.criticVerdictApproved
             });

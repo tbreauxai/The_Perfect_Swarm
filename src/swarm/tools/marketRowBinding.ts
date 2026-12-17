@@ -2230,8 +2230,18 @@ export function auditMarketCoverageAndRowBinding(
 
     // 1b. Spread side, sign & value check for rowless or role-contradicted picks
     if (authoritativeSpreads.size > 0) {
+      // L44: when a row-bound pick matches its board row but the tool-record spread
+      // conflicts with that fixture row (for example R65 +6.5 vs tool -8.5), do not
+      // manufacture a side-mismatch veto from the conflicting fixture/tool data.
+      const boundSpread = boundRow ? extractSpreadNumber(boundRow.text) : null;
+      const pickSpreadForConflict = extractSpreadNumber(item.sideText);
+      const conflictsWithBoundRow = (entry: any): boolean => {
+        if (boundSpread === null || pickSpreadForConflict === null || !entry || typeof entry.spread !== 'number') return false;
+        return Math.abs(pickSpreadForConflict - boundSpread) <= 0.01 &&
+          Math.abs(pickSpreadForConflict - entry.spread) > 0.01;
+      };
       const pickViolation = findSpreadSideViolationInClause(item.sideText, authoritativeSpreads, { allowedVenueEventIds: pickedEventIds, pickedTeamCanonicals });
-      if (pickViolation) {
+      if (pickViolation && !conflictsWithBoundRow(pickViolation.entry)) {
         const flagName = pickViolation.kind === 'value_mismatch' ? 'spread_value_mismatch' : 'spread_side_mismatch';
         flags.push(flagName);
         if (!flags.includes('spread_side_mismatch')) flags.push('spread_side_mismatch');
@@ -2249,7 +2259,7 @@ export function auditMarketCoverageAndRowBinding(
       }
       if (typeof item.pick === 'object' && item.pick && typeof item.pick.reason === 'string') {
         const reasonViolation = findSpreadSideViolationInClause(item.pick.reason, authoritativeSpreads, { allowedVenueEventIds: pickedEventIds, pickedTeamCanonicals });
-        if (reasonViolation) {
+        if (reasonViolation && !conflictsWithBoundRow(reasonViolation.entry)) {
           const flagName = reasonViolation.kind === 'value_mismatch' ? 'spread_value_mismatch' : 'spread_side_mismatch';
           flags.push(flagName);
           if (!flags.includes('spread_side_mismatch')) flags.push('spread_side_mismatch');
@@ -2616,8 +2626,19 @@ export function sanitizeRowMismatchedPicks<T extends Record<string, any>>(
         return false;
       }
     }
-    if (authoritativeSpreads.size > 0 && sideText && findSpreadSideViolationInClause(sideText, authoritativeSpreads)) {
-      return false;
+    if (authoritativeSpreads.size > 0 && sideText) {
+      const sideSpread = extractSpreadNumber(sideText);
+      const boundSpread = rowEntry ? extractSpreadNumber(rowEntry.text) : null;
+      const spreadViolation = findSpreadSideViolationInClause(sideText, authoritativeSpreads);
+      if (spreadViolation) {
+        const fixtureToolConflict =
+          boundSpread !== null &&
+          sideSpread !== null &&
+          Math.abs(sideSpread - boundSpread) <= 0.01 &&
+          typeof spreadViolation.entry?.spread === 'number' &&
+          Math.abs(sideSpread - spreadViolation.entry.spread) > 0.01;
+        if (!fixtureToolConflict) return false;
+      }
     }
     return true;
   };
