@@ -111,7 +111,7 @@ describe('wf-1795652004895: Per-Pick Grounding Isolation, Gemini 4/3.8 Hygiene &
     expect(cfg38.temperature).toBeUndefined();
     expect(cfg38.thinking_budget).toBeUndefined();
 
-    // Verify a1 Gemini sibling order: gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.5-flash-lite before cloudflare
+    // L43b: a1 tries non-Gemini safety backups (cloudflare) before automatic Gemini siblings so slow Gemini failures cannot burn the seat deadline.
     const resolved = resolveSwarmAgents(
       {
         geminiApiKey: 'test-gem-key',
@@ -127,9 +127,9 @@ describe('wf-1795652004895: Per-Pick Grounding Isolation, Gemini 4/3.8 Hygiene &
     );
     const a1 = resolved.analysts.find((a) => a.id === 'a1')!;
     expect(a1.getFallbacks().slice(0, 3).map((f) => `${f.provider}:${f.modelName}`)).toEqual([
+      'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
       'gemini:gemini-3.5-flash-lite',
-      'gemini:gemini-3.8-flash',
-      'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+      'gemini:gemini-3.8-flash'
     ]);
 
     const origGemini = ProviderRegistry.get('gemini');

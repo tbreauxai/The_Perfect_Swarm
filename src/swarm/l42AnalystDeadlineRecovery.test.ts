@@ -10,6 +10,8 @@ import { globalProviderLimiter } from './providers/limiter.ts';
 import { globalTokenBudgetManager } from './loadBalancer.ts';
 import { executeSwarmWorkflow } from './engine/index.ts';
 import { resolveSwarmAgents } from './engine/agentResolution.ts';
+import { runSeatWithTools } from './engine/seatToolLoop.ts';
+import { ToolRegistry } from './tools/registry.ts';
 
 const lbStub: any = {
   calculateScore: () => 0,
@@ -500,5 +502,264 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
     expect(groqCalls).toBeGreaterThanOrEqual(2);
     expect(result.status).toBe('complete');
     expect(result.partial).toBe(false);
+  });
+
+  it('L43b: a1 Gemini 503 plus slow siblings reaches non-Gemini fallback before the 75s seat timeout', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      vi.setSystemTime(0);
+      vi.stubEnv('GROQ_API_KEY', 'gsk_l43b_seat');
+      vi.stubEnv('GEMINI_API_KEY', 'gem_l43b_seat');
+      vi.stubEnv('NVIDIA_API_KEY', 'nv_l43b_seat');
+      vi.stubEnv('CLOUDFLARE_API_TOKEN', 'cf_l43b_seat');
+      vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'cfacct_l43b_seat');
+      vi.stubEnv('MISTRAL_API_KEY', '');
+      vi.stubEnv('OPENROUTER_API_KEY', '');
+
+      const calls: string[] = [];
+      ProviderRegistry.register({
+        providerName: 'gemini',
+        async call(opts: any) {
+          calls.push(`gemini:${opts.modelName}`);
+          if (/gemini-3\.5-flash-lite/i.test(String(opts.modelName))) {
+            await new Promise((resolve) => setTimeout(resolve, 19935));
+            const err: any = new Error('503 Service Unavailable: high traffic');
+            err.status = 503;
+            throw err;
+          }
+          // Simulate the old live gap: each Gemini sibling burns its full timeout.
+          const siblingMs = /gemini-4-hydrogen/i.test(String(opts.modelName)) ? 18000 : 36000;
+          await new Promise((resolve) => setTimeout(resolve, siblingMs));
+          const err: any = new Error('[TIMEOUT] Gemini request timed out.');
+          err.name = 'TimeoutError';
+          err.retryAttempted = true;
+          err.reason = 'timeout';
+          throw err;
+        },
+      } as any);
+      ProviderRegistry.register({
+        providerName: 'groq',
+        async call() {
+          calls.push('groq');
+          return jsonOk('groq-l43b');
+        },
+      } as any);
+      ProviderRegistry.register({
+        providerName: 'nvidia',
+        async call() {
+          calls.push('nvidia');
+          return jsonOk('nvidia-super-survivor');
+        },
+      } as any);
+      ProviderRegistry.register({
+        providerName: 'cloudflare',
+        async call() {
+          calls.push('cloudflare');
+          return jsonOk('cloudflare-survivor');
+        },
+      } as any);
+
+      const resolved = resolveSwarmAgents(
+        {
+          agents: [
+            { id: 'manager', role: 'Manager Node', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+            { id: 'a1', role: 'Quant Proposer', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+            { id: 'a2', role: 'Market Proposer', provider: 'groq', model: 'openai/gpt-oss-120b' },
+          ],
+        } as any,
+        undefined,
+      );
+      const a1 = resolved.analysts.find((analyst) => analyst.id === 'a1')!;
+      globalTokenBudgetManager.recordUsage('groq', 8000, 'a2', 'openai/gpt-oss-120b');
+      const context = new SwarmContext();
+      let settled = false;
+      const pending = runSeatWithTools({
+        agent: a1,
+        seat: 'a1',
+        prompt: 'Propose slate picks for L43b',
+        registry: new ToolRegistry([]),
+        context,
+        runConfig: { responseMimeType: 'application/json', bypassCache: true },
+      }).then((value) => {
+        settled = true;
+        return value;
+      });
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(settled).toBe(true);
+      const res = await pending;
+      expect(Date.now()).toBeLessThan(75_000);
+      expect(calls[0]).toBe('gemini:gemini-3.5-flash-lite');
+      expect(calls).not.toContain('gemini:gemini-4-hydrogen');
+      expect(calls).not.toContain('gemini:gemini-3.8-flash');
+      expect(calls.some((c) => c === 'nvidia' || c === 'cloudflare' || c === 'groq')).toBe(true);
+      expect(JSON.stringify(res.report)).toContain('survivor');
+      expect(context.events.some((e: any) => /Analyst Failed \(seat degraded\)/.test(String(e.action)))).toBe(false);
+    } finally {
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('L43b: workflow keeps a1 alive on non-Gemini fallback after Gemini 503 without trying slow siblings', async () => {
+    vi.stubEnv('GROQ_API_KEY', 'gsk_l43b_wf');
+    vi.stubEnv('GEMINI_API_KEY', 'gem_l43b_wf');
+    vi.stubEnv('NVIDIA_API_KEY', 'nv_l43b_wf');
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'cf_l43b_wf');
+    vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'cfacct_l43b_wf');
+    vi.stubEnv('MISTRAL_API_KEY', '');
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+
+    const goodReport = (tag: string) =>
+      JSON.stringify({
+        insights: [`${tag} insight`],
+        anomalies: [],
+        summary: `${tag} summary`,
+        ui_title: `${tag} title`,
+        components: [],
+      });
+    const calls: string[] = [];
+    let nvidiaCalls = 0;
+    let groqCalls = 0;
+    ProviderRegistry.register({
+      providerName: 'ps-ok-mock',
+      async call(options: any) {
+        return goodReport(options.role || 'ok');
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(options: any) {
+        calls.push(`gemini:${options.modelName}`);
+        if (/gemini-3\.5-flash-lite/i.test(String(options.modelName))) {
+          const err: any = new Error('503 Service Unavailable: high traffic');
+          err.status = 503;
+          throw err;
+        }
+        const err: any = new Error('[TIMEOUT] Gemini request timed out.');
+        err.name = 'TimeoutError';
+        err.retryAttempted = true;
+        err.reason = 'timeout';
+        throw err;
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'nvidia',
+      async call(options: any) {
+        nvidiaCalls++;
+        calls.push('nvidia');
+        return goodReport(`nvidia ${options.role || ''}`);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'cloudflare',
+      async call(options: any) {
+        calls.push('cloudflare');
+        return goodReport(`cloudflare ${options.role || ''}`);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call() {
+        groqCalls++;
+        calls.push('groq');
+        return goodReport('groq');
+      },
+    } as any);
+
+    globalTokenBudgetManager.recordUsage('groq', 8000, 'a2', 'openai/gpt-oss-120b');
+    const result: any = await executeSwarmWorkflow({
+      task: 'L43b test: recover a1 from Gemini 503 before slow siblings',
+      data: 'short payload for a single chunk',
+      forceFullSwarm: true,
+      bypassCache: true,
+      settings: {
+        appId: 'l43b-recovery',
+        agents: [
+          { id: 'manager', role: 'Manager Node', provider: 'ps-ok-mock', apiKey: 'k', model: 'mock-mgr' },
+          { id: 'a1', role: 'Quant Proposer', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+          { id: 'a2', role: 'Market Proposer', provider: 'groq', model: 'openai/gpt-oss-120b' },
+        ],
+      },
+    } as any);
+
+    expect(result.status).toBe('complete');
+    expect(result.partial).toBe(false);
+    expect(result.degraded || []).not.toContain('a1');
+    expect(
+      (result.events || []).some((e: any) => /Analyst Failed \(seat degraded\)/.test(String(e.action))),
+    ).toBe(false);
+    expect(calls.filter((call) => call.startsWith('gemini:'))).toEqual(['gemini:gemini-3.5-flash-lite']);
+    expect(nvidiaCalls).toBeGreaterThanOrEqual(1);
+    expect(groqCalls).toBe(0);
+  });
+
+  it('L43b: a1 Gemini timeout fails over to non-Gemini before siblings without opening a model cooldown', async () => {
+    vi.stubEnv('GROQ_API_KEY', 'gsk_l43b_timeout');
+    vi.stubEnv('GEMINI_API_KEY', 'gem_l43b_timeout');
+    vi.stubEnv('NVIDIA_API_KEY', 'nv_l43b_timeout');
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'cf_l43b_timeout');
+    vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'cfacct_l43b_timeout');
+    vi.stubEnv('MISTRAL_API_KEY', '');
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    (globalProviderLimiter.run as any).mockRestore?.();
+
+    const calls: string[] = [];
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(opts: any) {
+        calls.push(`gemini:${opts.modelName}`);
+        const err: any = new Error('[TIMEOUT] Gemini request timed out after 20000ms.');
+        err.name = 'TimeoutError';
+        err.retryAttempted = true;
+        err.reason = 'timeout';
+        throw err;
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call() {
+        calls.push('groq');
+        return jsonOk('groq-timeout-survivor');
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'nvidia',
+      async call() {
+        calls.push('nvidia');
+        return jsonOk('nvidia-timeout-survivor');
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'cloudflare',
+      async call() {
+        calls.push('cloudflare');
+        return jsonOk('cloudflare-timeout-survivor');
+      },
+    } as any);
+
+    const resolved = resolveSwarmAgents(
+      {
+        agents: [
+          { id: 'manager', role: 'Manager Node', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+          { id: 'a1', role: 'Quant Proposer', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+          { id: 'a2', role: 'Market Proposer', provider: 'groq', model: 'openai/gpt-120b' },
+        ],
+      } as any,
+      undefined,
+    );
+    const a1 = resolved.analysts.find((analyst) => analyst.id === 'a1')!;
+    const result: any = await a1.run('Propose slate picks', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+    });
+
+    expect(String(result.summary || '')).toContain('timeout-survivor');
+    expect(calls[0]).toBe('gemini:gemini-3.5-flash-lite');
+    expect(calls).not.toContain('gemini:gemini-4-hydrogen');
+    expect(calls).not.toContain('gemini:gemini-3.8-flash');
+    expect(calls.slice(1).every((call) => !call.startsWith('gemini:'))).toBe(true);
+    expect(globalProviderLimiter.getSkipReason('gemini', 'gemini-3.5-flash-lite')).toBeNull();
   });
 });
