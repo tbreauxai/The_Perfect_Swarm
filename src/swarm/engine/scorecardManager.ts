@@ -209,6 +209,7 @@ export async function executeScorecardSynthesis(p: {
     {
       ...(blackboard.board ? { rawBoard: blackboard.board } : {}),
       ...(specialistPicks.length > 0 ? { specialistPicks } : {}),
+      ...(criticEntry ? { criticScorecard: criticEntry } : {}),
       ...(typeof criticVerdictApproved === 'boolean' ? { criticVerdictApproved } : {}),
       ...(p.runCritic && (!criticEntry || criticEntry.unstructured) ? { criticAuditFailed: true } : {}),
       ...(criticBlanketVeto ? { criticBlanketVeto: true } : {}),
