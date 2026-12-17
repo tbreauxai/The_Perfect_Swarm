@@ -197,6 +197,7 @@
     "test:portable": "npx tsx test-portable-swarm.ts",
     "test:simulation": "npx tsx test-multi-app-simulation.ts",
     "eval:accuracy": "tsx scripts/run-accuracy-eval.ts",
+    "live:verify": "tsx scripts/live-verify/run.ts",
     "test:dist": "node test-dist-import.mjs && node test-dist-import.cjs",
     "test:cli": "node test-cli.mjs",
     "test:server": "node test-sse-server.mjs",

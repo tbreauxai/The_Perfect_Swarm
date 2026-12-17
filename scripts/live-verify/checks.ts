@@ -1,0 +1,746 @@
+import type { FixtureKind } from './fixtures.ts';
+import type { LiveRunSummary, SeatVisibilitySummary } from './sse.ts';
+
+export type CheckId = 'L42' | 'L39c' | 'L41' | 'L27d' | 'L40b' | 'L27c' | 'L31' | 'L30' | 'L40';
+
+export const CHECK_IDS: readonly CheckId[] = [
+  'L42',
+  'L39c',
+  'L41',
+  'L27d',
+  'L40b',
+  'L27c',
+  'L31',
+  'L30',
+  'L40',
+];
+
+export interface AssertionResult {
+  name: string;
+  ok: boolean;
+  detail?: string;
+}
+
+export interface CheckInput {
+  main?: LiveRunSummary;
+  single?: LiveRunSummary;
+}
+
+export interface CheckOutcome {
+  assertions: AssertionResult[];
+  notes?: string[];
+}
+
+export interface CheckDefinition {
+  id: CheckId;
+  title: string;
+  fixtures: readonly FixtureKind[];
+  paths: readonly RegExp[];
+  run(input: CheckInput): CheckOutcome;
+}
+
+export interface CheckResult {
+  id: CheckId;
+  title: string;
+  status: 'PASS' | 'FAIL' | 'SKIP';
+  reason?: string;
+  assertions: AssertionResult[];
+  notes: string[];
+  fixtures: readonly FixtureKind[];
+}
+
+const ROW_ID_RE = /^R\d+$/;
+
+function assertion(name: string, ok: boolean, detail?: string): AssertionResult {
+  return detail ? { name, ok, detail } : { name, ok };
+}
+
+function passStatus(assertions: readonly AssertionResult[]): 'PASS' | 'FAIL' {
+  return assertions.every((item) => item.ok) ? 'PASS' : 'FAIL';
+}
+
+function summaryFor(input: CheckInput, fixture: FixtureKind): LiveRunSummary | undefined {
+  return fixture === 'main' ? input.main : input.single;
+}
+
+function seatVisibility(summary: LiveRunSummary, seat: string): SeatVisibilitySummary | undefined {
+  const matches = summary.seatVisibility.filter(
+    (item) => item.seat.toLowerCase() === seat.toLowerCase()
+  );
+  return matches[matches.length - 1];
+}
+
+function baseAssertions(fixture: FixtureKind, summary: LiveRunSummary | undefined): AssertionResult[] {
+  if (!summary) {
+    return [assertion(`${fixture}: live run summary present`, false, 'no SSE summary captured')];
+  }
+  return [
+    assertion(`${fixture}: HTTP 200`, summary.httpStatus === 200, `httpStatus=${summary.httpStatus}`),
+    assertion(`${fixture}: transport completed`, !summary.transportError, summary.transportError),
+    assertion(`${fixture}: swarm_complete present`, summary.completePresent),
+  ];
+}
+
+function analystCitedRows(summary: LiveRunSummary): string[] {
+  const rows = new Set<string>();
+  for (const card of summary.blackboard.scorecards) {
+    if (card.unstructured) continue;
+    for (const row of [...card.picks, ...card.parlayRows]) {
+      if (row) rows.add(row);
+    }
+  }
+  return Array.from(rows).sort();
+}
+
+function validRiskEntries(summary: LiveRunSummary): boolean {
+  return summary.blackboard.critic.rowRisks.every(
+    (risk) => ROW_ID_RE.test(risk.row) && risk.key_risk.trim().length > 0
+  );
+}
+
+const checkL42: CheckDefinition = {
+  id: 'L42',
+  title: 'Analyst deadlines: no timeout/deadline/all-failed, within 240s',
+  fixtures: ['main'],
+  paths: [
+    /^src\/swarm\/agent\.ts$/,
+    /^src\/swarm\/agentResolution\.ts$/,
+    /^src\/swarm\/providers\//,
+    /^src\/swarm\/engine\/analystExecution\.ts$/,
+    /^src\/swarm\/engine\/partialResult\.ts$/,
+    /^src\/swarm\/engine\/scorecard\.ts$/,
+    /^src\/swarm\/engine\/index\.ts$/,
+    /^src\/swarm\/context\/promptBudget\.ts$/,
+  ],
+  run(input) {
+    const summary = input.main;
+    const assertions = baseAssertions('main', summary);
+    const notes: string[] = [];
+    if (summary) {
+      const maxSeatMs = summary.diagnostics.seatTimings.reduce(
+        (max, item) => Math.max(max, item.durationMs),
+        0
+      );
+      assertions.push(
+        assertion('main: no run_timeout', !summary.signals.hasRunTimeout),
+        assertion('main: no run_deadline_exceeded', !summary.signals.hasRunDeadlineExceeded),
+        assertion('main: no All analysts failed', !summary.signals.hasAllAnalystsFailed),
+        assertion(
+          'main: elapsed <= 240000ms',
+          summary.elapsedMs <= 240000,
+          `elapsedMs=${summary.elapsedMs}`
+        ),
+        assertion(
+          'main: diagnostics.totalMs present and <= 240000ms',
+          summary.diagnostics.totalMs !== null && summary.diagnostics.totalMs <= 240000,
+          `totalMs=${summary.diagnostics.totalMs ?? 'null'}`
+        ),
+        assertion(
+          'main: seat timings <= 240000ms',
+          summary.diagnostics.seatTimings.every((item) => item.durationMs <= 240000),
+          `maxSeatMs=${maxSeatMs}`
+        )
+      );
+      notes.push(`elapsedMs=${summary.elapsedMs}`, `totalMs=${summary.diagnostics.totalMs ?? 'null'}`);
+    }
+    return { assertions, notes };
+  },
+};
+
+const checkL39c: CheckDefinition = {
+  id: 'L39c',
+  title: 'Critic cited R# rows, no blanket veto on clean legs, row_risks, compaction/failover',
+  fixtures: ['main', 'single'],
+  paths: [
+    /^src\/swarm\/agent\.ts$/,
+    /^src\/swarm\/agentResolution\.ts$/,
+    /^src\/swarm\/engine\/analystExecution\.ts$/,
+    /^src\/swarm\/engine\/blackboard\.ts$/,
+    /^src\/swarm\/engine\/constants\.ts$/,
+    /^src\/swarm\/engine\/index\.ts$/,
+    /^src\/swarm\/engine\/scorecard\.ts$/,
+    /^src\/swarm\/engine\/scorecardCritic\.ts$/,
+    /^src\/swarm\/tools\/criticAudit\.ts$/,
+    /^src\/swarm\/tools\/criticEvidence\.ts$/,
+  ],
+  run(input) {
+    const assertions: AssertionResult[] = [];
+    const notes: string[] = [];
+    for (const fixture of ['main', 'single'] as const) {
+      const summary = summaryFor(input, fixture);
+      assertions.push(...baseAssertions(fixture, summary));
+      if (!summary) continue;
+
+      const cited = summary.blackboard.citedRows;
+      const citedValid =
+        cited.length > 0 &&
+        cited.every(
+          (entry) =>
+            ROW_ID_RE.test(entry.row) &&
+            entry.line.trim().startsWith(entry.row) &&
+            entry.line.trim().length > entry.row.length
+        );
+      const analystRows = analystCitedRows(summary);
+      assertions.push(
+        assertion(
+          `${fixture}: citedRows nonempty with valid R# ids`,
+          citedValid,
+          `count=${cited.length} rows=${cited.map((entry) => entry.row).join(',') || '(none)'}`
+        ),
+        assertion(
+          `${fixture}: citedRows cover analyst scorecard rows`,
+          citedValid && analystRows.every((row) => cited.some((entry) => entry.row === row)),
+          `cited=${cited.map((entry) => entry.row).join(',') || '(none)'} analyst=${analystRows.join(',') || '(none)'}`
+        ),
+        assertion(
+          `${fixture}: zero blanket veto when cited legs are clean`,
+          citedValid && summary.signals.blanketVetoCount === 0,
+          `blanketVetoCount=${summary.signals.blanketVetoCount}`
+        )
+      );
+
+      const rowRisks = summary.blackboard.critic.rowRisks;
+      const rowRisksOk =
+        summary.blackboard.critic.rowRisksPresent &&
+        validRiskEntries(summary) &&
+        (fixture === 'main'
+          ? rowRisks.length > 0
+          : summary.blackboard.critic.picks.length === 0 || rowRisks.length > 0);
+      assertions.push(
+        assertion(
+          `${fixture}: critic row_risks valid`,
+          rowRisksOk,
+          `present=${summary.blackboard.critic.rowRisksPresent} count=${rowRisks.length} criticPicks=${summary.blackboard.critic.picks.length}`
+        )
+      );
+
+      const compactions = summary.signals.criticCompactions;
+      const compactionsOk = compactions.every(
+        (event) => event.systemSwapped === true && event.fits === true
+      );
+      assertions.push(
+        assertion(
+          `${fixture}: critic compaction events have systemSwapped:true fits:true`,
+          compactionsOk,
+          compactions.length === 0
+            ? 'no compaction event (not-triggered)'
+            : compactions
+                .map((event) => `${event.provider ?? ''}/${event.model ?? ''} swapped=${event.systemSwapped} fits=${event.fits}`)
+                .join('; ')
+        )
+      );
+
+      const recovered =
+        summary.signals.criticFailoverSuccessCount +
+          summary.signals.criticProviderFailoverSuccessCount +
+          summary.signals.criticReuseCount >
+        0;
+      assertions.push(
+        assertion(
+          `${fixture}: critic recovery when failure signals present`,
+          !summary.signals.criticFailureDetected || recovered,
+          summary.signals.criticFailureDetected
+            ? `failure=true failover=${summary.signals.criticFailoverSuccessCount} providerFailover=${summary.signals.criticProviderFailoverSuccessCount} reuse=${summary.signals.criticReuseCount} triggers=${summary.signals.criticFailoverTriggerCount}`
+            : 'no critic failure signals (not-triggered)'
+        )
+      );
+
+      assertions.push(
+        assertion(
+          `${fixture}: critic available and not degraded`,
+          !summary.signals.criticUnavailable &&
+            !summary.degraded.includes('critic') &&
+            summary.blackboard.critic.present &&
+            summary.blackboard.critic.status !== 'unavailable',
+          `unavailableEvent=${summary.signals.criticUnavailable} degraded=${summary.degraded.join(',') || '[]'} present=${summary.blackboard.critic.present} status=${summary.blackboard.critic.status || '(empty)'}`
+        )
+      );
+
+      notes.push(
+        `${fixture}: cited=${cited.length}`,
+        `${fixture}: compactions=${compactions.length}`,
+        `${fixture}: recovery failover=${summary.signals.criticFailoverSuccessCount} provider=${summary.signals.criticProviderFailoverSuccessCount} reuse=${summary.signals.criticReuseCount}`
+      );
+    }
+    return { assertions, notes };
+  },
+};
+
+const checkL41: CheckDefinition = {
+  id: 'L41',
+  title: 'Single-game a2 keeps full dossier numbers within budget',
+  fixtures: ['single'],
+  paths: [
+    /^src\/swarm\/engine\/analystExecution\.ts$/,
+    /^src\/swarm\/engine\/unifiedDossier\.ts$/,
+    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/engine\/constants\.ts$/,
+    /^src\/swarm\/context\/promptBudget\.ts$/,
+  ],
+  run(input) {
+    const summary = input.single;
+    const assertions = baseAssertions('single', summary);
+    const notes: string[] = [];
+    if (summary) {
+      const a2 = seatVisibility(summary, 'a2');
+      assertions.push(assertion('single: a2 seat_visibility present', Boolean(a2)));
+      if (a2) {
+        const expected: Array<[string, number | boolean, number | boolean]> = [
+          ['dossierChars', a2.dossierChars, 1601],
+          ['dossierSectionsIncluded', a2.dossierSectionsIncluded, 1],
+          ['dossierFullSectionsIncluded', a2.dossierFullSectionsIncluded, 1],
+          ['dossierTruncated', a2.dossierTruncated, false],
+          ['rIdCount', a2.rIdCount, 7],
+          ['inputChars', a2.inputChars, 2963],
+          ['inputTokens', a2.inputTokens, 1051],
+          ['slateChars', a2.slateChars, 232],
+        ];
+        for (const [field, actual, wanted] of expected) {
+          assertions.push(
+            assertion(
+              `single: a2 ${field} === ${String(wanted)}`,
+              actual === wanted,
+              `actual=${String(actual)}`
+            )
+          );
+        }
+        notes.push(
+          `a2 dossierChars=${a2.dossierChars}`,
+          `inputChars=${a2.inputChars}`,
+          `inputTokens=${a2.inputTokens}`,
+          `slateChars=${a2.slateChars}`
+        );
+      }
+    }
+    return { assertions, notes };
+  },
+};
+
+const checkL27d: CheckDefinition = {
+  id: 'L27d',
+  title: 'Main a1 sees 131 rows, 20 full dossiers, 3 pages',
+  fixtures: ['main'],
+  paths: [
+    /^src\/swarm\/engine\/analystExecution\.ts$/,
+    /^src\/swarm\/engine\/unifiedDossier\.ts$/,
+    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/engine\/constants\.ts$/,
+    /^src\/swarm\/context\/promptBudget\.ts$/,
+  ],
+  run(input) {
+    const summary = input.main;
+    const assertions = baseAssertions('main', summary);
+    const notes: string[] = [];
+    if (summary) {
+      const a1 = seatVisibility(summary, 'a1');
+      assertions.push(assertion('main: a1 seat_visibility present', Boolean(a1)));
+      if (a1) {
+        const expected: Array<[string, number | boolean | null, number | boolean | null]> = [
+          ['rIdCount', a1.rIdCount, 131],
+          ['dossierSectionsIncluded', a1.dossierSectionsIncluded, 20],
+          ['dossierFullSectionsIncluded', a1.dossierFullSectionsIncluded, 20],
+          ['dossierTruncated', a1.dossierTruncated, false],
+          ['fullSlateParts', a1.fullSlateParts, 3],
+          ['fullSlateGames', a1.fullSlateGames, 20],
+        ];
+        for (const [field, actual, wanted] of expected) {
+          assertions.push(
+            assertion(
+              `main: a1 ${field} === ${String(wanted)}`,
+              actual === wanted,
+              `actual=${String(actual)}`
+            )
+          );
+        }
+        notes.push(
+          `a1 rows=${a1.rIdCount}`,
+          `dossiers=${a1.dossierFullSectionsIncluded}/${a1.dossierSectionsIncluded}`,
+          `pages=${a1.fullSlateParts ?? 'null'}`,
+          `eventGaps=${a1.gapEventCount}`
+        );
+      }
+    }
+    return { assertions, notes };
+  },
+};
+
+const checkL40b: CheckDefinition = {
+  id: 'L40b',
+  title: 'Main a2 paging stays under caps with zero prompt_exceeds skips',
+  fixtures: ['main'],
+  paths: [
+    /^src\/swarm\/engine\/analystExecution\.ts$/,
+    /^src\/swarm\/engine\/unifiedDossier\.ts$/,
+    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/engine\/constants\.ts$/,
+    /^src\/swarm\/context\/promptBudget\.ts$/,
+  ],
+  run(input) {
+    const summary = input.main;
+    const assertions = baseAssertions('main', summary);
+    const notes: string[] = [];
+    if (summary) {
+      const a2 = seatVisibility(summary, 'a2');
+      assertions.push(assertion('main: a2 seat_visibility present', Boolean(a2)));
+      if (a2) {
+        const expected: Array<[string, number | boolean | null, number | boolean | null]> = [
+          ['fullSlateParts', a2.fullSlateParts, 3],
+          ['fullSlateGames', a2.fullSlateGames, 20],
+          ['rIdCount', a2.rIdCount, 131],
+          ['dossierSectionsIncluded', a2.dossierSectionsIncluded, 20],
+          ['dossierFullSectionsIncluded', a2.dossierFullSectionsIncluded, 20],
+          ['dossierTruncated', a2.dossierTruncated, false],
+        ];
+        for (const [field, actual, wanted] of expected) {
+          assertions.push(
+            assertion(
+              `main: a2 ${field} === ${String(wanted)}`,
+              actual === wanted,
+              `actual=${String(actual)}`
+            )
+          );
+        }
+        assertions.push(
+          assertion(
+            'main: a2 inputTokens <= 6600',
+            a2.inputTokens <= 6600,
+            `actual=${a2.inputTokens}`
+          ),
+          assertion(
+            'main: a2 inputChars <= 16800',
+            a2.inputChars <= 16800,
+            `actual=${a2.inputChars}`
+          ),
+          assertion(
+            'main: zero a2 prompt_exceeds_provider_limit skips',
+            summary.signals.a2PromptExceedsSkipCount === 0,
+            `actual=${summary.signals.a2PromptExceedsSkipCount} total=${summary.signals.promptExceedsSkipCount}`
+          )
+        );
+        notes.push(
+          `a2 pages=${a2.fullSlateParts ?? 'null'}`,
+          `inputTokens=${a2.inputTokens}`,
+          `inputChars=${a2.inputChars}`,
+          `a2PromptExceedsSkips=${summary.signals.a2PromptExceedsSkipCount}`
+        );
+      }
+    }
+    return { assertions, notes };
+  },
+};
+
+const checkL27c: CheckDefinition = {
+  id: 'L27c',
+  title: 'Main a2 compact dossier keeps all rows, games, and full dossier sections',
+  fixtures: ['main'],
+  paths: [
+    /^src\/swarm\/engine\/analystExecution\.ts$/,
+    /^src\/swarm\/engine\/unifiedDossier\.ts$/,
+    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/engine\/constants\.ts$/,
+    /^src\/swarm\/context\/promptBudget\.ts$/,
+  ],
+  run(input) {
+    const summary = input.main;
+    const assertions = baseAssertions('main', summary);
+    const notes: string[] = [];
+    if (summary) {
+      const a2 = seatVisibility(summary, 'a2');
+      assertions.push(assertion('main: a2 seat_visibility present', Boolean(a2)));
+      if (a2) {
+        const expected: Array<[string, number | boolean | null, number | boolean | null]> = [
+          ['fullSlateParts', a2.fullSlateParts, 3],
+          ['fullSlateGames', a2.fullSlateGames, 20],
+          ['rIdCount', a2.rIdCount, 131],
+          ['dossierSectionsIncluded', a2.dossierSectionsIncluded, 20],
+          ['dossierFullSectionsIncluded', a2.dossierFullSectionsIncluded, 20],
+          ['dossierTruncated', a2.dossierTruncated, false],
+        ];
+        for (const [field, actual, wanted] of expected) {
+          assertions.push(
+            assertion(
+              `main: a2 ${field} === ${String(wanted)}`,
+              actual === wanted,
+              `actual=${String(actual)}`
+            )
+          );
+        }
+        notes.push(
+          `a2 rows=${a2.rIdCount}`,
+          `dossiers=${a2.dossierFullSectionsIncluded}/${a2.dossierSectionsIncluded}`,
+          `pages=${a2.fullSlateParts ?? 'null'}`,
+          `eventGaps=${a2.gapEventCount}`
+        );
+      }
+    }
+    return { assertions, notes };
+  },
+};
+
+const checkL31: CheckDefinition = {
+  id: 'L31',
+  title: 'Lessons contain no stale R# ids',
+  fixtures: ['main', 'single'],
+  paths: [
+    /^src\/swarm\/engine\/memoryGrounding\.ts$/,
+    /^src\/swarm\/memory\.ts$/,
+    /^src\/swarm\/memory\//,
+    /^src\/swarm\/contract\/wireContract\.ts$/,
+    /^src\/swarm\/engine\/analystExecution\.ts$/,
+  ],
+  run(input) {
+    const assertions: AssertionResult[] = [];
+    const notes: string[] = [];
+    for (const fixture of ['main', 'single'] as const) {
+      const summary = summaryFor(input, fixture);
+      assertions.push(...baseAssertions(fixture, summary));
+      if (!summary) continue;
+      const blocks = summary.signals.lessonsBlocks;
+      const lessonRowIds = blocks.flatMap((block) => block.rowIds);
+      assertions.push(
+        assertion(
+          `${fixture}: prior-slate lesson lines present`,
+          summary.signals.priorSlateRowLines >= 1,
+          `priorSlateRowLines=${summary.signals.priorSlateRowLines}`
+        ),
+        assertion(
+          `${fixture}: zero prior-slate lines carry R# ids`,
+          summary.signals.priorSlateRowLinesWithRowId === 0,
+          `withRowId=${summary.signals.priorSlateRowLinesWithRowId}`
+        ),
+        assertion(
+          `${fixture}: lessons blocks present`,
+          blocks.length >= 1,
+          `blocks=${blocks.length}`
+        ),
+        assertion(
+          `${fixture}: zero R# row ids inside lessons blocks`,
+          lessonRowIds.length === 0,
+          `rowIds=${lessonRowIds.join(',') || '(none)'}`
+        )
+      );
+      notes.push(
+        `${fixture}: priorSlateLines=${summary.signals.priorSlateRowLines}`,
+        `${fixture}: lessonBlocks=${blocks.length}`
+      );
+    }
+    return { assertions, notes };
+  },
+};
+
+const checkL30: CheckDefinition = {
+  id: 'L30',
+  title: 'Scorecard-mode passResult counts match analyst scorecards',
+  fixtures: ['main', 'single'],
+  paths: [
+    /^src\/swarm\/communication\/messageBus\.ts$/,
+    /^src\/swarm\/engine\/scorecard\.ts$/,
+    /^src\/swarm\/engine\/analystExecution\.ts$/,
+    /^src\/swarm\/engine\/blackboard\.ts$/,
+    /^src\/swarm\/engine\/index\.ts$/,
+    /^src\/swarm\/cache\/cachePayload\.ts$/,
+  ],
+  run(input) {
+    const assertions: AssertionResult[] = [];
+    const notes: string[] = [];
+    for (const fixture of ['main', 'single'] as const) {
+      const summary = summaryFor(input, fixture);
+      assertions.push(...baseAssertions(fixture, summary));
+      if (!summary) continue;
+      const passResult = summary.finalAnalysis.passResult;
+      const hasPassResult =
+        Boolean(passResult) &&
+        typeof passResult === 'object' &&
+        typeof passResult.specialistSeats === 'number' &&
+        typeof passResult.specialistProposals === 'number' &&
+        typeof passResult.specialistPasses === 'number' &&
+        typeof passResult.allSpecialistsPassed === 'boolean' &&
+        typeof passResult.passReason === 'string';
+      if (!hasPassResult) {
+        assertions.push(
+          assertion(`${fixture}: passResult shape present`, false, `passResult=${JSON.stringify(passResult)}`)
+        );
+        continue;
+      }
+
+      const cards = summary.blackboard.scorecards;
+      const seatsExpected = cards.length;
+      const proposalsExpected = cards.filter(
+        (card) => !card.unstructured && (card.picks.length > 0 || card.parlayRows.length > 0)
+      ).length;
+      const passesExpected = cards.filter(
+        (card) => !card.unstructured && card.picks.length === 0 && card.parlayRows.length === 0
+      ).length;
+      const allPassedExpected =
+        seatsExpected > 0 && proposalsExpected === 0 && passesExpected === seatsExpected;
+      assertions.push(
+        assertion(
+          `${fixture}: specialistSeats matches analyst scorecards`,
+          passResult.specialistSeats === seatsExpected,
+          `passResult=${passResult.specialistSeats} scorecards=${seatsExpected}`
+        ),
+        assertion(
+          `${fixture}: specialistProposals matches proposing cards`,
+          passResult.specialistProposals === proposalsExpected,
+          `passResult=${passResult.specialistProposals} expected=${proposalsExpected}`
+        ),
+        assertion(
+          `${fixture}: specialistPasses matches passing cards`,
+          passResult.specialistPasses === passesExpected,
+          `passResult=${passResult.specialistPasses} expected=${passesExpected}`
+        ),
+        assertion(
+          `${fixture}: allSpecialistsPassed matches seat counts`,
+          passResult.allSpecialistsPassed === allPassedExpected,
+          `passResult=${String(passResult.allSpecialistsPassed)} expected=${String(allPassedExpected)} seats=${seatsExpected} passes=${passesExpected} proposals=${proposalsExpected}`
+        ),
+        assertion(
+          `${fixture}: passReason not all_specialists_passed when false`,
+          passResult.allSpecialistsPassed === true ||
+            passResult.passReason !== 'all_specialists_passed',
+          `passReason=${passResult.passReason}`
+        ),
+        assertion(
+          `${fixture}: final picks imply at least one specialist proposal`,
+          summary.finalAnalysis.picks.length === 0 || passResult.specialistProposals >= 1,
+          `finalPicks=${summary.finalAnalysis.picks.length} proposals=${passResult.specialistProposals}`
+        )
+      );
+      notes.push(
+        `${fixture}: seats=${passResult.specialistSeats} proposals=${passResult.specialistProposals} passes=${passResult.specialistPasses} allPassed=${String(passResult.allSpecialistsPassed)}`
+      );
+    }
+    return { assertions, notes };
+  },
+};
+
+const checkL40: CheckDefinition = {
+  id: 'L40',
+  title: 'Main a2 pages successfully into 3 pages',
+  fixtures: ['main'],
+  paths: [
+    /^src\/swarm\/engine\/analystExecution\.ts$/,
+    /^src\/swarm\/engine\/unifiedDossier\.ts$/,
+    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/engine\/constants\.ts$/,
+    /^src\/swarm\/context\/promptBudget\.ts$/,
+  ],
+  run(input) {
+    const summary = input.main;
+    const assertions = baseAssertions('main', summary);
+    const notes: string[] = [];
+    if (summary) {
+      const a2 = seatVisibility(summary, 'a2');
+      assertions.push(assertion('main: a2 seat_visibility present', Boolean(a2)));
+      if (a2) {
+        const a2Card = summary.blackboard.scorecards.find(
+          (card) => card.seat.toLowerCase() === 'a2'
+        );
+        assertions.push(
+          assertion(
+            'main: a2 fullSlateParts === 3',
+            a2.fullSlateParts === 3,
+            `actual=${String(a2.fullSlateParts)}`
+          ),
+          assertion(
+            'main: a2 fullSlateGames === 20',
+            a2.fullSlateGames === 20,
+            `actual=${String(a2.fullSlateGames)}`
+          ),
+          assertion(
+            'main: a2 produced a structured scorecard',
+            Boolean(a2Card) && a2Card?.unstructured === false,
+            a2Card ? `seat=${a2Card.seat} unstructured=${a2Card.unstructured}` : 'no a2 scorecard'
+          ),
+          assertion(
+            'main: a2 not degraded',
+            !summary.degraded.includes('a2'),
+            `degraded=${summary.degraded.join(',') || '[]'}`
+          )
+        );
+        notes.push(
+          `a2 pages=${a2.fullSlateParts ?? 'null'}`,
+          `a2 scorecard=${a2Card ? 'structured' : 'missing'}`
+        );
+      }
+    }
+    return { assertions, notes };
+  },
+};
+
+export const CHECKS: readonly CheckDefinition[] = [
+  checkL42,
+  checkL39c,
+  checkL41,
+  checkL27d,
+  checkL40b,
+  checkL27c,
+  checkL31,
+  checkL30,
+  checkL40,
+];
+
+export function getCheck(id: CheckId): CheckDefinition {
+  const found = CHECKS.find((check) => check.id === id);
+  if (!found) throw new Error(`Unknown check id: ${id}`);
+  return found;
+}
+
+export function normalizeChangedPath(path: string): string {
+  return path.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+}
+
+export function checksForPaths(changedPaths: readonly string[]): CheckId[] {
+  const normalized = changedPaths.map(normalizeChangedPath).filter(Boolean);
+  return CHECKS.filter((check) =>
+    normalized.some((path) => check.paths.some((pattern) => pattern.test(path)))
+  ).map((check) => check.id);
+}
+
+export function evaluateCheck(
+  definition: CheckDefinition,
+  input: CheckInput
+): CheckResult {
+  try {
+    const outcome = definition.run(input);
+    return {
+      id: definition.id,
+      title: definition.title,
+      status: passStatus(outcome.assertions),
+      assertions: outcome.assertions,
+      notes: outcome.notes ?? [],
+      fixtures: definition.fixtures,
+    };
+  } catch (err: any) {
+    return {
+      id: definition.id,
+      title: definition.title,
+      status: 'FAIL',
+      assertions: [
+        assertion(
+          `${definition.id}: check execution`,
+          false,
+          err?.message ? String(err.message) : String(err)
+        ),
+      ],
+      notes: [],
+      fixtures: definition.fixtures,
+    };
+  }
+}
+
+export function parseCheckIds(raw: string): CheckId[] {
+  const ids = raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const out: CheckId[] = [];
+  for (const token of ids) {
+    const match = CHECK_IDS.find((id) => id.toLowerCase() === token.toLowerCase());
+    if (!match) {
+      throw new Error(`Unknown check '${token}'. Expected one of: ${CHECK_IDS.join(', ')}`);
+    }
+    if (!out.includes(match)) out.push(match);
+  }
+  return out;
+}
