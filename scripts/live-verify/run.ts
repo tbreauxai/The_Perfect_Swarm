@@ -318,7 +318,7 @@ Usage:
   npm run live:verify -- --mode quick --checks L39c,L41
 
 Options:
-  --mode quick|full     quick maps changed paths to checks; full runs all 9 checks (default: full)
+  --mode quick|full     quick maps changed paths to checks; full runs all ${CHECK_IDS.length} checks (default: full)
   --checks L42,L39c     explicit check list (overrides mode/path selection)
   --base <ref>          git base ref for quick mode (default: origin/main)
   --out <dir>           output directory (default: .live-verify/<timestamp>)

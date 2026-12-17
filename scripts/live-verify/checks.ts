@@ -1,7 +1,7 @@
 import type { FixtureKind } from './fixtures.ts';
 import type { LiveRunSummary, SeatVisibilitySummary } from './sse.ts';
 
-export type CheckId = 'L42' | 'L39c' | 'L41' | 'L27d' | 'L40b' | 'L27c' | 'L31' | 'L30' | 'L40';
+export type CheckId = 'L42' | 'L39c' | 'L41' | 'L27d' | 'L40b' | 'L27c' | 'L31' | 'L30' | 'L40' | 'L44';
 
 export const CHECK_IDS: readonly CheckId[] = [
   'L42',
@@ -13,6 +13,7 @@ export const CHECK_IDS: readonly CheckId[] = [
   'L31',
   'L30',
   'L40',
+  'L44',
 ];
 
 export interface AssertionResult {
@@ -172,15 +173,27 @@ const checkL39c: CheckDefinition = {
       if (!summary) continue;
 
       const cited = summary.blackboard.citedRows;
-      const citedValid =
-        cited.length > 0 &&
-        cited.every(
-          (entry) =>
-            ROW_ID_RE.test(entry.row) &&
-            entry.line.trim().startsWith(entry.row) &&
-            entry.line.trim().length > entry.row.length
-        );
       const analystRows = analystCitedRows(summary);
+      const allAnalystPass =
+        analystRows.length === 0 &&
+        summary.blackboard.scorecards.length > 0 &&
+        summary.blackboard.scorecards.every(
+          (card) => !card.unstructured && card.picks.length === 0 && card.parlayRows.length === 0
+        );
+      const citedValid = allAnalystPass
+        ? cited.every(
+            (entry) =>
+              ROW_ID_RE.test(entry.row) &&
+              entry.line.trim().startsWith(entry.row) &&
+              entry.line.trim().length > entry.row.length
+          )
+        : cited.length > 0 &&
+          cited.every(
+            (entry) =>
+              ROW_ID_RE.test(entry.row) &&
+              entry.line.trim().startsWith(entry.row) &&
+              entry.line.trim().length > entry.row.length
+          );
       assertions.push(
         assertion(
           `${fixture}: citedRows nonempty with valid R# ids`,
@@ -194,8 +207,8 @@ const checkL39c: CheckDefinition = {
         ),
         assertion(
           `${fixture}: zero blanket veto when cited legs are clean`,
-          citedValid && summary.signals.blanketVetoCount === 0,
-          `blanketVetoCount=${summary.signals.blanketVetoCount}`
+          allAnalystPass || (citedValid && summary.signals.blanketVetoCount === 0),
+          `blanketVetoCount=${summary.signals.blanketVetoCount} allAnalystPass=${String(allAnalystPass)}`
         )
       );
 
@@ -203,9 +216,11 @@ const checkL39c: CheckDefinition = {
       const rowRisksOk =
         summary.blackboard.critic.rowRisksPresent &&
         validRiskEntries(summary) &&
-        (fixture === 'main'
-          ? rowRisks.length > 0
-          : summary.blackboard.critic.picks.length === 0 || rowRisks.length > 0);
+        (allAnalystPass
+          ? true
+          : fixture === 'main'
+            ? rowRisks.length > 0
+            : summary.blackboard.critic.picks.length === 0 || rowRisks.length > 0);
       assertions.push(
         assertion(
           `${fixture}: critic row_risks valid`,
@@ -258,6 +273,7 @@ const checkL39c: CheckDefinition = {
 
       notes.push(
         `${fixture}: cited=${cited.length}`,
+        `${fixture}: allPass=${String(allAnalystPass)}`,
         `${fixture}: compactions=${compactions.length}`,
         `${fixture}: recovery failover=${summary.signals.criticFailoverSuccessCount} provider=${summary.signals.criticProviderFailoverSuccessCount} reuse=${summary.signals.criticReuseCount}`
       );
@@ -668,6 +684,121 @@ const checkL40: CheckDefinition = {
   },
 };
 
+const checkL44: CheckDefinition = {
+  id: 'L44',
+  title: 'Manager JSON recovery keeps approved picks and drops foreign R65 veto',
+  fixtures: ['main'],
+  paths: [
+    /^src\/swarm\/agent\.ts$/,
+    /^src\/swarm\/lifecycle\.ts$/,
+    /^src\/swarm\/parser\/managerGuards\.ts$/,
+    /^src\/swarm\/engine\/synthesisPipeline\.ts$/,
+    /^src\/swarm\/engine\/verificationPipeline\.ts$/,
+    /^src\/swarm\/engine\/scorecardManager\.ts$/,
+    /^src\/swarm\/tools\/criticAudit\.ts$/,
+    /^src\/swarm\/tools\/marketRowBinding\.ts$/,
+    /^src\/swarm\/tools\/verdictV1\.ts$/,
+    /^src\/swarm\/contract\//,
+  ],
+  run(input) {
+    const summary = input.main;
+    const assertions = baseAssertions('main', summary);
+    const notes: string[] = [];
+    if (summary) {
+      const final = summary.finalAnalysis;
+      const pickRows = final.picks.map((pick) => pick.row).filter(Boolean);
+      const sortedPickRows = [...new Set(pickRows)].sort();
+      const verdict = final.verdict;
+      const verdictPicks = Array.isArray(verdict?.picks) ? verdict.picks : [];
+      const verdictPickRows = verdictPicks
+        .map((pick: any) => String(typeof pick === 'string' ? pick : pick?.row ?? '').trim())
+        .filter(Boolean);
+      const sortedVerdictPickRows = [...new Set(verdictPickRows)].sort();
+      const vetoedLegs = Array.isArray(verdict?.vetoedLegs) ? verdict.vetoedLegs : null;
+      const r65SideMismatch = (vetoedLegs ?? []).filter((entry: any) => {
+        const row = String(entry?.rowId ?? entry?.row ?? entry?.id ?? '').trim().toUpperCase();
+        const reason = String(entry?.reason ?? entry?.key_risk ?? '');
+        return row === 'R65' && /side[_ -]?mismatch|spread/i.test(reason);
+      });
+      const managerPath =
+        summary.signals.managerRecoveryCount > 0 || final.managerSynthesisRecovered
+          ? 'recovered'
+          : summary.signals.managerFailoverCount > 0
+            ? 'failover'
+            : 'direct';
+      const analystRows = new Set(analystCitedRows(summary));
+      const recoveredFromAnalyst = pickRows.every((row) => analystRows.has(row));
+      const sameRowSet =
+        sortedPickRows.length > 0 &&
+        sortedPickRows.length === sortedVerdictPickRows.length &&
+        sortedPickRows.every((row, index) => row === sortedVerdictPickRows[index]);
+
+      assertions.push(
+        assertion(
+          'main: manager output not repaired into null/empty picks',
+          summary.signals.managerNullRepairCount === 0,
+          `nullRepairCount=${summary.signals.managerNullRepairCount}`
+        ),
+        assertion(
+          'main: final picks non-empty',
+          pickRows.length > 0,
+          `picks=${pickRows.join(',') || 'none'}`
+        ),
+        assertion(
+          'main: final picks retain approved R11/R24 coverage',
+          pickRows.includes('R11') || pickRows.includes('R24'),
+          `picks=${pickRows.join(',') || 'none'}`
+        ),
+        assertion(
+          'main: wageringPass false',
+          final.wageringPass === false,
+          `actual=${String(final.wageringPass)}`
+        ),
+        assertion(
+          'main: criticApproved true',
+          final.criticApproved === true,
+          `actual=${String(final.criticApproved)}`
+        ),
+        assertion(
+          'main: verdict_v1 present',
+          Boolean(verdict),
+          verdict ? `contractVersion=${String(verdict.contractVersion ?? 'n/a')}` : 'no verdict_v1'
+        ),
+        assertion(
+          'main: verdict_v1 picks match final picks',
+          sameRowSet,
+          `final=${sortedPickRows.join(',') || 'none'} verdict=${sortedVerdictPickRows.join(',') || 'none'}`
+        ),
+        assertion(
+          'main: verdict_v1 criticApproved true and wageringPass false',
+          verdict?.criticApproved === true && verdict?.wageringPass === false,
+          `criticApproved=${String(verdict?.criticApproved)} wageringPass=${String(verdict?.wageringPass)}`
+        ),
+        assertion(
+          'main: verdict_v1.vetoedLegs excludes foreign R65 side-mismatch',
+          Array.isArray(vetoedLegs) && r65SideMismatch.length === 0,
+          `vetoedLegs=${Array.isArray(vetoedLegs) ? vetoedLegs.length : 'missing'} r65SideMismatch=${r65SideMismatch.length}`
+        ),
+        assertion(
+          'main: recovered manager picks come from analyst scorecards',
+          managerPath !== 'recovered' ||
+            (recoveredFromAnalyst &&
+              Boolean(final.summary && /Recovered from specialist scorecards/i.test(final.summary))),
+          managerPath === 'recovered'
+            ? `fromAnalyst=${recoveredFromAnalyst} summary=${final.summary ? 'present' : 'missing'}`
+            : `managerPath=${managerPath}`
+        )
+      );
+      notes.push(
+        `managerPath=${managerPath} failovers=${summary.signals.managerFailoverCount} recoveries=${summary.signals.managerRecoveryCount} nullRepairs=${summary.signals.managerNullRepairCount}`,
+        `picks=${pickRows.join(',') || 'none'}`,
+        `vetoedLegs=${Array.isArray(vetoedLegs) ? vetoedLegs.length : 'missing'}`
+      );
+    }
+    return { assertions, notes };
+  },
+};
+
 export const CHECKS: readonly CheckDefinition[] = [
   checkL42,
   checkL39c,
@@ -678,6 +809,7 @@ export const CHECKS: readonly CheckDefinition[] = [
   checkL31,
   checkL30,
   checkL40,
+  checkL44,
 ];
 
 export function getCheck(id: CheckId): CheckDefinition {

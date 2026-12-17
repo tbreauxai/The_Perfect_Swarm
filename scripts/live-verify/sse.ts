@@ -125,6 +125,9 @@ export interface LiveRunSignals {
   criticFailoverSuccessCount: number;
   criticProviderFailoverSuccessCount: number;
   criticReuseCount: number;
+  managerRecoveryCount: number;
+  managerFailoverCount: number;
+  managerNullRepairCount: number;
   blanketVetoCount: number;
   criticUnavailable: boolean;
   criticScorecardInvalidCount: number;
@@ -171,9 +174,11 @@ export interface LiveRunSummary {
   seatVisibility: SeatVisibilitySummary[];
   finalAnalysis: {
     uiTitle: string | null;
+    summary: string | null;
     picks: Array<{ row: string; side: string; market: string; eventId: string }>;
     wageringPass: boolean | null;
     criticApproved: boolean | null;
+    managerSynthesisRecovered: boolean;
     verdict: any;
     passResult: any;
     reason: string | null;
@@ -229,6 +234,9 @@ export function extractSummary(input: RunSummaryInput): LiveRunSummary {
   let criticFailoverSuccessCount = 0;
   let criticProviderFailoverSuccessCount = 0;
   let criticReuseCount = 0;
+  let managerRecoveryCount = 0;
+  let managerFailoverCount = 0;
+  let managerNullRepairCount = 0;
   let blanketVetoCount = 0;
   let criticScorecardInvalidCount = 0;
   let criticScorecardUnstructuredCount = 0;
@@ -248,6 +256,7 @@ export function extractSummary(input: RunSummaryInput): LiveRunSummary {
     actions[action] = (actions[action] || 0) + 1;
     const role = String(data.agentRole || data.seat || '');
     const isCriticRole = /critic|risk/i.test(role);
+    const isManagerRole = /manager/i.test(role);
 
     if (action === 'Critic Prompt Compacted for Provider Budget') {
       const out = data.output ?? {};
@@ -265,6 +274,18 @@ export function extractSummary(input: RunSummaryInput): LiveRunSummary {
     }
     if (action === 'Critic Scorecard Failover Succeeded') criticFailoverSuccessCount += 1;
     if (action === 'Critic Scorecard Reused from Early Pass') criticReuseCount += 1;
+    if (/^Manager (?:Synthesis|Verification) Recovered from Specialist Picks/.test(action)) {
+      managerRecoveryCount += 1;
+    }
+    if (action.startsWith('Completed execution via failover') && isManagerRole) {
+      managerFailoverCount += 1;
+    }
+    if (isManagerRole && data.output && typeof data.output === 'object') {
+      const output = data.output as any;
+      const noPicks =
+        output.picks == null || (Array.isArray(output.picks) && output.picks.length === 0);
+      if (output._repaired === true && noPicks) managerNullRepairCount += 1;
+    }
     if (action.startsWith('Completed execution via failover') && isCriticRole) {
       criticProviderFailoverSuccessCount += 1;
     }
@@ -497,9 +518,11 @@ export function extractSummary(input: RunSummaryInput): LiveRunSummary {
     seatVisibility,
     finalAnalysis: {
       uiTitle: final.ui_title ? String(final.ui_title) : null,
+      summary: typeof final.summary === 'string' ? final.summary : null,
       picks: finalPicks,
       wageringPass: typeof final.wageringPass === 'boolean' ? final.wageringPass : null,
       criticApproved: typeof final.criticApproved === 'boolean' ? final.criticApproved : null,
+      managerSynthesisRecovered: final.managerSynthesisRecovered === true,
       verdict: final.verdict_v1 ?? null,
       passResult: final.passResult ?? null,
       reason: final.reason ? String(final.reason) : null,
@@ -515,6 +538,9 @@ export function extractSummary(input: RunSummaryInput): LiveRunSummary {
       criticFailoverSuccessCount,
       criticProviderFailoverSuccessCount,
       criticReuseCount,
+      managerRecoveryCount,
+      managerFailoverCount,
+      managerNullRepairCount,
       blanketVetoCount,
       criticUnavailable,
       criticScorecardInvalidCount,
