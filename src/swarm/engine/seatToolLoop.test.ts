@@ -3,6 +3,9 @@ import {
   runSeatWithTools,
   getRoleToolNames,
   getSeatCallDeadlineMs,
+  resolveRunAwareSeatDeadlineMs,
+  RUN_CRITIC_STAGE_RESERVE_MS,
+  RUN_AGGREGATION_RESERVE_MS,
   OFFLINE_CALL_DEADLINE_MS
 } from './seatToolLoop.ts';
 import { ToolRegistry } from '../tools/registry.ts';
@@ -515,5 +518,96 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     expect(res.rounds).toBe(1);
     expect(mockAgent.run).toHaveBeenCalledTimes(1);
     expect(res.report).toContain('picks');
+  });
+
+  it('L42: reserves critic and cluster-aggregation budget from the run deadline', () => {
+    expect(resolveRunAwareSeatDeadlineMs({
+      baseDeadlineMs: 75000,
+      isCritic: false,
+      now: 0,
+      runDeadlineAt: 240000
+    })).toBe(75000);
+    expect(resolveRunAwareSeatDeadlineMs({
+      baseDeadlineMs: 240000,
+      isCritic: true,
+      now: 78000,
+      runDeadlineAt: 240000
+    })).toBe(240000 - 78000 - RUN_AGGREGATION_RESERVE_MS);
+    expect(resolveRunAwareSeatDeadlineMs({
+      baseDeadlineMs: 240000,
+      isCritic: true,
+      now: 150000,
+      runDeadlineAt: 240000
+    })).toBe(240000 - 150000 - RUN_AGGREGATION_RESERVE_MS);
+    expect(resolveRunAwareSeatDeadlineMs({
+      baseDeadlineMs: 75000,
+      isCritic: false,
+      now: 100000,
+      runDeadlineAt: 240000
+    })).toBe(240000 - 100000 - RUN_CRITIC_STAGE_RESERVE_MS - RUN_AGGREGATION_RESERVE_MS);
+  });
+
+  it('L42: caps a late critic seat so cluster aggregation keeps its tail budget', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      vi.setSystemTime(0);
+      const runController = new AbortController();
+      (runController.signal as any).deadlineAt = 240000;
+      vi.setSystemTime(170000);
+      const registry = new ToolRegistry();
+      const hangingAgent: any = {
+        provider: 'groq',
+        role: 'Risk Critic',
+        run: vi.fn(() => new Promise(() => {}))
+      };
+      const pending = runSeatWithTools({
+        agent: hangingAgent,
+        seat: 'critic',
+        prompt: 'Audit picks',
+        registry,
+        context: { abortSignal: runController.signal, addEvent: vi.fn(), events: [] } as any
+      });
+      const assertion = expect(pending).rejects.toThrow('seat_timeout');
+      await vi.advanceTimersByTimeAsync(10001);
+      await assertion;
+      expect(Date.now()).toBe(180001);
+      expect(Date.now()).toBeLessThanOrEqual(240000 - RUN_AGGREGATION_RESERVE_MS + 1000);
+    } finally {
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('L42: caps a late proposer seat before it can consume critic + aggregation budget', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      vi.setSystemTime(0);
+      const runController = new AbortController();
+      (runController.signal as any).deadlineAt = 240000;
+      vi.setSystemTime(100000);
+      const registry = new ToolRegistry();
+      const hangingAgent: any = {
+        provider: 'groq',
+        role: 'Quant Proposer',
+        id: 'a1',
+        run: vi.fn(() => new Promise(() => {}))
+      };
+      const pending = runSeatWithTools({
+        agent: hangingAgent,
+        seat: 'a1',
+        prompt: 'Analyze slate',
+        registry,
+        context: { abortSignal: runController.signal, addEvent: vi.fn(), events: [] } as any
+      });
+      const assertion = expect(pending).rejects.toThrow('seat_timeout');
+      await vi.advanceTimersByTimeAsync(20001);
+      await assertion;
+      expect(Date.now()).toBe(120001);
+    } finally {
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

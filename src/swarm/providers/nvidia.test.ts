@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS } from './nvidia.ts';
+import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_MAX_TOKENS } from './nvidia.ts';
 import { ProviderRegistry } from './registry.ts';
 
 describe('NvidiaAdapter', () => {
@@ -410,5 +410,88 @@ describe('NvidiaAdapter', () => {
         expect(capturedBody.reasoning_effort).not.toBe('none');
         expect(capturedBody.chat_template_kwargs?.enable_thinking).toBe(true);
         expect(result).toBe('{"reasoning_output":"valid"}');
+    });
+
+    it('L42: Nemotron 3.5 Super analyst fallback disables thinking, low-caps tokens, and stays single-attempt fast', async () => {
+        const adapter = new NvidiaAdapter();
+        const capturedBodies: any[] = [];
+        const capturedTimeouts: number[] = [];
+        const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+        const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(((ms: number) => {
+            capturedTimeouts.push(ms);
+            return originalTimeout(ms);
+        }) as any);
+        let attempts = 0;
+        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
+            attempts++;
+            capturedBodies.push(JSON.parse(opts.body));
+            const err = new Error('Request timed out');
+            err.name = 'TimeoutError';
+            throw err;
+        });
+
+        try {
+            await expect(adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+                prompt: 'Propose market picks',
+                role: 'Market Proposer',
+                agentId: 'a2',
+                config: { responseMimeType: 'application/json', maxTokens: 4096 },
+                timeoutMs: 28000
+            })).rejects.toThrow(/\[TIMEOUT\]/);
+            expect(attempts).toBe(1);
+            expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: false });
+            expect(capturedBodies[0].reasoning_effort).toBeUndefined();
+            expect(capturedBodies[0].max_tokens).toBeLessThanOrEqual(NVIDIA_SUPER_FALLBACK_MAX_TOKENS);
+            expect(capturedTimeouts[0]).toBeLessThanOrEqual(NVIDIA_SUPER_FALLBACK_TIMEOUT_MS);
+        } finally {
+            timeoutSpy.mockRestore();
+        }
+    });
+
+    it('L42: retries a Nemotron 3.5 Super reasoning-length empty completion once with thinking disabled', async () => {
+        const adapter = new NvidiaAdapter();
+        const capturedBodies: any[] = [];
+        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
+            capturedBodies.push(JSON.parse(opts.body));
+            if (capturedBodies.length === 1) {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers(),
+                    json: async () => ({
+                        choices: [{ message: { content: '' }, finish_reason: 'length' }],
+                        usage: {
+                            completion_tokens: 4096,
+                            completion_tokens_details: { reasoning_tokens: 4096 }
+                        }
+                    })
+                } as any;
+            }
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({
+                    choices: [{ message: { content: '{"summary":"ok","picks":[]}' }, finish_reason: 'stop' }]
+                })
+            } as any;
+        });
+
+        const result = await adapter.call({
+            apiKey: 'nvapi-test-key',
+            modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+            prompt: 'Compile final slate',
+            role: 'Manager Node',
+            config: { responseMimeType: 'application/json', maxTokens: 4096 },
+            timeoutMs: 15000
+        });
+
+        expect(capturedBodies).toHaveLength(2);
+        expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
+        expect(capturedBodies[1].chat_template_kwargs).toEqual({ enable_thinking: false });
+        expect(capturedBodies[1].reasoning_effort).toBeUndefined();
+        expect(result).toBe('{"summary":"ok","picks":[]}');
     });
 });

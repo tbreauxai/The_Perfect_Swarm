@@ -112,4 +112,45 @@ describe('GeminiAdapter', () => {
             aiClient: mockClient
         })).rejects.toThrow(/\[RATE_LIMIT_429\] Gemini quota\/rate limit exceeded/);
     });
+
+    it('L42: retries a timeout once and succeeds if the second attempt completes', async () => {
+        const generateContentMock = vi.fn()
+            .mockRejectedValueOnce(new Error('[TIMEOUT] Gemini request timed out after 12000ms.'))
+            .mockResolvedValueOnce({
+                text: '{"result":"recovered"}',
+                usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 }
+            });
+        const adapter = new GeminiAdapter();
+        const result = await adapter.call({
+            modelName: 'gemini-4-hydrogen',
+            prompt: 'Propose slate picks',
+            apiKey: 'fake-key',
+            aiClient: { models: { generateContent: generateContentMock } } as any,
+            timeoutMs: 15000
+        });
+        expect(generateContentMock).toHaveBeenCalledTimes(2);
+        expect(result).toBe('{"result":"recovered"}');
+    });
+
+    it('L42: marks a Gemini timeout as retried after the single retry also times out', async () => {
+        const generateContentMock = vi.fn()
+            .mockRejectedValue(new Error('[TIMEOUT] Gemini request timed out after 15000ms.'));
+        const adapter = new GeminiAdapter();
+        let caught: any;
+        try {
+            await adapter.call({
+                modelName: 'gemini-4-hydrogen',
+                prompt: 'Propose slate picks',
+                apiKey: 'fake-key',
+                aiClient: { models: { generateContent: generateContentMock } } as any,
+                timeoutMs: 15000
+            });
+        } catch (err) {
+            caught = err;
+        }
+        expect(generateContentMock).toHaveBeenCalledTimes(2);
+        expect(String(caught?.message || '')).toContain('[TIMEOUT]');
+        expect(caught?.retryAttempted).toBe(true);
+        expect(caught?.reason).toBe('timeout');
+    });
 });

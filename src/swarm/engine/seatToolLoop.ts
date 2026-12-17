@@ -32,7 +32,7 @@ import {
   normalizeKeyFactTool,
   HARD_GAME_FOLLOWUP_MAX_CALLS
 } from './hardGameFollowup.ts';
-import { combineSignals } from '../utils/abort.ts';
+import { combineSignals, getSignalDeadlineAt } from '../utils/abort.ts';
 
 export const PROVIDER_CALL_DEADLINES: Record<string, number> = {
   groq: 20000,
@@ -49,6 +49,27 @@ export const SEAT_DEADLINE_MS = 75000;
 // and two rounds at the worst case.
 export const OFFLINE_CALL_DEADLINE_MS = 90000;
 export const OFFLINE_SEAT_DEADLINE_MS = 210000;
+// L42: when a run signal carries an absolute deadline, cap each seat so the
+// critic stage and cluster aggregation/synthesis always keep tail budget.
+export const RUN_CRITIC_STAGE_RESERVE_MS = 60000;
+export const RUN_AGGREGATION_RESERVE_MS = 60000;
+
+export function resolveRunAwareSeatDeadlineMs(params: {
+  baseDeadlineMs: number;
+  isCritic: boolean;
+  now?: number;
+  runDeadlineAt?: number;
+}): number {
+  const { baseDeadlineMs, isCritic } = params;
+  const now = params.now ?? Date.now();
+  const runDeadlineAt = params.runDeadlineAt;
+  if (runDeadlineAt === undefined || !Number.isFinite(runDeadlineAt)) return baseDeadlineMs;
+  const remainingRunMs = runDeadlineAt - now;
+  const reserveMs = isCritic
+    ? RUN_AGGREGATION_RESERVE_MS
+    : RUN_CRITIC_STAGE_RESERVE_MS + RUN_AGGREGATION_RESERVE_MS;
+  return Math.max(0, Math.min(baseDeadlineMs, remainingRunMs - reserveMs));
+}
 
 export function isCriticSeatName(seat: string): boolean {
   const norm = String(seat || '').toLowerCase().trim();
@@ -246,13 +267,24 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     : (agent as any).fallbacks) || params.runConfig?.fallbackProviders || [];
   const targetCount = 1 + (Array.isArray(fallbackList) ? fallbackList.length : 0);
   const offlineSeat = isOfflineSeatRun(agent.role, params.runConfig);
-  const effectiveSeatDeadlineMs = offlineSeat
+  const baseSeatDeadlineMs = offlineSeat
     ? Math.max(SEAT_DEADLINE_MS, OFFLINE_SEAT_DEADLINE_MS)
     : isCriticSeatName(seat)
       ? Math.max(SEAT_DEADLINE_MS, CRITIC_CALL_DEADLINE_MS * Math.max(2, targetCount) + 15000)
       : SEAT_DEADLINE_MS;
 
   const seatStartAt = Date.now();
+  const runDeadlineAt =
+    getSignalDeadlineAt(parentSignal) ??
+    (Number.isFinite(Number((params.runConfig as any)?.runDeadlineAt))
+      ? Number((params.runConfig as any).runDeadlineAt)
+      : undefined);
+  const effectiveSeatDeadlineMs = resolveRunAwareSeatDeadlineMs({
+    baseDeadlineMs: baseSeatDeadlineMs,
+    isCritic: isCriticSeatName(seat),
+    now: seatStartAt,
+    ...(runDeadlineAt !== undefined ? { runDeadlineAt } : {})
+  });
   const seatDeadlineAt = seatStartAt + effectiveSeatDeadlineMs;
 
   const logFailure = (startTime: number, err: any) => {

@@ -27,7 +27,7 @@ import {
     LimiterSkipError
 } from './providers/limiter.ts';
 import { isGemini3Or4Model } from './providers/gemini.ts';
-import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS } from './providers/nvidia.ts';
+import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, isNvidiaSuperModel } from './providers/nvidia.ts';
 import { parseRetryAfterMs } from './utils/httpTimeouts.ts';
 import { isModelDead, DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 import { groqPromptCharCap, isGroqGptOss120b, isManagerSeatRole, resolveGroqGptOss120bReasoningEffort } from './providers/groq.ts';
@@ -45,6 +45,9 @@ import { isBlockedBuiltinTool } from './tools/registry.ts';
 import { throwIfAborted, isAbortError } from './utils/abort.ts';
 
 export { DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
+
+/** L42: bounded Gemini fallback timeout for proposer seats (was an arbitrary 12s cap). */
+export const GEMINI_PROPOSER_TIMEOUT_MS = 20000;
 
 /**
  * Autonomous Swarm Agent decoupled from specific LLM provider implementations.
@@ -1045,6 +1048,7 @@ export class Agent {
         let lastError: any = null;
         let lastFailedProvider = this.provider;
         let lastFailedModel = this.modelName;
+        let geminiTimeoutRetryUsed = false;
 
         for (let targetIdx = 0; targetIdx < targetChain.length; targetIdx++) {
             throwIfAborted(runSignal);
@@ -1427,8 +1431,9 @@ export class Agent {
             // never recover by retrying; transient (429/5xx/timeout) errors either
             // fail over immediately (when a backup exists) or get one quick retry.
             // S3.2: a1/Quant on NVIDIA uses a single-attempt 30s timeout so stalls fail over immediately.
+            // L42: Gemini gets one bounded retry on timeout when a non-Gemini backup exists.
             // config.noRetry (startup benchmark): one attempt per target, so a 429 is never retried.
-            const maxRetries = (config?.noRetry || (isQuantRole && currentTarget.provider === 'nvidia') || (isQuantRole && currentTarget.provider === 'gemini')) ? 1 : 2;
+            const maxRetries = (config?.noRetry || (isQuantRole && currentTarget.provider === 'nvidia')) ? 1 : 2;
 
             for (let attempt = 1; attempt <= maxRetries; attempt++) {
                 throwIfAborted(runSignal);
@@ -1437,9 +1442,15 @@ export class Agent {
                     const adapter = ProviderRegistry.get(currentTarget.provider);
                     
                     const roleLower = this.role.toLowerCase();
+                    const isNvidiaSuperFallbackTarget =
+                        currentTarget.provider === 'nvidia' &&
+                        isNvidiaSuperModel(targetModel) &&
+                        !isManagerSeatRole(this.role, this.id) &&
+                        !isCriticRole;
                     const isNvidiaReasoningTarget =
                         currentTarget.provider === 'nvidia' &&
-                        /nemotron|deepseek-r1|qwq/i.test(targetModel);
+                        /nemotron|deepseek-r1|qwq/i.test(targetModel) &&
+                        !isNvidiaSuperFallbackTarget;
                     const isGeminiThinkingTarget =
                         currentTarget.provider === 'gemini' &&
                         isGemini3Or4Model(targetModel) &&
@@ -1526,8 +1537,6 @@ export class Agent {
                         const payloadToEstimate = targetSystemInstruction
                             ? `${targetSystemInstruction}\n${effectivePrompt}`
                             : effectivePrompt;
-                        const isA1GeminiTarget = isQuantRole && currentTarget.provider === 'gemini';
-                        const hasNextTarget = targetIdx < targetChain.length - 1;
                         // Hard cap check: never send a critic prompt over the provider's
                         // configured char or input-token limit.
                         if (isCriticRole && !criticPromptFitsProvider(String(currentTarget.provider), targetPrompt, targetSystemInstruction)) {
@@ -1542,8 +1551,7 @@ export class Agent {
                                 provider: String(currentTarget.provider),
                                 model: targetModel,
                                 estTokens: estimateTokens(payloadToEstimate),
-                                maxBudgetWaitMs: maxBudgetWait,
-                                skip503Retry: isA1GeminiTarget && hasNextTarget
+                                maxBudgetWaitMs: maxBudgetWait
                             },
                             () => lb.executeWithTelemetry(
                                 currentTarget.provider,
@@ -1558,11 +1566,14 @@ export class Agent {
                                         isQuantRole &&
                                         currentTarget.provider === 'gemini' &&
                                         /gemini-4-hydrogen/i.test(targetModel);
-                                    // Ultra/550b and Nemotron 3.5 Super (the manager 1M route) get the
+                                    // Ultra/550b and Nemotron 3.5 Super on manager/critic seats get the
                                     // intended 60-90s slow-model timeout so JSON reasoning is not cut off.
+                                    // L42: Super on an analyst fallback stays fast so the seat reaches its next backup.
                                     const isSlowNvidiaTarget =
                                         currentTarget.provider === 'nvidia' &&
-                                        /nemotron.*ultra|550b|nemotron-3\.5-super/i.test(targetModel);
+                                        (/nemotron.*ultra|550b/i.test(targetModel) ||
+                                            (isNvidiaSuperModel(targetModel) &&
+                                                (isManagerSeatRole(this.role, this.id) || isCriticRole)));
                                     const isQuantNvidiaTarget =
                                         currentTarget.provider === 'nvidia' &&
                                         isQuantRole &&
@@ -1572,14 +1583,18 @@ export class Agent {
                                         (this.id === 'a1' || this.id === 'a2' || /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || ''));
                                     const targetTimeoutMs = isSlowNvidiaTarget
                                         ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), NVIDIA_ULTRA_MAX_TIMEOUT_MS)
-                                        : ((isA1GeminiTarget && targetIdx > 0)
-                                            ? Math.min(timeoutMs, 12000)
-                                            : (isA1HydrogenTarget
-                                                ? Math.min(timeoutMs, 20000)
-                                                : (isNonGoogleFastTimeoutProvider
-                                                    ? Math.min(isQuantNvidiaTarget ? Math.min(timeoutMs, 15000) : timeoutMs, 18000)
-                                                    : (isProposerGeminiTarget ? Math.min(timeoutMs, 20000) : timeoutMs))));
+                                        : (isA1HydrogenTarget
+                                            ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS)
+                                            : (isNonGoogleFastTimeoutProvider
+                                                ? Math.min(isQuantNvidiaTarget ? Math.min(timeoutMs, 15000) : timeoutMs, 18000)
+                                                : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs)));
                                     const effectiveCallConfig = (() => {
+                                        if (isNvidiaSuperFallbackTarget) {
+                                            return {
+                                                ...effectiveRuntimeConfig,
+                                                reasoning: { enabled: false, exclude: true }
+                                            };
+                                        }
                                         if (currentTarget.provider === 'groq' && isGroqGptOss120b(targetModel) && isManagerSeatRole(this.role, this.id)) {
                                             const cappedEffort = resolveGroqGptOss120bReasoningEffort({
                                                 role: this.role,
@@ -1919,9 +1934,58 @@ export class Agent {
                         );
                     }
 
-                    const skipGeminiSiblings =
+                    const findUsableLaterFallback = (predicate: (cand: ProviderCredential) => boolean): number => {
+                        for (let j = targetIdx + 1; j < targetChain.length; j++) {
+                            const cand = targetChain[j];
+                            if (!cand || !predicate(cand)) continue;
+                            const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
+                            if (isModelDead(String(cand.provider), candModel)) continue;
+                            if (globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) continue;
+                            return j;
+                        }
+                        return -1;
+                    };
+
+                    // L42: one bounded Gemini timeout retry before leaving the provider
+                    // (the real adapter marks its own timeout retry to avoid a double retry).
+                    const isGeminiTimeout = currentTarget.provider === 'gemini' && isTimeout;
+                    const hasNonGeminiFallbackLater = isGeminiTimeout && findUsableLaterFallback((cand) => cand.provider !== 'gemini') >= 0;
+                    const geminiTimeoutRetriedByAdapter = Boolean((err as any)?.retryAttempted);
+                    const canRetryGeminiTimeout =
+                        isGeminiTimeout &&
+                        !geminiTimeoutRetriedByAdapter &&
+                        !geminiTimeoutRetryUsed &&
+                        !config?.noRetry &&
+                        !effectiveDisableFallback &&
+                        attempt < maxRetries &&
+                        hasNonGeminiFallbackLater;
+                    if (canRetryGeminiTimeout) {
+                        geminiTimeoutRetryUsed = true;
+                        console.warn(`[${this.role}][gemini] ${targetModel} timed out; retrying once before failover`);
+                        context.addEvent({
+                            agentRole: eventRole,
+                            action: 'Provider Timeout Retry',
+                            modelName: `${currentTarget.provider} / ${targetModel}`,
+                            prompt: `Retrying Gemini once after timeout: ${errorSnippet}`,
+                            durationMs: attemptDurationMs,
+                            output: {
+                                provider: String(currentTarget.provider),
+                                model: targetModel,
+                                attempt,
+                                reason: 'timeout_retry'
+                            }
+                        });
+                        continue;
+                    }
+
+                    const isProjectWideGeminiFailure =
                         currentTarget.provider === 'gemini' && isGeminiProjectWideFailure(err);
-                    if (skipGeminiSiblings) {
+                    const skipGeminiAfterTimeout =
+                        isGeminiTimeout &&
+                        hasNonGeminiFallbackLater &&
+                        (geminiTimeoutRetriedByAdapter || geminiTimeoutRetryUsed);
+                    const skipGeminiSiblings = isProjectWideGeminiFailure || skipGeminiAfterTimeout;
+                    if (isProjectWideGeminiFailure) {
                         const cooldownMs = (httpStatus === 401 || httpStatus === 402 || httpStatus === 403) ? BILLING_COOLDOWN_MS : MODEL_COOLDOWN_MS;
                         const reasonPrefix = (httpStatus === 401 || httpStatus === 402 || httpStatus === 403) ? '[BILLING_COOLDOWN_SKIP] ' : '';
                         globalProviderLimiter.openProviderCooldown(
@@ -1930,6 +1994,15 @@ export class Agent {
                             `${reasonPrefix}gemini project-wide error (${httpStatus ?? 'unknown'}): ${errorSnippet}`
                         );
                     }
+
+                    // L42: if a reasoning NVIDIA fallback burns its cap (empty/compact),
+                    // skip remaining NVIDIA targets and jump to a usable non-NVIDIA backup.
+                    const isNvidiaReasoningBurn =
+                        currentTarget.provider === 'nvidia' &&
+                        /nemotron/i.test(targetModel) &&
+                        (errMsg.includes('EMPTY_COMPLETION') || /\[PARSE_FAILED:max_tokens\]/i.test(errMsg));
+                    const skipNvidiaReasoningTargets =
+                        isNvidiaReasoningBurn && findUsableLaterFallback((cand) => cand.provider !== 'nvidia') >= 0;
 
                     const hasNextProvider = targetIdx < targetChain.length - 1;
 
@@ -1945,6 +2018,7 @@ export class Agent {
                             const cand = targetChain[j];
                             if (cand === undefined) continue;
                             if (skipGeminiSiblings && cand.provider === 'gemini') continue;
+                            if (skipNvidiaReasoningTargets && cand.provider === 'nvidia') continue;
                             const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
                             if (isModelDead(String(cand.provider), candModel)) continue;
                             const candHasFastBackup = hasHealthyFastAlternative(

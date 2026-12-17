@@ -16,6 +16,28 @@ export function throwIfAborted(signal?: AbortSignal): void {
     throw createAbortError(typeof reason === 'string' && reason.trim() ? reason : 'Run aborted');
 }
 
+/** Absolute run deadline attached to a run abort signal, when present. */
+export function getSignalDeadlineAt(signal?: AbortSignal | null): number | undefined {
+    if (!signal) return undefined;
+    const direct = Number((signal as any).deadlineAt);
+    if (Number.isFinite(direct) && direct > 0) return direct;
+    return undefined;
+}
+
+function copySignalDeadline(target: AbortSignal, deadlineAt?: number): AbortSignal {
+    if (deadlineAt === undefined) return target;
+    try {
+        (target as any).deadlineAt = deadlineAt;
+    } catch {
+        try {
+            Object.defineProperty(target, 'deadlineAt', { value: deadlineAt, enumerable: false, configurable: true });
+        } catch {
+            // Ignore non-extensible AbortSignal implementations.
+        }
+    }
+    return target;
+}
+
 /** Combines multiple abort signals into one signal that aborts when any input aborts. */
 export function combineSignals(
     ...signals: Array<AbortSignal | undefined | null>
@@ -23,8 +45,15 @@ export function combineSignals(
     const active = signals.filter((s): s is AbortSignal => Boolean(s));
     if (active.length === 0) return undefined;
     if (active.length === 1) return active[0]!;
+    const deadlineAt = active.reduce<number | undefined>((earliest, source) => {
+        const candidate = getSignalDeadlineAt(source);
+        if (candidate === undefined) return earliest;
+        return earliest === undefined ? candidate : Math.min(earliest, candidate);
+    }, undefined);
     const anyFn = (AbortSignal as any).any;
-    if (typeof anyFn === 'function') return anyFn(active) as AbortSignal;
+    if (typeof anyFn === 'function') {
+        return copySignalDeadline(anyFn(active) as AbortSignal, deadlineAt);
+    }
     const controller = new AbortController();
     const forward = (source: AbortSignal) => {
         if (!controller.signal.aborted) controller.abort((source as any).reason);
@@ -36,7 +65,7 @@ export function combineSignals(
         }
         source.addEventListener('abort', () => forward(source), { once: true });
     }
-    return controller.signal;
+    return copySignalDeadline(controller.signal, deadlineAt);
 }
 
 /**
