@@ -112,12 +112,18 @@ export function renderCompactScorecardInstruction(seat: string, v2: boolean = sc
     const edgeField = v2 ? '' : ',"edge":3.5';
     const edgeRule = v2
         ? 'No edge field (code computes it). '
-        : '"edge" is a number in percent. ';
+        : 'edge percent; ';
     return `\n\nOUTPUT FORMAT (scorecard mode):
-Reply with ONE JSON object only:
 {"seat":"${seat}","picks":[{"row":"R1","note":"max 60 chars"}],"parlay":{"rows":["R1"],"targetFit":"in"}${edgeField},"key_risk":"max 120 chars","confidence":0.62,"status":"ok"}
-Rules: cite rows only from tables (R1..Rn); max 8 picks; parlay optional, targetFit in/near/none; ${edgeRule}"confidence" 0..1; "status" ok or no_play (no_play with picks [] when nothing qualifies).
-JSON only.`;
+Rules
+Cite table rows only (R1..Rn)
+Max 8 picks
+Parlay optional targetFit in/near/none
+${edgeRule}
+Confidence 0..1
+Status ok or no_play
+no_play uses picks []
+JSON only`;
 }
 
 export interface ScorecardValidation<T> {

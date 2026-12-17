@@ -745,10 +745,13 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
       cursor += count;
     }
     if (cursor === headers.length) {
-      for (const trim of [24, 48, 72, 96, 128, 160, 200, 256]) {
+      const trimSteps = [24, 48, 72, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768];
+      for (const trim of trimSteps) {
         const trimmed = packAtBudget(charBudget, trim, ranges);
-        if (!trimmed) continue;
-        if (trimmed.totalEstimatedTokens <= totalLimit) return buildPlanResult(trimmed);
+        if (trimmed && trimmed.totalEstimatedTokens <= totalLimit) return buildPlanResult(trimmed);
+        // L40b: uneven pages can require a different split even when the first ranges fail the cap.
+        const alt = packAtBudget(charBudget, trim);
+        if (alt && alt.totalEstimatedTokens <= totalLimit) return buildPlanResult(alt);
       }
     }
     const ratio = Math.min(0.95, Math.max(0.78, (totalLimit / packed.totalEstimatedTokens) * 0.98));

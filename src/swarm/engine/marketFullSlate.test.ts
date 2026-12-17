@@ -194,6 +194,74 @@ function buildLiveShapeFixture() {
   return { board, dossier, events: allEventIds, rows: allRowIds, expectedTags };
 }
 
+type LiveShapeFixture = ReturnType<typeof buildLiveShapeFixture>;
+
+// L40b live-retest shape: 20 games / 131 rows with the row-length + book-marker delta
+// that produced 3 valid pages at 5,551/5,578/5,499 chars but 7,096 estimated tokens
+// (over Groq's 6,600 total cap) on main a19539b2.
+function buildHeavyLiveRetestFixture(): LiveShapeFixture {
+  const fixture = buildLiveShapeFixture();
+  for (const entry of fixture.dossier.entries) {
+    if (entry.rows) {
+      entry.rows = entry.rows.split(' | ').map(seg => `${seg}xxxxxx|FD`).join(' | ');
+    }
+  }
+  return fixture;
+}
+
+async function runMarketSeatWithCalls(
+  fixture: LiveShapeFixture,
+  input: { task?: string; historicalContext?: string } = {}
+) {
+  const calls: Array<{ system: string; prompt: string; config: any }> = [];
+  const visibility: any[] = [];
+  let systemInstruction = '';
+  const analyst = {
+    id: 'market',
+    role: 'Market Proposer',
+    provider: 'groq',
+    modelName: 'openai/gpt-oss-120b',
+    setSystemInstruction(value: string) {
+      systemInstruction = value;
+    },
+    getSystemInstruction() {
+      return systemInstruction;
+    },
+    async run(prompt: string, _context: unknown, config: any) {
+      calls.push({ system: systemInstruction, prompt, config });
+      const eventMatches = fixture.events.filter(id => prompt.includes(`event_id=${id}`));
+      const rowMatch = prompt.match(/Rows:[^\n]*?\b(R\d+)\b/)?.[1] || prompt.match(/\bR\d+\b/)?.[0] || 'R1';
+      return JSON.stringify({
+        seat: 'market',
+        picks: [{ row: rowMatch, note: `part with ${eventMatches.length} games` }],
+        parlay: { rows: [rowMatch], targetFit: 'near' },
+        edge: 2.5,
+        key_risk: `Risk for ${eventMatches[0] || 'slate'}`,
+        confidence: 0.62,
+        status: 'ok'
+      });
+    }
+  };
+  const executeAnalyst = createAnalystExecutor({
+    task: input.task || 'Analyze today\'s full 20-game slate and build the best parlay',
+    chunks: [fixture.board],
+    profile: {},
+    historicalContext: input.historicalContext || '',
+    targetAppId: 'test-app',
+    context: new SwarmContext(),
+    toolRegistry: new ToolRegistry([]),
+    analystClusterMap: new Map(),
+    bypassCache: true,
+    scorecardMode: true,
+    unifiedDossier: fixture.dossier,
+    eventIds: fixture.events,
+    settings: { appId: 'test-app' } as any,
+    onSeatVisibility: (entry) => visibility.push(entry)
+  });
+  const result: any = await executeAnalyst(analyst as any, fixture.board, 0);
+  return { calls, result, visibility };
+}
+
 describe('L27 Market Proposer full-slate delivery on tight providers', () => {
   it('L27c: keeps Health Balance, compact prices, Steam, Divergence, and standard headers on live-shape 20-game Groq slate', async () => {
     const fixture = buildLiveShapeFixture();
@@ -624,5 +692,111 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
     expect(visibility[0].dossierTruncated).toBe(false);
     expect(visibility[0].inputChars).toBeGreaterThan(budgetChars);
     expect(visibility[0].inputChars).toBeLessThanOrEqual(3 * budgetChars);
+  });
+
+  it('L40b: real-shaped 20-game/131-row workload fits <=6,600 tokens and pages instead of the 11-row fallback', async () => {
+    const fixture = buildHeavyLiveRetestFixture();
+    const { calls, result, visibility } = await runMarketSeatWithCalls(fixture);
+    const budgetChars = seatBudget('groq').maxPromptChars;
+    const totalInputTokens = calls.reduce(
+      (sum, call) => sum + TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`),
+      0
+    );
+
+    expect(calls.length).toBe(3);
+    expect(calls.map(c => (c.prompt.match(/event_id=/g) || []).length).sort()).toEqual([6, 7, 7]);
+    expect(totalInputTokens).toBeGreaterThan(6000);
+    expect(totalInputTokens).toBeLessThanOrEqual(6600);
+    for (const call of calls) {
+      expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budgetChars);
+      expect(call.prompt).toContain('Full Slate Part ');
+      expect(call.prompt).toContain('Game Slate:');
+      expect(call.prompt).toContain('Unified Matchup Dossier:');
+      expect(call.prompt).toContain('=== GAME DOSSIER: ');
+      expect(call.prompt).not.toContain('not fetched');
+      for (const rule of ['Health Balance', 'uncertain_questionable', 'ml_home', 'Steam', 'Pillar 3']) {
+        expect(call.system).toContain(rule);
+      }
+    }
+
+    const seenEvents: string[] = [];
+    for (const eventId of fixture.events) {
+      const promptsWithGame = calls.filter(c => c.prompt.includes(`event_id=${eventId}`));
+      expect(promptsWithGame.length).toBe(1);
+      const prompt = promptsWithGame[0]!.prompt;
+      expect(prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+      const block = prompt.split(`=== GAME DOSSIER: ${eventId} ===`)[1]?.split('\n\n=== ')[0] || '';
+      expect(block).toContain('Rows:');
+      expect(block).toMatch(/Fundamentals: \S+/);
+      const injuriesLine = block.match(/Injuries:.*/)?.[0] || '';
+      expect(injuriesLine).toContain(`Health Balance: ${fixture.expectedTags[eventId]}`);
+      const marketLine = block.match(/Market:.*/)?.[0] || '';
+      expect(marketLine).toContain('Divergence: fanduel_taxed');
+      expect(marketLine).toContain('(-110)');
+      expect(marketLine).toMatch(/-3\.5/);
+      expect(marketLine).toMatch(/\bSteam:\s*(?:neutral|TOWARD|AGAINST)\b/i);
+      seenEvents.push(eventId);
+    }
+    expect(seenEvents).toEqual(fixture.events);
+    const promptRowIds = new Set(
+      calls.flatMap(c => Array.from(c.prompt.matchAll(/\bR\d+\b/g)).map(m => m[0]))
+    );
+    for (const rowId of fixture.rows) {
+      expect(promptRowIds.has(rowId)).toBe(true);
+    }
+    expect(result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
+    expect(result.coveredEventIds.length).toBe(20);
+    expect(result.scorecard.picks.length).toBe(3);
+    expect(visibility.length).toBe(1);
+    expect(visibility[0].fullSlateParts).toBe(3);
+    expect(visibility[0].fullSlateGames).toBe(20);
+    expect(visibility[0].rIdCount).toBe(131);
+    expect(visibility[0].dossierSectionsIncluded).toBe(20);
+    expect(visibility[0].dossierTruncated).toBe(false);
+  });
+
+  it('L40b: pages instead of sending an oversized or truncated dossier-free 11-row single prompt', async () => {
+    const fixture = buildLiveShapeFixture();
+    const task = [
+      'Analyze today\'s full 20-game slate and build the best parlay',
+      'Operational Mode: PREGAME SLATE CHAT',
+      'Risk Profile: OPTIMAL',
+      'INJURY & PARLAY CALIBRATION: Confirmed OUTs are priced in. Pick a 2- to 3-leg parlay when valid; do not force a play.',
+      'PICK OUTPUT CONTRACT: Output strict JSON with analysis, picks, and scorecards citing R#. Each slate row has an id (R1..Rn). Cite rows by id in scorecards and picks.'
+    ].join('\n');
+    const historicalContext = 'Retrieved lessons: - [lesson] prior-slate row: Fade public road favorites when steam moves against them and health balance is symmetric; confirm market divergence before finalizing parlay legs. Prefer home favorites with positive rest edge and healthy starters over public road sides in college basketball.';
+    const { calls, result, visibility } = await runMarketSeatWithCalls(fixture, { task, historicalContext });
+    const budgetChars = seatBudget('groq').maxPromptChars;
+
+    expect(calls.length).toBeGreaterThan(1);
+    expect(calls.length).toBeLessThanOrEqual(4);
+    for (const call of calls) {
+      expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budgetChars);
+      expect(call.prompt).toContain('Full Slate Part ');
+      expect(call.prompt).toContain('Game Slate:');
+      expect(call.prompt).toContain('Unified Matchup Dossier:');
+      expect(call.prompt).toContain('=== GAME DOSSIER: ');
+      expect(call.prompt).toContain('PICK OUTPUT CONTRACT');
+      expect(call.prompt).toContain('Retrieved lessons');
+    }
+    for (const eventId of fixture.events) {
+      const promptsWithGame = calls.filter(c => c.prompt.includes(`event_id=${eventId}`));
+      expect(promptsWithGame.length).toBe(1);
+      expect(promptsWithGame[0]!.prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+    }
+    const promptRowIds = new Set(
+      calls.flatMap(c => Array.from(c.prompt.matchAll(/\bR\d+\b/g)).map(m => m[0]))
+    );
+    for (const rowId of fixture.rows) {
+      expect(promptRowIds.has(rowId)).toBe(true);
+    }
+    expect(result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
+    expect(result.coveredEventIds.length).toBe(20);
+    expect(result.scorecard.picks.length).toBe(calls.length);
+    expect(visibility.length).toBe(1);
+    expect(visibility[0].fullSlateParts).toBe(calls.length);
+    expect(visibility[0].fullSlateGames).toBe(20);
+    expect(visibility[0].dossierSectionsIncluded).toBe(20);
+    expect(visibility[0].dossierTruncated).toBe(false);
   });
 });
