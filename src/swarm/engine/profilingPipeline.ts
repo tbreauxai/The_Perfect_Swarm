@@ -168,33 +168,39 @@ export function runDataProfilingPipeline(params: ProfilingPipelineParams): Profi
         }
     }
 
-    // 2b. Universal Format Normalization & Fact Ledger Extraction (non-compact-slate datasets)
+    // 2b. Universal Format Normalization & Fact Ledger Extraction.
+    // Compact slates keep a marker frame so persona synthesis and guardrail loading
+    // can run without turning the slate into ROW_# tabular records.
     let universalFrame: UniversalDataFrame | undefined;
     let universalFramePromptBlock: string | undefined;
-    if (!isCompactSlatePayload && rawInput && rawInput.trim().length > 0) {
+    if (rawInput && rawInput.trim().length > 0) {
         const candidateFrame = normalizeUniversalPayload(rawInput, { skipCompactSlate: true });
-        const hasStructuredFrame =
-            candidateFrame.rowCount > 0 &&
-            (candidateFrame.format !== 'unstructured_text' || candidateFrame.rowCount >= 2);
-        if (hasStructuredFrame) {
+        if (candidateFrame.isCompactSlate) {
             universalFrame = candidateFrame;
-            setActiveTabularDataset(universalFrame.rows);
-            universalFramePromptBlock = formatUniversalFramePromptBlock(universalFrame);
-            context.addEvent({
-                agentRole: 'System Profiler',
-                action: 'Universal Format Normalization & Fact Ledger',
-                modelName: 'Local/UniversalNormalizer',
-                prompt: `Normalized ${universalFrame.rowCount} ROW_# record(s) × ${universalFrame.columnCount} column(s) from ${universalFrame.format} (${universalFrame.factLedger.corroboratedNumbers.length} corroborated numbers, ${universalFrame.factLedger.rollups.length} group-by rollup(s))`,
-                output: {
-                    format: universalFrame.format,
-                    rowCount: universalFrame.rowCount,
-                    columnCount: universalFrame.columnCount,
-                    primaryKeyColumn: universalFrame.primaryKeyColumn,
-                    anomalyRowIds: universalFrame.factLedger.anomalyRowIds,
-                    rollupCount: universalFrame.factLedger.rollups.length
-                },
-                durationMs: 0
-            });
+        } else {
+            const hasStructuredFrame =
+                candidateFrame.rowCount > 0 &&
+                (candidateFrame.format !== 'unstructured_text' || candidateFrame.rowCount >= 2);
+            if (hasStructuredFrame) {
+                universalFrame = candidateFrame;
+                setActiveTabularDataset(universalFrame.rows);
+                universalFramePromptBlock = formatUniversalFramePromptBlock(universalFrame);
+                context.addEvent({
+                    agentRole: 'System Profiler',
+                    action: 'Universal Format Normalization & Fact Ledger',
+                    modelName: 'Local/UniversalNormalizer',
+                    prompt: `Normalized ${universalFrame.rowCount} ROW_# record(s) × ${universalFrame.columnCount} column(s) from ${universalFrame.format} (${universalFrame.factLedger.corroboratedNumbers.length} corroborated numbers, ${universalFrame.factLedger.rollups.length} group-by rollup(s))`,
+                    output: {
+                        format: universalFrame.format,
+                        rowCount: universalFrame.rowCount,
+                        columnCount: universalFrame.columnCount,
+                        primaryKeyColumn: universalFrame.primaryKeyColumn,
+                        anomalyRowIds: universalFrame.factLedger.anomalyRowIds,
+                        rollupCount: universalFrame.factLedger.rollups.length
+                    },
+                    durationMs: 0
+                });
+            }
         }
     }
 

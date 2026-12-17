@@ -870,7 +870,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             : '';
         const seatPersona = config.personaPlan?.seatPersonas?.[(analyst as any).id || analyst.role]
             || config.personaPlan?.seatPersonas?.[analyst.role];
-        if (!isMorningJudgeRun && !hasExplicitSeatOverride && seatPersona && config.universalFrame && !config.universalFrame.isCompactSlate && config.universalFrame.rowCount > 0) {
+        const hasPersonaFrame = Boolean(
+            config.universalFrame &&
+            (config.universalFrame.isCompactSlate || config.universalFrame.rowCount > 0)
+        );
+        if (!isMorningJudgeRun && !hasExplicitSeatOverride && seatPersona && hasPersonaFrame) {
             baseInstruction = `${baseInstruction}\n\n${formatPersonaDirectiveBlock(seatPersona, config.distilledGuardrailsBlock)}`;
         }
         if (!isMorningJudgeRun && !isCritic && !/uncertain_questionable/i.test(baseInstruction)) {

@@ -556,10 +556,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             const calibrationBlock = profilingResult.extractedCalibrationBlock;
 
             // Step 3b: Auto-Synthesize Domain Personas & Retrieve Distilled Domain Guardrails
+            // Compact slates use a marker frame for persona/guardrail loading.
             const hasUniversalFrame = Boolean(
                 profilingResult.universalFrame &&
-                !profilingResult.universalFrame.isCompactSlate &&
-                profilingResult.universalFrame.rowCount > 0
+                (profilingResult.universalFrame.isCompactSlate || profilingResult.universalFrame.rowCount > 0)
             );
             const personaPlan = hasUniversalFrame
                 ? synthesizeDomainPersonas({
