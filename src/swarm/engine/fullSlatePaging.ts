@@ -4,6 +4,9 @@ import {
   compressDossierPillarSummary,
   formatCompactDossierRows,
   formatUnifiedPerGameDossier,
+  getDossierEntryGaps,
+  summarizeDossierCoverage,
+  type DossierDataGap,
   type UnifiedGameDossierEntry
 } from './unifiedDossier.ts';
 import type { AnalystScorecard } from '../types.ts';
@@ -29,6 +32,11 @@ export interface FullSlatePagePlan {
   dossierFullSectionsIncluded: number;
   dossierTruncated: boolean;
   rIdCount: number;
+  coveredEventIds: string[];
+  gapEventIds: string[];
+  fundamentalsGapEventIds: string[];
+  marketGapEventIds: string[];
+  dataGaps: DossierDataGap[];
 }
 
 export interface FullSlatePlanInput {
@@ -62,6 +70,11 @@ export interface FullSlatePlanResult {
   pages: FullSlatePagePlan[];
   fullHeadersText: string;
   allEventIds: string[];
+  coveredEventIds: string[];
+  gapEventIds: string[];
+  fundamentalsGapEventIds: string[];
+  marketGapEventIds: string[];
+  dataGaps: DossierDataGap[];
 }
 
 export function countDistinctRowIds(text: string): number {
@@ -218,11 +231,17 @@ export function formatTightFullSlateDossier(
     const header = `=== GAME DOSSIER: ${entry.eventId} ===`;
     const rowsText = compactWhitespace(entry.rows || '');
     const rowsLine = rowsText ? `Rows: ${rowsText}` : '';
-    const fixedLen = header.length + (rowsLine ? 1 + rowsLine.length : 0) + 35;
+    const gaps = getDossierEntryGaps(entry);
+    const gapLine = gaps.length > 0 ? `Gaps: ${gaps.join(', ')}` : '';
+    const fixedLen = header.length
+      + (rowsLine ? 1 + rowsLine.length : 0)
+      + (gapLine ? 1 + gapLine.length : 0)
+      + 35;
     return {
       entry,
       header,
       rowsLine,
+      gapLine,
       fixedLen,
       fundFull: compactFundamentalsText(entry),
       injury: compactInjuryFields(entry),
@@ -245,6 +264,7 @@ export function formatTightFullSlateDossier(
     const lines = [meta.header];
     if (meta.rowsLine) lines.push(meta.rowsLine);
     lines.push(`Fundamentals: ${fund}`, `Injuries: ${inj}`, `Market: ${mkt}`);
+    if (meta.gapLine) lines.push(meta.gapLine);
     return lines.join('\n');
   });
   const text = blocks.join('\n\n');
@@ -354,6 +374,7 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
           ...(input.blockedTrapText ? { blockedTrapText: input.blockedTrapText } : {})
         });
     if (!formatted.text || formatted.truncated || formatted.sectionsIncluded < pageEntries.length) return null;
+    const pageCoverage = summarizeDossierCoverage(pageEntries);
     const dossierText = formatted.text;
     const prompt = composePrompt({ headersText, dossierText, eventIds, index, total });
     const totalChars = systemInstruction.length + toolSchemaChars + reservedSuffix.length + prompt.length;
@@ -374,7 +395,8 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
       dossierSectionsIncluded: formatted.sectionsIncluded,
       dossierFullSectionsIncluded: formatted.fullSectionsIncluded ?? formatted.sectionsIncluded,
       dossierTruncated: formatted.truncated,
-      rIdCount: countDistinctRowIds(`${headersText}\n${dossierText}`)
+      rIdCount: countDistinctRowIds(`${headersText}\n${dossierText}`),
+      ...pageCoverage
     };
   };
 
@@ -424,7 +446,12 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
       return {
         pages: packed.pages,
         fullHeadersText,
-        allEventIds: headers.map(h => h.eventId)
+        allEventIds: headers.map(h => h.eventId),
+        coveredEventIds: Array.from(new Set(packed.pages.flatMap(p => p.coveredEventIds))),
+        gapEventIds: Array.from(new Set(packed.pages.flatMap(p => p.gapEventIds))),
+        fundamentalsGapEventIds: Array.from(new Set(packed.pages.flatMap(p => p.fundamentalsGapEventIds))),
+        marketGapEventIds: Array.from(new Set(packed.pages.flatMap(p => p.marketGapEventIds))),
+        dataGaps: packed.pages.flatMap(p => p.dataGaps)
       };
     }
     const ratio = Math.min(0.95, Math.max(0.78, (totalLimit / packed.totalEstimatedTokens) * 0.98));
@@ -439,6 +466,26 @@ export interface ScorecardPageMergeInput {
   seat: string;
   results: Array<ScorecardSeatResult<AnalystScorecard>>;
   eventIdsByPage: string[][];
+  /** L28: only games with real dossier backing count as covered. */
+  coveredEventIdsByPage?: string[][];
+}
+
+function collectPageCoveredEventIds(
+  results: Array<{ coveredEventIds?: string[] }>,
+  coveredEventIdsByPage?: string[][],
+): string[] {
+  const covered = new Set<string>();
+  results.forEach((result, index) => {
+    const explicit = coveredEventIdsByPage?.[index];
+    const ids = Array.isArray(explicit)
+      ? explicit
+      : (Array.isArray(result?.coveredEventIds) ? result.coveredEventIds : []);
+    for (const id of ids) {
+      const clean = String(id || '').trim();
+      if (clean) covered.add(clean);
+    }
+  });
+  return Array.from(covered);
 }
 
 function roundTo(value: number, digits: number): number {
@@ -457,8 +504,8 @@ function clamp01(value: number): number {
  * (highest-confidence page first) so no page is silently dropped.
  */
 export function mergeScorecardSeatPages(input: ScorecardPageMergeInput): ScorecardSeatResult<AnalystScorecard> {
-  const { seat, results, eventIdsByPage } = input;
-  const allEventIds = Array.from(new Set(eventIdsByPage.flat().filter(Boolean)));
+  const { seat, results, eventIdsByPage, coveredEventIdsByPage } = input;
+  const coveredEventIds = collectPageCoveredEventIds(results, coveredEventIdsByPage);
   const toolEvidence = results
     .map(r => r.toolEvidence || '')
     .filter(Boolean)
@@ -484,7 +531,7 @@ export function mergeScorecardSeatPages(input: ScorecardPageMergeInput): Scoreca
       seat,
       unstructured: unstructured || 'No valid scorecard returned for the full slate.',
       repaired,
-      coveredEventIds: allEventIds,
+      coveredEventIds,
       toolEvidence
     };
   }
@@ -581,7 +628,7 @@ export function mergeScorecardSeatPages(input: ScorecardPageMergeInput): Scoreca
     seat,
     scorecard: mergedScorecard as AnalystScorecard,
     repaired,
-    coveredEventIds: allEventIds,
+    coveredEventIds,
     toolEvidence
   };
 }
@@ -637,9 +684,10 @@ export function mergeClassicSeatPages(input: {
   results: any[];
   eventIdsByPage: string[][];
   prompts: string[];
+  coveredEventIdsByPage?: string[][];
 }): ClassicPageMergeResult {
-  const { results, eventIdsByPage, prompts } = input;
-  const allEventIds = Array.from(new Set(eventIdsByPage.flat().filter(Boolean)));
+  const { results, prompts, coveredEventIdsByPage } = input;
+  const coveredEventIds = collectPageCoveredEventIds(results, coveredEventIdsByPage);
   const parsed = results.map(r => parsePageReport(r?.report));
   const objects = parsed.filter((p): p is Record<string, any> => Boolean(p));
   const toolEvidence = results
@@ -660,7 +708,7 @@ export function mergeClassicSeatPages(input: {
       .slice(0, 2000);
     return {
       report: JSON.stringify({ insights: [], anomalies: [], summary: summary || 'Full-slate split analysis completed.' }),
-      coveredEventIds: allEventIds,
+      coveredEventIds,
       toolEvidence,
       toolEvidenceItems,
       marketToolRecords,
@@ -709,7 +757,7 @@ export function mergeClassicSeatPages(input: {
 
   return {
     report: JSON.stringify(merged),
-    coveredEventIds: allEventIds,
+    coveredEventIds,
     toolEvidence,
     toolEvidenceItems,
     marketToolRecords,

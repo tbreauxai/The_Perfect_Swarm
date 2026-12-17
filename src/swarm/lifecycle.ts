@@ -265,6 +265,26 @@ export class AnalysisLifecycle {
         let anyAttemptHadProposedPicks = false;
         let hadProposerRowLockRetry = false;
         const verifiedEventIdsSet = new Set<string>(coveredEventIds || []);
+        // L28: only real fundamentals + market data can verify coverage for a game.
+        // Empty/failed summaries are gaps, and injury-only data does not cover a game.
+        const requiredCoverageTools = new Set(
+            ['get_matchup_fundamentals', 'get_market_movement'].filter(
+                t => !this.toolRegistry || this.toolRegistry.has(t)
+            )
+        );
+        const coverageToolsByGame = new Map<string, Set<string>>();
+        const recordCoverageTool = (tool: string, gId: string) => {
+            const cleanTool = String(tool || '').replace(/_v1$/i, '').trim();
+            const cleanGame = String(gId || '').trim();
+            if (!cleanGame || !requiredCoverageTools.has(cleanTool)) return;
+            const tools = coverageToolsByGame.get(cleanGame) || new Set<string>();
+            tools.add(cleanTool);
+            coverageToolsByGame.set(cleanGame, tools);
+            const covered = requiredCoverageTools.size > 1
+                ? [...requiredCoverageTools].every(t => tools.has(t))
+                : tools.size > 0;
+            if (covered) verifiedEventIdsSet.add(cleanGame);
+        };
         let accumulatedToolTrace: ToolCallTraceEntry[] = Array.isArray((rawData as any)?.toolCallTrace)
             ? mergeToolCallTraceEntries((rawData as any).toolCallTrace)
             : [];
@@ -599,6 +619,7 @@ export class AnalysisLifecycle {
                 const sum = item.summary.trim();
                 if (!sum || isEmptyToolSummary(sum) || isFailedToolSummary(sum)) continue;
                 prePassedDataKeys.add(normalizeToolKey(item.tool, item.eventId));
+                recordCoverageTool(item.tool, item.eventId);
             }
 
             const preAuditBoard = (rawData as any)?.fullBoard || rawData || '';
@@ -644,7 +665,7 @@ export class AnalysisLifecycle {
                                 continue;
                             }
                             if (prePassedDataKeys.has(normalizeToolKey(tool, gId))) {
-                                verifiedEventIdsSet.add(gId);
+                                recordCoverageTool(tool, gId);
                             } else {
                                 pullCalls.push({ tool, gId });
                             }
@@ -698,7 +719,7 @@ export class AnalysisLifecycle {
                                 status,
                                 ...(typeof res?.summary === 'string' && res.summary.trim() ? { summary: res.summary.trim() } : {})
                             });
-                            if (res?.success === true && typeof res.summary === 'string' && res.summary.trim().length > 0) {
+                            if (res?.success === true && typeof res.summary === 'string' && res.summary.trim().length > 0 && status === 'data') {
                                 pulledItems.push({
                                     tool,
                                     eventId: gId,
@@ -713,7 +734,7 @@ export class AnalysisLifecycle {
                                         ...(Array.isArray((res as any).markets_covered) ? { markets_covered: (res as any).markets_covered } : {})
                                     });
                                 }
-                                verifiedEventIdsSet.add(gId);
+                                recordCoverageTool(tool, gId);
                             }
                         }
                     );
@@ -1448,10 +1469,10 @@ export class AnalysisLifecycle {
                                         status,
                                         ...(typeof res?.summary === 'string' && res.summary.trim() ? { summary: res.summary.trim() } : {})
                                     });
-                                    if (res?.success === true && typeof res.summary === 'string' && res.summary.trim().length > 0) {
+                                    if (res?.success === true && typeof res.summary === 'string' && res.summary.trim().length > 0 && status === 'data') {
                                         const cleanSum = res.summary.trim();
                                         newlyPulled.push(cleanSum);
-                                        verifiedEventIdsSet.add(gId);
+                                        recordCoverageTool(tool, gId);
                                         if (tool === 'get_market_movement') {
                                             pushUniqueMarketRecord({
                                                 tool,

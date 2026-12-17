@@ -54,6 +54,8 @@ import {
     buildScopedUnifiedDossier,
     formatUnifiedPerGameDossier,
     selectTopPassAuditEventIds,
+    summarizeDossierCoverage,
+    type DossierDataGap,
     type UnifiedSlateDossier
 } from './unifiedDossier.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
@@ -199,6 +201,10 @@ export interface AnalystExecutorConfig {
         dossierSectionsIncluded: number;
         dossierFullSectionsIncluded?: number;
         dossierTruncated: boolean;
+        gapEventIds?: string[];
+        fundamentalsGapEventIds?: string[];
+        marketGapEventIds?: string[];
+        dataGaps?: DossierDataGap[];
         fullSlateParts?: number;
         fullSlateGames?: number;
     }) => void;
@@ -813,7 +819,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             /\b(a1|quant|a2|market)\b/i.test(seat.trim()) ||
             /\b(a1|quant|a2|market)\b/i.test(analyst.role.trim())
         );
-        const dossierCoveredEventIds = dossier ? dossier.coveredEventIds : undefined;
+        const dossierCoverage = dossier ? summarizeDossierCoverage(dossier.entries) : undefined;
+        const dossierCoveredEventIds = dossierCoverage?.coveredEventIds;
         const unifiedCoversCritic = dossierCoveredEventIds !== undefined &&
             criticTargetIds.length > 0 &&
             criticTargetIds.every(id => dossierCoveredEventIds.includes(id));
@@ -1281,6 +1288,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 totalInputChars: number;
                 maxCallChars: number;
                 rIdCount: number;
+                coveredEventIds: string[];
+                gapEventIds: string[];
+                fundamentalsGapEventIds: string[];
+                marketGapEventIds: string[];
+                dataGaps: DossierDataGap[];
             };
             let pagedSlatePlans: FullSlatePagePlan[] | null = null;
             let pagedSystemInstruction = '';
@@ -1396,7 +1408,12 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         maxCallChars,
                         rIdCount: countDistinctRowIds(
                             pagedSlatePlans.map(p => `${p.headersText}\n${p.dossierText}`).join('\n')
-                        )
+                        ),
+                        coveredEventIds: Array.from(new Set(pagedSlatePlans.flatMap(p => p.coveredEventIds))),
+                        gapEventIds: Array.from(new Set(pagedSlatePlans.flatMap(p => p.gapEventIds))),
+                        fundamentalsGapEventIds: Array.from(new Set(pagedSlatePlans.flatMap(p => p.fundamentalsGapEventIds))),
+                        marketGapEventIds: Array.from(new Set(pagedSlatePlans.flatMap(p => p.marketGapEventIds))),
+                        dataGaps: pagedSlatePlans.flatMap(p => p.dataGaps)
                     };
                     renderedHeadersText = pagedSlatePlans.map(p => p.headersText).join('\n');
                     headerBudget = Math.max(headerBudget, renderedHeadersText.length);
@@ -1439,12 +1456,13 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 workflowId: (context as any).id || (config as any).workflowId,
                                 domain: (settings as any)?.domain
                             });
-                            pageResults.push({ ...pageResult, coveredEventIds: page.eventIds });
+                            pageResults.push({ ...pageResult, coveredEventIds: page.coveredEventIds });
                         }
                         const merged = mergeScorecardSeatPages({
                             seat,
                             results: pageResults,
-                            eventIdsByPage: pagedSlatePlans.map(p => p.eventIds)
+                            eventIdsByPage: pagedSlatePlans.map(p => p.eventIds),
+                            coveredEventIdsByPage: pagedSlatePlans.map(p => p.coveredEventIds)
                         });
                         scorecardReport = scorecardToAnalystReport(merged, analyst.role);
                         rawOutput = scorecardReport;
@@ -1468,12 +1486,13 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                     systemInstruction: pagedSystemInstruction
                                 }
                             });
-                            pageResults.push({ ...pageResult, coveredEventIds: page.eventIds });
+                            pageResults.push({ ...pageResult, coveredEventIds: page.coveredEventIds });
                         }
                         const merged = mergeClassicSeatPages({
                             results: pageResults,
                             eventIdsByPage: pagedSlatePlans.map(p => p.eventIds),
-                            prompts: pagedSlatePlans.map(p => p.prompt)
+                            prompts: pagedSlatePlans.map(p => p.prompt),
+                            coveredEventIdsByPage: pagedSlatePlans.map(p => p.coveredEventIds)
                         });
                         seatLoopRes = merged;
                         rawOutput = merged.report;
@@ -1788,14 +1807,29 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             const finalPromptForTelemetry = pagedTelemetry?.prompts[0] || seatLoopRes?.finalPromptSent || seatPrompt;
             const rMatches = renderedHeadersText.match(/\bR\d+\b/g);
             const rIdCount = rMatches ? new Set(rMatches).size : 0;
+            const seatGapEventIds = pagedTelemetry?.gapEventIds ?? dossierCoverage?.gapEventIds ?? [];
+            const seatFundamentalsGapEventIds = pagedTelemetry?.fundamentalsGapEventIds ?? dossierCoverage?.fundamentalsGapEventIds ?? [];
+            const seatMarketGapEventIds = pagedTelemetry?.marketGapEventIds ?? dossierCoverage?.marketGapEventIds ?? [];
+            const seatDataGaps = pagedTelemetry?.dataGaps ?? dossierCoverage?.dataGaps ?? [];
             const resolvedCoveredIds = (() => {
                 const fromLoop = scorecardReport?.coveredEventIds ?? seatLoopRes?.coveredEventIds;
-                if (Array.isArray(fromLoop) && fromLoop.length > 0) return fromLoop;
-                if (dossier !== undefined) {
-                    return isCritic && criticTargetIds.length > 0
-                        ? criticTargetIds.filter(id => dossier.coveredEventIds.includes(id))
-                        : dossier.coveredEventIds;
+                if (pagedTelemetry) {
+                    const allowed = new Set(pagedTelemetry.coveredEventIds);
+                    return Array.isArray(fromLoop) && fromLoop.length > 0
+                        ? fromLoop.filter(id => allowed.has(id))
+                        : pagedTelemetry.coveredEventIds;
                 }
+                if (dossier !== undefined) {
+                    const backed = dossierCoverage?.coveredEventIds ?? dossier.coveredEventIds;
+                    const backedSet = new Set(backed);
+                    if (Array.isArray(fromLoop) && fromLoop.length > 0) {
+                        return fromLoop.filter(id => backedSet.has(id));
+                    }
+                    return isCritic && criticTargetIds.length > 0
+                        ? criticTargetIds.filter(id => backedSet.has(id))
+                        : backed;
+                }
+                if (Array.isArray(fromLoop) && fromLoop.length > 0) return fromLoop;
                 return parsedHeaders.map(h => h.eventId);
             })();
             config.onSeatVisibility?.({
@@ -1809,6 +1843,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 slateChars: renderedHeadersText.length,
                 rIdCount: pagedTelemetry ? pagedTelemetry.rIdCount : rIdCount,
                 coveredEventIds: resolvedCoveredIds,
+                gapEventIds: seatGapEventIds,
+                fundamentalsGapEventIds: seatFundamentalsGapEventIds,
+                marketGapEventIds: seatMarketGapEventIds,
+                dataGaps: seatDataGaps,
                 dossierChars: seatDossierChars,
                 dossierSectionsIncluded: seatDossierSectionsIncluded,
                 dossierFullSectionsIncluded: seatDossierFullSectionsIncluded,
@@ -1838,6 +1876,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             });
             (resData as any)._chunkIndex = chunkIdx;
             (resData as any).coveredEventIds = resolvedCoveredIds;
+            (resData as any).gapEventIds = seatGapEventIds;
+            (resData as any).fundamentalsGapEventIds = seatFundamentalsGapEventIds;
+            (resData as any).marketGapEventIds = seatMarketGapEventIds;
+            (resData as any).dataGaps = seatDataGaps;
             (resData as any).toolEvidence = scorecardReport?.toolEvidence ?? (seatLoopRes?.toolEvidence || seatDossierText || '');
             const rawSeatItems: ToolEvidenceItem[] = [
                 ...((scorecardReport as any)?.toolEvidenceItems ?? seatLoopRes?.toolEvidenceItems ?? [])
