@@ -1,0 +1,236 @@
+import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
+
+export interface ShadowAgentConfig {
+  id: string;
+  role: string;
+  provider: string;
+  model: string;
+  maxTokens?: number;
+}
+
+export interface ShadowSnapshot {
+  snapshotId: string | null;
+  inputKind: 'snapshot_export' | 'raw_request';
+  task: string;
+  userPrompt?: string;
+  data: string;
+  eventIds: string[];
+  /** Source request flag; the shadow tool always runs the scorecard seat flow. */
+  scorecardMode: boolean | null;
+  allowParlay?: boolean;
+  allowSameGame?: boolean;
+  domain?: string;
+  domains?: string[];
+  agents: ShadowAgentConfig[];
+  /** Sanitized settings for resolveSwarmAgents (no API keys from the snapshot). */
+  settings: Record<string, any>;
+}
+
+export class ShadowSnapshotError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ShadowSnapshotError';
+  }
+}
+
+/** Default free roster for the shadow pilot. Matches scripts/live-verify/fixtures.ts DEFAULT_AGENTS. */
+export const DEFAULT_SHADOW_AGENTS: readonly ShadowAgentConfig[] = [
+  { id: 'a1', role: 'Quant Proposer', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+  { id: 'a2', role: 'Market Proposer', provider: 'groq', model: 'openai/gpt-oss-120b' },
+  { id: 'critic', role: 'Risk Critic', provider: 'openrouter', model: 'nvidia/nemotron-3.5-lightning:free' },
+  { id: 'manager', role: 'GodView Compiler', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+];
+
+function isRecord(value: unknown): value is Record<string, any> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function inferSeatId(role: string, index: number): string {
+  const lower = role.toLowerCase();
+  if (lower.includes('quant')) return 'a1';
+  if (lower.includes('market')) return 'a2';
+  if (lower.includes('critic') || lower.includes('risk')) return 'critic';
+  if (lower.includes('manager') || lower.includes('godview') || lower.includes('compiler')) return 'manager';
+  return `agent-${index + 1}`;
+}
+
+function sanitizeAgent(raw: unknown, label: string, index: number): ShadowAgentConfig {
+  if (!isRecord(raw)) {
+    throw new ShadowSnapshotError(`${label}[${index}] must be an object`);
+  }
+  const role = nonEmptyString(raw.role);
+  const provider = nonEmptyString(raw.provider);
+  const model = nonEmptyString(raw.model ?? raw.modelName);
+  if (!role) throw new ShadowSnapshotError(`${label}[${index}] is missing required field "role"`);
+  if (!provider) throw new ShadowSnapshotError(`${label}[${index}] is missing required field "provider"`);
+  if (!model) throw new ShadowSnapshotError(`${label}[${index}] is missing required field "model"`);
+  const id = nonEmptyString(raw.id) || inferSeatId(role, index);
+  const config: ShadowAgentConfig = { id, role, provider, model };
+  if (typeof raw.maxTokens === 'number' && Number.isFinite(raw.maxTokens) && raw.maxTokens > 0) {
+    config.maxTokens = Math.floor(raw.maxTokens);
+  }
+  return config;
+}
+
+function normalizeAgents(raw: unknown): ShadowAgentConfig[] {
+  if (raw === undefined || raw === null) return DEFAULT_SHADOW_AGENTS.map((agent) => ({ ...agent }));
+  if (!Array.isArray(raw)) {
+    throw new ShadowSnapshotError('request "agents" (or settings.agents) must be an array');
+  }
+  if (raw.length === 0) return DEFAULT_SHADOW_AGENTS.map((agent) => ({ ...agent }));
+  return raw.map((agent, index) => sanitizeAgent(agent, 'request agents', index));
+}
+
+function findSnapshotId(wrapper: Record<string, any>, body: Record<string, any>): string | null {
+  const candidates: Array<Record<string, any> | undefined> = [
+    wrapper.metadata,
+    wrapper,
+    body.metadata,
+    body,
+  ];
+  const keys = ['snapshot_id', 'snapshotId', 'snapshot-id', 'id'];
+  for (const source of candidates) {
+    if (!isRecord(source)) continue;
+    for (const key of keys) {
+      const value = nonEmptyString(source[key]);
+      if (value) return value;
+    }
+  }
+  return null;
+}
+
+function parseRequestBody(raw: unknown): Record<string, any> | null {
+  if (isRecord(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      if (isRecord(parsed)) return parsed;
+    } catch {
+      throw new ShadowSnapshotError('snapshot "request_body" is not valid JSON');
+    }
+  }
+  return null;
+}
+
+function sanitizeSystemPrompts(raw: unknown): Record<string, string> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === 'string' && value.trim()) out[key] = value;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/**
+ * Accepts either:
+ * - an exported DuelOdds shadow snapshot ({ snapshot_id/metadata, request_body }), or
+ * - a raw The_Perfect_Swarm request object ({ task, data, ... }).
+ */
+export function adaptShadowSnapshot(input: unknown): ShadowSnapshot {
+  if (!isRecord(input)) {
+    throw new ShadowSnapshotError('snapshot input must be a JSON object');
+  }
+
+  const hasRequestBody = Object.prototype.hasOwnProperty.call(input, 'request_body');
+  let body: Record<string, any>;
+  let inputKind: 'snapshot_export' | 'raw_request';
+
+  if (hasRequestBody) {
+    const parsed = parseRequestBody(input.request_body);
+    if (!parsed) {
+      throw new ShadowSnapshotError('snapshot "request_body" must be a JSON object or a JSON string with an object');
+    }
+    body = parsed;
+    inputKind = 'snapshot_export';
+  } else if (isRecord(input.request_body_parsed)) {
+    body = input.request_body_parsed;
+    inputKind = 'snapshot_export';
+  } else {
+    body = input;
+    inputKind = 'raw_request';
+  }
+
+  const task = nonEmptyString(body.task);
+  const data = typeof body.data === 'string' ? body.data : '';
+  const missing: string[] = [];
+  if (!task) missing.push('task');
+  if (!data.trim()) missing.push('data');
+  if (missing.length > 0) {
+    if (inputKind === 'snapshot_export') {
+      throw new ShadowSnapshotError(
+        `snapshot request_body is missing required field(s): ${missing.map((field) => `"${field}"`).join(', ')}`
+      );
+    }
+    throw new ShadowSnapshotError(
+      `input is missing required snapshot field(s): ${missing.map((field) => `"${field}"`).join(', ')}. ` +
+        'Expected an exported snapshot with "request_body" or a raw swarm request with "task" and "data".'
+    );
+  }
+  if (typeof body.data !== 'string') {
+    throw new ShadowSnapshotError('request field "data" must be a string');
+  }
+
+  const rawSettings = isRecord(body.settings) ? body.settings : {};
+  const rawAgents = Array.isArray(body.agents) ? body.agents : rawSettings.agents;
+  const agents = normalizeAgents(rawAgents);
+
+  const settings: Record<string, any> = { agents, scorecardMode: true };
+  const systemPrompts = sanitizeSystemPrompts(rawSettings.systemPrompts);
+  if (systemPrompts) settings.systemPrompts = systemPrompts;
+  if (typeof rawSettings.managerInstruction === 'string' && rawSettings.managerInstruction.trim()) {
+    settings.managerInstruction = rawSettings.managerInstruction;
+  }
+  if (
+    typeof rawSettings.scorecardAnalystMaxTokens === 'number' &&
+    Number.isFinite(rawSettings.scorecardAnalystMaxTokens) &&
+    rawSettings.scorecardAnalystMaxTokens > 0
+  ) {
+    settings.scorecardAnalystMaxTokens = Math.floor(rawSettings.scorecardAnalystMaxTokens);
+  }
+  if (typeof rawSettings.disableFallback === 'boolean') {
+    settings.disableFallback = rawSettings.disableFallback;
+  }
+  if (isRecord(rawSettings.critic)) {
+    settings.critic = sanitizeAgent(rawSettings.critic, 'request settings.critic', 0);
+  }
+
+  const eventIdsRaw = Array.isArray(body.eventIds)
+    ? body.eventIds.map((id: unknown) => nonEmptyString(id)).filter(Boolean)
+    : [];
+  const parsedHeaders = parseGameHeaders(data, undefined);
+  const eventIds = eventIdsRaw.length > 0 ? eventIdsRaw : parsedHeaders.map((header) => header.eventId).filter(Boolean);
+
+  const userPrompt = nonEmptyString(body.userPrompt) || nonEmptyString(body.userQuestion) || undefined;
+  const snapshot: ShadowSnapshot = {
+    snapshotId: findSnapshotId(input, body),
+    inputKind,
+    task,
+    ...(userPrompt ? { userPrompt } : {}),
+    data,
+    eventIds: Array.from(new Set(eventIds)),
+    scorecardMode:
+      typeof body.scorecardMode === 'boolean'
+        ? body.scorecardMode
+        : typeof rawSettings.scorecardMode === 'boolean'
+          ? rawSettings.scorecardMode
+          : null,
+    ...(typeof body.allowParlay === 'boolean'
+      ? { allowParlay: body.allowParlay }
+      : typeof rawSettings.allowParlay === 'boolean'
+        ? { allowParlay: rawSettings.allowParlay }
+        : {}),
+    ...(typeof body.allowSameGame === 'boolean' ? { allowSameGame: body.allowSameGame } : {}),
+    ...(nonEmptyString(body.domain) ? { domain: nonEmptyString(body.domain) } : {}),
+    ...(Array.isArray(body.domains)
+      ? { domains: body.domains.map((d: unknown) => nonEmptyString(d)).filter(Boolean) }
+      : {}),
+    agents,
+    settings,
+  };
+
+  return snapshot;
+}
