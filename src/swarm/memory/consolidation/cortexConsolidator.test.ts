@@ -84,4 +84,26 @@ describe('CortexConsolidator', () => {
         expect(formatted).toContain('GRADED LOSS POST-MORTEMS');
         expect(formatted).toContain('[Loss/Miss #1, Brier=0.450]: Missed anomaly | Settled: Overlooked warning');
     });
+
+    it('strips stale R# row ids from exemplars and contrastive post-mortems without dropping context', () => {
+        const formatted = consolidator.formatExemplars([
+            {
+                content: 'R53: Fade public road favorites in late NBA games.',
+                qualityRating: 0.95,
+                feedback: 'R75 had closing-line value.'
+            }
+        ]);
+        expect(formatted).toContain('Fade public road favorites');
+        expect(formatted).toContain('closing-line value');
+        expect(formatted).not.toMatch(/\bR\d+\b/);
+
+        const post = consolidator.formatContrastivePostMortems(
+            [{ content: 'R53: Back healthy home favorite with value.' }],
+            [{ content: 'R75: Chased a stale line after late injury.', settledSummary: 'R53 settled summary' }]
+        );
+        expect(post).toContain('Back healthy home favorite');
+        expect(post).toContain('Chased a stale line');
+        expect(post).toContain('settled summary');
+        expect(post).not.toMatch(/\bR\d+\b/);
+    });
 });

@@ -102,6 +102,55 @@ describe('AG6 seat feedback lessons and notes', () => {
         }
     });
 
+    it('strips stale R# row ids from seat feedback writes and reads', async () => {
+        const cortex = makeCortex();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            await recordSeatFeedback({
+                cortex: cortex as any,
+                appId: 'app',
+                workflowId: 'wf-stale-row',
+                seat: 'a1',
+                gameId: 'nba-1',
+                kind: 'repair',
+                source: 'row_guard',
+                reason: 'pick R53 did not match the game row R75',
+                fix: 'drop R53 and keep the matched pick',
+                produced: '{"picks":[{"row":"R53"}]}'
+            });
+            const payload = cortex.upsertGradedLesson.mock.calls[0]![1]!;
+            expect(payload.reason).toContain('did not match the game row');
+            expect(payload.reason).toContain('prior-slate row');
+            expect(payload.fix).toContain('keep the matched pick');
+            expect(payload.produced).toContain('"picks"');
+            expect(JSON.stringify(payload)).not.toMatch(/\bR\d+\b/);
+
+            clearSeatFeedbackCache();
+            const note = await getSeatFeedbackNote({ cortex: cortex as any, appId: 'app', seat: 'a1' });
+            expect(note).toContain('did not match the game row');
+            expect(note).toContain('keep the matched pick');
+            expect(note).not.toMatch(/\bR\d+\b/);
+
+            const legacy = makeCortex();
+            legacy.lessons.set('legacy-seat', {
+                category: 'seat_feedback',
+                seatFeedback: true,
+                agentRole: 'a2',
+                gameId: 'nba-2',
+                feedbackKind: 'repair',
+                reason: 'old reason R53',
+                fix: 'old fix R75'
+            });
+            clearSeatFeedbackCache();
+            const legacyNote = await getSeatFeedbackNote({ cortex: legacy as any, appId: 'app', seat: 'a2' });
+            expect(legacyNote).toContain('old reason');
+            expect(legacyNote).toContain('old fix');
+            expect(legacyNote).not.toMatch(/\bR\d+\b/);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     it('caps the note and returns nothing when the existing seat budget is spent', async () => {
         const cortex = makeCortex();
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

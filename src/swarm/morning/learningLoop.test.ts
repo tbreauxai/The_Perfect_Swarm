@@ -85,6 +85,35 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
     expect(content).toContain('Jayson Tatum late scratch');
   });
 
+  it('strips stale R# row ids from learned verdict content and feedback', () => {
+    const verdict = {
+      ui_title: 'Analysis complete',
+      likelyWinner: 'Boston Celtics',
+      winProbHome: 0.68,
+      winProbAway: 0.32,
+      fairSpread: -5.5,
+      fairTotal: 222.0,
+      totalLean: 'under',
+      arguments: [
+        {
+          claim: 'R53: Celtics half-court offense edges Knicks perimeter defense',
+          advocate: 'quant',
+          weight: 'high',
+          supportingData: 'R75: ORTG 119.2 vs 112.8'
+        }
+      ],
+      invalidationConditions: ['R53: Jayson Tatum late scratch']
+    };
+    const content = formatLearnedVerdictContent(
+      'EVENT: New York Knicks @ Boston Celtics (R53 slate check)',
+      verdict,
+      'R75: do not chase stale row references across slates'
+    );
+    expect(content).toContain('LikelyWinner=Boston Celtics');
+    expect(content).toContain('Celtics half-court offense');
+    expect(content).not.toMatch(/\bR\d+\b/);
+  });
+
   it('retrieves both validated wins and graded loss post-mortems even when bypassCache is true', async () => {
     const cortex = new MemoryCortex({
       collectionName: 'test_contrastive_cortex',

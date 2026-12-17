@@ -902,6 +902,63 @@ describe('DuelOdds Database RPC Tools', () => {
       expect(res.lessons[1].id).toBe('reason-1');
     });
 
+    it('strips stale R# row ids from recalled lesson text and summary while keeping the lesson context', async () => {
+      const mockFetch = vi.fn(async (url: string) => {
+        const parsed = new URL(url);
+        if (parsed.searchParams.get('rule_type') === 'eq.routing_rule') {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 'routing-stale',
+                rule_type: 'routing_rule',
+                sport: 'basketball_nba',
+                market_type: 'spread',
+                content: null,
+                lesson: null,
+                rule: 'R53: Fade public road favorites in late games.',
+                tags: null
+              }
+            ]),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'reason-stale',
+              rule_type: 'reasoning_lesson',
+              sport: 'basketball_nba',
+              market_type: null,
+              content: 'R75: Back-to-backs hit under 61% when the total is over 230; keep the R75 example as a prior slate case.',
+              lesson: 'R75: Back-to-backs hit under 61% when the total is over 230; keep the R75 example as a prior slate case.',
+              rule: 'R53 rule text that must also be cleaned.',
+              tags: null
+            }
+          ]),
+          { status: 200 }
+        );
+      });
+
+      const res = await (getHistoricalLessonsTool as any).execute(
+        { sport: 'basketball_nba', market_type: 'spread' },
+        { fetchFn: mockFetch as any, env: mockEnv }
+      );
+
+      expect(res.success).toBe(true);
+      expect(res.count).toBe(2);
+      const routing = res.lessons.find((l: any) => l.id === 'routing-stale');
+      const reason = res.lessons.find((l: any) => l.id === 'reason-stale');
+      expect(routing.rule).toContain('Fade public road favorites');
+      expect(routing.content).toContain('Fade public road favorites');
+      expect(reason.content).toContain('Back-to-backs hit under 61%');
+      expect(reason.content).toContain('prior slate case');
+      expect(reason.lesson).toContain('Back-to-backs hit under 61%');
+      expect(reason.rule).toContain('rule text that must also be cleaned');
+      expect(res.summary).toContain('Fade public road favorites');
+      expect(res.summary).toContain('Back-to-backs hit under 61%');
+      expect(JSON.stringify(res)).not.toMatch(/\bR(?:53|75)\b/);
+    });
+
     it('returns a clear error without the server service key', async () => {
       const mockFetch = vi.fn();
       const res = await (getHistoricalLessonsTool as any).execute(

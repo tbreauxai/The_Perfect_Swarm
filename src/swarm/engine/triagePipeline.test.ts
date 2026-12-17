@@ -162,6 +162,39 @@ describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
       expect(plan.tool_calls.map((c) => c.tool)).toContain('get_injury_and_roster_delta');
     });
 
+    it('strips stale R# row ids from pre-fetched lessons in prompts and plan output', async () => {
+      const capturedPrompts: string[] = [];
+      const plan = await planTriage(sampleManifest, {
+        lessons: [
+          'R53: Always inspect weather for outdoor high-wind games.',
+          'R75: Mandate get_injury_and_roster_delta for injury tags.'
+        ],
+        agent: {
+          run: async (prompt: string) => {
+            capturedPrompts.push(prompt);
+            return JSON.stringify({
+              tool_calls: [{ tool: 'get_market_movement', parameters: {} }],
+              reasoning: 'Use the mandated tools from the historical lesson.'
+            });
+          }
+        } as any
+      });
+
+      const joined = plan.historical_lessons?.join(' ') || '';
+      expect(joined).toContain('Always inspect weather');
+      expect(joined).toContain('Mandate get_injury_and_roster_delta');
+      expect(joined).not.toMatch(/\bR\d+\b/);
+      expect(capturedPrompts.join('\n')).toContain('Always inspect weather');
+      expect(capturedPrompts.join('\n')).not.toMatch(/\bR\d+\b/);
+
+      const deterministic = buildDeterministicTriagePlan(sampleManifest, [
+        'R53: Always inspect weather for outdoor high-wind games.'
+      ]);
+      expect(deterministic.historical_lessons?.join(' ')).toContain('Always inspect weather');
+      expect(deterministic.historical_lessons?.join(' ')).not.toMatch(/\bR\d+\b/);
+      expect(deterministic.tool_calls.map((c) => c.tool)).toContain('get_environment_and_weather');
+    });
+
     it('warns when the live lessons read fails but still returns a plan', async () => {
       const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
       const fetchFn = vi.fn();

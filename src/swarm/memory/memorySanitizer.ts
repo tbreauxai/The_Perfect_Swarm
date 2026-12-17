@@ -1,4 +1,6 @@
 import { getAppProfile } from '../appProfiles.ts';
+import { sanitizeStaleRowReferences } from '../contract/wireContract.ts';
+export { sanitizeStaleRowReferences };
 
 export const DEFAULT_CORTEX_COLLECTION = 'pwa_swarm_dev_cortex_v4';
 
@@ -12,6 +14,43 @@ export const MAX_RESULT_SUMMARY_CHARS = 240;
 export const MAX_LESSON_FEEDBACK_CHARS = 300;
 export const MAX_MEMORY_SNIPPET_CHARS = 350;
 export const MAX_CORTEX_MEMORY_BLOCK_CHARS = 1200;
+
+/** Text fields that can be recalled into a prompt or lesson return payload. */
+export const STALE_ROW_TEXT_FIELDS = [
+    'content',
+    'rule',
+    'reason',
+    'reasonSource',
+    'lesson',
+    'feedback',
+    'resultSummary',
+    'settledSummary',
+    'triggerCondition',
+    'verificationCheck',
+    'wrong',
+    'fix',
+    'produced',
+    'passText',
+    'passReason',
+    'task',
+    'userPrompt',
+    'summary'
+] as const;
+
+/** Return a copy only when a recalled text field changed. Stable ids are never rewritten. */
+export function sanitizeMemoryRecallFields<T extends Record<string, any>>(record: T): T {
+    if (!record || typeof record !== 'object') return record;
+    let copy: Record<string, any> | null = null;
+    for (const field of STALE_ROW_TEXT_FIELDS) {
+        const value = record[field];
+        if (typeof value !== 'string') continue;
+        const next = sanitizeStaleRowReferences(value);
+        if (next === value) continue;
+        copy ??= { ...record };
+        copy[field] = next;
+    }
+    return (copy ?? record) as T;
+}
 
 /**
  * TEN-12: DuelOdds-only sanitizer rules follow the app profile capability,
@@ -139,6 +178,9 @@ export function stripContractBoilerplate(text: string, maxChars?: number): strin
         .join('\n')
         .replace(/\s+\n/g, '\n')
         .trim();
+
+    // Slate-local R# ids in remembered text must never be reused as current row ids.
+    cleaned = sanitizeStaleRowReferences(cleaned);
 
     if (maxChars !== undefined) {
         cleaned = truncateCleanText(cleaned.replace(/\s+/g, ' ').trim(), maxChars);
@@ -392,7 +434,8 @@ export function sanitizeMemoryWrite(
     metadata: Record<string, any>;
     blocked: boolean;
 } {
-    const passCandidate = { content, ...metadata };
+    const safeContent = sanitizeStaleRowReferences(content);
+    const passCandidate = { content: safeContent, ...metadata };
     if (isZeroBetPassRecord(passCandidate) && !isStoredPassLesson(passCandidate)) {
         return {
             content: '',
@@ -402,15 +445,15 @@ export function sanitizeMemoryWrite(
     }
 
     const rawTask = typeof metadata.task === 'string' ? metadata.task : '';
-    const cleanUserPrompt = extractCleanUserPrompt(
-        rawTask || content,
+    const cleanUserPrompt = sanitizeStaleRowReferences(extractCleanUserPrompt(
+        rawTask || safeContent,
         typeof metadata.userPrompt === 'string'
             ? metadata.userPrompt
             : typeof metadata.userQuestion === 'string'
               ? metadata.userQuestion
               : undefined,
         MAX_USER_PROMPT_CHARS
-    );
+    ));
 
     const rawFeedback =
         typeof metadata.lesson === 'string'
@@ -418,10 +461,10 @@ export function sanitizeMemoryWrite(
             : typeof metadata.feedback === 'string'
               ? metadata.feedback
               : '';
-    const cleanLesson = stripContractBoilerplate(rawFeedback, MAX_LESSON_FEEDBACK_CHARS);
+    const cleanLesson = sanitizeStaleRowReferences(stripContractBoilerplate(rawFeedback, MAX_LESSON_FEEDBACK_CHARS));
 
     const isStructuredVerdict =
-        /\bVerdict:\s*LikelyWinner=/i.test(content) && !containsLegacyContractBoilerplate(content);
+        /\bVerdict:\s*LikelyWinner=/i.test(safeContent) && !containsLegacyContractBoilerplate(safeContent);
 
     let sanitizedContent: string;
     let cleanResultSummary =
@@ -430,7 +473,7 @@ export function sanitizeMemoryWrite(
             : '';
 
     if (isStructuredVerdict) {
-        sanitizedContent = stripContractBoilerplate(content);
+        sanitizedContent = sanitizeStaleRowReferences(stripContractBoilerplate(safeContent));
         if (!cleanResultSummary) {
             const verdictMatch = sanitizedContent.match(/Verdict:\s*([^\n]+)/i);
             cleanResultSummary = truncateCleanText(
@@ -439,12 +482,12 @@ export function sanitizeMemoryWrite(
             );
         }
     } else {
-        const resultMatch = content.match(/(?:^|\n)Result:\s*([^\n]+)/i);
+        const resultMatch = safeContent.match(/(?:^|\n)Result:\s*([^\n]+)/i);
         const derivedResult = cleanResultSummary ||
-            stripContractBoilerplate(
-                resultMatch?.[1] ?? content,
+            sanitizeStaleRowReferences(stripContractBoilerplate(
+                resultMatch?.[1] ?? safeContent,
                 MAX_RESULT_SUMMARY_CHARS
-            );
+            ));
         cleanResultSummary = derivedResult;
 
         const parts: string[] = [];
@@ -459,15 +502,15 @@ export function sanitizeMemoryWrite(
         }
 
         const joined = parts.join('\n').trim();
-        sanitizedContent = truncateCleanText(joined || stripContractBoilerplate(content, 420), 480);
+        sanitizedContent = truncateCleanText(sanitizeStaleRowReferences(joined || stripContractBoilerplate(safeContent, 420)), 480);
     }
 
-    const sanitizedMeta: Record<string, any> = {
+    const sanitizedMeta: Record<string, any> = sanitizeMemoryRecallFields({
         ...metadata,
         ...(cleanUserPrompt ? { userPrompt: cleanUserPrompt, task: cleanUserPrompt } : {}),
         ...(cleanResultSummary ? { resultSummary: cleanResultSummary } : {}),
         ...(cleanLesson ? { lesson: cleanLesson, feedback: cleanLesson } : {})
-    };
+    });
     if (!cleanUserPrompt && 'task' in sanitizedMeta) {
         delete sanitizedMeta.task;
     }

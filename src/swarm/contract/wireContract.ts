@@ -7,6 +7,21 @@ export const CONTRACT_VERSION = 1 as const;
 
 export const SCORECARD_ROW_ID = /^R\d+$/;
 
+/**
+ * R# row labels are slate-local. Recalled lessons must not pass them to a new slate.
+ * Replace each label with a neutral historical marker instead of dropping the lesson.
+ */
+export const STALE_ROW_REFERENCE_REPLACEMENT = 'prior-slate row';
+const STALE_ROW_REFERENCE_PATTERN = /\bR\d+\b/gi;
+
+export function sanitizeStaleRowReferences(
+  text: string,
+  replacement: string = STALE_ROW_REFERENCE_REPLACEMENT
+): string {
+  if (typeof text !== 'string' || text.length === 0) return text;
+  return text.replace(STALE_ROW_REFERENCE_PATTERN, replacement);
+}
+
 export const HISTORY_CONTEXT_SECTIONS = [
   'game',
   'venue',

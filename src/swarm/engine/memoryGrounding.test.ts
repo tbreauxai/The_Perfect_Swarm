@@ -163,6 +163,46 @@ describe('HybridCortex retrieval wiring', () => {
     });
 });
 
+describe('L31 stale lesson row ids', () => {
+    it('strips R# row ids from baselines, exemplars, and contrastive blocks while keeping lesson context', async () => {
+        const cortex = createStubCortex([
+            {
+                id: 'lesson-stale-row',
+                rule: 'R53: Fade public road favorites after two overtime games.',
+                eventId: 'nba-401',
+                selection: 'Celtics -2.5'
+            }
+        ]);
+        cortex.retrieveExemplars.mockImplementation(async () =>
+            '[Learning Exemplar 1]: R75: Unders cashed when both defenses ranked top five.'
+        );
+        cortex.retrieveContrastivePostMortems.mockImplementation(async () => ({
+            wins: [{ id: 'win-1' }],
+            losses: [{ id: 'loss-1' }],
+            formattedBlock:
+                '[Contrastive Episodic Memory: Validated Wins vs. Past Pitfalls]\n\n' +
+                'GRADED LOSS POST-MORTEMS (AVOID REPEATING THESE BIASES):\n' +
+                '  - [Loss/Miss #1]: R53: Chased a stale line after a late injury.'
+        }));
+
+        const result = await resolveMemoryGrounding({
+            memoryCortex: cortex as any,
+            task: 'NBA spread value on Celtics',
+            targetAppId: 'test-app',
+            includeShared: false,
+            bypassCache: false,
+            domains: ['nba'],
+            toolRegistry: new ToolRegistry(),
+            context: new SwarmContext()
+        });
+
+        expect(result.historicalContext).toContain('Fade public road favorites');
+        expect(result.historicalContext).toContain('Unders cashed');
+        expect(result.historicalContext).toContain('Chased a stale line');
+        expect(result.historicalContext).not.toMatch(/\bR\d+\b/);
+    });
+});
+
 describe('S3a per-seat memory budget', () => {
     it('creates one budget per seat and reuses it for later chunks', async () => {
         const gameData = 'event_id=nba-1 | sport=nba | AWAY @ HOME';
