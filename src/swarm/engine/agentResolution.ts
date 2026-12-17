@@ -170,13 +170,25 @@ export function resolveSwarmAgents(
     // not only providers that already have a seat in this run.
     // Morning runs (morning_judge) do NOT borrow from the global pool: seat-model providers only (pre-PS3 behavior),
     // routing Cloudflare -> NVIDIA -> OpenRouter -> Mistral -> Gemini ahead of Groq last-resort fallback.
+    const fallbackPoolProviders = isMorningRun ? getMorningPoolProviders() : ALL_PROVIDERS;
+    // Manager/critic chains keep their existing pool; analyst seats get the L43
+    // server-keyed NVIDIA Super + Cloudflare safety fallbacks appended.
     const availableFallbacks: ProviderCredential[] = buildAnalystPool(
-        isMorningRun ? getMorningPoolProviders() : ALL_PROVIDERS,
+        fallbackPoolProviders,
         settings,
         rawAgents,
         defaultAi,
-        { seatModelsOnly: isMorningRun }
+        { seatModelsOnly: isMorningRun, includeSafetyFallbacks: false }
     );
+    const analystAvailableFallbacks: ProviderCredential[] = isMorningRun
+        ? availableFallbacks
+        : buildAnalystPool(
+              fallbackPoolProviders,
+              settings,
+              rawAgents,
+              defaultAi,
+              { seatModelsOnly: false, includeSafetyFallbacks: true }
+          );
 
     const normalizeModelForProvider = (provider: string, rawModel?: string): string => {
         const chosen = (rawModel || DEFAULT_PROVIDER_MODELS[provider] || '').trim();
@@ -381,7 +393,7 @@ export function resolveSwarmAgents(
                             aiClient: aClient
                         }))
                     : [];
-            const nonSameProviderFallbacks = mergeFallbacks(explicitFallbacks, availableFallbacks).filter(f => f.provider !== ac.provider);
+            const nonSameProviderFallbacks = mergeFallbacks(explicitFallbacks, analystAvailableFallbacks).filter(f => f.provider !== ac.provider);
             const peerPrimaryModels = isQuantA1 && isQuantOpenRouterReasoningEnabled()
                 ? analystConfigs
                     .filter((other) => other !== ac)

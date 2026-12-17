@@ -101,19 +101,45 @@ export function buildManagerChain(
 }
 
 /**
+ * L43: server-keyed free safety fallbacks for chat analyst seats. These fill the
+ * gap left when only Gemini/Groq hold seats (Groq can be TPM-blocked after two
+ * Gemini failures). Assigned seat models are never changed; a provider that has
+ * its own seat keeps that seat's model.
+ */
+export const DEFAULT_ANALYST_SAFETY_FALLBACKS: ReadonlyArray<{
+  provider: Provider;
+  model: string;
+}> = [
+  { provider: "nvidia" as Provider, model: "nvidia/nemotron-3.5-super-vl-120b-a12b" },
+  { provider: "cloudflare" as Provider, model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
+];
+
+function isMockOrPlaceholderProvider(provider?: string): boolean {
+  const p = String(provider || "").toLowerCase().trim();
+  if (!p || p === "none") return true;
+  return p === "simulated" || p === "mock" || p === "custom-mock" || p.includes("mock") || p.includes("simulated");
+}
+
+/**
  * Global analyst fallback pool: every provider with a key (user or env), using that provider's seat model
  * when one is configured, else DEFAULT_PROVIDER_MODELS. Open circuits / dead models are left out.
- * seatModelsOnly (morning runs): only providers that already have a seat model in this run, i.e. the pre-PS3
- * behavior. Morning never borrows from the global pool, so the cron can't burn chat quota.
+ * L43: chat runs also include server-keyed NVIDIA Super + Cloudflare safety fallbacks
+ * even when neither holds a seat, so a Gemini failure plus Groq TPM exhaustion cannot
+ * degrade an analyst. seatModelsOnly (morning runs): only providers that already have a seat
+ * model in this run, i.e. the pre-PS3 behavior. Morning never borrows from the global pool, so the cron can't burn chat quota.
  */
 export function buildAnalystPool(
   providers: Provider[],
   settings: SwarmEngineSettings | undefined,
   rawAgents: AgentConfig[],
   defaultAi?: GoogleGenAI,
-  options: { seatModelsOnly?: boolean } = {},
+  options: { seatModelsOnly?: boolean; includeSafetyFallbacks?: boolean } = {},
 ): ProviderCredential[] {
   const pool: ProviderCredential[] = [];
+  const includeSafetyFallbacks = options.includeSafetyFallbacks !== false;
+  const hasRealSeat = rawAgents.some(
+    (a: AgentConfig) => !!a && a.provider !== "none" && !isMockOrPlaceholderProvider(a.provider),
+  );
   for (const p of providers) {
     const { key, client } = resolveProvider(
       p,
@@ -125,10 +151,18 @@ export function buildAnalystPool(
       (a: AgentConfig) =>
         a.provider === p && a.model && a.model.trim().length > 0,
     );
-    // Only fall back to a provider the user actually put on a seat.
-    // An env key alone is not a selection.
-    if (!seat) continue;
-    const model = (seat?.model || DEFAULT_PROVIDER_MODELS[p] || "").trim();
+    let model = "";
+    if (seat) {
+      model = (seat.model || DEFAULT_PROVIDER_MODELS[p] || "").trim();
+    } else if (!options.seatModelsOnly && includeSafetyFallbacks && hasRealSeat) {
+      const safety = DEFAULT_ANALYST_SAFETY_FALLBACKS.find((s) => s.provider === p);
+      if (!safety) continue;
+      model = safety.model;
+    } else {
+      // Only fall back to a provider the user actually put on a seat.
+      // An env key alone is not a selection, except server-keyed chat safety fallbacks above.
+      continue;
+    }
     if (!model) continue;
     if (!globalProviderLimiter.isAvailable(p, model)) continue;
     if (settings?.disableFallback && p === 'cloudflare') continue;
