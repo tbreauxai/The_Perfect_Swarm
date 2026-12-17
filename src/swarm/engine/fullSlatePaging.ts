@@ -114,13 +114,14 @@ function compactFundamentalsText(entry: UnifiedGameDossierEntry): string {
   if (records.length > 0) parts.push(`W-L ${records.join('/')}`);
   if (l5.length > 0) parts.push(`L5 ${l5.join('/')}`);
   if (net.length > 0) parts.push(`Net Margin ${net.join('/')}`);
-  return parts.length > 0 ? parts.join(' | ') : compressed;
+  return parts.length > 0 ? parts.join(' ') : compressed;
 }
 
 interface CompactInjuryFields {
   compressed: string;
   healthCore: string;
   healthShort: string;
+  healthTag: string;
   summaryShort: string;
   summaryCompressed: string;
   summaryUltra: string;
@@ -128,13 +129,22 @@ interface CompactInjuryFields {
 
 function compactInjuryFields(entry: UnifiedGameDossierEntry): CompactInjuryFields {
   if (!entry.injuries || entry.injuries === 'None') {
-    return { compressed: 'None', healthCore: '', healthShort: '', summaryShort: '', summaryCompressed: '', summaryUltra: '' };
+    return {
+      compressed: 'None',
+      healthCore: '',
+      healthShort: '',
+      healthTag: '',
+      summaryShort: '',
+      summaryCompressed: '',
+      summaryUltra: ''
+    };
   }
   const compressed = compactWhitespace(
     compressDossierPillarSummary('get_injury_and_roster_delta', entry.injuries || 'None')
   );
   const healthRaw = compressed.match(/Health\s*Balance:\s*([^|\n]+)/i)?.[1]?.trim() || '';
-  const healthShort = healthRaw.replace(/\s*\([^)]*\)\s*$/, '').trim() || healthRaw;
+  const healthShort = compactWhitespace(healthRaw.replace(/\s*\([^)]*\)/g, ' ')) || healthRaw;
+  const healthTag = compactWhitespace(healthShort.split(/\s+/)[0] || healthShort);
   const summaryRaw = compressed.match(/Summary:\s*([^|\n]+)/i)?.[1]?.trim() || '';
   const summaryShort = compactWhitespace(summaryRaw
     .replace(/\bHome\b[^()|]*\(([^)]*)\)/i, 'H ($1)')
@@ -142,43 +152,103 @@ function compactInjuryFields(entry: UnifiedGameDossierEntry): CompactInjuryField
   const summaryCompressed = compactWhitespace(summaryShort
     .replace(/\b(\d+)\s+OUT\b/g, '$1O')
     .replace(/\b(\d+)\s+Q\b/g, '$1Q'));
-  const summaryUltra = compactWhitespace(summaryCompressed.replace(/[(),]/g, ' '));
-  return { compressed, healthCore: healthRaw, healthShort, summaryShort, summaryCompressed, summaryUltra };
+  const summaryCounts = Array.from(summaryRaw.matchAll(/\(([^)]*)\)/g))
+    .map(m => compactWhitespace((m[1] || '')
+      .replace(/\b(\d+)\s+OUT\b/gi, '$1O')
+      .replace(/\b(\d+)\s+Q\b/gi, '$1Q')
+      .replace(/,\s*/g, ' ')
+      .replace(/\s+/g, ' ')))
+    .map(s => s.replace(/\b(\d+O)\s+(\d+Q)\b/g, '$1$2'))
+    .filter(Boolean);
+  const summaryUltra = summaryCounts.length >= 2
+    ? summaryCounts.slice(0, 2).join(' vs ')
+    : compactWhitespace(summaryCompressed.replace(/[(),]/g, ' '));
+  return { compressed, healthCore: healthRaw, healthShort, healthTag, summaryShort, summaryCompressed, summaryUltra };
+}
+
+function minimumInjuryText(fields: CompactInjuryFields): string {
+  if (fields.healthCore) {
+    return `Health Balance: ${fields.healthTag || fields.healthShort || fields.healthCore}`;
+  }
+  if (fields.summaryShort) {
+    const summary = fields.summaryUltra || fields.summaryCompressed || fields.summaryShort;
+    return `Summary: ${summary}`;
+  }
+  return fields.compressed || 'None';
 }
 
 function formatInjuryForCap(fields: CompactInjuryFields, cap: number): string {
-  if (!fields.healthCore && !fields.summaryShort) return trimCompactText(fields.compressed || 'None', cap);
-  const healthFull = fields.healthCore ? `Health Balance: ${fields.healthCore}` : '';
-  const healthShort = fields.healthShort ? `Health Balance: ${fields.healthShort}` : '';
+  const safeCap = Math.max(1, Math.floor(cap));
+  if (!fields.healthCore && !fields.summaryShort) {
+    return trimCompactText(fields.compressed || 'None', safeCap);
+  }
+  const healthVariants: string[] = [];
+  const addHealth = (value: string) => {
+    if (!value) return;
+    const label = `Health Balance: ${value}`;
+    if (!healthVariants.includes(label)) healthVariants.push(label);
+  };
+  if (fields.healthCore) {
+    addHealth(fields.healthCore);
+    if (fields.healthShort) addHealth(fields.healthShort);
+    if (fields.healthTag) addHealth(fields.healthTag);
+  }
+  const summaryVariants = [fields.summaryShort, fields.summaryCompressed, fields.summaryUltra].filter(Boolean);
   const summaryFull = fields.summaryShort ? `Summary: ${fields.summaryShort}` : '';
-  if (healthFull && summaryFull) {
-    const full = `${summaryFull} | ${healthFull}`;
-    if (full.length <= cap) return full;
-    const healthFirst = `${healthFull} | ${summaryFull}`;
-    if (healthFirst.length <= cap) return healthFirst;
-    const noLabel = fields.summaryShort ? `${healthFull} | ${fields.summaryShort}` : healthFull;
-    if (noLabel.length <= cap) return noLabel;
-    const compressed = fields.summaryCompressed ? `${healthShort || healthFull} | ${fields.summaryCompressed}` : '';
-    if (compressed && compressed.length <= cap) return compressed;
-    const ultra = fields.summaryUltra ? `${healthShort || healthFull} | ${fields.summaryUltra}` : '';
-    if (ultra && ultra.length <= cap) return ultra;
-    const compactBoth = `${healthShort || healthFull} | ${fields.summaryShort}`;
-    if (compactBoth.length <= cap) return compactBoth;
+  if (healthVariants[0] && summaryFull) {
+    const full = `${summaryFull} ${healthVariants[0]}`;
+    if (full.length <= safeCap) return full;
+    const healthFirst = `${healthVariants[0]} ${summaryFull}`;
+    if (healthFirst.length <= safeCap) return healthFirst;
   }
-  if (healthFull && fields.summaryShort) {
-    return `${healthFull} | ${trimCompactText(fields.summaryShort, Math.max(0, cap - healthFull.length - 3))}`.trim();
+  for (const health of healthVariants) {
+    if (health.length > safeCap) continue;
+    for (const summary of summaryVariants) {
+      const candidate = `${health} Summary: ${summary}`;
+      if (candidate.length <= safeCap) return candidate;
+    }
   }
-  const compactBoth = `${healthShort || healthFull} | ${fields.summaryShort}`.trim();
-  if (compactBoth && compactBoth.length <= cap) return compactBoth;
-  return trimCompactText(summaryFull || healthFull || fields.compressed || 'None', cap);
+  const health = [...healthVariants].reverse().find(h => h.length <= safeCap);
+  if (health) return health;
+  if (healthVariants.length > 0) {
+    // Even the shortest health label does not fit: keep its label/prefix, never Summary-only.
+    const shortest = healthVariants[healthVariants.length - 1] || healthVariants[0]!;
+    return trimCompactText(shortest, safeCap);
+  }
+  for (const summary of summaryVariants) {
+    const candidate = `Summary: ${summary}`;
+    if (candidate.length <= safeCap) return candidate;
+  }
+  return trimCompactText(fields.compressed || (fields.summaryShort ? `Summary: ${fields.summaryShort}` : 'None'), safeCap);
 }
 
 interface CompactMarketFields {
   compressed: string;
-  steam: string;
-  against: string;
-  divergence: string;
-  spread: string;
+  priceFull: string;
+  priceShort: string;
+  priceUltra: string;
+  steamFull: string;
+  steamShort: string;
+  steamUltra: string;
+  againstFull: string;
+  againstShort: string;
+  divergenceFull: string;
+  divergenceShort: string;
+}
+
+function compactMarketPrice(raw: string): { short: string; ultra: string } {
+  const normalized = compactWhitespace(raw);
+  if (!normalized) return { short: '', ultra: '' };
+  const short = compactWhitespace(normalized.replace(/\b(home|away)\s+[^\d+-]*?(?=\s*[+-]?\d)/gi, '$1 '));
+  const ultraRaw = compactWhitespace(short
+    .replace(/\b(?:Spread|Open|Current|Latest|Line|home|away)\b:?/gi, ' ')
+    .replace(/\s*->\s*/g, '->'));
+  // Collapse an unchanged open/current line (e.g. "-1.5 -> -1.5 (-110/-110)").
+  const ultra = ultraRaw
+    .replace(/^(-?\d+(?:\.\d+)?)->\1(?=\s|\()/, '$1')
+    .replace(/\(([+-]?\d+)\/\1\)/g, '($1)')
+    .replace(/^(-?\d+(?:\.\d+)?)\s*(\([^)]*\))->(-?\d+(?:\.\d+)?)\s*\2$/, '$1->$3 $2');
+  return { short: short || normalized, ultra: ultra || short || normalized };
 }
 
 function compactMarketFields(entry: UnifiedGameDossierEntry): CompactMarketFields {
@@ -186,26 +256,107 @@ function compactMarketFields(entry: UnifiedGameDossierEntry): CompactMarketField
     compressDossierPillarSummary('get_market_movement', entry.market || 'Unavailable')
   );
   const segments = compressed.split(/\s*\|\s*/).map(s => s.trim()).filter(Boolean);
+  const priceSegment =
+    segments.find(s => /^Open:/i.test(s)) ||
+    segments.find(s => /^Spread:/i.test(s)) ||
+    segments.find(s => /^Current:/i.test(s)) ||
+    segments.find(s => /^Line:/i.test(s)) ||
+    segments.find(s => /\b(?:Open|Current|Spread|Line)\s*:.*[+-]?\d/i.test(s)) ||
+    '';
+  const price = compactMarketPrice(priceSegment);
+  const steamFull = segments.find(s => /^Steam:/i.test(s)) || '';
+  let steamShort = compactWhitespace(steamFull.replace(/\s*\([^)]*\)/g, ' ')) || steamFull;
+  if (steamShort.length > 30) {
+    // Directional steam with long team names: keep direction + side, drop the prose.
+    const compactDirection = steamShort.match(/^(Steam:\s*(?:TOWARD|AGAINST)\s+(?:home|away))/i)?.[1];
+    if (compactDirection) steamShort = compactDirection;
+  }
+  const directionMatch = steamFull.match(/\b(TOWARD|AGAINST)\b/i);
+  const sideMatch = steamFull.match(/\b(home|away)\b/i);
+  const steamUltra = !steamFull
+    ? ''
+    : /neutral/i.test(steamFull)
+      ? 'Steam: neutral'
+      : directionMatch
+        ? `Steam: ${directionMatch[1]!.toUpperCase()}${sideMatch ? ` ${sideMatch[1]!.toLowerCase()}` : ''}`
+        : steamShort;
+  const againstFull = segments.find(s => /^AGAINST\b:?/i.test(s)) || '';
+  const againstShort = compactWhitespace(againstFull.replace(/\s*\([^)]*\)/g, ' ')) || againstFull;
+  const divergenceFull = segments.find(s => /^Divergence:/i.test(s)) || '';
+  const divergenceShort = compactWhitespace(divergenceFull.replace(/\s*\[[^\]]*\]\s*$/g, ' ')) || divergenceFull;
   return {
     compressed,
-    steam: segments.find(s => /^Steam:/i.test(s)) || '',
-    against: segments.find(s => /^AGAINST:/i.test(s)) || '',
-    divergence: segments.find(s => /^Divergence:/i.test(s)) || '',
-    spread: segments.find(s => /^Spread:/i.test(s)) || ''
+    priceFull: priceSegment,
+    priceShort: price.short,
+    priceUltra: price.ultra,
+    steamFull,
+    steamShort,
+    steamUltra: steamUltra || steamShort,
+    againstFull,
+    againstShort,
+    divergenceFull,
+    divergenceShort
   };
 }
 
+function minimumMarketText(fields: CompactMarketFields): string {
+  const divergence = fields.divergenceFull || fields.divergenceShort;
+  const price = fields.priceUltra || fields.priceShort || fields.priceFull;
+  if (price && divergence) return `${price} ${divergence}`;
+  if (divergence) return divergence;
+  if (price) return price;
+  if (fields.steamShort || fields.steamFull) return fields.steamShort || fields.steamFull;
+  return trimCompactText(fields.compressed || 'Unavailable', 32);
+}
+
 function formatMarketForCap(fields: CompactMarketFields, cap: number): string {
-  const parts = [fields.steam, fields.against, fields.divergence].filter(Boolean);
-  const full = parts.join(' | ');
-  if (full && full.length <= cap) return full;
-  const steamDiv = [fields.steam, fields.divergence].filter(Boolean).join(' | ');
-  if (steamDiv && steamDiv.length <= cap) return steamDiv;
-  const steamAgainst = [fields.steam, fields.against].filter(Boolean).join(' | ');
-  if (steamAgainst && steamAgainst.length <= cap) return steamAgainst;
-  if (fields.steam) return trimCompactText(fields.steam, cap);
-  if (fields.divergence) return trimCompactText(fields.divergence, cap);
-  return trimCompactText(fields.spread || fields.compressed || 'Unavailable', cap);
+  const safeCap = Math.max(1, Math.floor(cap));
+  const priceVariants = [fields.priceFull, fields.priceShort, fields.priceUltra].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
+  const steamVariants = [fields.steamFull, fields.steamShort, fields.steamUltra].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
+  const againstVariants = [fields.againstFull, fields.againstShort].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
+  const divergenceVariants = [fields.divergenceFull, fields.divergenceShort].filter((v, i, arr) => Boolean(v) && arr.indexOf(v) === i);
+  const priceChoices = priceVariants.length > 0 ? priceVariants.map((v, i) => ({ v, i })) : [{ v: '', i: 0 }];
+  const divChoices = divergenceVariants.length > 0 ? divergenceVariants.map((v, i) => ({ v, i })) : [{ v: '', i: 0 }];
+  const steamChoices = [{ v: '', i: -1 }, ...steamVariants.map((v, i) => ({ v, i }))];
+  const againstChoices = [{ v: '', i: -1 }, ...againstVariants.map((v, i) => ({ v, i }))];
+  const combos: Array<{ parts: string[]; score: number }> = [];
+  for (const div of divChoices) {
+    for (const price of priceChoices) {
+      for (const steam of steamChoices) {
+        for (const against of againstChoices) {
+          if (against.v && !steam.v) continue;
+          const parts = [price.v, steam.v, against.v, div.v].filter(Boolean);
+          if (parts.length === 0) continue;
+          const score =
+            (div.v ? (div.i === 0 ? 100 : 80) : 0) +
+            (price.v ? (price.i === 0 ? 50 : price.i === 1 ? 35 : 25) : 0) +
+            (steam.v ? (steam.i === 0 ? 20 : steam.i === 1 ? 12 : 8) : 0) +
+            (against.v ? 3 : 0);
+          combos.push({ parts, score });
+        }
+      }
+    }
+  }
+  combos.sort((a, b) => b.score - a.score || a.parts.join(' | ').length - b.parts.join(' | ').length);
+  for (const combo of combos) {
+    const joined = combo.parts.join(' ');
+    if (joined.length <= safeCap) return joined;
+  }
+  const fallbackCandidates = [
+    fields.divergenceShort,
+    fields.divergenceFull,
+    fields.priceUltra,
+    fields.priceShort,
+    fields.priceFull,
+    fields.steamUltra,
+    fields.steamShort,
+    fields.steamFull,
+    fields.compressed || 'Unavailable'
+  ].filter(Boolean);
+  for (const candidate of fallbackCandidates) {
+    if (candidate.length <= safeCap) return candidate;
+  }
+  return trimCompactText(fields.divergenceFull || fields.priceUltra || fields.steamShort || fields.compressed || 'Unavailable', safeCap);
 }
 
 export interface TightPageDossierResult {
@@ -250,17 +401,81 @@ export function formatTightFullSlateDossier(
   });
   const fixedTotal = metas.reduce((sum, meta) => sum + meta.fixedLen, 0) + (metas.length - 1) * 2;
   const valueBudget = maxChars - fixedTotal;
-  if (valueBudget < metas.length * 24) return null;
-  const perGameBase = Math.floor(valueBudget / metas.length);
-  let remainder = valueBudget - perGameBase * metas.length;
-  const blocks = metas.map(meta => {
-    const cap = perGameBase + (remainder > 0 ? (remainder--, 1) : 0);
-    const fundCap = Math.max(8, Math.floor(cap * 0.29));
-    const injCap = Math.max(8, Math.floor(cap * 0.38));
-    const mktCap = Math.max(8, cap - fundCap - injCap);
-    const fund = trimCompactText(meta.fundFull, fundCap);
-    const inj = formatInjuryForCap(meta.injury, injCap);
-    const mkt = formatMarketForCap(meta.market, mktCap);
+  const injuryFields = metas.map(meta => meta.injury);
+  const marketFields = metas.map(meta => meta.market);
+  const caps = metas.map((meta, i) => ({
+    fund: Math.min(meta.fundFull.length, 240),
+    inj: Math.max(1, minimumInjuryText(injuryFields[i]!).length),
+    mkt: Math.max(1, minimumMarketText(marketFields[i]!).length)
+  }));
+  const totalCaps = () => caps.reduce((sum, cap) => sum + cap.fund + cap.inj + cap.mkt, 0);
+  let assigned = totalCaps();
+  if (assigned > valueBudget) {
+    // Mandatory signals are fixed; shrink fundamentals first so Health Balance, prices,
+    // and Divergence survive instead of triggering the matchup-header fallback.
+    let excess = assigned - valueBudget;
+    for (const floor of [48, 32, 20, 12]) {
+      let changed = true;
+      while (excess > 0 && changed) {
+        changed = false;
+        for (const cap of caps) {
+          if (cap.fund > floor && excess > 0) {
+            const take = Math.min(cap.fund - floor, excess, Math.max(1, Math.ceil(excess / caps.length)));
+            cap.fund -= take;
+            excess -= take;
+            changed = true;
+          }
+        }
+      }
+      if (excess <= 0) break;
+    }
+    if (excess > 0) return null;
+    assigned = totalCaps();
+  }
+  let spare = Math.max(0, valueBudget - assigned);
+  const raiseCaps = (targets: number[], key: 'fund' | 'inj' | 'mkt') => {
+    if (spare <= 0) return;
+    let active = targets
+      .map((target, i) => ({ i, target }))
+      .filter(item => item.target > caps[item.i]![key]);
+    while (spare > 0 && active.length > 0) {
+      const share = Math.max(1, Math.floor(spare / active.length));
+      const nextActive: typeof active = [];
+      for (const item of active) {
+        if (spare <= 0) break;
+        const cap = caps[item.i]!;
+        const delta = Math.max(0, item.target - cap[key]);
+        if (delta <= 0) continue;
+        const add = Math.min(delta, share, spare);
+        cap[key] += add;
+        spare -= add;
+        if (cap[key] < item.target) nextActive.push(item);
+      }
+      if (nextActive.length === 0) break;
+      active = nextActive;
+    }
+  };
+  // 1) Compact prices + Steam + Divergence on every Market line.
+  raiseCaps(metas.map((meta, i) => {
+    const market = marketFields[i]!;
+    const price = market.priceUltra || market.priceShort || market.priceFull;
+    const parts = [price, market.steamShort, market.divergenceFull || market.divergenceShort].filter(Boolean);
+    return Math.max(minimumMarketText(market).length, parts.join(' ').length);
+  }), 'mkt');
+  // 2) Ultra-compact injury Summary counts alongside the mandatory Health Balance tag.
+  // Keep this bounded so all 20 games stay within the 6,600-token Groq TPM total.
+  raiseCaps(metas.map((meta, i) => {
+    const injury = injuryFields[i]!;
+    const health = injury.healthCore ? `Health Balance: ${injury.healthShort || injury.healthCore}` : '';
+    const summary = injury.summaryUltra || injury.summaryCompressed || injury.summaryShort;
+    const parts = health && summary ? [health, `Summary: ${summary}`] : health ? [health] : summary ? [`Summary: ${summary}`] : [minimumInjuryText(injury)];
+    return Math.max(minimumInjuryText(injury).length, parts.join(' ').length);
+  }), 'inj');
+  const blocks = metas.map((meta, i) => {
+    const cap = caps[i]!;
+    const fund = trimCompactText(meta.fundFull, cap.fund);
+    const inj = formatInjuryForCap(meta.injury, cap.inj);
+    const mkt = formatMarketForCap(meta.market, cap.mkt);
     const lines = [meta.header];
     if (meta.rowsLine) lines.push(meta.rowsLine);
     lines.push(`Fundamentals: ${fund}`, `Injuries: ${inj}`, `Market: ${mkt}`);
@@ -336,7 +551,7 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
     }).join('\n');
   };
 
-  const formatPageCandidate = (start: number, end: number, index: number, total: number, charBudget: number): FullSlatePagePlan | null => {
+  const formatPageCandidate = (start: number, end: number, index: number, total: number, charBudget: number, dossierTrimChars = 0): FullSlatePagePlan | null => {
     const pageHeaders = headers.slice(start, end);
     if (pageHeaders.length === 0) return null;
     const pageEntries = pageHeaders.map(h => {
@@ -354,15 +569,19 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
     if (!headersText) return null;
 
     const emptyPrompt = composePrompt({ headersText: '', dossierText: '', eventIds: [], index, total });
+    const headerMarkerPrompt = composePrompt({ headersText: 'x', dossierText: '', eventIds: [], index, total });
     const dossierMarkerPrompt = composePrompt({ headersText: '', dossierText: 'x', eventIds: [], index, total });
+    const headerWrapperOverhead = Math.max(0, headerMarkerPrompt.length - emptyPrompt.length - 1);
     const dossierWrapperOverhead = Math.max(0, dossierMarkerPrompt.length - emptyPrompt.length - 1);
     const dossierRoom = charBudget
       - systemInstruction.length
       - toolSchemaChars
       - reservedSuffix.length
       - emptyPrompt.length
+      - headerWrapperOverhead
       - headersText.length
-      - dossierWrapperOverhead;
+      - dossierWrapperOverhead
+      - Math.max(0, dossierTrimChars);
     if (dossierRoom < 60) return null;
 
     const formatted = formatTightFullSlateDossier(pageEntries, dossierRoom)
@@ -401,29 +620,36 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
   };
 
   const fullHeadersText = renderPageHeaders(headers);
-  const packAtBudget = (charBudget: number): { pages: FullSlatePagePlan[]; totalEstimatedTokens: number } | null => {
-    const ranges: Array<{ start: number; end: number }> = [];
-    let start = 0;
-    while (start < headers.length) {
-      if (ranges.length >= maxPages) return null;
-      let bestEnd = -1;
-      const pageEndLimit = Math.min(headers.length, start + maxGamesPerPage);
-      for (let end = start + 1; end <= pageEndLimit; end++) {
-        // The part label uses 1-digit index/total (max 4 pages), so total=1 has the same width here.
-        const candidate = formatPageCandidate(start, end, ranges.length, 1, charBudget);
-        if (!candidate) break;
-        bestEnd = end;
+  const packAtBudget = (
+    charBudget: number,
+    dossierTrimChars = 0,
+    fixedRanges?: Array<{ start: number; end: number }>
+  ): { pages: FullSlatePagePlan[]; totalEstimatedTokens: number } | null => {
+    let ranges = fixedRanges;
+    if (!ranges) {
+      ranges = [];
+      let start = 0;
+      while (start < headers.length) {
+        if (ranges.length >= maxPages) return null;
+        let bestEnd = -1;
+        const pageEndLimit = Math.min(headers.length, start + maxGamesPerPage);
+        for (let end = start + 1; end <= pageEndLimit; end++) {
+          // The part label uses 1-digit index/total (max 4 pages), so total=1 has the same width here.
+          const candidate = formatPageCandidate(start, end, ranges.length, 1, charBudget);
+          if (!candidate) break;
+          bestEnd = end;
+        }
+        if (bestEnd < 0) return null;
+        ranges.push({ start, end: bestEnd });
+        start = bestEnd;
       }
-      if (bestEnd < 0) return null;
-      ranges.push({ start, end: bestEnd });
-      start = bestEnd;
     }
 
     const total = ranges.length;
     const pages: FullSlatePagePlan[] = [];
     for (let i = 0; i < ranges.length; i++) {
       const range = ranges[i]!;
-      const page = formatPageCandidate(range.start, range.end, i, total, charBudget);
+      const page = formatPageCandidate(range.start, range.end, i, total, charBudget, dossierTrimChars);
       if (!page) return null;
       pages.push(page);
     }
@@ -438,21 +664,41 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
   const totalLimit = typeof input.maxTotalInputTokens === 'number' && input.maxTotalInputTokens > 0
     ? input.maxTotalInputTokens
     : undefined;
+  const buildPlanResult = (packed: { pages: FullSlatePagePlan[] }): FullSlatePlanResult => ({
+    pages: packed.pages,
+    fullHeadersText,
+    allEventIds: headers.map(h => h.eventId),
+    coveredEventIds: Array.from(new Set(packed.pages.flatMap(p => p.coveredEventIds))),
+    gapEventIds: Array.from(new Set(packed.pages.flatMap(p => p.gapEventIds))),
+    fundamentalsGapEventIds: Array.from(new Set(packed.pages.flatMap(p => p.fundamentalsGapEventIds))),
+    marketGapEventIds: Array.from(new Set(packed.pages.flatMap(p => p.marketGapEventIds))),
+    dataGaps: packed.pages.flatMap(p => p.dataGaps)
+  });
+
   let charBudget = maxPromptChars;
   for (let attempt = 0; attempt < 4; attempt++) {
     const packed = packAtBudget(charBudget);
     if (!packed) return null;
     if (!totalLimit || packed.totalEstimatedTokens <= totalLimit) {
-      return {
-        pages: packed.pages,
-        fullHeadersText,
-        allEventIds: headers.map(h => h.eventId),
-        coveredEventIds: Array.from(new Set(packed.pages.flatMap(p => p.coveredEventIds))),
-        gapEventIds: Array.from(new Set(packed.pages.flatMap(p => p.gapEventIds))),
-        fundamentalsGapEventIds: Array.from(new Set(packed.pages.flatMap(p => p.fundamentalsGapEventIds))),
-        marketGapEventIds: Array.from(new Set(packed.pages.flatMap(p => p.marketGapEventIds))),
-        dataGaps: packed.pages.flatMap(p => p.dataGaps)
-      };
+      return buildPlanResult(packed);
+    }
+    // First trim optional compact-dossier detail on the same page ranges. Shrinking the
+    // page charBudget can split a 3-page plan into 4 pages; the extra system/prompt
+    // overhead then raises total TPM tokens and can make the plan impossible. Fixed
+    // ranges + dossier trim reduce tokens while keeping every game, row, and signal.
+    const ranges: Array<{ start: number; end: number }> = [];
+    let cursor = 0;
+    for (const page of packed.pages) {
+      const count = page.eventIds.length;
+      ranges.push({ start: cursor, end: cursor + count });
+      cursor += count;
+    }
+    if (cursor === headers.length) {
+      for (const trim of [24, 48, 72, 96, 128, 160, 200, 256]) {
+        const trimmed = packAtBudget(charBudget, trim, ranges);
+        if (!trimmed) continue;
+        if (trimmed.totalEstimatedTokens <= totalLimit) return buildPlanResult(trimmed);
+      }
     }
     const ratio = Math.min(0.95, Math.max(0.78, (totalLimit / packed.totalEstimatedTokens) * 0.98));
     const nextBudget = Math.floor(charBudget * ratio);

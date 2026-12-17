@@ -88,7 +88,197 @@ function buildFullSlateFixture() {
   return { board, dossier, events: allEventIds, rows: allRowIds };
 }
 
+type LiveShapeGame = {
+  eventId: string;
+  sport: string;
+  away: string;
+  home: string;
+  healthTag: 'uncertain_questionable' | 'symmetric' | 'home_advantage' | 'away_advantage';
+};
+
+// Live wf-1797482495195 shape: 20 games (8 NBA, 8 college, 2 NFL, 2 NHL), 131 rows,
+// live market lines with prices + Divergence: fanduel_taxed, and all four Health Balance tags.
+function buildLiveShapeFixture() {
+  const games: LiveShapeGame[] = [
+    { eventId: 'nba-401910117', sport: 'basketball_nba', away: 'Washington Wizards', home: 'Boston Celtics', healthTag: 'uncertain_questionable' },
+    { eventId: 'nba-401910118', sport: 'basketball_nba', away: 'New York Knicks', home: 'Indiana Pacers', healthTag: 'uncertain_questionable' },
+    { eventId: 'nba-401910119', sport: 'basketball_nba', away: 'Los Angeles Lakers', home: 'Golden State Warriors', healthTag: 'symmetric' },
+    { eventId: 'nba-401910120', sport: 'basketball_nba', away: 'Denver Nuggets', home: 'Oklahoma City Thunder', healthTag: 'home_advantage' },
+    { eventId: 'nba-401910121', sport: 'basketball_nba', away: 'Minnesota Timberwolves', home: 'Houston Rockets', healthTag: 'away_advantage' },
+    { eventId: 'nba-401910122', sport: 'basketball_nba', away: 'Cleveland Cavaliers', home: 'Milwaukee Bucks', healthTag: 'uncertain_questionable' },
+    { eventId: 'nba-401910123', sport: 'basketball_nba', away: 'Dallas Mavericks', home: 'Phoenix Suns', healthTag: 'home_advantage' },
+    { eventId: 'nba-401910124', sport: 'basketball_nba', away: 'Miami Heat', home: 'Chicago Bulls', healthTag: 'symmetric' },
+    { eventId: 'college-basketball-401910125', sport: 'college_basketball', away: 'Duke Blue Devils', home: 'North Carolina Tar Heels', healthTag: 'away_advantage' },
+    { eventId: 'college-basketball-401910126', sport: 'college_basketball', away: 'Kansas Jayhawks', home: 'Kentucky Wildcats', healthTag: 'home_advantage' },
+    { eventId: 'college-basketball-401910127', sport: 'college_basketball', away: 'Gonzaga Bulldogs', home: 'UConn Huskies', healthTag: 'uncertain_questionable' },
+    { eventId: 'college-basketball-401910128', sport: 'college_basketball', away: 'Arizona Wildcats', home: 'UCLA Bruins', healthTag: 'symmetric' },
+    { eventId: 'college-basketball-401910129', sport: 'college_basketball', away: 'Baylor Bears', home: 'Houston Cougars', healthTag: 'home_advantage' },
+    { eventId: 'college-basketball-401910130', sport: 'college_basketball', away: 'Purdue Boilermakers', home: 'Michigan State Spartans', healthTag: 'away_advantage' },
+    { eventId: 'college-basketball-401910131', sport: 'college_basketball', away: 'Tennessee Volunteers', home: 'Alabama Crimson Tide', healthTag: 'symmetric' },
+    { eventId: 'college-basketball-401910132', sport: 'college_basketball', away: 'Iowa State Cyclones', home: 'Marquette Golden Eagles', healthTag: 'uncertain_questionable' },
+    { eventId: 'nfl-401910133', sport: 'americanfootball_nfl', away: 'San Francisco 49ers', home: 'Minnesota Vikings', healthTag: 'home_advantage' },
+    { eventId: 'nfl-401910134', sport: 'americanfootball_nfl', away: 'Buffalo Bills', home: 'Kansas City Chiefs', healthTag: 'away_advantage' },
+    { eventId: 'nhl-401910135', sport: 'icehockey_nhl', away: 'New York Islanders', home: 'St. Louis Blues', healthTag: 'symmetric' },
+    { eventId: 'nhl-401910136', sport: 'icehockey_nhl', away: 'Toronto Maple Leafs', home: 'Boston Bruins', healthTag: 'uncertain_questionable' },
+  ];
+  const headers: string[] = [];
+  const entries: UnifiedGameDossierEntry[] = [];
+  const allEventIds: string[] = [];
+  const allRowIds: string[] = [];
+  const expectedTags: Record<string, LiveShapeGame['healthTag']> = {};
+  let nextRow = 1;
+  games.forEach((game, i) => {
+    allEventIds.push(game.eventId);
+    expectedTags[game.eventId] = game.healthTag;
+    const optionCount = i < 11 ? 7 : 6;
+    const opts: string[] = [];
+    const dossierRows: string[] = [];
+    for (let k = 0; k < optionCount; k++) {
+      const rowId = `R${nextRow++}`;
+      allRowIds.push(rowId);
+      const side = k % 2 === 0 ? game.home : game.away;
+      const market = k < 2 ? 'SPR' : k < 4 ? 'ML' : k < 6 ? 'TOT' : 'ALT';
+      const line = k === 0 ? '-3.5 (-110)' : k === 1 ? '+3.5 (-110)' : k === 2 ? '(-165)' : k === 3 ? '(+140)' : k === 4 ? 'O 221.5 (-110)' : k === 5 ? 'U 221.5 (-110)' : '+145 (-110)';
+      opts.push(`${rowId} ${market} ${side} ${line}`);
+      dossierRows.push(`${rowId}:${market} ${side} ${line.replace(/\s*\([+-]?\d+\)\s*/g, ' ').trim()}`);
+    }
+    headers.push(`event_id=${game.eventId} | sport=${game.sport} | ${game.away} @ ${game.home} | commence=2026-12-16T02:${String(i).padStart(2, '0')}:00Z | options: ${opts.join(', ')}`);
+    const awayOut = game.healthTag === 'away_advantage' ? 3 : 1;
+    const awayQ = game.healthTag === 'uncertain_questionable' ? 2 : 0;
+    const homeOut = game.healthTag === 'home_advantage' ? 3 : 0;
+    const homeQ = game.healthTag === 'uncertain_questionable' ? 1 : 0;
+    const healthDetail = game.healthTag === 'uncertain_questionable'
+      ? ` (${game.away}: ${awayQ} Q)`
+      : game.healthTag === 'home_advantage'
+        ? ` (${game.home}, +3.0 impact edge)`
+        : game.healthTag === 'away_advantage'
+          ? ` (${game.away}, +3.0 impact edge)`
+          : '';
+    const multiMove = i % 2 === 1;
+    const market = multiMove
+      ? `[MARKET MOVEMENT: ${game.eventId} | spread]\nOpen: home ${game.home} -3.5 (-110) -> Current: home ${game.home} -5.5 (-110) | Delta: -2\nSteam: TOWARD home ${game.home} (-3.5 -> -5.5, 2.0 pts) | AGAINST away ${game.away} (+3.5 -> +5.5) | Divergence: fanduel_taxed`
+      : `[MARKET MOVEMENT: ${game.eventId} | spread] 1 snapshot, no history.\nCurrent: home ${game.home} -3.5 (-110) | as of 2026-12-16T03:00:00Z (2h ago)\nSteam: neutral (0 pts) | Divergence: fanduel_taxed`;
+    entries.push({
+      eventId: game.eventId,
+      matchup: `${game.away} @ ${game.home}`,
+      sport: game.sport,
+      rows: dossierRows.join(' | '),
+      fundamentals: `[MATCHUP FUNDAMENTALS: ${game.eventId}]\nHome (${game.home}): W-L ${i >= 10 ? '8-2' : '5-5'} | PF/PA 118.0 / 109.0 | Net Margin ${i >= 10 ? '9.2' : '0.4'} | L5: ${i >= 10 ? '4-1 WWWLW' : '3-2 WLWLW'}\nAway (${game.away}): W-L ${i >= 10 ? '2-8' : '5-5'} | PF/PA 109.0 / 118.0 | Net Margin -${i >= 10 ? '9.2' : '0.4'} | L5: ${i >= 10 ? '1-4 LLLWL' : '3-2 LWLWL'}`,
+      injuries: `[INJURY & ROSTER DELTA: ${game.eventId}]\nSummary: ${game.away} (${awayOut} OUT, ${awayQ} Q) vs ${game.home} (${homeOut} OUT, ${homeQ} Q) | Health Balance: ${game.healthTag}${healthDetail} | ${game.away} key OUTs: G1, F1`,
+      market,
+      hasDirectionalSteam: multiMove,
+      outCountDiff: game.healthTag === 'home_advantage' ? 3 : game.healthTag === 'away_advantage' ? -3 : 0,
+      netMarginGap: i >= 10 ? 18.4 : 0.8
+    });
+  });
+  const board = headers.join('\n');
+  const dossier: UnifiedSlateDossier = {
+    mode: 'two-hop-slate',
+    active_event_ids: allEventIds,
+    sections: allEventIds.map(eventId => ({
+      tool: 'get_matchup_fundamentals',
+      event_id: eventId,
+      status: 'ok',
+      summary: 'ok',
+      tokenCost: 1
+    })),
+    tool_call_trace: [],
+    entries,
+    toolEvidenceItems: [],
+    marketToolRecords: [],
+    rawToolCallTrace: [],
+    coveredEventIds: allEventIds,
+    tokenEstimate: 0,
+    totalDurationMs: 0
+  };
+  return { board, dossier, events: allEventIds, rows: allRowIds, expectedTags };
+}
+
 describe('L27 Market Proposer full-slate delivery on tight providers', () => {
+  it('L27b: keeps Health Balance, prices/Divergence, and standard headers on live-shape 20-game Groq slate', async () => {
+    const fixture = buildLiveShapeFixture();
+    const calls: Array<{ system: string; prompt: string; config: any }> = [];
+    let systemInstruction = '';
+    const analyst = {
+      id: 'market',
+      role: 'Market Proposer',
+      provider: 'groq',
+      modelName: 'openai/gpt-oss-120b',
+      setSystemInstruction(value: string) {
+        systemInstruction = value;
+      },
+      getSystemInstruction() {
+        return systemInstruction;
+      },
+      async run(prompt: string, _context: unknown, config: any) {
+        calls.push({ system: systemInstruction, prompt, config });
+        const eventMatches = fixture.events.filter(id => prompt.includes(`event_id=${id}`));
+        const rowMatch = prompt.match(/\bR\d+\b/);
+        return JSON.stringify({
+          seat: 'market',
+          picks: [{ row: rowMatch?.[0] || 'R1', note: `part with ${eventMatches.length} games` }],
+          parlay: { rows: [rowMatch?.[0] || 'R1'], targetFit: 'near' },
+          edge: 2.5,
+          key_risk: `Risk for ${eventMatches[0] || 'slate'}`,
+          confidence: 0.62,
+          status: 'ok'
+        });
+      }
+    };
+
+    const executeAnalyst = createAnalystExecutor({
+      task: 'Analyze today\'s full 20-game slate and build the best parlay',
+      chunks: [fixture.board],
+      profile: {},
+      historicalContext: '',
+      targetAppId: 'test-app',
+      context: new SwarmContext(),
+      toolRegistry: new ToolRegistry([]),
+      analystClusterMap: new Map(),
+      bypassCache: true,
+      scorecardMode: true,
+      unifiedDossier: fixture.dossier,
+      eventIds: fixture.events,
+      settings: { appId: 'test-app' } as any
+    });
+
+    const result: any = await executeAnalyst(analyst as any, fixture.board, 0);
+    const budgetChars = seatBudget('groq').maxPromptChars;
+    const totalInputTokens = calls.reduce(
+      (sum, call) => sum + TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`),
+      0
+    );
+    expect(calls.length).toBeGreaterThanOrEqual(1);
+    expect(calls.length).toBeLessThanOrEqual(4);
+    expect(totalInputTokens).toBeLessThanOrEqual(6600);
+    for (const call of calls) {
+      expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budgetChars);
+      expect(call.prompt).not.toMatch(/=== GAME DOSSIER: [^\n]+ \([^\n]+\) ===/);
+    }
+    for (const eventId of fixture.events) {
+      const promptForGame = calls.find(c => c.prompt.includes(`event_id=${eventId}`))?.prompt;
+      expect(promptForGame).toBeTruthy();
+      const block = promptForGame!.split(`=== GAME DOSSIER: ${eventId} ===`)[1]?.split('\n\n=== ')[0] || '';
+      expect(block).toBeTruthy();
+      expect(block).toContain('Fundamentals:');
+      expect(block).toContain('Rows:');
+      const injuriesLine = block.match(/Injuries:.*/)?.[0] || '';
+      expect(injuriesLine).toContain(`Health Balance: ${fixture.expectedTags[eventId]}`);
+      const marketLine = block.match(/Market:.*/)?.[0] || '';
+      expect(marketLine).toContain('Divergence: fanduel_taxed');
+      expect(marketLine).toContain('(-110)');
+      expect(marketLine).toMatch(/-3\.5/);
+    }
+    const promptRowIds = new Set(
+      calls.flatMap(c => Array.from(c.prompt.matchAll(/\bR\d+\b/g)).map(m => m[0]))
+    );
+    for (const rowId of fixture.rows) {
+      expect(promptRowIds.has(rowId)).toBe(true);
+    }
+    expect(result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
+    expect(result.coveredEventIds.length).toBe(20);
+  });
+
   it('splits a 20-game Groq slate into bounded prompts covering every game and dossier block', async () => {
     const fixture = buildFullSlateFixture();
     const calls: Array<{ system: string; prompt: string; config: any }> = [];

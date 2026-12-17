@@ -1157,26 +1157,97 @@ export async function fetchTwoHopSlateDossier(
   };
 }
 
-function trimFieldPreservingSignal(value: string, maxChars: number): string {
+type SignalFieldKind = 'fund' | 'injury' | 'market' | 'generic';
+
+function hardTruncateSignal(text: string, maxChars: number): string {
+  if (maxChars <= 0) return '';
+  if (text.length <= maxChars) return text;
+  if (maxChars === 1) return text.slice(0, 1);
+  return `${text.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function signalSegmentVariants(seg: string): string[] {
+  const variants = [seg];
+  const add = (value: string) => {
+    if (value && !variants.includes(value)) variants.push(value);
+  };
+  if (/^Health\s*Balance:/i.test(seg)) {
+    const value = seg.replace(/^Health\s*Balance:\s*/i, '').trim();
+    const shortValue = value.replace(/\s*\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim() || value;
+    if (shortValue !== value) add(`Health Balance: ${shortValue}`);
+    const token = shortValue.split(/\s+/)[0] || shortValue;
+    if (token !== shortValue) add(`Health Balance: ${token}`);
+  } else if (/^Divergence:/i.test(seg)) {
+    add(seg.replace(/\s*\[[^\]]*\]\s*$/g, ' ').trim());
+  } else if (/^(?:Open|Current|Spread|Line):/i.test(seg)) {
+    const short = seg.replace(/\b(home|away)\s+[^\d+-]*?(?=\s*[+-]?\d)/gi, '$1 ').replace(/\s+/g, ' ').trim();
+    add(short);
+    add(short
+      .replace(/\b(?:Spread|Open|Current|Latest|Line|home|away)\b:?/gi, ' ')
+      .replace(/\s*->\s*/g, ' -> ')
+      .replace(/\s+/g, ' ')
+      .trim());
+  } else if (/^Steam:/i.test(seg)) {
+    const noParens = seg.replace(/\s*\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+    add(noParens);
+    if (/neutral/i.test(seg)) {
+      add('Steam: neutral');
+    } else {
+      const direction = seg.match(/\b(TOWARD|AGAINST)\b/i)?.[1];
+      const side = seg.match(/\b(home|away)\b/i)?.[1];
+      if (direction) add(`Steam: ${direction.toUpperCase()}${side ? ` ${side.toLowerCase()}` : ''}`);
+    }
+  }
+  return variants;
+}
+
+function trimFieldPreservingSignal(
+  value: string,
+  maxChars: number,
+  kind: SignalFieldKind = 'generic',
+): string {
   const text = String(value || '').replace(/\s+/g, ' ').trim();
-  if (maxChars <= 0 || text.length <= maxChars) return text;
+  if (maxChars <= 0) return '';
+  if (text.length <= maxChars) return text;
   const segments = text.split(/\s*\|\s*/).filter(Boolean);
+  const priority = (seg: string): number => {
+    if (/^Health\s*Balance:/i.test(seg)) return 100;
+    if (/^Divergence:/i.test(seg)) return 95;
+    if (/^(?:Open|Current|Spread|Line):/i.test(seg)) return 90;
+    if (/^Steam:/i.test(seg)) return 85;
+    if (/^AGAINST\b:?/i.test(seg)) return 80;
+    if (/^Summary:/i.test(seg)) return 70;
+    if (/^(?:Home\s*\(|Away\s*\(|L5:|Rest:|Goalies:)/i.test(seg)) return 60;
+    return 0;
+  };
   if (segments.length > 1) {
-    const isPrioritySeg = (seg: string): boolean =>
-      /^(?:Home\s*\(|Away\s*\(|Summary:|Health\s*Balance:|Steam:|Divergence:|L5:|Rest:|Goalies:)/i.test(seg);
-    const prioritized = [...segments.filter(isPrioritySeg), ...segments.filter((s) => !isPrioritySeg(s))];
+    const ordered = segments
+      .map((seg, idx) => ({ seg, idx, score: priority(seg) }))
+      .sort((a, b) => b.score - a.score || a.idx - b.idx);
     const kept: string[] = [];
-    for (const seg of prioritized) {
-      const candidate = kept.length > 0 ? `${kept.join(' | ')} | ${seg}` : seg;
-      if (candidate.length <= maxChars) {
-        kept.push(seg);
-      } else if (kept.length === 0) {
-        return seg.length > maxChars ? `${seg.slice(0, Math.max(12, maxChars - 1))}…` : seg;
+    for (const item of ordered) {
+      const variants = signalSegmentVariants(item.seg);
+      let added = false;
+      for (const variant of variants) {
+        if (variant.length > maxChars) continue;
+        const candidate = kept.length > 0 ? `${kept.join(' | ')} | ${variant}` : variant;
+        if (candidate.length <= maxChars) {
+          kept.push(variant);
+          added = true;
+          break;
+        }
+      }
+      if (!added && kept.length === 0) {
+        return hardTruncateSignal(variants[0] || item.seg, maxChars);
       }
     }
     if (kept.length > 0) return kept.join(' | ');
   }
-  return `${text.slice(0, Math.max(12, maxChars - 1)).trimEnd()}…`;
+  const variants = signalSegmentVariants(text);
+  for (const variant of variants) {
+    if (variant.length <= maxChars) return variant;
+  }
+  return hardTruncateSignal(variants[0] || text, maxChars);
 }
 
 function compactInjuryForTightBudget(injRaw: string): string {
@@ -1203,11 +1274,11 @@ function formatSingleGameEntry(
   const injRaw = entryOpts?.compactInjuries ? compactInjuryForTightBudget(injBase) : injBase;
   const mktRaw = compressDossierPillarSummary('get_market_movement', entry.market || 'Unavailable');
 
-  const fund = caps ? trimFieldPreservingSignal(fundRaw, caps.fund) : fundRaw;
-  const inj = caps ? trimFieldPreservingSignal(injRaw, caps.inj) : injRaw;
-  const mkt = caps ? trimFieldPreservingSignal(mktRaw, caps.mkt) : mktRaw;
+  const fund = caps ? trimFieldPreservingSignal(fundRaw, caps.fund, 'fund') : fundRaw;
+  const inj = caps ? trimFieldPreservingSignal(injRaw, caps.inj, 'injury') : injRaw;
+  const mkt = caps ? trimFieldPreservingSignal(mktRaw, caps.mkt, 'market') : mktRaw;
 
-  const lines = [`=== GAME DOSSIER: ${entry.eventId} (${entry.matchup}) ===`];
+  const lines = [`=== GAME DOSSIER: ${entry.eventId} ===`];
   if (!entryOpts?.omitRows && entry.rows && entry.rows.trim()) {
     lines.push(`Rows: ${entry.rows.trim()}`);
   }
@@ -1230,6 +1301,41 @@ export interface FormatUnifiedDossierOptions {
   keepRowsOnTightBudget?: boolean;
   maxFullSections?: number;
   blockedTrapText?: string;
+}
+
+function compactSignalMinimumCaps(entries: UnifiedGameDossierEntry[]): { inj: number; mkt: number } {
+  let inj = 0;
+  let mkt = 0;
+  for (const entry of entries) {
+    const injRaw = String(entry.injuries || '');
+    if (injRaw && injRaw !== 'None') {
+      const healthRaw = injRaw.match(/Health\s*Balance:\s*([^|\n]+)/i)?.[1]?.trim() || '';
+      if (healthRaw) {
+        const short = healthRaw.replace(/\s*\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim() || healthRaw;
+        const tag = short.split(/\s+/)[0] || short;
+        inj = Math.max(inj, `Health Balance: ${tag}`.length);
+      }
+    }
+    const mktRaw = String(entry.market || '');
+    if (mktRaw && mktRaw !== 'None' && mktRaw !== 'Unavailable') {
+      const divRaw = mktRaw.match(/Divergence:\s*([^|\n]+)/i)?.[1]?.trim() || '';
+      const div = divRaw ? `Divergence: ${divRaw.replace(/\s*\[[^\]]*\]\s*$/g, ' ').trim()}` : '';
+      const priceRaw = mktRaw.match(/(?:^|\n)\s*((?:Open|Current|Spread|Line):[^\n|]*)/i)?.[1]?.trim() || '';
+      let price = '';
+      if (priceRaw) {
+        price = priceRaw
+          .replace(/\b(home|away)\s+[^\d+-]*?(?=\s*[+-]?\d)/gi, '$1 ')
+          .replace(/\b(?:Spread|Open|Current|Latest|Line|home|away)\b:?/gi, ' ')
+          .replace(/\s*->\s*/g, ' -> ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      }
+      if (div && price) mkt = Math.max(mkt, price.length + 3 + div.length);
+      else if (div) mkt = Math.max(mkt, div.length);
+      else if (price) mkt = Math.max(mkt, price.length);
+    }
+  }
+  return { inj, mkt };
 }
 
 function formatCompactOneLineEntry(
@@ -1345,6 +1451,9 @@ export function formatUnifiedPerGameDossier(
     }
   }
 
+  const compactSignalCaps = options?.compactInjuriesOnTightBudget
+    ? compactSignalMinimumCaps(sorted.map(item => item.entry))
+    : { inj: 0, mkt: 0 };
   const isHeavySlate = sorted.length >= 12 && !options?.preserveOrder;
   if (isHeavySlate) {
     const requestedFullLimit = Math.min(options?.maxFullSections ?? 10, 10, sorted.length);
@@ -1514,7 +1623,7 @@ export function formatUnifiedPerGameDossier(
   const measureFixedOverhead = (omitRows: boolean): number => {
     const sepOverhead = Math.max(0, sorted.length - 1) * 2;
     const perEntries = sorted.reduce((sum, item) => {
-      const hdrLen = `=== GAME DOSSIER: ${item.entry.eventId} (${item.entry.matchup}) ===`.length;
+      const hdrLen = `=== GAME DOSSIER: ${item.entry.eventId} ===`.length;
       const rowsLen = !omitRows && item.entry.rows && item.entry.rows.trim()
         ? 1 + `Rows: ${item.entry.rows.trim()}`.length
         : 0;
@@ -1531,9 +1640,15 @@ export function formatUnifiedPerGameDossier(
   const perGameBody = Math.floor(totalBodyBudget / sorted.length);
   const minPerGameBody = options?.compactInjuriesOnTightBudget ? 90 : 160;
   if (perGameBody >= minPerGameBody) {
-    const fundCap = Math.max(options?.compactInjuriesOnTightBudget ? 30 : 70, Math.floor(perGameBody * 0.42));
-    const injCap = Math.max(options?.compactInjuriesOnTightBudget ? 30 : 60, Math.floor(perGameBody * 0.30));
-    const mktCap = Math.max(options?.compactInjuriesOnTightBudget ? 25 : 55, perGameBody - fundCap - injCap);
+    let fundCap = Math.max(options?.compactInjuriesOnTightBudget ? 30 : 70, Math.floor(perGameBody * 0.42));
+    let injCap = Math.max(options?.compactInjuriesOnTightBudget ? 30 : 60, Math.floor(perGameBody * 0.30));
+    let mktCap = Math.max(options?.compactInjuriesOnTightBudget ? 25 : 55, perGameBody - fundCap - injCap);
+    if (compactSignalCaps.inj > injCap || compactSignalCaps.mkt > mktCap) {
+      injCap = Math.max(injCap, compactSignalCaps.inj);
+      mktCap = Math.max(mktCap, compactSignalCaps.mkt);
+      const fundFloor = options?.compactInjuriesOnTightBudget ? 12 : 20;
+      fundCap = Math.max(fundFloor, Math.min(fundCap, perGameBody - injCap - mktCap));
+    }
     const pass2 = assemble(
       { fund: fundCap, inj: injCap, mkt: mktCap },
       options?.compactInjuriesOnTightBudget ? { compactInjuries: true } : undefined,
@@ -1550,15 +1665,21 @@ export function formatUnifiedPerGameDossier(
     const keepRows = options.keepRowsOnTightBudget === true;
     const tightBodyBudget = maxChars - headerCost - measureFixedOverhead(!keepRows);
     const tightPerGameBody = Math.max(keepRows ? 16 : 45, Math.floor(tightBodyBudget / sorted.length));
-    const fundCap = keepRows
+    let fundCap = keepRows
       ? Math.max(12, Math.floor(tightPerGameBody * 0.38))
       : Math.max(15, Math.floor(tightPerGameBody * 0.40));
-    const injCap = keepRows
+    let injCap = keepRows
       ? Math.max(12, Math.floor(tightPerGameBody * 0.34))
       : Math.max(15, Math.floor(tightPerGameBody * 0.30));
-    const mktCap = keepRows
+    let mktCap = keepRows
       ? Math.max(12, tightPerGameBody - fundCap - injCap)
       : Math.max(15, tightPerGameBody - fundCap - injCap);
+    if (compactSignalCaps.inj > injCap || compactSignalCaps.mkt > mktCap) {
+      injCap = Math.max(injCap, compactSignalCaps.inj);
+      mktCap = Math.max(mktCap, compactSignalCaps.mkt);
+      const fundFloor = keepRows ? 12 : 15;
+      fundCap = Math.max(fundFloor, Math.min(fundCap, tightPerGameBody - injCap - mktCap));
+    }
     const pass3 = assemble(
       { fund: fundCap, inj: injCap, mkt: mktCap },
       { compactInjuries: true, omitRows: !keepRows },
