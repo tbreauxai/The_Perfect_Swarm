@@ -43,6 +43,8 @@ export interface FullSlatePlanInput {
   headers: GameHeader[];
   entries: UnifiedGameDossierEntry[];
   systemInstruction: string;
+  /** L59: optional different system instruction for the first page (e.g. persona block). */
+  firstPageSystemInstruction?: string;
   maxPromptChars: number;
   maxInputTokens?: number;
   /** Total estimated input tokens across all pages (TPM budget), checked after packing. */
@@ -541,6 +543,7 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
     headers,
     entries,
     systemInstruction,
+    firstPageSystemInstruction,
     maxPromptChars,
     maxInputTokens,
     reservedSuffix = '',
@@ -596,13 +599,16 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
     const headersText = renderPageHeaders(pageHeaders);
     if (!headersText) return null;
 
+    const pageSystemInstruction = start === 0 && firstPageSystemInstruction
+      ? firstPageSystemInstruction
+      : systemInstruction;
     const emptyPrompt = composePrompt({ headersText: '', dossierText: '', eventIds: [], index, total });
     const headerMarkerPrompt = composePrompt({ headersText: 'x', dossierText: '', eventIds: [], index, total });
     const dossierMarkerPrompt = composePrompt({ headersText: '', dossierText: 'x', eventIds: [], index, total });
     const headerWrapperOverhead = Math.max(0, headerMarkerPrompt.length - emptyPrompt.length - 1);
     const dossierWrapperOverhead = Math.max(0, dossierMarkerPrompt.length - emptyPrompt.length - 1);
     const dossierRoom = charBudget
-      - systemInstruction.length
+      - pageSystemInstruction.length
       - toolSchemaChars
       - reservedSuffix.length
       - emptyPrompt.length
@@ -627,11 +633,11 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
     const pageCoverage = summarizeDossierCoverage(pageEntries);
     const dossierText = formatted.text;
     const prompt = composePrompt({ headersText, dossierText, eventIds, index, total });
-    const totalChars = systemInstruction.length + toolSchemaChars + reservedSuffix.length + prompt.length;
+    const totalChars = pageSystemInstruction.length + toolSchemaChars + reservedSuffix.length + prompt.length;
     if (totalChars > charBudget) return null;
     if (typeof maxInputTokens === 'number' && maxInputTokens > 0) {
       const estimatedTokens = TokenEstimator.estimatePayloadTokens(
-        `${systemInstruction}\n${prompt}${reservedSuffix}`
+        `${pageSystemInstruction}\n${prompt}${reservedSuffix}`
       );
       if (estimatedTokens > maxInputTokens) return null;
     }
@@ -705,8 +711,12 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
       pages.push(page);
     }
     const totalEstimatedTokens = pages.reduce(
-      (sum, page) =>
-        sum + TokenEstimator.estimatePayloadTokens(`${systemInstruction}\n${page.prompt}${reservedSuffix}`),
+      (sum, page) => {
+        const pageSystemInstruction = page.index === 0 && firstPageSystemInstruction
+          ? firstPageSystemInstruction
+          : systemInstruction;
+        return sum + TokenEstimator.estimatePayloadTokens(`${pageSystemInstruction}\n${page.prompt}${reservedSuffix}`);
+      },
       0
     );
     return { pages, totalEstimatedTokens };

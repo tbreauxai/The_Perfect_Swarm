@@ -6,6 +6,7 @@ import { createAnalystExecutor } from './analystExecution.ts';
 import { formatUnifiedPerGameDossier, type UnifiedGameDossierEntry, type UnifiedSlateDossier } from './unifiedDossier.ts';
 import { seatBudget } from '../context/promptBudget.ts';
 import { PROVIDER_LIMITS } from '../providers/limiter.ts';
+import { synthesizeDomainPersonas } from './personaSynthesizer.ts';
 
 const SPORTS = [
   ...Array.from({ length: 8 }, () => 'basketball_nba'),
@@ -231,6 +232,30 @@ function buildSingleGameTask(): string {
   ].join('\n');
 }
 
+function buildCompactPersonaContext(seat = 'a2') {
+  const universalFrame = {
+    format: 'compact_slate',
+    isCompactSlate: true,
+    rowCount: 0,
+    columns: [],
+    rows: [],
+    factLedger: { rowIds: [], corroboratedNumbers: [], rollups: [] }
+  } as any;
+  const personaPlan = synthesizeDomainPersonas({
+    task: 'Analyze the compact slate and return a betting card.',
+    universalFrame,
+    analysts: [{ id: seat, role: 'Market Proposer' }]
+  });
+  const distilledGuardrailsBlock = [
+    '=== DISTILLED DOMAIN GUARDRAILS (LEARNED FROM PAST ERRORS) ===',
+    'Confidence: 80% | Category: failure_reflection',
+    'Rule: L59 guardrail: confirm starting lineups before locking player props.',
+    'Trigger: domain=basketball_nba lineup changes',
+    'Verification Check: Check the official lineup feed before finalizing.'
+  ].join('\n');
+  return { universalFrame, personaPlan, distilledGuardrailsBlock };
+}
+
 // L40b live-retest shape: 20 games / 131 rows with the row-length + book-marker delta
 // that produced 3 valid pages at 5,551/5,578/5,499 chars but 7,096 estimated tokens
 // (over Groq's 6,600 total cap) on main a19539b2.
@@ -254,6 +279,9 @@ async function runBettingSeatWithCalls(
     provider?: string;
     modelName?: string;
     scorecardMode?: boolean;
+    personaPlan?: any;
+    distilledGuardrailsBlock?: string;
+    universalFrame?: any;
   } = {}
 ) {
   const seat = input.seat ?? 'market';
@@ -313,6 +341,9 @@ async function runBettingSeatWithCalls(
     scorecardMode,
     unifiedDossier: fixture.dossier,
     eventIds: fixture.events,
+    ...(input.personaPlan ? { personaPlan: input.personaPlan } : {}),
+    ...(input.distilledGuardrailsBlock ? { distilledGuardrailsBlock: input.distilledGuardrailsBlock } : {}),
+    ...(input.universalFrame ? { universalFrame: input.universalFrame } : {}),
     settings: { appId: 'test-app' } as any,
     onSeatVisibility: (entry) => visibility.push(entry)
   });
@@ -1023,5 +1054,91 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
       expect(visibility[0].dossierFullSectionsIncluded).toBe(1);
       expect(visibility[0].dossierTruncated).toBe(false);
     }
+  });
+
+  it('L59: compact-slate persona keeps a2 20-game full-slate paging with Game Slate and dossier', async () => {
+    const fixture = buildHeavyLiveRetestFixture();
+    const personaContext = buildCompactPersonaContext('a2');
+    const { calls, result, visibility } = await runBettingSeatWithCalls(fixture, {
+      ...personaContext,
+      seat: 'a2',
+      role: 'Market Proposer'
+    });
+    const budgetChars = seatBudget('groq').maxPromptChars;
+    const totalInputTokens = calls.reduce(
+      (sum, call) => sum + TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`),
+      0
+    );
+
+    expect(calls.length).toBeGreaterThan(1);
+    expect(calls.length).toBeLessThanOrEqual(4);
+    expect(totalInputTokens).toBeLessThanOrEqual(6600);
+    expect(calls[0]!.system).toContain('=== SPECIALIST PERSONA: Quantitative & Market Matchup Analyst ===');
+    expect(calls[0]!.system).toContain('=== DISTILLED DOMAIN GUARDRAILS (LEARNED FROM PAST ERRORS) ===');
+    expect(calls[0]!.system).toContain('L59 guardrail: confirm starting lineups before locking player props.');
+    for (const call of calls) {
+      expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budgetChars);
+      expect(call.prompt).toContain('Full Slate Part ');
+      expect(call.prompt).toContain('Game Slate:');
+      expect(call.prompt).toContain('Unified Matchup Dossier:');
+      expect(call.prompt).toContain('=== GAME DOSSIER: ');
+    }
+    for (const eventId of fixture.events) {
+      const promptsWithGame = calls.filter(c => c.prompt.includes(`event_id=${eventId}`));
+      expect(promptsWithGame.length).toBe(1);
+      expect(promptsWithGame[0]!.prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+    }
+    const promptRowIds = new Set(
+      calls.flatMap(c => Array.from(c.prompt.matchAll(/\bR\d+\b/g)).map(m => m[0]))
+    );
+    for (const rowId of fixture.rows) {
+      expect(promptRowIds.has(rowId)).toBe(true);
+    }
+    expect(result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
+    expect(result.coveredEventIds.length).toBe(20);
+    expect(visibility[0].fullSlateParts).toBe(calls.length);
+    expect(visibility[0].fullSlateGames).toBe(20);
+    expect(visibility[0].dossierSectionsIncluded).toBe(20);
+    expect(visibility[0].dossierTruncated).toBe(false);
+    expect(visibility[0].rIdCount).toBe(131);
+  });
+
+  it('L59: compact-slate persona keeps single-game a2 Game Slate and dossier within Groq budget', async () => {
+    const fixture = buildSingleGameLiveFixture();
+    const eventId = fixture.events[0]!;
+    const personaContext = buildCompactPersonaContext('a2');
+    const { calls, result, visibility } = await runBettingSeatWithCalls(fixture, {
+      ...personaContext,
+      task: buildSingleGameTask(),
+      seat: 'a2',
+      role: 'Market Proposer'
+    });
+    const budget = seatBudget('groq');
+    const maxInputTokens = PROVIDER_LIMITS.groq?.maxInputTokens ?? 1500;
+
+    expect(calls).toHaveLength(1);
+    const call = calls[0]!;
+    expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budget.maxPromptChars);
+    expect(TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`)).toBeLessThanOrEqual(maxInputTokens);
+    expect(call.system).toContain('=== SPECIALIST PERSONA: Quantitative & Market Matchup Analyst ===');
+    expect(call.system).toContain('=== DISTILLED DOMAIN GUARDRAILS (LEARNED FROM PAST ERRORS) ===');
+    expect(call.system).toContain('L59 guardrail: confirm starting lineups before locking player props.');
+    expect(call.prompt).toContain('Game Slate:');
+    expect(call.prompt).toContain(`event_id=${eventId}`);
+    expect(call.prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+    const block = call.prompt.split(`=== GAME DOSSIER: ${eventId} ===`)[1]?.split('\n\n=== ')[0] || '';
+    expect(block).toContain('Rows:');
+    expect(block).toContain('Health Balance: uncertain_questionable');
+    expect(block).toMatch(/Market:.*Divergence: fanduel_taxed/);
+    for (const rowId of fixture.rows) {
+      expect(call.prompt).toContain(rowId);
+    }
+    expect(result.coveredEventIds).toEqual([eventId]);
+    expect(visibility).toHaveLength(1);
+    expect(visibility[0].dossierChars).toBeGreaterThan(0);
+    expect(visibility[0].dossierSectionsIncluded).toBe(1);
+    expect(visibility[0].dossierFullSectionsIncluded).toBe(1);
+    expect(visibility[0].dossierTruncated).toBe(false);
+    expect(visibility[0].rIdCount).toBe(7);
   });
 });

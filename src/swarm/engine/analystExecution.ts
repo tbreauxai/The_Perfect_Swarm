@@ -612,17 +612,19 @@ export function proposerHeaderBudget(provider: string | undefined): number {
 }
 
 /** L41: compact system instructions used when the full analyst prompt leaves no room for the dossier. */
-function buildCompactAnalystSystemCandidates(scorecardMode: boolean | undefined, seatFeedbackNote: string): string[] {
-    const compactWithFeedback = seatFeedbackNote
-        ? `${COMPACT_ANALYST_SYSTEM_INSTRUCTION}\n\n${seatFeedbackNote}`
-        : COMPACT_ANALYST_SYSTEM_INSTRUCTION;
-    const pagedScorecardWithFeedback = scorecardMode && seatFeedbackNote
-        ? `${COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION}\n\n${seatFeedbackNote}`
-        : '';
+function buildCompactAnalystSystemCandidates(
+    scorecardMode: boolean | undefined,
+    seatFeedbackNote: string,
+    personaDirectiveBlock: string = ''
+): string[] {
+    const buildVariants = (base: string): string[] => {
+        const withPersona = personaDirectiveBlock ? `${base}\n\n${personaDirectiveBlock}` : base;
+        const withFeedback = seatFeedbackNote ? `${withPersona}\n\n${seatFeedbackNote}` : '';
+        return [withFeedback, withPersona].filter(Boolean);
+    };
     return [
-        ...(scorecardMode ? [pagedScorecardWithFeedback, COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION] : []),
-        compactWithFeedback,
-        COMPACT_ANALYST_SYSTEM_INSTRUCTION
+        ...(scorecardMode ? buildVariants(COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION) : []),
+        ...buildVariants(COMPACT_ANALYST_SYSTEM_INSTRUCTION)
     ].filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
 }
 
@@ -874,8 +876,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             config.universalFrame &&
             (config.universalFrame.isCompactSlate || config.universalFrame.rowCount > 0)
         );
-        if (!isMorningJudgeRun && !hasExplicitSeatOverride && seatPersona && hasPersonaFrame) {
-            baseInstruction = `${baseInstruction}\n\n${formatPersonaDirectiveBlock(seatPersona, config.distilledGuardrailsBlock)}`;
+        const personaDirectiveBlock = !isMorningJudgeRun && !hasExplicitSeatOverride && seatPersona && hasPersonaFrame
+            ? formatPersonaDirectiveBlock(seatPersona, config.distilledGuardrailsBlock)
+            : '';
+        if (personaDirectiveBlock) {
+            baseInstruction = `${baseInstruction}\n\n${personaDirectiveBlock}`;
         }
         if (!isMorningJudgeRun && !isCritic && !/uncertain_questionable/i.test(baseInstruction)) {
             baseInstruction = `${baseInstruction}\n\n${UNCERTAIN_QUESTIONABLE_RULE}`;
@@ -1372,9 +1377,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         // the L27c compact dossier within the provider char and input-token caps.
                         const providerKey = String(analyst.provider || '').toLowerCase().trim();
                         const providerInputTokenCap = PROVIDER_LIMITS[providerKey]?.maxInputTokens;
-                        const defaultInstructionEligible = !hasExplicitSeatOverride && !isRedTeam && !seatPersona;
+                        const defaultInstructionEligible = !hasExplicitSeatOverride && !isRedTeam;
                         const candidateSystems = defaultInstructionEligible && !isCritic
-                            ? [baseInstruction, ...buildCompactAnalystSystemCandidates(scorecardMode, seatFeedbackNote)]
+                            ? [baseInstruction, ...buildCompactAnalystSystemCandidates(scorecardMode, seatFeedbackNote, personaDirectiveBlock)]
                             : [baseInstruction];
                         const scorecardSuffix = scorecardMode ? scorecardInstruction : '';
                         const scorecardReserve = scorecardMode ? scorecardInstruction.length + 2 : 0;
@@ -1620,6 +1625,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             };
             let pagedSlatePlans: FullSlatePagePlan[] | null = null;
             let pagedSystemInstruction = '';
+            let pagedFirstPageSystemInstruction = '';
             let pagedTelemetry: PagedSlateTelemetry | null = null;
             const pagingEligible =
                 isBettingSeat &&
@@ -1705,27 +1711,30 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     coversAllRows &&
                     singlePromptChars <= criticBudget.maxPromptChars &&
                     withinSingleTokenBudget;
-                const defaultInstructionEligible = !hasExplicitSeatOverride && !isRedTeam && !seatPersona;
+                const defaultInstructionEligible = !hasExplicitSeatOverride && !isRedTeam;
                 if (!existingSingleCoversAllGames) {
-                    const compactWithFeedback = seatFeedbackNote
-                        ? `${COMPACT_ANALYST_SYSTEM_INSTRUCTION}\n\n${seatFeedbackNote}`
-                        : COMPACT_ANALYST_SYSTEM_INSTRUCTION;
-                    const pagedScorecardWithFeedback = scorecardMode && seatFeedbackNote
-                        ? `${COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION}\n\n${seatFeedbackNote}`
-                        : '';
-                    const compactCandidates = [
-                        ...(scorecardMode ? [pagedScorecardWithFeedback, COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION] : []),
-                        compactWithFeedback,
-                        COMPACT_ANALYST_SYSTEM_INSTRUCTION
-                    ].filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
+                    const compactCandidates = buildCompactAnalystSystemCandidates(scorecardMode, seatFeedbackNote);
+                    // L59: keep persona + guardrails in the seat's first page system. Repeating them on
+                    // every compact page pushes Groq over the 6,600-token total and forces a 4th call.
+                    const compactPagedCandidates = compactCandidates.map((candidateSystem) => ({
+                        systemInstruction: candidateSystem,
+                        ...(personaDirectiveBlock
+                            ? { firstPageSystemInstruction: `${candidateSystem}\n\n${personaDirectiveBlock}` }
+                            : {})
+                    }));
                     const candidateInstructions = defaultInstructionEligible
-                        ? [baseInstruction, ...compactCandidates]
-                        : [baseInstruction];
-                    const attemptPlan = (candidateSystem: string, relaxTotalTokens = false): FullSlatePagePlan[] | null => {
+                        ? [{ systemInstruction: baseInstruction }, ...compactPagedCandidates]
+                        : [{ systemInstruction: baseInstruction }];
+                    const attemptPlan = (
+                        candidateSystem: string,
+                        relaxTotalTokens = false,
+                        firstPageSystemInstruction?: string
+                    ): FullSlatePagePlan[] | null => {
                         const planned = planFullSlatePages({
                             ...commonPlanInput,
                             ...(relaxTotalTokens ? { maxTotalInputTokens: undefined } : {}),
                             systemInstruction: candidateSystem,
+                            ...(firstPageSystemInstruction ? { firstPageSystemInstruction } : {}),
                             maxPages: FULL_SLATE_PAGE_MAX_CALLS,
                             reservedSuffix: pagedScorecardInstruction,
                             composePrompt: composePagePrompt
@@ -1735,39 +1744,50 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         if (plannedIds.length !== parsedHeaders.length) return null;
                         return planned.pages;
                     };
-                    for (const candidateSystem of candidateInstructions) {
-                        const pages = attemptPlan(candidateSystem);
+                    for (const candidate of candidateInstructions) {
+                        const pages = attemptPlan(
+                            candidate.systemInstruction,
+                            false,
+                            (candidate as { firstPageSystemInstruction?: string }).firstPageSystemInstruction
+                        );
                         if (!pages) continue;
                         pagedSlatePlans = pages;
-                        pagedSystemInstruction = candidateSystem;
+                        pagedSystemInstruction = candidate.systemInstruction;
+                        pagedFirstPageSystemInstruction =
+                            (candidate as { firstPageSystemInstruction?: string }).firstPageSystemInstruction || candidate.systemInstruction;
                         break;
                     }
                     // L40b: a single prompt that lost games/dossier must page instead of sending the
                     // truncated 11-row/0-dossier fallback. Keep the smallest rule-complete system
                     // instruction as a defensive last-resort page plan (still bounded per call).
                     if (!pagedSlatePlans && defaultInstructionEligible) {
-                        for (const emergencySystem of compactCandidates) {
-                            const pages = attemptPlan(emergencySystem, true);
+                        for (const candidate of compactPagedCandidates) {
+                            const pages = attemptPlan(candidate.systemInstruction, true, candidate.firstPageSystemInstruction);
                             if (!pages) continue;
                             pagedSlatePlans = pages;
-                            pagedSystemInstruction = emergencySystem;
+                            pagedSystemInstruction = candidate.systemInstruction;
+                            pagedFirstPageSystemInstruction = candidate.firstPageSystemInstruction || candidate.systemInstruction;
                             break;
                         }
                     }
                 }
                 if (pagedSlatePlans) {
                     const suffix = pagedScorecardInstruction;
+                    const pageSystemFor = (page: FullSlatePagePlan) =>
+                        page.index === 0 && pagedFirstPageSystemInstruction
+                            ? pagedFirstPageSystemInstruction
+                            : pagedSystemInstruction;
                     const executedPrompts = pagedSlatePlans.map(p => `${p.prompt}${suffix}`);
-                    const totalInputTokens = pagedSlatePlans.reduce((sum, _p, i) => {
+                    const totalInputTokens = pagedSlatePlans.reduce((sum, page, i) => {
                         const prompt = executedPrompts[i] || '';
-                        return sum + TokenEstimator.estimatePayloadTokens(`${pagedSystemInstruction}\n${prompt}`);
+                        return sum + TokenEstimator.estimatePayloadTokens(`${pageSystemFor(page)}\n${prompt}`);
                     }, 0);
                     const totalInputChars = pagedSlatePlans.reduce(
-                        (sum, _p, i) => sum + pagedSystemInstruction.length + 1 + (executedPrompts[i]?.length || 0),
+                        (sum, page, i) => sum + pageSystemFor(page).length + 1 + (executedPrompts[i]?.length || 0),
                         0
                     );
                     const maxCallChars = pagedSlatePlans.reduce(
-                        (max, _p, i) => Math.max(max, pagedSystemInstruction.length + (executedPrompts[i]?.length || 0)),
+                        (max, page, i) => Math.max(max, pageSystemFor(page).length + (executedPrompts[i]?.length || 0)),
                         0
                     );
                     pagedTelemetry = {
@@ -1837,7 +1857,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     if (scorecardMode) {
                         const pageResults: any[] = [];
                         for (const page of pagedSlatePlans) {
-                            analyst.setSystemInstruction(pagedSystemInstruction);
+                            const pageSystem = page.index === 0 && pagedFirstPageSystemInstruction
+                                ? pagedFirstPageSystemInstruction
+                                : pagedSystemInstruction;
+                            analyst.setSystemInstruction(pageSystem);
                             const pageResult = await runScorecardSeat({
                                 agent: analyst,
                                 seat,
@@ -1845,7 +1868,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 context,
                                 runConfig: {
                                     ...analystRunConfig,
-                                    systemInstruction: pagedSystemInstruction,
+                                    systemInstruction: pageSystem,
                                     maxTokens: scorecardMaxTokens,
                                     maxTokensCap: scorecardMaxTokens
                                 },
@@ -1873,12 +1896,15 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     } else {
                         const pageResults: any[] = [];
                         for (const page of pagedSlatePlans) {
-                            analyst.setSystemInstruction(pagedSystemInstruction);
+                            const pageSystem = page.index === 0 && pagedFirstPageSystemInstruction
+                                ? pagedFirstPageSystemInstruction
+                                : pagedSystemInstruction;
+                            analyst.setSystemInstruction(pageSystem);
                             const pageResult = await runSeatWithTools({
                                 agent: analyst,
                                 seat,
                                 prompt: page.prompt,
-                                systemInstruction: pagedSystemInstruction,
+                                systemInstruction: pageSystem,
                                 registry: seatActiveRegistry,
                                 context,
                                 finalInstruction: 'Hop-1 matchup fundamentals, injuries, and market movement are already supplied above. Do not say tools have not been called; provide your specialist picks and analysis for this slate part in JSON format.',
@@ -1887,7 +1913,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 cache: sharedQueryCache,
                                 runConfig: {
                                     ...analystRunConfig,
-                                    systemInstruction: pagedSystemInstruction
+                                    systemInstruction: pageSystem
                                 }
                             });
                             pageResults.push({ ...pageResult, coveredEventIds: page.coveredEventIds });
@@ -1935,18 +1961,20 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         }
                     } else {
                         const singleFixedReserve = 2;
+                        const compactScorecardSystem =
+                            buildCompactAnalystSystemCandidates(true, seatFeedbackNote, personaDirectiveBlock)[0]
+                            || COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION;
                         if (
                             singleSystemInstruction.length + singlePrompt.length + scorecardInstruction.length + singleFixedReserve > criticBudget.maxPromptChars &&
                             !hasExplicitSeatOverride &&
-                            !isRedTeam &&
-                            !seatPersona
+                            !isRedTeam
                         ) {
-                            singleSystemInstruction = COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION;
+                            singleSystemInstruction = compactScorecardSystem;
                             analyst.setSystemInstruction(singleSystemInstruction);
                         }
                         let singlePromptRoom = criticBudget.maxPromptChars - singleSystemInstruction.length - scorecardInstruction.length - singleFixedReserve;
                         if (singlePromptRoom < 0) {
-                            singleSystemInstruction = COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION;
+                            singleSystemInstruction = compactScorecardSystem;
                             analyst.setSystemInstruction(singleSystemInstruction);
                             singlePromptRoom = criticBudget.maxPromptChars - singleSystemInstruction.length - scorecardInstruction.length - singleFixedReserve;
                         }
