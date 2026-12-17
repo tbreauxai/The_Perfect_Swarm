@@ -95,17 +95,25 @@ export function redactErrorSnippet(err: unknown, maxLen: number = 160): string {
     return `${redacted.slice(0, Math.max(0, maxLen - 3))}...`;
 }
 
+function normalizeExplicitModelName(modelName?: string): string {
+    const trimmed = String(modelName || '').trim();
+    return trimmed && trimmed.toLowerCase() !== 'default' ? trimmed : '';
+}
+
 function resolveTargetModelName(
     target: { provider: string; modelName?: string },
     primaryProvider: string,
     defaultModelName: string
 ): string {
-    return (
-        target.modelName ||
-        (target.provider === primaryProvider ? defaultModelName : null) ||
-        DEFAULT_PROVIDER_MODELS[target.provider] ||
-        defaultModelName
-    );
+    const provider = String(target.provider || '').toLowerCase();
+    const providerDefault = DEFAULT_PROVIDER_MODELS[provider] || '';
+    const explicitModelName = normalizeExplicitModelName(target.modelName);
+    if (explicitModelName) return explicitModelName;
+    if (provider === String(primaryProvider || '').toLowerCase()) {
+        const primaryModelName = normalizeExplicitModelName(defaultModelName);
+        if (primaryModelName) return primaryModelName;
+    }
+    return providerDefault || defaultModelName;
 }
 
 export interface CriticPromptLimitInfo {
@@ -977,7 +985,8 @@ export class Agent {
         maxTokens?: number
     ) {
         this.role = role;
-        this.modelName = modelName;
+        const providerKey = String(provider || '').toLowerCase();
+        this.modelName = normalizeExplicitModelName(modelName) || DEFAULT_PROVIDER_MODELS[providerKey] || modelName;
         this.provider = provider;
         this.apiKey = apiKey;
         this.aiClient = aiClient;
@@ -1065,7 +1074,7 @@ export class Agent {
             const currentTarget = targetChain[targetIdx];
             if (currentTarget === undefined) continue;
             const isFallback = targetIdx > 0;
-            const targetModel = currentTarget.modelName || (currentTarget.provider === this.provider ? this.modelName : null) || DEFAULT_PROVIDER_MODELS[currentTarget.provider] || this.modelName;
+            const targetModel = resolveTargetModelName(currentTarget, String(this.provider), this.modelName);
             // A model the probe proved dead (404) is skipped, even if it is assigned
             // to this seat. The probe never opens the seat circuit; seats read its mark.
             if (isModelDead(String(currentTarget.provider), targetModel)) {
@@ -1542,7 +1551,7 @@ export class Agent {
                         context.addEvent(cacheHitEvent);
                         SwarmTracer.getInstance().logEvent(cacheHitEvent);
                     } else {
-                        const targetModel = currentTarget.modelName || (currentTarget.provider === this.provider ? this.modelName : null) || DEFAULT_PROVIDER_MODELS[currentTarget.provider] || this.modelName;
+                        const targetModel = resolveTargetModelName(currentTarget, String(this.provider), this.modelName);
                         // Budget estimate (chars/4) uses what the adapter will actually send: Groq caps the prompt by mode (chat 18k / morning 6k).
                         const promptCharCap = currentTarget.provider === 'groq' ? groqPromptCharCap(effectiveConfig.groqMode) : targetPrompt.length;
                         const effectivePrompt = currentTarget.provider === 'groq' && targetPrompt.length > promptCharCap

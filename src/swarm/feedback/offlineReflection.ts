@@ -1,6 +1,10 @@
 import type { MemoryCortex } from '../memory/cortex.ts';
-import { Agent } from '../agent.ts';
+import type { Provider, ProviderCredential } from '../types.ts';
+import { Agent, DEFAULT_PROVIDER_MODELS } from '../agent.ts';
+import { SwarmContext } from '../context.ts';
 import { resolveProvider } from '../engine/utils.ts';
+import { globalProviderLimiter } from '../providers/limiter.ts';
+import { isModelDead } from '../server/modelsProvider.ts';
 import { parseJsonSafe } from '../parser/parseJsonSafe.ts';
 import { sanitizeMemoryRecallFields, sanitizeStaleRowReferences } from '../memory/memorySanitizer.ts';
 
@@ -177,6 +181,39 @@ function computeNumericErrorRatio(actual?: number, predicted?: number): number |
     return Number((Math.abs(actual - predicted) / Math.max(Math.abs(actual), 1)).toFixed(4));
 }
 
+const REFLECTION_PROVIDER_PRIORITY: readonly Provider[] = ['gemini', 'groq', 'mistral'];
+
+type ReflectionTarget = ProviderCredential & { modelName: string };
+
+function buildDefaultReflectionAgent(): Agent | undefined {
+    const configuredTargets: ReflectionTarget[] = [];
+    for (const provider of REFLECTION_PROVIDER_PRIORITY) {
+        const modelName = DEFAULT_PROVIDER_MODELS[provider];
+        if (!modelName || modelName.toLowerCase() === 'default') continue;
+        const { key, client } = resolveProvider(provider, {} as any);
+        if (!key) continue;
+        if (isModelDead(provider, modelName)) continue;
+        configuredTargets.push({ provider, modelName, apiKey: key, aiClient: client });
+    }
+
+    const healthyTargets = configuredTargets.filter(
+        (target) => !globalProviderLimiter.getSkipReason(String(target.provider), target.modelName)
+    );
+    const [primary, ...fallbacks] = healthyTargets;
+    if (!primary) return undefined;
+
+    const agent = new Agent(
+        'Meta-Learning Reflection Agent',
+        primary.modelName,
+        primary.provider,
+        primary.apiKey,
+        primary.aiClient,
+        fallbacks
+    );
+    agent.preserveFallbackOrder = true;
+    return agent;
+}
+
 /**
  * Meta-Learning Failure Reflection (offline):
  * When an outcome is graded as 'loss', low rubric score, high numeric error, or receives correction text,
@@ -232,20 +269,11 @@ Output strictly valid JSON matching this schema:
     } | null = null;
 
     // 1. Attempt LLM execution with provided agent or available provider
-    let reflectionAgent = input.agent;
-    if (!reflectionAgent) {
-        for (const provider of ['gemini', 'groq', 'mistral'] as const) {
-            const { key, client } = resolveProvider(provider, {} as any);
-            if (key) {
-                reflectionAgent = new Agent('Meta-Learning Reflection Agent', 'default', provider, key, client);
-                break;
-            }
-        }
-    }
+    const reflectionAgent = input.agent || buildDefaultReflectionAgent();
 
     if (reflectionAgent && typeof reflectionAgent.run === 'function') {
         try {
-            const raw = await reflectionAgent.run(reflectionPrompt, {} as any, {
+            const raw = await reflectionAgent.run(reflectionPrompt, new SwarmContext(), {
                 responseMimeType: 'application/json',
                 maxTokens: 450
             });
