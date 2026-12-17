@@ -233,46 +233,68 @@ export class GeminiAdapter implements ProviderAdapter {
             const errStr = String(error?.message || error || '');
             const errStatus = typeof error?.status === 'number' ? error.status : undefined;
             const isBillingOrZeroLimit = isBillingOrAuthError(error).match || isFreeTierZeroLimitError(errStr);
-            if (isBillingOrZeroLimit && (errStatus === 401 || errStatus === 402 || errStatus === 403 || isBillingOrAuthError(error).status === 401 || isBillingOrAuthError(error).status === 402 || isBillingOrAuthError(error).status === 403)) {
-                if (errStatus && !(error instanceof Error)) {
-                    const wrapped: any = new Error(`Gemini API Error (${errStatus}): ${errStr}`);
-                    wrapped.status = errStatus;
+            const isTimeoutFailure =
+                !options.signal?.aborted &&
+                !(error as any)?.retryAttempted &&
+                (errStr.includes('[TIMEOUT]') ||
+                    /timed out|timeout/i.test(errStr) ||
+                    error?.name === 'TimeoutError');
+            if (isTimeoutFailure) {
+                // L42: retry one Gemini timeout once before leaving the provider. The retry
+                // still uses the bounded per-call timeout so a seat does not burn its deadline.
+                console.warn(`[Gemini] Model '${options.modelName}' ${errStr}; retrying once.`);
+                try {
+                    response = await executeGeneration(activeConfig);
+                } catch (retryErr: any) {
+                    const retryStr = String(retryErr?.message || retryErr || '');
+                    const wrapped: any = retryErr instanceof Error ? retryErr : new Error(retryStr);
+                    wrapped.retryAttempted = true;
+                    wrapped.reason = 'timeout';
+                    if (wrapped.status === undefined && errStatus !== undefined) wrapped.status = errStatus;
                     throw wrapped;
-                }
-                throw error;
-            }
-            if (
-                errStatus === 429 ||
-                errStr.includes('429') ||
-                errStr.includes('RESOURCE_EXHAUSTED') ||
-                errStr.includes('quota')
-            ) {
-                const retryMs = isBillingOrZeroLimit ? 0 : parseRetryAfterMs(error, 0, 100, 30000);
-                if (!isBillingOrZeroLimit && retryMs > 0 && retryMs <= 8000) {
-                    const jitterMs = Math.floor(Math.random() * 600) + 200;
-                    await new Promise(r => setTimeout(r, retryMs + jitterMs));
-                    try {
-                        response = await executeGeneration(activeConfig);
-                    } catch (retryErr: any) {
-                        const retryErrStr = String(retryErr?.message || retryErr || '');
-                        const wrapped: any = new Error(`[RATE_LIMIT_429] Gemini quota/rate limit exceeded: ${retryErrStr}`);
-                        wrapped.status = 429;
-                        throw wrapped;
-                    }
-                } else if (!errStr.startsWith('[RATE_LIMIT_429]')) {
-                    const wrapped: any = new Error(`[RATE_LIMIT_429] Gemini quota/rate limit exceeded: ${errStr}`);
-                    wrapped.status = 429;
-                    throw wrapped;
-                } else {
-                    throw error;
                 }
             } else {
-                if (errStatus && !(error instanceof Error)) {
-                    const wrapped: any = new Error(`Gemini API Error (${errStatus}): ${errStr}`);
-                    wrapped.status = errStatus;
-                    throw wrapped;
+                if (isBillingOrZeroLimit && (errStatus === 401 || errStatus === 402 || errStatus === 403 || isBillingOrAuthError(error).status === 401 || isBillingOrAuthError(error).status === 402 || isBillingOrAuthError(error).status === 403)) {
+                    if (errStatus && !(error instanceof Error)) {
+                        const wrapped: any = new Error(`Gemini API Error (${errStatus}): ${errStr}`);
+                        wrapped.status = errStatus;
+                        throw wrapped;
+                    }
+                    throw error;
                 }
-                throw error;
+                if (
+                    errStatus === 429 ||
+                    errStr.includes('429') ||
+                    errStr.includes('RESOURCE_EXHAUSTED') ||
+                    errStr.includes('quota')
+                ) {
+                    const retryMs = isBillingOrZeroLimit ? 0 : parseRetryAfterMs(error, 0, 100, 30000);
+                    if (!isBillingOrZeroLimit && retryMs > 0 && retryMs <= 8000) {
+                        const jitterMs = Math.floor(Math.random() * 600) + 200;
+                        await new Promise(r => setTimeout(r, retryMs + jitterMs));
+                        try {
+                            response = await executeGeneration(activeConfig);
+                        } catch (retryErr: any) {
+                            const retryErrStr = String(retryErr?.message || retryErr || '');
+                            const wrapped: any = new Error(`[RATE_LIMIT_429] Gemini quota/rate limit exceeded: ${retryErrStr}`);
+                            wrapped.status = 429;
+                            throw wrapped;
+                        }
+                    } else if (!errStr.startsWith('[RATE_LIMIT_429]')) {
+                        const wrapped: any = new Error(`[RATE_LIMIT_429] Gemini quota/rate limit exceeded: ${errStr}`);
+                        wrapped.status = 429;
+                        throw wrapped;
+                    } else {
+                        throw error;
+                    }
+                } else {
+                    if (errStatus && !(error instanceof Error)) {
+                        const wrapped: any = new Error(`Gemini API Error (${errStatus}): ${errStr}`);
+                        wrapped.status = errStatus;
+                        throw wrapped;
+                    }
+                    throw error;
+                }
             }
         }
 

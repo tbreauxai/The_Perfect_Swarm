@@ -81,6 +81,22 @@ export function createRunAbort(
     options: RunDeadlineOptions = {}
 ): { signal: AbortSignal; abort: (reason?: string) => void; cleanup: () => void } {
     const controller = new AbortController();
+    const deadlineMs = readRunDeadlineMs(env, options);
+    // L42: seats read this absolute deadline to reserve tail budget for the
+    // critic stage and cluster aggregation instead of consuming the whole run.
+    try {
+        (controller.signal as any).deadlineAt = Date.now() + deadlineMs;
+    } catch {
+        try {
+            Object.defineProperty(controller.signal, 'deadlineAt', {
+                value: Date.now() + deadlineMs,
+                enumerable: false,
+                configurable: true
+            });
+        } catch {
+            // Ignore non-extensible AbortSignal implementations.
+        }
+    }
     const abort = (reason?: string) => {
         if (!controller.signal.aborted) controller.abort(reason || 'run_aborted');
     };
@@ -92,7 +108,7 @@ export function createRunAbort(
         if (clientSignal.aborted) clientListener();
         else clientSignal.addEventListener('abort', clientListener, { once: true });
     }
-    const timer = setTimeout(() => abort('run_deadline_exceeded'), readRunDeadlineMs(env, options));
+    const timer = setTimeout(() => abort('run_deadline_exceeded'), deadlineMs);
     if (typeof (timer as any).unref === 'function') (timer as any).unref();
     return {
         signal: controller.signal,

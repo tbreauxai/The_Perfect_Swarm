@@ -215,11 +215,14 @@ describe('run abort', () => {
     it('still fires the default deadline for an ordinary synchronous run', () => {
         vi.useFakeTimers();
         try {
+            vi.setSystemTime(1_000_000);
             const runAbort = createRunAbort({});
+            expect((runAbort.signal as any).deadlineAt).toBe(1_000_000 + DEFAULT_RUN_DEADLINE_MS);
             vi.advanceTimersByTime(DEFAULT_RUN_DEADLINE_MS - 1);
             expect(runAbort.signal.aborted).toBe(false);
             vi.advanceTimersByTime(1);
             expect(runAbort.signal.aborted).toBe(true);
+            runAbort.abort();
             runAbort.cleanup();
         } finally {
             vi.useRealTimers();

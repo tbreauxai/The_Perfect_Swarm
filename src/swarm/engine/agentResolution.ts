@@ -204,6 +204,23 @@ export function resolveSwarmAgents(
         return out;
     };
 
+    const appendUniqueFallbacks = (
+        base: ProviderCredential[],
+        additions: ProviderCredential[]
+    ): ProviderCredential[] => {
+        const out = [...base];
+        const seen = new Set(base.map((f) => `${f.provider}::${String(f.modelName || '')}`));
+        for (const fb of additions) {
+            if (!fb || !fb.modelName) continue;
+            const key = `${fb.provider}::${fb.modelName}`;
+            if (seen.has(key)) continue;
+            if (!globalProviderLimiter.isAvailable(String(fb.provider), fb.modelName)) continue;
+            seen.add(key);
+            out.push(fb);
+        }
+        return out;
+    };
+
     const seatIndependenceEnabled = isSeatIndependenceEnabled();
     const managerLongContextEnabled = isManagerLongContextRoutingEnabled();
     const isHydrogenModel = (model?: string) => /gemini-4-hydrogen/i.test(String(model || ''));
@@ -383,9 +400,28 @@ export function resolveSwarmAgents(
             const criticFallbacks = roleKind === 'critic'
                 ? preferRosterGroqCriticFallback(aFallbacks, String(ac.provider || ''))
                 : aFallbacks;
-            const orderedFallbacks = seatIndependenceEnabled
-                ? orderFallbacksForRole(roleKind, criticFallbacks)
+            // L42: if a reasoning NVIDIA Super fallback is the tail of an analyst
+            // chain, append usable server-keyed fast backups (Cloudflare/Groq/etc.)
+            // so one empty reasoning completion is never the end of the seat.
+            const nsvIdx = criticFallbacks.findIndex(
+                (f) => f.provider === 'nvidia' && /nemotron-3\.5-super|super-vl/i.test(String(f.modelName || ''))
+            );
+            const hasNonNvidiaAfterNsv =
+                nsvIdx >= 0 && criticFallbacks.slice(nsvIdx + 1).some((f) => f.provider !== 'nvidia');
+            const postNvidiaChain = nsvIdx >= 0 && !hasNonNvidiaAfterNsv
+                ? buildManagerChain(defaultAi, { provider: ac.provider, model: aModel })
+                      .filter((f) => f.provider !== 'nvidia')
+                : [];
+            const postNvidiaSafety = [
+                ...postNvidiaChain.filter((f) => f.provider !== 'gemini'),
+                ...postNvidiaChain.filter((f) => f.provider === 'gemini')
+            ];
+            const withPostNvidiaSafety = postNvidiaSafety.length > 0
+                ? appendUniqueFallbacks(criticFallbacks, postNvidiaSafety)
                 : criticFallbacks;
+            const orderedFallbacks = seatIndependenceEnabled
+                ? orderFallbacksForRole(roleKind, withPostNvidiaSafety)
+                : withPostNvidiaSafety;
             analystSeats.push({
                 seat: ac.id || ac.role || `analyst-${analystSeats.length + 1}`,
                 role: ac.role || 'Analyst',
