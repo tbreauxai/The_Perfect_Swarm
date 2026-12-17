@@ -23,7 +23,8 @@ import {
     BREAKER_OPEN_MS,
     BILLING_COOLDOWN_MS,
     isBillingOrAuthError,
-    isGeminiProjectWideFailure
+    isGeminiProjectWideFailure,
+    LimiterSkipError
 } from './providers/limiter.ts';
 import { isGemini3Or4Model } from './providers/gemini.ts';
 import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS } from './providers/nvidia.ts';
@@ -103,13 +104,61 @@ function resolveTargetModelName(
     );
 }
 
+export interface CriticPromptLimitInfo {
+    provider: string;
+    modelName?: string;
+    maxPromptChars: number;
+    maxInputTokens?: number;
+    tight: boolean;
+}
+
+/** Provider char + token limits that a critic payload must fit before it is sent. */
+export function getCriticPromptLimitInfo(provider: string, modelName?: string): CriticPromptLimitInfo {
+    const providerNorm = String(provider || '').toLowerCase().trim();
+    const budget = seatBudget(providerNorm);
+    const tokenCap = PROVIDER_LIMITS[providerNorm]?.maxInputTokens;
+    return {
+        provider: providerNorm,
+        ...(modelName ? { modelName } : {}),
+        maxPromptChars: budget.maxPromptChars,
+        ...(tokenCap !== undefined ? { maxInputTokens: tokenCap } : {}),
+        tight: budget.maxPromptChars <= 8000 || (tokenCap !== undefined && tokenCap <= 2000)
+    };
+}
+
+/**
+ * Resolve the critic limits for the first usable target in the configured chain.
+ * A circuit-open primary is skipped, so the fallback that will actually be called
+ * (for example Groq) supplies the prompt budget and compact verdict instruction.
+ */
+export function resolveCriticPromptLimitInfo(params: {
+    provider: string;
+    modelName?: string;
+    fallbacks?: Array<{ provider: string; modelName?: string }>;
+}): CriticPromptLimitInfo {
+    const primaryProvider = String(params.provider || '').toLowerCase().trim();
+    const chain: Array<{ provider: string; modelName?: string }> = [
+        { provider: primaryProvider, modelName: params.modelName },
+        ...(Array.isArray(params.fallbacks) ? params.fallbacks : [])
+    ];
+    for (const target of chain) {
+        const provider = String(target?.provider || '').toLowerCase().trim();
+        if (!provider) continue;
+        const modelName = target.modelName || (provider === primaryProvider ? params.modelName : '') || DEFAULT_PROVIDER_MODELS[provider] || '';
+        if (modelName && isModelDead(provider, modelName)) continue;
+        if (globalProviderLimiter.getSkipReason(provider, modelName || undefined)) continue;
+        return getCriticPromptLimitInfo(provider, modelName || undefined);
+    }
+    return getCriticPromptLimitInfo(primaryProvider, params.modelName);
+}
+
 /**
  * Critic prompts are long (slate context + reports). Check the provider's real seat
  * budget (char cap + input token cap) before trying it, so failover skips providers
  * like Groq that cannot accept the prompt instead of burning a call or truncating.
  */
-function criticPromptFitsProvider(provider: string, prompt: string, systemInstruction?: string): boolean {
-    const providerNorm = String(provider || '').toLowerCase();
+export function criticPromptFitsProvider(provider: string, prompt: string, systemInstruction?: string): boolean {
+    const providerNorm = String(provider || '').toLowerCase().trim();
     const budget = seatBudget(providerNorm);
     const totalChars = (systemInstruction?.length || 0) + prompt.length;
     if (totalChars > budget.maxPromptChars) return false;
@@ -121,38 +170,462 @@ function criticPromptFitsProvider(provider: string, prompt: string, systemInstru
     return true;
 }
 
-/**
- * Compact a critic prompt (preserve head + tail, drop middle) to fit a single
- * provider budget when no later failover target can accept the raw prompt.
- */
-function compactCriticPromptForProvider(provider: string, prompt: string, systemInstruction?: string): string {
-    const providerNorm = String(provider || '').toLowerCase();
-    if (criticPromptFitsProvider(providerNorm, prompt, systemInstruction)) return prompt;
-    const budget = seatBudget(providerNorm);
-    const tokenCap = PROVIDER_LIMITS[providerNorm]?.maxInputTokens;
-    const sysLen = systemInstruction ? systemInstruction.length + 1 : 0;
-    const marker = '\n…[critic prompt compacted for provider budget]…\n';
-    let keepChars = Math.max(160, budget.maxPromptChars - sysLen - marker.length - 20);
-    if (tokenCap !== undefined) {
-        keepChars = Math.min(keepChars, Math.max(160, Math.floor(tokenCap * 3.5) - sysLen - marker.length));
+export interface CriticPromptFitResult {
+    prompt: string;
+    compacted: boolean;
+    fits: boolean;
+    chars: number;
+    estimatedTokens: number;
+}
+
+const CRITIC_COMPACT_MARKER = '…[critic prompt compacted for provider budget]…';
+
+type CriticPromptChunkKind = 'contract' | 'task' | 'picks' | 'slate' | 'dossier' | 'evidence' | 'other';
+
+function classifyCriticPromptChunk(chunk: string): CriticPromptChunkKind {
+    const head = chunk.trimStart();
+    if (/^(?:OUTPUT FORMAT|OUTPUT CONTRACT|Respond with|Return (?:only )?JSON\b)/i.test(head)) return 'contract';
+    if (/^(?:Task:|<user_task>)/i.test(head)) return 'task';
+    if (/^(?:Proposed Picks|Specialist seat readings)/i.test(head)) return 'picks';
+    if (/^Game Slate:/i.test(head)) return 'slate';
+    if (/^(?:Curated Matchup Dossier:|Unified Matchup Dossier|=== GAME DOSSIER:)/i.test(head)) return 'dossier';
+    if (/^(?:Existing Run Tool Evidence|Injury evidence:|Tool results:|Known gaps|\[Deterministic Pre-Check Flags\]|Specialist Coverage|Caller scorecards?)/i.test(head)) return 'evidence';
+    return 'other';
+}
+
+function trimCriticTextAtBoundary(text: string, maxChars: number): string {
+    if (maxChars <= 0) return '';
+    if (text.length <= maxChars) return text;
+    if (maxChars <= 1) return text.slice(0, maxChars);
+    const slice = text.slice(0, maxChars - 1);
+    const breakAt = Math.max(
+        slice.lastIndexOf('\n'),
+        slice.lastIndexOf(' | '),
+        slice.lastIndexOf('; '),
+        slice.lastIndexOf('. '),
+        slice.lastIndexOf(' ')
+    );
+    const base = breakAt > Math.floor(maxChars * 0.55) ? slice.slice(0, breakAt) : slice;
+    return `${base.trimEnd()}…`;
+}
+
+function compactCriticTaskChunk(chunk: string, maxChars: number): string {
+    if (chunk.length <= maxChars) return chunk;
+    const open = chunk.indexOf('<user_task>');
+    const close = chunk.indexOf('</user_task>');
+    if (open >= 0 && close > open) {
+        const before = chunk.slice(0, open + '<user_task>'.length);
+        const body = chunk.slice(open + '<user_task>'.length, close).trim();
+        const after = chunk.slice(close);
+        const bodyRoom = Math.max(60, maxChars - before.length - after.length - 4);
+        return `${before}\n${trimCriticTextAtBoundary(body, bodyRoom)}\n${after}`;
     }
+    return trimCriticTextAtBoundary(chunk, maxChars);
+}
+
+function compactCriticPicksChunk(chunk: string, citedIds: string[], maxChars: number): string {
+    const lines = chunk.split('\n');
+    const compacted = lines.map(line => {
+        if (!line.trim()) return line;
+        const segments = line.split(/\s*\|\s*/);
+        const cleaned = segments.map(segment => {
+            const withoutReason = segment.replace(/\s+[—–]\s+.*$/, '').replace(/\s+--\s+.*$/, '').trim();
+            return withoutReason;
+        });
+        let merged = cleaned.join(' | ');
+        if (merged.length > 220) {
+            const missingIds = citedIds.filter(id => new RegExp(`\\b${id}\\b`, 'i').test(line) && !new RegExp(`\\b${id}\\b`, 'i').test(merged));
+            merged = trimCriticTextAtBoundary(merged, 220);
+            if (missingIds.length > 0) merged += ` [${missingIds.join(', ')}]`;
+        }
+        return merged;
+    });
+    const text = compacted.join('\n');
+    return trimCriticTextAtBoundary(text, maxChars);
+}
+
+function compactCriticSlateChunk(chunk: string, citedIds: string[], citedEventIds: string[], maxChars: number): string {
+    const header = chunk.startsWith('Game Slate:') ? 'Game Slate:' : '';
+    const body = header ? chunk.slice(header.length).replace(/^\n+/, '') : chunk;
+    const lines = body.split('\n').filter(Boolean);
+    const formatLine = (line: string, extraOptionCount: number): string => {
+        const markerIndex = line.search(/\s*\|\s*(?:options:|rows=)/i);
+        const prefix = markerIndex >= 0 ? line.slice(0, markerIndex) : line;
+        const optionsPart = markerIndex >= 0
+            ? line.slice(markerIndex).replace(/^\s*\|\s*(?:options:|rows=)\s*/i, '')
+            : '';
+        if (!optionsPart) return prefix;
+        const optionSegments = optionsPart
+            .split(/\s*(?:,|;)\s*(?=R\d+)/i)
+            .map(s => s.trim())
+            .filter(Boolean);
+        const citedOptions = optionSegments.filter(seg => {
+            const idMatch = seg.match(/\bR\d+\b/i);
+            return Boolean(idMatch && citedIds.includes(idMatch[0].toUpperCase()));
+        });
+        const extraOptions = optionSegments
+            .filter(seg => !citedOptions.includes(seg))
+            .slice(0, extraOptionCount);
+        const keepOptions = citedOptions.length > 0 ? [...citedOptions, ...extraOptions] : optionSegments.slice(0, Math.max(1, extraOptionCount));
+        return keepOptions.length > 0 ? `${prefix} | options: ${keepOptions.join(', ')}` : prefix;
+    };
+    const ordered = [
+        ...lines.filter(line => citedEventIds.some(id => line.includes(id))),
+        ...lines.filter(line => !citedEventIds.some(id => line.includes(id)))
+    ];
+    let compacted = ordered.map(line => formatLine(line, 2));
+    const buildText = () => `${header ? `${header}\n` : ''}${compacted.join('\n')}`;
+    let text = buildText();
+    if (text.length > maxChars) {
+        compacted = ordered.map(line => formatLine(line, 0));
+        text = buildText();
+    }
+    if (text.length > maxChars) {
+        // Keep whole lines only; never cut an event_id / cited R# line mid-option.
+        const kept: string[] = [];
+        let used = header ? header.length + 1 : 0;
+        for (const line of compacted) {
+            if (used + line.length + 1 > maxChars) break;
+            kept.push(line);
+            used += line.length + 1;
+        }
+        text = `${header ? `${header}\n` : ''}${kept.join('\n')}`;
+        if (text.length > maxChars) {
+            const roomForFirst = Math.max(0, maxChars - (header ? header.length + 1 : 0));
+            text = `${header ? `${header}\n` : ''}${trimCriticTextAtBoundary(compacted[0] || '', roomForFirst)}`;
+        }
+    }
+    return text;
+}
+
+function compactCriticDossierChunk(chunk: string, citedIds: string[], maxChars: number): string {
+    if (chunk.length <= maxChars) return chunk;
+    const lines = chunk.split('\n').map(line => line.trim()).filter(Boolean);
+    const header = lines.find(line => /^=== GAME DOSSIER:/i.test(line)) || lines[0] || '';
+    const fields = new Map<string, string>();
+    let currentField = '';
+    for (const line of lines) {
+        const fieldMatch = line.match(/^(Rows|Fundamentals|Injuries|Market|Gaps):\s*(.*)$/i);
+        if (fieldMatch) {
+            currentField = fieldMatch[1]!.toLowerCase();
+            fields.set(currentField, `${fieldMatch[1]}: ${fieldMatch[2] || ''}`.trim());
+        } else if (currentField && !/^=== GAME DOSSIER:/i.test(line)) {
+            fields.set(currentField, `${fields.get(currentField) || ''} ${line}`.trim());
+        }
+    }
+    const rowsLine = fields.get('rows') || '';
+    const injuriesRaw = fields.get('injuries') || '';
+    const marketRaw = fields.get('market') || '';
+    const fundamentalsRaw = fields.get('fundamentals') || '';
+    const gapsRaw = fields.get('gaps') || '';
+
+    const compactRows = (cap: number): string => {
+        if (!rowsLine || cap <= 7) return '';
+        const prefix = 'Rows:';
+        const body = rowsLine.slice(prefix.length).trim();
+        if (rowsLine.length <= cap) return rowsLine;
+        const rowParts = body.split(/\s*\|\s*/).map(part => part.trim()).filter(Boolean);
+        const citedRows = rowParts.filter(part => {
+            const idMatch = part.match(/\bR\d+\b/i);
+            return Boolean(idMatch && citedIds.includes(idMatch[0].toUpperCase()));
+        });
+        const citedCompact = citedRows.length > 0 ? `${prefix} ${citedRows.join('|')}` : '';
+        if (citedCompact && citedCompact.length <= cap) return citedCompact;
+        if (rowsLine.length <= cap) return rowsLine;
+        return trimCriticTextAtBoundary(`${prefix} ${body.replace(/\s*\|\s*/g, '|')}`, cap);
+    };
+    const compactInjuries = (cap: number): string => {
+        if (!injuriesRaw || cap <= 10) return '';
+        if (injuriesRaw.length <= cap) return injuriesRaw;
+        const health = /Health Balance:\s*([^|\n]+)/i.exec(injuriesRaw)?.[1]?.trim();
+        const summary = /Summary:\s*([^|\n]+)/i.exec(injuriesRaw)?.[1]?.trim();
+        const focused = [
+            health ? `Health Balance: ${health}` : '',
+            summary ? `Summary: ${summary}` : ''
+        ].filter(Boolean).join(' | ');
+        return trimCriticTextAtBoundary(focused ? `Injuries: ${focused}` : injuriesRaw, cap);
+    };
+    const compactMarket = (cap: number): string => {
+        if (!marketRaw || cap <= 10) return '';
+        if (marketRaw.length <= cap) return marketRaw;
+        const steam = /Steam:\s*([^\n]+)/i.exec(marketRaw)?.[1]?.trim();
+        const divergence = /Divergence:\s*([^|\n]+)/i.exec(marketRaw)?.[1]?.trim();
+        const steamSegment = steam
+            ? steam.split(/\s*\|\s*/)[0]?.replace(/\s*(?:AGAINST|Divergence):.*$/i, '').trim()
+            : '';
+        const divText = divergence ? `Divergence: ${divergence}` : '';
+        const steamRoom = Math.max(14, cap - divText.length - (divText ? 11 : 7));
+        const steamText = steamSegment ? `Steam: ${trimCriticTextAtBoundary(steamSegment, steamRoom)}` : '';
+        const focused = [steamText, divText].filter(Boolean).join(' | ');
+        return trimCriticTextAtBoundary(focused ? `Market: ${focused}` : marketRaw, cap);
+    };
+    const compactFundamentals = (cap: number): string => {
+        if (!fundamentalsRaw || cap <= 15) return '';
+        return trimCriticTextAtBoundary(fundamentalsRaw, cap);
+    };
+    const compactGaps = (cap: number): string => {
+        if (!gapsRaw || cap <= 8) return '';
+        return trimCriticTextAtBoundary(gapsRaw, cap);
+    };
+
+    // Priority: header + Rows + Health Balance + Market signals. Fundamentals and gaps
+    // take only leftover room so steam/divergence and cited rows survive tight caps.
+    const mandatoryBase = header;
+    const remaining = maxChars - mandatoryBase.length - 1;
+    if (remaining <= 30) return trimCriticTextAtBoundary(header, maxChars);
+    let rowsCap = Math.min(260, Math.max(60, Math.floor(remaining * 0.46)));
+    let injuriesCap = Math.min(150, Math.max(40, Math.floor(remaining * 0.22)));
+    let marketCap = Math.min(160, Math.max(40, Math.floor(remaining * 0.24)));
+    const build = (): string => {
+        const parts = [
+            header,
+            compactRows(rowsCap),
+            compactInjuries(injuriesCap),
+            compactMarket(marketCap),
+            compactFundamentals(leftoverFor(['header', 'rows', 'inj', 'mkt'], 80)),
+            compactGaps(leftoverFor(['header', 'rows', 'inj', 'mkt', 'fund'], 50))
+        ].filter(Boolean);
+        return parts.join('\n');
+    };
+    const leftoverFor = (keys: string[], maxFund: number): number => {
+        const used = header.length
+            + (keys.includes('rows') && rowsLine ? compactRows(rowsCap).length + 1 : 0)
+            + (keys.includes('inj') && injuriesRaw ? compactInjuries(injuriesCap).length + 1 : 0)
+            + (keys.includes('mkt') && marketRaw ? compactMarket(marketCap).length + 1 : 0)
+            + (keys.includes('fund') && fundamentalsRaw ? Math.min(maxFund, fundamentalsRaw.length) + 1 : 0);
+        return Math.max(0, Math.min(maxFund, maxChars - used));
+    };
+    let text = build();
+    if (text.length > maxChars) {
+        // Shrink the least important fields first, then rows/market if truly needed.
+        while (text.length > maxChars && rowsCap > 50) {
+            rowsCap = Math.max(50, rowsCap - 24);
+            injuriesCap = Math.max(36, injuriesCap - 10);
+            marketCap = Math.max(36, marketCap - 10);
+            text = build();
+        }
+    }
+    return text.length <= maxChars ? text : trimCriticTextAtBoundary(text, maxChars);
+}
+
+function buildStructuredCriticCompaction(prompt: string, targetChars: number): string | null {
+    const chunks = prompt.split(/\n\n+/).filter(chunk => chunk.trim().length > 0);
+    if (chunks.length === 0) return '';
+    const classified = chunks.map((text, index) => ({ text, index, kind: classifyCriticPromptChunk(text) }));
+    const hasStructuredSections = classified.some(item => item.kind !== 'other');
+    if (!hasStructuredSections) return null;
+
+    const picksText = classified.filter(item => item.kind === 'picks').map(item => item.text).join('\n');
+    const citedIds = Array.from(new Set((picksText.match(/\bR\d+\b/gi) || []).map(id => id.toUpperCase())));
+    const citedIdSet = new Set(citedIds);
+    const citedEventIdSet = new Set<string>();
+    const eventIdRegex = /\b(?:nba|nfl|nhl|mlb|college-[a-z]+|[a-z][a-z0-9_]*?)-\d+\b/gi;
+    for (const item of classified) {
+        if (item.kind === 'picks') {
+            for (const match of item.text.matchAll(eventIdRegex)) citedEventIdSet.add(match[0]);
+        } else if (item.kind === 'dossier') {
+            const head = /=== GAME DOSSIER:\s*([^\s=]+)\s*===/i.exec(item.text);
+            const containsCitedRow = citedIds.some(id => new RegExp(`\\b${id}\\b`, 'i').test(item.text));
+            if (head && (citedIds.length === 0 || containsCitedRow)) citedEventIdSet.add(head[1]!);
+        } else if (item.kind === 'slate') {
+            for (const line of item.text.split('\n')) {
+                const rowIds = line.match(/\bR\d+\b/gi) || [];
+                if (rowIds.some(id => citedIdSet.has(id.toUpperCase()))) {
+                    const eventMatch = /event_id=([^\s|]+)/.exec(line);
+                    if (eventMatch) citedEventIdSet.add(eventMatch[1]!);
+                }
+            }
+        }
+    }
+    const citedEventIds = Array.from(citedEventIdSet);
+    const marker = CRITIC_COMPACT_MARKER;
+    const usable = Math.max(240, targetChars - marker.length - 2);
+
+    const contractChunks = classified.filter(item => item.kind === 'contract');
+    const taskChunks = classified.filter(item => item.kind === 'task');
+    const picksChunks = classified.filter(item => item.kind === 'picks');
+    const slateChunks = classified.filter(item => item.kind === 'slate');
+    const dossierChunks = classified.filter(item => item.kind === 'dossier');
+    const evidenceChunks = classified.filter(item => item.kind === 'evidence' || item.kind === 'other');
+
+    const contractText = contractChunks.length > 0
+        ? contractChunks.map(item => item.text).join('\n\n')
+        : '';
+    const taskBudget = Math.min(420, Math.max(140, Math.floor(usable * 0.12)));
+    const taskText = taskChunks.length > 0
+        ? taskChunks.map(item => compactCriticTaskChunk(item.text, taskBudget)).join('\n\n')
+        : '';
+    const picksBudget = Math.min(1100, Math.max(180, Math.floor(usable * 0.32)));
+    let picksCompacted = picksChunks.length > 0
+        ? picksChunks.map(item => compactCriticPicksChunk(item.text, citedIds, picksBudget)).join('\n\n')
+        : '';
+    if (picksCompacted.length > picksBudget) picksCompacted = trimCriticTextAtBoundary(picksCompacted, picksBudget);
+
+    let remaining = usable - contractText.length - taskText.length - picksCompacted.length - 8;
+    if (remaining < 120) {
+        // Protect picks first, then task; contract keeps its rules.
+        const pickRoom = Math.max(80, usable - contractText.length - taskText.length - 8);
+        picksCompacted = trimCriticTextAtBoundary(picksCompacted, pickRoom);
+        remaining = Math.max(0, usable - contractText.length - taskText.length - picksCompacted.length - 8);
+    }
+
+    const hasSlate = slateChunks.length > 0;
+    const hasDossier = dossierChunks.length > 0;
+    const hasEvidence = evidenceChunks.length > 0;
+    const slateWeight = hasSlate ? 0.34 : 0;
+    const dossierWeight = hasDossier ? 0.46 : 0;
+    const evidenceWeight = hasEvidence ? 0.2 : 0;
+    const sectionWeight = slateWeight + dossierWeight + evidenceWeight || 1;
+    const slateBudget = hasSlate ? Math.floor(remaining * (slateWeight / sectionWeight)) : 0;
+    const dossierBudget = hasDossier ? Math.floor(remaining * (dossierWeight / sectionWeight)) : 0;
+    const evidenceBudget = hasEvidence ? Math.max(0, remaining - slateBudget - dossierBudget) : 0;
+
+    let slateText = '';
+    if (hasSlate && slateBudget >= 40) {
+        slateText = slateChunks
+            .map(item => compactCriticSlateChunk(item.text, citedIds, citedEventIds, slateBudget))
+            .join('\n\n');
+        slateText = trimCriticTextAtBoundary(slateText, slateBudget);
+    }
+
+    let dossierText = '';
+    if (hasDossier && dossierBudget >= 80) {
+        const hasCuratedHeader = dossierChunks.some(item => item.text.startsWith('Curated Matchup Dossier:'));
+        const dossierHeader = hasCuratedHeader ? 'Curated Matchup Dossier:' : '';
+        const blocks: string[] = [];
+        for (const item of dossierChunks) {
+            let text = item.text;
+            if (text.startsWith('Curated Matchup Dossier:')) {
+                text = text.slice('Curated Matchup Dossier:'.length).replace(/^\s+/, '');
+            }
+            if (text.trim()) blocks.push(text);
+        }
+        const headerCost = dossierHeader ? dossierHeader.length + 2 : 0;
+        const perBlock = Math.max(120, Math.floor((dossierBudget - headerCost) / Math.max(1, Math.min(blocks.length, 4))));
+        const kept: string[] = [];
+        let used = headerCost;
+        for (const block of blocks) {
+            if (used >= dossierBudget) break;
+            const room = Math.min(perBlock, dossierBudget - used);
+            if (room < 100) break;
+            const compactedBlock = compactCriticDossierChunk(block, citedIds, room);
+            if (!compactedBlock) break;
+            kept.push(compactedBlock);
+            used += compactedBlock.length + 2;
+        }
+        dossierText = `${dossierHeader ? `${dossierHeader}\n` : ''}${kept.join('\n\n')}`;
+        dossierText = trimCriticTextAtBoundary(dossierText, dossierBudget);
+    }
+
+    let evidenceText = '';
+    if (hasEvidence && evidenceBudget >= 40) {
+        const combined = evidenceChunks.map(item => item.text).join('\n\n');
+        evidenceText = trimCriticTextAtBoundary(combined, evidenceBudget);
+    }
+
+    const parts = [
+        marker,
+        contractText,
+        taskText,
+        picksCompacted,
+        slateText,
+        dossierText,
+        evidenceText
+    ].filter(Boolean);
+    const assembled = parts.join('\n\n');
+    return trimCriticTextAtBoundary(assembled, targetChars);
+}
+
+function legacyCompactCriticPrompt(prompt: string, targetChars: number): string {
+    const marker = `\n${CRITIC_COMPACT_MARKER}\n`;
+    const keepBase = Math.max(120, targetChars - marker.length);
+    if (prompt.length <= keepBase + marker.length) return prompt;
     const build = (keep: number): string => {
-        const headLen = Math.max(80, Math.ceil(keep * 0.65));
+        const headLen = Math.max(60, Math.ceil(keep * 0.65));
         const tailLen = Math.max(0, keep - headLen);
         return prompt.slice(0, headLen) + marker + (tailLen > 0 ? prompt.slice(-tailLen) : '');
     };
-    let compacted = build(keepChars);
+    let keep = Math.max(100, keepBase);
+    let out = build(keep);
     let guard = 0;
-    while (!criticPromptFitsProvider(providerNorm, compacted, systemInstruction) && compacted.length > marker.length + 160 && guard < 8) {
-        const payload = systemInstruction ? `${systemInstruction}\n${compacted}` : compacted;
-        const overTokens = tokenCap !== undefined ? Math.max(0, estimateTokens(payload) - tokenCap) : 0;
-        const overChars = Math.max(0, sysLen + compacted.length - budget.maxPromptChars);
-        const cut = Math.max(40, Math.max(overChars, overTokens * 4) + 60);
-        keepChars = Math.max(160, keepChars - cut);
-        compacted = build(keepChars);
+    while (out.length > targetChars && keep > 140 && guard < 10) {
+        keep = Math.max(140, Math.floor(keep * 0.85));
+        out = build(keep);
         guard++;
     }
-    return compacted;
+    return out;
+}
+
+/**
+ * Fit a critic prompt to the provider's char + input token caps. Structure-aware:
+ * keeps the verdict/output contract, task, proposed picks, slate, scoped dossier,
+ * and evidence while trimming prose and non-cited rows first. Falls back to
+ * head+tail compaction only for unstructured prompts.
+ */
+export function fitCriticPromptToProvider(
+    provider: string,
+    prompt: string,
+    systemInstruction?: string
+): CriticPromptFitResult {
+    const providerNorm = String(provider || '').toLowerCase().trim();
+    const budget = seatBudget(providerNorm);
+    const tokenCap = PROVIDER_LIMITS[providerNorm]?.maxInputTokens;
+    const sysLen = systemInstruction?.length || 0;
+    const fitsAt = (candidate: string): boolean => criticPromptFitsProvider(providerNorm, candidate, systemInstruction);
+    const estimateFor = (candidate: string): number => estimateTokens(systemInstruction ? `${systemInstruction}\n${candidate}` : candidate);
+    if (fitsAt(prompt)) {
+        return { prompt, compacted: false, fits: true, chars: sysLen + prompt.length, estimatedTokens: estimateFor(prompt) };
+    }
+
+    const charBudget = Math.max(180, budget.maxPromptChars - sysLen);
+    let targetChars = charBudget;
+    if (tokenCap !== undefined) {
+        const tokenCharHint = Math.max(500, Math.floor(Math.max(0, tokenCap - estimateTokens(systemInstruction || '')) * 3.1));
+        targetChars = Math.min(targetChars, tokenCharHint);
+    }
+    let candidate = '';
+    let guard = 0;
+    while (guard < 14) {
+        const structured = buildStructuredCriticCompaction(prompt, targetChars);
+        const legacy = structured === null ? legacyCompactCriticPrompt(prompt, targetChars) : null;
+        candidate = structured !== null ? structured : (legacy || '');
+        if (candidate && fitsAt(candidate)) {
+            return {
+                prompt: candidate,
+                compacted: candidate !== prompt,
+                fits: true,
+                chars: sysLen + candidate.length,
+                estimatedTokens: estimateFor(candidate)
+            };
+        }
+        const overChars = Math.max(1, sysLen + candidate.length - budget.maxPromptChars);
+        const overTokens = tokenCap !== undefined ? Math.max(0, estimateFor(candidate) - tokenCap) : 0;
+        if (targetChars <= 240) break;
+        const currentChars = Math.max(1, sysLen + candidate.length);
+        const currentTokens = Math.max(1, estimateFor(candidate));
+        const charPerToken = currentChars / currentTokens;
+        const tokenShrink = overTokens > 0 ? Math.ceil(overTokens * charPerToken) + 16 : 0;
+        const ratioShrink = Math.ceil(targetChars * (overTokens > 0 ? 0.06 : 0.1));
+        const shrink = Math.max(overChars + 20, tokenShrink, ratioShrink, 30);
+        targetChars = Math.max(220, targetChars - shrink);
+        guard++;
+    }
+    return {
+        prompt: candidate || prompt,
+        compacted: Boolean(candidate) && candidate !== prompt,
+        fits: candidate ? fitsAt(candidate) : false,
+        chars: sysLen + (candidate || prompt).length,
+        estimatedTokens: estimateFor(candidate || prompt)
+    };
+}
+
+/**
+ * Compact a critic prompt to fit a single provider budget when no later failover
+ * target can accept the raw prompt. Returns the fitted prompt (or the best trimmed
+ * candidate; callers still check criticPromptFitsProvider before sending).
+ */
+export function compactCriticPromptForProvider(provider: string, prompt: string, systemInstruction?: string): string {
+    return fitCriticPromptToProvider(provider, prompt, systemInstruction).prompt;
 }
 
 interface ManagerFallbackFitResult {
@@ -638,7 +1111,7 @@ export class Agent {
             }
             // Prompt-aware critic failover: if this target cannot accept the critic prompt,
             // skip it when a later available target can take the raw prompt; otherwise
-            // compact the prompt (head + tail) so this target can retry it.
+            // compact the prompt to the critic's essential sections so this target can retry it.
             if (isCriticRole && !criticPromptFitsProvider(String(currentTarget.provider), activePrompt, this.systemInstruction)) {
                 const hasLaterFittingCriticTarget = targetChain.slice(targetIdx + 1).some((cand) => {
                     if (!cand) return false;
@@ -648,16 +1121,24 @@ export class Agent {
                     return criticPromptFitsProvider(String(cand.provider), activePrompt, this.systemInstruction);
                 });
                 if (!hasLaterFittingCriticTarget) {
-                    const compacted = compactCriticPromptForProvider(String(currentTarget.provider), activePrompt, this.systemInstruction);
-                    if (compacted !== activePrompt) {
+                    const fit = fitCriticPromptToProvider(String(currentTarget.provider), activePrompt, this.systemInstruction);
+                    if (fit.compacted) {
                         context.addEvent({
                             agentRole: eventRole,
                             action: 'Critic Prompt Compacted for Provider Budget',
                             modelName: `${currentTarget.provider}/${targetModel}`,
-                            prompt: `Compacted critic prompt from ${prompt.length} to ${compacted.length} chars to fit ${currentTarget.provider} budget before retry.`,
+                            prompt: `Compacted critic prompt from ${prompt.length} to ${fit.prompt.length} chars (${fit.estimatedTokens} est tokens) to fit ${currentTarget.provider} budget before retry.`,
+                            output: {
+                                provider: currentTarget.provider,
+                                model: targetModel,
+                                fromChars: prompt.length,
+                                toChars: fit.prompt.length,
+                                estimatedTokens: fit.estimatedTokens,
+                                fits: fit.fits
+                            },
                             durationMs: 0
                         });
-                        activePrompt = compacted;
+                        activePrompt = fit.prompt;
                     }
                 }
             }
@@ -935,6 +1416,15 @@ export class Agent {
                             : effectivePrompt;
                         const isA1GeminiTarget = isQuantRole && currentTarget.provider === 'gemini';
                         const hasNextTarget = targetIdx < targetChain.length - 1;
+                        // Hard cap check: never send a critic prompt over the provider's
+                        // configured char or input-token limit.
+                        if (isCriticRole && !criticPromptFitsProvider(String(currentTarget.provider), activePrompt, this.systemInstruction)) {
+                            throw new LimiterSkipError(
+                                String(currentTarget.provider),
+                                targetModel,
+                                PROMPT_EXCEEDS_LIMIT_REASON
+                            );
+                        }
                         textOutput = await globalProviderLimiter.run(
                             {
                                 provider: String(currentTarget.provider),

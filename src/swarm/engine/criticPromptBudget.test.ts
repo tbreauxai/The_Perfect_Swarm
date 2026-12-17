@@ -1,0 +1,326 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import {
+    Agent,
+    fitCriticPromptToProvider,
+    getCriticPromptLimitInfo,
+    resolveCriticPromptLimitInfo,
+} from '../agent.ts';
+import { SwarmContext } from '../context.ts';
+import { ToolRegistry } from '../tools/index.ts';
+import { TokenEstimator } from '../compression/tokenEstimator.ts';
+import { createAnalystExecutor } from './analystExecution.ts';
+import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './constants.ts';
+import {
+    PROVIDER_LIMITS,
+    PROMPT_EXCEEDS_LIMIT_REASON,
+    globalProviderLimiter,
+} from '../providers/limiter.ts';
+import { seatBudget } from '../context/promptBudget.ts';
+import { ProviderRegistry } from '../providers/registry.ts';
+import { GroqAdapter } from '../providers/groq.ts';
+import { CloudflareAdapter } from '../providers/cloudflare.ts';
+import { OpenRouterAdapter } from '../providers/openrouter.ts';
+import { globalTokenBudgetManager } from '../loadBalancer.ts';
+import type { UnifiedGameDossierEntry, UnifiedSlateDossier } from './unifiedDossier.ts';
+
+const lbStub: any = {
+    calculateScore: () => 0,
+    executeWithTelemetry: (_p: any, fn: () => Promise<any>) => fn(),
+};
+
+const SPORTS = [
+    ...Array.from({ length: 8 }, () => 'basketball_nba'),
+    ...Array.from({ length: 8 }, () => 'college_basketball'),
+    ...Array.from({ length: 2 }, () => 'americanfootball_nfl'),
+    ...Array.from({ length: 2 }, () => 'icehockey_nhl'),
+];
+
+/** Live-shaped 20-game / 131-row slate matching wf-1797501891750. */
+function buildLiveShapedFixture() {
+    const headers: string[] = [];
+    const entries: UnifiedGameDossierEntry[] = [];
+    const events: string[] = [];
+    let nextRow = 1;
+    for (let i = 0; i < 20; i++) {
+        const eventId = i < 8
+            ? `nba-${40191000 + i}`
+            : i < 16
+              ? `college-basketball-${40191000 + i}`
+              : i < 18
+                ? `nfl-${40191000 + i}`
+                : `nhl-${40191000 + i}`;
+        events.push(eventId);
+        const optionCount = i < 11 ? 7 : 6;
+        const opts: string[] = [];
+        const dossierRows: string[] = [];
+        for (let k = 0; k < optionCount; k++) {
+            const rowId = `R${nextRow++}`;
+            const side = k % 2 === 0 ? `Home Team ${i}` : `Away Team ${i}`;
+            const market = k < 2 ? 'SPR' : k < 4 ? 'ML' : k < 6 ? 'TOT' : 'ALT';
+            const line = k === 0
+                ? '-3.5 (-110)'
+                : k === 1
+                  ? '+3.5 (-110)'
+                  : k === 2
+                    ? '(-165)'
+                    : k === 3
+                      ? '(+140)'
+                      : k === 4
+                        ? 'O 221.5 (-110)'
+                        : k === 5
+                          ? 'U 221.5 (-110)'
+                          : '+145 (-110)';
+            opts.push(`${rowId} ${market} ${side} ${line}`);
+            dossierRows.push(`${rowId}:${market} ${side} ${line.replace(/\s*\([+-]?\d+\)\s*/g, ' ').trim()}`);
+        }
+        headers.push(
+            `event_id=${eventId} | sport=${SPORTS[i]} | Away Team ${i} @ Home Team ${i} | commence=2026-12-16T02:${String(i).padStart(2, '0')}:00Z | options: ${opts.join(', ')}`
+        );
+        entries.push({
+            eventId,
+            matchup: `Away Team ${i} @ Home Team ${i}`,
+            sport: SPORTS[i]!,
+            rows: dossierRows.join(' | '),
+            fundamentals: `[MATCHUP FUNDAMENTALS: ${eventId}]\nHome (Home Team ${i}): W-L 8-2 | PF/PA 118.0 / 109.0 | Net Margin 9.2 | L5: 4-1 WWWLW\nAway (Away Team ${i}): W-L 2-8 | PF/PA 109.0 / 118.0 | Net Margin -9.2 | L5: 1-4 LLLWL`,
+            injuries: `[INJURY & ROSTER DELTA: ${eventId}]\nSummary: Away Team ${i} (1 OUT, 1 Q) vs Home Team ${i} (0 OUT, 1 Q) | Health Balance: ${i % 3 === 0 ? 'uncertain_questionable' : 'home_advantage'} | Away key OUTs: G1, F1`,
+            market: `[MARKET MOVEMENT: ${eventId} | spread] Open: home Home Team ${i} -3.5 (-110) -> Current: home Home Team ${i} -5.5 (-110) | Delta: -2\nSteam: TOWARD home Home Team ${i} (-3.5 -> -5.5, 2.0 pts) | AGAINST away Away Team ${i} (+3.5 -> +5.5) | Divergence: fanduel_taxed`,
+            hasDirectionalSteam: true,
+            outCountDiff: 0,
+            netMarginGap: 18.4,
+        });
+    }
+    const board = headers.join('\n');
+    const dossier: UnifiedSlateDossier = {
+        mode: 'two-hop-slate',
+        active_event_ids: events,
+        sections: events.map(eventId => ({
+            tool: 'get_matchup_fundamentals',
+            event_id: eventId,
+            status: 'ok',
+            summary: 'ok',
+            tokenCost: 1,
+        })),
+        tool_call_trace: [],
+        entries,
+        toolEvidenceItems: [],
+        marketToolRecords: [],
+        rawToolCallTrace: [],
+        coveredEventIds: events,
+        tokenEstimate: 0,
+        totalDurationMs: 0,
+    };
+    return { board, dossier, events };
+}
+
+describe('L39 critic prompt budget and provider fit', () => {
+    beforeEach(() => {
+        globalProviderLimiter.reset();
+        globalTokenBudgetManager.reset();
+    });
+
+    afterEach(() => {
+        ProviderRegistry.register(new GroqAdapter());
+        ProviderRegistry.register(new CloudflareAdapter());
+        ProviderRegistry.register(new OpenRouterAdapter());
+        globalProviderLimiter.reset();
+        globalTokenBudgetManager.reset();
+    });
+
+    it('fits the 20-game/131-row critic prompt to Groq when OpenRouter is circuit-open', async () => {
+        const fixture = buildLiveShapedFixture();
+        const calls: Array<{ provider: string; prompt: string; system: string; config: any }> = [];
+        for (const provider of ['openrouter', 'groq', 'cloudflare']) {
+            ProviderRegistry.register({
+                providerName: provider,
+                async call(opts: any) {
+                    calls.push({
+                        provider,
+                        prompt: opts.prompt,
+                        system: opts.systemInstruction || '',
+                        config: opts.config || {},
+                    });
+                    return JSON.stringify({
+                        criticApproved: true,
+                        wageringPass: false,
+                        pass: true,
+                        verdict: 'Approved R3, R43, R95 after verifying dossier evidence.',
+                        flags: [],
+                    });
+                },
+            } as any);
+        }
+
+        // OpenRouter's daily free-model circuit is open in the live pass.
+        globalProviderLimiter.openProviderCooldown(
+            'openrouter',
+            60 * 60 * 1000,
+            'openrouter free-models-per-day quota exhausted'
+        );
+
+        const critic = new Agent(
+            'Risk Critic',
+            'nvidia/nemotron-3.5-lightning:free',
+            'openrouter',
+            'sk-or-test',
+            undefined,
+            [
+                { provider: 'groq', modelName: 'openai/gpt-oss-120b', apiKey: 'gsk-test' },
+                {
+                    provider: 'cloudflare',
+                    modelName: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+                    apiKey: 'cf-test',
+                },
+            ],
+            lbStub,
+            'critic'
+        );
+        critic.preserveFallbackOrder = true;
+
+        const context = new SwarmContext();
+        const executor = createAnalystExecutor({
+            task: "Analyze today's full 20-game slate and build the best parlay",
+            chunks: [fixture.board],
+            profile: {},
+            historicalContext: 'Retrieved lessons: - prior slate lesson about row ids R999 and R998 only.',
+            targetAppId: 'duelodds',
+            context,
+            toolRegistry: new ToolRegistry([]),
+            analystClusterMap: new Map(),
+            bypassCache: true,
+            eventIds: fixture.events,
+            triageMode: 'two-hop',
+            unifiedDossier: fixture.dossier,
+            settings: { agents: [] } as any,
+        });
+
+        const picks = [
+            { row: 'R3', event_id: fixture.events[0], side: 'Home Team 0 -3.5', reason: 'form' },
+            { row: 'R43', event_id: fixture.events[6], side: 'Home Team 6 -3.5', reason: 'form' },
+            { row: 'R95', event_id: fixture.events[13], side: 'Home Team 13 -3.5', reason: 'form' },
+        ];
+        const proposerReports = [
+            {
+                seat: 'a1',
+                role: 'Quant Proposer',
+                summary: 'Quant likes R3, R43.',
+                analysis: 'Long quant reasoning '.repeat(60),
+                picks: picks.slice(0, 2),
+                scorecards: [],
+                toolEvidenceItems: [],
+            },
+            {
+                seat: 'a2',
+                role: 'Market Proposer',
+                summary: 'Market likes R95.',
+                analysis: 'Long market reasoning '.repeat(60),
+                picks: picks.slice(2),
+                scorecards: [],
+                toolEvidenceItems: [],
+            },
+        ];
+        const summaryText = [
+            'Total Proposed Picks To Audit: 3 ("No picks to evaluate" is INVALID)',
+            '- [Quant Proposer] Proposed 2 leg(s): R3 Home Team 0 -3.5 — strong L5 form and net margin edge | R43 Home Team 6 -3.5 — aligned health balance and directional steam',
+            '- [Market Proposer] Proposed 1 leg(s): R95 Home Team 13 -3.5 — line movement confirms value against public side',
+        ].join('\n');
+
+        const res = await executor(critic as any, fixture.board, 0, {
+            proposedPicks: picks,
+            targetGameIds: [fixture.events[0]!, fixture.events[6]!, fixture.events[13]!],
+            summaryText,
+            proposerReports,
+            knownGaps: [`${fixture.events[0]}: fundamentals [get_matchup_fundamentals]`],
+        });
+        expect(res).toBeTruthy();
+
+        // Groq takes the critic call; Cloudflare is never needed.
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.provider).toBe('groq');
+        const { prompt, system, config } = calls[0]!;
+        expect(system).toBe(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+        expect(system.length + prompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
+        const tokens = TokenEstimator.estimatePayloadTokens(`${system}\n${prompt}`);
+        expect(tokens).toBeLessThanOrEqual(PROVIDER_LIMITS.groq!.maxInputTokens!);
+
+        // L26: OpenRouter reasoning stays disabled on critic calls.
+        expect(config.reasoning).toEqual({ enabled: false, exclude: true });
+
+        // Critic needs preserved: proposed legs, target slate/dossier, evidence signals.
+        for (const row of ['R3', 'R43', 'R95']) {
+            expect(prompt).toContain(row);
+        }
+        expect(prompt).toContain('R3 Home Team 0 -3.5');
+        expect(prompt).toContain('R43 Home Team 6 -3.5');
+        expect(prompt).toContain('R95 Home Team 13 -3.5');
+        expect(prompt).toContain('Game Slate:');
+        expect(prompt).toContain('Curated Matchup Dossier:');
+        expect(prompt).toContain('Health Balance:');
+        expect(prompt).toContain('Divergence:');
+        expect(prompt).not.toContain('nba-40191001');
+        expect(prompt).not.toContain('nba-40191002');
+        expect(prompt).toContain(fixture.events[0]!);
+        expect(prompt).toContain(fixture.events[6]!);
+        expect(prompt).toContain(fixture.events[13]!);
+
+        // OpenRouter skip is circuit-open; Groq is not skipped for prompt size.
+        const skipEvents = context.events.filter(e => e.action === 'Provider Skipped');
+        expect(skipEvents.some(e => (e as any).failover?.fromProvider === 'openrouter')).toBe(true);
+        expect(
+            skipEvents.some(
+                e =>
+                    (e as any).failover?.fromProvider === 'groq' &&
+                    (e as any).failover?.reason === PROMPT_EXCEEDS_LIMIT_REASON
+            )
+        ).toBe(false);
+    });
+
+    it('resolves critic limits from the first usable fallback target', () => {
+        globalProviderLimiter.openProviderCooldown('openrouter', 60_000, 'circuit open');
+        const limits = resolveCriticPromptLimitInfo({
+            provider: 'openrouter',
+            modelName: 'nvidia/nemotron-3.5-lightning:free',
+            fallbacks: [{ provider: 'groq', modelName: 'openai/gpt-oss-120b' }],
+        });
+        expect(limits.provider).toBe('groq');
+        expect(limits.maxPromptChars).toBe(5600);
+        expect(limits.maxInputTokens).toBe(1500);
+        expect(limits.tight).toBe(true);
+        expect(getCriticPromptLimitInfo('openrouter').maxPromptChars).toBe(22000);
+    });
+
+    it('fits a scorecard-mode critic prompt (output contract + picks + dossier) to Groq caps', () => {
+        const fixture = buildLiveShapedFixture();
+        const proposed = [
+            '- [Quant Proposer] Proposed 2 leg(s): R3 Home Team 0 -3.5 | R43 Home Team 6 -3.5',
+            '- [Market Proposer] Proposed 1 leg(s): R95 Home Team 13 -3.5',
+        ].join('\n');
+        const dossierText = fixture.dossier.entries
+            .filter(e => ['nba-40191000', 'nba-40191006', 'college-basketball-40191013'].includes(e.eventId))
+            .map(e => `=== GAME DOSSIER: ${e.eventId} ===\nRows: ${e.rows}\nInjuries: ${e.injuries}\nMarket: ${e.market}`)
+            .join('\n\n');
+        const scorecardContract = `\n\nOUTPUT FORMAT (scorecard mode):\n{"seat":"critic","picks":[{"row":"R1","note":"max 60 chars"}],"parlay":{"rows":["R1"],"targetFit":"in"},"key_risk":"max 120 chars","confidence":0.62,"status":"ok"}\nRules\nCite table rows only (R1..Rn)\nMax 8 picks\nJSON only`;
+        const hugePrompt = `Task:\n<user_task>\nAudit proposed legs\n</user_task>\n\nProposed Picks (audit these legs):\n${proposed}\n\nGame Slate:\n${fixture.board}\n\nCurated Matchup Dossier:\n${dossierText}\n\nKnown gaps: none\n${scorecardContract}`;
+
+        const fit = fitCriticPromptToProvider(
+            'groq',
+            hugePrompt,
+            COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION
+        );
+        expect(fit.fits).toBe(true);
+        expect(fit.compacted).toBe(true);
+        expect(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION.length + fit.prompt.length).toBeLessThanOrEqual(
+            seatBudget('groq').maxPromptChars
+        );
+        expect(
+            TokenEstimator.estimatePayloadTokens(
+                `${COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION}\n${fit.prompt}`
+            )
+        ).toBeLessThanOrEqual(PROVIDER_LIMITS.groq!.maxInputTokens!);
+        expect(fit.prompt).toContain('OUTPUT FORMAT (scorecard mode');
+        expect(fit.prompt).toContain('R3');
+        expect(fit.prompt).toContain('R43');
+        expect(fit.prompt).toContain('R95');
+        expect(fit.prompt).toContain('Curated Matchup Dossier:');
+        expect(fit.prompt).toContain('Health Balance:');
+    });
+});
