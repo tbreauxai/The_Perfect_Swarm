@@ -609,6 +609,21 @@ export function proposerHeaderBudget(provider: string | undefined): number {
     return Math.min(maxChars, Math.floor(maxChars * 0.3));
 }
 
+/** L41: compact system instructions used when the full analyst prompt leaves no room for the dossier. */
+function buildCompactAnalystSystemCandidates(scorecardMode: boolean | undefined, seatFeedbackNote: string): string[] {
+    const compactWithFeedback = seatFeedbackNote
+        ? `${COMPACT_ANALYST_SYSTEM_INSTRUCTION}\n\n${seatFeedbackNote}`
+        : COMPACT_ANALYST_SYSTEM_INSTRUCTION;
+    const pagedScorecardWithFeedback = scorecardMode && seatFeedbackNote
+        ? `${COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION}\n\n${seatFeedbackNote}`
+        : '';
+    return [
+        ...(scorecardMode ? [pagedScorecardWithFeedback, COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION] : []),
+        compactWithFeedback,
+        COMPACT_ANALYST_SYSTEM_INSTRUCTION
+    ].filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
+}
+
 export function createAnalystExecutor(config: AnalystExecutorConfig) {
     const {
         task,
@@ -1169,8 +1184,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             let seatDossierText = '';
             const finalReserve = isCritic ? 260 : 180;
             const schemaReserve = isCritic ? criticToolSchemasLen : (seatActiveRegistry.list().length > 0 ? 0 : 2);
+            // L41: the single-game scorecard contract is appended after the prompt; reserve it
+            // before sizing the dossier so the final prompt is not trimmed after the dossier.
+            const singleGameScorecardReserve = !isCritic && scorecardMode ? scorecardInstruction.length + 2 : 0;
             const remainingBudget = () =>
-                Math.max(0, criticBudget.maxPromptChars - baseInstruction.length - schemaReserve - seatPrompt.length - finalReserve - criticScorecardReserve);
+                Math.max(0, criticBudget.maxPromptChars - baseInstruction.length - schemaReserve - seatPrompt.length - finalReserve - criticScorecardReserve - (parsedHeaders.length === 1 ? singleGameScorecardReserve : 0));
 
             if (isCritic && proposedAuditContext?.summaryText) {
                 const avail = remainingBudget();
@@ -1324,21 +1342,103 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 }
             } else {
                 if (dossier !== undefined) {
+                    type SeatDossierFormat = { text: string; sectionsIncluded: number; fullSectionsIncluded?: number; truncated: boolean };
                     const dossierPrefix = '\n\nUnified Matchup Dossier (Hop-1 tools ALREADY prefetched; do NOT call or wait for tools — analyze this data directly):\n';
+                    const compactEntries = dossier.entries.map(entry =>
+                        entry.rows ? { ...entry, rows: entry.rows.replace(/\s*\|\s*/g, '|') } : entry
+                    );
+                    let formatted: SeatDossierFormat | null = null;
+                    const isSingleGameDossier =
+                        parsedHeaders.length === 1 &&
+                        dossier.entries.length === 1 &&
+                        !isMorningJudgeRun;
+                    if (isSingleGameDossier) {
+                        // L41: single-game a2 must keep the full GAME DOSSIER (Health Balance and
+                        // Market price/Steam/Divergence). If the full analyst system instruction
+                        // leaves too little room, use the same compact instruction candidates as
+                        // the multi-game paging path, then prefer the full dossier and fall back to
+                        // the L27c compact dossier within the provider char and input-token caps.
+                        const providerKey = String(analyst.provider || '').toLowerCase().trim();
+                        const providerInputTokenCap = PROVIDER_LIMITS[providerKey]?.maxInputTokens;
+                        const defaultInstructionEligible = !hasExplicitSeatOverride && !isRedTeam && !seatPersona;
+                        const candidateSystems = defaultInstructionEligible
+                            ? [baseInstruction, ...buildCompactAnalystSystemCandidates(scorecardMode, seatFeedbackNote)]
+                            : [baseInstruction];
+                        const scorecardSuffix = scorecardMode ? scorecardInstruction : '';
+                        const scorecardReserve = scorecardMode ? scorecardInstruction.length + 2 : 0;
+                        const formatFullDossier = (room: number): SeatDossierFormat | null => {
+                            const full = formatUnifiedPerGameDossier(
+                                dossier.entries,
+                                room,
+                                hasCallerScorecards ? { blockedTrapText: rawScorecardsSource } : undefined
+                            );
+                            return full.text && !full.truncated && full.sectionsIncluded >= 1 ? full : null;
+                        };
+                        const formatCompactDossier = (room: number): SeatDossierFormat | null => {
+                            const tight = formatTightFullSlateDossier(compactEntries, room);
+                            return tight && tight.text && !tight.truncated && tight.sectionsIncluded >= 1 ? tight : null;
+                        };
+                        let selectedSystem: string | null = null;
+                        let selectedDossier: SeatDossierFormat | null = null;
+                        let charOnlySystem: string | null = null;
+                        let charOnlyDossier: SeatDossierFormat | null = null;
+                        // Prefer the full dossier (with a compact system instruction when
+                        // needed) before falling back to the compact dossier formatter.
+                        for (const formatDossier of [formatFullDossier, formatCompactDossier]) {
+                            for (const candidateSystem of candidateSystems) {
+                                const room =
+                                    criticBudget.maxPromptChars -
+                                    candidateSystem.length -
+                                    schemaReserve -
+                                    seatPrompt.length -
+                                    finalReserve -
+                                    scorecardReserve -
+                                    dossierPrefix.length;
+                                if (room < 60) continue;
+                                const candidateDossier = formatDossier(room);
+                                if (!candidateDossier) continue;
+                                const promptWithDossier = `${seatPrompt}${dossierPrefix}${candidateDossier.text}`;
+                                const totalChars = candidateSystem.length + schemaReserve + promptWithDossier.length + scorecardReserve;
+                                if (totalChars > criticBudget.maxPromptChars) continue;
+                                if (typeof providerInputTokenCap === 'number' && providerInputTokenCap > 0) {
+                                    const estTokens = TokenEstimator.estimatePayloadTokens(
+                                        `${candidateSystem}\n${promptWithDossier}${scorecardSuffix}`
+                                    );
+                                    if (estTokens > providerInputTokenCap) {
+                                        if (!charOnlyDossier) {
+                                            charOnlySystem = candidateSystem;
+                                            charOnlyDossier = candidateDossier;
+                                        }
+                                        continue;
+                                    }
+                                }
+                                selectedSystem = candidateSystem;
+                                selectedDossier = candidateDossier;
+                                break;
+                            }
+                            if (selectedDossier) break;
+                        }
+                        const fitSystem = selectedDossier ? selectedSystem : charOnlySystem;
+                        const fitDossier = selectedDossier ?? charOnlyDossier;
+                        if (fitSystem && fitDossier) {
+                            if (fitSystem !== baseInstruction) {
+                                baseInstruction = fitSystem;
+                                analyst.setSystemInstruction(baseInstruction);
+                            }
+                            formatted = fitDossier;
+                        }
+                    }
                     const dossierRoom = remainingBudget() - dossierPrefix.length;
-                    if (dossierRoom >= 80) {
+                    if (!formatted && dossierRoom >= 80) {
                         // L27 residual: on a large provider (a1/NVIDIA) the legacy heavy-slate formatter
                         // caps full game dossiers at 10 and emits one-line summaries for the rest, which
                         // drop Rows/Health Balance/Market signals for those games. Prefer the compact
                         // all-game formatter so every game keeps its full dossier; if it cannot fit,
                         // existingSingleCoversAllGames fails and L40b paging takes over.
-                        const compactEntries = dossier.entries.map(entry =>
-                            entry.rows ? { ...entry, rows: entry.rows.replace(/\s*\|\s*/g, '|') } : entry
-                        );
                         const tightFormatted = dossier.entries.length >= 12
                             ? formatTightFullSlateDossier(compactEntries, dossierRoom)
                             : null;
-                        const formatted = tightFormatted &&
+                        let candidateFormatted: SeatDossierFormat = tightFormatted &&
                             tightFormatted.sectionsIncluded === dossier.entries.length &&
                             !tightFormatted.truncated
                             ? tightFormatted
@@ -1347,16 +1447,35 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 dossierRoom,
                                 hasCallerScorecards ? { blockedTrapText: rawScorecardsSource } : undefined
                             );
-                        if (formatted.text) {
-                            seatPrompt += `${dossierPrefix}${formatted.text}`;
-                            seatDossierText = formatted.text;
-                            seatDossierChars = formatted.text.length;
-                            seatDossierSectionsIncluded = formatted.sectionsIncluded;
-                            seatDossierFullSectionsIncluded = formatted.fullSectionsIncluded ?? formatted.sectionsIncluded;
-                            seatDossierTruncated = formatted.truncated;
-                        } else {
-                            seatDossierTruncated = true;
+                        // L41: do not drop a compact slate's dossier when the legacy formatter
+                        // returns an empty/truncated first block; reuse the L27c compact dossier.
+                        if (
+                            dossier.entries.length < 12 &&
+                            (!candidateFormatted.text ||
+                                candidateFormatted.truncated ||
+                                candidateFormatted.sectionsIncluded < dossier.entries.length)
+                        ) {
+                            const compactFallback = formatTightFullSlateDossier(compactEntries, dossierRoom);
+                            if (
+                                compactFallback &&
+                                compactFallback.text &&
+                                compactFallback.sectionsIncluded === dossier.entries.length &&
+                                !compactFallback.truncated
+                            ) {
+                                candidateFormatted = compactFallback;
+                            }
                         }
+                        if (candidateFormatted.text) {
+                            formatted = candidateFormatted;
+                        }
+                    }
+                    if (formatted?.text) {
+                        seatPrompt += `${dossierPrefix}${formatted.text}`;
+                        seatDossierText = formatted.text;
+                        seatDossierChars = formatted.text.length;
+                        seatDossierSectionsIncluded = formatted.sectionsIncluded;
+                        seatDossierFullSectionsIncluded = formatted.fullSectionsIncluded ?? formatted.sectionsIncluded;
+                        seatDossierTruncated = formatted.truncated;
                     } else {
                         seatDossierTruncated = true;
                     }
