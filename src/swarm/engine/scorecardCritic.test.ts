@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { SwarmContext } from "../context.ts";
+import { getDegraded, recordDegraded } from "./partialResult.ts";
 import {
   runScorecardCritic,
   SCORECARD_CRITIC_MAX_TOKENS,
@@ -45,5 +46,112 @@ describe("scorecard critic provider configuration", () => {
       maxTokens: 2000,
       reasoning: { enabled: false, exclude: true },
     });
+  });
+
+  it("supersedes an early unstructured critic entry and clears stale critic degraded marks on a valid scorecard", async () => {
+    let criticPrompt = "";
+    const critic = {
+      id: "critic",
+      role: "Scorecard Critic",
+      provider: "openrouter",
+      modelName: "test-model",
+      setSystemInstruction: vi.fn(),
+      async run(prompt: string) {
+        criticPrompt = prompt;
+        return JSON.stringify({
+          seat: "critic",
+          picks: [{ row: "R12" }],
+          edge: 0.5,
+          key_risk: "late scratch",
+          confidence: 0.5,
+          status: "ok",
+          row_risks: [{ row: "R12", key_risk: "late scratch" }],
+        });
+      },
+    };
+    const context = new SwarmContext();
+    recordDegraded(context, "critic");
+    recordDegraded(context, "risk-seat");
+    const blackboard: any = {
+      brief: "test",
+      scorecards: [
+        {
+          seat: "a1",
+          role: "Quant Analyst",
+          picks: [{ row: "R12" }],
+          edge: 2,
+          key_risk: "thin line",
+          confidence: 0.6,
+          status: "ok",
+        },
+        {
+          seat: "risk-seat",
+          role: "Risk Critic",
+          unstructured: true,
+          text: "Vetoed leg 1: the home side is too risky. NO BET.",
+        },
+      ],
+      degraded: ["critic", "risk-seat"],
+      citedRows: [{ row: "R12", line: "R12|Team @ Team" }],
+      unknownRows: [],
+    };
+
+    const entry = await runScorecardCritic({
+      critic: critic as any,
+      blackboard,
+      context,
+      bypassCache: false,
+      analysts: [{ id: "risk-seat", role: "Risk Critic" } as any],
+    });
+
+    expect(entry).toMatchObject({ status: "ok", picks: [{ row: "R12" }] });
+    expect(blackboard.scorecards.map((sc: any) => sc.seat)).toEqual(["a1"]);
+    expect(blackboard.degraded).not.toContain("critic");
+    expect(blackboard.degraded).not.toContain("risk-seat");
+    expect(getDegraded(context)).not.toContain("critic");
+    expect(getDegraded(context)).not.toContain("risk-seat");
+    expect(criticPrompt).not.toContain("Vetoed leg 1");
+    expect(criticPrompt).toContain("a1");
+  });
+
+  it("keeps critic degraded state and early entry when the stage-2 scorecard is invalid", async () => {
+    const critic = {
+      id: "critic",
+      role: "Scorecard Critic",
+      provider: "openrouter",
+      modelName: "test-model",
+      setSystemInstruction: vi.fn(),
+      async run() {
+        return "Vetoed leg 1: the home side is too risky. NO BET.";
+      },
+    };
+    const context = new SwarmContext();
+    recordDegraded(context, "critic");
+    const blackboard: any = {
+      brief: "test",
+      scorecards: [
+        {
+          seat: "critic",
+          role: "Scorecard Critic",
+          unstructured: true,
+          text: "Vetoed leg 1: the home side is too risky. NO BET.",
+        },
+      ],
+      degraded: ["critic"],
+      citedRows: [],
+      unknownRows: [],
+    };
+
+    const entry = await runScorecardCritic({
+      critic: critic as any,
+      blackboard,
+      context,
+      bypassCache: false,
+    });
+
+    expect(entry).toMatchObject({ seat: "critic", unstructured: true });
+    expect(getDegraded(context)).toContain("critic");
+    expect(blackboard.degraded).toContain("critic");
+    expect(blackboard.scorecards.some((sc: any) => sc.seat === "critic")).toBe(true);
   });
 });
