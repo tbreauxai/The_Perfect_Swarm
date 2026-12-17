@@ -9,7 +9,7 @@ import { SwarmContext } from '../context.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { createAnalystExecutor } from './analystExecution.ts';
-import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './constants.ts';
+import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, CRITIC_SCORECARD_SYSTEM_INSTRUCTION } from './constants.ts';
 import {
     PROVIDER_LIMITS,
     PROMPT_EXCEEDS_LIMIT_REASON,
@@ -286,6 +286,83 @@ describe('L39 critic prompt budget and provider fit', () => {
         expect(limits.maxInputTokens).toBe(1500);
         expect(limits.tight).toBe(true);
         expect(getCriticPromptLimitInfo('openrouter').maxPromptChars).toBe(22000);
+    });
+
+    it('L39b: single-game scorecard critic gets the scorecard-aligned system and returns an accepted scorecard', async () => {
+        const full = buildLiveShapedFixture();
+        const eventId = full.events[0]!;
+        const singleBoard = full.board.split('\n')[0]!;
+        const singleDossier: UnifiedSlateDossier = {
+            ...full.dossier,
+            active_event_ids: [eventId],
+            sections: full.dossier.sections.filter(s => s.event_id === eventId),
+            entries: full.dossier.entries.filter(e => e.eventId === eventId),
+            coveredEventIds: [eventId],
+        };
+        const calls: Array<{ provider: string; prompt: string; system: string; config: any }> = [];
+        ProviderRegistry.register({
+            providerName: 'openrouter',
+            async call(opts: any) {
+                calls.push({
+                    provider: 'openrouter',
+                    prompt: opts.prompt,
+                    system: opts.systemInstruction || '',
+                    config: opts.config || {},
+                });
+                return JSON.stringify({
+                    seat: 'critic',
+                    picks: [{ row: 'R1', note: 'form and health edge' }],
+                    parlay: { rows: ['R1'], targetFit: 'in' },
+                    edge: 1.5,
+                    key_risk: 'late scratch risk',
+                    confidence: 0.55,
+                    status: 'ok',
+                });
+            },
+        } as any);
+        const critic = new Agent('Risk Critic', 'critic-model', 'openrouter', 'sk-or-test', undefined, [], lbStub, 'critic');
+        const context = new SwarmContext();
+        const executor = createAnalystExecutor({
+            task: 'Audit this single-game slate',
+            chunks: [singleBoard],
+            profile: {},
+            historicalContext: '',
+            targetAppId: 'duelodds',
+            context,
+            toolRegistry: new ToolRegistry([]),
+            analystClusterMap: new Map(),
+            bypassCache: true,
+            scorecardMode: true,
+            eventIds: [eventId],
+            triageMode: 'two-hop',
+            unifiedDossier: singleDossier,
+            settings: { agents: [] } as any,
+        });
+        const res: any = await executor(critic as any, singleBoard, 0, {
+            proposedPicks: [{ row: 'R1', event_id: eventId, side: 'Home Team 0 -3.5', reason: 'form' }],
+            targetGameIds: [eventId],
+            summaryText: 'Total Proposed Picks To Audit: 1\n- [Quant Proposer] Proposed 1 leg(s): R1 Home Team 0 -3.5 — form and health edge',
+            proposerReports: [{
+                seat: 'a1',
+                role: 'Quant Proposer',
+                summary: 'Quant likes R1.',
+                analysis: 'Short reasoning.',
+                picks: [{ row: 'R1', event_id: eventId, side: 'Home Team 0 -3.5', reason: 'form' }],
+                scorecards: [],
+                toolEvidenceItems: [],
+            }],
+            knownGaps: [],
+        });
+        expect(calls.length).toBe(1);
+        expect(calls[0]!.provider).toBe('openrouter');
+        expect(calls[0]!.system).toBe(CRITIC_SCORECARD_SYSTEM_INSTRUCTION);
+        expect(calls[0]!.system).not.toContain('Output only verdict JSON');
+        expect(calls[0]!.prompt).toContain('OUTPUT FORMAT (scorecard mode');
+        expect(calls[0]!.prompt.trimEnd().endsWith('JSON only.')).toBe(true);
+        expect(res.scorecard).toBeTruthy();
+        expect(res.scorecard.picks[0].row).toBe('R1');
+        expect(context.events.some(e => e.action === 'Scorecard Invalid (one repair attempt)')).toBe(false);
+        expect(context.events.some(e => e.action === 'Scorecard Unstructured (seat degraded)')).toBe(false);
     });
 
     it('fits a scorecard-mode critic prompt (output contract + picks + dossier) to Groq caps', () => {

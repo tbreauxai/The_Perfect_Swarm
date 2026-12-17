@@ -38,7 +38,8 @@ import {
 } from './engine/seatIndependence.ts';
 import { findPromptSection, PROMPT_TRIM_MARKER, trimPromptToLimit } from './engine/promptTrimmer.ts';
 import { globalPayloadCache, PayloadCache } from './cache.ts';
-import { parseJsonSafe, parseJsonSafeWithStatus, guardManagerResponse, guardAnalystResponse } from './parser.ts';
+import { parseJsonSafe, parseJsonSafeWithStatus, parseStrictJsonObject, guardManagerResponse, guardAnalystResponse } from './parser.ts';
+import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './engine/constants.ts';
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
 import { throwIfAborted, isAbortError } from './utils/abort.ts';
@@ -628,6 +629,79 @@ export function compactCriticPromptForProvider(provider: string, prompt: string,
     return fitCriticPromptToProvider(provider, prompt, systemInstruction).prompt;
 }
 
+/** L39b: return the compact verdict system instruction for a full verdict critic system. */
+export function getCompactCriticSystemInstruction(systemInstruction?: string): string | null {
+    const sys = String(systemInstruction || '');
+    const trimmed = sys.trim();
+    if (!trimmed) return null;
+    if (trimmed === COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION.trim()) return null;
+    if (trimmed.includes(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION.trim())) return null;
+    const fullVerdict = CRITIC_VERDICT_SYSTEM_INSTRUCTION.trim();
+    const isFullVerdictSystem =
+        trimmed === fullVerdict ||
+        /^Swarm Risk Critic:\s*audit proposed picks for risk\/rule compliance/i.test(trimmed);
+    if (!isFullVerdictSystem) return null;
+    let suffix = '';
+    if (trimmed.startsWith(fullVerdict)) {
+        suffix = trimmed.slice(fullVerdict.length).trim();
+    } else {
+        const feedbackMatch = trimmed.match(/(=== SEAT FEEDBACK FOR [\s\S]*)$/);
+        if (feedbackMatch && feedbackMatch[1]) suffix = feedbackMatch[1].trim();
+    }
+    return suffix
+        ? `${COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION}\n\n${suffix}`
+        : COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION;
+}
+
+export interface CriticPayloadFitResult extends CriticPromptFitResult {
+    systemInstruction?: string;
+    systemSwapped: boolean;
+}
+
+/**
+ * L39b: fit prompt and system instruction together per target provider. When a
+ * tighter provider cannot take the full verdict critic system, swap in the compact
+ * verdict system and refit the prompt against it before considering a skip.
+ */
+export function fitCriticPayloadToProvider(
+    provider: string,
+    prompt: string,
+    systemInstruction?: string
+): CriticPayloadFitResult {
+    const providerNorm = String(provider || '').toLowerCase().trim();
+    const sysLen = systemInstruction?.length || 0;
+    const estimateFor = (candidatePrompt: string, candidateSystem?: string) =>
+        estimateTokens(candidateSystem ? `${candidateSystem}\n${candidatePrompt}` : candidatePrompt);
+    if (criticPromptFitsProvider(providerNorm, prompt, systemInstruction)) {
+        return {
+            prompt,
+            compacted: false,
+            fits: true,
+            chars: sysLen + prompt.length,
+            estimatedTokens: estimateFor(prompt, systemInstruction),
+            systemInstruction,
+            systemSwapped: false
+        };
+    }
+    const compactSystem = getCompactCriticSystemInstruction(systemInstruction);
+    if (compactSystem) {
+        const compactFit = fitCriticPromptToProvider(providerNorm, prompt, compactSystem);
+        if (compactFit.fits) {
+            return {
+                ...compactFit,
+                systemInstruction: compactSystem,
+                systemSwapped: true
+            };
+        }
+    }
+    const fit = fitCriticPromptToProvider(providerNorm, prompt, systemInstruction);
+    return {
+        ...fit,
+        systemInstruction,
+        systemSwapped: false
+    };
+}
+
 interface ManagerFallbackFitResult {
     ok: boolean;
     prompt: string;
@@ -1109,36 +1183,74 @@ export class Agent {
                     activePrompt = fallbackFit.prompt;
                 }
             }
-            // Prompt-aware critic failover: if this target cannot accept the critic prompt,
-            // skip it when a later available target can take the raw prompt; otherwise
-            // compact the prompt to the critic's essential sections so this target can retry it.
-            if (isCriticRole && !criticPromptFitsProvider(String(currentTarget.provider), activePrompt, this.systemInstruction)) {
-                const hasLaterFittingCriticTarget = targetChain.slice(targetIdx + 1).some((cand) => {
-                    if (!cand) return false;
-                    const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
-                    if (isModelDead(String(cand.provider), candModel)) return false;
-                    if (globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) return false;
-                    return criticPromptFitsProvider(String(cand.provider), activePrompt, this.systemInstruction);
-                });
-                if (!hasLaterFittingCriticTarget) {
-                    const fit = fitCriticPromptToProvider(String(currentTarget.provider), activePrompt, this.systemInstruction);
-                    if (fit.compacted) {
-                        context.addEvent({
-                            agentRole: eventRole,
-                            action: 'Critic Prompt Compacted for Provider Budget',
-                            modelName: `${currentTarget.provider}/${targetModel}`,
-                            prompt: `Compacted critic prompt from ${prompt.length} to ${fit.prompt.length} chars (${fit.estimatedTokens} est tokens) to fit ${currentTarget.provider} budget before retry.`,
-                            output: {
-                                provider: currentTarget.provider,
-                                model: targetModel,
-                                fromChars: prompt.length,
-                                toChars: fit.prompt.length,
-                                estimatedTokens: fit.estimatedTokens,
-                                fits: fit.fits
-                            },
-                            durationMs: 0
+            // Prompt-aware critic failover: fit prompt and system instruction together per
+            // target. A tighter provider swaps in the compact verdict system and refits the
+            // prompt against that system so Groq is called instead of skipped for size.
+            let targetPrompt = activePrompt;
+            let targetSystemInstruction = this.systemInstruction;
+            if (isCriticRole) {
+                const providerName = String(currentTarget.provider);
+                if (!criticPromptFitsProvider(providerName, targetPrompt, targetSystemInstruction)) {
+                    const originalPromptChars = targetPrompt.length;
+                    const originalSystemChars = targetSystemInstruction?.length || 0;
+                    let usedCompactSystem = false;
+                    const compactSystem = getCompactCriticSystemInstruction(targetSystemInstruction);
+                    if (compactSystem) {
+                        const compactFit = fitCriticPromptToProvider(providerName, targetPrompt, compactSystem);
+                        if (compactFit.fits) {
+                            targetPrompt = compactFit.prompt;
+                            targetSystemInstruction = compactSystem;
+                            usedCompactSystem = true;
+                            context.addEvent({
+                                agentRole: eventRole,
+                                action: 'Critic Prompt Compacted for Provider Budget',
+                                modelName: `${currentTarget.provider}/${targetModel}`,
+                                prompt: `Compacted critic prompt from ${originalPromptChars} to ${targetPrompt.length} chars and swapped system instruction ${originalSystemChars} to ${compactSystem.length} chars (${compactFit.estimatedTokens} est tokens) to fit ${currentTarget.provider} budget before retry.`,
+                                output: {
+                                    provider: currentTarget.provider,
+                                    model: targetModel,
+                                    fromChars: originalPromptChars,
+                                    toChars: targetPrompt.length,
+                                    fromSystemChars: originalSystemChars,
+                                    toSystemChars: compactSystem.length,
+                                    systemSwapped: true,
+                                    estimatedTokens: compactFit.estimatedTokens,
+                                    fits: compactFit.fits
+                                },
+                                durationMs: 0
+                            });
+                        }
+                    }
+                    if (!usedCompactSystem) {
+                        const hasLaterFittingCriticTarget = targetChain.slice(targetIdx + 1).some((cand) => {
+                            if (!cand) return false;
+                            const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
+                            if (isModelDead(String(cand.provider), candModel)) return false;
+                            if (globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) return false;
+                            return criticPromptFitsProvider(String(cand.provider), targetPrompt, targetSystemInstruction);
                         });
-                        activePrompt = fit.prompt;
+                        if (!hasLaterFittingCriticTarget) {
+                            const fit = fitCriticPromptToProvider(providerName, targetPrompt, targetSystemInstruction);
+                            if (fit.compacted) {
+                                context.addEvent({
+                                    agentRole: eventRole,
+                                    action: 'Critic Prompt Compacted for Provider Budget',
+                                    modelName: `${currentTarget.provider}/${targetModel}`,
+                                    prompt: `Compacted critic prompt from ${originalPromptChars} to ${fit.prompt.length} chars (${fit.estimatedTokens} est tokens) to fit ${currentTarget.provider} budget before retry.`,
+                                    output: {
+                                        provider: currentTarget.provider,
+                                        model: targetModel,
+                                        fromChars: originalPromptChars,
+                                        toChars: fit.prompt.length,
+                                        systemSwapped: false,
+                                        estimatedTokens: fit.estimatedTokens,
+                                        fits: fit.fits
+                                    },
+                                    durationMs: 0
+                                });
+                                targetPrompt = fit.prompt;
+                            }
+                        }
                     }
                 }
             }
@@ -1155,8 +1267,8 @@ export class Agent {
                 targetIdx,
                 String(this.provider),
                 this.modelName,
-                activePrompt,
-                this.systemInstruction,
+                targetPrompt,
+                targetSystemInstruction,
                 config?.groqMode,
                 isCriticRole
             );
@@ -1166,8 +1278,8 @@ export class Agent {
             const preCheck = checkTargetLimits(
                 currentTarget,
                 this.modelName,
-                activePrompt,
-                this.systemInstruction,
+                targetPrompt,
+                targetSystemInstruction,
                 maxBudgetWait,
                 config?.groqMode,
                 String(this.provider),
@@ -1188,7 +1300,7 @@ export class Agent {
                         if (cand === undefined) continue;
                         const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
                         if (isModelDead(String(cand.provider), candModel)) continue;
-                        if (isCriticRole && !criticPromptFitsProvider(String(cand.provider), activePrompt, this.systemInstruction)) continue;
+                        if (isCriticRole && !criticPromptFitsProvider(String(cand.provider), targetPrompt, targetSystemInstruction)) continue;
                         if (!globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) {
                             nextHealthyFallback = cand;
                             nextHealthyFallbackModel = candModel;
@@ -1386,7 +1498,7 @@ export class Agent {
 
                     const cacheFingerprint = PayloadCache.computeFingerprint(
                         `agent_run:${this.role}`,
-                        activePrompt,
+                        targetPrompt,
                         { model: currentTarget.modelName || this.modelName, maxTokens: effectiveConfig.maxTokens }
                     );
                     
@@ -1407,18 +1519,18 @@ export class Agent {
                     } else {
                         const targetModel = currentTarget.modelName || (currentTarget.provider === this.provider ? this.modelName : null) || DEFAULT_PROVIDER_MODELS[currentTarget.provider] || this.modelName;
                         // Budget estimate (chars/4) uses what the adapter will actually send: Groq caps the prompt by mode (chat 18k / morning 6k).
-                        const promptCharCap = currentTarget.provider === 'groq' ? groqPromptCharCap(effectiveConfig.groqMode) : activePrompt.length;
-                        const effectivePrompt = currentTarget.provider === 'groq' && activePrompt.length > promptCharCap
-                            ? activePrompt.slice(0, promptCharCap)
-                            : activePrompt;
-                        const payloadToEstimate = this.systemInstruction
-                            ? `${this.systemInstruction}\n${effectivePrompt}`
+                        const promptCharCap = currentTarget.provider === 'groq' ? groqPromptCharCap(effectiveConfig.groqMode) : targetPrompt.length;
+                        const effectivePrompt = currentTarget.provider === 'groq' && targetPrompt.length > promptCharCap
+                            ? targetPrompt.slice(0, promptCharCap)
+                            : targetPrompt;
+                        const payloadToEstimate = targetSystemInstruction
+                            ? `${targetSystemInstruction}\n${effectivePrompt}`
                             : effectivePrompt;
                         const isA1GeminiTarget = isQuantRole && currentTarget.provider === 'gemini';
                         const hasNextTarget = targetIdx < targetChain.length - 1;
                         // Hard cap check: never send a critic prompt over the provider's
                         // configured char or input-token limit.
-                        if (isCriticRole && !criticPromptFitsProvider(String(currentTarget.provider), activePrompt, this.systemInstruction)) {
+                        if (isCriticRole && !criticPromptFitsProvider(String(currentTarget.provider), targetPrompt, targetSystemInstruction)) {
                             throw new LimiterSkipError(
                                 String(currentTarget.provider),
                                 targetModel,
@@ -1503,8 +1615,8 @@ export class Agent {
                                     })();
                                     const out = await adapter.call({
                                         modelName: targetModel,
-                                        prompt: activePrompt,
-                                        systemInstruction: this.systemInstruction,
+                                        prompt: targetPrompt,
+                                        systemInstruction: targetSystemInstruction,
                                         apiKey: currentTarget.apiKey,
                                         aiClient: currentTarget.aiClient || this.aiClient,
                                         config: effectiveCallConfig,
@@ -1544,6 +1656,19 @@ export class Agent {
                         if (textOutput.includes('```tool_call') || textOutput.includes('[TOOL_CALL') || textOutput.includes('[TOOL_EXECUTION')) {
                             parsedOutput = textOutput;
                         } else {
+                            if (isCriticRole) {
+                                const strictCriticJson = parseStrictJsonObject(textOutput);
+                                if (!strictCriticJson.ok) {
+                                    const rawSnippet = redactErrorSnippet(String(textOutput || 'empty response'), 120);
+                                    const parseErr: any = new Error(
+                                        `[PARSE_FAILED:unparsed_json] critic reply is not a strict JSON object (${strictCriticJson.error || 'invalid JSON'}): ${rawSnippet}`
+                                    );
+                                    parseErr.reason = 'unparsed_json';
+                                    parseErr.parseFailed = true;
+                                    parseErr.rawSnippet = rawSnippet;
+                                    throw parseErr;
+                                }
+                            }
                             const { data: candidate, repaired: parseRepaired } = parseJsonSafeWithStatus(textOutput);
                             const hasParsedKeys = candidate && typeof candidate === 'object' && (
                                 Array.isArray(candidate) ? candidate.length > 0 : Object.keys(candidate).length > 0
@@ -1827,15 +1952,15 @@ export class Agent {
                                 j,
                                 String(this.provider),
                                 this.modelName,
-                                activePrompt,
-                                this.systemInstruction,
+                                targetPrompt,
+                                targetSystemInstruction,
                                 config?.groqMode,
                                 isCriticRole
                             );
                             const candMaxWait = candHasFastBackup
                                 ? Math.min(baseMaxBudgetWait, FAILOVER_MAX_TPM_WAIT_MS)
                                 : baseMaxBudgetWait;
-                            if (checkTargetLimits(cand, this.modelName, activePrompt, this.systemInstruction, candMaxWait, config?.groqMode, String(this.provider), isCriticRole).ok) {
+                            if (checkTargetLimits(cand, this.modelName, targetPrompt, targetSystemInstruction, candMaxWait, config?.groqMode, String(this.provider), isCriticRole).ok) {
                                 realFallback = cand;
                                 realFallbackIdx = j;
                                 break;
