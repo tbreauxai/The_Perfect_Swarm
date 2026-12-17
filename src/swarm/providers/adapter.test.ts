@@ -60,6 +60,60 @@ describe('Provider Adapter Output Sanitization', () => {
         expect(isKnownReasoningModel('meta/llama-3.1-8b-instruct')).toBe(false);
     });
 
+    it('rejects truncated non-empty output when finish_reason is length', () => {
+        const recordTokenUsage = vi.spyOn(globalTelemetryCollector, 'recordTokenUsage').mockImplementation(() => {});
+        try {
+            let caught: any;
+            try {
+                parseStandardResponse(
+                    {
+                        choices: [{ message: { content: '{"seat":"critic","picks":[{"row":"R12"' }, finish_reason: 'length' }],
+                        usage: {
+                            prompt_tokens: 40,
+                            completion_tokens: 800,
+                            completion_tokens_details: { reasoning_tokens: 760 }
+                        }
+                    },
+                    'openrouter',
+                    {
+                        modelName: 'nvidia/nemotron-3.5-lightning:free',
+                        prompt: 'Audit',
+                        apiKey: 'key',
+                        role: 'Risk Critic',
+                        config: { responseMimeType: 'application/json' }
+                    },
+                    true
+                );
+            } catch (err) {
+                caught = err;
+            }
+            expect(caught?.message).toMatch(/\[PARSE_FAILED:max_tokens\].*finish_reason=length.*reasoning_tokens=760/);
+            expect(caught?.parseFailed).toBe(true);
+            expect(caught?.reason).toBe('max_tokens');
+            expect(caught?.finishReason).toBe('length');
+            expect(recordTokenUsage).toHaveBeenCalled();
+        } finally {
+            recordTokenUsage.mockRestore();
+        }
+    });
+
+    it('accepts complete JSON even when finish_reason is length', () => {
+        const recordTokenUsage = vi.spyOn(globalTelemetryCollector, 'recordTokenUsage').mockImplementation(() => {});
+        try {
+            expect(parseStandardResponse(
+                {
+                    choices: [{ message: { content: '{"status":"ok"}' }, finish_reason: 'length' }],
+                    usage: { prompt_tokens: 4, completion_tokens: 10 }
+                },
+                'openrouter',
+                { modelName: 'test-model', prompt: 'prompt', apiKey: 'key' },
+                true
+            )).toBe('{"status":"ok"}');
+        } finally {
+            recordTokenUsage.mockRestore();
+        }
+    });
+
     it.each([
         ['null content', null],
         ['empty content', ''],

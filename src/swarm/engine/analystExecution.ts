@@ -946,7 +946,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 responseMimeType: "application/json",
                 bypassCache,
                 groqMode: (settings as any)?.responseSchema === 'morning_judge' ? 'morning' : 'chat',
-                ...activeVariant?.parameters
+                ...activeVariant?.parameters,
+                // The early Risk Critic uses a strict JSON verdict/scorecard. Reasoning models
+                // (OpenRouter Nemotron) can spend the whole token cap on hidden thinking and
+                // return finish_reason=length with no answer. Disable reasoning like stage-2.
+                ...(isCritic ? { reasoning: { enabled: false, exclude: true } } : {})
             };
 
             const rawGameIds = parsedHeaders.map(h => h.eventId).filter(Boolean);
