@@ -18,6 +18,7 @@ export const MANAGER_CHAIN: ReadonlyArray<{
   model: string;
 }> = [
   { provider: "cloudflare" as Provider, model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
+  { provider: "groq" as Provider, model: "openai/gpt-oss-120b" },
   { provider: "groq" as Provider, model: "qwen/qwen3.8-27b" },
   { provider: "groq" as Provider, model: "openai/gpt-oss-20b" },
   { provider: "nvidia" as Provider, model: "nvidia/nemotron-3.5-lightning-30b-a3b" },

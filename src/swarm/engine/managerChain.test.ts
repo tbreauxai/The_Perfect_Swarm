@@ -33,6 +33,7 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
   it("MANAGER_CHAIN follows S2 non-Google-first order (cloudflare -> groq -> nvidia -> gemini, no github)", () => {
     expect(MANAGER_CHAIN.map((e) => `${e.provider}:${e.model}`)).toEqual([
       "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "groq:openai/gpt-oss-120b",
       "groq:qwen/qwen3.8-27b",
       "groq:openai/gpt-oss-20b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
@@ -43,19 +44,37 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     );
   });
 
+  it("L48: manager fallback chain includes Groq gpt-oss-120b as the first Groq fallback", () => {
+    const managerModels = MANAGER_CHAIN.map((e) => `${e.provider}:${e.model}`);
+    expect(managerModels).toContain("groq:openai/gpt-oss-120b");
+    expect(managerModels.find((m) => m.startsWith("groq:"))).toBe(
+      "groq:openai/gpt-oss-120b",
+    );
+    const chain = ids(buildManagerChain());
+    expect(chain).toContain("groq:openai/gpt-oss-120b");
+    expect(chain.indexOf("groq:openai/gpt-oss-120b")).toBeLessThan(
+      chain.indexOf("groq:qwen/qwen3.8-27b"),
+    );
+    expect(chain.indexOf("groq:openai/gpt-oss-120b")).toBeLessThan(
+      chain.indexOf("groq:openai/gpt-oss-20b"),
+    );
+  });
+
   it("spreads single-slot groq entries across available providers and only uses entries with a server key", () => {
     expect(ids(buildManagerChain())).toEqual([
       "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "groq:qwen/qwen3.8-27b",
+      "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
-      "groq:openai/gpt-oss-20b",
+      "groq:qwen/qwen3.8-27b",
       "gemini:gemini-3.5-flash-lite",
+      "groq:openai/gpt-oss-20b",
     ]);
     vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
     expect(buildManagerChain().map((c) => c.provider)).toEqual([
       "groq",
       "nvidia",
+      "groq",
       "groq",
     ]);
   });
@@ -68,8 +87,9 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     );
     expect(ids(buildManagerChain())).toEqual([
       "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "groq:qwen/qwen3.8-27b",
+      "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
+      "groq:qwen/qwen3.8-27b",
       "groq:openai/gpt-oss-20b",
     ]);
     globalProviderLimiter.recordFailure(
@@ -79,8 +99,9 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     );
     expect(ids(buildManagerChain())).toEqual([
       "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "groq:openai/gpt-oss-20b",
+      "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
+      "groq:openai/gpt-oss-20b",
     ]);
   });
 
@@ -91,8 +112,9 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     });
     expect(ids(chain)).toEqual([
       "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "groq:openai/gpt-oss-20b",
+      "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
+      "groq:openai/gpt-oss-20b",
       "gemini:gemini-3.5-flash-lite",
     ]);
     const noGroq = buildManagerChain(undefined, { provider: "groq" });
@@ -285,7 +307,7 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     expect(resolved.managerAgent.modelName).toBe("openai/gpt-oss-120b");
   });
 
-  it("L39b: prefers roster Groq gpt-oss-120b over qwen for critic fallbacks without changing the manager chain", () => {
+  it("L39b/L48: prefers Groq gpt-oss-120b over qwen for critic fallbacks and manager chain includes it", () => {
     const resolved = resolveSwarmAgents(
       {
         agents: [
@@ -314,7 +336,11 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       } as any,
       undefined,
     );
-    expect(ids(noRoster120b.dedicatedCriticAgent!.getFallbacks())).not.toContain("groq:openai/gpt-oss-120b");
+    const noRosterFallbacks = ids(noRoster120b.dedicatedCriticAgent!.getFallbacks());
+    expect(noRosterFallbacks).toContain("groq:openai/gpt-oss-120b");
+    expect(noRosterFallbacks.indexOf("groq:openai/gpt-oss-120b")).toBeLessThan(
+      noRosterFallbacks.indexOf("groq:qwen/qwen3.8-27b"),
+    );
   });
 
   it("skips cooled-down and billing-blocked candidates in mergeFallbacks and buildManagerChain without stacking consecutive groq hops", () => {
@@ -332,8 +358,9 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
 
     const chain = buildManagerChain();
     expect(ids(chain)).toEqual([
-      "groq:openai/gpt-oss-20b",
+      "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
+      "groq:openai/gpt-oss-20b",
       "gemini:gemini-3.5-flash-lite",
     ]);
 

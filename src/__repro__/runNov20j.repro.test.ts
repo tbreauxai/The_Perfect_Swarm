@@ -44,6 +44,7 @@ describe('runNov20j repros (wf-1795237523010)', () => {
     const models = MANAGER_CHAIN.map(e => `${e.provider}:${e.model}`);
     expect(models).toEqual([
       'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      'groq:openai/gpt-oss-120b',
       'groq:qwen/qwen3.8-27b',
       'groq:openai/gpt-oss-20b',
       'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
