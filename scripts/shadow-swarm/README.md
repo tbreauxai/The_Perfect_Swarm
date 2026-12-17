@@ -3,23 +3,47 @@
 Standalone manual tool that runs the real scorecard-mode seat prompts directly from this repo
 (instead of separate Freebuff chats) against an exported DuelOdds Shadow Analyst Pilot Phase A
 snapshot. It does not change the live swarm pipeline, prompts, roster, verdict format, paid
-models/tiers, or Qdrant, and it never calls the deployed swarm API or Supabase.
+models/tiers, or Qdrant, and it never calls the deployed swarm API or Supabase. Free providers
+only.
+
+It also supports the daily Jarvis lessons loop: `run` (seats + report), `pick` (lock one 3-leg
+parlay or record no-play), `grade` (settle the locked pick and retry pending legs), and `audit`
+(structured audit JSON + readable lessons/audit log update). See [Daily flow](#daily-flow).
 
 ## Run
 
 ```bash
-npm run shadow:swarm -- --snapshot <path> --out <dir>
+npm run shadow:swarm -- --snapshot <path> --out <dir> [--lessons <path>]
+```
+
+Daily modes:
+
+```bash
+npm run shadow:swarm -- pick --snapshot <path> --date <YYYY-MM-DD> [--runs-dir shadow-runs] [--lessons <path>] [--timeout-ms <ms>]
+npm run shadow:swarm -- grade --date <YYYY-MM-DD> --outcomes <path> [--runs-dir shadow-runs] [--retry-pending]
+npm run shadow:swarm -- grade --pick <pick.json> --outcomes <path> [--retry-pending] [--out <grade.json>]
+npm run shadow:swarm -- audit --date <YYYY-MM-DD> --lessons <path> [--runs-dir shadow-runs] [--out <audit.json>]
+npm run shadow:swarm -- audit --pick <pick.json> --grade <grade.json> --lessons <path> [--out <audit.json>]
 ```
 
 Options:
 
-- `--snapshot <path>` — exported DuelOdds snapshot JSON, or a raw The_Perfect_Swarm request JSON (required)
-- `--out <dir>` — output directory for the run report (default `.shadow-swarm`, gitignored)
+- `--snapshot <path>` — exported DuelOdds snapshot JSON, or a raw The_Perfect_Swarm request JSON (required for `run`/`pick`)
+- `--out <dir|file>` — run report output directory (default `.shadow-swarm`, gitignored); grade/audit JSON path override
+- `--lessons <path>` — optional Jarvis lessons markdown; on TBro use `Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md`
+- `--date <YYYY-MM-DD>` — daily slate date; pick/grade/audit read/write `<runs-dir>/<date>/`
+- `--runs-dir <dir>` — daily records root (default `shadow-runs`, gitignored)
+- `--pick <path>` — explicit `pick.json` override for grade/audit
+- `--grade <path>` — explicit `grade.json` override for audit
+- `--outcomes <path>` — outcomes JSON contract for grade (required)
+- `--retry-pending` — re-run grading for pending late games (idempotent; increments attempts)
 - `--timeout-ms <ms>` — overall run abort timeout (default `240000`)
 - `--help`
 
-Exit code is `0` for `ok`/`no_play`, `1` for `failed` or an input snapshot error. Stdout prints a
-short summary of seats, models, final status, picks, and the report path.
+Exit code is `0` for `ok`/`no_play` and successful daily commands, `1` for `failed`, an input
+snapshot/outcomes error, or an attempted overwrite of a locked pick. Stdout prints a short summary
+of seats, models, final status, picks, and the report path (or leg results, CLV, and updated rules
+for grade/audit).
 
 ## Env keys
 
@@ -129,17 +153,188 @@ One JSON file per run in `--out`, named
   (`ok`/`invalid`/`error`/`skipped`), `attempts[]` (each attempt's model, duration, raw text,
   parsed JSON, validation, error), and `error` when failed
 - `finalStatus` (`ok`/`no_play`/`failed`), `finalManagerResult` (guarded ManagerResponse or null)
+- `lessons`: `{ path, provided, hash, version, ruleCount, observationCount, rulesApplied[], observationsApplied[], promptSeats[] }` when `--lessons` was used (otherwise `provided: false`)
 - `errors[]`: `{ seat?, role?, attempt?, message }`
 
 `rawText` is the text available from `Agent.run`: with JSON mode a successful reply is returned as
 a parsed object, so `rawText` is that object serialized as JSON; failed/parse-error attempts retain
 the returned raw string where available. `attempts[]` keeps every initial/repair call.
 
+## Jarvis lessons file
+
+`--lessons <path>` is optional and configurable. On TBro point it at
+`Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md`. The shadow tool parses this markdown before
+the seats run and adds a `Jarvis Shadow Lessons` block to the `a1`, `a2`, and `manager` prompts
+(not the critic). Each seat is told to cite applicable ids such as `[RULE-001]` or `[OBS-001]` in
+its reason/summary when a lesson influenced a choice.
+
+Supported markdown shapes (mixed together is fine):
+
+- Structured rules: `### RULE-001: Title` with bullet fields `- status:`, `- rule:`, `- games:`,
+  `- wins:`, `- losses:`, `- pushes:`, `- applied:` (comma/space separated dates). Unknown fields
+  are preserved when the block is rewritten.
+- Generic rules: any bullet under `## Rules` (or `## Lessons`/`## Current Rules`), optionally
+  prefixed with an explicit id like `- RULE-ABC: text`. Generated ids are `RULE-AUTO-001`.
+- Observations: bullets under `## Observations` (or `## Notes`), in either order:
+  `- [2026-12-16] [OBS-001] text` or `- [OBS-001] [2026-12-16] text`. A missing id gets
+  `OBS-001`-style numbering.
+- Rule records: generic rules keep games/W-L/pushes/applied dates in a managed
+  `## Rule Records` ledger between `<!-- SHADOW-RULE-RECORDS:START/END -->` markers. Structured
+  blocks are updated in place.
+
+The lesson set has a SHA-256 `hash` (`sha256:...`) and a 12-char `version`. `run` stores the
+full summary in report `lessons` (`rulesApplied`, `observationsApplied`, `promptSeats`, hash,
+version). `pick` stores `lessonsHash`, `lessonsVersion`, `lessonsApplied` (everything that was in
+the prompt context), and `lessonCitations` (ids the manager actually cited).
+
+## Daily pick mode
+
+```bash
+npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
+  --lessons Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md
+```
+
+- Runs exactly one snapshot through the real shadow seats with the current lessons in context.
+- Builds one locked pick from the guarded manager result: exactly 3 legs from 3 distinct events,
+  each with its original slate option text, market/selection/line, original American and decimal
+  odds, event/matchup, pick reason, stake (manager `metadata.stakeUnits`, default `1`), confidence
+  (manager `metadata.confidence`, or scorecard average, default `0.5`), reasoning, parlay odds,
+  lesson citations, and lesson set hash/version.
+- If the run failed, the manager passed/`no_play`, there are not exactly 3 picks, a row is unknown,
+  a row is duplicated, or two legs are from the same event, the record is written with
+  `status: "no_play"`, empty `legs`, a clear `noPlayReason`, and zero stake. The tool never invents
+  or substitutes legs.
+- Writes the run report and the locked pick deterministically to
+  `<runs-dir>/<date>/pick.json` (default `shadow-runs/<date>/pick.json`). If `pick.json` already
+  exists, the command exits non-zero before calling the seats; the file is written with an
+exclusive `wx` flag and is never overwritten. Report files also land in `<runs-dir>/<date>/`.
+- Appends a concise entry to `## Daily Pick Log` in the lessons markdown, wrapped in a per-date
+  `<!-- SHADOW-PICK:<date>:START/END -->` block so re-locking is safe to reject and the log does not
+  duplicate. Without `--lessons`, the log goes to `<runs-dir>/<date>/pick-log.md`.
+
+## Grading mode
+
+The script does not call Supabase, Qdrant, or live scoring APIs. The TBro runner writes an
+outcomes JSON file and passes it with `--outcomes <path>` (or it can reuse the same contract from
+existing grading code). Contract:
+
+```json
+{
+  "asOf": "2026-12-18T00:05:00Z",
+  "events": {
+    "nba-1": {
+      "completed": true,
+      "homeTeam": "Charlotte Hornets",
+      "awayTeam": "LA Clippers",
+      "homeScore": 112,
+      "awayScore": 108,
+      "closingOdds": { "R1": -105 }
+    }
+  },
+  "legs": {
+    "R4": { "result": "loss", "closingOdds": -115 },
+    "R7": { "result": "pending" }
+  }
+}
+```
+
+- `events`: object keyed by snapshot `eventId` (or array with `eventId`/`event_id`/`id`). Fields:
+  `completed: true` (or `final: true` / `status: "final"`), `homeScore`/`awayScore` (or snake_case),
+  `homeTeam`/`awayTeam` (or snake_case), optional `homeAbbr`/`awayAbbr`, and optional
+  `closingOdds`/`closing_odds` keyed by row id. Scores alone settle `SPR`, `ML`, and `TOT` legs:
+  spread margin = picked score - opponent score + line; moneyline tie is a push; total uses `O`/`U`
+  and the line; exact line/total is a push. Team names match on normalized full name, prefix, known
+  abbreviation, or a surname word; table-row catalog entries use the live `getEventIdForPick`
+  mapping when an event/header id must be resolved.
+- `legs`: object keyed by row id (or array with `rowId`/`row`) with `result: "win" | "loss" |
+  "push" | "pending"` (aliases `won`/`lost`/`tie`/`open` are accepted) and optional `closingOdds`,
+  `closingOddsAmerican`, or `closingPrice`. An explicit leg result always takes precedence over
+  event-score settlement. Unsupported markets stay `pending` unless an explicit leg result exists.
+- A missing event, incomplete event/status, missing final score, missing spread/total line, or
+  unmatched team stays `pending` with a reason such as `event_not_completed`, `event_not_found`,
+  or `team_not_matched_to_event`.
+- `closingOdds` is optional per leg. When present, CLV = `closingImplied - pickImplied` using
+  no-vig-free American odds implied probability, reported per leg and as an audit average.
+
+Output is `<date-dir>/grade.json` by default (`--out` overrides the file). It records each leg's
+result, basis (`explicit`/`event_score`/`pending`), reason, odds/line, closing odds and CLV, plus
+`parlayResult` (`win`/`loss`/`push`/`pending`/`no_play`), `parlay` counts, `pendingLegs`,
+`pendingEventIds`, `attempts`, `firstGradedAt`, and `retryPending`. A parlay with a loss is a loss;
+otherwise any pending leg keeps it pending; all wins is a win; all pushes is a push; wins with
+pushes is a win. Re-running grading (for example at 3am with `--retry-pending` and an updated
+outcomes file) overwrites only `grade.json`, increments `attempts`, preserves `firstGradedAt`, and
+never edits `pick.json`.
+
+## Audit mode
+
+```bash
+npm run shadow:swarm -- audit --date 2026-12-17 \
+  --lessons Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md
+```
+
+- Reads the locked `pick.json` and its `grade.json` (or explicit `--pick`/`--grade`) and checks the
+  grade belongs to the same pick id. The locked pick file is read-only; audit records its
+  `lockedPickHash` and `lockedPickUnmodified: true` and never writes to it.
+- Writes `<date-dir>/audit.json` with: `result` (parlay/leg results, reasons, stake, confidence,
+  grade attempts), `processVsLuck` (a heuristic label/summary comparing result with available CLV:
+  e.g. `process_good_result_unlucky`, `result_luck_possible`, `process_good_result_good`,
+  `pending`, `no_play`), `clv` (per-leg + average, or `available: false`), `dataThatDrovePick`
+  (reasoning, legs with original odds, cited lessons), `dataIgnored`, `missingData` (manager
+  reported missing data plus pending event ids), `confidenceBrier` (confidence, outcome score
+  1/0/0.5, Brier `(confidence - outcomeScore)^2`, calibration note; null while pending/no-play),
+  `nextChanges`, `lessonCitations`, and `lessonsUpdate` (hash/version before and after, observation
+  id, applied rule ids, rule W-L update records, unmatched citations).
+- Updates the lessons markdown: structured rule blocks are rewritten in place; generic rules update
+  their managed `## Rule Records` row; a readable `### <date> — Shadow Daily Audit` entry is
+  written under `## Daily Audit Log` between `<!-- SHADOW-AUDIT:<date>:START/END -->` markers; and a
+  one-game observation line `[OBS-AUDIT-<date>]` is added/updated under `## Observations` (wrapped
+  in the managed observation log, separate from rules).
+- Rule records count the audited game for every rule that was applied to that pick
+  (`lessonsApplied` rules plus any explicit rule citations): games +1, W/L/push +1, and the date
+  appended to `applied`. Pending or `no_play` grades do not increment rule records; they only log
+  the observation/audit entry. Observations are never promoted to rules automatically.
+- Re-running audit for the same date replaces the observation line and audit block instead of
+  duplicating them, and skips already-applied dates so W-L counts do not double-count. Rule text
+  and the locked pick are never hindsight-edited; changes go into the observation and audit log.
+
+## Daily flow
+
+1. **Noon — pick.** Export one snapshot for the slate, then run:
+   ```bash
+   npm run shadow:swarm -- pick --snapshot <slate-snapshot.json> --date 2026-12-17 \
+     --lessons Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md
+   ```
+   This writes `shadow-runs/2026-12-17/pick.json` (locked, 3 legs or no-play) plus the run report
+   and appends the pick entry to the lessons log. Once present, `pick.json` is never overwritten.
+2. **Midnight — grade.** Write the outcomes JSON for completed games and run:
+   ```bash
+   npm run shadow:swarm -- grade --date 2026-12-17 --outcomes <outcomes-midnight.json>
+   ```
+   Each leg is win/loss/push/pending and the parlay result is recorded in `grade.json`.
+3. **3am — retry pending.** If late games were pending, refresh the outcomes JSON and run:
+   ```bash
+   npm run shadow:swarm -- grade --date 2026-12-17 --outcomes <outcomes-0300.json> --retry-pending
+   ```
+   Only `grade.json` changes; attempts increments and pending legs settle.
+4. **Audit — update lessons.** After grading is final (or pending, for a deferred observation):
+   ```bash
+   npm run shadow:swarm -- audit --date 2026-12-17 \
+     --lessons Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md
+   ```
+   Writes `audit.json` and updates the Jarvis lessons markdown (rules, observation, readable audit
+   entry). The next noon `pick` reads that updated markdown and includes the lessons in prompts.
+
+Default daily files: `shadow-runs/<date>/pick.json`, `shadow-runs/<date>/grade.json`,
+`shadow-runs/<date>/audit.json`, plus the run report named
+`shadow-swarm-<snapshotId>-<startedAt>-<runId>.json`. `shadow-runs/` is gitignored; the TBro runner
+can point `--runs-dir` and `--lessons` at its own paths.
+
 ## Pairing with DuelOdds snapshot export and later audit/grading
 
 1. Export one DuelOdds Shadow Analyst Pilot Phase A snapshot (snapshot id/metadata + `request_body`,
    the exact payload sent to The_Perfect_Swarm).
-2. Run `npm run shadow:swarm -- --snapshot <export.json> --out <dir>`.
+2. Run `npm run shadow:swarm -- --snapshot <export.json> --out <dir>` for a manual report, or use
+   the daily `pick` flow above.
 3. Keep the report JSON beside the snapshot for the later audit/grading step: `snapshotId` matches
    the export, `finalManagerResult` is the shadow Manager output, and each seat's `parsedJson`,
    `rawText`, attempts, model/provider, and validation result let an auditor compare the shadow

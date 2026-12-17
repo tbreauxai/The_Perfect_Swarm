@@ -3,36 +3,107 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { adaptShadowSnapshot, ShadowSnapshotError } from './adapter.ts';
 import { DEFAULT_SHADOW_TIMEOUT_MS, runShadowSwarm, writeShadowReport } from './run.ts';
+import { loadLessonsDocument } from './lessons.ts';
+import {
+  assertDateString,
+  assertPickNotLocked,
+  buildLockedPick,
+  dateDirFor,
+  lockDailyPick,
+  pickPathFor,
+} from './daily.ts';
+import {
+  gradeDailyPick,
+  gradePathFor,
+  readLockedPickFile,
+  ShadowOutcomeError,
+} from './grade.ts';
+import { auditDailyPick } from './audit.ts';
 import type { ShadowRunReport } from './types.ts';
 
+type Mode = 'run' | 'pick' | 'grade' | 'audit';
+
 interface CliArgs {
+  mode: Mode;
   snapshot?: string;
-  out: string;
+  out?: string;
   timeoutMs: number;
   help: boolean;
+  lessons?: string;
+  date?: string;
+  runsDir: string;
+  pick?: string;
+  grade?: string;
+  outcomes?: string;
+  retryPending: boolean;
 }
 
+const MODES = new Set<Mode>(['run', 'pick', 'grade', 'audit']);
+
 function parseArgs(argv: string[]): CliArgs {
-  const args: CliArgs = { out: '.shadow-swarm', timeoutMs: DEFAULT_SHADOW_TIMEOUT_MS, help: false };
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (!arg) continue;
+  const args: CliArgs = {
+    mode: 'run',
+    timeoutMs: DEFAULT_SHADOW_TIMEOUT_MS,
+    help: false,
+    runsDir: 'shadow-runs',
+    retryPending: false,
+  };
+  let start = 0;
+  if (argv[0] && MODES.has(argv[0] as Mode)) {
+    args.mode = argv[0] as Mode;
+    start = 1;
+  }
+  const nextValue = (index: number, flag: string): string => {
+    const value = argv[index];
+    if (!value || value.startsWith('--')) {
+      throw new Error(`Missing value for ${flag}`);
+    }
+    return value;
+  };
+  for (let i = start; i < argv.length; i += 1) {
+    const arg = argv[i]!;
     if (arg === '--help' || arg === '-h') {
       args.help = true;
     } else if (arg === '--snapshot') {
-      args.snapshot = argv[++i];
+      args.snapshot = nextValue(++i, arg);
     } else if (arg.startsWith('--snapshot=')) {
       args.snapshot = arg.slice('--snapshot='.length);
     } else if (arg === '--out') {
-      args.out = argv[++i] || args.out;
+      args.out = nextValue(++i, arg);
     } else if (arg.startsWith('--out=')) {
       args.out = arg.slice('--out='.length);
     } else if (arg === '--timeout-ms') {
-      const value = Number(argv[++i]);
+      const value = Number(nextValue(++i, arg));
       if (Number.isFinite(value) && value > 0) args.timeoutMs = value;
     } else if (arg.startsWith('--timeout-ms=')) {
       const value = Number(arg.slice('--timeout-ms='.length));
       if (Number.isFinite(value) && value > 0) args.timeoutMs = value;
+    } else if (arg === '--lessons') {
+      args.lessons = nextValue(++i, arg);
+    } else if (arg.startsWith('--lessons=')) {
+      args.lessons = arg.slice('--lessons='.length);
+    } else if (arg === '--date') {
+      args.date = nextValue(++i, arg);
+    } else if (arg.startsWith('--date=')) {
+      args.date = arg.slice('--date='.length);
+    } else if (arg === '--runs-dir') {
+      args.runsDir = nextValue(++i, arg);
+    } else if (arg.startsWith('--runs-dir=')) {
+      args.runsDir = arg.slice('--runs-dir='.length);
+    } else if (arg === '--pick') {
+      args.pick = nextValue(++i, arg);
+    } else if (arg.startsWith('--pick=')) {
+      args.pick = arg.slice('--pick='.length);
+    } else if (arg === '--grade') {
+      args.grade = nextValue(++i, arg);
+    } else if (arg.startsWith('--grade=')) {
+      args.grade = arg.slice('--grade='.length);
+    } else if (arg === '--outcomes') {
+      args.outcomes = nextValue(++i, arg);
+    } else if (arg.startsWith('--outcomes=')) {
+      args.outcomes = arg.slice('--outcomes='.length);
+    } else if (arg === '--retry-pending') {
+      args.retryPending = true;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -42,21 +113,38 @@ function parseArgs(argv: string[]): CliArgs {
 
 function usage(): string {
   return [
-    'Usage: npm run shadow:swarm -- --snapshot <path> [--out <dir>] [--timeout-ms <ms>]',
+    'Shadow Swarm pilot: seats, daily pick lock, grading, and audit.',
     '',
-    'Runs the shadow swarm seats (a1 Quant + a2 Market in parallel -> Risk Critic -> Manager)',
-    'against an exported DuelOdds snapshot JSON or a raw TPS request JSON, and writes one JSON report.',
+    'Usage:',
+    '  npm run shadow:swarm -- [run] --snapshot <path> [--out <dir>] [--lessons <path>] [--timeout-ms <ms>]',
+    '  npm run shadow:swarm -- pick --snapshot <path> --date <YYYY-MM-DD> [--runs-dir <dir>] [--lessons <path>] [--timeout-ms <ms>]',
+    '  npm run shadow:swarm -- grade --date <YYYY-MM-DD> --outcomes <path> [--runs-dir <dir>] [--retry-pending]',
+    '  npm run shadow:swarm -- grade --pick <pick.json> --outcomes <path> [--retry-pending] [--out <grade.json>]',
+    '  npm run shadow:swarm -- audit --date <YYYY-MM-DD> --lessons <path> [--runs-dir <dir>] [--out <audit.json>]',
+    '  npm run shadow:swarm -- audit --pick <pick.json> --grade <grade.json> --lessons <path> [--out <audit.json>]',
     '',
     'Options:',
-    '  --snapshot <path>   Exported snapshot ({ request_body }) or raw request ({ task, data }) JSON file (required)',
-    '  --out <dir>         Output directory (default: .shadow-swarm)',
-    '  --timeout-ms <ms>   Overall run timeout (default: 240000)',
+    '  --snapshot <path>   Exported snapshot ({ request_body }) or raw TPS request ({ task, data }) JSON (run/pick)',
+    '  --out <dir|file>    Run mode: report directory (default .shadow-swarm). Grade/audit: output JSON override.',
+    '  --lessons <path>    Jarvis lessons markdown (Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md on TBro)',
+    '  --date <YYYY-MM-DD> Daily slate date; pick/grade/audit read/write <runs-dir>/<date>/',
+    '  --runs-dir <dir>    Daily records root (default shadow-runs)',
+    '  --pick <path>       Explicit pick.json override for grade/audit',
+    '  --grade <path>      Explicit grade.json override for audit',
+    '  --outcomes <path>   Outcomes JSON contract for grade (required)',
+    '  --retry-pending     Re-run grading for pending late games (idempotent; increments attempts)',
+    '  --timeout-ms <ms>   Overall seat run timeout (default 240000)',
     '  --help              Show this help',
   ].join('\n');
 }
 
-function printSummary(report: ShadowRunReport, outPath: string): void {
+function printRunSummary(report: ShadowRunReport, outPath: string): void {
   console.log(`shadow-swarm ${report.runId} | snapshot ${report.snapshotId ?? '(none)'} | input ${report.inputKind}`);
+  if (report.lessons?.provided) {
+    console.log(
+      `lessons: version ${report.lessons.version} | ${report.lessons.ruleCount} rule(s), ${report.lessons.observationCount} observation(s) | applied to ${report.lessons.promptSeats.join(', ') || '(none)'}`
+    );
+  }
   for (const seat of report.seats) {
     const providerModel = seat.provider && seat.model ? `${seat.provider} / ${seat.model}` : '(not called)';
     const extra = seat.error ? ` | error: ${seat.error}` : seat.repaired ? ' | repaired' : '';
@@ -77,6 +165,127 @@ function printSummary(report: ShadowRunReport, outPath: string): void {
   console.log(`report: ${outPath}`);
 }
 
+async function readJsonFile(filePath: string, label: string): Promise<unknown> {
+  const resolved = path.resolve(filePath);
+  try {
+    const text = await readFile(resolved, 'utf8');
+    return JSON.parse(text);
+  } catch (err: any) {
+    throw new Error(`Could not read ${label} JSON at ${resolved}: ${err?.message || err}`);
+  }
+}
+
+async function runMode(args: CliArgs): Promise<void> {
+  if (!args.snapshot) throw new Error('Missing required --snapshot <path>');
+  const input = await readJsonFile(args.snapshot, 'snapshot');
+  let snapshot;
+  try {
+    snapshot = adaptShadowSnapshot(input);
+  } catch (err: any) {
+    if (err instanceof ShadowSnapshotError) throw new Error(`Snapshot error: ${err.message}`);
+    throw err;
+  }
+  const lessons = args.lessons ? await loadLessonsDocument(args.lessons) : null;
+  const report = await runShadowSwarm(snapshot, { timeoutMs: args.timeoutMs, lessons });
+  const outPath = await writeShadowReport(report, args.out || '.shadow-swarm');
+  printRunSummary(report, outPath);
+  if (report.finalStatus === 'failed') process.exitCode = 1;
+}
+
+async function pickMode(args: CliArgs): Promise<void> {
+  if (!args.snapshot) throw new Error('Missing required --snapshot <path> for pick');
+  if (!args.date) throw new Error('Missing required --date <YYYY-MM-DD> for pick');
+  assertDateString(args.date);
+  const runsDir = path.resolve(args.runsDir);
+  await assertPickNotLocked(runsDir, args.date);
+  const input = await readJsonFile(args.snapshot, 'snapshot');
+  let snapshot;
+  try {
+    snapshot = adaptShadowSnapshot(input);
+  } catch (err: any) {
+    if (err instanceof ShadowSnapshotError) throw new Error(`Snapshot error: ${err.message}`);
+    throw err;
+  }
+  const lessons = args.lessons ? await loadLessonsDocument(args.lessons) : null;
+  const report = await runShadowSwarm(snapshot, { timeoutMs: args.timeoutMs, lessons });
+  const reportPath = await writeShadowReport(report, dateDirFor(runsDir, args.date));
+  const pick = buildLockedPick({
+    report,
+    snapshot,
+    date: args.date,
+    lessons,
+    reportFile: reportPath,
+  });
+  const { pickPath, logPath } = await lockDailyPick({
+    runsDir,
+    date: args.date,
+    pick,
+    lessonsPath: args.lessons || null,
+  });
+  console.log(
+    `shadow-swarm pick | ${pick.date} | ${pick.snapshotId ?? '(no snapshot id)'} | status: ${pick.status.toUpperCase()}`
+  );
+  if (pick.status === 'locked') {
+    console.log(
+      `legs: ${pick.legs.map((leg) => `${leg.rowId} ${leg.optionText}`).join(' + ')}`
+    );
+    console.log(
+      `stake: ${pick.stake.units}u (${pick.stake.source}) | confidence: ${pick.confidence} (${pick.confidenceSource}) | citations: ${pick.lessonCitations.map((c) => c.id).join(', ') || '(none)'}`
+    );
+  } else {
+    console.log(`no-play: ${pick.noPlayReason || pick.reasoning}`);
+  }
+  console.log(`pick: ${pickPath}`);
+  console.log(`log: ${logPath}`);
+  console.log(`report: ${reportPath}`);
+}
+
+async function resolvePickPath(args: CliArgs): Promise<string> {
+  if (args.pick) return path.resolve(args.pick);
+  if (!args.date) throw new Error('Missing --date <YYYY-MM-DD> (or --pick <path>)');
+  assertDateString(args.date);
+  return pickPathFor(args.runsDir, args.date);
+}
+
+async function gradeMode(args: CliArgs): Promise<void> {
+  if (!args.outcomes) throw new Error('Missing required --outcomes <path> for grade');
+  const pickPath = await resolvePickPath(args);
+  const pick = await readLockedPickFile(pickPath);
+  const { grade, gradePath } = await gradeDailyPick({
+    pickPath,
+    outcomesPath: args.outcomes,
+    outPath: args.out,
+    retryPending: args.retryPending,
+  });
+  console.log(
+    `shadow-swarm grade | ${pick.date} | ${pick.pickId} | parlay: ${grade.parlayResult} | pending legs: ${grade.pendingLegs.join(', ') || '(none)'} | attempts: ${grade.attempts}`
+  );
+  for (const leg of grade.legs) {
+    console.log(
+      `  ${leg.rowId} ${leg.optionText} => ${leg.result} (${leg.reason})${leg.clvPercent !== null ? ` | CLV ${leg.clvPercent}%` : ''}`
+    );
+  }
+  console.log(`grade: ${gradePath}`);
+}
+
+async function auditMode(args: CliArgs): Promise<void> {
+  if (!args.lessons) throw new Error('Missing required --lessons <path> for audit');
+  const pickPath = await resolvePickPath(args);
+  await readLockedPickFile(pickPath);
+  const gradePath = args.grade ? path.resolve(args.grade) : gradePathFor(pickPath);
+  const { audit, auditPath, lessonsPath } = await auditDailyPick({
+    pickPath,
+    gradePath,
+    lessonsPath: args.lessons,
+    outPath: args.out,
+  });
+  console.log(
+    `shadow-swarm audit | ${audit.date} | ${audit.pickId} | result: ${audit.result.parlayResult} | process: ${audit.processVsLuck.label} | CLV: ${audit.clv.available ? `${audit.clv.averageClvPercent}%` : 'n/a'} | rules updated: ${audit.lessonsUpdate.ruleUpdates.filter((u) => u.counted).map((u) => u.ruleId).join(', ') || '(none)'}`
+  );
+  console.log(`audit: ${auditPath}`);
+  console.log(`lessons: ${lessonsPath}`);
+}
+
 async function main(): Promise<void> {
   let args: CliArgs;
   try {
@@ -91,41 +300,16 @@ async function main(): Promise<void> {
     console.log(usage());
     return;
   }
-  if (!args.snapshot) {
-    console.error('Missing required --snapshot <path>');
-    console.error(usage());
-    process.exitCode = 1;
-    return;
-  }
-
-  const snapshotPath = path.resolve(args.snapshot);
-  let input: unknown;
   try {
-    const text = await readFile(snapshotPath, 'utf8');
-    input = JSON.parse(text);
+    if (args.mode === 'run') await runMode(args);
+    else if (args.mode === 'pick') await pickMode(args);
+    else if (args.mode === 'grade') await gradeMode(args);
+    else await auditMode(args);
   } catch (err: any) {
-    console.error(`Could not read snapshot JSON at ${snapshotPath}: ${err?.message || err}`);
+    const prefix = err instanceof ShadowOutcomeError ? 'Outcomes error' : 'shadow-swarm failed';
+    console.error(`${prefix}: ${err?.message || err}`);
     process.exitCode = 1;
-    return;
   }
-
-  let snapshot;
-  try {
-    snapshot = adaptShadowSnapshot(input);
-  } catch (err: any) {
-    if (err instanceof ShadowSnapshotError) {
-      console.error(`Snapshot error: ${err.message}`);
-    } else {
-      console.error(`Snapshot error: ${err?.message || err}`);
-    }
-    process.exitCode = 1;
-    return;
-  }
-
-  const report = await runShadowSwarm(snapshot, { timeoutMs: args.timeoutMs });
-  const outPath = await writeShadowReport(report, args.out);
-  printSummary(report, outPath);
-  if (report.finalStatus === 'failed') process.exitCode = 1;
 }
 
 main().catch((err) => {

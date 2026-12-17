@@ -54,7 +54,8 @@ export function buildProposerSeatPrompt(
   snapshot: ShadowSnapshot,
   seat: 'a1' | 'a2',
   role: string,
-  provider?: string
+  provider?: string,
+  lessonsBlock?: string
 ): PromptParts {
   const systemPrompts = snapshot.settings.systemPrompts || {};
   const custom = systemPrompts[seat] || systemPrompts[role];
@@ -80,8 +81,9 @@ export function buildProposerSeatPrompt(
       : 'Lead with directional steam and line movement value; confirm with form and roster health.') +
     distinctGameHardRule;
 
+  const lessonsSection = lessonsBlock?.trim() ? `\n\n${lessonsBlock.trim()}` : '';
   const prompt =
-    `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleEmphasis}${slateSection}` +
+    `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleEmphasis}${lessonsSection}${slateSection}` +
     renderScorecardInstruction(seat, scorecardV2());
 
   return { systemInstruction, prompt };
@@ -99,7 +101,8 @@ export function buildCriticSeatPrompt(blackboard: Blackboard): PromptParts {
 export function buildManagerSeatPrompt(
   snapshot: ShadowSnapshot,
   blackboard: Blackboard,
-  manager: { id?: string; role: string }
+  manager: { id?: string; role: string },
+  lessonsBlock?: string
 ): PromptParts {
   const settings = snapshot.settings;
   const systemPrompts = settings.systemPrompts || {};
@@ -113,8 +116,10 @@ export function buildManagerSeatPrompt(
     typeof base === 'string' && !base.includes('NEVER round or estimate PPG')
       ? `${base}\n\n${NO_ROUNDED_PPG_RULE}`
       : base;
+  const managerPrompt = renderScorecardManagerPrompt(blackboard);
+  const lessonsSection = lessonsBlock?.trim() ? `${lessonsBlock.trim()}\n\n` : '';
   return {
     systemInstruction,
-    prompt: renderScorecardManagerPrompt(blackboard),
+    prompt: `${lessonsSection}${managerPrompt}`,
   };
 }

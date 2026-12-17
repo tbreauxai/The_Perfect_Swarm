@@ -1,4 +1,5 @@
 import type { ShadowAgentConfig } from './adapter.ts';
+import type { ShadowLessonsSummary } from './lessons.ts';
 
 export type ShadowSeatId = 'a1' | 'a2' | 'critic' | 'manager';
 export type ShadowSeatStatus = 'ok' | 'invalid' | 'error' | 'skipped';
@@ -81,4 +82,5 @@ export interface ShadowRunReport {
   finalStatus: ShadowFinalStatus;
   finalManagerResult: unknown;
   errors: ShadowErrorEntry[];
+  lessons: ShadowLessonsSummary;
 }

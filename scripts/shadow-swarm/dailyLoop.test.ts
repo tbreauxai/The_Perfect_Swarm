@@ -1,0 +1,960 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { ProviderRegistry } from '../../src/swarm/providers/registry.ts';
+import { globalProviderLimiter } from '../../src/swarm/providers/limiter.ts';
+import {
+  globalTokenBudgetManager,
+  globalSpecialistProfiler,
+  globalNodeCapacityManager,
+} from '../../src/swarm/loadBalancer.ts';
+import { adaptShadowSnapshot } from './adapter.ts';
+import {
+  loadLessonsDocument,
+  parseLessonsMarkdown,
+  renderLessonsPromptBlock,
+} from './lessons.ts';
+import { runShadowSwarm } from './run.ts';
+import {
+  assertPickNotLocked,
+  buildLockedPick,
+  buildRowCatalog,
+  dateDirFor,
+  lockDailyPick,
+  pickPathFor,
+  type ShadowLockedPick,
+  type ShadowPickLeg,
+} from './daily.ts';
+import { gradeDailyPick, gradeLockedPick, gradePathFor, type ShadowGrade } from './grade.ts';
+import { auditDailyPick, auditPathFor } from './audit.ts';
+
+const DATE = '2026-12-17';
+const DATA3 = [
+  '=== COMPACT SLATE ===',
+  'event_id=nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | sp -2.5 | ml -150/+130 | tot 220.5 | rows=R1:SPR CHA -2.5(-110),R2:ML CHA(-150),R3:TOT O 220.5(-110)',
+  'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | sp -1.5 | ml -120/+100 | tot 47.5 | rows=R4:SPR BUF -1.5(-110),R5:ML BUF(-120),R6:TOT O 47.5(-110)',
+  'event_id=nhl-1 | sport=icehockey_nhl | New York Rangers @ Colorado Avalanche | sp -1.5 | ml -110/+120 | tot 6.5 | rows=R7:SPR COL -1.5(-110),R8:ML COL(-110),R9:TOT O 6.5(-110)',
+  '',
+  '=== CRITICAL INJURIES & SCRATCHES ===',
+  'CHA 1 OUT 0 Q vs LAC 0 OUT 1 Q | Health Balance: uncertain_questionable',
+].join('\n');
+
+const AGENTS = [
+  { id: 'a1', role: 'Quant Proposer', provider: 'shadow-a1-mock', model: 'mock-a1-model' },
+  { id: 'a2', role: 'Market Proposer', provider: 'shadow-a2-mock', model: 'mock-a2-model' },
+  { id: 'critic', role: 'Risk Critic', provider: 'shadow-critic-mock', model: 'mock-critic-model' },
+  { id: 'manager', role: 'GodView Compiler', provider: 'shadow-manager-mock', model: 'mock-manager-model' },
+];
+
+const A1_CARD = {
+  seat: 'a1',
+  picks: [{ row: 'R1', note: 'home form edge' }],
+  parlay: { rows: ['R1', 'R4'], targetFit: 'in' },
+  edge: 2.4,
+  key_risk: 'late line move',
+  confidence: 0.61,
+  status: 'ok',
+};
+const A2_CARD = {
+  seat: 'a2',
+  picks: [{ row: 'R4', note: 'market value' }],
+  edge: 1.7,
+  key_risk: 'weather',
+  confidence: 0.56,
+  status: 'ok',
+};
+const CRITIC_CARD = {
+  seat: 'critic',
+  picks: [{ row: 'R1', note: 'clean' }],
+  edge: 1.1,
+  key_risk: 'guard risk',
+  confidence: 0.58,
+  status: 'ok',
+  row_risks: [
+    { row: 'R1', key_risk: 'injury risk' },
+    { row: 'R4', key_risk: 'weather risk' },
+  ],
+};
+const DAILY_MANAGER_CARD = {
+  ui_title: 'Shadow 3-leg daily card',
+  summary: 'R1 + R4 + R7 per [RULE-001]; fade stale totals.',
+  picks: [
+    { row: 'R1', reason: 'Home form edge [RULE-001]' },
+    { row: 'R4', reason: 'Line value' },
+    { row: 'R7', reason: 'Roster health edge' },
+  ],
+  wageringPass: false,
+  criticApproved: true,
+  scorecards: [],
+  components: [],
+  metadata: {
+    stakeUnits: 1.5,
+    confidence: 0.62,
+    dataIgnored: ['referee assignments'],
+    missingData: ['weather forecast'],
+    nextChanges: ['Capture closing line movement earlier'],
+  },
+};
+
+const LESSONS_MD = [
+  '# Shadow Analyst Lessons',
+  '',
+  '## Rules',
+  '',
+  '### RULE-001: Fade stale totals',
+  '- status: validated',
+  '- rule: Fade stale totals when line moved 1+ point against the model.',
+  '- games: 2',
+  '- wins: 1',
+  '- losses: 1',
+  '- pushes: 0',
+  '- applied: 2026-12-15, 2026-12-16',
+  '',
+  '### RULE-002: Avoid short-rest spreads',
+  '- status: candidate',
+  '- rule: Avoid backing a short-rest team on a large spread.',
+  '- games: 1',
+  '- wins: 0',
+  '- losses: 1',
+  '- pushes: 0',
+  '- applied: 2026-12-16',
+  '',
+  '## Observations',
+  '',
+  '- [2026-12-16] [OBS-001] High wind totals finished under in two games.',
+  '',
+  '## Daily Pick Log',
+  '',
+  '## Daily Audit Log',
+].join('\n');
+
+type SeatKey = 'a1' | 'a2' | 'critic' | 'manager';
+type Handler = (options: any, callNumber: number) => string | Promise<string>;
+interface CapturedCall {
+  prompt: string;
+  systemInstruction?: string;
+  config?: any;
+}
+const PROVIDERS: Record<SeatKey, string> = {
+  a1: 'shadow-a1-mock',
+  a2: 'shadow-a2-mock',
+  critic: 'shadow-critic-mock',
+  manager: 'shadow-manager-mock',
+};
+
+let calls: Record<SeatKey, CapturedCall[]>;
+let handlers: Record<SeatKey, Handler>;
+let tempDirs: string[];
+
+function defaultHandlers(): Record<SeatKey, Handler> {
+  return {
+    a1: () => JSON.stringify(A1_CARD),
+    a2: () => JSON.stringify(A2_CARD),
+    critic: () => JSON.stringify(CRITIC_CARD),
+    manager: () => JSON.stringify(DAILY_MANAGER_CARD),
+  };
+}
+
+function registerMocks(): void {
+  for (const seat of Object.keys(PROVIDERS) as SeatKey[]) {
+    ProviderRegistry.register({
+      providerName: PROVIDERS[seat],
+      async call(options: any) {
+        calls[seat].push({
+          prompt: options.prompt,
+          systemInstruction: options.systemInstruction,
+          config: options.config,
+        });
+        return handlers[seat](options, calls[seat].length);
+      },
+    } as any);
+  }
+}
+
+function makeRawRequest(): Record<string, any> {
+  return {
+    task: "Analyze today's 3-game slate and build the best 3-leg parlay using only the slate rows.",
+    eventIds: ['nba-1', 'nfl-1', 'nhl-1'],
+    data: DATA3,
+    scorecardMode: true,
+    allowParlay: true,
+    allowSameGame: false,
+    domain: 'multi-sport',
+    settings: {
+      agents: AGENTS.map((agent) => ({ ...agent })),
+      disableFallback: true,
+      forceFullSwarm: true,
+    },
+  };
+}
+
+async function makeTempDir(prefix = 'shadow-daily-test-'): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function writeTempFile(dir: string, name: string, content: string): Promise<string> {
+  const filePath = path.join(dir, name);
+  await mkdir(path.dirname(filePath), { recursive: true });
+  await writeFile(filePath, content, 'utf8');
+  return filePath;
+}
+
+function fixtureLeg(rowId: string, pickReason: string): ShadowPickLeg {
+  const entry = buildRowCatalog(DATA3).get(rowId);
+  if (!entry) throw new Error(`missing fixture row ${rowId}`);
+  return { ...entry, pickReason };
+}
+
+function fixturePick(date = DATE): ShadowLockedPick {
+  const legs = [
+    fixtureLeg('R1', 'Home form edge [RULE-001]'),
+    fixtureLeg('R4', 'Line value'),
+    fixtureLeg('R7', 'Roster health edge'),
+  ];
+  return {
+    tool: 'shadow-swarm-daily-pick',
+    pickId: `${date}:snap-daily`,
+    date,
+    snapshotId: 'snap-daily',
+    runId: 'run-daily',
+    lockedAt: `${date}T12:00:00.000Z`,
+    finalStatus: 'ok',
+    status: 'locked',
+    reasoning: 'R1 + R4 + R7 per [RULE-001]; fade stale totals.',
+    stake: { units: 1.5, source: 'manager' },
+    confidence: 0.62,
+    confidenceSource: 'manager',
+    legs,
+    parlay: { legCount: 3, decimalOdds: 6.958, americanOdds: 596 },
+    lessonCitations: [
+      {
+        id: 'RULE-001',
+        kind: 'rule',
+        text: 'Fade stale totals when line moved 1+ point against the model.',
+      },
+    ],
+    lessonsApplied: [
+      {
+        id: 'RULE-001',
+        kind: 'rule',
+        text: 'Fade stale totals when line moved 1+ point against the model.',
+      },
+    ],
+    lessonsHash: null,
+    lessonsVersion: null,
+    managerReported: {
+      dataIgnored: ['referee assignments'],
+      missingData: ['weather forecast'],
+      nextChanges: ['Capture closing line movement earlier'],
+    },
+  };
+}
+
+async function writePickFixture(dir: string, pick: ShadowLockedPick = fixturePick()): Promise<string> {
+  const pickPath = pickPathFor(dir, pick.date);
+  await mkdir(path.dirname(pickPath), { recursive: true });
+  await writeFile(pickPath, `${JSON.stringify(pick, null, 2)}\n`, 'utf8');
+  return pickPath;
+}
+
+const COMPLETED_OUTCOMES = {
+  asOf: '2026-12-18T03:00:00Z',
+  events: {
+    'nba-1': {
+      completed: true,
+      homeTeam: 'Charlotte Hornets',
+      awayTeam: 'LA Clippers',
+      homeScore: 112,
+      awayScore: 108,
+      closingOdds: { R1: -105 },
+    },
+    'nfl-1': {
+      completed: true,
+      homeTeam: 'Buffalo Bills',
+      awayTeam: 'Kansas City Chiefs',
+      homeScore: 27,
+      awayScore: 20,
+      closingOdds: { R4: -115 },
+    },
+    'nhl-1': {
+      completed: true,
+      homeTeam: 'Colorado Avalanche',
+      awayTeam: 'New York Rangers',
+      homeScore: 4,
+      awayScore: 2,
+      closingOdds: { R7: -108 },
+    },
+  },
+};
+
+const PENDING_OUTCOMES = {
+  asOf: '2026-12-18T00:05:00Z',
+  events: {
+    'nba-1': COMPLETED_OUTCOMES.events['nba-1'],
+    'nfl-1': COMPLETED_OUTCOMES.events['nfl-1'],
+    'nhl-1': {
+      completed: false,
+      homeTeam: 'Colorado Avalanche',
+      awayTeam: 'New York Rangers',
+      closingOdds: { R7: -108 },
+    },
+  },
+};
+
+beforeEach(() => {
+  calls = { a1: [], a2: [], critic: [], manager: [] };
+  handlers = defaultHandlers();
+  tempDirs = [];
+  vi.stubEnv('GEMINI_API_KEY', '');
+  vi.stubEnv('GROQ_API_KEY', '');
+  vi.stubEnv('OPENROUTER_API_KEY', '');
+  vi.stubEnv('MISTRAL_API_KEY', '');
+  vi.stubEnv('NVIDIA_API_KEY', '');
+  vi.stubEnv('CLOUDFLARE_API_TOKEN', '');
+  vi.stubEnv('CLOUDFLARE_WORKERS_AI_TOKEN', '');
+  vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', '');
+  vi.stubEnv('CF_ACCOUNT_ID', '');
+  vi.stubEnv('JUDGMENT_SCHEMA_V2', '');
+  globalProviderLimiter.reset();
+  globalTokenBudgetManager.reset();
+  globalSpecialistProfiler.reset();
+  globalNodeCapacityManager.reset();
+  registerMocks();
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  for (const dir of tempDirs) {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe('lessons input and prompt inclusion', () => {
+  it('parses structured rules, generic rules, observations, and hashes the lesson set', async () => {
+    const dir = await makeTempDir();
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
+    const doc = await loadLessonsDocument(lessonsPath);
+
+    expect(doc.path).toBe(lessonsPath);
+    expect(doc.rules).toHaveLength(2);
+    expect(doc.rules[0]).toMatchObject({
+      id: 'RULE-001',
+      title: 'Fade stale totals',
+      status: 'validated',
+      games: 2,
+      wins: 1,
+      losses: 1,
+      pushes: 0,
+      structured: true,
+    });
+    expect(doc.rules[0]!.applied).toEqual(['2026-12-15', '2026-12-16']);
+    expect(doc.rules[0]!.text).toContain('Fade stale totals');
+    expect(doc.rules[1]).toMatchObject({ id: 'RULE-002', status: 'candidate', games: 1, losses: 1 });
+    expect(doc.observations).toHaveLength(1);
+    expect(doc.observations[0]).toMatchObject({
+      id: 'OBS-001',
+      date: '2026-12-16',
+      text: 'High wind totals finished under in two games.',
+    });
+    expect(doc.hash).toMatch(/^sha256:[a-f0-9]{64}$/);
+    expect(doc.version).toHaveLength(12);
+
+    const generic = parseLessonsMarkdown(
+      '# Lessons\n\n## Rules\n- RULE-GEN: Fade bad teams\n\n## Observations\n- [2026-12-16] Wind under.\n'
+    );
+    expect(generic.rules[0]).toMatchObject({ id: 'RULE-GEN', text: 'Fade bad teams', structured: false });
+    expect(generic.observations[0]).toMatchObject({
+      id: 'OBS-001',
+      date: '2026-12-16',
+      text: 'Wind under.',
+    });
+
+    const block = renderLessonsPromptBlock(doc);
+    expect(block).toContain('[RULE-001]');
+    expect(block).toContain('2G 1-1-0');
+    expect(block).toContain('Fade stale totals when line moved');
+    expect(block).toContain('[OBS-001]');
+  });
+
+  it('includes lessons in a1, a2, and manager prompts and records applied rules/hash in run JSON', async () => {
+    const dir = await makeTempDir();
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
+    const lessons = await loadLessonsDocument(lessonsPath);
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    const report = await runShadowSwarm(snapshot, { lessons, runId: 'run-lessons' });
+
+    expect(report.finalStatus).toBe('ok');
+    for (const seat of ['a1', 'a2', 'manager'] as const) {
+      const prompt = calls[seat][0]!.prompt;
+      expect(prompt).toContain('Jarvis Shadow Lessons');
+      expect(prompt).toContain(`version ${lessons.version}`);
+      expect(prompt).toContain('[RULE-001]');
+      expect(prompt).toContain('Fade stale totals when line moved 1+ point against the model.');
+      expect(prompt).toContain('[OBS-001]');
+      expect(prompt).toContain('Cite applicable ids');
+    }
+    expect(calls.critic[0]!.prompt).not.toContain('Jarvis Shadow Lessons');
+
+    expect(report.lessons).toMatchObject({
+      path: lessonsPath,
+      provided: true,
+      hash: lessons.hash,
+      version: lessons.version,
+      ruleCount: 2,
+      observationCount: 1,
+      promptSeats: ['a1', 'a2', 'manager'],
+    });
+    expect(report.lessons.rulesApplied.map((rule) => rule.id)).toEqual(['RULE-001', 'RULE-002']);
+    expect(report.lessons.rulesApplied[0]).toMatchObject({ games: 2, wins: 1, losses: 1 });
+    expect(report.lessons.observationsApplied.map((obs) => obs.id)).toEqual(['OBS-001']);
+
+    const noLessonsReport = await runShadowSwarm(adaptShadowSnapshot(makeRawRequest()), { runId: 'run-no-lessons' });
+    expect(noLessonsReport.lessons.provided).toBe(false);
+    expect(noLessonsReport.lessons.hash).toBeNull();
+    expect(noLessonsReport.lessons.rulesApplied).toEqual([]);
+  });
+});
+
+describe('daily pick lock', () => {
+  it('locks exactly one 3-leg parlay with odds/line, stake, confidence, citations, and updates the lessons log', async () => {
+    const dir = await makeTempDir();
+    const runsDir = path.join(dir, 'shadow-runs');
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
+    const lessons = await loadLessonsDocument(lessonsPath);
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    const report = await runShadowSwarm(snapshot, { lessons, runId: 'run-pick' });
+
+    const pick = buildLockedPick({
+      report,
+      snapshot,
+      date: DATE,
+      lessons,
+      now: new Date(`${DATE}T12:00:00.000Z`),
+    });
+
+    expect(pick.status).toBe('locked');
+    expect(pick.legs).toHaveLength(3);
+    expect(pick.legs.map((leg) => leg.rowId)).toEqual(['R1', 'R4', 'R7']);
+    expect(pick.legs.map((leg) => leg.eventId)).toEqual(['nba-1', 'nfl-1', 'nhl-1']);
+    expect(pick.legs[0]).toMatchObject({
+      optionText: 'SPR CHA -2.5(-110)',
+      market: 'SPR',
+      selection: 'CHA',
+      line: -2.5,
+      oddsAmerican: -110,
+      oddsDecimal: 1.9091,
+    });
+    expect(pick.legs[1]).toMatchObject({ optionText: 'SPR BUF -1.5(-110)', line: -1.5, oddsAmerican: -110 });
+    expect(pick.legs[2]).toMatchObject({ optionText: 'SPR COL -1.5(-110)', line: -1.5, oddsAmerican: -110 });
+    expect(pick.parlay.legCount).toBe(3);
+    expect(pick.parlay.decimalOdds).toBeCloseTo(6.958, 2);
+    expect(pick.parlay.americanOdds).toBeGreaterThan(500);
+    expect(pick.stake).toEqual({ units: 1.5, source: 'manager' });
+    expect(pick.confidence).toBe(0.62);
+    expect(pick.confidenceSource).toBe('manager');
+    expect(pick.reasoning).toContain('[RULE-001]');
+    expect(pick.lessonCitations.map((c) => c.id)).toEqual(['RULE-001']);
+    expect(pick.lessonsHash).toBe(lessons.hash);
+    expect(pick.lessonsVersion).toBe(lessons.version);
+    expect(pick.lessonsApplied.map((l) => l.id)).toEqual(
+      expect.arrayContaining(['RULE-001', 'RULE-002', 'OBS-001'])
+    );
+
+    const { pickPath, logPath } = await lockDailyPick({
+      runsDir,
+      date: DATE,
+      pick,
+      lessonsPath,
+    });
+    expect(pickPath).toBe(path.join(runsDir, DATE, 'pick.json'));
+    expect(logPath).toBe(path.resolve(lessonsPath));
+    const saved = JSON.parse(await readFile(pickPath, 'utf8'));
+    expect(saved).toEqual(pick);
+    const lessonsAfter = await readFile(lessonsPath, 'utf8');
+    expect(lessonsAfter).toContain('## Daily Pick Log');
+    expect(lessonsAfter).toContain(`<!-- SHADOW-PICK:${DATE}:START -->`);
+    expect(lessonsAfter).toContain('LOCKED');
+    expect(lessonsAfter).toContain('R1 SPR CHA -2.5(-110)');
+    expect(lessonsAfter).toContain('lessons: RULE-001');
+    expect(lessonsAfter).toContain('stake: 1.5u');
+    expect(lessonsAfter).toContain('confidence: 0.62');
+
+    // Locked pick is never overwritten.
+    const before = await readFile(pickPath, 'utf8');
+    await expect(
+      lockDailyPick({
+        runsDir,
+        date: DATE,
+        pick: { ...pick, reasoning: 'Hindsight edit attempt' },
+        lessonsPath,
+      })
+    ).rejects.toThrow(/refusing to overwrite/i);
+    expect(await readFile(pickPath, 'utf8')).toBe(before);
+    await expect(assertPickNotLocked(runsDir, DATE)).rejects.toThrow(/refusing to overwrite/i);
+  });
+
+  it('records a clear no-play instead of inventing legs when the manager does not return 3 valid legs', async () => {
+    const dir = await makeTempDir();
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
+    const lessons = await loadLessonsDocument(lessonsPath);
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+
+    // Only two legs.
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        picks: DAILY_MANAGER_CARD.picks.slice(0, 2),
+        summary: 'Only two legs qualified.',
+      });
+    const twoLegReport = await runShadowSwarm(snapshot, { lessons, runId: 'run-two-legs' });
+    const twoLegPick = buildLockedPick({ report: twoLegReport, snapshot, date: DATE, lessons });
+    expect(twoLegPick.status).toBe('no_play');
+    expect(twoLegPick.legs).toEqual([]);
+    expect(twoLegPick.noPlayReason).toContain('exactly 3 legs');
+    expect(twoLegPick.stake.units).toBe(0);
+
+    const runsDir = path.join(dir, 'shadow-runs');
+    const { pickPath, logPath } = await lockDailyPick({
+      runsDir,
+      date: DATE,
+      pick: twoLegPick,
+      lessonsPath,
+    });
+    expect(JSON.parse(await readFile(pickPath, 'utf8')).status).toBe('no_play');
+    expect(await readFile(logPath, 'utf8')).toContain('NO_PLAY');
+
+    // Repeated event: 3 picks exists, but two are the same game.
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        picks: [
+          { row: 'R1', reason: 'first' },
+          { row: 'R2', reason: 'same event' },
+          { row: 'R4', reason: 'second game' },
+        ],
+        summary: 'Three picks but only two games.',
+      });
+    const repeatedEventReport = await runShadowSwarm(snapshot, { lessons, runId: 'run-repeat-event' });
+    const repeatedEventPick = buildLockedPick({
+      report: repeatedEventReport,
+      snapshot,
+      date: '2026-12-18',
+      lessons,
+    });
+    expect(repeatedEventPick.status).toBe('no_play');
+    expect(repeatedEventPick.legs).toEqual([]);
+    expect(repeatedEventPick.noPlayReason).toMatch(/distinct games/i);
+
+    // Unknown row: never invent a leg.
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        picks: [
+          { row: 'R1', reason: 'ok' },
+          { row: 'R4', reason: 'ok' },
+          { row: 'R99', reason: 'missing row' },
+        ],
+      });
+    const missingRowReport = await runShadowSwarm(snapshot, { lessons, runId: 'run-missing-row' });
+    const missingRowPick = buildLockedPick({
+      report: missingRowReport,
+      snapshot,
+      date: '2026-12-19',
+      lessons,
+    });
+    expect(missingRowPick.status).toBe('no_play');
+    expect(missingRowPick.legs).toEqual([]);
+    expect(missingRowPick.noPlayReason).toContain('R99');
+  });
+});
+
+describe('grading', () => {
+  it('grades pending late legs and retries after the event completes without touching the locked pick', async () => {
+    const dir = await makeTempDir();
+    const runsDir = path.join(dir, 'shadow-runs');
+    const pick = fixturePick();
+    const pickPath = await writePickFixture(runsDir, pick);
+    const pickBefore = await readFile(pickPath, 'utf8');
+
+    const pendingOutcomesPath = await writeTempFile(dir, 'outcomes-midnight.json', JSON.stringify(PENDING_OUTCOMES));
+    const first = await gradeDailyPick({
+      pickPath,
+      outcomesPath: pendingOutcomesPath,
+      now: new Date('2026-12-18T00:05:00.000Z'),
+    });
+    expect(first.gradePath).toBe(gradePathFor(pickPath));
+    expect(first.grade.parlayResult).toBe('pending');
+    expect(first.grade.legs.map((leg) => leg.result)).toEqual(['win', 'win', 'pending']);
+    expect(first.grade.legs[2]).toMatchObject({ rowId: 'R7', basis: 'pending', reason: 'event_not_completed' });
+    expect(first.grade.pendingLegs).toEqual(['R7']);
+    expect(first.grade.pendingEventIds).toEqual(['nhl-1']);
+    expect(first.grade.attempts).toBe(1);
+    expect(first.grade.parlay).toMatchObject({ wins: 2, losses: 0, pending: 1, decidedLegs: 2 });
+    expect(first.grade.legs[0]).toMatchObject({
+      result: 'win',
+      basis: 'event_score',
+      closingOddsAmerican: -105,
+    });
+    expect(first.grade.legs[0]!.clvProbability).not.toBeNull();
+
+    const completedOutcomesPath = await writeTempFile(dir, 'outcomes-3am.json', JSON.stringify(COMPLETED_OUTCOMES));
+    const second = await gradeDailyPick({
+      pickPath,
+      outcomesPath: completedOutcomesPath,
+      retryPending: true,
+      now: new Date('2026-12-18T03:00:00.000Z'),
+    });
+    expect(second.grade.parlayResult).toBe('win');
+    expect(second.grade.legs.map((leg) => leg.result)).toEqual(['win', 'win', 'win']);
+    expect(second.grade.pendingLegs).toEqual([]);
+    expect(second.grade.pendingEventIds).toEqual([]);
+    expect(second.grade.attempts).toBe(2);
+    expect(second.grade.retryPending).toBe(true);
+    expect(second.grade.firstGradedAt).toBe('2026-12-18T00:05:00.000Z');
+    expect(JSON.parse(await readFile(first.gradePath, 'utf8')).parlayResult).toBe('win');
+    expect(await readFile(pickPath, 'utf8')).toBe(pickBefore);
+  });
+
+  it('grades win/loss/push/pending from explicit leg results and event scores', () => {
+    const pick = fixturePick();
+
+    const allScores = gradeLockedPick({ pick, outcomes: COMPLETED_OUTCOMES });
+    expect(allScores.parlayResult).toBe('win');
+    expect(allScores.legs.map((leg) => leg.result)).toEqual(['win', 'win', 'win']);
+    expect(allScores.legs[2]).toMatchObject({ rowId: 'R7', reason: 'spread margin 0.5' });
+
+    const losing = gradeLockedPick({
+      pick,
+      outcomes: {
+        events: {
+          ...COMPLETED_OUTCOMES.events,
+          'nfl-1': {
+            ...COMPLETED_OUTCOMES.events['nfl-1'],
+            homeScore: 17,
+            awayScore: 24,
+          },
+        },
+      },
+    });
+    expect(losing.parlayResult).toBe('loss');
+    expect(losing.legs.map((leg) => leg.result)).toEqual(['win', 'loss', 'win']);
+
+    const explicitLoss = gradeLockedPick({
+      pick,
+      outcomes: {
+        legs: {
+          R1: { result: 'win' },
+          R4: { result: 'loss' },
+          R7: { result: 'win' },
+        },
+      },
+    });
+    expect(explicitLoss.parlayResult).toBe('loss');
+    expect(explicitLoss.legs.map((leg) => leg.basis)).toEqual(['explicit', 'explicit', 'explicit']);
+
+    const mixedPending = gradeLockedPick({
+      pick,
+      outcomes: {
+        legs: {
+          R1: { result: 'win' },
+          R4: { result: 'push' },
+          R7: { result: 'pending' },
+        },
+      },
+    });
+    expect(mixedPending.parlayResult).toBe('pending');
+    expect(mixedPending.legs.map((leg) => leg.result)).toEqual(['win', 'push', 'pending']);
+    expect(mixedPending.pendingLegs).toEqual(['R7']);
+
+    const allPush = gradeLockedPick({
+      pick,
+      outcomes: {
+        legs: {
+          R1: { result: 'push' },
+          R4: { result: 'push' },
+          R7: { result: 'push' },
+        },
+      },
+    });
+    expect(allPush.parlayResult).toBe('push');
+
+    const winWithPush = gradeLockedPick({
+      pick,
+      outcomes: {
+        legs: {
+          R1: { result: 'win' },
+          R4: { result: 'push' },
+          R7: { result: 'win' },
+        },
+      },
+    });
+    expect(winWithPush.parlayResult).toBe('win');
+
+    const missingEvent = gradeLockedPick({
+      pick,
+      outcomes: { events: {} },
+    });
+    expect(missingEvent.parlayResult).toBe('pending');
+    expect(missingEvent.legs.every((leg) => leg.reason === 'event_not_found')).toBe(true);
+  });
+});
+
+describe('audit and lessons updates', () => {
+  it('writes structured audit JSON, updates rules/observations/audit log, and never edits the locked pick', async () => {
+    const dir = await makeTempDir();
+    const runsDir = path.join(dir, 'shadow-runs');
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
+    const pick = fixturePick();
+    const pickPath = await writePickFixture(runsDir, pick);
+    const pickBefore = await readFile(pickPath, 'utf8');
+
+    const lossOutcomes = {
+      asOf: '2026-12-18T03:00:00Z',
+      legs: {
+        R1: { result: 'win', closingOdds: -130 },
+        R4: { result: 'loss', closingOdds: -130 },
+        R7: { result: 'win', closingOdds: -130 },
+      },
+    };
+    const outcomesPath = await writeTempFile(dir, 'outcomes.json', JSON.stringify(lossOutcomes));
+    const graded = await gradeDailyPick({
+      pickPath,
+      outcomesPath,
+      now: new Date('2026-12-18T00:05:00.000Z'),
+    });
+    expect(graded.grade.parlayResult).toBe('loss');
+
+    const { audit, auditPath, lessonsPath: updatedLessonsPath } = await auditDailyPick({
+      pickPath,
+      lessonsPath,
+      now: new Date('2026-12-18T00:10:00.000Z'),
+    });
+
+    expect(auditPath).toBe(auditPathFor(pickPath));
+    const savedAudit = JSON.parse(await readFile(auditPath, 'utf8'));
+    expect(savedAudit).toMatchObject({
+      tool: 'shadow-swarm-audit',
+      date: DATE,
+      pickId: pick.pickId,
+      lockedPickUnmodified: true,
+    });
+    expect(savedAudit.result.parlayResult).toBe('loss');
+    expect(savedAudit.result.legs.map((leg: any) => `${leg.rowId}:${leg.result}`)).toEqual([
+      'R1:win',
+      'R4:loss',
+      'R7:win',
+    ]);
+    expect(savedAudit.processVsLuck.label).toBe('process_good_result_unlucky');
+    expect(savedAudit.clv.available).toBe(true);
+    expect(savedAudit.clv.averageClvPercent).toBeCloseTo(4.14, 1);
+    expect(savedAudit.dataThatDrovePick.reasoning).toContain('[RULE-001]');
+    expect(savedAudit.dataThatDrovePick.legs).toHaveLength(3);
+    expect(savedAudit.dataThatDrovePick.citedLessons.map((c: any) => c.id)).toEqual(['RULE-001']);
+    expect(savedAudit.dataIgnored).toEqual(['referee assignments']);
+    expect(savedAudit.missingData).toEqual(['weather forecast']);
+    expect(savedAudit.confidenceBrier).toMatchObject({ confidence: 0.62, outcomeScore: 0, brier: 0.3844 });
+    expect(savedAudit.nextChanges).toEqual(
+      expect.arrayContaining(['Capture closing line movement earlier', 'Keep process; review variance over more games.'])
+    );
+    expect(savedAudit.lessonsUpdate.ruleUpdates).toHaveLength(1);
+    expect(savedAudit.lessonsUpdate.ruleUpdates[0]).toMatchObject({
+      ruleId: 'RULE-001',
+      counted: true,
+      gamesBefore: 2,
+      gamesAfter: 3,
+      winsAfter: 1,
+      lossesAfter: 2,
+      pushesAfter: 0,
+    });
+    expect(savedAudit.lessonsUpdate.ruleUpdates[0].applied).toContain(DATE);
+    expect(savedAudit.lessonsUpdate.unmatchedCitations).toEqual([]);
+    expect(savedAudit.lockedPickHash).toBe(audit.lockedPickHash);
+
+    // Locked pick file is untouched by audit.
+    expect(await readFile(pickPath, 'utf8')).toBe(pickBefore);
+
+    // Lessons file: rule stats updated in place, observation added separately, readable audit entry added.
+    expect(updatedLessonsPath).toBe(path.resolve(lessonsPath));
+    const lessonsAfterFirst = await readFile(lessonsPath, 'utf8');
+    const parsedAfter = parseLessonsMarkdown(lessonsAfterFirst, lessonsPath);
+    const rule = parsedAfter.rules.find((r) => r.id === 'RULE-001')!;
+    expect(rule).toMatchObject({ games: 3, wins: 1, losses: 2, pushes: 0 });
+    expect(rule.applied).toEqual(['2026-12-15', '2026-12-16', DATE]);
+    expect(rule.text).toBe('Fade stale totals when line moved 1+ point against the model.');
+    const untouchedRule = parsedAfter.rules.find((r) => r.id === 'RULE-002')!;
+    expect(untouchedRule).toMatchObject({ games: 1, wins: 0, losses: 1 });
+    const observation = parsedAfter.observations.find((o) => o.id === `OBS-AUDIT-${DATE}`)!;
+    expect(observation).toBeTruthy();
+    expect(observation.date).toBe(DATE);
+    expect(observation.text).toContain('LOSS');
+    expect(parsedAfter.rules.some((r) => r.id === `OBS-AUDIT-${DATE}`)).toBe(false);
+    expect(lessonsAfterFirst).toContain(`<!-- SHADOW-AUDIT:${DATE}:START -->`);
+    expect(lessonsAfterFirst).toContain(`<!-- SHADOW-AUDIT:${DATE}:END -->`);
+    expect(lessonsAfterFirst).toContain('### 2026-12-17 — Shadow Daily Audit');
+    expect(lessonsAfterFirst).toContain('- Result: loss;');
+    expect(lessonsAfterFirst).toContain('- Process vs luck: process_good_result_unlucky');
+    expect(lessonsAfterFirst).toContain('- CLV: avg 4.14%');
+    expect(lessonsAfterFirst).toContain('- Data that drove pick:');
+    expect(lessonsAfterFirst).toContain('- Data ignored: referee assignments');
+    expect(lessonsAfterFirst).toContain('- Missing data: weather forecast');
+    expect(lessonsAfterFirst).toContain('- Confidence/Brier: Confidence 0.62; outcome score 0; Brier 0.3844');
+    expect(lessonsAfterFirst).toContain('- Next changes:');
+    expect(lessonsAfterFirst).toContain('- Rules applied/cited: RULE-001');
+
+    // Re-audit same date: idempotent (no duplicate observation, audit block, applied date, or W/L increment).
+    const second = await auditDailyPick({
+      pickPath,
+      lessonsPath,
+      now: new Date('2026-12-18T00:20:00.000Z'),
+    });
+    expect(second.audit.lessonsUpdate.ruleUpdates[0]).toMatchObject({
+      ruleId: 'RULE-001',
+      counted: false,
+      gamesBefore: 3,
+      gamesAfter: 3,
+    });
+    const lessonsAfterSecond = await readFile(lessonsPath, 'utf8');
+    expect(lessonsAfterSecond).toBe(lessonsAfterFirst);
+    expect(lessonsAfterSecond.match(new RegExp(`SHADOW-AUDIT:${DATE}:START`, 'g'))).toHaveLength(1);
+    expect(lessonsAfterSecond.match(new RegExp(`OBS-AUDIT-${DATE}`, 'g'))).toHaveLength(1);
+    expect(lessonsAfterSecond.match(new RegExp(DATE, 'g'))!.length).toBeGreaterThan(1);
+    const parsedSecond = parseLessonsMarkdown(lessonsAfterSecond, lessonsPath);
+    expect(parsedSecond.rules.find((r) => r.id === 'RULE-001')).toMatchObject({
+      games: 3,
+      wins: 1,
+      losses: 2,
+    });
+    expect(parsedSecond.rules.find((r) => r.id === 'RULE-001')!.applied).toEqual([
+      '2026-12-15',
+      '2026-12-16',
+      DATE,
+    ]);
+    expect(await readFile(pickPath, 'utf8')).toBe(pickBefore);
+  });
+
+  it('keeps a pending one-game observation separate until the final audit updates existing rule records once', async () => {
+    const dir = await makeTempDir();
+    const runsDir = path.join(dir, 'shadow-runs');
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
+    const pickPath = await writePickFixture(runsDir, fixturePick());
+    const pickBefore = await readFile(pickPath, 'utf8');
+
+    const pendingOutcomesPath = await writeTempFile(dir, 'outcomes-pending.json', JSON.stringify(PENDING_OUTCOMES));
+    await gradeDailyPick({
+      pickPath,
+      outcomesPath: pendingOutcomesPath,
+      now: new Date('2026-12-18T00:05:00.000Z'),
+    });
+    const firstAudit = await auditDailyPick({
+      pickPath,
+      lessonsPath,
+      now: new Date('2026-12-18T00:10:00.000Z'),
+    });
+    expect(firstAudit.audit.result.parlayResult).toBe('pending');
+    expect(firstAudit.audit.processVsLuck.label).toBe('pending');
+    expect(firstAudit.audit.confidenceBrier.brier).toBeNull();
+    expect(firstAudit.audit.missingData).toEqual(
+      expect.arrayContaining(['weather forecast', 'pending outcomes for event(s): nhl-1'])
+    );
+    expect(firstAudit.audit.lessonsUpdate.ruleUpdates[0]).toMatchObject({
+      ruleId: 'RULE-001',
+      counted: false,
+      gamesBefore: 2,
+      gamesAfter: 2,
+    });
+    const afterPending = await readFile(lessonsPath, 'utf8');
+    const pendingParsed = parseLessonsMarkdown(afterPending, lessonsPath);
+    expect(pendingParsed.rules.find((r) => r.id === 'RULE-001')).toMatchObject({ games: 2, wins: 1, losses: 1 });
+    expect(pendingParsed.observations.find((o) => o.id === `OBS-AUDIT-${DATE}`)!.text).toContain('PENDING');
+    expect(pendingParsed.observations.some((o) => /RULE/.test(o.id))).toBe(false);
+    expect(pendingParsed.rules).toHaveLength(2);
+
+    const completedOutcomesPath = await writeTempFile(dir, 'outcomes-final.json', JSON.stringify(COMPLETED_OUTCOMES));
+    await gradeDailyPick({
+      pickPath,
+      outcomesPath: completedOutcomesPath,
+      retryPending: true,
+      now: new Date('2026-12-18T03:00:00.000Z'),
+    });
+    const finalAudit = await auditDailyPick({
+      pickPath,
+      lessonsPath,
+      now: new Date('2026-12-18T03:05:00.000Z'),
+    });
+    expect(finalAudit.audit.result.parlayResult).toBe('win');
+    expect(finalAudit.audit.lessonsUpdate.ruleUpdates[0]).toMatchObject({
+      ruleId: 'RULE-001',
+      counted: true,
+      gamesBefore: 2,
+      gamesAfter: 3,
+      winsAfter: 2,
+      lossesAfter: 1,
+    });
+    const afterFinal = await readFile(lessonsPath, 'utf8');
+    const finalParsed = parseLessonsMarkdown(afterFinal, lessonsPath);
+    expect(finalParsed.rules.find((r) => r.id === 'RULE-001')).toMatchObject({ games: 3, wins: 2, losses: 1 });
+    expect(finalParsed.rules.find((r) => r.id === 'RULE-001')!.applied).toContain(DATE);
+    const finalObs = finalParsed.observations.filter((o) => o.id === `OBS-AUDIT-${DATE}`);
+    expect(finalObs).toHaveLength(1);
+    expect(finalObs[0]!.text).toContain('WIN');
+    expect(afterFinal.match(new RegExp(`SHADOW-AUDIT:${DATE}:START`, 'g'))).toHaveLength(1);
+    expect(finalParsed.rules).toHaveLength(2);
+    expect(await readFile(pickPath, 'utf8')).toBe(pickBefore);
+    expect(path.dirname(pickPath)).toBe(dateDirFor(runsDir, DATE));
+  });
+
+  it('updates generic bullet-rule records through the managed rule ledger without rewriting rule text', async () => {
+    const dir = await makeTempDir();
+    const runsDir = path.join(dir, 'shadow-runs');
+    const genericLessons = [
+      '# Shadow Analyst Lessons',
+      '',
+      '## Rules',
+      '- RULE-GEN: Fade bad teams.',
+      '',
+      '## Observations',
+      '- [2026-12-16] Wind under.',
+    ].join('\n');
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', genericLessons);
+    const pick = fixturePick();
+    pick.lessonCitations = [{ id: 'RULE-GEN', kind: 'rule', text: 'Fade bad teams.' }];
+    const pickPath = await writePickFixture(runsDir, pick);
+    const outcomesPath = await writeTempFile(
+      dir,
+      'outcomes.json',
+      JSON.stringify({
+        legs: {
+          R1: { result: 'win' },
+          R4: { result: 'win' },
+          R7: { result: 'win' },
+        },
+      })
+    );
+    const graded = await gradeDailyPick({ pickPath, outcomesPath });
+    expect(graded.grade.parlayResult).toBe('win');
+    const { audit } = await auditDailyPick({ pickPath, lessonsPath });
+    expect(audit.lessonsUpdate.ruleUpdates).toHaveLength(1);
+    expect(audit.lessonsUpdate.ruleUpdates[0]).toMatchObject({
+      ruleId: 'RULE-GEN',
+      counted: true,
+      gamesBefore: 0,
+      gamesAfter: 1,
+      winsAfter: 1,
+    });
+    const text = await readFile(lessonsPath, 'utf8');
+    expect(text).toContain('- RULE-GEN: Fade bad teams.');
+    expect(text).toContain('<!-- SHADOW-RULE-RECORDS:START -->');
+    expect(text).toContain(`- RULE-GEN | games: 1 | wins: 1 | losses: 0 | pushes: 0 | applied: ${DATE}`);
+    const parsed = parseLessonsMarkdown(text, lessonsPath);
+    expect(parsed.rules.find((r) => r.id === 'RULE-GEN')).toMatchObject({
+      games: 1,
+      wins: 1,
+      losses: 0,
+      pushes: 0,
+    });
+    expect(parsed.rules.find((r) => r.id === 'RULE-GEN')!.applied).toEqual([DATE]);
+  });
+});

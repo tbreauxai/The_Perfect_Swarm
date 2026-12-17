@@ -5,6 +5,7 @@ dist/
 coverage/
 .live-verify/
 .shadow-swarm/
+shadow-runs/
 .DS_Store
 *.log
 *.tgz
