@@ -6,9 +6,14 @@ import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NV
 import { GeminiAdapter } from './providers/gemini.ts';
 import { GroqAdapter } from './providers/groq.ts';
 import { CloudflareAdapter } from './providers/cloudflare.ts';
-import { globalProviderLimiter, PROMPT_EXCEEDS_LIMIT_REASON } from './providers/limiter.ts';
+import { globalProviderLimiter, PROMPT_EXCEEDS_LIMIT_REASON, PROVIDER_LIMITS } from './providers/limiter.ts';
 import { globalTokenBudgetManager } from './loadBalancer.ts';
 import { seatBudget } from './context/promptBudget.ts';
+import { TokenEstimator } from './compression/tokenEstimator.ts';
+import {
+  COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION,
+  CRITIC_VERDICT_SYSTEM_INSTRUCTION,
+} from './engine/constants.ts';
 
 const lbStub: any = {
   calculateScore: () => 0,
@@ -143,6 +148,181 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
     expect(cloudflarePrompt.length).toBe(heavyPrompt.length);
     expect(groqPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
     expect(groqPrompt).toContain('critic prompt compacted');
+  });
+
+  it('L39b: swaps in the compact critic system and fits prompt+system when full critic system does not fit Groq', async () => {
+    let groqCalls = 0;
+    let cloudflareCalls = 0;
+    let capturedPrompt = '';
+    let capturedSystem = '';
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(opts: any) {
+        groqCalls++;
+        capturedPrompt = opts.prompt;
+        capturedSystem = opts.systemInstruction || '';
+        return jsonOk();
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'cloudflare',
+      async call() {
+        cloudflareCalls++;
+        return jsonOk();
+      },
+    } as any);
+
+    const agent = new Agent(
+      'Risk Critic',
+      'openai/gpt-oss-120b',
+      'groq',
+      'groq-test',
+      undefined,
+      [{ provider: 'cloudflare', modelName: 'cf-model', apiKey: 'cf-test' }],
+      lbStub,
+      'critic'
+    );
+    agent.preserveFallbackOrder = true;
+    agent.setSystemInstruction(CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+    const heavyPrompt = `Task:\n<user_task>\nAudit this timeless slate\n</user_task>\n\nProposed Picks (audit these legs):\n- R1 Home Team 0 -3.5\n\nGame Slate:\n${'R1 SPR Home Team 0 -3.5 (-110) form data '.repeat(220)}\n\nOUTPUT CONTRACT:\nJSON only`;
+    const context = new SwarmContext();
+
+    const result: any = await agent.run(heavyPrompt, context, {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+    });
+
+    expect(result.criticApproved).toBe(true);
+    expect(groqCalls).toBe(1);
+    expect(cloudflareCalls).toBe(0);
+    expect(capturedSystem).toBe(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+    expect(capturedSystem.length + capturedPrompt.length).toBeLessThanOrEqual(
+      seatBudget('groq').maxPromptChars
+    );
+    expect(
+      TokenEstimator.estimatePayloadTokens(`${capturedSystem}\n${capturedPrompt}`)
+    ).toBeLessThanOrEqual(PROVIDER_LIMITS.groq!.maxInputTokens!);
+    expect(
+      context.events.some(
+        (e) =>
+          e.action === 'Provider Skipped' &&
+          (e as any).failover?.fromProvider === 'groq' &&
+          (e as any).failover?.reason === PROMPT_EXCEEDS_LIMIT_REASON
+      )
+    ).toBe(false);
+    const compactEvent = context.events.find(
+      (e) => e.action === 'Critic Prompt Compacted for Provider Budget' && (e as any).output?.systemSwapped === true
+    );
+    expect(compactEvent).toBeTruthy();
+    expect((compactEvent as any).output.fits).toBe(true);
+  });
+
+  it('L39b: after Cloudflare timeout on a full critic system, compacts system+prompt for Groq without a Groq skip', async () => {
+    let cloudflareSystem = '';
+    let cloudflarePrompt = '';
+    let groqPrompt = '';
+    let groqSystem = '';
+    ProviderRegistry.register({
+      providerName: 'cloudflare',
+      async call(opts: any) {
+        cloudflareSystem = opts.systemInstruction || '';
+        cloudflarePrompt = opts.prompt;
+        throw new Error('Request timed out after 55000ms [TIMEOUT]');
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(opts: any) {
+        groqPrompt = opts.prompt;
+        groqSystem = opts.systemInstruction || '';
+        return jsonOk();
+      },
+    } as any);
+
+    const agent = new Agent(
+      'Risk Critic',
+      'cf-model',
+      'cloudflare',
+      'cf-test',
+      undefined,
+      [{ provider: 'groq', modelName: 'openai/gpt-oss-120b', apiKey: 'groq-test' }],
+      lbStub,
+      'critic'
+    );
+    agent.preserveFallbackOrder = true;
+    agent.setSystemInstruction(CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+    const heavyPrompt = `Task:\n<user_task>\nAudit proposed legs\n</user_task>\n\nProposed Picks (audit these legs):\n- R3 Home Team 0 -3.5\n\nGame Slate:\n${'R3 SPR Home Team 0 -3.5 (-110) row evidence '.repeat(220)}\n\nOUTPUT CONTRACT:\nJSON only`;
+    const context = new SwarmContext();
+
+    const result: any = await agent.run(heavyPrompt, context, {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+    });
+
+    expect(result.criticApproved).toBe(true);
+    expect(cloudflareSystem).toBe(CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+    expect(cloudflarePrompt).toBe(heavyPrompt);
+    expect(groqSystem).toBe(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+    expect(groqSystem.length + groqPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
+    expect(TokenEstimator.estimatePayloadTokens(`${groqSystem}\n${groqPrompt}`)).toBeLessThanOrEqual(
+      PROVIDER_LIMITS.groq!.maxInputTokens!
+    );
+    expect(
+      context.events.some(
+        (e) =>
+          e.action === 'Provider Skipped' &&
+          (e as any).failover?.fromProvider === 'groq' &&
+          (e as any).failover?.reason === PROMPT_EXCEEDS_LIMIT_REASON
+      )
+    ).toBe(false);
+  });
+
+  it('L39b: rejects corrupted/quoted critic JSON before accepting it and fails over', async () => {
+    let groqCalls = 0;
+    let cloudflareCalls = 0;
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call() {
+        groqCalls++;
+        return '{\\"seat\\":\\"critic\\",\\"picks\\":[{\\"row\\":\\"SPR TR -4.5(-110)\\"}]}';
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'cloudflare',
+      async call() {
+        cloudflareCalls++;
+        return jsonOk();
+      },
+    } as any);
+
+    const agent = new Agent(
+      'Risk Critic',
+      'openai/gpt-oss-120b',
+      'groq',
+      'groq-test',
+      undefined,
+      [{ provider: 'cloudflare', modelName: 'cf-model', apiKey: 'cf-test' }],
+      lbStub,
+      'critic'
+    );
+    agent.preserveFallbackOrder = true;
+    const context = new SwarmContext();
+    const result: any = await agent.run('Audit R1 for this game only', context, {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+    });
+
+    expect(result.criticApproved).toBe(true);
+    expect(groqCalls).toBe(1);
+    expect(cloudflareCalls).toBe(1);
+    expect(
+      context.events.some(
+        (e) =>
+          e.action === 'Provider Failover Triggered' &&
+          (e as any).failover?.fromProvider === 'groq' &&
+          (e as any).failover?.reason === 'unparsed_json'
+      )
+    ).toBe(true);
   });
 
   it('gives Risk Critic on NVIDIA Ultra the 60-90s default timeout, fails over without a model cooldown, and keeps the seat usable', async () => {

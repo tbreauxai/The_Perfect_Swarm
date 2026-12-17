@@ -40,6 +40,7 @@ import {
     RED_TEAM_ANALYST_SYSTEM_INSTRUCTION,
     CRITIC_VERDICT_SYSTEM_INSTRUCTION,
     COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION,
+    CRITIC_SCORECARD_SYSTEM_INSTRUCTION,
     MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION,
     UNCERTAIN_QUESTIONABLE_RULE
 } from './constants.ts';
@@ -842,7 +843,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         const defaultInstruction = isCritic
             ? (isMorningJudgeRun
                 ? MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION
-                : (isTightCriticBudget ? COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION : CRITIC_VERDICT_SYSTEM_INSTRUCTION))
+                : (scorecardMode
+                    ? CRITIC_SCORECARD_SYSTEM_INSTRUCTION
+                    : (isTightCriticBudget ? COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION : CRITIC_VERDICT_SYSTEM_INSTRUCTION)))
             : (isRedTeam ? RED_TEAM_ANALYST_SYSTEM_INSTRUCTION : ANALYST_SYSTEM_INSTRUCTION);
         const customSeatPrompt = !isCritic
             ? (settings?.systemPrompts?.[(analyst as any).id || analyst.role] || settings?.systemPrompts?.[analyst.role])
@@ -1361,7 +1364,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         const providerKey = String(analyst.provider || '').toLowerCase().trim();
                         const providerInputTokenCap = PROVIDER_LIMITS[providerKey]?.maxInputTokens;
                         const defaultInstructionEligible = !hasExplicitSeatOverride && !isRedTeam && !seatPersona;
-                        const candidateSystems = defaultInstructionEligible
+                        const candidateSystems = defaultInstructionEligible && !isCritic
                             ? [baseInstruction, ...buildCompactAnalystSystemCandidates(scorecardMode, seatFeedbackNote)]
                             : [baseInstruction];
                         const scorecardSuffix = scorecardMode ? scorecardInstruction : '';

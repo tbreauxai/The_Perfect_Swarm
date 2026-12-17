@@ -292,6 +292,57 @@ Edge: 4.2% with confidence: 0.85. Key risk: starting pitcher scratch.
     expect(v.scorecard?.status).toBe("ok");
   });
 
+  it("L39b: rejects quoted/corrupted/truncated critic JSON and never synthesizes from R# prose", () => {
+    const validCritic = { ...VALID, seat: "critic", picks: [{ row: "R12" }], row_risks: [{ row: "R12", key_risk: "thin line" }] };
+    expect(
+      validateScorecard(JSON.stringify(validCritic), "critic", CriticScorecardSchema).ok,
+    ).toBe(true);
+    const quoted = JSON.stringify(JSON.stringify(validCritic));
+    expect(validateScorecard(quoted, "critic", CriticScorecardSchema).ok).toBe(false);
+    const corrupted = '{\\"seat\\":\\"critic\\",\\"picks\\":[{\\"row\\":\\"R12\\"}]}';
+    expect(validateScorecard(corrupted, "critic", CriticScorecardSchema).ok).toBe(false);
+    const truncated = '{"seat":"critic","picks":[{"row":"R12"}';
+    expect(validateScorecard(truncated, "critic", CriticScorecardSchema).ok).toBe(false);
+    const prose = "Critic veto: R12 is risky. Key risk: thin line. Confidence: 0.5";
+    expect(validateScorecard(prose, "critic", CriticScorecardSchema).ok).toBe(false);
+  });
+
+  it("L39b: critic repair accepts a valid retry and rejects corrupted/quoted output after one repair", async () => {
+    const corrupted = '{\\"seat\\":\\"critic\\",\\"picks\\":[{\\"row\\":\\"R12\\"}]}';
+    const validCritic = JSON.stringify({ ...VALID, seat: "critic", picks: [{ row: "R12" }], row_risks: [{ row: "R12", key_risk: "thin line" }] });
+    const recovered = fakeAgent([corrupted, validCritic]);
+    const ctxOk = new SwarmContext();
+    const ok = await runScorecardSeat({
+      agent: recovered.agent,
+      seat: "critic",
+      prompt: "P",
+      context: ctxOk,
+      runConfig: { maxTokens: 800 },
+      schema: CriticScorecardSchema,
+    });
+    expect(ok.repaired).toBe(true);
+    expect(ok.scorecard?.picks[0]?.row).toBe("R12");
+    expect(recovered.prompts.length).toBe(2);
+    expect(getDegraded(ctxOk)).toEqual([]);
+
+    const failed = fakeAgent([corrupted, "Critic review: R12 looks risky. Key risk: thin line."]);
+    const ctxBad = new SwarmContext();
+    const bad = await runScorecardSeat({
+      agent: failed.agent,
+      seat: "critic",
+      prompt: "P",
+      context: ctxBad,
+      runConfig: { maxTokens: 800 },
+      schema: CriticScorecardSchema,
+    });
+    expect(bad.scorecard).toBeUndefined();
+    expect(bad.unstructured).toContain("R12");
+    expect(failed.prompts.length).toBe(2);
+    expect(getDegraded(ctxBad)).toEqual(["critic"]);
+    expect(ctxBad.events.some((e) => e.action === "Scorecard Invalid (one repair attempt)")).toBe(true);
+    expect(ctxBad.events.some((e) => e.action === "Scorecard Unstructured (seat degraded)")).toBe(true);
+  });
+
   it("preserves unstructured recommendations as synthesized scorecard without dropping seat in runScorecardSeat", async () => {
     const prose = "Strong play on R88: value spread. Edge 2.5%, confidence 0.7. Risk: rain forecast.";
     const f = fakeAgent([prose]);

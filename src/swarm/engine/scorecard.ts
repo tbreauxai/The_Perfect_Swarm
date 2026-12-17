@@ -10,7 +10,7 @@ import {
   type AnalystScorecard,
 } from "../types.ts";
 import { isJudgmentSchemaV2, sideEvColumn } from "../morning/judgment.ts";
-import { parseJsonSafe } from "../parser.ts";
+import { parseJsonSafe, parseStrictJsonObject } from "../parser.ts";
 import { recordDegraded } from "./partialResult.ts";
 import type { ToolRegistry } from "../tools/index.ts";
 import { runSeatWithTools } from "./seatToolLoop.ts";
@@ -148,7 +148,8 @@ export function validateScorecard<T = AnalystScorecard>(
     raw: unknown,
     seat: string,
     schema: { safeParse: (data: unknown) => any } = AnalystScorecardSchema,
-    v2: boolean = scorecardV2()
+    v2: boolean = scorecardV2(),
+    strictCriticOption: boolean = false
 ): ScorecardValidation<T> {
     if (v2) {
         // S7: the LLM edge is dropped; the v1 schemas map to their no-edge v2 twins.
@@ -156,8 +157,28 @@ export function validateScorecard<T = AnalystScorecard>(
         else if (schema === CriticScorecardSchema) schema = CriticScorecardSchemaV2;
     }
     const text = toText(raw);
-    const parsed = parseJsonSafe<any>(raw, null);
+    // L39b: critic replies must be strict scorecard JSON. Reject quoted/corrupted/
+    // truncated JSON and never synthesize a scorecard from prose or R# regex matches
+    // (analyst auto-synthesis stays unchanged below).
+    const strictCritic =
+        strictCriticOption ||
+        schema === CriticScorecardSchema ||
+        schema === CriticScorecardSchemaV2 ||
+        /critic|\brisk\b/i.test(String(seat || ""));
+    let parsed: any;
+    if (strictCritic) {
+        const strict = parseStrictJsonObject(raw);
+        if (!strict.ok) {
+            return { ok: false, error: strict.error || 'critic reply is not strict JSON object', text };
+        }
+        parsed = strict.data;
+    } else {
+        parsed = parseJsonSafe<any>(raw, null);
+    }
     if (!isScorecardLike(parsed)) {
+        if (strictCritic) {
+            return { ok: false, error: 'critic reply is not a scorecard JSON object', text };
+        }
         // Auto-extract row IDs via regex (/R\d+/g) from unstructured markdown/prose if standard JSON parse fails
         const rowMatches = text.match(/R\d+/g);
         if (rowMatches && rowMatches.length > 0) {
@@ -324,7 +345,12 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
         : await agent.run(prompt, context, runConfig);
     const coveredEventIds: string[] | undefined = seatToolRes?.coveredEventIds;
     const toolEvidence: string = seatToolRes?.toolEvidence || '';
-    const v1 = validateScorecard<T>(first, seat, schema);
+    const isCriticAgent =
+        /critic|\brisk\b/i.test(String(agent.role || '')) ||
+        /critic|\brisk\b/i.test(String((agent as any).id || ''));
+    const validateSeatScorecard = (candidate: unknown) =>
+        validateScorecard<T>(candidate, seat, schema, scorecardV2(), isCriticAgent);
+    const v1 = validateSeatScorecard(first);
     if (v1.ok) {
         return {
             seat,
@@ -349,7 +375,7 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
     try {
         const repairPrompt = `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${v1.error}). Reply again with the corrected scorecard JSON only.]`;
         const second = await agent.run(repairPrompt, context, { ...runConfig, bypassCache: true });
-        const v2 = validateScorecard<T>(second, seat, schema);
+        const v2 = validateSeatScorecard(second);
         if (v2.ok) {
             await recordScorecardFeedback(
                 'repair',
@@ -380,7 +406,7 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
     }
 
     // Auto-repair fallback: If lastText has valid unstructured recommendations with row IDs, preserve as synthesized scorecard
-    const vFallback = validateScorecard<T>(lastText, seat, schema);
+    const vFallback = validateSeatScorecard(lastText);
     if (vFallback.ok) {
         await recordScorecardFeedback(
             'repair',

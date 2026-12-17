@@ -207,6 +207,65 @@ export function resolveSwarmAgents(
     const seatIndependenceEnabled = isSeatIndependenceEnabled();
     const managerLongContextEnabled = isManagerLongContextRoutingEnabled();
     const isHydrogenModel = (model?: string) => /gemini-4-hydrogen/i.test(String(model || ''));
+    const isGroqGptOss120bModel = (model?: string) =>
+        /^(?:groq\/)?openai\/gpt-oss-120b$/i.test(String(model || '').trim());
+    const rosterGroq120bConfig = rawAgents.find(
+        (a: AgentConfig) =>
+            String(a.provider || '').toLowerCase() === 'groq' &&
+            isGroqGptOss120bModel(normalizeModelForProvider('groq', a.model || (a as any).modelName))
+    );
+    const rosterGroq120bFallback: ProviderCredential | null = (() => {
+        if (!rosterGroq120bConfig) return null;
+        const existing = availableFallbacks.find(
+            (f) =>
+                String(f.provider || '').toLowerCase() === 'groq' &&
+                isGroqGptOss120bModel(f.modelName)
+        );
+        if (existing) return existing;
+        if (!globalProviderLimiter.isAvailable('groq', 'openai/gpt-oss-120b') || isModelDead('groq', 'openai/gpt-oss-120b')) {
+            return null;
+        }
+        const { key, client } = resolveProvider('groq', settings || ({} as SwarmEngineSettings), defaultAi);
+        const apiKey = rosterGroq120bConfig.apiKey ? sanitizeApiKey(rosterGroq120bConfig.apiKey) : key;
+        if (!apiKey) return null;
+        return {
+            provider: 'groq',
+            modelName: 'openai/gpt-oss-120b',
+            apiKey,
+            aiClient: client
+        };
+    })();
+    // L39b: the critic roster prefers Groq gpt-oss-120b over the hardcoded qwen
+    // manager-chain fallback when a Groq seat/fallback is present. Manager behavior
+    // and the default roster stay unchanged.
+    const preferRosterGroqCriticFallback = (
+        fallbacks: ProviderCredential[],
+        primaryProvider: string
+    ): ProviderCredential[] => {
+        if (!rosterGroq120bFallback) return fallbacks;
+        if (String(primaryProvider || '').toLowerCase() === 'groq') return fallbacks;
+        const existingIdx = fallbacks.findIndex(
+            (f) =>
+                String(f.provider || '').toLowerCase() === 'groq' &&
+                isGroqGptOss120bModel(f.modelName)
+        );
+        if (existingIdx >= 0) {
+            const firstGroq = fallbacks.findIndex((f) => String(f.provider || '').toLowerCase() === 'groq');
+            if (firstGroq < 0 || existingIdx <= firstGroq) return fallbacks;
+            const reordered = [...fallbacks];
+            const [preferred] = reordered.splice(existingIdx, 1);
+            if (!preferred) return fallbacks;
+            reordered.splice(firstGroq, 0, preferred);
+            return reordered;
+        }
+        const firstGroq = fallbacks.findIndex((f) => String(f.provider || '').toLowerCase() === 'groq');
+        if (firstGroq >= 0) {
+            const withPreferred = [...fallbacks];
+            withPreferred.splice(firstGroq, 0, rosterGroq120bFallback);
+            return withPreferred;
+        }
+        return [...fallbacks, rosterGroq120bFallback];
+    };
 
     interface PendingSeat {
         seat: string;
@@ -321,9 +380,12 @@ export function resolveSwarmAgents(
                 ? rawFallbacks.filter((f) => !f.modelName || !peerPrimarySet.has(f.modelName.toLowerCase()))
                 : rawFallbacks;
             const roleKind = classifySeatRole(ac.role, ac.id);
-            const orderedFallbacks = seatIndependenceEnabled
-                ? orderFallbacksForRole(roleKind, aFallbacks)
+            const criticFallbacks = roleKind === 'critic'
+                ? preferRosterGroqCriticFallback(aFallbacks, String(ac.provider || ''))
                 : aFallbacks;
+            const orderedFallbacks = seatIndependenceEnabled
+                ? orderFallbacksForRole(roleKind, criticFallbacks)
+                : criticFallbacks;
             analystSeats.push({
                 seat: ac.id || ac.role || `analyst-${analystSeats.length + 1}`,
                 role: ac.role || 'Analyst',
@@ -352,11 +414,14 @@ export function resolveSwarmAgents(
         if (finalCKey || isCriticMock) {
             const cModel = normalizeModelForProvider(dedicatedCriticConfig.provider, dedicatedCriticConfig.model || (dedicatedCriticConfig as any).modelName);
             const explicitCriticFallbacks = normalizeFallbackList((dedicatedCriticConfig as any).fallbackProviders || (dedicatedCriticConfig as any).fallbacks);
-            const cFallbacks = mergeFallbacks(
-                explicitCriticFallbacks,
-                buildManagerChain(defaultAi, { provider: dedicatedCriticConfig.provider, model: cModel }),
-                availableFallbacks
-            ).filter(f => f.provider !== dedicatedCriticConfig.provider && !isHydrogenModel(f.modelName));
+            const cFallbacks = preferRosterGroqCriticFallback(
+                mergeFallbacks(
+                    explicitCriticFallbacks,
+                    buildManagerChain(defaultAi, { provider: dedicatedCriticConfig.provider, model: cModel }),
+                    availableFallbacks
+                ).filter(f => f.provider !== dedicatedCriticConfig.provider && !isHydrogenModel(f.modelName)),
+                String(dedicatedCriticConfig.provider || '')
+            );
             criticSeat = {
                 seat: dedicatedCriticConfig.id || dedicatedCriticConfig.role || 'critic',
                 role: dedicatedCriticConfig.role || 'Verification Critic',

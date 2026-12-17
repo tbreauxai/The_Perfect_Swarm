@@ -68,6 +68,46 @@ export function parseJsonSafeWithStatus<T = any>(input: unknown, fallback?: T): 
     return { data: (fallback !== undefined ? fallback : {}) as T, repaired: true, ...traceResult };
 }
 
+export interface StrictJsonObjectResult {
+    ok: boolean;
+    data?: Record<string, any>;
+    error?: string;
+}
+
+/**
+ * Strict JSON-object parser for critic replies. Accepts an object or a raw JSON
+ * object string (with an optional single outer code fence). Rejects quoted JSON
+ * strings, backslash-corrupted objects, truncated JSON and prose instead of
+ * repairing them into something that looks valid.
+ */
+export function parseStrictJsonObject(input: unknown): StrictJsonObjectResult {
+    if (input && typeof input === 'object' && !Array.isArray(input)) {
+        return { ok: true, data: input as Record<string, any> };
+    }
+    if (typeof input !== 'string') {
+        return { ok: false, error: 'reply is not a JSON object' };
+    }
+    let text = input.trim();
+    if (!text) return { ok: false, error: 'reply is empty' };
+    const fence = text.match(/^```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?\s*```$/i);
+    if (fence && fence[1]) text = fence[1].trim();
+    if (text.startsWith('"')) {
+        return { ok: false, error: 'reply is a quoted JSON string, not a JSON object' };
+    }
+    if (!text.startsWith('{') || !text.endsWith('}')) {
+        return { ok: false, error: 'reply is not a complete JSON object (truncated or prose)' };
+    }
+    try {
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return { ok: false, error: 'reply is not a JSON object' };
+        }
+        return { ok: true, data: parsed as Record<string, any> };
+    } catch {
+        return { ok: false, error: 'reply is corrupted JSON' };
+    }
+}
+
 /**
  * Parses JSON safely from any input (object, string, malformed string, or buffer).
  * Never throws under any circumstances.

@@ -223,6 +223,38 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     expect(resolved.managerAgent.modelName).toBe("openai/gpt-oss-120b");
   });
 
+  it("L39b: prefers roster Groq gpt-oss-120b over qwen for critic fallbacks without changing the manager chain", () => {
+    const resolved = resolveSwarmAgents(
+      {
+        agents: [
+          { id: "manager", role: "Manager Node", provider: "cloudflare", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
+          { id: "a1", role: "Quant Proposer", provider: "gemini", model: "gemini-4-hydrogen" },
+          { id: "a2", role: "Market Analyst", provider: "groq", model: "openai/gpt-oss-120b" },
+          { id: "critic", role: "Verification Critic", provider: "nvidia", model: "nvidia/nemotron-3.5-super-vl-120b-a12b" },
+        ],
+      } as any,
+      undefined,
+    );
+    const fallbacks = ids(resolved.dedicatedCriticAgent!.getFallbacks());
+    const idx120b = fallbacks.indexOf("groq:openai/gpt-oss-120b");
+    const idxQwen = fallbacks.indexOf("groq:qwen/qwen3.8-27b");
+    expect(idx120b).toBeGreaterThanOrEqual(0);
+    expect(idxQwen).toBeGreaterThanOrEqual(0);
+    expect(idx120b).toBeLessThan(idxQwen);
+
+    const noRoster120b = resolveSwarmAgents(
+      {
+        agents: [
+          { id: "manager", role: "Manager Node", provider: "cloudflare", model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
+          { id: "a2", role: "Market Analyst", provider: "groq", model: "qwen/qwen3.8-27b" },
+          { id: "critic", role: "Verification Critic", provider: "nvidia", model: "nvidia/nemotron-3.5-super-vl-120b-a12b" },
+        ],
+      } as any,
+      undefined,
+    );
+    expect(ids(noRoster120b.dedicatedCriticAgent!.getFallbacks())).not.toContain("groq:openai/gpt-oss-120b");
+  });
+
   it("skips cooled-down and billing-blocked candidates in mergeFallbacks and buildManagerChain without stacking consecutive groq hops", () => {
     globalProviderLimiter.recordFailure(
       "cloudflare",

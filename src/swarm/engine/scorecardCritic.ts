@@ -20,7 +20,9 @@ export const SCORECARD_CRITIC_MAX_TOKENS = 2000;
 
 export const SCORECARD_CRITIC_SYSTEM_INSTRUCTION =
   "You are the Swarm Scorecard Critic. You audit analyst scorecards against the cited table rows only. " +
-  "Name the single biggest risk for every cited row. Never invent rows or numbers. Output strict JSON only.";
+  "Name the single biggest risk for every cited row. Never invent rows or numbers. " +
+  "Reply with ONE scorecard JSON object matching the OUTPUT FORMAT in the prompt (seat, picks, edge when requested, key_risk, confidence, status, row_risks). " +
+  "Do not reply with verdict-shaped JSON (criticApproved/pass/verdict). Output strict JSON only.";
 
 /** Same pick order as the deep-analysis critic: dedicated critic, then a cross-provider analyst, then the first analyst. */
 export function selectScorecardCritic(
@@ -48,7 +50,7 @@ ${renderScorecardLines(bb.scorecards)}
 Cited rows (the only table lines you get):
 ${renderCitedRows(bb)}
 
-Audit the analysts' picks against these rows. Give your own scorecard plus one key_risk (max 120 chars) per cited row.
+Audit the analysts' picks against these rows. Give your own scorecard plus one key_risk (max 120 chars) per cited row. Prefer "status":"ok" and cite the clean playable legs; use "status":"no_play" with "picks":[] only when no cited leg is playable (never a blanket no_play when a cited leg is clean).
 
 OUTPUT FORMAT (this overrides any other output format):
 Reply with ONE JSON object and nothing else:

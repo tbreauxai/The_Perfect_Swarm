@@ -4,6 +4,7 @@ import { getDegraded, recordDegraded } from "./partialResult.ts";
 import {
   runScorecardCritic,
   SCORECARD_CRITIC_MAX_TOKENS,
+  SCORECARD_CRITIC_SYSTEM_INSTRUCTION,
 } from "./scorecardCritic.ts";
 
 describe("scorecard critic provider configuration", () => {
@@ -112,6 +113,45 @@ describe("scorecard critic provider configuration", () => {
     expect(getDegraded(context)).not.toContain("risk-seat");
     expect(criticPrompt).not.toContain("Vetoed leg 1");
     expect(criticPrompt).toContain("a1");
+  });
+
+  it("L39b: aligns the stage-2 critic system with the scorecard schema and rejects corrupted JSON", async () => {
+    let calls = 0;
+    const setSystemInstruction = vi.fn();
+    const critic = {
+      id: "critic",
+      role: "Scorecard Critic",
+      provider: "openrouter",
+      modelName: "test-model",
+      setSystemInstruction,
+      async run() {
+        calls++;
+        return '{\\"seat\\":\\"critic\\",\\"picks\\":[{\\"row\\":\\"R12\\"}]}';
+      },
+    };
+    const context = new SwarmContext();
+    const blackboard: any = {
+      brief: "test",
+      scorecards: [],
+      degraded: [],
+      citedRows: [{ row: "R12", line: "R12|Home @ Away" }],
+      unknownRows: [],
+    };
+    const entry = await runScorecardCritic({
+      critic: critic as any,
+      blackboard,
+      context,
+      bypassCache: false,
+    });
+
+    expect(calls).toBe(2);
+    expect(entry).toMatchObject({ seat: "critic", unstructured: true });
+    expect(getDegraded(context)).toContain("critic");
+    expect(blackboard.scorecards.some((sc: any) => sc.seat === "critic")).toBe(false);
+    expect(setSystemInstruction).toHaveBeenCalledWith(SCORECARD_CRITIC_SYSTEM_INSTRUCTION);
+    expect(SCORECARD_CRITIC_SYSTEM_INSTRUCTION).toContain("ONE scorecard JSON object");
+    expect(SCORECARD_CRITIC_SYSTEM_INSTRUCTION).toContain("Do not reply with verdict-shaped JSON");
+    expect(SCORECARD_CRITIC_SYSTEM_INSTRUCTION).toContain("row_risks");
   });
 
   it("keeps critic degraded state and early entry when the stage-2 scorecard is invalid", async () => {

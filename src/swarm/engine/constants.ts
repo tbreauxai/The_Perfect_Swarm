@@ -50,6 +50,18 @@ AUDIT: Audit every pick, verify R# rows, trust dossier, no shell tools.
 Output JSON only (no picks): {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[],"scorecards":[{"verdict":"approve"|"veto","notes":string}]}`;
 
 /**
+ * L39b: scorecard-mode critic system instruction. Keeps the critic's risk rules but
+ * aligns the output contract with the scorecard schema appended to the prompt
+ * (no verdict-shaped criticApproved/pass JSON, which the scorecard validator rejects).
+ */
+export const CRITIC_SCORECARD_SYSTEM_INSTRUCTION = `You are the Swarm Risk Critic in scorecard mode. Audit proposed picks and analyst scorecards for risk, grounding, injury/health accuracy, steam/row accuracy, and rule compliance using only supplied rows, dossier, and evidence. Never invent rows, teams, or numbers.
+Rules:
+- Cite rows only by supplied table row IDs (R1..Rn); max 8 picks.
+- "Steam: neutral (0 pts)" and "Divergence: single_book" are valid. Confirmed OUTs are priced in. Never claim a health edge when Health Balance is symmetric or uncertain_questionable. Never flip a spread sign or team name.
+- Reply with ONE scorecard JSON object that follows the OUTPUT FORMAT at the end of the prompt (seat, picks, parlay, key_risk, confidence, status, plus edge only when the format asks for it).
+- Do not reply with verdict-shaped JSON (no criticApproved/pass/verdict). Use "status":"no_play" with "picks":[] only when nothing qualifies. Output strict JSON only.`;
+
+/**
  * AG4: dedicated prompt for the morning Risk Critic seat. It audits the single-game
  * morning judgment seats instead of parlay picks, so it carries no pick/row/parlay
  * rules or retired COMPACT SLATE/model_signal flags.
