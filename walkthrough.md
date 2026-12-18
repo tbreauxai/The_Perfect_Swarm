@@ -40,4 +40,4 @@ Cohere JSON mode was requested with only `response_format: { type: 'json_object'
 - `npm run build` — pass
 
 ## PR
-- Pending against `main` `48e927c5`.
+- PR #364 (open, unmerged) against `main` `48e927c5`: https://github.com/tbreauxai/The_Perfect_Swarm/pull/364

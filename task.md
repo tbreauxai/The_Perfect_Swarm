@@ -26,4 +26,4 @@ Branch: `fix/l85-cohere-scorecard-parlay`.
 - [x] Update `task.md`, `implementation_plan.md`, `walkthrough.md`, `plans/fix-queues.md`, and architecture map.
 
 ## Stage 5 — Git Master
-- [ ] Commit, push branch, open PR against `main` `48e927c5`; do not merge.
+- [x] Commit, push branch, open PR #364 against `main` `48e927c5`; do not merge. https://github.com/tbreauxai/The_Perfect_Swarm/pull/364

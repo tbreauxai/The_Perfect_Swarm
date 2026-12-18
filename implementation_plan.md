@@ -6,7 +6,7 @@ Ensure a Quant Proposer fallback to Cohere `command-a-03-2025` returns a valid s
 ## Base / Branch
 - Base: `main` `48e927c5`
 - Branch: `fix/l85-cohere-scorecard-parlay`
-- PR: pending
+- PR: #364 (open, unmerged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/364
 
 ## Root Cause
 Cohere JSON mode was requested with only `response_format: { type: 'json_object' }`. Scorecard calls in both `runScorecardSeat` and shadow-swarm `callScorecardAttempt` did not supply a JSON schema. Cohere returned a malformed nested `parlay` object, and the single repair retry used the same schema-less JSON mode with only the validation error appended, so the malformed `parlay` repeated. Cohere's compatibility API supports schema-constrained JSON via `response_format: { type: 'json_object', schema }`.
