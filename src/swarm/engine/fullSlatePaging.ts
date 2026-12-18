@@ -53,6 +53,8 @@ export interface FullSlatePlanInput {
   reservedSuffix?: string;
   /** Empty tool registry JSON (`[]`) reserve used by assertPromptFits. */
   toolSchemaChars?: number;
+  /** L77: keep wrapper compaction savings out of the dossier room so field caps stay stable. */
+  dossierCharReserve?: number;
   maxPages?: number;
   /** Cap games per page so every page keeps useful dossier detail instead of one-page stuffing. */
   maxGamesPerPage?: number;
@@ -88,9 +90,13 @@ function compactWhitespace(value: unknown): string {
   return String(value || '').replace(/\s+/g, ' ').trim();
 }
 
-/** L27c: keep every R# row but drop padding around the row separators on tight pages. */
+/** L27c/L77: keep every R# row and fact but drop punctuation-only separators on tight pages. */
 function compactRowsText(value: unknown): string {
-  return compactWhitespace(value).replace(/\s*\|\s*/g, '|');
+  const compact = compactWhitespace(value).replace(/\s*\|\s*/g, '|');
+  return compact
+    .replace(/\bR(\d+)\s*:\s*/g, 'R$1 ')
+    .replace(/\|\s*(?=R\d+\b)/g, '  ')
+    .replace(/\|/g, ' ');
 }
 
 function trimCompactText(value: string, maxChars: number): string {
@@ -615,7 +621,8 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
       - headerWrapperOverhead
       - headersText.length
       - dossierWrapperOverhead
-      - Math.max(0, dossierTrimChars);
+      - Math.max(0, dossierTrimChars)
+      - Math.max(0, Math.floor(input.dossierCharReserve ?? 0));
     if (dossierRoom < 60) return null;
 
     const compactEntries = pageEntries.map(entry =>

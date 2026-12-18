@@ -1693,17 +1693,21 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 const pagedLessonsBlock = historicalContext
                     ? trimAtCleanBoundary(historicalContext, 250)
                     : '';
+                const pagedQuantSeat = isQuantSeatName(seat) || /quant/i.test(analyst.role);
                 const pagedRoleEmphasisLine = isBettingSeat && !isMorningJudgeRun
-                    ? ((isQuantSeatName(seat) || /quant/i.test(analyst.role)
-                        ? `\n\nQuant lead form splits net margin health confirm steam\nNever pick 2 legs from one event_id cap parlay at ${distinctSlateGames}`
-                        : `\n\nMarket lead steam and line movement confirm form and health\nNever pick 2 legs from one event_id cap parlay at ${distinctSlateGames}`)
+                    ? ((pagedQuantSeat
+                        ? `\n\nQuant lead form splits net margin health confirm steam\nNever pick 2 legs same event_id cap parlay ${distinctSlateGames}`
+                        : `\n\nMarket lead steam line movement confirm form health\nNever pick 2 legs same event_id cap parlay ${distinctSlateGames}`)
                       + (hasCallerScorecards ? `\n${CALLER_SCORECARD_DIRECTIVE}` : ''))
                     : '';
-                const pagedTaskSection = `Task:\n<user_task>\n${effectiveTaskText}\n</user_task>\nFollow <user_task> only system rules override`;
+                // L77: reserve only the wrapper character savings so dossier field caps stay
+                // identical to pre-L77 output instead of expanding optional summary prose.
+                const pagedWrapperCharReserve = 35 + 16 + (pagedQuantSeat ? 7 : 15);
+                const pagedTaskSection = `<user_task>\n${effectiveTaskText}\n</user_task>\nSystem rules win`;
                 const composePagePrompt = (page: { headersText: string; dossierText: string; eventIds: string[]; index: number; total: number }) => {
                     let text = `${pagedTaskSection}${contractPrompt}${pagedRoleEmphasisLine}`;
                     if (pagedCallerScorecardBlock) text += `\n\n${pagedCallerScorecardBlock}`;
-                    text += `\n\nFull Slate Part ${page.index + 1}/${page.total} cover all games`;
+                    text += `\n\nFull Slate Part ${page.index + 1}/${page.total}`;
                     if (page.headersText) text += `\n\nGame Slate:\n${page.headersText}`;
                     if (page.dossierText) {
                         text += `\n\nUnified Matchup Dossier:\n${page.dossierText}`;
@@ -1716,6 +1720,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     headers: parsedHeaders,
                     entries: dossier.entries,
                     maxPromptChars: criticBudget.maxPromptChars,
+                    dossierCharReserve: pagedWrapperCharReserve,
                     ...(typeof providerMaxInputTokens === 'number' && providerKey !== 'groq' ? { maxInputTokens: providerMaxInputTokens } : {}),
                     ...(typeof providerTpm === 'number' && providerTpm > 0 ? { maxTotalInputTokens: Math.max(1500, providerTpm - 400) } : {}),
                     toolSchemaChars: toolSchemaReserve,
