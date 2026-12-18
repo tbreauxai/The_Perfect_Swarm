@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { reconcileFinalVerdictAndPicks } from './criticAudit.ts';
+import { enforceCriticIntegrityOnFinalAnalysis, reconcileFinalVerdictAndPicks } from './criticAudit.ts';
 
 function passReport() {
   return {
@@ -303,5 +303,99 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
 
     expect(out.picks).toEqual([]);
     expect(out.wageringPass).toBe(true);
+  });
+});
+
+describe('L61 critic scorecard pick allowlist', () => {
+  const scorecard = (pickRows: string[]) => ({
+    seat: 'critic',
+    status: 'ok',
+    picks: pickRows.map((row) => ({ row, note: 'clean' })),
+    edge: 1.5,
+    key_risk: 'late injury report',
+    confidence: 0.6,
+    row_risks: pickRows.map((row) => ({ row, key_risk: 'late injury report' }))
+  });
+
+  const approvedReport = (pickRows: string[]) => ({
+    ui_title: '2-Leg Parlay',
+    summary: 'Legs R11 + R24.',
+    analysis: 'Legs R11 + R24.',
+    picks: pickRows.map((row) => ({ row })),
+    wageringPass: false,
+    pass: false,
+    criticApproved: true,
+    scorecards: [{ seat: 'Risk Critic', verdict: 'approve', criticApproved: true, wageringPass: false }]
+  });
+
+  it('removes manager picks outside the critic scorecard picks (critic R11, manager R11+R24)', () => {
+    const out: any = reconcileFinalVerdictAndPicks(approvedReport(['R11', 'R24']), {
+      criticPass1Approved: true,
+      criticVerdictApproved: true,
+      criticScorecard: scorecard(['R11']),
+      proposedPicks: [{ row: 'R11' }, { row: 'R24' }]
+    });
+
+    expect(out.picks.map((p: any) => p.row)).toEqual(['R11']);
+    expect(out.criticApproved).toBe(true);
+    expect(out.wageringPass).toBe(false);
+    expect(out.pass).toBe(false);
+    expect(out.ui_title).toBe('Single Wager');
+  });
+
+  it('keeps both manager picks when the critic picked R11 and R24', () => {
+    const out: any = reconcileFinalVerdictAndPicks(approvedReport(['R11', 'R24']), {
+      criticPass1Approved: true,
+      criticVerdictApproved: true,
+      criticScorecard: scorecard(['R11', 'R24']),
+      proposedPicks: [{ row: 'R11' }, { row: 'R24' }]
+    });
+
+    expect(out.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+    expect(out.criticApproved).toBe(true);
+    expect(out.wageringPass).toBe(false);
+  });
+
+  it('fails closed NO PLAY when every manager pick is outside the critic picks and no approved proposal exists', () => {
+    const out: any = reconcileFinalVerdictAndPicks(approvedReport(['R24']), {
+      criticPass1Approved: true,
+      criticVerdictApproved: true,
+      criticScorecard: scorecard(['R11'])
+    });
+
+    expect(out.picks).toEqual([]);
+    expect(out.criticApproved).toBe(false);
+    expect(out.wageringPass).toBe(true);
+    expect(out.pass).toBe(true);
+    expect(out.status).toBe('no_play');
+  });
+
+  it('recovers a critic-approved proposed leg instead of keeping a manager pick outside the allowlist', () => {
+    const out: any = reconcileFinalVerdictAndPicks(approvedReport(['R24']), {
+      criticPass1Approved: true,
+      criticVerdictApproved: true,
+      criticScorecard: scorecard(['R11']),
+      proposedPicks: [{ row: 'R11' }, { row: 'R24' }]
+    });
+
+    expect(out.picks.map((p: any) => p.row)).toEqual(['R11']);
+    expect(out.criticApproved).toBe(true);
+    expect(out.wageringPass).toBe(false);
+  });
+
+  it('trims picks outside approvedRowIds in the final critic integrity guard and fails closed if none remain', () => {
+    const keptReport: any = approvedReport(['R11', 'R24']);
+    enforceCriticIntegrityOnFinalAnalysis(keptReport, { approvedRowIds: ['R11'] });
+    expect(keptReport.picks.map((p: any) => p.row)).toEqual(['R11']);
+    expect(keptReport.criticApproved).toBe(true);
+    expect(keptReport.wageringPass).toBe(false);
+
+    const emptyReport: any = approvedReport(['R24']);
+    enforceCriticIntegrityOnFinalAnalysis(emptyReport, { approvedRowIds: ['R11'] });
+    expect(emptyReport.picks).toEqual([]);
+    expect(emptyReport.criticApproved).toBe(false);
+    expect(emptyReport.wageringPass).toBe(true);
+    expect(emptyReport.pass).toBe(true);
+    expect(emptyReport.status).toBe('no_play');
   });
 });

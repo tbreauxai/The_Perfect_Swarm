@@ -18,7 +18,7 @@ import {
 } from "./synthesisPipeline.ts";
 import { parseGameHeaders, filterPicksByCoverage } from "../context/gameHeaders.ts";
 import { extractVetoedLegTargets, mergeVetoedLegTargets } from "../tools/claimGrounding.ts";
-import { isBlanketCriticScorecard } from "../tools/criticAudit.ts";
+import { extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard } from "../tools/criticAudit.ts";
 import { extractRowOptions } from "../tools/marketRowBinding.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
 
@@ -162,6 +162,9 @@ export async function executeScorecardSynthesis(p: {
   const criticStructured = Boolean(criticEntry && !criticEntry.unstructured);
   // `status: no_play` and `picks: []` are critic vetoes, never approval.
   const criticBlanketVeto = Boolean(criticStructured && isBlanketCriticScorecard(criticEntry));
+  const criticApprovedRowIds = criticStructured && !criticBlanketVeto
+    ? extractCriticScorecardApprovedRowIds(criticEntry)
+    : [];
   const criticVerdictApproved = criticEntry
     ? (criticStructured
         ? !criticBlanketVeto &&
@@ -210,6 +213,7 @@ export async function executeScorecardSynthesis(p: {
       ...(blackboard.board ? { rawBoard: blackboard.board } : {}),
       ...(specialistPicks.length > 0 ? { specialistPicks } : {}),
       ...(criticEntry ? { criticScorecard: criticEntry } : {}),
+      ...(criticApprovedRowIds.length > 0 ? { approvedRowIds: criticApprovedRowIds } : {}),
       ...(typeof criticVerdictApproved === 'boolean' ? { criticVerdictApproved } : {}),
       ...(p.runCritic && (!criticEntry || criticEntry.unstructured) ? { criticAuditFailed: true } : {}),
       ...(criticBlanketVeto ? { criticBlanketVeto: true } : {}),

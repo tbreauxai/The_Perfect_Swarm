@@ -509,4 +509,88 @@ describe("critic integrity engine integration", () => {
     expect(result.finalAnalysis.managerSynthesisRecovered).not.toBe(true);
     expect((result.events || []).some((e: any) => e.action === "Manager Synthesis Recovered from Specialist Picks")).toBe(false);
   });
+
+  const L61_DATA = [
+    "event_id=nba-401910121 | sport=basketball_nba | Cleveland Cavaliers @ Orlando Magic | rows=R8:SPR ORL -3.5(-110),R9:SPR CLE +3.5(-110),R10:ML ORL(-150),R11:ML CLE(+130),R12:TOT O 210.5(-110),R13:TOT U 210.5(-110)",
+    "event_id=nba-401910120 | sport=basketball_nba | Golden State Warriors @ Indiana Pacers | rows=R20:SPR IND -4.5(-110),R21:SPR GSW +4.5(-110),R22:ML IND(-180),R23:ML GSW(+155),R24:TOT O 225.5(-110),R25:TOT U 225.5(-110)"
+  ].join("\n");
+  const L61_A1 = { id: "a1", role: "Quant Proposer", provider: "ci-l61-a1", apiKey: "k", model: "m" };
+  const L61_A2 = { id: "a2", role: "Market Proposer", provider: "ci-l61-a2", apiKey: "k", model: "m" };
+  const L61_CRITIC = { id: "critic", role: "Risk Critic", provider: "ci-l61-critic", apiKey: "k", model: "m" };
+  const l61AnalystCard = {
+    seat: "a1",
+    picks: [{ row: "R11", note: "value" }, { row: "R24", note: "value" }],
+    parlay: { rows: ["R11", "R24"], targetFit: "in" },
+    edge: 2.5,
+    key_risk: "risk",
+    confidence: 0.6,
+    status: "ok"
+  };
+  const l61ManagerOutput = {
+    ui_title: "2-Leg Parlay",
+    summary: "Legs R11 + R24.",
+    analysis: "Legs R11 + R24.",
+    picks: [{ row: "R11" }, { row: "R24" }],
+    wageringPass: false,
+    pass: false,
+    criticApproved: true
+  };
+
+  async function runL61(criticPicks: string[]) {
+    vi.stubEnv("SWARM_VERDICT_V1", "1");
+    globalTokenBudgetManager.reset();
+    globalSpecialistProfiler.reset();
+    globalNodeCapacityManager.reset();
+    globalProviderLimiter.reset();
+    registerCommon({
+      "ci-l61-a1": async () => JSON.stringify(l61AnalystCard),
+      "ci-l61-a2": async () => JSON.stringify({ ...l61AnalystCard, seat: "a2" }),
+      "ci-l61-critic": async () =>
+        JSON.stringify({
+          seat: "critic",
+          picks: criticPicks.map((row) => ({ row, note: "clean" })),
+          edge: 1.5,
+          key_risk: "late injury report",
+          confidence: 0.6,
+          status: "ok",
+          row_risks: criticPicks.map((row) => ({ row, key_risk: "late injury report" }))
+        }),
+      "ci-l61-manager": async () => JSON.stringify(l61ManagerOutput)
+    });
+    return executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the board",
+      data: L61_DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      settings: {
+        appId: `ci-l61-${Date.now()}-${Math.random()}`,
+        agents: [L61_A1, L61_A2, L61_CRITIC, { ...MANAGER, provider: "ci-l61-manager" }],
+        disableFallback: true
+      }
+    } as any);
+  }
+
+  it("L61: drops manager picks outside the critic scorecard picks (critic R11, manager R11+R24)", async () => {
+    const result: any = await runL61(["R11"]);
+    expect(result.finalAnalysis.picks.map((p: any) => p.row)).toEqual(["R11"]);
+    expect(result.finalAnalysis.criticApproved).toBe(true);
+    expect(result.finalAnalysis.wageringPass).toBe(false);
+    expect(result.finalAnalysis.pass).toBe(false);
+    expect(result.finalAnalysis.verdict_v1.picks.map((p: any) => p.row)).toEqual(["R11"]);
+    expect(result.finalAnalysis.verdict_v1.criticApproved).toBe(true);
+    expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(false);
+  });
+
+  it("L61: allows both manager picks when the critic scorecard picked R11 and R24", async () => {
+    const result: any = await runL61(["R11", "R24"]);
+    expect(result.finalAnalysis.picks.map((p: any) => p.row)).toEqual(["R11", "R24"]);
+    expect(result.finalAnalysis.criticApproved).toBe(true);
+    expect(result.finalAnalysis.wageringPass).toBe(false);
+    expect(result.finalAnalysis.pass).toBe(false);
+    expect(result.finalAnalysis.verdict_v1.picks.map((p: any) => p.row)).toEqual(["R11", "R24"]);
+    expect(result.finalAnalysis.verdict_v1.criticApproved).toBe(true);
+    expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(false);
+  });
 });
