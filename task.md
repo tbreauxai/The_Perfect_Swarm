@@ -23,4 +23,4 @@ Branch: `fix/l76-learning-morning-eval`.
 - [x] Update docs and walkthrough.
 
 ## Stage 5 — Git Master
-- [ ] Commit, push branch, open PR against `main` `263b6b67`; do not merge.
+- [x] Commit, push branch, open PR #367 against `main` `263b6b67`; do not merge.

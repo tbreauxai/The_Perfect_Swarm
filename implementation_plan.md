@@ -6,7 +6,7 @@ Close the evaluation and live-verification coverage gap for learning/morning pat
 ## Base / Branch
 - Base: `main` `263b6b67`
 - Branch: `fix/l76-learning-morning-eval`
-- PR: pending
+- PR: #367 (https://github.com/tbreauxai/The_Perfect_Swarm/pull/367), open, do not merge
 
 ## Root Cause
 - `tests/eval/fixtures/duelodds.json` + `src/swarm/eval/accuracyEval.ts` only covered triage/dossier replay, recorded manager digests, and the `verdict_v1` output contract. They had no deterministic probe for the morning pregame learning block (`fetchPregameLearningContext`, L75 team form vs pick correctness) or morning/learning calibration outcome helpers.
@@ -42,4 +42,4 @@ Close the evaluation and live-verification coverage gap for learning/morning pat
 - `npm run eval:accuracy` — 2/2 ainvestor + 6/6 duelodds pass; gate ok.
 - `npm run test:unit` — 365 files, 2,830 passed / 6 skipped.
 - `npm run build` — pass.
-- `node scripts/generate-architecture-map.mjs` — run before commit.
+- `node scripts/generate-architecture-map.mjs` — no diff.

@@ -31,7 +31,7 @@
 - `npm run eval:accuracy` — ainvestor 2/2, duelodds 6/6, gate ok.
 - `npm run test:unit` — 365 files passed; 2,830 tests passed, 6 skipped.
 - `npm run build` — pass; swarm TypeScript declarations generated.
-- `node scripts/generate-architecture-map.mjs` — run before commit.
+- `node scripts/generate-architecture-map.mjs` — no diff.
 
 ## Not Changed
 - App runtime behavior, provider rosters, Supabase/Qdrant data or schema, live stream fixtures, paid tiers, verdict format.
@@ -42,4 +42,4 @@
 - Live-verify `L76` covers learning/morning paths through read-only authenticated routes; it does not run a live morning slate because that writes Supabase rows and consumes hosted inference.
 
 ## PR
-Pending against `main` `263b6b67` on branch `fix/l76-learning-morning-eval`.
+#367 — https://github.com/tbreauxai/The_Perfect_Swarm/pull/367 (open, against `main` `263b6b67`, branch `fix/l76-learning-morning-eval`; do not merge).
