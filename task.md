@@ -24,4 +24,4 @@ Branch: `fix/l84-l39c-all-no-play`.
 - [x] Update `task.md`, `implementation_plan.md`, `walkthrough.md`.
 
 ## Stage 5 — Git Master
-- [ ] Commit, push branch, open PR against `main` `5a3aec62`; do not merge.
+- [x] Commit, push branch, open PR #363 against `main` `5a3aec62`; do not merge. https://github.com/tbreauxai/The_Perfect_Swarm/pull/363

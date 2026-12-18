@@ -6,7 +6,7 @@ Fix the L39c live-verify check false failure on legitimate all-no-play single ru
 ## Base / Branch
 - Base: `main` `5a3aec62`
 - Branch: `fix/l84-l39c-all-no-play`
-- PR: pending
+- PR: #363 (open, unmerged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/363
 
 ## Root Cause
 `scripts/live-verify/checks.ts` computed `allAnalystPass` with `!card.unstructured` on every scorecard. An unstructured a2 card with no picks made `allAnalystPass` false, so L39c required nonempty cited rows and zero blanket veto even though no analyst proposed a leg and the critic's `no_play` was consistent with the empty cited rows.

@@ -33,4 +33,4 @@ L39c required every analyst scorecard to be structured (`!card.unstructured`) an
 - `npm run build` — pass
 
 ## PR
-- Pending against `main` `5a3aec62`.
+- PR #363 (open, unmerged) against `main` `5a3aec62`: https://github.com/tbreauxai/The_Perfect_Swarm/pull/363
