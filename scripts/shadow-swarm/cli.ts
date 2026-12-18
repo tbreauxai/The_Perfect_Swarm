@@ -8,10 +8,12 @@ import {
   assertDateString,
   assertPickNotLocked,
   buildLockedPick,
+  buildNoPlayPick,
   dateDirFor,
   lockDailyPick,
   pickPathFor,
 } from './daily.ts';
+import { runDailyComparison } from './comparison.ts';
 import {
   gradeDailyPick,
   gradePathFor,
@@ -21,7 +23,7 @@ import {
 import { auditDailyPick } from './audit.ts';
 import type { ShadowRunReport } from './types.ts';
 
-type Mode = 'run' | 'pick' | 'grade' | 'audit';
+type Mode = 'run' | 'pick' | 'grade' | 'audit' | 'compare' | 'no-play';
 
 interface CliArgs {
   mode: Mode;
@@ -36,9 +38,12 @@ interface CliArgs {
   grade?: string;
   outcomes?: string;
   retryPending: boolean;
+  betId?: string;
+  reason?: string;
+  skipCompare: boolean;
 }
 
-const MODES = new Set<Mode>(['run', 'pick', 'grade', 'audit']);
+const MODES = new Set<Mode>(['run', 'pick', 'grade', 'audit', 'compare', 'no-play']);
 
 function parseArgs(argv: string[]): CliArgs {
   const args: CliArgs = {
@@ -47,6 +52,7 @@ function parseArgs(argv: string[]): CliArgs {
     help: false,
     runsDir: 'shadow-runs',
     retryPending: false,
+    skipCompare: false,
   };
   let start = 0;
   if (argv[0] && MODES.has(argv[0] as Mode)) {
@@ -104,6 +110,16 @@ function parseArgs(argv: string[]): CliArgs {
       args.outcomes = arg.slice('--outcomes='.length);
     } else if (arg === '--retry-pending') {
       args.retryPending = true;
+    } else if (arg === '--bet-id') {
+      args.betId = nextValue(++i, arg);
+    } else if (arg.startsWith('--bet-id=')) {
+      args.betId = arg.slice('--bet-id='.length);
+    } else if (arg === '--reason') {
+      args.reason = nextValue(++i, arg);
+    } else if (arg.startsWith('--reason=')) {
+      args.reason = arg.slice('--reason='.length);
+    } else if (arg === '--skip-compare') {
+      args.skipCompare = true;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -117,7 +133,10 @@ function usage(): string {
     '',
     'Usage:',
     '  npm run shadow:swarm -- [run] --snapshot <path> [--out <dir>] [--lessons <path>] [--timeout-ms <ms>]',
-    '  npm run shadow:swarm -- pick --snapshot <path> --date <YYYY-MM-DD> [--runs-dir <dir>] [--lessons <path>] [--timeout-ms <ms>]',
+    '  npm run shadow:swarm -- pick --snapshot <path> --date <YYYY-MM-DD> [--runs-dir <dir>] [--lessons <path>] [--timeout-ms <ms>] [--bet-id <id>] [--skip-compare]',
+    '  npm run shadow:swarm -- no-play --date <YYYY-MM-DD> --reason <text> [--runs-dir <dir>] [--lessons <path>]',
+    '  npm run shadow:swarm -- compare --date <YYYY-MM-DD> [--runs-dir <dir>] [--bet-id <id>] [--out <comparison.json>]',
+    '  npm run shadow:swarm -- compare --pick <pick.json> [--bet-id <id>] [--out <comparison.json>]',
     '  npm run shadow:swarm -- grade --date <YYYY-MM-DD> --outcomes <path> [--runs-dir <dir>] [--retry-pending]',
     '  npm run shadow:swarm -- grade --pick <pick.json> --outcomes <path> [--retry-pending] [--out <grade.json>]',
     '  npm run shadow:swarm -- audit --date <YYYY-MM-DD> --lessons <path> [--runs-dir <dir>] [--out <audit.json>]',
@@ -125,7 +144,7 @@ function usage(): string {
     '',
     'Options:',
     '  --snapshot <path>   Exported snapshot ({ request_body }) or raw TPS request ({ task, data }) JSON (run/pick)',
-    '  --out <dir|file>    Run mode: report directory (default .shadow-swarm). Grade/audit: output JSON override.',
+    '  --out <dir|file>    Run mode: report directory (default .shadow-swarm). Grade/audit/compare: output JSON override.',
     '  --lessons <path>    Jarvis lessons markdown (Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md on TBro)',
     '  --date <YYYY-MM-DD> Daily slate date; pick/grade/audit read/write <runs-dir>/<date>/',
     '  --runs-dir <dir>    Daily records root (default shadow-runs)',
@@ -133,6 +152,9 @@ function usage(): string {
     '  --grade <path>      Explicit grade.json override for audit',
     '  --outcomes <path>   Outcomes JSON contract for grade (required)',
     '  --retry-pending     Re-run grading for pending late games (idempotent; increments attempts)',
+    '  --bet-id <id>       Actual swarm bet/recommendation id for post-lock comparison (auto-find if omitted)',
+    '  --reason <text>     Required no-play reason for no-play mode',
+    '  --skip-compare      Skip automatic post-lock comparison after pick mode locks',
     '  --timeout-ms <ms>   Overall seat run timeout (default 240000)',
     '  --help              Show this help',
   ].join('\n');
@@ -238,6 +260,61 @@ async function pickMode(args: CliArgs): Promise<void> {
   console.log(`pick: ${pickPath}`);
   console.log(`log: ${logPath}`);
   console.log(`report: ${reportPath}`);
+  if (args.skipCompare) {
+    console.log('comparison: skipped (--skip-compare)');
+    return;
+  }
+  // Comparison runs only after pick.json is locked; it never feeds back into prompts.
+  const { comparison, comparisonPath } = await runDailyComparison({
+    pickPath,
+    date: pick.date,
+    betId: args.betId ?? null,
+  });
+  console.log(
+    `comparison: ${comparisonPath} | status: ${comparison.status}${
+      comparison.legComparison.sameCount || comparison.actualSwarm
+        ? ` | same legs ${comparison.legComparison.sameCount}, shadow-only ${comparison.legComparison.shadowOnlyCount}, actual-only ${comparison.legComparison.actualOnlyCount}`
+        : ''
+    }`
+  );
+}
+
+async function noPlayMode(args: CliArgs): Promise<void> {
+  if (!args.date) throw new Error('Missing required --date <YYYY-MM-DD> for no-play');
+  assertDateString(args.date);
+  if (!args.reason || !args.reason.trim()) {
+    throw new Error('Missing required --reason <text> for no-play');
+  }
+  const runsDir = path.resolve(args.runsDir);
+  await assertPickNotLocked(runsDir, args.date);
+  const lessons = args.lessons ? await loadLessonsDocument(args.lessons) : null;
+  const pick = buildNoPlayPick({ date: args.date, reason: args.reason, lessons });
+  const { pickPath, logPath } = await lockDailyPick({
+    runsDir,
+    date: args.date,
+    pick,
+    lessonsPath: args.lessons || null,
+  });
+  console.log(`shadow-swarm no-play | ${pick.date} | ${pick.pickId} | reason: ${pick.noPlayReason}`);
+  console.log(`pick: ${pickPath}`);
+  console.log(`log: ${logPath}`);
+}
+
+async function compareMode(args: CliArgs): Promise<void> {
+  const pickPath = await resolvePickPath(args);
+  const pick = await readLockedPickFile(pickPath);
+  const date = args.date || pick.date;
+  const { comparison, comparisonPath } = await runDailyComparison({
+    pickPath,
+    date,
+    betId: args.betId ?? null,
+    outPath: args.out ?? null,
+  });
+  console.log(
+    `shadow-swarm compare | ${comparison.date} | ${comparison.pickId} | status: ${comparison.status} | same legs: ${comparison.legComparison.sameCount} | shadow-only: ${comparison.legComparison.shadowOnlyCount} | actual-only: ${comparison.legComparison.actualOnlyCount}`
+  );
+  console.log(comparison.comparisonObservation);
+  console.log(`comparison: ${comparisonPath}`);
 }
 
 async function resolvePickPath(args: CliArgs): Promise<string> {
@@ -304,6 +381,8 @@ async function main(): Promise<void> {
     if (args.mode === 'run') await runMode(args);
     else if (args.mode === 'pick') await pickMode(args);
     else if (args.mode === 'grade') await gradeMode(args);
+    else if (args.mode === 'no-play') await noPlayMode(args);
+    else if (args.mode === 'compare') await compareMode(args);
     else await auditMode(args);
   } catch (err: any) {
     const prefix = err instanceof ShadowOutcomeError ? 'Outcomes error' : 'shadow-swarm failed';

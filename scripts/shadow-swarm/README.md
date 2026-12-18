@@ -3,12 +3,15 @@
 Standalone manual tool that runs the real scorecard-mode seat prompts directly from this repo
 (instead of separate Freebuff chats) against an exported DuelOdds Shadow Analyst Pilot Phase A
 snapshot. It does not change the live swarm pipeline, prompts, roster, verdict format, paid
-models/tiers, or Qdrant, and it never calls the deployed swarm API or Supabase. Free providers
-only.
+models/tiers, or Qdrant, and it never calls the deployed swarm API. Free providers only. The
+post-lock comparison does a read-only Supabase lookup of the actual swarm bet/recommendation; it
+never writes to Supabase and never feeds the actual pick back into shadow prompts.
 
 It also supports the daily Jarvis lessons loop: `run` (seats + report), `pick` (lock one 3-leg
-parlay or record no-play), `grade` (settle the locked pick and retry pending legs), and `audit`
-(structured audit JSON + readable lessons/audit log update). See [Daily flow](#daily-flow).
+parlay or record no-play, then auto-compare post-lock), `no-play` (record a clear no-play when
+the noon swarm trigger fails), `compare` (post-lock comparison with the actual swarm bet),
+`grade` (settle the locked pick and retry pending legs), and `audit` (structured audit JSON +
+readable lessons/audit log update). See [Daily flow](#daily-flow).
 
 ## Run
 
@@ -19,7 +22,10 @@ npm run shadow:swarm -- --snapshot <path> --out <dir> [--lessons <path>]
 Daily modes:
 
 ```bash
-npm run shadow:swarm -- pick --snapshot <path> --date <YYYY-MM-DD> [--runs-dir shadow-runs] [--lessons <path>] [--timeout-ms <ms>]
+npm run shadow:swarm -- pick --snapshot <path> --date <YYYY-MM-DD> [--runs-dir shadow-runs] [--lessons <path>] [--timeout-ms <ms>] [--bet-id <id>] [--skip-compare]
+npm run shadow:swarm -- no-play --date <YYYY-MM-DD> --reason <text> [--runs-dir shadow-runs] [--lessons <path>]
+npm run shadow:swarm -- compare --date <YYYY-MM-DD> [--runs-dir shadow-runs] [--bet-id <id>] [--out <comparison.json>]
+npm run shadow:swarm -- compare --pick <pick.json> [--bet-id <id>] [--out <comparison.json>]
 npm run shadow:swarm -- grade --date <YYYY-MM-DD> --outcomes <path> [--runs-dir shadow-runs] [--retry-pending]
 npm run shadow:swarm -- grade --pick <pick.json> --outcomes <path> [--retry-pending] [--out <grade.json>]
 npm run shadow:swarm -- audit --date <YYYY-MM-DD> --lessons <path> [--runs-dir shadow-runs] [--out <audit.json>]
@@ -29,7 +35,7 @@ npm run shadow:swarm -- audit --pick <pick.json> --grade <grade.json> --lessons 
 Options:
 
 - `--snapshot <path>` — exported DuelOdds snapshot JSON, or a raw The_Perfect_Swarm request JSON (required for `run`/`pick`)
-- `--out <dir|file>` — run report output directory (default `.shadow-swarm`, gitignored); grade/audit JSON path override
+- `--out <dir|file>` — run report output directory (default `.shadow-swarm`, gitignored); grade/audit/compare JSON path override
 - `--lessons <path>` — optional Jarvis lessons markdown; on TBro use `Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md`
 - `--date <YYYY-MM-DD>` — daily slate date; pick/grade/audit read/write `<runs-dir>/<date>/`
 - `--runs-dir <dir>` — daily records root (default `shadow-runs`, gitignored)
@@ -37,6 +43,9 @@ Options:
 - `--grade <path>` — explicit `grade.json` override for audit
 - `--outcomes <path>` — outcomes JSON contract for grade (required)
 - `--retry-pending` — re-run grading for pending late games (idempotent; increments attempts)
+- `--bet-id <id>` — actual swarm bet or recommendation id for post-lock comparison (`bets.id`, `ai_recommendations.id`, or a nested recommendation item id); auto-finds the same-day swarm parlay when omitted
+- `--skip-compare` — skip the automatic post-lock comparison in `pick` mode
+- `--reason <text>` — required no-play reason for `no-play` mode
 - `--timeout-ms <ms>` — overall run abort timeout (default `240000`)
 - `--help`
 
@@ -56,8 +65,10 @@ API keys found inside the snapshot are stripped.
 - Optional fallbacks used by the existing resolver when keys exist: `MISTRAL_API_KEY`,
   `NVIDIA_API_KEY`, `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` (or `CLOUDFLARE_WORKERS_AI_TOKEN` / `CF_ACCOUNT_ID`)
 - `JUDGMENT_SCHEMA_V2` — optional; when `1`/`true`, the live `scorecardV2()` path is used (default off, v1 `edge`)
+- `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` — optional; used read-only by `compare` (and auto-compare after `pick`) to look up the actual same-day swarm bet/recommendation. Missing keys record `skipped_lookup_error` in `comparison.json`; the shadow pick is still locked.
 
-No Supabase, Qdrant, or deployed API credentials are needed or read.
+No Qdrant or deployed swarm API credentials are needed or read. Supabase is only read for the
+post-lock comparison.
 
 ## Seats and models
 
@@ -211,6 +222,44 @@ exclusive `wx` flag and is never overwritten. Report files also land in `<runs-d
 - Appends a concise entry to `## Daily Pick Log` in the lessons markdown, wrapped in a per-date
   `<!-- SHADOW-PICK:<date>:START/END -->` block so re-locking is safe to reject and the log does not
   duplicate. Without `--lessons`, the log goes to `<runs-dir>/<date>/pick-log.md`.
+- After `pick.json` is locked, `pick` automatically runs the post-lock comparison (use
+  `--skip-compare` to skip, or `--bet-id <id>` to pin the actual swarm bet). The actual swarm
+  pick is never passed into any shadow prompt and is only read after `pick.json` exists.
+
+## No-play mode
+
+```bash
+npm run shadow:swarm -- no-play --date 2026-12-17 --reason "swarm trigger failed: ..."
+```
+
+Locks a clear `no_play` record at `<runs-dir>/<date>/pick.json` (empty legs, zero stake,
+`noPlayReason` set, logged to the daily pick log) without running shadow seats. The DuelOdds
+`shadow:noon` orchestrator uses this when the fresh swarm parlay trigger fails or no fresh
+snapshot with events appears. Like `pick`, it refuses to overwrite an existing `pick.json`.
+
+## Post-lock comparison mode
+
+```bash
+npm run shadow:swarm -- compare --date 2026-12-17 [--bet-id <id>] [--out comparison.json]
+```
+
+- Runs only against an already-locked `pick.json` (it never runs before lock and never writes to
+  the locked pick; `comparison.json` records `lockedPickUnmodified: true`).
+- Lookup order with `--bet-id`: `bets.id`, then `ai_recommendations.id`, then a nested
+  `recommendations[].id` in recent recommendation rows. Without `--bet-id`: auto-find the latest
+  same-day (`America/Chicago` date) parlay record in `bets` or `ai_recommendations` whose
+  `aiModel` contains `Swarm` (parlay = `market: "parlay"`, `eventId: "evt-swarm-parlay"`, or a
+  legs array of 2+).
+- Writes `<runs-dir>/<date>/comparison.json` (or `--out`) with: both picks, leg matching
+  (`sameLegs`, `shadowOnly`, `actualOnly`, counts), odds, confidence, reasoning, data used/missed
+  (shadow `managerReported` vs actual stored fields), and a short `logicDifferenceTrace` plus a
+  one-line `comparisonObservation`.
+- If no same-day actual swarm parlay exists, the file is still written with
+  `status: "skipped_no_actual_swarm_bet"`, `actualSwarmRan: false`, and a clear `skipReason`. A
+  shadow `no_play` records `skipped_shadow_no_play`; a lookup/credential failure records
+  `skipped_lookup_error`. Skipped/failed lookups never fail the locked pick.
+- The comparison is an observation only. Audit may append it to `OBS-AUDIT-<date>` and the audit
+  JSON/markdown, but it never changes rule text, rule status, or rule counts from one comparison.
 
 ## Grading mode
 
@@ -282,8 +331,11 @@ npm run shadow:swarm -- audit --date 2026-12-17 \
   (reasoning, legs with original odds, cited lessons), `dataIgnored`, `missingData` (manager
   reported missing data plus pending event ids), `confidenceBrier` (confidence, outcome score
   1/0/0.5, Brier `(confidence - outcomeScore)^2`, calibration note; null while pending/no-play),
-  `nextChanges`, `lessonCitations`, and `lessonsUpdate` (hash/version before and after, observation
-  id, applied rule ids, rule W-L update records, unmatched citations).
+  `nextChanges`, `lessonCitations`, `comparison` (summary read from a sibling `comparison.json`,
+  or `null` when absent), and `lessonsUpdate` (hash/version before and after, observation id,
+  applied rule ids, rule W-L update records, unmatched citations). A present comparison is added
+  to the observation line and audit markdown block as an observation only; rule counts are never
+  changed by a comparison.
 - Updates the lessons markdown: structured rule blocks are rewritten in place; generic rules update
   their managed `## Rule Records` row; a readable `### <date> — Shadow Daily Audit` entry is
   written under `## Daily Audit Log` between `<!-- SHADOW-AUDIT:<date>:START/END -->` markers; and a
@@ -299,13 +351,20 @@ npm run shadow:swarm -- audit --date 2026-12-17 \
 
 ## Daily flow
 
-1. **Noon — pick.** Export one snapshot for the slate, then run:
+1. **Noon — pick.** From DuelOdds, `npm run shadow:noon` checks `swarm_input_snapshots` for
+   today's fresh parlay snapshot (>=1 event); if none, it triggers a real swarm parlay run for
+   today's slate through the DuelOdds->TPS proxy (which captures the snapshot), waits, then
+   exports that exact snapshot id and runs this `pick` command with `--bet-id` support. If the
+   trigger fails or no fresh snapshot with events appears, it runs `no-play --date ... --reason
+   ...` (never an older day's snapshot). Or run `pick` manually after exporting:
    ```bash
    npm run shadow:swarm -- pick --snapshot <slate-snapshot.json> --date 2026-12-17 \
      --lessons Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md
    ```
-   This writes `shadow-runs/2026-12-17/pick.json` (locked, 3 legs or no-play) plus the run report
-   and appends the pick entry to the lessons log. Once present, `pick.json` is never overwritten.
+   This writes `shadow-runs/2026-12-17/pick.json` (locked, 3 legs or no-play) plus the run report,
+   appends the pick entry to the lessons log, and then writes `comparison.json` (post-lock actual
+   swarm comparison; skipped clearly if the actual swarm did not run). Once present, `pick.json`
+   is never overwritten.
 2. **Midnight — grade.** Write the outcomes JSON for completed games and run:
    ```bash
    npm run shadow:swarm -- grade --date 2026-12-17 --outcomes <outcomes-midnight.json>
@@ -324,8 +383,8 @@ npm run shadow:swarm -- audit --date 2026-12-17 \
    Writes `audit.json` and updates the Jarvis lessons markdown (rules, observation, readable audit
    entry). The next noon `pick` reads that updated markdown and includes the lessons in prompts.
 
-Default daily files: `shadow-runs/<date>/pick.json`, `shadow-runs/<date>/grade.json`,
-`shadow-runs/<date>/audit.json`, plus the run report named
+Default daily files: `shadow-runs/<date>/pick.json`, `shadow-runs/<date>/comparison.json`,
+`shadow-runs/<date>/grade.json`, `shadow-runs/<date>/audit.json`, plus the run report named
 `shadow-swarm-<snapshotId>-<startedAt>-<runId>.json`. `shadow-runs/` is gitignored; the TBro runner
 can point `--runs-dir` and `--lessons` at its own paths.
 
