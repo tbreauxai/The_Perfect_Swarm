@@ -1,29 +1,28 @@
-# L85 — Cohere scorecard parlay schema and repair
+# L84 — Morning seat ordering, manager seat, and Mistral precheck
 
-Base: `main` `48e927c5` (L82 harness PR #363 merged).
-Branch: `fix/l85-cohere-scorecard-parlay`.
+Base: `main` `49a4f65b` (L85 PR #364 merged).
+Branch: `fix/l84-morning-seat-order`.
 
 ## Stage 1 — Architect
-- [x] Verify base `48e927c5`, create branch, and trace Cohere fallback scorecard path (live `runScorecardSeat` + shadow-swarm `run.ts`).
-- [x] Confirm Cohere JSON mode only sent `{ type: 'json_object' }` and scorecard calls never passed a JSON schema.
-- [x] Confirm repair retry repeated schema-less JSON mode with only error text; L84 remains queued.
+- [x] Verify base `49a4f65b`, create branch, and trace morning seat selection and precheck.
+- [x] Found `buildDefaultAgents` only added manager with Mistral key (or Cohere when no other seats), and `buildMorningSeatPlan` skipped the manager's own seat in the keep pass, so manager was reassigned to OpenRouter and Cohere/Mistral stayed unused.
+- [x] Found `PRECHECK_PROVIDERS` excluded Mistral even though `/models/live` supports Mistral.
 
 ## Stage 2 — Codesmith
-- [x] Add Cohere-compatible scorecard JSON schema (`buildScorecardResponseSchema`) with required parlay.rows/targetFit.
-- [x] Pass `responseJsonSchema` from live scorecard and shadow scorecard calls; Cohere sends `response_format: { type:'json_object', schema }`.
-- [x] Add explicit parlay repair guidance (`buildScorecardRepairPrompt`) and keep schema on repair/failover calls.
-- [x] Exclude `responseJsonSchema` from Gemini request config.
-- [x] Add regression tests for Cohere adapter schema, live repair path, shadow repair path, schema constraints, and Gemini exclusion.
-- [x] Record L85 in queue docs and keep L84 queued.
+- [x] Build the default manager seat with Cohere ahead of Mistral, including when Mistral is not keyed.
+- [x] Keep the manager's configured non-Groq/non-OpenRouter seat in the morning plan reserve pass; use the intended pool order.
+- [x] Add Mistral to the live-verify provider precheck list and docs.
+- [x] Add regression tests for exact morning plan pool/seat list and Mistral precheck.
+- [x] Update queue entry and walkthrough.
 
 ## Stage 3 — QA Engineer
 - [x] `npx tsc --noEmit` pass.
-- [x] Focused tests: 5 files / 57 tests pass.
-- [x] `npm run test:unit`: 364 files / 2,819 passed / 6 skipped.
+- [x] Focused tests: 9 files / 78 tests pass.
+- [x] `npm run test:unit`: 364 files / 2,821 passed / 6 skipped.
 - [x] `npm run build` pass.
 
 ## Stage 4 — Scribe
-- [x] Update `task.md`, `implementation_plan.md`, `walkthrough.md`, `plans/fix-queues.md`, and architecture map.
+- [x] Update `task.md`, `implementation_plan.md`, `walkthrough.md`, `plans/fix-queues.md`, and architecture map check.
 
 ## Stage 5 — Git Master
-- [x] Commit, push branch, open PR #364 against `main` `48e927c5`; do not merge. https://github.com/tbreauxai/The_Perfect_Swarm/pull/364
+- [x] Commit, push branch, open PR #365 against `main` `49a4f65b`; do not merge. https://github.com/tbreauxai/The_Perfect_Swarm/pull/365

@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseDotenv } from 'dotenv';
 
-export type PrecheckProvider = 'gemini' | 'nvidia' | 'cloudflare' | 'groq' | 'openrouter' | 'cohere';
+export type PrecheckProvider = 'gemini' | 'nvidia' | 'cloudflare' | 'groq' | 'openrouter' | 'cohere' | 'mistral';
 export type PrecheckStatus = 'PASS' | 'WARN' | 'FAIL';
 
 export const PRECHECK_PROVIDERS: readonly PrecheckProvider[] = [
@@ -12,6 +12,7 @@ export const PRECHECK_PROVIDERS: readonly PrecheckProvider[] = [
   'groq',
   'openrouter',
   'cohere',
+  'mistral',
 ];
 
 export interface ProviderPrecheckResult {

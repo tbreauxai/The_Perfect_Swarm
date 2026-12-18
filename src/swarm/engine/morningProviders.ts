@@ -93,8 +93,10 @@ function withReplacement(a: AgentConfig, pick: MorningReplacement): AgentConfig 
 /**
  * Builds the morning seat plan with one distinct provider/model per seat.
  *
- * Seats that keep their configured non-Groq/non-OpenRouter provider reserve
- * their model first. Judge and Groq/OpenRouter seats then walk the existing
+ * Seats that keep their configured non-Groq/non-OpenRouter provider (including
+ * the manager when it already has Cohere/Mistral/Gemini) reserve their model
+ * first. Remaining judge and Groq/OpenRouter seats then walk the existing
+ * Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Mistral -> Gemini -> Groq
  * preference order and skip provider/models already assigned. When fewer
  * distinct options exist than seats, the plan warns and assigns the preferred
  * available option instead of duplicating silently or dropping a role.
@@ -126,7 +128,6 @@ export function buildMorningSeatPlan(
       plan[i] = a;
       continue;
     }
-    if (isManagerSeat(a)) continue;
     if (a.provider === "groq" || a.provider === "openrouter") continue;
 
     const label = seatLabel(a, i);
@@ -136,7 +137,8 @@ export function buildMorningSeatPlan(
       plan[i] = a;
       continue;
     }
-    const pick = seatCandidates.find((r) => !usedByKey.has(replacementKey(r)));
+    const candidates = isManagerSeat(a) ? judgeCandidates : seatCandidates;
+    const pick = candidates.find((r) => !usedByKey.has(replacementKey(r)));
     if (pick) {
       usedByKey.set(replacementKey(pick), label);
       plan[i] = withReplacement(a, pick);
@@ -153,6 +155,7 @@ export function buildMorningSeatPlan(
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
     if (!HOSTED_PROVIDERS.has(a.provider)) continue;
+    if (plan[i] !== null) continue;
     const manager = isManagerSeat(a);
     if (!manager && a.provider !== "groq" && a.provider !== "openrouter") continue;
 

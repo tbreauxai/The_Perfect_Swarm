@@ -1,39 +1,37 @@
-# L85 Implementation Plan — Cohere scorecard parlay schema and repair
+# L84 Implementation Plan — Morning seat ordering, manager seat, Mistral precheck
 
 ## Goal
-Ensure a Quant Proposer fallback to Cohere `command-a-03-2025` returns a valid scorecard with `parlay.rows` as an array and `parlay.targetFit` in `in|near|none`, and add a regression test for a Cohere-style malformed response repair path. Keep L84 queued.
+Fix the morning seat plan so the manager seat is used, provider order matches the intended morning pool (Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Mistral -> Gemini -> Groq, Cohere ahead of Mistral), and Mistral is included in the live-verify precheck. Add regression tests for the morning plan seat list and provider precheck. Open an unmerged PR against `main` `49a4f65b`.
 
 ## Base / Branch
-- Base: `main` `48e927c5`
-- Branch: `fix/l85-cohere-scorecard-parlay`
-- PR: #364 (open, unmerged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/364
+- Base: `main` `49a4f65b`
+- Branch: `fix/l84-morning-seat-order`
+- PR: #365 (open, unmerged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/365
 
 ## Root Cause
-Cohere JSON mode was requested with only `response_format: { type: 'json_object' }`. Scorecard calls in both `runScorecardSeat` and shadow-swarm `callScorecardAttempt` did not supply a JSON schema. Cohere returned a malformed nested `parlay` object, and the single repair retry used the same schema-less JSON mode with only the validation error appended, so the malformed `parlay` repeated. Cohere's compatibility API supports schema-constrained JSON via `response_format: { type: 'json_object', schema }`.
+1. `buildDefaultAgents` only added the manager seat when `MISTRAL_API_KEY` was set; `COHERE_API_KEY` only added a manager when no standard seats existed. With Gemini/Groq/OpenRouter plus Cohere but no Mistral, the morning plan had no manager seat. When both Cohere and Mistral were keyed, Mistral was chosen ahead of Cohere.
+2. `buildMorningSeatPlan` skipped the manager in the first pass (`if (isManagerSeat(a)) continue;`), so the manager's configured seat did not reserve its provider/model. The manager was then reassigned from the replacement list after analysts/critic, landing on OpenRouter while Cohere/Mistral stayed unused.
+3. `PRECHECK_PROVIDERS` in `scripts/live-verify/providers.ts` omitted Mistral even though `/models/live` and `discoverLiveModels` support Mistral.
 
 ## Design
-1. `src/swarm/engine/scorecard.ts`
-   - Add `buildScorecardResponseSchema(schema, v2)` returning a minimal Cohere-compatible schema (no unsupported keywords; every object has required fields) with `parlay` requiring `rows` array and `targetFit` enum `in|near|none`.
-   - Add `buildScorecardRepairPrompt(prompt, error)` with explicit parlay shape guidance.
-   - In `runScorecardSeat`, pass `responseJsonSchema` on initial, repair, and critic failover calls.
-2. `src/swarm/types.ts`, `src/swarm/providers/baseOpenAi.ts`, `src/swarm/providers/cohere.ts`
-   - Add optional `responseJsonSchema` config field.
-   - Base OpenAI-compatible executor accepts `responseFormat` override.
-   - Cohere adapter sends `response_format: { type:'json_object', schema: responseJsonSchema }` when JSON mode has a schema; 400 format fallback still retries without `response_format`.
-3. `src/swarm/providers/gemini.ts`
-   - Strip `responseJsonSchema` before building Gemini request config.
-4. `scripts/shadow-swarm/run.ts`
-   - Pass `responseJsonSchema` in `callScorecardAttempt` and use `buildScorecardRepairPrompt` for repair retries.
-5. Tests
-   - `src/swarm/engine/scorecard.test.ts`: Cohere-style malformed parlay triggers repair, succeeds with valid parlay, and initial/repair configs carry the schema; schema has required parlay rows/targetFit and only Cohere-supported keywords.
-   - `scripts/shadow-swarm/shadowSwarm.test.ts`: Cohere-style malformed a1 scorecard repairs on retry with schema on both calls.
-   - `src/swarm/providers/cohere.test.ts`: adapter sends `response_format.schema` with parlay requirements.
-   - `src/swarm/providers/gemini.test.ts`: Gemini request config omits `responseJsonSchema`.
-6. Queue docs
-   - Keep L84 queued (morning seat ordering + Mistral precheck); add L85 entry.
+1. `src/swarm/morning/index.ts`
+   - Build the manager seat when `COHERE_API_KEY` is set (Cohere `command-a-03-2025`), else `MISTRAL_API_KEY` (Mistral `mistral-small-latest`), independent of whether other standard seats exist.
+2. `src/swarm/engine/morningProviders.ts`
+   - Keep the pool/replacement order exact: Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Mistral -> Gemini -> Groq.
+   - Include the manager in the keep/reserve pass when its configured provider is not Groq/OpenRouter; duplicate manager seats rotate through judge candidates. Skip already-planned seats in the replacement pass.
+3. `scripts/live-verify/providers.ts` and README
+   - Add `'mistral'` to `PrecheckProvider` and `PRECHECK_PROVIDERS`; document Mistral (and Cohere) in precheck/env notes.
+4. Tests
+   - `src/swarm/engine/morningProviders.test.ts`: L84 test asserts exact pool/replacement order, all-provider seat list (manager Cohere), Cohere-only manager without Mistral, and Cohere ahead of Mistral; update L73/e2e expectations for manager seat retention.
+   - `src/swarm/engine/morningNoGroqPrimary.test.ts`: exact pool order and manager Mistral in all-provider plan.
+   - `scripts/live-verify/providers.test.ts`: precheck count 7 and Mistral probe/PASS coverage.
+
+## Not Changed
+- L85 Cohere scorecard schema/repair remains as merged.
+- No paid models/tiers, verdict format, Supabase/Qdrant data, or roster size changes.
 
 ## Checks
 - `npx tsc --noEmit` pass
-- Focused tests: 5 files / 57 tests pass (`scorecard.test.ts`, `cohere.test.ts`, `gemini.test.ts`, `shadowSwarm.test.ts`, `scorecardMode.test.ts`)
-- `npm run test:unit`: 364 files / 2,819 passed / 6 skipped
+- Focused tests: 9 files / 78 tests pass (`morningProviders.test.ts`, `morningNoGroqPrimary.test.ts`, `server/morning.test.ts`, `morningJudgmentAnalyze.test.ts`, `morningCacheBypass.test.ts`, `live-verify/providers.test.ts`, `seatBriefs.test.ts`, `slateMemoryFlag.test.ts`, `slateMemoryBudget.test.ts`)
+- `npm run test:unit`: 364 files / 2,821 passed / 6 skipped
 - `npm run build` pass

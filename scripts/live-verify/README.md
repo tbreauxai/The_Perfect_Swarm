@@ -58,7 +58,7 @@ The runner only executes fixtures needed by selected checks; for example, an `L4
 
 ## Provider precheck
 
-Before live calls, the script probes Gemini, Nvidia, Cloudflare, Groq, and OpenRouter through the live Pages proxy:
+Before live calls, the script probes Gemini, Nvidia, Cloudflare, Groq, OpenRouter, Cohere, and Mistral through the live Pages proxy:
 
 `GET <url>/models/live?provider=<provider>&refresh=true`
 
@@ -80,7 +80,7 @@ Loaded automatically from `.env`, `../DuelOdds/.env`, and `../DuelOdds/.env.e2e`
 - `E2E_PASSWORD`
 - Optional: `LIVE_VERIFY_BASE_URL` (default `https://duelodds.pages.dev/api/proxy/swarm`)
 
-Provider keys stay on the live server: `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, and Cloudflare account/token variables. They are not needed locally.
+Provider keys stay on the live server: `GEMINI_API_KEY`, `NVIDIA_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `COHERE_API_KEY`, `MISTRAL_API_KEY`, and Cloudflare account/token variables. They are not needed locally.
 
 ## Output
 
