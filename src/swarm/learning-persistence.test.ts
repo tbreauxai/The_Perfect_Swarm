@@ -199,6 +199,139 @@ describe('QdrantLearningStore', () => {
         expect(fake.upsertCalls[0].length).toBe(5);
     });
 
+    it('L69: retains buffered writes on flush failure and retries successfully later', async () => {
+        const fake = makeFakeQdrant();
+        const realUpsert = fake.upsert.bind(fake);
+        let attempts = 0;
+        fake.upsert = async (collection: string, body: any) => {
+            attempts += 1;
+            if (attempts === 1) throw new Error('qdrant down');
+            return realUpsert(collection, body);
+        };
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const store = new QdrantLearningStore({
+            client: fake as any,
+            collection: 'test_l69_retry',
+            debounceMs: 5000,
+            maxBatchSize: 100,
+            retryBackoffMs: 5000,
+            maxRetryBackoffMs: 5000,
+        });
+        await store.whenReady();
+
+        await store.saveOutcome({ id: 'l69-retry', timestamp: 100 });
+        await store.flush();
+        expect(attempts).toBe(1);
+        expect(fake.points.size).toBe(0);
+
+        await store.flush();
+        expect(attempts).toBe(2);
+        expect(fake.points.size).toBe(1);
+        const loaded = await store.loadAll();
+        expect(loaded.outcomes).toHaveLength(1);
+        expect(loaded.outcomes[0]?.id).toBe('l69-retry');
+        expect(warn).toHaveBeenCalled();
+        warn.mockRestore();
+    });
+
+    it('L69: retries a failed flush automatically with bounded backoff', async () => {
+        const fake = makeFakeQdrant();
+        const realUpsert = fake.upsert.bind(fake);
+        let attempts = 0;
+        fake.upsert = async (collection: string, body: any) => {
+            attempts += 1;
+            if (attempts === 1) throw new Error('qdrant down');
+            return realUpsert(collection, body);
+        };
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const store = new QdrantLearningStore({
+            client: fake as any,
+            collection: 'test_l69_backoff',
+            debounceMs: 5000,
+            maxBatchSize: 100,
+            retryBackoffMs: 10,
+            maxRetryBackoffMs: 20,
+        });
+        await store.whenReady();
+
+        await store.saveOutcome({ id: 'l69-auto', timestamp: 100 });
+        await store.flush();
+        expect(attempts).toBe(1);
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        expect(attempts).toBe(2);
+        expect(fake.points.size).toBe(1);
+        warn.mockRestore();
+    });
+
+    it('L69: success clears only flushed items and keeps writes added during flush', async () => {
+        const fake = makeFakeQdrant();
+        const realUpsert = fake.upsert.bind(fake);
+        let starts = 0;
+        let markStarted!: () => void;
+        let release!: () => void;
+        const started = new Promise<void>((resolve) => { markStarted = resolve; });
+        const gate = new Promise<void>((resolve) => { release = resolve; });
+        fake.upsert = async (collection: string, body: any) => {
+            starts += 1;
+            if (starts === 1) {
+                markStarted();
+                await gate;
+            }
+            return realUpsert(collection, body);
+        };
+        const store = new QdrantLearningStore({
+            client: fake as any,
+            collection: 'test_l69_keep',
+            debounceMs: 5000,
+            maxBatchSize: 100,
+        });
+        await store.whenReady();
+
+        await store.saveOutcome({ id: 'l69-first', timestamp: 1 });
+        const flushPromise = store.flush();
+        await started;
+        await store.saveOutcome({ id: 'l69-second', timestamp: 2 });
+        release();
+        await flushPromise;
+
+        expect(fake.points.size).toBe(1);
+        expect([...fake.points.values()][0]?.originalKey).toBe('l69-first');
+
+        await store.flush();
+        expect(fake.points.size).toBe(2);
+        expect([...fake.points.values()].map((p: any) => p.originalKey).sort()).toEqual([
+            'l69-first',
+            'l69-second',
+        ]);
+    });
+
+    it('L69: caps buffered writes and drops oldest only after exceeding the cap', async () => {
+        const fake = makeFakeQdrant();
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const store = new QdrantLearningStore({
+            client: fake as any,
+            collection: 'test_l69_cap',
+            debounceMs: 5000,
+            maxBatchSize: 100,
+            maxBufferSize: 3,
+        });
+        await store.whenReady();
+
+        await store.saveOutcome({ id: 'l69-cap-1' });
+        await store.saveOutcome({ id: 'l69-cap-2' });
+        await store.saveOutcome({ id: 'l69-cap-3' });
+        expect(warn).not.toHaveBeenCalled();
+
+        await store.saveOutcome({ id: 'l69-cap-4' });
+        expect(warn).toHaveBeenCalled();
+        await store.saveOutcome({ id: 'l69-cap-5' });
+        await store.flush();
+
+        const keys = fake.upsertCalls.flat().map((pt: any) => pt.payload.originalKey);
+        expect(keys).toEqual(['l69-cap-3', 'l69-cap-4', 'l69-cap-5']);
+        warn.mockRestore();
+    });
+
     it('supports incremental loading with sinceTimestamp watermark', async () => {
         const fake = makeFakeQdrant();
         const store = new QdrantLearningStore({ client: fake as any, collection: 'test_learning_watermark' });
