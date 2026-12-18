@@ -1,36 +1,33 @@
-# L83 Implementation Plan — Manager synthesis timeout and failover
+# L82 Harness Implementation Plan — L39c all-no-play acceptance
 
 ## Goal
-Prevent manager synthesis from consuming the 240s run budget when a provider hangs, fail over to another provider/model within the chain, and keep timeout diagnostics/recovery intact.
+Fix the L39c live-verify check false failure on legitimate all-no-play single runs where a1 returns structured `no_play`, a2 is unstructured with no structured picks, and the critic returns `no_play` with no cited rows. Record L84 in the queue without fixing it.
 
 ## Base / Branch
-- Base: `main` `2f030b90`
-- Branch: `fix/l83-manager-synthesis-failover`
-- PR: #362 (open, unmerged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/362
+- Base: `main` `5a3aec62`
+- Branch: `fix/l84-l39c-all-no-play`
+- PR: pending
 
 ## Root Cause
-- `executeManagerSynthesis` (normal and scorecard paths) and the deep-verification `AnalysisLifecycle` called `managerAgent.run` with no explicit per-call or total synthesis deadline. Per-target failover exists in `Agent.run`, but the manager chain includes many providers, each with 18–25s provider timeouts (NVIDIA lightning gets 18s per request and one adapter timeout retry), plus Gemini timeout retries and Groq TPM waits. A hung primary plus slow/failed backups could keep the chain busy past the 240s `run_timeout`.
-- The timeout's `[Market Proposer]` label was a streaming diagnostics artifact: an analyst call aborted by the seat/run deadline threw `AbortError` out of `Agent.run` before any `Failed execution` event, leaving its entry in `inFlightSeats`; the timeout handler then reported the oldest stale seat instead of the active `Manager Node` synthesis call.
+`scripts/live-verify/checks.ts` computed `allAnalystPass` with `!card.unstructured` on every scorecard. An unstructured a2 card with no picks made `allAnalystPass` false, so L39c required nonempty cited rows and zero blanket veto even though no analyst proposed a leg and the critic's `no_play` was consistent with the empty cited rows.
 
 ## Design
-1. `src/swarm/engine/synthesisPipeline.ts`
-   - Export `MANAGER_SYNTHESIS_CALL_TIMEOUT_MS = 25_000`, `MANAGER_SYNTHESIS_TOTAL_TIMEOUT_MS = 90_000`, `MANAGER_SYNTHESIS_RUN_RESERVE_MS = 15_000`, and `resolveManagerSynthesisTimeoutMs`.
-   - Add `runManagerSynthesisCall`: injects a bounded per-call `timeoutMs` (capped at 25s; existing provider fast caps stay active), combines the run signal with a local deadline controller, and races the provider call against a hard total deadline (90s, reduced by remaining run deadline minus 15s reserve). Timeout aborts the active call and rejects as `manager_synthesis_timeout` so existing specialist recovery/partial fallback runs before 240s.
-   - Use it in `executeManagerSynthesis`; honor smaller variant `timeoutMs` values, never let them exceed the cap.
-2. `src/swarm/lifecycle.ts`
-   - Route the deep-verification manager synthesis call through `runManagerSynthesisCall` so that path is also bounded.
-3. `src/swarm/agent.ts`
-   - On abort/AbortError, emit a terminal `Failed execution` event before rethrowing so streaming `inFlightSeats` is cleared and timeout diagnostics do not report stale analyst seats.
-4. `src/swarm/morning/gameContext.ts`
-   - Collect unresolved 32-hex IDs and emit one aggregated warning (`count` + up to three sample IDs) when multiple IDs are skipped; keep the original single-ID message and skip behavior unchanged.
-
-## Tests
-- `src/swarm/engine/synthesisPipeline.test.ts`: L83 hung NVIDIA lightning synthesis fails over to Cloudflare and completes within the per-call timeout; hung primary plus hung backup stops at the total manager deadline (<240s) and recovers critic-approved specialist picks.
-- `src/swarm/morning/gameContext.test.ts`: 12 unresolved 32-hex event IDs produce one aggregated warning (`count=12`) and are still skipped.
+1. `scripts/live-verify/checks.ts` L39c
+   - Compute `allNoPlayAnalysts` when analyst cited rows are empty and every scorecard has no picks/parlay rows and is either unstructured or a structured `no_play`.
+   - Require `cited.length === 0`, critic present, critic status `no_play`, and critic picks empty for a consistent all-no-play run.
+   - Treat only that consistent all-no-play case as `allAnalystPass` so zero cited rows and empty `row_risks` are accepted.
+   - Real blanket vetoes still fail: if any analyst proposes a leg (cited rows present), `allAnalystPass` is false and `blanketVetoCount > 0` fails. Inconsistent critic `no_play` with picks present also fails.
+2. `scripts/live-verify/checks.test.ts`
+   - Regression: single all-no-play with a1 structured `no_play` and a2 unstructured passes L39c.
+   - Regression: single run with analyst proposal + cited row + unstructured a2 + `blanketVetoCount=1` still fails.
+   - Regression: all-no-play analysts with critic `no_play` carrying picks still fails.
+3. `scripts/live-verify/README.md`
+   - Document all-no-play acceptance.
+4. `plans/fix-queues.md`
+   - Append L84: Cohere and Mistral unassigned in morning plan (OpenRouter ranks ahead of Cohere; morning seat plan skips manager seat) and Mistral excluded from live-verify precheck. Queued only; no fix now.
 
 ## Checks
 - `npx tsc --noEmit` pass
-- Focused tests: 5 files / 54 tests pass; gameContext + contract store tests 2 files / 15 tests pass after log-format compatibility fix
-- `npm run test:unit` 364 files / 2,812 passed / 6 skipped
+- Focused tests: 3 files / 28 tests pass (`checks.test.ts`, `sse.test.ts`, `providers.test.ts`)
+- `npm run test:unit`: 364 files / 2,814 passed / 6 skipped
 - `npm run build` pass
-- `node scripts/generate-architecture-map.mjs` no diff

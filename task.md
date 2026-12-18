@@ -1,25 +1,27 @@
-# L83 — Manager synthesis timeout and failover
+# L82 harness — L39c all-no-play acceptance + L84 queue note
 
-Base: `main` `2f030b90` (PR #361 merged).
-Branch: `fix/l83-manager-synthesis-failover`.
+Base: `main` `5a3aec62` (L83 PR #362 merged).
+Branch: `fix/l84-l39c-all-no-play`.
 
 ## Stage 1 — Architect
-- [x] Verify base `2f030b90`, create branch, and trace `manager_synthesis` through `executeManagerSynthesis`, scorecard synthesis, and verification lifecycle.
-- [x] Confirm provider failover behavior for NVIDIA lightning and diagnose the stale `[Market Proposer]` timeout attribution.
+- [x] Verify base `5a3aec62`, create branch, and inspect `scripts/live-verify/checks.ts` L39c.
+- [x] Confirm false-fail cause: unstructured a2 with no picks makes `allAnalystPass` false.
+- [x] Confirm L84 details in `morningProviders.ts` and `scripts/live-verify/providers.ts`.
 
 ## Stage 2 — Codesmith
-- [x] Add bounded `runManagerSynthesisCall` with 25s per-call timeout, 90s total failover cap, and 15s run-deadline reserve.
-- [x] Use the bounded helper in `executeManagerSynthesis` (normal and scorecard paths) and `AnalysisLifecycle` manager synthesis.
-- [x] Emit `Failed execution` when `Agent.run` aborts so streaming clears stale `inFlightSeats` entries instead of reporting an old analyst seat.
-- [x] Aggregate repeated `[HistoryContextStore]` unresolved 32-hex warnings without changing scope resolution.
+- [x] Update L39c all-no-play logic to allow unstructured analyst seats with no picks and require consistent critic `no_play`.
+- [x] Add regression tests for structured `no_play` plus unstructured a2, real blanket veto failure, and inconsistent critic `no_play`.
+- [x] Update live-verify README L39c description.
+- [x] Record L84 in `plans/fix-queues.md` (queued only; no L84 fix).
 
 ## Stage 3 — QA Engineer
-- [x] Add L83 regression tests for hung NVIDIA lightning synthesis failing over and finishing, plus hung primary + hung backup capped at the total deadline with specialist recovery.
-- [x] Add aggregated unresolved-hex warning test without changing scope behavior.
-- [x] Run tsc, focused tests, full unit tests, build, and architecture map.
+- [x] `npx tsc --noEmit` pass.
+- [x] Focused tests: 3 files / 28 tests pass.
+- [x] `npm run test:unit`: 364 files / 2,814 passed / 6 skipped.
+- [x] `npm run build` pass.
 
 ## Stage 4 — Scribe
-- [x] Update `task.md`, `implementation_plan.md`, `walkthrough.md`, and append L83 to `plans/fix-queues.md`.
+- [x] Update `task.md`, `implementation_plan.md`, `walkthrough.md`.
 
 ## Stage 5 — Git Master
-- [x] Commit, push branch, open PR #362 against `main` `2f030b90`; do not merge. https://github.com/tbreauxai/The_Perfect_Swarm/pull/362
+- [ ] Commit, push branch, open PR against `main` `5a3aec62`; do not merge.

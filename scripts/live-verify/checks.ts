@@ -213,12 +213,23 @@ const checkL39c: CheckDefinition = {
 
       const cited = summary.blackboard.citedRows;
       const analystRows = analystCitedRows(summary);
-      const allAnalystPass =
+      const scorecards = summary.blackboard.scorecards;
+      const critic = summary.blackboard.critic;
+      const allNoPlayAnalysts =
         analystRows.length === 0 &&
-        summary.blackboard.scorecards.length > 0 &&
-        summary.blackboard.scorecards.every(
-          (card) => !card.unstructured && card.picks.length === 0 && card.parlayRows.length === 0
+        scorecards.length > 0 &&
+        scorecards.every(
+          (card) =>
+            card.picks.length === 0 &&
+            card.parlayRows.length === 0 &&
+            (card.unstructured || String(card.status).trim().toLowerCase() === 'no_play')
         );
+      const criticNoPlayConsistent =
+        critic.present &&
+        String(critic.status).trim().toLowerCase() === 'no_play' &&
+        critic.picks.length === 0;
+      const allAnalystPass =
+        allNoPlayAnalysts && cited.length === 0 && criticNoPlayConsistent;
       const citedValid = allAnalystPass
         ? cited.every(
             (entry) =>
