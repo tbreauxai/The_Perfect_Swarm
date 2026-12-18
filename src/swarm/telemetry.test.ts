@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { createTelemetryMiddleware, TelemetryMetricsCollector } from './telemetry';
+import { createTelemetryMiddleware, extractTokenUsage, TelemetryMetricsCollector } from './telemetry';
 
 describe('TelemetryMetricsCollector & Middleware', () => {
     let collector: TelemetryMetricsCollector;
@@ -60,6 +60,36 @@ describe('TelemetryMetricsCollector & Middleware', () => {
         expect(snapshot.successCount).toBe(0);
         expect(snapshot.failureCount).toBe(3);
         expect(snapshot.errorRate).toBe(1);
+    });
+
+    it('records free NVIDIA and Cloudflare token usage without default paid cost', () => {
+        collector.recordTokenUsage({
+            promptTokens: 1000,
+            completionTokens: 500,
+            provider: 'nvidia',
+            model: 'nvidia/nemotron-3.5-super-vl-120b-a12b'
+        });
+        collector.recordTokenUsage({
+            promptTokens: 2000,
+            completionTokens: 1000,
+            provider: 'cloudflare',
+            model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+        });
+
+        const snapshot = collector.getSnapshot();
+        expect(snapshot.promptTokens).toBe(3000);
+        expect(snapshot.completionTokens).toBe(1500);
+        expect(snapshot.totalTokensBurned).toBe(4500);
+        expect(snapshot.estimatedCostUsd).toBe(0);
+    });
+
+    it('extracts OpenAI-compatible usage for NVIDIA and Cloudflare responses', () => {
+        expect(extractTokenUsage({
+            usage: { prompt_tokens: 120, completion_tokens: 30 }
+        }, 'nvidia')).toEqual({ promptTokens: 120, completionTokens: 30 });
+        expect(extractTokenUsage({
+            usage: { prompt_tokens: 45, completion_tokens: 12 }
+        }, 'cloudflare')).toEqual({ promptTokens: 45, completionTokens: 12 });
     });
 
     it('records unhandled exceptions as failures', async () => {
