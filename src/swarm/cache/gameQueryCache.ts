@@ -12,6 +12,11 @@ export interface GameQueryCacheOptions {
   maxEntries?: number; // default: 1000
 }
 
+export interface GameQueryCacheFetchOptions<T = any> {
+  /** Return false to skip caching a resolved result, for example a failed tool call. */
+  shouldCache?: (result: T) => boolean;
+}
+
 export interface GameQueryCacheStats {
   size: number;
   maxEntries: number;
@@ -142,7 +147,8 @@ export class GameQueryCache {
     toolName: string,
     params: Record<string, any> | null | undefined,
     fetchFn: () => Promise<T>,
-    customTtlMs?: number
+    customTtlMs?: number,
+    options?: GameQueryCacheFetchOptions<T>
   ): Promise<T> {
     const key = buildGameQueryCacheKey(gameId, toolName, params);
 
@@ -163,7 +169,10 @@ export class GameQueryCache {
     const executionPromise = (async () => {
       try {
         const result = await fetchFn();
-        this.set(gameId, toolName, params, result, customTtlMs);
+        // L71: callers can reject transient failures so they are never cached.
+        if (!options?.shouldCache || options.shouldCache(result)) {
+          this.set(gameId, toolName, params, result, customTtlMs);
+        }
         return result;
       } finally {
         this.inFlight.delete(key);

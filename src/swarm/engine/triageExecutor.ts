@@ -1,6 +1,7 @@
 import type { SeedManifest } from '../server/slimPayload.ts';
 import type { TriagePlan, TriageToolCall } from './triagePlanner.ts';
 import { type ToolRegistry, type SwarmTool } from '../tools/index.ts';
+import { isEmptyToolSummary } from '../tools/pullBeforePass.ts';
 import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
 import { globalGameQueryCache, GameQueryCache } from '../cache/gameQueryCache.ts';
 import { estimateTokens } from '../providers/limiter.ts';
@@ -40,6 +41,26 @@ export interface TriageExecutorOptions {
   fetchFn?: typeof fetch;
   qdrantClient?: any;
   timeoutMs?: number; // default: 1500ms
+}
+
+/**
+ * L71: only successful, usable tool results may be cached. Errors, timeouts,
+ * thrown failures, and empty failed responses are transient and must retry.
+ */
+export function isCacheableToolResult(rawResult: any): boolean {
+  if (!rawResult) return false;
+  if (typeof rawResult === 'object') {
+    if (rawResult.success === false) return false;
+    if (rawResult.error) return false;
+    if (rawResult.empty === true) return false;
+    if (typeof rawResult.summary === 'string') {
+      const summary = rawResult.summary.trim();
+      if (!summary && rawResult.data == null) return false;
+      if (summary && isEmptyToolSummary(summary)) return false;
+      if (/^(?:\[?TOOL_(?:ERROR|TIMEOUT)\b|Error\b)/i.test(summary)) return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -106,7 +127,9 @@ export async function executeToolWithCacheAndTimeout(
         } finally {
           clearTimeout(timer);
         }
-      }
+      },
+      undefined,
+      { shouldCache: isCacheableToolResult }
     );
 
     const durationMs = Date.now() - startTime;
