@@ -10,6 +10,7 @@ import {
 import { createAnalystExecutor } from './analystExecution.ts';
 import { SwarmContext } from '../context.ts';
 import { ToolRegistry } from '../tools/index.ts';
+import { MemoryCortex, DeterministicLocalEmbeddingProvider } from '../memory.ts';
 
 const GENERIC_PARLAY = "What's the best 3 leg parlay to place today?";
 
@@ -86,6 +87,64 @@ describe('HybridCortex query enrichment', () => {
 });
 
 describe('HybridCortex retrieval wiring', () => {
+    it('L54 uses one query embedding and one storage search for a grounding bundle', async () => {
+        let embedCalls = 0;
+        const provider = {
+            dimension: 768,
+            async embed(text: string): Promise<number[]> {
+                embedCalls++;
+                return DeterministicLocalEmbeddingProvider.computeVector(text, 768);
+            }
+        };
+        const cortex = new MemoryCortex({
+            isolatedStore: true,
+            defaultAppId: 'test-app',
+            embeddingProvider: provider
+        });
+        await cortex.ingestLessons([
+            {
+                lessonId: 'l54-win',
+                domain: 'nfl',
+                sport: 'nfl',
+                outcome: 'won',
+                clv: 2.1,
+                qualityRating: 0.9,
+                content: 'NFL home dogs cover often.'
+            },
+            {
+                lessonId: 'l54-loss',
+                domain: 'nfl',
+                sport: 'nfl',
+                outcome: 'lost',
+                clv: -1.4,
+                qualityRating: 0.2,
+                content: 'NFL road favorites fade late.'
+            }
+        ], 'test-app');
+        embedCalls = 0;
+        const searchSpy = vi.spyOn((cortex as any).inMemoryStorage, 'search');
+
+        try {
+            const result = await resolveMemoryGrounding({
+                memoryCortex: cortex,
+                task: 'NFL spread value on KC at BUF',
+                targetAppId: 'test-app',
+                includeShared: false,
+                bypassCache: false,
+                domains: ['nfl'],
+                toolRegistry: new ToolRegistry(),
+                context: new SwarmContext()
+            });
+
+            expect(result.historicalContext).toContain('NFL home dogs cover often');
+            expect(result.contrastiveTwinCounts).toEqual({ wins: 1, losses: 1 });
+            expect(searchSpy).toHaveBeenCalledTimes(1);
+            expect(embedCalls).toBe(1);
+        } finally {
+            searchSpy.mockRestore();
+        }
+    });
+
     it('sends the enriched query to cortex retrieval on a generic parlay prompt', async () => {
         const cortex = createStubCortex([
             { id: 'lesson-1', rule: 'NCAAF favorites off a bye cover the spread.' }
