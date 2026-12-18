@@ -618,15 +618,35 @@ export function scorecardToAnalystReport(
 ): any {
     if (result.scorecard) {
         const sc = result.scorecard;
-        const insights = sc.picks.map(p => (p.note ? `${p.row}: ${p.note}` : p.row));
-        if (sc.parlay) insights.push(`Parlay ${sc.parlay.rows.join(' + ')} (target fit: ${sc.parlay.targetFit})`);
+        const modelProse = typeof result.unstructured === 'string' ? result.unstructured : '';
+        const citedRowsInProse = new Set(
+            (modelProse.match(/\bR\d+\b/gi) || []).map(row => row.toUpperCase())
+        );
+        // Prose citations may only come from model-authored text. When model prose is
+        // missing or has no R# citations, keep fallback insights citation-free; picks
+        // stay in the structured scorecard fields.
+        const insights = modelProse && citedRowsInProse.size > 0
+            ? sc.picks
+                .filter(p => citedRowsInProse.has(p.row.toUpperCase()))
+                .map(p => (p.note ? `${p.row}: ${p.note}` : p.row))
+            : sc.picks
+                .map(p => (typeof p.note === 'string' ? p.note.trim() : ''))
+                .filter(Boolean);
+        if (
+            modelProse &&
+            citedRowsInProse.size > 0 &&
+            sc.parlay &&
+            sc.parlay.rows.every(row => citedRowsInProse.has(row.toUpperCase()))
+        ) {
+            insights.push(`Parlay ${sc.parlay.rows.join(' + ')} (target fit: ${sc.parlay.targetFit})`);
+        }
         const headline = sc.status === 'no_play'
             ? 'No play'
             : v2
                 ? (typeof codeEdge === 'number' && Number.isFinite(codeEdge) ? `Code edge ${codeEdge}%` : 'Play')
                 : `Edge ${sc.edge}%`;
-        const summary = result.unstructured
-            ? `${headline} | ${result.unstructured}`
+        const summary = modelProse
+            ? `${headline} | ${modelProse}`
             : `${headline} | confidence ${sc.confidence} | key risk: ${sc.key_risk}`;
         return {
             insights,

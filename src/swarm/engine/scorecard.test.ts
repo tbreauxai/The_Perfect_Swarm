@@ -261,14 +261,51 @@ describe("R2-S2 validation and repair", () => {
       { seat: "a1", scorecard: VALID as any, repaired: false },
       "Test Analyst",
     );
-    expect(report.insights).toEqual([
-      "R12: steam toward the home side",
-      "R40",
-      "Parlay R12 + R40 (target fit: near)",
-    ]);
+    expect(report.insights).toEqual(["steam toward the home side"]);
     expect(report.anomalies).toEqual([]);
     expect(report.summary).toContain("Edge 3.4%");
     expect(report.scorecard.seat).toBe("a1");
+  });
+
+  it("L66: missing model prose keeps fallback prose free of R# citations and preserves structured picks", () => {
+    const v = validateScorecard(JSON.stringify(VALID), "a1");
+    expect(v.ok).toBe(true);
+    const report = scorecardToAnalystReport(
+      { seat: "a1", scorecard: v.scorecard, repaired: false },
+      "Test Analyst",
+    );
+    const prose = [report.summary, ...report.insights, ...report.anomalies].join("\n");
+    expect(prose).not.toMatch(/\bR\d+\b/);
+    expect(report.scorecard?.picks).toEqual(VALID.picks);
+    expect(report.scorecard?.parlay).toEqual(VALID.parlay);
+  });
+
+  it("L66: unstructured prose without R# citations stays citation-free and keeps structured picks", () => {
+    const v = validateScorecard(JSON.stringify(VALID), "a1");
+    expect(v.ok).toBe(true);
+    const unstructured = "The model likes the home side but cites no rows.";
+    const report = scorecardToAnalystReport(
+      { seat: "a1", scorecard: v.scorecard, repaired: true, unstructured },
+      "Test Analyst",
+    );
+    const prose = [report.summary, ...report.insights, report.unstructured ?? ""].join("\n");
+    expect(prose).not.toMatch(/\bR\d+\b/);
+    expect(report.scorecard?.picks).toEqual(VALID.picks);
+  });
+
+  it("L66: model prose with R# citations is preserved unchanged", () => {
+    const prose = "R12: sharp reverse line movement on under.\nR45: heavy public fade.\nEdge: 4.2% with confidence: 0.85. Key risk: starting pitcher scratch.";
+    const v = validateScorecard(prose, "seat-prose");
+    expect(v.ok).toBe(true);
+    const report = scorecardToAnalystReport(
+      { seat: "seat-prose", scorecard: v.scorecard, repaired: true, unstructured: prose },
+      "Test Analyst",
+    );
+    expect(report.summary).toContain(prose);
+    expect(report.unstructured).toBe(prose);
+    expect(report.insights).toContain("R12: sharp reverse line movement on under");
+    expect(report.insights).toContain("R45: heavy public fade");
+    expect(report.scorecard?.picks.map((p: any) => p.row)).toEqual(["R12", "R45"]);
   });
 
   it("auto-extracts row IDs via regex (/R\\d+/g) from unstructured markdown/prose when standard JSON parse fails", () => {
