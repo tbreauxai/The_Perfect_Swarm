@@ -1,6 +1,7 @@
 import type { StorageBackend } from '../storage/types.ts';
 import type { ConsolidationOptions, ConsolidationResult, StoredMemoryPoint } from '../types.ts';
 import {
+    buildLegacyContentDedupKey,
     isMemoryConsolidationV2Enabled,
     logConsolidationDecisions,
     planMemoryConsolidationV2
@@ -65,7 +66,7 @@ export class CortexConsolidator {
             }
 
             if (!shouldPrune && payload.content && payload.appId) {
-                const contentHash = `${payload.appId}:${payload.content.slice(0, 50).toLowerCase()}`;
+                const contentHash = buildLegacyContentDedupKey(payload.appId, payload.content);
                 if (seenContent.has(contentHash)) {
                     shouldPrune = true;
                 } else {

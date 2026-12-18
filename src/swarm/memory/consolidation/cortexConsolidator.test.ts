@@ -54,6 +54,28 @@ describe('CortexConsolidator', () => {
         expect(await storage.get('pt-good')).not.toBeNull();
     });
 
+    it('L52: keeps distinct memories sharing the first 50 characters in legacy mode', async () => {
+        const sharedPrefix = 'When Health Balance is symmetric and both rotations are confirmed, ';
+        const contentA = `${sharedPrefix}never claim a health edge without lineup confirmation.`;
+        const contentB = `${sharedPrefix}prefer the under in close games.`;
+        expect(contentA.slice(0, 50)).toBe(contentB.slice(0, 50));
+        await storage.store(createMockPoint('pt-prefix-a', 0.8, false, contentA, [1, 0, 0]), false);
+        await storage.store(createMockPoint('pt-prefix-b', 0.8, false, contentB, [0, 1, 0]), false);
+        await storage.store(createMockPoint('pt-dup-a', 0.8, false, 'Exact duplicate memory', [0, 0, 1]), false);
+        await storage.store(createMockPoint('pt-dup-b', 0.8, false, ' exact duplicate memory ', [0, 1, 1]), false);
+
+        const result = await consolidator.consolidate({ appId: 'test-app' });
+
+        expect(result.inspected).toBe(4);
+        expect(result.pruned).toBe(1);
+        expect(result.retained).toBe(3);
+        expect(result.prunedIds).toEqual(['pt-dup-b']);
+        expect(await storage.get('pt-prefix-a')).not.toBeNull();
+        expect(await storage.get('pt-prefix-b')).not.toBeNull();
+        expect(await storage.get('pt-dup-a')).not.toBeNull();
+        expect(await storage.get('pt-dup-b')).toBeNull();
+    });
+
     it('formats few-shot exemplars with quality rating and feedback', () => {
         const memories = [
             {

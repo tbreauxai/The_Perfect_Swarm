@@ -2,6 +2,7 @@ import type { QdrantClient } from '@qdrant/js-client-rest';
 import type { VectorIndex } from '../vectorIndex.ts';
 import type { StoredMemoryPoint, ConsolidationOptions, ConsolidationResult } from './types.ts';
 import {
+    buildLegacyContentDedupKey,
     isMemoryConsolidationV2Enabled,
     logConsolidationDecisions,
     planMemoryConsolidationV2,
@@ -60,10 +61,9 @@ export async function executeMemoryConsolidation(
             }
         }
 
-        // Naive near-duplicate string merge for same app namespace
+        // Exact duplicate merge for the same app namespace (full content, not a 50-char prefix)
         if (!shouldPrune && payload.content && payload.appId) {
-            // Very simple near-duplicate hash just using the first 50 chars + app
-            const contentHash = `${payload.appId}:${payload.content.slice(0, 50).toLowerCase()}`;
+            const contentHash = buildLegacyContentDedupKey(payload.appId, payload.content);
             if (seenContent.has(contentHash)) {
                 // If it's a duplicate, prune the new one
                 shouldPrune = true;
