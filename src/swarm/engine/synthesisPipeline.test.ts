@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { compileSynthesisPrompt, executeManagerSynthesis } from './synthesisPipeline.ts';
+import { buildManagerRecoveryFromSpecialists, compileSynthesisPrompt, executeManagerSynthesis } from './synthesisPipeline.ts';
 import { createRunMemoryBudget } from './memoryGrounding.ts';
 import { Agent } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
@@ -429,6 +429,14 @@ describe('O19 manager prompt scopes reports and context to the current game', ()
             rawBoard: slate,
             specialistPicks,
             criticVerdictApproved: true,
+            criticScorecard: {
+                seat: 'critic',
+                status: 'ok',
+                picks: [{ row: 'R11', note: 'clean' }, { row: 'R24', note: 'clean' }],
+                edge: 1.5,
+                key_risk: 'late injury report',
+                confidence: 0.6
+            },
             criticAuditFailed: false,
             criticBlanketVeto: false,
             vetoedLegs: [{
@@ -672,5 +680,87 @@ describe('L61 critic scorecard pick allowlist', () => {
         expect(result.picks.map((p: any) => p.row)).toEqual(['R11']);
         expect(result.criticApproved).toBe(true);
         expect(result.wageringPass).toBe(false);
+    });
+});
+
+describe('L62 manager recovery respects critic allowlist', () => {
+    const slate = 'event_id=nba-40191000 | sport=basketball_nba | Away @ Home | options: R11 ML CC(+131), R24 SPR TR -5.5(-110)';
+    const specialistPicks = [
+        { row: 'R11', side: 'ML CC(+131)', eventId: 'nba-40191000', market: 'moneyline', reason: 'R11 row supports CC moneyline.' },
+        { row: 'R24', side: 'SPR TR -5.5(-110)', eventId: 'nba-40191000', market: 'spread', reason: 'R24 row supports TR -5.5.' }
+    ];
+    const criticCard = (pickRows: string[]) => ({
+        seat: 'critic',
+        status: 'ok',
+        picks: pickRows.map((row) => ({ row, note: 'clean' })),
+        edge: 1.5,
+        key_risk: 'late injury report',
+        confidence: 0.6,
+        row_risks: pickRows.map((row) => ({ row, key_risk: 'late injury report' }))
+    });
+    const recoveryOptions = {
+        specialistPicks,
+        slateText: slate,
+        criticVerdictApproved: true,
+        criticAuditFailed: false,
+        criticBlanketVeto: false
+    };
+
+    it('recovers only critic-approved specialist rows when manager synthesis fails (critic R11, specialists R11+R24)', async () => {
+        const manager = new Agent('Executive Manager', 'llama-3.3-70b-versatile', 'groq', 'mock-key');
+        vi.spyOn(manager, 'run').mockRejectedValueOnce(new Error('manager provider failed'));
+        const result = await executeManagerSynthesis(
+            manager,
+            `Task:\n<user_task>\nSynthesize slate\n</user_task>\n${slate}`,
+            new SwarmContext(),
+            undefined,
+            true,
+            undefined,
+            undefined,
+            {
+                rawBoard: slate,
+                specialistPicks,
+                criticVerdictApproved: true,
+                criticScorecard: criticCard(['R11'])
+            }
+        );
+        expect(result.picks.map((p: any) => p.row)).toEqual(['R11']);
+        expect(result.criticApproved).toBe(true);
+        expect(result.wageringPass).toBe(false);
+        expect(result.managerSynthesisRecovered).toBe(true);
+    });
+
+    it('recovers both proposed legs when the critic scorecard picked R11 and R24', () => {
+        const result = buildManagerRecoveryFromSpecialists({
+            ...recoveryOptions,
+            criticScorecard: criticCard(['R11', 'R24'])
+        });
+        expect(result.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+        expect(result.criticApproved).toBe(true);
+        expect(result.managerSynthesisRecovered).toBe(true);
+    });
+
+    it('refuses recovery when critic approval is only a boolean with no row allowlist', () => {
+        const result = buildManagerRecoveryFromSpecialists({ ...recoveryOptions });
+        expect(result).toBeNull();
+    });
+
+    it('keeps critic unavailable, blanket veto, and explicit veto fail-closed', () => {
+        expect(buildManagerRecoveryFromSpecialists({
+            ...recoveryOptions,
+            criticScorecard: criticCard(['R11']),
+            criticAuditFailed: true
+        })).toBeNull();
+        expect(buildManagerRecoveryFromSpecialists({
+            ...recoveryOptions,
+            criticScorecard: criticCard(['R11']),
+            criticBlanketVeto: true
+        })).toBeNull();
+        expect(buildManagerRecoveryFromSpecialists({
+            ...recoveryOptions,
+            criticScorecard: criticCard(['R11']),
+            criticVerdictApproved: false,
+            existing: { criticApproved: true }
+        })).toBeNull();
     });
 });

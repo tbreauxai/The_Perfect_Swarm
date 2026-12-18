@@ -1620,12 +1620,29 @@ export function buildManagerRecoveryFromSpecialists(options: {
     criticAuditFailed?: boolean;
     criticBlanketVeto?: boolean;
     approvedRowIds?: string[];
+    approvedRows?: string[];
+    criticScorecard?: any;
     existing?: any;
     scorecards?: any[];
 }): any | null {
     if (options.criticAuditFailed === true || options.criticBlanketVeto === true) return null;
-    const criticApproved = options.criticVerdictApproved === true || options.existing?.criticApproved === true;
+    const criticApproved =
+        options.criticVerdictApproved === true ||
+        (options.criticVerdictApproved !== false && options.existing?.criticApproved === true);
     if (!criticApproved) return null;
+
+    // L62: recovery is restricted to the critic's explicit row allowlist. A bare
+    // boolean approval cannot authorize every unvetoed specialist pick.
+    const approvedRowIds = new Set(
+        [
+            ...(Array.isArray(options.approvedRowIds) ? options.approvedRowIds : []),
+            ...(Array.isArray(options.approvedRows) ? options.approvedRows : []),
+            ...extractCriticScorecardApprovedRowIds(options.criticScorecard)
+        ]
+            .map((r: any) => String(r || '').trim().toUpperCase())
+            .filter((r: string) => /^R\d+$/.test(r))
+    );
+    if (approvedRowIds.size === 0) return null;
 
     const slateText = options.slateText || '';
     const headers = options.headers && options.headers.length > 0
@@ -1637,14 +1654,9 @@ export function buildManagerRecoveryFromSpecialists(options: {
         extractVetoedLegTargets(options.vetoTexts || [], headers, rowMap)
     );
     const pool = extractSpecialistPicksFromSources(options.specialistPicks, options.compiledReportsText);
-    const approvedRowIds = new Set(
-        (Array.isArray(options.approvedRowIds) ? options.approvedRowIds : [])
-            .map((r: any) => String(r || '').trim().toUpperCase())
-            .filter((r: string) => /^R\d+$/.test(r))
-    );
     const filtered = pool.filter((pk: any) => {
         const rowId = String(pk?.row ?? pk?.rowId ?? pk?.id ?? '').trim().toUpperCase();
-        if (approvedRowIds.size > 0 && !approvedRowIds.has(rowId)) return false;
+        if (!rowId || !approvedRowIds.has(rowId)) return false;
         if (vetoTargets.some(v => pickMatchesVetoedTarget(pk, v))) return false;
         if (rowId && rowMap.has(rowId)) {
             const binding = checkPickRowSideBinding(pk, rowMap);
@@ -1857,6 +1869,7 @@ export async function executeManagerSynthesis(
         criticAuditFailed: groundingContext?.criticAuditFailed,
         criticBlanketVeto: groundingContext?.criticBlanketVeto,
         approvedRowIds,
+        criticScorecard: groundingContext?.criticScorecard,
         scorecards: groundingContext?.seatScorecards
     };
     let finalResult: any;
