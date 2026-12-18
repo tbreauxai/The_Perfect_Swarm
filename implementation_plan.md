@@ -6,6 +6,7 @@ Prevent manager synthesis from consuming the 240s run budget when a provider han
 ## Base / Branch
 - Base: `main` `2f030b90`
 - Branch: `fix/l83-manager-synthesis-failover`
+- PR: #362 (open, unmerged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/362
 
 ## Root Cause
 - `executeManagerSynthesis` (normal and scorecard paths) and the deep-verification `AnalysisLifecycle` called `managerAgent.run` with no explicit per-call or total synthesis deadline. Per-target failover exists in `Agent.run`, but the manager chain includes many providers, each with 18–25s provider timeouts (NVIDIA lightning gets 18s per request and one adapter timeout retry), plus Gemini timeout retries and Groq TPM waits. A hung primary plus slow/failed backups could keep the chain busy past the 240s `run_timeout`.

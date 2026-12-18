@@ -33,4 +33,4 @@ Manager synthesis now has a bounded per-call timeout, a total failover deadline 
 - `node scripts/generate-architecture-map.mjs` — no diff
 
 ## PR
-- Open against `main` `2f030b90`; do not merge.
+- PR #362 (open, unmerged) against `main` `2f030b90`: https://github.com/tbreauxai/The_Perfect_Swarm/pull/362

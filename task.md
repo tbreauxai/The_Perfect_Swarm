@@ -22,4 +22,4 @@ Branch: `fix/l83-manager-synthesis-failover`.
 - [x] Update `task.md`, `implementation_plan.md`, `walkthrough.md`, and append L83 to `plans/fix-queues.md`.
 
 ## Stage 5 — Git Master
-- [x] Commit, push branch, open PR against `main` `2f030b90`; do not merge.
+- [x] Commit, push branch, open PR #362 against `main` `2f030b90`; do not merge. https://github.com/tbreauxai/The_Perfect_Swarm/pull/362
