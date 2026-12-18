@@ -56,6 +56,7 @@ import {
     type MemoryCortexDiagnostics,
     type MemoryCortexConfig,
     type MemoryType,
+    type SparseVector,
     normalizeDomain,
     normalizeMemoryType,
     extractEntityIds
@@ -401,22 +402,29 @@ export class MemoryCortex {
         return results.map((item: any) => sanitizeMemoryRecallFields(item));
     }
 
-    private getCandidatePoolLimit(limit: number): number {
-        const storage = this.qdrantStorage && this.qdrantStorage.isAvailable
-            ? this.qdrantStorage
-            : this.inMemoryStorage;
-        const value = storage.getCandidatePoolLimit?.(limit);
-        return typeof value === 'number' && Number.isFinite(value)
-            ? Math.max(0, Math.floor(value))
-            : Number.POSITIVE_INFINITY;
-    }
-
-    private filterCandidatesByMinRating(candidates: any[], minRating?: number): any[] {
-        if (minRating === undefined) return candidates;
-        return candidates.filter((item: any) => {
-            const raw = item?.payload?.qualityRating ?? item?.qualityRating;
-            return (typeof raw === 'number' && Number.isFinite(raw) ? raw : 0) >= minRating;
-        });
+    private async searchRawCandidates(
+        queryDense: number[],
+        effectiveQueryOptions: RetrievalOptions,
+        querySparse: SparseVector
+    ): Promise<any[]> {
+        let candidates: any[] = [];
+        if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
+            candidates = await this.qdrantStorage.search(queryDense, effectiveQueryOptions, querySparse);
+        }
+        if ((!this.qdrantStorage || !this.qdrantStorage.isAvailable) && this.inMemoryStorage.size > 0) {
+            candidates = await this.inMemoryStorage.search(queryDense, effectiveQueryOptions, querySparse);
+        }
+        if (candidates.length > 0) {
+            const rawTop = candidates.reduce((best, c) => {
+                const s = typeof c?.vectorScore === 'number' ? c.vectorScore : (typeof c?.score === 'number' ? c.score : 0);
+                return s > best ? s : best;
+            }, 0);
+            this.lastTopRawScore = this.lastTopRawScore === null ? rawTop : Math.max(this.lastTopRawScore, rawTop);
+        }
+        if (this.qdrantStorage?.getLastError?.()) {
+            this.lastQdrantError = this.qdrantStorage.getLastError();
+        }
+        return candidates;
     }
 
     async initialize(appId?: string, options?: { createIfMissing?: boolean }): Promise<boolean> {
@@ -1134,25 +1142,7 @@ export class MemoryCortex {
             ...options,
             ...(options.appId || options.originApp ? {} : { appId: readerApp })
         };
-        let candidates: any[] = [];
-
-        if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
-            candidates = await this.qdrantStorage.search(queryDense, effectiveQueryOptions, querySparse);
-        }
-        if ((!this.qdrantStorage || !this.qdrantStorage.isAvailable) && this.inMemoryStorage.size > 0) {
-            candidates = await this.inMemoryStorage.search(queryDense, effectiveQueryOptions, querySparse);
-        }
-
-        if (candidates.length > 0) {
-            const rawTop = candidates.reduce((best, c) => {
-                const s = typeof c?.vectorScore === 'number' ? c.vectorScore : (typeof c?.score === 'number' ? c.score : 0);
-                return s > best ? s : best;
-            }, 0);
-            this.lastTopRawScore = this.lastTopRawScore === null ? rawTop : Math.max(this.lastTopRawScore, rawTop);
-        }
-        if (this.qdrantStorage?.getLastError?.()) {
-            this.lastQdrantError = this.qdrantStorage.getLastError();
-        }
+        const candidates = await this.searchRawCandidates(queryDense, effectiveQueryOptions, querySparse);
 
         const recallSafeResults = this.rankRetrievedCandidates(candidates, effectiveQueryOptions, query);
 
@@ -1258,7 +1248,7 @@ export class MemoryCortex {
         return this.buildContrastivePostMortems(task, options, options?.limit ?? 3);
     }
 
-    /** One embedding and one search feed baselines, exemplars, and contrastive twins together. */
+    /** One embedding feeds baselines, exemplars, and contrastive twins through their legacy searches. */
     async retrieveGroundingBundle(
         query: string,
         options: RetrievalOptions = {},
@@ -1277,39 +1267,13 @@ export class MemoryCortex {
         const contrastiveLimit = Math.max(0, config.contrastiveLimit ?? 3);
         const includeExemplars = config.includeExemplars !== false;
         const includeContrastive = config.includeContrastive !== false;
-        const exemplarSearchLimit = includeExemplars ? Math.max(exemplarLimit * 4, 8) : 0;
-        const contrastiveSearchLimit = includeContrastive ? Math.max(contrastiveLimit * 4, 12) : 0;
-        const broadLimit = Math.max(1, lessonLimit, exemplarSearchLimit, contrastiveSearchLimit);
-        const broadOptions: RetrievalOptions = { ...options, limit: broadLimit };
-        delete (broadOptions as any).minRating;
+        const exemplarSearchLimit = includeExemplars && exemplarLimit > 0 ? Math.max(exemplarLimit * 4, 8) : 0;
+        const contrastiveSearchLimit = includeContrastive && contrastiveLimit > 0 ? Math.max(contrastiveLimit * 4, 12) : 0;
 
         const readerApp = options.appId || options.originApp || this.defaultAppId;
         await this.initialize(readerApp, { createIfMissing: false });
         const queryDense = await this.embedQuery(query);
         const { cacheNamespace, planLookupNamespace } = this.resolveRetrievalCacheNamespace(options, readerApp);
-        const bundleCacheNamespace = `${cacheNamespace}::grounding_bundle`;
-        const cachedBundle = this.semanticCache.lookup<any>(queryDense, bundleCacheNamespace);
-        if (cachedBundle.hit && cachedBundle.payload?.__groundingBundle === true) {
-            const cached = cachedBundle.payload;
-            return {
-                baselines: Array.isArray(cached.baselines)
-                    ? cached.baselines.map((item: any) => sanitizeMemoryRecallFields(item))
-                    : [],
-                exemplars: typeof cached.exemplars === 'string' ? cached.exemplars : '',
-                contrastive: {
-                    wins: Array.isArray(cached.contrastive?.wins)
-                        ? cached.contrastive.wins.map((item: any) => sanitizeMemoryRecallFields(item))
-                        : [],
-                    losses: Array.isArray(cached.contrastive?.losses)
-                        ? cached.contrastive.losses.map((item: any) => sanitizeMemoryRecallFields(item))
-                        : [],
-                    formattedBlock: typeof cached.contrastive?.formattedBlock === 'string'
-                        ? cached.contrastive.formattedBlock
-                        : ''
-                }
-            };
-        }
-
         const planMatch = this.actionPlanCache.lookup(queryDense, planLookupNamespace);
         if (planMatch.hit && planMatch.actionPlan) {
             const planEntries = [{
@@ -1336,51 +1300,66 @@ export class MemoryCortex {
             return { baselines, exemplars, contrastive };
         }
 
-        const querySparse = SparseTokenizer.encode(query);
-        const appIdFallback = options.appId || options.originApp ? {} : { appId: readerApp };
-        const effectiveBroadOptions: RetrievalOptions = { ...broadOptions, ...appIdFallback };
-        let rawCandidates: any[] = [];
-        if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
-            rawCandidates = await this.qdrantStorage.search(queryDense, effectiveBroadOptions, querySparse);
-        }
-        if ((!this.qdrantStorage || !this.qdrantStorage.isAvailable) && this.inMemoryStorage.size > 0) {
-            rawCandidates = await this.inMemoryStorage.search(queryDense, effectiveBroadOptions, querySparse);
-        }
-        if (rawCandidates.length > 0) {
-            const rawTop = rawCandidates.reduce((best, candidate) => {
-                const score = typeof candidate?.vectorScore === 'number'
-                    ? candidate.vectorScore
-                    : (typeof candidate?.score === 'number' ? candidate.score : 0);
-                return score > best ? score : best;
-            }, 0);
-            this.lastTopRawScore = this.lastTopRawScore === null
-                ? rawTop
-                : Math.max(this.lastTopRawScore, rawTop);
-        }
-        if (this.qdrantStorage?.getLastError?.()) {
-            this.lastQdrantError = this.qdrantStorage.getLastError();
+        const bundleCacheNamespace = `${cacheNamespace}::grounding_bundle`;
+        const cachedBundle = this.semanticCache.lookup<any>(queryDense, bundleCacheNamespace);
+        if (cachedBundle.hit && cachedBundle.payload?.__groundingBundle === true) {
+            const cached = cachedBundle.payload;
+            return {
+                baselines: Array.isArray(cached.baselines)
+                    ? cached.baselines.map((item: any) => sanitizeMemoryRecallFields(item))
+                    : [],
+                exemplars: typeof cached.exemplars === 'string' ? cached.exemplars : '',
+                contrastive: {
+                    wins: Array.isArray(cached.contrastive?.wins)
+                        ? cached.contrastive.wins.map((item: any) => sanitizeMemoryRecallFields(item))
+                        : [],
+                    losses: Array.isArray(cached.contrastive?.losses)
+                        ? cached.contrastive.losses.map((item: any) => sanitizeMemoryRecallFields(item))
+                        : [],
+                    formattedBlock: typeof cached.contrastive?.formattedBlock === 'string'
+                        ? cached.contrastive.formattedBlock
+                        : ''
+                }
+            };
         }
 
-        // Each view keeps the candidate pool that its old standalone call saw.
+        const querySparse = SparseTokenizer.encode(query);
+        const appIdFallback = options.appId || options.originApp ? {} : { appId: readerApp };
         const baselineOptions: RetrievalOptions = { ...options, limit: lessonLimit, ...appIdFallback };
-        const baselinePool = this.filterCandidatesByMinRating(rawCandidates, options.minRating)
-            .slice(0, this.getCandidatePoolLimit(lessonLimit));
+        const exemplarMinRating = config.exemplarMinRating ?? options.minRating ?? 0.7;
+        const exemplarOptions: RetrievalOptions = {
+            ...options,
+            minRating: exemplarMinRating,
+            limit: exemplarSearchLimit,
+            ...appIdFallback
+        };
+        const contrastiveOptions: RetrievalOptions = {
+            ...options,
+            limit: contrastiveSearchLimit,
+            ...appIdFallback
+        };
+
+        // Qdrant's candidate order depends on options.limit, so each view runs
+        // the same storage search its old standalone call ran.
+        const [baselineCandidates, exemplarCandidates, contrastiveCandidates] = await Promise.all([
+            lessonLimit > 0
+                ? this.searchRawCandidates(queryDense, baselineOptions, querySparse)
+                : Promise.resolve([]),
+            includeExemplars && exemplarLimit > 0
+                ? this.searchRawCandidates(queryDense, exemplarOptions, querySparse)
+                : Promise.resolve([]),
+            includeContrastive && contrastiveLimit > 0
+                ? this.searchRawCandidates(queryDense, contrastiveOptions, querySparse)
+                : Promise.resolve([])
+        ]);
+
         const baselines = lessonLimit > 0
-            ? this.rankRetrievedCandidates(baselinePool, baselineOptions, query)
+            ? this.rankRetrievedCandidates(baselineCandidates, baselineOptions, query)
             : [];
 
         let exemplars = '';
         if (includeExemplars && exemplarLimit > 0) {
-            const minRating = config.exemplarMinRating ?? options.minRating ?? 0.7;
-            const exemplarOptions: RetrievalOptions = {
-                ...options,
-                minRating,
-                limit: exemplarSearchLimit,
-                ...appIdFallback
-            };
-            const exemplarPool = this.filterCandidatesByMinRating(rawCandidates, minRating)
-                .slice(0, this.getCandidatePoolLimit(exemplarSearchLimit));
-            const exemplarResults = this.rankRetrievedCandidates(exemplarPool, exemplarOptions, query);
+            const exemplarResults = this.rankRetrievedCandidates(exemplarCandidates, exemplarOptions, query);
             const safeExemplars = exemplarResults
                 .filter((item: any) => isSafeExemplarRecord(item))
                 .slice(0, exemplarLimit);
@@ -1389,14 +1368,11 @@ export class MemoryCortex {
 
         let contrastive = { wins: [] as any[], losses: [] as any[], formattedBlock: '' };
         if (includeContrastive && contrastiveLimit > 0) {
-            const contrastiveOptions: RetrievalOptions = {
-                ...options,
-                limit: contrastiveSearchLimit,
-                ...appIdFallback
-            };
-            const contrastivePool = this.filterCandidatesByMinRating(rawCandidates, options.minRating)
-                .slice(0, this.getCandidatePoolLimit(contrastiveSearchLimit));
-            const contrastiveResults = this.rankRetrievedCandidates(contrastivePool, contrastiveOptions, query);
+            const contrastiveResults = this.rankRetrievedCandidates(
+                contrastiveCandidates,
+                contrastiveOptions,
+                query
+            );
             contrastive = await this.buildContrastivePostMortems(
                 query,
                 options,

@@ -87,7 +87,7 @@ describe('HybridCortex query enrichment', () => {
 });
 
 describe('HybridCortex retrieval wiring', () => {
-    it('L54 bundle matches the legacy three-call outputs with one embed and one search', async () => {
+    it('L54 bundle matches the legacy three-call outputs with one embed and per-view searches', async () => {
         const query = 'NFL spread value on KC at BUF';
         const records = Array.from({ length: 30 }, (_, index) => {
             const lowQuality = index < 15;
@@ -184,7 +184,19 @@ describe('HybridCortex retrieval wiring', () => {
                 expect(bundle.exemplars).toEqual(oldExemplars);
                 expect(bundle.contrastive).toEqual(oldContrastive);
                 expect(newCortex.getEmbedCalls()).toBe(1);
-                expect(newSearchSpy).toHaveBeenCalledTimes(1);
+                expect(newSearchSpy).toHaveBeenCalledTimes(3);
+                const newSearchCalls = newSearchSpy.mock.calls as Array<[number[], any, any?]>;
+                const searchByLimit = new Map(
+                    newSearchCalls.map(([, searchOptions]) => [searchOptions.limit, searchOptions])
+                );
+                expect(Array.from(searchByLimit.keys()).sort((a, b) => Number(a) - Number(b))).toEqual([3, 8, 12]);
+                expect(searchByLimit.get(8)?.minRating).toBe(0.7);
+                expect(searchByLimit.get(3)?.minRating).toBeUndefined();
+                expect(searchByLimit.get(12)?.minRating).toBeUndefined();
+                const firstQueryDense = newSearchCalls[0]?.[0];
+                for (const [queryDense] of newSearchCalls) {
+                    expect(queryDense).toEqual(firstQueryDense);
+                }
             } finally {
                 oldSearchSpy.mockRestore();
                 newSearchSpy.mockRestore();
@@ -194,7 +206,130 @@ describe('HybridCortex retrieval wiring', () => {
         }
     });
 
-    it('L54 uses one query embedding and one storage search for a grounding bundle', async () => {
+    it('L54 matches legacy outputs when fake storage result order depends on the requested limit', async () => {
+        const query = 'NFL spread value on KC at BUF';
+        const records = Array.from({ length: 18 }, (_, index) => {
+            const won = index % 2 === 0;
+            return {
+                id: `fake-${index}`,
+                payload: {
+                    lessonId: `fake-${index}`,
+                    content: `Fake ${won ? 'win' : 'loss'} NFL lesson ${index}.`,
+                    originApp: 'test-app',
+                    appId: 'test-app',
+                    domain: 'nfl',
+                    sport: 'nfl',
+                    memoryType: 'graded_lesson',
+                    outcome: won ? 'won' : 'loss',
+                    clv: won ? 1 + index * 0.1 : -(1 + index * 0.1),
+                    qualityRating: 0.8,
+                    timestamp: '2026-01-01T00:00:00.000Z',
+                    verified: true,
+                    feedbackProcessed: false
+                },
+                vectorScore: 0.9
+            };
+        });
+        const shiftForLimit = (limit: number | undefined): number => {
+            if (limit === 3) return 0;
+            if (limit === 8) return 5;
+            return 11;
+        };
+        const makeCortex = () => {
+            let embedCalls = 0;
+            const search = vi.fn(async (_queryDense: number[], options: any) => {
+                const filtered = records.filter((record) =>
+                    options.minRating === undefined || record.payload.qualityRating >= options.minRating
+                );
+                const shift = shiftForLimit(options.limit);
+                return filtered
+                    .map((_, index) => {
+                        const record = filtered[(index + shift) % filtered.length]!;
+                        return { id: record.id, payload: { ...record.payload }, vectorScore: record.vectorScore };
+                    })
+                    .slice(0, Math.max(options.limit || 3, 5) * 4);
+            });
+            const cortex = new MemoryCortex({
+                isolatedStore: true,
+                defaultAppId: 'test-app',
+                embeddingProvider: {
+                    dimension: 2,
+                    async embed(): Promise<number[]> {
+                        embedCalls++;
+                        return [1, 0];
+                    }
+                },
+                semanticCacheConfig: { similarityThreshold: 2 }
+            });
+            (cortex as any).qdrantStorage = {
+                isAvailable: true,
+                initialize: vi.fn(async () => true),
+                search,
+                getLastError: () => null
+            };
+            return {
+                cortex,
+                search,
+                getEmbedCalls: () => embedCalls,
+                resetEmbedCalls: () => {
+                    embedCalls = 0;
+                }
+            };
+        };
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+        try {
+            const options = { appId: 'test-app', domain: 'nfl', sport: 'nfl', includeShared: false };
+            const oldCortex = makeCortex();
+            const [oldBaselines, oldExemplars, oldContrastive] = await Promise.all([
+                oldCortex.cortex.retrieve(query, options, 3),
+                oldCortex.cortex.retrieveExemplars(query, {
+                    ...options,
+                    limit: 2,
+                    minRating: 0.7
+                }),
+                oldCortex.cortex.retrieveContrastivePostMortems(query, {
+                    ...options,
+                    limit: 3
+                })
+            ]);
+            expect(oldBaselines.map((item: any) => item.lessonId)).toEqual([
+                'fake-0',
+                'fake-1',
+                'fake-2'
+            ]);
+            expect(oldExemplars).toContain('Fake win NFL lesson 6');
+            expect(oldContrastive.wins.length).toBeGreaterThan(0);
+            expect(oldContrastive.losses.length).toBeGreaterThan(0);
+
+            const newCortex = makeCortex();
+            newCortex.resetEmbedCalls();
+            const bundle = await newCortex.cortex.retrieveGroundingBundle(query, options, {
+                lessonLimit: 3,
+                exemplarLimit: 2,
+                exemplarMinRating: 0.7,
+                contrastiveLimit: 3
+            });
+
+            expect(bundle.baselines).toEqual(oldBaselines);
+            expect(bundle.exemplars).toEqual(oldExemplars);
+            expect(bundle.contrastive).toEqual(oldContrastive);
+            expect(newCortex.getEmbedCalls()).toBe(1);
+            expect(newCortex.search).toHaveBeenCalledTimes(3);
+            const searchLimits = newCortex.search.mock.calls
+                .map(([, searchOptions]: any[]) => searchOptions.limit)
+                .sort((a: any, b: any) => Number(a) - Number(b));
+            expect(searchLimits).toEqual([3, 8, 12]);
+            const firstQueryDense = newCortex.search.mock.calls[0]?.[0];
+            for (const [queryDense] of newCortex.search.mock.calls) {
+                expect(queryDense).toEqual(firstQueryDense);
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('L54 uses one query embedding and legacy per-view searches for a grounding bundle', async () => {
         let embedCalls = 0;
         const provider = {
             dimension: 768,
@@ -245,7 +380,13 @@ describe('HybridCortex retrieval wiring', () => {
 
             expect(result.historicalContext).toContain('NFL home dogs cover often');
             expect(result.contrastiveTwinCounts).toEqual({ wins: 1, losses: 1 });
-            expect(searchSpy).toHaveBeenCalledTimes(1);
+            expect(searchSpy).toHaveBeenCalledTimes(3);
+            const searchCalls = searchSpy.mock.calls as Array<[number[], any, any?]>;
+            expect(
+                searchCalls
+                    .map(([, searchOptions]) => searchOptions.limit)
+                    .sort((a, b) => Number(a) - Number(b))
+            ).toEqual([3, 8, 12]);
             expect(embedCalls).toBe(1);
         } finally {
             searchSpy.mockRestore();
