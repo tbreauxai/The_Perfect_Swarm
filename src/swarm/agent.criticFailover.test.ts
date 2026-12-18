@@ -277,6 +277,42 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
     ).toBe(false);
   });
 
+  it('L50: bad critic output with billing/HTTP-like snippets never cools down or degrades the provider', async () => {
+    const model = 'openai/gpt-oss-120b';
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call() {
+        return '404 NOT_FOUND billing 401 429 quota exceeded 503';
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'cloudflare',
+      async call() {
+        return jsonOk();
+      },
+    } as any);
+
+    const agent = new Agent(
+      'Risk Critic',
+      model,
+      'groq',
+      'groq-test',
+      undefined,
+      [{ provider: 'cloudflare', modelName: 'cf-model', apiKey: 'cf-test' }],
+      lbStub,
+      'critic'
+    );
+    agent.preserveFallbackOrder = true;
+    const context = new SwarmContext();
+    const result: any = await agent.run('Audit R1 for this game only', context, {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+    });
+
+    expect(result.criticApproved).toBe(true);
+    expect(globalProviderLimiter.getSkipReason('groq', model)).toBeNull();
+  });
+
   it('L39b: rejects corrupted/quoted critic JSON before accepting it and fails over', async () => {
     let groqCalls = 0;
     let cloudflareCalls = 0;

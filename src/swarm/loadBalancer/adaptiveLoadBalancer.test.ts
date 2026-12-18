@@ -185,6 +185,27 @@ describe('AdaptiveLoadBalancer', () => {
         expect(t.status).toBe('degraded');
     });
 
+    it('L50: bad output never degrades provider health or increments failures', async () => {
+        const parseErr: any = new Error('[PARSE_FAILED:max_tokens] 404 429 quota exceeded 503');
+        parseErr.parseFailed = true;
+        parseErr.reason = 'max_tokens';
+        await expect(lb.executeWithTelemetry('nvidia', async () => {
+            throw parseErr;
+        })).rejects.toThrow(/PARSE_FAILED/);
+        let t = lb.getTelemetry('nvidia');
+        expect(t.status).toBe('healthy');
+        expect(t.failureCount).toBe(0);
+        expect(t.rateLimitCount).toBe(0);
+        expect(t.inFlightRequests).toBe(0);
+
+        lb.recordStart('cloudflare');
+        lb.recordFailure('cloudflare', new Error('[EMPTY_COMPLETION] 404 429 billing'));
+        t = lb.getTelemetry('cloudflare');
+        expect(t.status).toBe('healthy');
+        expect(t.failureCount).toBe(0);
+        expect(t.inFlightRequests).toBe(0);
+    });
+
     it('reset clears all telemetry', () => {
         lb.recordStart('test');
         lb.reset();

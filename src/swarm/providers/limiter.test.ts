@@ -240,6 +240,35 @@ describe("ProviderLimiter (PS2)", () => {
     expect(limiter.isContended("groq", "openai/gpt-oss-20b")).toBe(false);
   });
 
+  it("L50: bad output never opens cooldowns, dead-model marks, or the provider breaker", async () => {
+    const clock = makeClock(Date.UTC(2026, 9, 16, 12, 0, 0));
+    const limiter = new ProviderLimiter(undefined, clock.now, clock.sleep);
+    const parseErr: any = new Error(
+      '[PARSE_FAILED:max_tokens] nvidia/model output truncated: 404 NOT_FOUND billing quota exceeded 429 503',
+    );
+    parseErr.parseFailed = true;
+    parseErr.reason = 'max_tokens';
+
+    for (let i = 0; i < 4; i++) {
+      await expect(
+        limiter.run(
+          { provider: "gemini", model: "gemini-3.5-flash-lite", estTokens: 10 },
+          async () => {
+            throw parseErr;
+          },
+        ),
+      ).rejects.toThrow(/PARSE_FAILED/);
+      expect(limiter.getSkipReason("gemini", "gemini-3.5-flash-lite")).toBeNull();
+    }
+
+    limiter.recordFailure("groq", "openai/gpt-oss-120b", '[PARSE_FAILED:unparsed_json] {"billing":"401 quota 429"}');
+    expect(limiter.getSkipReason("groq", "openai/gpt-oss-120b")).toBeNull();
+    limiter.recordFailure("nvidia", "nemotron-3-ultra-550b-a55b", '[EMPTY_COMPLETION] 404 429 finish_reason=length', true, 12000);
+    expect(limiter.getSkipReason("nvidia", "nemotron-3-ultra-550b-a55b")).toBeNull();
+    limiter.recordFailure("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", 'SCHEMA_VALIDATION_FAILED: raw snippet mentions 503');
+    expect(limiter.getSkipReason("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")).toBeNull();
+  });
+
   it("timeouts never open a model cooldown; rate-limit and overload cooldowns stay intact", () => {
     const clock = makeClock(Date.UTC(2026, 9, 16, 12, 0, 0));
     const limiter = new ProviderLimiter(undefined, clock.now, clock.sleep);

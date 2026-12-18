@@ -3,6 +3,7 @@ export { parseRetryAfterMs };
 import type { Provider, ProviderCredential } from '../types.ts';
 import { QdrantLearningStore } from '../learning-persistence.ts';
 import { globalTokenBudgetManager } from './tokenBudgetManager.ts';
+import { isBadOutputError } from '../providers/limiter.ts';
 export type ProviderHealthStatus = 'healthy' | 'degraded' | 'cooldown';
 
 export interface ProviderTelemetry {
@@ -271,6 +272,7 @@ export class AdaptiveLoadBalancer {
     recordFailure(provider: Provider, error: any): void {
         const t = this.getOrCreateTelemetry(provider);
         t.inFlightRequests = Math.max(0, t.inFlightRequests - 1);
+        if (isBadOutputError(error)) return;
         t.failureCount++;
 
         const errMsg = String(error?.message || error || '');
@@ -320,6 +322,10 @@ export class AdaptiveLoadBalancer {
             this.recordSuccess(provider, duration);
             return result;
         } catch (err) {
+            if (isBadOutputError(err)) {
+                this.recordSuccess(provider, Date.now() - startTime);
+                throw err;
+            }
             this.recordFailure(provider, err);
             throw err;
         }
