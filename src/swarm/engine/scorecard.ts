@@ -76,6 +76,71 @@ export function scorecardV2(env: Record<string, string | undefined> | undefined 
 }
 
 /**
+ * L85: minimal Cohere-compatible JSON schema for scorecard response_format.
+ * Uses only keywords Cohere supports (no composition, ranges, maxItems, maxLength,
+ * regex anchors, or additionalProperties) and gives every object a required field.
+ */
+export function buildScorecardResponseSchema(
+    schema: { safeParse: (data: unknown) => any } = AnalystScorecardSchema,
+    v2: boolean = scorecardV2()
+): Record<string, any> {
+    const effectiveV2 =
+        v2 || schema === AnalystScorecardSchemaV2 || schema === CriticScorecardSchemaV2;
+    const isCritic = schema === CriticScorecardSchema || schema === CriticScorecardSchemaV2;
+    const properties: Record<string, any> = {
+        seat: { type: 'string' },
+        picks: {
+            type: 'array',
+            items: {
+                type: 'object',
+                properties: {
+                    row: { type: 'string' },
+                    note: { type: 'string' }
+                },
+                required: ['row']
+            }
+        },
+        parlay: {
+            type: 'object',
+            properties: {
+                rows: { type: 'array', items: { type: 'string' } },
+                targetFit: { type: 'string', enum: ['in', 'near', 'none'] }
+            },
+            required: ['rows', 'targetFit']
+        },
+        key_risk: { type: 'string' },
+        confidence: { type: 'number' },
+        status: { type: 'string', enum: ['ok', 'no_play'] }
+    };
+    const required = ['seat', 'picks', 'key_risk', 'confidence', 'status'];
+    if (!effectiveV2) {
+        properties.edge = { type: 'number' };
+        required.push('edge');
+    }
+    if (isCritic) {
+        properties.row_risks = {
+            type: 'array',
+            items: {
+                type: 'object',
+                properties: {
+                    row: { type: 'string' },
+                    key_risk: { type: 'string' }
+                },
+                required: ['row', 'key_risk']
+            }
+        };
+        required.push('row_risks');
+    }
+    return { type: 'object', properties, required };
+}
+
+/** L85: repair retry prompt states the nested parlay shape explicitly. */
+export function buildScorecardRepairPrompt(prompt: string, error?: string): string {
+    const reason = error || 'schema validation failed';
+    return `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${reason}). Reply again with the corrected scorecard JSON only. If "parlay" is present, include "rows" (an array of row ids like ["R12","R40"]) and "targetFit" ("in", "near", or "none").]`;
+}
+
+/**
  * S7: the code edge for a pick, from a game_judgments row (flag on only): the picked side's EV column
  * (home -> ev_home, away -> ev_away, over -> ev_over, under -> ev_under). null = skip the code edge.
  */
@@ -353,6 +418,10 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
         });
     };
     const schema = opts.schema || AnalystScorecardSchema;
+    const scorecardRunConfig: AgentRunConfig = {
+        ...(runConfig || {}),
+        responseJsonSchema: buildScorecardResponseSchema(schema, scorecardV2())
+    };
 
     let seatToolRes: any;
     const first = opts.registry
@@ -367,9 +436,9 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
             gameId: opts.gameId,
             gameIds: opts.gameIds,
             cache: opts.cache,
-            runConfig
+            runConfig: scorecardRunConfig
         })).report
-        : await agent.run(prompt, context, runConfig);
+        : await agent.run(prompt, context, scorecardRunConfig);
     const coveredEventIds: string[] | undefined = seatToolRes?.coveredEventIds;
     const toolEvidence: string = seatToolRes?.toolEvidence || '';
     const isCriticAgent =
@@ -400,8 +469,8 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
 
     let lastText = v1.text;
     try {
-        const repairPrompt = `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${v1.error}). Reply again with the corrected scorecard JSON only.]`;
-        const second = await agent.run(repairPrompt, context, { ...runConfig, bypassCache: true });
+        const repairPrompt = buildScorecardRepairPrompt(prompt, v1.error);
+        const second = await agent.run(repairPrompt, context, { ...scorecardRunConfig, bypassCache: true });
         const v2 = validateSeatScorecard(second);
         if (v2.ok) {
             await recordScorecardFeedback(
@@ -445,7 +514,7 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
             (typeof (agent as any).getSystemInstruction === 'function'
                 ? (agent as any).getSystemInstruction()
                 : (agent as any).systemInstruction);
-        const failoverRepairPrompt = `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${v1.error || 'schema validation failed'}). Reply again with the corrected scorecard JSON only.]`;
+        const failoverRepairPrompt = buildScorecardRepairPrompt(prompt, v1.error);
         for (const fb of Array.isArray(rawFallbacks) ? rawFallbacks : []) {
             if (!fb || !fb.provider) continue;
             const fbProv = String(fb.provider).toLowerCase();
@@ -473,7 +542,7 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
                 backupAgent.disableFallback = true;
                 if (systemInstruction) backupAgent.setSystemInstruction(systemInstruction);
                 const failoverRaw = await backupAgent.run(failoverRepairPrompt, context, {
-                    ...runConfig,
+                    ...scorecardRunConfig,
                     responseMimeType: 'application/json',
                     bypassCache: true
                 });

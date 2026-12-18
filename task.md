@@ -1,27 +1,29 @@
-# L82 harness — L39c all-no-play acceptance + L84 queue note
+# L85 — Cohere scorecard parlay schema and repair
 
-Base: `main` `5a3aec62` (L83 PR #362 merged).
-Branch: `fix/l84-l39c-all-no-play`.
+Base: `main` `48e927c5` (L82 harness PR #363 merged).
+Branch: `fix/l85-cohere-scorecard-parlay`.
 
 ## Stage 1 — Architect
-- [x] Verify base `5a3aec62`, create branch, and inspect `scripts/live-verify/checks.ts` L39c.
-- [x] Confirm false-fail cause: unstructured a2 with no picks makes `allAnalystPass` false.
-- [x] Confirm L84 details in `morningProviders.ts` and `scripts/live-verify/providers.ts`.
+- [x] Verify base `48e927c5`, create branch, and trace Cohere fallback scorecard path (live `runScorecardSeat` + shadow-swarm `run.ts`).
+- [x] Confirm Cohere JSON mode only sent `{ type: 'json_object' }` and scorecard calls never passed a JSON schema.
+- [x] Confirm repair retry repeated schema-less JSON mode with only error text; L84 remains queued.
 
 ## Stage 2 — Codesmith
-- [x] Update L39c all-no-play logic to allow unstructured analyst seats with no picks and require consistent critic `no_play`.
-- [x] Add regression tests for structured `no_play` plus unstructured a2, real blanket veto failure, and inconsistent critic `no_play`.
-- [x] Update live-verify README L39c description.
-- [x] Record L84 in `plans/fix-queues.md` (queued only; no L84 fix).
+- [x] Add Cohere-compatible scorecard JSON schema (`buildScorecardResponseSchema`) with required parlay.rows/targetFit.
+- [x] Pass `responseJsonSchema` from live scorecard and shadow scorecard calls; Cohere sends `response_format: { type:'json_object', schema }`.
+- [x] Add explicit parlay repair guidance (`buildScorecardRepairPrompt`) and keep schema on repair/failover calls.
+- [x] Exclude `responseJsonSchema` from Gemini request config.
+- [x] Add regression tests for Cohere adapter schema, live repair path, shadow repair path, schema constraints, and Gemini exclusion.
+- [x] Record L85 in queue docs and keep L84 queued.
 
 ## Stage 3 — QA Engineer
 - [x] `npx tsc --noEmit` pass.
-- [x] Focused tests: 3 files / 28 tests pass.
-- [x] `npm run test:unit`: 364 files / 2,814 passed / 6 skipped.
+- [x] Focused tests: 5 files / 57 tests pass.
+- [x] `npm run test:unit`: 364 files / 2,819 passed / 6 skipped.
 - [x] `npm run build` pass.
 
 ## Stage 4 — Scribe
-- [x] Update `task.md`, `implementation_plan.md`, `walkthrough.md`.
+- [x] Update `task.md`, `implementation_plan.md`, `walkthrough.md`, `plans/fix-queues.md`, and architecture map.
 
 ## Stage 5 — Git Master
-- [x] Commit, push branch, open PR #363 against `main` `5a3aec62`; do not merge. https://github.com/tbreauxai/The_Perfect_Swarm/pull/363
+- [x] Commit, push branch, open PR #364 against `main` `48e927c5`; do not merge. https://github.com/tbreauxai/The_Perfect_Swarm/pull/364

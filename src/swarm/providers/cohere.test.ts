@@ -109,6 +109,46 @@ describe('CohereAdapter', () => {
         })).rejects.toThrow(/\[SERVER_ERROR_503\] Cohere server error: Service unavailable/);
     });
 
+    it('L85: sends scorecard JSON schema inside response_format.schema', async () => {
+        const adapter = new CohereAdapter();
+        const bodies: any[] = [];
+        globalThis.fetch = vi.fn(async (_url: string, opts: any) => {
+            bodies.push(JSON.parse(opts.body));
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({
+                    choices: [{ message: { content: '{"seat":"a1"}' }, finish_reason: 'stop' }]
+                })
+            };
+        }) as any;
+        const schema = {
+            type: 'object',
+            properties: {
+                parlay: {
+                    type: 'object',
+                    properties: {
+                        rows: { type: 'array', items: { type: 'string' } },
+                        targetFit: { type: 'string', enum: ['in', 'near', 'none'] }
+                    },
+                    required: ['rows', 'targetFit']
+                }
+            },
+            required: ['parlay']
+        };
+        await adapter.call({
+            apiKey: 'co-key',
+            modelName: 'command-a-03-2025',
+            prompt: 'Generate JSON scorecard',
+            config: { responseMimeType: 'application/json', responseJsonSchema: schema }
+        });
+        expect(bodies).toHaveLength(1);
+        expect(bodies[0].response_format).toEqual({ type: 'json_object', schema });
+        expect(bodies[0].response_format.schema.properties.parlay.required).toEqual(['rows', 'targetFit']);
+        expect(bodies[0].response_format.schema.properties.parlay.properties.targetFit.enum).toEqual(['in', 'near', 'none']);
+    });
+
     it('retries without response_format when JSON mode gets a 400 format rejection', async () => {
         const adapter = new CohereAdapter();
         const bodies: any[] = [];

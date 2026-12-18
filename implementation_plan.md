@@ -1,33 +1,39 @@
-# L82 Harness Implementation Plan — L39c all-no-play acceptance
+# L85 Implementation Plan — Cohere scorecard parlay schema and repair
 
 ## Goal
-Fix the L39c live-verify check false failure on legitimate all-no-play single runs where a1 returns structured `no_play`, a2 is unstructured with no structured picks, and the critic returns `no_play` with no cited rows. Record L84 in the queue without fixing it.
+Ensure a Quant Proposer fallback to Cohere `command-a-03-2025` returns a valid scorecard with `parlay.rows` as an array and `parlay.targetFit` in `in|near|none`, and add a regression test for a Cohere-style malformed response repair path. Keep L84 queued.
 
 ## Base / Branch
-- Base: `main` `5a3aec62`
-- Branch: `fix/l84-l39c-all-no-play`
-- PR: #363 (open, unmerged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/363
+- Base: `main` `48e927c5`
+- Branch: `fix/l85-cohere-scorecard-parlay`
+- PR: #364 (open, unmerged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/364
 
 ## Root Cause
-`scripts/live-verify/checks.ts` computed `allAnalystPass` with `!card.unstructured` on every scorecard. An unstructured a2 card with no picks made `allAnalystPass` false, so L39c required nonempty cited rows and zero blanket veto even though no analyst proposed a leg and the critic's `no_play` was consistent with the empty cited rows.
+Cohere JSON mode was requested with only `response_format: { type: 'json_object' }`. Scorecard calls in both `runScorecardSeat` and shadow-swarm `callScorecardAttempt` did not supply a JSON schema. Cohere returned a malformed nested `parlay` object, and the single repair retry used the same schema-less JSON mode with only the validation error appended, so the malformed `parlay` repeated. Cohere's compatibility API supports schema-constrained JSON via `response_format: { type: 'json_object', schema }`.
 
 ## Design
-1. `scripts/live-verify/checks.ts` L39c
-   - Compute `allNoPlayAnalysts` when analyst cited rows are empty and every scorecard has no picks/parlay rows and is either unstructured or a structured `no_play`.
-   - Require `cited.length === 0`, critic present, critic status `no_play`, and critic picks empty for a consistent all-no-play run.
-   - Treat only that consistent all-no-play case as `allAnalystPass` so zero cited rows and empty `row_risks` are accepted.
-   - Real blanket vetoes still fail: if any analyst proposes a leg (cited rows present), `allAnalystPass` is false and `blanketVetoCount > 0` fails. Inconsistent critic `no_play` with picks present also fails.
-2. `scripts/live-verify/checks.test.ts`
-   - Regression: single all-no-play with a1 structured `no_play` and a2 unstructured passes L39c.
-   - Regression: single run with analyst proposal + cited row + unstructured a2 + `blanketVetoCount=1` still fails.
-   - Regression: all-no-play analysts with critic `no_play` carrying picks still fails.
-3. `scripts/live-verify/README.md`
-   - Document all-no-play acceptance.
-4. `plans/fix-queues.md`
-   - Append L84: Cohere and Mistral unassigned in morning plan (OpenRouter ranks ahead of Cohere; morning seat plan skips manager seat) and Mistral excluded from live-verify precheck. Queued only; no fix now.
+1. `src/swarm/engine/scorecard.ts`
+   - Add `buildScorecardResponseSchema(schema, v2)` returning a minimal Cohere-compatible schema (no unsupported keywords; every object has required fields) with `parlay` requiring `rows` array and `targetFit` enum `in|near|none`.
+   - Add `buildScorecardRepairPrompt(prompt, error)` with explicit parlay shape guidance.
+   - In `runScorecardSeat`, pass `responseJsonSchema` on initial, repair, and critic failover calls.
+2. `src/swarm/types.ts`, `src/swarm/providers/baseOpenAi.ts`, `src/swarm/providers/cohere.ts`
+   - Add optional `responseJsonSchema` config field.
+   - Base OpenAI-compatible executor accepts `responseFormat` override.
+   - Cohere adapter sends `response_format: { type:'json_object', schema: responseJsonSchema }` when JSON mode has a schema; 400 format fallback still retries without `response_format`.
+3. `src/swarm/providers/gemini.ts`
+   - Strip `responseJsonSchema` before building Gemini request config.
+4. `scripts/shadow-swarm/run.ts`
+   - Pass `responseJsonSchema` in `callScorecardAttempt` and use `buildScorecardRepairPrompt` for repair retries.
+5. Tests
+   - `src/swarm/engine/scorecard.test.ts`: Cohere-style malformed parlay triggers repair, succeeds with valid parlay, and initial/repair configs carry the schema; schema has required parlay rows/targetFit and only Cohere-supported keywords.
+   - `scripts/shadow-swarm/shadowSwarm.test.ts`: Cohere-style malformed a1 scorecard repairs on retry with schema on both calls.
+   - `src/swarm/providers/cohere.test.ts`: adapter sends `response_format.schema` with parlay requirements.
+   - `src/swarm/providers/gemini.test.ts`: Gemini request config omits `responseJsonSchema`.
+6. Queue docs
+   - Keep L84 queued (morning seat ordering + Mistral precheck); add L85 entry.
 
 ## Checks
 - `npx tsc --noEmit` pass
-- Focused tests: 3 files / 28 tests pass (`checks.test.ts`, `sse.test.ts`, `providers.test.ts`)
-- `npm run test:unit`: 364 files / 2,814 passed / 6 skipped
+- Focused tests: 5 files / 57 tests pass (`scorecard.test.ts`, `cohere.test.ts`, `gemini.test.ts`, `shadowSwarm.test.ts`, `scorecardMode.test.ts`)
+- `npm run test:unit`: 364 files / 2,819 passed / 6 skipped
 - `npm run build` pass

@@ -48,6 +48,26 @@ describe('GeminiAdapter', () => {
         expect(generateContentMock.mock.calls[0]?.[0].config.reasoning).toBeUndefined();
     });
 
+    it('L85: does not pass responseJsonSchema to Gemini config', async () => {
+        const generateContentMock = vi.fn().mockResolvedValue({
+            text: '{"result":"ok"}',
+            usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 }
+        });
+        const adapter = new GeminiAdapter();
+        await adapter.call({
+            modelName: 'gemini-2.5-flash',
+            prompt: 'Test prompt',
+            apiKey: 'fake-key',
+            aiClient: { models: { generateContent: generateContentMock } } as any,
+            config: {
+                responseMimeType: 'application/json',
+                responseJsonSchema: { type: 'object', required: ['picks'] }
+            }
+        });
+        expect(generateContentMock.mock.calls[0]?.[0].config.responseJsonSchema).toBeUndefined();
+        expect(generateContentMock.mock.calls[0]?.[0].config.responseMimeType).toBe('application/json');
+    });
+
     it('retries without responseMimeType if model throws 400/INVALID_ARGUMENT on format', async () => {
         let callCount = 0;
         const capturedConfigs: any[] = [];

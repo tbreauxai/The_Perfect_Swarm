@@ -355,6 +355,31 @@ describe('shadow swarm run', () => {
     expect(report.errors).toEqual([]);
   });
 
+  it('L85: repairs a Cohere-style malformed parlay scorecard with schema-constrained retry', async () => {
+    handlers.a1 = (_options, callNumber) =>
+      JSON.stringify(
+        callNumber === 1
+          ? { ...A1_CARD, parlay: { targetFit: 'in|near|none' } }
+          : { ...A1_CARD, parlay: { rows: ['R1', 'R4'], targetFit: 'in' } }
+      );
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000 });
+
+    expect(report.finalStatus).toBe('ok');
+    expect(calls.a1).toHaveLength(2);
+    expect(calls.a1[0]!.config.responseJsonSchema.properties.parlay.required).toEqual(['rows', 'targetFit']);
+    expect(calls.a1[0]!.config.responseJsonSchema.properties.parlay.properties.targetFit.enum).toEqual(['in', 'near', 'none']);
+    expect(calls.a1[1]!.config.responseJsonSchema.properties.parlay.required).toEqual(['rows', 'targetFit']);
+    expect(calls.a1[1]!.prompt).toContain('"parlay"');
+    expect(calls.a1[1]!.prompt).toContain('targetFit');
+
+    const a1 = report.seats.find((seat) => seat.seat === 'a1')!;
+    expect(a1.status).toBe('ok');
+    expect(a1.repaired).toBe(true);
+    expect((a1.parsedJson as any).parlay).toEqual({ rows: ['R1', 'R4'], targetFit: 'in' });
+    expect(report.errors).toEqual([]);
+  });
+
   it('fails closed when an analyst scorecard stays invalid after one repair', async () => {
     handlers.a1 = () => JSON.stringify(INVALID_CARD);
     const snapshot = adaptShadowSnapshot(makeExportedSnapshot());
