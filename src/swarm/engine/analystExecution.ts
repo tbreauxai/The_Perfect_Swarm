@@ -37,6 +37,7 @@ import {
     ANALYST_SYSTEM_INSTRUCTION,
     COMPACT_ANALYST_SYSTEM_INSTRUCTION,
     COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION,
+    COMPACT_SINGLE_GAME_SYSTEM_INSTRUCTION,
     RED_TEAM_ANALYST_ROLE,
     RED_TEAM_ANALYST_SYSTEM_INSTRUCTION,
     CRITIC_VERDICT_SYSTEM_INSTRUCTION,
@@ -47,7 +48,7 @@ import {
 } from './constants.ts';
 import { recordDegraded } from './partialResult.ts';
 import { AnalystScorecardSchema, CriticScorecardSchema } from '../types.ts';
-import { runScorecardSeat, renderScorecardInstruction, renderCompactScorecardInstruction, renderCriticScorecardInstruction, renderCompactCriticScorecardInstruction, scorecardAnalystMaxTokens, scorecardToAnalystReport, validateScorecard } from './scorecard.ts';
+import { runScorecardSeat, renderScorecardInstruction, renderCompactScorecardInstruction, renderTightSingleGameScorecardInstruction, renderCriticScorecardInstruction, renderCompactCriticScorecardInstruction, scorecardAnalystMaxTokens, scorecardToAnalystReport, validateScorecard } from './scorecard.ts';
 import {
     FULL_SLATE_PAGE_MAX_CALLS,
     countDistinctRowIds,
@@ -628,6 +629,17 @@ function buildCompactAnalystSystemCandidates(
     ].filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
 }
 
+/** L60: last-resort ultra-compact system candidates for single-game full dossiers. */
+function buildTightSingleGameSystemCandidates(
+    seatFeedbackNote: string,
+    personaDirectiveBlock: string = ''
+): string[] {
+    const base = COMPACT_SINGLE_GAME_SYSTEM_INSTRUCTION;
+    const personaBase = personaDirectiveBlock ? `${base}\n\n${personaDirectiveBlock}` : base;
+    const withFeedback = seatFeedbackNote ? `${personaBase}\n\n${seatFeedbackNote}` : '';
+    return [withFeedback, personaBase].filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
+}
+
 export function createAnalystExecutor(config: AnalystExecutorConfig) {
     const {
         task,
@@ -860,7 +872,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             || defaultInstruction;
         const hasExplicitSeatOverride = Boolean(explicitVariantPrompt || customSeatPrompt);
         const seat = (analyst as any).id || analyst.role;
-        const scorecardInstruction = scorecardMode
+        let scorecardInstruction = scorecardMode
             ? (isCritic
                 ? (isTightCriticBudget
                     ? renderCompactCriticScorecardInstruction(seat)
@@ -869,6 +881,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             : '';
         const pagedScorecardInstruction = scorecardMode
             ? (isCritic ? renderCompactCriticScorecardInstruction(seat) : renderCompactScorecardInstruction(seat))
+            : '';
+        const tightSingleGameScorecardInstruction = scorecardMode && !isCritic
+            ? renderTightSingleGameScorecardInstruction(seat)
             : '';
         const seatPersona = config.personaPlan?.seatPersonas?.[(analyst as any).id || analyst.role]
             || config.personaPlan?.seatPersonas?.[analyst.role];
@@ -1203,7 +1218,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             const schemaReserve = isCritic ? criticToolSchemasLen : (seatActiveRegistry.list().length > 0 ? 0 : 2);
             // L41: the single-game scorecard contract is appended after the prompt; reserve it
             // before sizing the dossier so the final prompt is not trimmed after the dossier.
-            const singleGameScorecardReserve = !isCritic && scorecardMode ? scorecardInstruction.length + 2 : 0;
+            let singleGameScorecardReserve = !isCritic && scorecardMode ? scorecardInstruction.length + 2 : 0;
             const remainingBudget = () =>
                 Math.max(0, criticBudget.maxPromptChars - baseInstruction.length - schemaReserve - seatPrompt.length - finalReserve - criticScorecardReserve - (parsedHeaders.length === 1 ? singleGameScorecardReserve : 0));
 
@@ -1379,10 +1394,19 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         const providerInputTokenCap = PROVIDER_LIMITS[providerKey]?.maxInputTokens;
                         const defaultInstructionEligible = !hasExplicitSeatOverride && !isRedTeam;
                         const candidateSystems = defaultInstructionEligible && !isCritic
-                            ? [baseInstruction, ...buildCompactAnalystSystemCandidates(scorecardMode, seatFeedbackNote, personaDirectiveBlock)]
+                            ? [
+                                baseInstruction,
+                                ...buildCompactAnalystSystemCandidates(scorecardMode, seatFeedbackNote, personaDirectiveBlock),
+                                ...buildTightSingleGameSystemCandidates(seatFeedbackNote, personaDirectiveBlock)
+                            ]
                             : [baseInstruction];
-                        const scorecardSuffix = scorecardMode ? scorecardInstruction : '';
-                        const scorecardReserve = scorecardMode ? scorecardInstruction.length + 2 : 0;
+                        const scorecardFitOptions = scorecardMode
+                            ? (isCritic
+                                ? [{ suffix: scorecardInstruction, reserve: scorecardInstruction.length + 2 }]
+                                : [scorecardInstruction, pagedScorecardInstruction, tightSingleGameScorecardInstruction]
+                                    .filter((suffix, idx, all) => Boolean(suffix) && all.indexOf(suffix) === idx)
+                                    .map(suffix => ({ suffix, reserve: suffix.length + 2 })))
+                            : [{ suffix: '', reserve: 0 }];
                         const formatFullDossier = (room: number): SeatDossierFormat | null => {
                             const full = formatUnifiedPerGameDossier(
                                 dossier.entries,
@@ -1393,45 +1417,55 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         };
                         const formatCompactDossier = (room: number): SeatDossierFormat | null => {
                             const tight = formatTightFullSlateDossier(compactEntries, room);
-                            return tight && tight.text && !tight.truncated && tight.sectionsIncluded >= 1 ? tight : null;
+                            // L60: the compact fallback is a truncated single-game summary, not a full section.
+                            return tight && tight.text && tight.sectionsIncluded >= 1
+                                ? { ...tight, sectionsIncluded: 0, fullSectionsIncluded: 0, truncated: true }
+                                : null;
                         };
                         let selectedSystem: string | null = null;
                         let selectedDossier: SeatDossierFormat | null = null;
+                        let selectedScorecardInstruction = scorecardInstruction;
                         let charOnlySystem: string | null = null;
                         let charOnlyDossier: SeatDossierFormat | null = null;
-                        // Prefer the full dossier (with a compact system instruction when
-                        // needed) before falling back to the compact dossier formatter.
+                        let charOnlyScorecardInstruction = scorecardInstruction;
+                        // Prefer the full dossier (with the tightest system/scorecard contract
+                        // when needed) before falling back to the compact dossier formatter.
                         for (const formatDossier of [formatFullDossier, formatCompactDossier]) {
-                            for (const candidateSystem of candidateSystems) {
-                                const room =
-                                    criticBudget.maxPromptChars -
-                                    candidateSystem.length -
-                                    schemaReserve -
-                                    seatPrompt.length -
-                                    finalReserve -
-                                    scorecardReserve -
-                                    dossierPrefix.length;
-                                if (room < 60) continue;
-                                const candidateDossier = formatDossier(room);
-                                if (!candidateDossier) continue;
-                                const promptWithDossier = `${seatPrompt}${dossierPrefix}${candidateDossier.text}`;
-                                const totalChars = candidateSystem.length + schemaReserve + promptWithDossier.length + scorecardReserve;
-                                if (totalChars > criticBudget.maxPromptChars) continue;
-                                if (typeof providerInputTokenCap === 'number' && providerInputTokenCap > 0) {
-                                    const estTokens = TokenEstimator.estimatePayloadTokens(
-                                        `${candidateSystem}\n${promptWithDossier}${scorecardSuffix}`
-                                    );
-                                    if (estTokens > providerInputTokenCap) {
-                                        if (!charOnlyDossier) {
-                                            charOnlySystem = candidateSystem;
-                                            charOnlyDossier = candidateDossier;
+                            for (const scorecardFit of scorecardFitOptions) {
+                                for (const candidateSystem of candidateSystems) {
+                                    const room =
+                                        criticBudget.maxPromptChars -
+                                        candidateSystem.length -
+                                        schemaReserve -
+                                        seatPrompt.length -
+                                        finalReserve -
+                                        scorecardFit.reserve -
+                                        dossierPrefix.length;
+                                    if (room < 60) continue;
+                                    const candidateDossier = formatDossier(room);
+                                    if (!candidateDossier) continue;
+                                    const promptWithDossier = `${seatPrompt}${dossierPrefix}${candidateDossier.text}`;
+                                    const totalChars = candidateSystem.length + schemaReserve + promptWithDossier.length + scorecardFit.reserve;
+                                    if (totalChars > criticBudget.maxPromptChars) continue;
+                                    if (typeof providerInputTokenCap === 'number' && providerInputTokenCap > 0) {
+                                        const estTokens = TokenEstimator.estimatePayloadTokens(
+                                            `${candidateSystem}\n${promptWithDossier}${scorecardFit.suffix}`
+                                        );
+                                        if (estTokens > providerInputTokenCap) {
+                                            if (!charOnlyDossier) {
+                                                charOnlySystem = candidateSystem;
+                                                charOnlyDossier = candidateDossier;
+                                                charOnlyScorecardInstruction = scorecardFit.suffix;
+                                            }
+                                            continue;
                                         }
-                                        continue;
                                     }
+                                    selectedSystem = candidateSystem;
+                                    selectedDossier = candidateDossier;
+                                    selectedScorecardInstruction = scorecardFit.suffix;
+                                    break;
                                 }
-                                selectedSystem = candidateSystem;
-                                selectedDossier = candidateDossier;
-                                break;
+                                if (selectedDossier) break;
                             }
                             if (selectedDossier) break;
                         }
@@ -1441,6 +1475,13 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             if (fitSystem !== baseInstruction) {
                                 baseInstruction = fitSystem;
                                 analyst.setSystemInstruction(baseInstruction);
+                            }
+                            const fitScorecardInstruction = selectedDossier
+                                ? selectedScorecardInstruction
+                                : charOnlyScorecardInstruction;
+                            if (scorecardMode && fitScorecardInstruction !== scorecardInstruction) {
+                                scorecardInstruction = fitScorecardInstruction;
+                                singleGameScorecardReserve = fitScorecardInstruction.length + 2;
                             }
                             formatted = fitDossier;
                         }

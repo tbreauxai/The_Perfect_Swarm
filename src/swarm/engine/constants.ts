@@ -190,6 +190,13 @@ Spread negative favorite positive underdog\nNever flip sign or invert Steam TOWA
 Grounding cite supplied records scores health steam only\nNo fake cutoffs like zero injuries or spread under 3.5
 Dossier prefetched\nNo tools\nNever claim missing\nPass only if no game qualifies\nJSON only`;
 
+// L60: terse single-game base system keeps persona/guardrails and rule keywords while
+// leaving room for the full dossier inside Groq's token cap.
+export const COMPACT_SINGLE_GAME_SYSTEM_INSTRUCTION = `Data Analyst. Supplied dossier only; never invent; Game Slate names authoritative.
+Injury: cite shown team; OUTs priced; symmetric Health Balance no edge; uncertain_questionable no Pillar 3 edge.
+Market: ML if ml_home/ml_away; exact side row; spread negative favorite positive underdog; never flip sign or invert Steam.
+Grounding: cite supplied records; no fake cutoffs. Dossier prefetched; no tools; never claim missing; pass only if no game qualifies; JSON only`;
+
 export const MANAGER_SYSTEM_INSTRUCTION = `You are the Swarm Orchestrator. Synthesize the reports from your specialized Analyst agents into a single unified Generative UI payload.
 
 SPORTS CONTEXT REQUIREMENT: Always resolve and use supplied game context (injuries, form, prior judgments, tool results) before making a final recommendation or pass. Prefer supplied structured snapshots and resolved canonical event IDs over raw odds-only inputs. Use only context signals actually returned or supplied, and note relevant missing context rather than inventing it.
