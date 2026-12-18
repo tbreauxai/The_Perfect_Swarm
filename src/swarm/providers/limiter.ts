@@ -270,6 +270,17 @@ function isZeroLimitZeroStatus(msg: string): boolean {
   return /\b429\b|RATE_LIMIT|RESOURCE_EXHAUSTED/i.test(msg);
 }
 
+/** L50: malformed/truncated/empty model output is a content failure, not provider ill health. */
+export function isBadOutputError(errOrMsg: unknown): boolean {
+  if (!errOrMsg) return false;
+  const obj = typeof errOrMsg === "object" ? (errOrMsg as Record<string, any>) : null;
+  if (obj?.parseFailed === true) return true;
+  const reason = typeof obj?.reason === "string" ? obj.reason.trim().toLowerCase() : "";
+  if (reason === "unparsed_json" || reason === "max_tokens") return true;
+  const msg = typeof errOrMsg === "string" ? errOrMsg : String(obj?.message || errOrMsg || "");
+  return /\[PARSE_FAILED:[^\]]*\]|\[EMPTY_COMPLETION\]|SCHEMA_VALIDATION_FAILED/i.test(msg);
+}
+
 export function classifyProviderError(
   provider: string,
   message: string,
@@ -474,6 +485,7 @@ export class ProviderLimiter {
     isFinalAttempt: boolean = true,
     inputTokens: number = 0,
   ): void {
+    if (isBadOutputError(message)) return;
     const t = this.now();
     // Timeouts never open a model cooldown: failover/retry owns them. Cooldowns stay
     // scoped to rate-limit, overload/5xx, billing, and dead-model failures below.
@@ -792,6 +804,11 @@ export class ProviderLimiter {
           return out;
         } catch (err: any) {
           const msg = err?.message || String(err);
+          if (isBadOutputError(err)) {
+            // Bad model output does not hurt provider health and must not be retried as a transport error.
+            this.recordSuccess(provider, model);
+            throw err;
+          }
           const isNonRetryableBilling =
             isBillingOrAuthError(err).match || isBillingOrAuthError(msg).match;
           const canRetry =

@@ -23,6 +23,7 @@ import {
     BREAKER_OPEN_MS,
     BILLING_COOLDOWN_MS,
     isBillingOrAuthError,
+    isBadOutputError,
     isGeminiProjectWideFailure,
     LimiterSkipError
 } from './providers/limiter.ts';
@@ -1845,6 +1846,7 @@ export class Agent {
                     lastFailedModel = currentTarget.modelName || this.modelName;
                     const errMsg = err?.message || String(err);
                     const errLower = errMsg.toLowerCase();
+                    const isBadOutputFailure = isBadOutputError(err);
                     // L44: invalidate any cached malformed manager/JSON output before retry or failover.
                     if (attemptCacheFingerprint && (err?.parseFailed || errMsg.includes('SCHEMA_VALIDATION_FAILED'))) {
                         globalPayloadCache.invalidate(attemptCacheFingerprint);
@@ -1858,7 +1860,7 @@ export class Agent {
                     }
 
                     const isParseFailure = Boolean(err?.parseFailed) || /\[PARSE_FAILED:(?:unparsed_json|max_tokens)\]/i.test(errMsg);
-                    const httpStatus = isParseFailure ? null : extractHttpStatus(err);
+                    const httpStatus = isBadOutputFailure ? null : extractHttpStatus(err);
                     const errorSnippet = isParseFailure
                         ? redactErrorSnippet(err?.rawSnippet || errMsg.replace(/^\[PARSE_FAILED:[^\]]+\]\s*/i, ''), 120)
                         : redactErrorSnippet(err, 160);
@@ -1895,12 +1897,14 @@ export class Agent {
 
                     const isLimiterSkip = errMsg.includes('[LIMITER_SKIP]');
                     const isRateLimit429 =
-                        httpStatus === 429 ||
-                        errMsg.includes('429') ||
-                        errMsg.includes('RATE_LIMIT') ||
-                        errLower.includes('rate limit') ||
-                        errLower.includes('quota') ||
-                        errMsg.includes('RESOURCE_EXHAUSTED');
+                        !isBadOutputFailure && (
+                            httpStatus === 429 ||
+                            errMsg.includes('429') ||
+                            errMsg.includes('RATE_LIMIT') ||
+                            errLower.includes('rate limit') ||
+                            errLower.includes('quota') ||
+                            errMsg.includes('RESOURCE_EXHAUSTED')
+                        );
 
                     const isTransientRateLimitOrSkip = isRateLimit429 || isLimiterSkip;
 
@@ -1917,9 +1921,11 @@ export class Agent {
                     }
 
                     const isQuotaExhausted =
-                        errMsg.includes('RESOURCE_EXHAUSTED') ||
-                        errLower.includes('quota') ||
-                        ((httpStatus === 429 || errMsg.includes('429')) && errLower.includes('quota'));
+                        !isBadOutputFailure && (
+                            errMsg.includes('RESOURCE_EXHAUSTED') ||
+                            errLower.includes('quota') ||
+                            ((httpStatus === 429 || errMsg.includes('429')) && errLower.includes('quota'))
+                        );
 
                     const isFailoverEligible =
                         isTransientRateLimitOrSkip ||
@@ -1946,19 +1952,24 @@ export class Agent {
                         errLower.includes('econnreset') ||
                         errLower.includes('fetch failed');
 
-                    const billingErrorInfo = isBillingOrAuthError(err);
+                    const billingErrorInfo = isBadOutputFailure
+                        ? { match: false, status: null, scope: null, reason: '' }
+                        : isBillingOrAuthError(err);
                     const isTimeout =
-                        errLower.includes('timeout') ||
-                        errLower.includes('timed out') ||
-                        err?.name === 'AbortError';
+                        !isBadOutputFailure && (
+                            errLower.includes('timeout') ||
+                            errLower.includes('timed out') ||
+                            err?.name === 'AbortError'
+                        );
                     // Timeouts never open a 10-minute model cooldown. Retry/failover handles them;
                     // cooldowns stay scoped to rate-limit/overload/billing failures.
                     if (isTimeout) {
                         console.warn(`[${this.role}][${currentTarget.provider}] ${targetModel} timed out after ${attemptDurationMs}ms; failing over without model cooldown`);
                     }
                     const isFatal =
-                        billingErrorInfo.match ||
-                        httpStatus === 400 ||
+                        !isBadOutputFailure && (
+                            billingErrorInfo.match ||
+                            httpStatus === 400 ||
                         httpStatus === 401 ||
                         httpStatus === 402 ||
                         httpStatus === 403 ||
@@ -1973,8 +1984,9 @@ export class Agent {
                         errLower.includes('api key not valid') ||
                         errLower.includes('invalid api key') ||
                         errLower.includes('not found') ||
-                        errLower.includes('does not exist') ||
-                        errLower.includes('unsupported model');
+                            errLower.includes('does not exist') ||
+                            errLower.includes('unsupported model')
+                        );
 
                     if (billingErrorInfo.match && !(currentTarget.provider === 'gemini' && /free_tier/i.test(errMsg) && /\blimit\s*:\s*0\b/i.test(errMsg))) {
                         globalProviderLimiter.recordFailure(
@@ -2030,7 +2042,7 @@ export class Agent {
                     }
 
                     const isProjectWideGeminiFailure =
-                        currentTarget.provider === 'gemini' && isGeminiProjectWideFailure(err);
+                        !isBadOutputFailure && currentTarget.provider === 'gemini' && isGeminiProjectWideFailure(err);
                     const skipGeminiAfterTimeout =
                         isGeminiTimeout &&
                         hasNonGeminiFallbackLater &&
