@@ -139,8 +139,8 @@ function mainSummary(overrides: Partial<LiveRunSummary> = {}): LiveRunSummary {
       managerSynthesisRecovered: false,
       verdict: {
         picks: [
-          { row: 'R11', eventId: 'nba-1', side: 'home', market: 'ML', line: null },
-          { row: 'R24', eventId: 'nba-2', side: 'away', market: 'SPR', line: null },
+          { row: 'R11', eventId: 'nba-1', side: 'home', market: 'ML', line: null, ensembleProb: 0.62, ensembleSide: 'home', seatVotes: [{ seat: 'Quant Proposer', prob: 0.62, weight: 1, side: 'home' }] },
+          { row: 'R24', eventId: 'nba-2', side: 'away', market: 'SPR', line: null, ensembleProb: 0.58, ensembleSide: 'away', seatVotes: [{ seat: 'Market Proposer', prob: 0.58, weight: 1, side: 'away' }] },
         ],
         vetoedLegs: [],
         criticApproved: true,
@@ -163,8 +163,8 @@ function mainSummary(overrides: Partial<LiveRunSummary> = {}): LiveRunSummary {
         { row: 'R24', line: 'R24 | Away SPR' },
       ],
       scorecards: [
-        { seat: 'a1', role: 'Quant Proposer', status: 'ok', unstructured: false, picks: ['R11'], parlayRows: ['R11'] },
-        { seat: 'a2', role: 'Market Proposer', status: 'ok', unstructured: false, picks: ['R24'], parlayRows: ['R24'] },
+        { seat: 'a1', role: 'Quant Proposer', status: 'ok', unstructured: false, picks: ['R11'], parlayRows: ['R11'], winProbabilityCount: 1 },
+        { seat: 'a2', role: 'Market Proposer', status: 'ok', unstructured: false, picks: ['R24'], parlayRows: ['R24'], winProbabilityCount: 1 },
       ],
       critic: {
         present: true,
@@ -176,6 +176,14 @@ function mainSummary(overrides: Partial<LiveRunSummary> = {}): LiveRunSummary {
           { row: 'R24', key_risk: 'line movement' },
         ],
       },
+    },
+    consensus: {
+      perRowRowCount: 2,
+      perRowWithSideCount: 2,
+      perRowWithHomeAwayCount: 2,
+      calibratedSeatProbabilityCount: 2,
+      calibratedSide: 'home',
+      calibratedHomeAwayPresent: true,
     },
     signals: baseSignals(),
     ...overrides,
@@ -226,7 +234,7 @@ function singleSummary(overrides: Partial<LiveRunSummary> = {}): LiveRunSummary 
     blackboard: {
       citedRows: [{ row: 'R1', line: 'R1 | Home ML' }],
       scorecards: [
-        { seat: 'a1', role: 'Quant Proposer', status: 'ok', unstructured: false, picks: ['R1'], parlayRows: ['R1'] },
+        { seat: 'a1', role: 'Quant Proposer', status: 'ok', unstructured: false, picks: ['R1'], parlayRows: ['R1'], winProbabilityCount: 1 },
         { seat: 'a2', role: 'Market Proposer', status: 'no_play', unstructured: false, picks: [], parlayRows: [] },
       ],
       critic: {
@@ -236,6 +244,14 @@ function singleSummary(overrides: Partial<LiveRunSummary> = {}): LiveRunSummary 
         rowRisksPresent: true,
         rowRisks: [{ row: 'R1', key_risk: 'late injury' }],
       },
+    },
+    consensus: {
+      perRowRowCount: 1,
+      perRowWithSideCount: 1,
+      perRowWithHomeAwayCount: 1,
+      calibratedSeatProbabilityCount: 1,
+      calibratedSide: 'home',
+      calibratedHomeAwayPresent: true,
     },
     signals: baseSignals({ priorSlateRowLines: 1, lessonsBlocks: [{ chars: 40, rowIds: [], priorSlateRows: 1, text: 'prior-slate row lesson' }] }),
     ...overrides,
@@ -853,12 +869,66 @@ describe('live-verify check specs', () => {
     expect(checksForPaths(['src/swarm/engine/memoryGrounding.ts'])).toEqual(['L31']);
     expect(checksForPaths(['src/swarm/engine/memoryGrounding.ts', 'src/swarm/engine/memoryGrounding.test.ts'])).toEqual(['L31']);
     const paging = checksForPaths(['src/swarm/engine/fullSlatePaging.ts']);
-    expect(paging).toEqual(['L41', 'L27d', 'L40b', 'L27c', 'L40']);
+    expect(paging).toEqual(['L41', 'L27d', 'L40b', 'L27c', 'L40', 'L78']);
     expect(checksForPaths(['src/swarm/engine/synthesisPipeline.ts'])).toEqual(['L44']);
     expect(checksForPaths(['src/swarm/parser/managerGuards.ts'])).toEqual(['L44']);
     expect(checksForPaths(['docs/README.md', 'README.md'])).toEqual([]);
     expect(parseCheckIds('l42,L39C,l42')).toEqual(['L42', 'L39c']);
     expect(() => parseCheckIds('L999')).toThrow(/Unknown check/);
+  });
+
+  it('L78 passes with live scorecard win probabilities, ensemble rows and verdict ensemble fields', () => {
+    expect(allPassFor('L78', goodInput())).toBe(true);
+  });
+
+  it('L78 fails when scorecard win probabilities, ensemble rows, seat probabilities or verdict fields are missing', () => {
+    const noScorecardProb = goodInput();
+    noScorecardProb.main = mainSummary({
+      blackboard: {
+        ...mainSummary().blackboard,
+        scorecards: mainSummary().blackboard.scorecards.map((card) => ({
+          ...card,
+          winProbabilityCount: 0,
+        })),
+      },
+    });
+    expect(allPassFor('L78', noScorecardProb)).toBe(false);
+
+    const noRows = goodInput();
+    noRows.main = mainSummary({
+      consensus: {
+        ...mainSummary().consensus,
+        perRowRowCount: 0,
+        perRowWithSideCount: 0,
+        perRowWithHomeAwayCount: 0,
+      },
+    });
+    expect(allPassFor('L78', noRows)).toBe(false);
+
+    const noSeatProbability = goodInput();
+    noSeatProbability.main = mainSummary({
+      consensus: { ...mainSummary().consensus, calibratedSeatProbabilityCount: 0 },
+    });
+    expect(allPassFor('L78', noSeatProbability)).toBe(false);
+
+    const noVerdictEnsemble = goodInput();
+    noVerdictEnsemble.main = mainSummary({
+      finalAnalysis: {
+        ...mainSummary().finalAnalysis,
+        verdict: {
+          ...mainSummary().finalAnalysis.verdict,
+          picks: [{ row: 'R11', eventId: 'nba-1', side: 'home', market: 'ML', line: null }],
+        },
+      },
+    });
+    expect(allPassFor('L78', noVerdictEnsemble)).toBe(false);
+  });
+
+  it('L78 quick-mode mapping covers ensemble and scorecard source paths', () => {
+    expect(checksForPaths(['src/swarm/engine/predictionEnsemble.ts'])).toContain('L78');
+    expect(checksForPaths(['src/swarm/engine/consensusPipeline.ts'])).toContain('L78');
+    expect(checksForPaths(['src/swarm/engine/scorecard.ts'])).toContain('L78');
+    expect(checksForPaths(['src/swarm/engine/analystExecution.ts'])).toContain('L78');
   });
 
   it('L76 passes with healthy learning/morning probes', () => {
