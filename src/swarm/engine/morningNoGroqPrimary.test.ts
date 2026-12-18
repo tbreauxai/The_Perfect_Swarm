@@ -13,9 +13,7 @@ describe('Morning non-Groq primary routing (always-on) & MorningJudge <think> pa
   it('1. routes morning seats and judge to Cloudflare/NVIDIA/OpenRouter with zero Groq primary seats, keeping Groq as last-resort fallback', () => {
     const pool = getMorningPoolProviders();
     expect(pool).toEqual(MORNING_POOL_PROVIDERS);
-    expect(pool[0]).toBe('cloudflare');
-    expect(pool[1]).toBe('nvidia');
-    expect(pool[2]).toBe('openrouter');
+    expect(pool).toEqual(['cloudflare', 'nvidia', 'openrouter', 'cohere', 'mistral', 'gemini', 'groq']);
     expect(pool[pool.length - 1]).toBe('groq');
 
     const allSettings: any = {
@@ -40,8 +38,8 @@ describe('Morning non-Groq primary routing (always-on) & MorningJudge <think> pa
     expect(out.find(a => a.id === 'a2')?.model).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
     expect(out.find(a => a.id === 'critic')?.provider).toBe('nvidia');
     expect(out.find(a => a.id === 'critic')?.model).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
-    expect(out.find(a => a.id === 'manager')?.provider).toBe('openrouter');
-    expect(out.find(a => a.id === 'manager')?.model).toBe('meta-llama/llama-3.3-70b-instruct:free');
+    expect(out.find(a => a.id === 'manager')?.provider).toBe('mistral');
+    expect(out.find(a => a.id === 'manager')?.model).toBe('mistral-small-latest');
     expect(new Set(out.map(a => `${a.provider}/${a.model}`)).size).toBe(out.length);
 
     // NVIDIA priority when Cloudflare is absent

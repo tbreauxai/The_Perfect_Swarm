@@ -3,6 +3,7 @@ import {
   classifyLiveModelsResponse,
   collectSecrets,
   formatProviderPrecheckLine,
+  PRECHECK_PROVIDERS,
   probeProvider,
   redactSecrets,
   runProviderPrecheck,
@@ -168,7 +169,7 @@ describe('live-verify provider precheck', () => {
     });
     expect(partial.authOk).toBe(true);
     expect(partial.overall).toBe('WARN');
-    expect(partial.providers).toHaveLength(6);
+    expect(partial.providers).toHaveLength(7);
     expect(partial.providers.find((item) => item.provider === 'nvidia')?.status).toBe('FAIL');
     expect(partial.providers.find((item) => item.provider === 'cloudflare')?.status).toBe('WARN');
     expect(partial.token).toBe('session-token-123');
@@ -183,6 +184,44 @@ describe('live-verify provider precheck', () => {
       timeoutMs: 1000,
     });
     expect(allFail.overall).toBe('FAIL');
+  });
+
+  it('L84: provider precheck includes Mistral and probes it through /models/live', async () => {
+    expect(PRECHECK_PROVIDERS).toContain('mistral');
+    expect(PRECHECK_PROVIDERS).toHaveLength(7);
+    const fetchFn = vi.fn(async (input: any) => {
+      const url = String(input);
+      if (url.includes('/auth/v1/token')) {
+        return jsonResponse({ access_token: 'session-token-123' });
+      }
+      const provider = new URL(url).searchParams.get('provider');
+      return jsonResponse({
+        provider,
+        keyConfigured: true,
+        source: 'live_api',
+        models: [{ id: `${provider}-model` }],
+      });
+    });
+    const summary = await runProviderPrecheck({
+      env: {
+        SUPABASE_URL: 'https://example.supabase.co',
+        VITE_SUPABASE_ANON_KEY: 'anon-key-value',
+        E2E_EMAIL: 'test@example.com',
+        E2E_PASSWORD: 'pw_secret_value',
+      },
+      baseUrl: 'https://duelodds.pages.dev/api/proxy/swarm',
+      fetchFn: fetchFn as unknown as typeof fetch,
+      timeoutMs: 1000,
+    });
+    expect(summary.authOk).toBe(true);
+    expect(summary.providers.map((item) => item.provider)).toEqual([...PRECHECK_PROVIDERS]);
+    expect(summary.providers.find((item) => item.provider === 'mistral')).toMatchObject({
+      status: 'PASS',
+      modelCount: 1,
+    });
+    expect(
+      fetchFn.mock.calls.some(([url]) => String(url).includes('provider=mistral'))
+    ).toBe(true);
   });
 
   it('runProviderPrecheck fails closed on auth error', async () => {

@@ -87,8 +87,8 @@ export interface MorningAgentConfig {
  * - a1: Quant Proposer (gemini-3.1-flash-lite) if GEMINI_API_KEY
  * - a2: Market Proposer (openai/gpt-oss-120b) if GROQ_API_KEY
  * - critic: Risk Critic (nvidia/nemotron-3.5-lightning:free) if OPENROUTER_API_KEY
- * - manager: GodView Compiler (mistral-small-latest) if MISTRAL_API_KEY
- * - Cohere-only fallback: manager uses command-a-03-2025 when no standard key is set
+ * - manager: GodView Compiler uses Cohere (command-a-03-2025) when COHERE_API_KEY is set,
+ *   ahead of Mistral (mistral-small-latest) when MISTRAL_API_KEY is set
  */
 export function buildDefaultAgents(env: Record<string, string | undefined> = {}): MorningAgentConfig[] {
   const agents: MorningAgentConfig[] = [];
@@ -120,21 +120,19 @@ export function buildDefaultAgents(env: Record<string, string | undefined> = {})
     });
   }
 
-  if (env.MISTRAL_API_KEY?.trim()) {
-    agents.push({
-      id: 'manager',
-      role: 'GodView Compiler',
-      provider: 'mistral',
-      model: 'mistral-small-latest'
-    });
-  }
-
-  if (agents.length === 0 && env.COHERE_API_KEY?.trim()) {
+  if (env.COHERE_API_KEY?.trim()) {
     agents.push({
       id: 'manager',
       role: 'GodView Compiler',
       provider: 'cohere',
       model: 'command-a-03-2025'
+    });
+  } else if (env.MISTRAL_API_KEY?.trim()) {
+    agents.push({
+      id: 'manager',
+      role: 'GodView Compiler',
+      provider: 'mistral',
+      model: 'mistral-small-latest'
     });
   }
 
