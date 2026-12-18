@@ -63,16 +63,41 @@ describe('per-row calibrated ensemble', () => {
     expect(digest.fallback.pooledProbability).toBeGreaterThan(0);
   });
 
-  it('extracts percentage confidence and event_id from live-shaped reports', () => {
+  it('does not treat pick confidence as win probability', () => {
     const shaped = [
-      [{ picks: [{ row: 'R1', event_id: 'nba-401909601', confidence: 74 }] }],
-      [{ picks: [{ row: 'R1', event_id: 'nba-401909601', confidence: 73 }] }]
+      [{ picks: [{ row: 'R1', event_id: 'nba-401909601', side: 'Home ML', confidence: 74 }] }],
+      [{ picks: [{ row: 'R1', event_id: 'nba-401909601', side: 'Home ML', confidence: 73 }] }]
     ] as any[][];
     const digest = computePerRowCalibratedEnsemble(shaped, analysts.slice(0, 2));
-    const row = digest.rows['nba-401909601::R1']!;
-    expect(row.ensembleProb).toBeCloseTo(0.735, 3);
+    expect(digest.rows['nba-401909601::R1']).toBeUndefined();
+    expect(digest.totalRows).toBe(0);
+    expect(digest.fallback.pooledProbability).toBe(0.5);
+
+    const withProbability = [
+      [{ picks: [{ row: 'R1', event_id: 'nba-401909601', side: 'Home ML', trueWinProbability: 0.62, confidence: 0.99 }] }],
+      [{ picks: [{ row: 'R1', event_id: 'nba-401909601', side: 'Home ML', trueWinProbability: 0.58, confidence: 0.99 }] }]
+    ] as any[][];
+    const probDigest = computePerRowCalibratedEnsemble(withProbability, analysts.slice(0, 2));
+    const row = probDigest.rows['nba-401909601::R1']!;
+    expect(row.ensembleProb).toBeGreaterThan(0.58);
+    expect(row.ensembleProb).toBeLessThan(0.62);
     expect(row.seatVotes).toHaveLength(2);
     expect(row.seatAgreement).toBe(1);
+  });
+
+  it('does not pool opposing picks as seat agreement', () => {
+    const opposing = [
+      [{ picks: [{ row: 'R1', eventId: 'nba-1', side: 'Home ML', trueWinProbability: 0.74 }] }],
+      [{ picks: [{ row: 'R1', eventId: 'nba-1', side: 'Away ML', trueWinProbability: 0.74 }] }]
+    ] as any[][];
+    const digest = computePerRowCalibratedEnsemble(opposing, analysts.slice(0, 2));
+    const row = digest.rows['nba-1::R1']!;
+    expect(row.ensembleProb).toBeCloseTo(0.5, 2);
+    expect(row.seatAgreement).toBeLessThan(1);
+    expect(row.seatVotes).toHaveLength(2);
+    expect(row.seatVotes[0]!.prob).toBeGreaterThan(0.5);
+    expect(row.seatVotes[1]!.prob).toBeLessThan(0.5);
+    expect(digest.fallback.pooledProbability).toBe(0.5);
   });
 
   it('does not give a single seat full agreement credit', () => {

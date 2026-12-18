@@ -149,9 +149,9 @@ describe('Consensus Pipeline & Disagreement Arbitration', () => {
     });
     it('detects contested consensus with high prediction variance and clamps confidence', () => {
         const reports = [
-            [{ scorecard: { confidence: 0.95, edge: 12.0 }, insights: ['Bullish momentum'] }],
-            [{ scorecard: { confidence: 0.20, edge: -8.0 }, insights: ['Bearish reversal'] }],
-            [{ scorecard: { confidence: 0.85, edge: 10.0 }, insights: ['Strong upside'] }]
+            [{ probability: 0.95, scorecard: { edge: 12.0 }, insights: ['Bullish momentum'] }],
+            [{ probability: 0.20, scorecard: { edge: -8.0 }, insights: ['Bearish reversal'] }],
+            [{ probability: 0.85, scorecard: { edge: 10.0 }, insights: ['Strong upside'] }]
         ];
 
         const digest = extractAnalystConsensus(
