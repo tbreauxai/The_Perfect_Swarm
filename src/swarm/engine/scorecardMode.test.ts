@@ -7,7 +7,10 @@ import {
   globalNodeCapacityManager,
 } from "../loadBalancer.ts";
 import { globalProviderLimiter } from "../providers/limiter.ts";
-import { renderScorecardManagerPrompt } from "./scorecardManager.ts";
+import {
+  renderScorecardManagerPrompt,
+  SCORECARD_CONSENSUS_PROMPT_MAX_CHARS,
+} from "./scorecardManager.ts";
 import { renderCriticPrompt } from "./scorecardCritic.ts";
 
 const SENTINEL = "SENTINEL-ROW-ZZZ";
@@ -201,7 +204,10 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
     expect(managerPrompt).toContain(ROWS[2]); // R3, cited
     expect(managerPrompt).toContain(HEADER);
     expect(managerPrompt).toContain("row id");
-    expect(managerPrompt?.length).toBeLessThan(DATA.length);
+    // L78 adds a bounded consensus block while the manager still gets far less than the full data.
+    expect(managerPrompt?.length).toBeLessThan(
+      DATA.length + SCORECARD_CONSENSUS_PROMPT_MAX_CHARS,
+    );
     expect(managerPrompt).not.toContain("Analyst Reports:");
     expect(result.finalAnalysis.ui_title).toBe("Parlay");
     expect(managerPrompt).toBe(renderScorecardManagerPrompt(result.blackboard));
@@ -326,9 +332,11 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
         return JSON.stringify(a2Card);
       },
     } as any);
+    let managerPrompt = "";
     ProviderRegistry.register({
       providerName: "l78-manager-mock",
-      async call() {
+      async call(o: any) {
+        managerPrompt = String(o?.prompt ?? "");
         return JSON.stringify(managerResult);
       },
     } as any);
@@ -375,5 +383,93 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
     expect(picks[1]).toMatchObject({ row: "R2", ensembleSide: "away" });
     expect(typeof picks[1].ensembleProb).toBe("number");
     expect(picks[1].seatVotes.length).toBeGreaterThan(0);
+
+    expect(managerPrompt).toContain("[Cross-Analyst Consensus & Arbitration");
+    expect(managerPrompt).toContain("Brier-Calibrated Log-Odds Ensemble (per event/row)");
+    expect(managerPrompt).toContain(
+      "nba-401910118::R1: Pooled Probability=67.5% (HOME), Home=67.5%, Away=32.5%",
+    );
+    expect(managerPrompt).toContain(
+      "nba-401910118::R2: Pooled Probability=68.0% (AWAY), Home=32.0%, Away=68.0%",
+    );
+    expect(managerPrompt).toContain("95% Credible Band");
+    expect(managerPrompt).toContain("Board (cite these row ids, header first):");
+  });
+});
+
+describe("L78 scorecard manager consensus prompt", () => {
+  const baseBlackboard = () => ({
+    brief: "Find a 2-leg parlay",
+    scorecards: [],
+    degraded: [],
+    citedRows: [{ row: "R1", line: "R1 | Home ML" }],
+    unknownRows: [],
+    board: "id|pick\nR1|Home ML",
+  }) as any;
+
+  const consensusDigest = (): any => ({
+    totalAnalysts: 2,
+    consensusScore: 0.85,
+    evidenceWeightedScore: 0.9,
+    agreementLevel: "strong",
+    majorityFindings: [],
+    dissentingOpinions: [],
+    unanimousFindings: [],
+    confidenceScore: 0.88,
+    summaryText: "ok",
+    perRowEnsemble: {
+      rows: {
+        "nba-1::R1": {
+          eventId: "nba-1",
+          rowId: "R1",
+          side: "home",
+          canonicalSide: "home",
+          ensembleProb: 0.65,
+          homeProbability: 0.65,
+          awayProbability: 0.35,
+          ci95: [0.5, 0.8],
+          sampleSize: 2,
+          seatVotes: [],
+        },
+      },
+    },
+  });
+
+  it("renders the consensus block when consensus exists and omits it when absent", () => {
+    const withoutConsensus = renderScorecardManagerPrompt(baseBlackboard());
+    expect(withoutConsensus).not.toContain("[Cross-Analyst Consensus");
+
+    const withConsensus = renderScorecardManagerPrompt({
+      ...baseBlackboard(),
+      consensus: consensusDigest(),
+    });
+    expect(withConsensus).toContain("[Cross-Analyst Consensus & Arbitration");
+    expect(withConsensus).toContain("Brier-Calibrated Log-Odds Ensemble (per event/row)");
+    expect(withConsensus).toContain(
+      "nba-1::R1: Pooled Probability=65.0% (HOME), Home=65.0%, Away=35.0% (95% Credible Band: [50.0%, 80.0%], Seats: 2)",
+    );
+    expect(withConsensus).toContain("Board (cite these row ids, header first):");
+  });
+
+  it("caps the consensus block to keep the scorecard manager prompt budget bounded", () => {
+    const base = baseBlackboard();
+    const hugeConsensus = {
+      ...consensusDigest(),
+      unanimousFindings: Array.from({ length: 6 }, (_, i) => `Finding ${i} ${"detail ".repeat(180)}`),
+      majorityFindings: Array.from({ length: 6 }, (_, i) => `Majority ${i} ${"detail ".repeat(180)}`),
+    };
+    const withoutConsensus = renderScorecardManagerPrompt(base);
+    const withHugeConsensus = renderScorecardManagerPrompt({
+      ...base,
+      consensus: hugeConsensus,
+    });
+    expect(withHugeConsensus.length - withoutConsensus.length).toBeLessThanOrEqual(
+      SCORECARD_CONSENSUS_PROMPT_MAX_CHARS + 2,
+    );
+    expect(withHugeConsensus).toContain("Pooled Probability=65.0%");
+    expect(withHugeConsensus).toContain(
+      "consensus details trimmed for scorecard manager prompt budget",
+    );
+    expect(withHugeConsensus).toContain("Board (cite these row ids, header first):");
   });
 });

@@ -245,6 +245,55 @@ describe('live-verify SSE summary extraction', () => {
     expect(summary.signals.lessonsBlocks[0]?.rowIds).toEqual([]);
   });
 
+  it('extracts scorecard manager prompt consensus lines from SSE prompts', () => {
+    const managerPrompt = [
+      'Task:',
+      'Build a 2-leg parlay',
+      '',
+      'Analyst scorecards (one JSON per seat, rows are table row ids):',
+      '{"seat":"a1"}',
+      '',
+      'Critic scorecard:',
+      '(no critic this run)',
+      '',
+      'Analyst shortlist (rows an analyst cited):',
+      'R1 | Home ML',
+      '',
+      '[Cross-Analyst Consensus & Arbitration (Agreement: 80%, Evidence-Weighted: 85%, Level: strong, Confidence: 0.9)]:',
+      '• Brier-Calibrated Log-Odds Ensemble (per event/row):',
+      '  - nba-1::R1: Pooled Probability=63.0% (HOME), Home=63.0%, Away=37.0% (95% Credible Band: [48.0%, 78.0%], Seats: 2)',
+      '  - nba-1::R2: Pooled Probability=58.0% (AWAY), Home=42.0%, Away=58.0% (95% Credible Band: [40.0%, 74.0%], Seats: 2)',
+      '',
+      'Board (cite these row ids, header first):',
+      'R1 | Home ML',
+    ].join('\n');
+    const raw = [
+      sse('swarm_event', {
+        action: 'Completed execution',
+        agentRole: 'Manager Node',
+        prompt: managerPrompt,
+      }),
+      sse('swarm_complete', { workflowId: 'wf-prompt', status: 'complete' }),
+    ].join('');
+    const frames = parseSse(raw);
+    const summary = extractSummary({
+      fixture: 'single',
+      raw,
+      frames,
+      httpStatus: 200,
+      elapsedMs: 10,
+    });
+    expect(summary.consensus).toMatchObject({
+      managerPromptPresent: true,
+      managerPromptConsensusHeader: true,
+      managerPromptBrierCalibrated: true,
+      managerPromptPooledProbabilityLines: 2,
+      managerPromptSideLines: 2,
+      managerPromptHomeAwayLines: 2,
+      managerPromptCredibleBandLines: 2,
+    });
+  });
+
   it('flags timeout/deadline/all-failed signals from raw SSE', () => {
     const raw = [
       sse('swarm_event', { action: 'Provider Skipped', prompt: 'run_timeout' }),

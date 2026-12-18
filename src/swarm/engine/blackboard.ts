@@ -1,5 +1,6 @@
 import type { Agent } from '../agent.ts';
 import type { AnalystScorecard, CriticScorecard } from '../types.ts';
+import type { AnalystConsensusDigest } from './consensusPipeline.ts';
 
 /** One blackboard entry per analyst report: a valid scorecard, or <= 600 chars of unstructured text. */
 export type BlackboardScorecard =
@@ -28,6 +29,8 @@ export interface Blackboard {
     critic?: (CriticScorecard & { unstructured?: false }) | { seat: string; unstructured: true; text: string };
     /** Event IDs whose tool results actually made it into the prompt */
     coveredEventIds?: string[];
+    /** L78: cross-analyst consensus digest when computed for this run. */
+    consensus?: AnalystConsensusDigest;
 }
 
 const ROW_LINE = /^\s*(R\d+)\s*\|/;

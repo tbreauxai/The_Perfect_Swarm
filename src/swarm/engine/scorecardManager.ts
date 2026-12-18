@@ -21,11 +21,33 @@ import { extractVetoedLegTargets, mergeVetoedLegTargets } from "../tools/claimGr
 import { extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard } from "../tools/criticAudit.ts";
 import { extractRowOptions } from "../tools/marketRowBinding.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
+import { renderPromptConsensusBlock } from "./consensusPipeline.ts";
+
+/** Cap the consensus block so it cannot crowd out scorecards or the board in the manager prompt. */
+export const SCORECARD_CONSENSUS_PROMPT_MAX_CHARS = 4000;
+
+function capConsensusPromptBlock(block: string, maxChars: number): string {
+  if (!block || block.length <= maxChars) return block;
+  const marker = "\n  - ... consensus details trimmed for scorecard manager prompt budget";
+  const lines = block.split("\n");
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    const nextLen = used + (kept.length > 0 ? 1 : 0) + line.length;
+    if (nextLen + marker.length > maxChars) break;
+    kept.push(line);
+    used = nextLen;
+  }
+  if (kept.length === 0) {
+    return `${block.slice(0, Math.max(0, maxChars - marker.length)).trimEnd()}${marker}`;
+  }
+  return `${kept.join("\n")}${marker}`;
+}
 
 /**
- * The manager gets the brief, the scorecards, the cited rows, and the board table.
- * Cited rows are the analysts' shortlist. The board is always there, capped, so a
- * failed analyst seat cannot leave the manager with nothing to price.
+ * The manager gets the brief, the scorecards, the cited rows, the consensus block when
+ * available, and the board table. Cited rows are the analysts' shortlist. The board is
+ * always there, capped, so a failed analyst seat cannot leave the manager with nothing to price.
  */
 export function renderScorecardManagerPrompt(bb: Blackboard): string {
   const critic = !bb.critic
@@ -38,6 +60,13 @@ export function renderScorecardManagerPrompt(bb: Blackboard): string {
     : '';
   const { userTask, contractBlock } = partitionTaskAndContract(bb.brief);
   const contractNote = contractBlock ? `\nOutput & Slate Contract:\n${contractBlock}\n` : '';
+  const consensusBlock = bb.consensus
+    ? capConsensusPromptBlock(
+        renderPromptConsensusBlock(bb.consensus),
+        SCORECARD_CONSENSUS_PROMPT_MAX_CHARS,
+      )
+    : '';
+  const consensusSection = consensusBlock ? `\n\n${consensusBlock}` : '';
   return `${formatUserTaskSection(userTask)}${contractNote}${coverageNote}
 Analyst scorecards (one JSON per seat, rows are table row ids):
 ${renderScorecardLines(bb.scorecards)}
@@ -46,7 +75,7 @@ Critic scorecard:
 ${critic}
 
 Analyst shortlist (rows an analyst cited):
-${renderCitedRows(bb)}
+${renderCitedRows(bb)}${consensusSection}
 
 Board (cite these row ids, header first):
 ${bb.board || '(no board table in this request)'}

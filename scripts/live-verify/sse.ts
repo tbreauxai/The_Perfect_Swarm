@@ -100,6 +100,13 @@ export interface LiveRunConsensusSummary {
   calibratedSeatProbabilityCount: number;
   calibratedSide: string | null;
   calibratedHomeAwayPresent: boolean;
+  managerPromptPresent: boolean;
+  managerPromptConsensusHeader: boolean;
+  managerPromptBrierCalibrated: boolean;
+  managerPromptPooledProbabilityLines: number;
+  managerPromptSideLines: number;
+  managerPromptHomeAwayLines: number;
+  managerPromptCredibleBandLines: number;
 }
 
 export interface CriticSummary {
@@ -510,6 +517,34 @@ export function extractSummary(input: RunSummaryInput): LiveRunSummary {
 
   const clusterAggregationPresent = frames.some((frame) => frame.data?.stage === 'cluster_aggregation');
 
+  const scorecardManagerPrompts = Array.from(promptSet).filter(
+    (prompt) =>
+      prompt.includes('Analyst shortlist (rows an analyst cited):') ||
+      prompt.includes('Board (cite these row ids, header first):')
+  );
+  const scorecardManagerPromptLines = scorecardManagerPrompts.flatMap((prompt) =>
+    prompt.split(/\r?\n/)
+  );
+  const managerPromptPresent = scorecardManagerPrompts.length > 0;
+  const managerPromptConsensusHeader = scorecardManagerPrompts.some((prompt) =>
+    /\[Cross-Analyst Consensus & Arbitration/.test(prompt)
+  );
+  const managerPromptBrierCalibrated = scorecardManagerPrompts.some((prompt) =>
+    /Brier-Calibrated/.test(prompt)
+  );
+  const managerPromptPooledProbabilityLines = scorecardManagerPromptLines.filter((line) =>
+    /Pooled Probability=/.test(line)
+  ).length;
+  const managerPromptSideLines = scorecardManagerPromptLines.filter(
+    (line) => /Pooled Probability=/.test(line) && /\((?:HOME|AWAY|OVER|UNDER)\)/.test(line)
+  ).length;
+  const managerPromptHomeAwayLines = scorecardManagerPromptLines.filter(
+    (line) => /Home=\d+(?:\.\d+)?%/.test(line) && /Away=\d+(?:\.\d+)?%/.test(line)
+  ).length;
+  const managerPromptCredibleBandLines = scorecardManagerPromptLines.filter((line) =>
+    /Credible Band:/.test(line)
+  ).length;
+
   const consensusRaw: any = complete.consensus && typeof complete.consensus === 'object' ? complete.consensus : {};
   const perRowRaw = consensusRaw.perRowEnsemble?.rows;
   const perRowRows: any[] =
@@ -542,6 +577,13 @@ export function extractSummary(input: RunSummaryInput): LiveRunSummary {
     calibratedHomeAwayPresent:
       typeof calibratedRaw.homeProbability === 'number' && Number.isFinite(calibratedRaw.homeProbability) &&
       typeof calibratedRaw.awayProbability === 'number' && Number.isFinite(calibratedRaw.awayProbability),
+    managerPromptPresent,
+    managerPromptConsensusHeader,
+    managerPromptBrierCalibrated,
+    managerPromptPooledProbabilityLines,
+    managerPromptSideLines,
+    managerPromptHomeAwayLines,
+    managerPromptCredibleBandLines,
   };
 
   return {

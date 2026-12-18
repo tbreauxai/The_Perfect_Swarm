@@ -1,41 +1,44 @@
-# L80 Implementation Plan — L39c critic compaction retry swap
+# L78 Follow-up Implementation Plan — Scorecard manager prompt consensus block
 
 ## Goal
-Fix the live-verify L39c harness check so a later critic retry after compaction can legitimately report `systemSwapped:false`, while the first compaction event must prove the system swap and all compaction events must fit. Add regression tests, run checks, and open an unmerged PR against `main` `a96faad9`.
+Make the scorecard-mode manager prompt render the cross-analyst consensus block when consensus data exists, so the manager sees side/Home=/Away=, Pooled Probability, Brier-Calibrated, and 95% Credible Band lines without blowing the prompt budget or changing non-scorecard behavior. Add regression tests, run checks, and open an unmerged PR against latest `main`.
 
 ## Base / Branch
-- Base: `main` `a96faad9`
-- Branch: `fix/l80-l39c-compaction-swap`
-- PR: #369 (https://github.com/tbreauxai/The_Perfect_Swarm/pull/369), open, do not merge
+- Base: `main` `27d3bf1` (L80 merged)
+- Branch: `fix/l78-scorecard-manager-consensus-prompt`
+- PR: #370 (https://github.com/tbreauxai/The_Perfect_Swarm/pull/370), open, do not merge
 
 ## Root Cause
-- `scripts/live-verify/checks.ts` L39c asserted `event.systemSwapped === true && event.fits === true` on every `Critic Prompt Compacted for Provider Budget` event.
-- After the first compaction swaps in the compact critic system, a second retry does not need another swap and can log `systemSwapped:false`, so the harness false-failed even when the swap succeeded and fit.
+- `extractAnalystConsensus` already populated `workflowConsensus.perRowEnsemble`, calibrated seat probabilities, and the rendered consensus block, but `renderScorecardManagerPrompt` only read blackboard fields and never called `renderPromptConsensusBlock`.
+- `buildBlackboard` runs before consensus synthesis, and `workflowConsensus` was not attached to the scorecard blackboard, so the scorecard manager could not see the L78 data. Live `main.sse` and `single.sse` had zero consensus block lines in the manager prompt.
 
 ## Design
-1. `scripts/live-verify/checks.ts`
-   - Treat the first compaction event in chronological order as the swap proof: require `systemSwapped === true`.
-   - Require `fits === true` on every compaction event, including later retries.
-   - Allow later retry events after the first compaction to have `systemSwapped:false` or `true`.
-   - Keep zero compaction events as a pass (not-triggered).
-   - A missing/false swap on the first event still fails.
-2. `scripts/live-verify/checks.test.ts`
-   - Keep single-event `systemSwapped:false` failure.
-   - Add regression: first missing swap + later swap fails; first swap + later `systemSwapped:false` with `fits:true` passes; later retry not fitting fails; no compaction passes.
-3. `scripts/live-verify/README.md`: document first-event swap proof and later retry behavior.
-4. `plans/fix-queues.md`, `task.md`, `implementation_plan.md`, `walkthrough.md`: record L80 root cause, fix, checks, PR #369.
+1. `src/swarm/engine/blackboard.ts`
+   - Add optional `consensus?: AnalystConsensusDigest` to `Blackboard`.
+2. `src/swarm/engine/index.ts`
+   - After `extractAnalystConsensus`, set `blackboard.consensus = workflowConsensus` when the scorecard blackboard exists. Non-scorecard runs have no blackboard and stay unchanged.
+3. `src/swarm/engine/scorecardManager.ts`
+   - Import and call `renderPromptConsensusBlock(bb.consensus)` when present.
+   - Cap the block at `SCORECARD_CONSENSUS_PROMPT_MAX_CHARS = 4000` by keeping whole lines and adding a trim marker, so the scorecard manager prompt stays bounded.
+   - Insert the block after the analyst shortlist and before the board. When `bb.consensus` is absent, the prompt is unchanged.
+4. Regressions
+   - `src/swarm/engine/scorecardMode.test.ts`: L78 end-to-end test asserts the live manager prompt contains `[Cross-Analyst Consensus & Arbitration`, `Brier-Calibrated Log-Odds Ensemble (per event/row)`, `nba-401910118::R1/R2` with `(HOME)`/`(AWAY)`, `Pooled Probability=`, `Home=`/`Away=`, `95% Credible Band`, and the board; direct render tests cover present/absent consensus and the 4,000-char cap.
+   - `scripts/live-verify/sse.ts` + `sse.test.ts`: extract scorecard manager prompt presence, consensus header, Brier-Calibrated, and line counts for Pooled Probability, side, Home/Away, and Credible Band.
+   - `scripts/live-verify/checks.ts` + `checks.test.ts`: L78 now covers `main` and `single`, asserts the manager prompt consensus lines, fails when they are missing, and quick-mode paths include `scorecardManager.ts` and `blackboard.ts`.
+   - `scripts/live-verify/README.md`: update L78 row and quick-mode note.
 
 ## Not Changed
-- Runtime critic compaction/swap logic in `Agent`/scorecard execution.
-- L48 behavior (already merged in PR #330; live fallback check remains with the audit chat).
+- Non-scorecard synthesis prompt path (`compileSynthesisPrompt` already renders the consensus block).
+- `consensusPipeline.ts` rendering/threshold logic and L78 probability calculations.
+- L80/L39c, L48, provider fallback, verdict, and scorecard schema behavior.
 - No files added/removed/renamed; architecture map unchanged.
 
 ## Checks
 - `npx tsc --noEmit` — pass.
-- Focused tests (`scripts/live-verify/checks.test.ts`, `scripts/live-verify/sse.test.ts`) — 2 files / 28 tests pass.
-- `npm run test:unit` — 365 files, 2,839 passed / 6 skipped.
+- Focused tests (`scorecardMode.test.ts`, `blackboard.test.ts`, `scripts/live-verify/checks.test.ts`, `scripts/live-verify/sse.test.ts`) — 4 files / 42 tests pass.
+- `npm run test:unit` — 365 files, 2,842 passed / 6 skipped.
 - `npm run build` — pass.
 
 ## Assumptions
-- No `Jarvis/` folder exists in this workspace; L80 was reconstructed from the request and existing L39c code/tests.
-- `criticCompactions` summary order matches SSE frame order (pushed as events are read).
+- Live-verify remote run was not executed in this workspace (no live credentials/proxy run).
+- Manager SSE "Completed execution" events carry the full fitted scorecard manager prompt, so prompt line extraction works on unique SSE prompts.
