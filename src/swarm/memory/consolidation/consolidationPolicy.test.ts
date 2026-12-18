@@ -261,25 +261,54 @@ describe('memory consolidation v2 policy', () => {
         expect(await storage.get('low-quality')).not.toBeNull();
     });
 
-    it('keeps the current prefix-hash behavior and result shape when the flag is off', async () => {
+    it('L52: preserves distinct rules sharing a 50-character prefix and prunes exact duplicates when the flag is off', async () => {
         vi.stubEnv('MEMORY_CONSOLIDATION_V2', '');
         const sharedPrefix = 'When Health Balance is symmetric and both rotations are confirmed, ';
         await storage.store(makePoint('prefix-a', `${sharedPrefix}never claim a health edge without lineup confirmation.`, { domain: 'basketball_nba' }), false);
         await storage.store(makePoint('prefix-b', `${sharedPrefix}prefer the under in close games.`, { domain: 'basketball_nba' }), false);
+        await storage.store(makePoint('exact-a', 'Exact duplicate rule', { domain: 'basketball_nba' }), false);
+        await storage.store(makePoint('exact-b', '  exact   DUPLICATE rule  ', { domain: 'basketball_nba' }), false);
 
         const result = await consolidator.consolidate({ appId: 'duelodds' });
 
         expect(result).toEqual({
-            inspected: 2,
+            inspected: 4,
             pruned: 1,
-            retained: 1,
-            prunedIds: ['prefix-b']
+            retained: 3,
+            prunedIds: ['exact-b']
         });
         expect(await storage.get('prefix-a')).not.toBeNull();
-        expect(await storage.get('prefix-b')).toBeNull();
+        expect(await storage.get('prefix-b')).not.toBeNull();
+        expect(await storage.get('exact-a')).not.toBeNull();
+        expect(await storage.get('exact-b')).toBeNull();
         expect((console.log as any).mock.calls).toHaveLength(0);
         expect(isMemoryConsolidationV2Enabled({ MEMORY_CONSOLIDATION_V2: ' TRUE ' } as any)).toBe(true);
         expect(isMemoryConsolidationV2Enabled({ MEMORY_CONSOLIDATION_V2: '0' } as any)).toBe(false);
+    });
+
+    it('L52: preserves shared-prefix memories in executeMemoryConsolidation legacy path', async () => {
+        vi.stubEnv('MEMORY_CONSOLIDATION_V2', '');
+        const sharedPrefix = 'When Health Balance is symmetric and both rotations are confirmed, ';
+        const fallbackStore = [
+            makePoint('legacy-prefix-a', `${sharedPrefix}never claim a health edge without lineup confirmation.`, { domain: 'basketball_nba' }),
+            makePoint('legacy-prefix-b', `${sharedPrefix}prefer the under in close games.`, { domain: 'basketball_nba' })
+        ];
+        const deleteVector = vi.fn();
+        const savePersist = vi.fn(async () => {});
+
+        const result = await executeMemoryConsolidation({
+            fallbackStore,
+            vectorIndex: { delete: deleteVector } as any,
+            qdrant: null,
+            isAvailable: false,
+            collectionName: 'test_legacy_prefix_preservation',
+            savePersistFileIfConfigured: savePersist
+        }, { appId: 'duelodds' });
+
+        expect(result).toEqual({ inspected: 2, pruned: 0, retained: 2, prunedIds: [] });
+        expect(fallbackStore.map((pt) => pt.id).sort()).toEqual(['legacy-prefix-a', 'legacy-prefix-b']);
+        expect(deleteVector).not.toHaveBeenCalled();
+        expect(savePersist).not.toHaveBeenCalled();
     });
 
     it('uses the same canonical key and outcome in CortexConsolidator and executeMemoryConsolidation', async () => {

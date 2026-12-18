@@ -110,6 +110,15 @@ export function normalizeCanonicalText(value: unknown): string {
         .replace(/\s+/g, ' ');
 }
 
+/**
+ * Legacy duplicate key uses the full normalized content, not a 50-character
+ * prefix, so distinct memories that share an opening remain separate.
+ */
+export function buildLegacyContentDedupKey(appId: unknown, content: unknown): string {
+    const normalizedContent = String(content ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+    return `${String(appId ?? '').trim()}:${normalizedContent}`;
+}
+
 function normalizeScalar(value: unknown): string {
     return normalizeCanonicalText(value).replace(/\s+/g, '_');
 }
