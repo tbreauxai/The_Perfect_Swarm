@@ -788,8 +788,19 @@ export function resolveFinalCriticApproved(
 
 export interface VerdictEnsembleSignal {
   ensembleProb?: number;
+  side?: string | null;
+  canonicalSide?: string | null;
+  homeProbability?: number;
+  awayProbability?: number;
   ci95?: [number, number];
-  seatVotes?: Array<{ seat: string; prob: number; weight?: number }>;
+  seatVotes?: Array<{
+    seat: string;
+    prob: number;
+    weight?: number;
+    side?: string | null;
+    homeProbability?: number;
+    awayProbability?: number;
+  }>;
   proposingSeats?: string[];
   alignedPillars?: number;
 }
@@ -802,6 +813,10 @@ const openUnit = (value: unknown): value is number =>
 
 function applyEnsembleSignal(pick: VerdictV1Pick, signal?: VerdictEnsembleSignal): VerdictV1Pick {
   if (!signal) return pick;
+  const ensembleSide = signal.side ?? signal.canonicalSide;
+  if (typeof ensembleSide === 'string' && ensembleSide.trim()) {
+    pick.ensembleSide = ensembleSide.trim();
+  }
   if (openUnit(signal.ensembleProb)) pick.ensembleProb = signal.ensembleProb;
   const ci = signal.ci95;
   if (
@@ -820,7 +835,10 @@ function applyEnsembleSignal(pick: VerdictV1Pick, signal?: VerdictEnsembleSignal
     pick.seatVotes = signal.seatVotes.map((v) => ({
       seat: v.seat,
       prob: v.prob,
-      ...(typeof v.weight === 'number' && Number.isFinite(v.weight) ? { weight: v.weight } : {})
+      ...(typeof v.weight === 'number' && Number.isFinite(v.weight) ? { weight: v.weight } : {}),
+      ...(typeof v.side === 'string' && v.side.trim() ? { side: v.side.trim() } : {}),
+      ...(openUnit(v.homeProbability) ? { homeProbability: v.homeProbability } : {}),
+      ...(openUnit(v.awayProbability) ? { awayProbability: v.awayProbability } : {})
     }));
   }
   if (
@@ -1049,7 +1067,7 @@ function buildVerdictV1FromReconciled(
       }
       return Boolean(pick.eventId && pick.side && prev.eventId === pick.eventId && prev.side === pick.side);
     });
-  const signalFields = ['ensembleProb', 'ci95', 'seatVotes', 'alignedPillars', 'proposingSeats'] as const;
+  const signalFields = ['ensembleProb', 'ensembleSide', 'ci95', 'seatVotes', 'alignedPillars', 'proposingSeats'] as const;
   const picks: VerdictV1Pick[] = rawPicks.map((pk: any) => {
     const rawRow = pk?.row ?? pk?.rowId ?? pk?.id ?? null;
     const row = typeof rawRow === 'string' && rawRow.trim() ? rawRow.trim().toUpperCase() : null;

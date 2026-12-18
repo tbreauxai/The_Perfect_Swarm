@@ -10,6 +10,8 @@ import {
   parseAndValidateJudgeOutput,
   computeModelSnapshot,
   deriveSeatPicksFromWorkflowEvents,
+  extractSeatPicksFromModelSnapshot,
+  resolveMorningSeatPick,
   partitionSlateGames,
   upsertGameJudgment,
   gradeAndRecordFinalGames,
@@ -272,6 +274,72 @@ describe('Morning Slate Engine - Unit & Integration Tests', () => {
 
       const snapshot = computeModelSnapshot(game, 0.58, null, seats, fromEvents);
       expect(snapshot.seat_picks).toEqual(fromEvents);
+    });
+
+    it('attributes seat probabilities to the side each seat picked (L65)', () => {
+      const game: SlateGame = {
+        eventId: 'nba-l65-seat-attribution',
+        sport: 'basketball_nba',
+        league: 'nba',
+        homeTeam: 'Boston Celtics',
+        awayTeam: 'New York Knicks',
+        commenceTime: '2026-10-15T02:30:00Z',
+        gameDate: '2026-10-15',
+        weatherSnapshot: null,
+        oddsSnapshot: { spread: -3.5, overUnder: 224.5 }
+      };
+      const seats = ['Quant Proposer', 'Market Proposer'];
+
+      const awayVerdict = deriveSeatPicksFromWorkflowEvents([], seats, game, {
+        verdict_v1: {
+          picks: [{
+            eventId: game.eventId,
+            side: 'Away ML',
+            seatVotes: [{ seat: 'Quant Proposer', prob: 0.62 }]
+          }]
+        }
+      });
+      expect(awayVerdict).toEqual({ 'Quant Proposer': 'away' });
+
+      const homeVerdict = deriveSeatPicksFromWorkflowEvents([], seats, game, {
+        verdict_v1: {
+          picks: [{
+            eventId: game.eventId,
+            side: 'Home ML',
+            seatVotes: [{ seat: 'Quant Proposer', prob: 0.62 }]
+          }]
+        }
+      });
+      expect(homeVerdict).toEqual({ 'Quant Proposer': 'home' });
+
+      const explicitVoteSides = deriveSeatPicksFromWorkflowEvents([], seats, game, {
+        verdict_v1: {
+          picks: [{
+            eventId: game.eventId,
+            seatVotes: [
+              { seat: 'Quant Proposer', side: 'away', prob: 0.62, homeProbability: 0.38, awayProbability: 0.62 },
+              { seat: 'Market Proposer', side: 'home', prob: 0.62, homeProbability: 0.62, awayProbability: 0.38 }
+            ]
+          }]
+        }
+      });
+      expect(explicitVoteSides).toEqual({ 'Quant Proposer': 'away', 'Market Proposer': 'home' });
+
+      expect(
+        extractSeatPicksFromModelSnapshot(
+          {
+            seat_votes: [
+              { seat: 'Quant Proposer', side: 'away', prob: 0.62, homeProbability: 0.38, awayProbability: 0.62 },
+              { seat: 'Market Proposer', side: 'home', prob: 0.62, homeProbability: 0.62, awayProbability: 0.38 }
+            ]
+          },
+          game.homeTeam,
+          game.awayTeam
+        )
+      ).toEqual({ 'Quant Proposer': 'away', 'Market Proposer': 'home' });
+
+      expect(resolveMorningSeatPick({ side: 'away', winProbHome: 0.62 }, game.homeTeam, game.awayTeam)).toBe('away');
+      expect(resolveMorningSeatPick({ side: 'home', winProbHome: 0.62 }, game.homeTeam, game.awayTeam)).toBe('home');
     });
 
     it('returns null if winProbHome is missing, not a number, or outside 0.01-0.99', () => {

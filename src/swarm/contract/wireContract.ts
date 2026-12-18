@@ -180,8 +180,12 @@ export interface SeedManifest {
 
 export interface VerdictV1SeatVote {
   seat: string;
+  /** Probability for the side this seat picked (`side`). */
   prob: number;
   weight?: number;
+  side?: string | null;
+  homeProbability?: number;
+  awayProbability?: number;
 }
 
 export interface VerdictV1Pick {
@@ -192,6 +196,8 @@ export interface VerdictV1Pick {
   line: number | string | null;
   /** Optional additive signals. Older clients ignore them; absent means "no signal". */
   ensembleProb?: number;
+  /** Side that `ensembleProb` refers to when the ensemble pooled a side pick. */
+  ensembleSide?: string | null;
   /** [low, high], same tuple shape as mathGrounding's ci95. */
   ci95?: [number, number];
   /** Per-seat probabilities; `proposingSeats` can be derived from this list. */

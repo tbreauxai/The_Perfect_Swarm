@@ -1047,15 +1047,26 @@ export function extractAnalystConsensus(
     // 3. Compute Numerical Prediction Variance & Calibrated Variance Clamping
     // Pool only same eventId::rowId seats; different games on a slate must not look contested.
     const perRowProbabilityGroups = Object.values(perRowEnsemble.rows)
-        .map((row) => row.seatVotes.map((vote) => vote.prob).filter((p) => Number.isFinite(p)))
+        .map((row) => row.seatVotes.map((vote) => {
+            // Compare votes in the row's canonical orientation (opposing picks must differ).
+            if (row.canonicalSide && vote.side && vote.side !== row.canonicalSide) return 1 - vote.prob;
+            if (!vote.side && (row.canonicalSide === 'away' || row.canonicalSide === 'under')) return 1 - vote.prob;
+            return vote.prob;
+        }).filter((p) => Number.isFinite(p)))
         .filter((probs) => probs.length >= 2);
     const fallbackPredictions: number[] = [];
     if (perRowProbabilityGroups.length === 0 && perRowEnsemble.totalRows === 0) {
+        const ensSide = calibratedEnsemble.side ?? calibratedEnsemble.canonicalSide;
         for (let i = 0; i < activeAnalystCount; i++) {
-            const rawProb = calibratedEnsemble.seatWeights[i]?.rawProbability;
-            if (typeof rawProb === 'number' && Number.isFinite(rawProb)) {
-                fallbackPredictions.push(rawProb);
+            const seat = calibratedEnsemble.seatWeights[i];
+            const rawProb = seat?.rawProbability;
+            if (typeof rawProb !== 'number' || !Number.isFinite(rawProb)) continue;
+            let oriented = rawProb;
+            if (ensSide) {
+                if (seat?.side && seat.side !== ensSide) oriented = 1 - rawProb;
+                else if (!seat?.side && (ensSide === 'away' || ensSide === 'under')) oriented = 1 - rawProb;
             }
+            fallbackPredictions.push(oriented);
         }
     }
 
@@ -1180,8 +1191,13 @@ export function renderPromptConsensusBlock(digest: AnalystConsensusDigest, opts:
         lines.push('• Brier-Calibrated Log-Odds Ensemble (per event/row):');
         for (const row of perRowRows.slice(0, 6)) {
             const label = `${row.eventId || '*'}::${row.rowId || '*'}`;
+            const side = row.canonicalSide ?? row.side ?? null;
+            const sideLabel = side ? ` (${side.toUpperCase()})` : '';
+            const homeAway = typeof row.homeProbability === 'number' && typeof row.awayProbability === 'number'
+                ? `, Home=${(row.homeProbability * 100).toFixed(1)}%, Away=${(row.awayProbability * 100).toFixed(1)}%`
+                : '';
             lines.push(
-                `  - ${label}: Pooled Probability=${(row.ensembleProb * 100).toFixed(1)}% ` +
+                `  - ${label}: Pooled Probability=${(row.ensembleProb * 100).toFixed(1)}%${sideLabel}${homeAway} ` +
                 `(95% Credible Band: [${(row.ci95[0] * 100).toFixed(1)}%, ${(row.ci95[1] * 100).toFixed(1)}%], ` +
                 `Seats: ${row.sampleSize})`
             );
@@ -1193,8 +1209,13 @@ export function renderPromptConsensusBlock(digest: AnalystConsensusDigest, opts:
         const ens = digest.calibratedEnsemble;
         const hasProbSeats = ens.seatWeights.some(s => s.rawProbability !== undefined);
         if (hasProbSeats) {
+            const side = ens.side ?? ens.canonicalSide ?? null;
+            const sideLabel = side ? ` (${side.toUpperCase()})` : '';
+            const homeAway = typeof ens.homeProbability === 'number' && typeof ens.awayProbability === 'number'
+                ? `, Home=${(ens.homeProbability * 100).toFixed(1)}%, Away=${(ens.awayProbability * 100).toFixed(1)}%`
+                : '';
             lines.push(
-                `• Brier-Calibrated Log-Odds Ensemble: Pooled Probability=${(ens.pooledProbability * 100).toFixed(1)}% ` +
+                `• Brier-Calibrated Log-Odds Ensemble: Pooled Probability=${(ens.pooledProbability * 100).toFixed(1)}%${sideLabel}${homeAway} ` +
                 `(95% Credible Band: [${(ens.confidenceInterval95[0] * 100).toFixed(1)}%, ${(ens.confidenceInterval95[1] * 100).toFixed(1)}%], ` +
                 `Raw Mean: ${(ens.rawMeanProbability * 100).toFixed(1)}%, Extremizing k=${ens.extremizingFactorK}, Pooled Edge: ${ens.pooledEdgePercent}%)`
             );
