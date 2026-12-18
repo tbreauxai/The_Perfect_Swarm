@@ -1,3 +1,5 @@
+import { COHERE_MODELS_ENDPOINT, parseCohereChatModels } from '../providers/cohere.ts';
+
 export const LIVE_MODEL_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 export const LIVE_MODEL_PROVIDERS = [
@@ -5,6 +7,7 @@ export const LIVE_MODEL_PROVIDERS = [
     'nvidia',
     'groq',
     'mistral',
+    'cohere',
     'openrouter',
     'cloudflare'
 ] as const;
@@ -48,6 +51,7 @@ const SECRET_ENV_KEYS = [
     'NVIDIA_API_KEY',
     'GROQ_API_KEY',
     'MISTRAL_API_KEY',
+    'COHERE_API_KEY',
     'OPENROUTER_API_KEY',
     'CLOUDFLARE_API_TOKEN',
     'CLOUDFLARE_WORKERS_AI_TOKEN'
@@ -466,6 +470,34 @@ async function discoverMistralLiveModels(env: Record<string, any>, fetchFn: type
     };
 }
 
+async function discoverCohereLiveModels(env: Record<string, any>, fetchFn: typeof fetch): Promise<LiveModelsResponse> {
+    const apiKey = typeof env.COHERE_API_KEY === 'string' ? env.COHERE_API_KEY.trim() : '';
+    const verifiedAt = new Date().toISOString();
+    if (!apiKey) {
+        return { provider: 'cohere', keyConfigured: false, source: 'unconfigured', verifiedAt, models: [] };
+    }
+    const data = await fetchJsonSafe(
+        fetchFn,
+        COHERE_MODELS_ENDPOINT,
+        { headers: { Authorization: `Bearer ${apiKey}` } },
+        env,
+        'Cohere'
+    );
+    const models: LiveModelEntry[] = parseCohereChatModels(data).map((m) => ({
+        id: m.id,
+        label: m.label,
+        freeTierVerified: true,
+        ...(typeof m.inputTokenLimit === 'number' ? { inputTokenLimit: m.inputTokenLimit } : {})
+    }));
+    return {
+        provider: 'cohere',
+        keyConfigured: true,
+        source: 'live_api',
+        verifiedAt,
+        models
+    };
+}
+
 async function discoverOpenRouterLiveModels(env: Record<string, any>, fetchFn: typeof fetch): Promise<LiveModelsResponse> {
     const apiKey = typeof env.OPENROUTER_API_KEY === 'string' ? env.OPENROUTER_API_KEY.trim() : '';
     const verifiedAt = new Date().toISOString();
@@ -598,6 +630,9 @@ export async function discoverLiveModels(
             break;
         case 'mistral':
             result = await discoverMistralLiveModels(env, fetchFn);
+            break;
+        case 'cohere':
+            result = await discoverCohereLiveModels(env, fetchFn);
             break;
         case 'openrouter':
             result = await discoverOpenRouterLiveModels(env, fetchFn);

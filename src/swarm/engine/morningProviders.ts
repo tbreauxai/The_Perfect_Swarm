@@ -2,13 +2,14 @@ import type { AgentConfig, Provider, SwarmEngineSettings } from "../types.ts";
 import { resolveProvider } from "./utils.ts";
 
 /**
- * Morning runs (responseSchema 'morning_judge') route to Cloudflare -> NVIDIA -> OpenRouter -> Mistral -> Gemini first,
+ * Morning runs (responseSchema 'morning_judge') route to Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Mistral -> Gemini first,
  * keeping Groq as last-resort fallback only so interactive chat/analyze runs keep Groq budget clean.
  */
 export const MORNING_POOL_PROVIDERS: Provider[] = [
   "cloudflare",
   "nvidia",
   "openrouter",
+  "cohere",
   "mistral",
   "gemini",
   "groq",
@@ -29,6 +30,7 @@ export const MORNING_NO_GROQ_SEAT_REPLACEMENTS: ReadonlyArray<{
   { provider: "cloudflare" as Provider, model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
   { provider: "nvidia" as Provider, model: MORNING_NVIDIA_MODEL },
   { provider: "openrouter" as Provider, model: "meta-llama/llama-3.3-70b-instruct:free" },
+  { provider: "cohere" as Provider, model: "command-a-03-2025" },
   { provider: "mistral" as Provider, model: "mistral-small-latest" },
   { provider: "gemini" as Provider, model: "gemini-3.1-flash-lite" },
   { provider: "groq" as Provider, model: "openai/gpt-oss-20b" },
@@ -42,6 +44,7 @@ export const MORNING_NO_GROQ_JUDGE_REPLACEMENTS: ReadonlyArray<{
   { provider: "cloudflare" as Provider, model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
   { provider: "nvidia" as Provider, model: MORNING_NVIDIA_MODEL },
   { provider: "openrouter" as Provider, model: "meta-llama/llama-3.3-70b-instruct:free" },
+  { provider: "cohere" as Provider, model: "command-a-03-2025" },
   { provider: "mistral" as Provider, model: "mistral-small-latest" },
   { provider: "gemini" as Provider, model: "gemini-3.1-flash-lite" },
   { provider: "groq" as Provider, model: MORNING_GROQ_JUDGE_MODEL },
@@ -55,6 +58,7 @@ const HOSTED_PROVIDERS = new Set<string>([
   "groq",
   "gemini",
   "mistral",
+  "cohere",
   "openrouter",
   "nvidia",
   "cloudflare",

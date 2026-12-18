@@ -9,6 +9,7 @@ export interface AppSettings {
     openRouterApiKey?: string;
     groqApiKey?: string;
     mistralApiKey?: string;
+    cohereApiKey?: string;
     nvidiaApiKey?: string;
     cloudflareApiToken?: string;
     qdrantUrl?: string;
@@ -39,6 +40,7 @@ interface SettingsModalProps {
         hasOpenRouterKey?: boolean;
         hasGroqKey?: boolean;
         hasMistralKey?: boolean;
+        hasCohereKey?: boolean;
         hasQdrantUrl?: boolean;
         hasQdrantKey?: boolean;
         authRequired?: boolean;
@@ -133,6 +135,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     <div className="p-2.5 bg-white rounded-lg border border-neutral-200 flex items-center justify-between">
                                         <span className="text-xs font-medium text-neutral-700">Mistral</span>
                                         {safeEnvStatus.hasMistralKey ? (
+                                            <span className="text-[11px] text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 font-medium">✅ Loaded</span>
+                                        ) : (
+                                            <span className="text-[11px] text-neutral-400 bg-neutral-100 px-2 py-0.5 rounded-full border border-neutral-200">Not Set</span>
+                                        )}
+                                    </div>
+                                    <div className="p-2.5 bg-white rounded-lg border border-neutral-200 flex items-center justify-between">
+                                        <span className="text-xs font-medium text-neutral-700">Cohere</span>
+                                        {safeEnvStatus.hasCohereKey ? (
                                             <span className="text-[11px] text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 font-medium">✅ Loaded</span>
                                         ) : (
                                             <span className="text-[11px] text-neutral-400 bg-neutral-100 px-2 py-0.5 rounded-full border border-neutral-200">Not Set</span>

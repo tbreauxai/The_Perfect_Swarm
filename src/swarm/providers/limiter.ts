@@ -19,6 +19,8 @@ export const PROVIDER_LIMITS: Record<string, ProviderLimitConfig> = {
   groq: { concurrency: 1, minSpacingMs: 0, tokensPerMinute: 7000, maxInputTokens: 1500 },
   // Free tier is 2 requests a minute. One call has to count, so keep it compact.
   mistral: { concurrency: 1, minSpacingMs: 30000, maxInputTokens: 2000 },
+  // Trial key is ~20 requests a minute and 1,000 requests a month.
+  cohere: { concurrency: 1, minSpacingMs: 3000, maxInputTokens: 8000 },
   gemini: { concurrency: 2, minSpacingMs: 0, maxInputTokens: 8000 },
   openrouter: { concurrency: 1, minSpacingMs: 0, maxInputTokens: 6000 },
   nvidia: { concurrency: 2, minSpacingMs: 0, maxInputTokens: 8000 },

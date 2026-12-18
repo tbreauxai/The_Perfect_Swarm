@@ -67,6 +67,10 @@ export function resolveProvider(
             key = sanitizeApiKey(settings?.mistralApiKey || safeEnv.MISTRAL_API_KEY);
             break;
         }
+        case 'cohere': {
+            key = sanitizeApiKey(settings?.cohereApiKey || safeEnv.COHERE_API_KEY);
+            break;
+        }
         case 'cloudflare': {
             const rawKey = sanitizeApiKey(settings?.cloudflareApiToken || safeEnv.CLOUDFLARE_API_TOKEN || safeEnv.CLOUDFLARE_WORKERS_AI_TOKEN);
             const account = sanitizeApiKey(settings?.cloudflareAccountId || safeEnv.CLOUDFLARE_ACCOUNT_ID || safeEnv.CF_ACCOUNT_ID);

@@ -50,7 +50,7 @@ describe('simulated provider gate', () => {
     it('keeps every real provider available in production', async () => {
         const { ProviderRegistry } = await loadRegistry({ NODE_ENV: 'production' });
 
-        for (const provider of ['gemini', 'groq', 'openrouter', 'mistral', 'cloudflare', 'nvidia', 'github']) {
+        for (const provider of ['gemini', 'groq', 'openrouter', 'mistral', 'cohere', 'cloudflare', 'nvidia', 'github']) {
             expect(ProviderRegistry.get(provider).providerName).toBe(provider);
         }
     });

@@ -87,7 +87,7 @@ function parseProviderAndModel(modelName?: string): { provider: string; model: s
             return { provider: provider.trim(), model: model.trim() };
         }
     }
-    const tightSlash = segment.match(/^(gemini|groq|cloudflare|mistral|openrouter|nvidia|github|simulated)\/(.+)$/i);
+    const tightSlash = segment.match(/^(gemini|groq|cloudflare|mistral|cohere|openrouter|nvidia|github|simulated)\/(.+)$/i);
     if (tightSlash) {
         const provider = tightSlash[1];
         const model = tightSlash[2];

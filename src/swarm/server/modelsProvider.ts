@@ -1,4 +1,5 @@
 import { isSimulatedProviderEnabled, ProviderRegistry } from '../providers/registry.ts';
+import { COHERE_DEFAULT_MODEL, COHERE_MODELS_ENDPOINT, parseCohereChatModels } from '../providers/cohere.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import { getDefaultLearningStore, QdrantLearningStore } from '../learning-persistence.ts';
 
@@ -9,6 +10,7 @@ export const DEFAULT_PROVIDER_MODELS: Record<string, string> = {
     groq: 'openai/gpt-oss-120b',
     openrouter: 'nvidia/nemotron-3.5-lightning:free',
     mistral: 'mistral-small-latest',
+    cohere: COHERE_DEFAULT_MODEL,
     cloudflare: '@cf/meta/llama-3.1-8b-instruct',
     nvidia: 'nvidia/nemotron-3.5-lightning-30b-a3b'
 };
@@ -315,7 +317,7 @@ export async function fetchProviderModels(
     return probePromise;
 }
 
-const CATALOG_PROVIDERS = ['groq', 'gemini', 'openrouter', 'mistral', 'nvidia', 'cloudflare'];
+const CATALOG_PROVIDERS = ['groq', 'gemini', 'openrouter', 'mistral', 'cohere', 'nvidia', 'cloudflare'];
 
 export interface ProbeAllOptions {
     /** Daily probes update strikes and persist state; short-TTL refreshes only refresh the in-memory catalogue. */
@@ -495,6 +497,9 @@ const FIXED_CATALOGS: Record<string, { id: string; name: string }[]> = {
     mistral: [
         { id: 'ministral-14b-latest', name: 'Ministral 14B' },
         { id: 'mistral-small-latest', name: 'Mistral Small' }
+    ],
+    cohere: [
+        { id: COHERE_DEFAULT_MODEL, name: 'Command A' }
     ]
 };
 export async function rankModelsForAccount(
@@ -594,8 +599,8 @@ export async function rankModelsForAccount(
     const PROBE_CAP = 20;
     const toProbe = ranked.slice(0, PROBE_CAP);
 
-    // OpenRouter/Mistral free models rate limit fast.
-    const paced = prov === 'mistral' || prov === 'openrouter';
+    // OpenRouter/Mistral/Cohere free or trial models rate limit fast.
+    const paced = prov === 'mistral' || prov === 'openrouter' || prov === 'cohere';
     const cap = paced ? 8 : PROBE_CAP;
     const batch = toProbe.slice(0, cap);
     await mapLimit(batch, paced ? 1 : 6, async (m) => {
@@ -662,6 +667,7 @@ function keyFor(provider: string, env: Record<string, any>): string | undefined 
         case 'gemini': return env.GEMINI_API_KEY;
         case 'groq': return env.GROQ_API_KEY;
         case 'mistral': return env.MISTRAL_API_KEY;
+        case 'cohere': return env.COHERE_API_KEY;
         case 'cloudflare': {
             const token = env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_WORKERS_AI_TOKEN;
             const account = env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID;
@@ -692,7 +698,7 @@ async function pingModel(provider: string, modelId: string, apiKey: string): Pro
     if (first !== 'dead') return first;
     // A paced provider already spent its budget. Do not spend it again.
     const prov = provider.toLowerCase();
-    if (prov === 'mistral' || prov === 'openrouter' || prov === 'gemini') return first;
+    if (prov === 'mistral' || prov === 'openrouter' || prov === 'cohere' || prov === 'gemini') return first;
     return probeOnce(provider, modelId, apiKey);
 }
 
@@ -819,6 +825,19 @@ async function listProviderModels(provider: string, clientKey?: string, env: Rec
             if (!res.ok) throw new Error('Failed to fetch Mistral models');
             const data = await res.json();
             return (data.data || []).map((m: any) => ({ id: m.id, name: m.id, free: true }));
+        }
+        case 'cohere': {
+            const apiKey = clientKey || env.COHERE_API_KEY;
+            if (!apiKey) return [];
+            const res = await fetch(COHERE_MODELS_ENDPOINT, { headers: { Authorization: `Bearer ${apiKey}` } });
+            if (!res.ok) throw new Error('Failed to fetch Cohere models');
+            const data = await res.json();
+            return parseCohereChatModels(data).map((m) => ({
+                id: m.id,
+                name: m.label,
+                ...(m.inputTokenLimit !== undefined ? { context_length: m.inputTokenLimit } : {}),
+                free: true
+            }));
         }
         case 'nvidia': {
             const apiKey = clientKey || env.NVIDIA_API_KEY;

@@ -1,0 +1,99 @@
+import { cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
+
+export const COHERE_DEFAULT_MODEL = 'command-a-03-2025';
+export const COHERE_CHAT_ENDPOINT = 'https://api.cohere.ai/compatibility/v1/chat/completions';
+export const COHERE_MODELS_ENDPOINT = 'https://api.cohere.com/v1/models';
+
+/** Non-chat Cohere models (embed, rerank, speech, vision, transcribe, TTS, audio). */
+const COHERE_MODELS_EXCLUDE_RE = /embed|rerank|transcribe|tts|vision|audio|speech|image/i;
+
+export interface CohereModelInfo {
+    id: string;
+    label: string;
+    inputTokenLimit?: number;
+}
+
+/**
+ * Parses a Cohere GET /v1/models response into chat-capable model entries.
+ * Keeps only models that advertise the `chat` endpoint (when endpoint metadata
+ * is present) and excludes embed/rerank/transcribe/tts/vision/audio models.
+ */
+export function parseCohereChatModels(data: any): CohereModelInfo[] {
+    const raw: any[] = Array.isArray(data?.models)
+        ? data.models
+        : (Array.isArray(data?.data) ? data.data : []);
+    const out: CohereModelInfo[] = [];
+    const seen = new Set<string>();
+
+    for (const entry of raw) {
+        if (!entry || typeof entry !== 'object') continue;
+        const id = String(entry.name ?? entry.id ?? '').trim();
+        if (!id || seen.has(id) || COHERE_MODELS_EXCLUDE_RE.test(id)) continue;
+
+        const endpointsRaw = Array.isArray(entry.endpoints)
+            ? entry.endpoints
+            : (typeof entry.endpoints === 'string'
+                ? [entry.endpoints]
+                : (Array.isArray(entry.default_endpoints)
+                    ? entry.default_endpoints
+                    : (typeof entry.default_endpoints === 'string' ? [entry.default_endpoints] : null)));
+        if (endpointsRaw) {
+            const endpoints = endpointsRaw.map((e: any) => String(e || '').trim().toLowerCase());
+            if (!endpoints.includes('chat')) continue;
+        }
+
+        const contextLength = typeof entry.context_length === 'number'
+            ? entry.context_length
+            : (typeof entry.contextLength === 'number' ? entry.contextLength : undefined);
+        const label = String(entry.display_name || entry.displayName || entry.name || id).trim() || id;
+        seen.add(id);
+        out.push({
+            id,
+            label,
+            ...(contextLength !== undefined ? { inputTokenLimit: contextLength } : {})
+        });
+    }
+
+    return out;
+}
+
+export class CohereAdapter implements ProviderAdapter {
+    readonly providerName = 'cohere';
+
+    async call(options: ProviderCallOptions): Promise<string> {
+        const key = cleanToken(options.apiKey);
+        if (!key) {
+            throw new Error('Missing Cohere API Key.');
+        }
+
+        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000;
+        const messages = buildStandardMessages(options);
+        const isJson = options.config?.responseMimeType === 'application/json';
+
+        return executeOpenAiCompatibleChat(options, {
+            providerName: this.providerName,
+            providerLabel: 'Cohere',
+            endpoint: COHERE_CHAT_ENDPOINT,
+            apiKey: key,
+            modelName: options.modelName,
+            messages,
+            maxTokens: options.config?.maxTokens || 8192,
+            isJson,
+            timeoutMs,
+            format429Error: (_status, errorText, retryAfter) => {
+                const retrySuffix = retryAfter ? ` (retry-after: ${retryAfter}s)` : '';
+                let detail = errorText;
+                try {
+                    const parsed = JSON.parse(errorText);
+                    const parsedMessage = parsed?.message || parsed?.error?.message;
+                    if (parsedMessage) detail = String(parsedMessage);
+                } catch {
+                    // Plain text 429 body: keep it as-is.
+                }
+                return `[RATE_LIMIT_429] Cohere API rate limit exceeded: ${detail}${retrySuffix}`;
+            },
+            format500Error: (status, errorText) => `[SERVER_ERROR_${status}] Cohere server error: ${errorText}`
+        });
+    }
+}

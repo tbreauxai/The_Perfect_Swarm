@@ -159,6 +159,49 @@ describe('Live Free-Tier Model Discovery (GET /api/swarm/models/live & /api/mode
         expect(fallbackRes.models.map((m) => m.id)).toEqual(['nvidia/llama-3.3-nemotron-super-49b-v1']);
     });
 
+    it('Cohere: discovers /v1/models with Bearer auth, keeps only chat-endpoint models, excludes embed/rerank/transcribe/tts/vision/audio, and reports unconfigured without a key', async () => {
+        const fetchCohere = vi.fn(async (url: string, init?: RequestInit) => {
+            expect(url).toBe('https://api.cohere.com/v1/models');
+            expect((init?.headers as any)?.Authorization).toBe('Bearer cohere-secret-key');
+            return new Response(
+                JSON.stringify({
+                    models: [
+                        { name: 'command-a-03-2025', endpoints: ['chat'], context_length: 256000 },
+                        { name: 'command-r-plus-08-2024', endpoints: ['chat', 'tools'], context_length: 128000 },
+                        { name: 'embed-english-v3.0', endpoints: ['embed'], context_length: 512 },
+                        { name: 'rerank-v3.5', endpoints: ['rerank'], context_length: 4096 },
+                        { name: 'cohere-transcribe-03-2025', endpoints: ['chat'], context_length: 4096 },
+                        { name: 'cohere-tts-01-2025', endpoints: ['chat'], context_length: 4096 },
+                        { name: 'command-a-vision-07-2025', endpoints: ['chat'], context_length: 128000 },
+                        { name: 'cohere-audio-01-2025', endpoints: ['chat'], context_length: 128000 },
+                        { name: 'some-embedding-chat', endpoints: ['embed'], context_length: 512 }
+                    ]
+                }),
+                { status: 200 }
+            );
+        }) as unknown as typeof fetch;
+
+        const liveRes = await discoverLiveModels('cohere', { COHERE_API_KEY: 'cohere-secret-key' }, { fetchFn: fetchCohere });
+        expect(liveRes.provider).toBe('cohere');
+        expect(liveRes.keyConfigured).toBe(true);
+        expect(liveRes.source).toBe('live_api');
+        expect(liveRes.models).toEqual([
+            { id: 'command-a-03-2025', label: 'command-a-03-2025', freeTierVerified: true, inputTokenLimit: 256000 },
+            { id: 'command-r-plus-08-2024', label: 'command-r-plus-08-2024', freeTierVerified: true, inputTokenLimit: 128000 }
+        ]);
+
+        clearLiveModelsCache();
+        const fetchUnconfigured = vi.fn();
+        const unconfigured = await discoverLiveModels('cohere', {}, { fetchFn: fetchUnconfigured as unknown as typeof fetch });
+        expect(unconfigured).toMatchObject({
+            provider: 'cohere',
+            keyConfigured: false,
+            source: 'unconfigured',
+            models: []
+        });
+        expect(fetchUnconfigured).not.toHaveBeenCalled();
+    });
+
     it('OpenRouter: returns strictly zero-cost (prompt === "0" && completion === "0") or :free models', async () => {
         const fetchFn = vi.fn(async () =>
             new Response(
@@ -232,11 +275,12 @@ describe('Live Free-Tier Model Discovery (GET /api/swarm/models/live & /api/mode
 
         // Secret redaction check
         const redacted = redactSecretValues(
-            'Error calling ?key=AIza-secret-123 with Bearer nvapi-abc-999 and gsk_super_secret_do_not_leak',
-            { GROQ_API_KEY: 'gsk_super_secret_do_not_leak' }
+            'Error calling ?key=AIza-secret-123 with Bearer nvapi-abc-999 and gsk_super_secret_do_not_leak and cohere-secret-value',
+            { GROQ_API_KEY: 'gsk_super_secret_do_not_leak', COHERE_API_KEY: 'cohere-secret-value' }
         );
         expect(redacted).not.toContain('AIza-secret-123');
         expect(redacted).not.toContain('nvapi-abc-999');
         expect(redacted).not.toContain('gsk_super_secret_do_not_leak');
+        expect(redacted).not.toContain('cohere-secret-value');
     });
 });

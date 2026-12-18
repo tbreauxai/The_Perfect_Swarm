@@ -6,6 +6,7 @@ import {
   MORNING_NO_GROQ_JUDGE_REPLACEMENTS,
   MORNING_NO_GROQ_SEAT_REPLACEMENTS,
   MORNING_NVIDIA_MODEL,
+  MORNING_POOL_PROVIDERS,
 } from "./morningProviders.ts";
 import { buildDefaultAgents, runMorningSlate } from "../morning/index.ts";
 import { executeSwarmWorkflow } from "./index.ts";
@@ -42,6 +43,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
       "GROQ_API_KEY",
       "OPENROUTER_API_KEY",
       "MISTRAL_API_KEY",
+      "COHERE_API_KEY",
       "CLOUDFLARE_API_TOKEN",
       "CLOUDFLARE_ACCOUNT_ID",
       "NVIDIA_API_KEY",
@@ -218,6 +220,40 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     }
   });
 
+  it("L82: Cohere joins the morning roster after OpenRouter and ahead of Mistral with command-a-03-2025", () => {
+    expect(MORNING_POOL_PROVIDERS.indexOf("cohere")).toBeGreaterThan(
+      MORNING_POOL_PROVIDERS.indexOf("openrouter"),
+    );
+    expect(MORNING_POOL_PROVIDERS.indexOf("cohere")).toBeLessThan(
+      MORNING_POOL_PROVIDERS.indexOf("mistral"),
+    );
+    expect(MORNING_POOL_PROVIDERS[MORNING_POOL_PROVIDERS.length - 1]).toBe("groq");
+    for (const list of [MORNING_NO_GROQ_SEAT_REPLACEMENTS, MORNING_NO_GROQ_JUDGE_REPLACEMENTS]) {
+      expect(list.find((r) => r.provider === "cohere")?.model).toBe("command-a-03-2025");
+    }
+
+    const env = { GEMINI_API_KEY: "g-key", COHERE_API_KEY: "co-key" };
+    const settings = { responseSchema: "morning_judge", geminiApiKey: "g-key", cohereApiKey: "co-key" } as any;
+    const out = applyMorningProviderPolicy(
+      [
+        { id: "a2", role: "Market Proposer", provider: "groq", model: "openai/gpt-oss-120b" },
+        { id: "manager", role: "GodView Compiler", provider: "groq", model: "openai/gpt-120b" },
+      ],
+      settings,
+    );
+    expect(seats(out)).toEqual([
+      "a2:cohere/command-a-03-2025",
+      "manager:gemini/gemini-3.1-flash-lite",
+    ]);
+    expect(new Set(out.map((a) => `${a.provider}/${a.model}`)).size).toBe(out.length);
+    expect(out.some((a) => a.provider === "groq")).toBe(false);
+    expect(env.COHERE_API_KEY).toBe("co-key");
+
+    expect(buildDefaultAgents({ COHERE_API_KEY: "co-key" })).toEqual([
+      { id: "manager", role: "GodView Compiler", provider: "cohere", model: "command-a-03-2025" },
+    ]);
+  });
+
   it("L73: warns and assigns as designed when fewer distinct models than seats remain", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const env = { OPENROUTER_API_KEY: "sk-or-v1-x" };
@@ -291,6 +327,7 @@ describe("morning run end to end: non-Groq primary with Groq last-resort fallbac
       "GROQ_API_KEY",
       "OPENROUTER_API_KEY",
       "MISTRAL_API_KEY",
+      "COHERE_API_KEY",
       "CLOUDFLARE_API_TOKEN",
       "CLOUDFLARE_ACCOUNT_ID",
       "NVIDIA_API_KEY",

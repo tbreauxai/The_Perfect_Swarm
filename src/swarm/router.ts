@@ -155,6 +155,8 @@ export class ModelRouter {
             case 'mistral':
                 // mistral-small-latest is available on Mistral free API tier
                 return 'mistral-small-latest';
+            case 'cohere':
+                return 'command-a-03-2025';
             // 'github' removed: GitHub Models was retired on 2026-07-30, so it falls through to the default.
             default:
                 return 'gemini-2.5-flash';

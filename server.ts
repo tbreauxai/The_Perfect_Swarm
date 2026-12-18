@@ -58,6 +58,7 @@ export function createMainApp(options: { defaultAi?: any; defaultCortex?: any; s
       hasGroqKey: !!process.env.GROQ_API_KEY,
       hasOpenRouterKey: !!process.env.OPENROUTER_API_KEY,
       hasMistralKey: !!process.env.MISTRAL_API_KEY,
+      hasCohereKey: !!process.env.COHERE_API_KEY,
       hasQdrantUrl: !!process.env.QDRANT_URL,
       hasQdrantKey: !!process.env.QDRANT_API_KEY,
       hasSupabaseUrl: !!process.env.SUPABASE_URL,
@@ -146,10 +147,11 @@ async function startServer() {
     if (envVars.GEMINI_API_KEY) fetchProviderModels('gemini', undefined, envVars).catch(() => {});
     if (envVars.GROQ_API_KEY) fetchProviderModels('groq', undefined, envVars).catch(() => {});
     if (envVars.OPENROUTER_API_KEY) fetchProviderModels('openrouter', undefined, envVars).catch(() => {});
+    if (envVars.COHERE_API_KEY) fetchProviderModels('cohere', undefined, envVars).catch(() => {});
 
     // Warn (never exit) when a configured default/routing model id is unknown to its provider.
     const configuredModels: Record<string, string[]> = {};
-    for (const provider of ['gemini', 'groq', 'openrouter', 'mistral'] as const) {
+    for (const provider of ['gemini', 'groq', 'openrouter', 'mistral', 'cohere'] as const) {
       configuredModels[provider] = [
         DEFAULT_PROVIDER_MODELS[provider],
         ...(['instant', 'simple', 'formatting', 'complex'] as const).map((c) => ModelRouter.getRecommendedModel(provider as any, c))

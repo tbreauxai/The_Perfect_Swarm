@@ -13,6 +13,7 @@ describe('useSwarmSettings - Client Key Decontamination & Ephemeral Defaults', (
         expect(DEFAULT_SWARM_SETTINGS.openRouterApiKey).toBe('');
         expect(DEFAULT_SWARM_SETTINGS.groqApiKey).toBe('');
         expect(DEFAULT_SWARM_SETTINGS.mistralApiKey).toBe('');
+        expect(DEFAULT_SWARM_SETTINGS.cohereApiKey).toBe('');
         expect(DEFAULT_SWARM_SETTINGS.qdrantApiKey).toBe('');
         expect(DEFAULT_SWARM_SETTINGS.qdrantUrl).toBe('');
         expect(DEFAULT_SWARM_SETTINGS.githubToken).toBe('');
@@ -25,6 +26,7 @@ describe('useSwarmSettings - Client Key Decontamination & Ephemeral Defaults', (
             openRouterApiKey: 'legacy-openrouter-key',
             groqApiKey: 'legacy-groq-key',
             mistralApiKey: 'legacy-mistral-key',
+            cohereApiKey: 'legacy-cohere-key',
             githubToken: 'legacy-gh-token',
             qdrantUrl: 'https://legacy-cluster.qdrant.tech',
             qdrantApiKey: 'legacy-qdrant-key',
@@ -51,6 +53,7 @@ describe('useSwarmSettings - Client Key Decontamination & Ephemeral Defaults', (
         expect(cleaned.openRouterApiKey).toBe('');
         expect(cleaned.groqApiKey).toBe('');
         expect(cleaned.mistralApiKey).toBe('');
+        expect(cleaned.cohereApiKey).toBe('');
         expect(cleaned.qdrantApiKey).toBe('');
         expect(cleaned.qdrantUrl).toBe('');
         expect(cleaned.githubToken).toBe('');

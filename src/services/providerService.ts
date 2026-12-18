@@ -103,6 +103,7 @@ export async function fetchAvailableModels(provider: string, apiKey?: string): P
             case 'groq':
             case 'gemini':
             case 'mistral':
+            case 'cohere':
             case 'nvidia':
             case 'cloudflare': {
                 const headers = authHeaders();
