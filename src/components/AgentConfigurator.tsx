@@ -23,6 +23,7 @@ export const getApiKeyForProvider = (settings?: Partial<AppSettings>, provider?:
         case 'gemini': return settings.geminiApiKey || '';
         case 'groq': return settings.groqApiKey || '';
         case 'mistral': return settings.mistralApiKey || '';
+        case 'cohere': return settings.cohereApiKey || '';
         case 'openrouter': return settings.openRouterApiKey || '';
         case 'nvidia': return settings.nvidiaApiKey || '';
         case 'cloudflare': return settings.cloudflareApiToken || '';
@@ -242,6 +243,7 @@ export const AgentConfigurator: React.FC<AgentConfiguratorProps> = ({
                                     <option value="groq">Groq</option>
                                     <option value="openrouter">OpenRouter</option>
                                     <option value="mistral">Mistral</option>
+                                    <option value="cohere">Cohere</option>
                                     <option value="github">GitHub Models</option>
                                 </select>
                                     <button

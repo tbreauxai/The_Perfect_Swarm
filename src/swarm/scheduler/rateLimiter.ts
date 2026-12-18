@@ -17,6 +17,7 @@ export class TokenBucketRateLimiter {
         const defaults: Record<string, ProviderRateLimitProfile> = {
             groq: { maxRpm: 30, maxTpm: 6000 },
             mistral: { maxRpm: 60, maxTpm: 12000 },
+            cohere: { maxRpm: 20, maxTpm: 30000 },
             github: { maxRpm: 15, maxTpm: 8000 },
             openrouter: { maxRpm: 60, maxTpm: 15000 },
             gemini: { maxRpm: 120, maxTpm: 30000 },

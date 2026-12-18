@@ -48,6 +48,7 @@ export class TokenBudgetManager {
             ...GROQ_MODEL_TPM_DEFAULTS,
             cloudflare: 30000,   // Cloudflare Workers AI high TPM window
             mistral: 30000,      // Mistral free tier
+            cohere: 30000,       // Cohere trial tier
             github: 40000,       // GitHub Models free tier
             openrouter: 25000,   // OpenRouter free tier
             nvidia: 30000,       // NVIDIA NIM free tier

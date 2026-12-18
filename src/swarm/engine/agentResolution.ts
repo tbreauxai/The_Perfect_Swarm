@@ -21,7 +21,7 @@ import {
 
 const safeEnv = typeof process !== "undefined" ? process.env : {} as Record<string, string | undefined>;
 // 'github' removed: GitHub Models was retired on 2026-07-30, so it can never be a fallback or a pool provider.
-const ALL_PROVIDERS: Provider[] = ['gemini', 'openrouter', 'groq', 'mistral', 'nvidia', 'cloudflare'];
+const ALL_PROVIDERS: Provider[] = ['gemini', 'openrouter', 'groq', 'mistral', 'cohere', 'nvidia', 'cloudflare'];
 
 export interface ExperimentResolutionResult {
     activeExperiment?: AgentExperiment;
@@ -169,7 +169,7 @@ export function resolveSwarmAgents(
     // PS3: global analyst fallback pool. Any keyed, healthy provider can cover a failed seat,
     // not only providers that already have a seat in this run.
     // Morning runs (morning_judge) do NOT borrow from the global pool: seat-model providers only (pre-PS3 behavior),
-    // routing Cloudflare -> NVIDIA -> OpenRouter -> Mistral -> Gemini ahead of Groq last-resort fallback.
+    // routing Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Mistral -> Gemini ahead of Groq last-resort fallback.
     const fallbackPoolProviders = isMorningRun ? getMorningPoolProviders() : ALL_PROVIDERS;
     // Manager/critic chains keep their existing pool; analyst seats get the L43
     // server-keyed NVIDIA Super + Cloudflare safety fallbacks appended.

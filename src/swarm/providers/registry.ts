@@ -3,6 +3,7 @@ import { GeminiAdapter } from './gemini.ts';
 import { GroqAdapter } from './groq.ts';
 import { OpenRouterAdapter } from './openrouter.ts';
 import { MistralAdapter } from './mistral.ts';
+import { CohereAdapter } from './cohere.ts';
 import { GitHubAdapter } from './github.ts';
 import { CloudflareAdapter } from './cloudflare.ts';
 import { NvidiaAdapter } from './nvidia.ts';
@@ -39,6 +40,7 @@ export class ProviderRegistry {
         this.register(new GroqAdapter());
         this.register(new OpenRouterAdapter());
         this.register(new MistralAdapter());
+        this.register(new CohereAdapter());
         this.register(new CloudflareAdapter());
         this.register(new NvidiaAdapter());
         this.register(new GitHubAdapter());

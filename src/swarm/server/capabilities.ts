@@ -72,6 +72,7 @@ const PROVIDER_ENV_KEYS: Record<string, string[]> = {
   groq: ['GROQ_API_KEY'],
   openrouter: ['OPENROUTER_API_KEY'],
   mistral: ['MISTRAL_API_KEY'],
+  cohere: ['COHERE_API_KEY'],
   cloudflare: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_WORKERS_AI_TOKEN'],
   nvidia: ['NVIDIA_API_KEY'],
   github: ['GITHUB_TOKEN']

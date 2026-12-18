@@ -78,7 +78,7 @@ export * from "./gameBlackboard.ts";
 export interface MorningAgentConfig {
   id: string;
   role: string;
-  provider: 'gemini' | 'groq' | 'openrouter' | 'mistral';
+  provider: 'gemini' | 'groq' | 'openrouter' | 'mistral' | 'cohere';
   model: string;
 }
 
@@ -88,6 +88,7 @@ export interface MorningAgentConfig {
  * - a2: Market Proposer (openai/gpt-oss-120b) if GROQ_API_KEY
  * - critic: Risk Critic (nvidia/nemotron-3.5-lightning:free) if OPENROUTER_API_KEY
  * - manager: GodView Compiler (mistral-small-latest) if MISTRAL_API_KEY
+ * - Cohere-only fallback: manager uses command-a-03-2025 when no standard key is set
  */
 export function buildDefaultAgents(env: Record<string, string | undefined> = {}): MorningAgentConfig[] {
   const agents: MorningAgentConfig[] = [];
@@ -125,6 +126,15 @@ export function buildDefaultAgents(env: Record<string, string | undefined> = {})
       role: 'GodView Compiler',
       provider: 'mistral',
       model: 'mistral-small-latest'
+    });
+  }
+
+  if (agents.length === 0 && env.COHERE_API_KEY?.trim()) {
+    agents.push({
+      id: 'manager',
+      role: 'GodView Compiler',
+      provider: 'cohere',
+      model: 'command-a-03-2025'
     });
   }
 
@@ -322,7 +332,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       snapshots: 0,
       errors: [{
         eventId: 'slate',
-        error: 'No active LLM provider keys found (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, MISTRAL_API_KEY). Unable to judge slate.'
+        error: 'No active LLM provider keys found (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, MISTRAL_API_KEY, COHERE_API_KEY). Unable to judge slate.'
       }],
       settled: 0
     };
@@ -611,6 +621,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         groqApiKey: env.GROQ_API_KEY,
         openRouterApiKey: env.OPENROUTER_API_KEY,
         mistralApiKey: env.MISTRAL_API_KEY,
+        cohereApiKey: env.COHERE_API_KEY,
         cloudflareApiToken: env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_WORKERS_AI_TOKEN,
         cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID,
         nvidiaApiKey: env.NVIDIA_API_KEY,

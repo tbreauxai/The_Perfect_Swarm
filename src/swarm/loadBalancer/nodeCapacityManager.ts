@@ -45,6 +45,7 @@ export class NodeCapacityManager {
         const defaultLimits: Record<string, number> = {
             groq: 2,             // Free tier TPM / RPM tight limit (1-2 concurrent)
             mistral: 3,          // Free tier moderate concurrency
+            cohere: 2,           // Trial tier ~20 RPM
             github: 4,           // GitHub Models free tier
             openrouter: 4,       // Free tier routing
             gemini: 10,          // Gemini high concurrency limit

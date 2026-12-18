@@ -2,7 +2,7 @@ import type { GoogleGenAI } from '@google/genai';
 import { z } from "zod";
 import type { GameBlackboard } from './morning/gameBlackboard.ts';
 
-export const KNOWN_PROVIDERS = ['gemini', 'groq', 'openrouter', 'github', 'mistral', 'cloudflare', 'nvidia', 'simulated'] as const;
+export const KNOWN_PROVIDERS = ['gemini', 'groq', 'openrouter', 'github', 'mistral', 'cohere', 'cloudflare', 'nvidia', 'simulated'] as const;
 
 export type Provider = typeof KNOWN_PROVIDERS[number] | string;
 
@@ -63,6 +63,7 @@ export interface SwarmEngineSettings {
     openRouterApiKey?: string;
     groqApiKey?: string;
     mistralApiKey?: string;
+    cohereApiKey?: string;
     cloudflareApiToken?: string;
     cloudflareAccountId?: string;
     nvidiaApiKey?: string;

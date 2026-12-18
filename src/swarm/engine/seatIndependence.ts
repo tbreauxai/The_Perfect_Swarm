@@ -86,6 +86,7 @@ export function getManagerContextTokenCeiling(
   const p = provider?.toLowerCase() || '';
   if (p === 'groq') return 6000;
   if (p === 'mistral') return 8000;
+  if (p === 'cohere') return 16000;
   if (p === 'openrouter') return 16000;
   if (p === 'gemini') return 32000;
   if (p === 'nvidia') return 16000;
@@ -164,9 +165,9 @@ export function classifySeatRole(role?: string, id?: string): SeatRoleKind {
  * analysts keep provider diversity first.
  */
 export const ROLE_FALLBACK_PROVIDER_PRIORITY: Record<SeatRoleKind, readonly string[]> = {
-  manager: ['nvidia', 'gemini', 'cloudflare', 'mistral', 'openrouter', 'groq'],
-  critic: ['cloudflare', 'nvidia', 'gemini', 'mistral', 'openrouter', 'groq'],
-  analyst: ['gemini', 'nvidia', 'mistral', 'cloudflare', 'openrouter', 'groq']
+  manager: ['nvidia', 'gemini', 'cloudflare', 'mistral', 'openrouter', 'cohere', 'groq'],
+  critic: ['cloudflare', 'nvidia', 'gemini', 'mistral', 'openrouter', 'cohere', 'groq'],
+  analyst: ['gemini', 'nvidia', 'mistral', 'cloudflare', 'openrouter', 'cohere', 'groq']
 };
 
 export function orderFallbacksForRole(

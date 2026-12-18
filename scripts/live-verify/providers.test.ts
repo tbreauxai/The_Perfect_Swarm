@@ -19,6 +19,14 @@ function jsonResponse(body: unknown, status = 200): Response {
 describe('live-verify provider precheck', () => {
   it('classifies live_api pass, cloudflare catalog warn, and fallback failures', () => {
     expect(
+      classifyLiveModelsResponse('cohere', {
+        provider: 'cohere',
+        keyConfigured: true,
+        source: 'live_api',
+        models: [{ id: 'command-a-03-2025' }],
+      })
+    ).toMatchObject({ status: 'PASS', keyConfigured: true, modelCount: 1 });
+    expect(
       classifyLiveModelsResponse('gemini', {
         provider: 'gemini',
         keyConfigured: true,
@@ -160,7 +168,7 @@ describe('live-verify provider precheck', () => {
     });
     expect(partial.authOk).toBe(true);
     expect(partial.overall).toBe('WARN');
-    expect(partial.providers).toHaveLength(5);
+    expect(partial.providers).toHaveLength(6);
     expect(partial.providers.find((item) => item.provider === 'nvidia')?.status).toBe('FAIL');
     expect(partial.providers.find((item) => item.provider === 'cloudflare')?.status).toBe('WARN');
     expect(partial.token).toBe('session-token-123');

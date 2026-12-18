@@ -7,6 +7,7 @@ export const DEFAULT_SWARM_SETTINGS: AppSettings = {
   openRouterApiKey: '',
   groqApiKey: '',
   mistralApiKey: '',
+  cohereApiKey: '',
   qdrantUrl: '',
   qdrantApiKey: '',
   githubToken: '',
@@ -32,6 +33,7 @@ export function sanitizeSettingsForStorage(stg: Partial<AppSettings>): Partial<A
     openRouterApiKey: '',
     groqApiKey: '',
     mistralApiKey: '',
+    cohereApiKey: '',
     qdrantApiKey: '',
     qdrantUrl: '',
     githubToken: '',
@@ -43,6 +45,7 @@ export function sanitizeSettingsForStorage(stg: Partial<AppSettings>): Partial<A
       delete (copy as any).openRouterApiKey;
       delete (copy as any).groqApiKey;
       delete (copy as any).mistralApiKey;
+      delete (copy as any).cohereApiKey;
       delete (copy as any).githubToken;
       return copy;
     })
@@ -68,6 +71,7 @@ export function cleanSavedSettings(saved: string | null): { cleanedSettings: Par
     parsed.openRouterApiKey = '';
     parsed.groqApiKey = '';
     parsed.mistralApiKey = '';
+    parsed.cohereApiKey = '';
     parsed.githubToken = '';
     parsed.qdrantUrl = '';
     parsed.qdrantApiKey = '';
@@ -85,6 +89,7 @@ export function cleanSavedSettings(saved: string | null): { cleanedSettings: Par
         delete cleanAgent.openRouterApiKey;
         delete cleanAgent.groqApiKey;
         delete cleanAgent.mistralApiKey;
+        delete cleanAgent.cohereApiKey;
         delete cleanAgent.githubToken;
         if (cleanAgent.provider === 'gemini' && typeof cleanAgent.model === 'string') {
           const m = cleanAgent.model.trim();

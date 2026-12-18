@@ -55,6 +55,7 @@ const PROVIDER_COST_PER_1K_TOKENS: Record<string, { prompt: number; completion: 
     'groq': { prompt: 0.0, completion: 0.0 }, // Free tier
     'openrouter': { prompt: 0.0001, completion: 0.0003 }, // Varies by model
     'mistral': { prompt: 0.00025, completion: 0.00025 },
+    'cohere': { prompt: 0.0, completion: 0.0 }, // Free trial tier
     'github': { prompt: 0.0, completion: 0.0 }, // Free tier
     'nvidia': { prompt: 0.0, completion: 0.0 }, // Free NIM tier
     'cloudflare': { prompt: 0.0, completion: 0.0 }, // Free Workers AI tier
@@ -364,6 +365,7 @@ export function extractTokenUsage(response: any, provider: string): { promptToke
             case 'groq':
             case 'openrouter':
             case 'mistral':
+            case 'cohere':
             case 'github':
             case 'nvidia':
             case 'cloudflare':
