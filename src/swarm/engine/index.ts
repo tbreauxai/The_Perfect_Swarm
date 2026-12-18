@@ -152,7 +152,7 @@ import {
 } from "./partialResult.ts";
 import { pickMatchesVetoedTarget, runDeepAnalysisVerification } from "./verificationPipeline.ts";
 import { runLearningPipeline } from "./learningPipeline.ts";
-import { detectUncitedBlanketCriticVeto, enforceCriticIntegrityOnFinalAnalysis, isBlanketCriticScorecard, isCriticSeatLabel, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass, syncVerdictV1WithFinalAnalysis } from "../tools/criticAudit.ts";
+import { detectUncitedBlanketCriticVeto, enforceCriticIntegrityOnFinalAnalysis, extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard, isCriticSeatLabel, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass, syncVerdictV1WithFinalAnalysis } from "../tools/criticAudit.ts";
 import { isScorecardMode } from "./scorecard.ts";
 import { buildBlackboard } from "./blackboard.ts";
 import {
@@ -1597,6 +1597,11 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         stage2CriticVetoes.push('Risk Critic issued a blanket NO PLAY veto with no approved picks.');
                     } else {
                         stage2CriticApproved = true;
+                        for (const rowId of extractCriticScorecardApprovedRowIds(scCritic)) {
+                            if (!stage2CriticApprovedRows.includes(rowId)) {
+                                stage2CriticApprovedRows.push(rowId);
+                            }
+                        }
                     }
                     const criticNoPlay = Boolean(scCritic.unstructured) || isBlanketCriticScorecard(scCritic);
                     stageSeatScorecards.push({

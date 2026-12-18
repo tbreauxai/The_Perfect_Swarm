@@ -603,3 +603,74 @@ describe('O19 manager prompt scopes reports and context to the current game', ()
         expect(result.managerSynthesisRecovered).not.toBe(true);
     });
 });
+
+describe('L61 critic scorecard pick allowlist', () => {
+    const slate = 'event_id=nba-40191000 | sport=basketball_nba | Away @ Home | options: R11 ML CC(+131), R24 SPR TR -5.5(-110)';
+    const specialistPicks = [
+        { row: 'R11', side: 'ML CC(+131)', eventId: 'nba-40191000', market: 'moneyline', reason: 'R11 row supports CC moneyline.' },
+        { row: 'R24', side: 'SPR TR -5.5(-110)', eventId: 'nba-40191000', market: 'spread', reason: 'R24 row supports TR -5.5.' }
+    ];
+    const criticCard = (pickRows: string[]) => ({
+        seat: 'critic',
+        status: 'ok',
+        picks: pickRows.map((row) => ({ row, note: 'clean' })),
+        edge: 1.5,
+        key_risk: 'late injury report',
+        confidence: 0.6,
+        row_risks: pickRows.map((row) => ({ row, key_risk: 'late injury report' }))
+    });
+    async function run(managerPicks: string[], criticPicks: string[]) {
+        const manager = new Agent('Executive Manager', 'llama-3.3-70b-versatile', 'groq', 'mock-key');
+        vi.spyOn(manager, 'run').mockResolvedValueOnce({
+            ui_title: '2-Leg Parlay',
+            summary: 'Legs R11 + R24.',
+            analysis: 'Legs R11 + R24.',
+            components: [],
+            picks: managerPicks.map((row) => ({
+                row,
+                side: row === 'R11' ? 'ML CC(+131)' : 'SPR TR -5.5(-110)'
+            })),
+            wageringPass: false,
+            pass: false,
+            criticApproved: true
+        });
+        return executeManagerSynthesis(
+            manager,
+            `Task:\n<user_task>\nSynthesize slate\n</user_task>\n${slate}`,
+            new SwarmContext(),
+            undefined,
+            true,
+            undefined,
+            undefined,
+            {
+                rawBoard: slate,
+                specialistPicks,
+                criticVerdictApproved: true,
+                criticScorecard: criticCard(criticPicks)
+            }
+        );
+    }
+
+    it('removes a manager pick outside the critic scorecard picks (critic R11, manager R11+R24)', async () => {
+        const result = await run(['R11', 'R24'], ['R11']);
+        expect(result.picks.map((p: any) => p.row)).toEqual(['R11']);
+        expect(result.criticApproved).toBe(true);
+        expect(result.wageringPass).toBe(false);
+        expect(result.pass).toBe(false);
+        expect(result.ui_title).toBe('Single Wager');
+    });
+
+    it('keeps both manager picks when the critic scorecard picked R11 and R24', async () => {
+        const result = await run(['R11', 'R24'], ['R11', 'R24']);
+        expect(result.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);
+        expect(result.criticApproved).toBe(true);
+        expect(result.wageringPass).toBe(false);
+    });
+
+    it('recovers the critic-approved proposed leg when the manager only picked a row outside the allowlist', async () => {
+        const result = await run(['R24'], ['R11']);
+        expect(result.picks.map((p: any) => p.row)).toEqual(['R11']);
+        expect(result.criticApproved).toBe(true);
+        expect(result.wageringPass).toBe(false);
+    });
+});

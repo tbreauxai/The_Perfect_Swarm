@@ -849,6 +849,8 @@ export interface ReconcileFinalVerdictOptions {
   criticBlanketVeto?: boolean;
   approvedRowIds?: string[];
   approvedRows?: string[];
+  /** L61: structured critic scorecard whose chosen `picks` gate critic approval. */
+  criticScorecard?: any;
   verificationSuccess?: boolean;
   verificationApproved?: boolean;
   vetoTexts?: string[];
@@ -1167,7 +1169,18 @@ export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
   finalAnalysis: T,
   options?: ReconcileFinalVerdictOptions
 ): T {
+  const pickRowFingerprint = (analysis: any): string => {
+    const picks = Array.isArray(analysis?.picks) ? analysis.picks : [];
+    return picks
+      .map((pk: any) => {
+        if (typeof pk === 'string') return pk;
+        return String(pk?.row ?? pk?.rowId ?? pk?.id ?? '');
+      })
+      .join('|');
+  };
+  const picksBefore = pickRowFingerprint(finalAnalysis);
   const result = reconcileFinalVerdictAndPicksCore(finalAnalysis, options);
+  const picksChanged = picksBefore !== pickRowFingerprint(result);
   const vetoRelated = Boolean(
     options?.hadDeterministicVetoes ||
     options?.criticAuditFailed ||
@@ -1180,7 +1193,7 @@ export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
     (Array.isArray(options?.vetoedLegs) && options!.vetoedLegs!.length > 0) ||
     (Array.isArray(options?.vetoTexts) && options!.vetoTexts!.some((t) => !/^Deterministic verification passed/i.test(String(t || '').trim())))
   );
-  if (vetoRelated) {
+  if (vetoRelated || picksChanged) {
     recomputeFinalComponentsAndScorecards(result, {
       hadDeterministicVetoes: true,
       criticUnavailable: options?.criticAuditFailed === true || options?.criticUnavailable === true,
@@ -1238,6 +1251,10 @@ function proposedPickRank(pk: any): number {
 }
 
 function proposedRowId(pk: any): string {
+  if (typeof pk === 'string') {
+    const match = pk.match(/\b(R\d+)\b/i);
+    return match?.[1] ? match[1].toUpperCase() : '';
+  }
   const raw = pk?.row ?? pk?.rowId ?? pk?.id;
   return typeof raw === 'string' && /^R\d+$/i.test(raw.trim()) ? raw.trim().toUpperCase() : '';
 }
@@ -1409,6 +1426,35 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
   };
   const survivingProposedPicks = proposedPicks.filter((pk) => !isLegVetoed(pk));
 
+  // L61: critic approval is an allowlist of the critic's chosen picks. Manager picks
+  // outside the critic scorecard/approved rows are removed; recovery below may only
+  // restore critic-approved proposed legs.
+  const criticScorecardApprovedRows = extractCriticScorecardApprovedRowIds(options?.criticScorecard);
+  const explicitAllowlistRows = [
+    ...(Array.isArray(options?.approvedRowIds) ? options!.approvedRowIds! : []),
+    ...(Array.isArray(options?.approvedRows) ? options!.approvedRows! : []),
+    ...criticScorecardApprovedRows
+  ]
+    .map((r) => String(r || '').trim().toUpperCase())
+    .filter((r) => /^R\d+$/.test(r));
+  const criticAllowlist = new Set<string>(explicitAllowlistRows);
+  const criticAllowlistActive =
+    pass1Approved === true &&
+    criticAllowlist.size > 0 &&
+    options?.criticBlanketVeto !== true &&
+    options?.criticAuditFailed !== true &&
+    !hardFailureSignals;
+  let allowlistRemovedAllPicks = false;
+  if (criticAllowlistActive && Array.isArray(rep.picks) && rep.picks.length > 0) {
+    const beforeCount = rep.picks.length;
+    const kept = rep.picks.filter((pk: any) => criticAllowlist.has(proposedRowId(pk)));
+    if (kept.length !== beforeCount) {
+      rep.picks = kept;
+      allowlistRemovedAllPicks = kept.length === 0;
+      if (kept.length === 1 && beforeCount > 1) rep.downgradedToSingle = true;
+    }
+  }
+
   // A compiled ticket may keep a leg the critic vetoed. Remove only the vetoed legs.
   let compiledSurvivorsKept = false;
   if (Array.isArray(rep.picks) && rep.picks.length > 0 && (relevantVetoedLegs.length > 0 || textVetoedRows.size > 0)) {
@@ -1472,9 +1518,9 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     criticUnavailable: options?.criticUnavailable,
     criticStatus: options?.criticStatus,
     criticBlanketVeto: options?.criticBlanketVeto,
-    criticVerdictApproved: pass1Approved,
+    criticVerdictApproved: allowlistRemovedAllPicks ? false : pass1Approved,
     verificationSuccess: options?.verificationSuccess,
-    verificationApproved: options?.verificationApproved,
+    verificationApproved: allowlistRemovedAllPicks ? false : options?.verificationApproved,
     hadFullVeto: options?.hadFullVeto,
     hadDeterministicVetoes
   });
@@ -1500,14 +1546,17 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     (Array.isArray(rep.scorecards) &&
       rep.scorecards.some((sc: any) => isRiskCriticScorecard(sc) && isBlanketCriticScorecard(sc)));
   const approvedRowIds = new Set<string>(
-    [
-      ...(Array.isArray(options?.approvedRowIds) ? options!.approvedRowIds! : []),
-      ...(Array.isArray(options?.approvedRows) ? options!.approvedRows! : []),
-      ...(Array.isArray(rep.approvedRowIds) ? rep.approvedRowIds : []),
-      ...(Array.isArray(rep.approvedRows) ? rep.approvedRows : [])
-    ]
-      .map((r) => String(r || '').trim().toUpperCase())
-      .filter((r) => /^R\d+$/.test(r))
+    criticAllowlistActive
+      ? Array.from(criticAllowlist)
+      : [
+          ...(Array.isArray(options?.approvedRowIds) ? options!.approvedRowIds! : []),
+          ...(Array.isArray(options?.approvedRows) ? options!.approvedRows! : []),
+          ...criticScorecardApprovedRows,
+          ...(Array.isArray(rep.approvedRowIds) ? rep.approvedRowIds : []),
+          ...(Array.isArray(rep.approvedRows) ? rep.approvedRows : [])
+        ]
+          .map((r) => String(r || '').trim().toUpperCase())
+          .filter((r) => /^R\d+$/.test(r))
   );
   const explicitRowVetoCount = relevantVetoedLegs.length + textVetoedRows.size;
   const approvedExceptionPool = survivingProposedPicks.filter((pk) => approvedRowIds.has(proposedRowId(pk)));
@@ -1517,9 +1566,11 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     !criticBlanketVeto &&
     options?.hadFullVeto !== true &&
     !criticUnavailable;
-  const survivorPool = explicitVetoExceptionAllowed
-    ? survivingProposedPicks
-    : (!criticUnavailable ? approvedExceptionPool : []);
+  const survivorPool = criticAllowlistActive
+    ? survivingProposedPicks.filter((pk) => criticAllowlist.has(proposedRowId(pk)))
+    : explicitVetoExceptionAllowed
+      ? survivingProposedPicks
+      : (!criticUnavailable ? approvedExceptionPool : []);
   const verificationFailed =
     options?.verificationSuccess === false ||
     rep.verified === false ||
@@ -1965,6 +2016,7 @@ export function hydrateMissingPicksFromSpecialists<T extends Record<string, any>
     vetoedLegs?: VetoedLegTarget[];
     coveredEventIds?: string[];
     criticVerdictApproved?: boolean;
+    approvedRowIds?: string[];
   }
 ): { hydrated: boolean; hydratedPicks: any[]; citedRows: string[] } {
   if (!finalAnalysis || typeof finalAnalysis !== 'object' || Array.isArray(finalAnalysis)) {
@@ -1993,13 +2045,24 @@ export function hydrateMissingPicksFromSpecialists<T extends Record<string, any>
     return { hydrated: false, hydratedPicks: [], citedRows: [] };
   }
 
+  const approvedRowIds = new Set(
+    (Array.isArray(options.approvedRowIds) ? options.approvedRowIds : [])
+      .map((r) => String(r || '').trim().toUpperCase())
+      .filter((r) => /^R\d+$/.test(r))
+  );
+  const citedRowsInScope = approvedRowIds.size > 0
+    ? schemaCheck.citedRows.filter(rid => approvedRowIds.has(rid))
+    : schemaCheck.citedRows;
+  if (citedRowsInScope.length === 0) {
+    return { hydrated: false, hydratedPicks: [], citedRows: [] };
+  }
   const vetoedRows = new Set(
     (options.vetoedLegs || [])
       .map(vl => (vl?.rowId ? vl.rowId.toUpperCase() : ''))
       .filter(Boolean)
   );
-  const targetRows = schemaCheck.citedRows.filter(rid => !vetoedRows.has(rid));
-  if (targetRows.length === 0 || targetRows.length !== schemaCheck.citedRows.length) {
+  const targetRows = citedRowsInScope.filter(rid => !vetoedRows.has(rid));
+  if (targetRows.length === 0 || targetRows.length !== citedRowsInScope.length) {
     return { hydrated: false, hydratedPicks: [], citedRows: [] };
   }
 
@@ -2250,6 +2313,30 @@ export function isBlanketCriticScorecard(sc: any): boolean {
     if (sc.approve_all === false && !/\bR\d+\b/i.test(notes)) return true;
   }
   return false;
+}
+
+/**
+ * L61: row ids explicitly chosen by a structured critic scorecard's `picks`.
+ * Critic approval is an allowlist of these rows; veto, blank, unstructured,
+ * and blanket scorecards approve no rows.
+ */
+export function extractCriticScorecardApprovedRowIds(sc: any): string[] {
+  if (!sc || typeof sc !== 'object' || Array.isArray(sc)) return [];
+  if (sc.unstructured === true) return [];
+  if (sc.approve_all === false) return [];
+  const verdict = String(sc.verdict || '').trim().toLowerCase();
+  if (/^(?:veto|vetoed|reject|rejected|no[\s_-]*play)$/.test(verdict)) return [];
+  if (isBlanketCriticScorecard(sc)) return [];
+  const rows = new Set<string>();
+  for (const pk of Array.isArray(sc.picks) ? sc.picks : []) {
+    const raw = typeof pk === 'string'
+      ? pk
+      : (pk && typeof pk === 'object' ? (pk.row ?? pk.rowId ?? pk.id) : undefined);
+    if (typeof raw !== 'string') continue;
+    const match = raw.match(/\b(R\d+)\b/i);
+    if (match?.[1]) rows.add(match[1].toUpperCase());
+  }
+  return Array.from(rows);
 }
 
 function normalizeSeatLabelKey(value: unknown): string {
@@ -2649,6 +2736,23 @@ export function enforceCriticIntegrityOnFinalAnalysis<T extends Record<string, a
       .map((r) => String(r || '').trim().toUpperCase())
       .filter((r) => /^R\d+$/.test(r))
   );
+  let allowlistTrimmed = false;
+  if (approvedRowIds.size > 0 && Array.isArray(rep.picks) && rep.picks.length > 0) {
+    const beforeCount = rep.picks.length;
+    const kept = rep.picks.filter((pk: any) => approvedRowIds.has(shapePickRowId(pk)));
+    if (kept.length !== beforeCount) {
+      rep.picks = kept;
+      allowlistTrimmed = true;
+      if (kept.length === 0) {
+        rep.criticApproved = false;
+        rep.wageringPass = true;
+        rep.pass = true;
+        rep.status = 'no_play';
+      } else if (kept.length === 1) {
+        rep.downgradedToSingle = true;
+      }
+    }
+  }
   const picks = Array.isArray(rep.picks) ? rep.picks : [];
   const picksCoveredByException =
     picks.length > 0 && picks.every((pk: any) => approvedRowIds.has(shapePickRowId(pk)));
@@ -2671,12 +2775,15 @@ export function enforceCriticIntegrityOnFinalAnalysis<T extends Record<string, a
     return finalAnalysis;
   }
 
-  if (options.hadDeterministicVetoes || picksCoveredByException) {
+  if (options.hadDeterministicVetoes || picksCoveredByException || allowlistTrimmed) {
     recomputeFinalComponentsAndScorecards(finalAnalysis, {
       hadDeterministicVetoes: true,
       approvedRowIds: Array.from(approvedRowIds),
       criticReason: options.criticReason
     });
+  }
+  if (allowlistTrimmed && Array.isArray(rep.picks) && rep.picks.length === 0) {
+    stripContradictoryWagerProseOnPass(finalAnalysis);
   }
 
   syncVerdictV1WithFinalAnalysis(finalAnalysis);

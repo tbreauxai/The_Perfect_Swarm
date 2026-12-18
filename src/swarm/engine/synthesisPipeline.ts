@@ -51,6 +51,7 @@ import {
 } from '../tools/pullBeforePass.ts';
 import {
     enforceCriticAuditOnFinalAnalysis,
+    extractCriticScorecardApprovedRowIds,
     extractSpecialistPicksFromSources,
     isBlanketCriticScorecard,
     hydrateMissingPicksFromSpecialists,
@@ -1618,6 +1619,7 @@ export function buildManagerRecoveryFromSpecialists(options: {
     criticVerdictApproved?: boolean;
     criticAuditFailed?: boolean;
     criticBlanketVeto?: boolean;
+    approvedRowIds?: string[];
     existing?: any;
     scorecards?: any[];
 }): any | null {
@@ -1635,9 +1637,15 @@ export function buildManagerRecoveryFromSpecialists(options: {
         extractVetoedLegTargets(options.vetoTexts || [], headers, rowMap)
     );
     const pool = extractSpecialistPicksFromSources(options.specialistPicks, options.compiledReportsText);
+    const approvedRowIds = new Set(
+        (Array.isArray(options.approvedRowIds) ? options.approvedRowIds : [])
+            .map((r: any) => String(r || '').trim().toUpperCase())
+            .filter((r: string) => /^R\d+$/.test(r))
+    );
     const filtered = pool.filter((pk: any) => {
-        if (vetoTargets.some(v => pickMatchesVetoedTarget(pk, v))) return false;
         const rowId = String(pk?.row ?? pk?.rowId ?? pk?.id ?? '').trim().toUpperCase();
+        if (approvedRowIds.size > 0 && !approvedRowIds.has(rowId)) return false;
+        if (vetoTargets.some(v => pickMatchesVetoedTarget(pk, v))) return false;
         if (rowId && rowMap.has(rowId)) {
             const binding = checkPickRowSideBinding(pk, rowMap);
             if (!binding.valid) return false;
@@ -1827,6 +1835,16 @@ export async function executeManagerSynthesis(
 
     const recoveryBoardSource = groundingContext?.rawBoard || safeDynamicPrompt;
     const recoveryHeaders = parseGameHeaders(recoveryBoardSource);
+    const criticScorecardApprovedRowIds =
+        groundingContext?.criticVerdictApproved === false
+            ? []
+            : extractCriticScorecardApprovedRowIds(groundingContext?.criticScorecard);
+    const approvedRowIds = Array.from(new Set([
+        ...(Array.isArray(groundingContext?.approvedRowIds) ? groundingContext!.approvedRowIds! : []),
+        ...criticScorecardApprovedRowIds
+    ]
+        .map((r: any) => String(r || '').trim().toUpperCase())
+        .filter((r: string) => /^R\d+$/.test(r))));
     const recoveryOptions = {
         specialistPicks: groundingContext?.specialistPicks,
         compiledReportsText: groundingContext?.compiledReportsText,
@@ -1838,6 +1856,7 @@ export async function executeManagerSynthesis(
         criticVerdictApproved: groundingContext?.criticVerdictApproved,
         criticAuditFailed: groundingContext?.criticAuditFailed,
         criticBlanketVeto: groundingContext?.criticBlanketVeto,
+        approvedRowIds,
         scorecards: groundingContext?.seatScorecards
     };
     let finalResult: any;
@@ -2146,7 +2165,8 @@ export async function executeManagerSynthesis(
                 slateText: hydrateBoard,
                 vetoedLegs: mergeVetoedLegTargets(groundingContext?.vetoedLegs),
                 coveredEventIds,
-                criticVerdictApproved: groundingContext?.criticVerdictApproved
+                criticVerdictApproved: groundingContext?.criticVerdictApproved,
+                approvedRowIds
             });
         }
         if (!Array.isArray(finalResult.picks)) {
@@ -2172,7 +2192,8 @@ export async function executeManagerSynthesis(
             hadFullVeto: (hadCoverageZero && syncDetVetoes.length > 0) || groundingContext?.criticBlanketVeto === true,
             criticAuditFailed: groundingContext?.criticAuditFailed === true,
             criticBlanketVeto: groundingContext?.criticBlanketVeto === true,
-            approvedRowIds: groundingContext?.approvedRowIds,
+            approvedRowIds: approvedRowIds.length > 0 ? approvedRowIds : groundingContext?.approvedRowIds,
+            criticScorecard: groundingContext?.criticScorecard,
             vetoTexts: groundingContext?.criticVetoes,
             vetoedLegs: syncVetoedLegs,
             seatScorecards: groundingContext?.seatScorecards,
@@ -2201,7 +2222,8 @@ export async function executeManagerSynthesis(
             hadFullVeto: (initialPicksSnapshot.length > 0 && finalResult.picks.length === 0 && syncDetVetoes.length > 0) || groundingContext?.criticBlanketVeto === true,
             criticAuditFailed: groundingContext?.criticAuditFailed === true,
             criticBlanketVeto: groundingContext?.criticBlanketVeto === true,
-            approvedRowIds: groundingContext?.approvedRowIds,
+            approvedRowIds: approvedRowIds.length > 0 ? approvedRowIds : groundingContext?.approvedRowIds,
+            criticScorecard: groundingContext?.criticScorecard,
             vetoTexts: groundingContext?.criticVetoes,
             vetoedLegs: syncVetoedLegs,
             seatScorecards: groundingContext?.seatScorecards,
