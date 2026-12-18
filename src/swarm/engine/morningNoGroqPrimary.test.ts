@@ -38,9 +38,11 @@ describe('Morning non-Groq primary routing (always-on) & MorningJudge <think> pa
     expect(out.some(a => a.provider === 'groq')).toBe(false);
     expect(out.find(a => a.id === 'a2')?.provider).toBe('cloudflare');
     expect(out.find(a => a.id === 'a2')?.model).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
-    expect(out.find(a => a.id === 'critic')?.provider).toBe('cloudflare');
-    expect(out.find(a => a.id === 'manager')?.provider).toBe('cloudflare');
-    expect(out.find(a => a.id === 'manager')?.model).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+    expect(out.find(a => a.id === 'critic')?.provider).toBe('nvidia');
+    expect(out.find(a => a.id === 'critic')?.model).toBe('meta/llama-3.3-70b-instruct');
+    expect(out.find(a => a.id === 'manager')?.provider).toBe('openrouter');
+    expect(out.find(a => a.id === 'manager')?.model).toBe('meta-llama/llama-3.3-70b-instruct:free');
+    expect(new Set(out.map(a => `${a.provider}/${a.model}`)).size).toBe(out.length);
 
     // NVIDIA priority when Cloudflare is absent
     const nvSettings: any = {
@@ -56,7 +58,11 @@ describe('Morning non-Groq primary routing (always-on) & MorningJudge <think> pa
       ],
       nvSettings
     );
-    expect(nvOut.every(a => a.provider === 'nvidia')).toBe(true);
+    expect(nvOut.map(a => `${a.id}:${a.provider}/${a.model}`)).toEqual([
+      'a2:nvidia/meta/llama-3.3-70b-instruct',
+      'manager:openrouter/meta-llama/llama-3.3-70b-instruct:free'
+    ]);
+    expect(new Set(nvOut.map(a => `${a.provider}/${a.model}`)).size).toBe(nvOut.length);
 
     // Groq last-resort fallback when only Groq has a key
     const groqOnlySettings: any = {
