@@ -416,6 +416,126 @@ describe('lessons input and prompt inclusion', () => {
     expect(noLessonsReport.lessons.hash).toBeNull();
     expect(noLessonsReport.lessons.rulesApplied).toEqual([]);
   });
+
+  it('L64: renders only active rules and excludes inactive, killed, and demo rules', () => {
+    const ruleBlock = (id: string, status: string) =>
+      [
+        `### ${id}: ${status} rule`,
+        `- status: ${status}`,
+        `- rule: ${status} rule text.`,
+        '- games: 1',
+        '- wins: 0',
+        '- losses: 1',
+        '- pushes: 0',
+        '- applied: 2026-12-16',
+        '',
+      ].join('\n');
+    const doc = parseLessonsMarkdown(
+      [
+        '# Shadow Analyst Lessons',
+        '',
+        '## Rules',
+        '',
+        ruleBlock('RULE-ACTIVE', 'active'),
+        ruleBlock('RULE-VALIDATED', 'validated'),
+        ruleBlock('RULE-CANDIDATE', 'candidate'),
+        ruleBlock('RULE-INACTIVE', 'inactive'),
+        ruleBlock('RULE-KILLED', 'killed'),
+        ruleBlock('RULE-DEMO', 'demo'),
+        '## Observations',
+        '',
+        '- [2026-12-16] [OBS-001] Active observation.',
+        '',
+      ].join('\n')
+    );
+    const block = renderLessonsPromptBlock(doc);
+    expect(block).toContain('[RULE-ACTIVE]');
+    expect(block).toContain('[RULE-VALIDATED]');
+    expect(block).toContain('[RULE-CANDIDATE]');
+    expect(block).not.toContain('[RULE-INACTIVE]');
+    expect(block).not.toContain('[RULE-KILLED]');
+    expect(block).not.toContain('[RULE-DEMO]');
+    expect(block).toContain('[OBS-001]');
+    const inactiveOnly = parseLessonsMarkdown(['## Rules', '', ruleBlock('RULE-KILLED', 'killed')].join('\n'));
+    expect(renderLessonsPromptBlock(inactiveOnly)).toBe('');
+  });
+
+  it('L64: caps rendered lessons at 12, orders newest applied/updated first then id, and notes omitted count', () => {
+    const dates: Record<number, string> = {
+      1: '2026-12-01',
+      2: '2026-12-14',
+      3: '2026-12-02',
+      4: '2026-12-14',
+      5: '2026-12-12',
+      6: '2026-12-15',
+      7: '2026-12-03',
+      8: '2026-12-11',
+      9: '2026-12-13',
+      10: '2026-12-04',
+      11: '2026-12-05',
+      12: '2026-12-06',
+      13: '2026-12-07',
+      14: '2026-12-08',
+    };
+    const rulesMarkdown = ['# Shadow Analyst Lessons', '', '## Rules', ''];
+    for (let i = 14; i >= 1; i -= 1) {
+      const id = `RULE-${String(i).padStart(3, '0')}`;
+      rulesMarkdown.push(
+        `### ${id}: Rule ${i}`,
+        '- status: active',
+        `- rule: Rule text ${i}.`,
+        '- games: 0',
+        '- wins: 0',
+        '- losses: 0',
+        '- pushes: 0',
+        `- applied: ${dates[i]}`,
+        ''
+      );
+    }
+    const doc = parseLessonsMarkdown(rulesMarkdown.join('\n'));
+    const block = renderLessonsPromptBlock(doc);
+    const renderedIds = Array.from(block.matchAll(/^- \[(RULE-\d+)\]/gm), (m) => m[1]);
+    expect(renderedIds).toEqual([
+      'RULE-006',
+      'RULE-002',
+      'RULE-004',
+      'RULE-009',
+      'RULE-005',
+      'RULE-008',
+      'RULE-014',
+      'RULE-013',
+      'RULE-012',
+      'RULE-011',
+      'RULE-010',
+      'RULE-007',
+    ]);
+    expect(block).not.toContain('[RULE-001]');
+    expect(block).not.toContain('[RULE-003]');
+    expect(block).toContain('2 more lessons omitted');
+    expect(renderLessonsPromptBlock(doc)).toBe(block);
+
+    const updatedDoc = parseLessonsMarkdown(
+      [
+        '## Rules',
+        '',
+        '### RULE-OLD: Old rule',
+        '- status: active',
+        '- rule: Old rule text.',
+        '- applied: 2026-12-10',
+        '',
+        '### RULE-NEW: New rule',
+        '- status: active',
+        '- rule: New rule text.',
+        '- updated: 2026-12-17',
+        '',
+      ].join('\n')
+    );
+    const updatedBlock = renderLessonsPromptBlock(updatedDoc);
+    expect(Array.from(updatedBlock.matchAll(/^- \[(RULE-[^\]]+)\]/gm), (m) => m[1])).toEqual([
+      'RULE-NEW',
+      'RULE-OLD',
+    ]);
+  });
 });
 
 describe('daily pick lock', () => {

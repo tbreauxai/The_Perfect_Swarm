@@ -359,22 +359,87 @@ export async function loadLessonsDocument(filePath: string): Promise<LessonsDocu
   return parseLessonsMarkdown(text, resolved);
 }
 
+const ACTIVE_RULE_STATUSES = new Set(['active', 'validated', 'candidate']);
+const MAX_PROMPT_LESSONS = 12;
+
+function isActiveLessonRule(rule: LessonRule): boolean {
+  return ACTIVE_RULE_STATUSES.has(String(rule.status || '').trim().toLowerCase());
+}
+
+function newestLessonDate(values: Array<string | undefined>): string {
+  let newest = '';
+  for (const value of values) {
+    if (!value) continue;
+    const match = String(value).match(
+      /\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?/
+    );
+    if (match && match[0] > newest) newest = match[0];
+  }
+  return newest;
+}
+
+function ruleRecencyDate(rule: LessonRule): string {
+  return newestLessonDate([
+    ...rule.applied,
+    rule.fields?.updated,
+    rule.fields?.updated_at,
+    rule.fields?.last_updated,
+    rule.fields?.last_applied,
+  ]);
+}
+
+function compareLessonsNewestFirst(
+  a: { id: string; date: string },
+  b: { id: string; date: string }
+): number {
+  if (a.date !== b.date) return a.date < b.date ? 1 : -1;
+  if (a.id !== b.id) return a.id < b.id ? -1 : 1;
+  return 0;
+}
+
+type RankedPromptLesson =
+  | { kind: 'rule'; id: string; date: string; rule: LessonRule }
+  | { kind: 'observation'; id: string; date: string; observation: LessonObservation };
+
 export function renderLessonsPromptBlock(doc: LessonsDocument): string {
-  if (doc.rules.length === 0 && doc.observations.length === 0) return '';
+  const activeRules: RankedPromptLesson[] = doc.rules
+    .filter(isActiveLessonRule)
+    .map((rule) => ({ kind: 'rule', id: rule.id, date: ruleRecencyDate(rule), rule }));
+  const observations: RankedPromptLesson[] = doc.observations.map((observation) => ({
+    kind: 'observation',
+    id: observation.id,
+    date: newestLessonDate([observation.date]),
+    observation,
+  }));
+  const ranked = [...activeRules, ...observations].sort(compareLessonsNewestFirst);
+  if (ranked.length === 0) return '';
+  const rendered = ranked.slice(0, MAX_PROMPT_LESSONS);
+  const omittedCount = ranked.length - rendered.length;
   const lines: string[] = [`Jarvis Shadow Lessons (version ${doc.version}, hash ${doc.hash})`];
-  if (doc.rules.length > 0) {
+  const renderedRules: LessonRule[] = [];
+  const renderedObservations: LessonObservation[] = [];
+  for (const entry of rendered) {
+    if (entry.kind === 'rule') renderedRules.push(entry.rule);
+    else renderedObservations.push(entry.observation);
+  }
+  if (renderedRules.length > 0) {
     lines.push('Rules (apply validated rules; candidate/one-game rules need caution):');
-    for (const rule of doc.rules) {
+    for (const rule of renderedRules) {
       const stats = `${rule.games}G ${rule.wins}-${rule.losses}-${rule.pushes}`;
       const applied = rule.applied.length > 0 ? `; applied: ${rule.applied.join(', ')}` : '';
       lines.push(`- [${rule.id}] (${rule.status}; ${stats}${applied}) ${rule.text}`);
     }
   }
-  if (doc.observations.length > 0) {
+  if (renderedObservations.length > 0) {
     lines.push('Observations (single-game context, not validated rules):');
-    for (const obs of doc.observations) {
+    for (const obs of renderedObservations) {
       lines.push(`- [${obs.id}]${obs.date ? ` (${obs.date})` : ''} ${obs.text}`);
     }
+  }
+  if (omittedCount > 0) {
+    lines.push(
+      `- ... ${omittedCount} more lesson${omittedCount === 1 ? '' : 's'} omitted (cap ${MAX_PROMPT_LESSONS}, newest first).`
+    );
   }
   lines.push(
     'Use these lessons when choosing picks. Cite applicable ids in the summary or pick reasoning as [ID]. Do not treat a one-game observation as a validated rule.'

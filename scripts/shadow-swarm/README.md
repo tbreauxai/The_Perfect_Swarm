@@ -193,6 +193,12 @@ Supported markdown shapes (mixed together is fine):
   `## Rule Records` ledger between `<!-- SHADOW-RULE-RECORDS:START/END -->` markers. Structured
   blocks are updated in place.
 
+The prompt block includes only active rules (`status: active`, `validated`, or `candidate`);
+`inactive`, `killed`, `demo`, and unknown-status rules are excluded. Active rules and observations
+are ordered by newest applied/updated date first, then id, and at most 12 lessons are rendered in
+total; when more are available, a final line notes the omitted count. Prompt lines keep the
+`[RULE-...]` / `[OBS-...]` format used by citation parsing.
+
 The lesson set has a SHA-256 `hash` (`sha256:...`) and a 12-char `version`. `run` stores the
 full summary in report `lessons` (`rulesApplied`, `observationsApplied`, `promptSeats`, hash,
 version). `pick` stores `lessonsHash`, `lessonsVersion`, `lessonsApplied` (ids the manager
