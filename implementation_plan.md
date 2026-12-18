@@ -1,45 +1,57 @@
-# L76 Implementation Plan — Learning/morning eval and live-verify coverage
+# L78 Implementation Plan — Explicit scorecard win probability and live ensemble pooling
 
 ## Goal
-Close the evaluation and live-verification coverage gap for learning/morning paths in `tests/eval/fixtures/duelodds.json` and `scripts/live-verify/checks.ts`; add regression tests, run checks, and open an unmerged PR against `main` `263b6b67`.
+Fix live scorecard runs returning only `confidence` with no win-probability field, which left `perRowEnsemble.rows` empty, `calibratedEnsemble` without seat probabilities, verdict picks without `ensembleProb`/`ensembleSide`/`seatVotes`, and consensus output without side/`Home=`/`Away=` lines. Add regression coverage and live-verify coverage, run checks, and open an unmerged PR against `main` `3aa87f7f`.
 
 ## Base / Branch
-- Base: `main` `263b6b67`
-- Branch: `fix/l76-learning-morning-eval`
-- PR: #367 (https://github.com/tbreauxai/The_Perfect_Swarm/pull/367), open, do not merge
+- Base: `main` `3aa87f7f`
+- Branch: `fix/l78-scorecard-win-probability`
+- PR: #368 (https://github.com/tbreauxai/The_Perfect_Swarm/pull/368), open, do not merge
 
 ## Root Cause
-- `tests/eval/fixtures/duelodds.json` + `src/swarm/eval/accuracyEval.ts` only covered triage/dossier replay, recorded manager digests, and the `verdict_v1` output contract. They had no deterministic probe for the morning pregame learning block (`fetchPregameLearningContext`, L75 team form vs pick correctness) or morning/learning calibration outcome helpers.
-- `scripts/live-verify` only ran interactive `/stream` fixtures and checked stream behavior. It had no live read-only probe for learning endpoints (`/calibrate`, `/cortex/diagnostics`) or morning readiness (`/apps/self/profile`, `/capabilities`).
-- No `Jarvis/` folder is present in this workspace; the queue had no L76 entry.
+- `AnalystScorecardSchema`, scorecard prompts and `buildScorecardResponseSchema` only requested top-level `confidence`; there was no explicit win-probability field for picks.
+- `predictionEnsemble.ts` read `report.picks`/`report.scorecards`, but not `report.scorecard.picks`, and `pickProbability`/scalar extraction did not recognize `win_probability`/`win_probability`-style aliases.
+- Scorecard picks carry only `row`/`note` (no `eventId`/`side`), so per-row pooling and scalar seat weights needed the board row map (`extractRowOptions`/`parseGameHeaders`) to resolve event id and home/away side, including compact-slate abbreviations in live fixtures.
+- `extractAnalystConsensus` and the verdict `ensembleSignals` call did not pass a row lookup into ensemble pooling; `detectOpposingSeatConflicts` and `computePillarWeightedConsensus` also omitted `r.scorecard.picks`.
+- No live-verify check asserted scorecard win probabilities, populated ensemble rows/seat probabilities, or verdict ensemble fields.
 
 ## Design
-1. `src/swarm/eval/accuracyEval.ts`
-   - Export `EVAL_LEARNING_MORNING_CONTRACT` pinning morning prompt/block labels, line steam, team form, pick correctness, calibration outcomes, and team margins.
-   - Add `LearningPathProbe` (`morning_context`, `morning_calibration`) and `expect.learningPath` cases.
-   - `morning_context` probe calls `fetchPregameLearningContext` with a local fetch stub: verifies line steam, team form from actual performance, pick correctness/calibration separately, separation of notes/blocks, and L75 anti-pollution.
-   - `morning_calibration` probe exercises `calibrationOutcomeFromStoredResult`, `teamPerformanceFromStoredResult`, and `pickCorrectnessFromStoredResult` for scores/home_win vs prediction outcome, pushes, and missing-signal isolation.
-   - Export `runLearningPathProbe` so tests can prove drift fails.
-2. `tests/eval/fixtures/duelodds.json`: add `duelodds-morning-pregame-learning-context` and `duelodds-learning-calibration-outcomes` cases with `learningPath` expectations.
-3. `scripts/live-verify/serviceProbes.ts`: add read-only probes:
-   - `GET /calibrate` -> `currentWeights` object + numeric `totalGradedOutcomes >= 0`.
-   - `GET /cortex/diagnostics` -> `learningTelemetry.calibration`, `seatAccuracy` array, `brierTrend` array.
-   - `GET /apps/self/profile` -> `profile.capabilities.morning === true`.
-   - `GET /capabilities` -> `features.morningV2 === true` and `POST /api/swarm/morning` listed.
-   - Redact secrets from errors; no writes/morning execution.
-4. `scripts/live-verify/checks.ts`: add `L76` check consuming `learningMorning` probe summary, with quick-mode path rules for morning/learning source files.
-5. `scripts/live-verify/run.ts`: run learning/morning probes when `L76` selected; include in report/CheckInput.
-6. README: document 11 checks, L76 row, read-only probes, quick path mapping.
-7. Tests: add eval fixture/contract/drift tests; add service probe success/failure/redaction tests; add L76 check pass/fail/quick path tests.
+1. `src/swarm/types.ts`, `src/swarm/engine/scorecard.ts`
+   - Add optional `win_probability` (0..1) on scorecard picks and top-level scorecard; keep `confidence` separate.
+   - Add the field to `buildScorecardResponseSchema` and full/compact/tight analyst scorecard instructions; keep compact prompt inside the L77 paging token headroom.
+   - Normalize pick/top-level aliases (`win_probability`, `winProbability`, `trueWinProbability`, percentage strings) in `validateScorecard`; propagate top-level probability to picks missing one.
+   - Include explicit win probabilities in `scorecardToAnalystReport` insights; do not derive probability from `confidence`.
+2. `src/swarm/engine/predictionEnsemble.ts`
+   - Export `EnsembleRowLookupEntry`/`EnsembleRowLookup`.
+   - `seatPicks` includes `report.scorecard.picks`; `pickProbability` reads `win_probability` aliases.
+   - Resolve `eventId` and `side` from the row lookup using team names, mascots, initials, ESPN abbreviations, and total `TOT O/U` rows; compact-slate fixture abbreviations such as `CH`/`LC` resolve to home/away.
+   - Scalar `extractSeatProbabilityAndEdge` falls back to explicit scorecard pick probabilities; `computeCalibratedEnsemble`/`computePerRowCalibratedEnsemble` accept optional row lookup.
+3. `src/swarm/engine/consensusPipeline.ts`, `src/swarm/engine/index.ts`
+   - Build row lookup once from slate text/headers and pass it into `computePerRowCalibratedEnsemble`.
+   - Pass `rowMapForReconcile` into the verdict ensemble signals call.
+   - Include `r.scorecard.picks` in seat-conflict and pillar-weighted consensus extraction so consensus side/Home/Away lines render.
+4. `scripts/live-verify/sse.ts`, `checks.ts`, `checks.test.ts`, `README.md`
+   - Extract compact `consensus` summary (per-row counts, side/Home/Away counts, calibrated seat probabilities, scalar side/Home/Away) and scorecard `winProbabilityCount`.
+   - Add `L78` check on `main`: scorecard win probabilities present; per-row ensemble rows populated with side and Home/Away; calibrated seat probabilities populated; analyst-backed `verdict_v1.picks` carry `ensembleProb`, `ensembleSide`, and non-empty `seatVotes`.
+   - Add `L78` quick-mode path rules and tests; update README to 12 checks.
+5. Regression tests
+   - `predictionEnsemble.perRow.test.ts`: live compact-slate scorecard flow with explicit probabilities -> per-row rows, side/Home/Away, scalar seat weights, rendered consensus block with `(HOME)`/`(AWAY)` and `Home=`/`Away=`, verdict signals; confidence-only scorecards still produce zero rows.
+   - `scorecard.test.ts`: prompts/schema include `win_probability`; alias/percentage/top-level normalization; report insight.
+   - `scorecardMode.test.ts`: end-to-end scorecard workflow produces populated consensus ensemble and verdict ensemble fields.
+   - `scripts/live-verify/checks.test.ts`: L78 pass/fail cases and quick-mode path mapping.
 
 ## Not Changed
-- App runtime behavior, provider rosters, Supabase/Qdrant writes, live stream fixtures, paid tiers, verdict format.
-- No morning POST execution in live-verify.
+- App runtime rosters, providers, Supabase/Qdrant writes, paid tiers, live stream fixtures, verdict format conversion.
+- Confidence scoring semantics; confidence is never used as a win probability (L53 preserved).
 
 ## Checks
 - `npx tsc --noEmit` — pass.
-- Focused tests (3 files, 32 tests) — pass.
-- `npm run eval:accuracy` — 2/2 ainvestor + 6/6 duelodds pass; gate ok.
-- `npm run test:unit` — 365 files, 2,830 passed / 6 skipped.
+- Focused tests (6 files, 93 tests) — pass.
+- `npm run test:unit` — 365 files, 2,839 passed / 6 skipped.
 - `npm run build` — pass.
 - `node scripts/generate-architecture-map.mjs` — no diff.
+- Live-verify L78 remote run — not run in this workspace (no live credentials/proxy invocation); check logic is unit-tested in `checks.test.ts`.
+
+## Assumptions
+- No `Jarvis/` plan folder or `.live-verify/l65-live-1` evidence exists in this workspace; L78 root cause and acceptance criteria were reconstructed from the request and code.
+- Live scorecard models follow the updated prompt/schema; ensemble only uses explicit win probabilities, never `confidence`.
