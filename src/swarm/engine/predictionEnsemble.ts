@@ -13,7 +13,12 @@ import { clampProbability as clampProb, logit, invLogit } from '../math/probabil
 export interface SeatCalibrationWeight {
     seatRole: string;
     provider: string;
+    /** Picked-side probability when `side` is known; otherwise legacy home/generic perspective. */
     rawProbability?: number;
+    pickedProbability?: number;
+    side?: string | null;
+    homeProbability?: number;
+    awayProbability?: number;
     rawEdge?: number;
     verifiedCitationsCount: number;
     brierSkillScore: number;
@@ -28,6 +33,11 @@ export interface CalibratedEnsembleDigest {
     pooledEdgePercent: number;
     independentProvidersCount: number;
     totalVerifiedCitations: number;
+    /** Side that `pooledProbability` refers to when seats picked a side. */
+    side?: string | null;
+    canonicalSide?: string | null;
+    homeProbability?: number;
+    awayProbability?: number;
     seatWeights: SeatCalibrationWeight[];
 }
 
@@ -78,8 +88,19 @@ const pickSide = (pk: any): string | null => {
  * Extracts a numeric probability estimate and edge from an analyst report or scorecard.
  * Confidence is deliberately excluded: it is not a win probability.
  */
-function extractSeatProbabilityAndEdge(reports: any[]): { prob?: number; edge?: number; citations: number } {
+function extractSeatProbabilityAndEdge(reports: any[]): {
+    /** Picked-side probability when `side` is known; otherwise legacy home/generic perspective. */
+    prob?: number;
+    side?: string | null;
+    homeProbability?: number;
+    awayProbability?: number;
+    edge?: number;
+    citations: number;
+} {
     let prob: number | undefined;
+    let side: string | null = null;
+    let homeProbability: number | undefined;
+    let awayProbability: number | undefined;
     let edge: number | undefined;
     let citations = 0;
 
@@ -91,7 +112,7 @@ function extractSeatProbabilityAndEdge(reports: any[]): { prob?: number; edge?: 
             if (r.scorecard && typeof r.scorecard === 'object') {
                 if (typeof r.scorecard.edge === 'number') edge = r.scorecard.edge;
             }
-            const side = pickSide(r);
+            const reportSide = pickSide(r);
             const scalarFields: Array<[string, boolean]> = [
                 ['winProbHome', true],
                 ['win_prob_home', true],
@@ -106,9 +127,32 @@ function extractSeatProbabilityAndEdge(reports: any[]): { prob?: number; edge?: 
             ];
             for (const [key, homePerspective] of scalarFields) {
                 if (typeof (r as any)[key] !== 'number') continue;
-                let p = clampProb((r as any)[key]);
-                if (!homePerspective && (side === 'away' || side === 'under')) p = 1 - p;
-                prob = p;
+                const raw = clampProb((r as any)[key]);
+                let picked = raw;
+                if (homePerspective) {
+                    // Normalize explicit home fields to the picked side so a seat pick and
+                    // its probability always point at the same side (even if mislabeled).
+                    if (reportSide === 'away' || reportSide === 'under') {
+                        picked = raw > 0.5 ? raw : 1 - raw;
+                    } else if (reportSide === 'home' || reportSide === 'over') {
+                        picked = raw >= 0.5 ? raw : 1 - raw;
+                    }
+                }
+                prob = picked;
+                side = reportSide;
+                homeProbability = undefined;
+                awayProbability = undefined;
+                if (reportSide === 'home') {
+                    homeProbability = picked;
+                    awayProbability = Number((1 - picked).toFixed(4));
+                } else if (reportSide === 'away') {
+                    awayProbability = picked;
+                    homeProbability = Number((1 - picked).toFixed(4));
+                } else if (homePerspective) {
+                    // Explicit home-perspective field with no pick side: keep the home label.
+                    homeProbability = raw;
+                    awayProbability = Number((1 - raw).toFixed(4));
+                }
                 break;
             }
             if (typeof r.edge === 'number' && edge === undefined) edge = r.edge;
@@ -126,6 +170,9 @@ function extractSeatProbabilityAndEdge(reports: any[]): { prob?: number; edge?: 
                 const raw = parseFloat(probMatch[1]);
                 if (Number.isFinite(raw)) {
                     prob = probMatch[2] === '%' || raw > 1 ? clampProb(raw / 100) : clampProb(raw);
+                    side = null;
+                    homeProbability = undefined;
+                    awayProbability = undefined;
                 }
             }
         }
@@ -138,7 +185,7 @@ function extractSeatProbabilityAndEdge(reports: any[]): { prob?: number; edge?: 
         }
     }
 
-    return { prob, edge, citations };
+    return { prob, side, homeProbability, awayProbability, edge, citations };
 }
 
 /**
@@ -154,6 +201,9 @@ export function computeCalibratedEnsemble(
         seatRole: string;
         provider: string;
         prob?: number;
+        side: string | null;
+        homeProbability?: number;
+        awayProbability?: number;
         edge?: number;
         citations: number;
         brierSkillScore: number;
@@ -170,7 +220,8 @@ export function computeCalibratedEnsemble(
         const analyst = analysts[i];
         const role = analyst?.role || `Analyst ${i + 1}`;
         const provider = (analyst?.provider || 'unknown').toLowerCase();
-        const { prob, edge, citations } = extractSeatProbabilityAndEdge(allAnalystReports[i] || []);
+        const { prob, side, homeProbability, awayProbability, edge, citations } =
+            extractSeatProbabilityAndEdge(allAnalystReports[i] || []);
 
         // Historical capability/Brier proxy from globalSpecialistProfiler (0.35..0.98)
         const baseSkill = Math.max(0.35, Math.min(0.98, globalSpecialistProfiler.getCapabilityScore(role, undefined, { appId }) || 0.75));
@@ -186,6 +237,9 @@ export function computeCalibratedEnsemble(
             seatRole: role,
             provider,
             prob,
+            side: side ?? null,
+            homeProbability,
+            awayProbability,
             edge,
             citations,
             brierSkillScore,
@@ -194,15 +248,52 @@ export function computeCalibratedEnsemble(
     }
 
     const totalRawWeight = rawSeats.reduce((s, x) => s + x.rawWeight, 0) || 1;
-    const seatWeights: SeatCalibrationWeight[] = rawSeats.map(s => ({
-        seatRole: s.seatRole,
-        provider: s.provider,
-        rawProbability: s.prob !== undefined ? Number(s.prob.toFixed(4)) : undefined,
-        rawEdge: s.edge !== undefined ? Number(s.edge.toFixed(2)) : undefined,
-        verifiedCitationsCount: s.citations,
-        brierSkillScore: s.brierSkillScore,
-        normalizedWeight: Number((s.rawWeight / totalRawWeight).toFixed(4))
-    }));
+    const seatWeights: SeatCalibrationWeight[] = rawSeats.map(s => {
+        const calculatedHome = s.homeProbability !== undefined
+            ? s.homeProbability
+            : s.side === 'home' && s.prob !== undefined
+                ? s.prob
+                : s.side === 'away' && s.prob !== undefined
+                    ? 1 - s.prob
+                    : undefined;
+        const calculatedAway = s.awayProbability !== undefined
+            ? s.awayProbability
+            : s.side === 'away' && s.prob !== undefined
+                ? s.prob
+                : s.side === 'home' && s.prob !== undefined
+                    ? 1 - s.prob
+                    : undefined;
+        return {
+            seatRole: s.seatRole,
+            provider: s.provider,
+            rawProbability: s.prob !== undefined ? Number(s.prob.toFixed(4)) : undefined,
+            ...(s.prob !== undefined ? { pickedProbability: Number(s.prob.toFixed(4)) } : {}),
+            ...(s.side ? { side: s.side } : {}),
+            ...(calculatedHome !== undefined ? { homeProbability: Number(calculatedHome.toFixed(4)) } : {}),
+            ...(calculatedAway !== undefined ? { awayProbability: Number(calculatedAway.toFixed(4)) } : {}),
+            rawEdge: s.edge !== undefined ? Number(s.edge.toFixed(2)) : undefined,
+            verifiedCitationsCount: s.citations,
+            brierSkillScore: s.brierSkillScore,
+            normalizedWeight: Number((s.rawWeight / totalRawWeight).toFixed(4))
+        };
+    });
+
+    // Pick the canonical side by weight when seats state a side; otherwise keep legacy orientation.
+    const directionWeights = new Map<string, number>();
+    for (const s of rawSeats) {
+        if (!s.side || s.prob === undefined) continue;
+        directionWeights.set(s.side, (directionWeights.get(s.side) || 0) + s.rawWeight);
+    }
+    let canonicalSide: string | null = null;
+    let bestDirectionWeight = -1;
+    for (const s of rawSeats) {
+        if (!s.side || s.prob === undefined) continue;
+        const weight = directionWeights.get(s.side) || 0;
+        if (weight > bestDirectionWeight) {
+            bestDirectionWeight = weight;
+            canonicalSide = s.side;
+        }
+    }
 
     const totalVerifiedCitations = seatWeights.reduce((s, x) => s + x.verifiedCitationsCount, 0);
     const independentProvidersCount = providerCounts.size;
@@ -219,21 +310,30 @@ export function computeCalibratedEnsemble(
             pooledEdgePercent: 0,
             independentProvidersCount,
             totalVerifiedCitations,
+            ...(canonicalSide ? { side: canonicalSide, canonicalSide } : {}),
             seatWeights
         };
     }
 
+    const alignedProbability = (s: SeatCalibrationWeight & { rawProbability: number }): number => {
+        const p = s.rawProbability;
+        if (canonicalSide) {
+            if (s.side && s.side !== canonicalSide) return 1 - p;
+            if (!s.side && (canonicalSide === 'away' || canonicalSide === 'under')) return 1 - p;
+        }
+        return p;
+    };
+    const alignedSeats = seatsWithProb.map(s => ({ seat: s, prob: alignedProbability(s) }));
     const probWeightSum = seatsWithProb.reduce((s, x) => s + x.normalizedWeight, 0) || 1;
     let weightedLogOdds = 0;
     let rawMean = 0;
     let weightedEdge = 0;
     let edgeWeightSum = 0;
 
-    for (const s of seatsWithProb) {
-        const w = s.normalizedWeight / probWeightSum;
-        const p = s.rawProbability;
-        weightedLogOdds += w * logit(p);
-        rawMean += p / seatsWithProb.length;
+    for (const { seat, prob } of alignedSeats) {
+        const w = seat.normalizedWeight / probWeightSum;
+        weightedLogOdds += w * logit(prob);
+        rawMean += prob / seatsWithProb.length;
     }
 
     for (const s of seatWeights) {
@@ -244,9 +344,9 @@ export function computeCalibratedEnsemble(
     }
 
     // Extremizing factor k > 1 when multiple independent providers agree on the same side of 0.5
-    const sameSideCount = seatsWithProb.filter(s =>
-        (s.rawProbability >= 0.5 && weightedLogOdds >= 0) ||
-        (s.rawProbability < 0.5 && weightedLogOdds < 0)
+    const sameSideCount = alignedSeats.filter(({ prob }) =>
+        (prob >= 0.5 && weightedLogOdds >= 0) ||
+        (prob < 0.5 && weightedLogOdds < 0)
     ).length;
     const agreementRatio = sameSideCount / seatsWithProb.length;
     const extremizingFactorK = seatsWithProb.length > 1 && agreementRatio >= 0.75
@@ -258,9 +358,9 @@ export function computeCalibratedEnsemble(
 
     // Compute empirical weighted dispersion for 95% credible band
     let varSum = 0;
-    for (const s of seatsWithProb) {
-        const w = s.normalizedWeight / probWeightSum;
-        const diff = s.rawProbability - pooledProbability;
+    for (const { seat, prob } of alignedSeats) {
+        const w = seat.normalizedWeight / probWeightSum;
+        const diff = prob - pooledProbability;
         varSum += w * diff * diff;
     }
     const stdErr = Math.max(0.025, Math.sqrt(varSum / Math.max(1, seatsWithProb.length)));
@@ -279,20 +379,31 @@ export function computeCalibratedEnsemble(
         pooledEdgePercent,
         independentProvidersCount,
         totalVerifiedCitations,
+        ...(canonicalSide ? { side: canonicalSide, canonicalSide } : {}),
+        ...(canonicalSide === 'home'
+            ? { homeProbability: pooledProbability, awayProbability: Number((1 - pooledProbability).toFixed(4)) }
+            : canonicalSide === 'away'
+                ? { awayProbability: pooledProbability, homeProbability: Number((1 - pooledProbability).toFixed(4)) }
+                : {}),
         seatWeights
     };
 }
 
 export interface PerRowSeatVote {
     seat: string;
+    /** Probability for the side this seat actually picked (`side`). */
     prob: number;
     weight: number;
+    side?: string | null;
+    homeProbability?: number;
+    awayProbability?: number;
 }
 
 export interface PerRowEnsembleEstimate {
     key: string;
     eventId: string | null;
     rowId: string | null;
+    /** Probability for `canonicalSide` (`side`) when seats picked a side. */
     ensembleProb: number;
     ci95: [number, number];
     seatVotes: PerRowSeatVote[];
@@ -300,6 +411,10 @@ export interface PerRowEnsembleEstimate {
     alignedPillars: 0 | 1 | 2 | 3 | 4;
     seatAgreement: number;
     sampleSize: number;
+    side?: string | null;
+    canonicalSide?: string | null;
+    homeProbability?: number;
+    awayProbability?: number;
 }
 
 export interface PerRowEnsembleDigest {
@@ -416,7 +531,12 @@ export function computePerRowCalibratedEnsemble(
                 ) as 0 | 1 | 2 | 3 | 4;
                 const side = pickSide(pk);
                 let prob = extracted.prob;
-                if (extracted.homePerspective && side === 'away') prob = 1 - prob;
+                if (extracted.homePerspective) {
+                    // Attribute the value to the picked side consistently even when the
+                    // upstream field is labeled winProbHome.
+                    if (side === 'away' || side === 'under') prob = prob > 0.5 ? prob : 1 - prob;
+                    else if (side === 'home' || side === 'over') prob = prob >= 0.5 ? prob : 1 - prob;
+                }
                 const group = grouped.get(key) || { eventId, rowId, votes: [] };
                 group.votes.push({ seat, prob, weight, alignedPillars, side, homePerspective: extracted.homePerspective });
                 grouped.set(key, group);
@@ -444,8 +564,15 @@ export function computePerRowCalibratedEnsemble(
         }
         const alignedVotes = group.votes.map((v) => {
             let p = v.prob;
-            if (v.homePerspective && !v.side && canonicalSide === 'away') p = 1 - p;
             if (canonicalSide && v.side && v.side !== canonicalSide) p = 1 - p;
+            else if (
+                canonicalSide &&
+                !v.side &&
+                v.homePerspective &&
+                (canonicalSide === 'away' || canonicalSide === 'under')
+            ) {
+                p = 1 - p;
+            }
             return { ...v, prob: p };
         });
         const weightedZ = alignedVotes.reduce((sum, v) => sum + v.weight * logit(v.prob), 0) / totalWeight;
@@ -463,11 +590,39 @@ export function computePerRowCalibratedEnsemble(
             if (canonicalSide && v.side) return v.side === canonicalSide;
             return ensembleProb >= 0.5 ? v.prob >= 0.5 : v.prob < 0.5;
         }).length;
-        const seatVotes: PerRowSeatVote[] = alignedVotes.map((v) => ({
-            seat: v.seat,
-            prob: Number(v.prob.toFixed(4)),
-            weight: Number((v.weight / totalWeight).toFixed(4))
-        }));
+        const seatVotes: PerRowSeatVote[] = group.votes.map((v) => {
+            const side = v.side;
+            const pickedProbability = Number(v.prob.toFixed(4));
+            const sideFields = side === 'home'
+                ? {
+                    homeProbability: pickedProbability,
+                    awayProbability: Number((1 - v.prob).toFixed(4))
+                }
+                : side === 'away'
+                    ? {
+                        awayProbability: pickedProbability,
+                        homeProbability: Number((1 - v.prob).toFixed(4))
+                    }
+                    : {};
+            return {
+                seat: v.seat,
+                prob: pickedProbability,
+                ...(side ? { side } : {}),
+                ...sideFields,
+                weight: Number((v.weight / totalWeight).toFixed(4))
+            };
+        });
+        const sideFields = canonicalSide === 'home'
+            ? {
+                homeProbability: ensembleProb,
+                awayProbability: Number((1 - ensembleProb).toFixed(4))
+            }
+            : canonicalSide === 'away'
+                ? {
+                    awayProbability: ensembleProb,
+                    homeProbability: Number((1 - ensembleProb).toFixed(4))
+                }
+                : {};
         rows[key] = {
             key,
             eventId: group.eventId,
@@ -478,7 +633,9 @@ export function computePerRowCalibratedEnsemble(
             proposingSeats: [...new Set(group.votes.map((v) => v.seat))],
             alignedPillars: Math.max(...group.votes.map((v) => v.alignedPillars)) as 0 | 1 | 2 | 3 | 4,
             seatAgreement: Number((group.votes.length >= 2 ? sameSide / group.votes.length : 0.5).toFixed(4)),
-            sampleSize: group.votes.length
+            sampleSize: group.votes.length,
+            ...(canonicalSide ? { side: canonicalSide, canonicalSide } : {}),
+            ...sideFields
         };
     }
 

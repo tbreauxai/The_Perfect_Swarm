@@ -626,7 +626,16 @@ export function registerFeedbackRoutes(app: Hono, ctx: ServerRouteContext): void
                               vote.seat.trim().length > 0 &&
                               finiteSignalNumber(vote.prob) !== null,
                       )
-                      .map((vote: any) => ({ seat: String(vote.seat).trim(), prob: Number(vote.prob) }))
+                      .map((vote: any) => {
+                          const out: Record<string, any> = { seat: String(vote.seat).trim(), prob: Number(vote.prob) };
+                          if (typeof vote.weight === 'number' && Number.isFinite(vote.weight)) out.weight = vote.weight;
+                          if (typeof vote.side === 'string' && vote.side.trim()) out.side = vote.side.trim();
+                          const homeProb = finiteSignalNumber(vote.homeProbability);
+                          if (homeProb !== null && homeProb > 0 && homeProb < 1) out.homeProbability = homeProb;
+                          const awayProb = finiteSignalNumber(vote.awayProbability);
+                          if (awayProb !== null && awayProb > 0 && awayProb < 1) out.awayProbability = awayProb;
+                          return out;
+                      })
                 : [];
             const gradedMs = Number.isFinite(Date.parse(String(gradedAt))) ? Date.parse(String(gradedAt)) : Date.now();
             const creditedSeats = new Set<string>();

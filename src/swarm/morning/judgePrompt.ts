@@ -708,6 +708,8 @@ export function resolveMorningSeatPick(
 
   for (const key of [
     'side',
+    'pickSide',
+    'pickedSide',
     'pick',
     'selection',
     'lean',
@@ -733,21 +735,30 @@ export function resolveMorningSeatPick(
     }
   }
 
-  // Explicit home-perspective probability only (generic confidence is not a side).
+  // Explicit side-labelled probability only (generic confidence is not a side).
+  const readUnitProb = (value: unknown): number | null => {
+    if (value === undefined || value === null || value === '') return null;
+    const raw = Number(value);
+    if (!Number.isFinite(raw)) return null;
+    const prob = raw > 1 && raw <= 100 ? raw / 100 : raw;
+    return prob > 0 && prob < 1 ? prob : null;
+  };
   for (const key of [
     'winProbHome',
     'win_prob_home',
     'homeWinProbability',
     'home_win_probability',
     'homeProbability',
-    'home_probability'
+    'home_probability',
+    'homeProb',
+    'home_prob'
   ]) {
-    const value = obj[key];
-    if (value === undefined || value === null || value === '') continue;
-    const raw = Number(value);
-    if (!Number.isFinite(raw)) continue;
-    const prob = raw > 1 && raw <= 100 ? raw / 100 : raw;
-    if (prob > 0 && prob < 1 && prob !== 0.5) return prob > 0.5 ? 'home' : 'away';
+    const prob = readUnitProb(obj[key]);
+    if (prob !== null && prob !== 0.5) return prob > 0.5 ? 'home' : 'away';
+  }
+  for (const key of ['awayProbability', 'away_probability', 'awayProb', 'away_prob']) {
+    const prob = readUnitProb(obj[key]);
+    if (prob !== null && prob !== 0.5) return prob > 0.5 ? 'away' : 'home';
   }
 
   for (const picksKey of ['picks', 'scorecards'] as const) {
@@ -845,6 +856,13 @@ export function extractSeatPicksFromModelSnapshot(
   awayTeam: string
 ): Record<string, MorningPickSide> {
   const picks: Record<string, MorningPickSide> = {};
+  const openProb = (value: unknown): number | null => {
+    if (value === undefined || value === null || value === '') return null;
+    const n = Number(value);
+    if (!Number.isFinite(n)) return null;
+    const p = n > 1 && n <= 100 ? n / 100 : n;
+    return p > 0 && p < 1 ? p : null;
+  };
   const add = (seat: unknown, pick: unknown) => {
     if (typeof seat !== 'string' || !seat.trim()) return;
     const cleanSeat = seat.trim();
@@ -854,24 +872,54 @@ export function extractSeatPicksFromModelSnapshot(
       side = morningSideFromText(pick, homeTeam, awayTeam);
     } else if (pick && typeof pick === 'object') {
       const record = pick as Record<string, any>;
-      const label = record.pick ?? record.side ?? record.lean ?? record.prediction ?? record.selection ?? record.team;
+      const label =
+        record.pick ?? record.side ?? record.pickSide ?? record.pickedSide ?? record.lean ??
+        record.prediction ?? record.selection ?? record.team;
       if (typeof label === 'string') side = morningSideFromText(label, homeTeam, awayTeam);
     }
     if (side) picks[cleanSeat] = side;
+  };
+  const addVoteEntry = (entry: Record<string, any>) => {
+    const seat = entry.seat ?? entry.role ?? entry.agentRole;
+    if (typeof seat !== 'string' || !seat.trim()) return;
+    const cleanSeat = seat.trim();
+    if (isMorningNonPickingRole(cleanSeat)) return;
+    // Explicit side/pick labels always win over numeric probabilities.
+    for (const key of ['pick', 'side', 'pickSide', 'pickedSide', 'lean', 'prediction', 'selection', 'team']) {
+      const value = entry[key];
+      if (typeof value !== 'string') continue;
+      if (/^(?:pass|no_play|no play|none)$/i.test(value.trim())) return;
+      const mapped = morningSideFromText(value, homeTeam, awayTeam);
+      if (mapped) {
+        picks[cleanSeat] = mapped;
+        return;
+      }
+    }
+    const homeProb = openProb(entry.homeProbability ?? entry.homeProb ?? entry.winProbHome ?? entry.win_prob_home);
+    if (homeProb !== null && homeProb !== 0.5) {
+      picks[cleanSeat] = homeProb > 0.5 ? 'home' : 'away';
+      return;
+    }
+    const awayProb = openProb(entry.awayProbability ?? entry.awayProb);
+    if (awayProb !== null && awayProb !== 0.5) {
+      picks[cleanSeat] = awayProb > 0.5 ? 'away' : 'home';
+      return;
+    }
+    const probSideRaw = entry.probSide ?? entry.probabilitySide ?? entry.perspectiveSide ?? entry.canonicalSide;
+    const probSide = typeof probSideRaw === 'string' && /^(home|away)$/i.test(probSideRaw.trim())
+      ? (probSideRaw.trim().toLowerCase() as MorningPickSide)
+      : null;
+    const prob = openProb(entry.prob ?? entry.probability);
+    if (prob === null || prob === 0.5) return;
+    if (probSide === 'home') picks[cleanSeat] = prob > 0.5 ? 'home' : 'away';
+    else if (probSide === 'away') picks[cleanSeat] = prob > 0.5 ? 'away' : 'home';
+    else picks[cleanSeat] = prob > 0.5 ? 'home' : 'away';
   };
   const source = snapshot?.seat_picks ?? snapshot?.seatPicks ?? snapshot?.seat_votes ?? snapshot?.seatVotes;
   if (Array.isArray(source)) {
     for (const entry of source) {
       if (!entry || typeof entry !== 'object') continue;
-      const seat = entry.seat ?? entry.role ?? entry.agentRole;
-      if (entry.prob !== undefined) {
-        const prob = Number(entry.prob);
-        if (Number.isFinite(prob) && prob > 0 && prob < 1 && prob !== 0.5) {
-          add(seat, prob > 0.5 ? 'home' : 'away');
-        }
-      } else {
-        add(seat, entry.pick ?? entry.side ?? entry.lean ?? entry.prediction ?? entry.selection);
-      }
+      addVoteEntry(entry as Record<string, any>);
     }
   } else if (source && typeof source === 'object') {
     for (const [seat, pick] of Object.entries(source)) add(seat, pick);
@@ -927,15 +975,59 @@ export function deriveSeatPicksFromWorkflowEvents(
     const matchedPick =
       verdictPicks.find((pick: any) => String(pick?.eventId ?? pick?.event_id ?? '') === String(game.eventId)) ??
       (verdictPicks.length === 1 ? verdictPicks[0] : null);
+    const matchedPickSide = (() => {
+      for (const key of ['side', 'pick', 'selection', 'team', 'likelyWinner', 'likely_winner']) {
+        const raw = matchedPick?.[key];
+        if (typeof raw !== 'string') continue;
+        const side = morningSideFromText(raw, game.homeTeam, game.awayTeam);
+        if (side) return side;
+      }
+      return null;
+    })();
+    const oppositeSide = (side: MorningPickSide): MorningPickSide => (side === 'home' ? 'away' : 'home');
+    const openUnitProb = (value: unknown): number | null => {
+      if (value === undefined || value === null || value === '') return null;
+      const n = Number(value);
+      if (!Number.isFinite(n)) return null;
+      const p = n > 1 && n <= 100 ? n / 100 : n;
+      return p > 0 && p < 1 ? p : null;
+    };
     const seatVotes = Array.isArray(matchedPick?.seatVotes) ? matchedPick.seatVotes : [];
     for (const vote of seatVotes) {
       const seat = String(vote?.seat ?? '').trim();
       if (!seat || picks[seat] || explicitNoPick.has(seat)) continue;
       if (allowedSet.size > 0 && !allowedSet.has(seat)) continue;
       if (isMorningNonPickingRole(seat)) continue;
-      const prob = Number(vote?.prob);
-      if (!Number.isFinite(prob) || prob <= 0 || prob >= 1 || prob === 0.5) continue;
-      picks[seat] = prob > 0.5 ? 'home' : 'away';
+      let voteSide: MorningPickSide | null = null;
+      // Prefer the seat's explicit pick side; `prob` belongs to that side.
+      for (const key of ['side', 'pickSide', 'pickedSide', 'pick', 'selection', 'lean', 'prediction', 'team']) {
+        const raw = vote?.[key];
+        if (typeof raw !== 'string') continue;
+        voteSide = morningSideFromText(raw, game.homeTeam, game.awayTeam);
+        if (voteSide) break;
+      }
+      if (!voteSide) {
+        const homeProb = openUnitProb(vote?.homeProbability ?? vote?.homeProb);
+        const awayProb = openUnitProb(vote?.awayProbability ?? vote?.awayProb);
+        if (homeProb !== null && homeProb !== 0.5) {
+          voteSide = homeProb > 0.5 ? 'home' : 'away';
+        } else if (awayProb !== null && awayProb !== 0.5) {
+          voteSide = awayProb > 0.5 ? 'away' : 'home';
+        }
+      }
+      if (!voteSide) {
+        const prob = openUnitProb(vote?.prob);
+        if (prob === null || prob === 0.5) continue;
+        const probSideRaw = vote?.probSide ?? vote?.probabilitySide ?? vote?.perspectiveSide ?? '';
+        const probSide = typeof probSideRaw === 'string' && /^(home|away)$/i.test(probSideRaw.trim())
+          ? (probSideRaw.trim().toLowerCase() as MorningPickSide)
+          : null;
+        if (probSide === 'home') voteSide = prob > 0.5 ? 'home' : 'away';
+        else if (probSide === 'away') voteSide = prob > 0.5 ? 'away' : 'home';
+        else if (matchedPickSide) voteSide = prob > 0.5 ? matchedPickSide : oppositeSide(matchedPickSide);
+        else voteSide = prob > 0.5 ? 'home' : 'away';
+      }
+      if (voteSide) picks[seat] = voteSide;
     }
   }
 
