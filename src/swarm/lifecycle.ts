@@ -3,6 +3,7 @@ import { SwarmContext } from './context.ts';
 import { parseJsonSafe, guardVerificationResult } from './parser.ts';
 import type { MemoryCortex } from './memory.ts';
 import { recordSeatFeedback, snapshotSeatOutput } from './engine/seatFeedback.ts';
+import { runManagerSynthesisCall } from './engine/synthesisPipeline.ts';
 import { redactForLog, sanitizeCompilerProposalOddsAndSummary } from './parser/responseGuards.ts';
 import { groqPromptCharCap, GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from './providers/groq.ts';
 import { estimateTokens } from './providers/limiter.ts';
@@ -501,7 +502,7 @@ export class AnalysisLifecycle {
                 toolResultsSent: proposerToolSent
             });
 
-            const proposalRaw = await this.proposer.run(executePrompt, context, {
+            const proposalRaw = await runManagerSynthesisCall(this.proposer, executePrompt, context, {
                 responseMimeType: 'application/json',
                 bypassCache: attempt > 1,
                 groqMode: 'chat',

@@ -1,5 +1,6 @@
 import type { Agent } from '../agent.ts';
 import type { SwarmContext } from '../context.ts';
+import { combineSignals, getSignalDeadlineAt } from '../utils/abort.ts';
 import type { SwarmWorkflowParams } from './types.ts';
 import type { SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig } from '../experiment.ts';
@@ -82,6 +83,70 @@ import {
 } from './seatFeedback.ts';
 
 export const MANAGER_MAX_PROMPT_CHARS = 32000;
+/** L83: bound each manager synthesis provider call well below the 240s run deadline. */
+export const MANAGER_SYNTHESIS_CALL_TIMEOUT_MS = 25_000;
+/** L83: cap the whole manager failover chain so a hung primary cannot consume the run budget. */
+export const MANAGER_SYNTHESIS_TOTAL_TIMEOUT_MS = 90_000;
+/** L83: leave tail budget for specialist recovery/partial output before the run deadline. */
+export const MANAGER_SYNTHESIS_RUN_RESERVE_MS = 15_000;
+
+export function resolveManagerSynthesisTimeoutMs(runDeadlineAt?: number, now: number = Date.now()): number {
+    if (runDeadlineAt === undefined || !Number.isFinite(runDeadlineAt)) {
+        return MANAGER_SYNTHESIS_TOTAL_TIMEOUT_MS;
+    }
+    const remainingMs = Math.floor(runDeadlineAt - now - MANAGER_SYNTHESIS_RUN_RESERVE_MS);
+    return Math.max(0, Math.min(MANAGER_SYNTHESIS_TOTAL_TIMEOUT_MS, remainingMs));
+}
+
+/** Runs a manager synthesis call with a bounded per-call timeout, failover-friendly abort signal, and total deadline. */
+export async function runManagerSynthesisCall(
+    managerAgent: Agent,
+    prompt: string,
+    context: SwarmContext,
+    config: Record<string, any>,
+    options?: { perCallTimeoutMs?: number; totalTimeoutMs?: number }
+): Promise<any> {
+    const configSignal = (config as any)?.signal as AbortSignal | undefined;
+    const runSignal = configSignal || ((context as any)?.abortSignal as AbortSignal | undefined);
+    const runDeadlineAt = getSignalDeadlineAt(runSignal);
+    const totalTimeoutMs = Math.max(
+        0,
+        Math.floor(options?.totalTimeoutMs ?? resolveManagerSynthesisTimeoutMs(runDeadlineAt))
+    );
+    if (totalTimeoutMs <= 0) {
+        throw new Error('[TIMEOUT] manager_synthesis_timeout: run budget exhausted');
+    }
+    const requestedPerCallTimeout = Number(options?.perCallTimeoutMs);
+    const perCallTimeoutMs = Math.max(1, Math.min(
+        Number.isFinite(requestedPerCallTimeout) && requestedPerCallTimeout > 0
+            ? requestedPerCallTimeout
+            : MANAGER_SYNTHESIS_CALL_TIMEOUT_MS,
+        MANAGER_SYNTHESIS_CALL_TIMEOUT_MS,
+        totalTimeoutMs
+    ));
+    const deadlineController = new AbortController();
+    const managerSignal = combineSignals(runSignal, deadlineController.signal);
+    let deadlineTimer: any;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+        deadlineTimer = setTimeout(() => {
+            deadlineController.abort('manager_synthesis_timeout');
+            reject(new Error(`[TIMEOUT] manager_synthesis_timeout after ${totalTimeoutMs}ms`));
+        }, totalTimeoutMs);
+        if (typeof (deadlineTimer as any)?.unref === 'function') (deadlineTimer as any).unref();
+    });
+    try {
+        return await Promise.race([
+            managerAgent.run(prompt, context, {
+                ...config,
+                timeoutMs: perCallTimeoutMs,
+                ...(managerSignal ? { signal: managerSignal } : {})
+            }),
+            timeoutPromise
+        ]);
+    } finally {
+        if (deadlineTimer) clearTimeout(deadlineTimer);
+    }
+}
 
 export interface SynthesisPipelineParams {
     task: string;
@@ -1832,15 +1897,25 @@ export async function executeManagerSynthesis(
     let parsedManagerOutput: any;
     let managerRunError: any;
     try {
-        parsedManagerOutput = await managerAgent.run(safeDynamicPrompt, context, {
-            responseMimeType: "application/json",
-            zodSchema,
-            bypassCache,
-            // The morning judge on Groq gets the chat caps too (18k-char prompt, max_tokens = min(2000, 7000 - ceil(chars/4)),
-            // < 800 => skip to the next fallback), so its debate transcript isn't cut at the 6k legacy cap.
-            groqMode: 'chat',
-            ...activeVariant?.parameters
-        });
+        const variantParams = (activeVariant?.parameters || {}) as Record<string, any>;
+        const configuredTimeoutMs = Number(variantParams?.timeoutMs);
+        parsedManagerOutput = await runManagerSynthesisCall(
+            managerAgent,
+            safeDynamicPrompt,
+            context,
+            {
+                responseMimeType: "application/json",
+                zodSchema,
+                bypassCache,
+                // The morning judge on Groq gets the chat caps too (18k-char prompt, max_tokens = min(2000, 7000 - ceil(chars/4)),
+                // < 800 => skip to the next fallback), so its debate transcript isn't cut at the 6k legacy cap.
+                groqMode: 'chat',
+                ...variantParams
+            },
+            Number.isFinite(configuredTimeoutMs) && configuredTimeoutMs > 0
+                ? { perCallTimeoutMs: configuredTimeoutMs }
+                : undefined
+        );
     } catch (err) {
         managerRunError = err;
     }
