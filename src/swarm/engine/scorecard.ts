@@ -226,63 +226,14 @@ export function validateScorecard<T = AnalystScorecard>(
         parsed = parseJsonSafe<any>(raw, null);
     }
     if (!isScorecardLike(parsed)) {
-        if (strictCritic) {
-            return { ok: false, error: 'critic reply is not a scorecard JSON object', text };
-        }
-        // Auto-extract row IDs via regex (/R\d+/g) from unstructured markdown/prose if standard JSON parse fails
-        const rowMatches = text.match(/R\d+/g);
-        if (rowMatches && rowMatches.length > 0) {
-            const uniqueRows = Array.from(new Set(rowMatches)).slice(0, 8);
-            const picks = uniqueRows.map(row => {
-                const regex = new RegExp(`${row}[:\\-\\s]+([^\\n.,;]+)`, 'i');
-                const m = text.match(regex);
-                const note = m && m[1] ? m[1].trim().slice(0, 60) : undefined;
-                return note ? { row, note } : { row };
-            });
-
-            let edge = 0;
-            const edgeMatch = text.match(/(?:edge|advantage)[:\s]*([+-]?\d+(?:\.\d+)?)/i) || text.match(/([+-]?\d+(?:\.\d+)?)\s*%\s*edge/i);
-            if (edgeMatch && edgeMatch[1]) {
-                const parsedEdge = parseFloat(edgeMatch[1]);
-                if (Number.isFinite(parsedEdge)) edge = parsedEdge;
-            }
-
-            let confidence = 0.5;
-            const confMatch = text.match(/confidence[:\s]*([0-1]?(?:\.\d+)?)/i);
-            if (confMatch && confMatch[1]) {
-                const parsedConf = parseFloat(confMatch[1]);
-                if (Number.isFinite(parsedConf) && parsedConf >= 0 && parsedConf <= 1) {
-                    confidence = parsedConf;
-                }
-            }
-
-            let key_risk = 'Synthesized from unstructured recommendation';
-            const riskMatch = text.match(/(?:key[ _]risk|risk)[:\s]*([^\n]+)/i);
-            if (riskMatch && riskMatch[1]) {
-                key_risk = riskMatch[1].trim().slice(0, 120);
-            } else {
-                const cleanText = text.replace(/[\r\n]+/g, ' ').trim();
-                if (cleanText.length > 0) {
-                    key_risk = cleanText.slice(0, 120);
-                }
-            }
-
-            const synthesized: any = {
-                seat,
-                picks,
-                ...(v2 ? {} : { edge }),
-                key_risk,
-                confidence,
-                status: 'ok',
-                row_risks: picks.map(p => ({ row: p.row, key_risk: key_risk.slice(0, 120) }))
-            };
-
-            const result = schema.safeParse(synthesized);
-            if (result.success) {
-                return { ok: true, scorecard: result.data as T, text, synthesized: true };
-            }
-        }
-        return { ok: false, error: 'reply is not a JSON object', text };
+        // L79: never synthesize picks from R# mentions in prose. Picks must come
+        // from structured pick fields; unstructured prose fails closed and the
+        // scorecard path degrades the seat without inventing picks.
+        return {
+            ok: false,
+            error: strictCritic ? 'critic reply is not a scorecard JSON object' : 'reply is not a JSON object',
+            text,
+        };
     }
     // A long note is not a bad pick. Cut it instead of rejecting the card and
     // forcing a repair call that walks the whole failover chain again.
@@ -563,26 +514,6 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
                 });
             }
         }
-    }
-
-    // Auto-repair fallback: If lastText has valid unstructured recommendations with row IDs, preserve as synthesized scorecard
-    const vFallback = validateSeatScorecard(lastText);
-    if (vFallback.ok) {
-        await recordScorecardFeedback(
-            'repair',
-            'scorecard_synthesize',
-            `invalid scorecard after repair retry: ${v1.error || 'schema validation failed'}`,
-            'synthesized a scorecard from readable unstructured recommendations',
-            lastText
-        );
-        return {
-            seat,
-            scorecard: vFallback.scorecard,
-            unstructured: lastText.slice(0, SCORECARD_UNSTRUCTURED_MAX_CHARS),
-            repaired: true,
-            coveredEventIds,
-            toolEvidence
-        };
     }
 
     await recordScorecardFeedback(

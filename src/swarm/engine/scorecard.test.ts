@@ -295,7 +295,15 @@ describe("R2-S2 validation and repair", () => {
 
   it("L66: model prose with R# citations is preserved unchanged", () => {
     const prose = "R12: sharp reverse line movement on under.\nR45: heavy public fade.\nEdge: 4.2% with confidence: 0.85. Key risk: starting pitcher scratch.";
-    const v = validateScorecard(prose, "seat-prose");
+    const structured = {
+      ...VALID,
+      picks: [
+        { row: "R12", note: "sharp reverse line movement on under" },
+        { row: "R45", note: "heavy public fade" },
+      ],
+      parlay: { rows: ["R12", "R45"], targetFit: "near" },
+    };
+    const v = validateScorecard(JSON.stringify(structured), "seat-prose");
     expect(v.ok).toBe(true);
     const report = scorecardToAnalystReport(
       { seat: "seat-prose", scorecard: v.scorecard, repaired: true, unstructured: prose },
@@ -308,27 +316,33 @@ describe("R2-S2 validation and repair", () => {
     expect(report.scorecard?.picks.map((p: any) => p.row)).toEqual(["R12", "R45"]);
   });
 
-  it("auto-extracts row IDs via regex (/R\\d+/g) from unstructured markdown/prose when standard JSON parse fails", () => {
-    const prose = `
-### Analyst Recommendation
-Based on line movement, I recommend targeting **R12** and **R45**.
-R12: sharp reverse line movement on under.
-R45: heavy public fade.
-Edge: 4.2% with confidence: 0.85. Key risk: starting pitcher scratch.
-    `;
+  it("L79: negated R# prose creates zero picks and fails closed", () => {
+    const prose = "Do not play R11; R24 is a trap";
     const v = validateScorecard(prose, "seat-prose");
+    expect(v.ok).toBe(false);
+    expect(v.scorecard).toBeUndefined();
+    expect(v.synthesized).toBeUndefined();
+  });
+
+  it("L79: structured picks are preserved without prose synthesis", () => {
+    const structured = {
+      ...VALID,
+      picks: [{ row: "R12", note: "steam toward the home side" }],
+      parlay: { rows: ["R12"], targetFit: "near" },
+    };
+    const v = validateScorecard(JSON.stringify(structured), "a1");
     expect(v.ok).toBe(true);
-    expect(v.synthesized).toBe(true);
-    expect(v.scorecard).toBeDefined();
-    expect(v.scorecard?.seat).toBe("seat-prose");
-    expect(v.scorecard?.picks.length).toBe(2);
-    expect(v.scorecard?.picks[0]?.row).toBe("R12");
-    expect(v.scorecard?.picks[0]?.note).toContain("sharp reverse line movement");
-    expect(v.scorecard?.picks[1]?.row).toBe("R45");
-    expect(v.scorecard?.edge).toBe(4.2);
-    expect(v.scorecard?.confidence).toBe(0.85);
-    expect(v.scorecard?.key_risk).toContain("starting pitcher scratch");
-    expect(v.scorecard?.status).toBe("ok");
+    expect(v.synthesized).toBeUndefined();
+    expect(v.scorecard?.picks).toEqual([{ row: "R12", note: "steam toward the home side" }]);
+    expect(v.scorecard?.parlay).toEqual({ rows: ["R12"], targetFit: "near" });
+  });
+
+  it("L79: structured empty picks stay empty", () => {
+    const noPlay = { ...VALID, picks: [], status: "no_play" };
+    const v = validateScorecard(JSON.stringify(noPlay), "a1");
+    expect(v.ok).toBe(true);
+    expect(v.scorecard?.picks).toEqual([]);
+    expect(v.scorecard?.status).toBe("no_play");
   });
 
   it("L39c: fills missing critic row_risks from picks + key_risk instead of rejecting a valid scorecard", () => {
@@ -451,8 +465,8 @@ Edge: 4.2% with confidence: 0.85. Key risk: starting pitcher scratch.
     expect(ctxBad.events.some((e) => e.action === "Scorecard Unstructured (seat degraded)")).toBe(true);
   });
 
-  it("preserves unstructured recommendations as synthesized scorecard without dropping seat in runScorecardSeat", async () => {
-    const prose = "Strong play on R88: value spread. Edge 2.5%, confidence 0.7. Risk: rain forecast.";
+  it("L79: unstructured prose with R# creates no picks and degrades the seat", async () => {
+    const prose = "Do not play R11; R24 is a trap. Strong play on R88: value spread. Edge 2.5%, confidence 0.7. Risk: rain forecast.";
     const f = fakeAgent([prose]);
     const ctx = new SwarmContext();
     const r = await runScorecardSeat({
@@ -462,12 +476,13 @@ Edge: 4.2% with confidence: 0.85. Key risk: starting pitcher scratch.
       context: ctx,
       runConfig: {},
     });
-    expect(r.scorecard).toBeDefined();
-    expect(r.scorecard?.picks[0]?.row).toBe("R88");
-    expect(getDegraded(ctx)).toEqual([]);
+    expect(r.scorecard).toBeUndefined();
+    expect(r.unstructured).toContain("Do not play R11");
+    expect(getDegraded(ctx)).toEqual(["a-prose"]);
     const report = scorecardToAnalystReport(r, "Prose Analyst");
-    expect(report.scorecard).toBeDefined();
-    expect(report.insights).toContain("R88: value spread");
-    expect(report.summary).toContain("Edge 2.5%");
+    expect(report.scorecard).toBeUndefined();
+    expect(report.unstructured).toBe(true);
+    expect(report.insights).toEqual([]);
+    expect(report.summary).toContain("Do not play R11");
   });
 });
