@@ -1,4 +1,4 @@
-import type { FixtureKind } from './fixtures.ts';
+import { FIXTURE_EXPECTATIONS, type FixtureKind } from './fixtures.ts';
 import type { LiveRunSummary, SeatVisibilitySummary } from './sse.ts';
 
 export type CheckId = 'L42' | 'L39c' | 'L41' | 'L27d' | 'L40b' | 'L27c' | 'L31' | 'L30' | 'L40' | 'L44';
@@ -51,9 +51,20 @@ export interface CheckResult {
 }
 
 const ROW_ID_RE = /^R\d+$/;
-const SINGLE_GAME_FULL_DOSSIER_MIN_CHARS = 1500;
-const SINGLE_GAME_A2_MAX_CHARS = 5600;
-const SINGLE_GAME_A2_MAX_INPUT_TOKENS = 1500;
+// Prompt/dossier contract bounds mirrored from app constants in
+// src/swarm/context/promptBudget.ts, src/swarm/providers/limiter.ts, and
+// src/swarm/providers/groq.ts. Checks assert these bounds and structural
+// invariants, not baseline prompt/dossier snapshots, so retrieved lesson-text
+// size changes do not cause false failures.
+const GROQ_SEAT_MAX_PROMPT_CHARS = 5600;
+const GROQ_TPM_TOKEN_BUDGET = 7000;
+const GROQ_MIN_COMPLETION_TOKENS = 800;
+const GROQ_SINGLE_CALL_MAX_INPUT_TOKENS = GROQ_TPM_TOKEN_BUDGET - GROQ_MIN_COMPLETION_TOKENS;
+const GROQ_PAGED_TOTAL_INPUT_TOKENS = GROQ_TPM_TOKEN_BUDGET - 400;
+const MAIN_FIXTURE = FIXTURE_EXPECTATIONS.main;
+const SINGLE_FIXTURE = FIXTURE_EXPECTATIONS.single;
+const MAIN_FULL_SLATE_PARTS = 3;
+const MAIN_PAGED_MAX_INPUT_CHARS = MAIN_FULL_SLATE_PARTS * GROQ_SEAT_MAX_PROMPT_CHARS;
 const SIDE_MISMATCH_VETO_REASON_RE =
   /side[\s_-]*mismatch|spread[\s_-]*(?:value|side|sign)?[\s_-]*mismatch|row[\s_-]*side[\s_-]*mismatch/i;
 
@@ -312,7 +323,7 @@ const checkL39c: CheckDefinition = {
 
 const checkL41: CheckDefinition = {
   id: 'L41',
-  title: 'Single-game a2 keeps full dossier numbers within budget',
+  title: 'Single-game a2 keeps full dossier within prompt contract bounds',
   fixtures: ['single'],
   paths: [
     /^src\/swarm\/engine\/analystExecution\.ts$/,
@@ -332,8 +343,8 @@ const checkL41: CheckDefinition = {
         assertions.push(
           assertion(
             'single: a2 full dossier present',
-            a2.dossierChars >= SINGLE_GAME_FULL_DOSSIER_MIN_CHARS,
-            `dossierChars=${a2.dossierChars} min=${SINGLE_GAME_FULL_DOSSIER_MIN_CHARS}`
+            a2.dossierChars > 0 && a2.dossierTruncated === false,
+            `dossierChars=${a2.dossierChars} truncated=${String(a2.dossierTruncated)}`
           ),
           assertion(
             'single: a2 dossierSectionsIncluded === 1',
@@ -351,8 +362,8 @@ const checkL41: CheckDefinition = {
             `actual=${String(a2.dossierTruncated)}`
           ),
           assertion(
-            'single: a2 rIdCount === 7',
-            a2.rIdCount === 7,
+            `single: a2 rIdCount === ${SINGLE_FIXTURE.rows}`,
+            a2.rIdCount === SINGLE_FIXTURE.rows,
             `actual=${String(a2.rIdCount)}`
           ),
           assertion(
@@ -361,19 +372,19 @@ const checkL41: CheckDefinition = {
             `actual=${String(a2.slateChars)}`
           ),
           assertion(
-            'single: a2 inputChars covers dossier',
-            a2.inputChars >= a2.dossierChars && a2.inputChars > 0,
-            `inputChars=${a2.inputChars} dossierChars=${a2.dossierChars}`
+            'single: a2 inputChars covers slate and dossier',
+            a2.inputChars >= a2.dossierChars + a2.slateChars,
+            `inputChars=${a2.inputChars} dossierChars=${a2.dossierChars} slateChars=${a2.slateChars}`
           ),
           assertion(
-            'single: a2 inputChars within provider budget',
-            a2.inputChars <= SINGLE_GAME_A2_MAX_CHARS,
-            `actual=${a2.inputChars} max=${SINGLE_GAME_A2_MAX_CHARS}`
+            'single: a2 inputChars within seat prompt budget',
+            a2.inputChars > 0 && a2.inputChars <= GROQ_SEAT_MAX_PROMPT_CHARS,
+            `actual=${a2.inputChars} max=${GROQ_SEAT_MAX_PROMPT_CHARS}`
           ),
           assertion(
-            'single: a2 inputTokens within provider budget',
-            a2.inputTokens > 0 && a2.inputTokens <= SINGLE_GAME_A2_MAX_INPUT_TOKENS,
-            `actual=${a2.inputTokens} max=${SINGLE_GAME_A2_MAX_INPUT_TOKENS}`
+            'single: a2 inputTokens within provider call capacity',
+            a2.inputTokens > 0 && a2.inputTokens <= GROQ_SINGLE_CALL_MAX_INPUT_TOKENS,
+            `actual=${a2.inputTokens} max=${GROQ_SINGLE_CALL_MAX_INPUT_TOKENS}`
           )
         );
         notes.push(
@@ -408,12 +419,12 @@ const checkL27d: CheckDefinition = {
       assertions.push(assertion('main: a1 seat_visibility present', Boolean(a1)));
       if (a1) {
         const expected: Array<[string, number | boolean | null, number | boolean | null]> = [
-          ['rIdCount', a1.rIdCount, 131],
-          ['dossierSectionsIncluded', a1.dossierSectionsIncluded, 20],
-          ['dossierFullSectionsIncluded', a1.dossierFullSectionsIncluded, 20],
+          ['rIdCount', a1.rIdCount, MAIN_FIXTURE.rows],
+          ['dossierSectionsIncluded', a1.dossierSectionsIncluded, MAIN_FIXTURE.games],
+          ['dossierFullSectionsIncluded', a1.dossierFullSectionsIncluded, MAIN_FIXTURE.games],
           ['dossierTruncated', a1.dossierTruncated, false],
-          ['fullSlateParts', a1.fullSlateParts, 3],
-          ['fullSlateGames', a1.fullSlateGames, 20],
+          ['fullSlateParts', a1.fullSlateParts, MAIN_FULL_SLATE_PARTS],
+          ['fullSlateGames', a1.fullSlateGames, MAIN_FIXTURE.games],
         ];
         for (const [field, actual, wanted] of expected) {
           assertions.push(
@@ -456,11 +467,11 @@ const checkL40b: CheckDefinition = {
       assertions.push(assertion('main: a2 seat_visibility present', Boolean(a2)));
       if (a2) {
         const expected: Array<[string, number | boolean | null, number | boolean | null]> = [
-          ['fullSlateParts', a2.fullSlateParts, 3],
-          ['fullSlateGames', a2.fullSlateGames, 20],
-          ['rIdCount', a2.rIdCount, 131],
-          ['dossierSectionsIncluded', a2.dossierSectionsIncluded, 20],
-          ['dossierFullSectionsIncluded', a2.dossierFullSectionsIncluded, 20],
+          ['fullSlateParts', a2.fullSlateParts, MAIN_FULL_SLATE_PARTS],
+          ['fullSlateGames', a2.fullSlateGames, MAIN_FIXTURE.games],
+          ['rIdCount', a2.rIdCount, MAIN_FIXTURE.rows],
+          ['dossierSectionsIncluded', a2.dossierSectionsIncluded, MAIN_FIXTURE.games],
+          ['dossierFullSectionsIncluded', a2.dossierFullSectionsIncluded, MAIN_FIXTURE.games],
           ['dossierTruncated', a2.dossierTruncated, false],
         ];
         for (const [field, actual, wanted] of expected) {
@@ -474,14 +485,14 @@ const checkL40b: CheckDefinition = {
         }
         assertions.push(
           assertion(
-            'main: a2 inputTokens <= 6600',
-            a2.inputTokens <= 6600,
-            `actual=${a2.inputTokens}`
+            `main: a2 inputTokens <= ${GROQ_PAGED_TOTAL_INPUT_TOKENS}`,
+            a2.inputTokens <= GROQ_PAGED_TOTAL_INPUT_TOKENS,
+            `actual=${a2.inputTokens} max=${GROQ_PAGED_TOTAL_INPUT_TOKENS}`
           ),
           assertion(
-            'main: a2 inputChars <= 16800',
-            a2.inputChars <= 16800,
-            `actual=${a2.inputChars}`
+            `main: a2 inputChars <= ${MAIN_PAGED_MAX_INPUT_CHARS}`,
+            a2.inputChars <= MAIN_PAGED_MAX_INPUT_CHARS,
+            `actual=${a2.inputChars} max=${MAIN_PAGED_MAX_INPUT_CHARS}`
           ),
           assertion(
             'main: zero a2 prompt_exceeds_provider_limit skips',
@@ -521,11 +532,11 @@ const checkL27c: CheckDefinition = {
       assertions.push(assertion('main: a2 seat_visibility present', Boolean(a2)));
       if (a2) {
         const expected: Array<[string, number | boolean | null, number | boolean | null]> = [
-          ['fullSlateParts', a2.fullSlateParts, 3],
-          ['fullSlateGames', a2.fullSlateGames, 20],
-          ['rIdCount', a2.rIdCount, 131],
-          ['dossierSectionsIncluded', a2.dossierSectionsIncluded, 20],
-          ['dossierFullSectionsIncluded', a2.dossierFullSectionsIncluded, 20],
+          ['fullSlateParts', a2.fullSlateParts, MAIN_FULL_SLATE_PARTS],
+          ['fullSlateGames', a2.fullSlateGames, MAIN_FIXTURE.games],
+          ['rIdCount', a2.rIdCount, MAIN_FIXTURE.rows],
+          ['dossierSectionsIncluded', a2.dossierSectionsIncluded, MAIN_FIXTURE.games],
+          ['dossierFullSectionsIncluded', a2.dossierFullSectionsIncluded, MAIN_FIXTURE.games],
           ['dossierTruncated', a2.dossierTruncated, false],
         ];
         for (const [field, actual, wanted] of expected) {
@@ -705,13 +716,13 @@ const checkL40: CheckDefinition = {
         );
         assertions.push(
           assertion(
-            'main: a2 fullSlateParts === 3',
-            a2.fullSlateParts === 3,
+            `main: a2 fullSlateParts === ${MAIN_FULL_SLATE_PARTS}`,
+            a2.fullSlateParts === MAIN_FULL_SLATE_PARTS,
             `actual=${String(a2.fullSlateParts)}`
           ),
           assertion(
-            'main: a2 fullSlateGames === 20',
-            a2.fullSlateGames === 20,
+            `main: a2 fullSlateGames === ${MAIN_FIXTURE.games}`,
+            a2.fullSlateGames === MAIN_FIXTURE.games,
             `actual=${String(a2.fullSlateGames)}`
           ),
           assertion(
