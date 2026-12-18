@@ -459,9 +459,7 @@ describe('daily pick lock', () => {
     expect(pick.lessonCitations.map((c) => c.id)).toEqual(['RULE-001']);
     expect(pick.lessonsHash).toBe(lessons.hash);
     expect(pick.lessonsVersion).toBe(lessons.version);
-    expect(pick.lessonsApplied.map((l) => l.id)).toEqual(
-      expect.arrayContaining(['RULE-001', 'RULE-002', 'OBS-001'])
-    );
+    expect(pick.lessonsApplied.map((l) => l.id)).toEqual(['RULE-001']);
 
     const { pickPath, logPath } = await lockDailyPick({
       runsDir,
@@ -956,5 +954,84 @@ describe('audit and lessons updates', () => {
       pushes: 0,
     });
     expect(parsed.rules.find((r) => r.id === 'RULE-GEN')!.applied).toEqual([DATE]);
+  });
+
+  it('L63: credits only the rule the manager cited when two rules were in the prompt', async () => {
+    const dir = await makeTempDir();
+    const runsDir = path.join(dir, 'shadow-runs');
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
+    const lessons = await loadLessonsDocument(lessonsPath);
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    const report = await runShadowSwarm(snapshot, { lessons, runId: 'run-l63-citations' });
+    expect(report.lessons.rulesApplied.map((rule) => rule.id)).toEqual(['RULE-001', 'RULE-002']);
+
+    const pick = buildLockedPick({
+      report,
+      snapshot,
+      date: DATE,
+      lessons,
+      now: new Date(`${DATE}T12:00:00.000Z`),
+    });
+    expect(pick.status).toBe('locked');
+    expect(pick.lessonCitations.map((c) => c.id)).toEqual(['RULE-001']);
+    expect(pick.lessonsApplied.map((l) => l.id)).toEqual(['RULE-001']);
+
+    const { pickPath } = await lockDailyPick({ runsDir, date: DATE, pick, lessonsPath });
+    const outcomesPath = await writeTempFile(
+      dir,
+      'outcomes-l63.json',
+      JSON.stringify({
+        asOf: '2026-12-18T03:00:00Z',
+        legs: {
+          R1: { result: 'win', closingOdds: -130 },
+          R4: { result: 'loss', closingOdds: -130 },
+          R7: { result: 'win', closingOdds: -130 },
+        },
+      })
+    );
+    const graded = await gradeDailyPick({ pickPath, outcomesPath, now: new Date('2026-12-18T00:05:00.000Z') });
+    expect(graded.grade.parlayResult).toBe('loss');
+
+    const { audit } = await auditDailyPick({ pickPath, lessonsPath, now: new Date('2026-12-18T00:10:00.000Z') });
+    expect(audit.result.parlayResult).toBe('loss');
+    expect(audit.lessonsUpdate.appliedRuleIds).toEqual(['RULE-001']);
+    expect(audit.lessonsUpdate.ruleUpdates).toHaveLength(1);
+    expect(audit.lessonsUpdate.ruleUpdates[0]).toMatchObject({
+      ruleId: 'RULE-001',
+      counted: true,
+      gamesBefore: 2,
+      gamesAfter: 3,
+      winsAfter: 1,
+      lossesAfter: 2,
+    });
+    const parsed = parseLessonsMarkdown(await readFile(lessonsPath, 'utf8'), lessonsPath);
+    const credited = parsed.rules.find((rule) => rule.id === 'RULE-001')!;
+    expect(credited).toMatchObject({ games: 3, wins: 1, losses: 2 });
+    expect(credited.applied).toContain(DATE);
+    const untouched = parsed.rules.find((rule) => rule.id === 'RULE-002')!;
+    expect(untouched).toMatchObject({ games: 1, wins: 0, losses: 1 });
+    expect(untouched.applied).toEqual(['2026-12-16']);
+  });
+
+  it('L63: falls back to lessonsApplied rules for a legacy pick with no citation data', async () => {
+    const dir = await makeTempDir();
+    const runsDir = path.join(dir, 'shadow-runs');
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
+    const pick = fixturePick() as any;
+    delete pick.lessonCitations;
+    pick.lessonsApplied = [
+      { id: 'RULE-001', kind: 'rule', text: 'Fade stale totals when line moved 1+ point against the model.' },
+      { id: 'RULE-002', kind: 'rule', text: 'Avoid backing a short-rest team on a large spread.' },
+    ];
+    const pickPath = await writePickFixture(runsDir, pick);
+    const outcomesPath = await writeTempFile(dir, 'outcomes-legacy.json', JSON.stringify(COMPLETED_OUTCOMES));
+    await gradeDailyPick({ pickPath, outcomesPath, now: new Date('2026-12-18T00:05:00.000Z') });
+    const { audit } = await auditDailyPick({ pickPath, lessonsPath, now: new Date('2026-12-18T00:10:00.000Z') });
+    expect(audit.result.parlayResult).toBe('win');
+    expect(audit.lessonsUpdate.appliedRuleIds).toEqual(['RULE-001', 'RULE-002']);
+    const parsed = parseLessonsMarkdown(await readFile(lessonsPath, 'utf8'), lessonsPath);
+    expect(parsed.rules.find((rule) => rule.id === 'RULE-001')).toMatchObject({ games: 3, wins: 2, losses: 1 });
+    expect(parsed.rules.find((rule) => rule.id === 'RULE-002')).toMatchObject({ games: 2, wins: 1, losses: 1 });
+    expect(parsed.rules.find((rule) => rule.id === 'RULE-002')!.applied).toContain(DATE);
   });
 });

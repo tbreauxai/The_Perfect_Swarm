@@ -290,6 +290,12 @@ function truncate(text: string, max: number): string {
   return clean.length > max ? `${clean.slice(0, max - 3)}...` : clean;
 }
 
+function isRuleLessonEntry(entry: any): boolean {
+  if (!entry || typeof entry !== 'object') return false;
+  if (entry.kind === 'rule') return true;
+  return entry.kind == null && /^RULE-/i.test(String(entry.id || ''));
+}
+
 function buildAuditMarkdownBlock(params: {
   date: string;
   pick: ShadowLockedPick;
@@ -354,6 +360,12 @@ export async function auditDailyPick(params: {
   if (!pick || typeof pick !== 'object' || pick.tool !== 'shadow-swarm-daily-pick') {
     throw new Error(`File at ${pickPath} is not a shadow-swarm daily pick record`);
   }
+  const rawLessonCitations = (pick as any).lessonCitations;
+  const rawLessonsApplied = (pick as any).lessonsApplied;
+  const lessonCitations: ShadowLessonCitation[] = Array.isArray(rawLessonCitations) ? rawLessonCitations : [];
+  const lessonsApplied: ShadowLessonApplied[] = Array.isArray(rawLessonsApplied) ? rawLessonsApplied : [];
+  pick.lessonCitations = lessonCitations;
+  pick.lessonsApplied = lessonsApplied;
   const gradePath = params.gradePath ? path.resolve(params.gradePath) : gradePathFor(pickPath);
   let grade: ShadowGrade;
   try {
@@ -383,11 +395,16 @@ export async function auditDailyPick(params: {
   }
   const nextChanges = buildNextChanges(pick, grade, processVsLuck);
 
+  // L63: explicit manager citations gate the ledger. Only fall back to the
+  // legacy lessonsApplied rule list when a pick has no citation data at all.
+  const appliedRuleSource = lessonCitations.length > 0 ? lessonCitations : lessonsApplied;
   const appliedRuleIds = Array.from(
-    new Set([
-      ...pick.lessonsApplied.filter((lesson) => lesson.kind === 'rule').map((lesson) => lesson.id),
-      ...pick.lessonCitations.filter((c) => c.kind === 'rule').map((c) => c.id),
-    ])
+    new Set(
+      appliedRuleSource
+        .filter(isRuleLessonEntry)
+        .map((entry: any) => String(entry.id || '').trim())
+        .filter(Boolean)
+    )
   );
   const citedRuleResults: Record<string, 'win' | 'loss' | 'push' | 'pending' | 'no_play'> = {};
   for (const id of appliedRuleIds) {

@@ -195,8 +195,9 @@ Supported markdown shapes (mixed together is fine):
 
 The lesson set has a SHA-256 `hash` (`sha256:...`) and a 12-char `version`. `run` stores the
 full summary in report `lessons` (`rulesApplied`, `observationsApplied`, `promptSeats`, hash,
-version). `pick` stores `lessonsHash`, `lessonsVersion`, `lessonsApplied` (everything that was in
-the prompt context), and `lessonCitations` (ids the manager actually cited).
+version). `pick` stores `lessonsHash`, `lessonsVersion`, `lessonsApplied` (ids the manager
+actually cited in its response, or the full prompt context when a report has no manager
+citation evidence), and `lessonCitations` (structured citations extracted from the manager output).
 
 ## Daily pick mode
 
@@ -341,9 +342,10 @@ npm run shadow:swarm -- audit --date 2026-12-17 \
   written under `## Daily Audit Log` between `<!-- SHADOW-AUDIT:<date>:START/END -->` markers; and a
   one-game observation line `[OBS-AUDIT-<date>]` is added/updated under `## Observations` (wrapped
   in the managed observation log, separate from rules).
-- Rule records count the audited game for every rule that was applied to that pick
-  (`lessonsApplied` rules plus any explicit rule citations): games +1, W/L/push +1, and the date
-  appended to `applied`. Pending or `no_play` grades do not increment rule records; they only log
+- Rule records count the audited game only for rules the manager actually cited on that pick
+  (`lessonCitations`). If a legacy pick has no citation data, audit falls back to rule entries in
+  `lessonsApplied`. For each counted rule: games +1, W/L/push +1, and the date appended to
+  `applied`. Pending or `no_play` grades do not increment rule records; they only log
   the observation/audit entry. Observations are never promoted to rules automatically.
 - Re-running audit for the same date replaces the observation line and audit block instead of
   duplicating them, and skips already-applied dates so W-L counts do not double-count. Rule text

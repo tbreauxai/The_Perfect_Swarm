@@ -326,30 +326,68 @@ function extractManagerPicks(manager: any): Array<{ rowId: string; reason: strin
   return out;
 }
 
+function escapeLessonIdRegex(id: string): string {
+  return String(id || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function lessonIdPattern(id: string): RegExp {
+  return new RegExp(`(^|[^A-Za-z0-9_-])${escapeLessonIdRegex(id)}([^A-Za-z0-9_-]|$)`);
+}
+
+function safeJsonText(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value) ?? '';
+  } catch {
+    return String(value);
+  }
+}
+
 function extractLessonCitations(manager: any, lessons: LessonsDocument | null | undefined): ShadowLessonCitation[] {
   if (!lessons || !manager) return [];
-  let haystack = '';
-  try {
-    haystack = JSON.stringify(manager);
-  } catch {
-    haystack = String(manager);
-  }
+  const haystack = safeJsonText(manager);
   const citations: ShadowLessonCitation[] = [];
   for (const rule of lessons.rules) {
-    if (new RegExp(`(^|[^A-Za-z0-9_-])${rule.id}([^A-Za-z0-9_-]|$)`).test(haystack)) {
+    if (lessonIdPattern(rule.id).test(haystack)) {
       citations.push({ id: rule.id, kind: 'rule', text: rule.text });
     }
   }
   for (const obs of lessons.observations) {
-    if (new RegExp(`(^|[^A-Za-z0-9_-])${obs.id}([^A-Za-z0-9_-]|$)`).test(haystack)) {
+    if (lessonIdPattern(obs.id).test(haystack)) {
       citations.push({ id: obs.id, kind: 'observation', text: obs.text });
     }
   }
   return citations;
 }
 
+function managerEvidenceTextFromReport(report: ShadowRunReport): string | null {
+  const parts: string[] = [];
+  if (report.finalManagerResult !== undefined && report.finalManagerResult !== null) {
+    const resultText = safeJsonText(report.finalManagerResult);
+    if (resultText.trim()) parts.push(resultText);
+  }
+  const managerSeat = Array.isArray(report.seats)
+    ? report.seats.find((seat) => seat?.seat === 'manager')
+    : undefined;
+  if (managerSeat) {
+    const parsedText = safeJsonText(managerSeat.parsedJson);
+    if (parsedText.trim()) parts.push(parsedText);
+    if (typeof managerSeat.rawText === 'string' && managerSeat.rawText.trim()) {
+      parts.push(managerSeat.rawText);
+    }
+  }
+  const joined = parts.join('\n').trim();
+  return joined || null;
+}
+
 function lessonsAppliedFromReport(report: ShadowRunReport): ShadowLessonApplied[] {
-  return [...(report.lessons?.rulesApplied || []), ...(report.lessons?.observationsApplied || [])];
+  const all = [...(report.lessons?.rulesApplied || []), ...(report.lessons?.observationsApplied || [])];
+  if (all.length === 0) return [];
+  const evidenceText = managerEvidenceTextFromReport(report);
+  // Backward safety: reports with no manager evidence keep the full prompt-context list.
+  if (evidenceText === null) return all;
+  return all.filter((lesson) => Boolean(lesson?.id) && lessonIdPattern(String(lesson.id)).test(evidenceText));
 }
 
 export function assertDateString(date: string): void {
