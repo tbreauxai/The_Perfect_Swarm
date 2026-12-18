@@ -56,6 +56,8 @@ const PROVIDER_COST_PER_1K_TOKENS: Record<string, { prompt: number; completion: 
     'openrouter': { prompt: 0.0001, completion: 0.0003 }, // Varies by model
     'mistral': { prompt: 0.00025, completion: 0.00025 },
     'github': { prompt: 0.0, completion: 0.0 }, // Free tier
+    'nvidia': { prompt: 0.0, completion: 0.0 }, // Free NIM tier
+    'cloudflare': { prompt: 0.0, completion: 0.0 }, // Free Workers AI tier
     'simulated': { prompt: 0.0, completion: 0.0 },
     'default': DEFAULT_COST_PER_1K_TOKENS
 };
@@ -363,6 +365,8 @@ export function extractTokenUsage(response: any, provider: string): { promptToke
             case 'openrouter':
             case 'mistral':
             case 'github':
+            case 'nvidia':
+            case 'cloudflare':
                 if (response.usage) {
                     return {
                         promptTokens: response.usage.prompt_tokens || 0,
