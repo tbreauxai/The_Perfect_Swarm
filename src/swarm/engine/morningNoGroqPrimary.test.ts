@@ -39,7 +39,7 @@ describe('Morning non-Groq primary routing (always-on) & MorningJudge <think> pa
     expect(out.find(a => a.id === 'a2')?.provider).toBe('cloudflare');
     expect(out.find(a => a.id === 'a2')?.model).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
     expect(out.find(a => a.id === 'critic')?.provider).toBe('nvidia');
-    expect(out.find(a => a.id === 'critic')?.model).toBe('meta/llama-3.3-70b-instruct');
+    expect(out.find(a => a.id === 'critic')?.model).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
     expect(out.find(a => a.id === 'manager')?.provider).toBe('openrouter');
     expect(out.find(a => a.id === 'manager')?.model).toBe('meta-llama/llama-3.3-70b-instruct:free');
     expect(new Set(out.map(a => `${a.provider}/${a.model}`)).size).toBe(out.length);
@@ -59,7 +59,7 @@ describe('Morning non-Groq primary routing (always-on) & MorningJudge <think> pa
       nvSettings
     );
     expect(nvOut.map(a => `${a.id}:${a.provider}/${a.model}`)).toEqual([
-      'a2:nvidia/meta/llama-3.3-70b-instruct',
+      'a2:nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
       'manager:openrouter/meta-llama/llama-3.3-70b-instruct:free'
     ]);
     expect(new Set(nvOut.map(a => `${a.provider}/${a.model}`)).size).toBe(nvOut.length);
