@@ -6,7 +6,7 @@ Fix the morning seat plan so the manager seat is used, provider order matches th
 ## Base / Branch
 - Base: `main` `49a4f65b`
 - Branch: `fix/l84-morning-seat-order`
-- PR: pending
+- PR: #365 (open, unmerged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/365
 
 ## Root Cause
 1. `buildDefaultAgents` only added the manager seat when `MISTRAL_API_KEY` was set; `COHERE_API_KEY` only added a manager when no standard seats existed. With Gemini/Groq/OpenRouter plus Cohere but no Mistral, the morning plan had no manager seat. When both Cohere and Mistral were keyed, Mistral was chosen ahead of Cohere.

@@ -25,4 +25,4 @@ Branch: `fix/l84-morning-seat-order`.
 - [x] Update `task.md`, `implementation_plan.md`, `walkthrough.md`, `plans/fix-queues.md`, and architecture map check.
 
 ## Stage 5 — Git Master
-- [ ] Commit, push branch, open PR against `main` `49a4f65b`; do not merge.
+- [x] Commit, push branch, open PR #365 against `main` `49a4f65b`; do not merge. https://github.com/tbreauxai/The_Perfect_Swarm/pull/365

@@ -36,4 +36,4 @@ The morning plan now uses the manager seat and keeps the intended provider pool 
 - `npm run build` — pass
 
 ## PR
-- Pending against `main` `49a4f65b`.
+- PR #365 (open, unmerged) against `main` `49a4f65b`: https://github.com/tbreauxai/The_Perfect_Swarm/pull/365
