@@ -1,41 +1,45 @@
-# L75 Implementation Plan — Separate team form and pick correctness
+# L76 Implementation Plan — Learning/morning eval and live-verify coverage
 
 ## Goal
-Stop `morning/supabase.ts` team history from mixing pick correctness with team form. Compute team form from team performance, track pick correctness separately, and prevent either signal from polluting the other. Add regression tests for both cases, run checks, and open an unmerged PR against `main` `f79245fd`.
+Close the evaluation and live-verification coverage gap for learning/morning paths in `tests/eval/fixtures/duelodds.json` and `scripts/live-verify/checks.ts`; add regression tests, run checks, and open an unmerged PR against `main` `263b6b67`.
 
 ## Base / Branch
-- Base: `main` `f79245fd`
-- Branch: `fix/l75-team-history-form`
-- PR: #366 (https://github.com/tbreauxai/The_Perfect_Swarm/pull/366), open, do not merge
+- Base: `main` `263b6b67`
+- Branch: `fix/l76-learning-morning-eval`
+- PR: #367 (https://github.com/tbreauxai/The_Perfect_Swarm/pull/367), open, do not merge
 
 ## Root Cause
-`fetchPregameLearningContext` built one `teamHistory` block from settled `game_judgments` rows:
-- `wins`/`losses` came from `r.result.outcome`, which after F1 holds **prediction correctness**, not the team's actual win/loss.
-- Actual team performance (`home_score`/`away_score`, `result.margin`, `result.home_win`) was used only for model margin error, not team form.
-- `avgBrier`, `meanSpreadErrorHomePerspective`, and model notes (`P(Home)`, projected margin, pick outcome, Brier) were presented together with team W/L under `Team Calibration History`, mixing model accuracy with team form.
+- `tests/eval/fixtures/duelodds.json` + `src/swarm/eval/accuracyEval.ts` only covered triage/dossier replay, recorded manager digests, and the `verdict_v1` output contract. They had no deterministic probe for the morning pregame learning block (`fetchPregameLearningContext`, L75 team form vs pick correctness) or morning/learning calibration outcome helpers.
+- `scripts/live-verify` only ran interactive `/stream` fixtures and checked stream behavior. It had no live read-only probe for learning endpoints (`/calibrate`, `/cortex/diagnostics`) or morning readiness (`/apps/self/profile`, `/capabilities`).
+- No `Jarvis/` folder is present in this workspace; the queue had no L76 entry.
 
 ## Design
-1. `src/swarm/morning/supabase.ts`
-   - Add `TeamFormHistory` (`sampleCount`, `wins`, `losses`, `pushes`, `avgMargin`, `recentNotes`) and `PickCorrectnessHistory` (`sampleCount`, `wins`, `losses`, `pushes`, `avgBrier`, `meanSpreadErrorHomePerspective`, `recentNotes`).
-   - `PregameLearningContext` now has `teamHistory` and `pickCorrectness`.
-   - Helpers:
-     - `storedHomeMargin(result)` from scores or margin.
-     - `teamPerformanceFromStoredResult(result, targetIsHome)` from scores/margin/home_win only; never reads `result.outcome`.
-     - `pickCorrectnessFromStoredResult(result)` from `result.outcome` only; never reads team scores/home_win.
-   - Resolve whether the matched team was home or away in each historical row; compute team outcome/margin from that perspective.
-   - Team form only counts rows with team performance; pick correctness only counts rows with prediction correctness or calibration metrics.
-   - Format separate blocks: `Team Form History (...)` and `Model Pick Correctness (...)`.
-2. `src/swarm/morning/index.ts`: initialize `pickCorrectness: null`.
-3. `src/swarm/morning/gameBlackboard.ts`: fallback facts split into `pregame_team_form` and `pregame_pick_correctness`.
-4. Tests: `src/swarm/morning/learningLoop.test.ts` covers pick correctness not polluting team form (team wins/losses differ from pick outcomes), team performance not polluting pick correctness, and pick-only rows not polluting team form; existing test updated for corrected team W/L.
+1. `src/swarm/eval/accuracyEval.ts`
+   - Export `EVAL_LEARNING_MORNING_CONTRACT` pinning morning prompt/block labels, line steam, team form, pick correctness, calibration outcomes, and team margins.
+   - Add `LearningPathProbe` (`morning_context`, `morning_calibration`) and `expect.learningPath` cases.
+   - `morning_context` probe calls `fetchPregameLearningContext` with a local fetch stub: verifies line steam, team form from actual performance, pick correctness/calibration separately, separation of notes/blocks, and L75 anti-pollution.
+   - `morning_calibration` probe exercises `calibrationOutcomeFromStoredResult`, `teamPerformanceFromStoredResult`, and `pickCorrectnessFromStoredResult` for scores/home_win vs prediction outcome, pushes, and missing-signal isolation.
+   - Export `runLearningPathProbe` so tests can prove drift fails.
+2. `tests/eval/fixtures/duelodds.json`: add `duelodds-morning-pregame-learning-context` and `duelodds-learning-calibration-outcomes` cases with `learningPath` expectations.
+3. `scripts/live-verify/serviceProbes.ts`: add read-only probes:
+   - `GET /calibrate` -> `currentWeights` object + numeric `totalGradedOutcomes >= 0`.
+   - `GET /cortex/diagnostics` -> `learningTelemetry.calibration`, `seatAccuracy` array, `brierTrend` array.
+   - `GET /apps/self/profile` -> `profile.capabilities.morning === true`.
+   - `GET /capabilities` -> `features.morningV2 === true` and `POST /api/swarm/morning` listed.
+   - Redact secrets from errors; no writes/morning execution.
+4. `scripts/live-verify/checks.ts`: add `L76` check consuming `learningMorning` probe summary, with quick-mode path rules for morning/learning source files.
+5. `scripts/live-verify/run.ts`: run learning/morning probes when `L76` selected; include in report/CheckInput.
+6. README: document 11 checks, L76 row, read-only probes, quick path mapping.
+7. Tests: add eval fixture/contract/drift tests; add service probe success/failure/redaction tests; add L76 check pass/fail/quick path tests.
 
 ## Not Changed
-- `hydrateCalibrationFromSupabase`, L84 morning seat ordering/precheck, L85 Cohere schema.
-- No paid models/tiers, verdict format, Supabase schema, or Qdrant data changes.
+- App runtime behavior, provider rosters, Supabase/Qdrant writes, live stream fixtures, paid tiers, verdict format.
+- No morning POST execution in live-verify.
 
 ## Checks
 - `npx tsc --noEmit` — pass.
-- Focused tests (6 files, 44 tests) — pass.
-- `npm run test:unit` — 364 files, 2,823 passed / 6 skipped.
+- Focused tests (3 files, 32 tests) — pass.
+- `npm run eval:accuracy` — 2/2 ainvestor + 6/6 duelodds pass; gate ok.
+- `npm run test:unit` — 365 files, 2,830 passed / 6 skipped.
 - `npm run build` — pass.
 - `node scripts/generate-architecture-map.mjs` — no diff.

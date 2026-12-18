@@ -13,6 +13,12 @@ import { ToolRegistry } from '../tools/registry.ts';
 import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
 import { ManagerResponseSchema } from '../schemas.ts';
 import { syncVerdictV1WithFinalAnalysis } from '../tools/criticAudit.ts';
+import {
+    calibrationOutcomeFromStoredResult,
+    fetchPregameLearningContext,
+    pickCorrectnessFromStoredResult,
+    teamPerformanceFromStoredResult
+} from '../morning/supabase.ts';
 import { parseRecordedOutcome, type ParsedRecordedOutcome } from './recordedOutcome.ts';
 
 export const EVAL_OUTPUT_CONTRACT = {
@@ -30,6 +36,44 @@ export const EVAL_OUTPUT_CONTRACT = {
         contractVersion: 1 as const
     }
 } as const;
+
+export const EVAL_LEARNING_MORNING_CONTRACT = {
+    morningContext: {
+        header: '[SUPABASE LIVE MARKET STEAM & TEAM CALIBRATION HISTORY]',
+        teamFormLabel: 'Team Form History',
+        pickCorrectnessLabel: 'Model Pick Correctness',
+        steamDirection: 'home_steam',
+        teamForm: {
+            sampleCount: 2,
+            wins: 1,
+            losses: 1,
+            pushes: 0,
+            avgMargin: 1.5
+        },
+        pickCorrectness: {
+            sampleCount: 2,
+            wins: 1,
+            losses: 1,
+            pushes: 0,
+            avgBrier: 0.195,
+            meanSpreadErrorHomePerspective: 2
+        }
+    },
+    calibrationOutcomes: {
+        homeWin: 'win',
+        homeLoss: 'loss',
+        push: 'push',
+        predictionLoss: 'loss',
+        predictionWin: 'win'
+    },
+    teamPerformance: {
+        homeWinMargin: 8,
+        awayWinFromHomeLossMargin: 5,
+        pushMargin: 0
+    }
+};
+
+export type LearningPathProbe = 'morning_context' | 'morning_calibration';
 
 export interface RecordedToolResult {
     success: boolean;
@@ -81,6 +125,8 @@ export interface EvalCase {
         recordedOutcome?: RecordedOutcomeExpectation;
         /** Runs a deterministic runtime output-contract probe when no replay applies. */
         outputContract?: 'verdict_v1';
+        /** Runs a deterministic learning/morning path probe when no replay applies. */
+        learningPath?: LearningPathProbe;
     };
 }
 
@@ -311,6 +357,136 @@ function runVerdictV1ContractProbe(): string[] {
     return failures;
 }
 
+async function runMorningLearningContextProbe(
+    contract: typeof EVAL_LEARNING_MORNING_CONTRACT = EVAL_LEARNING_MORNING_CONTRACT
+): Promise<string[]> {
+    const failures: string[] = [];
+    const cfg = { supabaseUrl: 'https://eval.invalid', supabaseServiceKey: 'eval-service-role-key' };
+    const game: any = {
+        eventId: 'eval-morning-game',
+        sport: 'basketball_nba',
+        homeTeam: 'Boston Celtics',
+        awayTeam: 'New York Knicks',
+        gameDate: '2026-10-24',
+        oddsSnapshot: { spread: -6.5, overUnder: 224.5, homeMoneyLine: -250 }
+    };
+    const fetchFn = (async (url: string | URL | Request) => {
+        const target = String(url);
+        if (target.includes('line_snapshots?')) {
+            return new Response(
+                JSON.stringify([
+                    { spread: -6.5, total: 224.5, ml_home: -250, is_baseline: false },
+                    { spread: -4.5, total: 221.5, ml_home: -190, is_baseline: true }
+                ]),
+                { status: 200 }
+            );
+        }
+        if (target.includes('game_judgments?status=eq.final')) {
+            return new Response(
+                JSON.stringify([
+                    {
+                        home_team: 'Boston Celtics',
+                        away_team: 'Miami Heat',
+                        win_prob_home: 0.7,
+                        fair_spread: -6,
+                        result: { outcome: 'loss', home_win: true, home_score: 110, away_score: 102, margin: 8 },
+                        brier: 0.09
+                    },
+                    {
+                        home_team: 'Orlando Magic',
+                        away_team: 'Boston Celtics',
+                        win_prob_home: 0.55,
+                        fair_spread: -3,
+                        result: { outcome: 'win', home_win: true, home_score: 105, away_score: 100, margin: 5 },
+                        brier: 0.3
+                    }
+                ]),
+                { status: 200 }
+            );
+        }
+        return new Response('[]', { status: 200 });
+    }) as unknown as typeof fetch;
+
+    const ctx = await fetchPregameLearningContext(cfg, game, fetchFn);
+    const expected = contract.morningContext;
+    if (ctx.lineMovement?.steamDirection !== expected.steamDirection) {
+        failures.push(`learning path: line steam ${String(ctx.lineMovement?.steamDirection)} != ${expected.steamDirection}`);
+    }
+    for (const key of ['sampleCount', 'wins', 'losses', 'pushes', 'avgMargin'] as const) {
+        const actual = ctx.teamHistory ? (ctx.teamHistory as any)[key] : undefined;
+        if (actual !== expected.teamForm[key]) {
+            failures.push(`learning path: teamForm.${key} ${String(actual)} != ${String(expected.teamForm[key])}`);
+        }
+    }
+    for (const key of ['sampleCount', 'wins', 'losses', 'pushes', 'avgBrier', 'meanSpreadErrorHomePerspective'] as const) {
+        const actual = ctx.pickCorrectness ? (ctx.pickCorrectness as any)[key] : undefined;
+        if (actual !== expected.pickCorrectness[key]) {
+            failures.push(`learning path: pickCorrectness.${key} ${String(actual)} != ${String(expected.pickCorrectness[key])}`);
+        }
+    }
+    const block = ctx.formattedBlock || '';
+    if (!block.includes(expected.header)) failures.push('learning path: morning context header missing');
+    if (!block.includes(expected.teamFormLabel)) failures.push('learning path: team form block label missing');
+    if (!block.includes(expected.pickCorrectnessLabel)) failures.push('learning path: pick correctness block label missing');
+    const teamNotes = ctx.teamHistory?.recentNotes ?? [];
+    if (teamNotes.some((note) => /Pick=|Brier/.test(note))) {
+        failures.push('learning path: team form notes contain pick correctness fields');
+    }
+    const pickNotes = ctx.pickCorrectness?.recentNotes ?? [];
+    if (pickNotes.length > 0 && !pickNotes.every((note) => note.includes('Pick='))) {
+        failures.push('learning path: pick correctness notes omit Pick=');
+    }
+    if (pickNotes.some((note) => note.includes('TeamMargin='))) {
+        failures.push('learning path: pick correctness notes contain team form fields');
+    }
+    return failures;
+}
+
+function runMorningCalibrationProbe(
+    contract: typeof EVAL_LEARNING_MORNING_CONTRACT = EVAL_LEARNING_MORNING_CONTRACT
+): string[] {
+    const failures: string[] = [];
+    const compare = (name: string, actual: unknown, expected: unknown): void => {
+        if (actual !== expected) failures.push(`learning path: ${name} ${String(actual)} != ${String(expected)}`);
+    };
+    const homeWin = { outcome: 'loss', home_win: true, home_score: 110, away_score: 102, margin: 8 };
+    const homeLoss = { outcome: 'win', home_win: false, home_score: 100, away_score: 105, margin: -5 };
+    const push = { outcome: 'loss', home_win: false, home_score: 100, away_score: 100, margin: 0 };
+
+    compare('calibration home win', calibrationOutcomeFromStoredResult(homeWin), contract.calibrationOutcomes.homeWin);
+    compare('calibration home loss', calibrationOutcomeFromStoredResult(homeLoss), contract.calibrationOutcomes.homeLoss);
+    compare('calibration push', calibrationOutcomeFromStoredResult(push), contract.calibrationOutcomes.push);
+    compare('prediction loss', pickCorrectnessFromStoredResult(homeWin), contract.calibrationOutcomes.predictionLoss);
+    compare('prediction win', pickCorrectnessFromStoredResult(homeLoss), contract.calibrationOutcomes.predictionWin);
+
+    const perfHome = teamPerformanceFromStoredResult(homeWin, true);
+    compare('team home win outcome', perfHome?.outcome ?? null, 'win');
+    compare('team home win margin', perfHome?.margin ?? null, contract.teamPerformance.homeWinMargin);
+    const perfAway = teamPerformanceFromStoredResult(homeLoss, false);
+    compare('team away win outcome', perfAway?.outcome ?? null, 'win');
+    compare('team away win margin', perfAway?.margin ?? null, contract.teamPerformance.awayWinFromHomeLossMargin);
+    const perfPush = teamPerformanceFromStoredResult(push, true);
+    compare('team push outcome', perfPush?.outcome ?? null, 'push');
+    compare('team push margin', perfPush?.margin ?? null, contract.teamPerformance.pushMargin);
+
+    compare(
+        'team-only row pick correctness',
+        pickCorrectnessFromStoredResult({ home_win: true, home_score: 110, away_score: 102, margin: 8 }),
+        null
+    );
+    compare('pick-only row team performance', teamPerformanceFromStoredResult({ outcome: 'win' }, true), null);
+    return failures;
+}
+
+export async function runLearningPathProbe(
+    probe: LearningPathProbe,
+    contract: typeof EVAL_LEARNING_MORNING_CONTRACT = EVAL_LEARNING_MORNING_CONTRACT
+): Promise<string[]> {
+    if (probe === 'morning_context') return runMorningLearningContextProbe(contract);
+    if (probe === 'morning_calibration') return runMorningCalibrationProbe(contract);
+    return [`learning path: unknown probe ${String(probe)}`];
+}
+
 /** Compare a stored outcome with the outcome the fixture expects. No model call. */
 function runRecordedOutcomeCase(testCase: EvalCase): CaseResult {
     const failures: string[] = [];
@@ -358,6 +534,10 @@ function runRecordedOutcomeCase(testCase: EvalCase): CaseResult {
 
 export async function runEvalCase(testCase: EvalCase): Promise<CaseResult> {
     if (testCase.expect.recordedOutcome) return runRecordedOutcomeCase(testCase);
+    if (testCase.expect.learningPath) {
+        const failures = await runLearningPathProbe(testCase.expect.learningPath);
+        return { id: testCase.id, appId: testCase.appId, passed: failures.length === 0, failures, toolsPlanned: [] };
+    }
     if (testCase.expect.outputContract) {
         const failures =
             testCase.expect.outputContract === 'verdict_v1'

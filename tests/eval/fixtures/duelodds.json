@@ -134,6 +134,22 @@
       "expect": {
         "outputContract": "verdict_v1"
       }
+    },
+    {
+      "id": "duelodds-morning-pregame-learning-context",
+      "appId": "duelodds",
+      "recordedFrom": "Deterministic morning-path probe of fetchPregameLearningContext: line steam, team form from actual performance, pick correctness/calibration separate, prompt blocks.",
+      "expect": {
+        "learningPath": "morning_context"
+      }
+    },
+    {
+      "id": "duelodds-learning-calibration-outcomes",
+      "appId": "duelodds",
+      "recordedFrom": "Deterministic learning-path probe of morning outcome helpers: calibration uses scores/home_win, prediction correctness uses result.outcome, team performance stays separate.",
+      "expect": {
+        "learningPath": "morning_calibration"
+      }
     }
   ]
 }

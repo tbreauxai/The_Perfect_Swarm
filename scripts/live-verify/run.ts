@@ -28,6 +28,10 @@ import {
   runProviderPrecheck,
   type ProviderPrecheckSummary,
 } from './providers.ts';
+import {
+  probeLearningMorning,
+  type LearningMorningProbeSummary,
+} from './serviceProbes.ts';
 
 export const DEFAULT_BASE_URL = 'https://duelodds.pages.dev/api/proxy/swarm';
 
@@ -64,6 +68,7 @@ export interface RunReport {
   selectedChecks: CheckId[];
   overall: 'PASS' | 'FAIL';
   providerPrecheck: Omit<ProviderPrecheckSummary, 'token'> | null;
+  learningMorning: LearningMorningProbeSummary | null;
   fixtures: FixtureValidation[];
   runs: Partial<Record<FixtureKind, LiveRunSummary>>;
   checks: CheckResult[];
@@ -421,6 +426,7 @@ async function main(): Promise<number> {
       selectedChecks: [],
       overall: 'FAIL',
       providerPrecheck: null,
+      learningMorning: null,
       fixtures,
       runs: {},
       checks: [],
@@ -468,6 +474,7 @@ async function main(): Promise<number> {
     endpointBaseUrl: baseUrl,
     changedPaths,
     selectedChecks,
+    learningMorning: null,
     fixtures,
     runs: {},
   };
@@ -526,6 +533,7 @@ async function main(): Promise<number> {
       ...baseReport,
       overall: 'FAIL',
       providerPrecheck: safePrecheck,
+      learningMorning: null,
       checks: CHECK_IDS.map((id) =>
         selectedChecks.includes(id)
           ? skipResult(id, skipReason)
@@ -539,6 +547,17 @@ async function main(): Promise<number> {
   }
   if (precheck.overall === 'WARN') {
     console.log('Provider precheck WARN: partial provider outage; live runs continue.');
+  }
+
+  let learningMorning: LearningMorningProbeSummary | null = null;
+  if (selectedChecks.includes('L76')) {
+    console.log('\nRunning learning/morning live probes...');
+    learningMorning = await probeLearningMorning({
+      baseUrl,
+      token: precheck.token,
+      env,
+      timeoutMs: 20000,
+    });
   }
 
   const runs: Partial<Record<FixtureKind, LiveRunSummary>> = {};
@@ -559,7 +578,11 @@ async function main(): Promise<number> {
     );
   }
 
-  const input: CheckInput = { main: runs.main, single: runs.single };
+  const input: CheckInput = {
+    main: runs.main,
+    single: runs.single,
+    learningMorning: learningMorning ?? undefined,
+  };
   const results: CheckResult[] = CHECK_IDS.map((id) => {
     if (!selectedChecks.includes(id)) {
       return skipResult(id, skippedReasons.get(id) || 'not selected');
@@ -576,6 +599,7 @@ async function main(): Promise<number> {
     generatedAt: new Date().toISOString(),
     overall,
     providerPrecheck: safePrecheck,
+    learningMorning,
     runs,
     checks: results,
   };

@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+    EVAL_LEARNING_MORNING_CONTRACT,
     EVAL_OUTPUT_CONTRACT,
     evaluateGate,
     runEvalCase,
     runEvalSuite,
+    runLearningPathProbe,
     summarize,
     validateVerdictV1OutputContract,
     type AppEvalResult,
@@ -79,6 +81,68 @@ describe('accuracy eval runner', () => {
         expect(drifted.join(' ')).toContain('verdict_v1 pick 1 lacks "eventId"');
         expect(drifted.join(' ')).toContain('verdict_v1 vetoedLeg 1 lacks "eventId"');
         expect(drifted.join(' ')).toContain('verdict_v1 vetoedLeg 1 lacks "reason"');
+    });
+
+    it('L76: runs morning/learning probes and pins the team-form/pick-correctness/calibration contract', async () => {
+        const contextCase = loadFixtureCase('duelodds.json', 'duelodds-morning-pregame-learning-context');
+        const calibrationCase = loadFixtureCase('duelodds.json', 'duelodds-learning-calibration-outcomes');
+        const contextResult = await runEvalCase(contextCase);
+        const calibrationResult = await runEvalCase(calibrationCase);
+        expect(contextResult.passed, contextResult.failures.join(' ')).toBe(true);
+        expect(calibrationResult.passed, calibrationResult.failures.join(' ')).toBe(true);
+
+        expect(EVAL_LEARNING_MORNING_CONTRACT.morningContext).toMatchObject({
+            header: '[SUPABASE LIVE MARKET STEAM & TEAM CALIBRATION HISTORY]',
+            teamFormLabel: 'Team Form History',
+            pickCorrectnessLabel: 'Model Pick Correctness',
+            steamDirection: 'home_steam',
+            teamForm: { sampleCount: 2, wins: 1, losses: 1, pushes: 0, avgMargin: 1.5 },
+            pickCorrectness: {
+                sampleCount: 2,
+                wins: 1,
+                losses: 1,
+                pushes: 0,
+                avgBrier: 0.195,
+                meanSpreadErrorHomePerspective: 2
+            }
+        });
+        expect(EVAL_LEARNING_MORNING_CONTRACT.calibrationOutcomes).toEqual({
+            homeWin: 'win',
+            homeLoss: 'loss',
+            push: 'push',
+            predictionLoss: 'loss',
+            predictionWin: 'win'
+        });
+        expect(EVAL_LEARNING_MORNING_CONTRACT.teamPerformance).toEqual({
+            homeWinMargin: 8,
+            awayWinFromHomeLossMargin: 5,
+            pushMargin: 0
+        });
+
+        const brokenContext = await runLearningPathProbe('morning_context', {
+            ...EVAL_LEARNING_MORNING_CONTRACT,
+            morningContext: {
+                ...EVAL_LEARNING_MORNING_CONTRACT.morningContext,
+                teamForm: { ...EVAL_LEARNING_MORNING_CONTRACT.morningContext.teamForm, wins: 2 },
+                pickCorrectness: { ...EVAL_LEARNING_MORNING_CONTRACT.morningContext.pickCorrectness, avgBrier: 0.5 }
+            }
+        });
+        expect(brokenContext.join(' ')).toContain('learning path: teamForm.wins 1 != 2');
+        expect(brokenContext.join(' ')).toContain('learning path: pickCorrectness.avgBrier 0.195 != 0.5');
+
+        const brokenCalibration = await runLearningPathProbe('morning_calibration', {
+            ...EVAL_LEARNING_MORNING_CONTRACT,
+            calibrationOutcomes: { ...EVAL_LEARNING_MORNING_CONTRACT.calibrationOutcomes, homeWin: 'loss' }
+        });
+        expect(brokenCalibration.join(' ')).toContain('learning path: calibration home win win != loss');
+
+        const unknown = await runEvalCase({
+            ...contextCase,
+            id: 'unknown-learning-path',
+            expect: { learningPath: 'bogus' as any }
+        });
+        expect(unknown.passed).toBe(false);
+        expect(unknown.failures.join(' ')).toContain('learning path: unknown probe bogus');
     });
 
     it('keeps a failing case visible when an expectation is wrong', async () => {
