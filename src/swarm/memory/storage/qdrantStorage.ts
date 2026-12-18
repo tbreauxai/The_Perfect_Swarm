@@ -462,6 +462,10 @@ export class QdrantStorageAdapter implements StorageBackend {
         }
     }
 
+    getCandidatePoolLimit(limit: number = 3): number {
+        return Math.max(limit || 3, 5) * 4;
+    }
+
     async search(
         queryDense: number[],
         options: StorageQueryOptions,

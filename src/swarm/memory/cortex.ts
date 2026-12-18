@@ -342,6 +342,83 @@ export class MemoryCortex {
         return vec.slice();
     }
 
+    private resolveRetrievalCacheNamespace(
+        options: RetrievalOptions,
+        readerApp: string
+    ): { cacheNamespace: string; planLookupNamespace: string | undefined } {
+        const requestedDomain = options.domain ? normalizeDomain(options.domain) : undefined;
+        const hasScopeConstraints = Boolean(
+            options.asOf ||
+            options.sport ||
+            (Array.isArray(options.eventIds) && options.eventIds.length > 0) ||
+            options.eventId ||
+            (Array.isArray(options.entityIds) && options.entityIds.length > 0) ||
+            options.entityId ||
+            options.publicOnly ||
+            options.snapshotHash
+        );
+        const scopeParts = [
+            readerApp,
+            requestedDomain,
+            options.sport ? `sport=${options.sport}` : '',
+            options.asOf ? `asOf=${options.asOf}` : '',
+            Array.isArray(options.eventIds) && options.eventIds.length > 0
+                ? `ev=${[...options.eventIds].sort().join(',')}`
+                : options.eventId
+                  ? `ev=${options.eventId}`
+                  : '',
+            Array.isArray(options.entityIds) && options.entityIds.length > 0
+                ? `ent=${[...options.entityIds].sort().join(',')}`
+                : options.entityId
+                  ? `ent=${options.entityId}`
+                  : '',
+            options.publicOnly ? 'pub=1' : '',
+            options.snapshotHash ? `hash=${options.snapshotHash}` : ''
+        ].filter(Boolean);
+        const cacheNamespace = scopeParts.join(':');
+        return {
+            cacheNamespace,
+            planLookupNamespace: hasScopeConstraints ? cacheNamespace : options.appId
+        };
+    }
+
+    private rankRetrievedCandidates(
+        candidates: any[],
+        effectiveQueryOptions: RetrievalOptions,
+        query: string
+    ): any[] {
+        const rankedResults = this.rrfRanker.rankAndFilter(
+            candidates,
+            { ...effectiveQueryOptions, query },
+            this.defaultAppId
+        );
+        const safeResults = rankedResults.filter((item: any) =>
+            matchesScopedMemoryFilter(item, effectiveQueryOptions) && isSafeRetrievedBaseline(item)
+        );
+        const results = isMemoryConsolidationV2Enabled()
+            ? safeResults.filter((item: any) => !isInactiveConsolidatedMemory(item))
+            : safeResults;
+        return results.map((item: any) => sanitizeMemoryRecallFields(item));
+    }
+
+    private getCandidatePoolLimit(limit: number): number {
+        const storage = this.qdrantStorage && this.qdrantStorage.isAvailable
+            ? this.qdrantStorage
+            : this.inMemoryStorage;
+        const value = storage.getCandidatePoolLimit?.(limit);
+        return typeof value === 'number' && Number.isFinite(value)
+            ? Math.max(0, Math.floor(value))
+            : Number.POSITIVE_INFINITY;
+    }
+
+    private filterCandidatesByMinRating(candidates: any[], minRating?: number): any[] {
+        if (minRating === undefined) return candidates;
+        return candidates.filter((item: any) => {
+            const raw = item?.payload?.qualityRating ?? item?.qualityRating;
+            return (typeof raw === 'number' && Number.isFinite(raw) ? raw : 0) >= minRating;
+        });
+    }
+
     async initialize(appId?: string, options?: { createIfMissing?: boolean }): Promise<boolean> {
         const createIfMissing = options?.createIfMissing !== false;
         if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
@@ -1032,37 +1109,7 @@ export class MemoryCortex {
 
         const queryDense = await this.embedQuery(query);
         const requestedLimit = options.limit || limit;
-        const requestedDomain = options.domain ? normalizeDomain(options.domain) : undefined;
-        const hasScopeConstraints = Boolean(
-            options.asOf ||
-            options.sport ||
-            (Array.isArray(options.eventIds) && options.eventIds.length > 0) ||
-            options.eventId ||
-            (Array.isArray(options.entityIds) && options.entityIds.length > 0) ||
-            options.entityId ||
-            options.publicOnly ||
-            options.snapshotHash
-        );
-        const scopeParts = [
-            readerApp,
-            requestedDomain,
-            options.sport ? `sport=${options.sport}` : '',
-            options.asOf ? `asOf=${options.asOf}` : '',
-            Array.isArray(options.eventIds) && options.eventIds.length > 0
-                ? `ev=${[...options.eventIds].sort().join(',')}`
-                : options.eventId
-                  ? `ev=${options.eventId}`
-                  : '',
-            Array.isArray(options.entityIds) && options.entityIds.length > 0
-                ? `ent=${[...options.entityIds].sort().join(',')}`
-                : options.entityId
-                  ? `ent=${options.entityId}`
-                  : '',
-            options.publicOnly ? 'pub=1' : '',
-            options.snapshotHash ? `hash=${options.snapshotHash}` : ''
-        ].filter(Boolean);
-        const cacheNamespace = scopeParts.join(':');
-        const planLookupNamespace = hasScopeConstraints ? cacheNamespace : options.appId;
+        const { cacheNamespace, planLookupNamespace } = this.resolveRetrievalCacheNamespace(options, readerApp);
 
         const planMatch = this.actionPlanCache.lookup(queryDense, planLookupNamespace);
         if (planMatch.hit && planMatch.actionPlan) {
@@ -1107,18 +1154,7 @@ export class MemoryCortex {
             this.lastQdrantError = this.qdrantStorage.getLastError();
         }
 
-        const rankedResults = this.rrfRanker.rankAndFilter(
-            candidates,
-            { ...effectiveQueryOptions, query },
-            this.defaultAppId
-        );
-        const safeResults = rankedResults.filter((item: any) =>
-            matchesScopedMemoryFilter(item, effectiveQueryOptions) && isSafeRetrievedBaseline(item)
-        );
-        const results = isMemoryConsolidationV2Enabled()
-            ? safeResults.filter((item: any) => !isInactiveConsolidatedMemory(item))
-            : safeResults;
-        const recallSafeResults = results.map((item: any) => sanitizeMemoryRecallFields(item));
+        const recallSafeResults = this.rankRetrievedCandidates(candidates, effectiveQueryOptions, query);
 
         if (recallSafeResults.length > 0) {
             this.semanticCache.set(queryDense, recallSafeResults, cacheNamespace);
@@ -1235,6 +1271,7 @@ export class MemoryCortex {
             includeContrastive?: boolean;
         } = {}
     ): Promise<{ baselines: any[]; exemplars: string; contrastive: { wins: any[]; losses: any[]; formattedBlock: string } }> {
+        const startTime = Date.now();
         const lessonLimit = Math.max(0, config.lessonLimit ?? options.limit ?? 3);
         const exemplarLimit = Math.max(0, config.exemplarLimit ?? 2);
         const contrastiveLimit = Math.max(0, config.contrastiveLimit ?? 3);
@@ -1246,36 +1283,141 @@ export class MemoryCortex {
         const broadOptions: RetrievalOptions = { ...options, limit: broadLimit };
         delete (broadOptions as any).minRating;
 
-        const allResults = await this.retrieve(query, broadOptions, broadLimit);
-        const ratingOf = (item: any): number => {
-            const raw = item?.qualityRating ?? item?.payload?.qualityRating;
-            return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
-        };
-        const optionsMinRating = options.minRating;
-        const baseResults = optionsMinRating !== undefined
-            ? allResults.filter((item) => ratingOf(item) >= optionsMinRating)
-            : allResults;
-        const baselines = baseResults.slice(0, lessonLimit);
-
-        let exemplars = '';
-        if (includeExemplars) {
-            const minRating = config.exemplarMinRating ?? optionsMinRating ?? 0.7;
-            const exemplarPool = allResults
-                .filter((item) => ratingOf(item) >= minRating)
-                .filter((item) => isSafeExemplarRecord(item))
-                .slice(0, exemplarLimit);
-            exemplars = this.consolidator.formatExemplars(exemplarPool);
+        const readerApp = options.appId || options.originApp || this.defaultAppId;
+        await this.initialize(readerApp, { createIfMissing: false });
+        const queryDense = await this.embedQuery(query);
+        const { cacheNamespace, planLookupNamespace } = this.resolveRetrievalCacheNamespace(options, readerApp);
+        const bundleCacheNamespace = `${cacheNamespace}::grounding_bundle`;
+        const cachedBundle = this.semanticCache.lookup<any>(queryDense, bundleCacheNamespace);
+        if (cachedBundle.hit && cachedBundle.payload?.__groundingBundle === true) {
+            const cached = cachedBundle.payload;
+            return {
+                baselines: Array.isArray(cached.baselines)
+                    ? cached.baselines.map((item: any) => sanitizeMemoryRecallFields(item))
+                    : [],
+                exemplars: typeof cached.exemplars === 'string' ? cached.exemplars : '',
+                contrastive: {
+                    wins: Array.isArray(cached.contrastive?.wins)
+                        ? cached.contrastive.wins.map((item: any) => sanitizeMemoryRecallFields(item))
+                        : [],
+                    losses: Array.isArray(cached.contrastive?.losses)
+                        ? cached.contrastive.losses.map((item: any) => sanitizeMemoryRecallFields(item))
+                        : [],
+                    formattedBlock: typeof cached.contrastive?.formattedBlock === 'string'
+                        ? cached.contrastive.formattedBlock
+                        : ''
+                }
+            };
         }
 
-        const contrastive = includeContrastive
-            ? await this.buildContrastivePostMortems(
-                  query,
-                  options,
-                  contrastiveLimit,
-                  baseResults.slice(0, contrastiveSearchLimit)
-              )
-            : { wins: [], losses: [], formattedBlock: '' };
+        const planMatch = this.actionPlanCache.lookup(queryDense, planLookupNamespace);
+        if (planMatch.hit && planMatch.actionPlan) {
+            const planEntries = [{
+                id: planMatch.actionPlan.id,
+                content: `ActionPlan:${planMatch.actionPlan.intent}`,
+                actionPlan: planMatch.actionPlan,
+                isActionPlanHit: true,
+                latencySavedMs: 43
+            }];
+            const baselines = lessonLimit > 0 ? planEntries.slice(0, lessonLimit) : [];
+            const exemplars = includeExemplars && exemplarLimit > 0
+                ? this.consolidator.formatExemplars(
+                      planEntries.filter((item) => isSafeExemplarRecord(item)).slice(0, exemplarLimit)
+                  )
+                : '';
+            const contrastive = includeContrastive && contrastiveLimit > 0
+                ? await this.buildContrastivePostMortems(
+                      query,
+                      options,
+                      contrastiveLimit,
+                      planEntries.slice(0, contrastiveSearchLimit)
+                  )
+                : { wins: [], losses: [], formattedBlock: '' };
+            return { baselines, exemplars, contrastive };
+        }
 
+        const querySparse = SparseTokenizer.encode(query);
+        const appIdFallback = options.appId || options.originApp ? {} : { appId: readerApp };
+        const effectiveBroadOptions: RetrievalOptions = { ...broadOptions, ...appIdFallback };
+        let rawCandidates: any[] = [];
+        if (this.qdrantStorage && this.qdrantStorage.isAvailable) {
+            rawCandidates = await this.qdrantStorage.search(queryDense, effectiveBroadOptions, querySparse);
+        }
+        if ((!this.qdrantStorage || !this.qdrantStorage.isAvailable) && this.inMemoryStorage.size > 0) {
+            rawCandidates = await this.inMemoryStorage.search(queryDense, effectiveBroadOptions, querySparse);
+        }
+        if (rawCandidates.length > 0) {
+            const rawTop = rawCandidates.reduce((best, candidate) => {
+                const score = typeof candidate?.vectorScore === 'number'
+                    ? candidate.vectorScore
+                    : (typeof candidate?.score === 'number' ? candidate.score : 0);
+                return score > best ? score : best;
+            }, 0);
+            this.lastTopRawScore = this.lastTopRawScore === null
+                ? rawTop
+                : Math.max(this.lastTopRawScore, rawTop);
+        }
+        if (this.qdrantStorage?.getLastError?.()) {
+            this.lastQdrantError = this.qdrantStorage.getLastError();
+        }
+
+        // Each view keeps the candidate pool that its old standalone call saw.
+        const baselineOptions: RetrievalOptions = { ...options, limit: lessonLimit, ...appIdFallback };
+        const baselinePool = this.filterCandidatesByMinRating(rawCandidates, options.minRating)
+            .slice(0, this.getCandidatePoolLimit(lessonLimit));
+        const baselines = lessonLimit > 0
+            ? this.rankRetrievedCandidates(baselinePool, baselineOptions, query)
+            : [];
+
+        let exemplars = '';
+        if (includeExemplars && exemplarLimit > 0) {
+            const minRating = config.exemplarMinRating ?? options.minRating ?? 0.7;
+            const exemplarOptions: RetrievalOptions = {
+                ...options,
+                minRating,
+                limit: exemplarSearchLimit,
+                ...appIdFallback
+            };
+            const exemplarPool = this.filterCandidatesByMinRating(rawCandidates, minRating)
+                .slice(0, this.getCandidatePoolLimit(exemplarSearchLimit));
+            const exemplarResults = this.rankRetrievedCandidates(exemplarPool, exemplarOptions, query);
+            const safeExemplars = exemplarResults
+                .filter((item: any) => isSafeExemplarRecord(item))
+                .slice(0, exemplarLimit);
+            exemplars = this.consolidator.formatExemplars(safeExemplars);
+        }
+
+        let contrastive = { wins: [] as any[], losses: [] as any[], formattedBlock: '' };
+        if (includeContrastive && contrastiveLimit > 0) {
+            const contrastiveOptions: RetrievalOptions = {
+                ...options,
+                limit: contrastiveSearchLimit,
+                ...appIdFallback
+            };
+            const contrastivePool = this.filterCandidatesByMinRating(rawCandidates, options.minRating)
+                .slice(0, this.getCandidatePoolLimit(contrastiveSearchLimit));
+            const contrastiveResults = this.rankRetrievedCandidates(contrastivePool, contrastiveOptions, query);
+            contrastive = await this.buildContrastivePostMortems(
+                query,
+                options,
+                contrastiveLimit,
+                contrastiveResults
+            );
+        }
+
+        if (
+            baselines.length > 0 ||
+            exemplars ||
+            contrastive.wins.length > 0 ||
+            contrastive.losses.length > 0
+        ) {
+            this.semanticCache.set(
+                queryDense,
+                { __groundingBundle: true, baselines, exemplars, contrastive },
+                bundleCacheNamespace
+            );
+        }
+        globalTelemetryCollector.recordRetrievalLatency(Date.now() - startTime);
         return { baselines, exemplars, contrastive };
     }
 
