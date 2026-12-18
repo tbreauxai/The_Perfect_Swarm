@@ -58,50 +58,140 @@ const HOSTED_PROVIDERS = new Set<string>([
   "cloudflare",
 ]);
 
+type MorningReplacement = { provider: Provider; model: string };
+
+function normalizeSeatModelKey(provider?: string, model?: string): string {
+  const p = String(provider || "").trim().toLowerCase();
+  let m = String(model || "").trim().toLowerCase();
+  if (p && m.startsWith(`${p}/`)) m = m.slice(p.length + 1);
+  return `${p}::${m}`;
+}
+
+function seatLabel(a: AgentConfig, index: number): string {
+  return a.id || a.role || `seat-${index + 1}`;
+}
+
+function replacementKey(pick: MorningReplacement): string {
+  return normalizeSeatModelKey(String(pick.provider), pick.model);
+}
+
+function withReplacement(a: AgentConfig, pick: MorningReplacement): AgentConfig {
+  return {
+    ...a,
+    provider: pick.provider,
+    model: pick.model,
+    apiKey: undefined,
+  };
+}
+
+/**
+ * Builds the morning seat plan with one distinct provider/model per seat.
+ *
+ * Seats that keep their configured non-Groq/non-OpenRouter provider reserve
+ * their model first. Judge and Groq/OpenRouter seats then walk the existing
+ * preference order and skip provider/models already assigned. When fewer
+ * distinct options exist than seats, the plan warns and assigns the preferred
+ * available option instead of duplicating silently or dropping a role.
+ */
+export function buildMorningSeatPlan(
+  agents: AgentConfig[],
+  settings: SwarmEngineSettings | undefined,
+): AgentConfig[] {
+  const settingsForKeys = (settings || {}) as SwarmEngineSettings;
+  const keyPresence = new Map<string, boolean>();
+  const hasKey = (provider: string): boolean => {
+    if (!keyPresence.has(provider)) {
+      keyPresence.set(provider, !!resolveProvider(provider, settingsForKeys).key);
+    }
+    return keyPresence.get(provider) === true;
+  };
+
+  const seatCandidates = MORNING_NO_GROQ_SEAT_REPLACEMENTS.filter((r) => hasKey(r.provider));
+  const judgeCandidates = MORNING_NO_GROQ_JUDGE_REPLACEMENTS.filter((r) => hasKey(r.provider));
+
+  const plan: Array<AgentConfig | null> = new Array(agents.length).fill(null);
+  const usedByKey = new Map<string, string>();
+
+  // First pass: reserve seats that keep their own provider/model, rotating a
+  // duplicate kept seat to the next different available option.
+  for (let i = 0; i < agents.length; i++) {
+    const a = agents[i]!;
+    if (!HOSTED_PROVIDERS.has(a.provider)) {
+      plan[i] = a;
+      continue;
+    }
+    if (isManagerSeat(a)) continue;
+    if (a.provider === "groq" || a.provider === "openrouter") continue;
+
+    const label = seatLabel(a, i);
+    const ownKey = normalizeSeatModelKey(a.provider, a.model);
+    if (!usedByKey.has(ownKey)) {
+      usedByKey.set(ownKey, label);
+      plan[i] = a;
+      continue;
+    }
+    const pick = seatCandidates.find((r) => !usedByKey.has(replacementKey(r)));
+    if (pick) {
+      usedByKey.set(replacementKey(pick), label);
+      plan[i] = withReplacement(a, pick);
+      continue;
+    }
+    console.warn(
+      `[Morning] Seat ${label} duplicates ${a.provider}/${a.model} (already used by ${usedByKey.get(ownKey)}); no different provider/model is available, assigning as designed.`,
+    );
+    plan[i] = a;
+  }
+
+  // Second pass: judge and Groq/OpenRouter seats pick the first available
+  // provider/model that no other seat uses.
+  for (let i = 0; i < agents.length; i++) {
+    const a = agents[i]!;
+    if (!HOSTED_PROVIDERS.has(a.provider)) continue;
+    const manager = isManagerSeat(a);
+    if (!manager && a.provider !== "groq" && a.provider !== "openrouter") continue;
+
+    const label = seatLabel(a, i);
+    const candidates = manager ? judgeCandidates : seatCandidates;
+    if (candidates.length === 0) {
+      if (manager) {
+        const ownKey = normalizeSeatModelKey(a.provider, a.model);
+        const existing = usedByKey.get(ownKey);
+        if (existing && existing !== label) {
+          console.warn(
+            `[Morning] Seat ${label} duplicates ${a.provider}/${a.model} (already used by ${existing}); no different provider/model is available, assigning as designed.`,
+          );
+        }
+        if (!existing) usedByKey.set(ownKey, label);
+        plan[i] = a;
+      } else {
+        console.warn(
+          `[Morning] Dropping seat ${label}: no non-Groq or fallback key is set.`,
+        );
+        plan[i] = null;
+      }
+      continue;
+    }
+
+    const unique = candidates.find((r) => !usedByKey.has(replacementKey(r)));
+    if (unique) {
+      usedByKey.set(replacementKey(unique), label);
+      plan[i] = withReplacement(a, unique);
+      continue;
+    }
+
+    const fallback = candidates[0]!;
+    console.warn(
+      `[Morning] Fewer distinct provider/model options than seats: ${candidates.length} option(s) available, seat ${label} duplicates ${fallback.provider}/${fallback.model} (already used by ${usedByKey.get(replacementKey(fallback))}).`,
+    );
+    plan[i] = withReplacement(a, fallback);
+  }
+
+  return plan.filter((a): a is AgentConfig => a !== null);
+}
+
 export function applyMorningProviderPolicy(
   agents: AgentConfig[],
   settings: SwarmEngineSettings | undefined,
 ): AgentConfig[] {
-  const hasKey = (p: string) =>
-    !!resolveProvider(p, (settings || {}) as SwarmEngineSettings).key;
-
-  const out: AgentConfig[] = [];
-  for (const a of agents) {
-    if (!HOSTED_PROVIDERS.has(a.provider)) {
-      out.push(a);
-      continue;
-    }
-    if (isManagerSeat(a)) {
-      const judgePick = MORNING_NO_GROQ_JUDGE_REPLACEMENTS.find((r) => hasKey(r.provider));
-      if (judgePick) {
-        out.push({
-          ...a,
-          provider: judgePick.provider,
-          model: judgePick.model,
-          apiKey: undefined,
-        });
-      } else {
-        out.push(a);
-      }
-      continue;
-    }
-    if (a.provider !== "groq" && a.provider !== "openrouter") {
-      out.push(a);
-      continue;
-    }
-    const seatPick = MORNING_NO_GROQ_SEAT_REPLACEMENTS.find((r) => hasKey(r.provider));
-    if (!seatPick) {
-      console.warn(
-        `[Morning] Dropping seat ${a.id || a.role}: no non-Groq or fallback key is set.`,
-      );
-      continue;
-    }
-    out.push({
-      ...a,
-      provider: seatPick.provider,
-      model: seatPick.model,
-      apiKey: undefined,
-    });
-  }
-  return out;
+  return buildMorningSeatPlan(agents, settings);
 }
