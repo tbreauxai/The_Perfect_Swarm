@@ -249,8 +249,129 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
     expect(pregame.teamHistory?.sampleCount).toBe(2);
     expect(pregame.teamHistory?.wins).toBe(1);
     expect(pregame.teamHistory?.losses).toBe(1);
+    expect(pregame.pickCorrectness?.sampleCount).toBe(2);
+    expect(pregame.pickCorrectness?.wins).toBe(1);
+    expect(pregame.pickCorrectness?.losses).toBe(1);
     expect(pregame.formattedBlock).toContain('[SUPABASE LIVE MARKET STEAM & TEAM CALIBRATION HISTORY]');
+    expect(pregame.formattedBlock).toContain('Team Form History');
+    expect(pregame.formattedBlock).toContain('Model Pick Correctness');
     expect(pregame.formattedBlock).toContain('Signal=home_steam');
+  });
+
+  it('L75: pick correctness does not pollute team form', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      const u = String(url);
+      if (u.includes('game_judgments?status=eq.final')) {
+        return new Response(
+          JSON.stringify([
+            {
+              home_team: 'Boston Celtics',
+              away_team: 'Miami Heat',
+              win_prob_home: 0.7,
+              fair_spread: -6,
+              result: { outcome: 'loss', home_win: true, home_score: 110, away_score: 102, margin: 8 },
+              brier: 0.09
+            },
+            {
+              home_team: 'Orlando Magic',
+              away_team: 'Boston Celtics',
+              win_prob_home: 0.55,
+              fair_spread: -3,
+              result: { outcome: 'win', home_win: true, home_score: 105, away_score: 100, margin: 5 },
+              brier: 0.3
+            }
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    const pregame = await fetchPregameLearningContext(cfg, sampleGame, fetchMock as unknown as typeof fetch);
+
+    expect(pregame.teamHistory).toMatchObject({
+      sampleCount: 2,
+      wins: 1,
+      losses: 1,
+      pushes: 0,
+      avgMargin: 1.5
+    });
+    expect(pregame.pickCorrectness).toMatchObject({
+      sampleCount: 2,
+      wins: 1,
+      losses: 1,
+      pushes: 0,
+      avgBrier: 0.195,
+      meanSpreadErrorHomePerspective: 2
+    });
+    expect(pregame.teamHistory?.recentNotes[0]).toContain('Boston Celtics WIN');
+    expect(pregame.teamHistory?.recentNotes[0]).not.toContain('Pick=');
+    expect(pregame.teamHistory?.recentNotes[0]).not.toContain('Brier');
+    expect(pregame.pickCorrectness?.recentNotes[0]).toContain('Pick=loss');
+    expect(pregame.pickCorrectness?.recentNotes[1]).toContain('Pick=win');
+    expect(pregame.formattedBlock).toContain('Team Form History (2 settled games: 1W-1L, AvgMargin=+1.5):');
+    expect(pregame.formattedBlock).toContain('Model Pick Correctness (2 graded picks: 1W-1L, AvgBrier=0.195, MeanMarginError=+2 pts):');
+  });
+
+  it('L75: team performance does not pollute pick correctness', async () => {
+    const teamOnlyFetch = vi.fn().mockImplementation(async (url: string) => {
+      if (String(url).includes('game_judgments?status=eq.final')) {
+        return new Response(
+          JSON.stringify([
+            {
+              home_team: 'Boston Celtics',
+              away_team: 'Miami Heat',
+              win_prob_home: 0.7,
+              fair_spread: null,
+              result: { home_win: true, home_score: 112, away_score: 104, margin: 8 }
+            }
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    const teamOnly = await fetchPregameLearningContext(cfg, sampleGame, teamOnlyFetch as unknown as typeof fetch);
+    expect(teamOnly.teamHistory).toMatchObject({
+      sampleCount: 1,
+      wins: 1,
+      losses: 0,
+      pushes: 0,
+      avgMargin: 8
+    });
+    expect(teamOnly.pickCorrectness).toBeNull();
+    expect(teamOnly.formattedBlock).toContain('Team Form History');
+    expect(teamOnly.formattedBlock).not.toContain('Model Pick Correctness');
+
+    const pickOnlyFetch = vi.fn().mockImplementation(async (url: string) => {
+      if (String(url).includes('game_judgments?status=eq.final')) {
+        return new Response(
+          JSON.stringify([
+            {
+              home_team: 'Boston Celtics',
+              away_team: 'Miami Heat',
+              win_prob_home: 0.7,
+              fair_spread: null,
+              result: { outcome: 'win' }
+            }
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response('[]', { status: 200 });
+    });
+
+    const pickOnly = await fetchPregameLearningContext(cfg, sampleGame, pickOnlyFetch as unknown as typeof fetch);
+    expect(pickOnly.teamHistory).toBeNull();
+    expect(pickOnly.pickCorrectness).toMatchObject({
+      sampleCount: 1,
+      wins: 1,
+      losses: 0,
+      pushes: 0
+    });
+    expect(pickOnly.formattedBlock).toContain('Model Pick Correctness');
+    expect(pickOnly.formattedBlock).not.toContain('Team Form History');
   });
 
   it('caps line history to 2 rows and keeps an older baseline plus the newest row', async () => {
