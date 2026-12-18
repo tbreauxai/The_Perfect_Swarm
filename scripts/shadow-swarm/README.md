@@ -213,7 +213,7 @@ npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
 ```
 
 - Runs exactly one snapshot through the real shadow seats with the current lessons in context.
-- Builds one locked pick from the guarded manager result: exactly 3 legs from 3 distinct events,
+- Builds one locked pick from the guarded manager result: exactly 3 unique legs from 3 distinct events,
   each with its original slate option text, market/selection/line, original American and decimal
   odds, event/matchup, pick reason, stake (manager `metadata.stakeUnits`, default `1`), confidence
   (manager `metadata.confidence`, or scorecard average, default `0.5`; never treated as a win
@@ -221,9 +221,10 @@ npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
   `metadata.parlayWinProbability`, 0..1; `null` when the manager does not report one), reasoning,
   parlay odds, lesson citations, and lesson set hash/version.
 - If the run failed, the manager passed/`no_play`, there are not exactly 3 picks, a row is unknown,
-  a row is duplicated, or two legs are from the same event, the record is written with
-  `status: "no_play"`, empty `legs`, a clear `noPlayReason`, and zero stake. The tool never invents
-  or substitutes legs.
+  a row is duplicated, two legs resolve to the same canonical event id + market + selection
+  (duplicate leg, ignoring case/whitespace), or two legs are from the same event, the record is
+  written with `status: "no_play"`, empty `legs`, a clear `noPlayReason`, and zero stake. The tool
+  never invents or substitutes legs.
 - Writes the run report and the locked pick deterministically to
   `<runs-dir>/<date>/pick.json` (default `shadow-runs/<date>/pick.json`). If `pick.json` already
   exists, the command exits non-zero before calling the seats; the file is written with an

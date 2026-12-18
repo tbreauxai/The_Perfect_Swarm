@@ -253,6 +253,30 @@ function fixturePick(date = DATE): ShadowLockedPick {
   };
 }
 
+function minimalLockReport(
+  picks: Array<{ row: string; reason?: string }>,
+  runId = 'run-l68'
+): any {
+  return {
+    tool: 'shadow-swarm',
+    runId,
+    finalStatus: 'ok',
+    finalManagerResult: {
+      ...DAILY_MANAGER_CARD,
+      picks,
+      summary: 'L68 test report.',
+      metadata: {
+        ...DAILY_MANAGER_CARD.metadata,
+        dataIgnored: [],
+        missingData: [],
+        nextChanges: [],
+      },
+    },
+    seats: [],
+    lessons: null,
+  };
+}
+
 async function writePickFixture(dir: string, pick: ShadowLockedPick = fixturePick()): Promise<string> {
   const pickPath = pickPathFor(dir, pick.date);
   await mkdir(path.dirname(pickPath), { recursive: true });
@@ -649,6 +673,91 @@ describe('daily pick lock', () => {
     expect(pickConfidenceOnly.confidence).toBe(0.62);
     expect(pickConfidenceOnly.winProbability).toBeNull();
     expect(pickConfidenceOnly.winProbabilitySource).toBeNull();
+  });
+
+  it('L68: rejects duplicate legs by canonical event id + market + selection without locking', () => {
+    const data = [
+      '=== COMPACT SLATE ===',
+      'event_id=NBA-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R1:SPR CHA -2.5(-110)',
+      'event_id= nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R4:SPR  cha -2.5(-110)',
+      'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | rows=R7:SPR BUF -1.5(-110)',
+    ].join('\n');
+    const rawRequest = makeRawRequest();
+    rawRequest.data = data;
+    rawRequest.eventIds = ['NBA-1', 'nba-1', 'nfl-1'];
+    const snapshot = adaptShadowSnapshot(rawRequest);
+    const report = minimalLockReport(
+      [
+        { row: 'R1', reason: 'first copy' },
+        { row: 'R4', reason: 'duplicate copy' },
+        { row: 'R7', reason: 'third leg' },
+      ],
+      'run-l68-duplicate'
+    );
+    const pick = buildLockedPick({
+      report,
+      snapshot,
+      date: DATE,
+      lessons: null,
+      now: new Date(`${DATE}T12:00:00.000Z`),
+    });
+    expect(pick.status).toBe('no_play');
+    expect(pick.legs).toEqual([]);
+    expect(pick.stake.units).toBe(0);
+    expect(pick.noPlayReason).toMatch(/duplicate leg/i);
+  });
+
+  it('L68: rejects same-event duplicate legs with a duplicate reason', () => {
+    const data = [
+      '=== COMPACT SLATE ===',
+      'event_id=nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R1:SPR CHA -2.5(-110),R4:SPR CHA -2.5(-110)',
+      'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | rows=R7:SPR BUF -1.5(-110)',
+    ].join('\n');
+    const rawRequest = makeRawRequest();
+    rawRequest.data = data;
+    rawRequest.eventIds = ['nba-1', 'nfl-1'];
+    const snapshot = adaptShadowSnapshot(rawRequest);
+    const report = minimalLockReport(
+      [
+        { row: 'R1', reason: 'first copy' },
+        { row: 'R4', reason: 'duplicate copy' },
+        { row: 'R7', reason: 'third leg' },
+      ],
+      'run-l68-same-event-duplicate'
+    );
+    const pick = buildLockedPick({
+      report,
+      snapshot,
+      date: DATE,
+      lessons: null,
+      now: new Date(`${DATE}T12:00:00.000Z`),
+    });
+    expect(pick.status).toBe('no_play');
+    expect(pick.legs).toEqual([]);
+    expect(pick.noPlayReason).toMatch(/duplicate leg/i);
+  });
+
+  it('L68: three unique legs still lock unchanged', () => {
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    const report = minimalLockReport(
+      [
+        { row: 'R1', reason: 'first leg' },
+        { row: 'R4', reason: 'second leg' },
+        { row: 'R7', reason: 'third leg' },
+      ],
+      'run-l68-unique'
+    );
+    const pick = buildLockedPick({
+      report,
+      snapshot,
+      date: DATE,
+      lessons: null,
+      now: new Date(`${DATE}T12:00:00.000Z`),
+    });
+    expect(pick.status).toBe('locked');
+    expect(pick.legs.map((leg) => leg.rowId)).toEqual(['R1', 'R4', 'R7']);
+    expect(pick.legs).toHaveLength(3);
+    expect(pick.parlay.legCount).toBe(3);
   });
 
   it('records a clear no-play instead of inventing legs when the manager does not return 3 valid legs', async () => {
