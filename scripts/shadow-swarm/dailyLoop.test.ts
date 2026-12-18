@@ -614,6 +614,43 @@ describe('daily pick lock', () => {
     await expect(assertPickNotLocked(runsDir, DATE)).rejects.toThrow(/refusing to overwrite/i);
   });
 
+  it('L67: records explicit manager win probability without deriving it from confidence', async () => {
+    const dir = await makeTempDir();
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
+    const lessons = await loadLessonsDocument(lessonsPath);
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        metadata: { ...DAILY_MANAGER_CARD.metadata, winProbability: 0.71 },
+      });
+    const reportWithProbability = await runShadowSwarm(snapshot, { lessons, runId: 'run-pick-prob' });
+    const pickWithProbability = buildLockedPick({
+      report: reportWithProbability,
+      snapshot,
+      date: DATE,
+      lessons,
+      now: new Date(`${DATE}T12:00:00.000Z`),
+    });
+    expect(pickWithProbability.confidence).toBe(0.62);
+    expect(pickWithProbability.winProbability).toBe(0.71);
+    expect(pickWithProbability.winProbabilitySource).toBe('manager.metadata.winProbability');
+
+    handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
+    const reportConfidenceOnly = await runShadowSwarm(snapshot, { lessons, runId: 'run-pick-confidence' });
+    const pickConfidenceOnly = buildLockedPick({
+      report: reportConfidenceOnly,
+      snapshot,
+      date: DATE,
+      lessons,
+      now: new Date(`${DATE}T12:00:00.000Z`),
+    });
+    expect(pickConfidenceOnly.confidence).toBe(0.62);
+    expect(pickConfidenceOnly.winProbability).toBeNull();
+    expect(pickConfidenceOnly.winProbabilitySource).toBeNull();
+  });
+
   it('records a clear no-play instead of inventing legs when the manager does not return 3 valid legs', async () => {
     const dir = await makeTempDir();
     const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
@@ -873,7 +910,16 @@ describe('audit and lessons updates', () => {
     expect(savedAudit.dataThatDrovePick.citedLessons.map((c: any) => c.id)).toEqual(['RULE-001']);
     expect(savedAudit.dataIgnored).toEqual(['referee assignments']);
     expect(savedAudit.missingData).toEqual(['weather forecast']);
-    expect(savedAudit.confidenceBrier).toMatchObject({ confidence: 0.62, outcomeScore: 0, brier: 0.3844 });
+    expect(savedAudit.confidenceBrier).toMatchObject({
+      confidence: 0.62,
+      winProbability: null,
+      winProbabilitySource: null,
+      outcomeScore: 0,
+      brier: null,
+      available: false,
+    });
+    expect(savedAudit.confidenceBrier.reason).toContain('No explicit calibrated win probability');
+    expect(savedAudit.confidenceBrier.note).toContain('Brier unavailable');
     expect(savedAudit.nextChanges).toEqual(
       expect.arrayContaining(['Capture closing line movement earlier', 'Keep process; review variance over more games.'])
     );
@@ -918,7 +964,9 @@ describe('audit and lessons updates', () => {
     expect(lessonsAfterFirst).toContain('- Data that drove pick:');
     expect(lessonsAfterFirst).toContain('- Data ignored: referee assignments');
     expect(lessonsAfterFirst).toContain('- Missing data: weather forecast');
-    expect(lessonsAfterFirst).toContain('- Confidence/Brier: Confidence 0.62; outcome score 0; Brier 0.3844');
+    expect(lessonsAfterFirst).toContain(
+      '- Confidence/Brier: Brier unavailable: No explicit calibrated win probability on the pick; confidence is not a win probability. Confidence 0.62; outcome score 0.'
+    );
     expect(lessonsAfterFirst).toContain('- Next changes:');
     expect(lessonsAfterFirst).toContain('- Rules applied/cited: RULE-001');
 
@@ -974,6 +1022,8 @@ describe('audit and lessons updates', () => {
     expect(firstAudit.audit.result.parlayResult).toBe('pending');
     expect(firstAudit.audit.processVsLuck.label).toBe('pending');
     expect(firstAudit.audit.confidenceBrier.brier).toBeNull();
+    expect(firstAudit.audit.confidenceBrier.available).toBe(false);
+    expect(firstAudit.audit.confidenceBrier.reason).toContain('Outcome pending');
     expect(firstAudit.audit.missingData).toEqual(
       expect.arrayContaining(['weather forecast', 'pending outcomes for event(s): nhl-1'])
     );
@@ -1131,6 +1181,82 @@ describe('audit and lessons updates', () => {
     const untouched = parsed.rules.find((rule) => rule.id === 'RULE-002')!;
     expect(untouched).toMatchObject({ games: 1, wins: 0, losses: 1 });
     expect(untouched.applied).toEqual(['2026-12-16']);
+  });
+
+  it('L67: confidence-only pick reports Brier unavailable instead of scoring confidence', async () => {
+    const dir = await makeTempDir();
+    const runsDir = path.join(dir, 'shadow-runs');
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
+    const pick = fixturePick();
+    expect(pick.winProbability).toBeUndefined();
+    const pickPath = await writePickFixture(runsDir, pick);
+    const outcomesPath = await writeTempFile(
+      dir,
+      'outcomes-l67-confidence.json',
+      JSON.stringify({
+        asOf: '2026-12-18T03:00:00Z',
+        legs: {
+          R1: { result: 'win' },
+          R4: { result: 'loss' },
+          R7: { result: 'win' },
+        },
+      })
+    );
+    await gradeDailyPick({ pickPath, outcomesPath, now: new Date('2026-12-18T00:05:00.000Z') });
+    const { audit } = await auditDailyPick({ pickPath, lessonsPath, now: new Date('2026-12-18T00:10:00.000Z') });
+    expect(audit.confidenceBrier).toMatchObject({
+      confidence: 0.62,
+      winProbability: null,
+      winProbabilitySource: null,
+      outcomeScore: 0,
+      brier: null,
+      available: false,
+    });
+    expect(audit.confidenceBrier.reason).toContain('No explicit calibrated win probability');
+    expect(audit.confidenceBrier.note).toContain('Brier unavailable');
+    expect(JSON.stringify(audit.confidenceBrier)).not.toContain('0.3844');
+    const lessonsText = await readFile(lessonsPath, 'utf8');
+    expect(lessonsText).toContain('- Confidence/Brier: Brier unavailable:');
+    expect(lessonsText).not.toContain('Brier 0.3844');
+  });
+
+  it('L67: explicit win probability pick computes Brier from probability, not confidence', async () => {
+    const dir = await makeTempDir();
+    const runsDir = path.join(dir, 'shadow-runs');
+    const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
+    const pick: ShadowLockedPick = {
+      ...fixturePick(),
+      winProbability: 0.7,
+      winProbabilitySource: 'manager.metadata.winProbability',
+    };
+    const pickPath = await writePickFixture(runsDir, pick);
+    const outcomesPath = await writeTempFile(
+      dir,
+      'outcomes-l67-probability.json',
+      JSON.stringify({
+        asOf: '2026-12-18T03:00:00Z',
+        legs: {
+          R1: { result: 'win' },
+          R4: { result: 'loss' },
+          R7: { result: 'win' },
+        },
+      })
+    );
+    await gradeDailyPick({ pickPath, outcomesPath, now: new Date('2026-12-18T00:05:00.000Z') });
+    const { audit } = await auditDailyPick({ pickPath, lessonsPath, now: new Date('2026-12-18T00:10:00.000Z') });
+    expect(audit.confidenceBrier).toMatchObject({
+      confidence: 0.62,
+      winProbability: 0.7,
+      winProbabilitySource: 'manager.metadata.winProbability',
+      outcomeScore: 0,
+      brier: 0.49,
+      available: true,
+      reason: null,
+    });
+    expect(audit.confidenceBrier.note).toContain('Brier 0.49');
+    const lessonsText = await readFile(lessonsPath, 'utf8');
+    expect(lessonsText).toContain('Brier 0.49');
+    expect(lessonsText).not.toContain('Brier 0.3844');
   });
 
   it('L63: falls back to lessonsApplied rules for a legacy pick with no citation data', async () => {

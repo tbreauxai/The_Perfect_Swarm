@@ -11,7 +11,7 @@ import {
 } from './lessons.ts';
 import type { ShadowLessonCitation, ShadowLockedPick } from './daily.ts';
 import { gradePathFor, type ShadowGrade, type ShadowGradedLeg } from './grade.ts';
-import { roundTo } from './daily.ts';
+import { normalizeWinProbability, roundTo } from './daily.ts';
 import {
   readComparisonSummaryForAudit,
   type ShadowAuditComparisonSummary,
@@ -40,8 +40,12 @@ export interface ShadowProcessVsLuck {
 
 export interface ShadowConfidenceBrier {
   confidence: number;
+  winProbability: number | null;
+  winProbabilitySource: string | null;
   outcomeScore: number | null;
   brier: number | null;
+  available: boolean;
+  reason: string | null;
   note: string;
 }
 
@@ -220,32 +224,109 @@ function classifyProcessVsLuck(result: ShadowGrade['parlayResult'], clvAvg: numb
       };
 }
 
+function readExplicitWinProbability(pick: ShadowLockedPick): {
+  winProbability: number | null;
+  winProbabilitySource: string | null;
+  invalidRaw: string | null;
+} {
+  const rawPick = pick as any;
+  const candidates: Array<[unknown, string | null]> = [
+    [
+      rawPick.winProbability,
+      typeof rawPick.winProbabilitySource === 'string' && rawPick.winProbabilitySource.trim()
+        ? rawPick.winProbabilitySource.trim()
+        : 'pick.winProbability',
+    ],
+    [
+      rawPick.win_probability,
+      typeof rawPick.win_probability_source === 'string' && rawPick.win_probability_source.trim()
+        ? rawPick.win_probability_source.trim()
+        : 'pick.win_probability',
+    ],
+    [rawPick.parlayWinProbability, 'pick.parlayWinProbability'],
+    [rawPick.parlay_win_probability, 'pick.parlay_win_probability'],
+    [rawPick.probability, 'pick.probability'],
+  ];
+  for (const [raw, source] of candidates) {
+    if (raw === undefined || raw === null || raw === '') continue;
+    const normalized = normalizeWinProbability(raw);
+    if (normalized !== null) {
+      return { winProbability: normalized, winProbabilitySource: source, invalidRaw: null };
+    }
+    return { winProbability: null, winProbabilitySource: source, invalidRaw: String(raw) };
+  }
+  return { winProbability: null, winProbabilitySource: null, invalidRaw: null };
+}
+
 function buildConfidenceBrier(pick: ShadowLockedPick, result: ShadowGrade['parlayResult']): ShadowConfidenceBrier {
   const confidence = pick.confidence;
-  if (result === 'pending') {
-    return {
-      confidence,
-      outcomeScore: null,
-      brier: null,
-      note: `Outcome pending; Brier score deferred. Confidence ${confidence}.`,
-    };
-  }
+  const explicit = readExplicitWinProbability(pick);
+  const { winProbability, winProbabilitySource } = explicit;
+
   if (result === 'no_play') {
     return {
       confidence: 0,
+      winProbability: null,
+      winProbabilitySource: null,
       outcomeScore: null,
       brier: null,
+      available: false,
+      reason: 'No wager locked; Brier score not applicable.',
       note: 'No wager locked; Brier score not applicable.',
     };
   }
+
+  if (result === 'pending') {
+    const reason =
+      winProbability !== null
+        ? 'Outcome pending; Brier score deferred.'
+        : explicit.invalidRaw !== null
+          ? `Outcome pending; Brier score deferred. Explicit win probability ${explicit.invalidRaw} is invalid; expected a calibrated probability between 0 and 1.`
+          : 'Outcome pending; Brier score deferred. No explicit calibrated win probability on the pick; confidence is not a win probability.';
+    return {
+      confidence,
+      winProbability,
+      winProbabilitySource,
+      outcomeScore: null,
+      brier: null,
+      available: false,
+      reason,
+      note:
+        winProbability !== null
+          ? `Outcome pending; Brier score deferred. Win probability ${winProbability}${winProbabilitySource ? ` (${winProbabilitySource})` : ''}.`
+          : `${reason} Confidence ${confidence}.`,
+    };
+  }
+
   const outcomeScore = result === 'win' ? 1 : result === 'loss' ? 0 : 0.5;
-  const brier = roundTo((confidence - outcomeScore) ** 2, 4);
+  if (winProbability === null) {
+    const reason =
+      explicit.invalidRaw !== null
+        ? `Explicit win probability ${explicit.invalidRaw} is invalid; expected a calibrated probability between 0 and 1.`
+        : 'No explicit calibrated win probability on the pick; confidence is not a win probability.';
+    return {
+      confidence,
+      winProbability: null,
+      winProbabilitySource,
+      outcomeScore,
+      brier: null,
+      available: false,
+      reason,
+      note: `Brier unavailable: ${reason} Confidence ${confidence}; outcome score ${outcomeScore}.`,
+    };
+  }
+
+  const brier = roundTo((winProbability - outcomeScore) ** 2, 4);
   const calibration = brier <= 0.1 ? 'well calibrated for this game' : brier <= 0.25 ? 'moderately calibrated' : 'poorly calibrated';
   return {
     confidence,
+    winProbability,
+    winProbabilitySource,
     outcomeScore,
     brier,
-    note: `Confidence ${confidence}; outcome score ${outcomeScore}; Brier ${brier} (${calibration}). One game is a calibration observation, not proof.`,
+    available: true,
+    reason: null,
+    note: `Win probability ${winProbability}${winProbabilitySource ? ` (${winProbabilitySource})` : ''}; outcome score ${outcomeScore}; Brier ${brier} (${calibration}). Confidence ${confidence} is not used as win probability. One game is a calibration observation, not proof.`,
   };
 }
 

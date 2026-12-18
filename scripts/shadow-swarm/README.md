@@ -216,8 +216,10 @@ npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
 - Builds one locked pick from the guarded manager result: exactly 3 legs from 3 distinct events,
   each with its original slate option text, market/selection/line, original American and decimal
   odds, event/matchup, pick reason, stake (manager `metadata.stakeUnits`, default `1`), confidence
-  (manager `metadata.confidence`, or scorecard average, default `0.5`), reasoning, parlay odds,
-  lesson citations, and lesson set hash/version.
+  (manager `metadata.confidence`, or scorecard average, default `0.5`; never treated as a win
+  probability), optional explicit parlay win probability (`metadata.winProbability` /
+  `metadata.parlayWinProbability`, 0..1; `null` when the manager does not report one), reasoning,
+  parlay odds, lesson citations, and lesson set hash/version.
 - If the run failed, the manager passed/`no_play`, there are not exactly 3 picks, a row is unknown,
   a row is duplicated, or two legs are from the same event, the record is written with
   `status: "no_play"`, empty `legs`, a clear `noPlayReason`, and zero stake. The tool never invents
@@ -336,8 +338,11 @@ npm run shadow:swarm -- audit --date 2026-12-17 \
   e.g. `process_good_result_unlucky`, `result_luck_possible`, `process_good_result_good`,
   `pending`, `no_play`), `clv` (per-leg + average, or `available: false`), `dataThatDrovePick`
   (reasoning, legs with original odds, cited lessons), `dataIgnored`, `missingData` (manager
-  reported missing data plus pending event ids), `confidenceBrier` (confidence, outcome score
-  1/0/0.5, Brier `(confidence - outcomeScore)^2`, calibration note; null while pending/no-play),
+  reported missing data plus pending event ids), `confidenceBrier` (confidence, explicit
+  `winProbability`/`winProbabilitySource` when the pick has one, outcome score 1/0/0.5, `available`,
+  `reason`, and calibration note; Brier is `(winProbability - outcomeScore)^2` only when an explicit
+  calibrated win probability exists, otherwise `brier: null` and `available: false` with a clear
+  reason because confidence is not a win probability; also null while pending/no-play),
   `nextChanges`, `lessonCitations`, `comparison` (summary read from a sibling `comparison.json`,
   or `null` when absent), and `lessonsUpdate` (hash/version before and after, observation id,
   applied rule ids, rule W-L update records, unmatched citations). A present comparison is added

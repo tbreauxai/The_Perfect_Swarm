@@ -45,6 +45,9 @@ export interface ShadowLockedPick {
   stake: { units: number; source: 'manager' | 'default' };
   confidence: number;
   confidenceSource: string;
+  /** Explicit calibrated parlay win probability (0..1) only when the manager reports one; never derived from confidence. */
+  winProbability?: number | null;
+  winProbabilitySource?: string | null;
   legs: ShadowPickLeg[];
   parlay: { legCount: number; decimalOdds: number | null; americanOdds: number | null };
   lessonCitations: ShadowLessonCitation[];
@@ -75,6 +78,25 @@ export interface RowCatalogEntry {
 export function roundTo(value: number, digits = 4): number {
   const factor = 10 ** digits;
   return Math.round(value * factor) / factor;
+}
+
+/** Accepts only an explicit probability in [0, 1] (or a percent string); never derives one from confidence. */
+export function normalizeWinProbability(value: unknown): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0 || value > 1) return null;
+    return roundTo(value, 4);
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const isPercent = trimmed.endsWith('%');
+    const numeric = Number(isPercent ? trimmed.slice(0, -1).trim() : trimmed);
+    if (!Number.isFinite(numeric)) return null;
+    const probability = isPercent ? numeric / 100 : numeric;
+    if (probability < 0 || probability > 1) return null;
+    return roundTo(probability, 4);
+  }
+  return null;
 }
 
 export function americanToDecimal(odds: number | null | undefined): number | null {
@@ -296,6 +318,28 @@ function extractConfidence(manager: any, report: ShadowRunReport): { confidence:
   return { confidence: 0.5, source: 'default' };
 }
 
+function extractWinProbability(manager: any): { winProbability: number; source: string } | null {
+  const meta = manager && typeof manager.metadata === 'object' && manager.metadata ? manager.metadata : {};
+  const candidates: Array<[unknown, string]> = [
+    [meta.winProbability, 'manager.metadata.winProbability'],
+    [meta.win_probability, 'manager.metadata.win_probability'],
+    [meta.parlayWinProbability, 'manager.metadata.parlayWinProbability'],
+    [meta.parlay_win_probability, 'manager.metadata.parlay_win_probability'],
+    [meta.probability, 'manager.metadata.probability'],
+    [manager?.winProbability, 'manager.winProbability'],
+    [manager?.win_probability, 'manager.win_probability'],
+    [manager?.parlayWinProbability, 'manager.parlayWinProbability'],
+    [manager?.parlay_win_probability, 'manager.parlay_win_probability'],
+    [manager?.probability, 'manager.probability'],
+  ];
+  for (const [raw, source] of candidates) {
+    if (raw === undefined || raw === null || raw === '') continue;
+    const winProbability = normalizeWinProbability(raw);
+    if (winProbability !== null) return { winProbability, source };
+  }
+  return null;
+}
+
 function extractManagerPicks(manager: any): Array<{ rowId: string; reason: string | null }> {
   const picks = Array.isArray(manager?.picks) ? manager.picks : [];
   const out: Array<{ rowId: string; reason: string | null }> = [];
@@ -439,6 +483,8 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     stake: { units: 0, source: 'default' },
     confidence: 0,
     confidenceSource: 'no_play',
+    winProbability: null,
+    winProbabilitySource: null,
     legs: [],
     parlay: { legCount: 0, decimalOdds: null, americanOdds: null },
     lessonCitations,
@@ -522,6 +568,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
 
   const stake = extractStake(manager);
   const { confidence, source: confidenceSource } = extractConfidence(manager, report);
+  const explicitWinProbability = extractWinProbability(manager);
   let parlayDecimalOdds: number | null = null;
   if (legs.every((leg) => leg.oddsDecimal !== null)) {
     parlayDecimalOdds = roundTo(
@@ -542,6 +589,8 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     stake,
     confidence,
     confidenceSource,
+    winProbability: explicitWinProbability?.winProbability ?? null,
+    winProbabilitySource: explicitWinProbability?.source ?? null,
     legs,
     parlay: {
       legCount: legs.length,
@@ -578,6 +627,8 @@ export function buildNoPlayPick(params: {
     stake: { units: 0, source: 'default' },
     confidence: 0,
     confidenceSource: 'no_play',
+    winProbability: null,
+    winProbabilitySource: null,
     legs: [],
     parlay: { legCount: 0, decimalOdds: null, americanOdds: null },
     lessonCitations: [],
