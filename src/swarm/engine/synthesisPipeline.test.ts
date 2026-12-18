@@ -1,8 +1,19 @@
-import { describe, it, expect, vi } from 'vitest';
-import { buildManagerRecoveryFromSpecialists, compileSynthesisPrompt, executeManagerSynthesis } from './synthesisPipeline.ts';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+    buildManagerRecoveryFromSpecialists,
+    compileSynthesisPrompt,
+    executeManagerSynthesis,
+    MANAGER_SYNTHESIS_CALL_TIMEOUT_MS,
+    MANAGER_SYNTHESIS_TOTAL_TIMEOUT_MS
+} from './synthesisPipeline.ts';
 import { createRunMemoryBudget } from './memoryGrounding.ts';
 import { Agent } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
+import { ProviderRegistry } from '../providers/registry.ts';
+import { NvidiaAdapter } from '../providers/nvidia.ts';
+import { CloudflareAdapter } from '../providers/cloudflare.ts';
+import { globalProviderLimiter } from '../providers/limiter.ts';
+import { globalTokenBudgetManager } from '../loadBalancer.ts';
 import type { ClusterDigest } from '../communication.ts';
 
 describe('Adaptive Manager Synthesis & Context Ceiling Protection (synthesisPipeline.ts)', () => {
@@ -762,5 +773,187 @@ describe('L62 manager recovery respects critic allowlist', () => {
             criticVerdictApproved: false,
             existing: { criticApproved: true }
         })).toBeNull();
+    });
+});
+
+describe('L83 manager synthesis deadline and hung-provider failover', () => {
+    const lbStub: any = {
+        calculateScore: () => 0,
+        executeWithTelemetry: (_p: any, fn: () => Promise<any>) => fn()
+    };
+    const managerOk = JSON.stringify({
+        ui_title: 'Manager ok',
+        summary: 'failover summary',
+        analysis: 'failover summary',
+        picks: [],
+        criticApproved: true,
+        wageringPass: false,
+        pass: false,
+        components: []
+    });
+    const slate = 'event_id=nba-40191000 | sport=basketball_nba | Away @ Home | options: R11 ML CC(+131), R24 SPR TR -5.5(-110)';
+
+    beforeEach(() => {
+        globalProviderLimiter.reset();
+        globalTokenBudgetManager.reset();
+    });
+
+    afterEach(() => {
+        ProviderRegistry.register(new NvidiaAdapter());
+        ProviderRegistry.register(new CloudflareAdapter());
+        globalProviderLimiter.reset();
+        globalTokenBudgetManager.reset();
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    it('L83: hung NVIDIA lightning synthesis fails over to the backup and finishes within the per-call timeout', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        let primaryCalls = 0;
+        let primaryTimeoutMs: number | undefined;
+        let backupCalls = 0;
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            async call(opts: any) {
+                primaryCalls++;
+                primaryTimeoutMs = opts.timeoutMs;
+                await new Promise<void>((_, reject) => {
+                    setTimeout(() => {
+                        reject(new Error(`[TIMEOUT] nvidia simulated hang after ${opts.timeoutMs}ms`));
+                    }, opts.timeoutMs);
+                });
+            }
+        } as any);
+        ProviderRegistry.register({
+            providerName: 'cloudflare',
+            async call() {
+                backupCalls++;
+                return managerOk;
+            }
+        } as any);
+
+        const manager = new Agent(
+            'Manager Node',
+            'nvidia/nemotron-3.5-lightning-30b-a3b',
+            'nvidia',
+            'nvapi-test',
+            undefined,
+            [{ provider: 'cloudflare' as any, modelName: 'cf-manager-model', apiKey: 'cf-test' }],
+            lbStub,
+            'manager'
+        );
+        manager.preserveFallbackOrder = true;
+        const context = new SwarmContext();
+        const pending = executeManagerSynthesis(
+            manager,
+            'Task:\n<user_task>\nSynthesize slate\n</user_task>',
+            context,
+            undefined,
+            true
+        );
+
+        await vi.advanceTimersByTimeAsync(MANAGER_SYNTHESIS_CALL_TIMEOUT_MS);
+        const result: any = await pending;
+
+        expect(primaryCalls).toBe(1);
+        expect(primaryTimeoutMs).toBeDefined();
+        expect(primaryTimeoutMs!).toBeLessThanOrEqual(MANAGER_SYNTHESIS_CALL_TIMEOUT_MS);
+        expect(primaryTimeoutMs!).toBeLessThan(60_000);
+        expect(backupCalls).toBe(1);
+        expect(result.summary).toContain('failover summary');
+        expect(
+            context.events.some(
+                (e) =>
+                    e.action === 'Provider Failover Triggered' &&
+                    (e as any).failover?.fromProvider === 'nvidia' &&
+                    (e as any).failover?.toProvider === 'cloudflare'
+            )
+        ).toBe(true);
+    });
+
+    it('L83: hung primary plus hung backup stops at the manager total deadline, stays under 240s, and recovers specialist picks', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        let primaryCalls = 0;
+        let backupCalls = 0;
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            async call(opts: any) {
+                primaryCalls++;
+                await new Promise<void>((_, reject) => {
+                    setTimeout(() => {
+                        reject(new Error(`[TIMEOUT] nvidia simulated hang after ${opts.timeoutMs}ms`));
+                    }, opts.timeoutMs);
+                });
+            }
+        } as any);
+        ProviderRegistry.register({
+            providerName: 'cloudflare',
+            async call(opts: any) {
+                backupCalls++;
+                await new Promise<void>((_, reject) => {
+                    const abort = () => reject(Object.assign(new Error('manager_synthesis_timeout'), { name: 'AbortError' }));
+                    if (opts.signal?.aborted) abort();
+                    else opts.signal?.addEventListener('abort', abort, { once: true });
+                });
+            }
+        } as any);
+
+        const manager = new Agent(
+            'Manager Node',
+            'nvidia/nemotron-3.5-lightning-30b-a3b',
+            'nvidia',
+            'nvapi-test',
+            undefined,
+            [{ provider: 'cloudflare' as any, modelName: 'cf-manager-model', apiKey: 'cf-test' }],
+            lbStub,
+            'manager'
+        );
+        manager.preserveFallbackOrder = true;
+        const context = new SwarmContext();
+        const runController = new AbortController();
+        Object.defineProperty(runController.signal, 'deadlineAt', {
+            value: Date.now() + 240_000,
+            enumerable: false,
+            configurable: true
+        });
+        (context as any).abortSignal = runController.signal;
+        const specialistPicks = [
+            { row: 'R11', side: 'ML CC(+131)', eventId: 'nba-40191000', market: 'moneyline', reason: 'R11 row supports CC moneyline.' }
+        ];
+        const pending = executeManagerSynthesis(
+            manager,
+            `Task:\n<user_task>\nSynthesize slate\n</user_task>\n${slate}`,
+            context,
+            undefined,
+            true,
+            undefined,
+            undefined,
+            {
+                rawBoard: slate,
+                specialistPicks,
+                criticVerdictApproved: true,
+                criticScorecard: {
+                    seat: 'critic',
+                    status: 'ok',
+                    picks: [{ row: 'R11', note: 'clean' }],
+                    edge: 1.5,
+                    key_risk: 'late injury report',
+                    confidence: 0.6
+                }
+            }
+        );
+
+        await vi.advanceTimersByTimeAsync(MANAGER_SYNTHESIS_TOTAL_TIMEOUT_MS);
+        const result: any = await pending;
+
+        expect(Date.now()).toBeLessThanOrEqual(MANAGER_SYNTHESIS_TOTAL_TIMEOUT_MS);
+        expect(Date.now()).toBeLessThan(240_000);
+        expect(primaryCalls).toBe(1);
+        expect(backupCalls).toBe(1);
+        expect(result.managerSynthesisRecovered).toBe(true);
+        expect(result.picks.map((p: any) => p.row)).toEqual(['R11']);
     });
 });

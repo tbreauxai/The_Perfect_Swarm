@@ -229,6 +229,49 @@ describe('readGameContextFromStore & gameContext validation', () => {
         }
     });
 
+    it('aggregates unresolved 32-hex id warnings into one log without changing scope resolution', async () => {
+        const hexIds = Array.from({ length: 12 }, (_, i) => (i + 1).toString(16).padStart(32, '0'));
+        const scopeRes = resolveTrustedRetrievalScope({
+            body: {
+                retrievalContext: {
+                    version: 1,
+                    purpose: 'parlay',
+                    asOf: '2026-11-06T18:00:00.000Z',
+                    groups: [
+                        {
+                            sport: 'americanfootball_nfl',
+                            date: '2026-11-06',
+                            eventIds: hexIds
+                        }
+                    ]
+                }
+            },
+            callerAppId: 'duelodds',
+            now: fixedNow
+        });
+        expect(scopeRes.ok).toBe(true);
+        if (!scopeRes.ok) return;
+
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const fetchFn = vi.fn(async (url: string) => {
+            expect(url).toContain('/canonical_game_aliases?');
+            return new Response(JSON.stringify([]), { status: 200 });
+        });
+        const res = await readGameContextFromStore(readCfg, scopeRes.scope, fetchFn as any);
+
+        expect(res.status).toBe('ok');
+        if (res.status === 'ok') {
+            expect(res.results).toEqual([]);
+        }
+        const unresolvedWarnings = warnSpy.mock.calls
+            .map((call) => String(call[0]))
+            .filter((msg) => msg.includes('Unresolved 32-hex ids skipped'));
+        expect(unresolvedWarnings).toHaveLength(1);
+        expect(unresolvedWarnings[0]).toContain('count=12');
+        expect(unresolvedWarnings[0]).toContain(hexIds[0]!);
+        warnSpy.mockRestore();
+    });
+
     it('rejects post-cutoff timestamps, stale odds (>15m), and target-game leak in form/h2h', async () => {
         const scopeRes = resolveTrustedRetrievalScope({
             body: {

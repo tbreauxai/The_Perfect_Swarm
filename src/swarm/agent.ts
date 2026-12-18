@@ -1839,8 +1839,20 @@ export class Agent {
                     return parsedOutput;
                 } catch (err: any) {
                     // An aborted run never retries or fails over.
-                    throwIfAborted(runSignal);
-                    if (isAbortError(err)) throw err;
+                    if (runSignal?.aborted || isAbortError(err)) {
+                        const abortEvent = {
+                            agentRole: eventRole,
+                            action: 'Failed execution',
+                            modelName: `${currentTarget.provider} / ${currentTarget.modelName || this.modelName}`,
+                            prompt,
+                            error: err?.message || String(err || 'Run aborted'),
+                            durationMs: Math.max(0, Date.now() - attemptStartTime)
+                        };
+                        context.addEvent(abortEvent);
+                        SwarmTracer.getInstance().logEvent(abortEvent);
+                        throwIfAborted(runSignal);
+                        throw err;
+                    }
                     lastError = err;
                     lastFailedProvider = currentTarget.provider;
                     lastFailedModel = currentTarget.modelName || this.modelName;

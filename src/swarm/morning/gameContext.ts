@@ -1361,6 +1361,7 @@ export async function readGameContextFromStore(
         eventIds: string[];
         entityIds?: string[];
     }> = [];
+    const unresolvedHexIds: string[] = [];
 
     for (const g of scope.groups) {
         const hexEventIds = g.eventIds.filter((id) => HEX_32_REGEX.test(id));
@@ -1407,7 +1408,7 @@ export async function readGameContextFromStore(
                 if (canonical) {
                     resolvedEventIds.push(canonical);
                 } else {
-                    console.warn(`[HistoryContextStore] Unresolved 32-hex id skipped: count=1, id=${evId}`);
+                    unresolvedHexIds.push(evId);
                 }
             } else {
                 resolvedEventIds.push(evId);
@@ -1423,7 +1424,7 @@ export async function readGameContextFromStore(
                     if (canonical) {
                         resolvedEntityIds.push(canonical);
                     } else {
-                        console.warn(`[HistoryContextStore] Unresolved 32-hex id skipped: count=1, id=${entId}`);
+                        unresolvedHexIds.push(entId);
                     }
                 } else {
                     resolvedEntityIds.push(entId);
@@ -1437,6 +1438,16 @@ export async function readGameContextFromStore(
             eventIds: resolvedEventIds,
             ...(resolvedEntityIds ? { entityIds: resolvedEntityIds } : {})
         });
+    }
+
+    if (unresolvedHexIds.length === 1) {
+        console.warn(`[HistoryContextStore] Unresolved 32-hex id skipped: count=1, id=${unresolvedHexIds[0]}`);
+    } else if (unresolvedHexIds.length > 1) {
+        const uniqueUnresolved = Array.from(new Set(unresolvedHexIds));
+        const sample = uniqueUnresolved.slice(0, 3).join(',');
+        console.warn(
+            `[HistoryContextStore] Unresolved 32-hex ids skipped: count=${unresolvedHexIds.length}${sample ? ` sample=${sample}` : ''}`
+        );
     }
 
     const expectedOrder: Array<{ sport: string; game_date: string; event_id: string }> = [];
