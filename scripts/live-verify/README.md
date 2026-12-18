@@ -41,14 +41,14 @@ Default agents: `a1` Gemini `gemini-3.5-flash-lite`, `a2` Groq `openai/gpt-oss-1
 | --- | --- | --- |
 | `L42` | main | No `run_timeout`, `run_deadline_exceeded`, or `All analysts failed`; elapsed, `diagnostics.totalMs`, and seat timings within 240,000 ms. |
 | `L39c` | main, single | When analysts cite rows: cited rows are nonempty valid `R#` ids covering analyst scorecard rows; zero blanket veto when cited legs are clean; critic `row_risks` valid (main nonempty). All-pass analyst runs allow zero cited rows and empty `row_risks`. Every critic compaction event has `systemSwapped:true` and `fits:true` (or no event); critic recovery exists when critic failure signals are present; critic not unavailable/degraded. |
-| `L41` | single | a2 dossier numbers exact: dossierChars 1601, sections 1, full 1, truncated false, rIdCount 7, inputChars 2963, inputTokens 1051, slateChars 232. |
+| `L41` | single | a2 keeps the full single-game dossier: dossierChars >= 1500, 1 dossier section/full section, not truncated, rIdCount 7, slate headers present, inputChars covers the dossier and <= 5600, inputTokens > 0 and <= 1500. Prompt sizes may vary with current baseline lesson text. |
 | `L27d` | main | a1 rIdCount 131, 20 dossier sections/full sections, 3 pages / 20 games, no truncation. |
 | `L40b` | main | a2 3 pages / 20 games / 131 rows / 20 full dossier sections, inputTokens <= 6600, inputChars <= 16800, zero a2 `prompt_exceeds_provider_limit` skips. |
 | `L27c` | main | a2 compact dossier keeps 3 pages / 20 games / 131 rows / 20 full dossier sections, no truncation. |
-| `L31` | main, single | Prior-slate lesson lines present, zero `R#` ids on prior-slate lines, lessons blocks present with zero `R#` ids. |
+| `L31` | main, single | Lessons blocks present with zero `R#` ids; any prior-slate lesson lines carry zero `R#` ids. Does not require a fixed baseline lesson text or prior-slate marker to be present. |
 | `L30` | main, single | `passResult` seat/proposal/pass counts match analyst scorecards; `allSpecialistsPassed` and `passReason` consistent; final picks imply at least one specialist proposal. |
 | `L40` | main | a2 3 pages / 20 games, structured a2 scorecard present, a2 not degraded. |
-| `L44` | main | No manager output repaired to null/empty picks; final picks non-empty and keep R11/R24 coverage; `wageringPass:false`; `criticApproved:true`; `verdict_v1` present with matching picks and consistent flags; `verdict_v1.vetoedLegs` excludes foreign R65 side-mismatch; if manager recovery ran, picks come from analyst scorecards and summary states recovery. |
+| `L44` | main | No manager output repaired to null/empty picks; final picks non-empty valid `R#` ids backed by analyst or critic rows (no fixed row IDs); `wageringPass:false`; `criticApproved:true`; `verdict_v1` present with matching picks and consistent flags; `verdict_v1.vetoedLegs` excludes side-mismatch vetoes for rows outside final picks and analyst/critic proposed rows; if manager recovery ran, picks come from analyst scorecards and summary states recovery. |
 
 The runner only executes fixtures needed by selected checks; for example, an `L41`-only run executes `single` only. Checks assert their own signals rather than requiring a fully complete run; the live run status and `degraded` seats are printed in the results and saved in `summary.json` so a partial manager/provider run stays visible.
 

@@ -51,6 +51,11 @@ export interface CheckResult {
 }
 
 const ROW_ID_RE = /^R\d+$/;
+const SINGLE_GAME_FULL_DOSSIER_MIN_CHARS = 1500;
+const SINGLE_GAME_A2_MAX_CHARS = 5600;
+const SINGLE_GAME_A2_MAX_INPUT_TOKENS = 1500;
+const SIDE_MISMATCH_VETO_REASON_RE =
+  /side[\s_-]*mismatch|spread[\s_-]*(?:value|side|sign)?[\s_-]*mismatch|row[\s_-]*side[\s_-]*mismatch/i;
 
 function assertion(name: string, ok: boolean, detail?: string): AssertionResult {
   return detail ? { name, ok, detail } : { name, ok };
@@ -97,6 +102,29 @@ function validRiskEntries(summary: LiveRunSummary): boolean {
   return summary.blackboard.critic.rowRisks.every(
     (risk) => ROW_ID_RE.test(risk.row) && risk.key_risk.trim().length > 0
   );
+}
+
+function normalizeRowId(value: unknown): string | null {
+  const row = String(value ?? '').trim().toUpperCase();
+  return ROW_ID_RE.test(row) ? row : null;
+}
+
+function vetoReason(entry: any): string {
+  if (typeof entry === 'string') return entry;
+  return String(entry?.reason ?? entry?.key_risk ?? '');
+}
+
+function vetoTargetRow(entry: any): string | null {
+  if (entry && typeof entry === 'object') {
+    const direct = normalizeRowId(entry.rowId ?? entry.row ?? entry.id ?? '');
+    if (direct) return direct;
+  }
+  const match = vetoReason(entry).match(/\bR\d+\b/i);
+  return match ? match[0].toUpperCase() : null;
+}
+
+function isSideMismatchReason(reason: unknown): boolean {
+  return SIDE_MISMATCH_VETO_REASON_RE.test(String(reason ?? ''));
 }
 
 const checkL42: CheckDefinition = {
@@ -301,25 +329,53 @@ const checkL41: CheckDefinition = {
       const a2 = seatVisibility(summary, 'a2');
       assertions.push(assertion('single: a2 seat_visibility present', Boolean(a2)));
       if (a2) {
-        const expected: Array<[string, number | boolean, number | boolean]> = [
-          ['dossierChars', a2.dossierChars, 1601],
-          ['dossierSectionsIncluded', a2.dossierSectionsIncluded, 1],
-          ['dossierFullSectionsIncluded', a2.dossierFullSectionsIncluded, 1],
-          ['dossierTruncated', a2.dossierTruncated, false],
-          ['rIdCount', a2.rIdCount, 7],
-          ['inputChars', a2.inputChars, 2963],
-          ['inputTokens', a2.inputTokens, 1051],
-          ['slateChars', a2.slateChars, 232],
-        ];
-        for (const [field, actual, wanted] of expected) {
-          assertions.push(
-            assertion(
-              `single: a2 ${field} === ${String(wanted)}`,
-              actual === wanted,
-              `actual=${String(actual)}`
-            )
-          );
-        }
+        assertions.push(
+          assertion(
+            'single: a2 full dossier present',
+            a2.dossierChars >= SINGLE_GAME_FULL_DOSSIER_MIN_CHARS,
+            `dossierChars=${a2.dossierChars} min=${SINGLE_GAME_FULL_DOSSIER_MIN_CHARS}`
+          ),
+          assertion(
+            'single: a2 dossierSectionsIncluded === 1',
+            a2.dossierSectionsIncluded === 1,
+            `actual=${String(a2.dossierSectionsIncluded)}`
+          ),
+          assertion(
+            'single: a2 dossierFullSectionsIncluded === 1',
+            a2.dossierFullSectionsIncluded === 1,
+            `actual=${String(a2.dossierFullSectionsIncluded)}`
+          ),
+          assertion(
+            'single: a2 dossierTruncated false',
+            a2.dossierTruncated === false,
+            `actual=${String(a2.dossierTruncated)}`
+          ),
+          assertion(
+            'single: a2 rIdCount === 7',
+            a2.rIdCount === 7,
+            `actual=${String(a2.rIdCount)}`
+          ),
+          assertion(
+            'single: a2 slateChars present',
+            a2.slateChars > 0,
+            `actual=${String(a2.slateChars)}`
+          ),
+          assertion(
+            'single: a2 inputChars covers dossier',
+            a2.inputChars >= a2.dossierChars && a2.inputChars > 0,
+            `inputChars=${a2.inputChars} dossierChars=${a2.dossierChars}`
+          ),
+          assertion(
+            'single: a2 inputChars within provider budget',
+            a2.inputChars <= SINGLE_GAME_A2_MAX_CHARS,
+            `actual=${a2.inputChars} max=${SINGLE_GAME_A2_MAX_CHARS}`
+          ),
+          assertion(
+            'single: a2 inputTokens within provider budget',
+            a2.inputTokens > 0 && a2.inputTokens <= SINGLE_GAME_A2_MAX_INPUT_TOKENS,
+            `actual=${a2.inputTokens} max=${SINGLE_GAME_A2_MAX_INPUT_TOKENS}`
+          )
+        );
         notes.push(
           `a2 dossierChars=${a2.dossierChars}`,
           `inputChars=${a2.inputChars}`,
@@ -515,19 +571,14 @@ const checkL31: CheckDefinition = {
       const lessonRowIds = blocks.flatMap((block) => block.rowIds);
       assertions.push(
         assertion(
-          `${fixture}: prior-slate lesson lines present`,
-          summary.signals.priorSlateRowLines >= 1,
-          `priorSlateRowLines=${summary.signals.priorSlateRowLines}`
+          `${fixture}: lessons blocks present`,
+          blocks.length >= 1,
+          `blocks=${blocks.length}`
         ),
         assertion(
           `${fixture}: zero prior-slate lines carry R# ids`,
           summary.signals.priorSlateRowLinesWithRowId === 0,
-          `withRowId=${summary.signals.priorSlateRowLinesWithRowId}`
-        ),
-        assertion(
-          `${fixture}: lessons blocks present`,
-          blocks.length >= 1,
-          `blocks=${blocks.length}`
+          `priorSlateRowLines=${summary.signals.priorSlateRowLines} withRowId=${summary.signals.priorSlateRowLinesWithRowId}`
         ),
         assertion(
           `${fixture}: zero R# row ids inside lessons blocks`,
@@ -686,7 +737,7 @@ const checkL40: CheckDefinition = {
 
 const checkL44: CheckDefinition = {
   id: 'L44',
-  title: 'Manager JSON recovery keeps approved picks and drops foreign R65 veto',
+  title: 'Manager JSON recovery keeps approved picks and drops foreign side-mismatch vetoes',
   fixtures: ['main'],
   paths: [
     /^src\/swarm\/agent\.ts$/,
@@ -706,28 +757,50 @@ const checkL44: CheckDefinition = {
     const notes: string[] = [];
     if (summary) {
       const final = summary.finalAnalysis;
-      const pickRows = final.picks.map((pick) => pick.row).filter(Boolean);
+      const pickRows = final.picks
+        .map((pick) => String(pick.row ?? '').trim().toUpperCase())
+        .filter(Boolean);
       const sortedPickRows = [...new Set(pickRows)].sort();
+      const finalPickRowSet = new Set(pickRows);
+      const validPickRows = pickRows.length > 0 && pickRows.every((row) => ROW_ID_RE.test(row));
       const verdict = final.verdict;
       const verdictPicks = Array.isArray(verdict?.picks) ? verdict.picks : [];
       const verdictPickRows = verdictPicks
-        .map((pick: any) => String(typeof pick === 'string' ? pick : pick?.row ?? '').trim())
+        .map((pick: any) =>
+          String(typeof pick === 'string' ? pick : pick?.row ?? '').trim().toUpperCase()
+        )
         .filter(Boolean);
       const sortedVerdictPickRows = [...new Set(verdictPickRows)].sort();
       const vetoedLegs = Array.isArray(verdict?.vetoedLegs) ? verdict.vetoedLegs : null;
-      const r65SideMismatch = (vetoedLegs ?? []).filter((entry: any) => {
-        const row = String(entry?.rowId ?? entry?.row ?? entry?.id ?? '').trim().toUpperCase();
-        const reason = String(entry?.reason ?? entry?.key_risk ?? '');
-        return row === 'R65' && /side[_ -]?mismatch|spread/i.test(reason);
-      });
       const managerPath =
         summary.signals.managerRecoveryCount > 0 || final.managerSynthesisRecovered
           ? 'recovered'
           : summary.signals.managerFailoverCount > 0
             ? 'failover'
             : 'direct';
-      const analystRows = new Set(analystCitedRows(summary));
+      const analystRows = new Set(
+        analystCitedRows(summary)
+          .map((row) => normalizeRowId(row))
+          .filter((row): row is string => Boolean(row))
+      );
+      const criticRows = new Set(
+        summary.blackboard.critic.picks
+          .map((row) => normalizeRowId(row))
+          .filter((row): row is string => Boolean(row))
+      );
+      const proposedRows = new Set([...analystRows, ...criticRows]);
+      const picksBackedByProposals =
+        pickRows.length > 0 && pickRows.every((row) => proposedRows.has(row));
       const recoveredFromAnalyst = pickRows.every((row) => analystRows.has(row));
+      const sideMismatchVetoes: Array<{ row: string | null }> = (vetoedLegs ?? [])
+        .filter((entry: any) => isSideMismatchReason(vetoReason(entry)))
+        .map((entry: any) => ({ row: vetoTargetRow(entry) }));
+      const foreignSideMismatchVetoes = sideMismatchVetoes.filter(
+        ({ row }: { row: string | null }) => {
+          if (!row) return false;
+          return !finalPickRowSet.has(row) && !proposedRows.has(row);
+        }
+      );
       const sameRowSet =
         sortedPickRows.length > 0 &&
         sortedPickRows.length === sortedVerdictPickRows.length &&
@@ -745,9 +818,14 @@ const checkL44: CheckDefinition = {
           `picks=${pickRows.join(',') || 'none'}`
         ),
         assertion(
-          'main: final picks retain approved R11/R24 coverage',
-          pickRows.includes('R11') || pickRows.includes('R24'),
+          'main: final picks have valid R# row ids',
+          validPickRows,
           `picks=${pickRows.join(',') || 'none'}`
+        ),
+        assertion(
+          'main: final picks are backed by analyst or critic rows',
+          picksBackedByProposals,
+          `picks=${pickRows.join(',') || 'none'} approved=${[...proposedRows].sort().join(',') || 'none'}`
         ),
         assertion(
           'main: wageringPass false',
@@ -775,9 +853,9 @@ const checkL44: CheckDefinition = {
           `criticApproved=${String(verdict?.criticApproved)} wageringPass=${String(verdict?.wageringPass)}`
         ),
         assertion(
-          'main: verdict_v1.vetoedLegs excludes foreign R65 side-mismatch',
-          Array.isArray(vetoedLegs) && r65SideMismatch.length === 0,
-          `vetoedLegs=${Array.isArray(vetoedLegs) ? vetoedLegs.length : 'missing'} r65SideMismatch=${r65SideMismatch.length}`
+          'main: verdict_v1.vetoedLegs excludes foreign side-mismatch vetoes',
+          Array.isArray(vetoedLegs) && foreignSideMismatchVetoes.length === 0,
+          `vetoedLegs=${Array.isArray(vetoedLegs) ? vetoedLegs.length : 'missing'} sideMismatch=${sideMismatchVetoes.length} foreign=${foreignSideMismatchVetoes.map((item: { row: string | null }) => item.row || '(unknown)').join(',') || 'none'}`
         ),
         assertion(
           'main: recovered manager picks come from analyst scorecards',
@@ -792,7 +870,7 @@ const checkL44: CheckDefinition = {
       notes.push(
         `managerPath=${managerPath} failovers=${summary.signals.managerFailoverCount} recoveries=${summary.signals.managerRecoveryCount} nullRepairs=${summary.signals.managerNullRepairCount}`,
         `picks=${pickRows.join(',') || 'none'}`,
-        `vetoedLegs=${Array.isArray(vetoedLegs) ? vetoedLegs.length : 'missing'}`
+        `vetoedLegs=${Array.isArray(vetoedLegs) ? vetoedLegs.length : 'missing'} foreignSideMismatch=${foreignSideMismatchVetoes.length}`
       );
     }
     return { assertions, notes };

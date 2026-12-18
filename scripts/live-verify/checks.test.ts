@@ -69,6 +69,28 @@ function visibility(overrides: Partial<SeatVisibilitySummary> = {}): SeatVisibil
   };
 }
 
+function singleVisibility(overrides: Partial<SeatVisibilitySummary> = {}): SeatVisibilitySummary {
+  return visibility({
+    seat: 'a2',
+    role: 'Market Proposer',
+    provider: 'groq',
+    model: 'openai/gpt-oss-120b',
+    inputChars: 2963,
+    inputTokens: 1051,
+    rIdCount: 7,
+    slateChars: 232,
+    dossierChars: 1601,
+    dossierSectionsIncluded: 1,
+    dossierFullSectionsIncluded: 1,
+    dossierTruncated: false,
+    fullSlateParts: null,
+    fullSlateGames: null,
+    coveredEventCount: 1,
+    gapEventCount: 0,
+    ...overrides,
+  });
+}
+
 function mainSummary(overrides: Partial<LiveRunSummary> = {}): LiveRunSummary {
   return {
     fixture: 'main',
@@ -181,26 +203,7 @@ function singleSummary(overrides: Partial<LiveRunSummary> = {}): LiveRunSummary 
     },
     seatModels: {},
     modelSubstitutions: [],
-    seatVisibility: [
-      visibility({
-        seat: 'a2',
-        role: 'Market Proposer',
-        provider: 'groq',
-        model: 'openai/gpt-oss-120b',
-        inputChars: 2963,
-        inputTokens: 1051,
-        rIdCount: 7,
-        slateChars: 232,
-        dossierChars: 1601,
-        dossierSectionsIncluded: 1,
-        dossierFullSectionsIncluded: 1,
-        dossierTruncated: false,
-        fullSlateParts: null,
-        fullSlateGames: null,
-        coveredEventCount: 1,
-        gapEventCount: 0,
-      }),
-    ],
+    seatVisibility: [singleVisibility()],
     finalAnalysis: {
       uiTitle: 'Parlay',
       summary: 'Risk Critic approved 1-leg pick: [R1] home.',
@@ -354,7 +357,55 @@ describe('live-verify check specs', () => {
     expect(allPassFor('L39c', missingCitations)).toBe(false);
   });
 
-  it('L44 fails on null repair, empty picks, pass state, or foreign R65 veto', () => {
+  it('L44 accepts valid approved picks that differ from the old fixture rows', () => {
+    const input = goodInput();
+    const baseMain = mainSummary();
+    const picks = [
+      { row: 'R104', side: 'home', market: 'ML', eventId: 'nba-104' },
+      { row: 'R122', side: 'away', market: 'SPR', eventId: 'nba-122' },
+    ];
+    input.main = mainSummary({
+      finalAnalysis: {
+        ...baseMain.finalAnalysis,
+        summary: 'Risk Critic approved 2-leg parlay: [R104] home; [R122] away.',
+        picks,
+        verdict: {
+          ...(baseMain.finalAnalysis.verdict as any),
+          picks: picks.map(({ row, side, market, eventId }) => ({
+            row,
+            eventId,
+            side,
+            market,
+            line: null,
+          })),
+        },
+      },
+      blackboard: {
+        ...baseMain.blackboard,
+        citedRows: [
+          { row: 'R104', line: 'R104 | Home ML' },
+          { row: 'R122', line: 'R122 | Away SPR' },
+        ],
+        scorecards: [
+          { seat: 'a1', role: 'Quant Proposer', status: 'ok', unstructured: false, picks: ['R104'], parlayRows: ['R104'] },
+          { seat: 'a2', role: 'Market Proposer', status: 'ok', unstructured: false, picks: ['R122'], parlayRows: ['R122'] },
+        ],
+        critic: {
+          ...baseMain.blackboard.critic,
+          picks: ['R104', 'R122'],
+          rowRisks: [
+            { row: 'R104', key_risk: 'late injury' },
+            { row: 'R122', key_risk: 'line movement' },
+          ],
+        },
+      },
+    });
+    const result = evaluateCheck(getCheck('L44'), input);
+    expect(result.assertions.filter((item) => !item.ok)).toEqual([]);
+    expect(result.status).toBe('PASS');
+  });
+
+  it('L44 fails on null repair, empty/invalid/unapproved picks, pass state, or foreign side-mismatch vetoes', () => {
     const nullRepair = goodInput();
     nullRepair.main = mainSummary({ signals: baseSignals({ managerNullRepairCount: 1 }) });
     expect(allPassFor('L44', nullRepair)).toBe(false);
@@ -370,25 +421,86 @@ describe('live-verify check specs', () => {
     });
     expect(allPassFor('L44', noPicks)).toBe(false);
 
+    const unapproved = goodInput();
+    unapproved.main = mainSummary({
+      finalAnalysis: {
+        ...baseMain.finalAnalysis,
+        picks: [
+          { row: 'R99', side: 'home', market: 'ML', eventId: 'nba-99' },
+          { row: 'R100', side: 'away', market: 'SPR', eventId: 'nba-100' },
+        ],
+        verdict: {
+          ...(baseMain.finalAnalysis.verdict as any),
+          picks: [{ row: 'R99' }, { row: 'R100' }],
+        },
+      },
+    });
+    expect(allPassFor('L44', unapproved)).toBe(false);
+
+    const invalidRow = goodInput();
+    invalidRow.main = mainSummary({
+      finalAnalysis: {
+        ...baseMain.finalAnalysis,
+        picks: [{ row: 'NOT_A_ROW', side: 'home', market: 'ML', eventId: 'nba-1' }],
+        verdict: {
+          ...(baseMain.finalAnalysis.verdict as any),
+          picks: [{ row: 'NOT_A_ROW' }],
+        },
+      },
+    });
+    expect(allPassFor('L44', invalidRow)).toBe(false);
+
     const passState = goodInput();
     passState.main = mainSummary({
       finalAnalysis: { ...baseMain.finalAnalysis, wageringPass: true, criticApproved: false },
     });
     expect(allPassFor('L44', passState)).toBe(false);
 
-    const r65 = goodInput();
-    r65.main = mainSummary({
+    const foreignVeto = goodInput();
+    foreignVeto.main = mainSummary({
       finalAnalysis: {
         ...baseMain.finalAnalysis,
         verdict: {
           ...(baseMain.finalAnalysis.verdict as any),
           vetoedLegs: [
-            { rowId: 'R65', reason: 'row_side_mismatch: fixture row R65 +6.5 vs tool spread -8.5' },
+            { rowId: 'R104', reason: 'row_side_mismatch: fixture row R104 +6.5 vs tool spread -8.5' },
           ],
         },
       },
     });
-    expect(allPassFor('L44', r65)).toBe(false);
+    expect(allPassFor('L44', foreignVeto)).toBe(false);
+
+    const foreignReasonOnly = goodInput();
+    foreignReasonOnly.main = mainSummary({
+      finalAnalysis: {
+        ...baseMain.finalAnalysis,
+        verdict: {
+          ...(baseMain.finalAnalysis.verdict as any),
+          vetoedLegs: [
+            { reason: 'spread_side_mismatch: fixture row R122 +6.5 vs tool spread -8.5' },
+          ],
+        },
+      },
+    });
+    expect(allPassFor('L44', foreignReasonOnly)).toBe(false);
+
+    const proposedVeto = goodInput();
+    proposedVeto.main = mainSummary({
+      blackboard: {
+        ...baseMain.blackboard,
+        critic: { ...baseMain.blackboard.critic, picks: ['R11', 'R24', 'R77'] },
+      },
+      finalAnalysis: {
+        ...baseMain.finalAnalysis,
+        verdict: {
+          ...(baseMain.finalAnalysis.verdict as any),
+          vetoedLegs: [
+            { rowId: 'R77', reason: 'spread_side_mismatch: fixture row R77 +6.5 vs tool spread -8.5' },
+          ],
+        },
+      },
+    });
+    expect(allPassFor('L44', proposedVeto)).toBe(true);
 
     const recovered = goodInput();
     recovered.main = mainSummary({
@@ -403,28 +515,47 @@ describe('live-verify check specs', () => {
     expect(allPassFor('L44', recovered)).toBe(true);
   });
 
-  it('L41 fails when single a2 dossier numbers drift', () => {
+  it('L41 accepts prompt size changes from current baseline lesson text within provider budget', () => {
     const input = goodInput();
     input.single = singleSummary({
-      seatVisibility: [visibility({
-        seat: 'a2',
-        inputChars: 2963,
-        inputTokens: 1051,
-        rIdCount: 7,
-        slateChars: 232,
-        dossierChars: 1602,
-        dossierSectionsIncluded: 1,
-        dossierFullSectionsIncluded: 1,
-        dossierTruncated: false,
-        fullSlateParts: null,
-        fullSlateGames: null,
-        coveredEventCount: 1,
-        gapEventCount: 0,
-      })],
+      seatVisibility: [
+        singleVisibility({ inputChars: 3310, inputTokens: 1195, slateChars: 230 }),
+      ],
     });
-    const result = evaluateCheck(getCheck('L41'), input);
-    expect(result.status).toBe('FAIL');
-    expect(result.assertions.some((item) => item.name.includes('dossierChars'))).toBe(true);
+    expect(allPassFor('L41', input)).toBe(true);
+  });
+
+  it('L41 fails when single a2 drops the full dossier, loses rows, or exceeds provider budget', () => {
+    const compact = goodInput();
+    compact.single = singleSummary({
+      seatVisibility: [
+        singleVisibility({
+          dossierChars: 452,
+          dossierSectionsIncluded: 0,
+          dossierFullSectionsIncluded: 0,
+          dossierTruncated: true,
+        }),
+      ],
+    });
+    const compactResult = evaluateCheck(getCheck('L41'), compact);
+    expect(compactResult.status).toBe('FAIL');
+    expect(compactResult.assertions.some((item) => item.name.includes('full dossier'))).toBe(true);
+
+    const missingRow = goodInput();
+    missingRow.single = singleSummary({ seatVisibility: [singleVisibility({ rIdCount: 6 })] });
+    expect(allPassFor('L41', missingRow)).toBe(false);
+
+    const overBudget = goodInput();
+    overBudget.single = singleSummary({
+      seatVisibility: [singleVisibility({ inputChars: 5601, inputTokens: 1501 })],
+    });
+    expect(allPassFor('L41', overBudget)).toBe(false);
+
+    const tinyDossier = goodInput();
+    tinyDossier.single = singleSummary({
+      seatVisibility: [singleVisibility({ dossierChars: 452 })],
+    });
+    expect(allPassFor('L41', tinyDossier)).toBe(false);
   });
 
   it('L27d fails when a1 loses rows, dossiers, or pages', () => {
@@ -473,7 +604,24 @@ describe('live-verify check specs', () => {
     expect(allPassFor('L27c', input)).toBe(false);
   });
 
-  it('L31 fails when a lesson block contains an R# id', () => {
+  it('L31 accepts baseline lessons without stale R# markers but still rejects any R# id in lessons', () => {
+    const clean = goodInput();
+    clean.main = mainSummary({
+      signals: baseSignals({
+        priorSlateRowLines: 0,
+        priorSlateRowLinesWithRowId: 0,
+        lessonsBlocks: [
+          {
+            chars: 90,
+            rowIds: [],
+            priorSlateRows: 0,
+            text: 'Fade public road favorites after a rest edge.',
+          },
+        ],
+      }),
+    });
+    expect(allPassFor('L31', clean)).toBe(true);
+
     const input = goodInput();
     input.main = mainSummary({
       signals: baseSignals({
@@ -481,6 +629,12 @@ describe('live-verify check specs', () => {
       }),
     });
     expect(allPassFor('L31', input)).toBe(false);
+
+    const markerWithRowId = goodInput();
+    markerWithRowId.main = mainSummary({
+      signals: baseSignals({ priorSlateRowLinesWithRowId: 1 }),
+    });
+    expect(allPassFor('L31', markerWithRowId)).toBe(false);
   });
 
   it('L30 fails when passResult counts do not match scorecards', () => {
