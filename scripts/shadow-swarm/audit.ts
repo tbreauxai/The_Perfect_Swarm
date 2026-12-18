@@ -12,6 +12,10 @@ import {
 import type { ShadowLessonCitation, ShadowLockedPick } from './daily.ts';
 import { gradePathFor, type ShadowGrade, type ShadowGradedLeg } from './grade.ts';
 import { roundTo } from './daily.ts';
+import {
+  readComparisonSummaryForAudit,
+  type ShadowAuditComparisonSummary,
+} from './comparison.ts';
 
 export interface ShadowAuditClvLeg {
   rowId: string;
@@ -93,6 +97,7 @@ export interface ShadowAudit {
     ruleUpdates: LessonRuleUpdateRecord[];
     unmatchedCitations: string[];
   };
+  comparison?: ShadowAuditComparisonSummary | null;
   lockedPickFile: string;
   lockedPickHash: string;
   lockedPickUnmodified: true;
@@ -296,8 +301,9 @@ function buildAuditMarkdownBlock(params: {
   missingData: string[];
   nextChanges: string[];
   citedRuleIds: string[];
+  comparison?: ShadowAuditComparisonSummary | null;
 }): string {
-  const { date, pick, grade, process, clv, confidenceBrier, dataIgnored, missingData, nextChanges, citedRuleIds } = params;
+  const { date, pick, grade, process, clv, confidenceBrier, dataIgnored, missingData, nextChanges, citedRuleIds, comparison } = params;
   const legResults =
     grade.legs.length > 0
       ? grade.legs.map((leg) => `${leg.rowId} ${leg.optionText}: ${leg.result} (${leg.reason})`).join('; ')
@@ -324,6 +330,9 @@ function buildAuditMarkdownBlock(params: {
     `- Confidence/Brier: ${confidenceBrier.note}`,
     `- Next changes: ${nextChanges.length > 0 ? truncate(nextChanges.join('; '), 300) : 'none'}`,
     `- Rules applied/cited: ${rulesUpdated}`,
+    `- Comparison (observation only; no rule changes): ${
+      comparison ? truncate(comparison.summary, 320) : 'not run'
+    }`,
   ].join('\n');
 }
 
@@ -386,8 +395,12 @@ export async function auditDailyPick(params: {
     citedRuleResults[id] = result === 'pending' ? 'pending' : result;
   }
 
+  const comparison = await readComparisonSummaryForAudit(pickPath);
   const observationId = `OBS-AUDIT-${pick.date}`;
-  const observationText = buildObservationText(pick, grade, processVsLuck, clv);
+  const observationBase = buildObservationText(pick, grade, processVsLuck, clv);
+  const observationText = comparison
+    ? `${observationBase} ${comparison.summary}`
+    : observationBase;
   const auditBlockContent = buildAuditMarkdownBlock({
     date: pick.date,
     pick,
@@ -399,6 +412,7 @@ export async function auditDailyPick(params: {
     missingData,
     nextChanges,
     citedRuleIds: appliedRuleIds,
+    comparison,
   });
 
   const { rawText, ruleUpdates } = updateLessonsForAudit(lessonsDoc, {
@@ -468,6 +482,7 @@ export async function auditDailyPick(params: {
       ruleUpdates: relevantRuleUpdates,
       unmatchedCitations,
     },
+    comparison,
     lockedPickFile: pickPath,
     lockedPickHash: `sha256:${sha256(pickRaw)}`,
     lockedPickUnmodified: true,

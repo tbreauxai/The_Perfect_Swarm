@@ -514,6 +514,42 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
   };
 }
 
+export function buildNoPlayPick(params: {
+  date: string;
+  reason: string;
+  snapshotId?: string | null;
+  runId?: string | null;
+  lessons?: LessonsDocument | null;
+  now?: Date;
+  pickId?: string;
+}): ShadowLockedPick {
+  assertDateString(params.date);
+  const reason = String(params.reason || '').trim() || 'no play recorded';
+  const lockedAt = (params.now || new Date()).toISOString();
+  return {
+    tool: 'shadow-swarm-daily-pick',
+    pickId: params.pickId || `${params.date}:no_play`,
+    date: params.date,
+    snapshotId: params.snapshotId ?? null,
+    runId: params.runId || `no-play-${params.date}`,
+    lockedAt,
+    finalStatus: 'no_play',
+    status: 'no_play',
+    noPlayReason: reason,
+    reasoning: reason,
+    stake: { units: 0, source: 'default' },
+    confidence: 0,
+    confidenceSource: 'no_play',
+    legs: [],
+    parlay: { legCount: 0, decimalOdds: null, americanOdds: null },
+    lessonCitations: [],
+    lessonsApplied: [],
+    lessonsHash: params.lessons?.hash ?? null,
+    lessonsVersion: params.lessons?.version ?? null,
+    managerReported: { dataIgnored: [], missingData: [], nextChanges: [] },
+  };
+}
+
 export function formatPickLogLine(pick: ShadowLockedPick): string {
   const clean = (value: string) => value.replace(/\s+/g, ' ').trim();
   if (pick.status === 'no_play') {
