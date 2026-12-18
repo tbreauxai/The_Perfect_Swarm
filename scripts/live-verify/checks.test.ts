@@ -314,7 +314,7 @@ describe('live-verify check specs', () => {
     expect(allPassFor('L39c', recovered)).toBe(true);
   });
 
-  it('L39c allows an all-pass single run with zero cited rows but still fails missing citations on proposals', () => {
+  it('L39c allows an all-pass or all-no-play single run with zero cited rows but still fails missing citations on proposals', () => {
     const baseSingle = singleSummary();
     const allPass = goodInput();
     allPass.single = singleSummary({
@@ -355,6 +355,93 @@ describe('live-verify check specs', () => {
       },
     });
     expect(allPassFor('L39c', missingCitations)).toBe(false);
+  });
+
+  it('L39c accepts an all-no-play run with structured no_play and unstructured a2', () => {
+    const baseSingle = singleSummary();
+    const allNoPlay = goodInput();
+    allNoPlay.single = singleSummary({
+      finalAnalysis: {
+        ...baseSingle.finalAnalysis,
+        picks: [],
+        wageringPass: true,
+        criticApproved: false,
+      },
+      blackboard: {
+        ...baseSingle.blackboard,
+        citedRows: [],
+        scorecards: [
+          { seat: 'a1', role: 'Quant Proposer', status: 'no_play', unstructured: false, picks: [], parlayRows: [] },
+          { seat: 'a2', role: 'Market Proposer', status: '', unstructured: true, picks: [], parlayRows: [] },
+        ],
+        critic: {
+          present: true,
+          status: 'no_play',
+          picks: [],
+          rowRisksPresent: true,
+          rowRisks: [],
+        },
+      },
+      signals: baseSignals(),
+    });
+    expect(allPassFor('L39c', allNoPlay)).toBe(true);
+  });
+
+  it('L39c still fails real blanket vetoes and inconsistent critic no_play', () => {
+    const baseSingle = singleSummary();
+    const veto = goodInput();
+    veto.single = singleSummary({
+      finalAnalysis: {
+        ...baseSingle.finalAnalysis,
+        picks: [],
+        wageringPass: true,
+        criticApproved: false,
+      },
+      blackboard: {
+        ...baseSingle.blackboard,
+        citedRows: [{ row: 'R1', line: 'R1 | Home ML' }],
+        scorecards: [
+          { seat: 'a1', role: 'Quant Proposer', status: 'ok', unstructured: false, picks: ['R1'], parlayRows: ['R1'] },
+          { seat: 'a2', role: 'Market Proposer', status: '', unstructured: true, picks: [], parlayRows: [] },
+        ],
+        critic: {
+          present: true,
+          status: 'no_play',
+          picks: [],
+          rowRisksPresent: true,
+          rowRisks: [],
+        },
+      },
+      signals: baseSignals({ blanketVetoCount: 1 }),
+    });
+    expect(allPassFor('L39c', veto)).toBe(false);
+
+    const inconsistent = goodInput();
+    inconsistent.single = singleSummary({
+      finalAnalysis: {
+        ...baseSingle.finalAnalysis,
+        picks: [],
+        wageringPass: true,
+        criticApproved: false,
+      },
+      blackboard: {
+        ...baseSingle.blackboard,
+        citedRows: [],
+        scorecards: [
+          { seat: 'a1', role: 'Quant Proposer', status: 'no_play', unstructured: false, picks: [], parlayRows: [] },
+          { seat: 'a2', role: 'Market Proposer', status: '', unstructured: true, picks: [], parlayRows: [] },
+        ],
+        critic: {
+          present: true,
+          status: 'no_play',
+          picks: ['R1'],
+          rowRisksPresent: true,
+          rowRisks: [{ row: 'R1', key_risk: 'line movement' }],
+        },
+      },
+      signals: baseSignals(),
+    });
+    expect(allPassFor('L39c', inconsistent)).toBe(false);
   });
 
   it('L44 accepts valid approved picks that differ from the old fixture rows', () => {

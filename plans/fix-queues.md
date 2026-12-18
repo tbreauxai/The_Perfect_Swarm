@@ -346,3 +346,6 @@ Base: `main` `c2093204` (live build header `d72da51f2c97`, workflow `wf-17974982
   - Checks: `npx tsc --noEmit` pass; focused 5 files / 54 tests pass and gameContext/contract 2 files / 15 tests pass; `npm run test:unit` 364 files / 2,812 passed / 6 skipped; `npm run build` pass; architecture map no diff.
   - Expected behavior: manager synthesis provider calls fail over on per-call timeout, the full manager chain stops before 240s, and a hung primary cannot consume the run budget; aborted seats do not leave stale timeout seat labels; repeated unresolved-hex warnings are collapsed to one aggregated line without changing scope.
   - Assumptions: the exact `[Payload Scope] alias_missing` / `[History Context] alias_missing` log strings are not in this repository; the analogous `[HistoryContextStore]` unresolved-hex warning is the local spam source addressed here.
+- [ ] L84 — Cohere and Mistral stay unassigned in the morning seat plan; Mistral is absent from live-verify precheck.
+  - Evidence: Cohere and Mistral are not assigned in the morning plan because OpenRouter ranks ahead of Cohere and the morning seat plan skips the manager seat; Mistral is excluded from live-verify precheck.
+  - Status: queued for the next task; do not fix in the L39c harness task.
