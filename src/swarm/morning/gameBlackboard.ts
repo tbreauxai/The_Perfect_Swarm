@@ -564,12 +564,23 @@ export function createGameBlackboard(
             });
         }
         const th = pregameContext?.teamHistory;
-        if (th && typeof th === 'object') {
+        if (th && typeof th === 'object' && (th.sampleCount ?? 0) > 0) {
             const notes = Array.isArray(th.recentNotes) ? th.recentNotes.slice(0, 3).join('; ') : '';
             dedupePush({
                 kind: 'calibration',
-                text: `sample=${th.sampleCount ?? 0} | wins=${th.wins ?? 0} | losses=${th.losses ?? 0} | brier=${th.avgBrier ?? 'none'} | spread_error=${th.meanSpreadErrorHomePerspective ?? 'none'}${notes ? ` | notes=${notes}` : ''}`,
-                source: 'pregame_team_history',
+                text: `team_form: sample=${th.sampleCount ?? 0} | wins=${th.wins ?? 0} | losses=${th.losses ?? 0} | pushes=${th.pushes ?? 0} | avg_margin=${th.avgMargin ?? 'none'}${notes ? ` | notes=${notes}` : ''}`,
+                source: 'pregame_team_form',
+                eventId,
+                confidence: 0.85
+            });
+        }
+        const pc = pregameContext?.pickCorrectness;
+        if (pc && typeof pc === 'object' && ((pc.sampleCount ?? 0) > 0 || pc.avgBrier != null || pc.meanSpreadErrorHomePerspective != null)) {
+            const notes = Array.isArray(pc.recentNotes) ? pc.recentNotes.slice(0, 3).join('; ') : '';
+            dedupePush({
+                kind: 'calibration',
+                text: `pick_correctness: sample=${pc.sampleCount ?? 0} | wins=${pc.wins ?? 0} | losses=${pc.losses ?? 0} | pushes=${pc.pushes ?? 0} | brier=${pc.avgBrier ?? 'none'} | spread_error=${pc.meanSpreadErrorHomePerspective ?? 'none'}${notes ? ` | notes=${notes}` : ''}`,
+                source: 'pregame_pick_correctness',
                 eventId,
                 confidence: 0.85
             });

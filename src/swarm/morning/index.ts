@@ -568,7 +568,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     globalProviderLimiter.clearTokenLogs();
     try {
       // Fetch live line-movement steam delta and team-specific calibration history from Supabase when configured
-      let pregameContext: PregameLearningContext = { lineMovement: null, teamHistory: null, formattedBlock: '' };
+      let pregameContext: PregameLearningContext = { lineMovement: null, teamHistory: null, pickCorrectness: null, formattedBlock: '' };
       if (cfg) {
         try {
           pregameContext = await awaitRunStep(`pregame_context:${game.eventId}`, () =>

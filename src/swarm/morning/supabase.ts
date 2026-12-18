@@ -13,6 +13,25 @@ export interface SupabaseConfig {
 const PREGAME_LINE_HISTORY_LIMIT = 2;
 const PREGAME_LINE_HISTORY_SELECT = 'spread,total,ml_home,is_baseline';
 
+export interface TeamFormHistory {
+  sampleCount: number;
+  wins: number;
+  losses: number;
+  pushes: number;
+  avgMargin: number | null;
+  recentNotes: string[];
+}
+
+export interface PickCorrectnessHistory {
+  sampleCount: number;
+  wins: number;
+  losses: number;
+  pushes: number;
+  avgBrier: number | null;
+  meanSpreadErrorHomePerspective: number | null;
+  recentNotes: string[];
+}
+
 export interface PregameLearningContext {
   lineMovement: {
     snapshotsCount: number;
@@ -26,14 +45,10 @@ export interface PregameLearningContext {
     currentMlHome: number | null;
     steamDirection: 'home_steam' | 'away_steam' | 'neutral';
   } | null;
-  teamHistory: {
-    sampleCount: number;
-    wins: number;
-    losses: number;
-    avgBrier: number | null;
-    meanSpreadErrorHomePerspective: number | null;
-    recentNotes: string[];
-  } | null;
+  /** Team form from actual team performance (scores/margin/win-loss). Never model pick correctness. */
+  teamHistory: TeamFormHistory | null;
+  /** Model pick correctness and calibration (prediction outcome, Brier, margin error). */
+  pickCorrectness: PickCorrectnessHistory | null;
   formattedBlock: string;
 }
 
@@ -343,6 +358,79 @@ export async function recordRejectedJudgmentV2(
  * prediction correctness, so derive the home-perspective outcome from scores/margin/home_win
  * and keep `result.outcome` only as a legacy fallback.
  */
+type StoredTeamOutcome = 'win' | 'loss' | 'push';
+
+export interface StoredTeamPerformance {
+  outcome: StoredTeamOutcome;
+  margin: number | null;
+  homeScore: number | null;
+  awayScore: number | null;
+}
+
+function finiteNumberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeTeamKey(value: string): string {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function teamNameMatches(a: string, b: string): boolean {
+  const na = normalizeTeamKey(a);
+  const nb = normalizeTeamKey(b);
+  if (!na || !nb) return false;
+  return na.includes(nb) || nb.includes(na);
+}
+
+/** Home-perspective final margin from stored scores/margin, or null when absent. */
+export function storedHomeMargin(result: any): number | null {
+  if (!result || typeof result !== 'object') return null;
+  const homeScore = finiteNumberOrNull(result.home_score);
+  const awayScore = finiteNumberOrNull(result.away_score);
+  if (homeScore !== null && awayScore !== null) return homeScore - awayScore;
+  return finiteNumberOrNull(result.margin);
+}
+
+/**
+ * Actual team performance from a stored result. Uses scores, margin, or home_win only.
+ * It never reads result.outcome (which holds prediction correctness after F1).
+ */
+export function teamPerformanceFromStoredResult(
+  result: any,
+  targetIsHome: boolean
+): StoredTeamPerformance | null {
+  if (!result || typeof result !== 'object') return null;
+  const homeScore = finiteNumberOrNull(result.home_score);
+  const awayScore = finiteNumberOrNull(result.away_score);
+  const homeMargin = storedHomeMargin(result);
+  let homeOutcome: StoredTeamOutcome | null = null;
+  if (homeMargin !== null) {
+    homeOutcome = homeMargin > 0 ? 'win' : homeMargin < 0 ? 'loss' : 'push';
+  } else if (result.home_win === true) {
+    homeOutcome = 'win';
+  } else if (result.home_win === false) {
+    homeOutcome = 'loss';
+  }
+  if (!homeOutcome) return null;
+  const outcome: StoredTeamOutcome = targetIsHome
+    ? homeOutcome
+    : homeOutcome === 'win' ? 'loss' : homeOutcome === 'loss' ? 'win' : 'push';
+  const margin = homeMargin === null ? null : targetIsHome ? homeMargin : -homeMargin;
+  return { outcome, margin, homeScore, awayScore };
+}
+
+/**
+ * Model pick correctness from a stored result. result.outcome holds prediction correctness;
+ * this never derives from team scores or home_win.
+ */
+export function pickCorrectnessFromStoredResult(result: any): StoredTeamOutcome | null {
+  if (!result || typeof result !== 'object') return null;
+  const raw = String(result.outcome ?? '').trim().toLowerCase();
+  return raw === 'win' || raw === 'loss' || raw === 'push' ? raw : null;
+}
+
 export function calibrationOutcomeFromStoredResult(result: any): string {
   if (!result || typeof result !== 'object') return '';
   const homeScore = Number(result.home_score);
@@ -426,12 +514,14 @@ export async function fetchPregameLearningContext(
   const empty: PregameLearningContext = {
     lineMovement: null,
     teamHistory: null,
+    pickCorrectness: null,
     formattedBlock: ''
   };
   if (!cfg) return empty;
 
   let lineMovement: PregameLearningContext['lineMovement'] = null;
   let teamHistory: PregameLearningContext['teamHistory'] = null;
+  let pickCorrectness: PregameLearningContext['pickCorrectness'] = null;
 
   // 1. Line movement lookup from line_snapshots (newest 2 rows only)
   try {
@@ -529,33 +619,80 @@ export async function fetchPregameLearningContext(
     );
 
     if (Array.isArray(settledRows) && settledRows.length > 0) {
-      const norm = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-      const targetHome = norm(game.homeTeam);
-      const targetAway = norm(game.awayTeam);
+      const targetHome = game.homeTeam;
+      const targetAway = game.awayTeam;
 
       const matching = settledRows.filter((r: any) => {
         if (v2 && r.math_version == null) return false;
-        const rh = norm(r.home_team || '');
-        const ra = norm(r.away_team || '');
         return (
-          (targetHome && (rh.includes(targetHome) || targetHome.includes(rh) || ra.includes(targetHome) || targetHome.includes(ra))) ||
-          (targetAway && (rh.includes(targetAway) || targetAway.includes(rh) || ra.includes(targetAway) || targetAway.includes(ra)))
+          teamNameMatches(targetHome, r.home_team || '') ||
+          teamNameMatches(targetHome, r.away_team || '') ||
+          teamNameMatches(targetAway, r.home_team || '') ||
+          teamNameMatches(targetAway, r.away_team || '')
         );
       });
 
       if (matching.length > 0) {
-        let wins = 0;
-        let losses = 0;
+        // Team form (actual team performance).
+        let teamWins = 0;
+        let teamLosses = 0;
+        let teamPushes = 0;
+        let teamMarginSum = 0;
+        let teamMarginCount = 0;
+        let teamSampleCount = 0;
+        const recentTeamNotes: string[] = [];
+
+        // Pick correctness / model calibration (prediction outcomes and error metrics).
+        let pickWins = 0;
+        let pickLosses = 0;
+        let pickPushes = 0;
+        let pickSampleCount = 0;
         let brierSum = 0;
         let brierCount = 0;
         let spreadErrorSum = 0;
         let spreadErrorCount = 0;
-        const recentNotes: string[] = [];
+        const recentPickNotes: string[] = [];
 
         for (const r of matching.slice(0, 8)) {
-          const outcome = r.result?.outcome;
-          if (outcome === 'win') wins++;
-          else if (outcome === 'loss') losses++;
+          // Resolve which side of this historical row involved either target team.
+          let targetIsHome: boolean | null = null;
+          if (teamNameMatches(targetHome, r.home_team || '') || teamNameMatches(targetAway, r.home_team || '')) {
+            targetIsHome = true;
+          } else if (teamNameMatches(targetHome, r.away_team || '') || teamNameMatches(targetAway, r.away_team || '')) {
+            targetIsHome = false;
+          }
+
+          const teamPerf = targetIsHome === null ? null : teamPerformanceFromStoredResult(r.result, targetIsHome);
+          if (teamPerf) {
+            teamSampleCount++;
+            if (teamPerf.outcome === 'win') teamWins++;
+            else if (teamPerf.outcome === 'loss') teamLosses++;
+            else teamPushes++;
+            if (teamPerf.margin != null && Number.isFinite(teamPerf.margin)) {
+              teamMarginSum += teamPerf.margin;
+              teamMarginCount++;
+            }
+            if (recentTeamNotes.length < 3 && r.home_team && r.away_team) {
+              const teamName = targetIsHome ? r.home_team : r.away_team;
+              const scorePart = teamPerf.homeScore != null && teamPerf.awayScore != null
+                ? `, Score=${teamPerf.awayScore}-${teamPerf.homeScore}`
+                : '';
+              const marginPart = teamPerf.margin != null
+                ? `, TeamMargin=${teamPerf.margin > 0 ? '+' : ''}${teamPerf.margin}`
+                : '';
+              recentTeamNotes.push(
+                `${r.away_team} @ ${r.home_team}: ${teamName} ${teamPerf.outcome.toUpperCase()}${scorePart}${marginPart}`
+              );
+            }
+          }
+
+          const pickOutcome = pickCorrectnessFromStoredResult(r.result);
+          if (pickOutcome) {
+            pickSampleCount++;
+            if (pickOutcome === 'win') pickWins++;
+            else if (pickOutcome === 'loss') pickLosses++;
+            else pickPushes++;
+          }
 
           if (typeof r.brier === 'number' && Number.isFinite(r.brier)) {
             brierSum += r.brier;
@@ -564,32 +701,51 @@ export async function fetchPregameLearningContext(
 
           // v2: proj_margin is the judge's home margin; v1: projected home margin is -fairSpread
           const projectedMargin = v2 ? Number(r.proj_margin) : -Number(r.fair_spread);
-          const actualMargin = Number(r.result?.margin);
-          if (r[v2 ? 'proj_margin' : 'fair_spread'] != null && Number.isFinite(projectedMargin) && Number.isFinite(actualMargin)) {
+          const actualMargin = storedHomeMargin(r.result);
+          const hasSpreadError =
+            r[v2 ? 'proj_margin' : 'fair_spread'] != null &&
+            Number.isFinite(projectedMargin) &&
+            actualMargin != null;
+          if (hasSpreadError && actualMargin != null) {
             // error = actualMargin - projectedMargin
             spreadErrorSum += actualMargin - projectedMargin;
             spreadErrorCount++;
           }
 
-          if (recentNotes.length < 3 && r.home_team && r.away_team) {
-            const brierStr = typeof r.brier === 'number' ? `, Brier=${r.brier.toFixed(3)}` : '';
-            const marginStr = r.result?.margin != null ? `, Margin=${r.result.margin > 0 ? '+' : ''}${r.result.margin}` : '';
-            recentNotes.push(
+          const hasBrier = typeof r.brier === 'number' && Number.isFinite(r.brier);
+          if (recentPickNotes.length < 3 && (pickOutcome || hasBrier || hasSpreadError) && r.home_team && r.away_team) {
+            const brierStr = hasBrier ? `, Brier=${r.brier.toFixed(3)}` : '';
+            const marginStr = actualMargin != null ? `, Margin=${actualMargin > 0 ? '+' : ''}${actualMargin}` : '';
+            recentPickNotes.push(
               v2
-                ? `${r.away_team} @ ${r.home_team}: P(Home)=${(Number(r.win_prob_home_code ?? 0.5) * 100).toFixed(0)}%, ProjMargin=${r.proj_margin ?? 'N/A'} -> ${outcome || 'settled'}${marginStr}${brierStr}`
-                : `${r.away_team} @ ${r.home_team}: P(Home)=${(Number(r.win_prob_home ?? 0.5) * 100).toFixed(0)}%, FairSpread=${r.fair_spread ?? 'N/A'} -> ${outcome || 'settled'}${marginStr}${brierStr}`
+                ? `${r.away_team} @ ${r.home_team}: P(Home)=${(Number(r.win_prob_home_code ?? 0.5) * 100).toFixed(0)}%, ProjMargin=${r.proj_margin ?? 'N/A'} -> Pick=${pickOutcome ?? 'N/A'}${marginStr}${brierStr}`
+                : `${r.away_team} @ ${r.home_team}: P(Home)=${(Number(r.win_prob_home ?? 0.5) * 100).toFixed(0)}%, FairSpread=${r.fair_spread ?? 'N/A'} -> Pick=${pickOutcome ?? 'N/A'}${marginStr}${brierStr}`
             );
           }
         }
 
-        teamHistory = {
-          sampleCount: matching.length,
-          wins,
-          losses,
-          avgBrier: brierCount > 0 ? Math.round((brierSum / brierCount) * 1000) / 1000 : null,
-          meanSpreadErrorHomePerspective: spreadErrorCount > 0 ? Math.round((spreadErrorSum / spreadErrorCount) * 100) / 100 : null,
-          recentNotes
-        };
+        if (teamSampleCount > 0) {
+          teamHistory = {
+            sampleCount: teamSampleCount,
+            wins: teamWins,
+            losses: teamLosses,
+            pushes: teamPushes,
+            avgMargin: teamMarginCount > 0 ? Math.round((teamMarginSum / teamMarginCount) * 100) / 100 : null,
+            recentNotes: recentTeamNotes
+          };
+        }
+
+        if (pickSampleCount > 0 || brierCount > 0 || spreadErrorCount > 0) {
+          pickCorrectness = {
+            sampleCount: pickSampleCount,
+            wins: pickWins,
+            losses: pickLosses,
+            pushes: pickPushes,
+            avgBrier: brierCount > 0 ? Math.round((brierSum / brierCount) * 1000) / 1000 : null,
+            meanSpreadErrorHomePerspective: spreadErrorCount > 0 ? Math.round((spreadErrorSum / spreadErrorCount) * 100) / 100 : null,
+            recentNotes: recentPickNotes
+          };
+        }
       }
     }
   } catch {
@@ -610,14 +766,31 @@ export async function fetchPregameLearningContext(
   }
 
   if (teamHistory && teamHistory.sampleCount > 0) {
-    const brierPart = teamHistory.avgBrier != null ? `, AvgBrier=${teamHistory.avgBrier.toFixed(3)}` : '';
-    const errPart = teamHistory.meanSpreadErrorHomePerspective != null
-      ? `, MeanMarginError=${teamHistory.meanSpreadErrorHomePerspective > 0 ? '+' : ''}${teamHistory.meanSpreadErrorHomePerspective} pts`
+    const marginPart = teamHistory.avgMargin != null
+      ? `, AvgMargin=${teamHistory.avgMargin > 0 ? '+' : ''}${teamHistory.avgMargin}`
       : '';
+    const pushPart = teamHistory.pushes > 0 ? `-${teamHistory.pushes}P` : '';
     lines.push(
-      `Team Calibration History (${teamHistory.sampleCount} settled games: ${teamHistory.wins}W-${teamHistory.losses}L${brierPart}${errPart}):`
+      `Team Form History (${teamHistory.sampleCount} settled games: ${teamHistory.wins}W-${teamHistory.losses}L${pushPart}${marginPart}):`
     );
     for (const note of teamHistory.recentNotes) {
+      lines.push(`  • ${note}`);
+    }
+  }
+
+  if (
+    pickCorrectness &&
+    (pickCorrectness.sampleCount > 0 || pickCorrectness.avgBrier != null || pickCorrectness.meanSpreadErrorHomePerspective != null)
+  ) {
+    const brierPart = pickCorrectness.avgBrier != null ? `, AvgBrier=${pickCorrectness.avgBrier.toFixed(3)}` : '';
+    const errPart = pickCorrectness.meanSpreadErrorHomePerspective != null
+      ? `, MeanMarginError=${pickCorrectness.meanSpreadErrorHomePerspective > 0 ? '+' : ''}${pickCorrectness.meanSpreadErrorHomePerspective} pts`
+      : '';
+    const pushPart = pickCorrectness.pushes > 0 ? `-${pickCorrectness.pushes}P` : '';
+    lines.push(
+      `Model Pick Correctness (${pickCorrectness.sampleCount} graded picks: ${pickCorrectness.wins}W-${pickCorrectness.losses}L${pushPart}${brierPart}${errPart}):`
+    );
+    for (const note of pickCorrectness.recentNotes) {
       lines.push(`  • ${note}`);
     }
   }
@@ -629,6 +802,7 @@ export async function fetchPregameLearningContext(
   return {
     lineMovement,
     teamHistory,
+    pickCorrectness,
     formattedBlock
   };
 }
