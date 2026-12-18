@@ -1,31 +1,27 @@
-# L78 — Add explicit scorecard win probability for live ensemble pooling
+# L80 — Fix L39c critic compaction swap check
 
-Base: `main` `3aa87f7f` (L76 PR #367 merged).
-Branch: `fix/l78-scorecard-win-probability`.
+Base: `main` `a96faad9` (L78 PR #368 merged).
+Branch: `fix/l80-l39c-compaction-swap`.
 
 ## Stage 1 — Architect
-- [x] Verified base `3aa87f7f`, created branch, inspected `types.ts`, `scorecard.ts`, `predictionEnsemble.ts`, `consensusPipeline.ts`, `index.ts`, `criticAudit.ts`, and live-verify harness.
-- [x] No `Jarvis/` folder and no `.live-verify/l65-live-1` exist in this workspace; L78 was reconstructed from the live symptoms in the request.
-- [x] Root cause: scorecard prompts/schema returned only top-level `confidence`, while `seatPicks`/`pickProbability`/`extractSeatProbabilityAndEdge` ignored `report.scorecard.picks` and `win_probability`; row side/event ids were also unavailable without the board row map.
-- [x] Plan: add optional per-pick (and top-level fallback) `win_probability` separate from `confidence`; teach ensemble extraction to read scorecard picks and resolve row eventId/side; pass row lookup into consensus and verdict ensemble calls; add live-verify L78 coverage and regression tests.
+- [x] Verified latest main `a96faad9`, created branch, read AGENTS.md and checks.ts/checks.test.ts/sse.ts/README.
+- [x] No `Jarvis/` folder exists in this workspace; no L80 entry in `plans/fix-queues.md`.
+- [x] Root cause: L39c requires `systemSwapped:true` and `fits:true` on every critic compaction event; a later retry after the first compaction has `systemSwapped:false` and false-fails.
+- [x] Plan: require first compaction event `systemSwapped:true`; require all compaction events `fits:true`; allow later retries `systemSwapped:false`; add regression tests; update README/queue/docs.
 
 ## Stage 2 — Codesmith
-- [x] Add `win_probability` to `AnalystScorecardSchema` and `buildScorecardResponseSchema`; update full/compact/tight scorecard prompts.
-- [x] Normalize pick/top-level win-probability aliases and percentages in `validateScorecard`; expose win-probability insight in `scorecardToAnalystReport`.
-- [x] Extend `predictionEnsemble` (`seatPicks`, `pickProbability`, `extractSeatProbabilityAndEdge`, `computeCalibratedEnsemble`, `computePerRowCalibratedEnsemble`) with scorecard picks, `win_probability` aliases and row-map side/event resolution.
-- [x] Pass row lookup from `extractAnalystConsensus` and `index.ts` verdict ensemble signals; include `r.scorecard.picks` in seat conflicts and pillar consensus.
-- [x] Add L78 live-verify summary extraction, check, path rules, README and tests.
-- [x] Add regression tests in `predictionEnsemble.perRow.test.ts`, `scorecard.test.ts`, `scorecardMode.test.ts`, and `scripts/live-verify/checks.test.ts`.
+- [x] Update L39c compaction check in `scripts/live-verify/checks.ts`.
+- [x] Add regression tests in `scripts/live-verify/checks.test.ts`.
+- [x] Update README, queue, task/plan/walkthrough.
 
 ## Stage 3 — QA Engineer
 - [x] `npx tsc --noEmit` pass.
-- [x] Focused tests (6 files / 93 tests) pass.
+- [x] Focused tests (`checks.test.ts`, `sse.test.ts`) 2 files / 28 tests pass.
 - [x] Full unit tests: 365 files, 2,839 passed / 6 skipped.
-- [x] `npm run build` pass; architecture map no diff.
-- [ ] Live-verify L78 remote run (not run here: no live credentials/proxy invocation).
+- [x] `npm run build` pass.
 
 ## Stage 4 — Scribe
-- [x] Update `plans/fix-queues.md`, `task.md`, `implementation_plan.md`, `walkthrough.md`, live-verify README.
+- [x] Update `walkthrough.md`, `plans/fix-queues.md`, `implementation_plan.md`, `task.md`.
 
 ## Stage 5 — Git Master
-- [x] Commit, push branch, open PR #368 against `main` `3aa87f7f`; do not merge.
+- [x] Commit, push branch, open PR #369 against `main` `a96faad9`; do not merge.
