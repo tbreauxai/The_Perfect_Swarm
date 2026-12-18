@@ -3,6 +3,9 @@ import {
   applyMorningProviderPolicy,
   buildMorningSeatPlan,
   MORNING_GROQ_JUDGE_MODEL,
+  MORNING_NO_GROQ_JUDGE_REPLACEMENTS,
+  MORNING_NO_GROQ_SEAT_REPLACEMENTS,
+  MORNING_NVIDIA_MODEL,
 } from "./morningProviders.ts";
 import { buildDefaultAgents, runMorningSlate } from "../morning/index.ts";
 import { executeSwarmWorkflow } from "./index.ts";
@@ -123,7 +126,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     expect(seats(out)).toEqual([
       "a1:gemini/gemini-3.1-flash-lite",
       "a2:cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-      "critic:nvidia/meta/llama-3.3-70b-instruct",
+      `critic:nvidia/${MORNING_NVIDIA_MODEL}`,
       "manager:openrouter/meta-llama/llama-3.3-70b-instruct:free",
     ]);
     expect(new Set(out.map((a) => `${a.provider}/${a.model}`)).size).toBe(out.length);
@@ -168,6 +171,51 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
       "critic:mistral/mistral-small-latest",
     ]);
     expect(new Set(out.map((a) => `${a.provider}/${a.model}`)).size).toBe(out.length);
+  });
+
+  it("L81: morning seat and judge plans have no retired NVIDIA 410 model and use the live NVIDIA model", () => {
+    const retiredModelIds = ["meta/llama-3.3-70b-instruct"];
+    expect(MORNING_NVIDIA_MODEL).toBe("nvidia/nemotron-3.5-lightning-30b-a3b");
+    const nvidiaModels = [
+      ...MORNING_NO_GROQ_SEAT_REPLACEMENTS,
+      ...MORNING_NO_GROQ_JUDGE_REPLACEMENTS,
+    ]
+      .filter((r) => r.provider === "nvidia")
+      .map((r) => r.model);
+    expect(nvidiaModels).toEqual([MORNING_NVIDIA_MODEL, MORNING_NVIDIA_MODEL]);
+    for (const retired of retiredModelIds) {
+      expect(nvidiaModels).not.toContain(retired);
+    }
+
+    const settings = {
+      responseSchema: "morning_judge",
+      nvidiaApiKey: "nv-key",
+      openRouterApiKey: "sk-or-v1-x",
+      mistralApiKey: "m-key",
+    } as any;
+    const agents = [
+      { id: "a2", role: "Market Proposer", provider: "groq", model: "openai/gpt-oss-120b" },
+      { id: "critic", role: "Risk Critic", provider: "openrouter", model: "nvidia/nemotron-3.5-lightning:free" },
+      { id: "manager", role: "GodView Compiler", provider: "groq", model: "openai/gpt-oss-120b" },
+    ];
+    const out = applyMorningProviderPolicy(agents, settings);
+    expect(seats(out)).toEqual([
+      `a2:nvidia/${MORNING_NVIDIA_MODEL}`,
+      "critic:openrouter/meta-llama/llama-3.3-70b-instruct:free",
+      "manager:mistral/mistral-small-latest",
+    ]);
+    for (const retired of retiredModelIds) {
+      expect(out.some((a) => a.model === retired)).toBe(false);
+    }
+
+    const judgePlan = applyMorningProviderPolicy(
+      [{ id: "manager", role: "GodView Compiler", provider: "groq", model: "openai/gpt-oss-120b" }],
+      { responseSchema: "morning_judge", nvidiaApiKey: "nv-key" } as any,
+    );
+    expect(seats(judgePlan)).toEqual([`manager:nvidia/${MORNING_NVIDIA_MODEL}`]);
+    for (const retired of retiredModelIds) {
+      expect(judgePlan.some((a) => a.model === retired)).toBe(false);
+    }
   });
 
   it("L73: warns and assigns as designed when fewer distinct models than seats remain", () => {
