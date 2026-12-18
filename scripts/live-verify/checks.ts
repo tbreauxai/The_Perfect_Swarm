@@ -2,7 +2,7 @@ import { FIXTURE_EXPECTATIONS, type FixtureKind } from './fixtures.ts';
 import type { LiveRunSummary, SeatVisibilitySummary } from './sse.ts';
 import type { LearningMorningProbeSummary } from './serviceProbes.ts';
 
-export type CheckId = 'L42' | 'L39c' | 'L41' | 'L27d' | 'L40b' | 'L27c' | 'L31' | 'L30' | 'L40' | 'L44' | 'L76';
+export type CheckId = 'L42' | 'L39c' | 'L41' | 'L27d' | 'L40b' | 'L27c' | 'L31' | 'L30' | 'L40' | 'L44' | 'L78' | 'L76';
 
 export const CHECK_IDS: readonly CheckId[] = [
   'L42',
@@ -15,6 +15,7 @@ export const CHECK_IDS: readonly CheckId[] = [
   'L30',
   'L40',
   'L44',
+  'L78',
   'L76',
 ];
 
@@ -902,6 +903,94 @@ const checkL44: CheckDefinition = {
   },
 };
 
+const checkL78: CheckDefinition = {
+  id: 'L78',
+  title: 'Scorecard win_probability populates per-row ensemble, consensus side/Home/Away and verdict ensemble fields',
+  fixtures: ['main'],
+  paths: [
+    /^src\/swarm\/engine\/predictionEnsemble\.ts$/,
+    /^src\/swarm\/engine\/consensusPipeline\.ts$/,
+    /^src\/swarm\/engine\/scorecard\.ts$/,
+    /^src\/swarm\/engine\/analystExecution\.ts$/,
+    /^src\/swarm\/engine\/index\.ts$/,
+    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/types\.ts$/,
+  ],
+  run(input) {
+    const summary = input.main;
+    const assertions = baseAssertions('main', summary);
+    const notes: string[] = [];
+    if (summary) {
+      const consensus = summary.consensus;
+      const scorecardWinProbCount = summary.blackboard.scorecards.reduce(
+        (count, card) => count + (card.winProbabilityCount ?? 0),
+        0
+      );
+      const verdict = summary.finalAnalysis.verdict;
+      const verdictPicks = Array.isArray(verdict?.picks) ? verdict.picks : [];
+      const pickHasEnsemble =
+        (pick: any): boolean =>
+          typeof pick?.ensembleProb === 'number' &&
+          Number.isFinite(pick.ensembleProb) &&
+          pick.ensembleProb > 0 &&
+          pick.ensembleProb < 1 &&
+          typeof pick?.ensembleSide === 'string' &&
+          pick.ensembleSide.trim().length > 0 &&
+          Array.isArray(pick?.seatVotes) &&
+          pick.seatVotes.length > 0;
+      const analystRows = new Set(
+        summary.blackboard.scorecards
+          .flatMap((card) => card.picks)
+          .map((row) => String(row).trim().toUpperCase())
+          .filter(Boolean)
+      );
+      const analystBackedVerdictPicks = verdictPicks.filter((pick: any) =>
+        analystRows.has(String(pick?.row ?? '').trim().toUpperCase())
+      );
+      const analystBackedWithEnsemble = analystBackedVerdictPicks.filter(pickHasEnsemble).length;
+      assertions.push(
+        assertion(
+          'main: analyst scorecard picks carry win_probability',
+          scorecardWinProbCount > 0,
+          `count=${scorecardWinProbCount}`
+        ),
+        assertion(
+          'main: per-row ensemble rows populated',
+          consensus.perRowRowCount > 0,
+          `rows=${consensus.perRowRowCount}`
+        ),
+        assertion(
+          'main: per-row ensemble rows carry side attribution',
+          consensus.perRowWithSideCount > 0,
+          `rowsWithSide=${consensus.perRowWithSideCount}`
+        ),
+        assertion(
+          'main: per-row ensemble rows carry Home/Away probabilities',
+          consensus.perRowWithHomeAwayCount > 0,
+          `rowsWithHomeAway=${consensus.perRowWithHomeAwayCount}`
+        ),
+        assertion(
+          'main: calibrated ensemble seat probabilities populated',
+          consensus.calibratedSeatProbabilityCount > 0,
+          `seatsWithProbability=${consensus.calibratedSeatProbabilityCount} side=${consensus.calibratedSide ?? 'none'}`
+        ),
+        assertion(
+          'main: verdict_v1 analyst-backed picks carry ensembleProb, ensembleSide and seatVotes',
+          analystBackedVerdictPicks.length > 0 &&
+            analystBackedWithEnsemble === analystBackedVerdictPicks.length,
+          `verdictPicks=${verdictPicks.length} analystBacked=${analystBackedVerdictPicks.length} withEnsemble=${analystBackedWithEnsemble}`
+        )
+      );
+      notes.push(
+        `scorecardWinProbPicks=${scorecardWinProbCount}`,
+        `ensembleRows=${consensus.perRowRowCount} withSide=${consensus.perRowWithSideCount} withHomeAway=${consensus.perRowWithHomeAwayCount}`,
+        `seatProbabilities=${consensus.calibratedSeatProbabilityCount}`
+      );
+    }
+    return { assertions, notes };
+  },
+};
+
 const checkL76: CheckDefinition = {
   id: 'L76',
   title: 'Learning/morning live probes: calibration, diagnostics, morning readiness',
@@ -986,6 +1075,7 @@ export const CHECKS: readonly CheckDefinition[] = [
   checkL30,
   checkL40,
   checkL44,
+  checkL78,
   checkL76,
 ];
 

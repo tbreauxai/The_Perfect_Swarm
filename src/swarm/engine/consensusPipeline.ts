@@ -233,6 +233,7 @@ export function detectOpposingSeatConflicts(
             if (rLabel.includes('critic') || rLabel.includes('risk')) continue;
             if (Array.isArray((r as any).picks)) seatPicks.push(...(r as any).picks);
             if ((r as any).scorecard?.pick) seatPicks.push((r as any).scorecard.pick);
+            if (Array.isArray((r as any).scorecard?.picks)) seatPicks.push(...(r as any).scorecard.picks);
             if (Array.isArray((r as any).scorecards)) {
                 for (const sc of (r as any).scorecards) {
                     if (sc?.pick) seatPicks.push(sc.pick);
@@ -482,6 +483,7 @@ export function computePillarWeightedConsensus(params: {
             if (rLabel.includes('critic') || rLabel.includes('risk')) continue;
             if (Array.isArray((r as any).picks)) seatPicks.push(...(r as any).picks);
             if ((r as any).scorecard?.pick) seatPicks.push((r as any).scorecard.pick);
+            if (Array.isArray((r as any).scorecard?.picks)) seatPicks.push(...(r as any).scorecard.picks);
             if (Array.isArray((r as any).scorecards)) {
                 for (const sc of (r as any).scorecards) {
                     if (sc?.pick) seatPicks.push(sc.pick);
@@ -795,7 +797,14 @@ export function extractAnalystConsensus(
         };
     }
 
-    const perRowEnsemble = computePerRowCalibratedEnsemble(allAnalystReports, analysts, options?.appId);
+    const resolvedHeaders = headers && headers.length > 0 ? headers : parseGameHeaders(task);
+    const ensembleRowLookup = extractRowOptions([options?.slateText || task], resolvedHeaders);
+    const perRowEnsemble = computePerRowCalibratedEnsemble(
+        allAnalystReports,
+        analysts,
+        options?.appId,
+        ensembleRowLookup
+    );
     const calibratedEnsemble = perRowEnsemble.fallback;
     const citationCountsBySeat: Record<string, number> = {};
     for (const sw of calibratedEnsemble.seatWeights) {
@@ -1105,7 +1114,6 @@ export function extractAnalystConsensus(
         confidenceScore = Math.min(confidenceScore, 0.65);
     }
 
-    const resolvedHeaders = headers && headers.length > 0 ? headers : parseGameHeaders(task);
     const seatConflicts = detectOpposingSeatConflicts(allAnalystReports, analysts, resolvedHeaders);
     const pillarCandidates = computePillarWeightedConsensus({
         allAnalystReports,

@@ -249,7 +249,8 @@ export const AnalystScorecardSchema = z.object({
     seat: z.string().min(1),
     picks: z.array(z.object({
         row: ScorecardRowIdSchema,
-        note: z.string().max(60).optional()
+        note: z.string().max(60).optional(),
+        win_probability: z.number().min(0).max(1).optional()
     })).max(8),
     parlay: z.object({
         rows: z.array(ScorecardRowIdSchema),
@@ -258,6 +259,7 @@ export const AnalystScorecardSchema = z.object({
     edge: z.number().finite(),
     key_risk: z.string().max(120),
     confidence: z.number().min(0).max(1),
+    win_probability: z.number().min(0).max(1).optional(),
     status: z.enum(['ok', 'no_play'])
 });
 export type AnalystScorecard = z.infer<typeof AnalystScorecardSchema>;

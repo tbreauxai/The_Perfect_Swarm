@@ -549,3 +549,51 @@ describe("R2-S2 validation and repair", () => {
     expect(report.summary).toContain("Do not play R11");
   });
 });
+
+describe("L78 scorecard win_probability", () => {
+  it("prompts and response schema request a per-pick win probability separate from confidence", () => {
+    const prompt = renderScorecardInstruction("a1");
+    expect(prompt).toContain('"win_probability":0.62');
+    expect(prompt).toContain("win_probability");
+    expect(prompt).toContain("not confidence");
+    const schema = buildScorecardResponseSchema(AnalystScorecardSchema, false);
+    expect(schema.properties.picks.items.properties.win_probability).toEqual({ type: "number" });
+    expect(schema.properties.win_probability).toEqual({ type: "number" });
+  });
+
+  it("normalizes pick and top-level win_probability aliases and percentages", () => {
+    const percentage = validateScorecard(
+      JSON.stringify({ ...VALID, picks: [{ row: "R12", winProbability: "62%" }] }),
+      "a1"
+    );
+    expect(percentage.ok).toBe(true);
+    expect(percentage.scorecard?.picks[0]?.win_probability).toBeCloseTo(0.62, 4);
+
+    const topLevel = validateScorecard(
+      JSON.stringify({ ...VALID, picks: [{ row: "R12" }], win_probability: 67.5 }),
+      "a1"
+    );
+    expect(topLevel.ok).toBe(true);
+    expect(topLevel.scorecard?.picks[0]?.win_probability).toBeCloseTo(0.675, 4);
+
+    expect(
+      AnalystScorecardSchema.safeParse({
+        ...VALID,
+        picks: [{ row: "R12", win_probability: 1.2 }],
+      }).success
+    ).toBe(false);
+  });
+
+  it("includes explicit win probability in the analyst report insights", () => {
+    const validated = validateScorecard(
+      JSON.stringify({ ...VALID, picks: [{ row: "R12", win_probability: 0.675 }] }),
+      "a1"
+    );
+    expect(validated.ok).toBe(true);
+    const report = scorecardToAnalystReport(
+      { seat: "a1", scorecard: validated.scorecard, repaired: false },
+      "Quant"
+    );
+    expect(report.insights).toContain("Win probability R12 67.5%");
+  });
+});

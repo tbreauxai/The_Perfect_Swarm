@@ -1820,10 +1820,11 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         finalPicksArr.length > 0 &&
                         !survivingOverlapVeto;
                     const ensembleSignals = isSwarmVerdictV1Enabled()
-                        ? computePerRowCalibratedEnsemble(
+                        ?                         computePerRowCalibratedEnsemble(
                             clusterResult.allAnalystReports,
                             analysts,
-                            targetAppId
+                            targetAppId,
+                            rowMapForReconcile
                         ).rows
                         : undefined;
                     const proposedPicksForReconcile = (() => {

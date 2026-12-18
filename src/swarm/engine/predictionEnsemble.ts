@@ -9,6 +9,7 @@
 import type { Agent } from '../agent.ts';
 import { globalSpecialistProfiler } from '../loadBalancer.ts';
 import { clampProbability as clampProb, logit, invLogit } from '../math/probabilityMath.ts';
+import { matchTeamByLabel } from '../tools/injuryAttribution.ts';
 
 export interface SeatCalibrationWeight {
     seatRole: string;
@@ -88,7 +89,7 @@ const pickSide = (pk: any): string | null => {
  * Extracts a numeric probability estimate and edge from an analyst report or scorecard.
  * Confidence is deliberately excluded: it is not a win probability.
  */
-function extractSeatProbabilityAndEdge(reports: any[]): {
+function extractSeatProbabilityAndEdge(reports: any[], rowLookup?: EnsembleRowLookup): {
     /** Picked-side probability when `side` is known; otherwise legacy home/generic perspective. */
     prob?: number;
     side?: string | null;
@@ -155,6 +156,44 @@ function extractSeatProbabilityAndEdge(reports: any[]): {
                 }
                 break;
             }
+            if (prob === undefined) {
+                const pickCandidates: any[] = Array.isArray(r.picks) ? [...r.picks] : [];
+                if (r.scorecard && typeof r.scorecard === 'object') {
+                    if (r.scorecard.pick) pickCandidates.push(r.scorecard.pick);
+                    if (Array.isArray(r.scorecard.picks)) pickCandidates.push(...r.scorecard.picks);
+                }
+                if (Array.isArray(r.scorecards)) {
+                    for (const sc of r.scorecards) {
+                        if (sc?.pick) pickCandidates.push(sc.pick);
+                        if (Array.isArray(sc?.picks)) pickCandidates.push(...sc.picks);
+                    }
+                }
+                for (const pk of pickCandidates) {
+                    const extracted = pickProbability(pk) ?? (r.scorecard ? pickProbability(r.scorecard) : undefined);
+                    if (!extracted) continue;
+                    const pkSide = pickSide(pk) ?? rowSideFromLookup(rowIdOf(pk), rowLookup) ?? reportSide;
+                    let picked = clampProb(extracted.prob);
+                    if (extracted.homePerspective) {
+                        if (pkSide === 'away' || pkSide === 'under') picked = picked > 0.5 ? picked : 1 - picked;
+                        else if (pkSide === 'home' || pkSide === 'over') picked = picked >= 0.5 ? picked : 1 - picked;
+                    }
+                    prob = picked;
+                    side = pkSide;
+                    homeProbability = undefined;
+                    awayProbability = undefined;
+                    if (pkSide === 'home') {
+                        homeProbability = picked;
+                        awayProbability = Number((1 - picked).toFixed(4));
+                    } else if (pkSide === 'away') {
+                        awayProbability = picked;
+                        homeProbability = Number((1 - picked).toFixed(4));
+                    } else if (extracted.homePerspective) {
+                        homeProbability = clampProb(extracted.prob);
+                        awayProbability = Number((1 - clampProb(extracted.prob)).toFixed(4));
+                    }
+                    break;
+                }
+            }
             if (typeof r.edge === 'number' && edge === undefined) edge = r.edge;
             if (Array.isArray(r.picks)) continue;
         }
@@ -194,7 +233,8 @@ function extractSeatProbabilityAndEdge(reports: any[]): {
 export function computeCalibratedEnsemble(
     allAnalystReports: any[][],
     analysts: Agent[],
-    appId?: string
+    appId?: string,
+    rowLookup?: EnsembleRowLookup
 ): CalibratedEnsembleDigest {
     const activeCount = Math.min(allAnalystReports.length, analysts.length);
     const rawSeats: Array<{
@@ -221,7 +261,7 @@ export function computeCalibratedEnsemble(
         const role = analyst?.role || `Analyst ${i + 1}`;
         const provider = (analyst?.provider || 'unknown').toLowerCase();
         const { prob, side, homeProbability, awayProbability, edge, citations } =
-            extractSeatProbabilityAndEdge(allAnalystReports[i] || []);
+            extractSeatProbabilityAndEdge(allAnalystReports[i] || [], rowLookup);
 
         // Historical capability/Brier proxy from globalSpecialistProfiler (0.35..0.98)
         const baseSkill = Math.max(0.35, Math.min(0.98, globalSpecialistProfiler.getCapabilityScore(role, undefined, { appId }) || 0.75));
@@ -434,6 +474,69 @@ const rowIdOf = (pk: any): string | null => {
     return null;
 };
 
+export interface EnsembleRowLookupEntry {
+    eventId?: string;
+    text?: string;
+    sport?: string;
+    away?: string;
+    home?: string;
+}
+
+export type EnsembleRowLookup = ReadonlyMap<string, EnsembleRowLookupEntry>;
+
+function normalizeLookupText(value: string): string {
+    return value.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function hasLookupToken(text: string, token: string): boolean {
+    const normalized = normalizeLookupText(token);
+    if (!normalized) return false;
+    const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?:^|\\s)${escaped}(?:\\s|$)`).test(text);
+}
+
+function teamMatchesRowText(teamName: string | undefined, rowText: string): boolean {
+    if (!teamName || !rowText) return false;
+    const team = normalizeLookupText(teamName);
+    const text = normalizeLookupText(rowText);
+    if (!team || !text) return false;
+    if (hasLookupToken(text, team)) return true;
+    const words = team.split(' ').filter(Boolean);
+    const mascot = words[words.length - 1];
+    if (words.length > 1 && mascot && hasLookupToken(text, mascot)) return true;
+    const initials = words.map((word) => word[0]).filter(Boolean).join('');
+    if (initials.length >= 2 && hasLookupToken(text, initials)) return true;
+    if (initials.length > 3 && hasLookupToken(text, initials.slice(0, 3))) return true;
+    const espn = matchTeamByLabel(teamName);
+    if (espn) {
+        if (espn.abbr && hasLookupToken(text, espn.abbr)) return true;
+        if (espn.nickname && hasLookupToken(text, espn.nickname)) return true;
+        if (espn.name && hasLookupToken(text, espn.name)) return true;
+    }
+    return false;
+}
+
+function rowSideFromLookup(
+    rowId: string | null | undefined,
+    rowLookup?: EnsembleRowLookup
+): string | null {
+    if (!rowId || !rowLookup) return null;
+    const entry = rowLookup.get(String(rowId).trim().toUpperCase());
+    if (!entry?.text) return null;
+    const raw = String(entry.text).trim();
+    if (/\bTOT\s+O(?:VER)?\b/i.test(raw) || /(?:^|\s)O\s+\d+(?:\.\d+)?(?:\s*\(|\s*$)/i.test(raw)) return 'over';
+    if (/\bTOT\s+U(?:NDER)?\b/i.test(raw) || /(?:^|\s)U\s+\d+(?:\.\d+)?(?:\s*\(|\s*$)/i.test(raw)) return 'under';
+    if (/\b(?:over|under|home|away)\b/i.test(raw)) {
+        const normalized = normalizeSideDirection(raw);
+        if (normalized && ['over', 'under', 'home', 'away'].includes(normalized)) return normalized;
+    }
+    const homeMatch = teamMatchesRowText(entry.home, raw);
+    const awayMatch = teamMatchesRowText(entry.away, raw);
+    if (homeMatch && !awayMatch) return 'home';
+    if (awayMatch && !homeMatch) return 'away';
+    return null;
+}
+
 export const ensembleSignalKey = (
     eventId: string | null | undefined,
     rowId: string | null | undefined
@@ -444,6 +547,7 @@ function seatPicks(report: any): any[] {
     const out: any[] = [];
     if (Array.isArray(report.picks)) out.push(...report.picks);
     if (report.scorecard?.pick) out.push(report.scorecard.pick);
+    if (Array.isArray(report.scorecard?.picks)) out.push(...report.scorecard.picks);
     if (Array.isArray(report.scorecards)) {
         for (const sc of report.scorecards) {
             if (sc?.pick) out.push(sc.pick);
@@ -457,15 +561,21 @@ function seatPicks(report: any): any[] {
 function pickProbability(pk: any): { prob: number; homePerspective: boolean } | undefined {
     for (const key of [
         'trueWinProbability',
-        'trueProbability',
-        'trueProb',
+        'true_win_probability',
         'winProbability',
+        'win_probability',
+        'trueProbability',
+        'true_probability',
+        'trueProb',
+        'true_prob',
         'win_prob_home',
         'winProbHome',
         'ensembleProb',
         'probability',
         'fairProbability',
-        'fairProb'
+        'fair_probability',
+        'fairProb',
+        'fair_prob'
     ]) {
         const p = openProb(pk?.[key]);
         if (p !== undefined) return { prob: p, homePerspective: key === 'winProbHome' || key === 'win_prob_home' };
@@ -481,9 +591,10 @@ function pickProbability(pk: any): { prob: number; homePerspective: boolean } | 
 export function computePerRowCalibratedEnsemble(
     allAnalystReports: any[][],
     analysts: Agent[],
-    appId?: string
+    appId?: string,
+    rowLookup?: EnsembleRowLookup
 ): PerRowEnsembleDigest {
-    const fallback = computeCalibratedEnsemble(allAnalystReports, analysts, appId);
+    const fallback = computeCalibratedEnsemble(allAnalystReports, analysts, appId, rowLookup);
     const activeCount = Math.min(allAnalystReports.length, analysts.length);
     const providerCounts = new Map<string, number>();
     for (let i = 0; i < activeCount; i++) {
@@ -515,13 +626,14 @@ export function computePerRowCalibratedEnsemble(
         const seen = new Set<string>();
         for (const r of report as any[]) {
             for (const pk of seatPicks(r)) {
-                const extracted = pickProbability(pk);
+                const extracted = pickProbability(pk) ?? (r?.scorecard ? pickProbability(r.scorecard) : undefined);
                 if (extracted === undefined) continue;
                 const parentEvent = r?.eventId ?? r?.event_id ?? null;
                 const parentRow = r?.row ?? r?.rowId ?? r?.row_id ?? null;
-                const eventIdRaw = pk?.eventId ?? pk?.event_id ?? parentEvent;
-                const eventId = typeof eventIdRaw === 'string' && eventIdRaw.trim() ? eventIdRaw.trim() : null;
                 const rowId = rowIdOf(pk) ?? rowIdOf({ row: parentRow });
+                const rowEntry = rowId && rowLookup ? rowLookup.get(rowId) : undefined;
+                const eventIdRaw = pk?.eventId ?? pk?.event_id ?? parentEvent ?? rowEntry?.eventId;
+                const eventId = typeof eventIdRaw === 'string' && eventIdRaw.trim() ? eventIdRaw.trim() : null;
                 const key = ensembleSignalKey(eventId, rowId);
                 if (seen.has(key)) continue;
                 seen.add(key);
@@ -529,7 +641,7 @@ export function computePerRowCalibratedEnsemble(
                 const alignedPillars = (
                     Number.isFinite(pillarsRaw) ? Math.max(0, Math.min(4, Math.floor(pillarsRaw))) : 0
                 ) as 0 | 1 | 2 | 3 | 4;
-                const side = pickSide(pk);
+                const side = pickSide(pk) ?? rowSideFromLookup(rowId, rowLookup);
                 let prob = extracted.prob;
                 if (extracted.homePerspective) {
                     // Attribute the value to the picked side consistently even when the

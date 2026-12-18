@@ -95,7 +95,8 @@ export function buildScorecardResponseSchema(
                 type: 'object',
                 properties: {
                     row: { type: 'string' },
-                    note: { type: 'string' }
+                    note: { type: 'string' },
+                    win_probability: { type: 'number' }
                 },
                 required: ['row']
             }
@@ -110,6 +111,7 @@ export function buildScorecardResponseSchema(
         },
         key_risk: { type: 'string' },
         confidence: { type: 'number' },
+        win_probability: { type: 'number' },
         status: { type: 'string', enum: ['ok', 'no_play'] }
     };
     const required = ['seat', 'picks', 'key_risk', 'confidence', 'status'];
@@ -156,20 +158,22 @@ export function codeEdgeForPick(row: Record<string, any> | null | undefined, sid
 export function renderScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
     if (v2) return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
 Reply with ONE JSON object and nothing else:
-{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars"}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"key_risk":"max 120 chars","confidence":0.62,"status":"ok"}
+{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars","win_probability":0.62}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"key_risk":"max 120 chars","confidence":0.62,"status":"ok"}
 Rules:
 - Cite rows ONLY by the row ids from the tables above (R1..Rn). At most 8 picks.
 - "parlay" is optional. targetFit is one of "in", "near", "none".
 - No edge field (code computes it). "confidence" is a number from 0 to 1.
+- "win_probability" is the estimated win probability (0 to 1) for each pick's row side; it is not confidence.
 - "status" is "ok" or "no_play" (use "no_play" with "picks": [] when nothing qualifies).
 JSON only.`;
     return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
 Reply with ONE JSON object and nothing else:
-{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars"}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"edge":3.5,"key_risk":"max 120 chars","confidence":0.62,"status":"ok"}
+{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars","win_probability":0.62}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"edge":3.5,"key_risk":"max 120 chars","confidence":0.62,"status":"ok"}
 Rules:
 - Cite rows ONLY by the row ids from the tables above (R1..Rn). At most 8 picks.
 - "parlay" is optional. targetFit is one of "in", "near", "none".
 - "edge" is a number in percent. "confidence" is a number from 0 to 1.
+- "win_probability" is the estimated win probability (0 to 1) for each pick's row side; it is not confidence.
 - "status" is "ok" or "no_play" (use "no_play" with "picks": [] when nothing qualifies).
 JSON only.`;
 }
@@ -181,43 +185,44 @@ export function renderCompactScorecardInstruction(seat: string, v2: boolean = sc
         ? 'No edge field (code computes it). '
         : 'edge percent; ';
     return `\n\nOUTPUT FORMAT (scorecard mode):
-{"seat":"${seat}","picks":[{"row":"R1","note":"max 60 chars"}],"parlay":{"rows":["R1"],"targetFit":"in"}${edgeField},"key_risk":"max 120 chars","confidence":0.62,"status":"ok"}
+{"seat":"${seat}","picks":[{"row":"R1","win_probability":0.62}],"parlay":{"rows":["R1"],"targetFit":"in"}${edgeField},"key_risk":"120c","confidence":0.62,"status":"ok"}
 Rules
-Cite table rows only (R1..Rn)
-Max 8 picks
-Parlay optional targetFit in/near/none
+Rows R1..Rn; max 8
+Parlay opt targetFit in/near/none
 ${edgeRule}
 Confidence 0..1
-Status ok or no_play
-no_play uses picks []
+win_probability 0..1
+Status ok/no_play; no_play: []
 JSON only`;
 }
 
 /** L60: terse single-game scorecard contract without a literal JSON snippet, keeping the full payload under tight input caps. */
 export function renderTightSingleGameScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
     const edgeField = v2 ? '' : 'edge number percent; ';
-    return `\n\nOUTPUT FORMAT (scorecard mode):\nReply ONE JSON object only: seat ${seat}; picks array ({row, note}) max 8, note max 60 chars, rows R1..Rn only; parlay optional ({rows, targetFit}) targetFit in/near/none; ${edgeField}key_risk max 120 chars; confidence 0..1; status ok or no_play (no_play uses picks []).\nJSON only`;
+    return `\n\nOUTPUT FORMAT (scorecard mode):\nReply ONE JSON object only: seat ${seat}; picks array ({row, note, win_probability}) max 8, note max 60 chars, win_probability 0..1 per pick, rows R1..Rn only; parlay optional ({rows, targetFit}) targetFit in/near/none; ${edgeField}key_risk max 120 chars; confidence 0..1; status ok or no_play (no_play uses picks []).\nJSON only`;
 }
 
 /** L39c: critic scorecard output contract. Adds row_risks required by CriticScorecardSchema. */
 export function renderCriticScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
     if (v2) return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
 Reply with ONE JSON object and nothing else:
-{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars"}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"key_risk":"max 120 chars","confidence":0.62,"status":"ok","row_risks":[{"row":"R12","key_risk":"max 120 chars"}]}
+{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars","win_probability":0.62}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"key_risk":"max 120 chars","confidence":0.62,"status":"ok","row_risks":[{"row":"R12","key_risk":"max 120 chars"}]}
 Rules:
 - Cite rows ONLY by the row ids from the tables above (R1..Rn). At most 8 picks.
 - "parlay" is optional. targetFit is one of "in", "near", "none".
 - No edge field (code computes it). "confidence" is a number from 0 to 1.
+- "win_probability" is the estimated win probability (0 to 1) for each pick's row side; it is not confidence.
 - Include row_risks: one key_risk per cited row, max 30.
 - "status" is "ok" or "no_play" (use "no_play" with "picks": [] only when nothing qualifies).
 JSON only.`;
     return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
 Reply with ONE JSON object and nothing else:
-{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars"}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"edge":3.5,"key_risk":"max 120 chars","confidence":0.62,"status":"ok","row_risks":[{"row":"R12","key_risk":"max 120 chars"}]}
+{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars","win_probability":0.62}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"edge":3.5,"key_risk":"max 120 chars","confidence":0.62,"status":"ok","row_risks":[{"row":"R12","key_risk":"max 120 chars"}]}
 Rules:
 - Cite rows ONLY by the row ids from the tables above (R1..Rn). At most 8 picks.
 - "parlay" is optional. targetFit is one of "in", "near", "none".
 - "edge" is a number in percent. "confidence" is a number from 0 to 1.
+- "win_probability" is the estimated win probability (0 to 1) for each pick's row side; it is not confidence.
 - Include row_risks: one key_risk per cited row, max 30.
 - "status" is "ok" or "no_play" (use "no_play" with "picks": [] only when nothing qualifies).
 JSON only.`;
@@ -302,9 +307,52 @@ export function validateScorecard<T = AnalystScorecard>(
     }
     // A long note is not a bad pick. Cut it instead of rejecting the card and
     // forcing a repair call that walks the whole failover chain again.
+    const normalizeWinProbability = (value: unknown): unknown => {
+        if (typeof value === 'string') {
+            const trimmed = value.trim();
+            const percent = trimmed.endsWith('%');
+            const n = Number(trimmed.replace(/%$/, ''));
+            if (Number.isFinite(n)) return percent || n > 1 ? n / 100 : n;
+            return value;
+        }
+        if (typeof value === 'number' && Number.isFinite(value) && value > 1 && value <= 100) {
+            return value / 100;
+        }
+        return value;
+    };
+    const pickProbabilityAliases = [
+        'win_probability',
+        'winProbability',
+        'trueWinProbability',
+        'true_win_probability',
+        'trueProbability',
+        'true_probability',
+        'trueProb',
+        'true_prob',
+        'probability',
+        'fairProbability',
+        'fair_probability',
+        'fairProb',
+        'fair_prob'
+    ];
+    for (const topKey of ['win_probability', 'winProbability']) {
+        if (parsed[topKey] !== undefined) {
+            parsed.win_probability = normalizeWinProbability(parsed[topKey]);
+            break;
+        }
+    }
     if (Array.isArray(parsed.picks)) {
         for (const p of parsed.picks) {
-            if (p && typeof p.note === 'string' && p.note.length > 60) p.note = p.note.slice(0, 60);
+            if (!p || typeof p !== 'object') continue;
+            if (typeof p.note === 'string' && p.note.length > 60) p.note = p.note.slice(0, 60);
+            for (const key of pickProbabilityAliases) {
+                if (p[key] === undefined) continue;
+                p.win_probability = normalizeWinProbability(p[key]);
+                break;
+            }
+            if (p.win_probability === undefined && parsed.win_probability !== undefined) {
+                p.win_probability = parsed.win_probability;
+            }
         }
     }
     if (typeof parsed.key_risk === 'string' && parsed.key_risk.length > 120) {
@@ -314,6 +362,9 @@ export function validateScorecard<T = AnalystScorecard>(
     // Coerce both so a valid pick is not rejected and retried.
     if (typeof parsed.confidence === 'number' && parsed.confidence > 1) {
         parsed.confidence = parsed.confidence / 100;
+    }
+    if (parsed.win_probability !== undefined && typeof parsed.win_probability === 'number' && parsed.win_probability > 1 && parsed.win_probability <= 100) {
+        parsed.win_probability = parsed.win_probability / 100;
     }
     if (v2) {
         delete parsed.edge;
@@ -639,6 +690,14 @@ export function scorecardToAnalystReport(
             sc.parlay.rows.every(row => citedRowsInProse.has(row.toUpperCase()))
         ) {
             insights.push(`Parlay ${sc.parlay.rows.join(' + ')} (target fit: ${sc.parlay.targetFit})`);
+        }
+        const probabilityBits = sc.picks
+            .filter((p): p is typeof p & { win_probability: number } =>
+                typeof p.win_probability === 'number' && Number.isFinite(p.win_probability)
+            )
+            .map(p => `${p.row} ${(p.win_probability * 100).toFixed(1)}%`);
+        if (probabilityBits.length > 0) {
+            insights.push(`Win probability ${probabilityBits.join(', ')}`);
         }
         const headline = sc.status === 'no_play'
             ? 'No play'

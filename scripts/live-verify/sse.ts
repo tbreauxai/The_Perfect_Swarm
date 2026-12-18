@@ -90,6 +90,16 @@ export interface CriticScorecardSummary {
   unstructured: boolean;
   picks: string[];
   parlayRows: string[];
+  winProbabilityCount?: number;
+}
+
+export interface LiveRunConsensusSummary {
+  perRowRowCount: number;
+  perRowWithSideCount: number;
+  perRowWithHomeAwayCount: number;
+  calibratedSeatProbabilityCount: number;
+  calibratedSide: string | null;
+  calibratedHomeAwayPresent: boolean;
 }
 
 export interface CriticSummary {
@@ -188,6 +198,7 @@ export interface LiveRunSummary {
     citedRows: CitedRowSummary[];
     scorecards: CriticScorecardSummary[];
   };
+  consensus: LiveRunConsensusSummary;
   signals: LiveRunSignals;
 }
 
@@ -415,6 +426,13 @@ export function extractSummary(input: RunSummaryInput): LiveRunSummary {
     parlayRows: Array.isArray(entry?.parlay?.rows)
       ? entry.parlay.rows.map((row: any) => String(row ?? '')).filter(Boolean)
       : [],
+    winProbabilityCount: Array.isArray(entry?.picks)
+      ? entry.picks.filter((pick: any) => {
+          if (!pick || typeof pick !== 'object') return false;
+          const prob = pick.win_probability ?? pick.winProbability;
+          return typeof prob === 'number' && Number.isFinite(prob);
+        }).length
+      : 0,
   }));
 
   const criticRaw: any = blackboard.critic && typeof blackboard.critic === 'object' ? blackboard.critic : null;
@@ -492,6 +510,40 @@ export function extractSummary(input: RunSummaryInput): LiveRunSummary {
 
   const clusterAggregationPresent = frames.some((frame) => frame.data?.stage === 'cluster_aggregation');
 
+  const consensusRaw: any = complete.consensus && typeof complete.consensus === 'object' ? complete.consensus : {};
+  const perRowRaw = consensusRaw.perRowEnsemble?.rows;
+  const perRowRows: any[] =
+    perRowRaw && typeof perRowRaw === 'object' ? Object.values(perRowRaw) : [];
+  const perRowWithSideCount = perRowRows.filter((row: any) => {
+    const side = row?.canonicalSide ?? row?.side;
+    return typeof side === 'string' && side.trim().length > 0;
+  }).length;
+  const perRowWithHomeAwayCount = perRowRows.filter(
+    (row: any) =>
+      typeof row?.homeProbability === 'number' && Number.isFinite(row.homeProbability) &&
+      typeof row?.awayProbability === 'number' && Number.isFinite(row.awayProbability)
+  ).length;
+  const calibratedRaw: any =
+    consensusRaw.calibratedEnsemble && typeof consensusRaw.calibratedEnsemble === 'object'
+      ? consensusRaw.calibratedEnsemble
+      : {};
+  const calibratedWeights: any[] = Array.isArray(calibratedRaw.seatWeights) ? calibratedRaw.seatWeights : [];
+  const calibratedSeatProbabilityCount = calibratedWeights.filter((seat: any) => {
+    const prob = seat?.rawProbability ?? seat?.pickedProbability;
+    return typeof prob === 'number' && Number.isFinite(prob) && prob > 0 && prob < 1;
+  }).length;
+  const calibratedSideRaw = calibratedRaw.side ?? calibratedRaw.canonicalSide;
+  const consensus: LiveRunConsensusSummary = {
+    perRowRowCount: perRowRows.length,
+    perRowWithSideCount,
+    perRowWithHomeAwayCount,
+    calibratedSeatProbabilityCount,
+    calibratedSide: typeof calibratedSideRaw === 'string' && calibratedSideRaw.trim() ? calibratedSideRaw : null,
+    calibratedHomeAwayPresent:
+      typeof calibratedRaw.homeProbability === 'number' && Number.isFinite(calibratedRaw.homeProbability) &&
+      typeof calibratedRaw.awayProbability === 'number' && Number.isFinite(calibratedRaw.awayProbability),
+  };
+
   return {
     fixture,
     httpStatus,
@@ -532,6 +584,7 @@ export function extractSummary(input: RunSummaryInput): LiveRunSummary {
       citedRows,
       scorecards,
     },
+    consensus,
     signals: {
       actions,
       criticCompactions,

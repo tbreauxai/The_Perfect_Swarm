@@ -280,4 +280,100 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
       "OUTPUT FORMAT (scorecard mode",
     );
   });
+
+  it("L78: scorecard win_probability populates consensus ensemble and verdict_v1 picks end to end", async () => {
+    vi.stubEnv("SWARM_VERDICT_V1", "1");
+    const board = "event_id=nba-401910118 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | sp -2.5 | ml -150/+130 | tot 137.5 | rows=R1:SPR CH -2.5(-110),R2:SPR LC +2.5(-110),R3:ML CH(-150),R4:ML LC(+130)";
+    const a1Card = {
+      seat: "a1",
+      picks: [{ row: "R1", note: "home spread", win_probability: 0.675 }],
+      parlay: { rows: ["R1", "R2"], targetFit: "in" },
+      edge: 2.1,
+      key_risk: "late injury",
+      confidence: 0.71,
+      status: "ok",
+    };
+    const a2Card = {
+      seat: "a2",
+      picks: [{ row: "R2", note: "away dog", win_probability: 0.68 }],
+      parlay: { rows: ["R1", "R2"], targetFit: "in" },
+      edge: 1.8,
+      key_risk: "line move",
+      confidence: 0.72,
+      status: "ok",
+    };
+    const managerResult = {
+      ui_title: "Parlay",
+      summary: "Legs R1 + R2.",
+      picks: [
+        { row: "R1", side: "home", market: "spread", line: -2.5, eventId: "nba-401910118" },
+        { row: "R2", side: "away", market: "spread", line: 2.5, eventId: "nba-401910118" },
+      ],
+      wageringPass: false,
+      criticApproved: true,
+      pass: false,
+      components: [],
+    };
+    ProviderRegistry.register({
+      providerName: "l78-a1-mock",
+      async call() {
+        return JSON.stringify(a1Card);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: "l78-a2-mock",
+      async call() {
+        return JSON.stringify(a2Card);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: "l78-manager-mock",
+      async call() {
+        return JSON.stringify(managerResult);
+      },
+    } as any);
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay using only the slate rows.",
+      data: board,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: false,
+      scorecardMode: true,
+      domain: "nba",
+      settings: {
+        appId: "l78-e2e",
+        disableFallback: true,
+        agents: [
+          { id: "a1", role: "Quant Proposer", provider: "l78-a1-mock", apiKey: "k", model: "m" },
+          { id: "a2", role: "Market Proposer", provider: "l78-a2-mock", apiKey: "k", model: "m" },
+          { id: "manager", role: "Manager Node", provider: "l78-manager-mock", apiKey: "k", model: "m" },
+        ],
+      },
+    } as any);
+
+    const consensus: any = result.consensus;
+    expect(consensus.perRowEnsemble.rows["nba-401910118::R1"]).toMatchObject({
+      side: "home",
+      eventId: "nba-401910118",
+    });
+    expect(consensus.perRowEnsemble.rows["nba-401910118::R2"]).toMatchObject({
+      side: "away",
+      eventId: "nba-401910118",
+    });
+    expect(
+      consensus.calibratedEnsemble.seatWeights.every(
+        (seat: any) => typeof seat.rawProbability === "number",
+      ),
+    ).toBe(true);
+    expect(result.finalAnalysis.verdict_v1).toBeTruthy();
+    const picks = result.finalAnalysis.verdict_v1.picks;
+    expect(picks).toHaveLength(2);
+    expect(picks[0]).toMatchObject({ row: "R1", ensembleSide: "home" });
+    expect(typeof picks[0].ensembleProb).toBe("number");
+    expect(picks[0].seatVotes.length).toBeGreaterThan(0);
+    expect(picks[1]).toMatchObject({ row: "R2", ensembleSide: "away" });
+    expect(typeof picks[1].ensembleProb).toBe("number");
+    expect(picks[1].seatVotes.length).toBeGreaterThan(0);
+  });
 });

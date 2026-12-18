@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeCalibratedEnsemble, computePerRowCalibratedEnsemble } from './predictionEnsemble.ts';
 import { reconcileFinalVerdictAndPicks } from '../tools/criticAudit.ts';
+import { scorecardToAnalystReport, validateScorecard } from './scorecard.ts';
+import { extractAnalystConsensus, renderPromptConsensusBlock } from './consensusPipeline.ts';
+import { extractRowOptions } from '../tools/marketRowBinding.ts';
+import { parseGameHeaders } from '../context/gameHeaders.ts';
 import type { Agent } from '../agent.ts';
 
 const analysts = [
@@ -211,6 +215,168 @@ describe('per-row calibrated ensemble', () => {
       analysts.slice(0, 1)
     );
     expect(digest.rows['nba-1::R9']!.seatAgreement).toBe(0.5);
+  });
+
+  it('L78: live scorecard win_probability populates per-row ensemble, scalar probabilities, consensus block and verdict signals', () => {
+    vi.stubEnv('SWARM_VERDICT_V1', '1');
+    const liveBoard = 'event_id=nba-401910118 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | sp -2.5 | ml -150/+130 | tot 137.5 | rows=R1:SPR CH -2.5(-110),R2:SPR LC +2.5(-110),R3:ML CH(-150),R4:ML LC(+130),R5:TOT O 137.5(-110),R6:TOT U 137.5(-110)';
+    const liveAnalysts = [
+      { id: 'a1', role: 'Quant Proposer', provider: 'gemini', modelName: 'gemini-3.5-flash-lite' },
+      { id: 'a2', role: 'Market Proposer', provider: 'groq', modelName: 'openai/gpt-oss-120b' }
+    ] as unknown as Agent[];
+    const headers = parseGameHeaders(liveBoard, ['nba-401910118']);
+    const rowLookup = extractRowOptions([liveBoard], headers);
+    expect(rowLookup.get('R1')).toMatchObject({
+      eventId: 'nba-401910118',
+      home: 'Charlotte Hornets',
+      away: 'LA Clippers'
+    });
+
+    const rawA1 = {
+      seat: 'a1',
+      picks: [{ row: 'R1', note: 'home spread edge', win_probability: 0.675 }],
+      parlay: { rows: ['R1'], targetFit: 'in' },
+      edge: 2.1,
+      key_risk: 'late injury',
+      confidence: 0.71,
+      status: 'ok'
+    };
+    const rawA2 = {
+      seat: 'a2',
+      picks: [{ row: 'R2', note: 'away dog value', win_probability: 0.68 }],
+      parlay: { rows: ['R2'], targetFit: 'in' },
+      edge: 1.8,
+      key_risk: 'line movement',
+      confidence: 0.72,
+      status: 'ok'
+    };
+    const v1 = validateScorecard(rawA1, 'a1');
+    const v2 = validateScorecard(rawA2, 'a2');
+    expect(v1.ok).toBe(true);
+    expect(v2.ok).toBe(true);
+    expect(v1.scorecard?.picks[0]?.win_probability).toBeCloseTo(0.675, 4);
+    const reportA1 = scorecardToAnalystReport(
+      { seat: 'a1', scorecard: v1.scorecard, repaired: false },
+      'Quant Proposer'
+    );
+    const reportA2 = scorecardToAnalystReport(
+      { seat: 'a2', scorecard: v2.scorecard, repaired: false },
+      'Market Proposer'
+    );
+
+    const digest = extractAnalystConsensus(
+      [[reportA1], [reportA2]],
+      liveAnalysts,
+      'Analyze this single game',
+      headers,
+      { slateText: liveBoard }
+    );
+    const r1 = digest.perRowEnsemble?.rows['nba-401910118::R1'];
+    const r2 = digest.perRowEnsemble?.rows['nba-401910118::R2'];
+    expect(r1).toMatchObject({
+      eventId: 'nba-401910118',
+      rowId: 'R1',
+      side: 'home',
+      canonicalSide: 'home'
+    });
+    expect(r1!.ensembleProb).toBeCloseTo(0.675, 3);
+    expect(r1!.homeProbability).toBeCloseTo(0.675, 3);
+    expect(r1!.awayProbability).toBeCloseTo(0.325, 3);
+    expect(r1!.seatVotes[0]).toMatchObject({
+      seat: 'Quant Proposer',
+      side: 'home',
+      prob: 0.675
+    });
+    expect(r2).toMatchObject({
+      eventId: 'nba-401910118',
+      rowId: 'R2',
+      side: 'away',
+      canonicalSide: 'away'
+    });
+    expect(r2!.ensembleProb).toBeCloseTo(0.68, 3);
+    expect(r2!.awayProbability).toBeCloseTo(0.68, 3);
+    expect(r2!.homeProbability).toBeCloseTo(0.32, 3);
+    expect(r2!.seatVotes[0]).toMatchObject({
+      seat: 'Market Proposer',
+      side: 'away',
+      prob: 0.68
+    });
+
+    const ensemble = digest.calibratedEnsemble!;
+    expect(ensemble.seatWeights).toHaveLength(2);
+    expect(ensemble.seatWeights.every((seat) => typeof seat.rawProbability === 'number')).toBe(true);
+    expect(ensemble.seatWeights.find((seat) => seat.seatRole === 'Quant Proposer')).toMatchObject({
+      side: 'home',
+      rawProbability: 0.675,
+      homeProbability: 0.675,
+      awayProbability: 0.325
+    });
+    expect(ensemble.seatWeights.find((seat) => seat.seatRole === 'Market Proposer')).toMatchObject({
+      side: 'away',
+      rawProbability: 0.68,
+      homeProbability: 0.32,
+      awayProbability: 0.68
+    });
+    expect(ensemble.side).toBeTruthy();
+    expect(typeof ensemble.homeProbability).toBe('number');
+    expect(typeof ensemble.awayProbability).toBe('number');
+
+    const block = renderPromptConsensusBlock(digest);
+    expect(block).toContain('Brier-Calibrated Log-Odds Ensemble (per event/row)');
+    expect(block).toContain('nba-401910118::R1');
+    expect(block).toContain('(HOME)');
+    expect(block).toContain('Home=67.5%, Away=32.5%');
+    expect(block).toContain('nba-401910118::R2');
+    expect(block).toContain('(AWAY)');
+    expect(block).toContain('Home=32.0%, Away=68.0%');
+
+    const out: Record<string, any> = reconcileFinalVerdictAndPicks(
+      {
+        picks: [
+          { row: 'R1', eventId: 'nba-401910118', side: 'home', market: 'SPR', line: -2.5 },
+          { row: 'R2', eventId: 'nba-401910118', side: 'away', market: 'SPR', line: 2.5 }
+        ],
+        criticApproved: true,
+        wageringPass: false
+      },
+      { criticPass1Approved: true, ensembleSignals: digest.perRowEnsemble?.rows }
+    );
+    expect(out.verdict_v1.picks[0]).toMatchObject({
+      row: 'R1',
+      ensembleSide: 'home',
+      seatVotes: r1!.seatVotes
+    });
+    expect(out.verdict_v1.picks[0].ensembleProb).toBeCloseTo(r1!.ensembleProb, 4);
+    expect(out.verdict_v1.picks[1]).toMatchObject({
+      row: 'R2',
+      ensembleSide: 'away',
+      seatVotes: r2!.seatVotes
+    });
+    expect(out.verdict_v1.picks[1].ensembleProb).toBeCloseTo(r2!.ensembleProb, 4);
+  });
+
+  it('L78: scorecard confidence alone still produces no per-row rows', () => {
+    const confidenceOnly = {
+      seat: 'a1',
+      picks: [{ row: 'R1', note: 'confidence only' }],
+      edge: 2.1,
+      key_risk: 'late injury',
+      confidence: 0.675,
+      status: 'ok'
+    };
+    const validated = validateScorecard(confidenceOnly, 'a1');
+    expect(validated.ok).toBe(true);
+    const report = scorecardToAnalystReport(
+      { seat: 'a1', scorecard: validated.scorecard, repaired: false },
+      'Quant Proposer'
+    );
+    const digest = computePerRowCalibratedEnsemble(
+      [[report], [report]],
+      analysts.slice(0, 2)
+    );
+    expect(digest.totalRows).toBe(0);
+    expect(digest.rows).toEqual({});
+    expect(digest.fallback.pooledProbability).toBe(0.5);
   });
 
   it('copies per-row signals onto verdict_v1 picks', () => {
