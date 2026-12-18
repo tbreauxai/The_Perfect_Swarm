@@ -128,6 +128,12 @@ no_play uses picks []
 JSON only`;
 }
 
+/** L60: terse single-game scorecard contract without a literal JSON snippet, keeping the full payload under tight input caps. */
+export function renderTightSingleGameScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
+    const edgeField = v2 ? '' : 'edge number percent; ';
+    return `\n\nOUTPUT FORMAT (scorecard mode):\nReply ONE JSON object only: seat ${seat}; picks array ({row, note}) max 8, note max 60 chars, rows R1..Rn only; parlay optional ({rows, targetFit}) targetFit in/near/none; ${edgeField}key_risk max 120 chars; confidence 0..1; status ok or no_play (no_play uses picks []).\nJSON only`;
+}
+
 /** L39c: critic scorecard output contract. Adds row_risks required by CriticScorecardSchema. */
 export function renderCriticScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
     if (v2) return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):

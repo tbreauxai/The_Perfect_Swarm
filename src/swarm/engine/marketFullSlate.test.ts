@@ -222,6 +222,33 @@ function buildSingleGameLiveFixture(): LiveShapeFixture {
   };
 }
 
+function buildSingleGameL60LiveFixture(): LiveShapeFixture {
+  const fixture = buildSingleGameLiveFixture();
+  const eventId = fixture.events[0]!;
+  const entry = fixture.dossier.entries[0]!;
+  entry.fundamentals = [
+    `[MATCHUP FUNDAMENTALS: ${eventId}]`,
+    'Season: Home (Boston Celtics): 18-12 (60.0%) | Away (Washington Wizards): 9-21 (30.0%)',
+    'Home (Boston Celtics): W-L 18-12 | PF/PA 118.0 / 109.0 | Net Margin +8.8 | L5: 4-1 WWWLW | Home 11-4 | Rest: 2 days',
+    'Away (Washington Wizards): W-L 9-21 | PF/PA 109.0 / 118.0 | Net Margin -8.8 | L5: 1-4 LLLWL | Away 3-13 | Rest: 1 day, back-to-back',
+    'H2H: Boston Celtics 7-3 last 10, 4-1 last 5 at home | Last 10: Boston Celtics 7-3, Washington Wizards 2-8.'
+  ].join('\n');
+  entry.injuries = [
+    `[INJURY & ROSTER DELTA: ${eventId}]`,
+    'Summary: Washington Wizards (1 OUT, 2 Q) vs Boston Celtics (0 OUT, 1 Q) | Health Balance: uncertain_questionable (Washington Wizards: 2 Q) | Washington Wizards key OUTs: G1, F1',
+    'Washington Wizards: Kyle Kuzma (OUT - hamstring), Corey Kispert (QUESTIONABLE - ankle), Bilal Coulibaly (QUESTIONABLE - wrist)',
+    'Boston Celtics: Jrue Holiday (QUESTIONABLE - shoulder)'
+  ].join('\n');
+  entry.market = [
+    `[MARKET MOVEMENT: ${eventId} | spread]`,
+    'STALE: line and consensus older than 6h - do not use for a pick',
+    'Open: home Boston Celtics -2.5 (-110) -> Current: home Boston Celtics -3.5 (-110) | Total: O 221.5 (-110) / U 221.5 (-110)',
+    'Moneyline: home Boston Celtics -165 / away Washington Wizards +140 | Consensus median: home -160 (devig 60.2%) | as of 2026-12-16T03:00:00Z (2h ago)',
+    'Steam: neutral (0 pts) | Divergence: fanduel_taxed'
+  ].join('\n');
+  return fixture;
+}
+
 function buildSingleGameTask(): string {
   return [
     "Analyze today's single-game slate and return the best pick",
@@ -1101,6 +1128,86 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
     expect(visibility[0].dossierSectionsIncluded).toBe(20);
     expect(visibility[0].dossierTruncated).toBe(false);
     expect(visibility[0].rIdCount).toBe(131);
+  });
+
+  it('L60: compact-slate single-game a2 with persona keeps full 1,601-char dossier and L41 fields within Groq budget', async () => {
+    const fixture = buildSingleGameL60LiveFixture();
+    const eventId = fixture.events[0]!;
+    const personaContext = buildCompactPersonaContext('a2');
+    const fullDossier = formatUnifiedPerGameDossier(fixture.dossier.entries, 100000).text;
+    expect(fullDossier.length).toBeGreaterThanOrEqual(1590);
+    expect(fullDossier.length).toBeLessThanOrEqual(1610);
+
+    const { calls, result, visibility } = await runBettingSeatWithCalls(fixture, {
+      ...personaContext,
+      task: buildSingleGameTask(),
+      seat: 'a2',
+      role: 'Market Proposer'
+    });
+    const budget = seatBudget('groq');
+    const maxInputTokens = PROVIDER_LIMITS.groq?.maxInputTokens ?? 1500;
+
+    expect(calls).toHaveLength(1);
+    const call = calls[0]!;
+    expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budget.maxPromptChars);
+    expect(TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`)).toBeLessThanOrEqual(maxInputTokens);
+    expect(call.system).toContain('=== SPECIALIST PERSONA: Quantitative & Market Matchup Analyst ===');
+    expect(call.system).toContain('Analytical Focus:');
+    expect(call.system).toContain('=== DISTILLED DOMAIN GUARDRAILS (LEARNED FROM PAST ERRORS) ===');
+    expect(call.system).toContain('L59 guardrail: confirm starting lineups before locking player props.');
+    expect(call.system).toContain('Verification Check: Check the official lineup feed before finalizing.');
+    expect(call.prompt).toContain('Game Slate:');
+    expect(call.prompt).toContain(`event_id=${eventId}`);
+    expect(call.prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+    const block = call.prompt.split(`=== GAME DOSSIER: ${eventId} ===`)[1]?.split('\n\n=== ')[0] || '';
+    expect(block).toContain('Rows:');
+    expect(block).toContain('Fundamentals: Season:');
+    expect(block).toContain('L5: 4-1 WWWLW');
+    expect(block).toContain('Rest: 2 days');
+    expect(block).toContain('Rest: 1 day, back-to-back');
+    expect(block).toContain('H2H: Boston Celtics 7-3 last 10');
+    expect(block).toContain('Health Balance: uncertain_questionable');
+    expect(block).toContain('Kyle Kuzma (OUT - hamstring)');
+    expect(block).toContain('Corey Kispert (QUESTIONABLE - ankle)');
+    expect(block).toContain('Bilal Coulibaly (QUESTIONABLE - wrist)');
+    expect(block).toContain('Jrue Holiday (QUESTIONABLE - shoulder)');
+    expect(block).toContain('STALE: line and consensus older than 6h - do not use for a pick');
+    expect(block).toContain('Open: home Boston Celtics -2.5 (-110) -> Current: home Boston Celtics -3.5 (-110)');
+    expect(block).toContain('Total: O 221.5 (-110) / U 221.5 (-110)');
+    expect(block).toContain('Moneyline: home Boston Celtics -165 / away Washington Wizards +140');
+    expect(block).toContain('Consensus median: home -160 (devig 60.2%)');
+    expect(block).toContain('as of 2026-12-16T03:00:00Z');
+    expect(block).toMatch(/Steam: neutral \(0 pts\) \| Divergence: fanduel_taxed/);
+    for (const rowId of fixture.rows) {
+      expect(call.prompt).toContain(rowId);
+    }
+    expect(result.coveredEventIds).toEqual([eventId]);
+    expect(visibility).toHaveLength(1);
+    expect(visibility[0].dossierChars).toBeGreaterThanOrEqual(1590);
+    expect(visibility[0].dossierChars).toBeLessThanOrEqual(1610);
+    expect(visibility[0].dossierChars).toBe(fullDossier.length);
+    expect(visibility[0].dossierSectionsIncluded).toBe(1);
+    expect(visibility[0].dossierFullSectionsIncluded).toBe(1);
+    expect(visibility[0].dossierTruncated).toBe(false);
+    expect(visibility[0].rIdCount).toBe(7);
+  });
+
+  it('L60: compact fallback reports truncated metadata and no full sections', async () => {
+    const fixture = buildSingleGameL60LiveFixture();
+    fixture.dossier.entries[0]!.fundamentals += `\nLongform notes: ${'extra detail '.repeat(700)}`;
+    const personaContext = buildCompactPersonaContext('a2');
+    const { calls, visibility } = await runBettingSeatWithCalls(fixture, {
+      ...personaContext,
+      task: buildSingleGameTask(),
+      seat: 'a2',
+      role: 'Market Proposer'
+    });
+    expect(calls).toHaveLength(1);
+    expect(visibility).toHaveLength(1);
+    expect(visibility[0].dossierChars).toBeGreaterThan(0);
+    expect(visibility[0].dossierSectionsIncluded).toBe(0);
+    expect(visibility[0].dossierFullSectionsIncluded).toBe(0);
+    expect(visibility[0].dossierTruncated).toBe(true);
   });
 
   it('L59: compact-slate persona keeps single-game a2 Game Slate and dossier within Groq budget', async () => {
