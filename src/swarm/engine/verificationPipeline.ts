@@ -41,6 +41,7 @@ import { getCriticEmptyHealthRule, MORNING_VERIFICATION_CRITIC_SYSTEM_INSTRUCTIO
 import {
     CRITIC_AUDIT_RULE,
     enforceCriticAuditOnFinalAnalysis,
+    extractCriticScorecardApprovedRowIds,
     extractSpecialistPicksFromSources,
     hydrateMissingPicksFromSpecialists,
     isMissingPicksSchemaViolationFeedback,
@@ -310,6 +311,11 @@ export interface VerificationPipelineParams {
     vetoedClaims?: string[];
     hadProposedPicks?: boolean;
     criticVerdictApproved?: boolean;
+    criticAuditFailed?: boolean;
+    criticBlanketVeto?: boolean;
+    approvedRowIds?: string[];
+    approvedRows?: string[];
+    criticScorecard?: any;
     appComputedCounts?: string;
     toolRegistry?: ToolRegistry;
     queryCache?: GameQueryCache;
@@ -642,6 +648,15 @@ export async function runDeepAnalysisVerification(
         settings: paramSettings
     } = p;
     const settings = settingsOverride || paramSettings;
+    const criticAllowlist = Array.from(new Set(
+        [
+            ...(Array.isArray(p.approvedRowIds) ? p.approvedRowIds : []),
+            ...(Array.isArray(p.approvedRows) ? p.approvedRows : []),
+            ...extractCriticScorecardApprovedRowIds(p.criticScorecard)
+        ]
+            .map((r: any) => String(r || '').trim().toUpperCase())
+            .filter((r: string) => /^R\d+$/.test(r))
+    ));
     const memoryGuard = guardCallerMemoryBudget({
         memoryBudget: p.memoryBudget,
         runBudget: p.runBudget,
@@ -766,7 +781,10 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 slateText: rawInput || task || headersText,
                 coveredEventIds: p.coveredEventIds,
                 criticVerdictApproved: p.criticVerdictApproved,
-                criticAuditFailed: (p as any).criticAuditFailed === true,
+                criticAuditFailed: p.criticAuditFailed === true,
+                criticBlanketVeto: p.criticBlanketVeto === true,
+                approvedRowIds: criticAllowlist,
+                criticScorecard: p.criticScorecard,
                 scorecards: p.seatScorecards
             })
             : null;
@@ -814,7 +832,10 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             slateText: rawInput || task || headersText,
             coveredEventIds: p.coveredEventIds,
             criticVerdictApproved: p.criticVerdictApproved,
-            criticAuditFailed: (p as any).criticAuditFailed === true,
+            criticAuditFailed: p.criticAuditFailed === true,
+            criticBlanketVeto: p.criticBlanketVeto === true,
+            approvedRowIds: criticAllowlist,
+            criticScorecard: p.criticScorecard,
             existing: finalAnalysis,
             scorecards: p.seatScorecards
         });
@@ -1116,14 +1137,17 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                         slateText: boardSourceForSanitize,
                         vetoedLegs: combinedVetoedLegs,
                         coveredEventIds: p.coveredEventIds,
-                        criticVerdictApproved: p.criticVerdictApproved
+                        criticVerdictApproved: p.criticVerdictApproved,
+                        approvedRowIds: criticAllowlist
                     })
                     : { hydrated: false, hydratedPicks: [] as any[], citedRows: [] as string[] };
                 const specialistPool = extractSpecialistPicksFromSources(p.specialistPicks, effectiveCompiledReports);
                 if (!hydration.hydrated && isProposerRowLockFeedback(lastAttemptFeedback) && specialistPool.length > 0) {
                     const unvetoedSet = new Set(rowLockRecoveryPool.unvetoedRows);
+                    const allowlistSet = new Set(criticAllowlist);
                     const rawPool = specialistPool.filter((pk: any) => {
                         const r = String(pk?.row || pk?.rowId || pk?.id || '').trim().toUpperCase();
+                        if (allowlistSet.size > 0 && !allowlistSet.has(r)) return false;
                         return Boolean(r && unvetoedSet.has(r));
                     });
                     const coveredPool = p.coveredEventIds && p.coveredEventIds.length > 0
@@ -1459,7 +1483,8 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 slateText: slateForHydrate,
                 vetoedLegs: earlyVetoedLegs,
                 coveredEventIds: p.coveredEventIds,
-                criticVerdictApproved: p.criticVerdictApproved
+                criticVerdictApproved: p.criticVerdictApproved,
+                approvedRowIds: criticAllowlist
             });
             if (lateHydration.hydrated) {
                 finalAnalysis.wageringPass = false;
@@ -1600,6 +1625,8 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                 (initialPicksSnapshot.length > 0 && finalAnalysis.picks.length === 0),
             hadFullVeto: initialPicksSnapshot.length > 0 && finalAnalysis.picks.length === 0,
             criticAuditFailed: lifecycleResult?.criticAuditFailed === true,
+            approvedRowIds: criticAllowlist.length > 0 ? criticAllowlist : undefined,
+            criticScorecard: p.criticScorecard,
             verificationSuccess: (lifecycleResult?.success !== false || isHydratedPassRecovery) && finalAnalysis.verified !== false,
             verificationApproved: repairedCleanPass,
             preserveCleanSubsetPicks,
