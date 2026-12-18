@@ -177,9 +177,11 @@ export async function gradeAndRecordFinalGames(
       }
 
       // 2. Feed each credited seat's own pick outcome into the ledger & capability profiler.
+      // The event id is the stable grading result id: a retry skips, a corrected score replaces in place.
+      const seatResultId = storedEventId || workflowId;
       for (const { seat, outcome: seatOutcome } of seatOutcomes) {
-        analystLedger.recordOutcome('duelodds', seat, seatOutcome);
-        globalSpecialistProfiler.recordAccuracy(seat, seatOutcome, 'duelodds');
+        analystLedger.recordOutcome('duelodds', seat, seatOutcome, { resultId: seatResultId });
+        globalSpecialistProfiler.recordAccuracy(seat, seatOutcome, 'duelodds', seatResultId);
       }
 
       const brier = Number.isFinite(winProbHome)
@@ -190,6 +192,7 @@ export async function gradeAndRecordFinalGames(
       // 3. Persist outcome in continuous feedback knowledge repository. Store both labels.
       try {
         globalFeedbackEngine.getKnowledgeRepository().persistOutcome({
+          id: workflowId,
           workflowId,
           appId: 'duelodds',
           task: `Morning Judgment: ${judgment.away_team} @ ${judgment.home_team}`,

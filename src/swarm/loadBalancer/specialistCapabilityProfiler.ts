@@ -31,8 +31,12 @@ export interface SpecialistCapabilityProfile {
     accuracyPushes: number;
     accuracyScore: number;       // 0.0 to 1.0 (historical accuracy from win/loss/push outcomes)
     totalAccreditedOutcomes: number;
+    /** Outcome already applied for each stable grading result id (idempotent retries/corrections). */
+    appliedAccuracyOutcomes?: Record<string, 'win' | 'loss' | 'push'>;
     lastUpdated: number;
 }
+
+const MAX_APPLIED_ACCURACY_OUTCOMES = 5000;
 
 /**
  * True when an app id carries no tenant: empty, missing, or the cross-app
@@ -230,34 +234,58 @@ export class SpecialistCapabilityProfiler {
         profile.lastUpdated = now;
     }
 
+    private normalizeAccuracyOutcome(outcome: 'win' | 'loss' | 'push' | number): 'win' | 'loss' | 'push' | null {
+        if (outcome === 'win' || outcome === 1) return 'win';
+        if (outcome === 'loss' || outcome === 0) return 'loss';
+        if (outcome === 'push' || outcome === 0.5) return 'push';
+        if (typeof outcome === 'number' && Number.isFinite(outcome)) {
+            if (outcome >= 0.7) return 'win';
+            if (outcome <= 0.3) return 'loss';
+            return 'push';
+        }
+        return null;
+    }
+
+    private adjustAccuracyOutcome(profile: SpecialistCapabilityProfile, outcome: 'win' | 'loss' | 'push', delta: number): void {
+        if (outcome === 'win') profile.accuracyWins = Math.max(0, profile.accuracyWins + delta);
+        else if (outcome === 'loss') profile.accuracyLosses = Math.max(0, profile.accuracyLosses + delta);
+        else profile.accuracyPushes = Math.max(0, profile.accuracyPushes + delta);
+    }
+
     /**
      * Records prediction/bet outcome accuracy (win, loss, push) for an analyst role.
      * Distinct from execution reliability: does not penalize execution completion rate or mark failures.
+     * With `resultId`, retries of the same result are skipped and corrected outcomes replace the prior one.
      */
-    recordAccuracy(agentRole: string, outcome: 'win' | 'loss' | 'push' | number, appId?: string): void {
+    recordAccuracy(agentRole: string, outcome: 'win' | 'loss' | 'push' | number, appId?: string, resultId?: string): void {
         const role = (agentRole || '').trim();
         if (!role) return;
         // Same key builder as every reader, so read and write cannot drift.
         const key = capabilityProfileKey(role, appId);
         if (!key) return;
+        const normalizedOutcome = this.normalizeAccuracyOutcome(outcome);
+        if (!normalizedOutcome) return;
 
         const profile = this.getOrCreateProfile(key);
+        const resultKey = typeof resultId === 'string' ? resultId.trim() : '';
+        const priorOutcome = resultKey ? profile.appliedAccuracyOutcomes?.[resultKey] : undefined;
+        // A retry of the same grading result must not increment the profile again.
+        if (priorOutcome === normalizedOutcome) return;
 
-        if (outcome === 'win' || outcome === 1) {
-            profile.accuracyWins++;
-        } else if (outcome === 'loss' || outcome === 0) {
-            profile.accuracyLosses++;
-        } else if (outcome === 'push' || outcome === 0.5) {
-            profile.accuracyPushes++;
-        } else if (typeof outcome === 'number') {
-            if (outcome >= 0.7) profile.accuracyWins++;
-            else if (outcome <= 0.3) profile.accuracyLosses++;
-            else profile.accuracyPushes++;
+        if (priorOutcome) {
+            this.adjustAccuracyOutcome(profile, priorOutcome, -1);
         } else {
-            return;
+            profile.totalAccreditedOutcomes++;
+        }
+        this.adjustAccuracyOutcome(profile, normalizedOutcome, 1);
+
+        if (resultKey) {
+            const applied = { ...(profile.appliedAccuracyOutcomes || {}), [resultKey]: normalizedOutcome };
+            const keys = Object.keys(applied);
+            if (keys.length > MAX_APPLIED_ACCURACY_OUTCOMES) delete applied[keys[0]!];
+            profile.appliedAccuracyOutcomes = applied;
         }
 
-        profile.totalAccreditedOutcomes++;
         const total = profile.totalAccreditedOutcomes;
         const totalScore = (profile.accuracyWins * 1.0) + (profile.accuracyPushes * 0.5);
         profile.accuracyScore = Math.round((totalScore / Math.max(1, total)) * 1000) / 1000;

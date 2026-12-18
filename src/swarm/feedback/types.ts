@@ -137,4 +137,6 @@ export interface AnalystLedgerRecord {
     lastUpdated: number;
     /** Set on sport/market-scoped rows: exponential recency decay in days (21 for seat strata). */
     decayDays?: number;
+    /** Outcome already applied for each stable grading result id (idempotent retries/corrections). */
+    appliedOutcomes?: Record<string, 'win' | 'loss' | 'push'>;
 }

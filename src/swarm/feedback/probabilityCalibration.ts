@@ -125,7 +125,13 @@ const observationsByApp = new Map<string, ProbabilityObservation[]>();
 
 export function recordProbabilityObservation(observation: ProbabilityObservation): void {
   const list = observationsByApp.get(observation.appId) || [];
-  if (list.some(row => row.workflowId === observation.workflowId)) return;
+  const existingIndex = list.findIndex(row => row.workflowId === observation.workflowId);
+  if (existingIndex >= 0) {
+    // Retry or corrected score: replace the existing observation in place.
+    list[existingIndex] = observation;
+    observationsByApp.set(observation.appId, list);
+    return;
+  }
   list.push(observation);
   observationsByApp.set(observation.appId, list.slice(-500));
 }

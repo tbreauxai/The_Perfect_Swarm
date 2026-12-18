@@ -10,6 +10,9 @@ const PIPELINE_ACCURACY_ROLES = new Set([
 ]);
 
 const LEDGER_HALF_LIFE_DAYS = 21;
+const MAX_APPLIED_OUTCOMES = 5000;
+
+type OutcomeLabel = 'win' | 'loss' | 'push';
 
 export function isPipelineAccuracyRole(role: string | undefined | null): boolean {
   const key = (role || '').trim().toLowerCase();
@@ -72,11 +75,11 @@ export class AnalystLedger {
     appId: string,
     agentRole: string,
     outcome: 'win' | 'loss' | 'push',
-    scope?: { sport?: string | null; market?: string | null; at?: number },
+    scope?: { sport?: string | null; market?: string | null; at?: number; resultId?: string },
   ): void {
     if (isPipelineAccuracyRole(agentRole)) return;
     const now = Number.isFinite(Number(scope?.at)) ? Number(scope?.at) : Date.now();
-    this.recordAt(`${appId}:${agentRole}`, outcome, undefined, now);
+    this.recordAt(`${appId}:${agentRole}`, outcome, undefined, now, scope?.resultId);
     this.recordScopedOutcome(appId, agentRole, outcome, scope);
   }
 
@@ -88,14 +91,14 @@ export class AnalystLedger {
     appId: string,
     agentRole: string,
     outcome: 'win' | 'loss' | 'push',
-    scope?: { sport?: string | null; market?: string | null; at?: number },
+    scope?: { sport?: string | null; market?: string | null; at?: number; resultId?: string },
   ): void {
     if (isPipelineAccuracyRole(agentRole)) return;
     const sport = String(scope?.sport ?? '').trim().toLowerCase();
     const market = String(scope?.market ?? '').trim().toLowerCase();
     if (!sport || !market) return;
     const now = Number.isFinite(Number(scope?.at)) ? Number(scope?.at) : Date.now();
-    this.recordAt(`${appId}:${agentRole}:${sport}:${market}`, outcome, LEDGER_HALF_LIFE_DAYS, now);
+    this.recordAt(`${appId}:${agentRole}:${sport}:${market}`, outcome, LEDGER_HALF_LIFE_DAYS, now, scope?.resultId);
   }
 
   /** Stratified rows for one seat, keyed `${appId}:${role}:${sport}:${market}`. */
@@ -104,20 +107,38 @@ export class AnalystLedger {
     return Object.fromEntries([...this.records].filter(([key]) => key.startsWith(prefix)));
   }
 
+  private adjustOutcome(record: AnalystLedgerRecord, outcome: OutcomeLabel, delta: number): void {
+    if (outcome === 'win') record.wins = Math.max(0, record.wins + delta);
+    else if (outcome === 'loss') record.losses = Math.max(0, record.losses + delta);
+    else record.pushes = Math.max(0, record.pushes + delta);
+  }
+
   private recordAt(
     key: string,
-    outcome: 'win' | 'loss' | 'push',
+    outcome: OutcomeLabel,
     decayDays: number | undefined,
     now: number,
+    resultId?: string,
   ): void {
     const record = this.records.get(key) || { wins: 0, losses: 0, pushes: 0, lastUpdated: 0 };
+    const resultKey = typeof resultId === 'string' ? resultId.trim() : '';
+    const priorOutcome = resultKey ? record.appliedOutcomes?.[resultKey] : undefined;
+    // A retry of the same grading result must not increment the row again.
+    if (priorOutcome === outcome) return;
+
     if (decayDays && decayDays > 0 && record.lastUpdated > 0) {
       this.applyDecay(record, decayDays, now);
     }
+    // A corrected score replaces the prior outcome in place instead of adding another result.
+    if (priorOutcome) this.adjustOutcome(record, priorOutcome, -1);
+    this.adjustOutcome(record, outcome, 1);
 
-    if (outcome === 'win') record.wins += 1;
-    else if (outcome === 'loss') record.losses += 1;
-    else if (outcome === 'push') record.pushes += 1;
+    if (resultKey) {
+      const applied = { ...(record.appliedOutcomes || {}), [resultKey]: outcome };
+      const keys = Object.keys(applied);
+      if (keys.length > MAX_APPLIED_OUTCOMES) delete applied[keys[0]!];
+      record.appliedOutcomes = applied;
+    }
 
     // A late grade for an old workflow must not rewind the row and double the next decay.
     record.lastUpdated = Math.max(record.lastUpdated, now);
@@ -242,6 +263,16 @@ export class AnalystLedger {
       const rawDecayDays = Number(val.decayDays);
       const hasDecayDays = Number.isFinite(rawDecayDays) && rawDecayDays > 0;
 
+      const incomingApplied: Record<string, OutcomeLabel> = {};
+      if (val.appliedOutcomes && typeof val.appliedOutcomes === 'object') {
+        for (const [resultId, rawOutcome] of Object.entries(val.appliedOutcomes as Record<string, unknown>)) {
+          if (rawOutcome === 'win' || rawOutcome === 'loss' || rawOutcome === 'push') {
+            incomingApplied[resultId] = rawOutcome;
+          }
+        }
+      }
+      const hasIncomingApplied = Object.keys(incomingApplied).length > 0;
+
       const existing = this.records.get(key);
       if (!existing) {
         this.records.set(key, {
@@ -250,6 +281,7 @@ export class AnalystLedger {
           pushes: incomingPushes,
           lastUpdated: hasTimestamp ? rawUpdated : Date.now(),
           ...(hasDecayDays ? { decayDays: rawDecayDays } : {}),
+          ...(hasIncomingApplied ? { appliedOutcomes: incomingApplied } : {}),
         });
         count++;
         continue;
@@ -262,11 +294,15 @@ export class AnalystLedger {
         existing.pushes = incomingPushes;
         existing.lastUpdated = rawUpdated;
         if (hasDecayDays) existing.decayDays = rawDecayDays;
+        if (hasIncomingApplied) existing.appliedOutcomes = incomingApplied;
       } else if (hasTimestamp && rawUpdated === existing.lastUpdated) {
         existing.wins = Math.max(existing.wins, incomingWins);
         existing.losses = Math.max(existing.losses, incomingLosses);
         existing.pushes = Math.max(existing.pushes, incomingPushes);
         if (hasDecayDays) existing.decayDays = rawDecayDays;
+        if (hasIncomingApplied) {
+          existing.appliedOutcomes = { ...(existing.appliedOutcomes || {}), ...incomingApplied };
+        }
       } else if (hasDecayDays && existing.decayDays === undefined) {
         existing.decayDays = rawDecayDays;
       }

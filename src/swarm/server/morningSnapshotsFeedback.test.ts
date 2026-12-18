@@ -359,6 +359,94 @@ describe("Morning write-error hotfix", () => {
       expect(globalSpecialistProfiler.getAllProfiles("duelodds")).toEqual({});
     });
 
+    it("L70: grading the same morning result twice keeps seat counts and ledger identical on retry", async () => {
+      analystLedger.clear();
+      globalSpecialistProfiler.reset();
+      const eventId = "nhl-l70-retry";
+      const m = judgmentsFetch([
+        judgment(eventId, 0.7, {
+          model_snapshot: {
+            seat_picks: { "Quant Proposer": "home", "Market Proposer": "away" },
+          },
+        }),
+      ]);
+      const games = [finalGame(eventId, 4, 2)];
+
+      const first = await gradeAndRecordFinalGames(cfg, games, "2026-10-15", m.fetchFn);
+      expect(first).toHaveLength(1);
+      const ledgerAfterFirst = analystLedger.export();
+      const quantAfterFirst = globalSpecialistProfiler.getProfile("Quant Proposer", "duelodds");
+      const marketAfterFirst = globalSpecialistProfiler.getProfile("Market Proposer", "duelodds");
+      expect(quantAfterFirst?.accuracyWins).toBe(1);
+      expect(quantAfterFirst?.totalAccreditedOutcomes).toBe(1);
+      expect(marketAfterFirst?.accuracyLosses).toBe(1);
+      expect(marketAfterFirst?.totalAccreditedOutcomes).toBe(1);
+
+      const second = await gradeAndRecordFinalGames(cfg, games, "2026-10-15", m.fetchFn);
+      expect(second).toHaveLength(1);
+      expect(analystLedger.export()).toEqual(ledgerAfterFirst);
+      expect(analystLedger.getRecord("duelodds", "Quant Proposer")?.wins).toBe(1);
+      expect(analystLedger.getRecord("duelodds", "Market Proposer")?.losses).toBe(1);
+      expect(globalSpecialistProfiler.getProfile("Quant Proposer", "duelodds")).toEqual(quantAfterFirst);
+      expect(globalSpecialistProfiler.getProfile("Market Proposer", "duelodds")).toEqual(marketAfterFirst);
+    });
+
+    it("L70: a corrected score updates seat counts and ledger entries in place", async () => {
+      analystLedger.clear();
+      globalSpecialistProfiler.reset();
+      const eventId = "nhl-l70-corrected";
+      const workflowId = `wf-hotfix-${eventId}`;
+      const m = judgmentsFetch([
+        judgment(eventId, 0.7, {
+          model_snapshot: {
+            seat_picks: { "Quant Proposer": "home", "Market Proposer": "away" },
+          },
+        }),
+      ]);
+
+      await gradeAndRecordFinalGames(cfg, [finalGame(eventId, 4, 2)], "2026-10-15", m.fetchFn);
+      expect(analystLedger.getRecord("duelodds", "Quant Proposer")?.wins).toBe(1);
+      expect(analystLedger.getRecord("duelodds", "Market Proposer")?.losses).toBe(1);
+
+      const settled = await gradeAndRecordFinalGames(cfg, [finalGame(eventId, 1, 3)], "2026-10-15", m.fetchFn);
+      expect(settled).toHaveLength(1);
+      expect(settled[0]?.outcome).toBe("loss");
+      expect(analystLedger.getRecord("duelodds", "Quant Proposer")).toMatchObject({
+        wins: 0,
+        losses: 1,
+        pushes: 0,
+      });
+      expect(analystLedger.getRecord("duelodds", "Market Proposer")).toMatchObject({
+        wins: 1,
+        losses: 0,
+        pushes: 0,
+      });
+      expect(globalSpecialistProfiler.getProfile("Quant Proposer", "duelodds")).toMatchObject({
+        accuracyWins: 0,
+        accuracyLosses: 1,
+        accuracyPushes: 0,
+        totalAccreditedOutcomes: 1,
+        accuracyScore: 0,
+      });
+      expect(globalSpecialistProfiler.getProfile("Market Proposer", "duelodds")).toMatchObject({
+        accuracyWins: 1,
+        accuracyLosses: 0,
+        accuracyPushes: 0,
+        totalAccreditedOutcomes: 1,
+        accuracyScore: 1,
+      });
+      const observations = observationsForApp("duelodds").filter((row) => row.workflowId === workflowId);
+      expect(observations).toHaveLength(1);
+      expect(observations[0]?.outcome).toBe(0);
+      expect(m.patches).toHaveLength(2);
+      expect(m.patches[1].body.result).toMatchObject({
+        home_score: 1,
+        away_score: 3,
+        home_win: false,
+        outcome: "loss",
+      });
+    });
+
     it("SWARM_FINAL_GRADE_READ_ONLY=1 records learning outcomes but does not PATCH game_judgments", async () => {
       vi.stubEnv("SWARM_FINAL_GRADE_READ_ONLY", "1");
       try {
