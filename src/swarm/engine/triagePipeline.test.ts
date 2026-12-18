@@ -3,7 +3,7 @@ import type { SeedManifest } from '../server/slimPayload.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { planTriage, buildDeterministicTriagePlan } from './triagePlanner.ts';
 import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
-import { executeTriage, TOOL_EXECUTION_TIMEOUT_MS } from './triageExecutor.ts';
+import { executeTriage, executeToolWithCacheAndTimeout, TOOL_EXECUTION_TIMEOUT_MS } from './triageExecutor.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import type { SwarmTool } from '../tools/index.ts';
 import { executeSwarmWorkflow } from './index.ts';
@@ -443,6 +443,156 @@ describe('Phase 3: Two-Hop Triage & Fetch Pipeline', () => {
       expect(dossier.sections.length).toBe(1);
       expect(dossier.sections[0]?.success).toBe(false);
       expect(dossier.sections[0]?.summary).toContain('TOOL_TIMEOUT');
+    });
+  });
+
+  describe('L71: failed tool responses are not cached', () => {
+    let cache: GameQueryCache;
+
+    beforeEach(() => {
+      cache = new GameQueryCache({ ttlMs: 600000 });
+    });
+
+    it('returns success on the next call after a failed call, then caches the success', async () => {
+      let calls = 0;
+      const registry = new ToolRegistry();
+      registry.register({
+        name: 'get_matchup_fundamentals',
+        description: 'flaky fundamentals',
+        parameters: {},
+        execute: async () => {
+          calls++;
+          if (calls === 1) {
+            return {
+              success: false,
+              error: 'transient_upstream',
+              summary: 'Error: transient upstream failure'
+            };
+          }
+          return {
+            success: true,
+            summary: '[MATCHUP FUNDAMENTALS] Home: +4.0 | Away: -0.5'
+          };
+        }
+      });
+      const params = { game_id: 'game-l71-retry' };
+
+      const first = await executeToolWithCacheAndTimeout(
+        { tool: 'get_matchup_fundamentals', parameters: params },
+        { game_id: 'game-l71-retry' },
+        registry,
+        cache
+      );
+      expect(first.success).toBe(false);
+      expect(first.cached).toBe(false);
+      expect(cache.has('game-l71-retry', 'get_matchup_fundamentals', params)).toBe(false);
+      expect(cache.size()).toBe(0);
+
+      const second = await executeToolWithCacheAndTimeout(
+        { tool: 'get_matchup_fundamentals', parameters: params },
+        { game_id: 'game-l71-retry' },
+        registry,
+        cache
+      );
+      expect(second.success).toBe(true);
+      expect(second.cached).toBe(false);
+      expect(second.summary).toContain('Home: +4.0');
+      expect(calls).toBe(2);
+      expect(cache.has('game-l71-retry', 'get_matchup_fundamentals', params)).toBe(true);
+
+      const third = await executeToolWithCacheAndTimeout(
+        { tool: 'get_matchup_fundamentals', parameters: params },
+        { game_id: 'game-l71-retry' },
+        registry,
+        cache
+      );
+      expect(third.success).toBe(true);
+      expect(third.cached).toBe(true);
+      expect(third.summary).toContain('Home: +4.0');
+      expect(calls).toBe(2);
+    });
+
+    it('does not cache empty failed responses', async () => {
+      let calls = 0;
+      const registry = new ToolRegistry();
+      registry.register({
+        name: 'get_market_movement',
+        description: 'empty market',
+        parameters: {},
+        execute: async () => {
+          calls++;
+          if (calls === 1) {
+            return {
+              success: true,
+              empty: true,
+              summary: '[MARKET MOVEMENT: game-l71-empty | all] no FanDuel snapshots tracked (0 snapshots).'
+            };
+          }
+          return {
+            success: true,
+            summary: '[MARKET MOVEMENT: game-l71-empty | all]\nSpread: Open -3.0 -> Latest -3.5\nSteam: TOWARD home'
+          };
+        }
+      });
+      const params = { game_id: 'game-l71-empty', market_type: 'all' };
+
+      const first = await executeToolWithCacheAndTimeout(
+        { tool: 'get_market_movement', parameters: params },
+        { game_id: 'game-l71-empty' },
+        registry,
+        cache
+      );
+      expect(first.empty).toBe(true);
+      expect(cache.has('game-l71-empty', 'get_market_movement', params)).toBe(false);
+
+      const second = await executeToolWithCacheAndTimeout(
+        { tool: 'get_market_movement', parameters: params },
+        { game_id: 'game-l71-empty' },
+        registry,
+        cache
+      );
+      expect(second.success).toBe(true);
+      expect(second.empty).toBeUndefined();
+      expect(second.cached).toBe(false);
+      expect(second.summary).toContain('Spread: Open -3.0 -> Latest -3.5');
+      expect(calls).toBe(2);
+      expect(cache.has('game-l71-empty', 'get_market_movement', params)).toBe(true);
+    });
+
+    it('does not cache thrown tool errors', async () => {
+      let calls = 0;
+      const registry = new ToolRegistry();
+      registry.register({
+        name: 'get_injury_and_roster_delta',
+        description: 'flaky injuries',
+        parameters: {},
+        execute: async () => {
+          calls++;
+          if (calls === 1) throw new Error('socket hang up');
+          return { success: true, summary: '[INJURIES] None' };
+        }
+      });
+      const params = { game_id: 'game-l71-throw' };
+
+      const first = await executeToolWithCacheAndTimeout(
+        { tool: 'get_injury_and_roster_delta', parameters: params },
+        { game_id: 'game-l71-throw' },
+        registry,
+        cache
+      );
+      expect(first.success).toBe(false);
+      expect(cache.has('game-l71-throw', 'get_injury_and_roster_delta', params)).toBe(false);
+
+      const second = await executeToolWithCacheAndTimeout(
+        { tool: 'get_injury_and_roster_delta', parameters: params },
+        { game_id: 'game-l71-throw' },
+        registry,
+        cache
+      );
+      expect(second.success).toBe(true);
+      expect(second.cached).toBe(false);
+      expect(calls).toBe(2);
+      expect(cache.has('game-l71-throw', 'get_injury_and_roster_delta', params)).toBe(true);
     });
   });
 

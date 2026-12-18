@@ -1002,9 +1002,19 @@ export async function fetchTwoHopSlateDossier(
       execOpts,
     );
 
+    // L71: failed or empty responses must not stay in the 10-minute cache.
+    // Clear any stale entry so the next call retries instead of replaying the failure.
+    const rawSummaryForCache = typeof res.summary === 'string' ? res.summary.trim() : '';
+    const cacheable =
+      res.success &&
+      res.empty !== true &&
+      !(rawSummaryForCache && isEmptyToolSummary(rawSummaryForCache));
+    if (!cacheable) {
+      cache.delete(c.header.eventId, c.tool, c.parameters);
+    }
+
     // P0-5: Retry once automatically on timeout before recording status: "error".
     if (!res.success && isHop1TimeoutError(res.error)) {
-      cache.delete(c.header.eventId, c.tool, c.parameters);
       const retryRes = await executeToolWithCacheAndTimeout(
         { tool: c.tool, parameters: c.parameters },
         { game_id: c.header.eventId },

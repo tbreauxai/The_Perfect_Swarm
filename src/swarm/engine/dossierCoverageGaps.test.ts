@@ -449,3 +449,66 @@ describe('L28 dossier-backed coverage accounting and gap surfacing', () => {
     expect(res.coveredEventIds).not.toContain('nfl-123');
   });
 });
+
+describe('L71 two-hop dossier retries failed tool calls', () => {
+  it('does not cache a failed tool call and recovers on the next dossier fetch', async () => {
+    let fundamentalsCalls = 0;
+    let marketCalls = 0;
+    const tool = (name: string, execute: SwarmTool['execute']): SwarmTool => ({
+      name,
+      description: name,
+      parameters: { game_id: { type: 'string', description: 'Event ID', required: true } },
+      execute
+    });
+    const registry = new ToolRegistry([
+      tool('get_matchup_fundamentals', async () => {
+        fundamentalsCalls++;
+        return {
+          success: true,
+          summary: '[MATCHUP FUNDAMENTALS: nfl-401873078]\nHome (HOM): W-L 5-2 | Net Margin +4.0 | Away (AWY): W-L 3-4 | Net Margin -1.0'
+        };
+      }),
+      tool('get_injury_and_roster_delta', async () => ({
+        success: true,
+        summary: '[INJURY & ROSTER DELTA: nfl-401873078]\nSummary: Home (0 OUT, 0 Q) vs Away (0 OUT, 0 Q) | Health Balance: symmetric'
+      })),
+      tool('get_market_movement', async () => {
+        marketCalls++;
+        if (marketCalls === 1) {
+          return {
+            success: false,
+            error: 'transient_market_error',
+            summary: 'Error fetching market movement: temporary outage'
+          };
+        }
+        return {
+          success: true,
+          summary: '[MARKET MOVEMENT: nfl-401873078 | all]\nSpread: Open -3.0 -> Latest -3.5\nSteam: TOWARD home | Divergence: none'
+        };
+      })
+    ]);
+    const headers = [
+      { eventId: 'nfl-401873078', sport: 'americanfootball_nfl', away: 'Away Team', home: 'Home Team', options: [] }
+    ] as any;
+    const marketParams = { game_id: 'nfl-401873078', market_type: 'all' };
+    const cache = new GameQueryCache();
+
+    const first = await fetchTwoHopSlateDossier(headers, registry, cache);
+    expect(first.tool_call_trace.find(t => t.tool === 'get_market_movement')?.status).toBe('error');
+    expect(first.entries[0]?.market).toBe('Unavailable');
+    expect(cache.has('nfl-401873078', 'get_market_movement', marketParams)).toBe(false);
+
+    const second = await fetchTwoHopSlateDossier(headers, registry, cache);
+    const marketTrace = second.tool_call_trace.find(t => t.tool === 'get_market_movement');
+    expect(marketTrace?.status).toBe('data');
+    expect(marketTrace?.cached).toBe(false);
+    expect(second.entries[0]?.market).toContain('Spread: Open -3.0 -> Latest -3.5');
+    expect(marketCalls).toBe(2);
+    expect(fundamentalsCalls).toBe(1);
+    expect(cache.has('nfl-401873078', 'get_market_movement', marketParams)).toBe(true);
+
+    const third = await fetchTwoHopSlateDossier(headers, registry, cache);
+    expect(third.tool_call_trace.find(t => t.tool === 'get_market_movement')?.cached).toBe(true);
+    expect(marketCalls).toBe(2);
+  });
+});
