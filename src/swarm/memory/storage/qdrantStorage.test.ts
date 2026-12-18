@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { QdrantStorageAdapter } from './qdrantStorage.ts';
+import { QdrantStorageAdapter, MIN_DENSE_SIMILARITY_SCORE } from './qdrantStorage.ts';
 import type { StoredMemoryPoint } from '../types.ts';
 
 describe('QdrantStorageAdapter', () => {
@@ -374,5 +374,109 @@ describe('QdrantStorageAdapter', () => {
 
         expect(hits).toHaveLength(1);
         expect(hits[0]?.id).toBe('valid-public-lesson');
+    });
+
+    it('L72 drops dense hits below the similarity floor, keeps strong hits, and logs counts', async () => {
+        mockClient.query.mockResolvedValueOnce({
+            points: [
+                {
+                    id: 'weak-hit',
+                    score: 0.12,
+                    payload: { content: 'Weak unrelated lesson', appId: 'test-app', originApp: 'test-app', domain: 'general' }
+                },
+                {
+                    id: 'strong-hit',
+                    score: 0.88,
+                    payload: { content: 'Strong relevant lesson', appId: 'test-app', originApp: 'test-app', domain: 'general' }
+                }
+            ]
+        });
+        const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+        try {
+            const results = await adapter.search([1, 0, 0], { appId: 'test-app', limit: 5 });
+
+            expect(results.map((r) => r.id)).toEqual(['strong-hit']);
+            expect(results[0]?.vectorScore).toBe(0.88);
+            expect(results[0]?.retrievalMode).toBe('dense');
+            expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('retrieved=2'));
+            expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('dropped=1'));
+        } finally {
+            debugSpy.mockRestore();
+        }
+    });
+
+    it('L72 parses empty search results cleanly', async () => {
+        mockClient.query.mockResolvedValueOnce({ points: [] });
+        await expect(adapter.search([1, 0, 0], { appId: 'test-app' })).resolves.toEqual([]);
+
+        mockClient.query.mockResolvedValueOnce({});
+        await expect(adapter.search([1, 0, 0], { appId: 'test-app' })).resolves.toEqual([]);
+    });
+
+    it('L72 reads the dense similarity floor from environment configuration', async () => {
+        const oldFloor = process.env.CORTEX_MIN_SIMILARITY_SCORE;
+        process.env.CORTEX_MIN_SIMILARITY_SCORE = '0.95';
+        mockClient.query.mockResolvedValueOnce({
+            points: [
+                { id: 'below', score: 0.90, payload: { content: 'Below floor' } },
+                { id: 'above', score: 0.96, payload: { content: 'Above floor' } }
+            ]
+        });
+        try {
+            const results = await adapter.search([1, 0, 0], { appId: 'test-app' });
+            expect(results.map((r) => r.id)).toEqual(['above']);
+            expect(mockClient.query).toHaveBeenCalledWith(
+                'test_cortex',
+                expect.objectContaining({ score_threshold: 0.95 })
+            );
+        } finally {
+            if (oldFloor === undefined) delete process.env.CORTEX_MIN_SIMILARITY_SCORE;
+            else process.env.CORTEX_MIN_SIMILARITY_SCORE = oldFloor;
+        }
+    });
+
+    it('L72 applies the dense floor to hybrid prefetch while keeping sparse lexical hits', async () => {
+        mockClient.query.mockResolvedValueOnce({
+            points: [
+                {
+                    id: 'weak-dense',
+                    score: 0.016,
+                    vector: { dense: [0, 1, 0], sparse: { indices: [9], values: [1] } },
+                    payload: { content: 'Weak dense and no sparse overlap', appId: 'test-app', originApp: 'test-app', domain: 'general' }
+                },
+                {
+                    id: 'strong-dense',
+                    score: 0.016,
+                    vector: { dense: [1, 0, 0] },
+                    payload: { content: 'Strong dense lesson', appId: 'test-app', originApp: 'test-app', domain: 'general' }
+                },
+                {
+                    id: 'sparse-hit',
+                    score: 0.016,
+                    vector: { dense: [0, 1, 0], sparse: { indices: [7], values: [2] } },
+                    payload: { content: 'Sparse lexical lesson', appId: 'test-app', originApp: 'test-app', domain: 'general' }
+                }
+            ]
+        });
+        const results = await adapter.search(
+            [1, 0, 0],
+            { appId: 'test-app', limit: 5 },
+            { indices: [7], values: [1] }
+        );
+
+        expect(results.map((r) => r.id)).toEqual(['strong-dense', 'sparse-hit']);
+        expect(results.every((r) => r.retrievalMode === 'hybrid')).toBe(true);
+        expect(mockClient.query).toHaveBeenCalledWith(
+            'test_cortex',
+            expect.objectContaining({
+                prefetch: expect.arrayContaining([
+                    expect.objectContaining({
+                        using: 'dense',
+                        score_threshold: MIN_DENSE_SIMILARITY_SCORE
+                    })
+                ]),
+                with_vector: true
+            })
+        );
     });
 });

@@ -3,7 +3,26 @@ import { QdrantClient } from '@qdrant/js-client-rest';
 import type { StoredMemoryPoint, SparseVector } from '../types.ts';
 import { normalizeDomain } from '../types.ts';
 import { resolveCortexCollectionName } from '../memorySanitizer.ts';
+import { cosineSimilarity, sparseDotProduct } from '../vectorMath.ts';
+import { MIN_DENSE_SIMILARITY_SCORE, MIN_DENSE_SIMILARITY_ENV_VAR, resolveMinDenseSimilarityScore } from '../tags.ts';
 import { matchesScopedMemoryFilter, type StorageBackend, type StorageFilterOptions, type StorageQueryOptions, type StorageQueryResult } from './types.ts';
+
+export { MIN_DENSE_SIMILARITY_SCORE, MIN_DENSE_SIMILARITY_ENV_VAR, resolveMinDenseSimilarityScore };
+
+function extractDenseVector(vector: any): number[] | null {
+    if (Array.isArray(vector) && vector.length > 0) return vector as number[];
+    const dense = vector && typeof vector === 'object' ? (vector as any).dense : undefined;
+    return Array.isArray(dense) && dense.length > 0 ? dense as number[] : null;
+}
+
+function extractSparseVector(vector: any): SparseVector | null {
+    if (!vector || typeof vector !== 'object' || Array.isArray(vector)) return null;
+    const sparse = (vector as any).sparse ?? vector;
+    if (sparse && Array.isArray(sparse.indices) && Array.isArray(sparse.values)) {
+        return { indices: sparse.indices, values: sparse.values };
+    }
+    return null;
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const UINT_REGEX = /^\d+$/;
@@ -59,6 +78,8 @@ export interface QdrantStorageConfig {
     };
     hnswEf?: number;
     quantizationConfig?: any;
+    /** Optional dense relevance floor override; falls back to env/default. */
+    minSimilarityScore?: number;
 }
 
 const REQUIRED_INDEXES: Array<{ field: string; schema: 'keyword' | 'float' | 'integer' | 'bool' }> = [
@@ -627,9 +648,11 @@ export class QdrantStorageAdapter implements StorageBackend {
             const searchLimit = Math.max(options.limit || 3, 5) * 4;
             const prefetchLimit = options.prefetchLimit ?? Math.round(searchLimit * prefetchFactor);
             const hnswEf = options.hnswEf ?? this.config.hnswEf ?? 64;
+            const minSimilarityScore = resolveMinDenseSimilarityScore(this.config.minSimilarityScore);
+            const isHybrid = Boolean(querySparse && querySparse.indices.length > 0);
 
             let qdrantRes: any;
-            if (querySparse && querySparse.indices.length > 0) {
+            if (isHybrid && querySparse) {
                 try {
                     qdrantRes = await this.withTimeout(
                         this.client.query(targetCollection, {
@@ -639,7 +662,10 @@ export class QdrantStorageAdapter implements StorageBackend {
                                     using: 'dense',
                                     limit: prefetchLimit,
                                     filter,
-                                    params: { hnsw_ef: hnswEf }
+                                    params: { hnsw_ef: hnswEf },
+                                    // Dense floor belongs to the dense prefetch; the
+                                    // RRF fused score is a rank score, not cosine.
+                                    score_threshold: minSimilarityScore
                                 },
                                 {
                                     query: querySparse,
@@ -652,7 +678,8 @@ export class QdrantStorageAdapter implements StorageBackend {
                                 rrf: { k: rrfK }
                             },
                             limit: searchLimit,
-                            with_payload: true
+                            with_payload: true,
+                            with_vector: true
                         })
                     );
                 } catch (hybridErr: any) {
@@ -668,7 +695,8 @@ export class QdrantStorageAdapter implements StorageBackend {
                                     using: 'dense',
                                     limit: prefetchLimit,
                                     filter,
-                                    params: { hnsw_ef: hnswEf }
+                                    params: { hnsw_ef: hnswEf },
+                                    score_threshold: minSimilarityScore
                                 },
                                 {
                                     query: querySparse,
@@ -681,7 +709,8 @@ export class QdrantStorageAdapter implements StorageBackend {
                                 fusion: 'rrf'
                             } as any,
                             limit: searchLimit,
-                            with_payload: true
+                            with_payload: true,
+                            with_vector: true
                         })
                     );
                 }
@@ -693,18 +722,45 @@ export class QdrantStorageAdapter implements StorageBackend {
                         limit: searchLimit,
                         filter,
                         params: { hnsw_ef: hnswEf },
+                        score_threshold: minSimilarityScore,
                         with_payload: true
                     })
                 );
             }
 
-            return (qdrantRes.points || [])
-                .filter((r: any) => matchesScopedMemoryFilter((r.payload || {}) as Record<string, any>, options))
-                .map((r: any) => ({
-                    id: String(r.id),
-                    payload: (r.payload || {}) as Record<string, any>,
-                    vectorScore: r.score ?? 1.0
-                }));
+            const rawPoints: any[] = qdrantRes?.points || [];
+            const scopedPoints = rawPoints.filter((r: any) =>
+                matchesScopedMemoryFilter((r.payload || {}) as Record<string, any>, options)
+            );
+            const relevantPoints = scopedPoints.filter((r: any) => {
+                if (isHybrid) {
+                    const denseVec = extractDenseVector(r.vector);
+                    const sparseVec = extractSparseVector(r.vector);
+                    const denseScore = denseVec ? cosineSimilarity(queryDense, denseVec) : null;
+                    const sparseScore = sparseVec && querySparse ? sparseDotProduct(querySparse, sparseVec) : null;
+                    if (denseScore !== null || sparseScore !== null) {
+                        const denseRelevant = denseScore !== null && denseScore >= minSimilarityScore;
+                        const sparseRelevant = sparseScore !== null && sparseScore > 0;
+                        return denseRelevant || sparseRelevant;
+                    }
+                    // Without local vectors the fused score is RRF, not cosine;
+                    // Qdrant already applied the dense prefetch floor and sparse
+                    // hits are lexical, so do not compare fused rank scores here.
+                    return true;
+                }
+                return (r.score ?? 1.0) >= minSimilarityScore;
+            });
+            const droppedByFloor = scopedPoints.length - relevantPoints.length;
+            console.debug(
+                `[QdrantStorageAdapter] Relevance floor: mode=${isHybrid ? 'hybrid' : 'dense'} retrieved=${scopedPoints.length} dropped=${droppedByFloor} floor=${minSimilarityScore}`
+            );
+
+            return relevantPoints.map((r: any) => ({
+                id: String(r.id),
+                payload: (r.payload || {}) as Record<string, any>,
+                vectorScore: r.score ?? 1.0,
+                retrievalMode: isHybrid ? 'hybrid' as const : 'dense' as const
+            }));
         } catch (err: any) {
             if (isQdrantNotFoundError(err)) {
                 this.initializedCollections.delete(targetCollection);

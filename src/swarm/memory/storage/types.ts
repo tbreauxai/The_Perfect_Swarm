@@ -38,6 +38,8 @@ export interface StorageQueryResult {
     id: string;
     payload: Record<string, any>;
     vectorScore: number;
+    /** Dense cosine vs hybrid RRF vs local fallback score semantics. */
+    retrievalMode?: 'dense' | 'hybrid' | 'local';
 }
 
 export interface StorageBackend {

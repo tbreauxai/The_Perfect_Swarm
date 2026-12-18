@@ -217,7 +217,8 @@ export class InMemoryStorageAdapter implements StorageBackend {
         const results: StorageQueryResult[] = candidates.map(pt => ({
             id: pt.id,
             payload: pt.payload,
-            vectorScore: cosineSimilarity(queryDense, pt.denseVector)
+            vectorScore: cosineSimilarity(queryDense, pt.denseVector),
+            retrievalMode: 'local' as const
         }));
 
         const scoreThreshold = options.scoreThreshold;
