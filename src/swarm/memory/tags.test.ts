@@ -1,11 +1,13 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
     normalizeDomain,
     normalizeMemoryType,
     extractEntityIds,
     normalizeMemoryPayload,
     computeBlendWeight,
-    rankAndFilterCandidates
+    rankAndFilterCandidates,
+    MIN_DENSE_SIMILARITY_SCORE,
+    resolveMinDenseSimilarityScore
 } from './tags.ts';
 import { matchesScopedMemoryFilter } from './storage/types.ts';
 
@@ -191,5 +193,86 @@ describe('Memory Tag Utilities', () => {
                 { appId: 'duelodds', domain: 'odds', sport: 'nba' }
             )
         ).toBe(false);
+    });
+
+    it('L72 drops candidates below the dense similarity floor, keeps strong hits, and logs counts', () => {
+        const debugSpy = vi.spyOn(console, 'debug').mockImplementation(() => {});
+        try {
+            const ranked = rankAndFilterCandidates(
+                [
+                    {
+                        id: 'weak',
+                        payload: { originApp: 'duelodds', domain: 'odds', memoryType: 'fact', content: 'Weak unrelated lesson' },
+                        vectorScore: 0.12
+                    },
+                    {
+                        id: 'strong',
+                        payload: { originApp: 'duelodds', domain: 'odds', memoryType: 'fact', content: 'Strong relevant lesson' },
+                        vectorScore: 0.91
+                    }
+                ],
+                { appId: 'duelodds', domain: 'odds' },
+                'query'
+            );
+
+            expect(ranked).toHaveLength(1);
+            expect(ranked[0].content).toBe('Strong relevant lesson');
+            expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('retrieved=2'));
+            expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('dropped=1'));
+        } finally {
+            debugSpy.mockRestore();
+        }
+    });
+
+    it('L72 returns an empty ranking cleanly and keeps hybrid RRF hits', () => {
+        expect(rankAndFilterCandidates([], { appId: 'duelodds' }, 'query')).toEqual([]);
+
+        const hybridRanked = rankAndFilterCandidates(
+            [
+                {
+                    id: 'hybrid-hit',
+                    payload: { originApp: 'duelodds', domain: 'odds', memoryType: 'fact', content: 'Hybrid RRF lesson' },
+                    vectorScore: 0.016,
+                    retrievalMode: 'hybrid'
+                }
+            ],
+            { appId: 'duelodds', domain: 'odds' },
+            'query'
+        );
+        expect(hybridRanked).toHaveLength(1);
+        expect(hybridRanked[0].content).toBe('Hybrid RRF lesson');
+    });
+
+    it('L72 makes the dense similarity floor configurable via environment', () => {
+        const oldFloor = process.env.CORTEX_MIN_SIMILARITY_SCORE;
+        process.env.CORTEX_MIN_SIMILARITY_SCORE = '0.90';
+        try {
+            expect(resolveMinDenseSimilarityScore()).toBe(0.90);
+            expect(resolveMinDenseSimilarityScore(0.5)).toBe(0.5);
+            expect(resolveMinDenseSimilarityScore(undefined, { CORTEX_MIN_SIMILARITY_SCORE: 'invalid' })).toBe(
+                MIN_DENSE_SIMILARITY_SCORE
+            );
+            const ranked = rankAndFilterCandidates(
+                [
+                    {
+                        id: 'below-env-floor',
+                        payload: { originApp: 'duelodds', domain: 'odds', memoryType: 'fact', content: 'Below env floor' },
+                        vectorScore: 0.85
+                    },
+                    {
+                        id: 'above-env-floor',
+                        payload: { originApp: 'duelodds', domain: 'odds', memoryType: 'fact', content: 'Above env floor' },
+                        vectorScore: 0.95
+                    }
+                ],
+                { appId: 'duelodds', domain: 'odds' },
+                'query'
+            );
+            expect(ranked).toHaveLength(1);
+            expect(ranked[0].content).toBe('Above env floor');
+        } finally {
+            if (oldFloor === undefined) delete process.env.CORTEX_MIN_SIMILARITY_SCORE;
+            else process.env.CORTEX_MIN_SIMILARITY_SCORE = oldFloor;
+        }
     });
 });

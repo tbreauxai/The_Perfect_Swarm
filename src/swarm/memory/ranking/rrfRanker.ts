@@ -78,6 +78,7 @@ export class RrfRanker {
                 id: hit.id,
                 payload: hit.payload,
                 vectorScore: hit.vectorScore,
+                ...(hit.retrievalMode ? { retrievalMode: hit.retrievalMode } : {}),
                 denseRank: rank,
                 rrfScore: rrfContribution
             });
@@ -98,6 +99,7 @@ export class RrfRanker {
                     id: hit.id,
                     payload: hit.payload,
                     vectorScore: hit.vectorScore,
+                    ...(hit.retrievalMode ? { retrievalMode: hit.retrievalMode } : {}),
                     sparseRank: rank,
                     rrfScore: rrfContribution
                 });
@@ -128,7 +130,8 @@ export class RrfRanker {
                 id: c.id,
                 ...c.payload
             },
-            vectorScore: c.vectorScore
+            vectorScore: c.vectorScore,
+            ...(c.retrievalMode ? { retrievalMode: c.retrievalMode } : {})
         }));
 
         return rankAndFilterCandidates(

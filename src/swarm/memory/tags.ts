@@ -4,6 +4,36 @@ export type SwarmDomain = typeof VALID_DOMAINS[number];
 export const VALID_MEMORY_TYPES = ['fact', 'judgment', 'semantic_cache', 'golden_exemplar', 'reflexion_rule', 'graded_lesson'] as const;
 export type MemoryType = typeof VALID_MEMORY_TYPES[number];
 
+/** L72: minimum cosine similarity for a dense Cortex hit to count as relevant. */
+export const MIN_DENSE_SIMILARITY_SCORE = 0.35;
+export const MIN_DENSE_SIMILARITY_ENV_VAR = 'CORTEX_MIN_SIMILARITY_SCORE';
+const MIN_DENSE_SIMILARITY_ENV_ALIASES = [
+    MIN_DENSE_SIMILARITY_ENV_VAR,
+    'MEMORY_MIN_SIMILARITY_SCORE'
+];
+
+/**
+ * Resolves the dense relevance floor from an explicit override, then env, then
+ * the built-in default. Values are clamped to the cosine range [0, 1].
+ */
+export function resolveMinDenseSimilarityScore(
+    override?: number,
+    env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
+): number {
+    if (typeof override === 'number' && Number.isFinite(override)) {
+        return Math.max(0, Math.min(1, override));
+    }
+    for (const key of MIN_DENSE_SIMILARITY_ENV_ALIASES) {
+        const raw = env?.[key];
+        if (typeof raw !== 'string' || raw.trim() === '') continue;
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed)) {
+            return Math.max(0, Math.min(1, parsed));
+        }
+    }
+    return MIN_DENSE_SIMILARITY_SCORE;
+}
+
 /**
  * One domain vocabulary for sports. The odds-API sport key is the stored
  * value; short names are read and mapped on the way in. `multi` is stored as
@@ -129,6 +159,8 @@ export interface ScoredMemoryCandidate {
     id: string;
     payload: any;
     vectorScore: number;
+    /** Distinguishes dense cosine scores from hybrid RRF and local fallback scores. */
+    retrievalMode?: 'dense' | 'hybrid' | 'local';
 }
 
 /**
@@ -207,6 +239,7 @@ export interface CandidateRankingOptions {
     includeShared?: boolean;
     halfLifeDays?: number;
     referenceTime?: number;
+    minSimilarityScore?: number;
     [key: string]: any;
 }
 
@@ -240,6 +273,9 @@ export function rankAndFilterCandidates(
 
     const halfLifeDays = options.halfLifeDays ?? 30;
     const now = options.referenceTime ?? Date.now();
+    const minSimilarityScore = resolveMinDenseSimilarityScore(options.minSimilarityScore);
+    let relevanceCandidates = 0;
+    let relevanceDropped = 0;
 
     for (const c of candidates) {
         const tags = normalizeMemoryPayload(c.payload, defaultAppId);
@@ -258,6 +294,18 @@ export function rankAndFilterCandidates(
         if (options.verifiedOnly && tags.memoryType !== 'fact') continue;
         if (options.agentRole && c.payload.agentRole !== options.agentRole) continue;
 
+        const rawScore = typeof c.vectorScore === 'number' && Number.isFinite(c.vectorScore) ? c.vectorScore : 0;
+        // Hybrid storage scores are RRF ranks, not cosine similarities; sparse
+        // lexical hits are already gated by Qdrant prefetch/local vector mode.
+        const denseFloorApplies = c.retrievalMode !== 'hybrid' && c.retrievalMode !== 'local';
+        if (denseFloorApplies) {
+            relevanceCandidates++;
+            if (rawScore < minSimilarityScore) {
+                relevanceDropped++;
+                continue;
+            }
+        }
+
         // Recency decay:
         // Facts (graded outcomes, baseline axioms) retain stable weight (recency = 1.0).
         // Judgments, insights, and transient observations decay exponentially with age: recency = 0.5^(daysOld / halfLifeDays).
@@ -273,7 +321,7 @@ export function rankAndFilterCandidates(
             }
         }
 
-        const finalScore = c.vectorScore * weight * recency;
+        const finalScore = rawScore * weight * recency;
         scored.push({
             id: c.id,
             payload: {
@@ -286,14 +334,20 @@ export function rankAndFilterCandidates(
                 retrievalWeight: weight,
                 retrievalScore: finalScore,
                 recencyFactor: recency,
-                rawSimilarity: c.vectorScore
+                rawSimilarity: rawScore
             },
-            vectorScore: c.vectorScore,
+            vectorScore: rawScore,
             weight,
             recency,
             finalScore,
             memoryType: tags.memoryType
         });
+    }
+
+    if (relevanceCandidates > 0) {
+        console.debug(
+            `[CortexRanking] Dense relevance floor: retrieved=${relevanceCandidates} dropped=${relevanceDropped} floor=${minSimilarityScore}`
+        );
     }
 
     scored.sort((a, b) => {

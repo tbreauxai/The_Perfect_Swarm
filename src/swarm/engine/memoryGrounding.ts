@@ -26,7 +26,7 @@ import {
 } from '../memory/memorySanitizer.ts';
 import { parseGameHeaders } from '../context/gameHeaders.ts';
 import { normalizeMemorySportToken } from '../memory/storage/types.ts';
-import { normalizeDomain } from '../memory/tags.ts';
+import { normalizeDomain, resolveMinDenseSimilarityScore } from '../memory/tags.ts';
 import { getAppProfile } from '../appProfiles.ts';
 import { sanitizeStaleRowReferences } from '../contract/wireContract.ts';
 
@@ -849,7 +849,7 @@ export async function resolveMemoryGrounding(
                     collectionPointCount,
                     appliedDomains,
                     searchQuery: cortexSearchQuery,
-                    scoreThreshold: null as number | null,
+                    scoreThreshold: resolveMinDenseSimilarityScore() as number | null,
                     topRawScore: telemetryState.topRawScore ?? null,
                     embedError,
                     qdrantError,
