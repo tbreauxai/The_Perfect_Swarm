@@ -6,7 +6,7 @@ Stop `morning/supabase.ts` team history from mixing pick correctness with team f
 ## Base / Branch
 - Base: `main` `f79245fd`
 - Branch: `fix/l75-team-history-form`
-- PR: pending
+- PR: #366 (https://github.com/tbreauxai/The_Perfect_Swarm/pull/366), open, do not merge
 
 ## Root Cause
 `fetchPregameLearningContext` built one `teamHistory` block from settled `game_judgments` rows:

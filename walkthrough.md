@@ -37,4 +37,4 @@
 - No paid models/tiers, verdict format, Supabase schema, or Qdrant data changes.
 
 ## PR
-Pending against `main` `f79245fd` on branch `fix/l75-team-history-form`.
+#366 — https://github.com/tbreauxai/The_Perfect_Swarm/pull/366 (open, against `main` `f79245fd`, branch `fix/l75-team-history-form`; do not merge).
