@@ -126,37 +126,44 @@ export async function runGradedLessonLearning(input: {
     const optimizer = globalFeedbackEngine.getPolicyOptimizer(appId);
 
     // Shadow-only: measure the weights the lessons imply, never apply them here.
+    // A failed calibration leaves every lesson pending and records no proposals,
+    // so the next run retries calibration and consumption together once.
+    let calibrationFailed = false;
     try {
         const observations = lessons.map(toObservation);
         if (summary.marketLabeledSeen >= 2) {
             optimizer.calibrateRewardWeights(observations, { autoApply: false, iterations: 200 });
         }
     } catch (err: any) {
+        calibrationFailed = true;
+        summary.lessonsFailed = lessons.length;
         console.warn('[GradedLessonLearning] calibration failed:', err?.message || err);
     }
 
-    for (const lesson of lessons) {
-        try {
-            const proposed = optimizer.proposeNextParameters();
-            optimizer.recordShadowProposal(
-                input.workflowId || `lesson:${lesson.lessonId || lesson.id}`,
-                proposed,
-                typeof lesson.qualityRating === 'number' ? lesson.qualityRating : undefined
-            );
-            summary.proposalsMade += 1;
+    if (!calibrationFailed) {
+        for (const lesson of lessons) {
+            try {
+                const proposed = optimizer.proposeNextParameters();
+                optimizer.recordShadowProposal(
+                    input.workflowId || `lesson:${lesson.lessonId || lesson.id}`,
+                    proposed,
+                    typeof lesson.qualityRating === 'number' ? lesson.qualityRating : undefined
+                );
+                summary.proposalsMade += 1;
 
-            // Mark by the point id: a legacy `lessonId` may be a string such as
-            // `lesson:failure_reflection:wf-1:abc`, which Qdrant rejects.
-            const marked = await cortex.markGradedLessonFeedbackProcessed(lesson.id, appId);
-            if (marked) {
-                summary.lessonsProcessed += 1;
-            } else {
+                // Mark by the point id: a legacy `lessonId` may be a string such as
+                // `lesson:failure_reflection:wf-1:abc`, which Qdrant rejects.
+                const marked = await cortex.markGradedLessonFeedbackProcessed(lesson.id, appId);
+                if (marked) {
+                    summary.lessonsProcessed += 1;
+                } else {
+                    summary.lessonsFailed += 1;
+                }
+            } catch (err: any) {
+                // One bad lesson stays unprocessed and is retried on the next run.
                 summary.lessonsFailed += 1;
+                console.warn(`[GradedLessonLearning] lesson ${lesson.lessonId || lesson.id} failed:`, err?.message || err);
             }
-        } catch (err: any) {
-            // One bad lesson stays unprocessed and is retried on the next run.
-            summary.lessonsFailed += 1;
-            console.warn(`[GradedLessonLearning] lesson ${lesson.lessonId || lesson.id} failed:`, err?.message || err);
         }
     }
 

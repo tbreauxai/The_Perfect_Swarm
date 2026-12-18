@@ -33,6 +33,27 @@ async function seedTwo(cortex: MemoryCortex): Promise<void> {
     });
 }
 
+async function seedTwoMarketLabeled(cortex: MemoryCortex): Promise<void> {
+    await cortex.upsertGradedLesson('lesson-a', {
+        appId: 'duelodds',
+        domain: 'nhl',
+        reason: 'NHL totals drift after a late goalie change',
+        outcome: 'loss',
+        closingLineValue: 1.5,
+        qualityRating: 0,
+        gradedAt: '2026-12-14T00:00:00.000Z'
+    });
+    await cortex.upsertGradedLesson('lesson-b', {
+        appId: 'duelodds',
+        domain: 'nba',
+        reason: 'NBA player props fade after a back-to-back',
+        outcome: 'win',
+        closingLineValue: -1.5,
+        qualityRating: 1,
+        gradedAt: '2026-12-14T01:00:00.000Z'
+    });
+}
+
 beforeEach(() => {
     globalFeedbackEngine.reset();
     resetLearningRunsForTests();
@@ -204,6 +225,128 @@ describe('graded lesson learning pass', () => {
         expect(summary.lessonsProcessed).toBe(1);
         const pending = await cortex.listUnprocessedGradedLessons({ appId: 'duelodds' });
         expect(pending).toHaveLength(1);
+    });
+
+    it('L74: failed calibration keeps lessons pending and records no proposals', async () => {
+        const cortex = makeCortex();
+        await seedTwoMarketLabeled(cortex);
+        const optimizer = globalFeedbackEngine.getPolicyOptimizer('duelodds');
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.spyOn(optimizer, 'calibrateRewardWeights').mockImplementationOnce(() => {
+            throw new Error('calibration failed');
+        });
+
+        const summary = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-cal-fail'
+        });
+
+        expect(summary).toMatchObject({
+            lessonsSeen: 2,
+            marketLabeledSeen: 2,
+            proposalsMade: 0,
+            lessonsProcessed: 0,
+            lessonsFailed: 2,
+            proposalCount: 0
+        });
+        expect(warn).toHaveBeenCalledWith('[GradedLessonLearning] calibration failed:', 'calibration failed');
+        const lessons = cortex.fallbackStore.filter((pt) => pt.payload.memoryType === 'graded_lesson');
+        expect(lessons).toHaveLength(2);
+        expect(lessons.every((pt) => pt.payload.feedbackProcessed !== true)).toBe(true);
+        const pending = await cortex.listUnprocessedGradedLessons({ appId: 'duelodds' });
+        expect(pending.map((pt) => pt.lessonId).sort()).toEqual(['lesson-a', 'lesson-b']);
+        expect(optimizer.getShadowProposals()).toHaveLength(0);
+    });
+
+    it('L74: retry after failed calibration processes lessons once and marks them consumed', async () => {
+        const cortex = makeCortex();
+        await seedTwoMarketLabeled(cortex);
+        const optimizer = globalFeedbackEngine.getPolicyOptimizer('duelodds');
+        const originalCalibrate = optimizer.calibrateRewardWeights.bind(optimizer);
+        let attempts = 0;
+        const calibrate = vi.spyOn(optimizer, 'calibrateRewardWeights').mockImplementation((observations, options) => {
+            attempts += 1;
+            if (attempts === 1) throw new Error('calibration failed');
+            return originalCalibrate(observations, options);
+        });
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+        const failed = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-cal-fail'
+        });
+        expect(failed.lessonsProcessed).toBe(0);
+        expect(failed.proposalsMade).toBe(0);
+        expect(await cortex.listUnprocessedGradedLessons({ appId: 'duelodds' })).toHaveLength(2);
+
+        const retry = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-cal-retry'
+        });
+        expect(calibrate).toHaveBeenCalledTimes(2);
+        expect(retry).toMatchObject({
+            lessonsSeen: 2,
+            marketLabeledSeen: 2,
+            proposalsMade: 2,
+            lessonsProcessed: 2,
+            lessonsFailed: 0,
+            proposalCount: 2
+        });
+        const retryProposals = optimizer.getShadowProposals().filter((p) => p.workflowId === 'wf-cal-retry');
+        expect(retryProposals).toHaveLength(2);
+        expect(optimizer.getShadowProposals()).toHaveLength(2);
+        const lessons = cortex.fallbackStore.filter((pt) => pt.payload.memoryType === 'graded_lesson');
+        expect(lessons.every((pt) => pt.payload.feedbackProcessed === true)).toBe(true);
+        expect(await cortex.listUnprocessedGradedLessons({ appId: 'duelodds' })).toEqual([]);
+
+        // A later pass sees nothing pending and does not double-apply proposals.
+        const later = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-cal-later'
+        });
+        expect(later).toMatchObject({ lessonsSeen: 0, proposalsMade: 0, lessonsProcessed: 0 });
+        expect(optimizer.getShadowProposals()).toHaveLength(2);
+    });
+
+    it('L74: successful calibration marks lessons consumed once', async () => {
+        const cortex = makeCortex();
+        await seedTwoMarketLabeled(cortex);
+        const optimizer = globalFeedbackEngine.getPolicyOptimizer('duelodds');
+        const calibrate = vi.spyOn(optimizer, 'calibrateRewardWeights');
+
+        const summary = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-cal-ok'
+        });
+
+        expect(calibrate).toHaveBeenCalledTimes(1);
+        expect(summary).toMatchObject({
+            lessonsSeen: 2,
+            marketLabeledSeen: 2,
+            proposalsMade: 2,
+            lessonsProcessed: 2,
+            lessonsFailed: 0,
+            proposalCount: 2
+        });
+        const lessons = cortex.fallbackStore.filter((pt) => pt.payload.memoryType === 'graded_lesson');
+        expect(lessons).toHaveLength(2);
+        expect(lessons.every((pt) => pt.payload.feedbackProcessed === true)).toBe(true);
+        expect(await cortex.listUnprocessedGradedLessons({ appId: 'duelodds' })).toEqual([]);
+        expect(optimizer.getShadowProposals()).toHaveLength(2);
+
+        const again = await runGradedLessonLearning({
+            cortex,
+            appId: 'duelodds',
+            workflowId: 'wf-cal-ok-again'
+        });
+        expect(again.lessonsSeen).toBe(0);
+        expect(again.proposalsMade).toBe(0);
+        expect(optimizer.getShadowProposals()).toHaveLength(2);
     });
 
     it('applies nothing live when SWARM_LEARNING_PROMOTION is unset', async () => {
