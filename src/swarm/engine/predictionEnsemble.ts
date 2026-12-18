@@ -55,8 +55,28 @@ export function countVerifiedCitations(reportObj: any): number {
     return uniqueRows + toolResultMatches * 2 + uniqueToolHeaders * 2 + Math.min(4, pctOrZMatches);
 }
 
+const normalizeSideDirection = (side: unknown): string | null => {
+    if (typeof side !== 'string') return null;
+    const lower = side.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!lower) return null;
+    if (/\bunder\b/.test(lower)) return 'under';
+    if (/\bover\b/.test(lower) && !/\bovertime\b/.test(lower)) return 'over';
+    if (/\baway\b/.test(lower)) return 'away';
+    if (/\bhome\b/.test(lower)) return 'home';
+    return lower;
+};
+
+const pickSide = (pk: any): string | null => {
+    for (const raw of [pk?.side, pk?.pick, pk?.selection, pk?.team, pk?.recommendedSide, pk?.direction]) {
+        const normalized = normalizeSideDirection(raw);
+        if (normalized) return normalized;
+    }
+    return null;
+};
+
 /**
- * Extracts a numeric probability / confidence estimate and edge from an analyst report or scorecard.
+ * Extracts a numeric probability estimate and edge from an analyst report or scorecard.
+ * Confidence is deliberately excluded: it is not a win probability.
  */
 function extractSeatProbabilityAndEdge(reports: any[]): { prob?: number; edge?: number; citations: number } {
     let prob: number | undefined;
@@ -69,20 +89,39 @@ function extractSeatProbabilityAndEdge(reports: any[]): { prob?: number; edge?: 
 
         if (typeof r === 'object') {
             if (r.scorecard && typeof r.scorecard === 'object') {
-                if (typeof r.scorecard.confidence === 'number') prob = clampProb(r.scorecard.confidence);
                 if (typeof r.scorecard.edge === 'number') edge = r.scorecard.edge;
             }
-            if (typeof r.winProbHome === 'number') prob = clampProb(r.winProbHome);
-            else if (typeof r.win_prob_home === 'number') prob = clampProb(r.win_prob_home);
-            else if (typeof r.probability === 'number') prob = clampProb(r.probability);
-            else if (typeof r.confidence === 'number' && prob === undefined) prob = clampProb(r.confidence);
-
+            const side = pickSide(r);
+            const scalarFields: Array<[string, boolean]> = [
+                ['winProbHome', true],
+                ['win_prob_home', true],
+                ['probability', false],
+                ['fairProbability', false],
+                ['fairProb', false],
+                ['trueWinProbability', false],
+                ['winProbability', false],
+                ['trueProbability', false],
+                ['trueProb', false],
+                ['ensembleProb', false]
+            ];
+            for (const [key, homePerspective] of scalarFields) {
+                if (typeof (r as any)[key] !== 'number') continue;
+                let p = clampProb((r as any)[key]);
+                if (!homePerspective && (side === 'away' || side === 'under')) p = 1 - p;
+                prob = p;
+                break;
+            }
             if (typeof r.edge === 'number' && edge === undefined) edge = r.edge;
+            if (Array.isArray(r.picks)) continue;
         }
 
-        const str = typeof r === 'string' ? r : JSON.stringify(r);
+        const str = typeof r === 'string'
+            ? r
+            : [r.summary, Array.isArray(r.insights) ? r.insights.join(' ') : '']
+                .filter((v) => typeof v === 'string' && v.trim())
+                .join(' ');
         if (prob === undefined) {
-            const probMatch = str.match(/(?:win[_\s]?prob(?:ability)?|probability|confidence)[:\s"]*([0-9]+(?:\.[0-9]+)?)\s*(%)?/i);
+            const probMatch = str.match(/(?:win[_\s]?prob(?:ability)?|true[_\s]?prob(?:ability)?|fair[_\s]?prob(?:ability)?|probability)[:\s"]*([0-9]+(?:\.[0-9]+)?)\s*(%)?/i);
             if (probMatch && probMatch[1]) {
                 const raw = parseFloat(probMatch[1]);
                 if (Number.isFinite(raw)) {
@@ -300,7 +339,7 @@ function seatPicks(report: any): any[] {
     return out;
 }
 
-function pickProbability(pk: any): number | undefined {
+function pickProbability(pk: any): { prob: number; homePerspective: boolean } | undefined {
     for (const key of [
         'trueWinProbability',
         'trueProbability',
@@ -314,16 +353,9 @@ function pickProbability(pk: any): number | undefined {
         'fairProb'
     ]) {
         const p = openProb(pk?.[key]);
-        if (p !== undefined) return p;
+        if (p !== undefined) return { prob: p, homePerspective: key === 'winProbHome' || key === 'win_prob_home' };
     }
-    const confidence = openProb(pk?.confidence);
-    if (confidence !== undefined) return confidence;
-    const rawConfidence = Number(pk?.confidence);
-    if (Number.isFinite(rawConfidence) && rawConfidence > 1 && rawConfidence <= 100) {
-        return rawConfidence / 100;
-    }
-    const scorecardProb = openProb(pk?.scorecard?.confidence);
-    return scorecardProb;
+    return undefined;
 }
 
 /**
@@ -349,6 +381,8 @@ export function computePerRowCalibratedEnsemble(
         prob: number;
         weight: number;
         alignedPillars: 0 | 1 | 2 | 3 | 4;
+        side: string | null;
+        homePerspective: boolean;
     };
     const grouped = new Map<string, { eventId: string | null; rowId: string | null; votes: Vote[] }>();
 
@@ -366,10 +400,10 @@ export function computePerRowCalibratedEnsemble(
         const seen = new Set<string>();
         for (const r of report as any[]) {
             for (const pk of seatPicks(r)) {
-                const prob = pickProbability(pk);
-                if (prob === undefined) continue;
+                const extracted = pickProbability(pk);
+                if (extracted === undefined) continue;
                 const parentEvent = r?.eventId ?? r?.event_id ?? null;
-                const parentRow = r?.row ?? r?.rowId ?? null;
+                const parentRow = r?.row ?? r?.rowId ?? r?.row_id ?? null;
                 const eventIdRaw = pk?.eventId ?? pk?.event_id ?? parentEvent;
                 const eventId = typeof eventIdRaw === 'string' && eventIdRaw.trim() ? eventIdRaw.trim() : null;
                 const rowId = rowIdOf(pk) ?? rowIdOf({ row: parentRow });
@@ -380,8 +414,11 @@ export function computePerRowCalibratedEnsemble(
                 const alignedPillars = (
                     Number.isFinite(pillarsRaw) ? Math.max(0, Math.min(4, Math.floor(pillarsRaw))) : 0
                 ) as 0 | 1 | 2 | 3 | 4;
+                const side = pickSide(pk);
+                let prob = extracted.prob;
+                if (extracted.homePerspective && side === 'away') prob = 1 - prob;
                 const group = grouped.get(key) || { eventId, rowId, votes: [] };
-                group.votes.push({ seat, prob, weight, alignedPillars });
+                group.votes.push({ seat, prob, weight, alignedPillars, side, homePerspective: extracted.homePerspective });
                 grouped.set(key, group);
             }
         }
@@ -390,21 +427,43 @@ export function computePerRowCalibratedEnsemble(
     const rows: Record<string, PerRowEnsembleEstimate> = {};
     for (const [key, group] of grouped) {
         const totalWeight = group.votes.reduce((sum, v) => sum + v.weight, 0) || 1;
-        const weightedZ = group.votes.reduce((sum, v) => sum + v.weight * logit(v.prob), 0) / totalWeight;
+        const directionWeights = new Map<string, number>();
+        for (const v of group.votes) {
+            if (!v.side) continue;
+            directionWeights.set(v.side, (directionWeights.get(v.side) || 0) + v.weight);
+        }
+        let canonicalSide: string | null = null;
+        let bestDirectionWeight = -1;
+        for (const v of group.votes) {
+            if (!v.side) continue;
+            const w = directionWeights.get(v.side) || 0;
+            if (w > bestDirectionWeight) {
+                bestDirectionWeight = w;
+                canonicalSide = v.side;
+            }
+        }
+        const alignedVotes = group.votes.map((v) => {
+            let p = v.prob;
+            if (v.homePerspective && !v.side && canonicalSide === 'away') p = 1 - p;
+            if (canonicalSide && v.side && v.side !== canonicalSide) p = 1 - p;
+            return { ...v, prob: p };
+        });
+        const weightedZ = alignedVotes.reduce((sum, v) => sum + v.weight * logit(v.prob), 0) / totalWeight;
         const ensembleProb = Number(invLogit(weightedZ).toFixed(4));
-        const variance = group.votes.reduce(
+        const variance = alignedVotes.reduce(
             (sum, v) => sum + v.weight * (logit(v.prob) - weightedZ) ** 2,
             0
         ) / totalWeight;
-        const stdErr = Math.max(0.03, Math.sqrt(variance / Math.max(1, group.votes.length - 1)));
+        const stdErr = Math.max(0.03, Math.sqrt(variance / Math.max(1, alignedVotes.length - 1)));
         const ci95: [number, number] = [
             Number(Math.max(0.01, invLogit(weightedZ - 1.96 * stdErr)).toFixed(4)),
             Number(Math.min(0.99, invLogit(weightedZ + 1.96 * stdErr)).toFixed(4))
         ];
-        const sameSide = group.votes.filter((v) =>
-            ensembleProb >= 0.5 ? v.prob >= 0.5 : v.prob < 0.5
-        ).length;
-        const seatVotes: PerRowSeatVote[] = group.votes.map((v) => ({
+        const sameSide = alignedVotes.filter((v) => {
+            if (canonicalSide && v.side) return v.side === canonicalSide;
+            return ensembleProb >= 0.5 ? v.prob >= 0.5 : v.prob < 0.5;
+        }).length;
+        const seatVotes: PerRowSeatVote[] = alignedVotes.map((v) => ({
             seat: v.seat,
             prob: Number(v.prob.toFixed(4)),
             weight: Number((v.weight / totalWeight).toFixed(4))

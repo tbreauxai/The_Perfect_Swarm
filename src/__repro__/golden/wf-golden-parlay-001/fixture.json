@@ -34,7 +34,8 @@
           "market": "spread",
           "confidence": 74,
           "reason": "Denver Nuggets -3.5 is backed by +1.0 pt steam (-2.5 -> -3.5).",
-          "reasonSource": "market_movement"
+          "reasonSource": "market_movement",
+          "trueWinProbability": 0.64
         },
         {
           "row": "R3",
@@ -43,7 +44,8 @@
           "market": "ml",
           "confidence": 72,
           "reason": "Dallas Stars ML (-115) is backed by favorable ML movement (-105 -> -115).",
-          "reasonSource": "market_movement"
+          "reasonSource": "market_movement",
+          "trueWinProbability": 0.62
         }
       ]
     },
@@ -61,7 +63,8 @@
           "market": "spread",
           "confidence": 73,
           "reason": "Favorable spread steam toward Denver Nuggets -3.5.",
-          "reasonSource": "market_movement"
+          "reasonSource": "market_movement",
+          "trueWinProbability": 0.6
         },
         {
           "row": "R3",
@@ -70,7 +73,8 @@
           "market": "ml",
           "confidence": 71,
           "reason": "Favorable ML steam toward Dallas Stars (-115).",
-          "reasonSource": "market_movement"
+          "reasonSource": "market_movement",
+          "trueWinProbability": 0.58
         }
       ]
     },
