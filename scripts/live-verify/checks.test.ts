@@ -13,6 +13,7 @@ import type {
   LiveRunSummary,
   SeatVisibilitySummary,
 } from './sse.ts';
+import type { LearningMorningProbeSummary } from './serviceProbes.ts';
 
 function baseSignals(overrides: Partial<LiveRunSignals> = {}): LiveRunSignals {
   return {
@@ -241,8 +242,45 @@ function singleSummary(overrides: Partial<LiveRunSummary> = {}): LiveRunSummary 
   };
 }
 
+function learningMorningProbe(
+  overrides: Partial<LearningMorningProbeSummary> = {}
+): LearningMorningProbeSummary {
+  return {
+    learningCalibration: {
+      ok: true,
+      httpStatus: 200,
+      durationMs: 12,
+      detail: 'weights=2 totalGradedOutcomes=12',
+      totalGradedOutcomes: 12,
+      weightKeys: 2,
+    },
+    cortexDiagnostics: {
+      ok: true,
+      httpStatus: 200,
+      durationMs: 15,
+      detail: 'app=duelodds seatAccuracy=1 brierTrend=1',
+      calibrationAppId: 'duelodds',
+      hasCalibration: true,
+      seatAccuracyCount: 1,
+      brierTrendCount: 1,
+    },
+    morningReadiness: {
+      ok: true,
+      httpStatus: 200,
+      durationMs: 20,
+      detail: 'app=duelodds morning=true morningV2=true endpoint=present',
+      appId: 'duelodds',
+      morningCapability: true,
+      learningCalibrate: true,
+      morningV2Feature: true,
+      morningEndpointListed: true,
+    },
+    ...overrides,
+  };
+}
+
 function goodInput(): CheckInput {
-  return { main: mainSummary(), single: singleSummary() };
+  return { main: mainSummary(), single: singleSummary(), learningMorning: learningMorningProbe() };
 }
 
 function allPassFor(id: CheckId, input: CheckInput): boolean {
@@ -821,5 +859,67 @@ describe('live-verify check specs', () => {
     expect(checksForPaths(['docs/README.md', 'README.md'])).toEqual([]);
     expect(parseCheckIds('l42,L39C,l42')).toEqual(['L42', 'L39c']);
     expect(() => parseCheckIds('L999')).toThrow(/Unknown check/);
+  });
+
+  it('L76 passes with healthy learning/morning probes', () => {
+    expect(allPassFor('L76', goodInput())).toBe(true);
+  });
+
+  it('L76 fails on missing probes, broken calibration/diagnostics, or missing morning readiness', () => {
+    expect(allPassFor('L76', { main: mainSummary(), single: singleSummary() })).toBe(false);
+
+    const badCalibration = goodInput();
+    badCalibration.learningMorning = learningMorningProbe({
+      learningCalibration: {
+        ...learningMorningProbe().learningCalibration,
+        ok: false,
+        totalGradedOutcomes: null,
+        weightKeys: 0,
+        detail: 'missing currentWeights object',
+      },
+    });
+    expect(allPassFor('L76', badCalibration)).toBe(false);
+
+    const badDiagnostics = goodInput();
+    badDiagnostics.learningMorning = learningMorningProbe({
+      cortexDiagnostics: {
+        ...learningMorningProbe().cortexDiagnostics,
+        ok: false,
+        hasCalibration: false,
+        brierTrendCount: null,
+        detail: 'missing learningTelemetry brierTrend',
+      },
+    });
+    expect(allPassFor('L76', badDiagnostics)).toBe(false);
+
+    const noMorning = goodInput();
+    noMorning.learningMorning = learningMorningProbe({
+      morningReadiness: {
+        ...learningMorningProbe().morningReadiness,
+        ok: false,
+        morningCapability: false,
+        detail: 'morning=false',
+      },
+    });
+    expect(allPassFor('L76', noMorning)).toBe(false);
+
+    const noEndpoint = goodInput();
+    noEndpoint.learningMorning = learningMorningProbe({
+      morningReadiness: {
+        ...learningMorningProbe().morningReadiness,
+        morningEndpointListed: false,
+      },
+    });
+    expect(allPassFor('L76', noEndpoint)).toBe(false);
+  });
+
+  it('L76 quick-mode mapping covers learning and morning source paths', () => {
+    expect(checksForPaths(['src/swarm/morning/supabase.ts'])).toContain('L76');
+    expect(checksForPaths(['src/swarm/feedback/gradedLessonLearning.ts'])).toContain('L76');
+    expect(checksForPaths(['src/swarm/feedback.ts'])).toContain('L76');
+    expect(checksForPaths(['src/swarm/server/routes/morning.ts'])).toContain('L76');
+    expect(checksForPaths(['src/swarm/server/routes/feedback.ts'])).toContain('L76');
+    expect(checksForPaths(['src/swarm/engine/memoryGrounding.ts'])).toContain('L31');
+    expect(checksForPaths(['src/swarm/morning/supabase.ts'])).not.toContain('L31');
   });
 });

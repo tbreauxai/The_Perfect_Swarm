@@ -1,7 +1,8 @@
 import { FIXTURE_EXPECTATIONS, type FixtureKind } from './fixtures.ts';
 import type { LiveRunSummary, SeatVisibilitySummary } from './sse.ts';
+import type { LearningMorningProbeSummary } from './serviceProbes.ts';
 
-export type CheckId = 'L42' | 'L39c' | 'L41' | 'L27d' | 'L40b' | 'L27c' | 'L31' | 'L30' | 'L40' | 'L44';
+export type CheckId = 'L42' | 'L39c' | 'L41' | 'L27d' | 'L40b' | 'L27c' | 'L31' | 'L30' | 'L40' | 'L44' | 'L76';
 
 export const CHECK_IDS: readonly CheckId[] = [
   'L42',
@@ -14,6 +15,7 @@ export const CHECK_IDS: readonly CheckId[] = [
   'L30',
   'L40',
   'L44',
+  'L76',
 ];
 
 export interface AssertionResult {
@@ -25,6 +27,7 @@ export interface AssertionResult {
 export interface CheckInput {
   main?: LiveRunSummary;
   single?: LiveRunSummary;
+  learningMorning?: LearningMorningProbeSummary;
 }
 
 export interface CheckOutcome {
@@ -899,6 +902,79 @@ const checkL44: CheckDefinition = {
   },
 };
 
+const checkL76: CheckDefinition = {
+  id: 'L76',
+  title: 'Learning/morning live probes: calibration, diagnostics, morning readiness',
+  fixtures: [],
+  paths: [
+    /^src\/swarm\/morning\//,
+    /^src\/swarm\/feedback\//,
+    /^src\/swarm\/feedback\.ts$/,
+    /^src\/swarm\/learning-persistence\.ts$/,
+    /^src\/swarm\/engine\/learningPipeline\.ts$/,
+    /^src\/swarm\/server\/learningState\.ts$/,
+    /^src\/swarm\/server\/routes\/morning\.ts$/,
+    /^src\/swarm\/server\/routes\/feedback\.ts$/,
+  ],
+  run(input) {
+    const probe = input.learningMorning;
+    if (!probe) {
+      return {
+        assertions: [
+          assertion('L76: learning/morning live probes present', false, 'no probe summary captured'),
+        ],
+        notes: [],
+      };
+    }
+    const lc = probe.learningCalibration;
+    const cd = probe.cortexDiagnostics;
+    const mr = probe.morningReadiness;
+    const assertions = [
+      assertion(
+        'learning: /calibrate HTTP 200 and probe ok',
+        lc.httpStatus === 200 && lc.ok,
+        `httpStatus=${lc.httpStatus} ${lc.detail}`
+      ),
+      assertion(
+        'learning: /calibrate returns currentWeights and graded count',
+        lc.ok,
+        lc.detail
+      ),
+      assertion(
+        'learning: /cortex/diagnostics HTTP 200 and probe ok',
+        cd.httpStatus === 200 && cd.ok,
+        `httpStatus=${cd.httpStatus} ${cd.detail}`
+      ),
+      assertion(
+        'learning: diagnostics learningTelemetry has calibration, seatAccuracy, brierTrend',
+        cd.ok && cd.hasCalibration && cd.seatAccuracyCount !== null && cd.brierTrendCount !== null,
+        cd.detail
+      ),
+      assertion(
+        'morning: self profile advertises morning capability',
+        mr.ok && mr.morningCapability && mr.learningCalibrate,
+        `app=${mr.appId ?? 'unknown'} morning=${String(mr.morningCapability)} learningCalibrate=${String(mr.learningCalibrate)}`
+      ),
+      assertion(
+        'morning: capabilities advertises morningV2 feature',
+        mr.ok && mr.morningV2Feature,
+        `morningV2=${String(mr.morningV2Feature)}`
+      ),
+      assertion(
+        'morning: capabilities lists POST /api/swarm/morning',
+        mr.ok && mr.morningEndpointListed,
+        `morningEndpoint=${String(mr.morningEndpointListed)}`
+      ),
+    ];
+    const notes = [
+      `calibration=${lc.detail}`,
+      `diagnostics=${cd.detail}`,
+      `morning=${mr.detail}`,
+    ];
+    return { assertions, notes };
+  },
+};
+
 export const CHECKS: readonly CheckDefinition[] = [
   checkL42,
   checkL39c,
@@ -910,6 +986,7 @@ export const CHECKS: readonly CheckDefinition[] = [
   checkL30,
   checkL40,
   checkL44,
+  checkL76,
 ];
 
 export function getCheck(id: CheckId): CheckDefinition {
