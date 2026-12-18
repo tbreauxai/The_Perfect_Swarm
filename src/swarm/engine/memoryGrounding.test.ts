@@ -87,6 +87,113 @@ describe('HybridCortex query enrichment', () => {
 });
 
 describe('HybridCortex retrieval wiring', () => {
+    it('L54 bundle matches the legacy three-call outputs with one embed and one search', async () => {
+        const query = 'NFL spread value on KC at BUF';
+        const records = Array.from({ length: 30 }, (_, index) => {
+            const lowQuality = index < 15;
+            const similarity = lowQuality
+                ? 0.99 - index * 0.005
+                : 0.82 - (index - 15) * 0.004;
+            const content = lowQuality
+                ? `Near low-quality NFL lesson ${index}.`
+                : `Farther high-quality NFL lesson ${index}.`;
+            return {
+                content,
+                vector: [similarity, Math.sqrt(1 - similarity * similarity)],
+                lesson: {
+                    lessonId: `l54-${index}`,
+                    domain: 'nfl',
+                    sport: 'nfl',
+                    outcome: 'won',
+                    clv: (index % 3) + 0.5,
+                    qualityRating: lowQuality ? 0.1 + index * 0.01 : 0.9 + (index - 15) * 0.005,
+                    content
+                }
+            };
+        });
+        const makeCortex = () => {
+            const vectors = new Map<string, number[]>();
+            for (const record of records) vectors.set(record.content, record.vector);
+            vectors.set(query, [1, 0]);
+            let embedCalls = 0;
+            const cortex = new MemoryCortex({
+                isolatedStore: true,
+                defaultAppId: 'test-app',
+                embeddingProvider: {
+                    dimension: 2,
+                    async embed(text: string): Promise<number[]> {
+                        embedCalls++;
+                        return vectors.get(text) ?? [1, 0];
+                    }
+                },
+                semanticCacheConfig: { similarityThreshold: 2 }
+            });
+            return {
+                cortex,
+                getEmbedCalls: () => embedCalls,
+                resetEmbedCalls: () => {
+                    embedCalls = 0;
+                }
+            };
+        };
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+        try {
+            const oldCortex = makeCortex();
+            await oldCortex.cortex.ingestLessons(records.map((record) => record.lesson), 'test-app');
+            const newCortex = makeCortex();
+            await newCortex.cortex.ingestLessons(records.map((record) => record.lesson), 'test-app');
+            newCortex.resetEmbedCalls();
+
+            const options = { appId: 'test-app', domain: 'nfl', sport: 'nfl', includeShared: false };
+            const oldSearchSpy = vi.spyOn((oldCortex.cortex as any).inMemoryStorage, 'search');
+            const newSearchSpy = vi.spyOn((newCortex.cortex as any).inMemoryStorage, 'search');
+            try {
+                const [oldBaselines, oldExemplars, oldContrastive] = await Promise.all([
+                    oldCortex.cortex.retrieve(query, options, 3),
+                    oldCortex.cortex.retrieveExemplars(query, {
+                        ...options,
+                        limit: 2,
+                        minRating: 0.7
+                    }),
+                    oldCortex.cortex.retrieveContrastivePostMortems(query, {
+                        ...options,
+                        limit: 3
+                    })
+                ]);
+                expect(oldSearchSpy).toHaveBeenCalledTimes(3);
+                expect(oldBaselines.map((item: any) => item.lessonId)).toEqual([
+                    'l54-14',
+                    'l54-13',
+                    'l54-12'
+                ]);
+
+                const bundle = await newCortex.cortex.retrieveGroundingBundle(query, options, {
+                    lessonLimit: 3,
+                    exemplarLimit: 2,
+                    exemplarMinRating: 0.7,
+                    contrastiveLimit: 3
+                });
+
+                expect(bundle.baselines).toEqual(oldBaselines);
+                expect(bundle.baselines.map((item: any) => item.lessonId)).toEqual([
+                    'l54-14',
+                    'l54-13',
+                    'l54-12'
+                ]);
+                expect(bundle.exemplars).toEqual(oldExemplars);
+                expect(bundle.contrastive).toEqual(oldContrastive);
+                expect(newCortex.getEmbedCalls()).toBe(1);
+                expect(newSearchSpy).toHaveBeenCalledTimes(1);
+            } finally {
+                oldSearchSpy.mockRestore();
+                newSearchSpy.mockRestore();
+            }
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it('L54 uses one query embedding and one storage search for a grounding bundle', async () => {
         let embedCalls = 0;
         const provider = {

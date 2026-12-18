@@ -49,6 +49,8 @@ export interface StorageBackend {
     get(id: string): Promise<StoredMemoryPoint | null>;
     setPayload(id: string, payload: Partial<Record<string, any>>): Promise<boolean>;
     search(queryDense: number[], options: StorageQueryOptions, querySparse?: SparseVector): Promise<StorageQueryResult[]>;
+    /** Maximum candidate pool returned by search for a request limit. */
+    getCandidatePoolLimit?(limit?: number): number;
     delete(ids: string[]): Promise<boolean>;
     /** Delete only when the point belongs to `appId`. */
     deleteOwned?(id: string, appId: string): Promise<boolean>;

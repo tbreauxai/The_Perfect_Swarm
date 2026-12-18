@@ -152,6 +152,13 @@ export class InMemoryStorageAdapter implements StorageBackend {
         return true;
     }
 
+    getCandidatePoolLimit(limit: number = 3): number {
+        const requestedLimit = limit || 3;
+        const searchK = Math.min(this.vectorIndex.size, Math.max(requestedLimit * 3, 15));
+        const candidateLimit = limit ? Math.max(limit * 5, 25) : 25;
+        return Math.min(searchK, candidateLimit);
+    }
+
     async search(
         queryDense: number[],
         options: StorageQueryOptions,
