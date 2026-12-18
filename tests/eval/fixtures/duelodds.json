@@ -126,6 +126,14 @@
           "agreementLevel": "strong"
         }
       }
+    },
+    {
+      "id": "duelodds-verdict-v1-output-contract",
+      "appId": "duelodds",
+      "recordedFrom": "Deterministic output-contract probe for the finalAnalysis.verdict_v1 envelope.",
+      "expect": {
+        "outputContract": "verdict_v1"
+      }
     }
   ]
 }

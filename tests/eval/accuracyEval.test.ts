@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+    EVAL_OUTPUT_CONTRACT,
     evaluateGate,
     runEvalCase,
     runEvalSuite,
     summarize,
+    validateVerdictV1OutputContract,
     type AppEvalResult,
     type EvalCase
 } from '../../src/swarm/eval/accuracyEval.ts';
@@ -28,6 +30,55 @@ describe('accuracy eval runner', () => {
         expect(apps.map((app) => app.appId).sort()).toEqual(['ainvestor', 'duelodds']);
         expect(apps.every((app) => app.rate === 1)).toBe(true);
         expect(gate).toEqual({ ok: true, failures: [] });
+    });
+
+    it('fails when the recorded manager output contract changes', async () => {
+        const recorded = loadFixtureCase('duelodds.json', 'duelodds-recorded-wf-1797223398547');
+        const changed = {
+            ...recorded,
+            id: 'changed-output-contract',
+            recordedOutcome: {
+                ...recorded.recordedOutcome!,
+                text: recorded.recordedOutcome!.text.replace('"scorecards":', '"seatCards":')
+            }
+        };
+
+        const result = await runEvalCase(changed);
+
+        expect(result.passed).toBe(false);
+        expect(result.failures.join(' ')).toContain('output contract: manager digest lacks array "scorecards"');
+    });
+
+    it('fails when the verdict_v1 output contract drifts and pins the contract keys', () => {
+        expect(EVAL_OUTPUT_CONTRACT.managerDigest.requiredKeys).toEqual([
+            'ui_title',
+            'summary',
+            'picks',
+            'wageringPass',
+            'criticApproved',
+            'scorecards'
+        ]);
+        expect(EVAL_OUTPUT_CONTRACT.verdictV1.requiredKeys).toEqual([
+            'picks',
+            'vetoedLegs',
+            'criticApproved',
+            'wageringPass',
+            'contractVersion'
+        ]);
+        expect(EVAL_OUTPUT_CONTRACT.verdictV1.contractVersion).toBe(1);
+
+        const drifted = validateVerdictV1OutputContract({
+            picks: [{ row: 'R1' }],
+            vetoedLegs: [{ row: 'R2' }],
+            criticApproved: true,
+            wageringPass: false,
+            contractVersion: 2
+        });
+
+        expect(drifted.join(' ')).toContain('verdict_v1 contractVersion 2 != 1');
+        expect(drifted.join(' ')).toContain('verdict_v1 pick 1 lacks "eventId"');
+        expect(drifted.join(' ')).toContain('verdict_v1 vetoedLeg 1 lacks "eventId"');
+        expect(drifted.join(' ')).toContain('verdict_v1 vetoedLeg 1 lacks "reason"');
     });
 
     it('keeps a failing case visible when an expectation is wrong', async () => {

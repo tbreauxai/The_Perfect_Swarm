@@ -11,7 +11,25 @@ import { executeTriage } from '../engine/triageExecutor.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { ToolRegistry } from '../tools/registry.ts';
 import { createToolRegistryForApp, getAppProfile } from '../appProfiles.ts';
-import { parseRecordedOutcome } from './recordedOutcome.ts';
+import { ManagerResponseSchema } from '../schemas.ts';
+import { syncVerdictV1WithFinalAnalysis } from '../tools/criticAudit.ts';
+import { parseRecordedOutcome, type ParsedRecordedOutcome } from './recordedOutcome.ts';
+
+export const EVAL_OUTPUT_CONTRACT = {
+    managerDigest: {
+        requiredKeys: ['ui_title', 'summary', 'picks', 'wageringPass', 'criticApproved', 'scorecards'] as const,
+        rowPattern: /^R\d+$/
+    },
+    dossier: {
+        requiredKeys: ['game_id', 'candidate_id', 'sport', 'market_type', 'sections', 'markdown'] as const
+    },
+    verdictV1: {
+        requiredKeys: ['picks', 'vetoedLegs', 'criticApproved', 'wageringPass', 'contractVersion'] as const,
+        pickKeys: ['row', 'eventId', 'side', 'market', 'line'] as const,
+        vetoKeys: ['row', 'eventId', 'reason'] as const,
+        contractVersion: 1 as const
+    }
+} as const;
 
 export interface RecordedToolResult {
     success: boolean;
@@ -61,6 +79,8 @@ export interface EvalCase {
         dossierIncludes?: string[];
         /** Asserts the outcome stored in `recordedOutcome` instead of replaying. */
         recordedOutcome?: RecordedOutcomeExpectation;
+        /** Runs a deterministic runtime output-contract probe when no replay applies. */
+        outputContract?: 'verdict_v1';
     };
 }
 
@@ -136,6 +156,161 @@ function createLessonFetch(testCase: EvalCase, manifest: SeedManifest, onNetwork
     }) as any;
 }
 
+function validateManagerOutputContract(parsed: ParsedRecordedOutcome | undefined, text: string): string[] {
+    const failures: string[] = [];
+    const schemaShape = (ManagerResponseSchema as any).shape || {};
+    for (const key of EVAL_OUTPUT_CONTRACT.managerDigest.requiredKeys) {
+        if (!(key in schemaShape)) failures.push(`output contract: ManagerResponseSchema lacks "${key}"`);
+    }
+    if (!/"ui_title"\s*:\s*"[^"]+"/.test(text)) {
+        failures.push('output contract: manager digest lacks non-empty string "ui_title"');
+    }
+    if (!/"summary"\s*:\s*"[^"]*"/.test(text)) {
+        failures.push('output contract: manager digest lacks string "summary"');
+    }
+    if (!/"picks"\s*:\s*\[/.test(text)) {
+        failures.push('output contract: manager digest lacks array "picks"');
+    }
+    if (!/"wageringPass"\s*:\s*(?:true|false)/.test(text)) {
+        failures.push('output contract: manager digest lacks boolean "wageringPass"');
+    }
+    if (!/"criticApproved"\s*:\s*(?:true|false)/.test(text)) {
+        failures.push('output contract: manager digest lacks boolean "criticApproved"');
+    }
+    if (!/"scorecards"\s*:\s*\[/.test(text)) {
+        failures.push('output contract: manager digest lacks array "scorecards"');
+    }
+    if (parsed) {
+        if (parsed.picks.length > 0 && parsed.wageringPass !== false) {
+            failures.push('output contract: non-empty picks require wageringPass false');
+        }
+        if (parsed.picks.length === 0 && parsed.wageringPass !== true) {
+            failures.push('output contract: empty picks require wageringPass true');
+        }
+        for (let i = 0; i < parsed.picks.length; i += 1) {
+            const pick = parsed.picks[i]!;
+            if (!pick.market.trim() || !pick.team.trim()) {
+                failures.push(`output contract: pick ${i + 1} needs non-empty market and team`);
+            }
+            if (pick.row !== undefined && !EVAL_OUTPUT_CONTRACT.managerDigest.rowPattern.test(pick.row)) {
+                failures.push(`output contract: pick ${i + 1} row "${pick.row}" is not an R# id`);
+            }
+        }
+    }
+    return failures;
+}
+
+function validateDossierOutputContract(dossier: any, manifest: SeedManifest): string[] {
+    const failures: string[] = [];
+    for (const key of EVAL_OUTPUT_CONTRACT.dossier.requiredKeys) {
+        if (!dossier || !(key in dossier)) failures.push(`output contract: dossier lacks "${key}"`);
+    }
+    if (!dossier || typeof dossier !== 'object') return failures;
+    if (
+        dossier.game_id !== manifest.game_id ||
+        dossier.candidate_id !== manifest.candidate_id ||
+        dossier.sport !== manifest.sport ||
+        dossier.market_type !== manifest.market_type
+    ) {
+        failures.push('output contract: dossier identity fields do not match the manifest');
+    }
+    const markdown = typeof dossier.markdown === 'string' ? dossier.markdown : '';
+    const expectedHeader = `### Curated Matchup Dossier [${manifest.sport.toUpperCase()} | Game: ${manifest.game_id} | Market: ${manifest.market_type}]`;
+    if (!markdown.startsWith(expectedHeader)) {
+        failures.push('output contract: dossier markdown lacks the contract header');
+    }
+    const expectedCandidate = `- Candidate: ${manifest.candidate_id} | Selection: ${manifest.pricing.selection} (Odds: ${manifest.pricing.book_odds}, Fair: ${manifest.pricing.fair_prob}`;
+    if (!markdown.includes(expectedCandidate)) {
+        failures.push('output contract: dossier markdown lacks the candidate line');
+    }
+    if (!Array.isArray(dossier.sections)) {
+        failures.push('output contract: dossier sections is not an array');
+    } else {
+        for (const section of dossier.sections) {
+            if (!section || typeof section !== 'object' || typeof section.tool !== 'string' || typeof section.success !== 'boolean' || typeof section.summary !== 'string') {
+                failures.push('output contract: dossier section lacks tool/success/summary');
+                continue;
+            }
+            if (section.summary.trim() && !markdown.includes(section.summary.trim())) {
+                failures.push(`output contract: dossier markdown omits section summary for ${section.tool}`);
+            }
+        }
+    }
+    return failures;
+}
+
+export function validateVerdictV1OutputContract(verdict: unknown): string[] {
+    const failures: string[] = [];
+    if (!verdict || typeof verdict !== 'object' || Array.isArray(verdict)) {
+        return ['output contract: verdict_v1 envelope is missing or not an object'];
+    }
+    const v = verdict as Record<string, any>;
+    for (const key of EVAL_OUTPUT_CONTRACT.verdictV1.requiredKeys) {
+        if (!(key in v)) failures.push(`output contract: verdict_v1 lacks "${key}"`);
+    }
+    if (v.contractVersion !== EVAL_OUTPUT_CONTRACT.verdictV1.contractVersion) {
+        failures.push(
+            `output contract: verdict_v1 contractVersion ${String(v.contractVersion)} != ${EVAL_OUTPUT_CONTRACT.verdictV1.contractVersion}`
+        );
+    }
+    if (!Array.isArray(v.picks)) failures.push('output contract: verdict_v1.picks is not an array');
+    if (!Array.isArray(v.vetoedLegs)) failures.push('output contract: verdict_v1.vetoedLegs is not an array');
+    if (typeof v.criticApproved !== 'boolean') failures.push('output contract: verdict_v1.criticApproved is not a boolean');
+    if (typeof v.wageringPass !== 'boolean') failures.push('output contract: verdict_v1.wageringPass is not a boolean');
+    if (Array.isArray(v.picks)) {
+        for (let i = 0; i < v.picks.length; i += 1) {
+            const pick = v.picks[i];
+            if (!pick || typeof pick !== 'object' || Array.isArray(pick)) {
+                failures.push(`output contract: verdict_v1 pick ${i + 1} is not an object`);
+                continue;
+            }
+            for (const key of EVAL_OUTPUT_CONTRACT.verdictV1.pickKeys) {
+                if (!(key in pick)) failures.push(`output contract: verdict_v1 pick ${i + 1} lacks "${key}"`);
+            }
+        }
+    }
+    if (Array.isArray(v.vetoedLegs)) {
+        for (let i = 0; i < v.vetoedLegs.length; i += 1) {
+            const leg = v.vetoedLegs[i];
+            if (!leg || typeof leg !== 'object' || Array.isArray(leg)) {
+                failures.push(`output contract: verdict_v1 vetoedLeg ${i + 1} is not an object`);
+                continue;
+            }
+            for (const key of EVAL_OUTPUT_CONTRACT.verdictV1.vetoKeys) {
+                if (!(key in leg)) failures.push(`output contract: verdict_v1 vetoedLeg ${i + 1} lacks "${key}"`);
+            }
+        }
+    }
+    return failures;
+}
+
+function runVerdictV1ContractProbe(): string[] {
+    const sample: any = syncVerdictV1WithFinalAnalysis(
+        {
+            picks: [{ row: 'R1', eventId: 'eval-game', side: 'Home -1.5', market: 'spread', line: -1.5 }],
+            criticApproved: true,
+            wageringPass: false,
+            verdict_v1: {}
+        },
+        {
+            criticPass1Approved: true,
+            vetoedLegs: [{ rowId: 'R2', eventId: 'eval-game', teamAliases: [], reason: 'eval_contract_probe' }]
+        }
+    );
+    const verdict = sample?.verdict_v1;
+    const failures = validateVerdictV1OutputContract(verdict);
+    if (verdict && typeof verdict === 'object' && Array.isArray(verdict.picks)) {
+        if (verdict.picks.length !== 1) failures.push('output contract: verdict_v1 probe pick was dropped');
+        if (verdict.criticApproved !== true || verdict.wageringPass !== false) {
+            failures.push('output contract: verdict_v1 probe flags changed');
+        }
+        if (!Array.isArray(verdict.vetoedLegs) || verdict.vetoedLegs.length !== 1) {
+            failures.push('output contract: verdict_v1 probe veto was dropped');
+        }
+    }
+    return failures;
+}
+
 /** Compare a stored outcome with the outcome the fixture expects. No model call. */
 function runRecordedOutcomeCase(testCase: EvalCase): CaseResult {
     const failures: string[] = [];
@@ -145,6 +320,7 @@ function runRecordedOutcomeCase(testCase: EvalCase): CaseResult {
         failures.push('expect.recordedOutcome needs recordedOutcome evidence');
     } else {
         const parsed = parseRecordedOutcome(evidence.text);
+        failures.push(...validateManagerOutputContract(parsed, evidence.text));
         if (!parsed) {
             failures.push(`recorded ${evidence.seat}.${evidence.field} is not parsable`);
         } else {
@@ -182,6 +358,13 @@ function runRecordedOutcomeCase(testCase: EvalCase): CaseResult {
 
 export async function runEvalCase(testCase: EvalCase): Promise<CaseResult> {
     if (testCase.expect.recordedOutcome) return runRecordedOutcomeCase(testCase);
+    if (testCase.expect.outputContract) {
+        const failures =
+            testCase.expect.outputContract === 'verdict_v1'
+                ? runVerdictV1ContractProbe()
+                : [`unknown output contract probe ${String(testCase.expect.outputContract)}`];
+        return { id: testCase.id, appId: testCase.appId, passed: failures.length === 0, failures, toolsPlanned: [] };
+    }
 
     const failures: string[] = [];
     let networkCalls = 0;
@@ -254,6 +437,7 @@ export async function runEvalCase(testCase: EvalCase): Promise<CaseResult> {
     for (const text of testCase.expect.dossierIncludes || []) {
         if (!dossier.markdown.includes(text)) failures.push(`dossier lacks "${text}"`);
     }
+    failures.push(...validateDossierOutputContract(dossier, manifest));
 
     return {
         id: testCase.id,
