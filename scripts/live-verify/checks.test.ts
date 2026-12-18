@@ -345,6 +345,45 @@ describe('live-verify check specs', () => {
     });
     expect(allPassFor('L39c', badCompaction)).toBe(false);
 
+    const missingFirstSwap = goodInput();
+    missingFirstSwap.main = mainSummary({
+      signals: baseSignals({
+        criticCompactions: [
+          { systemSwapped: false, fits: true },
+          { systemSwapped: true, fits: true },
+        ],
+      }),
+    });
+    expect(allPassFor('L39c', missingFirstSwap)).toBe(false);
+
+    const retryWithoutSwap = goodInput();
+    retryWithoutSwap.main = mainSummary({
+      signals: baseSignals({
+        criticCompactions: [
+          { systemSwapped: true, fits: true },
+          { systemSwapped: false, fits: true },
+        ],
+      }),
+    });
+    expect(allPassFor('L39c', retryWithoutSwap)).toBe(true);
+
+    const retryNotFitting = goodInput();
+    retryNotFitting.main = mainSummary({
+      signals: baseSignals({
+        criticCompactions: [
+          { systemSwapped: true, fits: true },
+          { systemSwapped: false, fits: false },
+        ],
+      }),
+    });
+    expect(allPassFor('L39c', retryNotFitting)).toBe(false);
+
+    const noCompaction = goodInput();
+    noCompaction.main = mainSummary({
+      signals: baseSignals({ criticCompactions: [] }),
+    });
+    expect(allPassFor('L39c', noCompaction)).toBe(true);
+
     const unrecovered = goodInput();
     unrecovered.main = mainSummary({
       signals: baseSignals({

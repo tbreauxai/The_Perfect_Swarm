@@ -284,17 +284,22 @@ const checkL39c: CheckDefinition = {
       );
 
       const compactions = summary.signals.criticCompactions;
-      const compactionsOk = compactions.every(
-        (event) => event.systemSwapped === true && event.fits === true
-      );
+      const firstCompaction = compactions[0];
+      const firstCompactionSwappedOk =
+        compactions.length === 0 || firstCompaction?.systemSwapped === true;
+      const compactionsFitOk = compactions.every((event) => event.fits === true);
+      const compactionsOk = firstCompactionSwappedOk && compactionsFitOk;
       assertions.push(
         assertion(
-          `${fixture}: critic compaction events have systemSwapped:true fits:true`,
+          `${fixture}: first critic compaction event has systemSwapped:true and all fits:true`,
           compactionsOk,
           compactions.length === 0
             ? 'no compaction event (not-triggered)'
             : compactions
-                .map((event) => `${event.provider ?? ''}/${event.model ?? ''} swapped=${event.systemSwapped} fits=${event.fits}`)
+                .map(
+                  (event, index) =>
+                    `${index === 0 ? 'first ' : ''}${event.provider ?? ''}/${event.model ?? ''} swapped=${event.systemSwapped} fits=${event.fits}`
+                )
                 .join('; ')
         )
       );
