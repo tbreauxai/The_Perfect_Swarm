@@ -910,14 +910,16 @@ const checkL44: CheckDefinition = {
 
 const checkL78: CheckDefinition = {
   id: 'L78',
-  title: 'Scorecard win_probability populates per-row ensemble, consensus side/Home/Away and verdict ensemble fields',
-  fixtures: ['main'],
+  title: 'Scorecard win_probability populates per-row ensemble, consensus side/Home/Away, manager prompt block and verdict ensemble fields',
+  fixtures: ['main', 'single'],
   paths: [
     /^src\/swarm\/engine\/predictionEnsemble\.ts$/,
     /^src\/swarm\/engine\/consensusPipeline\.ts$/,
     /^src\/swarm\/engine\/scorecard\.ts$/,
     /^src\/swarm\/engine\/analystExecution\.ts$/,
     /^src\/swarm\/engine\/index\.ts$/,
+    /^src\/swarm\/engine\/scorecardManager\.ts$/,
+    /^src\/swarm\/engine\/blackboard\.ts$/,
     /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
     /^src\/swarm\/types\.ts$/,
   ],
@@ -990,6 +992,36 @@ const checkL78: CheckDefinition = {
         `scorecardWinProbPicks=${scorecardWinProbCount}`,
         `ensembleRows=${consensus.perRowRowCount} withSide=${consensus.perRowWithSideCount} withHomeAway=${consensus.perRowWithHomeAwayCount}`,
         `seatProbabilities=${consensus.calibratedSeatProbabilityCount}`
+      );
+    }
+    const single = input.single;
+    assertions.push(...baseAssertions('single', single));
+    for (const fixture of ['main', 'single'] as const) {
+      const runSummary = fixture === 'main' ? summary : single;
+      if (!runSummary) continue;
+      const consensus = runSummary.consensus;
+      assertions.push(
+        assertion(
+          `${fixture}: scorecard manager prompt present`,
+          consensus.managerPromptPresent,
+          `promptPresent=${String(consensus.managerPromptPresent)}`
+        ),
+        assertion(
+          `${fixture}: scorecard manager prompt includes consensus header and Brier-Calibrated block`,
+          consensus.managerPromptConsensusHeader && consensus.managerPromptBrierCalibrated,
+          `header=${String(consensus.managerPromptConsensusHeader)} brier=${String(consensus.managerPromptBrierCalibrated)}`
+        ),
+        assertion(
+          `${fixture}: scorecard manager prompt includes side/Home/Away, Pooled Probability and Credible Band lines`,
+          consensus.managerPromptPooledProbabilityLines > 0 &&
+            consensus.managerPromptSideLines > 0 &&
+            consensus.managerPromptHomeAwayLines > 0 &&
+            consensus.managerPromptCredibleBandLines > 0,
+          `pooled=${consensus.managerPromptPooledProbabilityLines} side=${consensus.managerPromptSideLines} homeAway=${consensus.managerPromptHomeAwayLines} credibleBand=${consensus.managerPromptCredibleBandLines}`
+        )
+      );
+      notes.push(
+        `${fixture}: managerPrompt pooled=${consensus.managerPromptPooledProbabilityLines} side=${consensus.managerPromptSideLines} homeAway=${consensus.managerPromptHomeAwayLines} credibleBand=${consensus.managerPromptCredibleBandLines}`
       );
     }
     return { assertions, notes };

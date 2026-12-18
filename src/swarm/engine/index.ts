@@ -872,6 +872,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         durationMs: 0
                     });
                 }
+                // L78: the scorecard manager prompt renders this digest when it exists.
+                if (blackboard && workflowConsensus) blackboard.consensus = workflowConsensus;
 
                 // Step 5: Synthesis Pipeline
                 const flatReports = clusterResult.allAnalystReports.flatMap((reps, idx) => {

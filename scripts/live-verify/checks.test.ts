@@ -184,6 +184,13 @@ function mainSummary(overrides: Partial<LiveRunSummary> = {}): LiveRunSummary {
       calibratedSeatProbabilityCount: 2,
       calibratedSide: 'home',
       calibratedHomeAwayPresent: true,
+      managerPromptPresent: true,
+      managerPromptConsensusHeader: true,
+      managerPromptBrierCalibrated: true,
+      managerPromptPooledProbabilityLines: 2,
+      managerPromptSideLines: 2,
+      managerPromptHomeAwayLines: 2,
+      managerPromptCredibleBandLines: 2,
     },
     signals: baseSignals(),
     ...overrides,
@@ -252,6 +259,13 @@ function singleSummary(overrides: Partial<LiveRunSummary> = {}): LiveRunSummary 
       calibratedSeatProbabilityCount: 1,
       calibratedSide: 'home',
       calibratedHomeAwayPresent: true,
+      managerPromptPresent: true,
+      managerPromptConsensusHeader: true,
+      managerPromptBrierCalibrated: true,
+      managerPromptPooledProbabilityLines: 1,
+      managerPromptSideLines: 1,
+      managerPromptHomeAwayLines: 1,
+      managerPromptCredibleBandLines: 1,
     },
     signals: baseSignals({ priorSlateRowLines: 1, lessonsBlocks: [{ chars: 40, rowIds: [], priorSlateRows: 1, text: 'prior-slate row lesson' }] }),
     ...overrides,
@@ -961,13 +975,38 @@ describe('live-verify check specs', () => {
       },
     });
     expect(allPassFor('L78', noVerdictEnsemble)).toBe(false);
+
+    const noManagerPrompt = goodInput();
+    noManagerPrompt.main = mainSummary({
+      consensus: {
+        ...mainSummary().consensus,
+        managerPromptConsensusHeader: false,
+        managerPromptBrierCalibrated: false,
+        managerPromptPooledProbabilityLines: 0,
+        managerPromptSideLines: 0,
+        managerPromptHomeAwayLines: 0,
+        managerPromptCredibleBandLines: 0,
+      },
+    });
+    expect(allPassFor('L78', noManagerPrompt)).toBe(false);
+
+    const noSingleManagerPrompt = goodInput();
+    noSingleManagerPrompt.single = singleSummary({
+      consensus: {
+        ...singleSummary().consensus,
+        managerPromptPooledProbabilityLines: 0,
+      },
+    });
+    expect(allPassFor('L78', noSingleManagerPrompt)).toBe(false);
   });
 
-  it('L78 quick-mode mapping covers ensemble and scorecard source paths', () => {
+  it('L78 quick-mode mapping covers ensemble, scorecard and scorecard manager source paths', () => {
     expect(checksForPaths(['src/swarm/engine/predictionEnsemble.ts'])).toContain('L78');
     expect(checksForPaths(['src/swarm/engine/consensusPipeline.ts'])).toContain('L78');
     expect(checksForPaths(['src/swarm/engine/scorecard.ts'])).toContain('L78');
     expect(checksForPaths(['src/swarm/engine/analystExecution.ts'])).toContain('L78');
+    expect(checksForPaths(['src/swarm/engine/scorecardManager.ts'])).toContain('L78');
+    expect(checksForPaths(['src/swarm/engine/blackboard.ts'])).toContain('L78');
   });
 
   it('L76 passes with healthy learning/morning probes', () => {
