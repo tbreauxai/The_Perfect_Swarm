@@ -47,6 +47,7 @@ export function buildGeminiRequestConfig(
     delete reqConfig.reasoning_effort;
     delete reqConfig.reasoningEffort;
     delete reqConfig.zodSchema;
+    delete reqConfig.responseJsonSchema;
     delete reqConfig.bypassCache;
     delete reqConfig.fallbackProviders;
     delete reqConfig.loadBalancer;

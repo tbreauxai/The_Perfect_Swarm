@@ -33,6 +33,7 @@ export interface OpenAiCompatibleConfig {
     maxTokens: number;
     temperature?: number;
     isJson: boolean;
+    responseFormat?: Record<string, any>;
     timeoutMs: number;
     headers?: Record<string, string>;
     extraBody?: Record<string, any>;
@@ -110,7 +111,9 @@ export async function executeOpenAiCompatibleChat(
             messages: config.messages,
             max_tokens: config.maxTokens,
             ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
-            ...(useJson && !resolvedTools.length ? { response_format: { type: 'json_object' } } : {}),
+            ...(useJson && !resolvedTools.length
+                ? { response_format: config.responseFormat ?? { type: 'json_object' } }
+                : {}),
             ...(sanitizedExtraBody || {}),
             ...(resolvedTools.length > 0 ? { tools: resolvedTools, tool_choice: resolvedToolChoice } : {})
         };

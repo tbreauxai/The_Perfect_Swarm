@@ -6,6 +6,8 @@ import { SwarmContext } from '../../src/swarm/context.ts';
 import { resolveSwarmAgents } from '../../src/swarm/engine/agentResolution.ts';
 import { buildBlackboard } from '../../src/swarm/engine/blackboard.ts';
 import {
+  buildScorecardRepairPrompt,
+  buildScorecardResponseSchema,
   scorecardAnalystMaxTokens,
   scorecardToAnalystReport,
   scorecardV2,
@@ -203,6 +205,7 @@ async function callScorecardAttempt(params: {
   try {
     raw = await agent.run(prompt, context, {
       responseMimeType: 'application/json',
+      responseJsonSchema: buildScorecardResponseSchema(schema, scorecardV2()),
       bypassCache: true,
       groqMode: 'chat',
       maxTokens,
@@ -311,7 +314,7 @@ async function executeScorecardSeat(params: {
       message: first.error || 'provider call failed',
     });
   } else {
-    const repairPrompt = `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${first.validation.error || 'schema validation failed'}). Reply again with the corrected scorecard JSON only.]`;
+    const repairPrompt = buildScorecardRepairPrompt(prompt, first.validation.error);
     const second = await callScorecardAttempt({
       agent, seat, kind: 'repair', attemptNo: 2, prompt: repairPrompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal,
     });

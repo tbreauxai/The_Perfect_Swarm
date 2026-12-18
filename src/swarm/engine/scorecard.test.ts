@@ -5,6 +5,7 @@ import {
   scorecardAnalystMaxTokens,
   renderScorecardInstruction,
   validateScorecard,
+  buildScorecardResponseSchema,
   runScorecardSeat,
   scorecardToAnalystReport,
   SCORECARD_UNSTRUCTURED_MAX_CHARS,
@@ -204,6 +205,68 @@ describe("R2-S2 validation and repair", () => {
     expect(f.configs[1].bypassCache).toBe(true);
     expect(f.configs[1].maxTokens).toBe(800);
     expect(getDegraded(ctx)).toEqual([]);
+  });
+
+  it("L85: Cohere-style malformed parlay retries with schema and returns valid parlay", async () => {
+    const malformed = JSON.stringify({
+      ...VALID,
+      parlay: { targetFit: "in|near|none" },
+    });
+    const corrected = JSON.stringify({
+      ...VALID,
+      parlay: { rows: ["R12", "R40"], targetFit: "in" },
+    });
+    const f = fakeAgent([malformed, corrected]);
+    const ctx = new SwarmContext();
+    const r = await runScorecardSeat({
+      agent: f.agent,
+      seat: "a1",
+      prompt: "P",
+      context: ctx,
+      runConfig: { responseMimeType: "application/json", maxTokens: 800 },
+    });
+    expect(r.repaired).toBe(true);
+    expect(r.scorecard?.parlay).toEqual({ rows: ["R12", "R40"], targetFit: "in" });
+    expect(f.prompts.length).toBe(2);
+    expect(f.prompts[1]).toContain("parlay");
+    expect(f.prompts[1]).toContain("targetFit");
+    expect(f.configs[0].responseJsonSchema.properties.parlay.required).toEqual(["rows", "targetFit"]);
+    expect(f.configs[1].responseJsonSchema.properties.parlay.properties.targetFit.enum).toEqual(["in", "near", "none"]);
+    expect(getDegraded(ctx)).toEqual([]);
+  });
+
+  it("L85: scorecard JSON schema is Cohere-compatible and requires parlay rows and targetFit", () => {
+    const schema = buildScorecardResponseSchema(AnalystScorecardSchema, false);
+    expect(schema.type).toBe("object");
+    expect(schema.properties.parlay.required).toEqual(["rows", "targetFit"]);
+    expect(schema.properties.parlay.properties.targetFit.enum).toEqual(["in", "near", "none"]);
+    expect(schema.required).toEqual(expect.arrayContaining(["seat", "picks", "key_risk", "confidence", "status"]));
+    const serialized = JSON.stringify(schema);
+    for (const key of [
+      "additionalProperties",
+      "$schema",
+      "anyOf",
+      "allOf",
+      "oneOf",
+      "not",
+      "minItems",
+      "maxItems",
+      "minLength",
+      "maxLength",
+      "minimum",
+      "maximum",
+      "pattern",
+    ]) {
+      expect(serialized).not.toContain(`\"${key}\"`);
+    }
+    const assertEveryObjectHasRequired = (node: any) => {
+      if (!node || typeof node !== "object") return;
+      if (node.type === "object") {
+        expect(Array.isArray(node.required) && node.required.length > 0).toBe(true);
+      }
+      for (const value of Object.values(node)) assertEveryObjectHasRequired(value);
+    };
+    assertEveryObjectHasRequired(schema);
   });
 
   it("still invalid after the repair -> unstructured (<= 600 chars) and the seat is degraded, never throws", async () => {

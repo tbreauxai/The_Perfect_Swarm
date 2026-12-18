@@ -70,6 +70,10 @@ export class CohereAdapter implements ProviderAdapter {
         const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000;
         const messages = buildStandardMessages(options);
         const isJson = options.config?.responseMimeType === 'application/json';
+        const responseJsonSchema = options.config?.responseJsonSchema;
+        const responseFormat = isJson && responseJsonSchema && typeof responseJsonSchema === 'object'
+            ? { type: 'json_object', schema: responseJsonSchema }
+            : undefined;
 
         return executeOpenAiCompatibleChat(options, {
             providerName: this.providerName,
@@ -80,6 +84,7 @@ export class CohereAdapter implements ProviderAdapter {
             messages,
             maxTokens: options.config?.maxTokens || 8192,
             isJson,
+            ...(responseFormat ? { responseFormat } : {}),
             timeoutMs,
             format429Error: (_status, errorText, retryAfter) => {
                 const retrySuffix = retryAfter ? ` (retry-after: ${retryAfter}s)` : '';

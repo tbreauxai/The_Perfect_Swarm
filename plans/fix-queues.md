@@ -348,4 +348,9 @@ Base: `main` `c2093204` (live build header `d72da51f2c97`, workflow `wf-17974982
   - Assumptions: the exact `[Payload Scope] alias_missing` / `[History Context] alias_missing` log strings are not in this repository; the analogous `[HistoryContextStore]` unresolved-hex warning is the local spam source addressed here.
 - [ ] L84 — Cohere and Mistral stay unassigned in the morning seat plan; Mistral is absent from live-verify precheck.
   - Evidence: Cohere and Mistral are not assigned in the morning plan because OpenRouter ranks ahead of Cohere and the morning seat plan skips the manager seat; Mistral is excluded from live-verify precheck.
-  - Status: queued for the next task; do not fix in the L39c harness task.
+  - Status: still queued (Cohere/Mistral morning seat ordering + Mistral precheck); L85 handled first, do not fix in the L85 task.
+- [ ] L85 — Cohere fallback returns malformed scorecard parlay even after one repair.
+  - Evidence: today's shadow noon run had Quant Proposer a1 fall back to Cohere `command-a-03-2025` after Gemini 503; Cohere's scorecard stayed invalid after one repair with `parlay.rows: Invalid input: expected array, received undefined; parlay.targetFit: Invalid option: expected one of in|near|none`. a2 on Cohere succeeded.
+  - Fix: pending branch `fix/l85-cohere-scorecard-parlay` (off `main` `48e927c5`).
+  - Expected behavior: Cohere scorecard calls carry a Cohere-compatible JSON schema in `response_format.schema` requiring `parlay.rows` array and `parlay.targetFit` in `|near|none`; repair retries keep the schema and state the parlay shape; Quant Proposer fallback returns a valid scorecard.
+  - Assumptions: Cohere compatibility API accepts `{ "type": "json_object", "schema": ... }`; schema uses only Cohere-supported keywords and each object has a required field.
