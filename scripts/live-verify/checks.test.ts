@@ -75,11 +75,11 @@ function singleVisibility(overrides: Partial<SeatVisibilitySummary> = {}): SeatV
     role: 'Market Proposer',
     provider: 'groq',
     model: 'openai/gpt-oss-120b',
-    inputChars: 2963,
-    inputTokens: 1051,
+    inputChars: 4120,
+    inputTokens: 1760,
     rIdCount: 7,
-    slateChars: 232,
-    dossierChars: 1601,
+    slateChars: 264,
+    dossierChars: 1685,
     dossierSectionsIncluded: 1,
     dossierFullSectionsIncluded: 1,
     dossierTruncated: false,
@@ -198,7 +198,7 @@ function singleSummary(overrides: Partial<LiveRunSummary> = {}): LiveRunSummary 
     diagnostics: {
       totalMs: 58000,
       hop1ToolsMs: 8000,
-      seatTimings: [{ seat: 'a2', role: 'Market Proposer', provider: 'groq', model: 'm', durationMs: 20000, inputTokens: 1051, status: 'complete' }],
+      seatTimings: [{ seat: 'a2', role: 'Market Proposer', provider: 'groq', model: 'm', durationMs: 20000, inputTokens: 1760, status: 'complete' }],
       failovers: [],
     },
     seatModels: {},
@@ -515,17 +515,30 @@ describe('live-verify check specs', () => {
     expect(allPassFor('L44', recovered)).toBe(true);
   });
 
-  it('L41 accepts prompt size changes from current baseline lesson text within provider budget', () => {
-    const input = goodInput();
-    input.single = singleSummary({
+  it('L41 accepts prompt growth from lesson text and shorter full dossiers within contract bounds', () => {
+    const grown = goodInput();
+    grown.single = singleSummary({
       seatVisibility: [
-        singleVisibility({ inputChars: 3310, inputTokens: 1195, slateChars: 230 }),
+        singleVisibility({ inputChars: 5480, inputTokens: 2280, slateChars: 240 }),
       ],
     });
-    expect(allPassFor('L41', input)).toBe(true);
+    expect(allPassFor('L41', grown)).toBe(true);
+
+    const shorterDossier = goodInput();
+    shorterDossier.single = singleSummary({
+      seatVisibility: [
+        singleVisibility({
+          inputChars: 2600,
+          inputTokens: 1080,
+          slateChars: 210,
+          dossierChars: 900,
+        }),
+      ],
+    });
+    expect(allPassFor('L41', shorterDossier)).toBe(true);
   });
 
-  it('L41 fails when single a2 drops the full dossier, loses rows, or exceeds provider budget', () => {
+  it('L41 fails when single a2 drops the full dossier, loses rows, or exceeds contract bounds', () => {
     const compact = goodInput();
     compact.single = singleSummary({
       seatVisibility: [
@@ -545,17 +558,29 @@ describe('live-verify check specs', () => {
     missingRow.single = singleSummary({ seatVisibility: [singleVisibility({ rIdCount: 6 })] });
     expect(allPassFor('L41', missingRow)).toBe(false);
 
-    const overBudget = goodInput();
-    overBudget.single = singleSummary({
-      seatVisibility: [singleVisibility({ inputChars: 5601, inputTokens: 1501 })],
-    });
-    expect(allPassFor('L41', overBudget)).toBe(false);
+    const emptyDossier = goodInput();
+    emptyDossier.single = singleSummary({ seatVisibility: [singleVisibility({ dossierChars: 0 })] });
+    expect(allPassFor('L41', emptyDossier)).toBe(false);
 
-    const tinyDossier = goodInput();
-    tinyDossier.single = singleSummary({
-      seatVisibility: [singleVisibility({ dossierChars: 452 })],
+    const overCharBudget = goodInput();
+    overCharBudget.single = singleSummary({
+      seatVisibility: [singleVisibility({ inputChars: 5601, inputTokens: 2000 })],
     });
-    expect(allPassFor('L41', tinyDossier)).toBe(false);
+    expect(allPassFor('L41', overCharBudget)).toBe(false);
+
+    const overTokenCapacity = goodInput();
+    overTokenCapacity.single = singleSummary({
+      seatVisibility: [singleVisibility({ inputChars: 5400, inputTokens: 6201 })],
+    });
+    expect(allPassFor('L41', overTokenCapacity)).toBe(false);
+
+    const uncoveredSlate = goodInput();
+    uncoveredSlate.single = singleSummary({
+      seatVisibility: [
+        singleVisibility({ dossierChars: 1685, slateChars: 264, inputChars: 1900 }),
+      ],
+    });
+    expect(allPassFor('L41', uncoveredSlate)).toBe(false);
   });
 
   it('L27d fails when a1 loses rows, dossiers, or pages', () => {
