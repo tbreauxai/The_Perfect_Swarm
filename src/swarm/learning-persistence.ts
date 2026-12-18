@@ -12,6 +12,8 @@
  * - Qdrant is a durable *backup*; in-memory Maps stay the read path (zero latency impact).
  * - All writes are fire-and-forget with timeouts and never throw into request handling.
  * - Writes are batched in-memory with a debounce timer and explicit flush().
+ * - Failed flushes retain their batch and retry with bounded backoff; the buffer is
+ *   capped and only drops oldest events (with a warning) when the cap is exceeded.
  * - If Qdrant is unconfigured or unreachable, the store disables itself and the
  *   system keeps its previous in-memory-only behavior (with a warning).
  * - Point IDs are deterministic (record id / ledger key / role / generation) so
@@ -29,6 +31,9 @@ const VECTOR_SIZE = 8;
 const QDRANT_TIMEOUT_MS = 8000;
 const BATCH_FLUSH_WINDOW_MS = 35;
 const MAX_BATCH_SIZE = 50;
+const MAX_WRITE_BUFFER_SIZE = 1000;
+const RETRY_BACKOFF_BASE_MS = 250;
+const RETRY_BACKOFF_MAX_MS = 30_000;
 const SHADOW_PROPOSAL_KIND = 'shadow_proposal';
 export const SHADOW_PROPOSAL_CAP = 500;
 
@@ -96,6 +101,12 @@ export interface LearningStoreConfig {
     client?: any;
     debounceMs?: number;
     maxBatchSize?: number;
+    /** Maximum buffered writes retained when flushes fail; oldest are dropped only on overflow. */
+    maxBufferSize?: number;
+    /** Base delay for retrying a failed flush; doubles per consecutive failure. */
+    retryBackoffMs?: number;
+    /** Maximum delay for retrying a failed flush. */
+    maxRetryBackoffMs?: number;
     /** Newest shadow proposals kept per app. */
     shadowProposalCap?: number;
     /** Trim every N shadow writes for an app; 0 disables the periodic trim. */
@@ -125,8 +136,14 @@ export class QdrantLearningStore {
     private readyPromise: Promise<boolean>;
     private writeBuffer: Array<{ id: string; payload: Record<string, any> }> = [];
     private flushTimer: any = null;
+    private retryTimer: any = null;
+    private flushInFlight: Promise<void> | null = null;
+    private consecutiveFlushFailures = 0;
     private debounceMs: number;
     private maxBatchSize: number;
+    private maxBufferSize: number;
+    private retryBackoffMs: number;
+    private maxRetryBackoffMs: number;
     private shadowProposalCap: number;
     private shadowTrimEvery: number;
     private shadowWriteCounts = new Map<string, number>();
@@ -137,6 +154,12 @@ export class QdrantLearningStore {
         this.collection = config.collection || LEARNING_COLLECTION;
         this.debounceMs = config.debounceMs ?? BATCH_FLUSH_WINDOW_MS;
         this.maxBatchSize = config.maxBatchSize ?? MAX_BATCH_SIZE;
+        this.maxBufferSize = Math.max(1, Math.floor(config.maxBufferSize ?? MAX_WRITE_BUFFER_SIZE));
+        this.retryBackoffMs = Math.max(0, config.retryBackoffMs ?? RETRY_BACKOFF_BASE_MS);
+        this.maxRetryBackoffMs = Math.max(
+            this.retryBackoffMs,
+            config.maxRetryBackoffMs ?? RETRY_BACKOFF_MAX_MS
+        );
         this.shadowProposalCap = Math.max(1, config.shadowProposalCap ?? SHADOW_PROPOSAL_CAP);
         this.shadowTrimEvery = Math.max(0, config.shadowTrimEvery ?? 50);
 
@@ -212,20 +235,91 @@ export class QdrantLearningStore {
         }
     }
 
+    private enforceWriteBufferCap(): void {
+        const overflow = this.writeBuffer.length - this.maxBufferSize;
+        if (overflow <= 0) return;
+        const dropped = this.writeBuffer.splice(0, overflow);
+        console.warn(
+            `[LearningPersistence] write buffer exceeded max size ${this.maxBufferSize} — dropped ${dropped.length} oldest event(s)`
+        );
+    }
+
+    private scheduleDebouncedFlush(): void {
+        if (this.flushTimer) return;
+        this.flushTimer = setTimeout(() => {
+            this.flushTimer = null;
+            if (this.consecutiveFlushFailures > 0) {
+                this.scheduleRetry();
+                return;
+            }
+            void this.flush()
+                .catch((err) => this.warn('flush', err))
+                .finally(() => {
+                    if (
+                        this.consecutiveFlushFailures === 0 &&
+                        this.writeBuffer.length > 0 &&
+                        !this.flushTimer
+                    ) {
+                        this.scheduleDebouncedFlush();
+                    }
+                });
+        }, this.debounceMs);
+        if (this.flushTimer && typeof this.flushTimer.unref === 'function') {
+            this.flushTimer.unref();
+        }
+    }
+
+    private scheduleRetry(): void {
+        if (this.retryTimer || !this.client) return;
+        const exponent = Math.min(Math.max(0, this.consecutiveFlushFailures - 1), 30);
+        const delayMs = Math.min(
+            this.maxRetryBackoffMs,
+            this.retryBackoffMs * (2 ** exponent)
+        );
+        this.retryTimer = setTimeout(() => {
+            this.retryTimer = null;
+            if (this.writeBuffer.length === 0) return;
+            this.flush().catch((err) => this.warn('flushRetry', err));
+        }, delayMs);
+        if (this.retryTimer && typeof this.retryTimer.unref === 'function') {
+            this.retryTimer.unref();
+        }
+    }
+
+    private requeueFailedBatch(batch: Array<{ id: string; payload: Record<string, any> }>): void {
+        const currentIds = new Set(this.writeBuffer.map((item) => item.id));
+        const unsuperseded = batch.filter((item) => !currentIds.has(item.id));
+        this.writeBuffer = [...unsuperseded, ...this.writeBuffer];
+        this.enforceWriteBufferCap();
+    }
+
     /**
      * Explicitly commits all pending buffered writes immediately.
      * Essential for process exit, test completion, and serverless response delivery.
+     * Failed flushes retain the batch and retry with bounded backoff; never throws.
      */
-    public async flush(): Promise<void> {
+    public flush(): Promise<void> {
+        if (this.flushInFlight) return this.flushInFlight;
+        this.flushInFlight = this.performFlush().finally(() => {
+            this.flushInFlight = null;
+        });
+        return this.flushInFlight;
+    }
+
+    private async performFlush(): Promise<void> {
         if (this.flushTimer) {
             clearTimeout(this.flushTimer);
             this.flushTimer = null;
+        }
+        if (this.retryTimer) {
+            clearTimeout(this.retryTimer);
+            this.retryTimer = null;
         }
 
         if (!this.enabled) {
             const ok = await this.readyPromise;
             if (!ok) {
-                this.writeBuffer = [];
+                // Keep buffered events for a later flush; never drop them on outage.
                 return;
             }
         }
@@ -248,8 +342,12 @@ export class QdrantLearningStore {
                 QDRANT_TIMEOUT_MS,
                 'upsertBatch'
             );
+            this.consecutiveFlushFailures = 0;
         } catch (err) {
+            this.requeueFailedBatch(batch);
+            this.consecutiveFlushFailures += 1;
             this.warn('upsertBatch', err);
+            this.scheduleRetry();
         }
     }
 
@@ -268,17 +366,25 @@ export class QdrantLearningStore {
         } else {
             this.writeBuffer.push({ id, payload });
         }
+        this.enforceWriteBufferCap();
 
         if (this.writeBuffer.length >= this.maxBatchSize) {
-            await this.flush();
-        } else if (!this.flushTimer) {
-            this.flushTimer = setTimeout(() => {
-                this.flushTimer = null;
-                this.flush().catch(err => this.warn('flush', err));
-            }, this.debounceMs);
-            if (this.flushTimer && typeof this.flushTimer.unref === 'function') {
-                this.flushTimer.unref();
+            if (this.consecutiveFlushFailures > 0) {
+                this.scheduleRetry();
+            } else {
+                await this.flush();
+                if (
+                    this.consecutiveFlushFailures === 0 &&
+                    this.writeBuffer.length > 0 &&
+                    !this.flushTimer
+                ) {
+                    this.scheduleDebouncedFlush();
+                }
             }
+        } else if (this.consecutiveFlushFailures > 0) {
+            this.scheduleRetry();
+        } else {
+            this.scheduleDebouncedFlush();
         }
     }
 
