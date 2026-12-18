@@ -449,6 +449,14 @@ export interface BuildLockedPickParams {
   reportFile?: string;
 }
 
+function canonicalLegPart(value: string | null | undefined): string {
+  return String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function canonicalLegIdentity(leg: Pick<ShadowPickLeg, 'eventId' | 'market' | 'selection'>): string {
+  return [canonicalLegPart(leg.eventId), canonicalLegPart(leg.market), canonicalLegPart(leg.selection)].join('|');
+}
+
 export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick {
   const { report, snapshot, date, lessons, reportFile } = params;
   assertDateString(date);
@@ -520,7 +528,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
   const rowIds = managerPicks.map((pick) => pick.rowId);
   if (new Set(rowIds).size !== rowIds.length) {
     return makeNoPlay(
-      'manager picks repeat a row id; a 3-leg parlay needs 3 distinct legs',
+      'manager picks repeat a row id (duplicate leg); a 3-leg parlay needs 3 distinct legs',
       typeof manager.summary === 'string' ? manager.summary.trim() : undefined
     );
   }
@@ -558,8 +566,17 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
       typeof manager.summary === 'string' ? manager.summary.trim() : undefined
     );
   }
-  const nonNullEvents = eventIds.filter(Boolean);
-  if (new Set(nonNullEvents).size !== nonNullEvents.length) {
+  const legIdentities = legs.map((leg) => canonicalLegIdentity(leg));
+  if (new Set(legIdentities).size !== legIdentities.length) {
+    return makeNoPlay(
+      'duplicate leg detected (same event, market, and selection); a 3-leg parlay needs 3 unique legs',
+      typeof manager.summary === 'string' ? manager.summary.trim() : undefined
+    );
+  }
+  const canonicalEvents = eventIds
+    .filter((id): id is string => Boolean(id && id.trim()))
+    .map((id) => canonicalLegPart(id));
+  if (new Set(canonicalEvents).size !== canonicalEvents.length) {
     return makeNoPlay(
       'picked legs share an event; a 3-leg parlay needs 3 distinct games',
       typeof manager.summary === 'string' ? manager.summary.trim() : undefined
