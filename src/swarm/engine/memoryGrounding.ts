@@ -622,40 +622,56 @@ export async function resolveMemoryGrounding(
                     lessonReadCap = reservedLessons;
                 }
 
-                const [rawRetrieved, exemplars, contrastive]: [
-                    any[],
-                    string,
-                    ContrastivePostMortems
-                ] = disableMemoryRetrieval
-                    ? [[], '', EMPTY_CONTRASTIVE_POST_MORTEMS]
-                    : await Promise.all([
-                          countRetrievalCall((): Promise<any[]> =>
-                              memoryCortex
-                                  .retrieve(cortexSearchQuery, scopedQueryOpts, lessonReadCap)
-                                  .catch((): any[] => [])
-                          ),
-                          p.singleLessonRead
-                              ? Promise.resolve('')
-                              : countRetrievalCall((): Promise<string> =>
-                                    memoryCortex
-                                        .retrieveExemplars(cortexSearchQuery, {
-                                            ...scopedQueryOpts,
-                                            limit: 2,
-                                            minRating: 0.7
-                                        })
-                                        .catch(() => '')
-                                ),
-                          p.singleLessonRead || typeof (memoryCortex as any).retrieveContrastivePostMortems !== 'function'
-                              ? Promise.resolve(EMPTY_CONTRASTIVE_POST_MORTEMS)
-                              : countRetrievalCall((): Promise<ContrastivePostMortems> =>
-                                    (memoryCortex as any)
-                                        .retrieveContrastivePostMortems(cortexSearchQuery, {
-                                            ...scopedQueryOpts,
-                                            limit: 3
-                                        })
-                                        .catch(() => EMPTY_CONTRASTIVE_POST_MORTEMS)
-                                )
-                      ]);
+                let rawRetrieved: any[] = [];
+                let exemplars = '';
+                let contrastive: ContrastivePostMortems = EMPTY_CONTRASTIVE_POST_MORTEMS;
+                if (!disableMemoryRetrieval) {
+                    const bundleFn = (memoryCortex as any).retrieveGroundingBundle;
+                    if (!p.singleLessonRead && typeof bundleFn === 'function') {
+                        const bundle = await countRetrievalCall((): Promise<any> =>
+                            bundleFn.call(memoryCortex, cortexSearchQuery, scopedQueryOpts, {
+                                lessonLimit: lessonReadCap,
+                                exemplarLimit: 2,
+                                exemplarMinRating: 0.7,
+                                contrastiveLimit: 3
+                            }).catch((): null => null)
+                        );
+                        if (bundle && Array.isArray(bundle.baselines)) rawRetrieved = bundle.baselines;
+                        if (bundle && typeof bundle.exemplars === 'string') exemplars = bundle.exemplars;
+                        if (bundle && bundle.contrastive && typeof bundle.contrastive === 'object') {
+                            contrastive = bundle.contrastive;
+                        }
+                    } else {
+                        [rawRetrieved, exemplars, contrastive] = await Promise.all([
+                              countRetrievalCall((): Promise<any[]> =>
+                                  memoryCortex
+                                      .retrieve(cortexSearchQuery, scopedQueryOpts, lessonReadCap)
+                                      .catch((): any[] => [])
+                              ),
+                              p.singleLessonRead
+                                  ? Promise.resolve('')
+                                  : countRetrievalCall((): Promise<string> =>
+                                        memoryCortex
+                                            .retrieveExemplars(cortexSearchQuery, {
+                                                ...scopedQueryOpts,
+                                                limit: 2,
+                                                minRating: 0.7
+                                            })
+                                            .catch(() => '')
+                                    ),
+                              p.singleLessonRead || typeof (memoryCortex as any).retrieveContrastivePostMortems !== 'function'
+                                  ? Promise.resolve(EMPTY_CONTRASTIVE_POST_MORTEMS)
+                                  : countRetrievalCall((): Promise<ContrastivePostMortems> =>
+                                        (memoryCortex as any)
+                                            .retrieveContrastivePostMortems(cortexSearchQuery, {
+                                                ...scopedQueryOpts,
+                                                limit: 3
+                                            })
+                                            .catch(() => EMPTY_CONTRASTIVE_POST_MORTEMS)
+                                    )
+                          ]);
+                    }
+                }
 
                 const retrieved = rawRetrieved
                     .filter((m: any) => isSafeRetrievedBaseline(m) && m?.seatFeedback !== true && m?.category !== 'seat_feedback')

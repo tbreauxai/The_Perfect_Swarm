@@ -143,6 +143,7 @@ export class MemoryCortex {
     private lastEmbedError: string | null = null;
     private lastQdrantError: string | null = null;
     private lastTopRawScore: number | null = null;
+    private queryEmbeddingCache: Map<string, number[]> = new Map();
 
     static clearFallbackStore(collectionName: string = DEFAULT_CORTEX_COLLECTION): void {
         InMemoryStorageAdapter.clearGlobalStore(resolveCortexCollectionName(collectionName));
@@ -321,6 +322,24 @@ export class MemoryCortex {
             const fallbackEmbedder = new DeterministicLocalEmbeddingProvider();
             return await fallbackEmbedder.embed(text);
         }
+    }
+
+    private async embedQuery(query: string): Promise<number[]> {
+        const key = `${this.getEmbedModel()}::${query}`;
+        const cached = this.queryEmbeddingCache.get(key);
+        if (cached) {
+            this.queryEmbeddingCache.delete(key);
+            this.queryEmbeddingCache.set(key, cached);
+            return cached.slice();
+        }
+        const vec = await this.safeEmbed(query);
+        this.queryEmbeddingCache.set(key, vec);
+        while (this.queryEmbeddingCache.size > 32) {
+            const oldest = this.queryEmbeddingCache.keys().next().value;
+            if (oldest === undefined) break;
+            this.queryEmbeddingCache.delete(oldest);
+        }
+        return vec.slice();
     }
 
     async initialize(appId?: string, options?: { createIfMissing?: boolean }): Promise<boolean> {
@@ -1011,7 +1030,8 @@ export class MemoryCortex {
         const readerApp = options.appId || options.originApp || this.defaultAppId;
         await this.initialize(readerApp, { createIfMissing: false });
 
-        const queryDense = await this.safeEmbed(query);
+        const queryDense = await this.embedQuery(query);
+        const requestedLimit = options.limit || limit;
         const requestedDomain = options.domain ? normalizeDomain(options.domain) : undefined;
         const hasScopeConstraints = Boolean(
             options.asOf ||
@@ -1057,7 +1077,9 @@ export class MemoryCortex {
 
         const cachedMatch = this.semanticCache.lookup<any[]>(queryDense, cacheNamespace);
         if (cachedMatch.hit && cachedMatch.payload) {
-            return cachedMatch.payload.map((item: any) => sanitizeMemoryRecallFields(item));
+            return cachedMatch.payload
+                .slice(0, requestedLimit)
+                .map((item: any) => sanitizeMemoryRecallFields(item));
         }
 
         const querySparse = SparseTokenizer.encode(query);
@@ -1123,14 +1145,15 @@ export class MemoryCortex {
         return this.consolidator.formatExemplars(safeMemories);
     }
 
-    async retrieveContrastivePostMortems(
+    private async buildContrastivePostMortems(
         task: string,
-        options?: RetrievalOptions
+        options: RetrievalOptions | undefined,
+        limit: number,
+        prefetchedCandidates?: any[]
     ): Promise<{ wins: any[]; losses: any[]; formattedBlock: string }> {
         const readerApp = options?.appId || options?.originApp || this.defaultAppId;
         await this.initialize(readerApp, { createIfMissing: false });
-        const limit = options?.limit ?? 3;
-        const candidates = await this.retrieve(task, {
+        const candidates = prefetchedCandidates ?? await this.retrieve(task, {
             ...options,
             limit: Math.max(limit * 4, 12)
         }).catch((): any[] => []);
@@ -1190,6 +1213,70 @@ export class MemoryCortex {
             losses: safeLosses,
             formattedBlock
         };
+    }
+
+    async retrieveContrastivePostMortems(
+        task: string,
+        options?: RetrievalOptions
+    ): Promise<{ wins: any[]; losses: any[]; formattedBlock: string }> {
+        return this.buildContrastivePostMortems(task, options, options?.limit ?? 3);
+    }
+
+    /** One embedding and one search feed baselines, exemplars, and contrastive twins together. */
+    async retrieveGroundingBundle(
+        query: string,
+        options: RetrievalOptions = {},
+        config: {
+            lessonLimit?: number;
+            exemplarLimit?: number;
+            exemplarMinRating?: number;
+            contrastiveLimit?: number;
+            includeExemplars?: boolean;
+            includeContrastive?: boolean;
+        } = {}
+    ): Promise<{ baselines: any[]; exemplars: string; contrastive: { wins: any[]; losses: any[]; formattedBlock: string } }> {
+        const lessonLimit = Math.max(0, config.lessonLimit ?? options.limit ?? 3);
+        const exemplarLimit = Math.max(0, config.exemplarLimit ?? 2);
+        const contrastiveLimit = Math.max(0, config.contrastiveLimit ?? 3);
+        const includeExemplars = config.includeExemplars !== false;
+        const includeContrastive = config.includeContrastive !== false;
+        const exemplarSearchLimit = includeExemplars ? Math.max(exemplarLimit * 4, 8) : 0;
+        const contrastiveSearchLimit = includeContrastive ? Math.max(contrastiveLimit * 4, 12) : 0;
+        const broadLimit = Math.max(1, lessonLimit, exemplarSearchLimit, contrastiveSearchLimit);
+        const broadOptions: RetrievalOptions = { ...options, limit: broadLimit };
+        delete (broadOptions as any).minRating;
+
+        const allResults = await this.retrieve(query, broadOptions, broadLimit);
+        const ratingOf = (item: any): number => {
+            const raw = item?.qualityRating ?? item?.payload?.qualityRating;
+            return typeof raw === 'number' && Number.isFinite(raw) ? raw : 0;
+        };
+        const optionsMinRating = options.minRating;
+        const baseResults = optionsMinRating !== undefined
+            ? allResults.filter((item) => ratingOf(item) >= optionsMinRating)
+            : allResults;
+        const baselines = baseResults.slice(0, lessonLimit);
+
+        let exemplars = '';
+        if (includeExemplars) {
+            const minRating = config.exemplarMinRating ?? optionsMinRating ?? 0.7;
+            const exemplarPool = allResults
+                .filter((item) => ratingOf(item) >= minRating)
+                .filter((item) => isSafeExemplarRecord(item))
+                .slice(0, exemplarLimit);
+            exemplars = this.consolidator.formatExemplars(exemplarPool);
+        }
+
+        const contrastive = includeContrastive
+            ? await this.buildContrastivePostMortems(
+                  query,
+                  options,
+                  contrastiveLimit,
+                  baseResults.slice(0, contrastiveSearchLimit)
+              )
+            : { wins: [], losses: [], formattedBlock: '' };
+
+        return { baselines, exemplars, contrastive };
     }
 
     async consolidateMemories(options?: ConsolidationOptions): Promise<ConsolidationResult> {
@@ -1458,7 +1545,7 @@ export class MemoryCortex {
     }
 
     async lookupActionPlan(query: string, appId?: string): Promise<ActionPlanCacheLookupResult & { queryDense: number[] }> {
-        const queryDense = await this.safeEmbed(query);
+        const queryDense = await this.embedQuery(query);
         const res = this.actionPlanCache.lookup(queryDense, appId || this.defaultAppId);
         return {
             ...res,
@@ -1467,7 +1554,7 @@ export class MemoryCortex {
     }
 
     async cacheActionPlan(query: string, plan: ActionPlanInput, ttlMs?: number): Promise<ActionPlan> {
-        const queryDense = await this.safeEmbed(query);
+        const queryDense = await this.embedQuery(query);
         return this.actionPlanCache.set(queryDense, plan, ttlMs);
     }
 }
