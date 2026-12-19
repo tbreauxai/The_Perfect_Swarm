@@ -27,4 +27,5 @@ Branch: `fix/l47-safe-cleanup-batch`.
 - [x] Updated `walkthrough.md`, `implementation_plan.md`, `plans/fix-queues.md`, `task.md`.
 
 **[Stage 5 | Persona: Git Master]**
-- [ ] Commit, push branch, open PR against `main`; not merged.
+- [x] Commit, push branch, open PR against `main`; not merged.
+- PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/377

@@ -55,4 +55,4 @@ Kept from the audit list: none. Root `task.md`, `implementation_plan.md`, and `w
 - `node scripts/generate-architecture-map.mjs` — exit 0, no tracked diff.
 
 ## PR
-- Branch `fix/l47-safe-cleanup-batch` pushed; PR to be opened against `main`.
+- Branch `fix/l47-safe-cleanup-batch` pushed; PR #377 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/377
