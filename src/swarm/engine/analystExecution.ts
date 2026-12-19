@@ -42,6 +42,7 @@ import {
     RED_TEAM_ANALYST_SYSTEM_INSTRUCTION,
     CRITIC_VERDICT_SYSTEM_INSTRUCTION,
     COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION,
+    COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION,
     CRITIC_SCORECARD_SYSTEM_INSTRUCTION,
     MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION,
     UNCERTAIN_QUESTIONABLE_RULE
@@ -51,6 +52,7 @@ import { AnalystScorecardSchema, CriticScorecardSchema } from '../types.ts';
 import { runScorecardSeat, renderScorecardInstruction, renderCompactScorecardInstruction, renderTightSingleGameScorecardInstruction, renderCriticScorecardInstruction, renderCompactCriticScorecardInstruction, scorecardAnalystMaxTokens, scorecardToAnalystReport, validateScorecard } from './scorecard.ts';
 import {
     FULL_SLATE_PAGE_MAX_CALLS,
+    buildFullBoardEntries,
     countDistinctRowIds,
     formatTightFullSlateDossier,
     mergeClassicSeatPages,
@@ -58,6 +60,8 @@ import {
     planFullSlatePages,
     type FullSlatePagePlan
 } from './fullSlatePaging.ts';
+import { mergeClassicCriticPages, mergeCriticScorecardPages } from './fullBoardContext.ts';
+import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
 import { parseGameHeaders, renderHeaders, type GameHeader } from '../context/gameHeaders.ts';
 import { filterHeadersByEventIds, resolveSelectedGameIds } from '../context/selectedGames.ts';
 import { runSeatWithTools, getRoleToolNames, isQuantSeatName, isMarketSeatName, type ToolEvidenceItem } from './seatToolLoop.ts';
@@ -921,8 +925,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
 
         const { userTask: cappedTask, contractBlock } = partitionTaskAndContract(task, config.userPrompt);
         const fullRawSource = (chunks && chunks.length > 0 ? chunks.join('\n') : '') || chunk || (config as any)?.rawBoard;
-        const fullSlateHeaders = parseGameHeaders(fullRawSource, (config as any)?.eventIds);
-        const allParsedHeaders = parseGameHeaders(chunk || (config as any)?.rawBoard, (config as any)?.eventIds);
+        const fullSlateHeaders = parseGameHeaders(fullRawSource, (config as any)?.eventIds).slice(0, MAX_SLATE_EVENTS);
+        const allParsedHeaders = fullSlateHeaders.length > 0
+            ? fullSlateHeaders
+            : parseGameHeaders(chunk || (config as any)?.rawBoard, (config as any)?.eventIds).slice(0, MAX_SLATE_EVENTS);
         const mergedHeadersForRowCheck = fullSlateHeaders.length >= allParsedHeaders.length ? fullSlateHeaders : allParsedHeaders;
         const hasAuditContext = isCritic && proposedAuditContext !== undefined;
         const auditProposedPicks = proposedAuditContext?.proposedPicks;
@@ -985,9 +991,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         );
         const dossierCoverage = dossier ? summarizeDossierCoverage(dossier.entries) : undefined;
         const dossierCoveredEventIds = dossierCoverage?.coveredEventIds;
+        const criticFullBoardEventIds = mergedHeadersForRowCheck.slice(0, MAX_SLATE_EVENTS).map(h => h.eventId).filter(Boolean);
         const unifiedCoversCritic = dossierCoveredEventIds !== undefined &&
-            criticTargetIds.length > 0 &&
-            criticTargetIds.every(id => dossierCoveredEventIds.includes(id));
+            (criticTargetIds.length > 0 || criticFullBoardEventIds.length > 0) &&
+            (criticTargetIds.length > 0 ? criticTargetIds : criticFullBoardEventIds)
+                .every(id => dossierCoveredEventIds.includes(id));
         const unifiedCoversPassOnly = hasUnifiedDossier && hasAuditContext && auditTargetIds.length === 0;
         const skipSeatToolsForDossier = (isBettingSeat && hasUnifiedDossier) ||
             (isCritic && (unifiedCoversCritic || unifiedCoversPassOnly));
@@ -1672,6 +1680,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             let pagedSystemInstruction = '';
             let pagedFirstPageSystemInstruction = '';
             let pagedTelemetry: PagedSlateTelemetry | null = null;
+            let criticPageHasProposedPicks: boolean[] = [];
+            let criticPagedFinalInstruction = '';
             const pagingEligible =
                 isBettingSeat &&
                 !isCritic &&
@@ -1867,6 +1877,259 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 }
             }
 
+            // Early Risk Critic must see the full board too. When the board has more than one game,
+            // plan full-board pages from the full headers + dossier instead of the target-scoped view.
+            if (isCritic && !isMorningJudgeRun && mergedHeadersForRowCheck.length > 1) {
+                const criticBoardHeaders = mergedHeadersForRowCheck.slice(0, MAX_SLATE_EVENTS).filter(h => Boolean(h.eventId));
+                const criticProviderKey = String(criticEffectiveProvider || analyst.provider || '').toLowerCase().trim();
+                const criticProviderConfig = (PROVIDER_LIMITS as Record<string, { maxInputTokens?: number; tokensPerMinute?: number } | undefined>)[criticProviderKey];
+                const criticProviderMaxInputTokens = criticProviderConfig?.maxInputTokens;
+                const criticProviderTpm = criticProviderConfig?.tokensPerMinute;
+                const criticEntries = buildFullBoardEntries(criticBoardHeaders, dossier?.entries || []);
+                const criticEntryByEvent = new Map(criticEntries.map(entry => [entry.eventId, entry]));
+                const criticRowToEvent = new Map<string, string>();
+                const criticRowsByEvent = new Map<string, Set<string>>();
+                for (const header of criticBoardHeaders) {
+                    const rows = new Set<string>();
+                    for (const opt of header.options || []) {
+                        const rowId = String(opt?.id || '').trim().toUpperCase();
+                        if (!rowId) continue;
+                        rows.add(rowId);
+                        criticRowToEvent.set(rowId, header.eventId);
+                    }
+                    // Synthetic headers (sp/ml/tot) can carry row ids only in the enriched entry rows.
+                    const entryRows = criticEntryByEvent.get(header.eventId)?.rows || '';
+                    for (const match of entryRows.matchAll(/\bR\d+\b/gi)) {
+                        const rowId = match[0].toUpperCase();
+                        rows.add(rowId);
+                        if (!criticRowToEvent.has(rowId)) criticRowToEvent.set(rowId, header.eventId);
+                    }
+                    criticRowsByEvent.set(header.eventId, rows);
+                }
+                const criticProposedLegCount = (() => {
+                    const reports = Array.isArray(proposedAuditContext?.proposerReports)
+                        ? proposedAuditContext!.proposerReports
+                        : [];
+                    const reportPicks = reports.flatMap((r: any) => Array.isArray(r?.picks) ? r.picks : []);
+                    if (reportPicks.length > 0) return reportPicks.length;
+                    if (Array.isArray(proposedAuditContext?.proposedPicks) && proposedAuditContext.proposedPicks.length > 0) {
+                        return proposedAuditContext.proposedPicks.length;
+                    }
+                    const summaryCount = String(proposedAuditContext?.summaryText || '').match(/Proposed\s+(\d+)\s+leg\(s\)/i);
+                    return summaryCount ? Number(summaryCount[1]) : 0;
+                })();
+                const criticHasAnyProposed = criticProposedLegCount > 0 ||
+                    (Array.isArray(proposedAuditContext?.targetGameIds) && proposedAuditContext.targetGameIds.length > 0) ||
+                    /Proposed\s+\d+\s+leg|Proposed:/i.test(String(proposedAuditContext?.summaryText || ''));
+                const criticFinalInstruction = scorecardMode
+                    ? pagedScorecardInstruction
+                    : scorecardReport
+                        ? ''
+                        : (criticHasAnyProposed
+                            ? `Audit all ${criticProposedLegCount || 'proposed'} proposed leg(s) in this board part against dossier/tool evidence ("No picks to evaluate" is invalid when this part has proposed picks). Any "veto" MUST cite R# row ID(s) + exact tool field; never veto for Steam: neutral (0 pts) or Divergence: single_book. Emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}.`
+                            : 'Review this board part and confirm pass/no-picks when no proposed picks exist; emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}, adding no picks. Only set "pass":false for fatal injury or cited rule violation with R# row ID + tool field.');
+                criticPagedFinalInstruction = criticFinalInstruction;
+                const criticPreAuditMatch = seatPrompt.match(/\n\n\[Deterministic Pre-Check Flags\]: [^\n]*/);
+                const criticPreAuditSection = criticPreAuditMatch?.[0] || '';
+                const criticKnownGapLines = (proposedAuditContext?.knownGaps || []).filter(Boolean);
+                const criticPageSummaryCache = new Map<number, { text: string; hasPicks: boolean }>();
+                const buildCriticPageSummary = (pageEventIds: string[], pageIndex: number) => {
+                    // Planner wrapper-overhead probes call composePrompt with empty eventIds; do not cache those.
+                    if (pageEventIds.length === 0) {
+                        return { text: '\n\nProposed Picks (audit these legs):', hasPicks: false };
+                    }
+                    const cached = criticPageSummaryCache.get(pageIndex);
+                    if (cached) return cached;
+                    const eventSet = new Set(pageEventIds);
+                    const pageRows = new Set<string>();
+                    for (const eventId of pageEventIds) {
+                        for (const rowId of criticRowsByEvent.get(eventId) || []) pageRows.add(rowId);
+                    }
+                    const proposed = Array.isArray(proposedAuditContext?.proposedPicks) ? proposedAuditContext.proposedPicks : [];
+                    const effectiveTargetIds = (proposedAuditContext?.targetGameIds && proposedAuditContext.targetGameIds.length > 0)
+                        ? proposedAuditContext.targetGameIds
+                        : auditTargetIds;
+                    const matchingPicks = proposed.filter((pk: any) => {
+                        const row = String(pk?.row || pk?.rowId || pk?.id || '').trim().toUpperCase();
+                        if (row && pageRows.has(row)) return true;
+                        const eventId = String(pk?.event_id || pk?.eventId || '').trim();
+                        if (eventId && eventSet.has(eventId)) return true;
+                        const mapped = criticRowToEvent.get(row);
+                        if (mapped && eventSet.has(mapped)) return true;
+                        const resolved = resolveSelectedGameIds({ picks: [pk] }, criticBoardHeaders);
+                        return resolved.some(id => eventSet.has(id));
+                    });
+                    const targetIntersects = effectiveTargetIds.some((id: string) => eventSet.has(id));
+                    const rawSummary = proposedAuditContext?.summaryText || '';
+                    let lines = rawSummary.split('\n').map(line => line.trim()).filter(Boolean).filter(line => {
+                        if (/^Total Proposed Picks/i.test(line)) return matchingPicks.length > 0 || targetIntersects;
+                        const rowMatches = line.match(/\bR\d+\b/gi) || [];
+                        if (rowMatches.some(r => pageRows.has(r.toUpperCase()))) return true;
+                        return Array.from(eventSet).some(id => line.includes(id));
+                    });
+                    const hasPickContent = matchingPicks.length > 0 || targetIntersects || lines.some(l => !/^Total Proposed Picks/i.test(l));
+                    if (hasPickContent) {
+                        if (!lines.some(l => !/^Total Proposed Picks/i.test(l))) {
+                            if (matchingPicks.length === 0) {
+                                lines = [`Proposed picks to audit: ${effectiveTargetIds.filter((id: string) => eventSet.has(id)).join(', ') || 'see proposed picks'}`];
+                            } else {
+                                lines = matchingPicks.map((pk: any) =>
+                                    `- Proposed leg: ${[pk?.row || pk?.rowId || pk?.id, pk?.side || pk?.selection || pk?.pick || pk?.team || pk?.outcome, pk?.line].filter(v => v !== undefined && v !== null && v !== '').join(' ')}`
+                                );
+                            }
+                        }
+                        const text = `\n\nProposed Picks (audit these legs):\n${trimAtCleanBoundary(lines.join('\n'), 900)}`;
+                        const result = { text, hasPicks: true };
+                        criticPageSummaryCache.set(pageIndex, result);
+                        return result;
+                    }
+                    const result = {
+                        text: '\n\nProposed Picks (audit these legs):\nNo proposed picks in this board part. Confirm pass/no-picks for this part and return an approving verdict, adding no picks.',
+                        hasPicks: false
+                    };
+                    criticPageSummaryCache.set(pageIndex, result);
+                    return result;
+                };
+                const composeCriticPagePrompt = (page: { headersText: string; dossierText: string; eventIds: string[]; index: number; total: number }) => {
+                    const summary = buildCriticPageSummary(page.eventIds, page.index);
+                    if (page.eventIds.length > 0) criticPageHasProposedPicks[page.index] = summary.hasPicks;
+                    let text = `${formatUserTaskSection(effectiveTaskText)}${contractPrompt}${summary.text}`;
+                    const pageGaps = criticKnownGapLines.filter(line => {
+                        const eventSet = new Set(page.eventIds);
+                        return Array.from(eventSet).some(id => line.includes(id)) ||
+                            (line.match(/\bR\d+\b/gi) || []).some(r => {
+                                const mapped = criticRowToEvent.get(r.toUpperCase());
+                                return Boolean(mapped && eventSet.has(mapped));
+                            });
+                    });
+                    if (pageGaps.length > 0) {
+                        text += `\n\nKnown gaps:\n${trimAtCleanBoundary(pageGaps.join('\n'), 500)}`;
+                    }
+                    if (criticPreAuditSection) text += criticPreAuditSection;
+                    text += `\n\nFull Slate Part ${page.index + 1}/${page.total}`;
+                    if (page.headersText) text += `\n\nGame Slate:\n${page.headersText}`;
+                    if (page.dossierText) text += `\n\nCurated Matchup Dossier:\n${page.dossierText}`;
+                    return text;
+                };
+                const preferCompactScorecardCritic = scorecardMode && isTightCriticBudget && !hasExplicitSeatOverride;
+                const criticSystemCandidates: string[] = [
+                    preferCompactScorecardCritic ? COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION : baseInstruction
+                ];
+                if (!hasExplicitSeatOverride && !isRedTeam) {
+                    const extraCriticCandidates = scorecardMode
+                        ? (isTightCriticBudget
+                            ? [COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION]
+                            : [COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION])
+                        : [COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION];
+                    for (const candidate of extraCriticCandidates) {
+                        if (candidate && !criticSystemCandidates.includes(candidate)) criticSystemCandidates.push(candidate);
+                    }
+                }
+                const attemptCriticPlan = (candidateSystem: string, relaxTotalTokens = false): FullSlatePagePlan[] | null => {
+                    const planned = planFullSlatePages({
+                        headers: criticBoardHeaders,
+                        entries: criticEntries,
+                        systemInstruction: candidateSystem,
+                        maxPromptChars: criticBudget.maxPromptChars,
+                        dossierCharReserve: 60 + criticFinalInstruction.length,
+                        ...(typeof criticProviderMaxInputTokens === 'number' && criticProviderMaxInputTokens > 0 ? { maxInputTokens: criticProviderMaxInputTokens } : {}),
+                        ...(typeof criticProviderTpm === 'number' && criticProviderTpm > 0 && !relaxTotalTokens ? { maxTotalInputTokens: Math.max(1500, criticProviderTpm - 400) } : {}),
+                        toolSchemaChars: 2,
+                        headerOptionsLimit: 0,
+                        maxPages: MAX_SLATE_EVENTS,
+                        maxGamesPerPage: 7,
+                        reservedSuffix: scorecardMode ? pagedScorecardInstruction : criticFinalInstruction,
+                        blockedTrapText: hasCallerScorecards ? rawScorecardsSource : undefined,
+                        composePrompt: composeCriticPagePrompt
+                    });
+                    if (!planned || planned.pages.length === 0) return null;
+                    const plannedIds = planned.pages.flatMap(p => p.eventIds);
+                    if (plannedIds.length !== criticBoardHeaders.length) return null;
+                    return planned.pages;
+                };
+                for (const candidateSystem of criticSystemCandidates) {
+                    const pages = attemptCriticPlan(candidateSystem, false);
+                    if (!pages) continue;
+                    pagedSlatePlans = pages;
+                    pagedSystemInstruction = candidateSystem;
+                    pagedFirstPageSystemInstruction = candidateSystem;
+                    break;
+                }
+                if (!pagedSlatePlans) {
+                    const relaxedCriticCandidates = [...criticSystemCandidates.slice(1), criticSystemCandidates[0]!];
+                    for (const candidateSystem of relaxedCriticCandidates) {
+                        const pages = attemptCriticPlan(candidateSystem, true);
+                        if (!pages) continue;
+                        pagedSlatePlans = pages;
+                        pagedSystemInstruction = candidateSystem;
+                        pagedFirstPageSystemInstruction = candidateSystem;
+                        break;
+                    }
+                }
+                if (!pagedSlatePlans) {
+                    throw new Error('Full-board critic paging required but no valid page plan fit provider budget; refusing truncated critic prompt.');
+                }
+                if (pagedSystemInstruction !== baseInstruction) {
+                    const firstPage = pagedSlatePlans[0];
+                    const firstPromptChars = firstPage ? firstPage.prompt.length + (scorecardMode ? pagedScorecardInstruction.length : criticFinalInstruction.length) : 0;
+                    context.addEvent({
+                        agentRole: analyst.role,
+                        action: 'Critic Prompt Compacted for Provider Budget',
+                        modelName: `${criticEffectiveProvider}/${(analyst as any).modelName || 'default'}`,
+                        prompt: `Split full-board critic prompt across ${pagedSlatePlans.length} page(s); swapped to compact system for provider budget.`,
+                        output: {
+                            provider: criticEffectiveProvider,
+                            fromChars: seatPrompt.length,
+                            toChars: firstPromptChars,
+                            fromSystemChars: baseInstruction.length,
+                            toSystemChars: pagedSystemInstruction.length,
+                            systemSwapped: true,
+                            estimatedTokens: TokenEstimator.estimatePayloadTokens(`${pagedSystemInstruction}\n${firstPage?.prompt || ''}`),
+                            fits: true,
+                            pageCount: pagedSlatePlans.length
+                        },
+                        durationMs: 0
+                    });
+                }
+                const criticSuffix = scorecardMode ? pagedScorecardInstruction : criticFinalInstruction;
+                const criticExecutedPrompts = pagedSlatePlans.map(p => `${p.prompt}${criticSuffix}`);
+                const criticPageSystemFor = (_page: FullSlatePagePlan) => pagedSystemInstruction;
+                const criticTotalInputTokens = pagedSlatePlans.reduce((sum, page, i) => {
+                    const prompt = criticExecutedPrompts[i] || '';
+                    return sum + TokenEstimator.estimatePayloadTokens(`${criticPageSystemFor(page)}\n${prompt}`);
+                }, 0);
+                const criticTotalInputChars = pagedSlatePlans.reduce(
+                    (sum, page, i) => sum + criticPageSystemFor(page).length + 1 + (criticExecutedPrompts[i]?.length || 0),
+                    0
+                );
+                const criticMaxCallChars = pagedSlatePlans.reduce(
+                    (max, page, i) => Math.max(max, criticPageSystemFor(page).length + (criticExecutedPrompts[i]?.length || 0)),
+                    0
+                );
+                pagedTelemetry = {
+                    prompts: criticExecutedPrompts,
+                    pageCount: pagedSlatePlans.length,
+                    gameCount: criticBoardHeaders.length,
+                    totalInputTokens: criticTotalInputTokens,
+                    totalInputChars: criticTotalInputChars,
+                    maxCallChars: criticMaxCallChars,
+                    rIdCount: countDistinctRowIds(pagedSlatePlans.map(p => `${p.headersText}\n${p.dossierText}`).join('\n')),
+                    coveredEventIds: Array.from(new Set(pagedSlatePlans.flatMap(p => p.coveredEventIds))),
+                    gapEventIds: Array.from(new Set(pagedSlatePlans.flatMap(p => p.gapEventIds))),
+                    fundamentalsGapEventIds: Array.from(new Set(pagedSlatePlans.flatMap(p => p.fundamentalsGapEventIds))),
+                    marketGapEventIds: Array.from(new Set(pagedSlatePlans.flatMap(p => p.marketGapEventIds))),
+                    dataGaps: pagedSlatePlans.flatMap(p => p.dataGaps)
+                };
+                renderedHeadersText = pagedSlatePlans.map(p => p.headersText).join('\n');
+                headerBudget = Math.max(headerBudget, renderedHeadersText.length);
+                seatDossierText = pagedSlatePlans.map(p => p.dossierText).filter(Boolean).join('\n\n');
+                seatDossierChars = pagedSlatePlans.reduce((sum, p) => sum + p.dossierText.length, 0);
+                seatDossierSectionsIncluded = pagedSlatePlans.reduce((sum, p) => sum + p.dossierSectionsIncluded, 0);
+                seatDossierFullSectionsIncluded = pagedSlatePlans.reduce((sum, p) => sum + p.dossierFullSectionsIncluded, 0);
+                seatDossierTruncated = pagedSlatePlans.some(p => p.dossierTruncated);
+                seatPrompt = pagedSlatePlans[0]?.prompt || seatPrompt;
+            }
+
             const fullSlatePagingRequired = pagingEligible && !existingSingleCoversAllGames;
             if (fullSlatePagingRequired && !pagedSlatePlans) {
                 throw new Error('Full-slate paging required but no valid page plan fit provider budget; refusing truncated single-prompt fallback.');
@@ -1911,6 +2174,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 ? pagedFirstPageSystemInstruction
                                 : pagedSystemInstruction;
                             analyst.setSystemInstruction(pageSystem);
+                            const pageGameIds = isCritic
+                                ? page.eventIds.filter(id => auditTargetIds.includes(id))
+                                : page.eventIds;
                             const pageResult = await runScorecardSeat({
                                 agent: analyst,
                                 seat,
@@ -1925,8 +2191,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 schema: isCritic ? CriticScorecardSchema : AnalystScorecardSchema,
                                 registry: seatActiveRegistry,
                                 finalInstruction: pagedScorecardInstruction,
-                                gameId: page.eventIds[0] || allGameIds[0] || parsedHeaders[0]?.eventId,
-                                gameIds: page.eventIds,
+                                gameId: pageGameIds[0] || allGameIds[0] || parsedHeaders[0]?.eventId,
+                                gameIds: pageGameIds,
                                 cache: sharedQueryCache,
                                 memoryCortex: config.memoryCortex,
                                 appId: targetAppId,
@@ -1935,12 +2201,21 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             });
                             pageResults.push({ ...pageResult, coveredEventIds: page.coveredEventIds });
                         }
-                        const merged = mergeScorecardSeatPages({
-                            seat,
-                            results: pageResults,
-                            eventIdsByPage: pagedSlatePlans.map(p => p.eventIds),
-                            coveredEventIdsByPage: pagedSlatePlans.map(p => p.coveredEventIds)
-                        });
+                        const criticPaged = isCritic;
+                        const merged = criticPaged
+                            ? mergeCriticScorecardPages({
+                                  seat,
+                                  results: pageResults,
+                                  eventIdsByPage: pagedSlatePlans.map(p => p.eventIds),
+                                  pageHasCitedRows: criticPageHasProposedPicks,
+                                  coveredEventIdsByPage: pagedSlatePlans.map(p => p.coveredEventIds)
+                              })
+                            : mergeScorecardSeatPages({
+                                  seat,
+                                  results: pageResults,
+                                  eventIdsByPage: pagedSlatePlans.map(p => p.eventIds),
+                                  coveredEventIdsByPage: pagedSlatePlans.map(p => p.coveredEventIds)
+                              });
                         scorecardReport = scorecardToAnalystReport(merged, analyst.role);
                         rawOutput = scorecardReport;
                     } else {
@@ -1950,6 +2225,14 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 ? pagedFirstPageSystemInstruction
                                 : pagedSystemInstruction;
                             analyst.setSystemInstruction(pageSystem);
+                            const pageGameIds = isCritic
+                                ? page.eventIds.filter(id => auditTargetIds.includes(id))
+                                : page.eventIds;
+                            const pageFinalInstruction = isCritic
+                                ? (criticPageHasProposedPicks[page.index]
+                                    ? criticPagedFinalInstruction
+                                    : 'Review this board part and confirm pass/no-picks when no proposed picks exist in it; emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}, adding no picks.')
+                                : 'Hop-1 matchup fundamentals, injuries, and market movement are already supplied above. Do not say tools have not been called; provide your specialist picks and analysis for this slate part in JSON format.';
                             const pageResult = await runSeatWithTools({
                                 agent: analyst,
                                 seat,
@@ -1957,23 +2240,33 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 systemInstruction: pageSystem,
                                 registry: seatActiveRegistry,
                                 context,
-                                finalInstruction: 'Hop-1 matchup fundamentals, injuries, and market movement are already supplied above. Do not say tools have not been called; provide your specialist picks and analysis for this slate part in JSON format.',
-                                gameId: page.eventIds[0] || allGameIds[0] || parsedHeaders[0]?.eventId,
-                                gameIds: page.eventIds,
+                                finalInstruction: pageFinalInstruction,
+                                ...(isCritic ? { budget: criticBudget } : {}),
+                                ...(isCritic && priorRunItems.length > 0 ? { priorEvidenceItems: priorRunItems } : {}),
+                                gameId: pageGameIds[0] || allGameIds[0] || parsedHeaders[0]?.eventId,
+                                gameIds: pageGameIds,
                                 cache: sharedQueryCache,
                                 runConfig: {
                                     ...analystRunConfig,
                                     systemInstruction: pageSystem
                                 }
                             });
-                            pageResults.push({ ...pageResult, coveredEventIds: page.coveredEventIds });
+                            pageResults.push(pageResult);
                         }
-                        const merged = mergeClassicSeatPages({
-                            results: pageResults,
-                            eventIdsByPage: pagedSlatePlans.map(p => p.eventIds),
-                            prompts: pagedSlatePlans.map(p => p.prompt),
-                            coveredEventIdsByPage: pagedSlatePlans.map(p => p.coveredEventIds)
-                        });
+                        const merged = isCritic
+                            ? mergeClassicCriticPages({
+                                  results: pageResults,
+                                  eventIdsByPage: pagedSlatePlans.map(p => p.eventIds),
+                                  prompts: pagedSlatePlans.map(p => `${p.prompt}${criticPagedFinalInstruction}`),
+                                  pageHasProposedPicks: criticPageHasProposedPicks,
+                                  coveredEventIdsByPage: pagedSlatePlans.map(p => p.coveredEventIds)
+                              })
+                            : mergeClassicSeatPages({
+                                  results: pageResults,
+                                  eventIdsByPage: pagedSlatePlans.map(p => p.eventIds),
+                                  prompts: pagedSlatePlans.map(p => p.prompt),
+                                  coveredEventIdsByPage: pagedSlatePlans.map(p => p.coveredEventIds)
+                              });
                         seatLoopRes = merged;
                         rawOutput = merged.report;
                     }
@@ -2347,10 +2640,18 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             const resolvedCoveredIds = (() => {
                 const fromLoop = scorecardReport?.coveredEventIds ?? seatLoopRes?.coveredEventIds;
                 if (pagedTelemetry) {
-                    const allowed = new Set(pagedTelemetry.coveredEventIds);
-                    return Array.isArray(fromLoop) && fromLoop.length > 0
-                        ? fromLoop.filter(id => allowed.has(id))
-                        : pagedTelemetry.coveredEventIds;
+                    const covered = [...pagedTelemetry.coveredEventIds];
+                    const seen = new Set(covered);
+                    if (Array.isArray(fromLoop) && fromLoop.length > 0 && pagedSlatePlans) {
+                        const pageEventSet = new Set(pagedSlatePlans.flatMap(p => p.eventIds));
+                        for (const id of fromLoop) {
+                            if (pageEventSet.has(id) && !seen.has(id)) {
+                                seen.add(id);
+                                covered.push(id);
+                            }
+                        }
+                    }
+                    return covered;
                 }
                 if (dossier !== undefined) {
                     const backed = dossierCoverage?.coveredEventIds ?? dossier.coveredEventIds;

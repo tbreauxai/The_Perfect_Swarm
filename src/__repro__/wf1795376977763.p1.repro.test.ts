@@ -224,13 +224,14 @@ describe('wf-1795376977763 P1-1 & P1-2 Regressions (The_Perfect_Swarm)', () => {
 
       const criticVis = result.curatedDossier?.seat_visibility?.find((s: any) => s.seat === 'critic');
       expect(criticVis).toBeDefined();
+      // Full board: the critic covers every game on the slate, not only the proposed legs.
       expect(criticVis.coveredEventIds).toEqual([
         'nba-401910033',
         'nhl-401892770',
         'nba-401910032',
+        'nfl-401873075',
       ]);
-      expect(criticVis.coveredEventIds).not.toContain('nfl-401873075');
-      expect(criticVis.dossierSectionsIncluded).toBe(3);
+      expect(criticVis.dossierSectionsIncluded).toBe(4);
       expect(criticVis.dossierTruncated).toBe(false);
     } finally {
       runSpy.mockRestore();

@@ -48,7 +48,7 @@ describe('runNov20 repros', () => {
         expect(JSON.parse(result)).toEqual(verdictArgs);
     });
 
-    it('test2: critic prompt includes team names and FanDuel lines for cited games at groq budget', async () => {
+    it('test2: critic full-board pages include team names and FanDuel lines for all games at groq budget', async () => {
         const twelveGames = Array.from({ length: 12 }, (_, i) => {
             const idx = i + 1;
             return `event_id=nba-g${idx} | sport=nba | AwayTeam${idx} @ HomeTeam${idx} | options: R${idx} HomeTeam${idx} -${idx}.5 (-110)`;
@@ -69,7 +69,7 @@ describe('runNov20 repros', () => {
             }
         ]);
 
-        let capturedPrompt = '';
+        const capturedPrompts: string[] = [];
         const criticAgent: any = {
             id: 'critic',
             role: 'Risk Critic',
@@ -77,7 +77,7 @@ describe('runNov20 repros', () => {
             modelName: 'llama-3.3-70b-versatile',
             setSystemInstruction: vi.fn(),
             run: vi.fn(async (prompt: string) => {
-                capturedPrompt = prompt;
+                capturedPrompts.push(prompt);
                 return JSON.stringify({ pass: true, verdict: 'Verified', flags: [] });
             })
         };
@@ -102,13 +102,15 @@ describe('runNov20 repros', () => {
             proposedPicks: []
         });
 
-        expect(capturedPrompt.length).toBeLessThanOrEqual(5600);
-        expect(capturedPrompt).toContain('AwayTeam2 @ HomeTeam2');
-        expect(capturedPrompt).toContain('R2 HomeTeam2 -2.5 (-110)');
-        expect(capturedPrompt).toContain('AwayTeam9 @ HomeTeam9');
-        expect(capturedPrompt).toContain('R9 HomeTeam9 -9.5 (-110)');
-        expect(capturedPrompt).not.toContain('HomeTeam1 ');
-        expect(capturedPrompt).not.toContain('HomeTeam12');
+        expect(capturedPrompts.length).toBeGreaterThanOrEqual(1);
+        for (const prompt of capturedPrompts) {
+            expect(prompt.length).toBeLessThanOrEqual(5600);
+        }
+        const capturedPrompt = capturedPrompts.join('\n');
+        for (let i = 1; i <= 12; i++) {
+            expect(capturedPrompt).toContain(`AwayTeam${i} @ HomeTeam${i}`);
+            expect(capturedPrompt).toContain(`R${i} HomeTeam${i} -${i}.5 (-110)`);
+        }
     });
 
     it('test4: empty finalAnalysis.picks sets extrinsic=0.5 and skips globalLoadBalancer.recordReward', async () => {

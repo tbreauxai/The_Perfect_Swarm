@@ -9,7 +9,7 @@ import { SwarmContext } from '../context.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { createAnalystExecutor } from './analystExecution.ts';
-import { COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, CRITIC_SCORECARD_SYSTEM_INSTRUCTION } from './constants.ts';
+import { COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION, CRITIC_SCORECARD_SYSTEM_INSTRUCTION } from './constants.ts';
 import {
     PROVIDER_LIMITS,
     PROMPT_EXCEEDS_LIMIT_REASON,
@@ -233,34 +233,40 @@ describe('L39 critic prompt budget and provider fit', () => {
         });
         expect(res).toBeTruthy();
 
-        // Groq takes the critic call; Cloudflare is never needed.
-        expect(calls).toHaveLength(1);
+        // Full board exceeds one Groq call: the critic pages the whole slate, using only
+        // the configured Groq/Cloudflare chain (TPM overflow may move later pages to Cloudflare).
+        expect(calls.length).toBeGreaterThan(1);
         expect(calls[0]!.provider).toBe('groq');
-        const { prompt, system, config } = calls[0]!;
-        expect(system).toBe(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
-        expect(system.length + prompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
-        const tokens = TokenEstimator.estimatePayloadTokens(`${system}\n${prompt}`);
-        expect(tokens).toBeLessThanOrEqual(PROVIDER_LIMITS.groq!.maxInputTokens!);
-
-        // L26: OpenRouter reasoning stays disabled on critic calls.
-        expect(config.reasoning).toEqual({ enabled: false, exclude: true });
-
-        // Critic needs preserved: proposed legs, target slate/dossier, evidence signals.
-        for (const row of ['R3', 'R43', 'R95']) {
-            expect(prompt).toContain(row);
+        expect(calls.every(c => c.provider === 'groq' || c.provider === 'cloudflare')).toBe(true);
+        const allPrompts = calls.map(c => c.prompt).join('\n');
+        for (const call of calls) {
+            expect(call.system).toBe(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+            expect(call.system.length + call.prompt.length).toBeLessThanOrEqual(seatBudget(call.provider).maxPromptChars);
+            const callTokens = TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`);
+            expect(callTokens).toBeLessThanOrEqual(PROVIDER_LIMITS[call.provider]!.maxInputTokens!);
+            // L26: reasoning stays disabled on critic calls when the provider supports it.
+            if (call.config?.reasoning !== undefined) {
+                expect(call.config.reasoning).toEqual({ enabled: false, exclude: true });
+            }
         }
-        expect(prompt).toContain('R3 Home Team 0 -3.5');
-        expect(prompt).toContain('R43 Home Team 6 -3.5');
-        expect(prompt).toContain('R95 Home Team 13 -3.5');
-        expect(prompt).toContain('Game Slate:');
-        expect(prompt).toContain('Curated Matchup Dossier:');
-        expect(prompt).toContain('Health Balance:');
-        expect(prompt).toContain('Divergence:');
-        expect(prompt).not.toContain('nba-40191001');
-        expect(prompt).not.toContain('nba-40191002');
-        expect(prompt).toContain(fixture.events[0]!);
-        expect(prompt).toContain(fixture.events[6]!);
-        expect(prompt).toContain(fixture.events[13]!);
+
+        // Full board: every game and every required field appears across the pages.
+        for (const eventId of fixture.events) {
+            expect(allPrompts).toContain(eventId);
+        }
+        for (const row of ['R3', 'R43', 'R95']) {
+            expect(allPrompts).toContain(row);
+        }
+        expect(allPrompts).toContain('R3 Home Team 0 -3.5');
+        expect(allPrompts).toContain('R43 Home Team 6 -3.5');
+        expect(allPrompts).toContain('R95 Home Team 13 -3.5');
+        expect(allPrompts).toContain('Game Slate:');
+        expect(allPrompts).toContain('Curated Matchup Dossier:');
+        expect(allPrompts).toContain('Health Balance:');
+        expect(allPrompts).toContain('Divergence:');
+        expect(allPrompts).toContain('Fundamentals');
+        expect(allPrompts).toContain('Injuries');
+        expect(allPrompts).toContain('Market');
 
         // OpenRouter skip is circuit-open; Groq is not skipped for prompt size.
         const skipEvents = context.events.filter(e => e.action === 'Provider Skipped');
@@ -404,26 +410,40 @@ describe('L39 critic prompt budget and provider fit', () => {
 
     it('L39c: scorecard-mode pre-send critic compaction swaps to compact system and logs systemSwapped/fits', async () => {
         const fixture = buildLiveShapedFixture();
-        let capturedSystem = '';
-        let capturedPrompt = '';
-        ProviderRegistry.register({
-            providerName: 'groq',
-            async call(opts: any) {
-                capturedSystem = opts.systemInstruction || '';
-                capturedPrompt = opts.prompt || '';
-                return JSON.stringify({
-                    seat: 'critic',
-                    picks: [{ row: 'R3', note: 'clean' }],
-                    parlay: { rows: ['R3'], targetFit: 'in' },
-                    edge: 1.5,
-                    key_risk: 'late scratch risk',
-                    confidence: 0.55,
-                    status: 'ok',
-                    row_risks: [{ row: 'R3', key_risk: 'late scratch risk' }],
-                });
-            },
-        } as any);
-        const critic = new Agent('Risk Critic', 'openai/gpt-oss-120b', 'groq', 'gsk-test', undefined, [], lbStub, 'critic');
+        const capturedCalls: Array<{ system: string; prompt: string; provider: string }> = [];
+        const scorecardReply = JSON.stringify({
+            seat: 'critic',
+            picks: [{ row: 'R3', note: 'clean' }],
+            parlay: { rows: ['R3'], targetFit: 'in' },
+            edge: 1.5,
+            key_risk: 'late scratch risk',
+            confidence: 0.55,
+            status: 'ok',
+            row_risks: [{ row: 'R3', key_risk: 'late scratch risk' }],
+        });
+        for (const provider of ['groq', 'cloudflare']) {
+            ProviderRegistry.register({
+                providerName: provider,
+                async call(opts: any) {
+                    capturedCalls.push({
+                        system: opts.systemInstruction || '',
+                        prompt: opts.prompt || '',
+                        provider
+                    });
+                    return scorecardReply;
+                },
+            } as any);
+        }
+        const critic = new Agent(
+            'Risk Critic',
+            'openai/gpt-oss-120b',
+            'groq',
+            'gsk-test',
+            undefined,
+            [{ provider: 'cloudflare', modelName: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', apiKey: 'cf-test' }],
+            lbStub,
+            'critic'
+        );
         const context = new SwarmContext();
         const executor = createAnalystExecutor({
             task: 'Audit this 20-game slate',
@@ -469,7 +489,19 @@ describe('L39 critic prompt budget and provider fit', () => {
         expect(compactEvent).toBeTruthy();
         expect(compactEvent.output.fits).toBe(true);
         expect(compactEvent.output.systemSwapped).toBe(true);
-        expect(capturedSystem).toBe(COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION);
-        expect(capturedSystem.length + capturedPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
-    });
+        expect(capturedCalls.length).toBeGreaterThan(1);
+        for (const call of capturedCalls) {
+            expect([
+                COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION,
+                COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION
+            ]).toContain(call.system);
+            expect(call.system.length + call.prompt.length).toBeLessThanOrEqual(seatBudget(call.provider).maxPromptChars);
+            const callTokens = TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`);
+            expect(callTokens).toBeLessThanOrEqual(PROVIDER_LIMITS[call.provider]!.maxInputTokens!);
+        }
+        const allPrompts = capturedCalls.map(c => c.prompt).join('\n');
+        for (const eventId of fixture.events) {
+            expect(allPrompts).toContain(eventId);
+        }
+    }, 15000);
 });

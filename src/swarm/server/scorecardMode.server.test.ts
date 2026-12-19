@@ -101,7 +101,7 @@ describe("R2-S3 server: /analyze and /stream in scorecard mode", () => {
       },
     ]);
     expect(data.status).toBe("complete");
-    expect(managerPrompts[0]).not.toContain("SENTINEL-SERVER-ROW");
+    expect(managerPrompts[0]).toContain("SENTINEL-SERVER-ROW");
   });
 
   it("/stream emits a swarm_stage scorecard frame and the blackboard on swarm_complete", async () => {

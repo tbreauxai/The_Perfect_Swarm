@@ -4,6 +4,7 @@ import { parseJsonSafe, guardVerificationResult } from './parser.ts';
 import type { MemoryCortex } from './memory.ts';
 import { recordSeatFeedback, snapshotSeatOutput } from './engine/seatFeedback.ts';
 import { runManagerSynthesisCall } from './engine/synthesisPipeline.ts';
+import { mergeManagerResponses } from './engine/fullBoardContext.ts';
 import { redactForLog, sanitizeCompilerProposalOddsAndSummary } from './parser/responseGuards.ts';
 import { groqPromptCharCap, GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from './providers/groq.ts';
 import { estimateTokens } from './providers/limiter.ts';
@@ -306,6 +307,11 @@ export class AnalysisLifecycle {
         const initHeaders: GameHeader[] = Array.isArray((rawData as any)?.allHeaders) && (rawData as any).allHeaders.length > 0
             ? ((rawData as any).allHeaders as GameHeader[])
             : parseGameHeaders((rawData as any)?.fullBoard || rawData);
+        const fullBoardPromptPages: string[] = Array.isArray((rawData as any)?.fullBoardPages)
+            ? ((rawData as any).fullBoardPages as unknown[]).filter(
+                (page): page is string => typeof page === 'string' && page.trim().length > 0
+            )
+            : [];
         const initRowMap = extractRowOptions([(rawData as any)?.fullBoard || rawData], initHeaders);
         let accumulatedVetoedLegs: VetoedLegTarget[] = mergeVetoedLegTargets(
             Array.isArray((rawData as any)?.vetoedLegs) ? (rawData as any).vetoedLegs : [],
@@ -337,18 +343,35 @@ export class AnalysisLifecycle {
         const effectiveCoveredEventIds: string[] | undefined =
             coveredEventIds || (Array.isArray(rawData?.coveredEventIds) ? rawData.coveredEventIds : undefined);
 
-        if (effectiveCoveredEventIds && effectiveCoveredEventIds.length > 0) {
-            const coverageDirective = `\n[Specialist Coverage]: Analyst tools only covered the following event ID(s): ${effectiveCoveredEventIds.join(', ')}. Only recommend picks from covered games.`;
-            if (!proposerPrompt.includes('[Specialist Coverage]')) {
-                proposerPrompt = `${proposerPrompt}\n${coverageDirective}`;
-            }
+        const coverageDirective = effectiveCoveredEventIds && effectiveCoveredEventIds.length > 0
+            ? `\n[Specialist Coverage]: Analyst tools only covered the following event ID(s): ${effectiveCoveredEventIds.join(', ')}. Only recommend picks from covered games.`
+            : '';
+        if (coverageDirective && !proposerPrompt.includes('[Specialist Coverage]')) {
+            proposerPrompt = `${proposerPrompt}\n${coverageDirective}`;
         }
+        const applyInitialPromptDirectives = (rawPage: string): string => {
+            let pagePrompt = (rawPage || '').replace(/"row"\s*:\s*"R7"/gi, '"row": "<row_id>"');
+            if (initialAllowedRowsDirective && !/\bALLOWED_PROPOSER_ROWS\s*:/i.test(pagePrompt)) {
+                const insertMatch = /\n\n(?:Analyst Reports:|Tool evidence:|Critic Result:|Historical Baselines:)/i.exec(pagePrompt);
+                if (insertMatch && insertMatch.index !== undefined) {
+                    pagePrompt = `${pagePrompt.slice(0, insertMatch.index)}\n\n${initialAllowedRowsDirective}${pagePrompt.slice(insertMatch.index)}`;
+                } else {
+                    pagePrompt = `${pagePrompt}\n\n${initialAllowedRowsDirective}`;
+                }
+            }
+            if (coverageDirective && !pagePrompt.includes('[Specialist Coverage]')) {
+                pagePrompt = `${pagePrompt}\n${coverageDirective}`;
+            }
+            return pagePrompt;
+        };
+        const proposerPagePrompts = fullBoardPromptPages.map(applyInitialPromptDirectives);
 
         while (attempt < this.maxRetries) {
             attempt++;
             
             // 1. Proposer executes (incorporating feedback if this is a retry)
             let executePrompt: string;
+            let executePagePrompts: string[] | null = proposerPagePrompts.length > 1 ? [...proposerPagePrompts] : null;
             if (feedback) {
                 const feedbackSummary = feedback.length > 1600 ? `${feedback.slice(0, 1600)}...` : feedback;
                 const freshBlock = freshRetryEvidenceParts.length > 0
@@ -421,6 +444,9 @@ export class AnalysisLifecycle {
                 const groundingFactsBlock = buildRetryGroundingFacts();
                 const retrySuffix = `\n\n[Previous Verification Critique & Corrections Required (Attempt ${attempt - 1})]:\n${feedbackSummary}${allowedRowsDirective}${groundingFactsBlock}${vetoBlock}${freshBlock}\n\nCRITICAL RETRY RULES:\n1. Output a clean, standalone final JSON response as if writing it for the first time. NEVER mention "a previous error", "this correction", or prior attempts in your summary or analysis.\n2. Fix any factual misstatements (such as Away vs. Home team status in "Away @ Home" headers, or references to teams not in the selected legs) so they strictly match the Game Slate headers and Analyst Reports.\n3. Do NOT flip an analyst's recommended pick side (keep the analyst's selected row/team/spread) unless the critic identified a fatal injury on that team.\n4. INJURY ATTRIBUTION RULE: Every injury citation must match the team_id or team name in the tool result or board. Never assign a player to the opposing team.\n5. MARKET AND ROW RULES: Cite the exact row ID matching the picked team, market, and line; never assign a row to the opposite team or opposite side.\n6. GROUNDING: Do not cite a score, goals-allowed, or health claim unless it is in a successful tool result. Do not cite a record, L2, or score unless it is in a successful tool result for that team. If key players on that team are OUT, do not call the team relatively healthy. When Health Balance is symmetric (0 OUT, 0 Q), NEVER claim a health/injury advantage, "clean health", or "relatively healthy"; omit health-advantage claims or state "symmetric health (0 OUT, 0 Q)". When model_signal=none or neutral, NEVER claim model_signal support. If you did not call the form tool, do not invent the record. If a tool returned data, do not say fundamentals or market data are missing. A pass is fine. Do not pad it with ungrounded form.\n7. PULL BEFORE PASS: Before saying a game has no fundamentals, injuries, or market data, call the tool for that game.\n8. VETO STICKS: A Critic veto removes that leg permanently. Never put a vetoed leg back into picks. If every leg is vetoed, emit "picks": [] with "wageringPass": true.\n9. SPREAD SIDE: Read the sign from the row or tool (- = favorite, + = underdog); never flip signs (Portland +10.5 is not Portland -10.5.)\n10. ${CRITIC_AUDIT_RULE}\n11. PROPOSER ROW LOCK & REAL reasonSource: Assemble picks strictly from ALLOWED_PROPOSER_ROWS (never invent rows or flip sides, and never pass or set criticApproved=false when valid unvetoed rows exist), and set reasonSource on every pick to a real tool field/name (e.g. "matchup_fundamentals", "market_movement") or slate row ID ("<row_id>") — NEVER "n/a", "none", or "".`;
                 executePrompt = `${proposerPrompt}${retrySuffix}`;
+                if (executePagePrompts) {
+                    executePagePrompts = proposerPagePrompts.map(pagePrompt => `${pagePrompt}${retrySuffix}`);
+                }
             } else {
                 executePrompt = proposerPrompt;
             }
@@ -477,16 +503,37 @@ export class AnalysisLifecycle {
                     executePrompt = trimToBudget(executePrompt, targetChars);
                     recordRunDebugDrop((context as any)?.id, 'manager', 'groq lifecycle token ceiling');
                 }
+                if (executePagePrompts) {
+                    executePagePrompts = executePagePrompts.map(pagePrompt => {
+                        let fittedPage = pagePrompt;
+                        if (fittedPage.length > safeCharCeiling) {
+                            fittedPage = trimToBudget(fittedPage, safeCharCeiling);
+                            recordRunDebugDrop((context as any)?.id, 'manager', 'groq lifecycle prompt char ceiling');
+                        }
+                        let pageGuard = 0;
+                        while (pageGuard++ < 5) {
+                            const combined = sysPrefix ? `${sysPrefix}\n${fittedPage}` : fittedPage;
+                            const est = estimateTokens(combined);
+                            if (est <= groqMaxCombinedTokens || fittedPage.length <= 1000) break;
+                            const targetChars = Math.max(800, Math.floor(fittedPage.length * (groqTargetCombinedTokens / Math.max(1, est)) * 0.92));
+                            fittedPage = trimToBudget(fittedPage, targetChars);
+                            recordRunDebugDrop((context as any)?.id, 'manager', 'groq lifecycle token ceiling');
+                        }
+                        return fittedPage;
+                    });
+                }
             }
 
+            const promptForLog = executePagePrompts ? executePagePrompts[0]! : executePrompt;
             context.addEvent({
                 agentRole: this.proposer.role,
                 action: `Executing proposal (Attempt ${attempt})`,
                 modelName: this.proposer.modelName,
-                prompt: executePrompt
+                prompt: promptForLog,
+                ...(executePagePrompts ? { output: { fullBoardParts: executePagePrompts.length } } : {})
             });
 
-            const proposerToolMatch = /(?:^|\n)Tool evidence:\s*\n([\s\S]*?)(?=\n\n(?:Analyst Reports:|Specialist Coverage:)|$)/i.exec(executePrompt);
+            const proposerToolMatch = /(?:^|\n)Tool evidence:\s*\n([\s\S]*?)(?=\n\n(?:Analyst Reports:|Specialist Coverage:)|$)/i.exec(promptForLog);
             const proposerToolCapture = proposerToolMatch?.[1];
             const proposerToolSent = proposerToolCapture !== undefined
                 ? proposerToolCapture.trim()
@@ -497,19 +544,37 @@ export class AnalysisLifecycle {
                 role: this.proposer.role,
                 provider: String((this.proposer as any).provider || 'unknown'),
                 model: this.proposer.modelName,
-                promptChars: executePrompt.length,
+                promptChars: executePagePrompts
+                    ? Math.max(...executePagePrompts.map(pagePrompt => pagePrompt.length))
+                    : executePrompt.length,
                 limitChars: seatBudget(this.proposer.provider).maxPromptChars,
                 toolResultsSent: proposerToolSent
             });
 
-            const proposalRaw = await runManagerSynthesisCall(this.proposer, executePrompt, context, {
+            const proposalRunConfig = {
                 responseMimeType: 'application/json',
                 bypassCache: attempt > 1,
                 groqMode: 'chat',
                 reasoning_effort: 'low'
-            });
-            
-            currentProposal = parseJsonSafe(proposalRaw, { rawText: proposalRaw, error: "Failed to parse JSON" });
+            };
+            const parseProposalReply = (raw: any): any =>
+                raw && typeof raw === 'object' && !Array.isArray(raw)
+                    ? raw
+                    : parseJsonSafe(raw, { rawText: raw, error: "Failed to parse JSON" });
+            if (executePagePrompts) {
+                const parsedPages: any[] = [];
+                for (const pagePrompt of executePagePrompts) {
+                    const rawPage = await runManagerSynthesisCall(this.proposer, pagePrompt, context, proposalRunConfig);
+                    parsedPages.push(parseProposalReply(rawPage));
+                }
+                const validPages = parsedPages.filter(
+                    page => page && typeof page === 'object' && !Array.isArray(page) && typeof page.error !== 'string'
+                );
+                currentProposal = validPages.length > 0 ? mergeManagerResponses(validPages) : parsedPages[0];
+            } else {
+                const proposalRaw = await runManagerSynthesisCall(this.proposer, executePrompt, context, proposalRunConfig);
+                currentProposal = parseProposalReply(proposalRaw);
+            }
             if (currentProposal && typeof currentProposal === 'object') {
                 sanitizeCompilerProposalOddsAndSummary(currentProposal);
             }
@@ -780,13 +845,18 @@ export class AnalysisLifecycle {
             const historicalBaselines = typeof rawData === 'object' && rawData && 'historicalBaselines' in rawData
                 ? toSampleText((rawData as any).historicalBaselines)
                 : '';
+            const fullBoardForVerification = typeof rawData === 'object' && rawData && typeof (rawData as any).fullBoard === 'string'
+                ? (rawData as any).fullBoard
+                : '';
             const rawBoard = hasEmptyPicks
                 ? ''
-                : (selectedGameIds.length > 0 && scopedHeaders.length > 0
-                    ? renderHeaders(scopedHeaders, 1600)
+                : (fullBoardForVerification.trim()
+                    ? fullBoardForVerification
                     : (typeof rawData === 'object' && rawData && 'rawBoard' in rawData
-                        ? toSampleText((rawData as any).rawBoard).slice(0, 1600)
-                        : (typeof rawData === 'string' ? rawData.slice(0, 1600) : '')));
+                        ? toSampleText((rawData as any).rawBoard)
+                        : (typeof rawData === 'string'
+                            ? rawData
+                            : renderHeaders(scopedHeaders, 1_000_000, Math.max(1, ...scopedHeaders.map(h => (h.options || []).length))))));
 
             const appComputedCounts = typeof rawData === 'object' && rawData && 'appComputedCounts' in rawData
                 ? toSampleText((rawData as any).appComputedCounts)
@@ -1111,7 +1181,10 @@ export class AnalysisLifecycle {
             // Deterministic Critic Check: A claim that cites no field in the game slate or tool results,
             // or attributes an injury to the wrong team (INJURY ATTRIBUTION RULE), is a veto.
             if (currentProposal) {
-                const slateHeaders = renderHeaders(scopedHeaders);
+                const auditMaxOptions = Math.max(1, ...allParsedHeaders.map(header => (header.options || []).length));
+                const slateHeaders = fullBoardForVerification.trim()
+                    ? fullBoardForVerification
+                    : renderHeaders(allParsedHeaders, 1_000_000, auditMaxOptions);
                 const toolResultsSummary = toolResults;
                 const prePassedItemsText = prePassedToolItems
                     .filter(item => item && typeof item.summary === 'string' && item.summary.trim().length > 0 && !isEmptyToolSummary(item.summary) && !isFailedToolSummary(item.summary))

@@ -844,7 +844,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     data: data || '',
                     analysts,
                     allAnalystReports: clusterResult.allAnalystReports,
-                    degraded: getDegraded(context)
+                    degraded: getDegraded(context),
+                    ...(unifiedSlateDossier ? { unifiedDossier: unifiedSlateDossier } : {}),
+                    ...(params.eventIds ? { eventIds: params.eventIds } : {})
                 })
                 : undefined;
             if (blackboard && controlPlanePromptBlock) {
@@ -1320,7 +1322,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     ...(profilingResult.universalFramePromptBlock ? { universalFramePromptBlock: profilingResult.universalFramePromptBlock } : {}),
                     ...(personaPlan?.sharedDirectiveBlock ? { personaDirectiveBlock: personaPlan.sharedDirectiveBlock } : {}),
                     ...(distilledGuardrailsBlock ? { distilledGuardrailsBlock } : {}),
-                    ...(controlPlanePromptBlock ? { controlPlanePromptBlock } : {})
+                    ...(controlPlanePromptBlock ? { controlPlanePromptBlock } : {}),
+                    ...(unifiedSlateDossier ? { unifiedDossier: unifiedSlateDossier } : {})
                 });
 
                 workflowOriginalPromptTokens += synthesisResult.workflowOriginalPromptTokens;
@@ -1433,6 +1436,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 task,
                                 rawInput: profilingResult.rawInput,
                                 effectiveDynamicPrompt: synthesisResult.effectiveDynamicPrompt,
+                                ...(synthesisResult.fullBoardPromptPages && synthesisResult.fullBoardPromptPages.length > 1
+                                    ? { fullBoardPromptPages: synthesisResult.fullBoardPromptPages }
+                                    : {}),
+                                ...(unifiedSlateDossier ? { unifiedDossier: unifiedSlateDossier } : {}),
                                 effectiveCompiledReports: synthesisResult.effectiveCompiledReports,
                                 effectiveHistoricalContext: synthesisResult.effectiveHistoricalContext,
                                 ...(controlPlanePromptBlock ? { controlPlanePromptBlock } : {}),
@@ -1519,6 +1526,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     ...(typeof stage2CriticApproved === 'boolean' ? { criticVerdictApproved: stage2CriticApproved } : {}),
                                     ...(stage2AuditNote ? { auditNote: stage2AuditNote } : {}),
                                     rawBoard: profilingResult.rawInput,
+                                    ...(synthesisResult.fullBoardPromptPages && synthesisResult.fullBoardPromptPages.length > 1
+                                        ? { promptPages: synthesisResult.fullBoardPromptPages }
+                                        : {}),
                                     ...(allToolCallTrace.length > 0 ? { toolCallTrace: allToolCallTrace } : {}),
                                     ...(availableTools && availableTools.length > 0 ? { availableTools } : {}),
                                     ...(Array.isArray(hop1Plan?.active_event_ids ?? params.eventIds)

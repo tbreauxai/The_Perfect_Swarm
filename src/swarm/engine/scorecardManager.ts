@@ -22,6 +22,29 @@ import { extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard } from "
 import { extractRowOptions } from "../tools/marketRowBinding.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
 import { renderPromptConsensusBlock } from "./consensusPipeline.ts";
+import { MANAGER_SYSTEM_INSTRUCTION, NO_ROUNDED_PPG_RULE } from "./constants.ts";
+import { MAX_SLATE_EVENTS } from "../contract/wireContract.ts";
+import { TokenEstimator } from "../compression/tokenEstimator.ts";
+import {
+  pageBoardText,
+  planFullBoardPages,
+  resolveManagerBoardLimits,
+} from "./fullBoardContext.ts";
+import { buildFullBoardEntries } from "./fullSlatePaging.ts";
+
+function managerSystemForBudget(managerAgent: Agent, settings?: SwarmEngineSettings, activeVariant?: AgentVariantConfig): string {
+  const base = (settings as any)?.managerInstruction
+    || (settings as any)?.systemPrompts?.[(managerAgent as any).id || managerAgent.role]
+    || (settings as any)?.systemPrompts?.[managerAgent.role]
+    || (settings as any)?.systemPrompts?.['manager']
+    || activeVariant?.systemPrompts?.[(managerAgent as any).id || managerAgent.role]
+    || activeVariant?.systemPrompts?.[managerAgent.role]
+    || activeVariant?.systemPrompts?.['manager']
+    || MANAGER_SYSTEM_INSTRUCTION;
+  return typeof base === 'string' && !base.includes('NEVER round or estimate PPG')
+    ? `${base}\n\n${NO_ROUNDED_PPG_RULE}`
+    : base || MANAGER_SYSTEM_INSTRUCTION;
+}
 
 /** Cap the consensus block so it cannot crowd out scorecards or the board in the manager prompt. */
 export const SCORECARD_CONSENSUS_PROMPT_MAX_CHARS = 4000;
@@ -168,13 +191,63 @@ export async function executeScorecardSynthesis(p: {
       if (entry) blackboard.critic = entry;
     }
   }
-  const managerPrompt = renderScorecardManagerPrompt(blackboard);
+  const singleManagerPrompt = renderScorecardManagerPrompt(blackboard);
+  const managerLimits = resolveManagerBoardLimits(managerAgent);
+  const managerSystemBudget = managerSystemForBudget(managerAgent, settings, p.activeVariant);
+  const singleManagerTokens = TokenEstimator.estimatePayloadTokens(
+    `${managerSystemBudget}\n${singleManagerPrompt}`
+  );
+  const singleManagerFits =
+    managerSystemBudget.length + singleManagerPrompt.length + 2 <= managerLimits.maxPromptChars &&
+    (managerLimits.maxInputTokens === undefined || singleManagerTokens <= managerLimits.maxInputTokens);
+  const boardHeaders = (blackboard.boardHeaders?.length
+    ? blackboard.boardHeaders
+    : parseGameHeaders(blackboard.board || blackboard.brief)
+  ).slice(0, MAX_SLATE_EVENTS);
+  const boardEntries = blackboard.boardEntries?.length
+    ? blackboard.boardEntries
+    : buildFullBoardEntries(boardHeaders, []);
+  let managerPromptPages: string[] | undefined;
+  if (!singleManagerFits && boardHeaders.length > 0) {
+    const planned = planFullBoardPages({
+      headers: boardHeaders,
+      entries: boardEntries,
+      systemInstruction: managerSystemBudget,
+      maxPromptChars: managerLimits.maxPromptChars,
+      ...(managerLimits.maxInputTokens !== undefined ? { maxInputTokens: managerLimits.maxInputTokens } : {}),
+      maxPages: MAX_SLATE_EVENTS,
+      maxGamesPerPage: 7,
+      headerOptionsLimit: 0,
+      toolSchemaChars: 2,
+      // Reserve room for the manager seat feedback note appended before send.
+      dossierCharReserve: 400,
+      composePrompt: page =>
+        `Full Slate Part ${page.index + 1}/${page.total}\n\n${renderScorecardManagerPrompt({
+          ...blackboard,
+          board: pageBoardText(page.headersText, page.dossierText),
+        })}`,
+    });
+    if (!planned || planned.plan.pages.length === 0) {
+      throw new Error('Full-board manager paging required but no valid page plan fit provider budget; refusing truncated manager prompt.');
+    }
+    managerPromptPages = planned.plan.pages.map(page => page.prompt);
+    context.addEvent({
+      agentRole: "Scorecard Blackboard",
+      action: "Manager Prompt Paged for Full Board",
+      modelName: "Local/Blackboard",
+      prompt: `Split full board into ${managerPromptPages.length} page(s) across ${boardHeaders.length} game(s).`,
+      output: { pages: managerPromptPages.length, games: boardHeaders.length },
+      durationMs: 0,
+    });
+  }
+  const managerPrompt = managerPromptPages?.[0] || singleManagerPrompt;
   try {
     onStage?.({
       stage: "manager_synthesis",
       task: blackboard.brief,
       scorecardMode: true,
       citedRows: blackboard.citedRows.length,
+      ...(managerPromptPages ? { fullBoardParts: managerPromptPages.length, fullBoardGames: boardHeaders.length } : {}),
     });
   } catch {
     // a stream write error never fails the run
@@ -183,7 +256,7 @@ export async function executeScorecardSynthesis(p: {
     agentRole: "Scorecard Blackboard",
     action: "Manager Prompt Compiled (scorecard mode)",
     modelName: "Local/Blackboard",
-    prompt: `Manager prompt: ${managerPrompt.length} chars, ${blackboard.scorecards.length} scorecard(s), ${blackboard.citedRows.length} cited row(s), critic: ${blackboard.critic ? "yes" : "no"}`,
+    prompt: `Manager prompt: ${managerPrompt.length} chars, ${blackboard.scorecards.length} scorecard(s), ${blackboard.citedRows.length} cited row(s), critic: ${blackboard.critic ? "yes" : "no"}${managerPromptPages ? `, full-board parts: ${managerPromptPages.length}` : ""}`,
     durationMs: 0,
   });
   const criticHeaders = parseGameHeaders(blackboard.board || blackboard.brief);
@@ -242,6 +315,7 @@ export async function executeScorecardSynthesis(p: {
     blackboard.coveredEventIds,
     {
       ...(blackboard.board ? { rawBoard: blackboard.board } : {}),
+      ...(managerPromptPages && managerPromptPages.length > 1 ? { promptPages: managerPromptPages } : {}),
       ...(specialistPicks.length > 0 ? { specialistPicks } : {}),
       ...(criticEntry ? { criticScorecard: criticEntry } : {}),
       ...(criticApprovedRowIds.length > 0 ? { approvedRowIds: criticApprovedRowIds } : {}),

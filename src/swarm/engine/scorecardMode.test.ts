@@ -196,24 +196,21 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
     );
   });
 
-  it("the manager never gets the full data: no sentinel row, short prompt, cited rows only", async () => {
+  it("the manager gets the full board plus cited rows", async () => {
     const result: any = await run("r2-e2e-manager");
     const managerPrompt = calls.manager?.prompts[0];
-    expect(managerPrompt).not.toContain(SENTINEL);
-    expect(managerPrompt).not.toContain(ROWS[49]); // an uncited row
+    expect(managerPrompt).toContain(SENTINEL);
+    expect(managerPrompt).toContain(ROWS[49]); // an uncited row is still on the board
     expect(managerPrompt).toContain(ROWS[2]); // R3, cited
     expect(managerPrompt).toContain(HEADER);
     expect(managerPrompt).toContain("row id");
-    // L78 adds a bounded consensus block while the manager still gets far less than the full data.
-    expect(managerPrompt?.length).toBeLessThan(
-      DATA.length + SCORECARD_CONSENSUS_PROMPT_MAX_CHARS,
-    );
+    for (const row of ROWS) expect(managerPrompt).toContain(row);
     expect(managerPrompt).not.toContain("Analyst Reports:");
     expect(result.finalAnalysis.ui_title).toBe("Parlay");
     expect(managerPrompt).toBe(renderScorecardManagerPrompt(result.blackboard));
   });
 
-  it("deep analysis: the critic sees brief + scorecards + citedRows only and its scorecard reaches the manager", async () => {
+  it("deep analysis: the critic sees the full board + brief + scorecards and its scorecard reaches the manager", async () => {
     const stages: any[] = [];
     const result: any = await executeSwarmWorkflow({
       task: "Build a 3-leg parlay from the board (target +600)",
@@ -231,8 +228,9 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
       },
     } as any);
     const criticPrompt = calls.critic?.prompts[0];
-    expect(criticPrompt).not.toContain(SENTINEL);
+    expect(criticPrompt).toContain(SENTINEL);
     expect(criticPrompt).toContain(ROWS[11]); // R12 (parlay leg)
+    for (const row of ROWS) expect(criticPrompt).toContain(row);
     expect(criticPrompt?.trimEnd().endsWith("JSON only.")).toBe(true);
     expect(result.blackboard.critic.row_risks.map((r: any) => r.row)).toEqual([
       "R3",
