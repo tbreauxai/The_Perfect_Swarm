@@ -313,4 +313,57 @@ describe('live-verify SSE summary extraction', () => {
     expect(summary.signals.hasRunDeadlineExceeded).toBe(true);
     expect(summary.signals.hasAllAnalystsFailed).toBe(true);
   });
+
+  it('does not flag stale telemetry that mentions All analysts failed', () => {
+    const stale =
+      'All analysts failed; no analyst output to compile. Failed seats: a2, cf-fallback Reason: client_disconnected';
+    const raw = [
+      sse('swarm_started', { workflowId: 'wf-stale' }),
+      sse('swarm_event', {
+        action: 'Workflow Metrics Baseline',
+        agentRole: 'System Profiler',
+        output: {
+          agents: {
+            'System Orchestrator': { name: 'System Orchestrator', lastError: stale },
+          },
+        },
+      }),
+      sse('swarm_complete', {
+        workflowId: 'wf-stale',
+        status: 'complete',
+        metrics: {
+          agents: {
+            'System Orchestrator': { name: 'System Orchestrator', lastError: stale },
+          },
+        },
+      }),
+    ].join('');
+    const frames = parseSse(raw);
+    const summary = extractSummary({
+      fixture: 'main',
+      raw,
+      frames,
+      httpStatus: 200,
+      elapsedMs: 100,
+    });
+    expect(summary.signals.hasAllAnalystsFailed).toBe(false);
+  });
+
+  it('flags a this-run swarm_error when all analysts failed', () => {
+    const raw = [
+      sse('swarm_started', { workflowId: 'wf-fail' }),
+      sse('swarm_error', {
+        error: 'All analysts failed; no analyst output to compile. Failed seats: a1, a2',
+      }),
+    ].join('');
+    const frames = parseSse(raw);
+    const summary = extractSummary({
+      fixture: 'main',
+      raw,
+      frames,
+      httpStatus: 500,
+      elapsedMs: 5000,
+    });
+    expect(summary.signals.hasAllAnalystsFailed).toBe(true);
+  });
 });
