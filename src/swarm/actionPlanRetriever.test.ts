@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { MemoryCortex, DeterministicLocalEmbeddingProvider } from './memory.ts';
 import { executeSwarmWorkflow } from './engine/index.ts';
 import { SwarmContext } from './context.ts';
@@ -32,6 +32,10 @@ describe('Agent Retriever Action Plan Cache Integration', () => {
             ]
         });
 
+        // Spy on the vector-search paths used by a cache miss: Cortex storage search and the in-memory vector index.
+        const searchRawCandidatesSpy = vi.spyOn(cortex as any, 'searchRawCandidates');
+        const inMemorySearchSpy = vi.spyOn((cortex as any).inMemoryStorage, 'search');
+
         // 3. Similar query lookup -> Cache Hit (> 0.96)
         const hitLookup = await cortex.lookupActionPlan(query2);
         expect(hitLookup.hit).toBe(true);
@@ -39,13 +43,20 @@ describe('Agent Retriever Action Plan Cache Integration', () => {
         expect(hitLookup.actionPlan).toBeDefined();
         expect(hitLookup.actionPlan?.intent).toBe('probability_odds_converter');
         expect(hitLookup.actionPlan?.entities.odds).toBe(2.50);
-        expect(hitLookup.latencyMs).toBeLessThan(10); // Verified ~1-2ms lookup
+        // Loose sanity bound only; this is not a performance assertion.
+        expect(hitLookup.latencyMs).toBeLessThan(100);
+        expect(searchRawCandidatesSpy).not.toHaveBeenCalled();
+        expect(inMemorySearchSpy).not.toHaveBeenCalled();
 
         // 4. MemoryCortex.retrieve() also bypasses vector search
         const retrieved = await cortex.retrieve(query2);
         expect(retrieved).toHaveLength(1);
         expect(retrieved[0].isActionPlanHit).toBe(true);
         expect(retrieved[0].latencySavedMs).toBe(43);
+        expect(searchRawCandidatesSpy).not.toHaveBeenCalled();
+        expect(inMemorySearchSpy).not.toHaveBeenCalled();
+        searchRawCandidatesSpy.mockRestore();
+        inMemorySearchSpy.mockRestore();
     });
 
     it('executes full swarm workflow with Action Plan Cache hit bypassing Qdrant and fetching live odds dynamically', async () => {
