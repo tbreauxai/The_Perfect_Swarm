@@ -47,6 +47,7 @@ import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { globalProviderLimiter, PROVIDER_LIMITS } from '../providers/limiter.ts';
 import { isScorecardMode } from './scorecard.ts';
 import { evaluateEarlyExit } from './earlyExit.ts';
+import { isGuardedZeroPickShortCircuit } from './guardedZeroPickShortCircuit.ts';
 import type { DossierDataGap, UnifiedSlateDossier } from './unifiedDossier.ts';
 import type { UniversalDataFrame } from './universalNormalizer.ts';
 import type { SynthesizedPersonaPlan } from './personaSynthesizer.ts';
@@ -815,22 +816,40 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                     ...(knownGaps.length > 0 ? { knownGaps: knownGaps.slice(0, 12) } : {})
                 };
 
-                // Stage 2: Execute Risk Critic seat(s) with Stage 1 proposed picks context
-                const criticReports = usePool
-                    ? await globalPredictionWorkerPool.submitBatch(
-                        criticEntries.map(({ analyst }) => () => executeAnalyst(analyst, headersPayload, 0, proposedAuditContext))
-                    )
-                    : await Promise.all(
-                        criticEntries.map(({ analyst }) => executeAnalyst(analyst, headersPayload, 0, proposedAuditContext))
-                    );
-
-                criticEntries.forEach(({ idx }, cIdx) => {
-                    const rep = criticReports[cIdx];
-                    const seatReports = allAnalystReports[idx];
-                    if (seatReports && rep !== null && rep !== undefined) {
-                        seatReports.push(rep);
-                    }
+                // L91: skip the stage-1 critic when both proposer seats returned zero picks
+                // through the same guarded verdict_v1 short-circuit used by the engine.
+                const guardedZeroPickSkipCritic = isGuardedZeroPickShortCircuit({
+                    analysts,
+                    allAnalystReports,
+                    isMorningJudgeRun: (settings as any)?.responseSchema === 'morning_judge'
                 });
+                if (guardedZeroPickSkipCritic) {
+                    context.addEvent({
+                        agentRole: 'System Orchestrator',
+                        action: 'Zero-Pick Short-Circuit — Critic Skipped',
+                        modelName: 'Local/DeterministicGuard',
+                        prompt: 'Both analyst seats (a1, a2) returned zero picks; verdict_v1 guarded short-circuit skipped Critic.',
+                        output: { verdictV1: true, analystSeats: ['a1', 'a2'], picks: 0, criticCalled: false },
+                        durationMs: 0
+                    });
+                } else {
+                    // Stage 2: Execute Risk Critic seat(s) with Stage 1 proposed picks context
+                    const criticReports = usePool
+                        ? await globalPredictionWorkerPool.submitBatch(
+                            criticEntries.map(({ analyst }) => () => executeAnalyst(analyst, headersPayload, 0, proposedAuditContext))
+                        )
+                        : await Promise.all(
+                            criticEntries.map(({ analyst }) => executeAnalyst(analyst, headersPayload, 0, proposedAuditContext))
+                        );
+
+                    criticEntries.forEach(({ idx }, cIdx) => {
+                        const rep = criticReports[cIdx];
+                        const seatReports = allAnalystReports[idx];
+                        if (seatReports && rep !== null && rep !== undefined) {
+                            seatReports.push(rep);
+                        }
+                    });
+                }
             } else {
                 const chunkReports = usePool
                     ? await globalPredictionWorkerPool.submitBatch(
