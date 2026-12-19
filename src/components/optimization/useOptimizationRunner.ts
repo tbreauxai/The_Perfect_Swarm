@@ -4,6 +4,7 @@ import type { ModelErrorRecord } from './OptimizationErrorLog';
 import { fetchAvailableModels, checkProviderModelsHealth, globalModelHealthChecker, getQuarantinedModels, isModelQuarantined, recordModel404, clearModel404Strikes } from '../../services/providerService';
 import type { ModelOption } from '../../services/providerService';
 import { getApiKeyForProvider } from '../AgentConfigurator';
+import { persistSwarmSettings } from '../../hooks/useSwarmSettings';
 import {
     getProviderBackoff,
     recordProvider429,
@@ -111,8 +112,7 @@ export function useOptimizationRunner({ task, data, settings, onApplyModelToSett
                             }
                             return a;
                         });
-                        localStorage.setItem('swarm_settings', JSON.stringify(parsed));
-                        window.dispatchEvent(new Event('storage'));
+                        persistSwarmSettings(parsed);
                     }
                 }
             } catch (e) {
@@ -129,7 +129,7 @@ export function useOptimizationRunner({ task, data, settings, onApplyModelToSett
                         parsed.agents = parsed.agents.map((a: any) =>
                             a.role === result.role ? { ...a, provider: result.provider, model: result.model } : a
                         );
-                        localStorage.setItem('swarm_settings', JSON.stringify(parsed));
+                        persistSwarmSettings(parsed);
                     }
                 }
             } catch (e) {
