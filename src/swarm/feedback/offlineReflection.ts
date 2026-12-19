@@ -79,18 +79,18 @@ export function clearDistilledGuardrails(): void {
 const GENERIC_GUARDRAIL_DOMAINS = new Set(['general', 'general_tabular', 'sports_analytics', 'sports-betting', 'sports_betting']);
 
 /** Maps a stored or requested guardrail domain to its canonical key. */
-function guardrailDomainKey(value: unknown): string {
+export function guardrailDomainKey(value: unknown): string {
     const raw = String(value ?? '').trim();
     return normalizeDomain(raw || undefined);
 }
 
 /** Generic persona profiles cover every guardrail for the app. */
-function isGenericGuardrailRequest(domainKey: string): boolean {
+export function isGenericGuardrailRequest(domainKey: string): boolean {
     return !domainKey || GENERIC_GUARDRAIL_DOMAINS.has(domainKey);
 }
 
 /** Specific requests match the same domain or a generic guardrail. */
-function matchesGuardrailDomain(itemDomain: unknown, requestedDomainKey: string, genericRequest: boolean): boolean {
+export function matchesGuardrailDomain(itemDomain: unknown, requestedDomainKey: string, genericRequest: boolean): boolean {
     if (genericRequest) return true;
     const itemKey = guardrailDomainKey(itemDomain);
     if (!itemKey || itemKey === 'general' || itemKey === 'general_tabular') return true;

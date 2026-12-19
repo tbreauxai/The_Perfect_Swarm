@@ -31,6 +31,8 @@ export interface Blackboard {
     coveredEventIds?: string[];
     /** L78: cross-analyst consensus digest when computed for this run. */
     consensus?: AnalystConsensusDigest;
+    /** L94: live control-plane guardrails and skill packs (read-only). */
+    controlPlanePromptBlock?: string;
 }
 
 const ROW_LINE = /^\s*(R\d+)\s*\|/;

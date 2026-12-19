@@ -78,6 +78,8 @@ export interface ClusterPipelineParams {
     universalFramePromptBlock?: string;
     personaPlan?: SynthesizedPersonaPlan;
     distilledGuardrailsBlock?: string;
+    /** L94: live control-plane guardrails and skill packs (read-only). */
+    controlPlanePromptBlock?: string;
     /** AG10: per-game evidence checklists used to pass known gaps to the critic prompt. */
     evidencePlansByGame?: Record<string, GameEvidencePlan>;
     /** S3d: shared workflow run budget for every seat. */
@@ -357,6 +359,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             universalFramePromptBlock: p.universalFramePromptBlock,
             personaPlan: p.personaPlan,
             distilledGuardrailsBlock: p.distilledGuardrailsBlock,
+            controlPlanePromptBlock: p.controlPlanePromptBlock,
             runMemoryBudget: p.runMemoryBudget,
             disableMemoryRetrieval: Boolean(params.disableMemoryRetrieval || (settings as any)?.disableMemoryRetrieval),
             onSeatVisibility: (v) => {

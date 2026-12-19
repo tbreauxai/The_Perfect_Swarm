@@ -296,6 +296,8 @@ export interface VerificationPipelineParams {
     effectiveDynamicPrompt: string;
     effectiveCompiledReports: string;
     effectiveHistoricalContext: string;
+    /** L94: live control-plane guardrails and skill packs (read-only). */
+    controlPlanePromptBlock?: string;
     managerAgent: Agent;
     analysts: Agent[];
     dedicatedCriticAgent: Agent | null;
@@ -663,7 +665,10 @@ export async function runDeepAnalysisVerification(
         memoryCaller: p.memoryCaller || 'deep_verification',
         eventCount: Array.isArray(p.activeEventIds) ? p.activeEventIds.length : undefined
     });
-    const historicalBaselinesForVerification = memoryGuard.spentResult ? '' : effectiveHistoricalContext;
+    const controlPlaneBlock = String(p.controlPlanePromptBlock || '').trim();
+    const historicalBaselinesForVerification = memoryGuard.spentResult
+        ? ''
+        : [effectiveHistoricalContext, controlPlaneBlock].filter(Boolean).join('\n\n');
 
     // Select critic: Prefer dedicated critic, then cross-provider analyst (different from manager), then first analyst.
     // Decouple Critic Verification from Risk Critic Pass 1's Groq bucket when Pass 1 ran on the same Groq model or bucket is throttled.

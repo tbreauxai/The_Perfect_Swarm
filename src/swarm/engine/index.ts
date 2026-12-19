@@ -114,6 +114,7 @@ import {
     formatDistilledGuardrailsBlock,
     type DistilledDomainGuardrail
 } from "../feedback/offlineReflection.ts";
+import { loadControlPlanePromptContext } from "./controlPlaneReadPath.ts";
 import { computeCalibratedEnsemble, computePerRowCalibratedEnsemble, countVerifiedCitations, type CalibratedEnsembleDigest } from "./predictionEnsemble.ts";
 export {
   computeCalibratedEnsemble,
@@ -570,16 +571,21 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     analysts
                 })
                 : undefined;
-            const distilledGuardrails: DistilledDomainGuardrail[] = hasUniversalFrame && !disableMemoryRetrieval && !isMorningJudgeRun
-                ? await getDistilledDomainGuardrails({
-                    appId: targetAppId,
-                    domain: personaPlan?.domainProfile || params.domain || settings?.domain,
-                    cortex: memoryCortex,
-                    disableMemoryRetrieval,
-                    ...(isMorningJudgeRun ? { runBudget: runMemoryBudget } : {})
-                })
-                : [];
+            const personaDomain = personaPlan?.domainProfile || params.domain || settings?.domain;
+            const [distilledGuardrails, controlPlaneContext] = await Promise.all([
+                hasUniversalFrame && !disableMemoryRetrieval && !isMorningJudgeRun
+                    ? getDistilledDomainGuardrails({
+                        appId: targetAppId,
+                        domain: personaDomain,
+                        cortex: memoryCortex,
+                        disableMemoryRetrieval,
+                        ...(isMorningJudgeRun ? { runBudget: runMemoryBudget } : {})
+                    })
+                    : Promise.resolve([] as DistilledDomainGuardrail[]),
+                loadControlPlanePromptContext({ appId: targetAppId, domain: personaDomain })
+            ]);
             const distilledGuardrailsBlock = formatDistilledGuardrailsBlock(distilledGuardrails);
+            const controlPlanePromptBlock = controlPlaneContext.promptBlock;
             if (personaPlan) {
                 context.addEvent({
                     agentRole: 'Domain Persona Synthesizer',
@@ -795,6 +801,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 universalFramePromptBlock: profilingResult.universalFramePromptBlock,
                 personaPlan,
                 distilledGuardrailsBlock,
+                ...(controlPlanePromptBlock ? { controlPlanePromptBlock } : {}),
                 ...(evidencePlansByGame ? { evidencePlansByGame } : {})
             });
 
@@ -840,6 +847,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     degraded: getDegraded(context)
                 })
                 : undefined;
+            if (blackboard && controlPlanePromptBlock) {
+                blackboard.controlPlanePromptBlock = controlPlanePromptBlock;
+            }
 
             if (clusterResult.earlyExitTriggered && clusterResult.earlyFinalAnalysis) {
                 finalAnalysis = clusterResult.earlyFinalAnalysis;
@@ -1309,7 +1319,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     ...(stage2VetoedLegs.length > 0 ? { vetoedLegs: stage2VetoedLegs } : {}),
                     ...(profilingResult.universalFramePromptBlock ? { universalFramePromptBlock: profilingResult.universalFramePromptBlock } : {}),
                     ...(personaPlan?.sharedDirectiveBlock ? { personaDirectiveBlock: personaPlan.sharedDirectiveBlock } : {}),
-                    ...(distilledGuardrailsBlock ? { distilledGuardrailsBlock } : {})
+                    ...(distilledGuardrailsBlock ? { distilledGuardrailsBlock } : {}),
+                    ...(controlPlanePromptBlock ? { controlPlanePromptBlock } : {})
                 });
 
                 workflowOriginalPromptTokens += synthesisResult.workflowOriginalPromptTokens;
@@ -1424,6 +1435,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 effectiveDynamicPrompt: synthesisResult.effectiveDynamicPrompt,
                                 effectiveCompiledReports: synthesisResult.effectiveCompiledReports,
                                 effectiveHistoricalContext: synthesisResult.effectiveHistoricalContext,
+                                ...(controlPlanePromptBlock ? { controlPlanePromptBlock } : {}),
                                 managerAgent,
                                 analysts,
                                 dedicatedCriticAgent,

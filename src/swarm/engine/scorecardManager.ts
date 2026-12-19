@@ -67,7 +67,9 @@ export function renderScorecardManagerPrompt(bb: Blackboard): string {
       )
     : '';
   const consensusSection = consensusBlock ? `\n\n${consensusBlock}` : '';
-  return `${formatUserTaskSection(userTask)}${contractNote}${coverageNote}
+  const controlPlaneBlock = String(bb.controlPlanePromptBlock || '').trim();
+  const controlPlaneSection = controlPlaneBlock ? `\n\n${controlPlaneBlock}` : '';
+  return `${formatUserTaskSection(userTask)}${contractNote}${coverageNote}${controlPlaneSection}
 Analyst scorecards (one JSON per seat, rows are table row ids):
 ${renderScorecardLines(bb.scorecards)}
 

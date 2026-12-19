@@ -23,6 +23,7 @@ import { describeAnalystGuardRepair, getSeatFeedbackNote, recordSeatFeedback } f
 import { createSeatMemoryBudget } from './memoryGrounding.ts';
 import { buildCompactRunDiagnostics, buildSeatModelSummary } from './runDiagnostics.ts';
 import { sanitizeMemoryRecallFields, sanitizeStaleRowReferences } from '../memory/memorySanitizer.ts';
+import { loadControlPlanePromptContext } from './controlPlaneReadPath.ts';
 
 export async function executeFastPath(
     fastPathDecision: any, analysts: Agent[], context: SwarmContext, params: SwarmWorkflowParams, settings: any,
@@ -138,6 +139,13 @@ export async function executeFastPath(
                 disableCortexRead: Boolean(params.disableMemoryRetrieval || (settings as any)?.disableMemoryRetrieval || (settings as any)?.responseSchema === 'morning_judge')
             }).catch(() => '');
             if (fastSeatNote) fastInstruction = `${fastInstruction}\n\n${fastSeatNote}`;
+            const controlPlaneContext = await loadControlPlanePromptContext({
+                appId: targetAppId,
+                domain: settings?.domain || params.domain
+            });
+            if (controlPlaneContext.promptBlock) {
+                fastInstruction = `${fastInstruction}\n\n${controlPlaneContext.promptBlock}`;
+            }
             fastAnalyst.setSystemInstruction(fastInstruction);
             const { userTask: cleanFastTask, contractBlock: fastContractBlock } = partitionTaskAndContract(
                 task,

@@ -191,6 +191,8 @@ export interface AnalystExecutorConfig {
     personaPlan?: SynthesizedPersonaPlan;
     /** Distilled domain guardrails retrieved from prior failure reflections */
     distilledGuardrailsBlock?: string;
+    /** L94: live control-plane guardrails and skill packs (read-only). */
+    controlPlanePromptBlock?: string;
     /** S3a: called once when a seat's memory budget record is created. */
     onMemoryBudget?: (budget: SeatMemoryBudget) => void;
     /** S3d: shared run budget from the workflow; a fresh one is made when omitted. */
@@ -894,8 +896,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         const personaDirectiveBlock = !isMorningJudgeRun && !hasExplicitSeatOverride && seatPersona && hasPersonaFrame
             ? formatPersonaDirectiveBlock(seatPersona, config.distilledGuardrailsBlock)
             : '';
-        if (personaDirectiveBlock) {
-            baseInstruction = `${baseInstruction}\n\n${personaDirectiveBlock}`;
+        const controlPlanePromptBlock = String(config.controlPlanePromptBlock || '').trim();
+        const seatDirectiveBlock = [personaDirectiveBlock, controlPlanePromptBlock].filter(Boolean).join('\n\n');
+        if (seatDirectiveBlock) {
+            baseInstruction = `${baseInstruction}\n\n${seatDirectiveBlock}`;
         }
         if (!isMorningJudgeRun && !isCritic && !/uncertain_questionable/i.test(baseInstruction)) {
             baseInstruction = `${baseInstruction}\n\n${UNCERTAIN_QUESTIONABLE_RULE}`;
@@ -1396,8 +1400,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         const candidateSystems = defaultInstructionEligible && !isCritic
                             ? [
                                 baseInstruction,
-                                ...buildCompactAnalystSystemCandidates(scorecardMode, seatFeedbackNote, personaDirectiveBlock),
-                                ...buildTightSingleGameSystemCandidates(seatFeedbackNote, personaDirectiveBlock)
+                                ...buildCompactAnalystSystemCandidates(scorecardMode, seatFeedbackNote, seatDirectiveBlock),
+                                ...buildTightSingleGameSystemCandidates(seatFeedbackNote, seatDirectiveBlock)
                             ]
                             : [baseInstruction];
                         const scorecardFitOptions = scorecardMode
@@ -1764,8 +1768,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     // every compact page pushes Groq over the 6,600-token total and forces a 4th call.
                     const compactPagedCandidates = compactCandidates.map((candidateSystem) => ({
                         systemInstruction: candidateSystem,
-                        ...(personaDirectiveBlock
-                            ? { firstPageSystemInstruction: `${candidateSystem}\n\n${personaDirectiveBlock}` }
+                        ...(seatDirectiveBlock
+                            ? { firstPageSystemInstruction: `${candidateSystem}\n\n${seatDirectiveBlock}` }
                             : {})
                     }));
                     const candidateInstructions = defaultInstructionEligible
@@ -2008,7 +2012,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     } else {
                         const singleFixedReserve = 2;
                         const compactScorecardSystem =
-                            buildCompactAnalystSystemCandidates(true, seatFeedbackNote, personaDirectiveBlock)[0]
+                            buildCompactAnalystSystemCandidates(true, seatFeedbackNote, seatDirectiveBlock)[0]
                             || COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION;
                         if (
                             singleSystemInstruction.length + singlePrompt.length + scorecardInstruction.length + singleFixedReserve > criticBudget.maxPromptChars &&
