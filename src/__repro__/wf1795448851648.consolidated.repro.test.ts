@@ -314,10 +314,12 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       expect(MANAGER_CHAIN.map((e) => `${e.provider}:${e.model}`)).toEqual([
         'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
         'groq:openai/gpt-oss-120b',
-        'groq:qwen/qwen3.8-27b',
         'groq:openai/gpt-oss-20b',
         'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
         'gemini:gemini-3.5-flash-lite',
+        'cohere:command-a-03-2025',
+        'mistral:mistral-small-latest',
+        'groq:qwen/qwen3.8-27b',
       ]);
 
       const { managerAgent } = resolveSwarmAgents(
@@ -337,9 +339,10 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
         'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
         'groq:openai/gpt-oss-120b',
         'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
+        'groq:openai/gpt-oss-20b',
+        'mistral:mistral-small-latest',
         'groq:qwen/qwen3.8-27b',
         'gemini:gemini-2.5-flash',
-        'groq:openai/gpt-oss-20b',
       ]);
 
       // Simulate 503 on gemini-3.5-flash-lite (fails twice) -> falls over to Cloudflare BEFORE touching Groq!

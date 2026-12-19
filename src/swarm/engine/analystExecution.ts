@@ -3,6 +3,7 @@ import {
     Agent,
     fitCriticPayloadToProvider,
     fitCriticPromptToProvider,
+    getCriticPromptLimitInfo,
     isQuantOpenRouterReasoningEnabled,
     redactErrorSnippet,
     resolveCriticPromptLimitInfo
@@ -851,8 +852,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                   fallbacks: configuredCriticFallbacks
               })
             : null;
-        const criticEffectiveProvider = criticPromptLimit?.provider || String(analyst.provider || '');
-        const criticBudget = isCritic && criticPromptLimit
+        let criticEffectiveProvider = criticPromptLimit?.provider || String(analyst.provider || '');
+        let criticBudget = isCritic && criticPromptLimit
             ? seatBudget(criticEffectiveProvider)
             : seatBudget(analyst.provider);
         const criticMaxInputTokens = criticPromptLimit?.maxInputTokens;
@@ -1682,6 +1683,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             let pagedTelemetry: PagedSlateTelemetry | null = null;
             let criticPageHasProposedPicks: boolean[] = [];
             let criticPagedFinalInstruction = '';
+            let criticForcedTargetChain: Array<{ provider: string; modelName?: string; apiKey?: string; aiClient?: any }> | undefined;
             const pagingEligible =
                 isBettingSeat &&
                 !isCritic &&
@@ -1881,10 +1883,6 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             // plan full-board pages from the full headers + dossier instead of the target-scoped view.
             if (isCritic && !isMorningJudgeRun && mergedHeadersForRowCheck.length > 1) {
                 const criticBoardHeaders = mergedHeadersForRowCheck.slice(0, MAX_SLATE_EVENTS).filter(h => Boolean(h.eventId));
-                const criticProviderKey = String(criticEffectiveProvider || analyst.provider || '').toLowerCase().trim();
-                const criticProviderConfig = (PROVIDER_LIMITS as Record<string, { maxInputTokens?: number; tokensPerMinute?: number } | undefined>)[criticProviderKey];
-                const criticProviderMaxInputTokens = criticProviderConfig?.maxInputTokens;
-                const criticProviderTpm = criticProviderConfig?.tokensPerMinute;
                 const criticEntries = buildFullBoardEntries(criticBoardHeaders, dossier?.entries || []);
                 const criticEntryByEvent = new Map(criticEntries.map(entry => [entry.eventId, entry]));
                 const criticRowToEvent = new Map<string, string>();
@@ -2011,29 +2009,87 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     if (page.dossierText) text += `\n\nCurated Matchup Dossier:\n${page.dossierText}`;
                     return text;
                 };
-                const preferCompactScorecardCritic = scorecardMode && isTightCriticBudget && !hasExplicitSeatOverride;
-                const criticSystemCandidates: string[] = [
-                    preferCompactScorecardCritic ? COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION : baseInstruction
-                ];
-                if (!hasExplicitSeatOverride && !isRedTeam) {
-                    const extraCriticCandidates = scorecardMode
-                        ? (isTightCriticBudget
-                            ? [COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION]
-                            : [COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION])
-                        : [COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION];
-                    for (const candidate of extraCriticCandidates) {
-                        if (candidate && !criticSystemCandidates.includes(candidate)) criticSystemCandidates.push(candidate);
+                type CriticPageTarget = {
+                    provider: string;
+                    modelName: string;
+                    credential: { provider: string; modelName?: string; apiKey?: string; aiClient?: any };
+                    budget: ReturnType<typeof seatBudget>;
+                    maxInputTokens?: number;
+                    tpm?: number;
+                };
+                let criticAllTargetCredentials: Array<{ provider: string; modelName?: string; apiKey?: string; aiClient?: any }> = [];
+                const criticPageTargets: CriticPageTarget[] = (() => {
+                    const primaryCredential = typeof (analyst as any).getPrimaryCredential === 'function'
+                        ? (analyst as any).getPrimaryCredential()
+                        : { provider: analyst.provider, modelName: (analyst as any).modelName, apiKey: (analyst as any).apiKey, aiClient: (analyst as any).aiClient };
+                    const chain = [
+                        { provider: String(analyst.provider || ''), modelName: String((analyst as any).modelName || ''), credential: primaryCredential },
+                        ...configuredCriticFallbacks.map((fb: any) => ({
+                            provider: String(fb?.provider || ''),
+                            modelName: String(fb?.modelName || ''),
+                            credential: { ...fb, provider: String(fb?.provider || ''), ...(fb?.modelName ? { modelName: String(fb.modelName) } : {}) }
+                        }))
+                    ];
+                    criticAllTargetCredentials = chain
+                        .map(item => ({ ...item.credential, provider: String(item.provider || '').toLowerCase().trim(), ...(item.modelName ? { modelName: String(item.modelName).trim() } : {}) }))
+                        .filter(item => Boolean(item.provider));
+                    const out: CriticPageTarget[] = [];
+                    const seen = new Set<string>();
+                    for (const item of chain) {
+                        const provider = String(item.provider || '').toLowerCase().trim();
+                        if (!provider) continue;
+                        const modelName = String(item.modelName || '').trim();
+                        const key = `${provider}::${modelName}`;
+                        if (seen.has(key)) continue;
+                        if (modelName && isModelDead(provider, modelName)) continue;
+                        if (globalProviderLimiter.getSkipReason(provider, modelName || undefined)) continue;
+                        seen.add(key);
+                        const providerCfg = (PROVIDER_LIMITS as Record<string, { maxInputTokens?: number; tokensPerMinute?: number } | undefined>)[provider];
+                        out.push({
+                            provider,
+                            modelName,
+                            credential: { ...item.credential, provider, ...(modelName ? { modelName } : {}) },
+                            budget: seatBudget(provider),
+                            ...(typeof providerCfg?.maxInputTokens === 'number' ? { maxInputTokens: providerCfg.maxInputTokens } : {}),
+                            ...(typeof providerCfg?.tokensPerMinute === 'number' ? { tpm: providerCfg.tokensPerMinute } : {})
+                        });
                     }
-                }
-                const attemptCriticPlan = (candidateSystem: string, relaxTotalTokens = false): FullSlatePagePlan[] | null => {
+                    if (out.length === 0) {
+                        const provider = String(criticEffectiveProvider || analyst.provider || '').toLowerCase().trim();
+                        const modelName = String((analyst as any).modelName || '');
+                        const providerCfg = (PROVIDER_LIMITS as Record<string, { maxInputTokens?: number; tokensPerMinute?: number } | undefined>)[provider];
+                        out.push({
+                            provider,
+                            modelName,
+                            credential: { ...primaryCredential, provider, ...(modelName ? { modelName } : {}) },
+                            budget: seatBudget(provider),
+                            ...(typeof providerCfg?.maxInputTokens === 'number' ? { maxInputTokens: providerCfg.maxInputTokens } : {}),
+                            ...(typeof providerCfg?.tokensPerMinute === 'number' ? { tpm: providerCfg.tokensPerMinute } : {})
+                        });
+                    }
+                    return out;
+                })();
+                const criticCandidatesForTarget = (target: CriticPageTarget): string[] => {
+                    if (hasExplicitSeatOverride || isRedTeam) return [baseInstruction].filter(Boolean);
+                    const tight = target.budget.maxPromptChars <= 8000 || (target.maxInputTokens !== undefined && target.maxInputTokens <= 2000);
+                    if (scorecardMode) {
+                        return tight
+                            ? [COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION]
+                            : [baseInstruction || CRITIC_SCORECARD_SYSTEM_INSTRUCTION, COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION];
+                    }
+                    return tight
+                        ? [COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION]
+                        : [baseInstruction || CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION];
+                };
+                const attemptCriticPlan = (candidateSystem: string, target: CriticPageTarget, relaxTotalTokens = false): FullSlatePagePlan[] | null => {
                     const planned = planFullSlatePages({
                         headers: criticBoardHeaders,
                         entries: criticEntries,
                         systemInstruction: candidateSystem,
-                        maxPromptChars: criticBudget.maxPromptChars,
+                        maxPromptChars: target.budget.maxPromptChars,
                         dossierCharReserve: 60 + criticFinalInstruction.length,
-                        ...(typeof criticProviderMaxInputTokens === 'number' && criticProviderMaxInputTokens > 0 ? { maxInputTokens: criticProviderMaxInputTokens } : {}),
-                        ...(typeof criticProviderTpm === 'number' && criticProviderTpm > 0 && !relaxTotalTokens ? { maxTotalInputTokens: Math.max(1500, criticProviderTpm - 400) } : {}),
+                        ...(typeof target.maxInputTokens === 'number' && target.maxInputTokens > 0 ? { maxInputTokens: target.maxInputTokens } : {}),
+                        ...(typeof target.tpm === 'number' && target.tpm > 0 && !relaxTotalTokens ? { maxTotalInputTokens: Math.max(1500, target.tpm - 400) } : {}),
                         toolSchemaChars: 2,
                         headerOptionsLimit: 0,
                         maxPages: MAX_SLATE_EVENTS,
@@ -2047,28 +2103,33 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     if (plannedIds.length !== criticBoardHeaders.length) return null;
                     return planned.pages;
                 };
-                for (const candidateSystem of criticSystemCandidates) {
-                    const pages = attemptCriticPlan(candidateSystem, false);
-                    if (!pages) continue;
-                    pagedSlatePlans = pages;
-                    pagedSystemInstruction = candidateSystem;
-                    pagedFirstPageSystemInstruction = candidateSystem;
-                    break;
-                }
-                if (!pagedSlatePlans) {
-                    const relaxedCriticCandidates = [...criticSystemCandidates.slice(1), criticSystemCandidates[0]!];
-                    for (const candidateSystem of relaxedCriticCandidates) {
-                        const pages = attemptCriticPlan(candidateSystem, true);
-                        if (!pages) continue;
-                        pagedSlatePlans = pages;
-                        pagedSystemInstruction = candidateSystem;
-                        pagedFirstPageSystemInstruction = candidateSystem;
-                        break;
+                let selectedCriticTarget: CriticPageTarget | undefined;
+                for (let ti = 0; ti < criticPageTargets.length && !pagedSlatePlans; ti++) {
+                    const target = criticPageTargets[ti]!;
+                    const candidates = criticCandidatesForTarget(target);
+                    let found = false;
+                    for (const relaxTotalTokens of [false, true]) {
+                        for (const candidateSystem of candidates) {
+                            const pages = attemptCriticPlan(candidateSystem, target, relaxTotalTokens);
+                            if (!pages) continue;
+                            pagedSlatePlans = pages;
+                            pagedSystemInstruction = candidateSystem;
+                            pagedFirstPageSystemInstruction = candidateSystem;
+                            selectedCriticTarget = target;
+                            criticForcedTargetChain = criticAllTargetCredentials.length > 0
+                                ? criticAllTargetCredentials
+                                : criticPageTargets.slice(ti).map(t => t.credential);
+                            found = true;
+                            break;
+                        }
+                        if (found) break;
                     }
                 }
-                if (!pagedSlatePlans) {
+                if (!pagedSlatePlans || !selectedCriticTarget) {
                     throw new Error('Full-board critic paging required but no valid page plan fit provider budget; refusing truncated critic prompt.');
                 }
+                criticEffectiveProvider = selectedCriticTarget.provider;
+                criticBudget = selectedCriticTarget.budget;
                 if (pagedSystemInstruction !== baseInstruction) {
                     const firstPage = pagedSlatePlans[0];
                     const firstPromptChars = firstPage ? firstPage.prompt.length + (scorecardMode ? pagedScorecardInstruction.length : criticFinalInstruction.length) : 0;
@@ -2186,7 +2247,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                     ...analystRunConfig,
                                     systemInstruction: pageSystem,
                                     maxTokens: scorecardMaxTokens,
-                                    maxTokensCap: scorecardMaxTokens
+                                    maxTokensCap: scorecardMaxTokens,
+                                    ...(isCritic && criticForcedTargetChain ? { forceTargetChain: criticForcedTargetChain } : {})
                                 },
                                 schema: isCritic ? CriticScorecardSchema : AnalystScorecardSchema,
                                 registry: seatActiveRegistry,
@@ -2248,7 +2310,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 cache: sharedQueryCache,
                                 runConfig: {
                                     ...analystRunConfig,
-                                    systemInstruction: pageSystem
+                                    systemInstruction: pageSystem,
+                                    ...(isCritic && criticForcedTargetChain ? { forceTargetChain: criticForcedTargetChain } : {})
                                 }
                             });
                             pageResults.push(pageResult);

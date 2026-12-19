@@ -72,7 +72,7 @@ export class CohereAdapter implements ProviderAdapter {
         const isJson = options.config?.responseMimeType === 'application/json';
         const responseJsonSchema = options.config?.responseJsonSchema;
         const responseFormat = isJson && responseJsonSchema && typeof responseJsonSchema === 'object'
-            ? { type: 'json_object', schema: responseJsonSchema }
+            ? { type: 'json_schema', json_schema: { name: 'swarm_response', schema: responseJsonSchema } }
             : undefined;
 
         return executeOpenAiCompatibleChat(options, {

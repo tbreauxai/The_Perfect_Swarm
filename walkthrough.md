@@ -85,7 +85,17 @@ Updated obsolete scoping tests in: `criticScopedEvidence.test.ts`, `runNov20.rep
 - Early critic / scorecard critic may make more pages than analysts (10–13 for 37 games) because their verdict/scorecard instructions reserve budget; each page still stays inside the critic provider cap.
 - Tool pulls for critics stay scoped to proposed/target event ids even though the prompt shows the full board.
 - No paid models, new providers, env/flag changes, or schema/DB changes.
-- PR #381 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/381
+- PR #381 merged to `main` as `85e92bd`; live verification added below.
+
+---
+
+## Live Verification — Render `85e92bd` (2026-12-19)
+- Fixture: existing 37-game / 222-row board (`shadow-runs/2026-12-18/_live-full-slate-swarm-run/request-payload.json`); `forceFullSwarm: true`, `bypassCache: true`.
+- Auth: no `SWARM_APP_TOKENS` in local TPS/DuelOdds env files; direct Render `/api/swarm/capabilities` 401 with no token and with Supabase E2E token. Live runs went through `https://duelodds.pages.dev/api/proxy/swarm/stream` with Supabase E2E session. Need local app token to test direct Render auth.
+- Scorecard attempts (latest `wf-1797674441458`; complete `wf-1797673527238`): early Risk Critic PASS 6/6 pages 37/222 priced 222/222; Scorecard Critic PASS 6 pages (7 calls incl. one page-3 repair) 37/222 priced; a2 delivery PASS 6/6 pages 37/222 priced (attempt 2 completed all; attempt 3 page 6 timed out); Scorecard Manager FAIL 1/7 pages (6 games / 36 rows) after provider chain failure, recovered 4-leg parlay; a1 FAIL page 1 only (7 games / 42 rows, priced 42/42), `seat_timeout` ~93-110 s in all 3 attempts.
+- Classic (`wf-1797673901060`, partial): a1 and a2 PASS 6/6 pages 37/222 priced 222/222; early Risk Critic classic FAIL 0 prompts (`Full-board critic paging required but no valid page plan fit provider budget; refusing truncated critic prompt`); normal Manager compile PASS 6 pages 37/222 priced; execute FAIL 5/6 pages (35 games / 210 rows), page 6 (2 games / 12 rows) failed; verification/lifecycle FAIL (manager chain exhausted, fail-closed NO PLAY).
+- Other checks: completed scorecard attempt 2 produced valid 4-leg parlay shape; Qdrant judgment/graded_lesson writes confirmed for all 4 workflows; provider checks FAIL (OpenRouter/Cloudflare daily 429, Gemini 503, Groq 429/TPM waits, NVIDIA 18 s timeout, manager fallback `prompt_exceeds_provider_limit`).
+- Full report: `.live-verify/2026-12-19-85e92bd/verification-report.md`.
 
 ---
 
@@ -141,3 +151,29 @@ Regression: `src/swarm/engine/impliedOddsConsolidation.test.ts` (5 tests) covers
 
 ## PR
 - Branch `fix/l48-structural-audit-dedupe` pushed; PR #379 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/379
+
+---
+
+## Page Sizing & Provider Fallback — Branch `fix/full-board-page-sizing-fallback` (2026-12-19)
+
+Base: `main` `85e92bd`.
+
+### Changes
+- New `src/swarm/engine/managerPageDispatch.ts`: structured manager page specs; shared frame/system builder (`buildManagerSystemForTarget`); provider-aware planning; re-chunking a page for the next provider on `prompt_exceeds_provider_limit`, long TPM wait, or provider failure; shared failure budget across pages (`maxFailuresPerProvider=2`); shared deadline; events `Manager Page Re-chunk for Next Provider` / `Manager Page Provider Failover`; `manager_page_budget` errors are rethrown, never partial; no available target raises `ManagerChainExhaustedError`.
+- Classic manager (`synthesisPipeline.ts`) and scorecard manager (`scorecardManager.ts`) build the fixed instruction block once as a shared frame, keep it in the system prompt, and send board-only page prompts; tight providers use `COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION`; only mock/simulated providers inline the frame.
+- `fullBoardContext.ts`: `resolveManagerTargetBoardLimits` and exported Groq manager limits; `managerChain.ts`: Cohere + Mistral appended as last-resort free providers (chain order cloudflare, groq 120b, groq 20b, nvidia, gemini, cohere, mistral, groq qwen); `agent.ts`: `forceTarget` / `forceTargetChain` / `getPrimaryCredential`, forced chain skips long TPM waits.
+- Early Risk Critic paging chooses the first usable provider target whose cap fits the board and sets `forceTargetChain` to the full original chain; `planFullSlatePages` validates candidate ranges with the widest 2-digit page label.
+- Cohere adapter sends `response_format: { type: 'json_schema', json_schema: { name: 'swarm_response', schema } }` (live 422 on old `type: 'json_object', schema`).
+- `verificationPipeline.ts` / `lifecycle.ts` forward structured page specs and use the shared dispatcher while retaining the string `fullBoardPages` fallback.
+
+### Regression tests
+`src/swarm/engine/fullBoardAllSeats.test.ts`: 2-game/12-row last page under Groq fallback cap with shared framing; manager page only fits after re-chunking for next provider; manager page fails provider 1 and succeeds provider 2. Updated `cohere.test.ts`, `managerChain.test.ts`, and four `src/__repro__` chain expectations.
+
+### Live verification (branch working tree, same 37/222 fixture)
+Report: `.live-verify/2026-12-19-fix-full-board-sizing/verification-report.md`.
+- Classic `wf-1797677961261`: complete, `partial: false`, `degraded: []`. a1/a2/early critic/manager all 6/6 pages, 37/222 rows, priced 222/222. Manager page 6 (2 games/12 rows) **1,338 chars** (was 17,189); manager pages 1,338–4,640 chars; 3 provider failovers recovered; zero prompt-size/chain-exhausted errors.
+- Scorecard `wf-1797677983099`: complete, `partial: false`, `degraded: []`. a1/a2/early critic/scorecard critic 6/6 pages 37/222 priced 222/222. Scorecard manager page 1 **2,799 chars** (was 13,550); 6/11 pages completed (22 games/132 rows) with Gemini/NVIDIA failures recovered on next provider (Cohere); page 7 hit overall `run_deadline_exceeded`; recovered 8 picks; zero prompt-size errors.
+- Provider failures seen (not page sizing): OpenRouter daily 429, Groq RPD 100/100, Gemini free-tier 429 RPM, NVIDIA 18 s timeout, Mistral 402. Proxy still points at unmerged Render `85e92bd`; rerun through DuelOdds proxy after deploy.
+
+### Checks
+`npx tsc --noEmit`, `npm run lint`, `npm run build`, architecture map pass; full `npm test` pass (unit 375 files / 2,899 passed / 6 skipped; portable, simulation, dist, CLI, server pass); new regressions pass.

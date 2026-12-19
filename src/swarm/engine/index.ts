@@ -144,6 +144,8 @@ import {
 import { runClusterPipeline } from "./clusterPipeline.ts";
 import { buildGuardedZeroPickFinalAnalysis, isGuardedZeroPickShortCircuit } from "./guardedZeroPickShortCircuit.ts";
 import { compileSynthesisPrompt, executeManagerSynthesis } from "./synthesisPipeline.ts";
+import { composePagedManagerBoardPrompt } from "./managerPageDispatch.ts";
+import { buildFullBoardEntries } from "./fullSlatePaging.ts";
 import {
     recordDegraded,
     getDegraded,
@@ -1439,6 +1441,11 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 ...(synthesisResult.fullBoardPromptPages && synthesisResult.fullBoardPromptPages.length > 1
                                     ? { fullBoardPromptPages: synthesisResult.fullBoardPromptPages }
                                     : {}),
+                                ...(synthesisResult.fullBoardSharedFrame ? { fullBoardSharedFrame: synthesisResult.fullBoardSharedFrame } : {}),
+                                ...(synthesisResult.fullBoardPageSpecs && synthesisResult.fullBoardPageSpecs.length > 1
+                                    ? { fullBoardPageSpecs: synthesisResult.fullBoardPageSpecs }
+                                    : {}),
+                                ...(unifiedSlateDossier?.entries?.length ? { fullBoardEntries: unifiedSlateDossier.entries } : {}),
                                 ...(unifiedSlateDossier ? { unifiedDossier: unifiedSlateDossier } : {}),
                                 effectiveCompiledReports: synthesisResult.effectiveCompiledReports,
                                 effectiveHistoricalContext: synthesisResult.effectiveHistoricalContext,
@@ -1529,6 +1536,15 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     ...(synthesisResult.fullBoardPromptPages && synthesisResult.fullBoardPromptPages.length > 1
                                         ? { promptPages: synthesisResult.fullBoardPromptPages }
                                         : {}),
+                                    ...(synthesisResult.fullBoardSharedFrame ? { sharedFrame: synthesisResult.fullBoardSharedFrame } : {}),
+                                    ...(synthesisResult.fullBoardPageSpecs && synthesisResult.fullBoardPageSpecs.length > 1
+                                        ? {
+                                            pageSpecs: synthesisResult.fullBoardPageSpecs,
+                                            pageHeaders: consensusSlateHeaders,
+                                            pageEntries: buildFullBoardEntries(consensusSlateHeaders, unifiedSlateDossier?.entries),
+                                            composePagePrompt: composePagedManagerBoardPrompt,
+                                        }
+                                        : {}),
                                     ...(allToolCallTrace.length > 0 ? { toolCallTrace: allToolCallTrace } : {}),
                                     ...(availableTools && availableTools.length > 0 ? { availableTools } : {}),
                                     ...(Array.isArray(hop1Plan?.active_event_ids ?? params.eventIds)
@@ -1579,6 +1595,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         // Applies to chat AND morning runs (Architect decision 2026-10-16).
                         const best = pickBestAnalystOutput(clusterResult.allAnalystReports, analysts);
                         if (!best) {
+                            throw managerErr;
+                        }
+                        if ((managerErr as any)?.code === 'manager_page_budget' || /no valid page plan fit provider budget/i.test(String(managerErr?.message || ''))) {
                             throw managerErr;
                         }
                         managerFailed = true;

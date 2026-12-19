@@ -5,6 +5,10 @@ import type { MemoryCortex } from './memory.ts';
 import { recordSeatFeedback, snapshotSeatOutput } from './engine/seatFeedback.ts';
 import { runManagerSynthesisCall } from './engine/synthesisPipeline.ts';
 import { mergeManagerResponses } from './engine/fullBoardContext.ts';
+import { composePagedManagerBoardPrompt, dispatchManagerPagesByProvider, type ManagerPageBoardSpec } from './engine/managerPageDispatch.ts';
+import { buildFullBoardEntries } from './engine/fullSlatePaging.ts';
+import type { UnifiedGameDossierEntry } from './engine/unifiedDossier.ts';
+import { MANAGER_SYSTEM_INSTRUCTION } from './engine/constants.ts';
 import { redactForLog, sanitizeCompilerProposalOddsAndSummary } from './parser/responseGuards.ts';
 import { groqPromptCharCap, GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from './providers/groq.ts';
 import { estimateTokens } from './providers/limiter.ts';
@@ -312,6 +316,19 @@ export class AnalysisLifecycle {
                 (page): page is string => typeof page === 'string' && page.trim().length > 0
             )
             : [];
+        const fullBoardPageSpecs: ManagerPageBoardSpec[] = Array.isArray((rawData as any)?.fullBoardPageSpecs)
+            ? ((rawData as any).fullBoardPageSpecs as unknown[]).filter(
+                (page): page is ManagerPageBoardSpec =>
+                    Boolean(page) && typeof page === 'object' && Array.isArray((page as any).eventIds) && (page as any).eventIds.length > 0
+            )
+            : [];
+        const structuredPageDispatch = fullBoardPageSpecs.length > 1;
+        const structuredBaseSharedFrame = typeof (rawData as any)?.fullBoardSharedFrame === 'string'
+            ? (rawData as any).fullBoardSharedFrame as string
+            : '';
+        const structuredFullBoardEntries: UnifiedGameDossierEntry[] = Array.isArray((rawData as any)?.fullBoardEntries)
+            ? ((rawData as any).fullBoardEntries as UnifiedGameDossierEntry[])
+            : [];
         const initRowMap = extractRowOptions([(rawData as any)?.fullBoard || rawData], initHeaders);
         let accumulatedVetoedLegs: VetoedLegTarget[] = mergeVetoedLegTargets(
             Array.isArray((rawData as any)?.vetoedLegs) ? (rawData as any).vetoedLegs : [],
@@ -365,13 +382,25 @@ export class AnalysisLifecycle {
             return pagePrompt;
         };
         const proposerPagePrompts = fullBoardPromptPages.map(applyInitialPromptDirectives);
+        const structuredSharedFrame = structuredPageDispatch
+            ? [
+                structuredBaseSharedFrame,
+                initialAllowedRowsDirective,
+                coverageDirective
+            ].filter(Boolean).join('\n\n')
+            : '';
+        const structuredPageHeaders = initHeaders.length > 0
+            ? initHeaders
+            : parseGameHeaders((rawData as any)?.fullBoard || rawData);
+        const structuredPageEntries = buildFullBoardEntries(structuredPageHeaders, structuredFullBoardEntries);
 
         while (attempt < this.maxRetries) {
             attempt++;
             
             // 1. Proposer executes (incorporating feedback if this is a retry)
             let executePrompt: string;
-            let executePagePrompts: string[] | null = proposerPagePrompts.length > 1 ? [...proposerPagePrompts] : null;
+            let executePagePrompts: string[] | null = !structuredPageDispatch && proposerPagePrompts.length > 1 ? [...proposerPagePrompts] : null;
+            let structuredAttemptSharedFrame = structuredSharedFrame;
             if (feedback) {
                 const feedbackSummary = feedback.length > 1600 ? `${feedback.slice(0, 1600)}...` : feedback;
                 const freshBlock = freshRetryEvidenceParts.length > 0
@@ -447,6 +476,9 @@ export class AnalysisLifecycle {
                 if (executePagePrompts) {
                     executePagePrompts = proposerPagePrompts.map(pagePrompt => `${pagePrompt}${retrySuffix}`);
                 }
+                if (structuredPageDispatch) {
+                    structuredAttemptSharedFrame = `${structuredSharedFrame}\n\n${retrySuffix}`;
+                }
             } else {
                 executePrompt = proposerPrompt;
             }
@@ -503,7 +535,7 @@ export class AnalysisLifecycle {
                     executePrompt = trimToBudget(executePrompt, targetChars);
                     recordRunDebugDrop((context as any)?.id, 'manager', 'groq lifecycle token ceiling');
                 }
-                if (executePagePrompts) {
+                if (executePagePrompts && !structuredPageDispatch) {
                     executePagePrompts = executePagePrompts.map(pagePrompt => {
                         let fittedPage = pagePrompt;
                         if (fittedPage.length > safeCharCeiling) {
@@ -561,7 +593,29 @@ export class AnalysisLifecycle {
                 raw && typeof raw === 'object' && !Array.isArray(raw)
                     ? raw
                     : parseJsonSafe(raw, { rawText: raw, error: "Failed to parse JSON" });
-            if (executePagePrompts) {
+            if (structuredPageDispatch) {
+                const managerBaseSystem = typeof (this.proposer as any).getSystemInstruction === 'function'
+                    ? ((this.proposer as any).getSystemInstruction() || '')
+                    : '';
+                const dispatchResult = await dispatchManagerPagesByProvider({
+                    managerAgent: this.proposer,
+                    context,
+                    runConfig: proposalRunConfig,
+                    sharedFrame: structuredAttemptSharedFrame,
+                    baseSystemInstruction: managerBaseSystem || MANAGER_SYSTEM_INSTRUCTION,
+                    pages: fullBoardPageSpecs,
+                    allHeaders: structuredPageHeaders,
+                    allEntries: structuredPageEntries,
+                    composePrompt: composePagedManagerBoardPrompt,
+                    runCall: runManagerSynthesisCall,
+                    label: 'lifecycle-manager'
+                });
+                const parsedPages = dispatchResult.responses.map(parseProposalReply);
+                const validPages = parsedPages.filter(
+                    page => page && typeof page === 'object' && !Array.isArray(page) && typeof page.error !== 'string'
+                );
+                currentProposal = validPages.length > 0 ? mergeManagerResponses(validPages) : parsedPages[0];
+            } else if (executePagePrompts) {
                 const parsedPages: any[] = [];
                 for (const pagePrompt of executePagePrompts) {
                     const rawPage = await runManagerSynthesisCall(this.proposer, pagePrompt, context, proposalRunConfig);

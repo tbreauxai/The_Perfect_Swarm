@@ -23,6 +23,7 @@ import { extractRowOptions } from "../tools/marketRowBinding.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
 import { renderPromptConsensusBlock } from "./consensusPipeline.ts";
 import { MANAGER_SYSTEM_INSTRUCTION, NO_ROUNDED_PPG_RULE } from "./constants.ts";
+import { buildManagerSystemForTarget, type ManagerPageComposeInput } from "./managerPageDispatch.ts";
 import { MAX_SLATE_EVENTS } from "../contract/wireContract.ts";
 import { TokenEstimator } from "../compression/tokenEstimator.ts";
 import {
@@ -72,7 +73,8 @@ function capConsensusPromptBlock(block: string, maxChars: number): string {
  * available, and the board table. Cited rows are the analysts' shortlist. The board is
  * always there, capped, so a failed analyst seat cannot leave the manager with nothing to price.
  */
-export function renderScorecardManagerPrompt(bb: Blackboard): string {
+/** Fixed manager framing (brief, scorecards, shortlist, consensus) shared across board pages. */
+export function renderScorecardManagerSharedFrame(bb: Blackboard): string {
   const critic = !bb.critic
     ? "(no critic this run)"
     : (bb.critic as any).unstructured
@@ -100,7 +102,24 @@ Critic scorecard:
 ${critic}
 
 Analyst shortlist (rows an analyst cited):
-${renderCitedRows(bb)}${consensusSection}
+${renderCitedRows(bb)}${consensusSection}`;
+}
+
+/** Board-only paged manager prompt; the fixed frame travels once in the shared system block. */
+export function renderScorecardManagerBoardPage(page: ManagerPageComposeInput): string {
+  const chunkLabel = page.chunkTotal && page.chunkTotal > 1
+    ? ` (Chunk ${(page.chunkIndex ?? 0) + 1}/${page.chunkTotal})`
+    : '';
+  return `Full Slate Part ${page.index + 1}/${page.total}${chunkLabel}
+
+Board (cite these row ids, header first):
+${pageBoardText(page.headersText, page.dossierText)}
+
+Keep the existing output format. Give every leg as its row id (for example R12) from the board above. Never invent a row id.`;
+}
+
+export function renderScorecardManagerPrompt(bb: Blackboard): string {
+  return `${renderScorecardManagerSharedFrame(bb)}
 
 Board (cite these row ids, header first):
 ${bb.board || '(no board table in this request)'}
@@ -208,35 +227,57 @@ export async function executeScorecardSynthesis(p: {
     ? blackboard.boardEntries
     : buildFullBoardEntries(boardHeaders, []);
   let managerPromptPages: string[] | undefined;
+  let managerPageSpecs: Array<{ index: number; total: number; eventIds: string[]; headersText: string; dossierText: string }> | undefined;
+  const managerSharedFrame = renderScorecardManagerSharedFrame(blackboard);
   if (!singleManagerFits && boardHeaders.length > 0) {
+    const builtSystem = buildManagerSystemForTarget(
+      { provider: String(managerAgent.provider || ''), modelName: String(managerAgent.modelName || '') },
+      managerSharedFrame,
+      managerSystemBudget
+    );
+    const pagedSystem = builtSystem?.system || `${managerSystemBudget}\n\n${managerSharedFrame}`;
     const planned = planFullBoardPages({
       headers: boardHeaders,
       entries: boardEntries,
-      systemInstruction: managerSystemBudget,
+      systemInstruction: pagedSystem,
       maxPromptChars: managerLimits.maxPromptChars,
       ...(managerLimits.maxInputTokens !== undefined ? { maxInputTokens: managerLimits.maxInputTokens } : {}),
       maxPages: MAX_SLATE_EVENTS,
       maxGamesPerPage: 7,
       headerOptionsLimit: 0,
       toolSchemaChars: 2,
-      // Reserve room for the manager seat feedback note appended before send.
-      dossierCharReserve: 400,
-      composePrompt: page =>
-        `Full Slate Part ${page.index + 1}/${page.total}\n\n${renderScorecardManagerPrompt({
-          ...blackboard,
-          board: pageBoardText(page.headersText, page.dossierText),
-        })}`,
+      // Reserve room for chunk labels and the manager seat feedback note appended before send.
+      dossierCharReserve: 96,
+      composePrompt: page => renderScorecardManagerBoardPage({
+        headersText: page.headersText,
+        dossierText: page.dossierText,
+        eventIds: page.eventIds,
+        index: page.index,
+        total: page.total
+      }),
     });
     if (!planned || planned.plan.pages.length === 0) {
       throw new Error('Full-board manager paging required but no valid page plan fit provider budget; refusing truncated manager prompt.');
     }
     managerPromptPages = planned.plan.pages.map(page => page.prompt);
+    managerPageSpecs = planned.plan.pages.map(page => ({
+      index: page.index,
+      total: page.total,
+      eventIds: page.eventIds,
+      headersText: page.headersText,
+      dossierText: page.dossierText
+    }));
     context.addEvent({
       agentRole: "Scorecard Blackboard",
       action: "Manager Prompt Paged for Full Board",
       modelName: "Local/Blackboard",
-      prompt: `Split full board into ${managerPromptPages.length} page(s) across ${boardHeaders.length} game(s).`,
-      output: { pages: managerPromptPages.length, games: boardHeaders.length },
+      prompt: `Shared fixed frame (${managerSharedFrame.length} chars) built once; page prompts carry only page board data across ${managerPromptPages.length} page(s) and ${boardHeaders.length} game(s).`,
+      output: {
+        pages: managerPromptPages.length,
+        games: boardHeaders.length,
+        sharedFrameChars: managerSharedFrame.length,
+        maxPagePromptChars: Math.max(...managerPromptPages.map(page => page.length))
+      },
       durationMs: 0,
     });
   }
@@ -316,6 +357,13 @@ export async function executeScorecardSynthesis(p: {
     {
       ...(blackboard.board ? { rawBoard: blackboard.board } : {}),
       ...(managerPromptPages && managerPromptPages.length > 1 ? { promptPages: managerPromptPages } : {}),
+      ...(managerPageSpecs && managerPageSpecs.length > 1 ? {
+        pageSpecs: managerPageSpecs,
+        sharedFrame: managerSharedFrame,
+        pageHeaders: boardHeaders,
+        pageEntries: boardEntries,
+        composePagePrompt: renderScorecardManagerBoardPage,
+      } : {}),
       ...(specialistPicks.length > 0 ? { specialistPicks } : {}),
       ...(criticEntry ? { criticScorecard: criticEntry } : {}),
       ...(criticApprovedRowIds.length > 0 ? { approvedRowIds: criticApprovedRowIds } : {}),
