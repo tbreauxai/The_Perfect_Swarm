@@ -141,6 +141,7 @@ import {
     type GameEvidencePlan
 } from "./evidencePlanner.ts";
 import { runClusterPipeline } from "./clusterPipeline.ts";
+import { buildGuardedZeroPickFinalAnalysis, isGuardedZeroPickShortCircuit } from "./guardedZeroPickShortCircuit.ts";
 import { compileSynthesisPrompt, executeManagerSynthesis } from "./synthesisPipeline.ts";
 import {
     recordDegraded,
@@ -824,6 +825,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             let stage2CriticApproved: boolean | undefined = undefined;
             let stage2CriticBlanketVeto = false;
             let stage1HadProposedPicks = false;
+            let guardedZeroPickShortCircuit = false;
             const stage2CriticApprovedRows: string[] = [];
             const stageSpecialistPicks: any[] = [];
             const stageSeatScorecards: any[] = [];
@@ -1038,6 +1040,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 };
                 const criticReports = flatReports.filter(isCriticSeat);
                 const nonCriticReports = flatReports.filter(r => !isCriticSeat(r));
+                guardedZeroPickShortCircuit = isGuardedZeroPickShortCircuit({
+                    analysts,
+                    allAnalystReports: clusterResult.allAnalystReports,
+                    degraded: getDegraded(context),
+                    isMorningJudgeRun
+                });
                 let stage2UnauditedLegs: VetoedLegTarget[] = [];
                 let stage2AuditNote: string | undefined;
                 stage1HadProposedPicks = nonCriticReports.some(r =>
@@ -1383,7 +1391,17 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             )
                             .filter((item: any) => item && item.tool === 'get_market_movement' && item.eventId);
 
-                        if (blackboard) {
+                        if (guardedZeroPickShortCircuit) {
+                            finalAnalysis = buildGuardedZeroPickFinalAnalysis();
+                            context.addEvent({
+                                agentRole: "System Orchestrator",
+                                action: "Zero-Pick Short-Circuit — Critic and Manager Skipped",
+                                modelName: "Local/DeterministicGuard",
+                                prompt: "Both analyst seats (a1, a2) returned zero picks; verdict_v1 guarded short-circuit skipped Critic and Manager.",
+                                output: { verdictV1: true, analystSeats: ["a1", "a2"], picks: 0, criticCalled: false, managerCalled: false },
+                                durationMs: 0
+                            });
+                        } else if (blackboard) {
                             // R2-S4/S5: critic + manager see the brief, the scorecards and citedRows only (never the full data).
                             // The critic runs when deep analysis is on (same gate as the verification critic).
                             finalAnalysis = await executeScorecardSynthesis({
@@ -1619,7 +1637,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             ? { notes: scCritic.key_risk.trim() }
                             : (scCritic.unstructured && scCritic.text ? { notes: String(scCritic.text).trim() } : {}))
                     });
-                } else if (deepAnalysisRequested) {
+                } else if (deepAnalysisRequested && !guardedZeroPickShortCircuit) {
                     // L87: a critic seat can run inside the analyst cluster and land in blackboard.scorecards
                     // without setting blackboard.critic (e.g. both proposer seats failed). Treat that parsed
                     // critic scorecard as a healthy critic instead of an audit failure.
@@ -1979,6 +1997,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     );
                     const criticRequired =
                         !clusterResult.earlyExitTriggered &&
+                        !guardedZeroPickShortCircuit &&
                         ((scorecardMode && deepAnalysisRequested) ||
                             hasCriticAnalyst ||
                             finalCriticReports.length > 0 ||

@@ -1,45 +1,48 @@
-# L89 Deterministic Hard-Game Follow-Up Walkthrough
+# L91 Guarded Zero-Pick Short-Circuit Walkthrough
 
-## Removed call
-- **Where:** `src/swarm/engine/seatToolLoop.ts`, `hardGameFollowUpRound`.
-- **Call:** `runAgentWithDeadline(followUpPrompt, buildToolsConfig(followUpNativeTools))` with the `HARD GAME FOLLOW-UP` prompt (built by `buildFittedUserPrompt(followUpBody, JSON.stringify(followUpNativeTools))`), followed by `followUpRegistry.parseToolCalls(followUpOutput)` and filtering/slicing.
-- **Why it existed:** after the first tool round, `detectHardGames()` computed `hardGameIds`, `followUpToolsByGame`, and `followUpTools` deterministically, then the code still asked the model to choose up to 2 follow-up tool calls from those tools.
+## Problem
+When both proposer seats `a1` and `a2` return zero picks, the current flow still calls the Risk Critic and Manager even though there is no proposed ticket to audit or synthesize. The legacy `evaluateEarlyExit` path skips synthesis for high-confidence predictions, but its output format is the old `ui_title`/`components` shape and is not a safe `verdict_v1` result.
+
+## Guard
+`isGuardedZeroPickShortCircuit` fires only when all of these are true:
+- `isSwarmVerdictV1Enabled()` is true (`SWARM_VERDICT_V1` is `1` or `shadow`).
+- The run is not `morning_judge`.
+- Analyst seats with ids `a1` and `a2` are both present and neither is degraded.
+- Both seats returned at least one valid report (no `_placeholder`, `unstructured`, `parseFailed`, or scorecard `unstructured`).
+- Every non-critic analyst report has zero picks across `picks`, `scorecard.pick`, `scorecard.picks`, `scorecard.parlay.rows`, and `scorecards[].pick/picks/parlay.rows`.
+
+Any other state (one analyst with picks, missing/degraded seat, extra non-critic picks, verdict_v1 off, morning run) keeps the current flow.
 
 ## Behavior before
-1. Prefetch betting-seat path or normal tool round runs first tools.
-2. `detectHardGames()` computes hard games and untried core key-fact tools per game (`get_matchup_fundamentals`, `get_injury_and_roster_delta`, `get_market_movement`).
-3. If hard games exist, tools are available, and not strict/morning: an extra LLM call (`HARD GAME FOLLOW-UP` prompt + scoped tool schema) asks the model for up to 2 follow-up calls.
-4. Parsed calls are filtered to hard games and `followUpToolsByGame[gameId]`, sliced to `HARD_GAME_FOLLOWUP_MAX_CALLS` (2), then executed with `executeCalls(..., { extraCap: 2 })`.
-5. Extra LLM round is counted in `rounds` (normal hard path 3, prefetch hard path 2, prefetch anti-pass 3).
+1. Cluster runs proposer seats; if critic seats are in the analyst roster, stage-1 critic runs next.
+2. Engine extracts reports/scorecards and runs `executeScorecardSynthesis`, `runDeepAnalysisVerification`, or `executeManagerSynthesis`.
+3. Critic and Manager provider calls run even when both analysts returned zero picks.
 
 ## Behavior after
-1. Same first tools and same `detectHardGames()` map.
-2. Follow-up eligibility is limited to hard games with a trace entry from the first round; games skipped by `maxToolCalls` stay covered by that cap (keeps `runNov20i` S3 cap=6 fixture).
-3. Calls are built directly from `assessment.followUpToolsByGame` in registry-checked round-robin order across hard games, capped at `HARD_GAME_FOLLOWUP_MAX_CALLS` (2):
-   - `get_market_movement` uses `{ game_id, market_type: resolvePrefetchMarketType(params.marketTypesByGame?.[gId] ?? params.marketType) }` (default `all`).
-   - Other key-fact tools use `{ game_id }`.
-4. Calls run through the same `executeCalls(..., { extraCap: 2 })` path, so cache, 1500ms per-tool timeout, result fields, evidence merging, and error returns are unchanged.
-5. No `HARD GAME FOLLOW-UP` LLM call or extra LLM round; `rounds` counts LLM rounds only (normal hard path 2, prefetch hard path 1, prefetch anti-pass 2).
-6. Strict/morning guards, trace/timeout/error handling, provider seats, routing, budgets, critic prefetch (PR #265), and O18 anti-pass remain unchanged.
+1. In the engine, after critic/non-critic reports are extracted, the guard sets `guardedZeroPickShortCircuit` when active.
+2. Before synthesis, the engine builds a `verdict_v1`-compatible zero-pick analysis and skips `executeScorecardSynthesis`, `runDeepAnalysisVerification`, and `executeManagerSynthesis`:
+   - `ui_title: "NO PLAY — No Analyst Picks"`
+   - `picks: []`, `pass: true`, `status: "no_play"`, `wageringPass: true`, `criticApproved: false`
+   - `verdict_v1: { picks: [], vetoedLegs: [], criticApproved: false, wageringPass: true, contractVersion: 1 }`
+   - `zeroPickShortCircuit: true`
+3. A `Zero-Pick Short-Circuit — Critic and Manager Skipped` event is logged.
+4. The scorecard critic audit block does not mark the intentionally skipped critic as failed; the final critic integrity guard excludes the guarded path from `criticRequired`, so the run completes with `status: "complete"` and `partial: false`; `attachStructuredPassResult` still reports `allSpecialistsPassed: true`.
+5. In the cluster single-chunk path, when a critic seat is in the agent roster, the same guard skips stage-1 critic execution and logs `Zero-Pick Short-Circuit — Critic Skipped`.
+6. Legacy `earlyExit` is untouched: `src/swarm/engine/earlyExit.ts` and `evaluateEarlyExit` behavior/output remain unchanged; when `earlyExitTriggered` is true, the engine still uses `clusterResult.earlyFinalAnalysis` before any guarded path.
 
 ## Regression coverage
-- `src/swarm/engine/hardGameFollowup.test.ts` (10 tests):
-  - hard-game follow-up uses exactly the computed tools, no `HARD GAME FOLLOW-UP` LLM call, only hard game targeted, final pick preserved.
-  - deterministic cap at 2 when computed map has more tools.
-  - round-robin spread across hard games keeps final picks and tools invoked.
-  - hard prefetch betting seat gets deterministic follow-up with 1 LLM call, same tools/evidence/picks.
-  - normal games and morning judge runs still skip follow-up.
-- Existing fixtures unchanged and passing:
-  - `src/__repro__/criticAuditPicks.repro.test.ts` (7 tests): pick coverage unchanged (Pelicans +12.5 preserved, Lobos -8.5/35+ PPG stripped).
-  - `src/__repro__/runNov20i.repro.test.ts` (5 tests): Groq `maxToolCalls=6` cap unchanged.
-  - `src/swarm/engine/seatToolLoop.test.ts` (22 tests): O18 anti-pass re-run and morning pass acceptance tests pass.
+`src/swarm/engine/guardedZeroPickShortCircuit.integration.test.ts` (4 tests):
+1. Both `a1` and `a2` return zero picks with `SWARM_VERDICT_V1=1` → Critic/Manager call counts stay 0, zero-pick verdict fields and `verdict_v1` envelope are correct, `passResult.allSpecialistsPassed` is true.
+2. Critic seat included in the agent roster with both analysts zero and verdict_v1 active → Critic/Manager call counts stay 0 and verdict is correct.
+3. One analyst has picks with verdict_v1 active → Critic and Manager still run and approved picks reach `verdict_v1`.
+4. Verdict_v1 off with both analysts zero → Critic and Manager still run, current NO PLAY behavior holds, and `verdict_v1` is not attached.
 
 ## Checks
 - `npx tsc --noEmit` — pass (exit 0).
-- Focused tests — hardGameFollowup 10, seatToolLoop 22, criticAuditPicks 7, runNov20i 5: all pass (44 tests).
-- `npm run test:unit` — 368 files, 2,859 passed, 6 skipped.
+- Focused tests — guardedZeroPickShortCircuit 4, criticIntegrity 12, criticPromptBudget, scorecardMode, scorecardPassResult: 5 files / 33 tests pass.
+- `npm run test:unit` — 369 files, 2,863 passed, 6 skipped.
 - `npm run build` — pass.
 - `node scripts/generate-architecture-map.mjs` — pass (no tracked diff).
 
 ## PR
-- Branch `fix/l89-deterministic-hard-game-followup` pushed; PR #374 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/374
+- Branch `fix/l91-guarded-zero-pick-short-circuit` pushed; PR #375 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/375
