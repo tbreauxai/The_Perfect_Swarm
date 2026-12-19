@@ -21,6 +21,7 @@ import { parseJsonSafe, guardManagerResponse } from '../../src/swarm/parser.ts';
 import { ManagerResponseSchema } from '../../src/swarm/schemas.ts';
 import { AnalystScorecardSchema, CriticScorecardSchema } from '../../src/swarm/types.ts';
 import type { ShadowAgentConfig, ShadowSnapshot } from './adapter.ts';
+import { assertShadowSnapshotContextComplete } from './snapshotContext.ts';
 import {
   renderLessonsPromptBlock,
   summarizeLessons,
@@ -504,6 +505,7 @@ export async function runShadowSwarm(
   snapshot: ShadowSnapshot,
   options: RunShadowSwarmOptions = {}
 ): Promise<ShadowRunReport> {
+  assertShadowSnapshotContextComplete(snapshot);
   const runId = options.runId || `shadow-${randomUUID()}`;
   const timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_SHADOW_TIMEOUT_MS;
   const controller = new AbortController();
