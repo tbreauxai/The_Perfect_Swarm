@@ -84,4 +84,4 @@ Updated obsolete scoping tests in: `criticScopedEvidence.test.ts`, `runNov20.rep
 - Early critic / scorecard critic may make more pages than analysts (10–13 for 37 games) because their verdict/scorecard instructions reserve budget; each page still stays inside the critic provider cap.
 - Tool pulls for critics stay scoped to proposed/target event ids even though the prompt shows the full board.
 - No paid models, new providers, env/flag changes, or schema/DB changes.
-- PR against `main` (not merged) will be linked after push.
+- PR #381 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/381

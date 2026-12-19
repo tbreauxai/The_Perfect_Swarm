@@ -41,4 +41,4 @@ Every seat must receive all slate games (up to `MAX_SLATE_EVENTS` = 64), every b
 - [x] Updated `task.md`, `implementation_plan.md`, `walkthrough.md`, and `plans/fix-queues.md`.
 
 ## **[Stage 5 | Persona: Git Master]**
-- [ ] Commit, push branch, open one PR against `main` (not merged).
+- [x] Commit `4578d53`, push branch `fix/full-board-all-seats`, open one PR against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/381
