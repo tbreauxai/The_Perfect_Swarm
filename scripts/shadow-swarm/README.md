@@ -287,11 +287,12 @@ existing grading code). Contract:
       "awayTeam": "LA Clippers",
       "homeScore": 112,
       "awayScore": 108,
-      "closingOdds": { "R1": -105 }
+      "closingOdds": { "R1": -105 },
+      "closingOddsOther": { "R1": -115 }
     }
   },
   "legs": {
-    "R4": { "result": "loss", "closingOdds": -115 },
+    "R4": { "result": "loss", "closingOdds": -115, "closingOddsOther": -105 },
     "R7": { "result": "pending" }
   }
 }
@@ -299,30 +300,46 @@ existing grading code). Contract:
 
 - `events`: object keyed by snapshot `eventId` (or array with `eventId`/`event_id`/`id`). Fields:
   `completed: true` (or `final: true` / `status: "final"`), `homeScore`/`awayScore` (or snake_case),
-  `homeTeam`/`awayTeam` (or snake_case), optional `homeAbbr`/`awayAbbr`, and optional
-  `closingOdds`/`closing_odds` keyed by row id. Scores alone settle `SPR`, `ML`, and `TOT` legs:
+  `homeTeam`/`awayTeam` (or snake_case), optional `homeAbbr`/`awayAbbr`, optional
+  `closingOdds`/`closing_odds` keyed by row id (picked side), and optional
+  `closingOddsOther`/`closing_odds_other` keyed by row id (opposite side of the same close).
+  Scores alone settle `SPR`, `ML`, and `TOT` legs:
   spread margin = picked score - opponent score + line; moneyline tie is a push; total uses `O`/`U`
   and the line; exact line/total is a push. Team names match on normalized full name, prefix, known
   abbreviation, or a surname word; table-row catalog entries use the live `getEventIdForPick`
   mapping when an event/header id must be resolved.
 - `legs`: object keyed by row id (or array with `rowId`/`row`) with `result: "win" | "loss" |
-  "push" | "pending"` (aliases `won`/`lost`/`tie`/`open` are accepted) and optional `closingOdds`,
-  `closingOddsAmerican`, or `closingPrice`. An explicit leg result always takes precedence over
-  event-score settlement. Unsupported markets stay `pending` unless an explicit leg result exists.
+  "push" | "void" | "pending"` (aliases `won`/`lost`/`tie`/`voided`/`canceled`/`cancelled`/`open`
+  are accepted) and optional `closingOdds`, `closingOddsAmerican`, or `closingPrice` for the picked
+  side, plus `closingOddsOther`, `closingOddsAmericanOther`, or `closingPriceOther` for the
+  opposite side. An explicit leg result always takes precedence over event-score settlement.
+  Unsupported markets stay `pending` unless an explicit leg result exists.
 - A missing event, incomplete event/status, missing final score, missing spread/total line, or
   unmatched team stays `pending` with a reason such as `event_not_completed`, `event_not_found`,
   or `team_not_matched_to_event`.
-- `closingOdds` is optional per leg. When present, CLV = `closingImplied - pickImplied` using
-  no-vig-free American odds implied probability, reported per leg and as an audit average.
+- CLV is the DuelOdds stake-return percent: `(closingDevigProb * placedDecimal - 1) * 100`,
+  where `closingDevigProb` is the Shin two-way de-vig (`DEVIG_METHOD = 'shin'`) of the closing
+  prices and `placedDecimal` is the decimal form of the pick's American odds. It is rounded to 2
+  decimals in `clvPercent`; `clvProbability` is `clvPercent / 100`.
+- CLV needs both closing prices: the picked side (`closingOdds`) and the opposite side
+  (`closingOddsOther`). If either side is missing or invalid (zero, non-finite, or `|odds| < 100`),
+  CLV is null. Push and void legs have null CLV (no CLV sample), matching DuelOdds
+  `classifyClvRow`.
+- Shadow grading math is pinned to DuelOdds `src/math/odds.ts` and `src/math/clv.ts` (`clvPct`,
+  `DEVIG_METHOD = 'shin'`). `scripts/shadow-swarm/gradingMath.ts` mirrors those formulas, and
+  `scripts/shadow-swarm/clvParity.test.ts` holds a pinned reference copy plus parity tests. If
+  DuelOdds changes its odds or CLV math, update `gradingMath.ts` and the reference copy in
+  `clvParity.test.ts` together, then re-run `npx vitest run scripts/shadow-swarm/clvParity.test.ts`.
 
 Output is `<date-dir>/grade.json` by default (`--out` overrides the file). It records each leg's
 result, basis (`explicit`/`event_score`/`pending`), reason, odds/line, closing odds and CLV, plus
-`parlayResult` (`win`/`loss`/`push`/`pending`/`no_play`), `parlay` counts, `pendingLegs`,
-`pendingEventIds`, `attempts`, `firstGradedAt`, and `retryPending`. A parlay with a loss is a loss;
-otherwise any pending leg keeps it pending; all wins is a win; all pushes is a push; wins with
-pushes is a win. Re-running grading (for example at 3am with `--retry-pending` and an updated
-outcomes file) overwrites only `grade.json`, increments `attempts`, preserves `firstGradedAt`, and
-never edits `pick.json`.
+`parlayResult` (`win`/`loss`/`push`/`pending`/`no_play`), `parlay` counts (including `voids`),
+`pendingLegs`, `pendingEventIds`, `attempts`, `firstGradedAt`, and `retryPending`. A `void` leg
+settles like a push refund (stake returned) and is recorded in `parlay.voids`. A parlay with a
+loss is a loss; otherwise any pending leg keeps it pending; all wins is a win; all pushes/voids is
+a push; wins with pushes or voids is a win. Re-running grading (for example at 3am with
+`--retry-pending` and an updated outcomes file) overwrites only `grade.json`, increments
+`attempts`, preserves `firstGradedAt`, and never edits `pick.json`.
 
 ## Audit mode
 
@@ -383,7 +400,7 @@ npm run shadow:swarm -- audit --date 2026-12-17 \
    ```bash
    npm run shadow:swarm -- grade --date 2026-12-17 --outcomes <outcomes-midnight.json>
    ```
-   Each leg is win/loss/push/pending and the parlay result is recorded in `grade.json`.
+   Each leg is win/loss/push/void/pending and the parlay result is recorded in `grade.json`.
 3. **3am — retry pending.** If late games were pending, refresh the outcomes JSON and run:
    ```bash
    npm run shadow:swarm -- grade --date 2026-12-17 --outcomes <outcomes-0300.json> --retry-pending
