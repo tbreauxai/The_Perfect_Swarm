@@ -66,6 +66,8 @@ export interface SwarmWorkflowParams {
     scorecardMode?: boolean;
     /** Test profile: one shadow-style seat reads the whole board. Default roster unchanged. */
     singleSeatMode?: boolean;
+    /** Test profile: two-seat comparison (Gemini pair or producer + challenger). Default roster unchanged. */
+    twoSeatProfile?: 'gemini-pair' | 'producer-challenger';
     onEvent?: (event: SwarmEvent) => void;
     onMemoryLearned?: (event: LearnedMemoryEvent) => void;
     onStage?: (stagePayload: SwarmStagePayload) => void;

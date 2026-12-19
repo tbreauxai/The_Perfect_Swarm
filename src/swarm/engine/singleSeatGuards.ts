@@ -135,7 +135,41 @@ export function parseSingleSeatTeamRecordFacts(
     fact.aliases = buildTeamAliases(fact.team, fact.code);
     facts.push(fact);
   }
+  addUniqueLeadingAliases(facts);
   return facts;
+}
+
+/**
+ * Three-word team names often get shortened to the city in model prose
+ * ("Portland is 5-5 overall" for Portland Trail Blazers). Add those leading
+ * tokens when they are unique on the game so claims bind to the right team.
+ */
+function addUniqueLeadingAliases(facts: SingleSeatTeamRecordFact[]): void {
+  if (facts.length < 2) return;
+  const candidates = facts.map((fact) => {
+    const words = normalizeTeamToken(fact.team).split(/\s+/).filter(Boolean);
+    if (words.length < 3) return [] as string[];
+    const leads: string[] = [];
+    const first = words[0] || '';
+    if (first.length >= 4 && !/^(?:state|tech|university|college|team)$/.test(first)) leads.push(first);
+    const two = words.slice(0, 2).join(' ');
+    if (two.length >= 4) leads.push(two);
+    return leads;
+  });
+  const owners = new Map<string, Set<number>>();
+  candidates.forEach((aliases, idx) => {
+    for (const alias of aliases) {
+      if (!owners.has(alias)) owners.set(alias, new Set());
+      owners.get(alias)!.add(idx);
+    }
+  });
+  candidates.forEach((aliases, idx) => {
+    for (const alias of aliases) {
+      if ((owners.get(alias)?.size || 0) !== 1) continue;
+      if (!facts[idx]?.aliases.includes(alias)) facts[idx]?.aliases.push(alias);
+    }
+    facts[idx]?.aliases.sort((a, b) => b.length - a.length);
+  });
 }
 
 export function buildSingleSeatRecordFactMap(
@@ -839,7 +873,7 @@ export function applySingleSeatGuards(input: {
         .split(/(?<=[.!?])\s+|\n+|;\s*|\s+\|\s+/)
         .map((c) => c.trim())
         .filter(Boolean);
-      const healthClaimRx = /\b(?:health[- ]impact\s+(?:edge|advantage)|health\s+edge|injury\s+edge|health\s+advantage|injury\s+advantage)\b/i;
+      const healthClaimRx = /\b(?:(?:health|injury)[- ]impact\s+(?:edge|advantage)|health\s+edge|injury\s+edge|health\s+advantage|injury\s+advantage|health\s+balance\s+(?:home|away|conditional)_?advantage)\b/i;
       const healthClause = clauses.find(
         (c) =>
           (HEALTH_ADVANTAGE_CLAIM_REGEX.test(c) || healthClaimRx.test(c)) &&

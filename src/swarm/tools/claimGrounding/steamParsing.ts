@@ -67,7 +67,7 @@ export const UNCERTAIN_Q_HEALTH_CLAIM_REGEX =
   /\b(?:healthy\s+roster|roster\s+health(?:\s+support)?|healthier\s+roster|clean\s+bill\s+of\s+health)\b/i;
 
 export const HEALTH_CLAIM_NEGATION_OR_DISCLAIMER_REGEX =
-  /\b(?:no|not|without|lacks?|neither|zero|disqualif\w*|cannot\s+claim|(?:does|do|did|is|are|was|were)\s+not\s+(?:hold|have|provide|offer|grant)|(?:doesn't|don't|isn't|aren't|won't|can't)|uncertain_questionable|symmetric|balanced|neutral|comparable|caution|risk|flag|caveat|voids?|negat\w*|ruled\s+out\s+as)\b/i;
+  /\b(?:no|not|without|lacks?|neither|zero\s+(?:health|injury|roster)\s+(?:advantage|edge|asymmetry)|disqualif\w*|cannot\s+claim|(?:does|do|did|is|are|was|were)\s+not\s+(?:hold|have|provide|offer|grant)|(?:doesn't|don't|isn't|aren't|won't|can't)|uncertain_questionable|symmetric|balanced|neutral|comparable|caution|risk|flag|caveat|voids?|negat\w*|ruled\s+out\s+as)\b/i;
 
 export const BLANKET_MULTI_LEG_SUBJECT_REGEX =
   /\b(?:each\s+(?:leg|pick|play|selection|game|side)|all\s+(?:(?:two|three|four|five|\d+)\s+)?(?:legs?|picks?|plays?|selections?|sides?)|every\s+(?:leg|pick|play|selection|side)|both\s+(?:legs?|picks?|plays?|selections?|sides?)|(?:the\s+)?(?:2|3|4)-leg\s+parlay|parlay\s+legs?)\b/i;

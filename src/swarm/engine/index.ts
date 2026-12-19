@@ -132,6 +132,11 @@ import {
     executeSingleSeatReasoning,
     SINGLE_SEAT_AGENT_CONFIG
 } from "./singleSeat.ts";
+import {
+    isTwoSeatProfileMode,
+    resolveTwoSeatPrimarySeat,
+    executeTwoSeatProfile
+} from "./twoSeatProfiles.ts";
 import { createRunMemoryBudget, createSeatMemoryBudget, guardCallerMemoryBudget, resolveMemoryGrounding } from "./memoryGrounding.ts";
 import { getSeatFeedbackNote, recordSeatFeedbackOnChange, snapshotSeatOutput } from "./seatFeedback.ts";
 import { isMorningMemoryRetrievalEnabled } from "../morning/memoryFlag.ts";
@@ -213,10 +218,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
     }
     console.log(`[Swarm] workflow ${(context as any).id} start`);
     const unsubscribe = onEvent ? context.subscribe(onEvent) : undefined;
-    // Test profile: one shadow-style seat on the full board. Never mixed with the multi-seat roster.
-    const singleSeatMode = isSingleSeatMode(settings, params);
+    // Test profiles: single-seat or two-seat full-board runs. Never mixed with the multi-seat roster.
+    const twoSeatProfile = isTwoSeatProfileMode(settings, params);
+    const singleSeatMode = !twoSeatProfile && isSingleSeatMode(settings, params);
+    const shadowProfileMode = singleSeatMode || Boolean(twoSeatProfile);
     // R2: opt-in scorecard + blackboard flow (request or settings); never for morning_judge.
-    const scorecardMode = singleSeatMode ? false : isScorecardMode(params, settings);
+    const scorecardMode = shadowProfileMode ? false : isScorecardMode(params, settings);
 
     try {
         // A client disconnect or run deadline stops the run before any provider call.
@@ -401,12 +408,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
 
         // 0. Infer Task Complexity via ModelRouter
         // R2: scorecard mode always runs the full swarm (the fast path has no scorecards or blackboard).
-        const forceFullSwarm = singleSeatMode || scorecardMode || (params.forceFullSwarm ?? settings?.forceFullSwarm ?? settings?.disableFastPath ?? false);
+        const forceFullSwarm = shadowProfileMode || scorecardMode || (params.forceFullSwarm ?? settings?.forceFullSwarm ?? settings?.disableFastPath ?? false);
         const deepAnalysisFlag = enableDeepAnalysis ?? settings?.enableDeepAnalysis ?? false;
         // Preloaded game context remains an explicit cache bypass. Freshness
         // (odds window, decision_as_of) is time-based and not represented in
         // content_hash, so a cached answer could outlive a freshness gate.
-        const bypassCache = singleSeatMode || Boolean(params.preloadedGameContext) || (params.bypassCache ?? false);
+        const bypassCache = shadowProfileMode || Boolean(params.preloadedGameContext) || (params.bypassCache ?? false);
         const complexity: TaskComplexity = complexityOverride || ModelRouter.inferComplexity(
             task,
             (data || '').length,
@@ -462,13 +469,20 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         // 0d. Resolve A/B Testing Experiment Variant
         const { activeExperiment, activeVariant } = resolveExperimentVariant(settings, targetAppId, task, context);
 
-        // 1. Resolve Manager, Analysts, and Critic (single-seat mode uses one NVIDIA seat only).
+        // 1. Resolve Manager, Analysts, and Critic (test profiles use one primary seat; two-seat adds its own seats).
         let managerAgent: any;
         let analysts: any[];
         let dedicatedCriticAgent: any;
         let managerModel: string;
         let managerConfig: any;
-        if (singleSeatMode) {
+        if (twoSeatProfile) {
+            const seat = resolveTwoSeatPrimarySeat(twoSeatProfile, settings, defaultAi);
+            managerAgent = seat.agent;
+            analysts = [seat.agent];
+            dedicatedCriticAgent = null;
+            managerModel = seat.primaryModel;
+            managerConfig = seat.config;
+        } else if (singleSeatMode) {
             const single = resolveSingleSeatAgent(settings, defaultAi);
             managerAgent = single.agent;
             analysts = [single.agent];
@@ -794,22 +808,35 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 recordRunDebugRunToolResults(runContextId, curatedDossier.sections);
             }
 
-            // Single-seat test profile: one full-board pass (Analyst + Manager + Risk Critic), Ultra -> Super only.
-            if (singleSeatMode) {
+            // Test profiles: single-seat baseline or two-seat comparison on the full board.
+            if (singleSeatMode || twoSeatProfile) {
                 const rawBoardSource = typeof data === 'string' && data.trim() ? data : (profilingResult.rawInput || task);
                 const singleHeaders = parseGameHeaders(rawBoardSource, params.eventIds);
-                const singleResult = await executeSingleSeatReasoning({
-                    agent: managerAgent,
-                    task,
-                    data: rawBoardSource,
-                    headers: singleHeaders,
-                    entries: unifiedSlateDossier?.entries,
-                    context,
-                    signal: runSignal,
-                    bypassCache,
-                    eventIds: params.eventIds
-                });
-                finalAnalysis = singleResult.finalAnalysis;
+                const profileResult = twoSeatProfile
+                    ? await executeTwoSeatProfile({
+                        profile: twoSeatProfile,
+                        task,
+                        data: rawBoardSource,
+                        headers: singleHeaders,
+                        entries: unifiedSlateDossier?.entries,
+                        context,
+                        settings,
+                        defaultAi,
+                        signal: runSignal,
+                        bypassCache
+                    })
+                    : await executeSingleSeatReasoning({
+                        agent: managerAgent,
+                        task,
+                        data: rawBoardSource,
+                        headers: singleHeaders,
+                        entries: unifiedSlateDossier?.entries,
+                        context,
+                        signal: runSignal,
+                        bypassCache,
+                        eventIds: params.eventIds
+                    });
+                finalAnalysis = profileResult.finalAnalysis;
                 if (!curatedDossier && hop1Plan) {
                     const evidenceItems = Array.isArray(unifiedSlateDossier?.toolEvidenceItems)
                         ? unifiedSlateDossier!.toolEvidenceItems

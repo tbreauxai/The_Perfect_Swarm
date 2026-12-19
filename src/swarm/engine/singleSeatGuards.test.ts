@@ -282,6 +282,75 @@ describe('single-seat deterministic guards', () => {
     expect(fresh.report.pricedInOutGuard.applied).toBe(true);
     expect(fresh.report.pricedInOutGuard.findings.some((f) => f.flags.includes('priced_in_out_edge'))).toBe(true);
     expect(fresh.analysis.picks).toEqual([]);
+
+    const injuryImpactClaim = {
+      ...baseAnalysis,
+      picks: [
+        {
+          ...baseAnalysis.picks[0],
+          reason:
+            'Houston (8-2, 9.9 net margin, 5-0 L5) is stronger than Memphis, and Houston holds a -4.5 injury impact edge (0 OUT vs Memphis 5 OUT).',
+          reasons: [
+            'Houston overall 8-2 vs Memphis 6-4',
+            'Health balance home_advantage Houston +3.5 impact edge'
+          ]
+        }
+      ]
+    };
+    const injuryImpact = applySingleSeatGuards({
+      analysis: injuryImpactClaim,
+      headers,
+      entries,
+      data: board,
+      evidenceText: board
+    });
+    expect(injuryImpact.report.pricedInOutGuard.applied).toBe(true);
+    expect(injuryImpact.report.pricedInOutGuard.findings.some((f) => f.flags.includes('priced_in_out_edge'))).toBe(true);
+    expect(injuryImpact.analysis.picks).toEqual([]);
+
+    const zeroOutsClaim = {
+      ...baseAnalysis,
+      picks: [
+        {
+          ...baseAnalysis.picks[0],
+          reason:
+            'Houston holds a -4.5 health impact edge with zero outs versus Memphis five outs and two questionable.',
+          reasons: ['Health Balance home_advantage Houston +3.5 impact edge; Houston 0 OUT vs Memphis 5 OUT']
+        }
+      ]
+    };
+    const zeroOuts = applySingleSeatGuards({
+      analysis: zeroOutsClaim,
+      headers,
+      entries,
+      data: board,
+      evidenceText: board
+    });
+    expect(zeroOuts.report.pricedInOutGuard.applied).toBe(true);
+    expect(zeroOuts.analysis.picks).toEqual([]);
+
+    const balanceClauseClaim = {
+      ...baseAnalysis,
+      picks: [
+        {
+          ...baseAnalysis.picks[0],
+          reason:
+            'Houston is 8-2 overall with +9.9 net margin, while Memphis is 6-4 overall and has five OUTs versus zero Rockets OUTs.',
+          reasons: [
+            'Health Balance home_advantage Houston Rockets +3.5 impact edge (MEM 5 OUT impact 3.5 vs HOU 0 OUT impact 0.0)'
+          ]
+        }
+      ]
+    };
+    const balanceClause = applySingleSeatGuards({
+      analysis: balanceClauseClaim,
+      headers,
+      entries,
+      data: board,
+      evidenceText: board
+    });
+    expect(balanceClause.report.pricedInOutGuard.applied).toBe(true);
+    expect(balanceClause.analysis.picks).toEqual([]);
   });
 
   it('wires the PR #385 side-signal guard into the single-seat guard pipeline', () => {
@@ -462,5 +531,30 @@ describe('single-seat deterministic guards', () => {
         (e) => e.agentRole === SINGLE_SEAT_ROLE && e.action === 'Single-Seat Fact Guard'
       )
     ).toBe(true);
+  });
+});
+
+describe('record fact guard team attribution', () => {
+  it('binds leading city claim to a three-word team name and only rewrites the wrong split', () => {
+    const facts = parseSingleSeatTeamRecordFacts(
+      'Home (CHARLOTTE_HORNETS): W-L 1-9 | PF/PA 105.0 / 110.0 | Net Margin -4.1 | Season 1-9 (4-7 Home, Diff -4.1) | L5: 2-3 | Away (PORTLAND_TRAIL_BLAZERS): W-L 5-5 | PF/PA 115.0 / 112.0 | Net Margin -1.7 | Season 5-5 (9-5 Away, Diff -1.7) | L5: 1-4',
+      {
+        eventId: 'nba-401910145',
+        homeName: 'Charlotte Hornets',
+        awayName: 'Portland Trail Blazers'
+      }
+    );
+    const input =
+      'Portland is 5-5 overall and 9-5 away with a -1.7 net margin, while Charlotte is 1-9 at home with a -4.1 net margin.';
+    const result = rewriteUnsupportedRecordSplits(input, facts);
+    expect(result.text).toContain('Portland is 5-5 overall and 9-5 away');
+    expect(result.text).not.toContain('Portland is 1-9');
+    expect(result.text).toContain('Charlotte is 4-7 home');
+    expect(result.rewrites).toHaveLength(1);
+    expect(result.rewrites[0]).toMatchObject({
+      team: 'Charlotte Hornets',
+      claimed: '1-9',
+      after: '4-7 home'
+    });
   });
 });

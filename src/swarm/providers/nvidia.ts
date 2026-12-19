@@ -15,7 +15,7 @@ export function isNvidiaSuperModel(modelName?: string): boolean {
 }
 
 export function isNvidiaSingleSeatShadow(role?: string, agentId?: string): boolean {
-    return /single-seat/i.test(`${String(role || '')} ${String(agentId || '')}`);
+    return /single-seat|two-seat/i.test(`${String(role || '')} ${String(agentId || '')}`);
 }
 
 export function isNvidiaManagerOrCriticSeat(role?: string, agentId?: string): boolean {

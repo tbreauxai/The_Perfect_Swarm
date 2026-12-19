@@ -91,6 +91,8 @@ export interface SwarmEngineSettings {
     scorecardMode?: boolean;
     /** Test profile: one shadow-style reasoning seat (Ultra -> Super) on the full board. Default roster unchanged. */
     singleSeatMode?: boolean;
+    /** Test profile: two-seat comparison (Gemini pair or producer + challenger). Default roster unchanged. */
+    twoSeatProfile?: 'gemini-pair' | 'producer-challenger';
     /** AG7: per-game morning working memory (present only when MORNING_GAME_BLACKBOARD is on and within pilot cap). */
     morningGameBlackboard?: GameBlackboard;
     /** R2-S1: analyst max output tokens in scorecard mode (default 800; reasoning models count thinking toward it). Per-request override. */

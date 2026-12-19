@@ -1,6 +1,7 @@
 import type { Hono } from 'hono';
 import { executeSwarmWorkflow, SwarmEngine, type SwarmWorkflowParams } from '../../engine/index.ts';
 import { SINGLE_SEAT_AGENT_CONFIG, isSingleSeatMode } from '../../engine/singleSeat.ts';
+import { isTwoSeatProfileMode, getTwoSeatAgentConfig } from '../../engine/twoSeatProfiles.ts';
 import { MemoryCortex } from '../../memory/index.ts';
 import { prependCalibrationToData } from '../../feedback/probabilityCalibration.ts';
 import { handleSwarmSse } from '../streaming.ts';
@@ -534,7 +535,13 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 if (Array.isArray(body.agents)) {
                     sanitizedSettings.agents = body.agents.map(sanitizeAgent);
                 }
-                const singleSeatRequested = isSingleSeatMode(sanitizedSettings, body);
+                const twoSeatRequested = isTwoSeatProfileMode(sanitizedSettings, body);
+                if (twoSeatRequested) {
+                    sanitizedSettings.twoSeatProfile = twoSeatRequested;
+                    sanitizedSettings.singleSeatMode = false;
+                    sanitizedSettings.agents = [{ ...getTwoSeatAgentConfig(twoSeatRequested) }];
+                }
+                const singleSeatRequested = !twoSeatRequested && isSingleSeatMode(sanitizedSettings, body);
                 if (singleSeatRequested) {
                     sanitizedSettings.singleSeatMode = true;
                     sanitizedSettings.agents = [{ ...SINGLE_SEAT_AGENT_CONFIG }];
@@ -562,8 +569,9 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     maxSpeculativeConcurrency: body.maxSpeculativeConcurrency,
                     complexityOverride: body.complexityOverride,
                     bypassCache: requestBypass,
-                    scorecardMode: singleSeatRequested ? false : body.scorecardMode === true,
+                    scorecardMode: singleSeatRequested || twoSeatRequested ? false : body.scorecardMode === true,
                     singleSeatMode: singleSeatRequested,
+                    ...(twoSeatRequested ? { twoSeatProfile: twoSeatRequested } : {}),
                     triageMode: body.triageMode,
                     domains: Array.isArray(body.domains) ? body.domains : undefined,
                     ...(typeof body.allowParlay === 'boolean' || scopeCheck.scope.purpose === 'parlay'
@@ -885,7 +893,13 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             if (Array.isArray(body.agents)) {
                 sanitizedSettings.agents = body.agents.map(sanitizeAgent);
             }
-            const singleSeatRequested = isSingleSeatMode(sanitizedSettings, body);
+            const twoSeatRequested = isTwoSeatProfileMode(sanitizedSettings, body);
+            if (twoSeatRequested) {
+                sanitizedSettings.twoSeatProfile = twoSeatRequested;
+                sanitizedSettings.singleSeatMode = false;
+                sanitizedSettings.agents = [{ ...getTwoSeatAgentConfig(twoSeatRequested) }];
+            }
+            const singleSeatRequested = !twoSeatRequested && isSingleSeatMode(sanitizedSettings, body);
             if (singleSeatRequested) {
                 sanitizedSettings.singleSeatMode = true;
                 sanitizedSettings.agents = [{ ...SINGLE_SEAT_AGENT_CONFIG }];
@@ -943,8 +957,9 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 maxSpeculativeConcurrency: body.maxSpeculativeConcurrency,
                 complexityOverride: body.complexityOverride,
                 bypassCache: requestBypass,
-                scorecardMode: singleSeatRequested ? false : body.scorecardMode === true,
+                scorecardMode: singleSeatRequested || twoSeatRequested ? false : body.scorecardMode === true,
                 singleSeatMode: singleSeatRequested,
+                ...(twoSeatRequested ? { twoSeatProfile: twoSeatRequested } : {}),
                 triageMode: body.triageMode,
                 domains: Array.isArray(body.domains) ? body.domains : undefined,
                 ...(typeof body.allowParlay === 'boolean' || scopeCheck.scope.purpose === 'parlay'
