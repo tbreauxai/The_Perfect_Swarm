@@ -64,6 +64,8 @@ export interface SwarmWorkflowParams {
     complexityOverride?: TaskComplexity;
     /** R2: opt-in scorecard + blackboard flow (same as settings.scorecardMode). Ignored for morning_judge runs. */
     scorecardMode?: boolean;
+    /** Test profile: one shadow-style seat reads the whole board. Default roster unchanged. */
+    singleSeatMode?: boolean;
     onEvent?: (event: SwarmEvent) => void;
     onMemoryLearned?: (event: LearnedMemoryEvent) => void;
     onStage?: (stagePayload: SwarmStagePayload) => void;

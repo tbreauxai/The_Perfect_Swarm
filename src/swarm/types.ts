@@ -89,6 +89,8 @@ export interface SwarmEngineSettings {
     optimizationSettings?: SwarmOptimizationSettings;
     /** R2: opt-in scorecard + blackboard flow (chat only; morning_judge runs ignore it). */
     scorecardMode?: boolean;
+    /** Test profile: one shadow-style reasoning seat (Ultra -> Super) on the full board. Default roster unchanged. */
+    singleSeatMode?: boolean;
     /** AG7: per-game morning working memory (present only when MORNING_GAME_BLACKBOARD is on and within pilot cap). */
     morningGameBlackboard?: GameBlackboard;
     /** R2-S1: analyst max output tokens in scorecard mode (default 800; reasoning models count thinking toward it). Per-request override. */
@@ -198,6 +200,8 @@ export interface AgentRunConfig {
         exclude?: boolean;
     };
     timeoutMs?: number;
+    /** Override provider timeout retry (single-seat mode fails over immediately). */
+    retryOnTimeout?: boolean;
     /** Stops this seat's provider call when the run is aborted. */
     signal?: AbortSignal;
     fallbackProviders?: ProviderCredential[];

@@ -126,6 +126,12 @@ export {
 } from "./predictionEnsemble.ts";
 import { bindCortexAndTools } from "./cortexBinding.ts";
 import { resolveExperimentVariant, resolveSwarmAgents } from "./agentResolution.ts";
+import {
+    isSingleSeatMode,
+    resolveSingleSeatAgent,
+    executeSingleSeatReasoning,
+    SINGLE_SEAT_AGENT_CONFIG
+} from "./singleSeat.ts";
 import { createRunMemoryBudget, createSeatMemoryBudget, guardCallerMemoryBudget, resolveMemoryGrounding } from "./memoryGrounding.ts";
 import { getSeatFeedbackNote, recordSeatFeedbackOnChange, snapshotSeatOutput } from "./seatFeedback.ts";
 import { isMorningMemoryRetrievalEnabled } from "../morning/memoryFlag.ts";
@@ -207,8 +213,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
     }
     console.log(`[Swarm] workflow ${(context as any).id} start`);
     const unsubscribe = onEvent ? context.subscribe(onEvent) : undefined;
+    // Test profile: one shadow-style seat on the full board. Never mixed with the multi-seat roster.
+    const singleSeatMode = isSingleSeatMode(settings, params);
     // R2: opt-in scorecard + blackboard flow (request or settings); never for morning_judge.
-    const scorecardMode = isScorecardMode(params, settings);
+    const scorecardMode = singleSeatMode ? false : isScorecardMode(params, settings);
 
     try {
         // A client disconnect or run deadline stops the run before any provider call.
@@ -393,12 +401,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
 
         // 0. Infer Task Complexity via ModelRouter
         // R2: scorecard mode always runs the full swarm (the fast path has no scorecards or blackboard).
-        const forceFullSwarm = scorecardMode || (params.forceFullSwarm ?? settings?.forceFullSwarm ?? settings?.disableFastPath ?? false);
+        const forceFullSwarm = singleSeatMode || scorecardMode || (params.forceFullSwarm ?? settings?.forceFullSwarm ?? settings?.disableFastPath ?? false);
         const deepAnalysisFlag = enableDeepAnalysis ?? settings?.enableDeepAnalysis ?? false;
         // Preloaded game context remains an explicit cache bypass. Freshness
         // (odds window, decision_as_of) is time-based and not represented in
         // content_hash, so a cached answer could outlive a freshness gate.
-        const bypassCache = Boolean(params.preloadedGameContext) || (params.bypassCache ?? false);
+        const bypassCache = singleSeatMode || Boolean(params.preloadedGameContext) || (params.bypassCache ?? false);
         const complexity: TaskComplexity = complexityOverride || ModelRouter.inferComplexity(
             task,
             (data || '').length,
@@ -454,8 +462,25 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
         // 0d. Resolve A/B Testing Experiment Variant
         const { activeExperiment, activeVariant } = resolveExperimentVariant(settings, targetAppId, task, context);
 
-        // 1. Resolve Manager, Analysts, and Critic
-        const { managerAgent, analysts, dedicatedCriticAgent, managerModel, managerConfig } = resolveSwarmAgents(settings, activeVariant, defaultAi);
+        // 1. Resolve Manager, Analysts, and Critic (single-seat mode uses one NVIDIA seat only).
+        let managerAgent: any;
+        let analysts: any[];
+        let dedicatedCriticAgent: any;
+        let managerModel: string;
+        let managerConfig: any;
+        if (singleSeatMode) {
+            const single = resolveSingleSeatAgent(settings, defaultAi);
+            managerAgent = single.agent;
+            analysts = [single.agent];
+            dedicatedCriticAgent = null;
+            managerModel = single.primaryModel;
+            managerConfig = {
+                ...SINGLE_SEAT_AGENT_CONFIG,
+                model: single.primaryModel
+            };
+        } else {
+            ({ managerAgent, analysts, dedicatedCriticAgent, managerModel, managerConfig } = resolveSwarmAgents(settings, activeVariant, defaultAi));
+        }
 
         const fastPathDecision = ModelRouter.evaluateFastPath(task, data || "", deepAnalysisRequested, forceFullSwarm);
         context.addEvent({
@@ -767,6 +792,101 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             // v2: keep the real tool calls of the run (name, success, summary).
             if (runContextId && curatedDossier && Array.isArray(curatedDossier.sections) && curatedDossier.sections.length > 0) {
                 recordRunDebugRunToolResults(runContextId, curatedDossier.sections);
+            }
+
+            // Single-seat test profile: one full-board pass (Analyst + Manager + Risk Critic), Ultra -> Super only.
+            if (singleSeatMode) {
+                const rawBoardSource = typeof data === 'string' && data.trim() ? data : (profilingResult.rawInput || task);
+                const singleHeaders = parseGameHeaders(rawBoardSource, params.eventIds);
+                const singleResult = await executeSingleSeatReasoning({
+                    agent: managerAgent,
+                    task,
+                    data: rawBoardSource,
+                    headers: singleHeaders,
+                    entries: unifiedSlateDossier?.entries,
+                    context,
+                    signal: runSignal,
+                    bypassCache,
+                    eventIds: params.eventIds
+                });
+                finalAnalysis = singleResult.finalAnalysis;
+                if (!curatedDossier && hop1Plan) {
+                    const evidenceItems = Array.isArray(unifiedSlateDossier?.toolEvidenceItems)
+                        ? unifiedSlateDossier!.toolEvidenceItems
+                        : [];
+                    curatedDossier = {
+                        mode: 'two-hop-slate',
+                        active_event_ids: hop1Plan?.active_event_ids || params.eventIds || [],
+                        sections: evidenceItems.map((item: any) => ({
+                            tool: item.tool,
+                            event_id: item.eventId,
+                            status: 'ok' as const,
+                            summary: item.summary,
+                            tokenCost: Math.ceil((item.summary?.length || 0) / 4)
+                        })),
+                        tool_call_trace: unifiedSlateDossier?.tool_call_trace || [],
+                        seat_visibility: [],
+                        markdown: '',
+                        tokenEstimate: Math.ceil(
+                            evidenceItems.reduce((acc: number, item: any) => acc + (item.summary?.length || 0), 0) / 4
+                        ),
+                        totalDurationMs: unifiedSlateDossier?.totalDurationMs || 0
+                    };
+                    params.curatedDossier = curatedDossier;
+                    params.onStage?.({
+                        stage: 'curated_dossier',
+                        dossier: curatedDossier
+                    });
+                }
+                const singleToolsCalled = new Set<string>();
+                if (curatedDossier?.sections) {
+                    for (const sec of curatedDossier.sections) {
+                        if (sec.tool) singleToolsCalled.add(sec.tool);
+                    }
+                }
+                for (const ev of context.events) {
+                    const anyEv = ev as any;
+                    if (anyEv.tool) singleToolsCalled.add(anyEv.tool);
+                    if (anyEv.output?.tool) singleToolsCalled.add(anyEv.output.tool);
+                }
+                const singleToolsCalledList = Array.from(singleToolsCalled);
+                finalAnalysis.tools_called = [...singleToolsCalledList];
+                if (hop1Plan && finalAnalysis.hop1Plan === undefined) {
+                    finalAnalysis.hop1Plan = hop1Plan;
+                }
+                if (curatedDossier) finalAnalysis.curatedDossier = curatedDossier;
+                const hop1ToolsMs =
+                    typeof curatedDossier?.totalDurationMs === 'number' && Number.isFinite(curatedDossier.totalDurationMs)
+                        ? Math.max(0, Math.round(curatedDossier.totalDurationMs))
+                        : undefined;
+                const diagnostics = buildCompactRunDiagnostics({
+                    events: context.events,
+                    totalMs: Math.max(0, Date.now() - workflowStartTime),
+                    ...(hop1ToolsMs !== undefined ? { hop1ToolsMs } : {})
+                });
+                finalAnalysis.diagnostics = diagnostics;
+                const seatModelSummary = buildSeatModelSummary(diagnostics);
+                const degraded = getDegraded(context);
+                params.onStage?.({
+                    stage: 'completed',
+                    task,
+                    finalAnalysis
+                });
+                return {
+                    workflowId: (context as any).id,
+                    status: 'complete',
+                    partial: false,
+                    degraded,
+                    tools_called: singleToolsCalledList,
+                    diagnostics,
+                    seat_models: seatModelSummary.seat_models,
+                    model_substitutions: seatModelSummary.model_substitutions,
+                    ...(hop1Plan ? { hop1Plan } : {}),
+                    ...(curatedDossier ? { curatedDossier } : {}),
+                    events: context.events,
+                    finalAnalysis,
+                    metrics: globalMetricsCollector.getBaselineReport()
+                };
             }
 
             // Hop 2 Specialist Debate Start Event

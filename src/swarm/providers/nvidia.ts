@@ -14,6 +14,10 @@ export function isNvidiaSuperModel(modelName?: string): boolean {
     return /nemotron-3\.5-super|super-vl/i.test(String(modelName || ''));
 }
 
+export function isNvidiaSingleSeatShadow(role?: string, agentId?: string): boolean {
+    return /single-seat/i.test(`${String(role || '')} ${String(agentId || '')}`);
+}
+
 export function isNvidiaManagerOrCriticSeat(role?: string, agentId?: string): boolean {
     const r = String(role || '').toLowerCase();
     const id = String(agentId || '').toLowerCase();
@@ -60,9 +64,12 @@ export class NvidiaAdapter implements ProviderAdapter {
             /nemotron|deepseek-r1|qwq/i.test(options.modelName || '');
         const isUltraModel = /nemotron.*ultra|550b/i.test(String(options.modelName || ''));
         const isSuperModel = isNvidiaSuperModel(options.modelName);
-        const isSuperFallbackSeat = isSuperModel && !isNvidiaManagerOrCriticSeat(options.role, options.agentId);
+        const isSingleSeatSuper = isSuperModel && isNvidiaSingleSeatShadow(options.role, options.agentId);
+        const isSuperFallbackSeat = isSuperModel && !isNvidiaManagerOrCriticSeat(options.role, options.agentId) && !isNvidiaSingleSeatShadow(options.role, options.agentId);
         const configDisablesReasoning = options.config?.reasoning?.enabled === false;
-        const thinkingDisabled = isReasoning && (configDisablesReasoning || isSuperFallbackSeat);
+        // Single-seat test profile: Super backup starts thinking-off and keeps the requested
+        // output cap, so it never burns its first attempt on hidden reasoning.
+        const thinkingDisabled = isReasoning && (configDisablesReasoning || isSuperFallbackSeat || isSingleSeatSuper);
         // Ultra/550b and Nemotron 3.5 Super on manager/critic seats get the slow-model budget.
         // A Nemotron 3.5 Super analyst fallback stays fast so the seat can reach its next backup.
         const isSlowModel = isUltraModel || (isSuperModel && !isSuperFallbackSeat);
@@ -87,7 +94,7 @@ export class NvidiaAdapter implements ProviderAdapter {
         // S2: Never cap NVIDIA reasoning models below 4096 tokens so thinking streams cannot truncate JSON output.
         // L42: When thinking is explicitly disabled (or on a Super fallback seat), honor a low cap instead.
         const maxTokens = thinkingDisabled
-            ? Math.min(requestedMaxTokens, NVIDIA_SUPER_FALLBACK_MAX_TOKENS)
+            ? (isSingleSeatSuper ? requestedMaxTokens : Math.min(requestedMaxTokens, NVIDIA_SUPER_FALLBACK_MAX_TOKENS))
             : isReasoning
                 ? Math.max(requestedMaxTokens, 4096)
                 : (isQuantOrUltra ? Math.min(requestedMaxTokens, 1800) : requestedMaxTokens);
@@ -122,7 +129,7 @@ export class NvidiaAdapter implements ProviderAdapter {
                 extraBody: buildExtraBody(forceThinkingOff),
                 // Retry a timeout once for Ultra/manager/slow models (and other non-quant models);
                 // keep quant a1 and the fast Super fallback single-attempt.
-                retryOnTimeout: isSlowModel || (!isQuant && !isSuperFallbackSeat),
+                retryOnTimeout: options.config?.retryOnTimeout ?? (isSlowModel || (!isQuant && !isSuperFallbackSeat)),
                 format429Error: (_status, errorText) => `[RATE_LIMIT_429] NVIDIA rate limit: ${errorText}`,
                 format500Error: (status, errorText) => `[SERVER_ERROR_${status}] NVIDIA: ${errorText}`
             });
