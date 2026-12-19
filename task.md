@@ -1,31 +1,34 @@
-# L78 follow-up — Scorecard manager prompt consensus block
+# Full-slate board event cap — allow 37-event requests (bounded)
 
-Base: `main` `27d3bf1` (after L80 PR #369 merged).
-Branch: `fix/l78-scorecard-manager-consensus-prompt`.
-PR: #370 (open, do not merge).
+Base: `main` `26d4fb1` (PR #370 merged).
+Branch: `fix/full-slate-events-cap`.
+PR: #371 — https://github.com/tbreauxai/The_Perfect_Swarm/pull/371 (open, do not merge).
 
 ## Stage 1 — Architect
-- [x] Pulled latest main `27d3bf1`, created branch, read scorecardManager/blackboard/index/consensusPipeline, live-verify checks/sse/README, AGENTS.md.
-- [x] Root cause: scorecard-mode manager prompt (`renderScorecardManagerPrompt`) never called `renderPromptConsensusBlock`; `workflowConsensus` was computed only after `buildBlackboard` and was not attached to the blackboard. Live main/single manager prompts had 0 consensus/Home=/Away=/Pooled Probability/Brier-Calibrated/Credible Band lines even though L78 data populated.
-- [x] Plan: add optional `consensus` to Blackboard, attach `workflowConsensus` in index, render/cap consensus block in scorecard manager prompt, extend regressions and live-verify L78 prompt assertions.
+- [x] Pulled latest main `26d4fb1`, created branch, read wireContract/historyScope/analyze.ts/slimPayload/gameContext/supabase/engine limits/tests.
+- [x] Root cause: `resolveTrustedRetrievalScope` caps root `eventIds` at `MAX_UNIQUE_EVENTS = 20`, so the 37-event DuelOdds full-slate board request returns 400 `event_ids_limit_exceeded` before workflow/provider calls.
+- [x] Contract: keep `MAX_UNIQUE_EVENTS = 20` for strict retrieval envelopes (`retrievalContext` groups/snapshotRefs); add `MAX_SLATE_EVENTS = 64` for root full-slate `eventIds` with no retrieval envelope. Absurd payloads above 64 still return 400 `event_ids_limit_exceeded`.
+- [x] Plan: update wireContract + fixture pin + historyScope, add resolver/route regressions (37 accepted + reaches workflow, old 20 envelope boundary, 65 rejected), update architecture-map generator, docs, checks.
 
 ## Stage 2 — Codesmith
-- [x] `src/swarm/engine/blackboard.ts`: optional `consensus?: AnalystConsensusDigest`.
-- [x] `src/swarm/engine/index.ts`: attach `workflowConsensus` to scorecard blackboard after consensus synthesis.
-- [x] `src/swarm/engine/scorecardManager.ts`: call `renderPromptConsensusBlock(bb.consensus)` and cap at `SCORECARD_CONSENSUS_PROMPT_MAX_CHARS` (4,000 chars) by whole lines before the board; absent consensus leaves prompt unchanged.
-- [x] `src/swarm/engine/scorecardMode.test.ts`: e2e manager prompt assertions for consensus header, Brier-Calibrated per-row, side/Home=/Away=, Pooled Probability, Credible Band; direct render present/absent and budget-cap tests.
-- [x] `scripts/live-verify/sse.ts` + `sse.test.ts`: extract manager prompt consensus fields/lines from SSE prompts.
-- [x] `scripts/live-verify/checks.ts` + `checks.test.ts`: L78 checks main + single manager prompt consensus lines and fails when missing; quick-mode path mapping includes scorecardManager/blackboard.
-- [x] `scripts/live-verify/README.md`: document L78 manager prompt assertions on main+single.
+- [x] `src/swarm/contract/wireContract.ts`: add `MAX_SLATE_EVENTS = 64` and expose it in `WIRE_CONTRACT_V1_DESCRIPTOR.caps`.
+- [x] `fixtures/wire_contract_v1.json` + `.sha256`: sync descriptor fixture and pin hash.
+- [x] `src/swarm/engine/historyScope.ts`: import/re-export `MAX_SLATE_EVENTS`; root `eventIds` cap uses `MAX_SLATE_EVENTS` when no explicit `retrievalContext`, else `MAX_UNIQUE_EVENTS`; unique-events check mirrors that.
+- [x] `src/swarm/engine/historyScope.test.ts`: 37-event root scope accepted; 64 accepted / 65 rejected; old 20-event retrieval envelope boundary preserved (20 accepted, 21 rejected).
+- [x] `src/swarm/server/fullSlateEvents.test.ts`: stream request with 37 events / 222 rows reaches `executeSwarmWorkflow`; 65 events rejected 400; old 20-event retrieval envelope boundary accepted at 20 / rejected at 21.
+- [x] `scripts/generate-architecture-map.mjs`: report `MAX_SLATE_EVENTS` from wireContract source.
 
 ## Stage 3 — QA Engineer
-- [x] `npx tsc --noEmit` pass.
-- [x] Focused tests (`scorecardMode.test.ts`, `blackboard.test.ts`, `scripts/live-verify/checks.test.ts`, `scripts/live-verify/sse.test.ts`) 4 files / 42 tests pass.
-- [x] Full unit tests: 365 files, 2,842 passed / 6 skipped.
-- [x] `npm run build` pass.
+- [x] `npx tsc --noEmit` — pass.
+- [x] Focused tests (`historyScope.test.ts`, `wireContract.test.ts`, `fullSlateEvents.test.ts`, `capabilitiesAndClient.test.ts`) — 4 files / 22 tests pass.
+- [x] `npm run test:unit` — 366 files / 2,846 passed / 6 skipped.
+- [x] `npm run build` — pass.
+- [x] Run architecture map generator — wrote `docs/ARCHITECTURE_MAP.md` (gitignored).
 
 ## Stage 4 — Scribe
-- [x] Update `walkthrough.md`, `plans/fix-queues.md`, `implementation_plan.md`, `task.md`.
+- [x] Update `walkthrough.md`, `plans/fix-queues.md` (L86), `implementation_plan.md`, `task.md`.
 
 ## Stage 5 — Git Master
-- [x] Commit, push branch, open PR #370 against `main` `27d3bf1`; do not merge.
+- [x] Code commit `c7b819d` pushed to `fix/full-slate-events-cap`.
+- [x] PR #371 opened against `main`; do not merge.
+- [ ] Docs commit pushed.
