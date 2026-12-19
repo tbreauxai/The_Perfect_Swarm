@@ -30,4 +30,5 @@ Branch: `fix/l88-stale-router-defaults`.
 - [x] Update `walkthrough.md`, `plans/fix-queues.md`, `implementation_plan.md`, `task.md`.
 
 ## Stage 5 — Git Master
-- [ ] Commit, push branch, open PR against main; do not merge.
+- [x] Commit `ccee10d`, push `fix/l88-stale-router-defaults`, open PR #373 against main; not merged.
+- PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/373

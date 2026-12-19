@@ -43,3 +43,6 @@
 - `npm run test:unit` — 368 files, 2,857 passed, 6 skipped.
 - `npm run build` — pass.
 - `node scripts/generate-architecture-map.mjs` — pass (no tracked diff).
+
+## PR
+- Branch `fix/l88-stale-router-defaults` pushed; PR #373 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/373
