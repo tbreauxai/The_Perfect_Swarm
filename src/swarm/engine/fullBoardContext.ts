@@ -48,19 +48,19 @@ export function resolveCriticBoardLimits(critic: any): FullBoardLimits {
   };
 }
 
-/** Manager prompt limits (Groq keeps the 18k char / 5,800 combined token guard). */
-export function resolveManagerBoardLimits(managerAgent: any): FullBoardLimits {
-  const provider = String(managerAgent?.provider || '').toLowerCase().trim() || 'default';
-  const modelName = String(managerAgent?.modelName || '');
+/** Provider-specific manager prompt limits for any target in the manager chain. */
+export function resolveManagerTargetBoardLimits(providerRaw: string, modelName?: string): FullBoardLimits {
+  const provider = String(providerRaw || '').toLowerCase().trim() || 'default';
   if (provider === 'groq') {
     return {
       provider,
       maxPromptChars: MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS,
       maxInputTokens: MANAGER_FULL_BOARD_GROQ_INPUT_TOKENS,
+      tokensPerMinute: PROVIDER_LIMITS[provider]?.tokensPerMinute,
     };
   }
   const pBudget = seatBudget(provider);
-  const contextCeilingTokens = getManagerContextTokenCeiling(provider, modelName);
+  const contextCeilingTokens = getManagerContextTokenCeiling(provider, modelName || '');
   const maxPromptChars = Math.min(
     MANAGER_FULL_BOARD_MAX_PROMPT_CHARS,
     Math.max(pBudget.maxPromptChars, 24000, contextCeilingTokens * 4)
@@ -78,6 +78,13 @@ export function resolveManagerBoardLimits(managerAgent: any): FullBoardLimits {
       ? { tokensPerMinute: PROVIDER_LIMITS[provider]!.tokensPerMinute }
       : {}),
   };
+}
+
+/** Manager prompt limits (Groq keeps the 18k char / 5,800 combined token guard). */
+export function resolveManagerBoardLimits(managerAgent: any): FullBoardLimits {
+  const provider = String(managerAgent?.provider || '').toLowerCase().trim() || 'default';
+  const modelName = String(managerAgent?.modelName || '');
+  return resolveManagerTargetBoardLimits(provider, modelName);
 }
 
 export function maxBoardOptions(headers: GameHeader[]): number {

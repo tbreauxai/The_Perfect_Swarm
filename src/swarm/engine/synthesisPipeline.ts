@@ -10,6 +10,13 @@ import { guardManagerResponse, sanitizeCompilerProposalOddsAndSummary, isMalform
 import { ManagerResponseSchema } from '../schemas.ts';
 import { MANAGER_SYSTEM_INSTRUCTION, NO_ROUNDED_PPG_RULE } from './constants.ts';
 import {
+    composePagedManagerBoardPrompt,
+    dispatchManagerPagesByProvider,
+    buildManagerSystemForTarget,
+    type ManagerPageBoardSpec,
+    type ManagerPageComposeFn
+} from './managerPageDispatch.ts';
+import {
     detectOpposingSeatConflicts,
     findingMentionsSeatConflict,
     renderPromptConsensusBlock,
@@ -61,9 +68,9 @@ import {
     stripContradictoryWagerProseOnPass
 } from '../tools/criticAudit.ts';
 import { syncCompilerProseWithFinalPicks } from '../tools/compilerProseSync.ts';
-import { buildScopedUnifiedDossier, type UnifiedSlateDossier } from './unifiedDossier.ts';
+import { buildScopedUnifiedDossier, type UnifiedSlateDossier, type UnifiedGameDossierEntry } from './unifiedDossier.ts';
 import { buildFullBoardEntries, formatTightFullSlateDossier } from './fullSlatePaging.ts';
-import { mergeManagerResponses, planFullBoardPages, promptContainsFullBoard } from './fullBoardContext.ts';
+import { mergeManagerResponses, planFullBoardPages, promptContainsFullBoard, resolveManagerBoardLimits } from './fullBoardContext.ts';
 import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
 import {
     MORNING_JUDGE_BLACKBOARD_RULE,
@@ -194,6 +201,10 @@ export interface SynthesisPipelineResult {
     workflowDeduplicatedCount: number;
     /** Full-board manager pages when one provider prompt cannot hold every game. */
     fullBoardPromptPages?: string[];
+    /** Fixed manager framing built once and shared across full-board pages. */
+    fullBoardSharedFrame?: string;
+    /** Structured page board specs used to re-chunk pages for fallback providers. */
+    fullBoardPageSpecs?: ManagerPageBoardSpec[];
     /** S3d: set only when the shared memory budget is spent. */
     reason?: string;
     memoryBudget?: SeatMemoryBudget;
@@ -811,6 +822,8 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
 
     let dynamicPrompt: string;
     let fullBoardPromptPages: string[] | undefined;
+    let fullBoardSharedFrame: string | undefined;
+    let fullBoardPageSpecs: ManagerPageBoardSpec[] | undefined;
     let morningJudgeViewText = '';
     if (isBettingRun) {
         const rawInput = p.rawInput || (params as any)?.rawInput || '';
@@ -1347,6 +1360,14 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         const reportsLabel = useMorningBoardPrompt
             ? 'Game Blackboard (confirmed facts, unresolved conflicts, critic verdicts):'
             : 'Analyst Reports:';
+        const buildBettingFrame = (
+            bText: string,
+            dText: string,
+            eText: string,
+            reportsText: string = cappedCompiledReports,
+            cSection: string = contractSection
+        ) =>
+            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in ${useMorningBoardPrompt ? 'Game Blackboard, Game Slate' : 'Game Slate, Tool evidence, or seat summaries'}.\n${countsBlock}\n${controlPlaneSection}\n${useMorningBoardPrompt ? '' : `${allowedProposerRowsSection}${consensusRankingSection}${allowedRowFactsSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}`}${reportsLabel}\n${reportsText}`;
         const buildBettingPrompt = (
             bText: string,
             dText: string,
@@ -1355,8 +1376,13 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             cSection: string = contractSection,
             boardHeadersText: string = renderedHeadersText,
             boardDossierText: string = fullBoardDossierText
-        ) =>
-            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in ${useMorningBoardPrompt ? 'Game Blackboard, Game Slate' : 'Game Slate, Tool evidence, or seat summaries'}.\n${countsBlock}\n${controlPlaneSection}\nGame Slate:\n${boardHeadersText}\n\n${boardDossierText ? `Unified Matchup Dossier:\n${boardDossierText}\n\n` : ''}${useMorningBoardPrompt ? '' : `${allowedProposerRowsSection}${consensusRankingSection}${allowedRowFactsSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}`}${reportsLabel}\n${reportsText}`;
+        ) => {
+            const frame = buildBettingFrame(bText, dText, eText, reportsText, cSection);
+            const splitAt = frame.indexOf(`${reportsLabel}\n`);
+            const prefix = splitAt >= 0 ? frame.slice(0, splitAt) : frame;
+            const suffix = splitAt >= 0 ? frame.slice(splitAt) : '';
+            return `${prefix}Game Slate:\n${boardHeadersText}\n\n${boardDossierText ? `Unified Matchup Dossier:\n${boardDossierText}\n\n` : ''}${suffix}`;
+        };
 
         let candidate = buildBettingPrompt(baselinesText, digestsText, toolEvidenceSection);
         // Trim oversize tool evidence by whole event blocks before generic line trimming so at
@@ -1482,36 +1508,80 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                 }
             ];
             let plannedFullBoard: ReturnType<typeof planFullBoardPages> = null;
+            let selectedSharedFrame = '';
+            let selectedSystem = '';
+            const pagedBoardComposer: ManagerPageComposeFn = page => composePagedManagerBoardPrompt(page);
+            const managerTargetLimits = resolveManagerBoardLimits(managerAgent);
+            const pagedMaxChars = Math.min(promptCap, managerTargetLimits.maxPromptChars);
+            const pagedMaxInputTokens = managerTargetLimits.maxInputTokens ?? (isGroqManager ? 5800 : targetCeiling);
             for (const attempt of attempts) {
+                const attemptFrame = buildBettingFrame(
+                    attempt.baselines,
+                    attempt.digests,
+                    attempt.evidence,
+                    attempt.reports,
+                    contractSection
+                );
+                const builtSystem = buildManagerSystemForTarget(
+                    { provider: managerAgent.provider, modelName: managerAgent.modelName },
+                    attemptFrame,
+                    managerInstructionWithFeedback
+                );
+                if (!builtSystem) continue;
                 plannedFullBoard = planFullBoardPages({
                     headers: effectiveHeaders,
                     entries: fullBoardEntriesForManager,
-                    systemInstruction: managerInstructionWithFeedback,
-                    maxPromptChars: promptCap,
-                    maxInputTokens: isGroqManager ? 5800 : targetCeiling,
+                    systemInstruction: builtSystem.system,
+                    maxPromptChars: pagedMaxChars,
+                    maxInputTokens: pagedMaxInputTokens,
                     maxPages: MAX_SLATE_EVENTS,
                     maxGamesPerPage: 7,
                     headerOptionsLimit: 0,
                     toolSchemaChars: 2,
-                    dossierCharReserve: 300,
-                    composePrompt: page =>
-                        buildBettingPrompt(
-                            attempt.baselines,
-                            attempt.digests,
-                            attempt.evidence,
-                            attempt.reports,
-                            contractSection,
-                            page.headersText,
-                            page.dossierText
-                        )
+                    dossierCharReserve: 96,
+                    composePrompt: page => pagedBoardComposer({
+                        headersText: page.headersText,
+                        dossierText: page.dossierText,
+                        eventIds: page.eventIds,
+                        index: page.index,
+                        total: page.total
+                    })
                 });
-                if (plannedFullBoard && plannedFullBoard.plan.pages.length > 0) break;
+                if (plannedFullBoard && plannedFullBoard.plan.pages.length > 0) {
+                    selectedSharedFrame = attemptFrame;
+                    selectedSystem = builtSystem.system;
+                    break;
+                }
             }
             if (!plannedFullBoard || plannedFullBoard.plan.pages.length === 0) {
                 throw new Error('Full-board manager paging required but no valid page plan fit provider budget; refusing truncated manager prompt.');
             }
             const pagePrompts = plannedFullBoard.plan.pages.map(page => page.prompt);
-            if (pagePrompts.length > 1) fullBoardPromptPages = pagePrompts;
+            if (pagePrompts.length > 1) {
+                fullBoardPromptPages = pagePrompts;
+                fullBoardSharedFrame = selectedSharedFrame;
+                fullBoardPageSpecs = plannedFullBoard.plan.pages.map(page => ({
+                    index: page.index,
+                    total: page.total,
+                    eventIds: page.eventIds,
+                    headersText: page.headersText,
+                    dossierText: page.dossierText
+                }));
+                context.addEvent({
+                    agentRole: managerAgent.role,
+                    action: 'Manager Prompt Frame Shared Across Pages',
+                    modelName: `${managerAgent.provider}/${managerAgent.modelName || 'manager'}`,
+                    prompt: `Built fixed manager framing once (${selectedSharedFrame.length} chars, shared system ${selectedSystem.length} chars) and planned ${pagePrompts.length} page(s); page prompts carry only page board data (max ${Math.max(...pagePrompts.map(p => p.length))} chars).`,
+                    output: {
+                        pages: pagePrompts.length,
+                        sharedFrameChars: selectedSharedFrame.length,
+                        systemChars: selectedSystem.length,
+                        maxPagePromptChars: Math.max(...pagePrompts.map(p => p.length)),
+                        provider: managerTargetLimits.provider
+                    },
+                    durationMs: 0
+                });
+            }
             candidate = pagePrompts[0] || candidate;
         }
         dynamicPrompt = candidate;
@@ -1686,6 +1756,8 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         effectiveCompiledReports,
         effectiveHistoricalContext: memoryGuard.spentResult ? '' : effectiveHistoricalContext,
         ...(fullBoardPromptPages ? { fullBoardPromptPages } : {}),
+        ...(fullBoardSharedFrame ? { fullBoardSharedFrame } : {}),
+        ...(fullBoardPageSpecs ? { fullBoardPageSpecs } : {}),
         ...(appComputedCountsLine ? { appComputedCounts: appComputedCountsLine } : {}),
         ...(memoryGuard.spentResult
             ? { reason: memoryGuard.spentResult.reason, memoryBudget: memoryGuard.budget }
@@ -1889,6 +1961,12 @@ export async function executeManagerSynthesis(
         rawBoard?: string;
         /** Full-board manager page prompts; every page is sent and merged into one manager response. */
         promptPages?: string[];
+        /** Shared fixed framing + structured page boards for provider-aware re-chunking. */
+        sharedFrame?: string;
+        pageSpecs?: ManagerPageBoardSpec[];
+        pageHeaders?: GameHeader[];
+        pageEntries?: UnifiedGameDossierEntry[];
+        composePagePrompt?: ManagerPageComposeFn;
         toolCallTrace?: ToolCallTraceEntry[];
         availableTools?: string[];
         criticAuditFailed?: boolean;
@@ -1961,8 +2039,12 @@ export async function executeManagerSynthesis(
     const requestedPromptPages = Array.isArray(groundingContext?.promptPages)
         ? groundingContext!.promptPages!.filter(page => typeof page === 'string' && page.trim().length > 0)
         : [];
+    const requestedPageSpecs = Array.isArray(groundingContext?.pageSpecs)
+        ? groundingContext!.pageSpecs!.filter(page => page && Array.isArray(page.eventIds) && page.eventIds.length > 0)
+        : [];
+    const structuredPages = requestedPageSpecs.length > 1;
     let fittedPromptPages: string[] = [];
-    if (requestedPromptPages.length > 1) {
+    if (!structuredPages && requestedPromptPages.length > 1) {
         for (const pagePrompt of requestedPromptPages) {
             let pageText = sanitizePickOutputContractPlaceholders(pagePrompt);
             if (coverageSuffix && !pageText.includes('[Specialist Coverage]')) {
@@ -2060,16 +2142,36 @@ export async function executeManagerSynthesis(
         const managerRunOptions = Number.isFinite(configuredTimeoutMs) && configuredTimeoutMs > 0
             ? { perCallTimeoutMs: configuredTimeoutMs }
             : undefined;
-        if (fittedPromptPages.length > 1) {
-            const rawPages: any[] = [];
-            for (const pagePrompt of fittedPromptPages) {
-                rawPages.push(await runManagerSynthesisCall(
+        if (structuredPages || fittedPromptPages.length > 1) {
+            let rawPages: any[] = [];
+            if (structuredPages) {
+                const pageHeaders = groundingContext?.pageHeaders || parseGameHeaders(groundingContext?.rawBoard || effectiveDynamicPrompt);
+                const pageEntries = groundingContext?.pageEntries || buildFullBoardEntries(pageHeaders, undefined);
+                const dispatchResult = await dispatchManagerPagesByProvider({
                     managerAgent,
-                    pagePrompt,
                     context,
-                    managerRunConfig,
-                    managerRunOptions
-                ));
+                    runConfig: { ...managerRunConfig },
+                    sharedFrame: groundingContext?.sharedFrame || '',
+                    baseSystemInstruction: managerInstruction,
+                    pages: requestedPageSpecs,
+                    allHeaders: pageHeaders,
+                    allEntries: pageEntries,
+                    composePrompt: groundingContext?.composePagePrompt || composePagedManagerBoardPrompt,
+                    runCall: runManagerSynthesisCall,
+                    ...(managerRunOptions?.perCallTimeoutMs ? { perCallTimeoutMs: managerRunOptions.perCallTimeoutMs } : {}),
+                    label: 'manager'
+                });
+                rawPages = dispatchResult.responses;
+            } else {
+                for (const pagePrompt of fittedPromptPages) {
+                    rawPages.push(await runManagerSynthesisCall(
+                        managerAgent,
+                        pagePrompt,
+                        context,
+                        managerRunConfig,
+                        managerRunOptions
+                    ));
+                }
             }
             const parsedPages = rawPages.map(parseManagerPageReply);
             const allParsed = parsedPages.every(
@@ -2118,6 +2220,9 @@ export async function executeManagerSynthesis(
     };
     let finalResult: any;
     if (managerRunError || (!isMorningJudge && isMalformedManagerSynthesisOutput(parsedManagerOutput))) {
+        const pageBudgetFailure = (managerRunError as any)?.code === 'manager_page_budget'
+            || /no valid page plan fit provider budget/i.test(String(managerRunError?.message || managerRunError || ''));
+        if (pageBudgetFailure) throw managerRunError;
         const recovered = !isMorningJudge
             ? buildManagerRecoveryFromSpecialists(recoveryOptions)
             : null;

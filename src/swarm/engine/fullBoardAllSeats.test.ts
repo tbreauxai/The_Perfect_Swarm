@@ -7,13 +7,18 @@ import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { createAnalystExecutor } from './analystExecution.ts';
 import {
   FULL_SLATE_PAGE_MAX_CALLS,
+  countDistinctRowIds,
   planFullSlatePages
 } from './fullSlatePaging.ts';
 import {
   formatFullBoardCompactText,
+  MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS,
+  MANAGER_FULL_BOARD_GROQ_INPUT_TOKENS,
   resolveCriticBoardLimits,
   resolveManagerBoardLimits
 } from './fullBoardContext.ts';
+import { composePagedManagerBoardPrompt, dispatchManagerPagesByProvider } from './managerPageDispatch.ts';
+import { globalProviderLimiter } from '../providers/limiter.ts';
 import type {
   UnifiedGameDossierEntry,
   UnifiedSlateDossier
@@ -739,5 +744,153 @@ describe('Full board context reaches every slate-reasoning seat', () => {
     assertFullBoardAcrossCalls('lifecycle manager pages', lifecycleCalls, fixture, {
       maxPromptChars: GROQ_ANALYST_CAP
     });
+  });
+
+  it('keeps the small 2-game / 12-row last page under the Groq fallback cap with shared framing', () => {
+    const fixture = buildFullBoardFixture(37);
+    const calls: PromptCall[] = [];
+    const manager = mockAgent(
+      'manager',
+      'Manager Node',
+      'groq',
+      () => JSON.stringify({ summary: 'ok', picks: [], components: [] }),
+      calls
+    );
+    const analysts = [
+      mockAgent('a1', 'Quant Proposer', 'groq', () => '{}', []),
+      mockAgent('a2', 'Market Proposer', 'groq', () => '{}', [])
+    ];
+    const compiled = compileSynthesisPrompt({
+      task: "Analyze today's full slate",
+      rawInput: fixture.board,
+      analysts,
+      managerAgent: manager,
+      allAnalystReports: [
+        [{ summary: 'Quant full board reviewed', insights: ['37 games'], coveredEventIds: fixture.events, picks: [] }],
+        [{ summary: 'Market full board reviewed', insights: ['222 rows'], coveredEventIds: fixture.events, picks: [] }]
+      ],
+      clusterDigests: {},
+      historicalContext: '',
+      context: new SwarmContext(),
+      unifiedDossier: fixture.dossier,
+      params: {
+        task: "Analyze today's full slate",
+        isBettingRun: true,
+        originApp: 'duelodds',
+        eventIds: fixture.events,
+        unifiedDossier: fixture.dossier
+      } as any,
+      bypassCache: true
+    });
+    const specs = compiled.fullBoardPageSpecs || [];
+    const pages = compiled.fullBoardPromptPages || [];
+    expect(specs.length).toBeGreaterThanOrEqual(2);
+    const lastSpec = specs[specs.length - 1]!;
+    const lastPrompt = pages[pages.length - 1]!;
+    const system = manager.getSystemInstruction();
+    expect(lastSpec.eventIds).toHaveLength(2);
+    expect(countDistinctRowIds(lastSpec.headersText + '\n' + lastSpec.dossierText)).toBe(12);
+    expect(lastPrompt.length).toBeLessThanOrEqual(MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS);
+    expect(system.length + lastPrompt.length).toBeLessThanOrEqual(MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS);
+    expect(TokenEstimator.estimatePayloadTokens(`${system}\n${lastPrompt}`)).toBeLessThanOrEqual(MANAGER_FULL_BOARD_GROQ_INPUT_TOKENS);
+  });
+
+  it('re-chunks a manager page for the next provider after prompt_exceeds_provider_limit', async () => {
+    globalProviderLimiter.reset();
+    const fixture = buildFullBoardFixture(37);
+    const headers = parseGameHeaders(fixture.board);
+    const pageEventIds = fixture.events.slice(30, 37);
+    const sharedFrame = 'Shared fixed manager framing for paged full-board synthesis. '.repeat(90);
+    const recorded: Array<{ provider: string; prompt: string; system: string }> = [];
+    const manager: any = {
+      id: 'manager',
+      role: 'Manager Node',
+      provider: 'gemini',
+      modelName: 'gemini-3.5-flash-lite',
+      _system: 'Manager system instruction.',
+      setSystemInstruction(value: string) { this._system = value; },
+      getSystemInstruction() { return this._system; },
+      getPrimaryCredential() { return { provider: 'gemini', modelName: 'gemini-3.5-flash-lite', apiKey: 'k-gemini' }; },
+      getFallbacks() { return [{ provider: 'mistral', modelName: 'mistral-small-latest', apiKey: 'k-mistral' }]; }
+    };
+    const result = await dispatchManagerPagesByProvider({
+      managerAgent: manager,
+      context: new SwarmContext(),
+      runConfig: {},
+      sharedFrame,
+      baseSystemInstruction: 'Manager system instruction.',
+      pages: [{ index: 0, total: 1, eventIds: pageEventIds, headersText: '', dossierText: '' }],
+      allHeaders: headers,
+      allEntries: fixture.entries,
+      composePrompt: composePagedManagerBoardPrompt,
+      runCall: async (agent: any, prompt: string, _context: any, cfg: any) => {
+        const provider = String(cfg?.forceTarget?.provider || '');
+        recorded.push({ provider, prompt, system: agent.getSystemInstruction() });
+        if (provider === 'gemini') {
+          throw new Error('prompt_exceeds_provider_limit: page too large for gemini');
+        }
+        return JSON.stringify({ summary: 'chunk ok', picks: [], components: [] });
+      },
+      label: 'test-rechunk'
+    });
+    const geminiCalls = recorded.filter(call => call.provider === 'gemini');
+    const mistralCalls = recorded.filter(call => call.provider === 'mistral');
+    expect(geminiCalls).toHaveLength(1);
+    expect(mistralCalls.length).toBeGreaterThanOrEqual(2);
+    expect(result.pagesCompleted).toBe(1);
+    expect(result.responses).toHaveLength(mistralCalls.length);
+    const allChunkText = mistralCalls.map(call => call.prompt).join('\n');
+    for (const eventId of pageEventIds) {
+      expect(allChunkText.split(`event_id=${eventId}`).length - 1).toBe(1);
+    }
+    for (const call of mistralCalls) {
+      expect(TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`)).toBeLessThanOrEqual(2000);
+    }
+    expect(TokenEstimator.estimatePayloadTokens(`${geminiCalls[0]!.system}\n${geminiCalls[0]!.prompt}`)).toBeLessThanOrEqual(8000);
+  });
+
+  it('fails one manager page on provider 1 and completes it on provider 2', async () => {
+    globalProviderLimiter.reset();
+    const fixture = buildFullBoardFixture(37);
+    const headers = parseGameHeaders(fixture.board);
+    const pageEventIds = fixture.events.slice(0, 2);
+    const recorded: Array<{ provider: string; prompt: string }> = [];
+    const manager: any = {
+      id: 'manager',
+      role: 'Manager Node',
+      provider: 'gemini',
+      modelName: 'gemini-3.5-flash-lite',
+      _system: 'Manager system instruction.',
+      setSystemInstruction(value: string) { this._system = value; },
+      getSystemInstruction() { return this._system; },
+      getPrimaryCredential() { return { provider: 'gemini', modelName: 'gemini-3.5-flash-lite', apiKey: 'k-gemini' }; },
+      getFallbacks() { return [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'k-nvidia' }]; }
+    };
+    const result = await dispatchManagerPagesByProvider({
+      managerAgent: manager,
+      context: new SwarmContext(),
+      runConfig: {},
+      sharedFrame: 'Shared fixed manager frame.',
+      baseSystemInstruction: 'Manager system instruction.',
+      pages: [{ index: 0, total: 1, eventIds: pageEventIds, headersText: '', dossierText: '' }],
+      allHeaders: headers,
+      allEntries: fixture.entries,
+      composePrompt: composePagedManagerBoardPrompt,
+      runCall: async (_agent: any, prompt: string, _context: any, cfg: any) => {
+        const provider = String(cfg?.forceTarget?.provider || '');
+        recorded.push({ provider, prompt });
+        if (provider === 'gemini') {
+          throw new Error('Gemini API Error (503): high demand');
+        }
+        return JSON.stringify({ summary: 'provider 2 ok', picks: [], components: [] });
+      },
+      label: 'test-provider-failover'
+    });
+    expect(recorded.map(call => call.provider)).toEqual(['gemini', 'nvidia']);
+    expect(recorded[1]!.prompt).toContain(`event_id=${pageEventIds[0]}`);
+    expect(recorded[1]!.prompt).toContain(`event_id=${pageEventIds[1]}`);
+    expect(result.pagesCompleted).toBe(1);
+    expect(result.responses).toHaveLength(1);
+    expect(result.providersUsed).toEqual(['nvidia']);
   });
 });

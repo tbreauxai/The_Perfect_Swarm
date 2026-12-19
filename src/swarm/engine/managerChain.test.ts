@@ -21,6 +21,7 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     vi.stubEnv("NVIDIA_API_KEY", "nvapi-test-key");
     vi.stubEnv("GEMINI_API_KEY", "gemini-test-key");
     vi.stubEnv("MISTRAL_API_KEY", "mistral-test-key");
+    vi.stubEnv("COHERE_API_KEY", "cohere-test-key");
     vi.stubEnv("GROQ_API_KEY", "gsk_test_key");
     vi.stubEnv("OPENROUTER_API_KEY", "");
   });
@@ -34,10 +35,12 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     expect(MANAGER_CHAIN.map((e) => `${e.provider}:${e.model}`)).toEqual([
       "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "groq:openai/gpt-oss-120b",
-      "groq:qwen/qwen3.8-27b",
       "groq:openai/gpt-oss-20b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "gemini:gemini-3.5-flash-lite",
+      "cohere:command-a-03-2025",
+      "mistral:mistral-small-latest",
+      "groq:qwen/qwen3.8-27b",
     ]);
     expect(MANAGER_CHAIN.some((e) => String(e.provider) === "github")).toBe(
       false,
@@ -65,9 +68,11 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
-      "groq:qwen/qwen3.8-27b",
-      "gemini:gemini-3.5-flash-lite",
       "groq:openai/gpt-oss-20b",
+      "gemini:gemini-3.5-flash-lite",
+      "cohere:command-a-03-2025",
+      "mistral:mistral-small-latest",
+      "groq:qwen/qwen3.8-27b",
     ]);
     vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
@@ -75,6 +80,8 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "groq",
       "nvidia",
       "groq",
+      "cohere",
+      "mistral",
       "groq",
     ]);
   });
@@ -89,8 +96,10 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
-      "groq:qwen/qwen3.8-27b",
       "groq:openai/gpt-oss-20b",
+      "cohere:command-a-03-2025",
+      "mistral:mistral-small-latest",
+      "groq:qwen/qwen3.8-27b",
     ]);
     globalProviderLimiter.recordFailure(
       "groq",
@@ -102,6 +111,8 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "groq:openai/gpt-oss-20b",
+      "cohere:command-a-03-2025",
+      "mistral:mistral-small-latest",
     ]);
   });
 
@@ -116,12 +127,16 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "groq:openai/gpt-oss-20b",
       "gemini:gemini-3.5-flash-lite",
+      "cohere:command-a-03-2025",
+      "mistral:mistral-small-latest",
     ]);
     const noGroq = buildManagerChain(undefined, { provider: "groq" });
     expect(noGroq.map((c) => c.provider)).toEqual([
       "cloudflare",
       "nvidia",
       "gemini",
+      "cohere",
+      "mistral",
     ]);
   });
 
@@ -188,6 +203,7 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
     vi.stubEnv("NVIDIA_API_KEY", "");
     vi.stubEnv("MISTRAL_API_KEY", "");
+    vi.stubEnv("COHERE_API_KEY", "");
     vi.stubEnv("GEMINI_API_KEY", "");
     const morningWithSeat = resolveSwarmAgents(
       {
@@ -362,6 +378,8 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "groq:openai/gpt-oss-20b",
       "gemini:gemini-3.5-flash-lite",
+      "cohere:command-a-03-2025",
+      "mistral:mistral-small-latest",
     ]);
 
     const merged = mergeFallbacks(

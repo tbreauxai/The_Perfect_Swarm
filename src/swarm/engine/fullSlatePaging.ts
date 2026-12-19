@@ -783,13 +783,10 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
     if (ranges) {
       pages = formatRanges(ranges);
     } else {
-      const needsTwoDigitCheck = headers.length > 9 * maxGamesPerPage;
-      ranges = searchRanges(needsTwoDigitCheck);
+      // Validate candidates with the widest 2-digit page label ("10/10") so a
+      // valid plan can never fail final composition because the real total label is wider.
+      ranges = searchRanges(true);
       if (ranges) pages = formatRanges(ranges);
-      if (!pages && !needsTwoDigitCheck && ranges && ranges.length >= 10) {
-        ranges = searchRanges(true);
-        if (ranges) pages = formatRanges(ranges);
-      }
     }
     if (!ranges || !pages || pages.length === 0) return null;
 

@@ -145,11 +145,11 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
       }
     });
 
-    it('MANAGER_CHAIN orders high-TPM Cloudflare, Mistral, OpenRouter ahead of Groq', () => {
+    it('MANAGER_CHAIN keeps Cloudflare ahead of Groq and places Mistral/Cohere as last-resort free providers', () => {
       const providers = MANAGER_CHAIN.map((e) => e.provider);
       expect(providers.indexOf('cloudflare')).toBeLessThan(providers.indexOf('groq'));
-      expect(providers.indexOf('mistral')).toBeLessThan(providers.indexOf('groq'));
-      expect(providers.indexOf('openrouter')).toBeLessThan(providers.indexOf('groq'));
+      expect(providers.indexOf('cohere')).toBeGreaterThan(providers.indexOf('gemini'));
+      expect(providers.indexOf('mistral')).toBeGreaterThan(providers.indexOf('gemini'));
       expect(providers.indexOf('groq')).toBeLessThan(providers.indexOf('nvidia'));
     });
 

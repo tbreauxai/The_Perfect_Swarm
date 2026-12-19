@@ -109,7 +109,7 @@ describe('CohereAdapter', () => {
         })).rejects.toThrow(/\[SERVER_ERROR_503\] Cohere server error: Service unavailable/);
     });
 
-    it('L85: sends scorecard JSON schema inside response_format.schema', async () => {
+    it('L85: sends scorecard JSON schema as response_format.json_schema', async () => {
         const adapter = new CohereAdapter();
         const bodies: any[] = [];
         globalThis.fetch = vi.fn(async (_url: string, opts: any) => {
@@ -144,9 +144,9 @@ describe('CohereAdapter', () => {
             config: { responseMimeType: 'application/json', responseJsonSchema: schema }
         });
         expect(bodies).toHaveLength(1);
-        expect(bodies[0].response_format).toEqual({ type: 'json_object', schema });
-        expect(bodies[0].response_format.schema.properties.parlay.required).toEqual(['rows', 'targetFit']);
-        expect(bodies[0].response_format.schema.properties.parlay.properties.targetFit.enum).toEqual(['in', 'near', 'none']);
+        expect(bodies[0].response_format).toEqual({ type: 'json_schema', json_schema: { name: 'swarm_response', schema } });
+        expect(bodies[0].response_format.json_schema.schema.properties.parlay.required).toEqual(['rows', 'targetFit']);
+        expect(bodies[0].response_format.json_schema.schema.properties.parlay.properties.targetFit.enum).toEqual(['in', 'near', 'none']);
     });
 
     it('retries without response_format when JSON mode gets a 400 format rejection', async () => {

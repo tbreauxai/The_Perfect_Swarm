@@ -1005,6 +1005,16 @@ export class Agent {
         return this.systemInstruction;
     }
 
+    /** Public credential snapshot for provider-aware page dispatch. */
+    getPrimaryCredential(): ProviderCredential {
+        return {
+            provider: this.provider,
+            modelName: this.modelName,
+            apiKey: this.apiKey,
+            ...(this.aiClient ? { aiClient: this.aiClient } : {})
+        };
+    }
+
     setFallbacks(fallbacks: ProviderCredential[]): void {
         this.fallbacks = [...fallbacks];
     }
@@ -1051,10 +1061,19 @@ export class Agent {
             })
             : sortedFallbacks;
 
-        const targetChain: ProviderCredential[] = [
-            { provider: this.provider, modelName: this.modelName, apiKey: this.apiKey, aiClient: this.aiClient },
-            ...filteredFallbacks
-        ];
+        const forcedTarget = (config as any)?.forceTarget as ProviderCredential | undefined;
+        const forcedTargetChainRaw = (config as any)?.forceTargetChain as ProviderCredential[] | undefined;
+        const forcedTargetChain = Array.isArray(forcedTargetChainRaw)
+            ? forcedTargetChainRaw.filter((target): target is ProviderCredential => Boolean(target && target.provider))
+            : [];
+        const targetChain: ProviderCredential[] = forcedTargetChain.length > 0
+            ? forcedTargetChain
+            : forcedTarget
+                ? [forcedTarget]
+                : [
+                    { provider: this.provider, modelName: this.modelName, apiKey: this.apiKey, aiClient: this.aiClient },
+                    ...filteredFallbacks
+                ];
         // Critic prompt may be compacted only when no remaining target can take the raw prompt.
         let activePrompt = prompt;
 
@@ -1286,7 +1305,7 @@ export class Agent {
             const baseMaxBudgetWait = config?.interactive
                 ? INTERACTIVE_MAX_BUDGET_WAIT_MS
                 : (config?.maxBudgetWaitMs ?? DEFAULT_STRICT_BUDGET_WAIT_MS);
-            const hasFastBackup = (!this.preserveFallbackOrder || targetIdx > 0) && hasHealthyFastAlternative(
+            const hasFastBackup = (!this.preserveFallbackOrder || targetIdx > 0 || forcedTargetChain.length > 0) && hasHealthyFastAlternative(
                 targetChain,
                 targetIdx,
                 String(this.provider),
@@ -1497,6 +1516,9 @@ export class Agent {
                         ...config,
                         maxTokens: effectiveMaxTokens
                     };
+                    // Dispatch-only provider override never goes to provider adapters.
+                    delete (effectiveConfig as any).forceTarget;
+                    delete (effectiveConfig as any).forceTargetChain;
                     const isStrictJsonRequest =
                         effectiveConfig.responseMimeType === 'application/json' ||
                         Boolean(effectiveConfig.zodSchema || (effectiveConfig as any)?.responseSchema || (effectiveConfig as any)?.schema);

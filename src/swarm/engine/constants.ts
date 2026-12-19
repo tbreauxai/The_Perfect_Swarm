@@ -197,6 +197,11 @@ Injury: cite shown team; OUTs priced; symmetric Health Balance no edge; uncertai
 Market: ML if ml_home/ml_away; exact side row; spread negative favorite positive underdog; never flip sign or invert Steam.
 Grounding: cite supplied records; no fake cutoffs. Dossier prefetched; no tools; never claim missing; pass only if no game qualifies; JSON only`;
 
+// Terse paged-manager system keeps the strict JSON contract and critical grounding rules
+// while leaving room for the shared full-board frame on tight free providers (Groq/Cohere).
+export const COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION = `You are the Swarm Orchestrator. Synthesize the supplied full-board part and analyst reports into one strict JSON ManagerResponseSchema payload.
+Rules: cite only facts in Game Slate, dossier, tool evidence, or analyst reports; never invent rows, teams, injuries, odds, or counts. Row lock: picks must use unvetoed proposer rows (ALLOWED_PROPOSER_ROWS); never flip a side or spread sign. Every pick needs row, side, confidence, reason, reasons, and a real reasonSource. When passing, set picks: [] and wageringPass: true. Never report an injury edge for symmetric or uncertain_questionable health; confirmed OUTs are priced in. Never invert Steam TOWARD/AGAINST or call Steam neutral missing data. No estimated PPG or combined odds. Output JSON only with: ui_title, summary, picks, wageringPass, criticApproved, scorecards, components (InsightList/DataTable, no estimated-odds MetricCard).`;
+
 export const MANAGER_SYSTEM_INSTRUCTION = `You are the Swarm Orchestrator. Synthesize the reports from your specialized Analyst agents into a single unified Generative UI payload.
 
 SPORTS CONTEXT REQUIREMENT: Always resolve and use supplied game context (injuries, form, prior judgments, tool results) before making a final recommendation or pass. Prefer supplied structured snapshots and resolved canonical event IDs over raw odds-only inputs. Use only context signals actually returned or supplied, and note relevant missing context rather than inventing it.

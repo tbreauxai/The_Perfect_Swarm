@@ -202,7 +202,7 @@ export interface AgentRunConfig {
     signal?: AbortSignal;
     fallbackProviders?: ProviderCredential[];
     zodSchema?: any;
-    /** L85: optional JSON schema for providers that enforce structured output (Cohere response_format.schema). */
+    /** L85: optional JSON schema for providers that enforce structured output (Cohere response_format.json_schema). */
     responseJsonSchema?: Record<string, any>;
     /** Optional OpenAI-compatible function calling schema for providers that support native tools. */
     tools?: NativeToolDefinition[];

@@ -299,6 +299,10 @@ export interface VerificationPipelineParams {
     effectiveDynamicPrompt: string;
     /** Full-board manager page prompts; all pages are sent on every proposal attempt. */
     fullBoardPromptPages?: string[];
+    /** Fixed manager framing + structured page boards for provider-aware re-chunking. */
+    fullBoardSharedFrame?: string;
+    fullBoardPageSpecs?: import('./managerPageDispatch.ts').ManagerPageBoardSpec[];
+    fullBoardEntries?: import('./unifiedDossier.ts').UnifiedGameDossierEntry[];
     unifiedDossier?: import('./unifiedDossier.ts').UnifiedSlateDossier;
     effectiveCompiledReports: string;
     effectiveHistoricalContext: string;
@@ -682,6 +686,9 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             ...(p.fullBoardPromptPages && p.fullBoardPromptPages.length > 1
                 ? { fullBoardPages: p.fullBoardPromptPages }
                 : {}),
+            ...(p.fullBoardSharedFrame ? { fullBoardSharedFrame: p.fullBoardSharedFrame } : {}),
+            ...(p.fullBoardPageSpecs && p.fullBoardPageSpecs.length > 1 ? { fullBoardPageSpecs: p.fullBoardPageSpecs } : {}),
+            ...(p.fullBoardEntries && p.fullBoardEntries.length > 0 ? { fullBoardEntries: p.fullBoardEntries } : {}),
             analystReports: effectiveCompiledReports,
             historicalBaselines: historicalBaselinesForVerification,
             coveredEventIds: p.coveredEventIds,
