@@ -294,6 +294,7 @@ const COMPLETED_OUTCOMES = {
       homeScore: 112,
       awayScore: 108,
       closingOdds: { R1: -105 },
+      closingOddsOther: { R1: -115 },
     },
     'nfl-1': {
       completed: true,
@@ -302,6 +303,7 @@ const COMPLETED_OUTCOMES = {
       homeScore: 27,
       awayScore: 20,
       closingOdds: { R4: -115 },
+      closingOddsOther: { R4: -105 },
     },
     'nhl-1': {
       completed: true,
@@ -310,6 +312,7 @@ const COMPLETED_OUTCOMES = {
       homeScore: 4,
       awayScore: 2,
       closingOdds: { R7: -108 },
+      closingOddsOther: { R7: -112 },
     },
   },
 };
@@ -324,6 +327,7 @@ const PENDING_OUTCOMES = {
       homeTeam: 'Colorado Avalanche',
       awayTeam: 'New York Rangers',
       closingOdds: { R7: -108 },
+      closingOddsOther: { R7: -112 },
     },
   },
 };
@@ -589,8 +593,8 @@ describe('daily pick lock', () => {
       selection: 'CHA',
       line: -2.5,
       oddsAmerican: -110,
-      oddsDecimal: 1.9091,
     });
+    expect(pick.legs[0]!.oddsDecimal).toBeCloseTo(1.9091, 4);
     expect(pick.legs[1]).toMatchObject({ optionText: 'SPR BUF -1.5(-110)', line: -1.5, oddsAmerican: -110 });
     expect(pick.legs[2]).toMatchObject({ optionText: 'SPR COL -1.5(-110)', line: -1.5, oddsAmerican: -110 });
     expect(pick.parlay.legCount).toBe(3);
@@ -978,9 +982,9 @@ describe('audit and lessons updates', () => {
     const lossOutcomes = {
       asOf: '2026-12-18T03:00:00Z',
       legs: {
-        R1: { result: 'win', closingOdds: -130 },
-        R4: { result: 'loss', closingOdds: -130 },
-        R7: { result: 'win', closingOdds: -130 },
+        R1: { result: 'win', closingOdds: -130, closingOddsOther: 110 },
+        R4: { result: 'loss', closingOdds: -130, closingOddsOther: 110 },
+        R7: { result: 'win', closingOdds: -130, closingOddsOther: 110 },
       },
     };
     const outcomesPath = await writeTempFile(dir, 'outcomes.json', JSON.stringify(lossOutcomes));
@@ -1013,7 +1017,7 @@ describe('audit and lessons updates', () => {
     ]);
     expect(savedAudit.processVsLuck.label).toBe('process_good_result_unlucky');
     expect(savedAudit.clv.available).toBe(true);
-    expect(savedAudit.clv.averageClvPercent).toBeCloseTo(4.14, 1);
+    expect(savedAudit.clv.averageClvPercent).toBeCloseTo(3.95, 1);
     expect(savedAudit.dataThatDrovePick.reasoning).toContain('[RULE-001]');
     expect(savedAudit.dataThatDrovePick.legs).toHaveLength(3);
     expect(savedAudit.dataThatDrovePick.citedLessons.map((c: any) => c.id)).toEqual(['RULE-001']);
@@ -1069,7 +1073,7 @@ describe('audit and lessons updates', () => {
     expect(lessonsAfterFirst).toContain('### 2026-12-17 — Shadow Daily Audit');
     expect(lessonsAfterFirst).toContain('- Result: loss;');
     expect(lessonsAfterFirst).toContain('- Process vs luck: process_good_result_unlucky');
-    expect(lessonsAfterFirst).toContain('- CLV: avg 4.14%');
+    expect(lessonsAfterFirst).toContain('- CLV: avg 3.95%');
     expect(lessonsAfterFirst).toContain('- Data that drove pick:');
     expect(lessonsAfterFirst).toContain('- Data ignored: referee assignments');
     expect(lessonsAfterFirst).toContain('- Missing data: weather forecast');

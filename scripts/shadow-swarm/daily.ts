@@ -4,6 +4,11 @@ import { getEventIdForPick, parseGameHeaders } from '../../src/swarm/context/gam
 import type { ShadowSnapshot } from './adapter.ts';
 import type { ShadowRunReport } from './types.ts';
 import {
+  americanToDecimal,
+  decimalToAmerican,
+  impliedProbability,
+} from './gradingMath.ts';
+import {
   appendPickLogLineToText,
   loadLessonsDocument,
   writeLessonsTextSafely,
@@ -99,24 +104,7 @@ export function normalizeWinProbability(value: unknown): number | null {
   return null;
 }
 
-export function americanToDecimal(odds: number | null | undefined): number | null {
-  if (typeof odds !== 'number' || !Number.isFinite(odds)) return null;
-  if (odds >= 100) return roundTo(1 + odds / 100);
-  if (odds <= -100) return roundTo(1 + 100 / Math.abs(odds));
-  return null;
-}
-
-export function decimalToAmerican(decimal: number | null | undefined): number | null {
-  if (typeof decimal !== 'number' || !Number.isFinite(decimal) || decimal <= 1) return null;
-  if (decimal >= 2) return Math.round((decimal - 1) * 100);
-  return -Math.round(100 / (decimal - 1));
-}
-
-export function impliedProbability(odds: number | null | undefined): number | null {
-  if (typeof odds !== 'number' || !Number.isFinite(odds) || Math.abs(odds) < 100) return null;
-  if (odds > 0) return 100 / (odds + 100);
-  return Math.abs(odds) / (Math.abs(odds) + 100);
-}
+export { americanToDecimal, decimalToAmerican, impliedProbability };
 
 function parseOddsFromText(text: string): number | null {
   const matches = Array.from(text.matchAll(/\(([+-]?\d{2,4})\)/g));

@@ -1,31 +1,9 @@
-# L48 Fix 3 — TPS Veto Matcher and Implied-Odds Consolidation
+# Shadow CLV/Odds Parity with DuelOdds — Structural Audit Item 4
 
-Base: `main` `e9219f6` (L47 merged, PR #377).
-Branch: `fix/l48-structural-audit-dedupe`.
+No schema, Qdrant, env, or flag changes.
 
-**[Stage 1 | Persona: Architect]**
-- [x] Fetched latest `main` `e9219f6`; created branch `fix/l48-structural-audit-dedupe`.
-- [x] Compared both `pickMatchesVetoedTarget` copies line by line (`verificationPipeline.ts` vs `claimGrounding/vetoTargets.ts`).
-- [x] Compared both `americanOddsToImpliedPct` copies (`unifiedDossier.ts` vs `claimGrounding/steamParsing.ts`).
-- [x] Scoped fix: one shared matcher with strict row/event guards plus team-aware identity enrichment; one shared odds helper rejecting `|odds| < 100`.
-- [x] Plan tests covering every behavioral difference and both import paths.
-
-**[Stage 2 | Persona: Codesmith]**
-- [x] Add shared pick identity helper and consolidate `pickMatchesVetoedTarget` in `claimGrounding/vetoTargets.ts`; re-export from `verificationPipeline.ts`.
-- [x] Add shared `americanOddsToImpliedPct` to `math/probabilityMath.ts`; use it in `unifiedDossier.ts` and `steamParsing.ts`.
-- [x] Add focused regression tests for matcher differences and odds validation/callers.
-
-**[Stage 3 | Persona: QA Engineer]**
-- [x] `npm run lint` (`tsc --noEmit`).
-- [x] Focused changed-path tests — 2 files / 16 tests pass; related veto/grounding/dossier tests pass.
-- [x] Full unit suite — exit 0.
-- [x] Portable, simulation, dist, CLI, server suites — all pass.
-- [x] `npm run build` — exit 0.
-- [x] `node scripts/generate-architecture-map.mjs` — exit 0, no tracked diff.
-
-**[Stage 4 | Persona: Scribe]**
-- [x] Update `walkthrough.md`, `implementation_plan.md`, `plans/fix-queues.md`, `task.md`.
-
-**[Stage 5 | Persona: Git Master]**
-- [x] Commit, push branch, open PR against `main`; do not merge.
-- PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/379
+- [x] Architect: compared TPS `scripts/shadow-swarm/grade.ts` computeClv + `daily.ts` odds helpers with DuelOdds `src/math/clv.ts` `clvPct` + `src/math/odds.ts`; found raw implied-points CLV, one-sided close requirement, rounded decimal, push/void CLV samples, missing stake crash
+- [x] Codesmith: added `scripts/shadow-swarm/gradingMath.ts` (pinned DuelOdds formulas, Shin devig, stake-return percent `clvPct`); wired `daily.ts` conversions and `grade.ts` CLV to it; added two-way close inputs (`closingOddsOther`), `void` result, null CLV for push/void, finite stake fallback
+- [x] Codesmith: added `scripts/shadow-swarm/clvParity.test.ts` with pinned DuelOdds reference copy and regression note; updated `dailyLoop.test.ts` fixtures for two-way close
+- [x] QA: `npx vitest run scripts/shadow-swarm` 4 files / 41 tests PASS (clvParity 6); `npx tsc --noEmit` exit 0; `npm run test:unit` 374 files / 2889 passed / 6 skipped; `npm run lint` exit 0; `npm run build` exit 0; `node scripts/generate-architecture-map.mjs` exit 0
+- [ ] Git Master: commit, push, PR against main; update Jarvis audit plan
