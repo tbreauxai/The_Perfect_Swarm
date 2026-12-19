@@ -39,4 +39,4 @@ The four control-plane tables live in Supabase for DuelOdds, and `ControlPlaneSt
 - `node scripts/generate-architecture-map.mjs` — pass (no tracked diff).
 
 ## PR
-- Branch `fix/l94-control-plane-read-path`; PR pending.
+- Branch `fix/l94-control-plane-read-path` pushed; PR #376 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/376

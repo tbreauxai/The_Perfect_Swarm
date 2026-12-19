@@ -39,5 +39,5 @@ Branch: `fix/l94-control-plane-read-path`.
 - [x] Updated `walkthrough.md`, `implementation_plan.md`, `plans/fix-queues.md`, `task.md`.
 
 **[Stage 5 | Persona: Git Master]**
-- [ ] Commit, push `fix/l94-control-plane-read-path`, open PR against main; not merged.
-- PR: pending
+- [x] Commit, push `fix/l94-control-plane-read-path`, open PR against main; not merged.
+- PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/376
