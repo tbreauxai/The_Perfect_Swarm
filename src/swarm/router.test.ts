@@ -117,8 +117,10 @@ describe('ModelRouter', () => {
 
     describe('getRecommendedModel', () => {
         it('should return correct models for gemini', () => {
-            expect(ModelRouter.getRecommendedModel('gemini', 'instant')).toBe('gemini-2.5-flash-lite');
-            expect(ModelRouter.getRecommendedModel('gemini', 'simple')).toBe('gemini-2.5-flash');
+            expect(ModelRouter.getRecommendedModel('gemini', 'instant')).toBe('gemini-3.5-flash-lite');
+            expect(ModelRouter.getRecommendedModel('gemini', 'simple')).toBe('gemini-3.8-flash');
+            expect(ModelRouter.getRecommendedModel('gemini', 'formatting')).toBe('gemini-3.8-flash');
+            expect(ModelRouter.getRecommendedModel('gemini', 'complex')).toBe('gemini-3.8-flash');
         });
 
         it('should return correct models for groq', () => {
@@ -138,13 +140,20 @@ describe('ModelRouter', () => {
             expect(ModelRouter.getRecommendedModel('mistral', 'simple')).toBe('mistral-small-latest');
         });
 
-        it('no longer special-cases github (GitHub Models retired 2026-07-30): it falls back like an unknown provider', () => {
-            expect(ModelRouter.getRecommendedModel('github', 'instant')).toBe('gemini-2.5-flash');
-            expect(ModelRouter.getRecommendedModel('github', 'simple')).toBe('gemini-2.5-flash');
+        it('should return current models for nvidia and cloudflare', () => {
+            expect(ModelRouter.getRecommendedModel('nvidia', 'instant')).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
+            expect(ModelRouter.getRecommendedModel('nvidia', 'complex')).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
+            expect(ModelRouter.getRecommendedModel('cloudflare', 'instant')).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+            expect(ModelRouter.getRecommendedModel('cloudflare', 'simple')).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
         });
 
-        it('should fallback to gemini-2.5-flash for unknown providers', () => {
-            expect(ModelRouter.getRecommendedModel('unknown' as any, 'simple')).toBe('gemini-2.5-flash');
+        it('no longer special-cases github (GitHub Models retired 2026-07-30): it falls back like an unknown provider', () => {
+            expect(ModelRouter.getRecommendedModel('github', 'instant')).toBe('gemini-3.8-flash');
+            expect(ModelRouter.getRecommendedModel('github', 'simple')).toBe('gemini-3.8-flash');
+        });
+
+        it('should fallback to the current standard Gemini model for unknown providers', () => {
+            expect(ModelRouter.getRecommendedModel('unknown' as any, 'simple')).toBe('gemini-3.8-flash');
         });
     });
 
@@ -178,7 +187,7 @@ describe('ModelRouter', () => {
 
         it('should fallback to recommended model if modelName is invalid or missing', () => {
             const agent = ModelRouter.createRoutedAgent(baseConfig);
-            expect(agent.modelName).toBe('gemini-2.5-flash');
+            expect(agent.modelName).toBe('gemini-3.8-flash');
         });
 
         it('should apply system instruction if provided', () => {
@@ -200,15 +209,25 @@ describe('ModelRouter', () => {
         it('offloads scorecards and deterministic verification strictly to low-latency models', () => {
             const scGroq = ModelRouter.classifyTieredModelOffload('Routine scorecard triage', 'groq', { isScorecard: true });
             expect(scGroq.isOffloadedToFastTier).toBe(true);
-            expect(scGroq.modelName).toBe('llama-3.1-8b-instant');
+            expect(scGroq.modelName).toBe('openai/gpt-oss-20b');
+
+            const scOpenRouter = ModelRouter.classifyTieredModelOffload('Routine scorecard triage', 'openrouter', { isScorecard: true });
+            expect(scOpenRouter.isOffloadedToFastTier).toBe(true);
+            expect(scOpenRouter.modelName).toBe('nvidia/nemotron-3.5-lightning:free');
 
             const mathGemini = ModelRouter.classifyTieredModelOffload('Deterministic math check', 'gemini', { isHeuristic: true });
             expect(mathGemini.isOffloadedToFastTier).toBe(true);
-            expect(mathGemini.modelName).toBe('gemini-2.5-flash-lite');
+            expect(mathGemini.modelName).toBe('gemini-3.5-flash-lite');
+
+            const fastNvidia = ModelRouter.classifyTieredModelOffload('Routine scorecard triage', 'nvidia', { isScorecard: true });
+            expect(fastNvidia.modelName).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
+
+            const fastCloudflare = ModelRouter.classifyTieredModelOffload('Routine scorecard triage', 'cloudflare', { isScorecard: true });
+            expect(fastCloudflare.modelName).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
 
             const complexTask = ModelRouter.classifyTieredModelOffload('Deep cross-reference correlation and full multi-agent synthesis', 'gemini', { chunkCount: 4 });
             expect(complexTask.isOffloadedToFastTier).toBe(false);
-            expect(complexTask.modelName).toBe('gemini-2.5-flash');
+            expect(complexTask.modelName).toBe('gemini-3.8-flash');
         });
     });
 });

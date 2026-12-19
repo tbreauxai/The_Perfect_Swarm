@@ -1,45 +1,44 @@
-# L87 — Full-slate Paging & Analyst-Failure Guard Plan
+# L88 — Stale Router and Provider Defaults Plan
 
 ## Goal
-1. Make full-slate paging cover large slates up to `MAX_SLATE_EVENTS = 64`, remove the 28-game ceiling (4 pages × 7 games), keep per-call provider budgets, existing truncation refusal, and bounded work/run deadlines.
-2. Make the fail-closed critic guard report critic degradation only when the critic seat failed/degraded; when analysts fail and the critic is ok, log/report the analyst cause and keep fail-closed NO PLAY.
+Update stale default model IDs in TPS router/provider config/rosters to current verified models. Keep provider seats, fallback chains, timeouts, and budgets unchanged. OpenRouter defaults stay `:free`. Add regression tests that defaults are non-stale and fallback chains resolve.
 
 ## Base / Branch
-- Base: `main` `b391bb72` (PR #371 merged)
-- Branch: `fix/l87-full-slate-paging-critic-guard`
-- PR: #372 https://github.com/tbreauxai/The_Perfect_Swarm/pull/372 (open, do not merge)
+- Base: `main` `9fb4fba4` (L87 merged)
+- Branch: `fix/l88-stale-router-defaults`
 
-## Root Causes
-- `FULL_SLATE_PAGE_MAX_CALLS = 4`: `planFullSlatePages` maxPages 4 × default 7 games/page = 28 games. A 37-game slate has no valid plan; both analyst seats throw `Full-slate paging required but no valid page plan fit provider budget; refusing truncated single-prompt fallback.` before provider calls. 64 games needs 10 pages.
-- When both analysts fail and the critic seat returns ok: `clusterPipeline` produces only a critic report; `allPlaceholderOrDataRequest` builds the placeholder final analysis; scorecard `blackboard.critic` is never set by `executeScorecardSynthesis`, so `index.ts` sets `stage2CriticAuditFailed = true` in the `else if (deepAnalysisRequested)` branch. The guard sees `criticUnavailable` true and logs `Risk Critic failed or is degraded (critic); failing closed with NO PLAY.` even though the critic scorecard is parsed/ok.
+## Live Check Findings
+- Workspace env has no provider API keys. Render live-model endpoints return `401 Unauthorized` without caller auth; no Render API key/token is available. Keyed provider `/models` checks (Gemini, Groq, Mistral, Cohere, Cloudflare) therefore could not run.
+- Public live API checks (no key):
+  - OpenRouter `GET https://openrouter.ai/api/v1/models` (200): `meta-llama/llama-3.1-8b-instruct:free` absent; `meta-llama/llama-3.3-70b-instruct:free` absent; `nvidia/nemotron-3.5-lightning:free`, `nvidia/nemotron-3.5-super-vl:free`, `openrouter/free`, `google/gemma-4-31b-it:free` present.
+  - NVIDIA `GET https://integrate.api.nvidia.com/v1/models` (200): `nvidia/nemotron-3.5-lightning-30b-a3b` and `nvidia/nemotron-3.5-super-vl-120b-a12b` present; `meta/llama-3.1-8b-instruct`, `meta/llama-3.3-70b-instruct`, `nvidia/llama-3.1-nemotron-ultra-550b-v1` absent.
+- Official docs checks:
+  - Gemini pricing `pricing.md.txt`: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.8-flash`, `gemini-3.6-flash` free of charge; `gemini-2.5-flash` not listed; repo already remaps/excludes 2.0/2.5.
+  - Groq model docs: `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `llama-3.3-70b-versatile` listed; `llama-3.1-8b-instant` legacy enterprise listing.
+  - Cloudflare Workers AI docs: `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `@cf/openai/gpt-oss-20b`, `@cf/qwen/qwen3.8-27b` listed; `@cf/meta/llama-3.1-8b-instruct` and `@cf/qwen/qwen2.5-72b-instruct` absent.
+
+## Stale -> Replacement Mapping
+- `gemini-2.5-flash-lite` -> `gemini-3.5-flash-lite` (repo default, Gemini docs free tier)
+- `gemini-2.5-flash` -> `gemini-3.8-flash` (Gemini docs free tier; live logs use it)
+- `llama-3.1-8b-instant` (Groq) -> `openai/gpt-oss-20b` (already `getRecommendedModel('groq','instant')`, Groq docs)
+- `meta-llama/llama-3.1-8b-instruct:free` (OpenRouter) -> `nvidia/nemotron-3.5-lightning:free` (live OpenRouter API, `:free`)
+- `meta-llama/llama-3.3-70b-instruct:free` (OpenRouter morning replacements) -> `nvidia/nemotron-3.5-lightning:free` (live OpenRouter API, `:free`)
+- `@cf/meta/llama-3.1-8b-instruct` (Cloudflare default/fallbacks) -> `@cf/meta/llama-3.3-70b-instruct-fp8-fast` (Cloudflare docs, already used across repo)
+- `@cf/qwen/qwen2.5-72b-instruct` (Cloudflare fallback) -> `@cf/qwen/qwen3.8-27b` (Cloudflare docs)
+- `gemini-3.5-flash` (non-existent; UI defaults/optimizer list) -> `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite`
 
 ## Changes
-1. `src/swarm/engine/fullSlatePaging.ts`
-   - `FULL_SLATE_PAGE_MAX_CALLS = Math.ceil(MAX_SLATE_EVENTS / 7)` = 10 (import `MAX_SLATE_EVENTS` from `../contract/wireContract.ts`). Default `maxGamesPerPage` stays 7: 37 -> 6 pages, 64 -> 10 pages.
-   - Keep per-page `maxPromptChars`/`maxInputTokens` checks and truncation refusal (`formatted.truncated`/partial sections return null); keep total-token trimming/fallback behavior already used by `analystExecution`.
-   - Fix page-label fit validation for two-digit page totals (`Full Slate Part 10/10`): validate candidates with a two-digit placeholder label when needed; retry strict validation if a found plan has 10+ pages.
-   - No run deadline/seat budget changes.
-2. `src/swarm/engine/index.ts`
-   - Stage-2 scorecard critic check: if `blackboard.critic` is absent but `blackboard.scorecards` has a parsed critic scorecard (critic ran as a seat), treat the critic as ok (approve/blanket-veto handling) instead of setting `stage2CriticAuditFailed = true`.
-   - Final guard: compute degraded analyst labels and non-critic final reports; define `criticSeatOk = criticParsed && !scCriticUnavailable && degradedCriticLabels.length === 0 && workflowLifecycleResult?.criticAuditFailed !== true && !stage2CriticAuditFailed`; define `analystUnavailable = finalNonCriticReports.length === 0 && degradedAnalystLabels.length > 0 && criticSeatOk`.
-   - When `analystUnavailable`: keep fail-closed NO PLAY (`picks: []`, `pass: true`, `status: 'no_play'`, `wageringPass: true`, `criticApproved: false`, NO PLAY title/reason/summary/analysis), include failed seat labels and last analyst error, mark partial if needed, delete stale critic-unavailable fields, and emit event `Analyst Failure — Fail Closed (NO PLAY)` with analyst cause. Do not emit the critic-degraded message/event. Critic failure path unchanged.
-3. Regression tests
-   - New `src/swarm/engine/l87FullSlatePaging.test.ts`: uses a live-shape fixture (6 rows/game; 37 games = 222 rows; 64 games = 384 rows); asserts planner plan covers all games and each page fits seat budget/truncation refusal; executes a Groq scorecard analyst and asserts all games reach analyst calls exactly once, dossier coverage complete, and visibility reports page count/game count; asserts 37 -> 6 pages [7,7,7,7,7,2] and 64 -> 10 pages [7×9,1].
-   - `src/swarm/engine/criticIntegrity.integration.test.ts`: both analyst providers throw the full-slate paging error, critic returns ok scorecard; assert partial NO PLAY, analyst cause in final reason/event, no `Risk Critic failed or is degraded` prompt/event, `criticStatus` not unavailable.
+1. `src/swarm/router.ts`: current Gemini/Groq/OpenRouter defaults; add NVIDIA/Cloudflare cases; unknown fallback `gemini-3.8-flash`.
+2. `src/swarm/server/modelsProvider.ts`, `src/swarm/server/liveModels.ts`: Cloudflare default and fallback model lists current.
+3. `src/swarm/engine/morningProviders.ts`: OpenRouter replacement model current `:free`.
+4. `src/hooks/useSwarmSettings.ts`, `src/components/optimization/optimizationCaches.ts`: remove non-existent `gemini-3.5-flash` defaults.
+5. `README.md`: current free-tier lineup text.
+6. Tests: update `router.test.ts`, `morningProviders.test.ts`, `morningNoGroqPrimary.test.ts`; new `src/swarm/l88RouterDefaults.test.ts`.
+7. No timeout, budget, fallback order, or provider seat changes.
 
 ## Checks
 - [x] `npx tsc --noEmit`
-- [x] Focused tests: new L87 + `criticIntegrity.integration.test.ts` 2 files / 16 tests pass; full unit includes `marketFullSlate.test.ts`, `partialResult.test.ts`
-- [x] `npm run test:unit` — 367 files, 2,851 passed, 6 skipped
+- [x] Focused tests (8 files, 92 tests pass)
+- [x] `npm run test:unit` — 368 files, 2,857 passed, 6 skipped
 - [x] `npm run build`
 - [x] `node scripts/generate-architecture-map.mjs`
-
-## Results
-- 37-event slate (222 rows): 6 pages, per-page games `[7,7,7,7,7,2]`.
-- 64-event slate (384 rows): 10 pages, per-page games `[7,7,7,7,7,7,7,7,7,1]`.
-- Both plans cover every game with full dossier, zero truncation, and reach mocked Groq analyst calls with all row IDs.
-
-## Assumptions
-- 37-event live request uses scorecard/full-slate paging path with Groq/Gemini seats; page count 6 at 7 games/page is the reported default plan.
-- Removing total-TPM cap relaxation is not requested; existing `analystExecution` relaxTotalTokens fallback remains for slates whose total page tokens exceed the per-minute cap.
-- No live/staging run is available in this workspace; route/workflow regression uses mocked providers.

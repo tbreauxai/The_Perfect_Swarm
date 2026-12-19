@@ -1,40 +1,45 @@
-# L87 Full-Slate Paging & Analyst-Failure Guard Walkthrough
+# L88 Stale Router & Provider Defaults Walkthrough
 
-## Root Cause
-- `FULL_SLATE_PAGE_MAX_CALLS = 4` in `src/swarm/engine/fullSlatePaging.ts` capped a plan at 4 pages × 7 games per page = 28 games. A 37-game slate had no valid plan, so `planFullSlatePages` returned `null` and both analyst seats failed at `src/swarm/engine/analystExecution.ts:1868` with `Full-slate paging required but no valid page plan fit provider budget; refusing truncated single-prompt fallback.` before any provider prompt.
-- When both analysts failed and the Risk Critic returned an ok scorecard, the critic seat report landed in `blackboard.scorecards` but `blackboard.critic` was never set. `index.ts` hit the stage-2 `else if (deepAnalysisRequested)` branch, set `stage2CriticAuditFailed = true`, and the final guard emitted `Risk Critic failed or is degraded (critic); failing closed with NO PLAY.` instead of the analyst cause.
+## Live Model Check
+- Workspace env: no provider API keys present (only shell/system vars).
+- Render env: `https://the-perfect-swarm.onrender.com/api/models/live?provider=...&refresh=true` and `/api/swarm/config` return `401 Unauthorized`; no Render API key/token is available here. Keyed `/models` checks (Gemini, Groq, Mistral, Cohere, Cloudflare) could not run.
+- Public live API checks (no key):
+  - OpenRouter `GET https://openrouter.ai/api/v1/models` (200): `meta-llama/llama-3.1-8b-instruct:free` and `meta-llama/llama-3.3-70b-instruct:free` are absent (stale/retired). Live free models include `nvidia/nemotron-3.5-lightning:free`, `nvidia/nemotron-3.5-super-vl:free`, `nvidia/nemotron-3-ultra-550b-a55b:free`, `google/gemma-4-31b-it:free`, `openrouter/free`.
+  - NVIDIA `GET https://integrate.api.nvidia.com/v1/models` (200): `nvidia/nemotron-3.5-lightning-30b-a3b` and `nvidia/nemotron-3.5-super-vl-120b-a12b` are present; `meta/llama-3.1-8b-instruct`, `meta/llama-3.3-70b-instruct`, and `nvidia/llama-3.1-nemotron-ultra-550b-v1` are absent.
+- Official docs checks:
+  - Gemini pricing `pricing.md.txt`: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.8-flash`, `gemini-3.6-flash` free of charge; `gemini-2.5-flash` not listed; repo already remaps/excludes 2.0/2.5 IDs.
+  - Groq model docs: `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `llama-3.3-70b-versatile` listed; `llama-3.1-8b-instant` legacy enterprise listing.
+  - Cloudflare Workers AI docs: `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `@cf/openai/gpt-oss-20b`, `@cf/qwen/qwen3.8-27b` listed; `@cf/meta/llama-3.1-8b-instruct` and `@cf/qwen/qwen2.5-72b-instruct` absent.
+
+## Stale -> Replacement Mapping
+| Stale default | Where | Replacement | Evidence |
+| --- | --- | --- | --- |
+| `gemini-2.5-flash-lite` | `src/swarm/router.ts` | `gemini-3.5-flash-lite` | Gemini docs free tier, repo default, live logs |
+| `gemini-2.5-flash` | `src/swarm/router.ts` | `gemini-3.8-flash` | Gemini docs free tier, live logs |
+| `llama-3.1-8b-instant` | `src/swarm/router.ts` | `openai/gpt-oss-20b` | Groq docs, existing Groq instant recommendation |
+| `meta-llama/llama-3.1-8b-instruct:free` | `src/swarm/router.ts` | `nvidia/nemotron-3.5-lightning:free` | Live OpenRouter API |
+| `meta-llama/llama-3.3-70b-instruct:free` | `src/swarm/engine/morningProviders.ts` | `nvidia/nemotron-3.5-lightning:free` | Live OpenRouter API |
+| `@cf/meta/llama-3.1-8b-instruct` | `modelsProvider.ts`, `liveModels.ts` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | Cloudflare docs, already used across repo |
+| `@cf/qwen/qwen2.5-72b-instruct` | `liveModels.ts` | `@cf/qwen/qwen3.8-27b` | Cloudflare docs |
+| `gemini-3.5-flash` (non-existent) | `useSwarmSettings.ts` | `gemini-3.5-flash-lite` | Existing remap target |
+| `gemini-3.5-flash` (non-existent) | `optimizationCaches.ts` | `gemini-3.1-flash-lite` | Gemini docs free tier |
 
 ## Changes
-- **`src/swarm/engine/fullSlatePaging.ts`**
-  - `FULL_SLATE_PAGE_MAX_CALLS = Math.ceil(MAX_SLATE_EVENTS / 7)` = 10 (imports `MAX_SLATE_EVENTS = 64` from wire contract). Default 7 games/page retained.
-  - Added two-digit page-label validation for 10-page plans (`Full Slate Part 10/10`) with strict retry if a found plan reaches 10 pages; one-digit label path unchanged.
-  - Kept per-page char/token budgets, truncation refusal, total-token trimming, and bounded backtracking.
-- **`src/swarm/engine/index.ts`**
-  - Stage-2 scorecard check treats a parsed critic scorecard in `blackboard.scorecards` as a healthy critic (approval/blanket-veto handling) instead of `stage2CriticAuditFailed`.
-  - Final guard computes `criticSeatOk`, degraded analyst labels, and non-critic final reports; when all analysts failed and the critic is parsed/healthy, emits fail-closed NO PLAY fields (`picks: []`, `pass: true`, `status: 'no_play'`, `wageringPass: true`, `criticApproved: false`, NO PLAY title/reason/summary/analysis), removes stale critic-unavailable fields, includes failed seat labels and the last analyst error, emits `Analyst Failure — Fail Closed (NO PLAY)`, and marks the run partial via `analystIntegrityUnavailable`. Critic failure/degradation path is unchanged.
-- **`src/swarm/engine/l87FullSlatePaging.test.ts`** (new)
-  - Pins `FULL_SLATE_PAGE_MAX_CALLS = 10`.
-  - 37-event / 222-row slate: direct plan covers all 37 in 6 pages `[7,7,7,7,7,2]`, zero truncation, all pages within Groq budget; Groq scorecard analyst reaches 6 calls, each game appears once with its dossier, all 222 row IDs visible, `fullSlateParts: 6`, `fullSlateGames: 37`.
-  - 64-event / 384-row slate: direct plan covers all 64 in 10 pages `[7,7,7,7,7,7,7,7,7,1]`, zero truncation; Groq scorecard analyst reaches 10 calls with all 64 games/dossiers and 384 rows.
-  - Oversized single-page floor still returns `null` (truncation refusal).
-- **`src/swarm/engine/criticIntegrity.integration.test.ts`**
-  - Added L87 test: both analysts throw the paging error, critic returns ok scorecard; expects partial NO PLAY with analyst-cause reason (`Analyst seats failed (a1, a2)... Full-slate paging required...`), `Analyst Failure — Fail Closed (NO PLAY)` event, no `Risk Critic failed or is degraded` event/prompt, no `Critic Unavailable` event, `criticStatus`/`criticUnavailable` not set, `analystUnavailable: true`.
+- **`src/swarm/router.ts`**: current Gemini instant (`gemini-3.5-flash-lite`) and standard (`gemini-3.8-flash`) defaults; Groq instant `openai/gpt-oss-20b`; OpenRouter `nvidia/nemotron-3.5-lightning:free`; added NVIDIA and Cloudflare recommendation cases; unknown-provider fallback `gemini-3.8-flash`; tiered fast offload uses current models.
+- **`src/swarm/server/modelsProvider.ts`**: Cloudflare default `@cf/meta/llama-3.3-70b-instruct-fp8-fast`; Cloudflare model list now `llama-3.3-70b-fp8-fast`, `@cf/openai/gpt-oss-20b`, `@cf/qwen/qwen3.8-27b`.
+- **`src/swarm/server/liveModels.ts`**: Cloudflare fallback list updated to current docs-verified models.
+- **`src/swarm/engine/morningProviders.ts`**: OpenRouter replacement entries use `nvidia/nemotron-3.5-lightning:free`.
+- **`src/hooks/useSwarmSettings.ts`**: default manager/a1 use `gemini-3.5-flash-lite`.
+- **`src/components/optimization/optimizationCaches.ts`**: working model list uses `gemini-3.1-flash-lite` instead of non-existent `gemini-3.5-flash`.
+- **`README.md`**: current free-tier lineup text.
+- **Tests**: new `src/swarm/l88RouterDefaults.test.ts` (5 tests) checks all provider/tier recommendations are non-stale, OpenRouter defaults end `:free`, provider maps/rosters/working models have no stale IDs, fallback chains resolve with current defaults (Manager chain + `resolveSwarmAgents` + morning policy), and user-supplied stale IDs are not blacklisted. Updated `router.test.ts`, `morningProviders.test.ts`, `morningNoGroqPrimary.test.ts`.
 
-## 37-Event Page Plan
-- Page count: **6**
-- Per-page sizes (games): **[7, 7, 7, 7, 7, 2]** (222 rows, 6 rows/game)
-- 64-event plan: **10** pages, sizes **[7, 7, 7, 7, 7, 7, 7, 7, 7, 1]** (384 rows)
+## Not Changed
+- Provider seats and fallback order; timeouts; token budgets; paid tiers; `isValidModel` remains non-empty check; user-configured models are never overridden.
 
 ## Checks
 - `npx tsc --noEmit` — pass (exit 0).
-- Focused suites (`l87FullSlatePaging.test.ts`, `criticIntegrity.integration.test.ts`) — 2 files / 16 tests pass after final edit; full unit suite includes `marketFullSlate.test.ts` and `partialResult.test.ts` (all pass).
-- `npm run test:unit` — 367 files, 2,851 passed, 6 skipped.
+- Focused tests (8 files: `router`, `l88RouterDefaults`, `morningProviders`, `morningNoGroqPrimary`, `managerChain`, `modelsProvider`, `liveModels`, `useSwarmSettings`) — 92 tests pass.
+- `npm run test:unit` — 368 files, 2,857 passed, 6 skipped.
 - `npm run build` — pass.
 - `node scripts/generate-architecture-map.mjs` — pass (no tracked diff).
-
-## Not Changed
-- Run deadlines (240 s), seat deadlines/budgets, per-call provider token/char budgets, truncation refusal, explicit retrieval envelope cap (20 events), verdict format, paid tiers/models, DuelOdds proxy (not in repository).
-- No live staging/production request was sent in this workspace.
-
-## PR
-- #372 — https://github.com/tbreauxai/The_Perfect_Swarm/pull/372 (open against `main` `b391bb72`, branch `fix/l87-full-slate-paging-critic-guard`; do not merge).

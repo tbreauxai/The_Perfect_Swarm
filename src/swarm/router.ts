@@ -1,5 +1,5 @@
 import type { GoogleGenAI } from '@google/genai';
-import { Agent } from './agent.ts';
+import { Agent, DEFAULT_PROVIDER_MODELS } from './agent.ts';
 import type { Provider } from './types.ts';
 
 export type TaskComplexity = 'instant' | 'simple' | 'formatting' | 'complex';
@@ -23,6 +23,12 @@ export interface FastPathDecision {
 
 const DEEP_KEYWORDS_REGEX = /\b(audit|deep|verify|verification|critique|root\s+cause|red\s+team|investigate|investigation|cross-reference|security|benchmark|correlate|correlation|vulnerability|vulnerabilities|synthesize|synthesis)\b/i;
 const FORMAT_KEYWORDS_REGEX = /\b(format|table|csv|clean|structure|json|reformat)\b/i;
+
+// Current free-tier defaults verified against live provider APIs/docs (L88).
+export const ROUTER_GEMINI_INSTANT_MODEL = DEFAULT_PROVIDER_MODELS.gemini || 'gemini-3.5-flash-lite';
+export const ROUTER_GEMINI_STANDARD_MODEL = 'gemini-3.8-flash';
+export const ROUTER_GROQ_INSTANT_MODEL = 'openai/gpt-oss-20b';
+export const ROUTER_OPENROUTER_FREE_MODEL = DEFAULT_PROVIDER_MODELS.openrouter || 'nvidia/nemotron-3.5-lightning:free';
 
 export class ModelRouter {
     /**
@@ -147,19 +153,23 @@ export class ModelRouter {
         const p = (provider || 'gemini').toLowerCase();
         switch (p) {
             case 'gemini':
-                return complexity === 'instant' ? 'gemini-2.5-flash-lite' : 'gemini-2.5-flash';
+                return complexity === 'instant' ? ROUTER_GEMINI_INSTANT_MODEL : ROUTER_GEMINI_STANDARD_MODEL;
             case 'groq':
-                return complexity === 'instant' ? 'openai/gpt-oss-20b' : 'openai/gpt-oss-120b';
+                return complexity === 'instant' ? ROUTER_GROQ_INSTANT_MODEL : 'openai/gpt-oss-120b';
             case 'openrouter':
-                return 'nvidia/nemotron-3.5-lightning:free';
+                return ROUTER_OPENROUTER_FREE_MODEL;
             case 'mistral':
                 // mistral-small-latest is available on Mistral free API tier
                 return 'mistral-small-latest';
             case 'cohere':
                 return 'command-a-03-2025';
+            case 'nvidia':
+                return DEFAULT_PROVIDER_MODELS.nvidia || 'nvidia/nemotron-3.5-lightning-30b-a3b';
+            case 'cloudflare':
+                return DEFAULT_PROVIDER_MODELS.cloudflare || '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
             // 'github' removed: GitHub Models was retired on 2026-07-30, so it falls through to the default.
             default:
-                return 'gemini-2.5-flash';
+                return ROUTER_GEMINI_STANDARD_MODEL;
         }
     }
 
@@ -186,9 +196,9 @@ export class ModelRouter {
         let modelName = this.getRecommendedModel(provider, tier);
         // Offload deterministic checks / fast path strictly to low-latency fast models
         if (tier === 'instant' || isScorecard || isHeuristic) {
-            if (provider === 'groq') modelName = 'llama-3.1-8b-instant';
-            else if (provider === 'gemini') modelName = 'gemini-2.5-flash-lite';
-            else if (provider === 'openrouter') modelName = 'meta-llama/llama-3.1-8b-instruct:free';
+            if (provider === 'groq') modelName = ROUTER_GROQ_INSTANT_MODEL;
+            else if (provider === 'gemini') modelName = ROUTER_GEMINI_INSTANT_MODEL;
+            else if (provider === 'openrouter') modelName = ROUTER_OPENROUTER_FREE_MODEL;
         }
 
         const isOffloadedToFastTier = tier === 'instant' || tier === 'simple';

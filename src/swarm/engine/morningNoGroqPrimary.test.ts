@@ -58,7 +58,7 @@ describe('Morning non-Groq primary routing (always-on) & MorningJudge <think> pa
     );
     expect(nvOut.map(a => `${a.id}:${a.provider}/${a.model}`)).toEqual([
       'a2:nvidia/nvidia/nemotron-3.5-lightning-30b-a3b',
-      'manager:openrouter/meta-llama/llama-3.3-70b-instruct:free'
+      'manager:openrouter/nvidia/nemotron-3.5-lightning:free'
     ]);
     expect(new Set(nvOut.map(a => `${a.provider}/${a.model}`)).size).toBe(nvOut.length);
 

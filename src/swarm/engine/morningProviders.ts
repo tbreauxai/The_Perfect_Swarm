@@ -29,7 +29,7 @@ export const MORNING_NO_GROQ_SEAT_REPLACEMENTS: ReadonlyArray<{
 }> = [
   { provider: "cloudflare" as Provider, model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
   { provider: "nvidia" as Provider, model: MORNING_NVIDIA_MODEL },
-  { provider: "openrouter" as Provider, model: "meta-llama/llama-3.3-70b-instruct:free" },
+  { provider: "openrouter" as Provider, model: "nvidia/nemotron-3.5-lightning:free" },
   { provider: "cohere" as Provider, model: "command-a-03-2025" },
   { provider: "mistral" as Provider, model: "mistral-small-latest" },
   { provider: "gemini" as Provider, model: "gemini-3.1-flash-lite" },
@@ -43,7 +43,7 @@ export const MORNING_NO_GROQ_JUDGE_REPLACEMENTS: ReadonlyArray<{
 }> = [
   { provider: "cloudflare" as Provider, model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast" },
   { provider: "nvidia" as Provider, model: MORNING_NVIDIA_MODEL },
-  { provider: "openrouter" as Provider, model: "meta-llama/llama-3.3-70b-instruct:free" },
+  { provider: "openrouter" as Provider, model: "nvidia/nemotron-3.5-lightning:free" },
   { provider: "cohere" as Provider, model: "command-a-03-2025" },
   { provider: "mistral" as Provider, model: "mistral-small-latest" },
   { provider: "gemini" as Provider, model: "gemini-3.1-flash-lite" },
