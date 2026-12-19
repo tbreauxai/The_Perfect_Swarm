@@ -7,6 +7,7 @@ import type { ToolEvidenceItem } from './seatToolLoop.ts';
 import type { MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { isEmptyToolSummary, type ToolCallTraceEntry } from '../tools/pullBeforePass.ts';
 import { isIndoorLeagueGame } from '../tools/duelodds/environmentWeather.ts';
+import { americanOddsToImpliedPct } from '../math/probabilityMath.ts';
 
 const TWO_HOP_DOSSIER_TOOLS = [
   'get_matchup_fundamentals',
@@ -244,12 +245,6 @@ export interface QualitativePillarEvaluation {
   steamSide?: 'home' | 'away' | null;
 }
 
-function americanOddsToImpliedPct(odds: number): number | null {
-  if (!Number.isFinite(odds) || odds === 0) return null;
-  if (odds < 0) return (-odds / (-odds + 100)) * 100;
-  return (100 / (odds + 100)) * 100;
-}
-
 function extractSharpSteamMetrics(rawText: string): { impliedShiftPp: number; spreadMovePts: number } {
   if (!rawText) return { impliedShiftPp: 0, spreadMovePts: 0 };
   let impliedShiftPp = 0;
@@ -274,7 +269,7 @@ function extractSharpSteamMetrics(rawText: string): { impliedShiftPp: number; sp
     if (Math.abs(a) >= 100 || Math.abs(b) >= 100) {
       const pA = americanOddsToImpliedPct(a);
       const pB = americanOddsToImpliedPct(b);
-      if (pA !== null && pB !== null) {
+      if (pA !== undefined && pB !== undefined) {
         const delta = Math.abs(pB - pA);
         if (delta > impliedShiftPp) impliedShiftPp = Math.round(delta * 10) / 10;
       }
