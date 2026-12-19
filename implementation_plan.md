@@ -10,6 +10,7 @@ No other behavior changes, new dependencies, or env/migration/flag changes.
 ## Base / Branch
 - Base: `main` `e9219f6` (L47 merged, PR #377)
 - Branch: `fix/l48-structural-audit-dedupe`
+- PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/379 (open, not merged)
 
 ## Investigation
 

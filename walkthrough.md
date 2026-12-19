@@ -47,4 +47,4 @@ Regression: `src/swarm/engine/impliedOddsConsolidation.test.ts` (5 tests) covers
 - `node scripts/generate-architecture-map.mjs` — exit 0, no tracked diff.
 
 ## PR
-- Branch `fix/l48-structural-audit-dedupe`; PR against `main` pending.
+- Branch `fix/l48-structural-audit-dedupe` pushed; PR #379 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/379
