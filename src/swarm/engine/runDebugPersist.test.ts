@@ -172,7 +172,9 @@ describe('runDebugPersist (S0 / S2)', () => {
       bypassCache: true,
       settings: baseSettings as any
     });
-    expect(fetchSpy).not.toHaveBeenCalled();
+    // L94: enabled Supabase runs also fetch live control-plane rows; persist must stay off.
+    const debugCallsOff = fetchSpy.mock.calls.filter(c => String(c[0]).includes('/rest/v1/swarm_run_debug'));
+    expect(debugCallsOff).toHaveLength(0);
 
     process.env.SWARM_RUN_DEBUG = '1';
     process.env.SWARM_RUN_DEBUG_PERSIST = '1';

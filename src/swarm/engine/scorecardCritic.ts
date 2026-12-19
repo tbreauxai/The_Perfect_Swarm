@@ -42,7 +42,9 @@ export function selectScorecardCritic(
 export function renderCriticPrompt(bb: Blackboard, v2: boolean = scorecardV2()): string {
   const { userTask, contractBlock } = partitionTaskAndContract(bb.brief);
   const contractNote = contractBlock ? `\n\nOutput & Slate Contract:\n${contractBlock}` : "";
-  return `${formatUserTaskSection(userTask)}${contractNote}
+  const controlPlaneBlock = String(bb.controlPlanePromptBlock || '').trim();
+  const controlPlaneSection = controlPlaneBlock ? `\n\n${controlPlaneBlock}` : "";
+  return `${formatUserTaskSection(userTask)}${contractNote}${controlPlaneSection}
 
 Analyst scorecards (one JSON per seat, rows are table row ids):
 ${renderScorecardLines(bb.scorecards)}

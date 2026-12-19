@@ -168,6 +168,8 @@ export interface SynthesisPipelineParams {
     universalFramePromptBlock?: string;
     personaDirectiveBlock?: string;
     distilledGuardrailsBlock?: string;
+    /** L94: live control-plane guardrails and skill packs (read-only). */
+    controlPlanePromptBlock?: string;
     /** Pre-fetched seat feedback note for the manager's next run. */
     managerFeedbackNote?: string;
     /** S3d: shared run budget for memory lessons; spent budget returns no-lessons shape. */
@@ -797,6 +799,8 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
     let evidenceChars = 0;
     let evidenceDropped = false;
     let appComputedCountsLine: string | undefined;
+    const controlPlaneBlock = String(p.controlPlanePromptBlock || '').trim();
+    const controlPlaneSection = controlPlaneBlock ? `\n${controlPlaneBlock}\n` : '';
 
     let dynamicPrompt: string;
     let morningJudgeViewText = '';
@@ -1331,7 +1335,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             ? 'Game Blackboard (confirmed facts, unresolved conflicts, critic verdicts):'
             : 'Analyst Reports:';
         const buildBettingPrompt = (bText: string, dText: string, eText: string, reportsText: string = cappedCompiledReports, cSection: string = contractSection) =>
-            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in ${useMorningBoardPrompt ? 'Game Blackboard, Game Slate' : 'Game Slate, Tool evidence, or seat summaries'}.\n${countsBlock}\n\nGame Slate:\n${renderedHeadersText}\n\n${useMorningBoardPrompt ? '' : `${allowedProposerRowsSection}${consensusRankingSection}${allowedRowFactsSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}`}${reportsLabel}\n${reportsText}`;
+            `${formatUserTaskSection(cappedTask)}${cSection}\nCite only facts present in ${useMorningBoardPrompt ? 'Game Blackboard, Game Slate' : 'Game Slate, Tool evidence, or seat summaries'}.\n${countsBlock}\n${controlPlaneSection}\nGame Slate:\n${renderedHeadersText}\n\n${useMorningBoardPrompt ? '' : `${allowedProposerRowsSection}${consensusRankingSection}${allowedRowFactsSection}${scorecardsSection}${criticSection}${bText}${consensusSection}${dText}${eText}`}${reportsLabel}\n${reportsText}`;
 
         let candidate = buildBettingPrompt(baselinesText, digestsText, toolEvidenceSection);
         if (candidate.length > promptCap) {
@@ -1451,6 +1455,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         const nonBetAllowedSection = nonBetAllowedDirective ? `\n\n${nonBetAllowedDirective}` : '';
         const universalSectionParts = [
             p.personaDirectiveBlock || '',
+            p.controlPlanePromptBlock || '',
             p.universalFramePromptBlock || '',
             p.distilledGuardrailsBlock || ''
         ].filter(Boolean);
