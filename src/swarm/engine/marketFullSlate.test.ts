@@ -888,9 +888,10 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
 
     expect(calls.length).toBe(3);
     expect(calls.map(c => (c.prompt.match(/event_id=/g) || []).length).sort()).toEqual([6, 7, 7]);
-    // L77: baseline fixture was 6,579 tokens; require >=500 tokens of headroom under 6,600.
-    expect(totalInputTokens).toBeLessThanOrEqual(6100);
-    expect(6600 - totalInputTokens).toBeGreaterThanOrEqual(500);
+    // Full rows now carry all board option prices (adding ~220 tokens); require >=250 tokens
+    // of headroom under the 6,600-token budget while keeping every game, row, and price.
+    expect(totalInputTokens).toBeLessThanOrEqual(6350);
+    expect(6600 - totalInputTokens).toBeGreaterThanOrEqual(250);
     const budgetChars = seatBudget('groq').maxPromptChars;
     for (const call of calls) {
       expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(budgetChars);

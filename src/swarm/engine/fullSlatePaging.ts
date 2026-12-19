@@ -10,7 +10,7 @@ import {
   type DossierDataGap,
   type UnifiedGameDossierEntry
 } from './unifiedDossier.ts';
-import type { AnalystScorecard } from '../types.ts';
+import type { AnalystScorecard, CriticScorecard } from '../types.ts';
 import type { ScorecardSeatResult } from './scorecard.ts';
 
 /**
@@ -98,6 +98,56 @@ function compactRowsText(value: unknown): string {
     .replace(/\bR(\d+)\s*:\s*/g, 'R$1 ')
     .replace(/\|\s*(?=R\d+\b)/g, '  ')
     .replace(/\|/g, ' ');
+}
+
+/**
+ * Full-board rows: keep every board option (id, market, line, and price) from the
+ * game header, and append any dossier row ids the header does not carry. Used on
+ * every seat's paged prompt so prices and lines never disappear behind a page split.
+ */
+export function rowsWithBoardPrices(header: GameHeader, fallbackRows?: string): string {
+  const opts = (header?.options || [])
+    .map(opt => {
+      const id = String(opt?.id || '').trim();
+      const text = compactWhitespace(opt?.text || '');
+      if (!id && !text) return '';
+      if (!id) return text;
+      if (!text || text.toUpperCase() === id.toUpperCase()) return id;
+      return new RegExp(`^${id}(?:\\b|\\s|[:|])`, 'i').test(text) ? text : `${id} ${text}`;
+    })
+    .filter(Boolean);
+  if (opts.length === 0) return String(fallbackRows || '').trim();
+  const optionIds = new Set<string>();
+  for (const row of opts) {
+    const m = row.match(/\bR\d+\b/i);
+    if (m) optionIds.add(m[0].toUpperCase());
+  }
+  const extras = String(fallbackRows || '')
+    .split(/\s*\|\s*/)
+    .map(part => part.trim())
+    .filter(Boolean)
+    .filter(part => {
+      const m = part.match(/\bR\d+\b/i);
+      return !m || !optionIds.has(m[0].toUpperCase());
+    });
+  return [...opts, ...extras].join(' | ');
+}
+
+/** Ensures every header on the full board has one enriched entry with all board rows and prices. */
+export function buildFullBoardEntries(
+  headers: GameHeader[],
+  entries?: UnifiedGameDossierEntry[]
+): UnifiedGameDossierEntry[] {
+  const entryById = new Map<string, UnifiedGameDossierEntry>();
+  for (const entry of entries || []) {
+    if (entry?.eventId && !entryById.has(entry.eventId)) entryById.set(entry.eventId, entry);
+  }
+  const fullHeaders = (headers || []).slice(0, MAX_SLATE_EVENTS);
+  return fullHeaders.map(header => {
+    const base = entryById.get(header.eventId) || buildFallbackEntry(header);
+    const rows = rowsWithBoardPrices(header, base.rows);
+    return rows === (base.rows || '') ? base : { ...base, rows };
+  });
 }
 
 function trimCompactText(value: string, maxChars: number): string {
@@ -529,7 +579,7 @@ export function formatTightFullSlateDossier(
 }
 
 function buildFallbackEntry(header: GameHeader): UnifiedGameDossierEntry {
-  const rows = formatCompactDossierRows(header);
+  const rows = rowsWithBoardPrices(header, formatCompactDossierRows(header));
   return {
     eventId: header.eventId,
     matchup: `${header.away} @ ${header.home}`,
@@ -561,7 +611,7 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
   if (!Array.isArray(headers) || headers.length === 0) return null;
   if (!systemInstruction || !Number.isFinite(maxPromptChars) || maxPromptChars <= 0) return null;
 
-  const maxPages = Math.max(1, Math.min(input.maxPages ?? FULL_SLATE_PAGE_MAX_CALLS, FULL_SLATE_PAGE_MAX_CALLS));
+  const maxPages = Math.max(1, Math.min(input.maxPages ?? FULL_SLATE_PAGE_MAX_CALLS, MAX_SLATE_EVENTS));
   const maxGamesPerPage = Math.max(1, Math.floor(input.maxGamesPerPage ?? 7));
   const entryById = new Map<string, UnifiedGameDossierEntry>();
   for (const entry of entries || []) {
@@ -626,9 +676,11 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
       - Math.max(0, Math.floor(input.dossierCharReserve ?? 0));
     if (dossierRoom < 60) return null;
 
-    const compactEntries = pageEntries.map(entry =>
-      entry.rows ? { ...entry, rows: compactRowsText(entry.rows) } : entry
-    );
+    const compactEntries = pageEntries.map((entry, i) => {
+      const header = pageHeaders[i]!;
+      const rows = rowsWithBoardPrices(header, entry.rows);
+      return rows ? { ...entry, rows: compactRowsText(rows) } : entry;
+    });
     const formatted = formatTightFullSlateDossier(compactEntries, dossierRoom)
       || formatUnifiedPerGameDossier(compactEntries, dossierRoom, {
           preserveOrder: true,

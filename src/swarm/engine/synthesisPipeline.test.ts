@@ -175,7 +175,7 @@ describe('Adaptive Manager Synthesis & Context Ceiling Protection (synthesisPipe
     });
 });
 
-describe('O19 manager prompt scopes reports and context to the current game', () => {
+describe('O19 manager prompt scopes reports/context to the current game and keeps the full board', () => {
     function createMockAgent(role: string, provider: string, model: string = 'mock-model') {
         return new Agent(role, model, provider as any, 'mock-key');
     }
@@ -225,7 +225,8 @@ describe('O19 manager prompt scopes reports and context to the current game', ()
             expect(compiled.effectiveDynamicPrompt).toContain('CURRENT_GAME_SENTINEL');
             expect(compiled.effectiveDynamicPrompt).not.toContain('OTHER_GAME_SENTINEL');
             expect(compiled.effectiveDynamicPrompt).toContain('BOS @ NYK');
-            expect(compiled.effectiveDynamicPrompt).not.toContain('LAL @ DEN');
+            // Full board: the manager sees every game, while reports/context stay scoped.
+            expect(compiled.effectiveDynamicPrompt).toContain('LAL @ DEN');
             expect(compiled.effectiveDynamicPrompt).toContain('Current context nba-1.');
             expect(compiled.effectiveDynamicPrompt).not.toContain('Other context nba-2.');
             expect(compiled.effectiveCompiledReports).toContain('CURRENT_GAME_SENTINEL');
@@ -274,7 +275,8 @@ describe('O19 manager prompt scopes reports and context to the current game', ()
 
             expect(compiled.effectiveDynamicPrompt).toContain('(No analyst reports for current game nba-1.)');
             expect(compiled.effectiveDynamicPrompt).not.toContain('OTHER_GAME_SENTINEL');
-            expect(compiled.effectiveDynamicPrompt).not.toContain('LAL @ DEN');
+            // Full board still includes the other game on the slate.
+            expect(compiled.effectiveDynamicPrompt).toContain('LAL @ DEN');
             expect(compiled.effectiveCompiledReports).toContain('(No analyst reports for current game nba-1.)');
             expect(compiled.effectiveCompiledReports).not.toContain('OTHER_GAME_SENTINEL');
             expect(debugSpy).toHaveBeenCalled();

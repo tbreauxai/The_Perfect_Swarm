@@ -1,0 +1,743 @@
+import { describe, expect, it, vi } from 'vitest';
+import { SwarmContext } from '../context.ts';
+import { ToolRegistry } from '../tools/index.ts';
+import { parseGameHeaders } from '../context/gameHeaders.ts';
+import { seatBudget } from '../context/promptBudget.ts';
+import { TokenEstimator } from '../compression/tokenEstimator.ts';
+import { createAnalystExecutor } from './analystExecution.ts';
+import {
+  FULL_SLATE_PAGE_MAX_CALLS,
+  planFullSlatePages
+} from './fullSlatePaging.ts';
+import {
+  formatFullBoardCompactText,
+  resolveCriticBoardLimits,
+  resolveManagerBoardLimits
+} from './fullBoardContext.ts';
+import type {
+  UnifiedGameDossierEntry,
+  UnifiedSlateDossier
+} from './unifiedDossier.ts';
+import {
+  runScorecardCritic,
+  SCORECARD_CRITIC_SYSTEM_INSTRUCTION
+} from './scorecardCritic.ts';
+import { executeScorecardSynthesis } from './scorecardManager.ts';
+import {
+  compileSynthesisPrompt,
+  executeManagerSynthesis
+} from './synthesisPipeline.ts';
+import { runDeepAnalysisVerification } from './verificationPipeline.ts';
+import { AnalysisLifecycle } from '../lifecycle.ts';
+import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
+
+const GROQ_ANALYST_CAP = seatBudget('groq').maxPromptChars;
+
+function buildFullBoardFixture(gameCount: number) {
+  let nextRow = 1;
+  const headers: string[] = [];
+  const entries: UnifiedGameDossierEntry[] = [];
+  const events: string[] = [];
+  const rows: string[] = [];
+  const rowsByEvent: string[][] = [];
+  for (let i = 0; i < gameCount; i++) {
+    const eventId = `nba-${40190000 + i}`;
+    events.push(eventId);
+    const opts: string[] = [];
+    const dossierRows: string[] = [];
+    const gameRows: string[] = [];
+    for (let k = 0; k < 6; k++) {
+      const rowId = `R${nextRow++}`;
+      rows.push(rowId);
+      gameRows.push(rowId);
+      const side = k % 2 === 0 ? `Home Team ${i}` : `Away Team ${i}`;
+      const market = k < 2 ? 'SPR' : k < 4 ? 'ML' : 'TOT';
+      const line = k === 0
+        ? '-3.5 (-110)'
+        : k === 1
+          ? '+3.5 (-110)'
+          : k === 2
+            ? '(-165)'
+            : k === 3
+              ? '(+140)'
+              : k === 4
+                ? 'O 221.5 (-110)'
+                : 'U 221.5 (-110)';
+      opts.push(`${rowId} ${market} ${side} ${line}`);
+      // Header options carry prices; dossier rows intentionally omit them so rowsWithBoardPrices
+      // proves that every page restores all prices and lines from the full board.
+      dossierRows.push(`${rowId}:${market} ${side} ${line.replace(/\s*\([+-]?\d+\)\s*/g, ' ').trim()}`);
+    }
+    rowsByEvent.push(gameRows);
+    headers.push(
+      `event_id=${eventId} | sport=basketball_nba | Away Team ${i} @ Home Team ${i} | commence=2026-12-16T02:${String(i % 60).padStart(2, '0')}:00Z | options: ${opts.join(', ')}`
+    );
+    const aligned = i >= 10;
+    entries.push({
+      eventId,
+      matchup: `Away Team ${i} @ Home Team ${i}`,
+      sport: 'basketball_nba',
+      rows: dossierRows.join(' | '),
+      fundamentals: `Home (H${i}): W-L ${aligned ? '8-2' : '5-5'} | PF/PA 118.0 / 109.0 | Net Margin ${aligned ? '9.2' : '0.4'} | L5: ${aligned ? '4-1 WWWLW' : '3-2 WLWLW'} | Away (A${i}): W-L ${aligned ? '2-8' : '5-5'} | PF/PA 109.0 / 118.0 | Net Margin -${aligned ? '9.2' : '0.4'} | L5: 1-4 LLLWL`,
+      injuries: aligned
+        ? `Summary: Home ${i} (0 OUT, 0 Q) vs Away ${i} (3 OUT, 0 Q) | Health Balance: home_advantage (Home ${i}) | Away key OUTs: G${i}, F${i}`
+        : `Summary: Home ${i} (1 OUT, 0 Q) vs Away ${i} (1 OUT, 0 Q) | Health Balance: symmetric`,
+      market: aligned
+        ? `Spread: Open -3.5 -> Latest -5.5 (-110/-110) | Steam: TOWARD Home ${i} | Books: 3 | Divergence: multi_book_aligned`
+        : `Spread: Open -1.5 -> Latest -1.5 (-110/-110) | Steam: NEUTRAL | Books: 1 | Divergence: single_book`,
+      hasDirectionalSteam: aligned,
+      outCountDiff: aligned ? 3 : 0,
+      netMarginGap: aligned ? 18.4 : 0.8
+    });
+  }
+  const board = headers.join('\n');
+  const dossier: UnifiedSlateDossier = {
+    mode: 'two-hop-slate',
+    active_event_ids: events,
+    sections: events.map(eventId => ({
+      tool: 'get_matchup_fundamentals',
+      event_id: eventId,
+      status: 'ok',
+      summary: 'ok',
+      tokenCost: 1
+    })),
+    tool_call_trace: [],
+    entries,
+    toolEvidenceItems: [],
+    marketToolRecords: [],
+    rawToolCallTrace: [],
+    coveredEventIds: events,
+    tokenEstimate: 0,
+    totalDurationMs: 0
+  };
+  return { board, dossier, events, entries, rows, rowsByEvent };
+}
+
+type Fixture = ReturnType<typeof buildFullBoardFixture>;
+type PromptCall = { system: string; prompt: string };
+
+function countOccurrences(text: string, needle: string): number {
+  return text.split(needle).length - 1;
+}
+
+function assertBoardFieldsInPrompt(prompt: string, fixture: Fixture, eventIndex: number) {
+  const eventId = fixture.events[eventIndex]!;
+  const aligned = eventIndex >= 10;
+  expect(prompt).toContain(`event_id=${eventId}`);
+  expect(prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+  expect(prompt).toContain(`Away Team ${eventIndex} @ Home Team ${eventIndex}`);
+  // Fundamentals / form (tight per-game dossier preserves records, L5 form, and net margin)
+  expect(prompt).toContain('Fundamentals:');
+  expect(prompt).toContain(`W-L ${aligned ? '8-2/2-8' : '5-5/5-5'}`);
+  expect(prompt).toContain(`L5 ${aligned ? '4-1/1-4' : '3-2/1-4'}`);
+  expect(prompt).toContain(`Net Margin ${aligned ? '9.2/-9.2' : '0.4/-0.4'}`);
+  // Injuries (health balance tag plus compact OUT/Q summary)
+  expect(prompt).toContain('Injuries:');
+  expect(prompt).toContain(`Health Balance: ${aligned ? 'home_advantage' : 'symmetric'}`);
+  expect(prompt).toContain('Summary:');
+  if (aligned) expect(prompt).toContain('0O0Q vs 3O0Q');
+  else expect(prompt).toContain('1O0Q vs 1O0Q');
+  // Market movement: opening -> latest line with prices, steam, and divergence
+  expect(prompt).toContain('Market:');
+  if (aligned) {
+    expect(prompt).toContain('-3.5');
+    expect(prompt).toContain('-5.5');
+    expect(prompt).toContain(`Steam: TOWARD Home ${eventIndex}`);
+    expect(prompt).toContain('Divergence: multi_book_aligned');
+  } else {
+    expect(prompt).toContain('-1.5');
+    expect(prompt).toContain('Steam: NEUTRAL');
+    expect(prompt).toContain('Divergence: single_book');
+  }
+  // Every row id plus its board price and line.
+  for (const rowId of fixture.rowsByEvent[eventIndex]!) {
+    expect(prompt).toContain(rowId);
+  }
+  expect(prompt).toContain('-3.5 (-110)');
+  expect(prompt).toContain('(-165)');
+  expect(prompt).toContain('U 221.5 (-110)');
+}
+
+function assertFullBoardAcrossCalls(
+  label: string,
+  calls: PromptCall[],
+  fixture: Fixture,
+  limits: { maxPromptChars: number; maxInputTokens?: number }
+) {
+  expect(calls.length).toBeGreaterThanOrEqual(1);
+  for (const call of calls) {
+    expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(limits.maxPromptChars);
+    if (limits.maxInputTokens !== undefined) {
+      expect(
+        TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`)
+      ).toBeLessThanOrEqual(limits.maxInputTokens);
+    }
+  }
+  const allText = calls.map(c => c.prompt).join('\n');
+  for (let i = 0; i < fixture.events.length; i++) {
+    const eventId = fixture.events[i]!;
+    const callsWithHeader = calls.filter(c => c.prompt.includes(`event_id=${eventId}`));
+    expect(callsWithHeader.length, `${label}: ${eventId} header parts`).toBe(1);
+    const callsWithDossier = calls.filter(c => c.prompt.includes(`=== GAME DOSSIER: ${eventId} ===`));
+    expect(callsWithDossier.length, `${label}: ${eventId} dossier parts`).toBe(1);
+    expect(callsWithHeader[0]).toBe(callsWithDossier[0]);
+    assertBoardFieldsInPrompt(callsWithHeader[0]!.prompt, fixture, i);
+  }
+  for (const rowId of fixture.rows) {
+    expect(countOccurrences(allText, rowId), `${label}: ${rowId}`).toBeGreaterThanOrEqual(1);
+  }
+}
+
+function mockAgent(
+  id: string,
+  role: string,
+  provider: string,
+  makeResponse: (prompt: string) => string,
+  calls: PromptCall[]
+) {
+  let system = '';
+  return {
+    id,
+    role,
+    provider,
+    modelName: 'mock-model',
+    setSystemInstruction(value: string) {
+      system = value;
+    },
+    getSystemInstruction() {
+      return system;
+    },
+    async run(prompt: string) {
+      calls.push({ system, prompt });
+      return makeResponse(prompt);
+    }
+  } as any;
+}
+
+function planFixture(fixture: Fixture) {
+  const headers = parseGameHeaders(fixture.board);
+  const systemInstruction = 'Analyze the full slate. Keep every row and cite R# ids. '.repeat(2);
+  const maxPromptChars = GROQ_ANALYST_CAP;
+  return {
+    headers,
+    maxPromptChars,
+    systemInstruction,
+    plan: planFullSlatePages({
+      headers,
+      entries: fixture.dossier.entries,
+      systemInstruction,
+      maxPromptChars,
+      dossierCharReserve: 42,
+      toolSchemaChars: 2,
+      headerOptionsLimit: 0,
+      maxPages: FULL_SLATE_PAGE_MAX_CALLS,
+      composePrompt: page =>
+        `Full Slate Part ${page.index + 1}/${page.total}\n\nGame Slate:\n${page.headersText}\n\nUnified Matchup Dossier:\n${page.dossierText}`
+    })
+  };
+}
+
+describe('Full board context reaches every slate-reasoning seat', () => {
+  it('planner pages a 37-game / 222-row board and a 64-game / 384-row board with no drop or repeat', () => {
+    for (const count of [37, 64]) {
+      const fixture = buildFullBoardFixture(count);
+      const { plan, headers } = planFixture(fixture);
+      expect(headers).toHaveLength(count);
+      expect(fixture.rows).toHaveLength(count * 6);
+      expect(plan).not.toBeNull();
+      expect(plan!.pages).toHaveLength(Math.ceil(count / 7));
+      expect(plan!.pages.length).toBeLessThanOrEqual(FULL_SLATE_PAGE_MAX_CALLS);
+      expect(plan!.pages.flatMap(page => page.eventIds)).toEqual(fixture.events);
+      expect(new Set(plan!.pages.flatMap(page => page.eventIds)).size).toBe(count);
+      for (const page of plan!.pages) {
+        expect(page.eventIds.length).toBeLessThanOrEqual(7);
+        expect(page.dossierTruncated).toBe(false);
+        expect(page.dossierSectionsIncluded).toBe(page.eventIds.length);
+        expect(page.prompt.length).toBeLessThanOrEqual(GROQ_ANALYST_CAP);
+      }
+      expect(plan!.coveredEventIds).toEqual(fixture.events);
+      expect(plan!.gapEventIds).toEqual([]);
+      for (let i = 0; i < count; i++) {
+        const eventId = fixture.events[i]!;
+        const page = plan!.pages.find(p => p.eventIds.includes(eventId))!;
+        expect(page.prompt).toContain(eventId);
+        expect(page.prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+        expect(page.prompt).toContain('Fundamentals:');
+        expect(page.prompt).toContain('Injuries:');
+        expect(page.prompt).toContain('Market:');
+        expect(page.prompt).toContain('(-110)');
+      }
+      const rowCounts = new Map<string, number>();
+      for (const page of plan!.pages) {
+        for (const m of page.prompt.matchAll(/\bR\d+\b/g)) {
+          rowCounts.set(m[0], (rowCounts.get(m[0]) || 0) + 1);
+        }
+      }
+      for (const rowId of fixture.rows) {
+        expect(rowCounts.get(rowId)).toBeGreaterThanOrEqual(1);
+      }
+    }
+  });
+
+  it('a1 Quant Proposer (classic) and a2 Market Proposer (scorecard) receive every game and field within the Groq cap', async () => {
+    const fixture = buildFullBoardFixture(37);
+    const headers = parseGameHeaders(fixture.board);
+
+    const a1Calls: PromptCall[] = [];
+    const a1 = mockAgent('a1', 'Quant Proposer', 'groq', () =>
+      JSON.stringify({
+        summary: 'Quant full-board review',
+        analysis: 'Reviewed every game on this full-board part.',
+        picks: [],
+        coveredEventIds: [],
+        components: [{ id: '1', type: 'InsightList', props: { insights: ['Full board reviewed'] } }]
+      }), a1Calls);
+    const executeClassic = createAnalystExecutor({
+      task: "Analyze today's full slate",
+      chunks: [fixture.board],
+      profile: {},
+      historicalContext: '',
+      targetAppId: 'test-app',
+      context: new SwarmContext(),
+      toolRegistry: new ToolRegistry([]),
+      analystClusterMap: new Map(),
+      bypassCache: true,
+      scorecardMode: false,
+      unifiedDossier: fixture.dossier,
+      eventIds: fixture.events,
+      settings: { appId: 'test-app' } as any
+    });
+    const a1Result: any = await executeClassic(a1, fixture.board, 0);
+    assertFullBoardAcrossCalls('a1 Quant Proposer', a1Calls, fixture, { maxPromptChars: GROQ_ANALYST_CAP });
+    expect(a1Result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
+    expect(a1Result.coveredEventIds).toHaveLength(37);
+
+    const a2Calls: PromptCall[] = [];
+    const a2 = mockAgent('a2', 'Market Proposer', 'groq', (prompt) => {
+      const row = prompt.match(/\bR\d+\b/)?.[0] || 'R1';
+      return JSON.stringify({
+        seat: 'a2',
+        picks: [{ row, note: 'full board part reviewed' }],
+        parlay: { rows: [row], targetFit: 'near' },
+        edge: 1.2,
+        key_risk: 'line movement risk',
+        confidence: 0.58,
+        status: 'ok',
+        coveredEventIds: []
+      });
+    }, a2Calls);
+    const executeScorecard = createAnalystExecutor({
+      task: "Analyze today's full slate",
+      chunks: [fixture.board],
+      profile: {},
+      historicalContext: '',
+      targetAppId: 'test-app',
+      context: new SwarmContext(),
+      toolRegistry: new ToolRegistry([]),
+      analystClusterMap: new Map(),
+      bypassCache: true,
+      scorecardMode: true,
+      unifiedDossier: fixture.dossier,
+      eventIds: fixture.events,
+      settings: { appId: 'test-app' } as any
+    });
+    const a2Result: any = await executeScorecard(a2, fixture.board, 0);
+    assertFullBoardAcrossCalls('a2 Market Proposer', a2Calls, fixture, { maxPromptChars: GROQ_ANALYST_CAP });
+    expect(a2Result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
+    expect(a2Result.coveredEventIds).toHaveLength(37);
+    expect(headers).toHaveLength(37);
+  }, 20000);
+
+  it('early Risk Critic (classic and scorecard) receives the full board while tool pulls stay empty/scoped', async () => {
+    const fixture = buildFullBoardFixture(37);
+    const proposedPicks = [
+      { row: 'R1', event_id: fixture.events[0], side: 'Home Team 0 -3.5' },
+      { row: 'R8', event_id: fixture.events[1], side: 'Away Team 1 +3.5' }
+    ];
+    for (const scorecardMode of [false, true]) {
+      const calls: PromptCall[] = [];
+      const critic = mockAgent(
+        'critic',
+        'Risk Critic',
+        'groq',
+        () => scorecardMode
+          ? JSON.stringify({
+              seat: 'critic',
+              picks: [],
+              edge: 0,
+              key_risk: 'no fatal risk found on the full board',
+              confidence: 0.5,
+              status: 'ok',
+              row_risks: []
+            })
+          : JSON.stringify({
+              criticApproved: true,
+              wageringPass: false,
+              pass: true,
+              verdict: 'Verified proposed legs against the full board.',
+              flags: []
+            }),
+        calls
+      );
+      const executeAnalyst = createAnalystExecutor({
+        task: 'Audit proposed legs against the full board',
+        chunks: [fixture.board],
+        profile: {},
+        historicalContext: '',
+        targetAppId: 'test-app',
+        context: new SwarmContext(),
+        toolRegistry: new ToolRegistry([]),
+        analystClusterMap: new Map(),
+        bypassCache: true,
+        scorecardMode,
+        unifiedDossier: fixture.dossier,
+        eventIds: fixture.events,
+        settings: { appId: 'test-app' } as any
+      });
+      await executeAnalyst(critic, fixture.board, 0, {
+        proposedPicks,
+        targetGameIds: [fixture.events[0]!, fixture.events[1]!],
+        summaryText: '- [Quant] Proposed 2 leg(s): Home Team 0 -3.5 | Away Team 1 +3.5'
+      });
+      const limits = resolveCriticBoardLimits(critic);
+      assertFullBoardAcrossCalls(
+        `early Risk Critic (${scorecardMode ? 'scorecard' : 'classic'})`,
+        calls,
+        fixture,
+        { maxPromptChars: limits.maxPromptChars, ...(limits.maxInputTokens !== undefined ? { maxInputTokens: limits.maxInputTokens } : {}) }
+      );
+    }
+  }, 20000);
+
+  it('Scorecard Critic receives every game and field across paged prompts', async () => {
+    const fixture = buildFullBoardFixture(37);
+    const headers = parseGameHeaders(fixture.board);
+    const calls: PromptCall[] = [];
+    const critic = mockAgent(
+      'critic',
+      'Scorecard Critic',
+      'groq',
+      () => JSON.stringify({
+        seat: 'critic',
+        picks: [],
+        edge: 0,
+        key_risk: 'no fatal risk on this part',
+        confidence: 0.55,
+        status: 'ok',
+        row_risks: []
+      }),
+      calls
+    );
+    const blackboard: any = {
+      brief: 'Audit the full board and proposed picks',
+      scorecards: [
+        {
+          seat: 'a1',
+          role: 'Quant Proposer',
+          picks: [{ row: 'R1', note: 'Home Team 0 -3.5 edge' }],
+          parlay: { rows: ['R1'], targetFit: 'near' },
+          edge: 1.1,
+          key_risk: 'line movement',
+          confidence: 0.6,
+          status: 'ok',
+          coveredEventIds: fixture.events
+        }
+      ],
+      degraded: [],
+      citedRows: [{ row: 'R1', line: 'Home Team 0 -3.5 (-110)' }],
+      unknownRows: [],
+      board: formatFullBoardCompactText(headers, fixture.entries),
+      boardHeaders: headers,
+      boardEntries: fixture.entries,
+      coveredEventIds: fixture.events
+    };
+    const entry = await runScorecardCritic({
+      critic,
+      blackboard,
+      context: new SwarmContext(),
+      bypassCache: true
+    });
+    expect(entry).toBeDefined();
+    expect(entry && !entry.unstructured).toBe(true);
+    const limits = resolveCriticBoardLimits(critic);
+    assertFullBoardAcrossCalls(
+      'Scorecard Critic',
+      calls,
+      fixture,
+      { maxPromptChars: limits.maxPromptChars, ...(limits.maxInputTokens !== undefined ? { maxInputTokens: limits.maxInputTokens } : {}) }
+    );
+    expect(calls.some(c => c.prompt.includes("Audit the analysts' picks against these rows"))).toBe(true);
+  });
+
+  it('Scorecard Manager receives every game and field across paged prompts within manager limits', async () => {
+    const fixture = buildFullBoardFixture(37);
+    const headers = parseGameHeaders(fixture.board);
+    const calls: PromptCall[] = [];
+    const manager = mockAgent(
+      'manager',
+      'Manager Node',
+      'groq',
+      () => JSON.stringify({ summary: 'Synthesized the full board.', picks: [], components: [] }),
+      calls
+    );
+    const analysts = [
+      mockAgent('a1', 'Quant Proposer', 'groq', () => '{}', []),
+      mockAgent('a2', 'Market Proposer', 'groq', () => '{}', [])
+    ];
+    const blackboard: any = {
+      brief: 'Compile the best card from the full slate',
+      scorecards: [
+        {
+          seat: 'a1',
+          role: 'Quant Proposer',
+          picks: [{ row: 'R1', note: 'Home Team 0 -3.5 edge' }],
+          edge: 1.1,
+          key_risk: 'line movement',
+          confidence: 0.6,
+          status: 'ok',
+          coveredEventIds: fixture.events
+        }
+      ],
+      degraded: [],
+      citedRows: [{ row: 'R1', line: 'Home Team 0 -3.5 (-110)' }],
+      unknownRows: [],
+      board: formatFullBoardCompactText(headers, fixture.entries),
+      boardHeaders: headers,
+      boardEntries: fixture.entries,
+      coveredEventIds: fixture.events
+    };
+    const result = await executeScorecardSynthesis({
+      blackboard,
+      managerAgent: manager,
+      analysts,
+      dedicatedCriticAgent: null,
+      runCritic: false,
+      context: new SwarmContext(),
+      bypassCache: true
+    });
+    expect(result).toBeDefined();
+    const limits = resolveManagerBoardLimits(manager);
+    assertFullBoardAcrossCalls('Scorecard Manager', calls, fixture, {
+      maxPromptChars: limits.maxPromptChars,
+      ...(limits.maxInputTokens !== undefined ? { maxInputTokens: limits.maxInputTokens } : {})
+    });
+    expect(calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('normal Manager Node compile and execute cover the full board across pages at Groq limits', async () => {
+    const fixture = buildFullBoardFixture(37);
+    const compileCalls: PromptCall[] = [];
+    const manager = mockAgent(
+      'manager',
+      'Manager Node',
+      'groq',
+      () => JSON.stringify({ summary: 'Full board manager page reviewed.', picks: [], components: [] }),
+      compileCalls
+    );
+    const executeCalls: PromptCall[] = [];
+    const executeManager = mockAgent(
+      'manager-exec',
+      'Manager Node',
+      'groq',
+      () => JSON.stringify({ summary: 'Full board manager page reviewed.', picks: [], components: [] }),
+      executeCalls
+    );
+    const analysts = [
+      mockAgent('a1', 'Quant Proposer', 'groq', () => '{}', []),
+      mockAgent('a2', 'Market Proposer', 'groq', () => '{}', [])
+    ];
+    const compiled = compileSynthesisPrompt({
+      task: "Analyze today's full slate",
+      rawInput: fixture.board,
+      analysts,
+      managerAgent: manager,
+      allAnalystReports: [
+        [{ summary: 'Quant full board reviewed', insights: ['Reviewed all 37 games'], coveredEventIds: fixture.events, picks: [] }],
+        [{ summary: 'Market full board reviewed', insights: ['Reviewed all rows'], coveredEventIds: fixture.events, picks: [] }]
+      ],
+      clusterDigests: {},
+      historicalContext: '',
+      context: new SwarmContext(),
+      unifiedDossier: fixture.dossier,
+      params: {
+        task: "Analyze today's full slate",
+        isBettingRun: true,
+        originApp: 'duelodds',
+        eventIds: fixture.events,
+        unifiedDossier: fixture.dossier
+      } as any,
+      bypassCache: true
+    });
+    const compileSystem = manager.getSystemInstruction();
+    const compiledPages = (compiled.fullBoardPromptPages && compiled.fullBoardPromptPages.length > 1
+      ? compiled.fullBoardPromptPages
+      : [compiled.effectiveDynamicPrompt]).map(prompt => ({ system: compileSystem, prompt }));
+    expect(compiledPages.length).toBeGreaterThanOrEqual(2);
+    const managerLimits = resolveManagerBoardLimits(manager);
+    assertFullBoardAcrossCalls('normal Manager compile', compiledPages, fixture, {
+      maxPromptChars: managerLimits.maxPromptChars,
+      ...(managerLimits.maxInputTokens !== undefined ? { maxInputTokens: managerLimits.maxInputTokens } : {})
+    });
+
+    await executeManagerSynthesis(
+      executeManager,
+      compiled.effectiveDynamicPrompt,
+      new SwarmContext(),
+      undefined,
+      true,
+      undefined,
+      fixture.events,
+      {
+        promptPages: compiled.fullBoardPromptPages,
+        rawBoard: fixture.board
+      }
+    );
+    expect(executeCalls.length).toBeGreaterThanOrEqual(2);
+    assertFullBoardAcrossCalls('normal Manager execute', executeCalls, fixture, {
+      maxPromptChars: managerLimits.maxPromptChars,
+      ...(managerLimits.maxInputTokens !== undefined ? { maxInputTokens: managerLimits.maxInputTokens } : {})
+    });
+  });
+
+  it('verification pipeline and lifecycle manager pass receive the full board and its pages', async () => {
+    const fixture = buildFullBoardFixture(37);
+    const headers = parseGameHeaders(fixture.board);
+    const fullBoardCompact = formatFullBoardCompactText(headers, fixture.entries);
+    const manager = mockAgent('manager', 'Manager Node', 'groq', () => '{}', []);
+    const critic = mockAgent('critic', 'Verification Critic', 'groq', () => '{}', []);
+    const analysts = [
+      mockAgent('a1', 'Quant Proposer', 'groq', () => '{}', []),
+      mockAgent('a2', 'Market Proposer', 'groq', () => '{}', [])
+    ];
+
+    const plannerCalls: PromptCall[] = [];
+    const pageManager = mockAgent(
+      'manager-pages',
+      'Manager Node',
+      'groq',
+      () => JSON.stringify({ summary: 'Page reviewed.', picks: [], components: [] }),
+      plannerCalls
+    );
+    const compiled = compileSynthesisPrompt({
+      task: "Analyze today's full slate",
+      rawInput: fixture.board,
+      analysts,
+      managerAgent: pageManager,
+      allAnalystReports: [
+        [{ summary: 'Quant reviewed the full board', insights: ['37 games'], coveredEventIds: fixture.events, picks: [] }],
+        [{ summary: 'Market reviewed the full board', insights: ['222 rows'], coveredEventIds: fixture.events, picks: [] }]
+      ],
+      clusterDigests: {},
+      historicalContext: '',
+      context: new SwarmContext(),
+      unifiedDossier: fixture.dossier,
+      params: {
+        task: "Analyze today's full slate",
+        isBettingRun: true,
+        originApp: 'duelodds',
+        eventIds: fixture.events,
+        unifiedDossier: fixture.dossier
+      } as any,
+      bypassCache: true
+    });
+    expect(compiled.fullBoardPromptPages?.length).toBeGreaterThanOrEqual(2);
+
+    let capturedRawData: any = null;
+    const lifecycleSpy = vi
+      .spyOn(AnalysisLifecycle.prototype, 'executeAndVerify')
+      .mockImplementation(async function (this: AnalysisLifecycle, rawData: any) {
+        capturedRawData = rawData;
+        return {
+          success: true,
+          attempts: 1,
+          computedRating: 0.98,
+          finalProposal: {
+            summary: 'Verified the full board; no playable edge.',
+            picks: [],
+            wageringPass: true,
+            criticApproved: true,
+            components: []
+          },
+          verifiedToolEvidence: '',
+          verifiedToolTrace: [],
+          accumulatedVetoes: [],
+          vetoedLegs: [],
+          vetoedClaims: []
+        } as any;
+      });
+    try {
+      const verification = await runDeepAnalysisVerification({
+        task: "Analyze today's full slate",
+        rawInput: fixture.board,
+        effectiveDynamicPrompt: compiled.effectiveDynamicPrompt,
+        effectiveCompiledReports: 'Quant and Market reviewed the full board.',
+        effectiveHistoricalContext: '',
+        managerAgent: manager,
+        analysts,
+        dedicatedCriticAgent: critic,
+        context: new SwarmContext(),
+        unifiedDossier: fixture.dossier,
+        fullBoardPromptPages: compiled.fullBoardPromptPages,
+        coveredEventIds: fixture.events,
+        specialistPicks: []
+      } as any);
+      expect(verification.finalAnalysis).toBeDefined();
+    } finally {
+      lifecycleSpy.mockRestore();
+    }
+    expect(capturedRawData).toBeTruthy();
+    expect(capturedRawData.fullBoard).toContain(fixture.events[0]);
+    expect(capturedRawData.fullBoard).toContain(fixture.events[36]);
+    expect(capturedRawData.fullBoard).toContain('=== GAME DOSSIER: nba-40190036 ===');
+    expect(capturedRawData.fullBoard).toContain('Net Margin');
+    expect(capturedRawData.fullBoard).toContain('Health Balance:');
+    expect(capturedRawData.fullBoard).toContain('Steam: TOWARD Home 36');
+    expect(capturedRawData.fullBoard).toContain('U 221.5 (-110)');
+    expect(capturedRawData.rawBoard).toBe(capturedRawData.fullBoard);
+    expect(capturedRawData.dataSample).toBe(capturedRawData.fullBoard);
+    expect(capturedRawData.allHeaders).toHaveLength(37);
+    expect(capturedRawData.fullBoardPages).toEqual(compiled.fullBoardPromptPages);
+    const verificationPages = (capturedRawData.fullBoardPages as string[]).map(prompt => ({ system: '', prompt }));
+    assertFullBoardAcrossCalls('verification pages', verificationPages, fixture, {
+      maxPromptChars: GROQ_ANALYST_CAP
+    });
+
+    // Direct lifecycle manager pass: every full-board page is sent and merged.
+    const lifecycleCalls: PromptCall[] = [];
+    const proposer = mockAgent(
+      'manager',
+      'Manager Node',
+      'groq',
+      () => JSON.stringify({
+        summary: 'Reviewed the full board; no playable edge.',
+        picks: [],
+        wageringPass: true,
+        criticApproved: true,
+        components: []
+      }),
+      lifecycleCalls
+    );
+    const lifecycleCritic = mockAgent('critic', 'Verification Critic', 'groq', () => '{}', []);
+    const lifecycle = new AnalysisLifecycle(proposer, lifecycleCritic, 1);
+    const lifecycleCtx = new SwarmContext();
+    const lifecycleResult = await lifecycle.executeAndVerify(
+      {
+        task: "Analyze today's full slate",
+        dataSample: fullBoardCompact,
+        rawBoard: fullBoardCompact,
+        fullBoard: fullBoardCompact,
+        allHeaders: headers,
+        analystReports: 'Quant and Market reviewed the full board.',
+        fullBoardPages: compiled.fullBoardPromptPages
+      } as any,
+      lifecycleCtx,
+      compiled.effectiveDynamicPrompt,
+      'Verify whether this analysis faithfully represents the full board.'
+    );
+    expect(lifecycleResult.success).toBe(true);
+    expect(lifecycleCalls.length).toBeGreaterThanOrEqual(2);
+    assertFullBoardAcrossCalls('lifecycle manager pages', lifecycleCalls, fixture, {
+      maxPromptChars: GROQ_ANALYST_CAP
+    });
+  });
+});

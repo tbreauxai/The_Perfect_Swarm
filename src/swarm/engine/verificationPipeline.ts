@@ -8,6 +8,7 @@ import { globalProviderLimiter, FAILOVER_MAX_TPM_WAIT_MS } from '../providers/li
 import { isModelDead } from '../server/modelsProvider.ts';
 import { resolveProvider } from './utils.ts';
 import { buildManagerRecoveryFromSpecialists, getManagerContextTokenCeiling } from './synthesisPipeline.ts';
+import { formatFullBoardCompactText } from './fullBoardContext.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat } from './runDebugRecord.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage, type GameHeader } from '../context/gameHeaders.ts';
 import { INJURY_ATTRIBUTION_RULE, auditInjuryAttribution, matchTeamByLabel, sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
@@ -294,6 +295,9 @@ export interface VerificationPipelineParams {
     task: string;
     rawInput: string;
     effectiveDynamicPrompt: string;
+    /** Full-board manager page prompts; all pages are sent on every proposal attempt. */
+    fullBoardPromptPages?: string[];
+    unifiedDossier?: import('./unifiedDossier.ts').UnifiedSlateDossier;
     effectiveCompiledReports: string;
     effectiveHistoricalContext: string;
     /** L94: live control-plane guardrails and skill packs (read-only). */
@@ -740,17 +744,25 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
     });
 
     const parsedHeaders = parseGameHeaders(rawInput || task, (p as any)?.params?.eventIds);
-    const headersText = renderHeaders(parsedHeaders, 1600);
+    const boardMaxOptions = Math.max(1, ...parsedHeaders.map(header => (header.options || []).length));
+    const headersText = renderHeaders(parsedHeaders, 1_000_000, boardMaxOptions);
+    const fullBoardCompact = p.unifiedDossier || parsedHeaders.length > 0
+        ? formatFullBoardCompactText(parsedHeaders, p.unifiedDossier?.entries)
+        : '';
+    const fullBoardText = fullBoardCompact || headersText || rawInput || task;
 
     let lifecycleResult: any;
     try {
         lifecycleResult = await lifecycle.executeAndVerify(
         {
             task,
-            dataSample: headersText,
-            rawBoard: headersText,
-            fullBoard: rawInput || task,
+            dataSample: fullBoardText,
+            rawBoard: fullBoardText,
+            fullBoard: fullBoardText,
             allHeaders: parsedHeaders,
+            ...(p.fullBoardPromptPages && p.fullBoardPromptPages.length > 1
+                ? { fullBoardPages: p.fullBoardPromptPages }
+                : {}),
             analystReports: effectiveCompiledReports,
             historicalBaselines: historicalBaselinesForVerification,
             coveredEventIds: p.coveredEventIds,

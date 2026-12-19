@@ -352,15 +352,15 @@ describe('Flight Recorder Audit wf-1795307844843 — The_Perfect_Swarm Part 3 Re
     expect(zeroPickAuditIds.length).toBeGreaterThanOrEqual(3);
     expect(zeroPickAuditIds).toContain('nba-401910027');
 
-    let observedCriticPrompt = '';
-    let observedCriticSys = '';
+    const observedCriticPrompts: string[] = [];
+    const observedCriticSystems: string[] = [];
     const critic = new Agent('Risk Critic', 'llama-3.3-70b-versatile', 'groq', 'gsk_mock');
     (critic as any).id = 'critic';
     const seenVisibility: any[] = [];
 
     const runSpy = vi.spyOn(Agent.prototype, 'run').mockImplementation(async function (this: Agent, prompt: string, _ctx?: any, opts?: any) {
-      observedCriticPrompt = prompt;
-      observedCriticSys = opts?.systemInstruction || (this as any).systemInstruction || '';
+      observedCriticPrompts.push(prompt);
+      observedCriticSystems.push(opts?.systemInstruction || (this as any).systemInstruction || '');
       return JSON.stringify({
         criticApproved: true,
         wageringPass: false,
@@ -404,18 +404,26 @@ describe('Flight Recorder Audit wf-1795307844843 — The_Perfect_Swarm Part 3 Re
         },
       );
 
-      expect(observedCriticSys).toBe(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
-      expect(observedCriticSys.length).toBeLessThanOrEqual(1200);
-      expect(observedCriticSys.length + observedCriticPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
+      expect(observedCriticPrompts.length).toBeGreaterThanOrEqual(1);
+      for (let i = 0; i < observedCriticPrompts.length; i++) {
+        expect(observedCriticSystems[i]).toBe(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+        expect(observedCriticSystems[i]!.length).toBeLessThanOrEqual(1200);
+        expect(observedCriticSystems[i]!.length + observedCriticPrompts[i]!.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
+        expect(observedCriticPrompts[i]).not.toContain('...');
+      }
+      const observedCriticPrompt = observedCriticPrompts.join('\n');
       expect(observedCriticPrompt).toContain('R11');
       expect(observedCriticPrompt).toContain('R38');
       expect(observedCriticPrompt).toContain('R41');
       expect(observedCriticPrompt).toContain('Curated Matchup Dossier:');
-      expect(observedCriticPrompt).not.toContain('...');
+      for (const game of games) {
+        expect(observedCriticPrompt).toContain(`event_id=${game.eventId}`);
+      }
       const rIds = observedCriticPrompt.match(/\bR\d+\b/g) || [];
       expect(new Set(rIds).size).toBeGreaterThanOrEqual(12);
       expect(seenVisibility[0].rIdCount).toBeGreaterThanOrEqual(12);
       expect(seenVisibility[0].dossierChars).toBeGreaterThan(0);
+      expect(seenVisibility[0].fullSlateGames).toBe(14);
     } finally {
       runSpy.mockRestore();
     }

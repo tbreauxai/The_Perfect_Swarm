@@ -1,6 +1,11 @@
 import type { Agent } from '../agent.ts';
 import type { AnalystScorecard, CriticScorecard } from '../types.ts';
 import type { AnalystConsensusDigest } from './consensusPipeline.ts';
+import type { GameHeader } from '../context/gameHeaders.ts';
+import type { UnifiedGameDossierEntry, UnifiedSlateDossier } from './unifiedDossier.ts';
+import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
+import { buildFullBoardEntries } from './fullSlatePaging.ts';
+import { formatFullBoardCompactText } from './fullBoardContext.ts';
 
 /** One blackboard entry per analyst report: a valid scorecard, or <= 600 chars of unstructured text. */
 export type BlackboardScorecard =
@@ -23,8 +28,12 @@ export interface Blackboard {
     header?: string;
     /** Row ids an analyst cited that are not in `data` (never sent to the critic or manager). */
     unknownRows: string[];
-    /** The board table, capped. The manager always gets this. Cited rows are the analysts' shortlist. */
+    /** The full board (all games up to the 64-event cap, all fields). Cited rows are the analysts' shortlist. */
     board?: string;
+    /** Parsed full-board headers (all games/options/prices) for paged critic/manager prompts. */
+    boardHeaders?: GameHeader[];
+    /** Full-board per-game dossier entries (rows, form, injuries, market movement). */
+    boardEntries?: UnifiedGameDossierEntry[];
     /** R2-S4: the critic's scorecard (or its unstructured text), when a critic ran. */
     critic?: (CriticScorecard & { unstructured?: false }) | { seat: string; unstructured: true; text: string };
     /** Event IDs whose tool results actually made it into the prompt */
@@ -118,6 +127,8 @@ export function buildBlackboard(p: {
     analysts: Agent[];
     allAnalystReports: any[][];
     degraded: string[];
+    unifiedDossier?: UnifiedSlateDossier | UnifiedGameDossierEntry[];
+    eventIds?: string[];
 }): Blackboard {
     const scorecards: BlackboardScorecard[] = [];
     const coveredEventIds = new Set<string>();
@@ -148,7 +159,16 @@ export function buildBlackboard(p: {
         }
     });
     const { citedRows, header, unknownRows } = buildCitedRows(p.data, collectCitedRowIds(scorecards));
-    const board = boardTable(p.data) || compactSlateBoard(p.data);
+    const boardHeaders = parseGameHeaders(p.data, p.eventIds).slice(0, MAX_SLATE_EVENTS);
+    const dossierEntries = Array.isArray(p.unifiedDossier)
+        ? p.unifiedDossier
+        : p.unifiedDossier?.entries;
+    const boardEntries = boardHeaders.length > 0
+        ? buildFullBoardEntries(boardHeaders, dossierEntries)
+        : undefined;
+    const board = boardHeaders.length > 0
+        ? formatFullBoardCompactText(boardHeaders, dossierEntries)
+        : (boardTable(p.data, Number.MAX_SAFE_INTEGER) || compactSlateBoard(p.data, MAX_SLATE_EVENTS));
     return {
         brief: p.brief,
         scorecards,
@@ -157,6 +177,8 @@ export function buildBlackboard(p: {
         ...(header ? { header } : {}),
         unknownRows,
         ...(board ? { board } : {}),
+        ...(boardHeaders.length > 0 ? { boardHeaders } : {}),
+        ...(boardEntries ? { boardEntries } : {}),
         coveredEventIds: Array.from(coveredEventIds)
     };
 }
@@ -184,7 +206,7 @@ export function renderCitedRows(bb: Pick<Blackboard, 'citedRows' | 'header'>): s
 }
 
 /** Compact slate lines (`event_id=... | rows=R1:...`) when the data is not an R# table. */
-export function compactSlateBoard(data: string, maxEvents = 24): string {
+export function compactSlateBoard(data: string, maxEvents = MAX_SLATE_EVENTS): string {
     return (data || '')
         .split(/\r?\n/)
         .map((line) => line.trim())
@@ -193,8 +215,8 @@ export function compactSlateBoard(data: string, maxEvents = 24): string {
         .join('\n');
 }
 
-/** Capped board table from the request data. The manager gets this on every scorecard run. */
-export function boardTable(data: string, maxRows = 24): string {
+/** Board table from the request data (all rows by default). The manager gets this on every scorecard run. */
+export function boardTable(data: string, maxRows = Number.MAX_SAFE_INTEGER): string {
     const { lines, headers } = indexTableRows(data);
     const rows = Array.from(lines.entries()).slice(0, maxRows);
     if (rows.length === 0) return '';

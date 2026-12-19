@@ -1,17 +1,28 @@
 import type { Agent } from "../agent.ts";
 import type { SwarmContext } from "../context.ts";
 import type { SwarmEngineSettings } from "../types.ts";
-import { CriticScorecardSchema, type CriticScorecard } from "../types.ts";
+import { CriticScorecardSchema, type AnalystScorecard, type CriticScorecard } from "../types.ts";
 import type { SwarmStagePayload } from "./types.ts";
 import {
   renderScorecardLines,
   renderCitedRows,
   type Blackboard,
 } from "./blackboard.ts";
-import { runScorecardSeat, scorecardV2, validateScorecard } from "./scorecard.ts";
+import { runScorecardSeat, scorecardV2, validateScorecard, type ScorecardSeatResult } from "./scorecard.ts";
 import { clearDegradedWhere, recordDegraded } from "./partialResult.ts";
 import { isCriticSeatLabel } from "../tools/criticAudit.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
+import { parseGameHeaders } from "../context/gameHeaders.ts";
+import { MAX_SLATE_EVENTS } from "../contract/wireContract.ts";
+import {
+  mergeCriticScorecardPages,
+  pageBoardText,
+  planFullBoardPages,
+  resolveCriticBoardLimits,
+} from "./fullBoardContext.ts";
+import { buildFullBoardEntries } from "./fullSlatePaging.ts";
+import { COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION } from "./constants.ts";
+import { TokenEstimator } from "../compression/tokenEstimator.ts";
 
 /** The critic's seat id on the blackboard and in degraded[] (also when an analyst is borrowed as critic). */
 export const CRITIC_SEAT = "critic";
@@ -19,7 +30,7 @@ export const CRITIC_SEAT = "critic";
 export const SCORECARD_CRITIC_MAX_TOKENS = 2000;
 
 export const SCORECARD_CRITIC_SYSTEM_INSTRUCTION =
-  "You are the Swarm Scorecard Critic. You audit analyst scorecards against the cited table rows only. " +
+  "You are the Swarm Scorecard Critic. You audit analyst scorecards against the full board and the cited row shortlist. " +
   "Name the single biggest risk for every cited row. Never invent rows or numbers. " +
   "Reply with ONE scorecard JSON object matching the OUTPUT FORMAT in the prompt (seat, picks, edge when requested, key_risk, confidence, status, row_risks). " +
   "Do not reply with verdict-shaped JSON (criticApproved/pass/verdict). Output strict JSON only.";
@@ -38,21 +49,24 @@ export function selectScorecardCritic(
   );
 }
 
-/** R2-S4: the critic sees the brief, the scorecards and citedRows ONLY (never the full board / data). */
+/** The critic sees the full board (all games, prices, lines, form, injuries, movement) plus scorecards and cited rows. */
 export function renderCriticPrompt(bb: Blackboard, v2: boolean = scorecardV2()): string {
   const { userTask, contractBlock } = partitionTaskAndContract(bb.brief);
   const contractNote = contractBlock ? `\n\nOutput & Slate Contract:\n${contractBlock}` : "";
   const controlPlaneBlock = String(bb.controlPlanePromptBlock || '').trim();
   const controlPlaneSection = controlPlaneBlock ? `\n\n${controlPlaneBlock}` : "";
-  return `${formatUserTaskSection(userTask)}${contractNote}${controlPlaneSection}
+  const boardSection = bb.board
+    ? `\n\nFull Board (all games; rows, prices, lines, form, injuries, and market movement):\n${bb.board}`
+    : '';
+  return `${formatUserTaskSection(userTask)}${contractNote}${controlPlaneSection}${boardSection}
 
 Analyst scorecards (one JSON per seat, rows are table row ids):
 ${renderScorecardLines(bb.scorecards)}
 
-Cited rows (the only table lines you get):
+Cited rows (analyst shortlist; the full board above is authoritative):
 ${renderCitedRows(bb)}
 
-Audit the analysts' picks against these rows. Give your own scorecard plus one key_risk (max 120 chars) per cited row. Prefer "status":"ok" and cite the clean playable legs; use "status":"no_play" with "picks":[] only when no cited leg is playable (never a blanket no_play when a cited leg is clean).
+Audit the analysts' picks against these rows and the full board above. Give your own scorecard plus one key_risk (max 120 chars) per cited row. Prefer "status":"ok" and cite the clean playable legs; use "status":"no_play" with "picks":[] only when no cited leg is playable (never a blanket no_play when a cited leg is clean).
 
 OUTPUT FORMAT (this overrides any other output format):
 Reply with ONE JSON object and nothing else:
@@ -122,6 +136,117 @@ export async function runScorecardCritic(p: {
         }
       : blackboard;
   let entry: CriticBlackboardEntry | undefined;
+  const v2 = scorecardV2();
+  const fullBoardHeaders = (blackboard.boardHeaders?.length
+    ? blackboard.boardHeaders
+    : parseGameHeaders(criticPromptBlackboard.board || criticPromptBlackboard.brief)
+  ).slice(0, MAX_SLATE_EVENTS);
+  const fullBoardEntries = blackboard.boardEntries?.length
+    ? blackboard.boardEntries
+    : buildFullBoardEntries(fullBoardHeaders, []);
+  const rowToEventId = new Map<string, string>();
+  for (const header of fullBoardHeaders) {
+    for (const option of header.options || []) {
+      if (option.id) rowToEventId.set(option.id.toUpperCase(), header.eventId);
+    }
+  }
+  const criticLimits = resolveCriticBoardLimits(critic);
+  const singlePrompt = renderCriticPrompt(criticPromptBlackboard, v2);
+  const singlePromptTokens = TokenEstimator.estimatePayloadTokens(
+    `${SCORECARD_CRITIC_SYSTEM_INSTRUCTION}\n${singlePrompt}`
+  );
+  const singlePromptFits =
+    SCORECARD_CRITIC_SYSTEM_INSTRUCTION.length + singlePrompt.length <= criticLimits.maxPromptChars &&
+    (criticLimits.maxInputTokens === undefined || singlePromptTokens <= criticLimits.maxInputTokens);
+
+  const buildPageBlackboard = (eventIds: string[], pageIndex: number) => {
+    const eventSet = new Set(eventIds);
+    const pageRows = new Set<string>();
+    for (const header of fullBoardHeaders) {
+      if (!eventSet.has(header.eventId)) continue;
+      for (const option of header.options || []) {
+        if (option.id) pageRows.add(option.id.toUpperCase());
+      }
+    }
+    const filterCardPicks = (picks: any[]) =>
+      (Array.isArray(picks) ? picks : []).filter(pick => {
+        const row = String(pick?.row || pick?.rowId || pick?.id || pick || '').trim().toUpperCase();
+        if (pageRows.has(row)) return true;
+        const eventId = String(pick?.event_id || pick?.eventId || '').trim();
+        if (eventId && eventSet.has(eventId)) return true;
+        const mapped = rowToEventId.get(row);
+        return Boolean(mapped && eventSet.has(mapped));
+      });
+    const scorecards = criticPromptBlackboard.scorecards.flatMap(sc => {
+      if ((sc as any).unstructured) return [];
+      const card = sc as AnalystScorecard & { role?: string; chunk?: number };
+      const picks = filterCardPicks(card.picks || []);
+      const parlayRows = filterCardPicks((card.parlay?.rows || []).map(row => ({ row }))).map(
+        (pick: any) => String(pick.row || pick).toUpperCase()
+      );
+      if (picks.length === 0 && parlayRows.length === 0) return [];
+      return [{
+        ...(sc as any),
+        picks,
+        ...(card.parlay && parlayRows.length > 0
+          ? { parlay: { ...card.parlay, rows: parlayRows } }
+          : { parlay: undefined }),
+      }];
+    });
+    const citedRows = criticPromptBlackboard.citedRows.filter(row => {
+      const mapped = rowToEventId.get(String(row.row || '').toUpperCase());
+      if (mapped) return eventSet.has(mapped);
+      return pageIndex === 0;
+    });
+    const hasCitedRows = citedRows.some(row => rowToEventId.has(String(row.row || '').toUpperCase()));
+    const pageBlackboard: Blackboard = {
+      ...criticPromptBlackboard,
+      scorecards: scorecards as Blackboard["scorecards"],
+      citedRows,
+      ...(citedRows.length > 0 && criticPromptBlackboard.header
+        ? { header: criticPromptBlackboard.header }
+        : { header: undefined }),
+    };
+    return { blackboard: pageBlackboard, hasCitedRows };
+  };
+
+  let pagedCriticPlan: ReturnType<typeof planFullBoardPages> = null;
+  let pagedCriticSystem = SCORECARD_CRITIC_SYSTEM_INSTRUCTION;
+  if (fullBoardHeaders.length > 0 && !singlePromptFits) {
+    const systemCandidates = [
+      SCORECARD_CRITIC_SYSTEM_INSTRUCTION,
+      COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION,
+    ].filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
+    for (const systemInstruction of systemCandidates) {
+      const planned = planFullBoardPages({
+        headers: fullBoardHeaders,
+        entries: fullBoardEntries,
+        systemInstruction,
+        maxPromptChars: criticLimits.maxPromptChars,
+        ...(criticLimits.maxInputTokens !== undefined
+          ? { maxInputTokens: criticLimits.maxInputTokens }
+          : {}),
+        maxPages: MAX_SLATE_EVENTS,
+        maxGamesPerPage: 7,
+        headerOptionsLimit: 0,
+        toolSchemaChars: 2,
+        composePrompt: page => {
+          const pageState = buildPageBlackboard(page.eventIds, page.index);
+          const pageBlackboard: Blackboard = {
+            ...pageState.blackboard,
+            board: pageBoardText(page.headersText, page.dossierText),
+          };
+          return `Full Slate Part ${page.index + 1}/${page.total}\n\n${renderCriticPrompt(pageBlackboard, v2)}`;
+        },
+      });
+      if (planned && planned.plan.pages.length > 0) {
+        pagedCriticPlan = planned;
+        pagedCriticSystem = systemInstruction;
+        break;
+      }
+    }
+  }
+
   const findValidEarlyCriticScorecard = (): CriticScorecard | undefined => {
     for (const sc of blackboard.scorecards) {
       if (!isCriticScorecardEntry(sc) || (sc as any).unstructured) continue;
@@ -152,20 +277,53 @@ export async function runScorecardCritic(p: {
     });
   };
   try {
-    const result = await runScorecardSeat<CriticScorecard>({
-      agent: critic,
-      seat: CRITIC_SEAT,
-      prompt: renderCriticPrompt(criticPromptBlackboard),
-      context,
-      runConfig: {
-        responseMimeType: "application/json",
-        bypassCache,
-        groqMode: "chat",
-        maxTokens: SCORECARD_CRITIC_MAX_TOKENS,
-        reasoning: { enabled: false, exclude: true },
-      },
-      schema: CriticScorecardSchema,
-    });
+    let result: ScorecardSeatResult<CriticScorecard>;
+    if (pagedCriticPlan) {
+      critic.setSystemInstruction(pagedCriticSystem);
+      const pageResults: Array<ScorecardSeatResult<CriticScorecard>> = [];
+      const pageHasCitedRows: boolean[] = [];
+      for (const page of pagedCriticPlan.plan.pages) {
+        const pageState = buildPageBlackboard(page.eventIds, page.index);
+        pageHasCitedRows.push(pageState.hasCitedRows);
+        const pageResult = await runScorecardSeat<CriticScorecard>({
+          agent: critic,
+          seat: CRITIC_SEAT,
+          prompt: page.prompt,
+          context,
+          runConfig: {
+            responseMimeType: "application/json",
+            bypassCache,
+            groqMode: "chat",
+            maxTokens: SCORECARD_CRITIC_MAX_TOKENS,
+            reasoning: { enabled: false, exclude: true },
+          },
+          schema: CriticScorecardSchema,
+        });
+        pageResults.push(pageResult);
+      }
+      result = mergeCriticScorecardPages({
+        seat: CRITIC_SEAT,
+        results: pageResults,
+        eventIdsByPage: pagedCriticPlan.plan.pages.map(page => page.eventIds),
+        pageHasCitedRows,
+        coveredEventIdsByPage: pagedCriticPlan.plan.pages.map(page => page.coveredEventIds),
+      });
+    } else {
+      result = await runScorecardSeat<CriticScorecard>({
+        agent: critic,
+        seat: CRITIC_SEAT,
+        prompt: singlePrompt,
+        context,
+        runConfig: {
+          responseMimeType: "application/json",
+          bypassCache,
+          groqMode: "chat",
+          maxTokens: SCORECARD_CRITIC_MAX_TOKENS,
+          reasoning: { enabled: false, exclude: true },
+        },
+        schema: CriticScorecardSchema,
+      });
+    }
     if (result.scorecard) {
       entry = result.scorecard;
       // The stage-2 critic scorecard is authoritative: remove superseded early critic

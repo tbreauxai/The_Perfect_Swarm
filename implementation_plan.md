@@ -1,40 +1,52 @@
-# L47 Item 2 — TPS Safe Cleanup Batch Plan
+# Full Board for Every Slate-Reasoning Seat — Implementation Plan
 
 ## Goal
-Complete the three safe cleanup fixes from structural audit L47 item 2 in `The_Perfect_Swarm`:
-1. L22: `MemoryCortex.wipeCollection` must report persist-file delete failures instead of hiding them in an empty catch.
-2. L23: optimization result application must write `swarm_settings` through the shared sanitizer and dispatch storage in both branches.
-3. L16: delete dead files after confirming no real importers in `src`, `scripts`, or `tests`.
-
-No other behavior changes, new dependencies, or env/flag changes.
+Make every slate-reasoning seat receive the complete slate board (up to 64 games) with all rows, prices, lines, form, injuries, and market movement, using paging within provider limits. Preserve persona/audit behavior, `prompt_exceeds_provider_limit` guards, L40b/L27c protections, and the free-provider/no-schema-change constraints.
 
 ## Base / Branch
-- Base: `main` `dbe2d7c` (L94 merged, PR #376)
-- Branch: `fix/l47-safe-cleanup-batch`
+- Base: `origin/main` `680fd6c`
+- Branch: `fix/full-board-all-seats`
 
-## Investigation
-- `src/swarm/memory/cortex.ts` `wipeCollection`: no-appId path catches persist-file unlink errors with `catch {}` and returns `true`. Storage adapters return booleans on failure; returning `false` with a warning matches existing failure reporting and lets callers see the failure.
-- `src/components/optimization/useOptimizationRunner.ts` `applyBestToSettings`: full-swarm branch writes parsed `swarm_settings` directly and dispatches storage; fallback branch writes directly without dispatch, skipping `sanitizeSettingsForStorage`.
-- `src/hooks/useSwarmSettings.ts` already owns `sanitizeSettingsForStorage` and `swarm_settings` persistence.
-- Dead-file import check:
-  - `src/services/profilerService.ts`: only importer is its shim test `src/services/profilerService.test.ts`; delete both.
-  - `src/swarm/conversation/slidingWindow.ts`: only importer is `src/swarm/conversation/slidingWindow.test.ts`; delete both.
-  - `src/swarm/memory/{consolidation,persistence,ranking,storage}/index.ts`: no imports in `src`, `scripts`, or `tests`; delete all four.
-  - `src/swarm/tools/registry.bench.ts`: no references; delete.
-  - Keep root `task.md`, `implementation_plan.md`, `walkthrough.md`.
+## Findings on `origin/main`
+- Paged analyst prompts placed dossier rows from the dossier entry only, so rows lost the header option line/prices when headers were rendered without options.
+- Full-slate paging was capped at `FULL_SLATE_PAGE_MAX_CALLS` (10 calls) instead of the 64-event cap (`MAX_SLATE_EVENTS`).
+- Early Risk Critic had no paging; its dossier and tool pulls were scoped to audit targets.
+- Scorecard critic/manager prompts used a capped blackboard board (24 rows/24 events) in one prompt; normal manager compile scoped headers/dossiers to proposed games (e.g., 17-game test reduced to 3 games at ≤9,000 chars).
+- Verification passed a sliced `rawBoard` (1,600 chars) and scoped headers; lifecycle manager ran a single prompt.
 
-## Changes
-1. `src/swarm/memory/cortex.ts`: log warning and return `false` when persist-file unlink throws.
-2. `src/hooks/useSwarmSettings.ts`: add exported `persistSwarmSettings` helper that sanitizes, writes `swarm_settings`, and dispatches `storage`.
-3. `src/components/optimization/useOptimizationRunner.ts`: use `persistSwarmSettings` in both full-swarm and single-model write paths.
-4. Tests:
-   - `src/swarm/memory/cortexWipe.test.ts`: regression test where persist unlink throws (persistPath is a directory) and `wipeCollection` returns `false` with warning.
-   - `src/hooks/persistSwarmSettings.test.ts` (jsdom): helper strips keys/tokens, writes sanitized settings, and dispatches storage.
-5. Delete confirmed dead files and their shim/test-only tests.
+## Design
+1. `fullBoardContext.ts` — single source of full-board limits and page orchestration:
+   - `resolveCriticBoardLimits` and `resolveManagerBoardLimits` (provider char + input-token limits; Groq 18,000 chars / 5,800 tokens).
+   - `planFullBoardPages` wraps `planFullSlatePages` with `maxPages: MAX_SLATE_EVENTS` and page board text.
+   - `formatFullBoardCompactText` renders full headers + tight dossier for verification/blackboard.
+   - `promptContainsFullBoard` requires every event header and every R# row id.
+   - Page mergers preserve picks/verdict coverage across pages; manager merger deduplicates picks and joins summaries.
+2. `fullSlatePaging.ts` — `rowsWithBoardPrices(header, fallbackRows)` formats every header option with its id, side, line, and price, and appends dossier-only rows; `buildFullBoardEntries` ensures every header has an enriched entry. Page planner uses 64-page max, full team names, and price-complete rows.
+3. `analystExecution.ts` — a1/a2 classic and scorecard paging uses the shared planner and merges pages; early Risk Critic builds full headers/entries/page plans, summarizes proposed picks per page from header options + dossier rows + `resolveSelectedGameIds`, carries prior evidence across pages, scopes only tool pulls to audit target event ids, and uses `Audit all N proposed leg(s)` when picks exist (no-picks review otherwise).
+4. `scorecardCritic.ts` / `scorecardManager.ts` / `blackboard.ts` / `index.ts` — blackboard keeps full headers/entries and a full compact board up to 64 events; scorecard critic and manager paginate on provider char/token limits and merge page results; scorecard critic prompt retains full-board wording and the legacy stage2 marker phrase.
+5. `synthesisPipeline.ts` — normal manager compile renders full game slate, unified full dossier, and paging when the single prompt does not cover/fit the full board; refuses truncated fallback; oversize tool evidence trims whole EVENT blocks with `[evidence trimmed]` before generic trimming; execute sends all pages and merges responses; single-game prompt uses existing trim path.
+6. `verificationPipeline.ts` / `lifecycle.ts` — verification renders full compact board, passes `fullBoard`/`rawBoard`/`dataSample`, `allHeaders`, and `fullBoardPages` to lifecycle; lifecycle applies directives/fit per page, runs every manager page, and merges results.
+
+## Coverage / Prompt Sizes (37-game / 222-row fixture)
+| Seat | Before (`680fd6c`) | After |
+|---|---|---|
+| a1 Quant Proposer | Paged ≤10 calls, but rows lacked header option prices/lines | 37/37 games, 222/222 rows with prices/lines + form/injuries/movement; 6 parts; max 4,805 chars / 1,755 tokens (cap 5,600 chars) |
+| a2 Market Proposer | Same price gap on paged rows | 37/37 games, 222/222 rows; 6 parts; max 4,936 chars / 2,004 tokens |
+| Early Risk Critic | Scoped to audit target event ids (e.g., 2 of 12, 3 of 5) | 37/37 games; classic 13 parts, max 3,177 chars / 1,250 tokens; scorecard 10 parts, max 3,704 / 1,448; tool pulls remain target-scoped/empty |
+| Scorecard Critic | Single prompt over capped board (24 rows/24 events) | 37/37 games, 222/222 rows; 12 parts; max 3,792 chars / 1,493 tokens (critic cap 5,600 chars) |
+| Scorecard Manager | Single prompt over capped board (24 rows/24 events) | 37/37 games; 6 parts; max 13,841 combined chars / 5,360 tokens (cap 18,000 chars / 5,800 tokens) |
+| Normal Manager Node | Compile scoped headers/dossiers to proposed games (17-game test: 3 games, ≤9,000 chars) | 37/37 games; compile 6 parts max 13,053 / 5,007; execute 6 parts max 13,674 / 5,290 (cap 18,000 / 5,800) |
+| Verification / lifecycle | `rawBoard` sliced to 1,600 chars; scoped headers; single manager prompt | Full compact board (37 games, fields, prices) passed to lifecycle; 6 manager pages forwarded/executed; max 5,429 chars / 2,313 tokens per verification page |
+
+## Regression Tests
+- `src/swarm/engine/fullBoardAllSeats.test.ts`
+  - 37-game/222-row and 64-game/384-row planner: 6 and 10 pages, no dropped/repeated event or row, every page has Fundamentals/Injuries/Market/prices, all pages within caps.
+  - All seats above receive every game/field/row price exactly once across prompts, within their seat limits; early critic tool pulls stay scoped/empty; scorecard critic retains `"Audit the analysts' picks against these rows"`; verification rawData carries fullBoard/rawBoard/dataSample and fullBoardPages; lifecycle sends/merges every page.
+- Updated obsolete scoping expectations in repro/engine tests and kept L39/L40b/L27c/L87 protections.
 
 ## Checks
-- [x] `npm run lint` (`tsc --noEmit`) — exit 0
-- [x] Focused changed-path tests — 6 files / 22 tests pass
-- [x] Full test suite — unit 371 files / 2,865 passed / 6 skipped; portable, simulation, dist, CLI, and server pass
+- [x] `npm run lint` — exit 0
+- [x] Focused tests — pass
+- [x] `npm run test:unit` — 372 files / 2,874 passed / 6 skipped
+- [x] `npm test` — exit 0 (unit + portable + simulation + dist + CLI + server)
 - [x] `npm run build` — exit 0
-- [x] `node scripts/generate-architecture-map.mjs` — exit 0, no tracked diff

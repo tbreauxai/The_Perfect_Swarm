@@ -135,8 +135,11 @@ describe('runNov20f repros (wf-1795213037531)', () => {
             ]
         });
 
-        const finalPrompt = capturedPrompts[capturedPrompts.length - 1] || '';
-        expect(finalPrompt).toContain('Audit all 2 proposed leg(s)');
+        const allPrompts = capturedPrompts.join('\n');
+        expect(capturedPrompts.some(p => p.includes('Audit all 2 proposed leg(s)'))).toBe(true);
+        for (const gameId of ['nba-401909306', 'nba-401909309', 'nba-401909312', 'college-football-401864542']) {
+            expect(allPrompts).toContain(gameId);
+        }
         expect(pulledGameIds).toEqual(['nba-401909306', 'nba-401909312']);
         expect(res.coveredEventIds).toEqual(['nba-401909306', 'nba-401909312']);
     });

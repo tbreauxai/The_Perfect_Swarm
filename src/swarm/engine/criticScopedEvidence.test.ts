@@ -21,7 +21,7 @@ describe('Critic Scoped Evidence Pulls (Goal 2 & Goal 3)', () => {
     expect(CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('never full slate');
   });
 
-  it('Stage 2 Risk Critic restricts headers and tool pulls strictly to targetGameIds (excludes unselected games)', async () => {
+  it('Stage 2 Risk Critic sees the full board and keeps tool pulls scoped to targetGameIds', async () => {
     const pulledByTool: Array<{ tool: string; gameId: string }> = [];
     const mkTool = (name: string) => ({
       name,
@@ -73,12 +73,13 @@ describe('Critic Scoped Evidence Pulls (Goal 2 & Goal 3)', () => {
     });
 
     expect(res.pass).toBe(true);
-    // Selected games appear in Critic prompt; unselected games do NOT
+    // Full board: every slate game appears in the Critic prompt.
     expect(capturedCriticPrompt).toContain('nba-lal');
     expect(capturedCriticPrompt).toContain('nba-lac');
     expect(capturedCriticPrompt).toContain('nhl-dal');
-    expect(capturedCriticPrompt).not.toContain('nba-orl');
-    expect(capturedCriticPrompt).not.toContain('nfl-kc');
+    expect(capturedCriticPrompt).toContain('nba-orl');
+    expect(capturedCriticPrompt).toContain('nfl-kc');
+    expect(capturedCriticPrompt).toContain('Game Slate:');
 
     // Tool pulls only ran for selected games
     const pulledGameIds = new Set(pulledByTool.map(x => x.gameId));
@@ -87,7 +88,7 @@ describe('Critic Scoped Evidence Pulls (Goal 2 & Goal 3)', () => {
     expect(pulledByTool.some(x => x.tool === 'get_injury_and_roster_delta')).toBe(true);
   });
 
-  it('2 cited of 12 games: critic prompt and tool calls name only those 2', async () => {
+  it('2 cited of 12 games: critic pages the full board and tool calls stay scoped to those 2', async () => {
     const twelveGames = Array.from({ length: 12 }, (_, i) => {
       const idx = i + 1;
       return `event_id=nba-g${idx} | sport=nba | Away${idx} @ Home${idx} | options: R${idx} Home${idx} -${idx}.5 (-110)`;
@@ -111,14 +112,14 @@ describe('Critic Scoped Evidence Pulls (Goal 2 & Goal 3)', () => {
       mkTool('get_environment_and_weather')
     ]);
 
-    let capturedPrompt = '';
+    const capturedPrompts: string[] = [];
     const criticAgent: any = {
       id: 'critic',
       role: 'Risk Critic',
       provider: 'groq',
       setSystemInstruction: vi.fn(),
       run: vi.fn(async (p: string) => {
-        capturedPrompt = p;
+        capturedPrompts.push(p);
         return JSON.stringify({ pass: true, verdict: 'Verified 2 cited games', flags: [] });
       })
     };
@@ -145,14 +146,19 @@ describe('Critic Scoped Evidence Pulls (Goal 2 & Goal 3)', () => {
 
     const pulledIds = new Set(pulledByTool.map(p => p.gameId));
     expect(pulledIds).toEqual(new Set(['nba-g3', 'nba-g10']));
+    const capturedPrompt = capturedPrompts.join('\n');
+    for (const callPrompt of capturedPrompts) {
+      expect(callPrompt.length).toBeLessThanOrEqual(5600);
+    }
     expect(capturedPrompt).toContain('Away3 @ Home3');
     expect(capturedPrompt).toContain('Away10 @ Home10');
-    expect(capturedPrompt).not.toContain('nba-g1 ');
-    expect(capturedPrompt).not.toContain('nba-g12');
-    expect(capturedPrompt.length).toBeLessThanOrEqual(5600);
+    for (let i = 1; i <= 12; i++) {
+      expect(capturedPrompt).toContain(`event_id=nba-g${i}|`);
+    }
+    expect(capturedPrompt).toContain('Game Slate:');
   });
 
-  it('0 cited games: no Game Slate, no tool pulls, critic confirms pass/no-picks', async () => {
+  it('0 cited games: full board still shown, no tool pulls, critic confirms pass/no-picks', async () => {
     const pulledByTool: Array<{ tool: string; gameId: string }> = [];
     const mkTool = (name: string) => ({
       name,
@@ -202,8 +208,9 @@ describe('Critic Scoped Evidence Pulls (Goal 2 & Goal 3)', () => {
     });
 
     expect(pulledByTool).toHaveLength(0);
-    expect(capturedPrompt).not.toContain('Game Slate:');
-    expect(capturedPrompt).not.toContain('nba-lal');
+    expect(capturedPrompt).toContain('Game Slate:');
+    expect(capturedPrompt).toContain('nba-lal');
+    expect(capturedPrompt).toContain('nba-orl');
     expect(capturedPrompt).toContain('Confirm pass/no-picks');
   });
 

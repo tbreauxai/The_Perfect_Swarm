@@ -63,8 +63,8 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
     ProviderRegistry.register(new GeminiAdapter());
   });
 
-  describe('S1: Scope Manager synthesis context to proposed/approved games (<= 9,000 chars)', () => {
-    it('scopes 17-game slate + dossiers strictly to the 3 proposed games and stays <= 9,000 chars', () => {
+  describe('S1: Manager synthesis receives the full board across pages within the prompt cap', () => {
+    it('covers all 17 games on the full board and keeps every page within the manager prompt cap', () => {
       const gameIds: string[] = [];
       const slateLines: string[] = [];
       const dossierBlocks: string[] = [];
@@ -154,18 +154,18 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
         verifierEvidence: full17GameEvidence,
       });
 
-      const prompt = res.effectiveDynamicPrompt;
-      expect(prompt.length).toBeLessThanOrEqual(MANAGER_MAX_PROMPT_CHARS);
-      expect(prompt.length).toBeLessThanOrEqual(9000);
-
-      // Must include ONLY the 3 proposed games' slate rows and dossiers
-      for (const keepId of proposedIds) {
-        expect(prompt).toContain(keepId);
+      const allPages = [res.effectiveDynamicPrompt, ...(res.fullBoardPromptPages || [])];
+      for (const page of allPages) {
+        expect(page.length).toBeLessThanOrEqual(MANAGER_MAX_PROMPT_CHARS);
       }
-      // Must NOT include the other 14 non-proposed games in slate or dossiers
-      const nonProposedIds = gameIds.filter((id) => !proposedIds.includes(id));
-      for (const dropId of nonProposedIds) {
-        expect(prompt).not.toContain(dropId);
+      const allManagerText = allPages.join('\n');
+      // Full board: every game's slate row and dossier must reach the manager.
+      for (const gameId of gameIds) {
+        expect(allManagerText).toContain(gameId);
+        expect(allManagerText).toContain(`=== GAME DOSSIER: ${gameId} ===`);
+      }
+      for (const keepId of proposedIds) {
+        expect(allManagerText).toContain(keepId);
       }
     });
   });
