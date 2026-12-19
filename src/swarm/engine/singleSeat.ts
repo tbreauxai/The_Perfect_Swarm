@@ -2,8 +2,8 @@ import { z } from 'zod';
 import type { GoogleGenAI } from '@google/genai';
 import { Agent } from '../agent.ts';
 import type { SwarmContext } from '../context.ts';
-import type { SwarmEngineSettings } from '../types.ts';
-import { resolveProvider } from './utils.ts';
+import type { ProviderCredential, SwarmEngineSettings } from '../types.ts';
+import { parseSeatProviderModel, resolveSeatProviderChain, type SeatProviderTarget } from './seatProviderChain.ts';
 import {
     parseGameHeaders,
     filterPicksByCoverage,
@@ -24,13 +24,19 @@ import { applySingleSeatGuards } from './singleSeatGuards.ts';
  * Test-only single-seat profile. One reasoning seat covers Analysts + Manager +
  * Risk Critic in a single full-board pass. Default multi-seat roster is untouched.
  */
-export const SINGLE_SEAT_PRIMARY_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
-export const SINGLE_SEAT_BACKUP_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+export const SINGLE_SEAT_PRIMARY_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+export const SINGLE_SEAT_BACKUP_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
 export const SINGLE_SEAT_ROLE = 'Single-Seat Shadow Manager';
 export const SINGLE_SEAT_ID = 'single-seat';
 export const SINGLE_SEAT_MAX_OUTPUT_TOKENS = 6144;
-/** One attempt per target: Ultra 75s then Super 75s max, inside the 240s run deadline. */
+/** One attempt per target: Super first, then Gemini 3.8 Flash, Groq 120b, Ultra last. */
 export const SINGLE_SEAT_TARGET_TIMEOUT_MS = 75_000;
+export const PRODUCER_SEAT_CHAIN: readonly SeatProviderTarget[] = [
+    { provider: 'nvidia', model: SINGLE_SEAT_PRIMARY_MODEL },
+    { provider: 'gemini', model: 'gemini-3.8-flash' },
+    { provider: 'groq', model: 'openai/gpt-oss-120b' },
+    { provider: 'nvidia', model: SINGLE_SEAT_BACKUP_MODEL }
+];
 
 export const SINGLE_SEAT_AGENT_CONFIG = {
     id: SINGLE_SEAT_ID,
@@ -304,33 +310,31 @@ export function resolveSingleSeatAgent(
     agent: Agent;
     primaryModel: string;
     backupModel: string;
+    chain: ProviderCredential[];
 } {
-    const nv = resolveProvider('nvidia', settings, defaultAi);
-    if (!nv.key) {
-        throw new Error('single_seat_missing_nvidia_key: set NVIDIA_API_KEY before running the single-seat profile.');
+    const chain = resolveSeatProviderChain(PRODUCER_SEAT_CHAIN, settings, defaultAi);
+    const primary = chain[0];
+    if (!primary) {
+        throw new Error('single_seat_missing_provider_keys: set NVIDIA_API_KEY or another provider key before running the single-seat profile.');
     }
-    const backup = {
-        provider: 'nvidia' as const,
-        modelName: SINGLE_SEAT_BACKUP_MODEL,
-        apiKey: nv.key
-    };
+    const fallbacks = chain.slice(1);
     const agent = new Agent(
         SINGLE_SEAT_ROLE,
-        SINGLE_SEAT_PRIMARY_MODEL,
-        'nvidia',
-        nv.key,
-        undefined,
-        [backup],
+        primary.modelName || SINGLE_SEAT_PRIMARY_MODEL,
+        primary.provider,
+        primary.apiKey,
+        primary.aiClient,
+        fallbacks,
         undefined,
         SINGLE_SEAT_ID
     );
-    // Keep Ultra primary and Super backup only. No cross-provider pool.
     agent.preserveFallbackOrder = true;
     agent.setSystemInstruction(buildSingleSeatSystemInstruction());
     return {
         agent,
-        primaryModel: SINGLE_SEAT_PRIMARY_MODEL,
-        backupModel: SINGLE_SEAT_BACKUP_MODEL
+        primaryModel: primary.modelName || SINGLE_SEAT_PRIMARY_MODEL,
+        backupModel: SINGLE_SEAT_BACKUP_MODEL,
+        chain
     };
 }
 
@@ -338,6 +342,9 @@ export interface SingleSeatReasoningResult {
     finalAnalysis: any;
     coverage: SingleSeatCoverage;
     actualModel: string | null;
+    actualProvider: string | null;
+    servedModel: string | null;
+    providerChain: string[];
     fallbackUsed: boolean;
     failovers: any[];
     rawPromptChars: number;
@@ -384,6 +391,8 @@ export async function executeSingleSeatReasoning(input: {
         ],
         noRetry: true,
         retryOnTimeout: false,
+        requireFullPrompt: true,
+        skipProviderAfterQuota: true,
         maxTokens: SINGLE_SEAT_MAX_OUTPUT_TOKENS,
         timeoutMs: SINGLE_SEAT_TARGET_TIMEOUT_MS,
         bypassCache: input.bypassCache !== false,
@@ -525,8 +534,12 @@ export async function executeSingleSeatReasoning(input: {
             ev.action.startsWith('Completed execution')
     );
     const lastCompleted = completedEvents[completedEvents.length - 1];
+    const served = parseSeatProviderModel(lastCompleted?.modelName);
+    const actualProvider = served?.provider || null;
+    const servedModel = served?.model || null;
+    const providerChain = PRODUCER_SEAT_CHAIN.map((t) => `${t.provider}/${t.model}`);
     const fallbackUsed = Boolean(
-        lastCompleted && lastCompleted.action.includes('via failover')
+        lastCompleted && (lastCompleted.action.includes('via failover') || actualProvider !== 'nvidia' || servedModel !== SINGLE_SEAT_PRIMARY_MODEL)
     );
     const failovers = context.events
         .filter(
@@ -547,6 +560,9 @@ export async function executeSingleSeatReasoning(input: {
         role: SINGLE_SEAT_ROLE,
         primaryModel: SINGLE_SEAT_PRIMARY_MODEL,
         backupModel: SINGLE_SEAT_BACKUP_MODEL,
+        providerChain,
+        actualProvider,
+        servedModel,
         actualModel: lastCompleted?.modelName || null,
         fallbackUsed,
         coverage,
@@ -576,6 +592,9 @@ export async function executeSingleSeatReasoning(input: {
         finalAnalysis,
         coverage,
         actualModel: lastCompleted?.modelName || null,
+        actualProvider,
+        servedModel,
+        providerChain,
         fallbackUsed,
         failovers,
         rawPromptChars: prompt.length + systemInstruction.length

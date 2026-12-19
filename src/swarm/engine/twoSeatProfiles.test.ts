@@ -8,12 +8,17 @@ import {
     TWO_SEAT_GEMINI_BACKUP_MODEL,
     TWO_SEAT_GEMINI_MAIN_MODEL,
     TWO_SEAT_PRODUCER_MODEL,
+    TWO_SEAT_PRODUCER_CHAIN,
     TWO_SEAT_CHALLENGER_MODEL,
+    TWO_SEAT_CHALLENGER_CHAIN,
+    TWO_SEAT_CHALLENGER_ROLE,
+    TWO_SEAT_CHALLENGER_ID,
     TWO_SEAT_CHALLENGER_MAX_OUTPUT_TOKENS,
     executeTwoSeatGeminiPair,
     executeTwoSeatProducerChallenger,
     getTwoSeatAgentConfig,
     isTwoSeatProfileMode,
+    resolveTwoSeatChallengerAgent,
     resolveTwoSeatGeminiPairAgent,
     resolveTwoSeatProducerAgent
 } from './twoSeatProfiles.ts';
@@ -150,12 +155,32 @@ describe('two-seat test profiles', () => {
         expect(result.finalAnalysis.twoSeat.seats.backup.failovers).toBe(0);
     });
 
-    it('configures Super producer only (no Ultra) with thinking off and 6144 cap', async () => {
-        const resolved = resolveTwoSeatProducerAgent({ nvidiaApiKey: 'test-nvidia-key' });
+    it('configures producer chain Super -> Gemini -> Groq -> Ultra last with thinking off and 6144 cap', async () => {
+        expect(TWO_SEAT_PRODUCER_CHAIN.map((t) => `${t.provider}/${t.model}`)).toEqual([
+            'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
+            'gemini/gemini-3.8-flash',
+            'groq/openai/gpt-oss-120b',
+            'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
+        ]);
+        const resolved = resolveTwoSeatProducerAgent({
+            nvidiaApiKey: 'test-nvidia-key',
+            geminiApiKey: 'test-gemini-key',
+            groqApiKey: 'test-groq-key'
+        });
         expect(resolved.agent.provider).toBe('nvidia');
         expect(resolved.agent.modelName).toBe(TWO_SEAT_PRODUCER_MODEL);
         expect(resolved.agent.modelName).not.toMatch(/ultra|550b/i);
-        expect(resolved.agent.getFallbacks()).toEqual([]);
+        expect(resolved.chain.map((c) => `${c.provider}/${c.modelName}`)).toEqual([
+            'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
+            'gemini/gemini-3.8-flash',
+            'groq/openai/gpt-oss-120b',
+            'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
+        ]);
+        expect(resolved.agent.getFallbacks().map((c) => `${c.provider}/${c.modelName}`)).toEqual([
+            'gemini/gemini-3.8-flash',
+            'groq/openai/gpt-oss-120b',
+            'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
+        ]);
 
         const { NvidiaAdapter } = await import('../providers/nvidia.ts');
         const adapter = new NvidiaAdapter();
@@ -180,6 +205,47 @@ describe('two-seat test profiles', () => {
         });
         expect(bodies[0].chat_template_kwargs?.enable_thinking).toBe(false);
         expect(bodies[0].max_tokens).toBe(6144);
+    });
+
+    it('configures challenger chain Groq -> Cohere -> Gemini flash-lite -> OpenRouter nemotron -> Mistral and skips missing keys', () => {
+        expect(TWO_SEAT_CHALLENGER_CHAIN.map((t) => `${t.provider}/${t.model}`)).toEqual([
+            'groq/openai/gpt-oss-120b',
+            'cohere/command-a-03-2025',
+            'gemini/gemini-3.5-flash-lite',
+            'openrouter/nvidia/nemotron-3.5-lightning:free',
+            'mistral/mistral-small-latest'
+        ]);
+        const full = resolveTwoSeatChallengerAgent({
+            groqApiKey: 'test-groq-key',
+            cohereApiKey: 'test-cohere-key',
+            geminiApiKey: 'test-gemini-key',
+            openRouterApiKey: 'test-openrouter-key',
+            mistralApiKey: 'test-mistral-key'
+        });
+        expect(full.chain.map((c) => `${c.provider}/${c.modelName}`)).toEqual([
+            'groq/openai/gpt-oss-120b',
+            'cohere/command-a-03-2025',
+            'gemini/gemini-3.5-flash-lite',
+            'openrouter/nvidia/nemotron-3.5-lightning:free',
+            'mistral/mistral-small-latest'
+        ]);
+        expect(full.agent.provider).toBe('groq');
+        expect(full.agent.modelName).toBe(TWO_SEAT_CHALLENGER_MODEL);
+        expect(full.agent.preserveFallbackOrder).toBe(true);
+        expect(full.agent.getFallbacks().map((c) => `${c.provider}/${c.modelName}`)).toEqual([
+            'cohere/command-a-03-2025',
+            'gemini/gemini-3.5-flash-lite',
+            'openrouter/nvidia/nemotron-3.5-lightning:free',
+            'mistral/mistral-small-latest'
+        ]);
+        const partial = resolveTwoSeatChallengerAgent({
+            groqApiKey: 'test-groq-key',
+            cohereApiKey: 'test-cohere-key'
+        });
+        expect(partial.chain.map((c) => `${c.provider}/${c.modelName}`)).toEqual([
+            'groq/openai/gpt-oss-120b',
+            'cohere/command-a-03-2025'
+        ]);
     });
 
     it('producer + challenger: challenger sees full board and picks, flags R1, producer keeps with answer, 1 Groq request', async () => {
@@ -428,5 +494,182 @@ describe('two-seat test profiles', () => {
         for (const h of parsedHeaders) expect(groqPrompt).toContain(h.eventId);
         expect(result.finalAnalysis.twoSeat.challengerFlagCount).toBe(0);
         expect(result.finalAnalysis.twoSeat.decisions[0]).toMatchObject({ row: 'R2', action: 'keep' });
+    });
+
+    it('challenger steps down on Groq 429 to Cohere and still produces keep/change/drop decisions', async () => {
+        const board3 = `${BOARD}\nevent_id=nba-3 | sport=nba | Heat @ Bulls | commence=2026-12-19T03:00Z | rows=R13:ML Heat(+110),R14:ML Bulls(-130)`;
+        const entries3: UnifiedGameDossierEntry[] = [
+            ...ENTRIES,
+            {
+                eventId: 'nba-3',
+                matchup: 'Heat @ Bulls',
+                sport: 'nba',
+                rows: 'R13:ML Heat(+110), R14:ML Bulls(-130)',
+                fundamentals:
+                    'Home (CHI): W-L 7-3 | PF/PA 110.2 / 106.0 | Net Margin 4.2 | Season 14-6 (7-3 Home, Diff +4.2) | L5: 4-1 | Away (MIA): W-L 4-6 | PF/PA 104.8 / 106.3 | Net Margin -1.5 | Season 9-11 (4-6 Away, Diff -1.5) | L5: 2-3',
+                injuries: 'Summary: Chicago Bulls (0 OUT, 0 Q) vs Miami Heat (0 OUT, 0 Q) | Health Balance: symmetric',
+                market: 'Open: home Chicago Bulls -2.0 -> Current: home Chicago Bulls -2.0 | Steam: neutral | Divergence: none',
+                hasDirectionalSteam: false,
+                outCountDiff: 0,
+                netMarginGap: 5.7
+            }
+        ];
+        const pickR8 = {
+            row: 'R8',
+            eventId: 'nba-2',
+            side: 'Phoenix Suns ML',
+            pick: 'Phoenix Suns ML (-150)',
+            market: 'moneyline',
+            confidence: 0.59,
+            reason: 'Suns are 6-4 overall with a +2.1 net margin, while Lakers are 4-6 overall; line is flat at -2.5.',
+            reasons: ['Suns overall 6-4, net +2.1'],
+            reasonSource: 'Fundamentals|R8'
+        };
+        const pickR14 = {
+            row: 'R14',
+            eventId: 'nba-3',
+            side: 'Chicago Bulls ML',
+            pick: 'Chicago Bulls ML (-130)',
+            market: 'moneyline',
+            confidence: 0.62,
+            reason: 'Bulls are 7-3 overall with a +4.2 net margin, while Heat are 4-6 overall; line is flat at -2.0.',
+            reasons: ['Bulls overall 7-3, net +4.2'],
+            reasonSource: 'Fundamentals|R14'
+        };
+        const producer3Json = JSON.stringify({
+            ui_title: 'Two-Seat Producer Pick',
+            summary: 'Three sides qualify on the board.',
+            analysis: 'Each pick has better form and net margin.',
+            picks: [PICK_R1, pickR8, pickR14],
+            wageringPass: false,
+            pass: false,
+            criticApproved: true,
+            status: 'ok'
+        });
+        const revisionJson = JSON.stringify({
+            ui_title: 'Two-Seat Producer Pick',
+            summary: 'Producer kept R1, changed R8, dropped R14.',
+            analysis: 'Answered all three challenger flags.',
+            decisions: [
+                { row: 'R1', action: 'keep', answer: 'Dossier confirms Boston is 8-2 overall; pick stays.' },
+                { row: 'R8', action: 'change', answer: 'Suns line-move note addressed; adjusted the pick reason.' },
+                { row: 'R14', action: 'drop', answer: 'Heat road-form risk makes this a pass.' }
+            ],
+            picks: [
+                PICK_R1,
+                {
+                    ...pickR8,
+                    confidence: 0.66,
+                    reason: 'Suns are 6-4 overall with a +2.1 net margin; adjusted after challenger line-move note.'
+                }
+            ],
+            wageringPass: false,
+            pass: false,
+            criticApproved: true,
+            status: 'ok'
+        });
+        const calls: Array<{ provider: string; model: string; maxTokens?: number; strictMaxTokens?: boolean; maxTokensCap?: number }> = [];
+        let nvidiaCount = 0;
+        vi.spyOn(ProviderRegistry, 'get').mockImplementation((provider: any) => ({
+            providerName: provider,
+            call: vi.fn(async (options: any) => {
+                calls.push({
+                    provider,
+                    model: options.modelName,
+                    maxTokens: options.config?.maxTokens,
+                    strictMaxTokens: options.config?.strictMaxTokens,
+                    maxTokensCap: options.config?.maxTokensCap
+                });
+                if (provider === 'nvidia') {
+                    nvidiaCount += 1;
+                    return nvidiaCount === 1 ? producer3Json : revisionJson;
+                }
+                if (provider === 'groq') {
+                    throw new Error('[RATE_LIMIT_429] Groq API rate limit exceeded: requests-per-day (RPD) limit exhausted');
+                }
+                if (provider === 'cohere') {
+                    return JSON.stringify({
+                        flaws: [
+                            { row: 'R1', flaw_type: 'misquoted_stat', detail: 'Double-check Boston overall record.' },
+                            { row: 'R8', flaw_type: 'line_move_ignored', detail: 'Check Suns line movement.' },
+                            { row: 'R14', flaw_type: 'risk_missing', detail: 'Heat road form is not addressed.' }
+                        ]
+                    });
+                }
+                throw new Error(`unexpected provider ${provider}`);
+            })
+        }) as any);
+
+        const context = new SwarmContext();
+        const result = await executeTwoSeatProducerChallenger({
+            task: 'Analyze the board.',
+            data: board3,
+            headers: parseGameHeaders(board3),
+            entries: entries3,
+            context,
+            settings: {
+                nvidiaApiKey: 'test-nvidia-key',
+                groqApiKey: 'test-groq-key',
+                cohereApiKey: 'test-cohere-key'
+            },
+            bypassCache: true
+        });
+
+        expect(calls.map((c) => `${c.provider}/${c.model}`)).toEqual([
+            `nvidia/${TWO_SEAT_PRODUCER_MODEL}`,
+            'groq/openai/gpt-oss-120b',
+            'cohere/command-a-03-2025',
+            `nvidia/${TWO_SEAT_PRODUCER_MODEL}`
+        ]);
+        expect(calls.filter((c) => c.provider === 'groq')).toHaveLength(1);
+        expect(calls.filter((c) => c.provider === 'cohere')).toHaveLength(1);
+        const cohereCall = calls.find((c) => c.provider === 'cohere');
+        expect(cohereCall?.maxTokens).toBe(TWO_SEAT_CHALLENGER_MAX_OUTPUT_TOKENS);
+        expect(cohereCall?.maxTokensCap).toBe(TWO_SEAT_CHALLENGER_MAX_OUTPUT_TOKENS);
+        expect(cohereCall?.strictMaxTokens).toBe(true);
+
+        const twoSeat = result.finalAnalysis.twoSeat;
+        expect(twoSeat.seats.challenger.actualProvider).toBe('cohere');
+        expect(twoSeat.seats.challenger.actualModel).toBe('command-a-03-2025');
+        expect(twoSeat.seats.challenger.servedBy).toBe('cohere / command-a-03-2025');
+        expect(twoSeat.seats.challenger.fallbackUsed).toBe(true);
+        expect(twoSeat.seats.challenger.providerAttempts).toEqual({ groq: 1, cohere: 1 });
+        expect(twoSeat.seats.challenger.groqRequestCount).toBe(1);
+        expect(twoSeat.challengerGroqRequestCount).toBe(1);
+        expect(twoSeat.challengerFlagCount).toBe(3);
+        expect(twoSeat.challengerFlaggedRows).toEqual(['R1', 'R8', 'R14']);
+        expect(twoSeat.challengerActualProvider).toBe('cohere');
+        expect(twoSeat.challengerActualModel).toBe('command-a-03-2025');
+        expect(twoSeat.challengerFallbackUsed).toBe(true);
+        expect(twoSeat.decisions.map((d: any) => ({ row: d.row, action: d.action }))).toEqual([
+            { row: 'R1', action: 'keep' },
+            { row: 'R8', action: 'change' },
+            { row: 'R14', action: 'drop' }
+        ]);
+        expect(twoSeat.seats.producer.actualProvider).toBe('nvidia');
+        expect(twoSeat.seats.producer.servedModel).toBe(TWO_SEAT_PRODUCER_MODEL);
+        expect(twoSeat.seats.challenger.producerRevisionProvider).toBe('nvidia');
+        expect(context.events.some((e) => e.action === 'Two-Seat Challenger Review' && /cohere/.test(String(e.modelName || '')))).toBe(true);
+        expect(context.events.some((e) => e.action === 'Provider Failover Triggered' && /groq/.test(String(e.modelName || '')))).toBe(true);
+    });
+
+    it('caps Gemini challenger output at 600 tokens even on Gemini 3.x', async () => {
+        const { buildGeminiRequestConfig } = await import('../providers/gemini.ts');
+        const cfg = buildGeminiRequestConfig('gemini-3.5-flash-lite', {
+            apiKey: 'test-gemini-key',
+            modelName: 'gemini-3.5-flash-lite',
+            prompt: 'Return flags JSON only.',
+            role: TWO_SEAT_CHALLENGER_ROLE,
+            agentId: TWO_SEAT_CHALLENGER_ID,
+            config: {
+                responseMimeType: 'application/json',
+                maxTokens: TWO_SEAT_CHALLENGER_MAX_OUTPUT_TOKENS,
+                strictMaxTokens: true,
+                thinkingConfig: { thinkingLevel: 'MINIMAL' }
+            }
+        });
+        expect(cfg.maxOutputTokens).toBe(TWO_SEAT_CHALLENGER_MAX_OUTPUT_TOKENS);
+        expect(cfg.strictMaxTokens).toBeUndefined();
+        expect(cfg.thinkingConfig).toMatchObject({ thinkingLevel: 'MINIMAL' });
     });
 });

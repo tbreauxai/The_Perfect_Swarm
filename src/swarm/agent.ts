@@ -828,6 +828,8 @@ function fitManagerPromptForFallback(
     return { ok: true, prompt: trimmed, trimmed: true };
 }
 
+const quotaDeadProvidersByRun = new WeakMap<object, Set<string>>();
+
 function checkTargetLimits(
     target: { provider: string; modelName?: string },
     defaultModelName: string,
@@ -836,7 +838,8 @@ function checkTargetLimits(
     maxBudgetWait: number,
     groqMode?: 'chat' | 'morning',
     primaryProvider?: string,
-    criticMode?: boolean
+    criticMode?: boolean,
+    requireFullPrompt?: boolean
 ): {
     ok: boolean;
     targetModel: string;
@@ -861,7 +864,18 @@ function checkTargetLimits(
         };
     }
     const promptCharCap = target.provider === 'groq' ? groqPromptCharCap(groqMode) : prompt.length;
-    const effectivePrompt = target.provider === 'groq' && prompt.length > promptCharCap
+    if (requireFullPrompt && target.provider === 'groq' && prompt.length > promptCharCap) {
+        const fullPayload = systemInstruction ? `${systemInstruction}\n${prompt}` : prompt;
+        return {
+            ok: false,
+            targetModel,
+            reason: PROMPT_EXCEEDS_LIMIT_REASON,
+            needsBudgetWait: false,
+            estimatedTokens: estimateTokens(fullPayload),
+            estimatedWaitMs: UNSATISFIABLE_BUDGET_WAIT_MS
+        };
+    }
+    const effectivePrompt = target.provider === 'groq' && !requireFullPrompt && prompt.length > promptCharCap
         ? prompt.slice(0, promptCharCap)
         : prompt;
     const payloadToEstimate = systemInstruction
@@ -930,7 +944,8 @@ function hasHealthyFastAlternative(
     prompt: string,
     systemInstruction: string | undefined,
     groqMode?: 'chat' | 'morning',
-    criticMode?: boolean
+    criticMode?: boolean,
+    requireFullPrompt?: boolean
 ): boolean {
     for (let j = currentIndex + 1; j < targetChain.length; j++) {
         const cand = targetChain[j];
@@ -945,7 +960,8 @@ function hasHealthyFastAlternative(
             FAILOVER_MAX_TPM_WAIT_MS,
             groqMode,
             primaryProvider,
-            criticMode
+            criticMode,
+            requireFullPrompt
         );
         if (candCheck.ok && candCheck.estimatedWaitMs <= FAILOVER_MAX_TPM_WAIT_MS) {
             return true;
@@ -1088,6 +1104,15 @@ export class Agent {
         let lastFailedProvider = this.provider;
         let lastFailedModel = this.modelName;
         let geminiTimeoutRetryUsed = false;
+        const skipProviderAfterQuota = Boolean((config as any)?.skipProviderAfterQuota);
+        let quotaDeadProviders: Set<string> | null = null;
+        if (skipProviderAfterQuota && context && typeof context === 'object') {
+            quotaDeadProviders = quotaDeadProvidersByRun.get(context as any) || null;
+            if (!quotaDeadProviders) {
+                quotaDeadProviders = new Set<string>();
+                quotaDeadProvidersByRun.set(context as any, quotaDeadProviders);
+            }
+        }
 
         for (let targetIdx = 0; targetIdx < targetChain.length; targetIdx++) {
             throwIfAborted(runSignal);
@@ -1095,6 +1120,24 @@ export class Agent {
             if (currentTarget === undefined) continue;
             const isFallback = targetIdx > 0;
             const targetModel = resolveTargetModelName(currentTarget, String(this.provider), this.modelName);
+            if (quotaDeadProviders?.has(String(currentTarget.provider))) {
+                lastFailedProvider = String(currentTarget.provider);
+                lastFailedModel = targetModel;
+                lastError = new Error(`quota_dead_provider: ${currentTarget.provider} already returned 429 quota in this run`);
+                context.addEvent({
+                    agentRole: eventRole,
+                    action: 'Provider Skipped',
+                    modelName: `${currentTarget.provider}/${targetModel}`,
+                    prompt: `Skipped provider target: provider already returned 429 quota in this run`,
+                    durationMs: 0,
+                    output: {
+                        provider: currentTarget.provider,
+                        model: targetModel,
+                        reason: 'quota_dead_provider'
+                    }
+                });
+                continue;
+            }
             // A model the probe proved dead (404) is skipped, even if it is assigned
             // to this seat. The probe never opens the seat circuit; seats read its mark.
             if (isModelDead(String(currentTarget.provider), targetModel)) {
@@ -1305,6 +1348,7 @@ export class Agent {
             const baseMaxBudgetWait = config?.interactive
                 ? INTERACTIVE_MAX_BUDGET_WAIT_MS
                 : (config?.maxBudgetWaitMs ?? DEFAULT_STRICT_BUDGET_WAIT_MS);
+            const requireFullPrompt = Boolean((config as any)?.requireFullPrompt);
             const hasFastBackup = (!this.preserveFallbackOrder || targetIdx > 0 || forcedTargetChain.length > 0) && hasHealthyFastAlternative(
                 targetChain,
                 targetIdx,
@@ -1313,7 +1357,8 @@ export class Agent {
                 targetPrompt,
                 targetSystemInstruction,
                 config?.groqMode,
-                isCriticRole
+                isCriticRole,
+                requireFullPrompt
             );
             const maxBudgetWait = hasFastBackup
                 ? Math.min(baseMaxBudgetWait, FAILOVER_MAX_TPM_WAIT_MS)
@@ -1326,7 +1371,8 @@ export class Agent {
                 maxBudgetWait,
                 config?.groqMode,
                 String(this.provider),
-                isCriticRole
+                isCriticRole,
+                requireFullPrompt
             );
             if (!preCheck.ok) {
                 if (!preCheck.needsBudgetWait) {
@@ -1509,9 +1555,12 @@ export class Agent {
                         : 1500;
 
                     const requestedTokens = config?.maxTokens ?? this.maxTokens ?? defaultRoleTokens;
-                    const effectiveMaxTokens = (isNvidiaReasoningTarget || isGeminiThinkingTarget || isOpenRouterReasoningTarget)
-                        ? Math.max(requestedTokens, 4096)
-                        : (isQuantRole ? Math.min(requestedTokens, 1800) : requestedTokens);
+                    const strictMaxTokens = Boolean((config as any)?.strictMaxTokens);
+                    const effectiveMaxTokens = strictMaxTokens
+                        ? requestedTokens
+                        : ((isNvidiaReasoningTarget || isGeminiThinkingTarget || isOpenRouterReasoningTarget)
+                            ? Math.max(requestedTokens, 4096)
+                            : (isQuantRole ? Math.min(requestedTokens, 1800) : requestedTokens));
                     const effectiveConfig: AgentRunConfig = {
                         ...config,
                         maxTokens: effectiveMaxTokens
@@ -2031,10 +2080,15 @@ export class Agent {
                         );
                     }
 
+                    if (skipProviderAfterQuota && (isRateLimit429 || isQuotaExhausted)) {
+                        quotaDeadProviders?.add(String(currentTarget.provider));
+                    }
+
                     const findUsableLaterFallback = (predicate: (cand: ProviderCredential) => boolean): number => {
                         for (let j = targetIdx + 1; j < targetChain.length; j++) {
                             const cand = targetChain[j];
                             if (!cand || !predicate(cand)) continue;
+                            if (quotaDeadProviders?.has(String(cand.provider))) continue;
                             const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
                             if (isModelDead(String(cand.provider), candModel)) continue;
                             if (globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) continue;
@@ -2114,6 +2168,7 @@ export class Agent {
                         for (let j = targetIdx + 1; j < targetChain.length; j++) {
                             const cand = targetChain[j];
                             if (cand === undefined) continue;
+                            if (quotaDeadProviders?.has(String(cand.provider))) continue;
                             if (skipGeminiSiblings && cand.provider === 'gemini') continue;
                             if (skipNvidiaReasoningTargets && cand.provider === 'nvidia') continue;
                             const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
@@ -2126,12 +2181,13 @@ export class Agent {
                                 targetPrompt,
                                 targetSystemInstruction,
                                 config?.groqMode,
-                                isCriticRole
+                                isCriticRole,
+                                requireFullPrompt
                             );
                             const candMaxWait = candHasFastBackup
                                 ? Math.min(baseMaxBudgetWait, FAILOVER_MAX_TPM_WAIT_MS)
                                 : baseMaxBudgetWait;
-                            if (checkTargetLimits(cand, this.modelName, targetPrompt, targetSystemInstruction, candMaxWait, config?.groqMode, String(this.provider), isCriticRole).ok) {
+                            if (checkTargetLimits(cand, this.modelName, targetPrompt, targetSystemInstruction, candMaxWait, config?.groqMode, String(this.provider), isCriticRole, requireFullPrompt).ok) {
                                 realFallback = cand;
                                 realFallbackIdx = j;
                                 break;

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { SwarmContext } from '../context.ts';
 import { ProviderRegistry } from '../providers/registry.ts';
 import {
+    PRODUCER_SEAT_CHAIN,
     SINGLE_SEAT_BACKUP_MODEL,
     SINGLE_SEAT_MAX_OUTPUT_TOKENS,
     SINGLE_SEAT_PRIMARY_MODEL,
@@ -97,21 +98,37 @@ describe('single-seat shadow profile', () => {
         );
     });
 
-    it('configures Ultra primary with Super as the only backup', () => {
-        const resolved = resolveSingleSeatAgent({ nvidiaApiKey: 'test-nvidia-key' });
+    it('configures producer chain Super -> Gemini 3.8 Flash -> Groq 120b -> Ultra last', () => {
+        expect(SINGLE_SEAT_PRIMARY_MODEL).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
+        expect(SINGLE_SEAT_BACKUP_MODEL).toMatch(/ultra-550b/i);
+        expect(PRODUCER_SEAT_CHAIN.map((t) => `${t.provider}/${t.model}`)).toEqual([
+            'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
+            'gemini/gemini-3.8-flash',
+            'groq/openai/gpt-oss-120b',
+            'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
+        ]);
+        const resolved = resolveSingleSeatAgent({
+            nvidiaApiKey: 'test-nvidia-key',
+            geminiApiKey: 'test-gemini-key',
+            groqApiKey: 'test-groq-key'
+        });
         expect(resolved.agent.provider).toBe('nvidia');
         expect(resolved.agent.modelName).toBe(SINGLE_SEAT_PRIMARY_MODEL);
         expect(resolved.agent.preserveFallbackOrder).toBe(true);
-        expect(resolved.agent.getFallbacks()).toEqual([
-            {
-                provider: 'nvidia',
-                modelName: SINGLE_SEAT_BACKUP_MODEL,
-                apiKey: 'test-nvidia-key'
-            }
+        expect(resolved.chain.map((c) => `${c.provider}/${c.modelName}`)).toEqual([
+            'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
+            'gemini/gemini-3.8-flash',
+            'groq/openai/gpt-oss-120b',
+            'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
+        ]);
+        expect(resolved.agent.getFallbacks().map((c) => `${c.provider}/${c.modelName}`)).toEqual([
+            'gemini/gemini-3.8-flash',
+            'groq/openai/gpt-oss-120b',
+            'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
         ]);
     });
 
-    it('sends the single-seat Super backup thinking-off and keeps the 6144 output cap', async () => {
+    it('sends the single-seat Super primary thinking-off and keeps the 6144 output cap', async () => {
         const { NvidiaAdapter } = await import('../providers/nvidia.ts');
         const adapter = new NvidiaAdapter();
         const bodies: any[] = [];
@@ -130,7 +147,7 @@ describe('single-seat shadow profile', () => {
         try {
             await adapter.call({
                 apiKey: 'nvapi-test-key',
-                modelName: SINGLE_SEAT_BACKUP_MODEL,
+                modelName: SINGLE_SEAT_PRIMARY_MODEL,
                 prompt: 'Analyze the board',
                 role: SINGLE_SEAT_ROLE,
                 agentId: 'single-seat',
@@ -146,12 +163,12 @@ describe('single-seat shadow profile', () => {
         }
     });
 
-    it('fails over from Ultra to Super on timeout and does not call any other provider', async () => {
+    it('fails over from Super to Gemini 3.8 Flash on timeout and logs the serving provider', async () => {
         const calls: Array<{ provider: string; model: string }> = [];
-        vi.spyOn(ProviderRegistry, 'get').mockReturnValue({
-            providerName: 'nvidia',
+        vi.spyOn(ProviderRegistry, 'get').mockImplementation((provider: any) => ({
+            providerName: provider,
             call: vi.fn(async (options: any) => {
-                calls.push({ provider: 'nvidia', model: options.modelName });
+                calls.push({ provider, model: options.modelName });
                 expect(options.config?.maxTokens).toBe(SINGLE_SEAT_MAX_OUTPUT_TOKENS);
                 if (options.modelName === SINGLE_SEAT_PRIMARY_MODEL) {
                     throw new Error('[TIMEOUT] NVIDIA request timed out after 75000ms.');
@@ -179,9 +196,13 @@ describe('single-seat shadow profile', () => {
                     status: 'ok'
                 });
             })
-        } as any);
+        }) as any);
 
-        const resolved = resolveSingleSeatAgent({ nvidiaApiKey: 'test-nvidia-key' });
+        const resolved = resolveSingleSeatAgent({
+            nvidiaApiKey: 'test-nvidia-key',
+            geminiApiKey: 'test-gemini-key',
+            groqApiKey: 'test-groq-key'
+        });
         const context = new SwarmContext();
         const result = await executeSingleSeatReasoning({
             agent: resolved.agent,
@@ -195,10 +216,18 @@ describe('single-seat shadow profile', () => {
 
         expect(calls).toEqual([
             { provider: 'nvidia', model: SINGLE_SEAT_PRIMARY_MODEL },
-            { provider: 'nvidia', model: SINGLE_SEAT_BACKUP_MODEL }
+            { provider: 'gemini', model: 'gemini-3.8-flash' }
         ]);
         expect(result.fallbackUsed).toBe(true);
-        expect(result.actualModel).toContain(SINGLE_SEAT_BACKUP_MODEL);
+        expect(result.actualProvider).toBe('gemini');
+        expect(result.servedModel).toBe('gemini-3.8-flash');
+        expect(result.actualModel).toContain('gemini-3.8-flash');
+        expect(result.providerChain).toEqual([
+            'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
+            'gemini/gemini-3.8-flash',
+            'groq/openai/gpt-oss-120b',
+            'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
+        ]);
         expect(result.finalAnalysis.picks).toHaveLength(1);
         expect(result.finalAnalysis.picks[0]).toMatchObject({
             row: 'R1',
@@ -206,6 +235,73 @@ describe('single-seat shadow profile', () => {
             reasonSource: 'Fundamentals'
         });
         expect(result.finalAnalysis.singleSeat.enabled).toBe(true);
+        expect(result.finalAnalysis.singleSeat.actualProvider).toBe('gemini');
+        expect(result.finalAnalysis.singleSeat.servedModel).toBe('gemini-3.8-flash');
         expect(context.events.some((e) => e.agentRole === SINGLE_SEAT_ROLE && e.action === 'Single-Seat Board Coverage')).toBe(true);
+        expect(context.events.some((e) => e.agentRole === SINGLE_SEAT_ROLE && /^Completed execution/i.test(String(e.action || '')) && /gemini/.test(String(e.modelName || '')))).toBe(true);
+    });
+
+    it('on Super 429 quota skips Ultra (same dead Nvidia provider) and serves from Gemini', async () => {
+        const calls: Array<{ provider: string; model: string }> = [];
+        const nvidiaBodies: any[] = [];
+        vi.spyOn(ProviderRegistry, 'get').mockImplementation((provider: any) => ({
+            providerName: provider,
+            call: vi.fn(async (options: any) => {
+                calls.push({ provider, model: options.modelName });
+                if (provider === 'nvidia') {
+                    nvidiaBodies.push(options.modelName);
+                    throw new Error('[RATE_LIMIT_429] NVIDIA quota exceeded: free-models-per-day limit reached');
+                }
+                return JSON.stringify({
+                    ui_title: 'Single-Seat Shadow Pick',
+                    summary: 'Celtics are the strongest side on the board.',
+                    analysis: 'Celtics have better form and favorable steam; other games pass.',
+                    picks: [
+                        {
+                            row: 'R1',
+                            eventId: 'nba-1',
+                            side: 'Celtics -3.5',
+                            pick: 'Celtics -3.5',
+                            market: 'spread',
+                            confidence: 0.71,
+                            reason: 'Better L10 form and market steam toward the Celtics.',
+                            reasons: ['Celtics +7.4 net margin L10'],
+                            reasonSource: 'Fundamentals'
+                        }
+                    ],
+                    wageringPass: false,
+                    pass: false,
+                    criticApproved: true,
+                    status: 'ok'
+                });
+            })
+        }) as any);
+
+        const resolved = resolveSingleSeatAgent({
+            nvidiaApiKey: 'test-nvidia-key',
+            geminiApiKey: 'test-gemini-key',
+            groqApiKey: 'test-groq-key'
+        });
+        const context = new SwarmContext();
+        const result = await executeSingleSeatReasoning({
+            agent: resolved.agent,
+            task: 'Analyze the full slate and pick the strongest sides.',
+            data: BOARD,
+            headers: parseGameHeaders(BOARD),
+            entries: ENTRIES,
+            context,
+            bypassCache: true
+        });
+
+        expect(calls).toEqual([
+            { provider: 'nvidia', model: SINGLE_SEAT_PRIMARY_MODEL },
+            { provider: 'gemini', model: 'gemini-3.8-flash' }
+        ]);
+        expect(nvidiaBodies).toEqual([SINGLE_SEAT_PRIMARY_MODEL]);
+        expect(nvidiaBodies).not.toContain(SINGLE_SEAT_BACKUP_MODEL);
+        expect(result.actualProvider).toBe('gemini');
+        expect(result.fallbackUsed).toBe(true);
+        expect(result.finalAnalysis.singleSeat.failovers.some((f: any) => f.failover?.fromProvider === 'nvidia')).toBe(true);
+        expect(result.finalAnalysis.singleSeat.failovers.some((f: any) => f.failover?.fromProvider === 'nvidia' && f.failover?.toProvider === 'gemini')).toBe(true);
     });
 });

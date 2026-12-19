@@ -56,12 +56,16 @@ export function buildGeminiRequestConfig(
     delete reqConfig.maxBudgetWaitMs;
     delete reqConfig.noRetry;
     delete reqConfig.toolRegistry;
+    delete reqConfig.strictMaxTokens;
+    delete reqConfig.requireFullPrompt;
+    delete reqConfig.skipProviderAfterQuota;
 
+    const strictMaxTokens = Boolean((options.config as any)?.strictMaxTokens);
     const baseMaxOutputTokens = options.role === 'catalog-probe'
         ? Math.max(options.config?.maxTokens || 256, 256)
         : (options.config?.maxTokens || 8192);
     reqConfig.maxOutputTokens =
-        options.role !== 'catalog-probe' && isGemini3Or4Model(effectiveModelName)
+        options.role !== 'catalog-probe' && isGemini3Or4Model(effectiveModelName) && !strictMaxTokens
             ? Math.max(baseMaxOutputTokens, 4096)
             : baseMaxOutputTokens;
     if (options.systemInstruction) {

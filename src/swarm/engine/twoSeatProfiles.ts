@@ -2,8 +2,9 @@ import { z } from 'zod';
 import type { GoogleGenAI } from '@google/genai';
 import { Agent } from '../agent.ts';
 import type { SwarmContext } from '../context.ts';
-import type { SwarmEngineSettings } from '../types.ts';
+import type { ProviderCredential, SwarmEngineSettings } from '../types.ts';
 import { resolveProvider } from './utils.ts';
+import { parseSeatProviderModel, resolveSeatProviderChain, type SeatProviderTarget } from './seatProviderChain.ts';
 import { estimateTokens } from '../providers/limiter.ts';
 import {
     parseGameHeaders,
@@ -17,7 +18,8 @@ import { normalizeFinalPickStakes } from '../tools/pickStakes.ts';
 import { syncVerdictV1WithFinalAnalysis } from '../tools/criticAudit.ts';
 import { applySingleSeatGuards, type SingleSeatGuardReport } from './singleSeatGuards.ts';
 import {
-    SINGLE_SEAT_BACKUP_MODEL,
+    PRODUCER_SEAT_CHAIN,
+    SINGLE_SEAT_PRIMARY_MODEL,
     SINGLE_SEAT_MAX_OUTPUT_TOKENS,
     SINGLE_SEAT_TARGET_TIMEOUT_MS,
     SingleSeatResponseSchema,
@@ -38,13 +40,21 @@ export const TWO_SEAT_GEMINI_ROLE = 'Two-Seat Gemini Pair';
 export const TWO_SEAT_GEMINI_ID = 'two-seat-gemini-pair';
 export const TWO_SEAT_GEMINI_TARGET_TIMEOUT_MS = 60_000;
 
-export const TWO_SEAT_PRODUCER_MODEL = SINGLE_SEAT_BACKUP_MODEL;
+export const TWO_SEAT_PRODUCER_MODEL = SINGLE_SEAT_PRIMARY_MODEL;
 export const TWO_SEAT_PRODUCER_ROLE = 'Two-Seat Producer Manager';
 export const TWO_SEAT_PRODUCER_ID = 'two-seat-producer';
 export const TWO_SEAT_PRODUCER_MAX_OUTPUT_TOKENS = SINGLE_SEAT_MAX_OUTPUT_TOKENS;
+export const TWO_SEAT_PRODUCER_CHAIN: readonly SeatProviderTarget[] = PRODUCER_SEAT_CHAIN;
 
 export const TWO_SEAT_CHALLENGER_PROVIDER = 'groq' as const;
 export const TWO_SEAT_CHALLENGER_MODEL = 'openai/gpt-oss-120b';
+export const TWO_SEAT_CHALLENGER_CHAIN: readonly SeatProviderTarget[] = [
+    { provider: 'groq', model: TWO_SEAT_CHALLENGER_MODEL },
+    { provider: 'cohere', model: 'command-a-03-2025' },
+    { provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+    { provider: 'openrouter', model: 'nvidia/nemotron-3.5-lightning:free' },
+    { provider: 'mistral', model: 'mistral-small-latest' }
+];
 export const TWO_SEAT_CHALLENGER_ROLE = 'Two-Seat Challenger';
 export const TWO_SEAT_CHALLENGER_ID = 'two-seat-challenger';
 export const TWO_SEAT_CHALLENGER_MAX_OUTPUT_TOKENS = 600;
@@ -121,21 +131,24 @@ export function resolveTwoSeatGeminiPairAgent(
 export function resolveTwoSeatProducerAgent(settings?: SwarmEngineSettings): {
     agent: Agent;
     model: string;
+    chain: ProviderCredential[];
 } {
-    const nv = resolveProvider('nvidia', settings);
-    if (!nv.key) throw missingKeyError('producer-challenger');
+    const chain = resolveSeatProviderChain(PRODUCER_SEAT_CHAIN, settings);
+    const primary = chain[0];
+    if (!primary) throw missingKeyError('producer-challenger');
+    const fallbacks = chain.slice(1);
     const agent = new Agent(
         TWO_SEAT_PRODUCER_ROLE,
-        TWO_SEAT_PRODUCER_MODEL,
-        'nvidia',
-        nv.key,
-        undefined,
-        [],
+        primary.modelName || TWO_SEAT_PRODUCER_MODEL,
+        primary.provider,
+        primary.apiKey,
+        primary.aiClient,
+        fallbacks,
         undefined,
         TWO_SEAT_PRODUCER_ID
     );
     agent.preserveFallbackOrder = true;
-    return { agent, model: TWO_SEAT_PRODUCER_MODEL };
+    return { agent, model: primary.modelName || TWO_SEAT_PRODUCER_MODEL, chain };
 }
 
 export function resolveTwoSeatPrimarySeat(
@@ -695,23 +708,52 @@ Output ONLY strict JSON:
     return { systemInstruction, prompt: lines.join('\n\n') };
 }
 
-function chooseChallengerAgent(settings?: SwarmEngineSettings): {
+export function resolveTwoSeatChallengerAgent(settings?: SwarmEngineSettings): {
     agent: Agent;
+    chain: ProviderCredential[];
 } {
-    const groq = resolveProvider('groq', settings);
-    if (!groq.key) throw new Error('two_seat_missing_groq_key: set GROQ_API_KEY before running the producer-challenger profile.');
+    const chain = resolveSeatProviderChain(TWO_SEAT_CHALLENGER_CHAIN, settings);
+    const primary = chain[0];
+    if (!primary) {
+        throw new Error('two_seat_missing_challenger_provider_key: set GROQ_API_KEY or another provider key before running the producer-challenger profile.');
+    }
+    const fallbacks = chain.slice(1);
     const agent = new Agent(
         TWO_SEAT_CHALLENGER_ROLE,
-        TWO_SEAT_CHALLENGER_MODEL,
-        'groq',
-        groq.key,
+        primary.modelName || TWO_SEAT_CHALLENGER_MODEL,
+        primary.provider,
+        primary.apiKey,
         undefined,
-        [],
+        fallbacks,
         undefined,
         TWO_SEAT_CHALLENGER_ID
     );
     agent.preserveFallbackOrder = true;
-    return { agent };
+    return { agent, chain };
+}
+
+function summarizeSeatProviderAttempts(
+    events: Array<{ action?: string; modelName?: string; failover?: any }>
+): Record<string, number> {
+    const counts: Record<string, number> = {};
+    const bump = (provider: string) => {
+        const p = String(provider || '').trim().toLowerCase();
+        if (!p) return;
+        counts[p] = (counts[p] || 0) + 1;
+    };
+    for (const ev of events) {
+        const action = String(ev.action || '');
+        const parsed = parseSeatProviderModel(ev.modelName);
+        if (!parsed) continue;
+        if (/^Completed execution/i.test(action)) {
+            bump(parsed.provider);
+        } else if (action === 'Provider Failover Triggered' && ev.failover?.fromProvider) {
+            bump(String(ev.failover.fromProvider));
+        } else if (action === 'Provider Timeout Retry') {
+            bump(parsed.provider);
+        }
+    }
+    return counts;
 }
 
 export async function executeTwoSeatProducerChallenger(input: {
@@ -745,9 +787,11 @@ export async function executeTwoSeatProducerChallenger(input: {
     const producerRunConfig = {
         responseMimeType: 'application/json',
         zodSchema: SingleSeatResponseSchema,
-        forceTargetChain: [producerResolved.agent.getPrimaryCredential()],
+        forceTargetChain: [producerResolved.agent.getPrimaryCredential(), ...producerResolved.agent.getFallbacks()],
         noRetry: true,
         retryOnTimeout: false,
+        requireFullPrompt: true,
+        skipProviderAfterQuota: true,
         maxTokens: TWO_SEAT_PRODUCER_MAX_OUTPUT_TOKENS,
         timeoutMs: SINGLE_SEAT_TARGET_TIMEOUT_MS,
         reasoning: { enabled: false, exclude: true },
@@ -762,10 +806,20 @@ export async function executeTwoSeatProducerChallenger(input: {
         .filter((ev) => ev.agentRole === TWO_SEAT_PRODUCER_ROLE && /^Completed execution/i.test(String(ev.action || '')));
     const producerLastCompleted = producerCompletedEvents[producerCompletedEvents.length - 1];
     const producerActualModel = producerLastCompleted?.modelName || null;
+    const producerServed = parseSeatProviderModel(producerActualModel);
+    const producerActualProvider = producerServed?.provider || null;
+    const producerServedModel = producerServed?.model || null;
 
     let challenger: any = {
         provider: TWO_SEAT_CHALLENGER_PROVIDER,
         model: TWO_SEAT_CHALLENGER_MODEL,
+        primaryProvider: TWO_SEAT_CHALLENGER_PROVIDER,
+        primaryModel: TWO_SEAT_CHALLENGER_MODEL,
+        actualProvider: null as string | null,
+        actualModel: null as string | null,
+        servedBy: null as string | null,
+        fallbackUsed: false,
+        providerAttempts: {} as Record<string, number>,
         maxOutputTokens: TWO_SEAT_CHALLENGER_MAX_OUTPUT_TOKENS,
         called: false,
         groqRequestCount: 0,
@@ -788,7 +842,7 @@ export async function executeTwoSeatProducerChallenger(input: {
     let finalGuarded = firstNormalized.guarded;
 
     if (originalPicks.length > 0) {
-        const challengerResolved = chooseChallengerAgent(input.settings);
+        const challengerResolved = resolveTwoSeatChallengerAgent(input.settings);
         const challenge = buildChallengerPrompts({
             headers,
             entries,
@@ -803,12 +857,17 @@ export async function executeTwoSeatProducerChallenger(input: {
             challengeRaw = await challengerResolved.agent.run(challenge.prompt, context, {
                 responseMimeType: 'application/json',
                 zodSchema: TwoSeatChallengerSchema,
-                forceTargetChain: [challengerResolved.agent.getPrimaryCredential()],
+                forceTargetChain: [challengerResolved.agent.getPrimaryCredential(), ...challengerResolved.agent.getFallbacks()],
                 noRetry: true,
+                retryOnTimeout: false,
+                skipProviderAfterQuota: true,
+                strictMaxTokens: true,
                 maxTokens: TWO_SEAT_CHALLENGER_MAX_OUTPUT_TOKENS,
                 maxTokensCap: TWO_SEAT_CHALLENGER_MAX_OUTPUT_TOKENS,
                 groqMode: 'chat',
+                reasoning: { enabled: false, exclude: true },
                 reasoning_effort: 'low',
+                thinkingConfig: { thinkingLevel: 'MINIMAL' },
                 timeoutMs: TWO_SEAT_CHALLENGER_TIMEOUT_MS,
                 bypassCache: input.bypassCache !== false,
                 signal: input.signal
@@ -818,21 +877,31 @@ export async function executeTwoSeatProducerChallenger(input: {
         }
         const challengeDuration = Date.now() - challengeStartedAt;
         const challengeEvents = context.events.slice(challengeStart);
-        const groqEvents = challengeEvents.filter((ev) => {
-            const action = String(ev.action || '');
-            const model = String(ev.modelName || '');
-            return /groq|gpt-oss/i.test(model) && /Completed execution|Provider Failover Triggered|Provider Timeout Retry/i.test(action);
-        });
-        const groqCompleted = groqEvents.filter((ev) => /Completed execution/i.test(String(ev.action || ''))).length;
-        const groqFailovers = groqEvents.filter((ev) => /Provider Failover Triggered/i.test(String(ev.action || ''))).length;
-        const groqRetries = groqEvents.filter((ev) => /Provider Timeout Retry/i.test(String(ev.action || ''))).length;
+        const challengeCompletedEvents = challengeEvents.filter(
+            (ev) => ev.agentRole === TWO_SEAT_CHALLENGER_ROLE && /^Completed execution/i.test(String(ev.action || ''))
+        );
+        const challengeLastCompleted = challengeCompletedEvents[challengeCompletedEvents.length - 1];
+        const challengeServed = parseSeatProviderModel(challengeLastCompleted?.modelName);
+        const challengerActualProvider = challengeServed?.provider || null;
+        const challengerActualModel = challengeServed?.model || null;
+        const challengerServedBy =
+            challengerActualProvider && challengerActualModel
+                ? `${challengerActualProvider} / ${challengerActualModel}`
+                : null;
+        const challengerFallbackUsed = Boolean(
+            challengerActualProvider &&
+            (challengerActualProvider !== TWO_SEAT_CHALLENGER_PROVIDER || challengerActualModel !== TWO_SEAT_CHALLENGER_MODEL)
+        );
+        const providerAttempts = summarizeSeatProviderAttempts(challengeEvents);
         const preProviderSkip = /prompt_exceeds_provider_limit|limiter_skip|skipped_tpm_wait|token budget remaining/i.test(
             String(challenger.error || '')
         );
-        // One completed call or one failover event = one HTTP request; Failed execution is the
-        // follow-up event for the same request, not a second Groq call.
-        let groqRequestCount = groqCompleted + groqFailovers + groqRetries;
-        if (challenger.error && !preProviderSkip && groqRequestCount === 0) groqRequestCount = 1;
+        // One completed call or one failed attempt = one HTTP request; cascade/failed-execution events are follow-ups.
+        let groqRequestCount = providerAttempts.groq || 0;
+        if (challenger.error && !preProviderSkip && Object.keys(providerAttempts).length === 0) {
+            providerAttempts[TWO_SEAT_CHALLENGER_PROVIDER] = 1;
+            groqRequestCount = 1;
+        }
         const rawFlaws = Array.isArray(challengeRaw?.flaws) ? challengeRaw.flaws : [];
         const pickRows = new Set(originalPicks.map((p: any) => String(p.row || '').toUpperCase()));
         const flaws = rawFlaws
@@ -848,6 +917,11 @@ export async function executeTwoSeatProducerChallenger(input: {
             ...challenger,
             called: true,
             groqRequestCount,
+            providerAttempts,
+            actualProvider: challengerActualProvider,
+            actualModel: challengerActualModel,
+            servedBy: challengerServedBy,
+            fallbackUsed: challengerFallbackUsed,
             durationMs: challengeDuration,
             promptChars: challenge.prompt.length,
             detailLevel: challenge.detailLevel,
@@ -858,9 +932,20 @@ export async function executeTwoSeatProducerChallenger(input: {
         context.addEvent({
             agentRole: TWO_SEAT_CHALLENGER_ROLE,
             action: 'Two-Seat Challenger Review',
-            modelName: challenger.error ? 'Local/ChallengerError' : 'groq / openai/gpt-oss-120b',
-            prompt: `Challenger reviewed ${originalPicks.length} pick(s); ${flaws.length} flaw(s) flagged, ${challenger.groqRequestCount} Groq request(s).`,
-            output: { flaws, flaggedRows, groqRequestCount: challenger.groqRequestCount, error: challenger.error },
+            modelName: challenger.error
+                ? 'Local/ChallengerError'
+                : (challengerServedBy || `${TWO_SEAT_CHALLENGER_PROVIDER} / ${TWO_SEAT_CHALLENGER_MODEL}`),
+            prompt: `Challenger reviewed ${originalPicks.length} pick(s); ${flaws.length} flaw(s) flagged; served by ${challengerServedBy || 'none'}; provider attempts ${JSON.stringify(providerAttempts)}; ${challenger.groqRequestCount} Groq request(s).`,
+            output: {
+                flaws,
+                flaggedRows,
+                groqRequestCount: challenger.groqRequestCount,
+                providerAttempts,
+                actualProvider: challengerActualProvider,
+                actualModel: challengerActualModel,
+                servedBy: challengerServedBy,
+                error: challenger.error
+            },
             durationMs: challengeDuration
         });
 
@@ -943,6 +1028,9 @@ export async function executeTwoSeatProducerChallenger(input: {
                 if (revLast?.modelName) {
                     // Keep first-pass model as primary metadata; revision event is local summary.
                     challenger.producerRevisionModel = revLast.modelName;
+                    const revServed = parseSeatProviderModel(revLast.modelName);
+                    challenger.producerRevisionProvider = revServed?.provider || null;
+                    challenger.producerRevisionServedModel = revServed?.model || null;
                 }
             } catch (err: any) {
                 revision = {
@@ -980,19 +1068,38 @@ export async function executeTwoSeatProducerChallenger(input: {
         .slice(producerStart)
         .filter((ev) => ev.agentRole === TWO_SEAT_PRODUCER_ROLE && ev.failover)
         .map((ev) => ev.failover);
+    const producerFallbackUsed = Boolean(
+        producerFailovers.length > 0 ||
+        (producerActualProvider && (producerActualProvider !== 'nvidia' || producerServedModel !== TWO_SEAT_PRODUCER_MODEL))
+    );
+    const challengerFallbackUsed = Boolean(challenger.fallbackUsed);
     const twoSeat = {
         enabled: true,
         profile: 'producer-challenger',
         role: TWO_SEAT_PRODUCER_ROLE,
         producerModel: TWO_SEAT_PRODUCER_MODEL,
         challengerModel: TWO_SEAT_CHALLENGER_MODEL,
+        producerActualProvider,
+        producerServedModel,
+        producerActualModel,
+        producerFallbackUsed,
+        challengerActualProvider: challenger.actualProvider || null,
+        challengerActualModel: challenger.actualModel || null,
+        challengerFallbackUsed,
+        challengerServedBy: challenger.servedBy || null,
         actualModel: producerActualModel,
-        fallbackUsed: false,
+        fallbackUsed: producerFallbackUsed || challengerFallbackUsed,
+        providerChains: {
+            producer: PRODUCER_SEAT_CHAIN.map((t) => `${t.provider}/${t.model}`),
+            challenger: TWO_SEAT_CHALLENGER_CHAIN.map((t) => `${t.provider}/${t.model}`)
+        },
         seats: {
             producer: {
                 role: 'producer',
                 provider: 'nvidia',
                 model: TWO_SEAT_PRODUCER_MODEL,
+                actualProvider: producerActualProvider,
+                servedModel: producerServedModel,
                 thinking: 'off',
                 maxOutputTokens: TWO_SEAT_PRODUCER_MAX_OUTPUT_TOKENS,
                 actualModel: producerActualModel,
