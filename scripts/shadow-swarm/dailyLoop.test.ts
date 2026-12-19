@@ -718,6 +718,23 @@ describe('daily pick lock', () => {
         lessons: null,
       }),
     ).toThrow(/incomplete snapshot/i);
+
+    const fallbackReport = minimalLockReport(
+      [
+        { row: 'R1', reason: 'valid row' },
+        { row: 'R4', reason: 'valid row' },
+        { row: 'R99', reason: 'missing row' },
+      ],
+      'run-incomplete-fallback'
+    );
+    expect(() =>
+      buildLockedPick({
+        report: fallbackReport,
+        snapshot,
+        date: DATE,
+        lessons: null,
+      }),
+    ).toThrow(/incomplete snapshot.*compact_slate_only/i);
   });
 
   it('L68: rejects duplicate legs by canonical event id + market + selection without locking', () => {
@@ -726,6 +743,9 @@ describe('daily pick lock', () => {
       'event_id=NBA-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R1:SPR CHA -2.5(-110)',
       'event_id= nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R4:SPR  cha -2.5(-110)',
       'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | rows=R7:SPR BUF -1.5(-110)',
+      '',
+      '=== CRITICAL INJURIES & SCRATCHES ===',
+      'None reported',
     ].join('\n');
     const rawRequest = makeRawRequest();
     rawRequest.data = data;
@@ -757,6 +777,9 @@ describe('daily pick lock', () => {
       '=== COMPACT SLATE ===',
       'event_id=nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R1:SPR CHA -2.5(-110),R4:SPR CHA -2.5(-110)',
       'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | rows=R7:SPR BUF -1.5(-110)',
+      '',
+      '=== CRITICAL INJURIES & SCRATCHES ===',
+      'None reported',
     ].join('\n');
     const rawRequest = makeRawRequest();
     rawRequest.data = data;

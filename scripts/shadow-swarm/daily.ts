@@ -2,7 +2,7 @@ import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getEventIdForPick, parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
 import type { ShadowSnapshot } from './adapter.ts';
-import { validateShadowSnapshotContext } from './snapshotContext.ts';
+import { assertShadowSnapshotContextComplete } from './snapshotContext.ts';
 import type { ShadowRunReport } from './types.ts';
 import {
   americanToDecimal,
@@ -449,6 +449,7 @@ function canonicalLegIdentity(leg: Pick<ShadowPickLeg, 'eventId' | 'market' | 's
 export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick {
   const { report, snapshot, date, lessons, reportFile } = params;
   assertDateString(date);
+  assertShadowSnapshotContextComplete(snapshot);
   const lockedAt = (params.now || new Date()).toISOString();
   const manager = report.finalManagerResult as any;
   const snapshotKey = snapshot.snapshotId || 'slate';
@@ -487,21 +488,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     lessonCitations,
   });
 
-  const assertCompleteBeforeManagerNoPlay = (): void => {
-    const check = validateShadowSnapshotContext(snapshot);
-    if (check.ok) return;
-    const missing = check.missingEventIds;
-    throw new Error(
-      `incomplete snapshot: cannot record Manager no_play (${check.reason ?? 'missing event context'}${
-        missing.length > 0
-          ? `: missing event context for ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? '…' : ''}`
-          : ''
-      })`
-    );
-  };
-
   if (report.finalStatus !== 'ok' || !manager) {
-    assertCompleteBeforeManagerNoPlay();
     return makeNoPlay(
       `seat run ended ${report.finalStatus}; no valid ManagerResponse for a 3-leg parlay`,
       typeof manager?.summary === 'string' ? manager.summary : undefined
@@ -509,7 +496,6 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
   }
   const managerStatus = String(manager.status || '').toLowerCase();
   if (manager.wageringPass === true || manager.pass === true || managerStatus === 'no_play') {
-    assertCompleteBeforeManagerNoPlay();
     return makeNoPlay(
       'manager declined to wager (pass/no_play)',
       typeof manager.summary === 'string' && manager.summary.trim() ? manager.summary.trim() : undefined
@@ -518,7 +504,6 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
 
   const managerPicks = extractManagerPicks(manager);
   if (managerPicks.length !== 3) {
-    assertCompleteBeforeManagerNoPlay();
     return makeNoPlay(
       `manager produced ${managerPicks.length} pick(s); a locked daily pick requires exactly 3 legs`,
       typeof manager.summary === 'string' ? manager.summary.trim() : undefined
