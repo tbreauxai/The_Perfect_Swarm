@@ -401,6 +401,25 @@ interface SupabaseProfileRow {
     profile?: unknown;
 }
 
+const LEGACY_JWT_KEY = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+/**
+ * Legacy service_role keys are JWTs and go in both headers. New sb_secret_
+ * keys are opaque and must go in apikey only; Supabase rejects them as Bearer
+ * tokens because they are not JWTs.
+ */
+function supabaseServiceHeaders(serviceKey: string | undefined, extra: Record<string, string> = {}): Record<string, string> {
+    const headers: Record<string, string> = {
+        apikey: serviceKey || '',
+        'Content-Type': 'application/json',
+        ...extra
+    };
+    if (serviceKey && LEGACY_JWT_KEY.test(serviceKey)) {
+        headers.Authorization = `Bearer ${serviceKey}`;
+    }
+    return headers;
+}
+
 /** Supabase REST backend. Reads cache rows; writes commit only on a 2xx reply. */
 export class SupabaseProfileStore implements AppProfileBackend {
     readonly kind = 'supabase' as const;
@@ -426,12 +445,7 @@ export class SupabaseProfileStore implements AppProfileBackend {
     }
 
     private headers(extra: Record<string, string> = {}): Record<string, string> {
-        return {
-            apikey: this.serviceKey || '',
-            Authorization: `Bearer ${this.serviceKey || ''}`,
-            'Content-Type': 'application/json',
-            ...extra
-        };
+        return supabaseServiceHeaders(this.serviceKey, extra);
     }
 
     async initialize(): Promise<void> {

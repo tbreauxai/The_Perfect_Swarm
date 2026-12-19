@@ -27,7 +27,7 @@ import {
     registerModelsRoutes,
     registerAppsRoutes
 } from './routes/index.ts';
-import { appProfileStore } from './appProfileStore.ts';
+import { appProfileStore, type AppProfileBackend } from './appProfileStore.ts';
 
 // Re-export all route helpers for 100% backward compatibility
 export * from './routes/helpers.ts';
@@ -52,6 +52,15 @@ export function chicagoParts(now: Date | number): { dateKey: string; hour: numbe
 export function scheduledChicagoProbeDateKey(now: Date | number, lastProbeDateKey: string): string | null {
     const parts = chicagoParts(now);
     return parts.hour === 3 && parts.dateKey !== lastProbeDateKey ? parts.dateKey : null;
+}
+
+/** One profile-store readiness path for both /api/health and /api/ready. */
+async function readProfileReadiness(profileStore: AppProfileBackend): Promise<{ ok: boolean; reason?: string }> {
+    try {
+        return await profileStore.readiness();
+    } catch (err: any) {
+        return { ok: false, reason: err?.message || String(err) };
+    }
 }
 
 /**
@@ -179,23 +188,20 @@ export function createSwarmServer(options: SwarmServerOptions = {}): SwarmServer
         return handleServerError('Unhandled', err, c);
     });
 
-    app.get('/api/health', (c) => {
+    app.get('/api/health', async (c) => {
+        const profiles = await readProfileReadiness(profileStore);
         return c.json({
             status: 'ok',
             edge: true,
-            profiles: profileStore.isPersistent() ? 'ready' : 'degraded'
+            profiles: profiles.ok ? 'ready' : 'degraded'
         });
     });
 
     // Render health check. 503 until the profile store and the cortex are usable.
-    // /api/health stays 200 for the keep-awake ping and older clients.
+    // /api/health stays 200 for the keep-awake ping and older clients, but reads
+    // the same profile-store readiness result as this route.
     app.get('/api/ready', async (c) => {
-        let profiles: { ok: boolean; reason?: string };
-        try {
-            profiles = await profileStore.readiness();
-        } catch (err: any) {
-            profiles = { ok: false, reason: err?.message || String(err) };
-        }
+        const profiles = await readProfileReadiness(profileStore);
         const cortex = defaultCortex?.isAvailable
             ? { ok: true }
             : { ok: false, reason: 'cortex_unavailable' };
