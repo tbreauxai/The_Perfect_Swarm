@@ -554,11 +554,81 @@ function briefInjuries(raw: string): string {
     return `I:${stripBracketDetails(`${summary}${balance ? ` | ${balance}` : ''}`).slice(0, 110) || 'none'}`;
 }
 
+interface StoredLineMove {
+    beforeText: string;
+    afterText: string;
+    before: number;
+    after: number;
+}
+
+/** Parse Open/Current (or Open/Latest) line numbers from the stored market text. Flat or unparseable = null. */
+function parseStoredLineMove(raw: string | undefined): StoredLineMove | null {
+    const text = String(raw || '');
+    if (!text.trim()) return null;
+    const arrow = text.match(/\bOpen:?\s*([^|]*?)\s*(?:->|→)\s*(?:(?:Current|Latest):?\s*)?([^|\n]*)/i);
+    const split = !arrow
+        ? text.match(/\bOpen:?\s*([^|\n]+?)\s*\|\s*(?:Current|Latest):?\s*([^|\n]+)/i)
+        : null;
+    const beforeSeg = arrow?.[1] || split?.[1] || '';
+    const afterSeg = arrow?.[2] || split?.[2] || '';
+    if (!beforeSeg || !afterSeg) return null;
+    const numberRe = /[-+]?\d+(?:\.\d+)?/;
+    const beforeMatch = beforeSeg.match(numberRe);
+    const afterMatch = afterSeg.match(numberRe);
+    if (!beforeMatch || !afterMatch) return null;
+    const beforeText = beforeMatch[0];
+    const afterText = afterMatch[0];
+    const before = Number(beforeText);
+    const after = Number(afterText);
+    if (!Number.isFinite(before) || !Number.isFinite(after) || before === after) return null;
+    return { beforeText, afterText, before, after };
+}
+
+function flawQuotesStoredMove(detail: string, move: StoredLineMove): boolean {
+    const nums = (String(detail || '').match(/[-+]?\d+(?:\.\d+)?/g) || [])
+        .map(Number)
+        .filter(Number.isFinite);
+    const quotes = (value: number) => nums.some((n) => n === value || Math.abs(n) === Math.abs(value));
+    return quotes(move.before) && quotes(move.after);
+}
+
+function escapeRegExp(value: string): string {
+    return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function isValidChallengerFlaw(
+    flaw: { row: string; flaw_type: string; detail: string },
+    originalPicks: any[],
+    entries: UnifiedGameDossierEntry[]
+): boolean {
+    if (flaw.flaw_type.toLowerCase() !== 'wrong_side_vs_line_move') return true;
+    const pick = originalPicks.find(
+        (p: any) => String(p?.row || '').trim().toUpperCase() === flaw.row
+    );
+    if (!pick) return false;
+    const entry =
+        entries.find((e) => String(e.eventId) === String(pick.eventId || '')) ||
+        entries.find((e) =>
+            new RegExp(`(^|[^A-Za-z0-9])${escapeRegExp(flaw.row)}(?=:|[^A-Za-z0-9]|$)`, 'i').test(
+                String(e.rows || '')
+            )
+        );
+    if (!entry) return false;
+    const move = parseStoredLineMove(entry.market);
+    if (!move) return false;
+    return flawQuotesStoredMove(flaw.detail, move);
+}
+
 function briefMarket(raw: string, detailLevel: 0 | 1 | 2 | 3): string {
     const text = String(raw || 'Unavailable');
     if (!text.trim()) return 'M:none';
     if (detailLevel >= 2) return '';
     const stale = /\bSTALE\b/i.test(text) ? 'STALE' : 'fresh';
+    const storedMove = parseStoredLineMove(text);
+    const hasOpenCurrent = /\bOpen:?\s/i.test(text) || /\b(?:Current|Latest):?\s/i.test(text);
+    const lineState = storedMove
+        ? `; line ${storedMove.beforeText}->${storedMove.afterText}`
+        : (hasOpenCurrent ? '; line flat' : '; line n/a');
     const steamRaw = text.match(/(?:Side\s+)?Steam:\s*([^|]+)/i)?.[1]?.trim() || '';
     let steam = '';
     const dir = steamRaw.match(/\b(TOWARD|AGAINST)\s+(home|away|Over|Under)\b/i);
@@ -571,11 +641,11 @@ function briefMarket(raw: string, detailLevel: 0 | 1 | 2 | 3): string {
         steam = flat ? 'neutral' : 'move';
     }
     if (detailLevel === 1) {
-        return `M:${stale}; ${steam}`;
+        return `M:${stale}; ${steam}${lineState}`;
     }
     const divergence = text.match(/Divergence:\s*([^|]+)/i)?.[1]?.trim();
     const div = divergence && !/^none$/i.test(divergence) ? `; div ${divergence}` : '';
-    return `M:${stale}; ${steam}${div}`;
+    return `M:${stale}; ${steam}${lineState}${div}`;
 }
 
 function compactRowOptions(h: GameHeader, detailLevel: 0 | 1 | 2 | 3): string {
@@ -626,14 +696,14 @@ function buildChallengerPrompts(input: {
 }): { systemInstruction: string; prompt: string; boardChars: number; detailLevel: 0 | 1 | 2 | 3 } {
     const systemInstruction = `You are the Devil's Advocate (challenger) for a sports-betting analysis. You do NOT pick winners and you have NO veto. The producer already picked 1-3 sides. Your only job is to name concrete flaws in those picks using the full board and dossier facts.
 Check only these flaws:
-1. wrong_side_vs_line_move: pick faces the line/steam direction.
+1. wrong_side_vs_line_move: ONLY if the stored market shows a real line change where Open and Current numbers differ. Quote both numbers exactly from the market in detail (before -> after). A flat or unchanged line (Open equals Current, or market says "line flat") is NOT a line move: never emit wrong_side_vs_line_move for it. If before/after numbers are equal or missing, do not emit this flaw.
 2. priced_in_injury: injury called a health edge when Health Balance is uncertain_questionable/symmetric, or confirmed OUTs are priced in, not a new edge.
 3. misquoted_stat: a record/split/net-margin/L5 claim does not match the dossier.
 4. missing_data_ignored: one side has 0-0 / N/A stats.
 5. ml_spread_mismatch: pick says moneyline but cites a spread (or the reverse), or row/line mismatch.
 6. side_pick_type_mismatch: side vs pick type/row mismatch.
 Do not invent flaws. If a pick has no concrete flaw, do not list it.
-Output ONLY strict JSON: {"flaws":[{"row":"R##","flaw_type":"<one of the six>","detail":"one short sentence citing exact dossier/market fact"}]}. Max 6 flaws total.`;
+Output ONLY strict JSON: {"flaws":[{"row":"R##","flaw_type":"<one of the six>","detail":"one short sentence citing exact dossier/market fact"}]}. Max 6 flaws total. For wrong_side_vs_line_move, detail must quote both the before and after line numbers from the stored market; never flag a flat line.`;
     const picksCompact = input.picks.map((p: any) => ({
         row: p.row,
         eventId: p.eventId,
@@ -911,7 +981,8 @@ export async function executeTwoSeatProducerChallenger(input: {
                 flaw_type: String(f.flaw_type || f.flawType || 'concrete_flaw').trim(),
                 detail: String(f.detail || f.reason || '').replace(/\s+/g, ' ').trim()
             }))
-            .filter((f: any) => Boolean(f.row || f.detail));
+            .filter((f: any) => Boolean(f.row || f.detail))
+            .filter((f: any) => isValidChallengerFlaw(f, originalPicks, entries));
         const flaggedRows = Array.from(new Set(flaws.map((f: any) => f.row).filter((r: string) => pickRows.has(r))));
         challenger = {
             ...challenger,

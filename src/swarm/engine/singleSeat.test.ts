@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { SwarmContext } from '../context.ts';
 import { ProviderRegistry } from '../providers/registry.ts';
+import { REQUIRE_FULL_PROMPT_TOKEN_LIMITS, checkTargetLimits } from '../agent.ts';
 import {
+    PRODUCER_COHERE_FALLBACK_MODEL,
     PRODUCER_SEAT_CHAIN,
     SINGLE_SEAT_BACKUP_MODEL,
     SINGLE_SEAT_MAX_OUTPUT_TOKENS,
@@ -98,19 +100,22 @@ describe('single-seat shadow profile', () => {
         );
     });
 
-    it('configures producer chain Super -> Gemini 3.8 Flash -> Groq 120b -> Ultra last', () => {
+    it('configures producer chain Super -> Gemini -> Groq -> Cohere -> Ultra last', () => {
         expect(SINGLE_SEAT_PRIMARY_MODEL).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
         expect(SINGLE_SEAT_BACKUP_MODEL).toMatch(/ultra-550b/i);
+        expect(PRODUCER_COHERE_FALLBACK_MODEL).toBe('command-a-03-2025');
         expect(PRODUCER_SEAT_CHAIN.map((t) => `${t.provider}/${t.model}`)).toEqual([
             'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
             'gemini/gemini-3.8-flash',
             'groq/openai/gpt-oss-120b',
+            'cohere/command-a-03-2025',
             'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
         ]);
         const resolved = resolveSingleSeatAgent({
             nvidiaApiKey: 'test-nvidia-key',
             geminiApiKey: 'test-gemini-key',
-            groqApiKey: 'test-groq-key'
+            groqApiKey: 'test-groq-key',
+            cohereApiKey: 'test-cohere-key'
         });
         expect(resolved.agent.provider).toBe('nvidia');
         expect(resolved.agent.modelName).toBe(SINGLE_SEAT_PRIMARY_MODEL);
@@ -119,11 +124,13 @@ describe('single-seat shadow profile', () => {
             'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
             'gemini/gemini-3.8-flash',
             'groq/openai/gpt-oss-120b',
+            'cohere/command-a-03-2025',
             'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
         ]);
         expect(resolved.agent.getFallbacks().map((c) => `${c.provider}/${c.modelName}`)).toEqual([
             'gemini/gemini-3.8-flash',
             'groq/openai/gpt-oss-120b',
+            'cohere/command-a-03-2025',
             'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
         ]);
     });
@@ -226,6 +233,7 @@ describe('single-seat shadow profile', () => {
             'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
             'gemini/gemini-3.8-flash',
             'groq/openai/gpt-oss-120b',
+            'cohere/command-a-03-2025',
             'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
         ]);
         expect(result.finalAnalysis.picks).toHaveLength(1);
@@ -303,5 +311,112 @@ describe('single-seat shadow profile', () => {
         expect(result.fallbackUsed).toBe(true);
         expect(result.finalAnalysis.singleSeat.failovers.some((f: any) => f.failover?.fromProvider === 'nvidia')).toBe(true);
         expect(result.finalAnalysis.singleSeat.failovers.some((f: any) => f.failover?.fromProvider === 'nvidia' && f.failover?.toProvider === 'gemini')).toBe(true);
+    });
+
+    it('completes via Cohere when Super returns 502 and Gemini times out', async () => {
+        const calls: Array<{ provider: string; model: string }> = [];
+        vi.spyOn(ProviderRegistry, 'get').mockImplementation((provider: any) => ({
+            providerName: provider,
+            call: vi.fn(async (options: any) => {
+                calls.push({ provider, model: options.modelName });
+                if (provider === 'nvidia') throw new Error('[SERVER_ERROR_502] NVIDIA: Bad Gateway');
+                if (provider === 'gemini') throw new Error('[TIMEOUT] Gemini request timed out after 75000ms.');
+                if (provider === 'cohere') {
+                    return JSON.stringify({
+                        ui_title: 'Single-Seat Shadow Pick',
+                        summary: 'Celtics are the strongest side on the board.',
+                        analysis: 'Celtics have better form and favorable steam; other games pass.',
+                        picks: [
+                            {
+                                row: 'R1',
+                                eventId: 'nba-1',
+                                side: 'Celtics -3.5',
+                                pick: 'Celtics -3.5',
+                                market: 'spread',
+                                confidence: 0.71,
+                                reason: 'Better L10 form and market steam toward the Celtics.',
+                                reasons: ['Celtics +7.4 net margin L10', 'Line moved from -2.5 to -3.5'],
+                                reasonSource: 'Fundamentals'
+                            }
+                        ],
+                        wageringPass: false,
+                        pass: false,
+                        criticApproved: true,
+                        status: 'ok'
+                    });
+                }
+                throw new Error(`unexpected provider ${provider}`);
+            })
+        }) as any);
+
+        const resolved = resolveSingleSeatAgent({
+            nvidiaApiKey: 'test-nvidia-key',
+            geminiApiKey: 'test-gemini-key',
+            cohereApiKey: 'test-cohere-key'
+        });
+        const context = new SwarmContext();
+        const result = await executeSingleSeatReasoning({
+            agent: resolved.agent,
+            task: 'Analyze the full slate and pick the strongest sides.',
+            data: BOARD,
+            headers: parseGameHeaders(BOARD),
+            entries: ENTRIES,
+            context,
+            bypassCache: true
+        });
+
+        expect(calls).toEqual([
+            { provider: 'nvidia', model: SINGLE_SEAT_PRIMARY_MODEL },
+            { provider: 'gemini', model: 'gemini-3.8-flash' },
+            { provider: 'cohere', model: PRODUCER_COHERE_FALLBACK_MODEL }
+        ]);
+        expect(calls.some((c) => /ultra/i.test(c.model))).toBe(false);
+        expect(result.actualProvider).toBe('cohere');
+        expect(result.servedModel).toBe(PRODUCER_COHERE_FALLBACK_MODEL);
+        expect(result.fallbackUsed).toBe(true);
+        expect(result.finalAnalysis.picks).toHaveLength(1);
+        expect(result.finalAnalysis.picks[0].row).toBe('R1');
+        expect(result.finalAnalysis.singleSeat.actualProvider).toBe('cohere');
+        expect(result.finalAnalysis.singleSeat.servedModel).toBe(PRODUCER_COHERE_FALLBACK_MODEL);
+        expect(context.events.some((e) => e.agentRole === SINGLE_SEAT_ROLE && /^Completed execution/i.test(String(e.action || '')) && /cohere/.test(String(e.modelName || '')))).toBe(true);
+    });
+
+    it('skips oversized Cohere instead of trimming when requireFullPrompt exceeds its window', () => {
+        const limit = REQUIRE_FULL_PROMPT_TOKEN_LIMITS.cohere || 128_000;
+        // Whitespace-separated chunks estimate above the token window without a single huge token.
+        const hugePrompt = Array.from({ length: 1000 }, () => 'x'.repeat(600)).join(' ');
+        const target = {
+            provider: 'cohere' as const,
+            modelName: PRODUCER_COHERE_FALLBACK_MODEL,
+            apiKey: 'test-cohere-key'
+        };
+        const skipped = checkTargetLimits(
+            target,
+            PRODUCER_COHERE_FALLBACK_MODEL,
+            hugePrompt,
+            undefined,
+            5000,
+            undefined,
+            'cohere',
+            false,
+            true
+        );
+        expect(skipped.ok).toBe(false);
+        expect(skipped.reason).toBe('prompt_exceeds_provider_limit');
+        expect(skipped.estimatedTokens).toBeGreaterThan(limit);
+
+        const fits = checkTargetLimits(
+            target,
+            PRODUCER_COHERE_FALLBACK_MODEL,
+            'small full board prompt',
+            undefined,
+            5000,
+            undefined,
+            'cohere',
+            false,
+            true
+        );
+        expect(fits.ok).toBe(true);
+        expect(fits.estimatedTokens).toBeLessThan(limit);
     });
 });

@@ -830,7 +830,15 @@ function fitManagerPromptForFallback(
 
 const quotaDeadProvidersByRun = new WeakMap<object, Set<string>>();
 
-function checkTargetLimits(
+/**
+ * Conservative full-context input-token windows used only when requireFullPrompt is set.
+ * If the full prompt is larger, the target is skipped (never trimmed).
+ */
+export const REQUIRE_FULL_PROMPT_TOKEN_LIMITS: Record<string, number> = {
+    cohere: 128_000
+};
+
+export function checkTargetLimits(
     target: { provider: string; modelName?: string },
     defaultModelName: string,
     prompt: string,
@@ -882,6 +890,19 @@ function checkTargetLimits(
         ? `${systemInstruction}\n${effectivePrompt}`
         : effectivePrompt;
     const estimatedTokens = estimateTokens(payloadToEstimate);
+    const fullPromptWindow = requireFullPrompt
+        ? REQUIRE_FULL_PROMPT_TOKEN_LIMITS[String(target.provider)]
+        : undefined;
+    if (fullPromptWindow !== undefined && estimatedTokens > fullPromptWindow) {
+        return {
+            ok: false,
+            targetModel,
+            reason: PROMPT_EXCEEDS_LIMIT_REASON,
+            needsBudgetWait: false,
+            estimatedTokens,
+            estimatedWaitMs: UNSATISFIABLE_BUDGET_WAIT_MS
+        };
+    }
     if (globalProviderLimiter.exceedsTokenBudgetCapacity(String(target.provider), estimatedTokens, targetModel)) {
         return {
             ok: false,

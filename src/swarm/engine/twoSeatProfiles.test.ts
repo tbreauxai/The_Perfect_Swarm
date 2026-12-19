@@ -12,6 +12,7 @@ import {
     TWO_SEAT_CHALLENGER_MODEL,
     TWO_SEAT_CHALLENGER_CHAIN,
     TWO_SEAT_CHALLENGER_ROLE,
+    TWO_SEAT_PRODUCER_ROLE,
     TWO_SEAT_CHALLENGER_ID,
     TWO_SEAT_CHALLENGER_MAX_OUTPUT_TOKENS,
     executeTwoSeatGeminiPair,
@@ -58,6 +59,16 @@ const ENTRIES: UnifiedGameDossierEntry[] = [
         netMarginGap: -5.1
     }
 ];
+
+const MOVED_ENTRIES: UnifiedGameDossierEntry[] = ENTRIES.map((entry) =>
+    entry.eventId === 'nba-1'
+        ? {
+              ...entry,
+              market: 'Open: home New York Knicks -1.5 -> Current: home New York Knicks -2.5 | Steam: TOWARD home New York Knicks | Divergence: none',
+              hasDirectionalSteam: true
+          }
+        : entry
+);
 
 const PICK_R1 = {
     row: 'R1',
@@ -155,17 +166,19 @@ describe('two-seat test profiles', () => {
         expect(result.finalAnalysis.twoSeat.seats.backup.failovers).toBe(0);
     });
 
-    it('configures producer chain Super -> Gemini -> Groq -> Ultra last with thinking off and 6144 cap', async () => {
+    it('configures producer chain Super -> Gemini -> Groq -> Cohere -> Ultra last with thinking off and 6144 cap', async () => {
         expect(TWO_SEAT_PRODUCER_CHAIN.map((t) => `${t.provider}/${t.model}`)).toEqual([
             'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
             'gemini/gemini-3.8-flash',
             'groq/openai/gpt-oss-120b',
+            'cohere/command-a-03-2025',
             'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
         ]);
         const resolved = resolveTwoSeatProducerAgent({
             nvidiaApiKey: 'test-nvidia-key',
             geminiApiKey: 'test-gemini-key',
-            groqApiKey: 'test-groq-key'
+            groqApiKey: 'test-groq-key',
+            cohereApiKey: 'test-cohere-key'
         });
         expect(resolved.agent.provider).toBe('nvidia');
         expect(resolved.agent.modelName).toBe(TWO_SEAT_PRODUCER_MODEL);
@@ -174,11 +187,13 @@ describe('two-seat test profiles', () => {
             'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b',
             'gemini/gemini-3.8-flash',
             'groq/openai/gpt-oss-120b',
+            'cohere/command-a-03-2025',
             'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
         ]);
         expect(resolved.agent.getFallbacks().map((c) => `${c.provider}/${c.modelName}`)).toEqual([
             'gemini/gemini-3.8-flash',
             'groq/openai/gpt-oss-120b',
+            'cohere/command-a-03-2025',
             'nvidia/nvidia/nemotron-3-ultra-550b-a55b'
         ]);
 
@@ -357,7 +372,7 @@ describe('two-seat test profiles', () => {
                     call: vi.fn(async (options: any) => {
                         groqCalls.push(options);
                         return JSON.stringify({
-                            flaws: [{ row: 'R1', flaw_type: 'wrong_side_vs_line_move', detail: 'Line moved against Boston.' }]
+                            flaws: [{ row: 'R1', flaw_type: 'wrong_side_vs_line_move', detail: 'Line moved from -1.5 to -2.5 toward New York, against Boston.' }]
                         });
                     })
                 } as any;
@@ -385,12 +400,13 @@ describe('two-seat test profiles', () => {
             task: 'Analyze the board.',
             data: BOARD,
             headers: parseGameHeaders(BOARD),
-            entries: ENTRIES,
+            entries: MOVED_ENTRIES,
             context: new SwarmContext(),
             settings: { nvidiaApiKey: 'test-nvidia-key', groqApiKey: 'test-groq-key' },
             bypassCache: true
         });
         expect(groqCalls).toHaveLength(1);
+        expect(groqCalls[0].prompt).toContain('line -1.5->-2.5');
         expect(result.finalAnalysis.picks).toEqual([]);
         expect(result.finalAnalysis.status).toBe('no_play');
         expect(result.finalAnalysis.twoSeat.picksBeforeChallenger).toBe(1);
@@ -651,6 +667,148 @@ describe('two-seat test profiles', () => {
         expect(twoSeat.seats.challenger.producerRevisionProvider).toBe('nvidia');
         expect(context.events.some((e) => e.action === 'Two-Seat Challenger Review' && /cohere/.test(String(e.modelName || '')))).toBe(true);
         expect(context.events.some((e) => e.action === 'Provider Failover Triggered' && /groq/.test(String(e.modelName || '')))).toBe(true);
+    });
+
+    it('does not flag wrong_side_vs_line_move when the stored line is flat', async () => {
+        const groqCalls: any[] = [];
+        let nvidiaCalls = 0;
+        vi.spyOn(ProviderRegistry, 'get').mockImplementation((provider: any) => {
+            if (provider === 'groq') {
+                return {
+                    providerName: 'groq',
+                    call: vi.fn(async (options: any) => {
+                        groqCalls.push(options);
+                        return JSON.stringify({
+                            flaws: [
+                                {
+                                    row: 'R1',
+                                    flaw_type: 'wrong_side_vs_line_move',
+                                    detail: 'Line moved from -1.5 to -1.5 against Boston.'
+                                }
+                            ]
+                        });
+                    })
+                } as any;
+            }
+            return {
+                providerName: 'nvidia',
+                call: vi.fn(async () => {
+                    nvidiaCalls += 1;
+                    return producerJson();
+                })
+            } as any;
+        });
+        const result = await executeTwoSeatProducerChallenger({
+            task: 'Analyze the board.',
+            data: BOARD,
+            headers: parseGameHeaders(BOARD),
+            entries: ENTRIES,
+            context: new SwarmContext(),
+            settings: { nvidiaApiKey: 'test-nvidia-key', groqApiKey: 'test-groq-key' },
+            bypassCache: true
+        });
+        const twoSeat = result.finalAnalysis.twoSeat;
+        expect(groqCalls).toHaveLength(1);
+        expect(groqCalls[0].prompt).toContain('line flat');
+        expect(groqCalls[0].systemInstruction).toContain('flat or unchanged line');
+        expect(twoSeat.challengerFlagCount).toBe(0);
+        expect(twoSeat.challengerFlaggedRows).toEqual([]);
+        expect(twoSeat.seats.challenger.flaws).toEqual([]);
+        expect(twoSeat.decisions).toEqual([
+            expect.objectContaining({
+                row: 'R1',
+                action: 'keep',
+                answer: expect.stringContaining('no concrete flaws')
+            })
+        ]);
+        expect(nvidiaCalls).toBe(1); // no retained flag -> no producer revision
+    });
+
+    it('drops a line-move flag on a real move when the detail omits before/after numbers', async () => {
+        let nvidiaCalls = 0;
+        vi.spyOn(ProviderRegistry, 'get').mockImplementation((provider: any) => {
+            if (provider === 'groq') {
+                return {
+                    providerName: 'groq',
+                    call: vi.fn(async () =>
+                        JSON.stringify({
+                            flaws: [
+                                {
+                                    row: 'R1',
+                                    flaw_type: 'wrong_side_vs_line_move',
+                                    detail: 'Line moved against Boston.'
+                                }
+                            ]
+                        })
+                    )
+                } as any;
+            }
+            return {
+                providerName: 'nvidia',
+                call: vi.fn(async () => {
+                    nvidiaCalls += 1;
+                    return producerJson();
+                })
+            } as any;
+        });
+        const result = await executeTwoSeatProducerChallenger({
+            task: 'Analyze the board.',
+            data: BOARD,
+            headers: parseGameHeaders(BOARD),
+            entries: MOVED_ENTRIES,
+            context: new SwarmContext(),
+            settings: { nvidiaApiKey: 'test-nvidia-key', groqApiKey: 'test-groq-key' },
+            bypassCache: true
+        });
+        expect(result.finalAnalysis.twoSeat.challengerFlagCount).toBe(0);
+        expect(result.finalAnalysis.twoSeat.decisions[0]).toMatchObject({ row: 'R1', action: 'keep' });
+        expect(nvidiaCalls).toBe(1);
+    });
+
+    it('producer completes via Cohere when Super returns 502 and Gemini times out', async () => {
+        const calls: Array<{ provider: string; model: string; role?: string }> = [];
+        vi.spyOn(ProviderRegistry, 'get').mockImplementation((provider: any) => ({
+            providerName: provider,
+            call: vi.fn(async (options: any) => {
+                calls.push({ provider, model: options.modelName, role: options.role });
+                if (provider === 'nvidia') throw new Error('[SERVER_ERROR_502] NVIDIA: Bad Gateway');
+                if (provider === 'gemini') throw new Error('[TIMEOUT] Gemini request timed out after 75000ms.');
+                if (provider === 'cohere') {
+                    if (options.role === TWO_SEAT_PRODUCER_ROLE) return producerJson();
+                    if (options.role === TWO_SEAT_CHALLENGER_ROLE) return JSON.stringify({ flaws: [] });
+                }
+                throw new Error(`unexpected provider/role ${provider}/${options.role}`);
+            })
+        }) as any);
+        const result = await executeTwoSeatProducerChallenger({
+            task: 'Analyze the board.',
+            data: BOARD,
+            headers: parseGameHeaders(BOARD),
+            entries: ENTRIES,
+            context: new SwarmContext(),
+            settings: {
+                nvidiaApiKey: 'test-nvidia-key',
+                geminiApiKey: 'test-gemini-key',
+                cohereApiKey: 'test-cohere-key'
+            },
+            bypassCache: true
+        });
+        expect(calls.map((c) => `${c.provider}/${c.model}`)).toEqual([
+            `nvidia/${TWO_SEAT_PRODUCER_MODEL}`,
+            'gemini/gemini-3.8-flash',
+            'cohere/command-a-03-2025',
+            'cohere/command-a-03-2025'
+        ]);
+        expect(calls.some((c) => /ultra/i.test(c.model))).toBe(false);
+        const twoSeat = result.finalAnalysis.twoSeat;
+        expect(twoSeat.seats.producer.actualProvider).toBe('cohere');
+        expect(twoSeat.seats.producer.servedModel).toBe('command-a-03-2025');
+        expect(twoSeat.producerFallbackUsed).toBe(true);
+        expect(twoSeat.seats.challenger.actualProvider).toBe('cohere');
+        expect(twoSeat.seats.challenger.error).toBeNull();
+        expect(result.finalAnalysis.picks).toHaveLength(1);
+        expect(result.finalAnalysis.picks[0].row).toBe('R1');
+        expect(twoSeat.decisions[0]).toMatchObject({ row: 'R1', action: 'keep' });
     });
 
     it('caps Gemini challenger output at 600 tokens even on Gemini 3.x', async () => {

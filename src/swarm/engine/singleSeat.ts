@@ -26,15 +26,17 @@ import { applySingleSeatGuards } from './singleSeatGuards.ts';
  */
 export const SINGLE_SEAT_PRIMARY_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
 export const SINGLE_SEAT_BACKUP_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
+export const PRODUCER_COHERE_FALLBACK_MODEL = 'command-a-03-2025';
 export const SINGLE_SEAT_ROLE = 'Single-Seat Shadow Manager';
 export const SINGLE_SEAT_ID = 'single-seat';
 export const SINGLE_SEAT_MAX_OUTPUT_TOKENS = 6144;
-/** One attempt per target: Super first, then Gemini 3.8 Flash, Groq 120b, Ultra last. */
+/** One attempt per target: Super, Gemini 3.8 Flash, Groq 120b, Cohere, Ultra last. */
 export const SINGLE_SEAT_TARGET_TIMEOUT_MS = 75_000;
 export const PRODUCER_SEAT_CHAIN: readonly SeatProviderTarget[] = [
     { provider: 'nvidia', model: SINGLE_SEAT_PRIMARY_MODEL },
     { provider: 'gemini', model: 'gemini-3.8-flash' },
     { provider: 'groq', model: 'openai/gpt-oss-120b' },
+    { provider: 'cohere', model: PRODUCER_COHERE_FALLBACK_MODEL },
     { provider: 'nvidia', model: SINGLE_SEAT_BACKUP_MODEL }
 ];
 
