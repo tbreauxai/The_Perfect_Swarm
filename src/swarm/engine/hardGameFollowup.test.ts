@@ -119,7 +119,7 @@ describe('F6 hard game detection', () => {
 });
 
 describe('F6 one follow-up tool round on hard games', () => {
-  it('runs one follow-up tool round, caps extra calls at 2, and targets only the hard game', async () => {
+  it('uses exactly the computed follow-up tools without an LLM selection call and targets only the hard game', async () => {
     const fundamentals = createMockTool('get_matchup_fundamentals', 'Fundamentals for ${game_id}');
     const market = createMockTool('get_market_movement', 'Steam: home_steam | Divergence: none for ${game_id}');
     const injury = createMockTool('get_injury_and_roster_delta', 'Injury report for ${game_id}');
@@ -132,22 +132,13 @@ describe('F6 one follow-up tool round on hard games', () => {
       run: vi.fn(async (prompt: string, _ctx: any, config: any) => {
         toolCalls.push({ prompt, config });
         if (config?.tools?.length) {
-          const toolTurns = toolCalls.filter((c) => c.config?.tools?.length).length;
-          if (toolTurns === 1) {
-            return [
-              '[TOOL_CALL:{"tool":"get_matchup_fundamentals","parameters":{"game_id":"nfl-hard"}}]',
-              '[TOOL_CALL:{"tool":"get_matchup_fundamentals","parameters":{"game_id":"nfl-easy"}}]',
-              '[TOOL_CALL:{"tool":"get_market_movement","parameters":{"game_id":"nfl-easy"}}]'
-            ].join('');
-          }
           return [
-            '[TOOL_CALL:{"tool":"get_market_movement","parameters":{"game_id":"nfl-hard","market_type":"spread"}}]',
-            '[TOOL_CALL:{"tool":"get_market_movement","parameters":{"game_id":"nfl-hard","market_type":"total"}}]',
-            '[TOOL_CALL:{"tool":"get_market_movement","parameters":{"game_id":"nfl-hard","market_type":"ml"}}]',
+            '[TOOL_CALL:{"tool":"get_matchup_fundamentals","parameters":{"game_id":"nfl-hard"}}]',
+            '[TOOL_CALL:{"tool":"get_matchup_fundamentals","parameters":{"game_id":"nfl-easy"}}]',
             '[TOOL_CALL:{"tool":"get_market_movement","parameters":{"game_id":"nfl-easy"}}]'
           ].join('');
         }
-        return JSON.stringify({ summary: 'Final analysis', picks: [] });
+        return JSON.stringify({ summary: 'Final analysis', picks: [{ eventId: 'nfl-hard', side: 'home' }] });
       })
     };
 
@@ -160,23 +151,119 @@ describe('F6 one follow-up tool round on hard games', () => {
       context: new SwarmContext()
     });
 
-    expect(agent.run).toHaveBeenCalledTimes(3);
-    expect(result.rounds).toBe(3);
-    expect(toolCalls[1]?.prompt).toContain('HARD GAME FOLLOW-UP');
-    expect(toolCalls[1]?.prompt).toContain('nfl-hard');
-    expect(toolCalls[1]?.config?.tools?.length).toBeGreaterThan(0);
-    expect(toolCalls[2]?.config?.tools).toBeUndefined();
+    expect(agent.run).toHaveBeenCalledTimes(2);
+    expect(result.rounds).toBe(2);
+    expect(toolCalls.some((call) => call.prompt.includes('HARD GAME FOLLOW-UP'))).toBe(false);
+    expect(toolCalls[0]?.config?.tools?.length).toBeGreaterThan(0);
+    expect(toolCalls[1]?.config?.tools).toBeUndefined();
+    expect(toolCalls[1]?.prompt).toContain('Injury report for nfl-hard');
+    expect(JSON.parse(result.report).picks).toEqual([{ eventId: 'nfl-hard', side: 'home' }]);
 
     const marketCalls = (market.execute as any).mock.calls.map(([params]: any[]) => params);
-    const followUpMarketCalls = marketCalls.filter(
-      (params: any) => params.game_id === 'nfl-hard' && params.market_type
-    );
-    expect(followUpMarketCalls).toEqual([
-      { game_id: 'nfl-hard', market_type: 'spread' },
-      { game_id: 'nfl-hard', market_type: 'total' }
-    ]);
+    const followUpMarketCalls = marketCalls.filter((params: any) => params.game_id === 'nfl-hard');
+    expect(followUpMarketCalls).toEqual([{ game_id: 'nfl-hard', market_type: 'all' }]);
+    expect(marketCalls).toHaveLength(2);
     expect(marketCalls.some((params: any) => params.game_id === 'nfl-easy' && params.market_type !== undefined)).toBe(false);
-    expect(result.toolCallsExecuted.filter((tool) => tool === 'get_market_movement')).toHaveLength(3);
+    expect(result.toolCallsExecuted.filter((tool) => tool === 'get_market_movement')).toHaveLength(2);
+    const injuryCalls = (injury.execute as any).mock.calls.map(([params]: any[]) => params);
+    expect(injuryCalls).toEqual([{ game_id: 'nfl-hard' }]);
+    expect(result.toolCallsExecuted.filter((tool) => tool === 'get_injury_and_roster_delta')).toHaveLength(1);
+    expect(result.toolEvidence).toContain('Injury report for nfl-hard');
+  });
+
+  it('caps deterministic follow-up calls at 2 when the computed map has more tools', async () => {
+    const fundamentals = createMockTool('get_matchup_fundamentals', 'Fundamentals for ${game_id}');
+    const market = createMockTool('get_market_movement', 'Steam: home_steam | Divergence: none for ${game_id}');
+    const injury = createMockTool('get_injury_and_roster_delta', 'Injury report for ${game_id}');
+    const weather = createMockTool('get_environment_and_weather', 'Weather for ${game_id}');
+    const registry = new ToolRegistry([injury, fundamentals, market, weather]);
+    const agent: any = {
+      provider: 'openrouter',
+      role: 'Test Analyst',
+      modelName: 'test-model',
+      run: vi.fn(async (_prompt: string, _ctx: any, config: any) => {
+        if (config?.tools?.length) {
+          return [
+            '[TOOL_CALL:{"tool":"get_environment_and_weather","parameters":{"game_id":"nfl-hard"}}]',
+            '[TOOL_CALL:{"tool":"get_matchup_fundamentals","parameters":{"game_id":"nfl-easy"}}]',
+            '[TOOL_CALL:{"tool":"get_market_movement","parameters":{"game_id":"nfl-easy"}}]'
+          ].join('');
+        }
+        return JSON.stringify({ summary: 'Final analysis', picks: [{ eventId: 'nfl-hard', side: 'away' }] });
+      })
+    };
+
+    const result = await runSeatWithTools({
+      agent,
+      seat: 'analyst',
+      prompt: 'Analyze two games',
+      gameIds: ['nfl-hard', 'nfl-easy'],
+      registry,
+      context: new SwarmContext()
+    });
+
+    expect(agent.run).toHaveBeenCalledTimes(2);
+    expect(result.rounds).toBe(2);
+    const marketCalls = (market.execute as any).mock.calls.map(([params]: any[]) => params);
+    const fundamentalsCalls = (fundamentals.execute as any).mock.calls.map(([params]: any[]) => params);
+    const injuryCalls = (injury.execute as any).mock.calls.map(([params]: any[]) => params);
+    expect(marketCalls.filter((params: any) => params.game_id === 'nfl-hard')).toEqual([]);
+    expect(fundamentalsCalls.filter((params: any) => params.game_id === 'nfl-hard')).toEqual([{ game_id: 'nfl-hard' }]);
+    expect(injuryCalls).toEqual([{ game_id: 'nfl-hard' }]);
+    expect(result.toolCallsExecuted).toEqual([
+      'get_environment_and_weather',
+      'get_matchup_fundamentals',
+      'get_market_movement',
+      'get_injury_and_roster_delta',
+      'get_matchup_fundamentals'
+    ]);
+    expect(JSON.parse(result.report).picks).toEqual([{ eventId: 'nfl-hard', side: 'away' }]);
+  });
+
+  it('spreads capped deterministic follow-up calls across hard games and keeps final picks', async () => {
+    const fundamentals = createMockTool('get_matchup_fundamentals', 'No matchup fundamentals found.');
+    const market = createMockTool('get_market_movement', 'Steam: neutral | Divergence: none for ${game_id}');
+    const injury = createMockTool('get_injury_and_roster_delta', 'No injury report available.');
+    const registry = new ToolRegistry([market, injury, fundamentals]);
+    const agent: any = {
+      provider: 'openrouter',
+      role: 'Test Analyst',
+      modelName: 'test-model',
+      run: vi.fn(async (_prompt: string, _ctx: any, config: any) => {
+        if (config?.tools?.length) {
+          return [
+            '[TOOL_CALL:{"tool":"get_matchup_fundamentals","parameters":{"game_id":"nfl-a"}}]',
+            '[TOOL_CALL:{"tool":"get_matchup_fundamentals","parameters":{"game_id":"nfl-b"}}]'
+          ].join('');
+        }
+        return JSON.stringify({ summary: 'Final analysis', picks: [{ eventId: 'nfl-a', side: 'home' }] });
+      })
+    };
+
+    const result = await runSeatWithTools({
+      agent,
+      seat: 'analyst',
+      prompt: 'Analyze two hard games',
+      gameIds: ['nfl-a', 'nfl-b'],
+      registry,
+      context: new SwarmContext()
+    });
+
+    expect(agent.run).toHaveBeenCalledTimes(2);
+    expect(result.rounds).toBe(2);
+    const marketCalls = (market.execute as any).mock.calls.map(([params]: any[]) => params);
+    expect(marketCalls).toEqual([
+      { game_id: 'nfl-a', market_type: 'all' },
+      { game_id: 'nfl-b', market_type: 'all' }
+    ]);
+    expect((injury.execute as any)).not.toHaveBeenCalled();
+    expect(result.toolCallsExecuted).toEqual([
+      'get_matchup_fundamentals',
+      'get_matchup_fundamentals',
+      'get_market_movement',
+      'get_market_movement'
+    ]);
+    expect(JSON.parse(result.report).picks).toEqual([{ eventId: 'nfl-a', side: 'home' }]);
   });
 
   it('leaves a normal game on the current single tool round', async () => {
@@ -210,7 +297,7 @@ describe('F6 one follow-up tool round on hard games', () => {
     expect(agent.run.mock.calls.some((call: any[]) => String(call[0]).includes('HARD GAME FOLLOW-UP'))).toBe(false);
   });
 
-  it('gives a hard prefetch betting seat one follow-up round before its final verdict', async () => {
+  it('runs deterministic follow-up for a hard prefetch betting seat before its final verdict without an LLM selection call', async () => {
     const market = createMockTool('get_market_movement', 'no FanDuel snapshots tracked');
     const fundamentals = createMockTool('get_matchup_fundamentals', 'Form for ${game_id}');
     const registry = new ToolRegistry([market, fundamentals]);
@@ -218,13 +305,12 @@ describe('F6 one follow-up tool round on hard games', () => {
       provider: 'openrouter',
       role: 'Market Proposer',
       modelName: 'test-model',
-      run: vi
-        .fn()
-        .mockImplementationOnce(async (_p: string, _ctx: any, config: any) => {
-          expect(config?.tools?.length).toBeGreaterThan(0);
-          return '[TOOL_CALL:{"tool":"get_matchup_fundamentals","parameters":{"game_id":"nfl-hard"}}]';
-        })
-        .mockResolvedValueOnce(JSON.stringify({ summary: 'Final market verdict', picks: [] }))
+      run: vi.fn(async (prompt: string, _ctx: any, config: any) => {
+        expect(config?.tools).toBeUndefined();
+        expect(prompt).toContain('Form for nfl-hard');
+        expect(prompt).not.toContain('HARD GAME FOLLOW-UP');
+        return JSON.stringify({ summary: 'Final market verdict', picks: [{ eventId: 'nfl-hard', side: 'home' }] });
+      })
     };
 
     const result = await runSeatWithTools({
@@ -236,11 +322,13 @@ describe('F6 one follow-up tool round on hard games', () => {
       context: new SwarmContext()
     });
 
-    expect(agent.run).toHaveBeenCalledTimes(2);
-    expect(result.rounds).toBe(2);
+    expect(agent.run).toHaveBeenCalledTimes(1);
+    expect(result.rounds).toBe(1);
     expect((fundamentals.execute as any)).toHaveBeenCalledTimes(1);
+    expect((fundamentals.execute as any)).toHaveBeenCalledWith({ game_id: 'nfl-hard' }, expect.anything());
     expect(result.toolCallsExecuted).toEqual(['get_market_movement', 'get_matchup_fundamentals']);
     expect(result.toolEvidence).toContain('Form for nfl-hard');
+    expect(JSON.parse(result.report).picks).toEqual([{ eventId: 'nfl-hard', side: 'home' }]);
   });
 
   it('does not add a follow-up round to morning judge runs', async () => {

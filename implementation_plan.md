@@ -1,44 +1,27 @@
-# L88 — Stale Router and Provider Defaults Plan
+# L89 — Deterministic Hard-Game Follow-Up Plan
 
 ## Goal
-Update stale default model IDs in TPS router/provider config/rosters to current verified models. Keep provider seats, fallback chains, timeouts, and budgets unchanged. OpenRouter defaults stay `:free`. Add regression tests that defaults are non-stale and fallback chains resolve.
+Remove the extra LLM tool-selection call in the hard-game follow-up path and execute the follow-up tools from the already-computed deterministic `followUpToolsByGame` map. Keep the same follow-up tool coverage/cap, result shape, error handling, timeouts, seats, routing, budgets, O18 anti-pass behavior, and critic prefetch (PR #265).
 
 ## Base / Branch
-- Base: `main` `9fb4fba4` (L87 merged)
-- Branch: `fix/l88-stale-router-defaults`
+- Base: `main` `1bc2f55e` (L88 merged, PR #373)
+- Branch: `fix/l89-deterministic-hard-game-followup`
 
-## Live Check Findings
-- Workspace env has no provider API keys. Render live-model endpoints return `401 Unauthorized` without caller auth; no Render API key/token is available. Keyed provider `/models` checks (Gemini, Groq, Mistral, Cohere, Cloudflare) therefore could not run.
-- Public live API checks (no key):
-  - OpenRouter `GET https://openrouter.ai/api/v1/models` (200): `meta-llama/llama-3.1-8b-instruct:free` absent; `meta-llama/llama-3.3-70b-instruct:free` absent; `nvidia/nemotron-3.5-lightning:free`, `nvidia/nemotron-3.5-super-vl:free`, `openrouter/free`, `google/gemma-4-31b-it:free` present.
-  - NVIDIA `GET https://integrate.api.nvidia.com/v1/models` (200): `nvidia/nemotron-3.5-lightning-30b-a3b` and `nvidia/nemotron-3.5-super-vl-120b-a12b` present; `meta/llama-3.1-8b-instruct`, `meta/llama-3.3-70b-instruct`, `nvidia/llama-3.1-nemotron-ultra-550b-v1` absent.
-- Official docs checks:
-  - Gemini pricing `pricing.md.txt`: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.8-flash`, `gemini-3.6-flash` free of charge; `gemini-2.5-flash` not listed; repo already remaps/excludes 2.0/2.5.
-  - Groq model docs: `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `llama-3.3-70b-versatile` listed; `llama-3.1-8b-instant` legacy enterprise listing.
-  - Cloudflare Workers AI docs: `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `@cf/openai/gpt-oss-20b`, `@cf/qwen/qwen3.8-27b` listed; `@cf/meta/llama-3.1-8b-instruct` and `@cf/qwen/qwen2.5-72b-instruct` absent.
-
-## Stale -> Replacement Mapping
-- `gemini-2.5-flash-lite` -> `gemini-3.5-flash-lite` (repo default, Gemini docs free tier)
-- `gemini-2.5-flash` -> `gemini-3.8-flash` (Gemini docs free tier; live logs use it)
-- `llama-3.1-8b-instant` (Groq) -> `openai/gpt-oss-20b` (already `getRecommendedModel('groq','instant')`, Groq docs)
-- `meta-llama/llama-3.1-8b-instruct:free` (OpenRouter) -> `nvidia/nemotron-3.5-lightning:free` (live OpenRouter API, `:free`)
-- `meta-llama/llama-3.3-70b-instruct:free` (OpenRouter morning replacements) -> `nvidia/nemotron-3.5-lightning:free` (live OpenRouter API, `:free`)
-- `@cf/meta/llama-3.1-8b-instruct` (Cloudflare default/fallbacks) -> `@cf/meta/llama-3.3-70b-instruct-fp8-fast` (Cloudflare docs, already used across repo)
-- `@cf/qwen/qwen2.5-72b-instruct` (Cloudflare fallback) -> `@cf/qwen/qwen3.8-27b` (Cloudflare docs)
-- `gemini-3.5-flash` (non-existent; UI defaults/optimizer list) -> `gemini-3.5-flash-lite` / `gemini-3.1-flash-lite`
+## Investigation
+- Path: `src/swarm/engine/seatToolLoop.ts`, `hardGameFollowUpRound` (called from the prefetch betting-seat path and the normal post-tool-round path).
+- `detectHardGames()` in `src/swarm/engine/hardGameFollowup.ts` computes `followUpToolsByGame` deterministically: for each hard game, untried core key-fact tools from registry order (`get_matchup_fundamentals`, `get_injury_and_roster_delta`, `get_market_movement`), excluding traced/successful tools. `followUpTools` is the union.
+- Before: after computing the map, `hardGameFollowUpRound` built a `HARD GAME FOLLOW-UP` prompt and called `runAgentWithDeadline(followUpPrompt, buildToolsConfig(followUpNativeTools))` to ask the model to choose up to `HARD_GAME_FOLLOWUP_MAX_CALLS` (2) follow-up calls; parsed output was filtered to the hard games/allowed tools and then executed via `executeCalls(..., { extraCap: 2 })`.
+- After: filter hard games to those actually tried in the first round (`toolCallTrace`), so games skipped by `maxToolCalls` stay covered by that cap (preserves `runNov20i` S3 cap=6 fixture). Build follow-up calls directly from `assessment.followUpToolsByGame`, round-robin across hard games, cap at `HARD_GAME_FOLLOWUP_MAX_CALLS`, set `get_market_movement` `market_type` with `resolvePrefetchMarketType(params.marketTypesByGame?.[gId] ?? params.marketType)` and other tools `{ game_id }`, then execute with `executeCalls(..., { extraCap: 2 })` as before. Spreading calls across hard games keeps per-game market/injury coverage and pick output stable on the `criticAuditPicks` fixture. No `HARD GAME FOLLOW-UP` LLM call and no extra LLM round.
+- Preserved: strict-run early return, morning-schema early return, assessment guard, 1500ms per-tool timeout/cache in `executeToolWithCacheAndTimeout`, 2-call extra cap, result fields (`toolEvidence`, `toolEvidenceItems`, `toolCallsExecuted`, `toolCallTrace`, `marketToolRecords`, `coveredEventIds`), and normalized `rounds` (now counts LLM rounds only: prefetch hard path 1, anti-pass 2; normal hard path 2).
+- O18 anti-pass remains unchanged in `seatToolLoop.ts`; existing tests in `seatToolLoop.test.ts` cover a2 anti-pass re-run and morning pass acceptance.
 
 ## Changes
-1. `src/swarm/router.ts`: current Gemini/Groq/OpenRouter defaults; add NVIDIA/Cloudflare cases; unknown fallback `gemini-3.8-flash`.
-2. `src/swarm/server/modelsProvider.ts`, `src/swarm/server/liveModels.ts`: Cloudflare default and fallback model lists current.
-3. `src/swarm/engine/morningProviders.ts`: OpenRouter replacement model current `:free`.
-4. `src/hooks/useSwarmSettings.ts`, `src/components/optimization/optimizationCaches.ts`: remove non-existent `gemini-3.5-flash` defaults.
-5. `README.md`: current free-tier lineup text.
-6. Tests: update `router.test.ts`, `morningProviders.test.ts`, `morningNoGroqPrimary.test.ts`; new `src/swarm/l88RouterDefaults.test.ts`.
-7. No timeout, budget, fallback order, or provider seat changes.
+1. `src/swarm/engine/seatToolLoop.ts`: deterministic follow-up selection; remove LLM follow-up prompt/parse and `normalizeKeyFactTool` import; remove `hardGameFollowUpRan` round increment.
+2. `src/swarm/engine/hardGameFollowup.test.ts`: update fixtures for no LLM follow-up call, exact computed tools (`market_type: all` for market), cap at 2, same tool coverage/evidence/picks; prefetch fixture expects 1 LLM call and same tools invoked; multi-hard-game round-robin coverage test added. Existing `criticAuditPicks` and `runNov20i` fixtures pass with unchanged pick coverage and maxToolCalls cap.
 
 ## Checks
 - [x] `npx tsc --noEmit`
-- [x] Focused tests (8 files, 92 tests pass)
-- [x] `npm run test:unit` — 368 files, 2,857 passed, 6 skipped
+- [x] Focused tests — hardGameFollowup 10, seatToolLoop 22 (incl. O18 anti-pass/morning checks), criticAuditPicks 7, runNov20i 5: 44 pass
+- [x] `npm run test:unit` — 368 files, 2,859 passed, 6 skipped
 - [x] `npm run build`
 - [x] `node scripts/generate-architecture-map.mjs`
