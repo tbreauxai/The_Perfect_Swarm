@@ -7,7 +7,7 @@
 ## Base / Branch
 - Base: `main` `b391bb72` (PR #371 merged)
 - Branch: `fix/l87-full-slate-paging-critic-guard`
-- PR: open, do not merge
+- PR: #372 https://github.com/tbreauxai/The_Perfect_Swarm/pull/372 (open, do not merge)
 
 ## Root Causes
 - `FULL_SLATE_PAGE_MAX_CALLS = 4`: `planFullSlatePages` maxPages 4 × default 7 games/page = 28 games. A 37-game slate has no valid plan; both analyst seats throw `Full-slate paging required but no valid page plan fit provider budget; refusing truncated single-prompt fallback.` before provider calls. 64 games needs 10 pages.

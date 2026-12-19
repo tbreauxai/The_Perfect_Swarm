@@ -37,4 +37,4 @@
 - No live staging/production request was sent in this workspace.
 
 ## PR
-- Pending.
+- #372 — https://github.com/tbreauxai/The_Perfect_Swarm/pull/372 (open against `main` `b391bb72`, branch `fix/l87-full-slate-paging-critic-guard`; do not merge).

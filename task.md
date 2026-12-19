@@ -2,7 +2,7 @@
 
 Base: `main` `b391bb7` (PR #371 merged).
 Branch: `fix/l87-full-slate-paging-critic-guard`.
-PR: pending (open, do not merge).
+PR: #372 https://github.com/tbreauxai/The_Perfect_Swarm/pull/372 (open, do not merge).
 
 ## Stage 1 — Architect
 - [x] Pulled latest main `b391bb72`; created branch.
@@ -27,4 +27,5 @@ PR: pending (open, do not merge).
 - [x] Update `walkthrough.md`, `plans/fix-queues.md` (L87), `implementation_plan.md`, `task.md`.
 
 ## Stage 5 — Git Master
-- [ ] Commit, push branch, open PR against main; do not merge.
+- [x] Commit, push branch, open PR against main; do not merge.
+  - PR #372: https://github.com/tbreauxai/The_Perfect_Swarm/pull/372
