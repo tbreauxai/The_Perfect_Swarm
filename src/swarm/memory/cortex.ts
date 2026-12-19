@@ -1454,7 +1454,10 @@ export class MemoryCortex {
                     if (fs.existsSync(this.persistPath)) {
                         fs.unlinkSync(this.persistPath);
                     }
-                } catch {}
+                } catch (err: any) {
+                    console.warn(`[MemoryCortex] Failed to remove persist file '${this.persistPath}': ${err?.message || err}`);
+                    return false;
+                }
             }
             if (!this.qdrantStorage || !this.qdrantStorage.isAvailable) {
                 this.initialized = false;

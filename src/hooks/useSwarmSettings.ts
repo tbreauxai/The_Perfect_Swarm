@@ -26,6 +26,15 @@ export const DEFAULT_SWARM_SETTINGS: AppSettings = {
   ]
 };
 
+export function persistSwarmSettings(stg: Partial<AppSettings>): void {
+  const sanitized = sanitizeSettingsForStorage(stg);
+  if (typeof localStorage === 'undefined') return;
+  localStorage.setItem('swarm_settings', JSON.stringify(sanitized));
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event('storage'));
+  }
+}
+
 export function sanitizeSettingsForStorage(stg: Partial<AppSettings>): Partial<AppSettings> {
   const cleaned: Partial<AppSettings> = {
     ...stg,
