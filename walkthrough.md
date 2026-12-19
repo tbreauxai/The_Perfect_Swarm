@@ -177,3 +177,12 @@ Report: `.live-verify/2026-12-19-fix-full-board-sizing/verification-report.md`.
 
 ### Checks
 `npx tsc --noEmit`, `npm run lint`, `npm run build`, architecture map pass; full `npm test` pass (unit 375 files / 2,899 passed / 6 skipped; portable, simulation, dist, CLI, server pass); new regressions pass.
+
+---
+
+## Post-Deploy Live Verification — main `b27bc10` (2026-12-19)
+- Method: same 37-game / 222-row fixture (`forceFullSwarm: true`, `bypassCache: true`) sent through `https://duelodds.pages.dev/api/proxy/swarm/stream` with Supabase E2E session; classic first, then scorecard. No in-process app, mock provider, or simulated output. Report: `.live-verify/2026-12-19-b27bc10/verification-report.md`.
+- Classic `wf-1797680714958`: HTTP 200, no `swarm_complete`; `swarm_error run_timeout` 241,386 ms. a1 6/6 pages 37/222 priced 222/222 (1,707–5,009 chars); a2 6/6 completed (7 started) 37/222 priced 264/264 entries (1,704–4,573); early critic 6/6 37/222 priced 222/222 (2,963–6,225). Manager 57 started / 55 completed / 2 failed, 13 planned pages chunked to single-game calls (prompts 665–1,413; frame 11,584, system 19,196, max page 2,050). Page 10/13 chunk 1/2: Gemini 429 quota, NVIDIA then Cohere `run_deadline_exceeded`; `Partial Result Fallback :: Manager Chain Exhausted` degraded `manager`. Counts: prompt-size 0, `prompt_exceeds_provider_limit` 0, `Manager Chain Exhausted` 1, Partial Result Fallback 1.
+- Scorecard `wf-1797681022943`: complete, `partial: false`, degraded `["a1"]`, 199,401 ms, 1 pick. a1 1/6 pages, 7 games / 42 rows priced 42/42, `seat_timeout` 102,103 ms on Gemini page 1 (no failover). a2 6/6 37/222 priced 222/222 (4,088–4,635); early critic 6/6 37/222 priced 222/222 (2,257–5,630); Scorecard Critic 7/7 (6 + 1 repair) 37/222 priced 264/264 (2,603–6,409); Scorecard Manager 7/7 37/222 priced 222/222 (862–4,151; page 1 4,082 vs 13,550; shared frame 8,416). All counts 0.
+- Providers: answered Gemini/NVIDIA (classic), Gemini/NVIDIA/Groq (scorecard); out OpenRouter/Cloudflare daily quota, Groq 429/TPM wait, Gemini 429 later, NVIDIA/Cohere deadline, Mistral input cap.
+- Fix branch `fix/manager-paged-system-budget` off `b27bc10`: `buildManagerSystemForTarget` uses compact paged manager system when full system leaves < 2,000 input tokens and compact leaves more room. New regression in `fullBoardAllSeats.test.ts`; focused 11/11 pass, `tsc --noEmit` pass. Not live-rerun after fix.

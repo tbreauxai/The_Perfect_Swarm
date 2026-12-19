@@ -17,7 +17,8 @@ import {
   resolveCriticBoardLimits,
   resolveManagerBoardLimits
 } from './fullBoardContext.ts';
-import { composePagedManagerBoardPrompt, dispatchManagerPagesByProvider } from './managerPageDispatch.ts';
+import { buildManagerSystemForTarget, composePagedManagerBoardPrompt, dispatchManagerPagesByProvider } from './managerPageDispatch.ts';
+import { COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION, MANAGER_SYSTEM_INSTRUCTION } from './constants.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import type {
   UnifiedGameDossierEntry,
@@ -793,6 +794,28 @@ describe('Full board context reaches every slate-reasoning seat', () => {
     expect(lastPrompt.length).toBeLessThanOrEqual(MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS);
     expect(system.length + lastPrompt.length).toBeLessThanOrEqual(MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS);
     expect(TokenEstimator.estimatePayloadTokens(`${system}\n${lastPrompt}`)).toBeLessThanOrEqual(MANAGER_FULL_BOARD_GROQ_INPUT_TOKENS);
+  });
+
+  it('uses the compact paged manager system when the full system leaves too little board room on Gemini', () => {
+    const baseSystem = MANAGER_SYSTEM_INSTRUCTION;
+    const sharedFrame = `Analyst Reports:\n${'event_id=abc|sport|Team A @ Team B|2026-12-19T00:00:00Z R1 ML Team A(+114) R2 ML Team B(-137) Market: -2.5 / +2.5 (-106)->-2.5 / +2.5 (-110)\n'.repeat(60)}`;
+    const full = `${baseSystem}\n\n${sharedFrame}`;
+    const limit = resolveManagerBoardLimits({ provider: 'gemini', modelName: 'gemini-3.5-flash-lite' });
+    expect(limit.maxInputTokens).toBe(8000);
+    const fullTokens = TokenEstimator.estimatePayloadTokens(full);
+    expect(fullTokens).toBeLessThanOrEqual(limit.maxInputTokens! - 160);
+    expect(limit.maxInputTokens! - fullTokens).toBeLessThan(2000);
+    const built = buildManagerSystemForTarget(
+      { provider: 'gemini', modelName: 'gemini-3.5-flash-lite' },
+      sharedFrame,
+      baseSystem
+    );
+    expect(built).not.toBeNull();
+    expect(built!.system.startsWith(COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION)).toBe(true);
+    expect(built!.system).toContain(sharedFrame);
+    const boardRoom = limit.maxInputTokens! - TokenEstimator.estimatePayloadTokens(built!.system);
+    expect(boardRoom).toBeGreaterThan(limit.maxInputTokens! - fullTokens);
+    expect(boardRoom).toBeGreaterThanOrEqual(2000);
   });
 
   it('re-chunks a manager page for the next provider after prompt_exceeds_provider_limit', async () => {

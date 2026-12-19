@@ -113,9 +113,22 @@ function systemFitsTarget(system: string, limit: FullBoardLimits): boolean {
   return true;
 }
 
+const MIN_PAGED_MANAGER_BOARD_ROOM_TOKENS = 2000;
+
+/** Estimated input-token room left for the page board after the system instruction. */
+function systemBoardRoomTokens(system: string, limit: FullBoardLimits): number {
+  const charRoomTokens = Math.floor(Math.max(0, limit.maxPromptChars - system.length) / 4);
+  if (typeof limit.maxInputTokens === 'number' && limit.maxInputTokens > 0) {
+    const tokenRoom = Math.max(0, limit.maxInputTokens - TokenEstimator.estimatePayloadTokens(system));
+    return Math.min(tokenRoom, charRoomTokens);
+  }
+  return charRoomTokens;
+}
+
 /**
  * Shares the fixed manager frame across pages. The full manager system is kept when it
- * fits the target; tight providers get the terse paged manager system plus the same frame.
+ * fits the target and leaves enough room for page boards; tight providers (or a system
+ * that nearly fills the provider cap) get the terse paged manager system plus the same frame.
  */
 export function buildManagerSystemForTarget(
   target: { provider: string; modelName?: string },
@@ -127,9 +140,18 @@ export function buildManagerSystemForTarget(
   }
   const limit = resolveManagerTargetBoardLimits(target.provider, target.modelName);
   const full = [baseSystemInstruction, sharedFrame].filter(Boolean).join('\n\n');
-  if (systemFitsTarget(full, limit)) return { system: full, inlineFrame: false };
   const compact = [COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION, sharedFrame].filter(Boolean).join('\n\n');
-  if (systemFitsTarget(compact, limit)) return { system: compact, inlineFrame: false };
+  const fullFits = systemFitsTarget(full, limit);
+  const compactFits = systemFitsTarget(compact, limit);
+  if (fullFits && compactFits) {
+    const fullRoom = systemBoardRoomTokens(full, limit);
+    const compactRoom = systemBoardRoomTokens(compact, limit);
+    if (compactRoom > fullRoom && fullRoom < MIN_PAGED_MANAGER_BOARD_ROOM_TOKENS) {
+      return { system: compact, inlineFrame: false };
+    }
+  }
+  if (fullFits) return { system: full, inlineFrame: false };
+  if (compactFits) return { system: compact, inlineFrame: false };
   return null;
 }
 
