@@ -264,7 +264,13 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
   const fallbackList = (typeof (agent as any).getFallbacks === 'function'
     ? (agent as any).getFallbacks()
     : (agent as any).fallbacks) || params.runConfig?.fallbackProviders || [];
-  const targetCount = 1 + (Array.isArray(fallbackList) ? fallbackList.length : 0);
+  const forcedChainRaw = params.runConfig?.forceTargetChain;
+  const forcedTargetCount = Array.isArray(forcedChainRaw)
+    ? forcedChainRaw.filter((t: any) => Boolean(t && t.provider)).length
+    : params.runConfig?.forceTarget?.provider ? 1 : 0;
+  const targetCount = forcedTargetCount > 0
+    ? forcedTargetCount
+    : 1 + (Array.isArray(fallbackList) ? fallbackList.length : 0);
   const offlineSeat = isOfflineSeatRun(agent.role, params.runConfig);
   const baseSeatDeadlineMs = offlineSeat
     ? Math.max(SEAT_DEADLINE_MS, OFFLINE_SEAT_DEADLINE_MS)

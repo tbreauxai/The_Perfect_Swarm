@@ -9,7 +9,7 @@ import {
     resolveCriticPromptLimitInfo
 } from '../agent.ts';
 import type { SwarmContext } from '../context.ts';
-import type { Provider, SwarmEngineSettings } from '../types.ts';
+import type { Provider, ProviderCredential, SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig } from '../experiment.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import { PROVIDER_LIMITS, estimateTokens, globalProviderLimiter } from '../providers/limiter.ts';
@@ -126,6 +126,7 @@ import {
     scrubNoPicksToEvaluateText
 } from '../tools/criticAudit.ts';
 import { buildVerifierEvidence } from './verifierEvidence.ts';
+import { resolveManagerProviderTargets } from './managerPageDispatch.ts';
 import { parseCallerScorecardRuleset, type CallerScorecardPayload } from './callerScorecards.ts';
 import type { UniversalDataFrame } from './universalNormalizer.ts';
 import {
@@ -2224,6 +2225,59 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     }
                 }
             }
+            type SeatFailoverTarget = { provider: string; modelName?: string; apiKey?: string; aiClient?: any };
+            const callSeatPageWithFailover = async <T extends object,>(params: {
+                kind: 'scorecard' | 'classic';
+                pageNumber: number;
+                totalPages: number;
+                forcedTargetChain?: SeatFailoverTarget[];
+                run: (target: SeatFailoverTarget | undefined) => Promise<T>;
+            }): Promise<T> => {
+                const forcedTarget = (analystRunConfig as any)?.forceTarget as SeatFailoverTarget | undefined;
+                const forcedChain = (analystRunConfig as any)?.forceTargetChain as SeatFailoverTarget[] | undefined;
+                const chain: SeatFailoverTarget[] = Array.isArray(params.forcedTargetChain) && params.forcedTargetChain.length > 0
+                    ? params.forcedTargetChain
+                    : Array.isArray(forcedChain) && forcedChain.length > 0
+                        ? forcedChain
+                        : forcedTarget?.provider
+                            ? [forcedTarget]
+                            : resolveManagerProviderTargets(analyst);
+                const targets: Array<SeatFailoverTarget | undefined> = chain.length > 0 ? chain : [undefined];
+                let lastError: any;
+                for (let i = 0; i < targets.length; i++) {
+                    const target = targets[i];
+                    const attemptStartedAt = Date.now();
+                    try {
+                        return await params.run(target);
+                    } catch (err: any) {
+                        lastError = err;
+                        const reason = String(err?.message || err || 'seat_provider_failed');
+                        const nextTarget = targets[i + 1];
+                        if (!nextTarget) break;
+                        context.addEvent({
+                            agentRole: analyst.role,
+                            action: params.kind === 'scorecard'
+                                ? 'Scorecard Seat Provider Failover'
+                                : 'Seat Page Provider Failover',
+                            modelName: `${target?.provider || analyst.provider} / ${target?.modelName || (analyst as any).modelName || 'default'}`,
+                            prompt: `Seat '${seat}' page ${params.pageNumber}/${params.totalPages} failed on ${target?.provider || analyst.provider}; retrying the same page on ${nextTarget.provider}.`,
+                            error: reason.slice(0, 240),
+                            output: {
+                                seat,
+                                page: params.pageNumber,
+                                pages: params.totalPages,
+                                fromProvider: target?.provider || analyst.provider,
+                                toProvider: nextTarget.provider,
+                                retriedSamePage: true,
+                                reason: reason.slice(0, 120),
+                                durationMs: Date.now() - attemptStartedAt
+                            },
+                            durationMs: Date.now() - attemptStartedAt
+                        });
+                    }
+                }
+                throw lastError || new Error('seat_provider_chain_exhausted');
+            };
             try {
                 if (pagedSlatePlans) {
                     const scorecardMaxTokens = scorecardAnalystMaxTokens(settings);
@@ -2238,18 +2292,19 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             const pageGameIds = isCritic
                                 ? page.eventIds.filter(id => auditTargetIds.includes(id))
                                 : page.eventIds;
-                            const pageResult = await runScorecardSeat({
+                            const pageBaseRunConfig: any = {
+                                ...analystRunConfig,
+                                systemInstruction: pageSystem,
+                                maxTokens: scorecardMaxTokens,
+                                maxTokensCap: scorecardMaxTokens,
+                                ...(isCritic && criticForcedTargetChain ? { forceTargetChain: criticForcedTargetChain } : {})
+                            };
+                            const runScorecardPage = (pageRunConfig: any) => runScorecardSeat({
                                 agent: analyst,
                                 seat,
                                 prompt: page.prompt + pagedSuffix,
                                 context,
-                                runConfig: {
-                                    ...analystRunConfig,
-                                    systemInstruction: pageSystem,
-                                    maxTokens: scorecardMaxTokens,
-                                    maxTokensCap: scorecardMaxTokens,
-                                    ...(isCritic && criticForcedTargetChain ? { forceTargetChain: criticForcedTargetChain } : {})
-                                },
+                                runConfig: pageRunConfig,
                                 schema: isCritic ? CriticScorecardSchema : AnalystScorecardSchema,
                                 registry: seatActiveRegistry,
                                 finalInstruction: pagedScorecardInstruction,
@@ -2261,6 +2316,20 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 workflowId: (context as any).id || (config as any).workflowId,
                                 domain: (settings as any)?.domain
                             });
+                            const pageResult = isCritic
+                                ? await runScorecardPage(pageBaseRunConfig)
+                                : await callSeatPageWithFailover({
+                                    kind: 'scorecard',
+                                    pageNumber: page.index + 1,
+                                    totalPages: pagedSlatePlans.length,
+                                    run: target => {
+                                        const pageRunConfig: any = target
+                                            ? { ...pageBaseRunConfig, forceTarget: target }
+                                            : pageBaseRunConfig;
+                                        if (target) delete pageRunConfig.forceTargetChain;
+                                        return runScorecardPage(pageRunConfig);
+                                    }
+                                });
                             pageResults.push({ ...pageResult, coveredEventIds: page.coveredEventIds });
                         }
                         const criticPaged = isCritic;
@@ -2295,7 +2364,12 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                     ? criticPagedFinalInstruction
                                     : 'Review this board part and confirm pass/no-picks when no proposed picks exist in it; emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}, adding no picks.')
                                 : 'Hop-1 matchup fundamentals, injuries, and market movement are already supplied above. Do not say tools have not been called; provide your specialist picks and analysis for this slate part in JSON format.';
-                            const pageResult = await runSeatWithTools({
+                            const pageBaseRunConfig: any = {
+                                ...analystRunConfig,
+                                systemInstruction: pageSystem,
+                                ...(isCritic && criticForcedTargetChain ? { forceTargetChain: criticForcedTargetChain } : {})
+                            };
+                            const runClassicPage = (pageRunConfig: any) => runSeatWithTools({
                                 agent: analyst,
                                 seat,
                                 prompt: page.prompt,
@@ -2308,12 +2382,22 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 gameId: pageGameIds[0] || allGameIds[0] || parsedHeaders[0]?.eventId,
                                 gameIds: pageGameIds,
                                 cache: sharedQueryCache,
-                                runConfig: {
-                                    ...analystRunConfig,
-                                    systemInstruction: pageSystem,
-                                    ...(isCritic && criticForcedTargetChain ? { forceTargetChain: criticForcedTargetChain } : {})
-                                }
+                                runConfig: pageRunConfig
                             });
+                            const pageResult = isCritic
+                                ? await runClassicPage(pageBaseRunConfig)
+                                : await callSeatPageWithFailover({
+                                    kind: 'classic',
+                                    pageNumber: page.index + 1,
+                                    totalPages: pagedSlatePlans.length,
+                                    run: target => {
+                                        const pageRunConfig: any = target
+                                            ? { ...pageBaseRunConfig, forceTarget: target }
+                                            : pageBaseRunConfig;
+                                        if (target) delete pageRunConfig.forceTargetChain;
+                                        return runClassicPage(pageRunConfig);
+                                    }
+                                });
                             pageResults.push(pageResult);
                         }
                         const merged = isCritic

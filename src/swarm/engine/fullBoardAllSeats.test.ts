@@ -14,10 +14,18 @@ import {
   formatFullBoardCompactText,
   MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS,
   MANAGER_FULL_BOARD_GROQ_INPUT_TOKENS,
+  planFullBoardPages,
   resolveCriticBoardLimits,
   resolveManagerBoardLimits
 } from './fullBoardContext.ts';
-import { buildManagerSystemForTarget, composePagedManagerBoardPrompt, dispatchManagerPagesByProvider } from './managerPageDispatch.ts';
+import {
+  buildManagerSystemForTarget,
+  composePagedManagerBoardPrompt,
+  dispatchManagerPagesByProvider,
+  MANAGER_PAGE_DEADLINE_RESERVE_MS,
+  MANAGER_PAGE_MAX_DEADLINE_MS
+} from './managerPageDispatch.ts';
+import { PROVIDER_CALL_DEADLINES } from './seatToolLoop.ts';
 import { COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION, MANAGER_SYSTEM_INSTRUCTION } from './constants.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import type {
@@ -915,5 +923,223 @@ describe('Full board context reaches every slate-reasoning seat', () => {
     expect(result.pagesCompleted).toBe(1);
     expect(result.responses).toHaveLength(1);
     expect(result.providersUsed).toEqual(['nvidia']);
+  });
+
+  it('keeps manager pages near the board-derived count on a 37-game board with the compact system selected', async () => {
+    globalProviderLimiter.reset();
+    const fixture = buildFullBoardFixture(37);
+    const headers = parseGameHeaders(fixture.board);
+    const boardPageCount = Math.ceil(37 / 7);
+    const sharedFrame = `Analyst Reports:\n${'event_id=abc|sport|Team A @ Team B|2026-12-19T00:00:00Z R1 ML Team A(+114) R2 ML Team B(-137) Market: -2.5 / +2.5 (-106)->-2.5 / +2.5 (-110)\n'.repeat(60)}`;
+    const target = { provider: 'gemini', modelName: 'gemini-3.5-flash-lite' };
+    const built = buildManagerSystemForTarget(target, sharedFrame, MANAGER_SYSTEM_INSTRUCTION);
+    expect(built).not.toBeNull();
+    expect(built!.system.startsWith(COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION)).toBe(true);
+    expect(built!.system).toContain(sharedFrame);
+    const limits = resolveManagerBoardLimits(target);
+    const planned = planFullBoardPages({
+      headers,
+      entries: fixture.entries,
+      systemInstruction: built!.system,
+      maxPromptChars: limits.maxPromptChars,
+      ...(limits.maxInputTokens !== undefined ? { maxInputTokens: limits.maxInputTokens } : {}),
+      maxPages: MAX_SLATE_EVENTS,
+      maxGamesPerPage: 7,
+      headerOptionsLimit: 0,
+      toolSchemaChars: 2,
+      dossierCharReserve: 96,
+      composePrompt: composePagedManagerBoardPrompt
+    });
+    expect(planned).not.toBeNull();
+    const plannedPages = planned!.plan.pages;
+    expect(plannedPages.length).toBeGreaterThanOrEqual(boardPageCount - 1);
+    expect(plannedPages.length).toBeLessThanOrEqual(boardPageCount + 1);
+    for (const page of plannedPages) {
+      expect(page.eventIds.length).toBeGreaterThanOrEqual(2);
+      expect(page.eventIds.length).toBeLessThanOrEqual(7);
+      expect(page.prompt).toContain('Full Slate Part');
+    }
+
+    const executeCalls: PromptCall[] = [];
+    const manager: any = {
+      id: 'manager-compact',
+      role: 'Manager Node',
+      provider: 'gemini',
+      modelName: 'gemini-3.5-flash-lite',
+      _system: '',
+      setSystemInstruction(value: string) { this._system = value; },
+      getSystemInstruction() { return this._system; },
+      getPrimaryCredential() { return { provider: 'gemini', modelName: 'gemini-3.5-flash-lite', apiKey: 'k-gemini' }; },
+      getFallbacks() { return []; }
+    };
+    const pageSpecs = plannedPages.map(page => ({
+      index: page.index,
+      total: page.total,
+      eventIds: page.eventIds,
+      headersText: page.headersText,
+      dossierText: page.dossierText
+    }));
+    const result = await dispatchManagerPagesByProvider({
+      managerAgent: manager,
+      context: new SwarmContext(),
+      runConfig: {},
+      sharedFrame,
+      baseSystemInstruction: MANAGER_SYSTEM_INSTRUCTION,
+      pages: pageSpecs,
+      allHeaders: headers,
+      allEntries: fixture.entries,
+      composePrompt: composePagedManagerBoardPrompt,
+      runCall: async (agent: any, prompt: string) => {
+        executeCalls.push({ system: agent.getSystemInstruction(), prompt });
+        return JSON.stringify({ summary: 'Compact paged manager review.', picks: [], components: [] });
+      },
+      label: 'test-compact-page-count'
+    });
+    expect(result.pagesCompleted).toBe(plannedPages.length);
+    expect(executeCalls.length).toBe(plannedPages.length);
+    expect(executeCalls.length).toBeLessThanOrEqual(boardPageCount + 1);
+    expect(executeCalls.length).toBeLessThan(37);
+    for (const call of executeCalls) {
+      expect(call.system.startsWith(COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION)).toBe(true);
+      expect(call.system).toContain(sharedFrame);
+      const pageGames = (call.prompt.match(/event_id=/g) || []).length;
+      expect(pageGames).toBeGreaterThanOrEqual(2);
+      expect(pageGames).toBeLessThanOrEqual(7);
+    }
+    assertFullBoardAcrossCalls('compact manager execute', executeCalls, fixture, {
+      maxPromptChars: limits.maxPromptChars,
+      ...(limits.maxInputTokens !== undefined ? { maxInputTokens: limits.maxInputTokens } : {})
+    });
+  });
+
+  it('scorecard a1 page timeout fails over to provider 2, retries the same page, and keeps the full board', async () => {
+    globalProviderLimiter.reset();
+    const fixture = buildFullBoardFixture(37);
+    const geminiCalls: PromptCall[] = [];
+    const nvidiaCalls: PromptCall[] = [];
+    let system = '';
+    const a1: any = {
+      id: 'a1',
+      role: 'Quant Proposer',
+      provider: 'gemini',
+      modelName: 'gemini-3.5-flash-lite',
+      setSystemInstruction(value: string) { system = value; },
+      getSystemInstruction() { return system; },
+      getPrimaryCredential() { return { provider: 'gemini', modelName: 'gemini-3.5-flash-lite', apiKey: 'k-gemini' }; },
+      getFallbacks() { return [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'k-nvidia' }]; },
+      async run(prompt: string, _ctx: any, cfg: any) {
+        const targetProvider = String(cfg?.forceTarget?.provider || 'gemini');
+        if (targetProvider === 'gemini') {
+          geminiCalls.push({ system, prompt });
+          return await new Promise(() => {});
+        }
+        nvidiaCalls.push({ system, prompt });
+        const row = prompt.match(/\bR\d+\b/)?.[0] || 'R1';
+        return JSON.stringify({
+          seat: 'a1',
+          picks: [{ row, note: 'page reviewed after failover' }],
+          parlay: { rows: [row], targetFit: 'near' },
+          edge: 1.1,
+          key_risk: 'line movement risk',
+          confidence: 0.58,
+          status: 'ok',
+          coveredEventIds: []
+        });
+      }
+    };
+    const context = new SwarmContext();
+    const executeScorecard = createAnalystExecutor({
+      task: "Analyze today's full slate",
+      chunks: [fixture.board],
+      profile: {},
+      historicalContext: '',
+      targetAppId: 'test-app',
+      context,
+      toolRegistry: new ToolRegistry([]),
+      analystClusterMap: new Map(),
+      bypassCache: true,
+      scorecardMode: true,
+      unifiedDossier: fixture.dossier,
+      eventIds: fixture.events,
+      settings: { appId: 'test-app' } as any
+    });
+    const originalGeminiDeadline = PROVIDER_CALL_DEADLINES.gemini ?? 20000;
+    PROVIDER_CALL_DEADLINES.gemini = 200;
+    try {
+      const result: any = await executeScorecard(a1, fixture.board, 0);
+      expect(geminiCalls.length).toBeGreaterThanOrEqual(5);
+      expect(nvidiaCalls.length).toBe(geminiCalls.length);
+      expect(nvidiaCalls.length).toBeLessThan(fixture.events.length);
+      expect(nvidiaCalls.every(call => (call.prompt.match(/event_id=/g) || []).length >= 2)).toBe(true);
+      assertFullBoardAcrossCalls('a1 scorecard failover', nvidiaCalls, fixture, {
+        maxPromptChars: seatBudget('gemini').maxPromptChars
+      });
+      expect(result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
+      expect(result.coveredEventIds).toHaveLength(37);
+      const failovers = context.events.filter(e => e.action === 'Scorecard Seat Provider Failover');
+      expect(failovers.length).toBe(nvidiaCalls.length);
+      expect(failovers.every(e => (e as any).output?.fromProvider === 'gemini' && (e as any).output?.toProvider === 'nvidia' && (e as any).output?.retriedSamePage === true)).toBe(true);
+    } finally {
+      PROVIDER_CALL_DEADLINES.gemini = originalGeminiDeadline;
+    }
+  }, 30000);
+
+  it('caps one manager page deadline and reserves deadline for the remaining pages', async () => {
+    globalProviderLimiter.reset();
+    const fixture = buildFullBoardFixture(37);
+    const headers = parseGameHeaders(fixture.board);
+    const context = new SwarmContext();
+    const manager: any = {
+      id: 'manager-deadline',
+      role: 'Manager Node',
+      provider: 'gemini',
+      modelName: 'gemini-3.5-flash-lite',
+      _system: 'Manager system instruction.',
+      setSystemInstruction(value: string) { this._system = value; },
+      getSystemInstruction() { return this._system; },
+      getPrimaryCredential() { return { provider: 'gemini', modelName: 'gemini-3.5-flash-lite', apiKey: 'k-gemini' }; },
+      getFallbacks() { return []; }
+    };
+    const calls: Array<{ page: number; totalTimeoutMs: number }> = [];
+    const pages = fixture.events.slice(0, 4).map((eventId, index) => ({
+      index,
+      total: 4,
+      eventIds: [eventId],
+      headersText: '',
+      dossierText: ''
+    }));
+    const result = await dispatchManagerPagesByProvider({
+      managerAgent: manager,
+      context,
+      runConfig: {},
+      sharedFrame: 'Shared fixed manager frame.',
+      baseSystemInstruction: 'Manager system instruction.',
+      pages,
+      allHeaders: headers,
+      allEntries: fixture.entries,
+      composePrompt: composePagedManagerBoardPrompt,
+      totalTimeBudgetMs: 100_000,
+      runCall: async (_agent: any, _prompt: string, _context: any, _cfg: any, options: any) => {
+        calls.push({ page: calls.length + 1, totalTimeoutMs: Number(options?.totalTimeoutMs) });
+        return JSON.stringify({ summary: 'page ok', picks: [], components: [] });
+      },
+      label: 'test-page-deadline'
+    });
+    expect(result.pagesCompleted).toBe(4);
+    expect(calls).toHaveLength(4);
+    expect(calls[0]!.totalTimeoutMs).toBeLessThanOrEqual(100_000 - 3 * MANAGER_PAGE_DEADLINE_RESERVE_MS);
+    for (const call of calls) {
+      expect(call.totalTimeoutMs).toBeGreaterThan(0);
+      expect(call.totalTimeoutMs).toBeLessThanOrEqual(MANAGER_PAGE_MAX_DEADLINE_MS);
+    }
+    const guardEvents = context.events.filter(e => e.action === 'Manager Page Deadline Guard');
+    expect(guardEvents).toHaveLength(4);
+    expect((guardEvents[0] as any).output.reservedForRemainingPagesMs).toBe(3 * MANAGER_PAGE_DEADLINE_RESERVE_MS);
+    expect((guardEvents[3] as any).output.reservedForRemainingPagesMs).toBe(0);
+    for (const event of guardEvents) {
+      expect((event as any).output.remainingDeadlineMs).toBeGreaterThan(0);
+      expect((event as any).output.pageBudgetMs).toBeGreaterThan(0);
+      expect((event as any).output.pageBudgetMs).toBeLessThanOrEqual(MANAGER_PAGE_MAX_DEADLINE_MS);
+    }
   });
 });
