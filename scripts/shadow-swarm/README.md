@@ -224,7 +224,10 @@ npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
   a row is duplicated, two legs resolve to the same canonical event id + market + selection
   (duplicate leg, ignoring case/whitespace), or two legs are from the same event, the record is
   written with `status: "no_play"`, empty `legs`, a clear `noPlayReason`, and zero stake. The tool
-  never invents or substitutes legs.
+  never invents or substitutes legs. Exception: an incomplete snapshot (compact slate only, empty
+  context sections, or missing/unusable per-event dossier `Fundamentals`/`Market` context) is an
+  input error. It exits non-zero before any seat runs and does not write `pick.json`; the Manager
+  `no_play` path also throws instead of recording a clean `no_play` for such a snapshot.
 - Writes the run report and the locked pick deterministically to
   `<runs-dir>/<date>/pick.json` (default `shadow-runs/<date>/pick.json`). If `pick.json` already
   exists, the command exits non-zero before calling the seats; the file is written with an
@@ -383,11 +386,14 @@ npm run shadow:swarm -- audit --date 2026-12-17 \
 ## Daily flow
 
 1. **Noon — pick.** From DuelOdds, `npm run shadow:noon` checks `swarm_input_snapshots` for
-   today's fresh parlay snapshot (>=1 event); if none, it triggers a real swarm parlay run for
-   today's slate through the DuelOdds->TPS proxy (which captures the snapshot), waits, then
-   exports that exact snapshot id and runs this `pick` command with `--bet-id` support. If the
-   trigger fails or no fresh snapshot with events appears, it runs `no-play --date ... --reason
-   ...` (never an older day's snapshot). Or run `pick` manually after exporting:
+   today's fresh parlay snapshot (>=1 event with game context, not compact-slate-only); if none,
+   it triggers a real swarm parlay run for today's slate through the DuelOdds->TPS proxy (which
+   captures the snapshot), waits, then exports that exact snapshot id and runs this `pick` command
+   with `--bet-id` support. Triggered exports include matchup/injuries context and a game dossier
+   (`Fundamentals`, `Injuries`, `Market`) for every event, with batched context lookups capped at
+   20 events per request. Incomplete snapshots fail as errors; if the trigger fails or no fresh
+   snapshot with events appears, `shadow:noon` runs `no-play --date ... --reason ...` (never an
+   older day's snapshot). Or run `pick` manually after exporting:
    ```bash
    npm run shadow:swarm -- pick --snapshot <slate-snapshot.json> --date 2026-12-17 \
      --lessons Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md

@@ -679,6 +679,47 @@ describe('daily pick lock', () => {
     expect(pickConfidenceOnly.winProbabilitySource).toBeNull();
   });
 
+  it('fails an incomplete snapshot as an error instead of recording Manager no_play', () => {
+    const data = [
+      '=== COMPACT SLATE ===',
+      'event_id=nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R1:SPR CHA -2.5(-110)',
+      'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | rows=R4:SPR BUF -1.5(-110)',
+      'event_id=nhl-1 | sport=icehockey_nhl | New York Rangers @ Colorado Avalanche | rows=R7:SPR COL -1.5(-110)',
+    ].join('\n');
+    const rawRequest = makeRawRequest();
+    rawRequest.data = data;
+    const snapshot = adaptShadowSnapshot(rawRequest);
+    const passReport = minimalLockReport([], 'run-incomplete-pass');
+    passReport.finalManagerResult = {
+      ...passReport.finalManagerResult,
+      picks: [],
+      wageringPass: true,
+      status: 'no_play',
+    };
+    expect(() =>
+      buildLockedPick({
+        report: passReport,
+        snapshot,
+        date: DATE,
+        lessons: null,
+      }),
+    ).toThrow(/incomplete snapshot.*compact_slate_only/i);
+
+    const failedReport = {
+      ...minimalLockReport([], 'run-incomplete-fail'),
+      finalStatus: 'failed' as const,
+      finalManagerResult: null,
+    };
+    expect(() =>
+      buildLockedPick({
+        report: failedReport as any,
+        snapshot,
+        date: DATE,
+        lessons: null,
+      }),
+    ).toThrow(/incomplete snapshot/i);
+  });
+
   it('L68: rejects duplicate legs by canonical event id + market + selection without locking', () => {
     const data = [
       '=== COMPACT SLATE ===',

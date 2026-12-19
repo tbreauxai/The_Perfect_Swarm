@@ -253,6 +253,45 @@ describe('shadow snapshot adapter', () => {
 });
 
 describe('shadow swarm run', () => {
+  it('fails a compact-slate-only snapshot as an error before any seat runs', async () => {
+    const raw = makeRawRequest();
+    raw.data = [
+      '=== COMPACT SLATE ===',
+      'event_id=nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R1:SPR CHA -2.5(-110)',
+      'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | rows=R4:SPR BUF -1.5(-110)',
+    ].join('\n');
+    const snapshot = adaptShadowSnapshot(raw);
+    await expect(runShadowSwarm(snapshot, { timeoutMs: 5000 })).rejects.toThrow(
+      /incomplete snapshot.*compact_slate_only/i,
+    );
+    expect(calls.a1).toHaveLength(0);
+    expect(calls.a2).toHaveLength(0);
+    expect(calls.critic).toHaveLength(0);
+    expect(calls.manager).toHaveLength(0);
+  });
+
+  it('fails snapshots with missing per-event dossier fundamentals or market context', async () => {
+    const raw = makeRawRequest();
+    raw.data = [
+      '=== COMPACT SLATE ===',
+      'event_id=nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R1:SPR CHA -2.5(-110)',
+      'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | rows=R4:SPR BUF -1.5(-110)',
+      '',
+      '=== GAME DOSSIER: nba-1 ===',
+      'Fundamentals: Home (CHA): W-L 7-3 | L5: 4-1',
+      'Market: ML CHA(-150)',
+      '',
+      '=== GAME DOSSIER: nfl-1 ===',
+      'Fundamentals: Home (BUF): W-L 8-2 | L5: 4-1',
+      'Market: unavailable (no FanDuel market rows)',
+    ].join('\n');
+    const snapshot = adaptShadowSnapshot(raw);
+    await expect(runShadowSwarm(snapshot, { timeoutMs: 5000 })).rejects.toThrow(
+      /incomplete snapshot.*missing_event_dossiers.*nfl-1/i,
+    );
+    expect(calls.a1).toHaveLength(0);
+  });
+
   it('reuses the real seat prompts, system instructions, schemas, and configs', async () => {
     const snapshot = adaptShadowSnapshot(makeExportedSnapshot());
     const report = await runShadowSwarm(snapshot, { timeoutMs: 5000 });
