@@ -4,6 +4,7 @@ import {
     HISTORY_PURPOSES,
     MAX_RETRIEVAL_GROUPS,
     MAX_UNIQUE_EVENTS,
+    MAX_SLATE_EVENTS,
     MAX_UNIQUE_ENTITIES,
     MAX_ENVELOPE_METADATA_BYTES,
     MAX_REQUEST_ID_LENGTH,
@@ -29,6 +30,7 @@ export {
     HISTORY_PURPOSES,
     MAX_RETRIEVAL_GROUPS,
     MAX_UNIQUE_EVENTS,
+    MAX_SLATE_EVENTS,
     MAX_UNIQUE_ENTITIES,
     MAX_ENVELOPE_METADATA_BYTES,
     MAX_REQUEST_ID_LENGTH,
@@ -468,11 +470,14 @@ export function resolveTrustedRetrievalScope(
                 reason: 'empty_eventIds'
             };
         }
-        if (parsedEvents.values.length > MAX_UNIQUE_EVENTS) {
+        // Full-slate board requests carry every board game as root eventIds without a
+        // retrievalContext envelope; keep the stricter 20-event cap for explicit envelopes.
+        const eventLimit = hasExplicitRetrievalContext ? MAX_UNIQUE_EVENTS : MAX_SLATE_EVENTS;
+        if (parsedEvents.values.length > eventLimit) {
             return {
                 ok: false,
                 status: 400,
-                error: `eventIds cannot exceed ${MAX_UNIQUE_EVENTS} unique events`,
+                error: `eventIds cannot exceed ${eventLimit} unique events`,
                 reason: 'event_ids_limit_exceeded'
             };
         }
@@ -779,11 +784,14 @@ export function resolveTrustedRetrievalScope(
         }
     }
 
-    if (uniqueEvents.length > MAX_UNIQUE_EVENTS) {
+    const scopeEventLimit = hasExplicitRetrievalContext ? MAX_UNIQUE_EVENTS : MAX_SLATE_EVENTS;
+    if (uniqueEvents.length > scopeEventLimit) {
         return {
             ok: false,
             status: 400,
-            error: `Total unique eventIds across groups cannot exceed ${MAX_UNIQUE_EVENTS}`,
+            error: hasExplicitRetrievalContext
+                ? `Total unique eventIds across groups cannot exceed ${MAX_UNIQUE_EVENTS}`
+                : `eventIds cannot exceed ${MAX_SLATE_EVENTS} unique events`,
             reason: 'event_ids_limit_exceeded'
         };
     }

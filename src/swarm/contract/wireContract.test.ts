@@ -8,6 +8,7 @@ import {
   WIRE_CONTRACT_DRIFT,
   MAX_RETRIEVAL_GROUPS,
   MAX_UNIQUE_EVENTS,
+  MAX_SLATE_EVENTS,
   MAX_UNIQUE_ENTITIES,
   MAX_ENVELOPE_METADATA_BYTES,
   ALLOWED_SNAPSHOT_REF_KEYS,
@@ -44,6 +45,7 @@ describe('S1: wireContract v1 & drift pin', () => {
     expect(SCOPE_SNAP_KEYS).toBe(ALLOWED_SNAPSHOT_REF_KEYS);
     expect(MAX_RETRIEVAL_GROUPS).toBe(4);
     expect(MAX_UNIQUE_EVENTS).toBe(20);
+    expect(MAX_SLATE_EVENTS).toBe(64);
     expect(MAX_UNIQUE_ENTITIES).toBe(40);
     expect(MAX_ENVELOPE_METADATA_BYTES).toBe(4096);
     expect(SLIM_PAYLOAD_VERSION).toBe('slim-v1');
