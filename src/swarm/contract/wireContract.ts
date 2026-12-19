@@ -42,6 +42,8 @@ export type HistoryPurpose = (typeof HISTORY_PURPOSES)[number];
 
 export const MAX_RETRIEVAL_GROUPS = 4;
 export const MAX_UNIQUE_EVENTS = 20;
+/** Full-slate board requests may carry up to this many root eventIds (no retrievalContext envelope). */
+export const MAX_SLATE_EVENTS = 64;
 export const MAX_UNIQUE_ENTITIES = 40;
 export const MAX_ENVELOPE_METADATA_BYTES = 4096;
 export const MAX_REQUEST_ID_LENGTH = 128;
@@ -234,6 +236,7 @@ export const WIRE_CONTRACT_V1_DESCRIPTOR = {
   caps: {
     MAX_RETRIEVAL_GROUPS,
     MAX_UNIQUE_EVENTS,
+    MAX_SLATE_EVENTS,
     MAX_UNIQUE_ENTITIES,
     MAX_ENVELOPE_METADATA_BYTES,
     MAX_REQUEST_ID_LENGTH,

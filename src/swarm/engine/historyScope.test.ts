@@ -3,7 +3,9 @@ import { Hono } from 'hono';
 import {
     resolveTrustedRetrievalScope,
     parseAndValidateAsOf,
-    isValidCalendarDate
+    isValidCalendarDate,
+    MAX_SLATE_EVENTS,
+    MAX_UNIQUE_EVENTS
 } from './historyScope.ts';
 import { registerAnalyzeRoutes } from '../server/routes/analyze.ts';
 import { MemoryCortex } from '../memory.ts';
@@ -224,6 +226,25 @@ describe('historyScope validation and trusted scope binding', () => {
         if (!tooManyGroups.ok) {
             expect(tooManyGroups.reason).toBe('invalid_groups_count');
         }
+
+        // Old retrieval-envelope boundary: 20 events accepted, 21 rejected.
+        const twentyEvents = Array.from({ length: MAX_UNIQUE_EVENTS }, (_, i) => `ev-${i + 1}`);
+        const maxEnvelopeEvents = resolveTrustedRetrievalScope({
+            body: {
+                retrievalContext: {
+                    version: 1,
+                    groups: [
+                        {
+                            sport: 'americanfootball_nfl',
+                            date: '2026-11-06',
+                            eventIds: twentyEvents
+                        }
+                    ]
+                }
+            },
+            now: fixedNow
+        });
+        expect(maxEnvelopeEvents.ok).toBe(true);
 
         const twentyOneEvents = Array.from({ length: 21 }, (_, i) => `ev-${i + 1}`);
         const tooManyEvents = resolveTrustedRetrievalScope({
@@ -498,5 +519,69 @@ describe('historyScope validation and trusted scope binding', () => {
             payload: 'slim-v1',
             reason: 'slim_context_ineligible'
         });
+    });
+
+    it('accepts a 37-event full-slate root scope and rejects absurd eventIds above MAX_SLATE_EVENTS', () => {
+        const fixedSlateNow = new Date('2026-12-18T18:00:00.000Z');
+        const thirtySevenEvents = Array.from({ length: 37 }, (_, i) => `evt-${String(i + 1).padStart(2, '0')}`);
+        const fullSlate = resolveTrustedRetrievalScope({
+            body: {
+                payload: 'slim-v1',
+                task: 'Full slate board',
+                date: '2026-12-18',
+                sport: 'basketball_nba',
+                eventIds: thirtySevenEvents
+            },
+            callerAppId: 'duelodds',
+            now: fixedSlateNow
+        });
+        expect(fullSlate.ok).toBe(true);
+        if (fullSlate.ok) {
+            expect(fullSlate.scope.eventIds).toEqual(thirtySevenEvents);
+            expect(fullSlate.scope.groups).toHaveLength(1);
+            expect(fullSlate.scope.groups[0]?.eventIds).toHaveLength(37);
+        }
+
+        const atSlateCap = Array.from({ length: MAX_SLATE_EVENTS }, (_, i) => `evt-${i + 1}`);
+        const acceptedCap = resolveTrustedRetrievalScope({
+            body: { task: 'Full slate', eventIds: atSlateCap },
+            callerAppId: 'duelodds',
+            now: fixedSlateNow
+        });
+        expect(acceptedCap.ok).toBe(true);
+
+        const overSlateCap = Array.from({ length: MAX_SLATE_EVENTS + 1 }, (_, i) => `evt-${i + 1}`);
+        const rejected = resolveTrustedRetrievalScope({
+            body: { task: 'Full slate', eventIds: overSlateCap },
+            callerAppId: 'duelodds',
+            now: fixedSlateNow
+        });
+        expect(rejected.ok).toBe(false);
+        if (!rejected.ok) {
+            expect(rejected.status).toBe(400);
+            expect(rejected.reason).toBe('event_ids_limit_exceeded');
+            expect(rejected.error).toContain(String(MAX_SLATE_EVENTS));
+        }
+
+        // Explicit retrieval envelopes still enforce the old 20-event cap.
+        const envelopeOverOldBoundary = resolveTrustedRetrievalScope({
+            body: {
+                retrievalContext: {
+                    version: 1,
+                    groups: [
+                        {
+                            sport: 'basketball_nba',
+                            date: '2026-12-18',
+                            eventIds: thirtySevenEvents.slice(0, MAX_UNIQUE_EVENTS + 1)
+                        }
+                    ]
+                }
+            },
+            now: fixedSlateNow
+        });
+        expect(envelopeOverOldBoundary.ok).toBe(false);
+        if (!envelopeOverOldBoundary.ok) {
+            expect(envelopeOverOldBoundary.reason).toBe('event_ids_limit_exceeded');
+        }
     });
 });

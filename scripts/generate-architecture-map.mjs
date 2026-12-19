@@ -184,15 +184,17 @@ function buildArchitectureMap() {
   const routes = extractRoutes(['server.ts', 'src/swarm/server/app.ts', ...serverRouteFiles]);
 
   const historyScopeSrc = readText('src/swarm/engine/historyScope.ts');
+  const wireContractSrc = readText('src/swarm/contract/wireContract.ts');
   const slimPayloadSrc = readText('src/swarm/server/slimPayload.ts');
   const limiterSrc = readText('src/swarm/providers/limiter.ts');
   const registrySrc = readText('src/swarm/providers/registry.ts');
   const sanitizerSrc = readText('src/swarm/memory/memorySanitizer.ts');
   const qdrantSrc = readText('src/swarm/memory/storage/qdrantStorage.ts');
 
-  const maxGroups = extractNumberConst(historyScopeSrc, 'MAX_RETRIEVAL_GROUPS', '4');
-  const maxEvents = extractNumberConst(historyScopeSrc, 'MAX_UNIQUE_EVENTS', '20');
-  const maxEntities = extractNumberConst(historyScopeSrc, 'MAX_UNIQUE_ENTITIES', '40');
+  const maxGroups = extractNumberConst(wireContractSrc, 'MAX_RETRIEVAL_GROUPS', '4');
+  const maxEvents = extractNumberConst(wireContractSrc, 'MAX_UNIQUE_EVENTS', '20');
+  const maxSlateEvents = extractNumberConst(wireContractSrc, 'MAX_SLATE_EVENTS', '64');
+  const maxEntities = extractNumberConst(wireContractSrc, 'MAX_UNIQUE_ENTITIES', '40');
   const maxEnvBytes = extractNumberConst(historyScopeSrc, 'MAX_ENVELOPE_METADATA_BYTES', '4096');
   const maxReqIdLen = extractNumberConst(historyScopeSrc, 'MAX_REQUEST_ID_LENGTH', '128');
   const maxIdBytes = extractNumberConst(historyScopeSrc, 'MAX_ID_BYTE_LENGTH', '128');
@@ -273,7 +275,7 @@ function buildArchitectureMap() {
     '',
     `- **HTTP Payload Cap**: \`swarmBodyLimit\` = \`10 * 1024 * 1024\` bytes (10 MB) on \`/api/swarm/analyze\`, \`/api/swarm/stream\`, \`/api/swarm/backtest\`.`,
     `- **Envelope Metadata Cap**: \`MAX_ENVELOPE_METADATA_BYTES\` = \`${maxEnvBytes}\` bytes.`,
-    `- **Scope Cardinality Caps**: \`MAX_RETRIEVAL_GROUPS\` = \`${maxGroups}\`, \`MAX_UNIQUE_EVENTS\` = \`${maxEvents}\`, \`MAX_UNIQUE_ENTITIES\` = \`${maxEntities}\`.`,
+    `- **Scope Cardinality Caps**: \`MAX_RETRIEVAL_GROUPS\` = \`${maxGroups}\`, \`MAX_UNIQUE_EVENTS\` = \`${maxEvents}\` (explicit retrieval envelopes), \`MAX_SLATE_EVENTS\` = \`${maxSlateEvents}\` (root full-slate eventIds), \`MAX_UNIQUE_ENTITIES\` = \`${maxEntities}\`.`,
     `- **Identifier Length Caps**: \`MAX_REQUEST_ID_LENGTH\` = \`${maxReqIdLen}\`, \`MAX_ID_BYTE_LENGTH\` = \`${maxIdBytes}\`, \`MAX_SPORT_BYTE_LENGTH\` = \`${maxSportBytes}\`.`,
     `- **Allowed Purposes**: ${purposes.map((p) => `\`${p}\``).join(', ')}.`,
     `- **Required/Optional Context Sections**: ${ctxSections.map((s) => `\`${s}\``).join(', ')} (optional: ${optSections.map((s) => `\`${s}\``).join(', ')}).`,
