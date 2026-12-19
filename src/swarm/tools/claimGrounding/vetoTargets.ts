@@ -11,7 +11,7 @@ import type { RowOptionEntry } from '../marketRowBinding.ts';
 import { escapeRegex, normalizeText, rxGroup } from './groundingRules.ts';
 import type { TeamDescriptor, VetoedLegTarget } from './groundingRules.ts';
 import { buildTeamDescriptors, findTeamMentionsInText } from './teamDescriptors.ts';
-import { targetMatchesTextSpan } from './vetoRewrites.ts';
+import { addPickSourceAliases, buildPickIdentifierInfo } from './pickIdentity.ts';
 
 const LEG_VETO_SIGNAL_REGEX =
   /\b(?:veto(?:ed|ing)?(?:\s+leg)?|reject(?:ed|ing)?(?:\s+leg)?|remov(?:ed|e)(?:\s+leg)?|drop(?:ped)?(?:\s+leg)?|disqualif(?:ied|y)|exclud(?:ed|e)|do\s+not\s+(?:bet|play|back|pick|recommend)|cannot\s+(?:bet|play|back|pick|recommend)|must\s+be\s+removed|fatal\s+injury|critical\s+roster\s+scratch|injury\s+misattribution|contra_steam_misread|sharp_contra_steam|symmetric_injury_misread|model_signal_misread|contra-?steam|symmetric-?injury|missing_(?:moneyline|spread|total)_coverage|missing\s+(?:moneyline|spread|total)\s+coverage|ungrounded|contradicted)\b/i;
@@ -216,36 +216,88 @@ export function textMatchesAliases(text: string, aliases: string[]): boolean {
   });
 }
 
-export function pickMatchesVetoedTarget(pk: any, target: VetoedLegTarget): boolean {
-  if (!pk) return false;
-  if (typeof pk === 'string') {
-    return targetMatchesTextSpan(pk, target);
-  }
-  if (typeof pk !== 'object') return false;
+const PICK_ROW_FIELDS = ['row', 'Row', 'rowId', 'id', 'ID'] as const;
+const PICK_SIDE_FIELDS = ['side', 'pick', 'selection', 'team', 'Side', 'Pick'] as const;
+const PICK_EVENT_FIELDS = ['event_id', 'eventId'] as const;
 
-  const rawRow = pk.row ?? pk.Row ?? pk.rowId ?? pk.id ?? pk.ID;
-  const pkRowId = typeof rawRow === 'string' && /^R\d+$/i.test(rawRow.trim())
-    ? rawRow.trim().toUpperCase()
-    : undefined;
-
-  if (target.rowId && pkRowId) {
-    return pkRowId === target.rowId;
+function collectPickRowId(pk: any): string | undefined {
+  if (!pk || typeof pk !== 'object') return undefined;
+  for (const key of PICK_ROW_FIELDS) {
+    const value = pk[key];
+    if (typeof value !== 'string') continue;
+    const match = value.match(/\b(R\d+)\b/i);
+    const captured = match?.[1];
+    if (captured) return captured.toUpperCase();
   }
-  if (target.rowId && targetMatchesTextSpan(String(pk.pick || pk.side || pk.selection || ''), { ...target, teamAliases: [] })) {
-    return true;
+  return undefined;
+}
+
+function collectPickSideText(pk: any): string {
+  if (typeof pk === 'string') return pk.trim();
+  if (!pk || typeof pk !== 'object') return '';
+  return PICK_SIDE_FIELDS
+    .map(key => pk[key])
+    .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    .map(x => x.trim())
+    .join(' ')
+    .trim();
+}
+
+function collectPickEventId(
+  pk: any,
+  rowId: string | undefined,
+  rowMap?: Map<string, RowOptionEntry>
+): string | undefined {
+  if (pk && typeof pk === 'object') {
+    for (const key of PICK_EVENT_FIELDS) {
+      const value = pk[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+  }
+  if (rowId && rowMap) {
+    const entry = rowMap.get(rowId);
+    if (typeof entry?.eventId === 'string' && entry.eventId.trim()) return entry.eventId.trim();
+  }
+  return undefined;
+}
+
+export function pickMatchesVetoedTarget(
+  pk: any,
+  target: VetoedLegTarget,
+  rowMap?: Map<string, RowOptionEntry>
+): boolean {
+  if (!pk || !target) return false;
+  const info = buildPickIdentifierInfo(pk, rowMap);
+  const sideText = collectPickSideText(pk);
+  const rowId = collectPickRowId(pk) ?? info.rowId;
+  const pickText = [info.rowId, info.label, sideText].filter(Boolean).join(' ').trim();
+
+  const targetRowId = typeof target.rowId === 'string' ? target.rowId.trim() : '';
+  if (targetRowId) {
+    if (rowId) {
+      return rowId === targetRowId.toUpperCase();
+    }
+    if (pickText && new RegExp(`\\b${escapeRegex(targetRowId)}\\b`, 'i').test(pickText)) {
+      return true;
+    }
   }
 
-  const pkEventId = typeof pk.event_id === 'string' && pk.event_id.trim()
-    ? pk.event_id.trim()
-    : (typeof pk.eventId === 'string' && pk.eventId.trim() ? pk.eventId.trim() : undefined);
-  if (target.eventId && pkEventId && target.eventId !== pkEventId) {
+  const targetEventId = typeof target.eventId === 'string' ? target.eventId.trim() : '';
+  const pkEventId = collectPickEventId(pk, rowId, rowMap);
+  if (targetEventId && pkEventId && targetEventId !== pkEventId) {
     return false;
   }
 
-  const sideText = [pk.side, pk.pick, pk.selection, pk.team, pk.Side, pk.Pick]
-    .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
-    .join(' ')
-    .trim();
-  if (!sideText) return false;
-  return targetMatchesTextSpan(sideText, target);
+  if (!pickText) return false;
+  const targetAliases = Array.isArray(target.teamAliases) ? target.teamAliases : [];
+  if (targetAliases.length === 0) return false;
+  if (textMatchesAliases(pickText, targetAliases)) return true;
+
+  const aliasSet = new Set(info.aliases);
+  if (sideText) addPickSourceAliases(aliasSet, sideText);
+  for (const alias of targetAliases) {
+    const cleanAlias = String(alias || '').trim().toLowerCase();
+    if (cleanAlias.length >= 2 && aliasSet.has(cleanAlias)) return true;
+  }
+  return false;
 }

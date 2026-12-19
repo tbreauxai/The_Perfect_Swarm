@@ -1,7 +1,14 @@
 # Full Board for Every Slate-Reasoning Seat
 
-Base: `origin/main` `680fd6c`.
+Base: `origin/main` `680fd6c`; merged `origin/main` `302bd953` (PR #379 L28/L29 + PR #380 shadow parity).
 Branch: `fix/full-board-all-seats`.
+
+## Conflict Resolution — Merge `main` `302bd953`
+- [x] Merged `origin/main` (`302bd953`) into `fix/full-board-all-seats`.
+- [x] Resolved doc conflicts (`task.md`, `implementation_plan.md`, `walkthrough.md`) preserving mainline records; `plans/fix-queues.md` auto-merged.
+- [x] Kept main's `vetoTargets.ts`/`pickIdentity.ts` shared matcher, strict `americanOddsToImpliedPct`, and `scripts/shadow-swarm/gradingMath.ts` + `clvParity.test.ts`; auto-merged `verificationPipeline.ts` preserves both full-board and shared matcher changes.
+- [ ] Run `npm run lint`, full `npm test`, `npm run build`, focused full-board suite, architecture map.
+- [ ] Push branch; confirm PR #381 mergeable clean.
 
 ## Objective
 Tyler wants every slate-reasoning seat to see the full board he always has:
@@ -42,3 +49,17 @@ Every seat must receive all slate games (up to `MAX_SLATE_EVENTS` = 64), every b
 
 ## **[Stage 5 | Persona: Git Master]**
 - [x] Commit `4578d53`, push branch `fix/full-board-all-seats`, open one PR against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/381
+
+---
+
+# Mainline Record (merged from 302bd953)
+
+# Shadow CLV/Odds Parity with DuelOdds — Structural Audit Item 4
+
+No schema, Qdrant, env, or flag changes.
+
+- [x] Architect: compared TPS `scripts/shadow-swarm/grade.ts` computeClv + `daily.ts` odds helpers with DuelOdds `src/math/clv.ts` `clvPct` + `src/math/odds.ts`; found raw implied-points CLV, one-sided close requirement, rounded decimal, push/void CLV samples, missing stake crash
+- [x] Codesmith: added `scripts/shadow-swarm/gradingMath.ts` (pinned DuelOdds formulas, Shin devig, stake-return percent `clvPct`); wired `daily.ts` conversions and `grade.ts` CLV to it; added two-way close inputs (`closingOddsOther`), `void` result, null CLV for push/void, finite stake fallback
+- [x] Codesmith: added `scripts/shadow-swarm/clvParity.test.ts` with pinned DuelOdds reference copy and regression note; updated `dailyLoop.test.ts` fixtures for two-way close
+- [x] QA: `npx vitest run scripts/shadow-swarm` 4 files / 41 tests PASS (clvParity 6); `npx tsc --noEmit` exit 0; `npm run test:unit` 374 files / 2889 passed / 6 skipped; `npm run lint` exit 0; `npm run build` exit 0; `node scripts/generate-architecture-map.mjs` exit 0
+- [x] Git Master: branch `test/shadow-clv-odds-parity`, commit `6dc4283` pushed; PR **#380** opened against `The_Perfect_Swarm` main; Jarvis structural audit plan updated

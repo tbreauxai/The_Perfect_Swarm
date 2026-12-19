@@ -11,7 +11,8 @@ import { buildManagerRecoveryFromSpecialists, getManagerContextTokenCeiling } fr
 import { formatFullBoardCompactText } from './fullBoardContext.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat } from './runDebugRecord.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage, type GameHeader } from '../context/gameHeaders.ts';
-import { INJURY_ATTRIBUTION_RULE, auditInjuryAttribution, matchTeamByLabel, sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
+import { INJURY_ATTRIBUTION_RULE, auditInjuryAttribution, sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
+import { buildPickIdentifierInfo } from '../tools/claimGrounding/pickIdentity.ts';
 import { MARKET_AND_ROW_RULES, SPREAD_SIDE_RULE, auditMarketCoverageAndRowBinding, auditProposerRowLock, extractUnvetoedProposerRowSet, hydratePicksFromBoundRows, isProposerRowLockFeedback, stripAllowedProposerRowsDirective, validatePickReasonSource, extractRowOptions, sanitizeRowMismatchedPicks, type MarketToolRecord } from '../tools/marketRowBinding.ts';
 import {
     GROUNDING_RULE,
@@ -28,6 +29,7 @@ import {
     mergeVetoedClaims,
     mergeVetoedLegTargets,
     normalizePassIfAllLegsVetoed,
+    pickMatchesVetoedTarget,
     sanitizeUngroundedClaims,
     type VetoedLegTarget
 } from '../tools/claimGrounding.ts';
@@ -369,50 +371,6 @@ function escapeRx(s: string): string {
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function buildPickIdentifierInfo(
-    pk: any,
-    rowMap: Map<string, { rowId: string; eventId?: string; text: string }>
-): { rowId?: string; label: string; aliases: string[]; eventId?: string } {
-    const rawSide = typeof pk === 'string'
-        ? pk.trim()
-        : String(pk?.side || pk?.pick || pk?.selection || pk?.team || '').trim();
-    const rowField = typeof pk === 'object' && pk
-        ? String(pk.row || pk.id || '').trim()
-        : '';
-    const rowMatch = rowField.match(/\b(R\d+)\b/i) || rawSide.match(/\b(R\d+)\b/i);
-    const rowCapture = rowMatch?.[1];
-    const rowId = rowCapture ? rowCapture.toUpperCase() : undefined;
-    const rowEntry = rowId ? rowMap.get(rowId) : undefined;
-    const label = rawSide || rowEntry?.text || rowId || '';
-    const aliases = new Set<string>();
-    for (const src of [rawSide, rowEntry?.text].filter((x): x is string => Boolean(x))) {
-        const entry = matchTeamByLabel(src);
-        if (entry) {
-            aliases.add(entry.name.toLowerCase());
-            if (entry.abbr && entry.abbr.length >= 2) aliases.add(entry.abbr.toLowerCase());
-            if (entry.city && entry.city.length >= 3) aliases.add(entry.city.toLowerCase());
-            const words = entry.name.toLowerCase().split(/\s+/).filter(w => w.length >= 4);
-            const lastWord = words[words.length - 1];
-            if (lastWord !== undefined) aliases.add(lastWord);
-        }
-        const stripped = src
-            .replace(/\b(?:R\d+|SPR|ML|TOT|moneyline|spread|over|under|home|away)\b/gi, ' ')
-            .replace(/[+-]\d+(?:\.\d+)?/g, ' ')
-            .replace(/[()[\]:|]/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-        if (stripped.length >= 4) {
-            aliases.add(stripped.toLowerCase());
-        }
-    }
-    return {
-        ...(rowId ? { rowId } : {}),
-        label,
-        aliases: Array.from(aliases),
-        ...(typeof pk === 'object' && pk?.event_id ? { eventId: String(pk.event_id) } : (rowEntry?.eventId ? { eventId: rowEntry.eventId } : {}))
-    };
-}
-
 function spanMatchesPickInfo(
     span: string,
     info: { rowId?: string; aliases: string[] }
@@ -433,46 +391,7 @@ function spanMatchesPickInfo(
     return false;
 }
 
-export function pickMatchesVetoedTarget(
-    pk: any,
-    target: VetoedLegTarget,
-    rowMap: Map<string, { rowId: string; eventId?: string; text: string }>
-): boolean {
-    const info = buildPickIdentifierInfo(pk, rowMap);
-    if (target.rowId && info.rowId) {
-        if (target.rowId.toUpperCase() === info.rowId.toUpperCase()) {
-            return true;
-        }
-        if (!target.teamAliases || target.teamAliases.length === 0) {
-            return false;
-        }
-    }
-    if (
-        target.eventId &&
-        info.eventId &&
-        target.eventId === info.eventId &&
-        !target.rowId &&
-        (!target.teamAliases || target.teamAliases.length === 0)
-    ) {
-        return true;
-    }
-    const pickText = [info.rowId, info.label].filter(Boolean).join(' ');
-    if (target.rowId && new RegExp(`\\b${escapeRx(target.rowId)}\\b`, 'i').test(pickText)) {
-        return true;
-    }
-    const lowerPick = pickText.toLowerCase();
-    for (const alias of target.teamAliases || []) {
-        const cleanAlias = String(alias || '').trim().toLowerCase();
-        if (!cleanAlias || cleanAlias.length < 2) continue;
-        if (info.aliases.includes(cleanAlias)) return true;
-        if (cleanAlias.length <= 4) {
-            if (new RegExp(`\\b${escapeRx(cleanAlias.toUpperCase())}\\b`).test(pickText)) return true;
-        } else if (new RegExp(`\\b${escapeRx(cleanAlias)}\\b`, 'i').test(lowerPick)) {
-            return true;
-        }
-    }
-    return false;
-}
+export { pickMatchesVetoedTarget };
 
 /**
  * Extracts specific leg(s) named in rejection clauses of Verifier feedback when other
