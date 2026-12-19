@@ -1,50 +1,40 @@
-# Full-slate Board Event Cap Walkthrough
+# L87 Full-Slate Paging & Analyst-Failure Guard Walkthrough
 
 ## Root Cause
-- `resolveTrustedRetrievalScope` in `src/swarm/engine/historyScope.ts` rejected root `body.eventIds` with more than `MAX_UNIQUE_EVENTS = 20` unique events (`event_ids_limit_exceeded`).
-- Both `/api/swarm/stream` and `/api/swarm/analyze` validate the request through this function before starting the workflow.
-- A DuelOdds full-slate board request with all 37 games (222 rows) therefore returned HTTP 400 in ~2.7 s, with no SSE stream, workflow, or provider call.
-
-## Contract Decision
-- Keep `MAX_UNIQUE_EVENTS = 20` for explicit retrieval envelopes (`retrievalContext` groups, `snapshotRefs`, parlay/bet-chat scopes): the old boundary stays bounded.
-- Add `MAX_SLATE_EVENTS = 64` for plain full-slate root `eventIds` (no explicit `retrievalContext`). A 37-event request is accepted; 64 accepted; 65 rejected with HTTP 400 `event_ids_limit_exceeded`.
-- No change to run timeouts (240 s default), seat deadlines/budgets (75 s, paging caps, provider budgets), or retrieval limits (`MAX_RETRIEVAL_GROUPS`, `MAX_UNIQUE_ENTITIES`, metadata bytes, snapshotRefs).
+- `FULL_SLATE_PAGE_MAX_CALLS = 4` in `src/swarm/engine/fullSlatePaging.ts` capped a plan at 4 pages × 7 games per page = 28 games. A 37-game slate had no valid plan, so `planFullSlatePages` returned `null` and both analyst seats failed at `src/swarm/engine/analystExecution.ts:1868` with `Full-slate paging required but no valid page plan fit provider budget; refusing truncated single-prompt fallback.` before any provider prompt.
+- When both analysts failed and the Risk Critic returned an ok scorecard, the critic seat report landed in `blackboard.scorecards` but `blackboard.critic` was never set. `index.ts` hit the stage-2 `else if (deepAnalysisRequested)` branch, set `stage2CriticAuditFailed = true`, and the final guard emitted `Risk Critic failed or is degraded (critic); failing closed with NO PLAY.` instead of the analyst cause.
 
 ## Changes
-- **`src/swarm/contract/wireContract.ts`**
-  - Exported `MAX_SLATE_EVENTS = 64` and added it to `WIRE_CONTRACT_V1_DESCRIPTOR.caps`.
-- **`fixtures/wire_contract_v1.json` + `fixtures/wire_contract_v1.sha256`**
-  - Added `MAX_SLATE_EVENTS: 64` to the pinned wire contract fixture and refreshed its sha256.
-- **`src/swarm/engine/historyScope.ts`**
-  - Imported/re-exported `MAX_SLATE_EVENTS`.
-  - Root `eventIds` cap: `hasExplicitRetrievalContext ? MAX_UNIQUE_EVENTS : MAX_SLATE_EVENTS`.
-  - Unique event ids across groups cap mirrors the same selection; explicit envelopes keep the old 20-event error.
-- **`src/swarm/engine/historyScope.test.ts`**
-  - Existing caps test now asserts the old retrieval-envelope boundary explicitly (20 accepted, 21 rejected).
-  - New test: 37-event full-slate root scope accepted; `MAX_SLATE_EVENTS` accepted; `MAX_SLATE_EVENTS + 1` rejected 400; 21 events in an explicit retrieval envelope still rejected.
-- **`src/swarm/contract/wireContract.test.ts`**
-  - Pins `MAX_SLATE_EVENTS = 64` alongside the existing 20-game sample/scope checks.
-- **`src/swarm/server/fullSlateEvents.test.ts`** (new)
-  - POST `/api/swarm/stream` with 37 events / 222 rows returns 200 SSE, reaches `executeSwarmWorkflow` once, and passes 37 scoped eventIds.
-  - Old 20-event retrieval envelope boundary: 20 accepted and reaches workflow; 21 rejected 400 `event_ids_limit_exceeded`.
-  - 65-event full-slate payload rejected 400 before workflow.
-- **`scripts/generate-architecture-map.mjs`**
-  - Reads caps from `wireContract.ts` and renders `MAX_SLATE_EVENTS` in the scope caps line.
-- **`plans/fix-queues.md`, `task.md`, `implementation_plan.md`, `walkthrough.md`**: record L86 and PR.
+- **`src/swarm/engine/fullSlatePaging.ts`**
+  - `FULL_SLATE_PAGE_MAX_CALLS = Math.ceil(MAX_SLATE_EVENTS / 7)` = 10 (imports `MAX_SLATE_EVENTS = 64` from wire contract). Default 7 games/page retained.
+  - Added two-digit page-label validation for 10-page plans (`Full Slate Part 10/10`) with strict retry if a found plan reaches 10 pages; one-digit label path unchanged.
+  - Kept per-page char/token budgets, truncation refusal, total-token trimming, and bounded backtracking.
+- **`src/swarm/engine/index.ts`**
+  - Stage-2 scorecard check treats a parsed critic scorecard in `blackboard.scorecards` as a healthy critic (approval/blanket-veto handling) instead of `stage2CriticAuditFailed`.
+  - Final guard computes `criticSeatOk`, degraded analyst labels, and non-critic final reports; when all analysts failed and the critic is parsed/healthy, emits fail-closed NO PLAY fields (`picks: []`, `pass: true`, `status: 'no_play'`, `wageringPass: true`, `criticApproved: false`, NO PLAY title/reason/summary/analysis), removes stale critic-unavailable fields, includes failed seat labels and the last analyst error, emits `Analyst Failure — Fail Closed (NO PLAY)`, and marks the run partial via `analystIntegrityUnavailable`. Critic failure/degradation path is unchanged.
+- **`src/swarm/engine/l87FullSlatePaging.test.ts`** (new)
+  - Pins `FULL_SLATE_PAGE_MAX_CALLS = 10`.
+  - 37-event / 222-row slate: direct plan covers all 37 in 6 pages `[7,7,7,7,7,2]`, zero truncation, all pages within Groq budget; Groq scorecard analyst reaches 6 calls, each game appears once with its dossier, all 222 row IDs visible, `fullSlateParts: 6`, `fullSlateGames: 37`.
+  - 64-event / 384-row slate: direct plan covers all 64 in 10 pages `[7,7,7,7,7,7,7,7,7,1]`, zero truncation; Groq scorecard analyst reaches 10 calls with all 64 games/dossiers and 384 rows.
+  - Oversized single-page floor still returns `null` (truncation refusal).
+- **`src/swarm/engine/criticIntegrity.integration.test.ts`**
+  - Added L87 test: both analysts throw the paging error, critic returns ok scorecard; expects partial NO PLAY with analyst-cause reason (`Analyst seats failed (a1, a2)... Full-slate paging required...`), `Analyst Failure — Fail Closed (NO PLAY)` event, no `Risk Critic failed or is degraded` event/prompt, no `Critic Unavailable` event, `criticStatus`/`criticUnavailable` not set, `analystUnavailable: true`.
+
+## 37-Event Page Plan
+- Page count: **6**
+- Per-page sizes (games): **[7, 7, 7, 7, 7, 2]** (222 rows, 6 rows/game)
+- 64-event plan: **10** pages, sizes **[7, 7, 7, 7, 7, 7, 7, 7, 7, 1]** (384 rows)
 
 ## Checks
 - `npx tsc --noEmit` — pass (exit 0).
-- Focused tests (`historyScope.test.ts`, `wireContract.test.ts`, `fullSlateEvents.test.ts`, `capabilitiesAndClient.test.ts`) — 4 files / 22 tests pass.
-- `npm run test:unit` — 366 files, 2,846 passed, 6 skipped.
+- Focused suites (`l87FullSlatePaging.test.ts`, `criticIntegrity.integration.test.ts`) — 2 files / 16 tests pass after final edit; full unit suite includes `marketFullSlate.test.ts` and `partialResult.test.ts` (all pass).
+- `npm run test:unit` — 367 files, 2,851 passed, 6 skipped.
 - `npm run build` — pass.
-- `node scripts/generate-architecture-map.mjs` — pass (`docs/ARCHITECTURE_MAP.md`, generated file is gitignored).
+- `node scripts/generate-architecture-map.mjs` — pass (no tracked diff).
 
 ## Not Changed
-- Run deadlines/seat budgets, full-slate paging limits, provider prompt budgets, retrieval caps for explicit envelopes, DuelOdds proxy code (not in this repository).
+- Run deadlines (240 s), seat deadlines/budgets, per-call provider token/char budgets, truncation refusal, explicit retrieval envelope cap (20 events), verdict format, paid tiers/models, DuelOdds proxy (not in repository).
 - No live staging/production request was sent in this workspace.
 
-## DuelOdds Proxy
-- The DuelOdds proxy source is not in this repository. If the proxy validates `eventIds` with its own 20-event cap, it needs a matching change (align to the new 37/64-event full-slate contract or forward root `eventIds` unchanged). TPS now accepts up to 64 root eventIds for full-slate requests and keeps the 20-event cap only for explicit retrieval envelopes.
-
 ## PR
-- #371 — https://github.com/tbreauxai/The_Perfect_Swarm/pull/371 (open against `main` `26d4fb1`, branch `fix/full-slate-events-cap`; do not merge).
+- #372 — https://github.com/tbreauxai/The_Perfect_Swarm/pull/372 (open against `main` `b391bb72`, branch `fix/l87-full-slate-paging-critic-guard`; do not merge).

@@ -593,4 +593,85 @@ describe("critic integrity engine integration", () => {
     expect(result.finalAnalysis.verdict_v1.criticApproved).toBe(true);
     expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(false);
   });
+
+  it("L87: fails closed with the analyst cause, not critic degradation, when both analysts fail and the critic is ok", async () => {
+    vi.stubEnv("SWARM_VERDICT_V1", "1");
+    const L87_A1 = { id: "a1", role: "Quant Proposer", provider: "ci-l87-a1", apiKey: "k", model: "m" };
+    const L87_A2 = { id: "a2", role: "Market Proposer", provider: "ci-l87-a2", apiKey: "k", model: "m" };
+    const L87_CRITIC = { id: "critic", role: "Risk Critic", provider: "ci-l87-critic", apiKey: "k", model: "m" };
+    const criticOk = {
+      seat: "critic",
+      role: "Risk Critic",
+      picks: [{ row: "R3", note: "clean" }],
+      parlay: { rows: ["R3"], targetFit: "in" },
+      edge: 1.5,
+      key_risk: "late injury report",
+      confidence: 0.6,
+      status: "ok",
+      row_risks: [{ row: "R3", key_risk: "late injury report" }]
+    };
+    const pagingError = "Full-slate paging required but no valid page plan fit provider budget; refusing truncated single-prompt fallback.";
+    registerCommon({
+      "ci-l87-a1": async () => {
+        throw new Error(pagingError);
+      },
+      "ci-l87-a2": async () => {
+        throw new Error(pagingError);
+      },
+      "ci-l87-critic": async () => JSON.stringify(criticOk),
+      "ci-l87-manager": async () => JSON.stringify(managerOutput)
+    });
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Analyze the full 37-game slate",
+      data: SLATE_DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      settings: {
+        appId: `ci-l87-${Date.now()}-${Math.random()}`,
+        agents: [L87_A1, L87_A2, L87_CRITIC, { ...MANAGER, provider: "ci-l87-manager" }],
+        disableFallback: true
+      }
+    } as any);
+
+    expect(result.status).toBe("partial");
+    expect(result.partial).toBe(true);
+    expect(result.degraded).toEqual(expect.arrayContaining(["a1", "a2"]));
+    expect(result.degraded).not.toContain("critic");
+    expect(result.finalAnalysis.picks).toEqual([]);
+    expect(result.finalAnalysis.pass).toBe(true);
+    expect(result.finalAnalysis.status).toBe("no_play");
+    expect(result.finalAnalysis.wageringPass).toBe(true);
+    expect(result.finalAnalysis.criticApproved).toBe(false);
+    expect(String(result.finalAnalysis.ui_title)).toMatch(/NO PLAY/i);
+    const reason = String(result.finalAnalysis.reason);
+    expect(reason).toMatch(/Analyst seats failed \(a1, a2\)/);
+    expect(reason).toMatch(/Full-slate paging required/);
+    expect(reason).not.toMatch(/Risk Critic failed or is degraded/);
+    expect(result.finalAnalysis.criticUnavailable).not.toBe(true);
+    expect(result.finalAnalysis.criticStatus).toBeUndefined();
+    expect(result.finalAnalysis.analystUnavailable).toBe(true);
+    expect(result.finalAnalysis.failedAnalystSeats).toEqual(expect.arrayContaining(["a1", "a2"]));
+    expect(result.finalAnalysis.verdict_v1).toBeTruthy();
+    expect(result.finalAnalysis.verdict_v1.picks).toEqual([]);
+    expect(result.finalAnalysis.verdict_v1.criticApproved).toBe(false);
+    expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(true);
+
+    const events = result.events || [];
+    expect(
+      events.some(
+        (e: any) =>
+          e.action === "Analyst Failure — Fail Closed (NO PLAY)" &&
+          /Analyst seats failed/.test(String(e.prompt || ""))
+      )
+    ).toBe(true);
+    expect(
+      events.some((e: any) =>
+        /Risk Critic failed or is degraded/.test(`${e.prompt || ""} ${e.output ? JSON.stringify(e.output) : ""}`)
+      )
+    ).toBe(false);
+    expect(events.some((e: any) => e.action === "Critic Unavailable — Fail Closed (NO PLAY)")).toBe(false);
+  });
 });
