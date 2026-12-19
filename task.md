@@ -24,4 +24,5 @@ Branch: `fix/l89-deterministic-hard-game-followup`.
 - [x] Update `walkthrough.md`, `plans/fix-queues.md`, `task.md`.
 
 ## Stage 5 — Git Master
-- [ ] Commit, push branch, open PR against main; do not merge.
+- [x] Commit `48a5a02`, push `fix/l89-deterministic-hard-game-followup`, open PR #374 against main; not merged.
+- PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/374
