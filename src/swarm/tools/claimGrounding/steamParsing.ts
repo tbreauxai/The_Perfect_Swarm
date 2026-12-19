@@ -5,6 +5,7 @@
  */
 
 import type { GameHeader } from '../../context/gameHeaders.ts';
+import { americanOddsToImpliedPct } from '../../math/probabilityMath.ts';
 
 import type { TeamDescriptor } from './groundingRules.ts';
 import { rxGroup } from './groundingRules.ts';
@@ -223,12 +224,6 @@ export function inferPickedRoleAndTeam(
     (pickedRole === 'home' ? header?.home : pickedRole === 'away' ? header?.away : undefined);
 
   return { pickedRole, pickedDesc, pickedTeamLabel, isTotal: false };
-}
-
-function americanOddsToImpliedPct(odds: number): number | undefined {
-  if (!Number.isFinite(odds) || odds === 0 || Math.abs(odds) < 100) return undefined;
-  if (odds < 0) return ((-odds) / (-odds + 100)) * 100;
-  return (100 / (odds + 100)) * 100;
 }
 
 export function extractImpliedShiftPpFromParen(parenText: string): number | undefined {

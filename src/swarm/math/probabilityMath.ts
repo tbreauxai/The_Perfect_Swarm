@@ -37,3 +37,13 @@ export function sigmoid(z: number): number {
  * Alias for sigmoid: converts log-odds back to probability.
  */
 export const invLogit = sigmoid;
+
+/**
+ * Converts American odds to an implied probability percentage.
+ * Rejects zero, non-finite values, and impossible American odds with |odds| < 100.
+ */
+export function americanOddsToImpliedPct(odds: number): number | undefined {
+    if (!Number.isFinite(odds) || odds === 0 || Math.abs(odds) < 100) return undefined;
+    if (odds < 0) return ((-odds) / (-odds + 100)) * 100;
+    return (100 / (odds + 100)) * 100;
+}
