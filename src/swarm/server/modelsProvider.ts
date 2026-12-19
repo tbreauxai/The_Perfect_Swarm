@@ -11,7 +11,7 @@ export const DEFAULT_PROVIDER_MODELS: Record<string, string> = {
     openrouter: 'nvidia/nemotron-3.5-lightning:free',
     mistral: 'mistral-small-latest',
     cohere: COHERE_DEFAULT_MODEL,
-    cloudflare: '@cf/meta/llama-3.1-8b-instruct',
+    cloudflare: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     nvidia: 'nvidia/nemotron-3.5-lightning-30b-a3b'
 };
 
@@ -849,8 +849,9 @@ async function listProviderModels(provider: string, clientKey?: string, env: Rec
         }
         case 'cloudflare':
             return [
-                { id: '@cf/meta/llama-3.1-8b-instruct', name: 'Llama 3.1 8B Instruct', free: true },
-                { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', name: 'Llama 3.3 70B Instruct', free: true }
+                { id: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', name: 'Llama 3.3 70B Instruct FP8 Fast', free: true },
+                { id: '@cf/openai/gpt-oss-20b', name: 'GPT OSS 20B', free: true },
+                { id: '@cf/qwen/qwen3.8-27b', name: 'Qwen 3.8 27B', free: true }
             ];
         // 'github' removed: GitHub Models was retired on 2026-07-30 (falls through to []).
         default:

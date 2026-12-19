@@ -1,31 +1,34 @@
-# L87 — Full-slate paging covers 37-64 events; critic guard reports analyst failures
+# L88 — Stale router and provider default model IDs
 
-Base: `main` `b391bb7` (PR #371 merged).
-Branch: `fix/l87-full-slate-paging-critic-guard`.
-PR: #372 https://github.com/tbreauxai/The_Perfect_Swarm/pull/372 (open, do not merge).
+Base: `main` `9fb4fba4` (L87 merged).
+Branch: `fix/l88-stale-router-defaults`.
 
 ## Stage 1 — Architect
-- [x] Pulled latest main `b391bb72`; created branch.
-- [x] Root cause 1: `FULL_SLATE_PAGE_MAX_CALLS = 4` in `fullSlatePaging.ts` caps page plans at 4 × 7 = 28 games; 37-event and 64-event slates fail `planFullSlatePages`, so `analystExecution.ts:1868` throws before any provider prompt.
-- [x] Root cause 2: when both analysts fail and the critic seat returns ok, the scorecard blackboard has the critic scorecard but no `blackboard.critic`, so `index.ts` marks `stage2CriticAuditFailed = true`; the final guard emits `Risk Critic failed or is degraded (critic); failing closed with NO PLAY.` instead of the analyst cause.
-- [x] Contract: raise `FULL_SLATE_PAGE_MAX_CALLS` to 10 (ceil(MAX_SLATE_EVENTS 64 / 7)); keep per-call budgets, truncation refusal, and existing run/seat deadlines. Guard reports critic degradation only when the critic failed/degraded; when all analysts fail and critic is parsed/ok, fail closed NO PLAY with the analyst cause.
+- [x] Pulled latest main `9fb4fba4`; created branch.
+- [x] Live check: no provider keys in workspace env; Render `/api/models/live` returns 401 without caller token. Public live checks: OpenRouter `/api/v1/models` (retires `meta-llama/llama-3.1-8b-instruct:free` and `meta-llama/llama-3.3-70b-instruct:free`; confirms `nvidia/nemotron-3.5-lightning:free`), NVIDIA `/v1/models` (confirms `nvidia/nemotron-3.5-lightning-30b-a3b`, `nvidia/nemotron-3.5-super-vl-120b-a12b`; no llama 3.1/3.3). Docs checks: Gemini pricing.md (free: `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-3.8-flash`, `gemini-3.6-flash`; no `gemini-2.5-flash`), Groq models docs (lists `openai/gpt-oss-20b`, `openai/gpt-oss-120b`, `qwen/qwen3.8-27b`, `llama-3.3-70b-versatile`), Cloudflare Workers AI docs (lists `@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `@cf/openai/gpt-oss-20b`, `@cf/qwen/qwen3.8-27b`; excludes llama-3.1 8b / qwen2.5 72b).
+- [x] Contract: update only stale defaults; keep provider seats, fallback order, timeouts, budgets; OpenRouter models end `:free`; preserve NVIDIA defaults.
 
 ## Stage 2 — Codesmith
-- [x] `src/swarm/engine/fullSlatePaging.ts`: max calls 10 (derived from `MAX_SLATE_EVENTS`); fix 2-digit page-label validation for 10 pages.
-- [x] `src/swarm/engine/index.ts`: do not mark stage-2 critic audit failed when a parsed critic scorecard exists; detect all-analyst failure with healthy critic; emit analyst-failure fail-closed event/reason and NO PLAY fields, no critic-degraded message.
-- [x] `src/swarm/engine/l87FullSlatePaging.test.ts` (new): 37-event plan covers all 37 (6 pages `[7,7,7,7,7,2]`) and reaches analyst calls; 64-event plan covers all 64 (10 pages `[7×9,1]`) and reaches analyst calls; per-call budgets and truncation refusal intact.
-- [x] `src/swarm/engine/criticIntegrity.integration.test.ts`: both analysts fail + critic ok -> partial NO PLAY with analyst cause, no critic-degraded message/event.
+- [x] `src/swarm/router.ts`: Gemini 2.5 -> `gemini-3.5-flash-lite` / `gemini-3.8-flash`; Groq `llama-3.1-8b-instant` -> `openai/gpt-oss-20b`; OpenRouter `meta-llama/llama-3.1-8b-instruct:free` -> `nvidia/nemotron-3.5-lightning:free`; add NVIDIA/Cloudflare cases; unknown fallback -> `gemini-3.8-flash`.
+- [x] `src/swarm/server/modelsProvider.ts`: Cloudflare default -> `@cf/meta/llama-3.3-70b-instruct-fp8-fast`; Cloudflare model list current.
+- [x] `src/swarm/server/liveModels.ts`: Cloudflare fallback list current.
+- [x] `src/swarm/engine/morningProviders.ts`: OpenRouter replacements -> `nvidia/nemotron-3.5-lightning:free` (`:free`).
+- [x] `src/hooks/useSwarmSettings.ts`: default `gemini-3.5-flash` -> `gemini-3.5-flash-lite`.
+- [x] `src/components/optimization/optimizationCaches.ts`: `gemini-3.5-flash` -> `gemini-3.1-flash-lite`.
+- [x] `README.md`: current free-tier lineup text.
+- [x] `src/swarm/l88RouterDefaults.test.ts` (new): non-stale defaults, OpenRouter `:free`, fallback chains resolve, no blacklist.
+- [x] Updated `router.test.ts`, `morningProviders.test.ts`, `morningNoGroqPrimary.test.ts`.
 
 ## Stage 3 — QA Engineer
-- [x] `npx tsc --noEmit`
-- [x] Focused tests: new L87 + critic suites 2 files / 16 tests pass; full unit covers `marketFullSlate.test.ts` and `partialResult.test.ts`.
-- [x] `npm run test:unit` — 367 files, 2,851 passed, 6 skipped.
-- [x] `npm run build`
-- [x] `node scripts/generate-architecture-map.mjs`
+- [x] `npx tsc --noEmit` — exit 0.
+- [x] Focused tests — 8 files, 92 tests pass.
+- [x] `npm run test:unit` — 368 files, 2,857 passed, 6 skipped.
+- [x] `npm run build` — exit 0.
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0 (no tracked diff).
 
 ## Stage 4 — Scribe
-- [x] Update `walkthrough.md`, `plans/fix-queues.md` (L87), `implementation_plan.md`, `task.md`.
+- [x] Update `walkthrough.md`, `plans/fix-queues.md`, `implementation_plan.md`, `task.md`.
 
 ## Stage 5 — Git Master
-- [x] Commit, push branch, open PR against main; do not merge.
-  - PR #372: https://github.com/tbreauxai/The_Perfect_Swarm/pull/372
+- [x] Commit `ccee10d`, push `fix/l88-stale-router-defaults`, open PR #373 against main; not merged.
+- PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/373

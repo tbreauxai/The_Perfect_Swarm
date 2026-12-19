@@ -60,7 +60,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     );
     expect(seats(out)).toEqual([
       "a1:gemini/gemini-3.1-flash-lite",
-      "a2:openrouter/meta-llama/llama-3.3-70b-instruct:free",
+      "a2:openrouter/nvidia/nemotron-3.5-lightning:free",
       "critic:groq/openai/gpt-oss-20b",
       "manager:mistral/mistral-small-latest",
     ]);
@@ -80,7 +80,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
       ),
     ).toEqual([
       "a1:gemini/gemini-3.1-flash-lite",
-      "critic:openrouter/meta-llama/llama-3.3-70b-instruct:free",
+      "critic:openrouter/nvidia/nemotron-3.5-lightning:free",
       "manager:mistral/mistral-small-latest",
     ]);
   });
@@ -93,14 +93,14 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
       ),
     ).toEqual([
       "a1:gemini/gemini-3.1-flash-lite",
-      "critic:openrouter/meta-llama/llama-3.3-70b-instruct:free",
+      "critic:openrouter/nvidia/nemotron-3.5-lightning:free",
     ]);
     const env2 = { OPENROUTER_API_KEY: "sk-or-v1-x" };
     expect(
       seats(
         applyMorningProviderPolicy(buildDefaultAgents(env2), settingsFor(env2)),
       ),
-    ).toEqual(["critic:openrouter/meta-llama/llama-3.3-70b-instruct:free"]);
+    ).toEqual(["critic:openrouter/nvidia/nemotron-3.5-lightning:free"]);
   });
 
   it("Groq-only key falls back to Groq as last resort", () => {
@@ -149,7 +149,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     ];
     const out = applyMorningProviderPolicy(agents, settingsFor(env));
     expect(seats(out)).toEqual([
-      "a2:openrouter/meta-llama/llama-3.3-70b-instruct:free",
+      "a2:openrouter/nvidia/nemotron-3.5-lightning:free",
       "critic:gemini/gemini-3.1-flash-lite",
       "manager:mistral/mistral-small-latest",
     ]);
@@ -170,7 +170,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     const out = applyMorningProviderPolicy(agents, settingsFor(env));
     expect(seats(out)).toEqual([
       "a1:gemini/gemini-3.1-flash-lite",
-      "a2:openrouter/meta-llama/llama-3.3-70b-instruct:free",
+      "a2:openrouter/nvidia/nemotron-3.5-lightning:free",
       "critic:mistral/mistral-small-latest",
     ]);
     expect(new Set(out.map((a) => `${a.provider}/${a.model}`)).size).toBe(out.length);
@@ -204,7 +204,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     const out = applyMorningProviderPolicy(agents, settings);
     expect(seats(out)).toEqual([
       `a2:nvidia/${MORNING_NVIDIA_MODEL}`,
-      "critic:openrouter/meta-llama/llama-3.3-70b-instruct:free",
+      "critic:openrouter/nvidia/nemotron-3.5-lightning:free",
       "manager:mistral/mistral-small-latest",
     ]);
     for (const retired of retiredModelIds) {
@@ -316,7 +316,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     });
     expect(seats(applyMorningProviderPolicy(buildDefaultAgents(noMistral), noMistralSettings))).toEqual([
       "a1:gemini/gemini-3.1-flash-lite",
-      "a2:openrouter/meta-llama/llama-3.3-70b-instruct:free",
+      "a2:openrouter/nvidia/nemotron-3.5-lightning:free",
       "critic:groq/openai/gpt-oss-20b",
       "manager:cohere/command-a-03-2025",
     ]);
@@ -324,7 +324,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     const both = { ...ALL, COHERE_API_KEY: "co-key" };
     expect(seats(applyMorningProviderPolicy(buildDefaultAgents(both), settingsFor(both)))).toEqual([
       "a1:gemini/gemini-3.1-flash-lite",
-      "a2:openrouter/meta-llama/llama-3.3-70b-instruct:free",
+      "a2:openrouter/nvidia/nemotron-3.5-lightning:free",
       "critic:mistral/mistral-small-latest",
       "manager:cohere/command-a-03-2025",
     ]);
@@ -340,8 +340,8 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     const out = buildMorningSeatPlan(agents, settingsFor(env));
     expect(out).toHaveLength(2);
     expect(seats(out)).toEqual([
-      "a2:openrouter/meta-llama/llama-3.3-70b-instruct:free",
-      "critic:openrouter/meta-llama/llama-3.3-70b-instruct:free",
+      "a2:openrouter/nvidia/nemotron-3.5-lightning:free",
+      "critic:openrouter/nvidia/nemotron-3.5-lightning:free",
     ]);
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(/Fewer distinct provider\/model options than seats.*duplicates/),
@@ -478,7 +478,7 @@ describe("morning run end to end: non-Groq primary with Groq last-resort fallbac
         (c) =>
           !c.judge &&
           c.provider === "openrouter" &&
-          c.model === "meta-llama/llama-3.3-70b-instruct:free",
+          c.model === "nvidia/nemotron-3.5-lightning:free",
       ),
     ).toBe(true);
     expect(

@@ -64,13 +64,13 @@ const CLOUDFLARE_FALLBACK_MODELS: LiveModelEntry[] = [
         freeTierVerified: true
     },
     {
-        id: '@cf/meta/llama-3.1-8b-instruct',
-        label: 'Llama 3.1 8B Instruct',
+        id: '@cf/openai/gpt-oss-20b',
+        label: 'GPT OSS 20B',
         freeTierVerified: true
     },
     {
-        id: '@cf/qwen/qwen2.5-72b-instruct',
-        label: 'Qwen 2.5 72B Instruct',
+        id: '@cf/qwen/qwen3.8-27b',
+        label: 'Qwen 3.8 27B',
         freeTierVerified: true
     }
 ];

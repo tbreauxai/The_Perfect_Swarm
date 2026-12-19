@@ -16,8 +16,8 @@ export const DEFAULT_SWARM_SETTINGS: AppSettings = {
   disableFallback: false,
   forceFullSwarm: false,
   agents: [
-    { id: 'manager', role: 'Manager Node', provider: 'gemini', model: 'gemini-3.5-flash' },
-    { id: 'a1', role: 'Analyst 1', provider: 'gemini', model: 'gemini-3.5-flash' },
+    { id: 'manager', role: 'Manager Node', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+    { id: 'a1', role: 'Analyst 1', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
     { id: 'a2', role: 'Analyst 2', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
     { id: 'a3', role: 'Analyst 3', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
     { id: 'a4', role: 'Analyst 4', provider: 'mistral', model: 'mistral-small-latest' },
