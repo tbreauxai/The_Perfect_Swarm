@@ -226,8 +226,9 @@ npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
   written with `status: "no_play"`, empty `legs`, a clear `noPlayReason`, and zero stake. The tool
   never invents or substitutes legs. Exception: an incomplete snapshot (compact slate only, empty
   context sections, or missing/unusable per-event dossier `Fundamentals`/`Market` context) is an
-  input error. It exits non-zero before any seat runs and does not write `pick.json`; the Manager
-  `no_play` path also throws instead of recording a clean `no_play` for such a snapshot.
+  input error. It exits non-zero before any seat runs and does not write `pick.json`. The pick
+  builder also runs the same snapshot validator before it writes any locked pick or fallback
+  `no_play`, so an incomplete snapshot throws instead of recording a clean result.
 - Writes the run report and the locked pick deterministically to
   `<runs-dir>/<date>/pick.json` (default `shadow-runs/<date>/pick.json`). If `pick.json` already
   exists, the command exits non-zero before calling the seats; the file is written with an
