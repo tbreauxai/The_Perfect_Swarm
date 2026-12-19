@@ -1,5 +1,6 @@
 import { renderHeaders, type GameHeader } from '../context/gameHeaders.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
+import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
 import {
   compressDossierPillarSummary,
   formatCompactDossierRows,
@@ -13,13 +14,13 @@ import type { AnalystScorecard } from '../types.ts';
 import type { ScorecardSeatResult } from './scorecard.ts';
 
 /**
- * L27: a tight provider (Groq) cannot hold 20 game headers plus 20 per-game
- * dossier blocks in one 5,600-char prompt. Split the same full slate into a
- * bounded number of consecutive pages. Each page repeats the task, rules and
- * scorecard contract, and carries the full headers + full per-game dossier
- * blocks for only its own games. All pages are merged back into one seat report.
+ * L27: a tight provider (Groq) cannot hold game headers plus per-game dossier
+ * blocks in one 5,600-char prompt. Split the same full slate into consecutive
+ * pages. L87: cover the full `MAX_SLATE_EVENTS` (64) root slate at 7 games per
+ * page -> 10 pages maximum. Each page repeats the task, rules and scorecard
+ * contract for its own games; all pages are merged back into one seat report.
  */
-export const FULL_SLATE_PAGE_MAX_CALLS = 4;
+export const FULL_SLATE_PAGE_MAX_CALLS = Math.ceil(MAX_SLATE_EVENTS / 7);
 
 export interface FullSlatePagePlan {
   index: number;
@@ -669,16 +670,33 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
     dossierTrimChars = 0,
     fixedRanges?: Array<{ start: number; end: number }>
   ): { pages: FullSlatePagePlan[]; totalEstimatedTokens: number } | null => {
-    let ranges = fixedRanges;
-    if (!ranges) {
+    const formatRanges = (
+      ranges: Array<{ start: number; end: number }>
+    ): FullSlatePagePlan[] | null => {
+      const total = ranges.length;
+      const pages: FullSlatePagePlan[] = [];
+      for (let i = 0; i < ranges.length; i++) {
+        const range = ranges[i]!;
+        const page = formatPageCandidate(range.start, range.end, i, total, charBudget, dossierTrimChars);
+        if (!page) return null;
+        pages.push(page);
+      }
+      return pages;
+    };
+    const searchRanges = (
+      twoDigitLabel: boolean
+    ): Array<{ start: number; end: number }> | undefined => {
       // L40: backtracking fit handles uneven live slates where greedy 7-game
-      // pages strand a tail and force a 4th call over the TPM ceiling.
+      // pages strand a tail and force an extra call over the TPM ceiling.
+      // L87: 10-page plans use a 2-digit label ("Full Slate Part 10/10"); validate
+      // candidates with that width so the final page composition still fits.
+      const fitIndex = twoDigitLabel ? 9 : 0;
+      const fitTotal = twoDigitLabel ? 10 : 1;
       const candidateCache = new Map<string, FullSlatePagePlan | null>();
       const isValidPage = (start: number, end: number): boolean => {
         const key = `${start}:${end}`;
         if (candidateCache.has(key)) return Boolean(candidateCache.get(key));
-        // The part label uses 1-digit index/total (max 4 pages), so width matches any real page.
-        const candidate = formatPageCandidate(start, end, 0, 1, charBudget, dossierTrimChars);
+        const candidate = formatPageCandidate(start, end, fitIndex, fitTotal, charBudget, dossierTrimChars);
         candidateCache.set(key, candidate);
         return Boolean(candidate);
       };
@@ -705,18 +723,24 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
         deadStates.add(stateKey);
         return null;
       };
-      ranges = findRanges(0, 0, []) || undefined;
-    }
-    if (!ranges || ranges.length === 0) return null;
+      return findRanges(0, 0, []) || undefined;
+    };
 
-    const total = ranges.length;
-    const pages: FullSlatePagePlan[] = [];
-    for (let i = 0; i < ranges.length; i++) {
-      const range = ranges[i]!;
-      const page = formatPageCandidate(range.start, range.end, i, total, charBudget, dossierTrimChars);
-      if (!page) return null;
-      pages.push(page);
+    let ranges = fixedRanges;
+    let pages: FullSlatePagePlan[] | null = null;
+    if (ranges) {
+      pages = formatRanges(ranges);
+    } else {
+      const needsTwoDigitCheck = headers.length > 9 * maxGamesPerPage;
+      ranges = searchRanges(needsTwoDigitCheck);
+      if (ranges) pages = formatRanges(ranges);
+      if (!pages && !needsTwoDigitCheck && ranges && ranges.length >= 10) {
+        ranges = searchRanges(true);
+        if (ranges) pages = formatRanges(ranges);
+      }
     }
+    if (!ranges || !pages || pages.length === 0) return null;
+
     const totalEstimatedTokens = pages.reduce(
       (sum, page) => {
         const pageSystemInstruction = page.index === 0 && firstPageSystemInstruction
