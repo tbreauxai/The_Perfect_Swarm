@@ -45,4 +45,4 @@ Any other state (one analyst with picks, missing/degraded seat, extra non-critic
 - `node scripts/generate-architecture-map.mjs` — pass (no tracked diff).
 
 ## PR
-- Branch `fix/l91-guarded-zero-pick-short-circuit`; PR pending (not merged).
+- Branch `fix/l91-guarded-zero-pick-short-circuit` pushed; PR #375 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/375

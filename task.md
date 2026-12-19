@@ -27,4 +27,4 @@ Branch: `fix/l91-guarded-zero-pick-short-circuit`.
 
 ## Stage 5 — Git Master
 - [x] Commit, push `fix/l91-guarded-zero-pick-short-circuit`, open PR against main; not merged.
-- PR: pending.
+- PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/375
