@@ -113,9 +113,22 @@ function systemFitsTarget(system: string, limit: FullBoardLimits): boolean {
   return true;
 }
 
+const MIN_PAGED_MANAGER_BOARD_ROOM_TOKENS = 2000;
+
+/** Estimated input-token room left for the page board after the system instruction. */
+function systemBoardRoomTokens(system: string, limit: FullBoardLimits): number {
+  const charRoomTokens = Math.floor(Math.max(0, limit.maxPromptChars - system.length) / 4);
+  if (typeof limit.maxInputTokens === 'number' && limit.maxInputTokens > 0) {
+    const tokenRoom = Math.max(0, limit.maxInputTokens - TokenEstimator.estimatePayloadTokens(system));
+    return Math.min(tokenRoom, charRoomTokens);
+  }
+  return charRoomTokens;
+}
+
 /**
  * Shares the fixed manager frame across pages. The full manager system is kept when it
- * fits the target; tight providers get the terse paged manager system plus the same frame.
+ * fits the target and leaves enough room for page boards; tight providers (or a system
+ * that nearly fills the provider cap) get the terse paged manager system plus the same frame.
  */
 export function buildManagerSystemForTarget(
   target: { provider: string; modelName?: string },
@@ -127,11 +140,25 @@ export function buildManagerSystemForTarget(
   }
   const limit = resolveManagerTargetBoardLimits(target.provider, target.modelName);
   const full = [baseSystemInstruction, sharedFrame].filter(Boolean).join('\n\n');
-  if (systemFitsTarget(full, limit)) return { system: full, inlineFrame: false };
   const compact = [COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION, sharedFrame].filter(Boolean).join('\n\n');
-  if (systemFitsTarget(compact, limit)) return { system: compact, inlineFrame: false };
+  const fullFits = systemFitsTarget(full, limit);
+  const compactFits = systemFitsTarget(compact, limit);
+  if (fullFits && compactFits) {
+    const fullRoom = systemBoardRoomTokens(full, limit);
+    const compactRoom = systemBoardRoomTokens(compact, limit);
+    if (compactRoom > fullRoom && fullRoom < MIN_PAGED_MANAGER_BOARD_ROOM_TOKENS) {
+      return { system: compact, inlineFrame: false };
+    }
+  }
+  if (fullFits) return { system: full, inlineFrame: false };
+  if (compactFits) return { system: compact, inlineFrame: false };
   return null;
 }
+
+/** Cap on one manager page so a hung/failed page cannot consume the whole shared deadline. */
+export const MANAGER_PAGE_MAX_DEADLINE_MS = 45_000;
+/** Deadline reserved for each manager page after the current one. */
+export const MANAGER_PAGE_DEADLINE_RESERVE_MS = 20_000;
 
 export interface ManagerPageDispatchInput {
   managerAgent: any;
@@ -240,6 +267,44 @@ export async function dispatchManagerPagesByProvider(
   try {
     for (let pageCursor = 0; pageCursor < pages.length; pageCursor++) {
       const page = pages[pageCursor]!;
+      const remainingPagesAfter = Math.max(0, pages.length - pageCursor - 1);
+      const sharedRemainingAtPageStart = sharedDeadline - Date.now();
+      if (sharedRemainingAtPageStart <= 0) {
+        throw new ManagerChainExhaustedError(
+          `Manager Chain Exhausted: shared retry budget expired before page ${page.index + 1}/${page.total}`,
+          lastError
+        );
+      }
+      const reservedForRemainingPagesMs = remainingPagesAfter * MANAGER_PAGE_DEADLINE_RESERVE_MS;
+      const pageBudgetMs = Math.max(0, Math.min(
+        MANAGER_PAGE_MAX_DEADLINE_MS,
+        sharedRemainingAtPageStart - reservedForRemainingPagesMs
+      ));
+      if (pageBudgetMs <= 0) {
+        throw new ManagerChainExhaustedError(
+          `Manager Chain Exhausted: per-page deadline guard refuses page ${page.index + 1}/${page.total}; ${sharedRemainingAtPageStart}ms shared deadline remains with ${remainingPagesAfter} page(s) reserved`,
+          lastError
+        );
+      }
+      const pageDeadlineAt = Date.now() + pageBudgetMs;
+      input.context.addEvent({
+        agentRole: input.managerAgent?.role || 'Manager Node',
+        action: 'Manager Page Deadline Guard',
+        modelName: `${input.managerAgent?.provider || 'manager'}/${input.managerAgent?.modelName || 'manager'}`,
+        prompt: `Manager page ${page.index + 1}/${page.total} starts with ${sharedRemainingAtPageStart}ms shared deadline left; capping this page at ${pageBudgetMs}ms and reserving ${reservedForRemainingPagesMs}ms for ${remainingPagesAfter} remaining page(s).`,
+        output: {
+          page: page.index + 1,
+          pages: page.total,
+          sharedPlannedPages: pages.length,
+          remainingDeadlineMs: sharedRemainingAtPageStart,
+          pageBudgetMs,
+          perPageCapMs: MANAGER_PAGE_MAX_DEADLINE_MS,
+          reservedForRemainingPagesMs,
+          remainingPagesAfter,
+          reservePerRemainingPageMs: MANAGER_PAGE_DEADLINE_RESERVE_MS
+        },
+        durationMs: 0
+      });
       const pageOutputs: any[] = [];
       const segments: Array<{ eventIds: string[]; targetStart: number }> = [
         { eventIds: [...page.eventIds], targetStart: 0 }
@@ -281,12 +346,20 @@ export async function dispatchManagerPagesByProvider(
               input.managerAgent.setSystemInstruction(callSystem);
             }
             const remainingMs = sharedDeadline - Date.now();
+            const remainingPageMs = pageDeadlineAt - Date.now();
             if (remainingMs <= 0) {
               throw new ManagerChainExhaustedError(
                 `Manager Chain Exhausted: shared retry budget expired on page ${page.index + 1}/${page.total}`,
                 lastError
               );
             }
+            if (remainingPageMs <= 0) {
+              throw new ManagerChainExhaustedError(
+                `Manager Chain Exhausted: page ${page.index + 1}/${page.total} reached its ${pageBudgetMs}ms per-page deadline cap; ${remainingMs}ms shared deadline remains for ${remainingPagesAfter} page(s)`,
+                lastError
+              );
+            }
+            const callTimeoutMs = Math.max(1, Math.min(remainingMs, remainingPageMs));
             try {
               const raw = await input.runCall(
                 input.managerAgent,
@@ -295,7 +368,7 @@ export async function dispatchManagerPagesByProvider(
                 { ...input.runConfig, forceTarget: target },
                 {
                   ...(input.perCallTimeoutMs ? { perCallTimeoutMs: input.perCallTimeoutMs } : {}),
-                  totalTimeoutMs: remainingMs
+                  totalTimeoutMs: callTimeoutMs
                 }
               );
               pageOutputs.push(raw);
@@ -324,10 +397,21 @@ export async function dispatchManagerPagesByProvider(
                   chunks: chunkTotal,
                   reason: capOrTpm ? 'prompt_cap_or_tpm' : 'provider_failure',
                   sharedProviderFailures: failures,
-                  sharedRetryBudget: `${failures}/${maxFailuresPerProvider} for ${target.provider}`
+                  sharedRetryBudget: `${failures}/${maxFailuresPerProvider} for ${target.provider}`,
+                  remainingDeadlineMs: Math.max(0, sharedDeadline - Date.now()),
+                  pageRemainingMs: Math.max(0, pageDeadlineAt - Date.now()),
+                  pageBudgetMs,
+                  reservedForRemainingPagesMs,
+                  remainingPagesAfter
                 },
                 durationMs: 0
               });
+              if (pageDeadlineAt - Date.now() <= 0) {
+                throw new ManagerChainExhaustedError(
+                  `Manager Chain Exhausted: page ${page.index + 1}/${page.total} hit its ${pageBudgetMs}ms per-page deadline cap after ${target.provider} failed (${reason.slice(0, 120)}); ${Math.max(0, sharedDeadline - Date.now())}ms shared deadline remains for ${remainingPagesAfter} page(s)`,
+                  err
+                );
+              }
               const remainingIds = planned.plan.pages.slice(ci).flatMap(p => p.eventIds);
               if (remainingIds.length > 0) {
                 segments.unshift({ eventIds: remainingIds, targetStart: ti + 1 });
