@@ -338,7 +338,18 @@ export function extractSummary(input: RunSummaryInput): LiveRunSummary {
   const criticUnavailable = /Critic Unavailable/i.test(raw);
   const hasRunTimeout = /\brun_timeout\b/.test(raw);
   const hasRunDeadlineExceeded = /\brun_deadline_exceeded\b/.test(raw);
-  const hasAllAnalystsFailed = /All analysts failed/.test(raw);
+  // Only this run's error frames count. Stale agentPerformanceStats telemetry (Workflow Metrics
+  // Baseline events, swarm_complete.metrics) can repeat an older run's lastError string.
+  const hasAllAnalystsFailed = frames.some((frame) => {
+    const data: any = frame.data;
+    if (frame.event === 'swarm_error') {
+      return /All analysts failed/.test(String(data?.error ?? data ?? ''));
+    }
+    if (frame.event === 'swarm_event' && String(data?.action ?? '') === 'Error') {
+      return /All analysts failed/.test(String(data?.error ?? data?.prompt ?? ''));
+    }
+    return false;
+  });
   const criticFailureDetected =
     criticFailoverTriggerCount > 0 ||
     criticScorecardInvalidCount > 0 ||
