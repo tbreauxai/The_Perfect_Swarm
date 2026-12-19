@@ -1,13 +1,13 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
-  impliedProbability,
   roundTo,
   type ShadowLockedPick,
   type ShadowPickLeg,
 } from './daily.ts';
+import { clvPct } from './gradingMath.ts';
 
-export type ShadowLegResult = 'win' | 'loss' | 'push' | 'pending';
+export type ShadowLegResult = 'win' | 'loss' | 'push' | 'void' | 'pending';
 export type ShadowParlayResult = 'win' | 'loss' | 'push' | 'pending' | 'no_play';
 
 export interface ShadowOutcomeLeg {
@@ -15,6 +15,10 @@ export interface ShadowOutcomeLeg {
   closingOdds?: number | string | null;
   closingOddsAmerican?: number | string | null;
   closingPrice?: number | string | null;
+  /** Opposite side of the two-way close for the same market, required for CLV parity with DuelOdds clvPct(). */
+  closingOddsOther?: number | string | null;
+  closingOddsAmericanOther?: number | string | null;
+  closingPriceOther?: number | string | null;
 }
 
 export interface ShadowOutcomeEvent {
@@ -35,6 +39,8 @@ export interface ShadowOutcomeEvent {
   away_abbr?: string;
   closingOdds?: Record<string, number | string>;
   closing_odds?: Record<string, number | string>;
+  closingOddsOther?: Record<string, number | string>;
+  closing_odds_other?: Record<string, number | string>;
 }
 
 export interface ShadowOutcomesContract {
@@ -81,6 +87,7 @@ export interface ShadowGrade {
     wins: number;
     losses: number;
     pushes: number;
+    voids: number;
     pending: number;
     decidedLegs: number;
     pendingLegs: string[];
@@ -105,8 +112,9 @@ function normalizeLegResult(value: unknown, rowId: string): ShadowLegResult | nu
   if (raw === 'win' || raw === 'won') return 'win';
   if (raw === 'loss' || raw === 'lost' || raw === 'lose') return 'loss';
   if (raw === 'push' || raw === 'tie' || raw === 'pushed') return 'push';
+  if (raw === 'void' || raw === 'voided' || raw === 'canceled' || raw === 'cancelled') return 'void';
   if (raw === 'pending' || raw === 'open' || raw === 'unsettled') return 'pending';
-  throw new ShadowOutcomeError(`Invalid leg result "${String(value)}" for ${rowId}; expected win/loss/push/pending`);
+  throw new ShadowOutcomeError(`Invalid leg result "${String(value)}" for ${rowId}; expected win/loss/push/void/pending`);
 }
 
 function normalizeEvents(outcomes: ShadowOutcomesContract): Map<string, ShadowOutcomeEvent> {
@@ -300,24 +308,50 @@ function closingOddsForLeg(
   return null;
 }
 
-function computeClv(pickOdds: number | null, closingOdds: number | null): {
+function closingOtherOddsForLeg(
+  outcomes: ShadowOutcomesContract,
+  explicitLeg: ShadowOutcomeLeg | null,
+  event: ShadowOutcomeEvent | undefined,
+  rowId: string
+): number | null {
+  const direct =
+    parseOddsValue(explicitLeg?.closingOddsOther) ??
+    parseOddsValue(explicitLeg?.closingOddsAmericanOther) ??
+    parseOddsValue(explicitLeg?.closingPriceOther);
+  if (direct !== null) return direct;
+  const eventClosing = event?.closingOddsOther ?? event?.closing_odds_other;
+  if (eventClosing && typeof eventClosing === 'object') {
+    for (const [key, value] of Object.entries(eventClosing)) {
+      if (key.trim().toUpperCase() === rowId.toUpperCase()) {
+        const parsed = parseOddsValue(value);
+        if (parsed !== null) return parsed;
+      }
+    }
+  }
+  return null;
+}
+
+function computeClv(
+  pickOdds: number | null,
+  closingOdds: number | null,
+  closingOddsOther: number | null
+): {
   clvProbability: number | null;
   clvPercent: number | null;
 } {
-  const pickImplied = impliedProbability(pickOdds);
-  const closeImplied = impliedProbability(closingOdds);
-  if (pickImplied === null || closeImplied === null) {
+  // Same stake-return percent as DuelOdds clvPct(); null without a two-way close.
+  const pct = clvPct(pickOdds, closingOdds, closingOddsOther);
+  if (pct === null) {
     return { clvProbability: null, clvPercent: null };
   }
-  const clv = roundTo(closeImplied - pickImplied, 4);
-  return { clvProbability: clv, clvPercent: roundTo(clv * 100, 2) };
+  return { clvProbability: roundTo(pct / 100, 4), clvPercent: pct };
 }
 
 function deriveParlayResult(results: ShadowLegResult[]): ShadowParlayResult {
   if (results.some((result) => result === 'loss')) return 'loss';
   if (results.some((result) => result === 'pending')) return 'pending';
   if (results.every((result) => result === 'win')) return 'win';
-  if (results.every((result) => result === 'push')) return 'push';
+  if (results.every((result) => result === 'push' || result === 'void')) return 'push';
   return 'win';
 }
 
@@ -355,6 +389,7 @@ export function gradeLockedPick(params: {
         wins: 0,
         losses: 0,
         pushes: 0,
+        voids: 0,
         pending: 0,
         decidedLegs: 0,
         pendingLegs: [],
@@ -387,7 +422,12 @@ export function gradeLockedPick(params: {
       reason = settled.reason;
     }
     const closingOddsAmerican = closingOddsForLeg(outcomes, explicitLeg, event, leg.rowId);
-    const { clvProbability, clvPercent } = computeClv(leg.oddsAmerican, closingOddsAmerican);
+    const closingOddsOtherAmerican = closingOtherOddsForLeg(outcomes, explicitLeg, event, leg.rowId);
+    // Push and void legs have no CLV sample, matching DuelOdds classifyClvRow().
+    const { clvProbability, clvPercent } =
+      result === 'push' || result === 'void'
+        ? { clvProbability: null, clvPercent: null }
+        : computeClv(leg.oddsAmerican, closingOddsAmerican, closingOddsOtherAmerican);
     return {
       rowId: leg.rowId,
       eventId: leg.eventId,
@@ -419,6 +459,7 @@ export function gradeLockedPick(params: {
   const wins = legs.filter((leg) => leg.result === 'win').length;
   const losses = legs.filter((leg) => leg.result === 'loss').length;
   const pushes = legs.filter((leg) => leg.result === 'push').length;
+  const voids = legs.filter((leg) => leg.result === 'void').length;
   const pending = legs.filter((leg) => leg.result === 'pending').length;
 
   return {
@@ -441,6 +482,7 @@ export function gradeLockedPick(params: {
       wins,
       losses,
       pushes,
+      voids,
       pending,
       decidedLegs: legs.length - pending,
       pendingLegs,
@@ -448,7 +490,10 @@ export function gradeLockedPick(params: {
     },
     pendingLegs,
     pendingEventIds,
-    stakeUnits: pick.stake.units,
+    stakeUnits:
+      typeof pick.stake?.units === 'number' && Number.isFinite(pick.stake.units)
+        ? pick.stake.units
+        : 0,
     confidence: pick.confidence,
   };
 }
