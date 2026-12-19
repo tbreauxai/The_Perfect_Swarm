@@ -4,7 +4,7 @@
 Make every slate-reasoning seat receive the complete slate board (up to 64 games) with all rows, prices, lines, form, injuries, and market movement, using paging within provider limits. Preserve persona/audit behavior, `prompt_exceeds_provider_limit` guards, L40b/L27c protections, and the free-provider/no-schema-change constraints.
 
 ## Base / Branch
-- Base: `origin/main` `680fd6c`
+- Base: `origin/main` `680fd6c`; merged `origin/main` `302bd953` (L28/L29 + shadow parity)
 - Branch: `fix/full-board-all-seats`
 
 ## Findings on `origin/main`
@@ -47,9 +47,10 @@ Make every slate-reasoning seat receive the complete slate board (up to 64 games
 ## Checks
 - [x] `npm run lint` — exit 0
 - [x] Focused tests — pass
-- [x] `npm run test:unit` — 372 files / 2,874 passed / 6 skipped
+- [x] `npm run test:unit` — 375 files / 2,896 passed / 6 skipped (merged main)
 - [x] `npm test` — exit 0 (unit + portable + simulation + dist + CLI + server)
 - [x] `npm run build` — exit 0
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0, no tracked diff
 
 ---
 

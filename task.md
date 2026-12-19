@@ -7,8 +7,8 @@ Branch: `fix/full-board-all-seats`.
 - [x] Merged `origin/main` (`302bd953`) into `fix/full-board-all-seats`.
 - [x] Resolved doc conflicts (`task.md`, `implementation_plan.md`, `walkthrough.md`) preserving mainline records; `plans/fix-queues.md` auto-merged.
 - [x] Kept main's `vetoTargets.ts`/`pickIdentity.ts` shared matcher, strict `americanOddsToImpliedPct`, and `scripts/shadow-swarm/gradingMath.ts` + `clvParity.test.ts`; auto-merged `verificationPipeline.ts` preserves both full-board and shared matcher changes.
-- [ ] Run `npm run lint`, full `npm test`, `npm run build`, focused full-board suite, architecture map.
-- [ ] Push branch; confirm PR #381 mergeable clean.
+- [x] Run `npm run lint` (exit 0), full `npm test` (exit 0; unit 375 files / 2,896 passed / 6 skipped; portable, simulation, dist, CLI, server pass), `npm run build` (exit 0), focused full-board + merged-main tests (4 files / 29 passed), architecture map (exit 0, no diff).
+- [x] Push branch; confirm PR #381 mergeable clean.
 
 ## Objective
 Tyler wants every slate-reasoning seat to see the full board he always has:
@@ -40,8 +40,8 @@ Every seat must receive all slate games (up to `MAX_SLATE_EVENTS` = 64), every b
 - [x] Added `src/swarm/engine/fullBoardAllSeats.test.ts`: 37-game/222-row and 64-game/384-row planner checks; explicit coverage/fields/price/prompt-cap assertions for a1/a2, early critic (classic + scorecard), Scorecard Critic, Scorecard Manager, normal manager compile + execute, verification, and lifecycle manager pages.
 - [x] `npm run lint` — exit 0.
 - [x] Focused tests — pass.
-- [x] `npm run test:unit` — 372 files, 2,874 passed, 6 skipped.
-- [x] `npm test` — exit 0: unit 372 files / 2,874 passed / 6 skipped; portable, simulation, dist, CLI, and server suites all pass.
+- [x] `npm run test:unit` — 375 files, 2,896 passed, 6 skipped (after merging `main` `302bd953`).
+- [x] `npm test` — exit 0: unit 375 files / 2,896 passed / 6 skipped; portable, simulation, dist, CLI, and server suites all pass.
 - [x] `npm run build` — exit 0.
 
 ## **[Stage 4 | Persona: Scribe]**
@@ -49,6 +49,7 @@ Every seat must receive all slate games (up to `MAX_SLATE_EVENTS` = 64), every b
 
 ## **[Stage 5 | Persona: Git Master]**
 - [x] Commit `4578d53`, push branch `fix/full-board-all-seats`, open one PR against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/381
+- [x] Merge `main` `302bd953` (commit `38ad45a`), resolve conflicts, keep L28/L29 + shadow parity, push, confirm PR #381 mergeable clean.
 
 ---
 

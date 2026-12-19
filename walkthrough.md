@@ -74,10 +74,11 @@ Updated obsolete scoping tests in: `criticScopedEvidence.test.ts`, `runNov20.rep
 ## Checks
 - `npm run lint` — exit 0.
 - Focused tests — pass.
-- `npm run test:unit` — 372 files, 2,874 passed, 6 skipped.
-- `npm test` — exit 0: unit 372 files / 2,874 passed / 6 skipped; portable, simulation, dist, CLI, and server suites all pass.
+- `npm run test:unit` — 375 files, 2,896 passed, 6 skipped (after merging `main` `302bd953`).
+- `npm test` — exit 0: unit 375 files / 2,896 passed / 6 skipped; portable, simulation, dist, CLI, and server suites all pass.
 - `npm run build` — exit 0 (client + swarm bundles + d.ts).
-- `node scripts/generate-architecture-map.mjs` — not run; no architecture-map change required by this change.
+- `node scripts/generate-architecture-map.mjs` — exit 0, no tracked diff.
+- Merge `main` `302bd953`: kept shared `pickMatchesVetoedTarget`, strict `americanOddsToImpliedPct`, and shadow-swarm `gradingMath.ts`/`clvParity.test.ts`; focused merged tests 4 files / 29 passed.
 
 ## Tyler Notes
 - Every seat now sees all games/rows/fields, with prices restored from header options and paging used only to stay inside free-provider caps; no game, row, or field is dropped.
