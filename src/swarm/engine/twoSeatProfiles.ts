@@ -60,6 +60,23 @@ export const TWO_SEAT_CHALLENGER_ID = 'two-seat-challenger';
 export const TWO_SEAT_CHALLENGER_MAX_OUTPUT_TOKENS = 600;
 export const TWO_SEAT_CHALLENGER_TIMEOUT_MS = 18_000;
 export const TWO_SEAT_CHALLENGER_PROMPT_CHAR_LIMIT = 17_000;
+export const TEST_CHALLENGER_TARGET_ENV = 'SWARM_TEST_CHALLENGER_TARGET';
+export const TEST_CHALLENGER_ALLOWED_PROVIDERS = ['gemini', 'openrouter', 'mistral', 'cohere', 'cloudflare', 'nvidia'] as const;
+
+/** Test-only: parse `provider:model` to run one explicit challenger target with no fallback chain. */
+export function resolveTestChallengerOverride(
+    env: Record<string, string | undefined> = typeof process !== 'undefined' ? process.env : {}
+): SeatProviderTarget | null {
+    const raw = String(env?.[TEST_CHALLENGER_TARGET_ENV] || '').trim();
+    if (!raw) return null;
+    const match = raw.match(/^([A-Za-z0-9_-]+):(.+)$/);
+    if (!match) return null;
+    const provider = String(match[1] || '').trim().toLowerCase();
+    const model = String(match[2] || '').trim();
+    if (!model) return null;
+    if (!(TEST_CHALLENGER_ALLOWED_PROVIDERS as readonly string[]).includes(provider)) return null;
+    return { provider, model };
+}
 
 export function isTwoSeatProfileMode(
     settings?: SwarmEngineSettings | Record<string, any>,
@@ -781,8 +798,11 @@ Output ONLY strict JSON:
 export function resolveTwoSeatChallengerAgent(settings?: SwarmEngineSettings): {
     agent: Agent;
     chain: ProviderCredential[];
+    testOverride: SeatProviderTarget | null;
 } {
-    const chain = resolveSeatProviderChain(TWO_SEAT_CHALLENGER_CHAIN, settings);
+    const testOverride = resolveTestChallengerOverride();
+    const targets = testOverride ? [testOverride] : TWO_SEAT_CHALLENGER_CHAIN;
+    const chain = resolveSeatProviderChain(targets, settings);
     const primary = chain[0];
     if (!primary) {
         throw new Error('two_seat_missing_challenger_provider_key: set GROQ_API_KEY or another provider key before running the producer-challenger profile.');
@@ -790,7 +810,7 @@ export function resolveTwoSeatChallengerAgent(settings?: SwarmEngineSettings): {
     const fallbacks = chain.slice(1);
     const agent = new Agent(
         TWO_SEAT_CHALLENGER_ROLE,
-        primary.modelName || TWO_SEAT_CHALLENGER_MODEL,
+        primary.modelName || testOverride?.model || TWO_SEAT_CHALLENGER_MODEL,
         primary.provider,
         primary.apiKey,
         undefined,
@@ -799,7 +819,7 @@ export function resolveTwoSeatChallengerAgent(settings?: SwarmEngineSettings): {
         TWO_SEAT_CHALLENGER_ID
     );
     agent.preserveFallbackOrder = true;
-    return { agent, chain };
+    return { agent, chain, testOverride };
 }
 
 function summarizeSeatProviderAttempts(
@@ -880,11 +900,14 @@ export async function executeTwoSeatProducerChallenger(input: {
     const producerActualProvider = producerServed?.provider || null;
     const producerServedModel = producerServed?.model || null;
 
+    const testChallengerTarget = resolveTestChallengerOverride();
+    const configuredChallengerProvider = testChallengerTarget?.provider || TWO_SEAT_CHALLENGER_PROVIDER;
+    const configuredChallengerModel = testChallengerTarget?.model || TWO_SEAT_CHALLENGER_MODEL;
     let challenger: any = {
-        provider: TWO_SEAT_CHALLENGER_PROVIDER,
-        model: TWO_SEAT_CHALLENGER_MODEL,
-        primaryProvider: TWO_SEAT_CHALLENGER_PROVIDER,
-        primaryModel: TWO_SEAT_CHALLENGER_MODEL,
+        provider: configuredChallengerProvider,
+        model: configuredChallengerModel,
+        primaryProvider: configuredChallengerProvider,
+        primaryModel: configuredChallengerModel,
         actualProvider: null as string | null,
         actualModel: null as string | null,
         servedBy: null as string | null,
@@ -960,7 +983,7 @@ export async function executeTwoSeatProducerChallenger(input: {
                 : null;
         const challengerFallbackUsed = Boolean(
             challengerActualProvider &&
-            (challengerActualProvider !== TWO_SEAT_CHALLENGER_PROVIDER || challengerActualModel !== TWO_SEAT_CHALLENGER_MODEL)
+            (challengerActualProvider !== configuredChallengerProvider || challengerActualModel !== configuredChallengerModel)
         );
         const providerAttempts = summarizeSeatProviderAttempts(challengeEvents);
         const preProviderSkip = /prompt_exceeds_provider_limit|limiter_skip|skipped_tpm_wait|token budget remaining/i.test(
@@ -1005,7 +1028,7 @@ export async function executeTwoSeatProducerChallenger(input: {
             action: 'Two-Seat Challenger Review',
             modelName: challenger.error
                 ? 'Local/ChallengerError'
-                : (challengerServedBy || `${TWO_SEAT_CHALLENGER_PROVIDER} / ${TWO_SEAT_CHALLENGER_MODEL}`),
+                : (challengerServedBy || `${configuredChallengerProvider} / ${configuredChallengerModel}`),
             prompt: `Challenger reviewed ${originalPicks.length} pick(s); ${flaws.length} flaw(s) flagged; served by ${challengerServedBy || 'none'}; provider attempts ${JSON.stringify(providerAttempts)}; ${challenger.groqRequestCount} Groq request(s).`,
             output: {
                 flaws,
@@ -1149,7 +1172,7 @@ export async function executeTwoSeatProducerChallenger(input: {
         profile: 'producer-challenger',
         role: TWO_SEAT_PRODUCER_ROLE,
         producerModel: TWO_SEAT_PRODUCER_MODEL,
-        challengerModel: TWO_SEAT_CHALLENGER_MODEL,
+        challengerModel: configuredChallengerModel,
         producerActualProvider,
         producerServedModel,
         producerActualModel,
@@ -1162,7 +1185,9 @@ export async function executeTwoSeatProducerChallenger(input: {
         fallbackUsed: producerFallbackUsed || challengerFallbackUsed,
         providerChains: {
             producer: PRODUCER_SEAT_CHAIN.map((t) => `${t.provider}/${t.model}`),
-            challenger: TWO_SEAT_CHALLENGER_CHAIN.map((t) => `${t.provider}/${t.model}`)
+            challenger: (testChallengerTarget ? [testChallengerTarget] : TWO_SEAT_CHALLENGER_CHAIN).map(
+                (t) => `${t.provider}/${t.model}`
+            )
         },
         seats: {
             producer: {
@@ -1178,8 +1203,8 @@ export async function executeTwoSeatProducerChallenger(input: {
             },
             challenger: {
                 role: 'challenger',
-                provider: TWO_SEAT_CHALLENGER_PROVIDER,
-                model: TWO_SEAT_CHALLENGER_MODEL,
+                provider: configuredChallengerProvider,
+                model: configuredChallengerModel,
                 picks: false,
                 ...challenger
             }

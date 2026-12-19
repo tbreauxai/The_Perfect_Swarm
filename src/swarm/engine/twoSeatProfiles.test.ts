@@ -5,6 +5,8 @@ import { ProviderRegistry } from '../providers/registry.ts';
 import { parseGameHeaders } from '../context/gameHeaders.ts';
 import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
 import {
+    TEST_CHALLENGER_TARGET_ENV,
+    resolveTestChallengerOverride,
     TWO_SEAT_GEMINI_BACKUP_MODEL,
     TWO_SEAT_GEMINI_MAIN_MODEL,
     TWO_SEAT_PRODUCER_MODEL,
@@ -261,6 +263,41 @@ describe('two-seat test profiles', () => {
             'groq/openai/gpt-oss-120b',
             'cohere/command-a-03-2025'
         ]);
+        expect(partial.testOverride).toBeNull();
+    });
+
+    it('test-only challenger target override selects one explicit model and rejects invalid values', () => {
+        const prev = process.env[TEST_CHALLENGER_TARGET_ENV];
+        try {
+            process.env[TEST_CHALLENGER_TARGET_ENV] = 'cohere:command-a-03-2025';
+            expect(resolveTestChallengerOverride()).toEqual({ provider: 'cohere', model: 'command-a-03-2025' });
+            const resolved = resolveTwoSeatChallengerAgent({
+                groqApiKey: 'test-groq-key',
+                cohereApiKey: 'test-cohere-key',
+                geminiApiKey: 'test-gemini-key',
+                openRouterApiKey: 'test-openrouter-key',
+                mistralApiKey: 'test-mistral-key'
+            });
+            expect(resolved.chain.map((c) => `${c.provider}/${c.modelName}`)).toEqual(['cohere/command-a-03-2025']);
+            expect(resolved.agent.provider).toBe('cohere');
+            expect(resolved.agent.modelName).toBe('command-a-03-2025');
+            expect(resolved.agent.getFallbacks()).toEqual([]);
+            expect(resolved.testOverride).toEqual({ provider: 'cohere', model: 'command-a-03-2025' });
+
+            process.env[TEST_CHALLENGER_TARGET_ENV] = 'openrouter:nvidia/nemotron-3.5-lightning:free';
+            expect(resolveTestChallengerOverride()).toEqual({
+                provider: 'openrouter',
+                model: 'nvidia/nemotron-3.5-lightning:free'
+            });
+
+            process.env[TEST_CHALLENGER_TARGET_ENV] = 'groq:openai/gpt-oss-120b';
+            expect(resolveTestChallengerOverride()).toBeNull();
+            process.env[TEST_CHALLENGER_TARGET_ENV] = 'not-a-target';
+            expect(resolveTestChallengerOverride()).toBeNull();
+        } finally {
+            if (prev === undefined) delete process.env[TEST_CHALLENGER_TARGET_ENV];
+            else process.env[TEST_CHALLENGER_TARGET_ENV] = prev;
+        }
     });
 
     it('producer + challenger: challenger sees full board and picks, flags R1, producer keeps with answer, 1 Groq request', async () => {
