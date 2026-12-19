@@ -1546,13 +1546,9 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
   const approved = resolvedApproved || compiledSurvivorsKept;
   rep.criticApproved = approved;
 
-  // Keep an unvetoed proposed leg only when the Critic gave an explicit row-specific
-  // decision: either it vetoed specific proposed row(s) and left this one clean, or it
-  // explicitly approved this row. A blanket no_play / picks:[] veto (or foreign/uncited
-  // veto) without row-specific exceptions is NO PLAY, never an approval or single wager.
-  const passText = [rep.summary, rep.analysis, rep.reason].filter((s: any) => typeof s === 'string').join(' ');
-  const vetoContextText = [passText, ...vetoTexts].join(' ');
-  const claimsBlanketAllVeto = /(?:vetoed\s+all(?:\s+proposed)?\s+(?:picks|legs|selections)|all(?:\s+proposed)?\s+(?:picks|legs|selections)\s+(?:were\s+)?vetoed|blanket\s+(?:slate\s+)?veto|no\s+specific\s+(?:legs?|picks?)\s+proposed|issued\s+a\s+blanket)/i.test(vetoContextText);
+  // A proposed leg survives only when the Critic explicitly approved that row (or when
+  // the forecast gate verifier restores an allowlisted row). Vetoing another leg no
+  // longer implicitly restores an unapproved survivor: no bare "exception" approvals.
   const criticUnavailable =
     options?.criticUnavailable === true ||
     options?.criticAuditFailed === true ||
@@ -1576,19 +1572,10 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
           .map((r) => String(r || '').trim().toUpperCase())
           .filter((r) => /^R\d+$/.test(r))
   );
-  const explicitRowVetoCount = relevantVetoedLegs.length + textVetoedRows.size;
   const approvedExceptionPool = survivingProposedPicks.filter((pk) => approvedRowIds.has(proposedRowId(pk)));
-  const explicitVetoExceptionAllowed =
-    explicitRowVetoCount > 0 &&
-    !claimsBlanketAllVeto &&
-    !criticBlanketVeto &&
-    options?.hadFullVeto !== true &&
-    !criticUnavailable;
   const survivorPool = criticAllowlistActive
     ? survivingProposedPicks.filter((pk) => criticAllowlist.has(proposedRowId(pk)))
-    : explicitVetoExceptionAllowed
-      ? survivingProposedPicks
-      : (!criticUnavailable ? approvedExceptionPool : []);
+    : (!criticUnavailable ? approvedExceptionPool : []);
   const verificationFailed =
     options?.verificationSuccess === false ||
     rep.verified === false ||
@@ -1608,12 +1595,7 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
         .filter(Boolean);
       const vetoedTextLabels = Array.from(textVetoedRows).map((rowId) => `(${rowId})`);
       const allVetoedLabels = vetoedLabels.length > 0 ? vetoedLabels : vetoedTextLabels;
-      const explicitlyApproved = approvedRowIds.has(proposedRowId(best));
-      const reasonText = allVetoedLabels.length > 0
-        ? `Risk Critic vetoed ${allVetoedLabels.join(', ')}; kept the unvetoed proposed leg ${survivorLabel} as a single wager.`
-        : explicitlyApproved
-          ? `Risk Critic explicitly approved ${survivorLabel}${survivorRow ? ` (${survivorRow})` : ''} as a row-specific exception; kept as a single wager.`
-          : `Risk Critic left ${survivorLabel} unvetoed with row-specific clarity; kept as a single wager.`;
+      const reasonText = `Risk Critic explicitly approved ${survivorLabel}${survivorRow ? ` (${survivorRow})` : ''}${allVetoedLabels.length > 0 ? `; vetoed ${allVetoedLabels.join(', ')}` : ''}; kept as a single wager.`;
       rep.picks = [best];
       rep.criticApproved = true;
       rep.wageringPass = false;
@@ -1637,8 +1619,8 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
             criticApproved: true,
             wageringPass: false,
             notes: allVetoedLabels.length > 0
-              ? `Vetoed ${allVetoedLabels.join(', ')}; ${survivorLabel} stayed clean.`
-              : `${survivorLabel} explicitly approved as a row-specific exception.`
+              ? `Vetoed ${allVetoedLabels.join(', ')}; ${survivorLabel} explicitly approved.`
+              : `${survivorLabel} explicitly approved.`
           };
         });
       }

@@ -92,7 +92,13 @@ export function enforceSteamAndPriceGuards<T extends Record<string, any>>(
     originalPicks.length >= 2 &&
     resolvedTiers.every((tier): tier is RowPriceTier => tier === 'taxed');
 
-  const steamOrPriceFlags = new Set(['neutral_steam_misread', 'taxed_late_steam_chase', 'all_taxed_parlay_blocked']);
+  const steamOrPriceFlags = new Set([
+    'neutral_steam_misread',
+    'taxed_late_steam_chase',
+    'all_taxed_parlay_blocked',
+    'contra_market_signal',
+    'contra_injury_signal'
+  ]);
   const hasSteamOrPriceFlag = fullAudit.flags.some(f => steamOrPriceFlags.has(f));
 
   if (!allTaxedParlay && !hasSteamOrPriceFlag) {

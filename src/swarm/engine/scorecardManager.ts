@@ -19,6 +19,7 @@ import {
 import { parseGameHeaders, filterPicksByCoverage } from "../context/gameHeaders.ts";
 import { extractVetoedLegTargets, mergeVetoedLegTargets } from "../tools/claimGrounding.ts";
 import { extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard } from "../tools/criticAudit.ts";
+import { filterCriticScorecardBySideSignals } from "../tools/claimGrounding/sideSignalGuard.ts";
 import { extractRowOptions } from "../tools/marketRowBinding.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
 import { renderPromptConsensusBlock } from "./consensusPipeline.ts";
@@ -303,7 +304,14 @@ export async function executeScorecardSynthesis(p: {
   const criticHeaders = parseGameHeaders(blackboard.board || blackboard.brief);
   const criticRowMap = extractRowOptions([blackboard.board || blackboard.brief], criticHeaders);
   const specialistPicks = collectScorecardProposedPicks(blackboard.scorecards, criticRowMap);
-  const criticEntry: any = blackboard.critic;
+  const rawCriticEntry: any = blackboard.critic;
+  const criticSignalGuard =
+    rawCriticEntry && !rawCriticEntry.unstructured && Array.isArray(rawCriticEntry.picks)
+      ? filterCriticScorecardBySideSignals(rawCriticEntry, blackboard.board || blackboard.brief || "", {
+          ...(blackboard.boardHeaders ? { headers: blackboard.boardHeaders } : {}),
+        })
+      : null;
+  const criticEntry: any = criticSignalGuard?.applied ? criticSignalGuard.scorecard : rawCriticEntry;
   const criticStructured = Boolean(criticEntry && !criticEntry.unstructured);
   // `status: no_play` and `picks: []` are critic vetoes, never approval.
   const criticBlanketVeto = Boolean(criticStructured && isBlanketCriticScorecard(criticEntry));

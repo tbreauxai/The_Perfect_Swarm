@@ -13,6 +13,7 @@ import { extractSuccessfulEvidenceText } from './evidenceNumeric.ts';
 import { escapeRegex, normalizeText, rxGroup } from './groundingRules.ts';
 import type { GroundingAuditResult, TeamDescriptor, VetoedLegTarget } from './groundingRules.ts';
 import { parseInjuryBalanceFromEvidence, parseSteamEntriesFromEvidence } from './injuryBalance.ts';
+import { evaluateSideSignalConflict } from './sideSignalGuard.ts';
 import { MODEL_SIGNAL_EXPLICIT_DIR_REGEX, MODEL_SIGNAL_NEGATED_REGEX, MODEL_SIGNAL_SUPPORT_REGEX, parseCompactSlateModelSignals } from './modelSignals.ts';
 import type { ParsedModelSignal } from './modelSignals.ts';
 import { BLANKET_MULTI_LEG_SUBJECT_REGEX, BLANKET_TWO_PILLAR_CLAIM_REGEX, CONTRA_STEAM_CONTRARIAN_REGEX, DEPLETION_MENTION_REGEX, DIRECTIONAL_OR_SHARP_STEAM_CLAIM_REGEX, FAVORABLE_STEAM_CLAIM_REGEX, GENERIC_PILLAR_FRAMEWORK_REGEX, HEALTH_ADVANTAGE_CLAIM_REGEX, HEALTH_BALANCED_ACK_REGEX, HEALTH_CLAIM_NEGATION_OR_DISCLAIMER_REGEX, STEAM_NEGATED_OR_NEUTRAL_REGEX, STEAM_TOPIC_REGEX, UNCERTAIN_Q_HEALTH_CLAIM_REGEX, findFabricatedSteamShiftInClause, inferPickedRoleAndTeam, splitMultiLegSeatContext } from './steamParsing.ts';
@@ -96,8 +97,28 @@ export function auditCriticPremiseContradictions(
 
   const steamEntries = successfulEvidence ? parseSteamEntriesFromEvidence(successfulEvidence, headers, candidates) : [];
   const injuryBalances = successfulEvidence ? parseInjuryBalanceFromEvidence(successfulEvidence, headers, allInjuries, candidates) : new Map();
+  // The same-game side/signal guard can also read the full-board dossier (Steam/Health Balance)
+  // when tool evidence does not repeat those lines, so classic and scorecard paths share one rule.
+  const sideSignalEvidence = [successfulEvidence, slateText].filter(Boolean).join('\n');
+  const sideSignalInjuries = sideSignalEvidence ? extractAuthoritativeInjuries(sideSignalEvidence, slateText) : [];
+  const sideSignalCandidates =
+    sideSignalInjuries.length !== allInjuries.length
+      ? buildTeamDescriptors(headers, sideSignalInjuries.filter(inj => /^(?:OUT|IR|INJURED\s+RESERVE|SUSPENDED)$/i.test(inj.status)), hasSportsSignal)
+      : candidates;
+  const sideSteamEntries = sideSignalEvidence ? parseSteamEntriesFromEvidence(sideSignalEvidence, headers, sideSignalCandidates) : [];
+  const sideInjuryBalances = sideSignalEvidence
+    ? parseInjuryBalanceFromEvidence(sideSignalEvidence, headers, sideSignalInjuries, sideSignalCandidates)
+    : new Map();
 
-  if (rowMap.size === 0 && steamEntries.length === 0 && injuryBalances.size === 0 && modelSignals.size === 0 && staleMarketEventIds.size === 0) {
+  if (
+    rowMap.size === 0 &&
+    steamEntries.length === 0 &&
+    injuryBalances.size === 0 &&
+    sideSteamEntries.length === 0 &&
+    sideInjuryBalances.size === 0 &&
+    modelSignals.size === 0 &&
+    staleMarketEventIds.size === 0
+  ) {
     return { pass: true, violations: [], flags: [] };
   }
 
@@ -169,9 +190,11 @@ export function auditCriticPremiseContradictions(
     const combinedReasons = normalizeText(reasonTexts.filter(Boolean).join('. ')).trim();
     const combinedSeatContext = normalizeText(seatContextTexts.filter(Boolean).join('. ')).trim();
     const allowReasonlessSharpContraCheck = isOptimalParlayMode && steamEntries.length > 0;
+    const hasSideSignals =
+      sideSteamEntries.length > 0 || sideInjuryBalances.size > 0;
     if (
-      (!combinedReasons && !combinedSeatContext && !allowReasonlessSharpContraCheck) ||
-      (steamEntries.length === 0 && injuryBalances.size === 0 && modelSignals.size === 0)
+      (!combinedReasons && !combinedSeatContext && !allowReasonlessSharpContraCheck && !hasSideSignals) ||
+      (steamEntries.length === 0 && injuryBalances.size === 0 && !hasSideSignals && modelSignals.size === 0)
     ) {
       return;
     }
@@ -204,6 +227,35 @@ export function auditCriticPremiseContradictions(
 
     const clauses = combinedReasons ? combinedReasons.split(/(?<=[.!?])\s+|\n+|;\s+/).map(c => c.trim()).filter(Boolean) : [];
     const pickDisplay = pickedTeamLabel || rowId || sideText || 'pick';
+
+    // 0b. Same-game side/signal guard: a pick on the side the line moved against or
+    // on the less-healthy team must state a concrete counter-reason (no bare exceptions).
+    const sideSignalConflict = evaluateSideSignalConflict({
+      pick: pk,
+      rowId,
+      eventId,
+      header,
+      fullPickText,
+      pickedRole,
+      pickedDesc,
+      pickedTeamLabel,
+      isTotal,
+      steamEntries: sideSteamEntries,
+      injuryBalance: eventId ? sideInjuryBalances.get(eventId) : undefined,
+      reasonTexts,
+      seatContextTexts: combinedSeatContext ? [combinedSeatContext] : [],
+      headers,
+      rowMap,
+      candidates: pool,
+    });
+    for (const finding of sideSignalConflict.findings) {
+      addFinding(
+        finding.flag,
+        finding.message,
+        finding.vetoedLeg || buildVetoTargetFromPick(pk, headers, rowMap, candidates, finding.message),
+        combinedReasons || finding.message
+      );
+    }
 
     // 1. Check contra-steam misread
     const relevantSteam = steamEntries.filter(se => {

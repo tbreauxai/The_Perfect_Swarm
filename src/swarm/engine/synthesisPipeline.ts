@@ -36,6 +36,7 @@ import {
     extractCompactCallerScorecards
 } from './analystExecution.ts';
 import { sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
+import { auditReportSideSignalContradictions } from '../tools/claimGrounding/sideSignalGuard.ts';
 import { normalizeFinalPickStakes } from '../tools/pickStakes.ts';
 import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditProposerRowLock, extractRowOptions, checkPickRowSideBinding, type MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { estimateTokens } from '../providers/limiter.ts';
@@ -2546,6 +2547,51 @@ export async function executeManagerSynthesis(
         ];
         const hadCoverageZero = initialPicksSnapshot.length > 0 && finalResult.picks.length === 0;
         const beforeManagerReconcile = snapshotSeatOutput(finalResult);
+        const sideSignalBoard = groundingContext?.rawBoard || safeDynamicPrompt;
+        const sideSignalAudit = auditReportSideSignalContradictions(
+            finalResult,
+            [groundingContext?.toolResults, sideSignalBoard].filter(Boolean).join('\n'),
+            sideSignalBoard,
+            { headers: parseGameHeaders(sideSignalBoard) }
+        );
+        if (!sideSignalAudit.pass) {
+            const sideVetoed = mergeVetoedLegTargets(sideSignalAudit.vetoedLegs);
+            const sideHeaders = parseGameHeaders(sideSignalBoard);
+            const sideRowMap = extractRowOptions([sideSignalBoard], sideHeaders);
+            const beforeSide = snapshotSeatOutput(finalResult);
+            finalResult.picks = (Array.isArray(finalResult.picks) ? finalResult.picks : []).filter(
+                (pk: any) => !sideVetoed.some(target => pickMatchesVetoedTarget(pk, target, sideRowMap))
+            );
+            for (const leg of sideVetoed) syncDetVetoes.push(leg);
+            for (const msg of sideSignalAudit.violations) syncDetVetoes.push(msg);
+            if (finalResult.picks.length === 0) {
+                finalResult.criticApproved = false;
+                normalizePassIfAllLegsVetoed(finalResult, initialPicksSnapshot.length, true, {
+                    vetoTexts: sideSignalAudit.violations,
+                    vetoedLegs: sideVetoed,
+                    seatScorecards: groundingContext?.seatScorecards,
+                    criticApproved: false
+                });
+            }
+            syncCompilerProseWithFinalPicks(finalResult, {
+                initialPicks: initialPicksSnapshot,
+                headers: sideHeaders,
+                slateText: sideSignalBoard,
+                vetoedLegs: sideVetoed,
+                vetoTexts: sideSignalAudit.violations,
+                ...(groundingContext?.seatScorecards && groundingContext.seatScorecards.length > 0
+                    ? { seatScorecards: groundingContext.seatScorecards }
+                    : {}),
+                ...(finalResult.picks.length === 0 ? { criticApproved: false } : {})
+            });
+            await recordManagerChange(
+                'manager_side_signal_guard',
+                'manager kept a pick against the same-game market or injury signal without a concrete counter-reason',
+                'dropped conflicting pick(s) and recorded signal vetoes',
+                beforeSide,
+                snapshotSeatOutput(finalResult)
+            );
+        }
         reconcileFinalVerdictAndPicks(finalResult, {
             criticPass1Approved: groundingContext?.criticVerdictApproved,
             criticVerdictApproved: groundingContext?.criticVerdictApproved,
