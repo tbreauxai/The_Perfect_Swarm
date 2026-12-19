@@ -1849,7 +1849,7 @@ export class AnalysisLifecycle {
                 ) {
                     const guardFlags = Array.isArray(groundingAudit.flags) ? groundingAudit.flags : [];
                     const hasSteamOrPriceFlag = guardFlags.some(
-                        f => f === 'neutral_steam_misread' || f === 'taxed_late_steam_chase' || f === 'all_taxed_parlay_blocked'
+                        f => f === 'neutral_steam_misread' || f === 'taxed_late_steam_chase' || f === 'all_taxed_parlay_blocked' || f === 'contra_market_signal' || f === 'contra_injury_signal'
                     );
                     if (hasSteamOrPriceFlag) {
                         const fairOrValueRetryRows = findFairOrValueRowsForTaxedRetry({

@@ -21,7 +21,8 @@ import {
   resolveCriticBoardLimits,
 } from "./fullBoardContext.ts";
 import { buildFullBoardEntries } from "./fullSlatePaging.ts";
-import { COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION } from "./constants.ts";
+import { COMPACT_BOTH_SIDES_SIGNAL_RULE, COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION } from "./constants.ts";
+import { filterCriticScorecardBySideSignals } from "../tools/claimGrounding/sideSignalGuard.ts";
 import { TokenEstimator } from "../compression/tokenEstimator.ts";
 
 /** The critic's seat id on the blackboard and in degraded[] (also when an analyst is borrowed as critic). */
@@ -32,6 +33,8 @@ export const SCORECARD_CRITIC_MAX_TOKENS = 2000;
 export const SCORECARD_CRITIC_SYSTEM_INSTRUCTION =
   "You are the Swarm Scorecard Critic. You audit analyst scorecards against the full board and the cited row shortlist. " +
   "Name the single biggest risk for every cited row. Never invent rows or numbers. " +
+  `${COMPACT_BOTH_SIDES_SIGNAL_RULE} ` +
+  "Compare pick to same-game signal (line-move side and healthier team); never approve a bare \"exception\". " +
   "Reply with ONE scorecard JSON object matching the OUTPUT FORMAT in the prompt (seat, picks, edge when requested, key_risk, confidence, status, row_risks). " +
   "Do not reply with verdict-shaped JSON (criticApproved/pass/verdict). Output strict JSON only.";
 
@@ -66,7 +69,7 @@ ${renderScorecardLines(bb.scorecards)}
 Cited rows (analyst shortlist; the full board above is authoritative):
 ${renderCitedRows(bb)}
 
-Audit the analysts' picks against these rows and the full board above. Give your own scorecard plus one key_risk (max 120 chars) per cited row. Prefer "status":"ok" and cite the clean playable legs; use "status":"no_play" with "picks":[] only when no cited leg is playable (never a blanket no_play when a cited leg is clean).
+Audit the analysts' picks against these rows and the full board above. Give your own scorecard plus one key_risk (max 120 chars) per cited row. Prefer "status":"ok" and cite the clean playable legs; use "status":"no_play" with "picks":[] only when no cited leg is playable (never a blanket no_play when a cited leg is clean). Compare every pick with the same-game signal: the side the line moved toward and the healthier team; record both sides' form, injuries, and line movement in the pick note and row key_risk. Reject a pick against the line move or injury report unless that reasoning states a concrete counter-reason; never approve a bare exception.
 
 OUTPUT FORMAT (this overrides any other output format):
 Reply with ONE JSON object and nothing else:
@@ -360,6 +363,27 @@ export async function runScorecardCritic(p: {
         durationMs: 0,
       });
       return undefined;
+    }
+  }
+  if (entry && !(entry as any).unstructured && Array.isArray((entry as any).picks)) {
+    const boardText = blackboard.board || blackboard.brief || "";
+    const signalFilter = filterCriticScorecardBySideSignals(entry as any, boardText, {
+      headers: blackboard.boardHeaders,
+    });
+    if (signalFilter.applied) {
+      entry = signalFilter.scorecard as CriticBlackboardEntry;
+      context.addEvent({
+        agentRole: critic.role,
+        action: "Critic Side-Signal Guard",
+        modelName: `${critic.provider} / ${critic.modelName}`,
+        prompt: "Removed critic-approved rows that contradicted the same-game line/injury signal without a concrete counter-reason.",
+        output: {
+          removedRows: signalFilter.removedRows,
+          flags: signalFilter.flags,
+          violations: signalFilter.violations,
+        },
+        durationMs: 0,
+      });
     }
   }
   try {

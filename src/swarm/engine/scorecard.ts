@@ -165,6 +165,7 @@ Rules:
 - No edge field (code computes it). "confidence" is a number from 0 to 1.
 - "win_probability" is the estimated win probability (0 to 1) for each pick's row side; it is not confidence.
 - "status" is "ok" or "no_play" (use "no_play" with "picks": [] when nothing qualifies).
+- Record both sides' form, injuries, and line movement; match pick to same-game signal; counter-reason if against.
 JSON only.`;
     return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
 Reply with ONE JSON object and nothing else:
@@ -175,6 +176,7 @@ Rules:
 - "edge" is a number in percent. "confidence" is a number from 0 to 1.
 - "win_probability" is the estimated win probability (0 to 1) for each pick's row side; it is not confidence.
 - "status" is "ok" or "no_play" (use "no_play" with "picks": [] when nothing qualifies).
+- Record both sides' form, injuries, and line movement; match pick to same-game signal; counter-reason if against; never approve a bare exception or self-contradicting pick.
 JSON only.`;
 }
 
@@ -214,6 +216,7 @@ Rules:
 - "win_probability" is the estimated win probability (0 to 1) for each pick's row side; it is not confidence.
 - Include row_risks: one key_risk per cited row, max 30.
 - "status" is "ok" or "no_play" (use "no_play" with "picks": [] only when nothing qualifies).
+- Record both sides' form, injuries, and line movement; match pick to same-game signal; counter-reason if against; never approve a bare exception or self-contradicting pick.
 JSON only.`;
     return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
 Reply with ONE JSON object and nothing else:
@@ -225,6 +228,7 @@ Rules:
 - "win_probability" is the estimated win probability (0 to 1) for each pick's row side; it is not confidence.
 - Include row_risks: one key_risk per cited row, max 30.
 - "status" is "ok" or "no_play" (use "no_play" with "picks": [] only when nothing qualifies).
+- Record both sides' form, injuries, and line movement; match pick to same-game signal; counter-reason if against; never approve a bare exception or self-contradicting pick.
 JSON only.`;
 }
 
@@ -243,6 +247,7 @@ Include row_risks (one key_risk per cited row, max 30)
 Confidence 0..1
 Status ok or no_play
 no_play uses picks []
+Both sides form/injuries/line; same-game signal; no bare exception
 JSON only`;
 }
 

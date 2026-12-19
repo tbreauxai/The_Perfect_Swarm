@@ -47,9 +47,22 @@ describe('compact slate survivor flow', () => {
     expect(proposals.map((p: any) => p.row)).toEqual(['R20', 'R26']);
     expect(proposals[0].eventId).toBe('evt-sas');
 
+    // No bare survivor: an unvetoed leg is not restored unless the critic explicitly approved it.
+    const noExplicitApproval = reconcileFinalVerdictAndPicks(passReport(), {
+      criticPass1Approved: false,
+      criticVerdictApproved: false,
+      vetoTexts: ['Carolina Hurricanes -410 is too juiced.'],
+      proposedPicks: proposals,
+      rowMap,
+      headers,
+    }) as any;
+    expect(noExplicitApproval.picks).toEqual([]);
+    expect(noExplicitApproval.wageringPass).toBe(true);
+
     const first = reconcileFinalVerdictAndPicks(passReport(), {
       criticPass1Approved: false,
       criticVerdictApproved: false,
+      approvedRowIds: ['R20'],
       vetoTexts: ['Carolina Hurricanes -410 is too juiced.'],
       proposedPicks: proposals,
       rowMap,
@@ -63,12 +76,13 @@ describe('compact slate survivor flow', () => {
     expect(kept).toHaveLength(1);
 
     // If the filter still drops it (uncovered event), the final reconcile restores it
-    // when the critic gave an explicit row-specific veto exception.
+    // only when the critic explicitly approved that row.
     first.picks = filterPicksByCoverage(first.picks, ['evt-other'], headers);
     expect(first.picks).toHaveLength(0);
     const final = reconcileFinalVerdictAndPicks(first, {
       criticPass1Approved: false,
       criticVerdictApproved: false,
+      approvedRowIds: ['R20'],
       vetoTexts: ['Carolina Hurricanes -410 is too juiced.'],
       proposedPicks: proposals,
       rowMap,
@@ -123,6 +137,7 @@ describe('compact slate survivor flow', () => {
       criticPass1Approved: false,
       criticVerdictApproved: false,
       vetoTexts: ['Tennessee Volunteers -110 is too taxed.'],
+      approvedRowIds: ['R15'],
       proposedPicks: proposals,
       rowMap,
       headers,
@@ -146,6 +161,7 @@ describe('compact slate survivor flow', () => {
       criticPass1Approved: false,
       criticVerdictApproved: false,
       vetoTexts: ['Tennessee St Tigers -650 is too juiced.'],
+      approvedRowIds: ['R10'],
       proposedPicks: proposals,
       rowMap,
       headers,
@@ -168,6 +184,7 @@ describe('compact slate survivor flow', () => {
       criticPass1Approved: false,
       criticVerdictApproved: false,
       vetoTexts: ['Villanova -110 lacks edge.'],
+      approvedRowIds: ['R41'],
       proposedPicks: proposals,
       rowMap,
       headers,
@@ -190,6 +207,7 @@ describe('compact slate survivor flow', () => {
       criticPass1Approved: false,
       criticVerdictApproved: false,
       vetoTexts: ['Army has no edge tonight.'],
+      approvedRowIds: ['R31'],
       proposedPicks: proposals,
       rowMap,
       headers,

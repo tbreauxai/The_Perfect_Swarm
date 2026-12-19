@@ -157,6 +157,7 @@ import {
 import { pickMatchesVetoedTarget, runDeepAnalysisVerification } from "./verificationPipeline.ts";
 import { runLearningPipeline } from "./learningPipeline.ts";
 import { detectUncitedBlanketCriticVeto, enforceCriticIntegrityOnFinalAnalysis, extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard, isCriticSeatLabel, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass, syncVerdictV1WithFinalAnalysis } from "../tools/criticAudit.ts";
+import { filterCriticScorecardBySideSignals } from "../tools/claimGrounding/sideSignalGuard.ts";
 import { isScorecardMode } from "./scorecard.ts";
 import { buildBlackboard } from "./blackboard.ts";
 import {
@@ -1682,13 +1683,19 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     // L87: a critic seat can run inside the analyst cluster and land in blackboard.scorecards
                     // without setting blackboard.critic (e.g. both proposer seats failed). Treat that parsed
                     // critic scorecard as a healthy critic instead of an audit failure.
-                    const parsedCriticScorecard = ((blackboard as any).scorecards || []).find((sc: any) =>
+                    let parsedCriticScorecard = ((blackboard as any).scorecards || []).find((sc: any) =>
                         sc &&
                         typeof sc === 'object' &&
                         !sc.unstructured &&
                         (isCriticSeatLabel(sc.seat) || isCriticSeatLabel(sc.role))
                     );
                     if (parsedCriticScorecard) {
+                        const criticSignalGuard = filterCriticScorecardBySideSignals(
+                            parsedCriticScorecard,
+                            (blackboard as any).board || (blackboard as any).brief || String(data || ''),
+                            { ...((blackboard as any).boardHeaders ? { headers: (blackboard as any).boardHeaders } : {}) }
+                        );
+                        if (criticSignalGuard.applied) parsedCriticScorecard = criticSignalGuard.scorecard;
                         const criticNoPlay = isBlanketCriticScorecard(parsedCriticScorecard);
                         stage2CriticApproved = !criticNoPlay;
                         stage2CriticBlanketVeto = criticNoPlay;

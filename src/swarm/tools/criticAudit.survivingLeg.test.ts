@@ -52,7 +52,7 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
     expect(out.status).toBe('no_play');
   });
 
-  it('keeps the surviving proposed leg when one proposed leg is vetoed', () => {
+  it('fails closed to NO PLAY when one proposed leg is vetoed and the other was never explicitly approved', () => {
     const out: any = reconcileFinalVerdictAndPicks(passReport(), {
       criticPass1Approved: false,
       criticVerdictApproved: false,
@@ -60,9 +60,9 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
       proposedPicks: proposals
     });
 
-    expect(out.picks).toHaveLength(1);
-    expect(out.picks[0].row).toBe('R10');
-    expect(out.wageringPass).toBe(false);
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.criticApproved).toBe(false);
   });
 
   it('passes when every proposed leg is vetoed', () => {
@@ -214,7 +214,7 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
     expect(out.wageringPass).toBe(true);
   });
 
-  it('keeps the other leg when the veto text names one proposed team', () => {
+  it('fails closed when the veto text names one team but never explicitly approves the other', () => {
     const out: any = reconcileFinalVerdictAndPicks(passReport(), {
       criticPass1Approved: false,
       criticVerdictApproved: false,
@@ -223,8 +223,9 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
       rowMap
     });
 
-    expect(out.picks).toHaveLength(1);
-    expect(out.picks[0].row).toBe('R20');
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.criticApproved).toBe(false);
   });
 
   it('drops a cited vetoed leg from a compiled ticket and recomputes stale leg labels', () => {
