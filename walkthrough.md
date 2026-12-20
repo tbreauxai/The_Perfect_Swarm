@@ -337,4 +337,5 @@ Base: current `main` `b8587e1`. Branch: `fix/shadow-critic-enumerated-verdicts`.
 - `node scripts/generate-architecture-map.mjs` — exit 0.
 
 ## PR
-- Pending: branch `fix/shadow-critic-enumerated-verdicts` against `main`.
+- PR #394 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/394
+- Commit: `e23e97d` on `fix/shadow-critic-enumerated-verdicts`.
