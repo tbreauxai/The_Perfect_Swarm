@@ -179,3 +179,15 @@ Base: `origin/main` `da020ee4`.
 - [x] QA: added `scripts/shadow-swarm/seatModelFit.test.ts` (profile, identical seat request across models, 37-game Groq manager board fit, 37-game a2 Groq replay with no prompt-size fallback and `degradedDiversity: false`); updated critic failover and manager re-chunk tests for no provider switch on prompt size.
 - [x] Codesmith: refactored remaining hard-coded content limits to capability profiles in `synthesisPipeline.ts`, `lifecycle.ts`, `analystExecution.ts`, `seatToolLoop.ts`, `clusterPipeline.ts`, `fastPath.ts`, `columnarSketcher.ts`, `specialistAffinityRouter.ts`, `managerChain.ts`; updated `managerFallback`, `groq.mode`, critic failover, and limiter repro tests for no provider switch on prompt size.
 - [x] Final: changed-path tests PASS (9 files / 73 tests), offline 37-game shadow replay PASS, `npm run lint` exit 0, `node scripts/generate-architecture-map.mjs` exit 0, `npm run test:unit` 379 files / 2950 passed / 6 skipped exit 0; commit, push, open one PR with provider-specific behavior list and exact seat-fit lines.
+
+---
+
+## **[Shadow Zero-Overlap Outcome | 2026-12-20 | `fix/shadow-zero-overlap-outcome`]**
+
+Base: `origin/main` `c3431f21`; branch `fix/shadow-zero-overlap-outcome`.
+
+- [x] Architect: read live replay error `manager consensus claim rejected: Overlap: 0 rows`; root cause: `enforceManagerContract` treated zero overlap plus a consensus phrase as an `errors[]` entry, the claim regex matched negated mentions, and the Manager prompt had no explicit Critic-approved row allowlist or permission to pick single-proposer approved rows at zero overlap.
+- [x] Codesmith: added `ShadowConsensusRecord` report field (`overlap`, `overlapRows`, `a1Rows`, `a2Rows`, `level`, `reason`, `approvedRowIds`, `approvedRowsByProposer`, `criticBlanketVeto`, `managerOutcome`, `noPlayCause`, `noPlayReason`, `managerConsensusClaimRejected`, `managerConsensusClaim`); removed zero-overlap consensus claim from `errors[]` (metadata only); made `findManagerConsensusClaim` negation-aware; added explicit `Critic-approved rows (Manager may cite ONLY these)` section plus zero/low-overlap single-proposer guidance to `renderScorecardManagerSharedFrame`; explicit `No Critic-approved rows are available; NO_PLAY.` reason for no-approved-row walks. CLI prints consensus summary.
+- [x] QA: updated regression (c) to assert no errors + structured `consensus`; added zero-overlap approved-one-proposer pick test and zero-overlap no-approved-rows NO_PLAY/test; default low-overlap test asserts `level: low`; restored two stale repro test expectations from PR #396 (`toolCallingCriticTimeout`, `wf1795448851648.consolidated`) that were still failing on main. Changed-path tests 8 files / 84 passed; `npm run test:unit` 379 files / 2952 passed / 6 skipped exit 0; `npm run lint` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
+- [x] Scribe: updated `scripts/shadow-swarm/README.md` and `walkthrough.md`.
+- [x] Git Master: commit `ceeafae`, pushed branch `fix/shadow-zero-overlap-outcome`, opened PR #397 against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/397

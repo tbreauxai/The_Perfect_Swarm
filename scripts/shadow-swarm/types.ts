@@ -233,6 +233,27 @@ export interface ShadowSnapshotSummary {
   agents: ShadowAgentConfig[];
 }
 
+export interface ShadowConsensusRecord {
+  overlap: number;
+  overlapRows: string[];
+  a1Rows: string[];
+  a2Rows: string[];
+  level: 'none' | 'low' | 'full';
+  reason: 'no_shared_proposer_rows' | 'low_proposer_row_overlap' | 'full_proposer_row_overlap';
+  approvedRowIds: string[];
+  approvedRowsByProposer: {
+    a1Only: string[];
+    a2Only: string[];
+    both: string[];
+  };
+  criticBlanketVeto: boolean;
+  managerOutcome: 'not_run' | 'ok' | 'no_play' | 'failed';
+  noPlayCause: 'no_approved_rows' | 'manager_pass' | null;
+  noPlayReason: string | null;
+  managerConsensusClaimRejected: boolean;
+  managerConsensusClaim: string | null;
+}
+
 export interface ShadowRunReport {
   tool: 'shadow-swarm';
   runId: string;
@@ -251,6 +272,8 @@ export interface ShadowRunReport {
   lessons: ShadowLessonsSummary;
   /** Provider fallback triggers across all seats and attempts. */
   fallbacks: ShadowFallbackRecord[];
+  /** Proposer row overlap, critic approvals, and Manager outcome signal. */
+  consensus?: ShadowConsensusRecord;
   /** True when two proposing seats ended on the same actual model. */
   degradedDiversity: boolean;
   /** Explanation and model overlap when degradedDiversity is true. */

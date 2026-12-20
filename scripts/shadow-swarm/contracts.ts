@@ -56,6 +56,8 @@ export interface CriticContractResult {
   violations: CriticContractViolation[];
 }
 
+export const SHADOW_NO_APPROVED_ROWS_REASON = 'No Critic-approved rows are available; NO_PLAY.';
+
 export interface ManagerRejectedPick {
   row: string | null;
   reason: string;
@@ -521,9 +523,16 @@ export function findManagerConsensusClaim(result: any): string | null {
   const combined = collectManagerText(result);
   if (!combined) return null;
   const pattern =
-    /\b(?:analyst|analysts|analyst[- ]level|cross[- ]analyst|a1\s*(?:and|\/|&)\s*a2|both\s+(?:proposers|analysts))\b[^.\n]{0,60}\b(?:consensus|agree(?:s|d|ment)?|unanimous|concur(?:s|red)?|aligned)\b|\b(?:consensus|unanimous)\b[^.\n]{0,60}\b(?:analyst|analysts|a1|a2|both seats|proposers?)\b|\banalyst consensus\b/i;
-  const match = combined.match(pattern);
-  return match ? match[0].replace(/\s+/g, ' ').trim().slice(0, 160) : null;
+    /\b(?:analyst|analysts|analyst[- ]level|cross[- ]analyst|a1\s*(?:and|\/|&)\s*a2|both\s+(?:proposers|analysts))\b[^.\n]{0,60}\b(?:consensus|agree(?:s|d|ment)?|unanimous|concur(?:s|red)?|aligned)\b|\b(?:consensus|unanimous)\b[^.\n]{0,60}\b(?:analyst|analysts|a1|a2|both seats|proposers?)\b|\banalyst consensus\b/gi;
+  const negation = /\b(?:no|not|never|cannot|without|zero|absent|lacks?|lack(?:ing)?|missing|none|neither|nor)\b/i;
+  for (const match of combined.matchAll(pattern)) {
+    const index = match.index ?? 0;
+    const before = combined.slice(Math.max(0, index - 40), index).split(/[.;\n]/).pop() || '';
+    const after = (combined.slice(index + match[0].length, index + match[0].length + 40).split(/[.;\n]/)[0]) || '';
+    if (negation.test(`${before} ${after}`)) continue;
+    return match[0].replace(/\s+/g, ' ').trim().slice(0, 160);
+  }
+  return null;
 }
 
 function shortPickLabel(pick: unknown): string {
@@ -537,9 +546,10 @@ function shortPickLabel(pick: unknown): string {
 
 /**
  * Ports scorecardManager.ts approval/veto filtering into the shadow runner:
- * the Manager may only keep rows the Critic approved, every kept pick must bind
- * to its row label, and a consensus claim with 0 analyst row overlap is flagged.
- * Mutates result in place and returns the contract checks for report metadata.
+ * the Manager may only keep rows the Critic approved (from either proposer, even
+ * when overlap is 0 or low), every kept pick must bind to its row label, and a
+ * false consensus claim with 0 analyst row overlap is flagged in metadata only
+ * (never as an errors[] entry). Mutates result in place and returns contract checks.
  */
 export function enforceManagerContract(params: {
   result: any;
@@ -570,13 +580,10 @@ export function enforceManagerContract(params: {
       }
       result.picks = [];
       result.criticApproved = false;
-      if (originalPicks.length > 0 || result.wageringPass !== true) {
-        result.wageringPass = true;
-        result.pass = true;
-        result.status = 'no_play';
-        result.reason =
-          result.reason || 'Risk Critic issued a blanket NO PLAY veto with no approved picks.';
-      }
+      result.wageringPass = true;
+      result.pass = true;
+      result.status = 'no_play';
+      result.reason = SHADOW_NO_APPROVED_ROWS_REASON;
     } else {
       const kept: any[] = [];
       for (const pick of originalPicks) {
@@ -614,9 +621,13 @@ export function enforceManagerContract(params: {
         );
       }
       if (approvedRowIds.length === 0) {
+        result.picks = [];
         result.criticApproved = false;
-      }
-      if (originalPicks.length > 0 && kept.length === 0) {
+        result.wageringPass = true;
+        result.pass = true;
+        result.status = 'no_play';
+        result.reason = SHADOW_NO_APPROVED_ROWS_REASON;
+      } else if (originalPicks.length > 0 && kept.length === 0) {
         result.criticApproved = false;
         result.wageringPass = true;
         result.pass = true;
@@ -629,10 +640,9 @@ export function enforceManagerContract(params: {
     if (overlapCount === 0) {
       consensusClaim = findManagerConsensusClaim(result);
       if (consensusClaim) {
+        // Zero overlap is a normal outcome. Flag a false consensus claim in
+        // metadata, but never as an errors[] entry and never by blocking picks.
         consensusClaimRejected = true;
-        errors.push(
-          `manager consensus claim rejected: Overlap: 0 rows between a1 and a2 (claim: "${consensusClaim}")`
-        );
       }
     }
 

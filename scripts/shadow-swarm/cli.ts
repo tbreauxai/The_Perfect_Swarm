@@ -200,6 +200,11 @@ function printRunSummary(report: ShadowRunReport, outPath: string): void {
     }
   }
   printCriticAuditLines(report);
+  if (report.consensus) {
+    console.log(
+      `consensus: overlap=${report.consensus.overlap} level=${report.consensus.level} reason=${report.consensus.reason} approved=${report.consensus.approvedRowIds.join(',') || 'none'} outcome=${report.consensus.managerOutcome}${report.consensus.noPlayCause ? ` noPlayCause=${report.consensus.noPlayCause}` : ''}${report.consensus.noPlayReason ? ` noPlayReason=${report.consensus.noPlayReason}` : ''}`
+    );
+  }
   const picks = Array.isArray((report.finalManagerResult as any)?.picks)
     ? (report.finalManagerResult as any).picks
     : [];

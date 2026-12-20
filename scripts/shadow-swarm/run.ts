@@ -55,6 +55,7 @@ import {
 } from './seatContent.ts';
 import type {
   ShadowAttempt,
+  ShadowConsensusRecord,
   ShadowContractViolation,
   ShadowCriticPromptDigest,
   ShadowCriticRequestDigest,
@@ -1484,6 +1485,69 @@ function deriveFinalStatus(managerResult: any): ShadowFinalStatus {
   return noPlay ? 'no_play' : 'ok';
 }
 
+function sortConsensusRows(rows: Iterable<string>): string[] {
+  return Array.from(new Set(Array.from(rows, (row) => String(row || '').trim().toUpperCase()).filter(Boolean)))
+    .sort((a, b) => (Number(a.slice(1)) || 0) - (Number(b.slice(1)) || 0));
+}
+
+function buildShadowConsensusRecord(params: {
+  overlap: ReturnType<typeof computeAnalystOverlap>;
+  approvedRowIds: string[];
+  criticBlanketVeto: boolean;
+  managerResult: any | null;
+  managerReportStatus?: ShadowSeatStatus;
+  managerConsensusClaimRejected: boolean;
+  managerConsensusClaim: string | null;
+}): ShadowConsensusRecord {
+  const a1Rows = sortConsensusRows(params.overlap.a1Rows);
+  const a2Rows = sortConsensusRows(params.overlap.a2Rows);
+  const a1Set = new Set(a1Rows);
+  const a2Set = new Set(a2Rows);
+  const approvedRowIds = sortConsensusRows(params.approvedRowIds);
+  const approvedRowsByProposer = {
+    a1Only: approvedRowIds.filter((row) => a1Set.has(row) && !a2Set.has(row)),
+    a2Only: approvedRowIds.filter((row) => !a1Set.has(row) && a2Set.has(row)),
+    both: approvedRowIds.filter((row) => a1Set.has(row) && a2Set.has(row)),
+  };
+  let level: ShadowConsensusRecord['level'];
+  let reason: ShadowConsensusRecord['reason'];
+  if (params.overlap.count === 0) {
+    level = 'none';
+    reason = 'no_shared_proposer_rows';
+  } else if (a1Set.size === a2Set.size && a1Rows.every((row) => a2Set.has(row))) {
+    level = 'full';
+    reason = 'full_proposer_row_overlap';
+  } else {
+    level = 'low';
+    reason = 'low_proposer_row_overlap';
+  }
+  const managerOutcome: ShadowConsensusRecord['managerOutcome'] = params.managerResult
+    ? (deriveFinalStatus(params.managerResult) === 'no_play' ? 'no_play' : 'ok')
+    : (params.managerReportStatus === 'error' || params.managerReportStatus === 'invalid' ? 'failed' : 'not_run');
+  const rawReason = params.managerResult && typeof params.managerResult.reason === 'string'
+    ? params.managerResult.reason.trim()
+    : '';
+  const noPlayCause: ShadowConsensusRecord['noPlayCause'] = managerOutcome === 'no_play'
+    ? (approvedRowIds.length === 0 ? 'no_approved_rows' : 'manager_pass')
+    : null;
+  return {
+    overlap: params.overlap.count,
+    overlapRows: sortConsensusRows(params.overlap.rows),
+    a1Rows,
+    a2Rows,
+    level,
+    reason,
+    approvedRowIds,
+    approvedRowsByProposer,
+    criticBlanketVeto: params.criticBlanketVeto,
+    managerOutcome,
+    noPlayCause,
+    noPlayReason: managerOutcome === 'no_play' ? rawReason || null : null,
+    managerConsensusClaimRejected: params.managerConsensusClaimRejected,
+    managerConsensusClaim: params.managerConsensusClaim,
+  };
+}
+
 const FREE_CRITIC_FALLBACK_MODELS: Record<string, RegExp[]> = {
   groq: [/^(?:openai\/gpt-oss-(?:20b|120b)|qwen\/qwen3\.8-27b|llama-3\.3-70b-versatile)$/i],
   cloudflare: [/^@cf\//i],
@@ -1610,6 +1674,11 @@ export async function runShadowSwarm(
   const errors: ShadowErrorEntry[] = [];
   const agents: Partial<Record<ShadowSeatId, Agent>> = {};
   let finalManagerResult: any | null = null;
+  let overlapForConsensus: ReturnType<typeof computeAnalystOverlap> | null = null;
+  let criticApprovedForConsensus: string[] = [];
+  let criticBlanketForConsensus = false;
+  let managerConsensusClaimRejected = false;
+  let managerConsensusClaim: string | null = null;
 
   try {
     const resolved = resolveSwarmAgents(snapshot.settings as any, undefined);
@@ -1712,6 +1781,7 @@ export async function runShadowSwarm(
         [scorecardToAnalystReport({ seat: 'a2', scorecard: a2Outcome.scorecard, repaired: a2Outcome.report.repaired }, a2.role)],
       ];
       const overlap = computeAnalystOverlap(a1Outcome.scorecard, a2Outcome.scorecard);
+      overlapForConsensus = overlap;
       const citedRows = Array.from(new Set([...overlap.a1Rows, ...overlap.a2Rows])).sort(
         (a, b) => Number(a.slice(1)) - Number(b.slice(1))
       );
@@ -1953,6 +2023,8 @@ export async function runShadowSwarm(
         const criticApprovedRowIds = criticBlanketVeto
           ? []
           : extractCriticScorecardApprovedRowIds(criticScorecard);
+        criticApprovedForConsensus = criticApprovedRowIds;
+        criticBlanketForConsensus = criticBlanketVeto;
         const managerPrompt = buildManagerSeatPrompt(
           snapshot,
           blackboard,
@@ -1992,6 +2064,8 @@ export async function runShadowSwarm(
             criticBlanketVeto,
             overlapCount: overlap.count,
           });
+          managerConsensusClaimRejected = managerContract.consensusClaimRejected;
+          managerConsensusClaim = managerContract.consensusClaim;
           for (const message of managerContract.errors) {
             errors.push({ seat: 'manager', role: managerOutcome.report.role, message });
           }
@@ -2023,6 +2097,17 @@ export async function runShadowSwarm(
   const finalStatus: ShadowFinalStatus = finalManagerResult ? deriveFinalStatus(finalManagerResult) : 'failed';
   const allFallbacks = seats.flatMap((seat) => seat.fallbacks || []);
   const degradedDiversity = computeDiversityDegradation(seats);
+  const consensus = overlapForConsensus
+    ? buildShadowConsensusRecord({
+        overlap: overlapForConsensus,
+        approvedRowIds: criticApprovedForConsensus,
+        criticBlanketVeto: criticBlanketForConsensus,
+        managerResult: finalManagerResult,
+        managerReportStatus: reports.get('manager')?.status,
+        managerConsensusClaimRejected,
+        managerConsensusClaim,
+      })
+    : undefined;
   const lessonsPromptBlock = options.lessons ? renderLessonsPromptBlock(options.lessons) : '';
   const lessonsSummary = summarizeLessons(
     options.lessons,
@@ -2057,6 +2142,7 @@ export async function runShadowSwarm(
     finalManagerResult,
     errors,
     lessons: lessonsSummary,
+    ...(consensus ? { consensus } : {}),
     fallbacks: allFallbacks,
     degradedDiversity: Boolean(degradedDiversity),
     ...(degradedDiversity ? { degradedDiversityDetail: degradedDiversity } : {}),

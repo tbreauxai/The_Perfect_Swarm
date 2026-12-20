@@ -14,7 +14,6 @@ import {
 import {
   ProviderLimiter,
   LimiterSkipError,
-  PROMPT_EXCEEDS_LIMIT_REASON,
   globalProviderLimiter,
   MODEL_COOLDOWN_MS,
   GEMINI_503_RETRY_MIN_MS,
@@ -252,7 +251,7 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
         limiterOver.run({ provider: 'groq', model: 'openai/gpt-oss-120b', estTokens: 12000 }, async () => 'never'),
       ).rejects.toSatisfy((err: any) => {
         expect(err).toBeInstanceOf(LimiterSkipError);
-        expect(err.reason).toBe(PROMPT_EXCEEDS_LIMIT_REASON);
+        expect(err.reason).toBe('seat_content_unfit_for_model');
         expect(err.message).not.toContain('Infinity');
         return true;
       });
@@ -273,7 +272,7 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
         limiterZero.run({ provider: 'groq', model: 'openai/gpt-oss-120b', estTokens: 500 }, async () => 'never'),
       ).rejects.toSatisfy((err: any) => {
         expect(err).toBeInstanceOf(LimiterSkipError);
-        expect(err.reason).toBe(PROMPT_EXCEEDS_LIMIT_REASON);
+        expect(err.reason).toBe('seat_content_unfit_for_model');
         expect(err.message).not.toContain('Infinity');
         return true;
       });

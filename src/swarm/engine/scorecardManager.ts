@@ -93,13 +93,29 @@ export function renderScorecardManagerSharedFrame(bb: Blackboard): string {
       )
     : '';
   const consensusSection = consensusBlock ? `\n\n${consensusBlock}` : '';
+  const criticStructured = Boolean(bb.critic && !(bb.critic as any).unstructured);
+  const criticBlanketVeto = Boolean(criticStructured && isBlanketCriticScorecard(bb.critic));
+  const criticApprovedRows = criticStructured && !criticBlanketVeto
+    ? extractCriticScorecardApprovedRowIds(bb.critic).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+    : [];
+  const criticApprovedSection = !criticStructured
+    ? ''
+    : criticApprovedRows.length > 0
+      ? `\n\nCritic-approved rows (Manager may cite ONLY these):\n${criticApprovedRows.join(', ')}\nZero or low proposer overlap is not a reason to pass. The Manager may build picks from any Critic-approved row, even when every approved row comes from one proposer (a1 or a2). Do not invent rows and do not merge proposer claims into a consensus claim.`
+      : `\n\nCritic-approved rows (Manager may cite ONLY these):\n(none - the Critic approved no rows; return picks: [] with wageringPass: true, pass: true, status: "no_play", and a clear reason)`;
+  const a1Set = new Set(bb.analystOverlap?.a1Rows || []);
+  const a2Set = new Set(bb.analystOverlap?.a2Rows || []);
+  const fullOverlap = Boolean(bb.analystOverlap && bb.analystOverlap.count > 0 &&
+    a1Set.size === a2Set.size && Array.from(a1Set).every((row) => a2Set.has(row)));
   const overlapSection = bb.analystOverlap
     ? `\n\nAnalyst row overlap (a1 vs a2):\nOverlap: ${bb.analystOverlap.count} rows` +
       (bb.analystOverlap.count > 0 ? ` (${bb.analystOverlap.rows.join(', ')})` : '') +
       `\nRow sets: a1 [${bb.analystOverlap.a1Rows.join(', ') || 'none'}] | a2 [${bb.analystOverlap.a2Rows.join(', ') || 'none'}]` +
       (bb.analystOverlap.count === 0
-        ? '\nWhen Overlap is 0 rows, do not claim analyst consensus or agreement.'
-        : '')
+        ? '\nWhen Overlap is 0 rows, do not claim analyst consensus or agreement.\nZero overlap is a normal outcome and is not an error or a reason to pass. Pick only Critic-approved rows; rows approved from a single proposer are valid.'
+        : (fullOverlap
+            ? ''
+            : '\nLow or partial overlap is a normal outcome. Pick only Critic-approved rows and do not claim analyst agreement beyond the shared rows.'))
     : '';
   const controlPlaneBlock = String(bb.controlPlanePromptBlock || '').trim();
   const controlPlaneSection = controlPlaneBlock ? `\n\n${controlPlaneBlock}` : '';
@@ -108,7 +124,7 @@ Analyst scorecards (one JSON per seat, rows are table row ids):
 ${renderScorecardLines(bb.scorecards)}
 
 Critic scorecard:
-${critic}
+${critic}${criticApprovedSection}
 
 Analyst shortlist (rows an analyst cited):
 ${renderCitedRows(bb)}${overlapSection}${consensusSection}`;

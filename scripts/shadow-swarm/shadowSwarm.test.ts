@@ -761,6 +761,17 @@ describe('shadow swarm run', () => {
     expect(calls.manager).toHaveLength(1);
     expect(report.finalStatus).toBe('ok');
     expect(report.errors).toEqual([]);
+    expect(report.consensus).toMatchObject({
+      overlap: 1,
+      overlapRows: ['R1'],
+      a1Rows: ['R1', 'R5'],
+      a2Rows: ['R1'],
+      level: 'low',
+      reason: 'low_proposer_row_overlap',
+      approvedRowIds: ['R1'],
+      approvedRowsByProposer: { a1Only: [], a2Only: [], both: ['R1'] },
+      managerOutcome: 'ok',
+    });
     const criticPrompt = calls.critic[0]!.prompt;
     const row1Line = '1. row: R1 | market: spread | side: GT | label: SPR GT +7.5(-110) | analyst reason: a1: home form edge; a2: market steam edge';
     const row5Line = '2. row: R5 | market: total | side: over | label: TOT O 148.5(-110) | analyst reason: a1: totals value';
@@ -1089,7 +1100,7 @@ describe('shadow swarm run', () => {
     expect(report.errors.some((error) => /trying next critic seat/.test(error.message))).toBe(true);
   });
 
-  it('regression (c): injects Overlap: 0 rows and flags a Manager consensus claim when a1 and a2 share no rows', async () => {
+  it('regression (c): records zero overlap, keeps approved picks, and flags a false Manager consensus claim without an error', async () => {
     handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
     handlers.a2 = () =>
       JSON.stringify({
@@ -1118,12 +1129,145 @@ describe('shadow swarm run', () => {
     const managerPrompt = calls.manager[0]!.prompt;
     expect(managerPrompt).toContain('Overlap: 0 rows');
     expect(managerPrompt).toContain('When Overlap is 0 rows, do not claim analyst consensus or agreement.');
-    expect(report.errors.some((error) => error.seat === 'manager' && /manager consensus claim rejected: Overlap: 0 rows/.test(error.message))).toBe(true);
+    expect(report.errors).toEqual([]);
+    expect(report.finalStatus).toBe('ok');
     expect((report.finalManagerResult as any).metadata.shadowContract).toMatchObject({
       overlapRows: 0,
       consensusClaimRejected: true,
     });
     expect((report.finalManagerResult as any).picks).toHaveLength(2);
+    expect(report.consensus).toMatchObject({
+      overlap: 0,
+      overlapRows: [],
+      a1Rows: ['R1', 'R5'],
+      a2Rows: ['R9'],
+      level: 'none',
+      reason: 'no_shared_proposer_rows',
+      approvedRowIds: ['R1', 'R9'],
+      approvedRowsByProposer: { a1Only: ['R1'], a2Only: ['R9'], both: [] },
+      managerOutcome: 'ok',
+      noPlayCause: null,
+      noPlayReason: null,
+      managerConsensusClaimRejected: true,
+    });
+    expect(report.consensus?.managerConsensusClaim).toMatch(/analyst consensus/i);
+  });
+
+  it('zero overlap with approved rows from one proposer still yields a pick and no error', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () =>
+      JSON.stringify({
+        ...DOSSIER_A2_CARD,
+        picks: [{ row: 'R9', note: 'market steam edge' }],
+        parlay: { rows: ['R9'], targetFit: 'in' },
+      });
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'approve', note: 'cleanest leg; injury risk' },
+          { row: 'R5', verdict: 'veto', note: 'totals variance' },
+          { row: 'R9', verdict: 'veto', note: 'market variance' },
+        ],
+      });
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DOSSIER_MANAGER_CARD,
+        summary: 'No analyst consensus at 0 overlap; R1 is the only Critic-approved leg.',
+        picks: [{ row: 'R1' }],
+      });
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-zero-overlap-one-proposer-approved' });
+
+    const managerPrompt = calls.manager[0]!.prompt;
+    expect(managerPrompt).toContain('Overlap: 0 rows');
+    expect(managerPrompt).toContain('Critic-approved rows (Manager may cite ONLY these):\nR1');
+    expect(managerPrompt).toContain('Zero or low proposer overlap is not a reason to pass.');
+    expect(managerPrompt).toContain('rows approved from a single proposer are valid');
+    expect(report.errors).toEqual([]);
+    expect(report.finalStatus).toBe('ok');
+    const result = report.finalManagerResult as any;
+    expect(result.picks).toEqual([{ row: 'R1' }]);
+    expect(result.metadata.shadowContract).toMatchObject({ overlapRows: 0 });
+    expect(result.metadata.shadowContract.consensusClaimRejected).toBeUndefined();
+    expect(report.consensus).toMatchObject({
+      overlap: 0,
+      overlapRows: [],
+      a1Rows: ['R1', 'R5'],
+      a2Rows: ['R9'],
+      level: 'none',
+      reason: 'no_shared_proposer_rows',
+      approvedRowIds: ['R1'],
+      approvedRowsByProposer: { a1Only: ['R1'], a2Only: [], both: [] },
+      managerOutcome: 'ok',
+      noPlayCause: null,
+      noPlayReason: null,
+      managerConsensusClaimRejected: false,
+      managerConsensusClaim: null,
+    });
+  });
+
+  it('zero overlap with no approved rows yields NO_PLAY with a clear reason and no error', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () =>
+      JSON.stringify({
+        ...DOSSIER_A2_CARD,
+        picks: [{ row: 'R9', note: 'market steam edge' }],
+        parlay: { rows: ['R9'], targetFit: 'in' },
+      });
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'veto', note: 'injury risk' },
+          { row: 'R5', verdict: 'risk', note: 'totals variance' },
+          { row: 'R9', verdict: 'veto', note: 'market variance' },
+        ],
+      });
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DOSSIER_MANAGER_CARD,
+        summary: 'No analyst consensus; no Critic-approved rows, so pass.',
+        picks: [],
+        wageringPass: true,
+        criticApproved: false,
+      });
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-zero-overlap-no-approved' });
+
+    const managerPrompt = calls.manager[0]!.prompt;
+    expect(managerPrompt).toContain('Critic-approved rows (Manager may cite ONLY these):');
+    expect(managerPrompt).toContain('(none - the Critic approved no rows');
+    expect(report.errors).toEqual([]);
+    expect(report.finalStatus).toBe('no_play');
+    const result = report.finalManagerResult as any;
+    expect(result.picks).toEqual([]);
+    expect(result.wageringPass).toBe(true);
+    expect(result.pass).toBe(true);
+    expect(result.status).toBe('no_play');
+    expect(result.criticApproved).toBe(false);
+    expect(result.reason).toBe('No Critic-approved rows are available; NO_PLAY.');
+    expect(result.metadata.shadowContract).toMatchObject({
+      overlapRows: 0,
+      criticBlanketVeto: true,
+    });
+    expect(result.metadata.shadowContract.consensusClaimRejected).toBeUndefined();
+    expect(report.consensus).toMatchObject({
+      overlap: 0,
+      overlapRows: [],
+      a1Rows: ['R1', 'R5'],
+      a2Rows: ['R9'],
+      level: 'none',
+      reason: 'no_shared_proposer_rows',
+      approvedRowIds: [],
+      approvedRowsByProposer: { a1Only: [], a2Only: [], both: [] },
+      criticBlanketVeto: true,
+      managerOutcome: 'no_play',
+      noPlayCause: 'no_approved_rows',
+      noPlayReason: 'No Critic-approved rows are available; NO_PLAY.',
+      managerConsensusClaimRejected: false,
+      managerConsensusClaim: null,
+    });
   });
 
   it('enforces Critic approval/veto: drops unapproved Manager picks and rejects a misbound Manager label', async () => {

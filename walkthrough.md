@@ -408,3 +408,27 @@ Shadow a2 on Groq `openai/gpt-oss-120b` never made a call on the 37-game/222-row
 - `npm run lint` (tsc --noEmit): exit 0.
 - `node scripts/generate-architecture-map.mjs`: exit 0.
 - Offline 37-game/222-row shadow replay: a2 stays on Groq `openai/gpt-oss-120b` (6 pages), no fallbacks, `degradedDiversity: false`, errors `[]`.
+
+---
+
+## Shadow Zero-Overlap Outcome — Walkthrough (2026-12-20)
+
+Base `origin/main` `c3431f21`, branch `fix/shadow-zero-overlap-outcome`.
+
+### Root cause
+`enforceManagerContract` in `scripts/shadow-swarm/contracts.ts` pushed `manager consensus claim rejected: Overlap: 0 rows between a1 and a2` into `errors[]` whenever overlap was 0 and a regex matched, so normal zero overlap appeared as a run error. The regex also matched negated phrases (for example "No analyst consensus"), and `renderScorecardManagerSharedFrame` only told the Manager not to claim consensus at 0 overlap. It did not list the Critic-approved rows or say that approved rows from one proposer are valid at zero overlap, so the live Manager passed with `picks: []` and `wageringPass: true`.
+
+### Changes
+- `scripts/shadow-swarm/types.ts`: added `ShadowConsensusRecord` and optional `ShadowRunReport.consensus`.
+- `scripts/shadow-swarm/run.ts`: builds the structured `consensus` record from overlap, Critic approvals, proposer row sets, Manager outcome, and contract flags (`level`: none/low/full; `reason`: `no_shared_proposer_rows` / `low_proposer_row_overlap` / `full_proposer_row_overlap`; `approvedRowsByProposer`; `noPlayCause`; `noPlayReason`).
+- `scripts/shadow-swarm/contracts.ts`: removed zero-overlap consensus claim from `errors[]` (still flagged in `metadata.shadowContract`); made `findManagerConsensusClaim` skip negated mentions; explicit NO_PLAY reason `No Critic-approved rows are available; NO_PLAY.` when no approved rows exist; rejected/vetoed rows remain unpickable and blanket-veto violations by the Manager still record an error.
+- `src/swarm/engine/scorecardManager.ts`: prompt now lists `Critic-approved rows (Manager may cite ONLY these)`, states zero/low overlap is normal and not a pass reason, permits picks from one proposer's approved rows, forbids invented rows or merged proposer claims, and gives the explicit NO_PLAY shape when no row is approved.
+- `scripts/shadow-swarm/cli.ts`: prints the `consensus:` summary line.
+- `scripts/shadow-swarm/README.md`: documented the structured consensus outcome and Manager rules.
+- Tests: updated regression (c); added zero-overlap approved-from-one-proposer pick test and zero-overlap no-approved-rows NO_PLAY/no-error test; asserted `level: low` on the existing overlap test. Restored two stale repro test expectations from PR #396 (`src/__repro__/toolCallingCriticTimeout.repro.test.ts`, `src/__repro__/wf1795448851648.consolidated.repro.test.ts`) that were failing on `c3431f21`; they now match the merged seat-fit behavior.
+
+### Checks
+- `npx vitest run scripts/shadow-swarm src/swarm/engine/scorecardMode.test.ts src/swarm/engine/scorecardManager.proposedPicks.test.ts`: 8 files / 84 tests passed.
+- `npm run test:unit`: 379 files passed, 2952 tests passed, 6 skipped, exit 0.
+- `npm run lint`: exit 0.
+- `node scripts/generate-architecture-map.mjs`: exit 0.
