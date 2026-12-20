@@ -144,6 +144,16 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
   only the blackboard inputs (brief, scorecards, critic scorecard, cited rows, board).
 - If the Manager fails or its response is invalid/unusable, the run ends `failed` with no fallback
   verdict. Valid runs end `ok` or `no_play` (no picks / `wageringPass` / `pass` / `status: no_play`).
+- Provider failover behavior is unchanged, but any fallback is audited on the run report and the
+  seat report: `fallbacks[]` and first-trigger `fallback` carry `{ seat, attempt, kind,
+  originalProvider, originalModel, fallbackProvider, fallbackModel, status, error, reason,
+  trigger }` (`kind`: `initial`/`repair`/`manager`; `trigger` is the status like `429`, `timeout`,
+  or the provider reason/error). Seat attempts also carry the fallback record that fired during
+  that attempt.
+- When proposing seats `a1` and `a2` both finish on the same actual model, the report sets
+  `degradedDiversity: true` and `degradedDiversityDetail` (`degraded: true`, `reason` stating
+  `degraded diversity` and the overlapping model/seats, and `overlaps[]`). The run is **not**
+  blocked and `errors[]` is unchanged.
 
 Differences from the live swarm: the live pipeline may keep an unstructured/degraded analyst seat
 and still run the manager with guards, and has additional recovery/verification paths. This pilot
@@ -165,7 +175,12 @@ One JSON file per run in `--out`, named
   `rawText`, `parsedJson`, `validation` (`ok`, `error`, `synthesized`), `repaired`, `status`
   (`ok`/`invalid`/`error`/`skipped`), `attempts[]` (each attempt's model, duration, raw text,
   parsed JSON, validation, error), and `error` when failed; critic seats/attempts also include
-  `citedRows` (seat), `rawPicks`, `violations`, and `violationCodes`
+  `citedRows` (seat), `rawPicks`, `violations`, and `violationCodes`; seats and attempts include
+  `fallbacks[]` and `fallback` when a provider fallback fired
+- `fallbacks[]`: `{ seat, attempt, kind, originalProvider, originalModel, fallbackProvider,
+  fallbackModel, status, error, reason, trigger }` for every fallback across seats and attempts
+- `degradedDiversity`: `true` when proposing seats share an actual model; `degradedDiversityDetail`
+  has `{ degraded: true, reason, overlaps[] }` (run still completes normally)
 - `finalStatus` (`ok`/`no_play`/`failed`), `finalManagerResult` (guarded ManagerResponse or null)
 - `lessons`: `{ path, provided, hash, version, ruleCount, observationCount, rulesApplied[], observationsApplied[], promptSeats[] }` when `--lessons` was used (otherwise `provided: false`)
 - `errors[]`: `{ seat?, role?, attempt?, message }`

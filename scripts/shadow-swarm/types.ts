@@ -11,6 +11,32 @@ export interface ShadowContractViolation {
   rows?: string[];
 }
 
+export interface ShadowFallbackRecord {
+  seat: ShadowSeatId;
+  attempt: number;
+  kind: 'initial' | 'repair' | 'manager';
+  originalProvider: string;
+  originalModel: string;
+  fallbackProvider: string;
+  fallbackModel: string;
+  status: number | null;
+  error: string | null;
+  reason: string | null;
+  trigger: string;
+}
+
+export interface ShadowDiversityOverlap {
+  model: string;
+  seats: ShadowSeatId[];
+  providers: string[];
+}
+
+export interface ShadowDiversityDegradation {
+  degraded: true;
+  reason: string;
+  overlaps: ShadowDiversityOverlap[];
+}
+
 export interface ShadowValidation {
   ok: boolean;
   error?: string;
@@ -38,6 +64,10 @@ export interface ShadowAttempt {
   violations?: ShadowContractViolation[];
   /** Critic-only: short codes for this attempt's violations. */
   violationCodes?: string[];
+  /** Provider fallbacks triggered during this attempt. */
+  fallbacks?: ShadowFallbackRecord[];
+  /** First fallback trigger for quick access. */
+  fallback?: ShadowFallbackRecord;
   error?: string;
 }
 
@@ -67,6 +97,10 @@ export interface ShadowSeatReport {
   violations?: ShadowContractViolation[];
   /** Critic-only: short codes for the final attempt's violations. */
   violationCodes?: string[];
+  /** Provider fallbacks triggered across this seat's attempts. */
+  fallbacks?: ShadowFallbackRecord[];
+  /** First fallback trigger for quick access. */
+  fallback?: ShadowFallbackRecord;
   error?: string;
 }
 
@@ -111,4 +145,10 @@ export interface ShadowRunReport {
   finalManagerResult: unknown;
   errors: ShadowErrorEntry[];
   lessons: ShadowLessonsSummary;
+  /** Provider fallback triggers across all seats and attempts. */
+  fallbacks: ShadowFallbackRecord[];
+  /** True when two proposing seats ended on the same actual model. */
+  degradedDiversity: boolean;
+  /** Explanation and model overlap when degradedDiversity is true. */
+  degradedDiversityDetail?: ShadowDiversityDegradation;
 }
