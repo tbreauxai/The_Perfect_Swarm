@@ -260,4 +260,5 @@ Base: current `main` `f478331`. Branch: `fix/shadow-partial-dossier-gap`.
 - `node scripts/generate-architecture-map.mjs` — exit 0.
 
 ## PR
-- Opened against `main`; not merged.
+- PR #391 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/391
+- Commit: `2ae7d7d` on `fix/shadow-partial-dossier-gap`.
