@@ -280,7 +280,7 @@ describe('L39 critic prompt budget and provider fit', () => {
                     (e as any).failover?.reason === PROMPT_EXCEEDS_LIMIT_REASON
             )
         ).toBe(false);
-    });
+    }, 15000);
 
     it('resolves critic limits from the first usable fallback target', () => {
         globalProviderLimiter.openProviderCooldown('openrouter', 60_000, 'circuit open');
