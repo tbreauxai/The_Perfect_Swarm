@@ -519,3 +519,132 @@ describe('readGameContextFromStore & gameContext validation', () => {
         }
     });
 });
+
+describe('neutral-site and venue formatting', () => {
+    const fixedNow = new Date('2026-12-19T18:00:00.000Z');
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        vi.unstubAllEnvs();
+    });
+
+    it('shows explicit neutral-site fields and never labels a team home for Auburn vs Wisconsin at Bridgestone Arena', () => {
+        const row = buildValidRpcRow();
+        row.event_id = 'college-football-401873078';
+        row.game_date = '2026-12-19';
+        row.sport = 'college-football';
+        row.sections.game = {
+            ...row.sections.game,
+            event_id: 'college-football-401873078',
+            sport: 'college-football',
+            game_date: '2026-12-19',
+            scheduled_start: '2026-12-20T01:00:00.000Z',
+            home_team_id: 'AUB',
+            home_team: 'Auburn Tigers',
+            away_team_id: 'WIS',
+            away_team: 'Wisconsin Badgers',
+            neutral_site: true
+        };
+        row.sections.venue = {
+            ...row.sections.venue,
+            venue_id: 'espn:bridgestone',
+            name: 'Bridgestone Arena',
+            city: 'Nashville',
+            region: 'TN',
+            country: 'USA',
+            indoor: true,
+            surface: 'hardwood'
+        };
+        row.sections.form = [];
+        row.sections.h2h = [];
+        row.sections.injuries = [];
+        const res = formatGameContextForPrompt({
+            rows: [row as any],
+            requiredContext: ['game'],
+            asOf: '2026-12-19T18:00:00.000Z'
+        });
+        expect(res.ok).toBe(true);
+        if (!res.ok) return;
+        expect(res.formattedBlock).toContain('Wisconsin Badgers vs Auburn Tigers (neutral site)');
+        expect(res.formattedBlock).toContain('Neutral site: true');
+        expect(res.formattedBlock).toContain('Site type: neutral');
+        expect(res.formattedBlock).toContain('Venue: Bridgestone Arena, Nashville, TN, USA');
+        expect(res.formattedBlock).not.toContain(' @ ');
+        expect(res.formattedBlock).not.toContain('Home (');
+    });
+
+    it('keeps missing neutral_site as unknown and never defaults to home', async () => {
+        const scopeRes = resolveTrustedRetrievalScope({
+            body: {
+                retrievalContext: {
+                    version: 1,
+                    purpose: 'parlay',
+                    asOf: '2026-12-19T18:00:00.000Z',
+                    groups: [
+                        {
+                            sport: 'college-football',
+                            date: '2026-12-19',
+                            eventIds: ['college-football-401873078']
+                        }
+                    ],
+                    requiredContext: ['game']
+                }
+            },
+            callerAppId: 'duelodds',
+            now: fixedNow
+        });
+        expect(scopeRes.ok).toBe(true);
+        if (!scopeRes.ok) return;
+
+        const row: any = buildValidRpcRow();
+        row.event_id = 'college-football-401873078';
+        row.game_date = '2026-12-19';
+        row.sport = 'college-football';
+        row.sections.game = {
+            event_id: 'college-football-401873078',
+            sport: 'college-football',
+            game_date: '2026-12-19',
+            scheduled_start: '2026-12-20T01:00:00.000Z',
+            home_team_id: 'AUB',
+            home_team: 'Auburn Tigers',
+            away_team_id: 'WIS',
+            away_team: 'Wisconsin Badgers'
+        };
+        row.sections.venue = {
+            ...row.sections.venue,
+            name: 'Bridgestone Arena',
+            city: 'Nashville',
+            region: 'TN',
+            country: 'USA',
+            indoor: true
+        };
+        row.sections.form = [];
+        row.sections.h2h = [];
+        row.sections.injuries = [];
+        row.sections.weather = null;
+        row.source_status.weather = { status: 'empty', observed_at: null, source_ref: 'none' };
+
+        const readResult = await readGameContextFromStore(
+            readCfg,
+            scopeRes.scope,
+            vi.fn(async () =>
+                new Response(
+                    JSON.stringify({
+                        schema_ver: 1,
+                        as_of: '2026-12-19T18:00:00.000Z',
+                        results: [row]
+                    }),
+                    { status: 200 }
+                )
+            ) as any
+        );
+        expect(readResult.status).toBe('ok');
+        if (readResult.status !== 'ok') return;
+        expect(readResult.results[0]?.sections?.game.neutral_site).toBeNull();
+        expect(readResult.formattedBlock).toContain('Neutral site: unknown');
+        expect(readResult.formattedBlock).toContain('Site type: unknown');
+        expect(readResult.formattedBlock).toContain('Wisconsin Badgers vs Auburn Tigers (site type unknown)');
+        expect(readResult.formattedBlock).not.toContain(' @ ');
+        expect(readResult.formattedBlock).not.toContain('Home (');
+    });
+});

@@ -54,7 +54,7 @@ export interface GameSectionData {
     home_team: string;
     away_team_id: string;
     away_team: string;
-    neutral_site: boolean;
+    neutral_site: boolean | null;
 }
 
 export interface VenueSectionData {
@@ -373,7 +373,7 @@ function validateGameSection(
         home_team: raw.home_team,
         away_team_id: raw.away_team_id,
         away_team: raw.away_team,
-        neutral_site: raw.neutral_site === true
+        neutral_site: typeof raw.neutral_site === 'boolean' ? raw.neutral_site : null
     };
 }
 
@@ -1226,15 +1226,32 @@ export function formatGameContextForPrompt(
         };
 
         const statusPart = g.status_at_capture ? ` | status=${g.status_at_capture}` : '';
+        const neutralLabel = g.neutral_site === null ? 'unknown' : String(g.neutral_site);
+        const siteType = g.neutral_site === true ? 'neutral' : g.neutral_site === false ? 'home' : 'unknown';
+        const matchupSeparator = g.neutral_site === false ? ' @ ' : ' vs ';
+        const matchupSuffix = g.neutral_site === true
+            ? ' (neutral site)'
+            : g.neutral_site === null
+              ? ' (site type unknown)'
+              : '';
         lines.push(
-            `EVENT ${sanitizePromptValue(g.event_id)} (${sanitizePromptValue(g.sport)} | ${sanitizePromptValue(g.game_date)} | start=${sanitizePromptValue(g.scheduled_start)}${statusPart}): ${sanitizePromptValue(g.away_team)} @ ${sanitizePromptValue(g.home_team)} [snapshot_id=${row.snapshot_id}, content_hash=${row.content_hash}]`
+            `EVENT ${sanitizePromptValue(g.event_id)} (${sanitizePromptValue(g.sport)} | ${sanitizePromptValue(g.game_date)} | start=${sanitizePromptValue(g.scheduled_start)}${statusPart}): ${sanitizePromptValue(g.away_team)}${matchupSeparator}${sanitizePromptValue(g.home_team)}${matchupSuffix} [snapshot_id=${row.snapshot_id}, content_hash=${row.content_hash}]`
         );
+        lines.push(`  Neutral site: ${neutralLabel}`);
+        lines.push(`  Site type: ${siteType}`);
 
         if (sec.venue) {
             const v = sec.venue;
+            const venueName = sanitizePromptValue(v.name || 'N/A');
+            const venueLocation = [v.city, v.region, v.country]
+                .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+                .map((part) => sanitizePromptValue(part))
+                .join(', ');
             lines.push(
-                `  Venue: ${sanitizePromptValue(v.name || 'N/A')}, ${sanitizePromptValue(v.city || 'N/A')}, ${sanitizePromptValue(v.country || 'N/A')} (indoor=${String(v.indoor)}, surface=${sanitizePromptValue(v.surface || 'N/A')})`
+                `  Venue: ${venueName}${venueLocation ? `, ${venueLocation}` : ''} (indoor=${String(v.indoor)}, surface=${sanitizePromptValue(v.surface || 'N/A')})`
             );
+        } else {
+            lines.push('  Venue: unavailable');
         }
 
         if (sec.odds.length > 0) {
