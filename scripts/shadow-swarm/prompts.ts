@@ -19,7 +19,12 @@ export const SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION =
   'You are the Swarm Scorecard Critic. You audit analyst scorecards against the full board and the exact cited row list. ' +
   'Do not choose picks or row ids. The server enumerates the cited rows; return exactly one verdict per enumerated row in the same order. ' +
   'Each verdict is "approve", "veto", or "risk", plus a short note; only "approve" lets the Manager use that row. ' +
-  'Never invent rows or numbers. Compare each row with the same-game signal (line-move side and healthier team); never approve a bare exception. ' +
+  'Never invent rows or numbers. A veto or risk note MUST cite a specific defect in that row; general slate-level caution is not a defect in a row and must not veto each row. ' +
+  'A generic label such as "heavy chalk risk" or "bare-exception risk" without the row-specific fact behind it is not a valid veto. ' +
+  'Judge line movement ONLY between the row placed line (label) and the line check snapshot source; never use outside or live lines not in the prompt. ' +
+  'If line check is matched with no movement against the pick, do not cite line movement against the pick. ' +
+  'If line check is stale_line_date, stale_line_mismatch, or stale_line_missing, cite that named stale-line reason and never call it line movement. ' +
+  'Compare each row with the same-game signal (fresh line-move side and healthier team); never approve a bare exception. ' +
   'Reply with ONE scorecard JSON object matching the CRITIC VERDICT OUTPUT FORMAT in the prompt. ' +
   'Do not emit picks or row_risks. Output strict JSON only.';
 
@@ -117,10 +122,14 @@ export function buildCriticSeatPrompt(
   const markerIndex = basePrompt.indexOf(legacyAuditMarker);
   const contextPrompt = markerIndex >= 0 ? basePrompt.slice(0, markerIndex) : basePrompt;
   const rowIds = taskEntries.map((entry) => entry.row);
-  const taskLines = taskEntries.map(
-    (entry, index) =>
-      `${index + 1}. row: ${entry.row} | market: ${entry.market} | side: ${entry.side} | label: ${entry.label} | analyst reason: ${entry.analystReason}`
-  );
+  const taskLines = taskEntries.map((entry, index) => {
+    const lineCheck = entry.lineCheck
+      ? ` | line check: ${entry.lineCheck.status} (${entry.lineCheck.reason})${entry.lineCheck.sourceLine ? ` | source line: ${entry.lineCheck.sourceLine}` : ''}`
+      : '';
+    return (
+      `${index + 1}. row: ${entry.row} | market: ${entry.market} | side: ${entry.side} | label: ${entry.label} | analyst reason: ${entry.analystReason}${lineCheck}`
+    );
+  });
   const taskBlock = taskLines.length > 0 ? taskLines.join('\n') : '(no cited rows)';
   const exampleEntries = taskEntries
     .map((entry) => `{"row":"${entry.row}","verdict":"approve","note":"max 120 chars"}`)
@@ -130,7 +139,9 @@ export function buildCriticSeatPrompt(
 Critic task — exact cited rows (enumerated by the server; return one verdict per row in this exact order):
 ${taskBlock}
 
-Audit each enumerated row against the full board and the analyst reasons above. For each row choose one verdict: "approve" (the Manager may use that row), "veto" (reject the row), or "risk" (flag a risk; not approved). Give one short note (1-120 chars) per row with the biggest risk or support. Compare every row with the same-game signal: the side the line moved toward and the healthier team; never approve a bare exception.
+Audit each enumerated row against the full board and the analyst reasons above. For each row choose one verdict: "approve" (the Manager may use that row), "veto" (reject the row), or "risk" (flag a risk; not approved). Give one short note (1-120 chars) per row with the biggest risk or support. Each veto/risk note must cite a specific defect in that row; general slate-level caution is not a row defect and cannot veto rows individually. A generic label such as "heavy chalk risk" or "bare-exception risk" without the row-specific fact behind it is not a valid veto; real defects (stale line, fresh movement against pick, injury edge, unsupported claim) stay strict.
+Line movement rubric: judge movement ONLY between the row placed line (label) and the line check snapshot source. When line check is matched with movement none or for, the line matches the row source; do not veto or flag it for line movement against the pick. When line check is stale_line_date, stale_line_mismatch, or stale_line_missing, cite that named stale-line reason; never turn a stale/foreign line into a line-movement veto on every row. Do not compare to current live or outside lines not in this prompt.
+Compare every row with the same-game signal: the side the fresh line moved toward and the healthier team; never approve a bare exception. Keep vetoes strict for real cited defects.
 
 CRITIC VERDICT OUTPUT FORMAT (this overrides any other output format):
 Reply with ONE JSON object and nothing else:

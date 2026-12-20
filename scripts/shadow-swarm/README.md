@@ -122,9 +122,17 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
   `maxTokens`/`maxTokensCap = scorecardAnalystMaxTokens(settings)` (default 800), `bypassCache`.
 - Risk Critic: shadow-specific `SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION` and prompt built from the
   full board + analyst scorecards plus a server-enumerated `Critic task`: one entry per exact
-  cited row with `row`, bound `market`, `side`, `label`, and the analyst reason(s). The model
-  returns `{ seat, verdicts: [{ row, verdict: "approve" | "veto" | "risk", note }] }` and must
-  match the exact cited rows in the exact order; it never picks free row ids. Config
+  cited row with `row`, bound `market`, `side`, `label`, the analyst reason(s), and a deterministic
+  `line check` binding the row placed line (`label`) to the snapshot `Market` source and its
+  `as of` stamp. `line check` status is `matched` (row line matches fresh snapshot source),
+  `stale_line_date` (source marked STALE, after event start, or >24h before event),
+  `stale_line_mismatch` (row line not in snapshot source), or `stale_line_missing` (no source).
+  The Critic judges line movement only between the row placed line and its fresh snapshot source;
+  if `matched` has no movement against the pick, a movement-only veto/risk is cleared to `approve`
+  and recorded in `criticLineGuardAdjustments`; a movement-only note on a stale source is relabeled
+  with the named `stale_line_*` reason. Other concrete defects in a note keep the verdict strict.
+  The model returns `{ seat, verdicts: [{ row, verdict: "approve" | "veto" | "risk", note }] }`
+  and must match the exact cited rows in the exact order; it never picks free row ids. Config
   `maxTokens: 2000`, reasoning disabled, `strictJsonSchema: true`: the strict verdict schema is sent
   as `response_format: { type: "json_schema", json_schema: { name: "swarm_response", strict: true,
   schema } }` on OpenAI-compatible providers (base adapter downgrades to `json_object` then no format
@@ -193,10 +201,17 @@ a2 stays on `groq / openai/gpt-oss-120b` for all 6 pages; `degradedDiversity` is
   `rawPicks`, `rawVerdicts`, and `violationCodes` on the seat report, attempts, and errors; the
   final critic seat records `answeredBy` and `triedCriticSeats[]`.
 - Only Critic `approve` verdicts enter the Manager allowlist; `veto` and `risk` rows are rejected.
-  A blanket veto (no approved rows or `status: no_play`) still forces NO PLAY with the explicit
-  reason `No Critic-approved rows are available; NO_PLAY.` when the Manager did not try to pick
-  rejected rows. The same-game side-signal guard applies; the Critic verdict card is converted
-  to the internal scorecard shape for those checks.
+  A veto/risk note must cite a specific defect in that row; slate-level caution does not veto
+  rows individually. A blanket veto (no approved rows or `status: no_play`) still forces NO PLAY
+  with the explicit reason `No Critic-approved rows are available; NO_PLAY.` when the Manager did
+  not try to pick rejected rows, and `consensus.criticBlanketVeto` is recorded with
+  `criticVerdictCounts` (`approve`/`veto`/`risk`) and `criticBlanketVetoReasonCounts`
+  (`stale_line`, `line_movement`, `heavy_chalk`, `bare_exception`, `injury_health`, `other`) so
+  the NO_PLAY is explainable without reading every verdict. The same-game side-signal guard
+  applies; the Critic verdict card is converted to the internal scorecard shape for those checks.
+  Critic prompt compaction keeps `Full Board` slate headers and cited dossiers first, keeps
+  Market price/line source before Steam/Divergence/As-of, and keeps every snapshot price segment
+  (`ML`, `SPR`, `TOT`, Open/Current) instead of only the first segment.
 - Zero or low proposer row overlap is a normal outcome and is never an `errors[]` entry. The
   report exposes `consensus` with `overlap`, `level` (`none`/`low`/`full`), and `reason`. The
   Manager may pick any Critic-approved row, even when every approved row comes from one proposer,
@@ -257,7 +272,8 @@ One JSON file per run in `--out`, named
 - `fallbacks[]`: `{ seat, attempt, kind, originalProvider, originalModel, fallbackProvider,
   fallbackModel, status, error, reason, trigger }` for every fallback across seats and attempts
 - `consensus`: `{ overlap, overlapRows, a1Rows, a2Rows, level, reason, approvedRowIds,
-  approvedRowsByProposer: { a1Only, a2Only, both }, criticBlanketVeto, managerOutcome,
+  approvedRowsByProposer: { a1Only, a2Only, both }, criticBlanketVeto, criticVerdictCounts,
+  criticBlanketVetoReasonCounts, criticLineGuardAdjustments, managerOutcome,
   noPlayCause, noPlayReason, managerConsensusClaimRejected, managerConsensusClaim }` when both
   proposer scorecards were valid; zero/low overlap is a structured outcome, not an error
 - `degradedDiversity`: `true` when proposing seats share an actual model; `degradedDiversityDetail`

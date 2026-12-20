@@ -42,6 +42,21 @@ export interface ShadowDiversityDegradation {
 
 export type ShadowCriticVerdict = 'approve' | 'veto' | 'risk';
 
+export type ShadowCriticLineStatus =
+  | 'matched'
+  | 'stale_line_date'
+  | 'stale_line_mismatch'
+  | 'stale_line_missing';
+
+export interface ShadowCriticLineCheck {
+  status: ShadowCriticLineStatus;
+  movement: 'none' | 'for' | 'against' | 'unknown';
+  rowLine: string;
+  sourceLine: string | null;
+  sourceAsOf: string | null;
+  reason: string;
+}
+
 export interface ShadowCriticRowTaskEntry {
   row: string;
   market: string;
@@ -49,6 +64,22 @@ export interface ShadowCriticRowTaskEntry {
   label: string;
   analystReason: string;
   analystReasons: Array<{ seat: string; reason: string }>;
+  lineCheck?: ShadowCriticLineCheck;
+}
+
+export interface ShadowCriticVerdictCounts {
+  approve: number;
+  veto: number;
+  risk: number;
+}
+
+export interface ShadowCriticLineGuardAdjustment {
+  row: string;
+  from: ShadowCriticVerdict;
+  to: ShadowCriticVerdict;
+  action: 'cleared_false_movement_veto' | 'relabeled_stale_line';
+  basis: string;
+  note: string;
 }
 
 export interface ShadowCriticRowVerdict {
@@ -247,6 +278,9 @@ export interface ShadowConsensusRecord {
     both: string[];
   };
   criticBlanketVeto: boolean;
+  criticVerdictCounts: ShadowCriticVerdictCounts;
+  criticBlanketVetoReasonCounts: Record<string, number>;
+  criticLineGuardAdjustments: ShadowCriticLineGuardAdjustment[];
   managerOutcome: 'not_run' | 'ok' | 'no_play' | 'failed';
   noPlayCause: 'no_approved_rows' | 'manager_pass' | null;
   noPlayReason: string | null;

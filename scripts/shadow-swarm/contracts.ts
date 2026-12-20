@@ -7,7 +7,11 @@ import {
 import { ScorecardRowIdSchema } from '../../src/swarm/types.ts';
 import { parseStrictJsonObject } from '../../src/swarm/parser.ts';
 import type {
+  ShadowCriticLineCheck,
+  ShadowCriticLineGuardAdjustment,
   ShadowCriticRowTaskEntry,
+  ShadowCriticVerdict,
+  ShadowCriticVerdictCounts,
   ShadowCriticVerdictScorecard,
 } from './types.ts';
 
@@ -152,6 +156,7 @@ export function buildCriticRowTask(params: {
   citedRows: string[];
   rowMap: Map<string, RowOptionEntry>;
   citedLines?: Array<{ row: string; line: string }>;
+  lineChecks?: Map<string, ShadowCriticLineCheck>;
   analysts: Array<{ seat: string; scorecard: any }>;
 }): ShadowCriticRowTaskEntry[] {
   const reasonsByRow = new Map<string, Array<{ seat: string; reason: string }>>();
@@ -203,8 +208,169 @@ export function buildCriticRowTask(params: {
       analystReasons.length > 0
         ? analystReasons.map((entry) => `${entry.seat}: ${entry.reason}`).join('; ')
         : 'no analyst reason recorded';
-    return { row, market, side, label, analystReason, analystReasons };
+    const lineCheck = params.lineChecks?.get(row);
+    return {
+      row,
+      market,
+      side,
+      label,
+      analystReason,
+      analystReasons,
+      ...(lineCheck ? { lineCheck } : {}),
+    };
   });
+}
+
+export type CriticVetoReasonCategory =
+  | 'stale_line'
+  | 'line_movement'
+  | 'heavy_chalk'
+  | 'bare_exception'
+  | 'injury_health'
+  | 'other';
+
+const CRITIC_REASON_CATEGORY_ORDER: CriticVetoReasonCategory[] = [
+  'stale_line',
+  'line_movement',
+  'heavy_chalk',
+  'bare_exception',
+  'injury_health',
+  'other',
+];
+
+/** Classifies a Critic veto/risk note into a compact reason bucket for reporting. */
+export function classifyCriticVerdictReason(note: string): CriticVetoReasonCategory {
+  const text = cleanReason(note).toLowerCase();
+  if (/\bstale[_-]?line|\bstale\b|another\s+day|wrong\s+day|old\s+line|snapshot\s+(?:line|source|mismatch|missing|after)/i.test(text)) {
+    return 'stale_line';
+  }
+  if (/\bbare[- ]?exception\b|\bexception\b/i.test(text)) return 'bare_exception';
+  if (/\bline\s*(?:move(?:ment)?|moved|moving|shift)|\bmarket\s*(?:move(?:ment)?|moved)|\bmovement\s+against|\bcontra[- ]?steam|\bsteam\b|\brlm\b|reverse\s+line/i.test(text)) {
+    return 'line_movement';
+  }
+  if (/\bheavy\s+chalk|\bchalk\b|too\s+(?:much|heavy)\s+chalk|juiced|expensive|bad\s+price|price\s+risk/i.test(text)) {
+    return 'heavy_chalk';
+  }
+  if (/\binjur|\bhealth\b|questionable|\bout\b|roster|availability/i.test(text)) {
+    return 'injury_health';
+  }
+  return 'other';
+}
+
+export function summarizeCriticVerdictCard(card: any): {
+  counts: ShadowCriticVerdictCounts;
+  reasonCounts: Record<string, number>;
+} {
+  const counts: ShadowCriticVerdictCounts = { approve: 0, veto: 0, risk: 0 };
+  const reasonCounts: Record<string, number> = {};
+  const verdicts = Array.isArray(card?.verdicts) ? card.verdicts : [];
+  for (const entry of verdicts) {
+    const verdict = String(entry?.verdict || '').toLowerCase();
+    if (verdict === 'approve' || verdict === 'veto' || verdict === 'risk') {
+      counts[verdict] += 1;
+      if (verdict !== 'approve') {
+        const category = classifyCriticVerdictReason(String(entry?.note || ''));
+        reasonCounts[category] = (reasonCounts[category] || 0) + 1;
+      }
+    }
+  }
+  const ordered: Record<string, number> = {};
+  for (const category of CRITIC_REASON_CATEGORY_ORDER) {
+    if (reasonCounts[category]) ordered[category] = reasonCounts[category]!;
+  }
+  return { counts, reasonCounts: ordered };
+}
+
+/** True when the note cites line movement and no other concrete row defect. */
+export function isLineMovementOnlyCriticNote(note: string): boolean {
+  const text = cleanReason(note).toLowerCase();
+  if (!text) return false;
+  const hasMovementTopic =
+    /\b(?:line|market|steam|movement|rlm|contra[- ]?steam)\b/.test(text) &&
+    /\b(?:move(?:ment)?|moved|moving|shift|against|adverse|steam|rlm|contrarian|late)\b/.test(text);
+  if (!hasMovementTopic) return false;
+  const hasOtherDefect =
+    /\b(?:injur|health|questionable|roster|form|margin|weather|venue|variance|unsupported|missing\s+evidence|bare|exception|chalk|price|odds|value|consensus|divergence|guard|model_signal|public|trap|volatil\w*|defen[cs]e|pace|rebound|assist|turnover|rest|schedule|fatigue|motivation|coach|lineup|starter|stale|snapshot|another\s+day)\b/i.test(text);
+  return !hasOtherDefect;
+}
+
+const STALE_LINE_NOTE: Record<string, string> = {
+  stale_line_date: 'stale_line_date: snapshot source line is stale/from another day, not movement',
+  stale_line_mismatch: 'stale_line_mismatch: row line not in snapshot source; stale line, not movement',
+  stale_line_missing: 'stale_line_missing: no snapshot source; stale line, do not cite movement',
+};
+
+/**
+ * Deterministic line guard on Critic verdicts:
+ * - a movement-only veto/risk on a row whose line matches its fresh snapshot source
+ *   is cleared to approve (the cited defect is false);
+ * - a movement-only note on a stale/missing/mismatched source is relabeled with the
+ *   named stale-line reason instead of a movement claim.
+ * Notes that also cite another concrete defect are left unchanged.
+ */
+export function reviseCriticLineMovementVerdicts(params: {
+  verdictCard: any;
+  taskEntries: ShadowCriticRowTaskEntry[];
+}): {
+  scorecard: any;
+  changed: boolean;
+  adjustments: ShadowCriticLineGuardAdjustment[];
+} {
+  const card = params.verdictCard;
+  if (!card || typeof card !== 'object' || !Array.isArray(card.verdicts)) {
+    return { scorecard: card, changed: false, adjustments: [] };
+  }
+  const checksByRow = new Map<string, ShadowCriticLineCheck>();
+  for (const entry of params.taskEntries || []) {
+    if (entry?.lineCheck) checksByRow.set(String(entry.row || '').toUpperCase(), entry.lineCheck);
+  }
+  const adjustments: ShadowCriticLineGuardAdjustment[] = [];
+  let changed = false;
+  const verdicts = card.verdicts.map((entry: any) => {
+    const row = String(entry?.row || '').toUpperCase();
+    const verdict = String(entry?.verdict || '').toLowerCase() as ShadowCriticVerdict;
+    const note = String(entry?.note || '');
+    if ((verdict !== 'veto' && verdict !== 'risk') || !isLineMovementOnlyCriticNote(note)) {
+      return entry;
+    }
+    const check = checksByRow.get(row);
+    if (!check) return entry;
+    if (check.status === 'matched' && (check.movement === 'none' || check.movement === 'for')) {
+      const nextNote = 'line check matched snapshot source; movement-only veto cleared';
+      changed = true;
+      adjustments.push({
+        row,
+        from: verdict,
+        to: 'approve',
+        action: 'cleared_false_movement_veto',
+        basis: `${check.status}/${check.movement}`,
+        note,
+      });
+      return { ...entry, verdict: 'approve', note: nextNote };
+    }
+    if (check.status.startsWith('stale_line_')) {
+      const nextNote = STALE_LINE_NOTE[check.status] || check.reason;
+      changed = true;
+      adjustments.push({
+        row,
+        from: verdict,
+        to: verdict,
+        action: 'relabeled_stale_line',
+        basis: check.status,
+        note,
+      });
+      return { ...entry, note: nextNote };
+    }
+    return entry;
+  });
+  if (!changed) return { scorecard: card, changed: false, adjustments: [] };
+  const approved = verdicts.filter((entry: any) => entry?.verdict === 'approve').length;
+  const nextCard: any = {
+    ...card,
+    verdicts,
+    ...(card.status === 'no_play' && approved > 0 ? { status: 'ok' } : {}),
+  };
+  return { scorecard: nextCard, changed: true, adjustments };
 }
 
 /**

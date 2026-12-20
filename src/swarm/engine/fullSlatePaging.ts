@@ -316,19 +316,58 @@ function compactMarketPrice(raw: string): { short: string; ultra: string } {
   return { short: short || normalized, ultra: ultra || short || normalized };
 }
 
-function compactMarketFields(entry: UnifiedGameDossierEntry): CompactMarketFields {
+function compactMarketFields(entry: UnifiedGameDossierEntry, includeAllPriceSegments: boolean = false): CompactMarketFields {
   const compressed = compactWhitespace(
     compressDossierPillarSummary('get_market_movement', entry.market || 'Unavailable')
   );
   const usable = Boolean(compressed) && !/^(?:unavailable|none|n\/a|no data|unknown)$/i.test(compressed);
   const segments = compressed.split(/\s*\|\s*/).map(s => s.trim()).filter(Boolean);
-  const priceSegment =
-    segments.find(s => /^Open:/i.test(s)) ||
-    segments.find(s => /^Spread:/i.test(s)) ||
-    segments.find(s => /^Current:/i.test(s)) ||
-    segments.find(s => /^Line:/i.test(s)) ||
-    segments.find(s => /\b(?:Open|Current|Spread|Line)\s*:.*[+-]?\d/i.test(s)) ||
-    '';
+  const isPriceSegment = (segment: string): boolean =>
+    /^(?:Open|Spread|Current|Line|Latest):/i.test(segment) ||
+    /^(?:ML|SPR|TOT|Moneyline|Spread|Total)\b/i.test(segment) ||
+    /\b(?:Open|Current|Spread|Line)\s*:.*[+-]?\d/i.test(segment);
+  const priceSegments = includeAllPriceSegments ? segments.filter(isPriceSegment) : [];
+  const compactExtraPriceSegment = (segment: string): string => {
+    const tagMatch = segment.match(/^(ML|SPR|TOT|Moneyline|Spread|Total|Open|Current|Line|Latest)\b:?/i);
+    const rawTag = tagMatch?.[1] || '';
+    const tag = /^(?:Moneyline)$/i.test(rawTag)
+      ? 'ML'
+      : /^(?:Total)$/i.test(rawTag)
+        ? 'TOT'
+        : /^(?:Spread)$/i.test(rawTag)
+          ? 'SPR'
+          : rawTag;
+    let tail = tagMatch ? segment.slice(tagMatch[0].length) : segment;
+    tail = tail
+      .replace(/\b(?:ml_home|ml_away|home|away)\b/gi, ' ')
+      .replace(/\([^)]*\)/g, '')
+      .replace(/[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*)*/g, (words) => {
+        const clean = words.trim();
+        return /^(?:O|U|Over|Under)$/i.test(clean) ? clean : '';
+      })
+      .replace(/\s+/g, ' ')
+      .replace(/\s*([/()])\s*/g, '$1')
+      .replace(/\s*([+-]\d)/g, ' $1')
+      .trim();
+    return `${tag ? `${tag} ` : ''}${tail}`.trim();
+  };
+  // Full-board critics can request every snapshot price line (ML, SPR, TOT, and
+  // Open/Current movement pairs). Picking only one segment made spread/total rows
+  // compare against the moneyline or an open line, which reads as line movement on
+  // every row. Extra price lines are compacted (no team names) and opt-in so tight
+  // proposer pages keep their existing budget.
+  const primaryPriceSegment = includeAllPriceSegments && priceSegments.length > 0
+    ? priceSegments[0]!
+    : (segments.find(s => /^Open:/i.test(s)) ||
+      segments.find(s => /^Spread:/i.test(s)) ||
+      segments.find(s => /^Current:/i.test(s)) ||
+      segments.find(s => /^Line:/i.test(s)) ||
+      segments.find(s => /\b(?:Open|Current|Spread|Line)\s*:.*[+-]?\d/i.test(s)) ||
+      '');
+  const extraPriceText = includeAllPriceSegments
+    ? priceSegments.slice(1).map(compactExtraPriceSegment).filter(Boolean).join(' | ')
+    : '';
+  const priceSegment = [primaryPriceSegment, extraPriceText].filter(Boolean).join(' | ');
   const price = compactMarketPrice(priceSegment);
   const steamSegment = segments.find(s => /^Steam:/i.test(s)) || segments.find(s => /\bSteam:/i.test(s)) || '';
   const steamAt = steamSegment.search(/\bSteam:/i);
@@ -428,20 +467,20 @@ function formatMarketForCap(fields: CompactMarketFields, cap: number): string {
   const minimal = minimumMarketText(fields);
   if (minimal.length <= safeCap) return minimal;
   const fallbackCandidates = [
-    fields.divergenceShort,
-    fields.divergenceFull,
     fields.priceUltra,
     fields.priceShort,
     fields.priceFull,
     fields.steamShort,
     fields.steamUltra,
     fields.steamFull,
+    fields.divergenceShort,
+    fields.divergenceFull,
     fields.compressed || 'Unavailable'
   ].filter(Boolean);
   for (const candidate of fallbackCandidates) {
     if (candidate.length <= safeCap) return candidate;
   }
-  return trimCompactText(fields.divergenceShort || fields.priceUltra || fields.steamShort || fields.compressed || 'Unavailable', safeCap);
+  return trimCompactText(fields.priceUltra || fields.priceShort || fields.priceFull || fields.steamShort || fields.divergenceShort || fields.compressed || 'Unavailable', safeCap);
 }
 
 export interface TightPageDossierResult {
@@ -459,7 +498,8 @@ export interface TightPageDossierResult {
  */
 export function formatTightFullSlateDossier(
   entries: UnifiedGameDossierEntry[],
-  maxChars: number
+  maxChars: number,
+  options?: { includeAllPriceSegments?: boolean }
 ): TightPageDossierResult | null {
   if (!Array.isArray(entries) || entries.length === 0) return null;
   if (!Number.isFinite(maxChars) || maxChars <= 0) return null;
@@ -488,7 +528,7 @@ export function formatTightFullSlateDossier(
       fixedLen,
       fundFull: compactFundamentalsText(entry),
       injury: compactInjuryFields(entry),
-      market: compactMarketFields(entry)
+      market: compactMarketFields(entry, options?.includeAllPriceSegments === true)
     };
   });
   const fixedTotal = metas.reduce((sum, meta) => sum + meta.fixedLen, 0) + (metas.length - 1) * 2;

@@ -800,6 +800,14 @@ describe('shadow swarm run', () => {
           { seat: 'a1', reason: 'home form edge' },
           { seat: 'a2', reason: 'market steam edge' },
         ],
+        lineCheck: {
+          status: 'matched',
+          movement: 'none',
+          rowLine: 'SPR GT +7.5(-110)',
+          sourceLine: 'SPR Duke -7.5(-110) / Georgia Tech +7.5(-110)',
+          sourceAsOf: '2026-12-19T17:00:00.000Z',
+          reason: 'row line matches snapshot source; as of 2026-12-19T17:00:00.000Z; no movement against pick',
+        },
       },
       {
         row: 'R5',
@@ -808,10 +816,176 @@ describe('shadow swarm run', () => {
         label: 'TOT O 148.5(-110)',
         analystReason: 'a1: totals value',
         analystReasons: [{ seat: 'a1', reason: 'totals value' }],
+        lineCheck: {
+          status: 'matched',
+          movement: 'none',
+          rowLine: 'TOT O 148.5(-110)',
+          sourceLine: 'TOT O 148.5(-110) / U 148.5(-110)',
+          sourceAsOf: '2026-12-19T17:00:00.000Z',
+          reason: 'row line matches snapshot source; as of 2026-12-19T17:00:00.000Z; no movement against pick',
+        },
       },
     ]);
     expect(criticSeat.parsedJson).toEqual(DOSSIER_CRITIC_CARD);
     expect((report.finalManagerResult as any).picks).toEqual([{ row: 'R1' }]);
+  });
+
+  it('does not veto matched snapshot lines for line movement and records the cleared verdicts', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'veto', note: 'line movement against the pick' },
+          { row: 'R5', verdict: 'risk', note: 'line movement against the pick' },
+        ],
+      });
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-matched-lines' });
+
+    const criticPrompt = calls.critic[0]!.prompt;
+    expect(criticPrompt).toContain('line check: matched');
+    expect(criticPrompt).toContain('row line matches snapshot source');
+    expect(criticPrompt).toContain('SPR Duke -7.5(-110) / Georgia Tech +7.5(-110)');
+    expect(criticPrompt).toContain('TOT O 148.5(-110) / U 148.5(-110)');
+    expect(criticPrompt).toMatch(/SPR -7\.5\/\s*\+7\.5/);
+    expect(criticPrompt).toContain('TOT O 148.5/U 148.5');
+    expect(criticPrompt).toContain('Line movement rubric: judge movement ONLY between the row placed line');
+    expect(criticPrompt).toContain('general slate-level caution is not a row defect');
+    expect(criticPrompt).toContain('do not veto or flag it for line movement against the pick');
+    expect(calls.critic[0]!.systemInstruction).toContain('MUST cite a specific defect in that row');
+    expect(calls.critic[0]!.systemInstruction).toContain('general slate-level caution is not a defect in a row');
+    expect(report.finalStatus).toBe('ok');
+    expect(report.errors).toEqual([]);
+    expect(report.consensus).toMatchObject({
+      criticBlanketVeto: false,
+      approvedRowIds: ['R1', 'R5'],
+      criticVerdictCounts: { approve: 2, veto: 0, risk: 0 },
+      criticBlanketVetoReasonCounts: {},
+      criticLineGuardAdjustments: [
+        {
+          row: 'R1',
+          from: 'veto',
+          to: 'approve',
+          action: 'cleared_false_movement_veto',
+          basis: 'matched/none',
+        },
+        {
+          row: 'R5',
+          from: 'risk',
+          to: 'approve',
+          action: 'cleared_false_movement_veto',
+          basis: 'matched/none',
+        },
+      ],
+    });
+    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+    expect((criticSeat.parsedJson as any).verdicts.map((entry: any) => entry.verdict)).toEqual([
+      'approve',
+      'approve',
+    ]);
+  });
+
+  it('relabels a movement-only veto on a stale/another-day snapshot as a named stale-line reason', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'veto', note: 'line movement against the pick' },
+          { row: 'R5', verdict: 'veto', note: 'line movement against the pick' },
+        ],
+      });
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    const request = makeDossierRequest();
+    request.data = String(request.data).replaceAll(
+      '2026-12-19T17:00:00.000Z',
+      '2026-12-20T17:00:00.000Z'
+    ).replaceAll('2026-12-19T17:05:00.000Z', '2026-12-20T17:05:00.000Z');
+    const snapshot = adaptShadowSnapshot(request);
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-stale-lines' });
+
+    expect(calls.critic[0]!.prompt).toContain('line check: stale_line_date');
+    expect(calls.critic[0]!.prompt).toContain('snapshot source as-of is after event start');
+    expect(report.finalStatus).toBe('no_play');
+    expect(report.consensus).toMatchObject({
+      criticBlanketVeto: true,
+      approvedRowIds: [],
+      criticVerdictCounts: { approve: 0, veto: 2, risk: 0 },
+      criticBlanketVetoReasonCounts: { stale_line: 2 },
+    });
+    expect(report.consensus?.criticLineGuardAdjustments).toHaveLength(2);
+    for (const adjustment of report.consensus?.criticLineGuardAdjustments || []) {
+      expect(adjustment.action).toBe('relabeled_stale_line');
+      expect(adjustment.basis).toBe('stale_line_date');
+    }
+    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+    for (const entry of (criticSeat.parsedJson as any).verdicts) {
+      expect(entry.verdict).toBe('veto');
+      expect(entry.note).toContain('stale_line_date');
+      expect(entry.note).not.toContain('line movement against');
+    }
+  });
+
+  it('records a blanket veto with verdict and veto-reason counts in consensus', async () => {
+    handlers.a1 = () =>
+      JSON.stringify({
+        ...DOSSIER_A1_CARD,
+        picks: [
+          { row: 'R1', note: 'home form edge' },
+          { row: 'R2', note: 'spread value' },
+          { row: 'R5', note: 'totals value' },
+        ],
+        parlay: { rows: ['R1', 'R2', 'R5'], targetFit: 'in' },
+      });
+    handlers.a2 = () =>
+      JSON.stringify({
+        ...DOSSIER_A2_CARD,
+        picks: [
+          { row: 'R1', note: 'market steam edge' },
+          { row: 'R6', note: 'under value' },
+        ],
+        parlay: { rows: ['R1', 'R6'], targetFit: 'in' },
+      });
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'veto', note: 'heavy chalk risk' },
+          { row: 'R2', verdict: 'veto', note: 'bare-exception risk' },
+          { row: 'R5', verdict: 'risk', note: 'totals variance' },
+          { row: 'R6', verdict: 'risk', note: 'injury risk' },
+        ],
+      });
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DOSSIER_MANAGER_CARD,
+        picks: [],
+        wageringPass: true,
+        criticApproved: false,
+      });
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-blanket-reasons' });
+
+    expect(report.finalStatus).toBe('no_play');
+    expect(report.errors).toEqual([]);
+    expect(report.consensus).toMatchObject({
+      criticBlanketVeto: true,
+      approvedRowIds: [],
+      managerOutcome: 'no_play',
+      noPlayCause: 'no_approved_rows',
+      criticVerdictCounts: { approve: 0, veto: 2, risk: 2 },
+      criticBlanketVetoReasonCounts: {
+        heavy_chalk: 1,
+        bare_exception: 1,
+        injury_health: 1,
+        other: 1,
+      },
+      criticLineGuardAdjustments: [],
+    });
   });
 
   it('repairs one Critic verdict violation when the retry returns the exact rows in order', async () => {

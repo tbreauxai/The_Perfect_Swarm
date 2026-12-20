@@ -432,3 +432,33 @@ Base `origin/main` `c3431f21`, branch `fix/shadow-zero-overlap-outcome`.
 - `npm run test:unit`: 379 files passed, 2952 tests passed, 6 skipped, exit 0.
 - `npm run lint`: exit 0.
 - `node scripts/generate-architecture-map.mjs`: exit 0.
+
+---
+
+## Shadow Critic Line Source & Blanket Veto — Walkthrough (2026-12-20)
+
+Branch `fix/shadow-critic-line-movement`, base `origin/main` `dfe3fb9e`.
+
+### Problem
+Three shadow runs returned 0 approved of 16 cited rows (10 veto, 6 risk) with notes like "line movement against the picks", "heavy chalk risk", and "bare-exception risk", even though an earlier same-day replay approved 5 of 6 rows and built a 3-leg parlay.
+
+### Root cause
+The shadow Critic had no row-bound line source and its compact prompt dropped the data needed to judge movement:
+- `compactMarketFields` in `src/swarm/engine/fullSlatePaging.ts` selected only one dossier price segment (first `Open:`/`Current:`/ML) and dropped the other snapshot lines (`ML`, `SPR`, `TOT`). A spread or total row could only be compared with a moneyline/open line, which reads as movement against the pick.
+- `compactCriticDossierChunk.compactMarket` in `src/swarm/agent.ts` discarded all Market prices and `as of`, keeping only `Steam:` and `Divergence:`. The Critic saw steam direction with no line to compare it to.
+- `Full Board (all games...)` was classified as evidence, and prompt compaction kept only the first 4 of 37 dossier blocks and could drop slate headers; cited rows beyond the first few games had no dossier evidence.
+- Verdicts were recorded only as approve/veto/risk per row; a blanket veto had `criticBlanketVeto: true` but no reason counts. The rubric did not require a specific row defect or distinguish an outside/stale/another-day line from a true movement defect.
+
+### Changes
+- `scripts/shadow-swarm/criticLineSource.ts`: per-cited-row `line check` binds the row placed line (`label`) to the snapshot `Market` source + `as of`. Status: `matched`, `stale_line_date` (marked STALE, source after event start, or >24h before event), `stale_line_mismatch` (row line absent from source), `stale_line_missing` (no source). Movement uses fresh snapshot Steam only (`none`/`for`/`against`/`unknown`).
+- `scripts/shadow-swarm/contracts.ts`: `classifyCriticVerdictReason`, `summarizeCriticVerdictCard`, `reviseCriticLineMovementVerdicts`. Movement-only veto/risk on matched fresh source with movement none/for becomes `approve` (`criticLineGuardAdjustments`); movement-only notes on stale sources become the named `stale_line_*` reason; notes with other concrete defects stay strict.
+- `scripts/shadow-swarm/prompts.ts`: task rows include `line check` + `source line`; rubric requires a concrete cited row defect, forbids general slate-level caution vetoing rows, rejects generic chalk/bare-exception labels without row facts, limits movement to placed line vs snapshot source, and names stale-line reasons.
+- `scripts/shadow-swarm/run.ts`, `types.ts`, `cli.ts`: `criticTask` carries `lineCheck`; `consensus` records `criticVerdictCounts`, `criticBlanketVetoReasonCounts`, and `criticLineGuardAdjustments`; CLI prints verdict/reason counts and guard adjustments.
+- `src/swarm/engine/fullSlatePaging.ts`, `fullBoardContext.ts`, `agent.ts`: full-board critics see all snapshot price segments (extra lines compact, opt-in so tight proposer paging keeps its budget); critic compaction keeps slate headers, classifies `Full Board` as slate, keeps price/line source + as-of + stale before Steam/Divergence, and orders cited dossiers first across the budget.
+
+### Checks
+- `npx tsc --noEmit` — exit 0.
+- `npx vitest run scripts/shadow-swarm/shadowSwarm.test.ts src/swarm/engine/criticPromptBudget.test.ts src/swarm/engine/marketFullSlate.test.ts src/__repro__/wf1795307844843.repro.test.ts` — 4 files / 59 tests pass.
+- `npm run test:unit` — 379 files / 2955 passed / 6 skipped, exit 0.
+- `npm run lint` — exit 0.
+- `node scripts/generate-architecture-map.mjs` — exit 0.

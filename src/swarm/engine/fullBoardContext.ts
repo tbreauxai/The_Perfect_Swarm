@@ -78,7 +78,7 @@ export function formatFullBoardCompactText(
   if (boardHeaders.length === 0) return '';
   const fullEntries = buildFullBoardEntries(boardHeaders, entries);
   const headersText = renderHeaders(boardHeaders, 1_000_000, maxBoardOptions(boardHeaders));
-  const dossier = formatTightFullSlateDossier(fullEntries, 1_000_000);
+  const dossier = formatTightFullSlateDossier(fullEntries, 1_000_000, { includeAllPriceSegments: true });
   const dossierBlock = dossier?.text
     ? `Unified Matchup Dossier:\n${dossier.text}`
     : '';
