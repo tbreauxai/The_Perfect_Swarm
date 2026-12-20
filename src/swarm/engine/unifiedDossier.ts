@@ -68,6 +68,8 @@ export interface UnifiedGameDossierEntry {
   asOf?: string;
   /** Missing or unusable core dossier pillars for this game. */
   dataGaps?: DossierGapPillar[];
+  /** Per-side/partial data gap notes parsed from a snapshot dossier; absent for live entries. */
+  gapNotes?: string[];
   hasDirectionalSteam: boolean;
   outCountDiff: number;
   netMarginGap: number;
@@ -142,6 +144,18 @@ export function getDossierEntryGaps(entry?: UnifiedGameDossierEntry | null): Dos
   if (!isUsableDossierPillarText(entry.fundamentals)) gaps.push('fundamentals');
   if (!isUsableDossierPillarText(entry.market)) gaps.push('market');
   return gaps;
+}
+
+/** Formats core pillar gaps plus optional per-side snapshot gap notes as one line. */
+export function formatDossierGapLine(gaps: string[], gapNotes?: string[]): string {
+  const notes = (gapNotes || [])
+    .map((note) => String(note || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  if (gaps.length === 0 && notes.length === 0) return '';
+  const parts: string[] = [];
+  if (gaps.length > 0) parts.push(gaps.join(', '));
+  if (notes.length > 0) parts.push(notes.join('; '));
+  return `Gaps: ${parts.join('; ')}`;
 }
 
 /** True only when a game has real fundamentals and market data backing. */
@@ -1361,9 +1375,9 @@ function formatSingleGameEntry(
   if (entry.asOf && entry.asOf.trim()) {
     lines.push(`As of: ${entry.asOf.trim()}`);
   }
-  const gaps = getDossierEntryGaps(entry);
-  if (gaps.length > 0) {
-    lines.push(`Gaps: ${gaps.join(', ')}`);
+  const gapLine = formatDossierGapLine(getDossierEntryGaps(entry), entry.gapNotes);
+  if (gapLine) {
+    lines.push(gapLine);
   }
   if (entry.weather && entry.weather !== 'Unavailable') {
     lines.push(`Weather: ${entry.weather}`);
@@ -1414,8 +1428,8 @@ function formatCompactOneLineEntry(
   const steamText = steamMatch?.[1];
   const steamPart = steamText !== undefined ? `Steam: ${steamText.trim()}` : 'Steam: NEUTRAL';
   const tagsPart = evalInfo.tags.length > 0 ? evalInfo.tags.join(', ') : `MarginGap ${evalInfo.netMarginGap.toFixed(1)}`;
-  const gaps = getDossierEntryGaps(entry);
-  const gapPart = gaps.length > 0 ? `Gaps: ${gaps.join(', ')} | ` : '';
+  const gapLine = formatDossierGapLine(getDossierEntryGaps(entry), entry.gapNotes);
+  const gapPart = gapLine ? `${gapLine} | ` : '';
   const raw = `- ${entry.eventId} (${entry.matchup}): ${gapPart}${tagsPart} | ${healthPart} | ${steamPart}`;
   if (raw.length <= maxLineChars) return raw;
   return `${raw.slice(0, Math.max(24, maxLineChars - 1)).trimEnd()}…`;
@@ -1697,8 +1711,8 @@ export function formatUnifiedPerGameDossier(
       const asOfLen = item.entry.asOf && item.entry.asOf.trim()
         ? 1 + `As of: ${item.entry.asOf.trim()}`.length
         : 0;
-      const gaps = getDossierEntryGaps(item.entry);
-      const gapLen = gaps.length > 0 ? 1 + `Gaps: ${gaps.join(', ')}`.length : 0;
+      const gapLine = formatDossierGapLine(getDossierEntryGaps(item.entry), item.entry.gapNotes);
+      const gapLen = gapLine ? 1 + gapLine.length : 0;
       // \nFundamentals: \nInjuries: \nMarket:  => 37 chars
       return sum + hdrLen + rowsLen + venueLen + asOfLen + gapLen + 37;
     }, 0);

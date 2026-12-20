@@ -233,3 +233,32 @@ Base: `origin/main` `0dd7852`. Branch: `fix/shadow-runner-contracts`.
 - `npx vitest run scripts/shadow-swarm` — 47 tests pass (4 files).
 - `npm run test:unit` — 377 files, 2923 passed, 6 skipped.
 - `node scripts/generate-architecture-map.mjs` — exit 0.
+
+---
+
+# Shadow Partial Dossier Gate — Walkthrough (`fix/shadow-partial-dossier-gap`)
+
+Base: current `main` `f478331`. Branch: `fix/shadow-partial-dossier-gap`.
+
+## Root cause
+- `scripts/shadow-swarm/snapshotContext.ts` used `isUsableDossierPillar` on the whole Fundamentals string. Any `unavailable` or `missing` token (for example away form or H2H provider gaps) rejected the whole event, even when the home side and market row were present.
+
+## Fix
+- Fundamentals now parses per team side (`Home`, `Away`, `Neutral`, `Site unknown`) and treats an event as present when it has a usable Market row and at least one side with real stats (`W-L`, `PF/PA`, `Net Margin`, or `L5`).
+- Unusable sides and unavailable H2H are recorded as `dataGaps` notes instead of failing the event. Example: `Away form: unavailable (provider_error)` and `H2H: unavailable (provider_error)`.
+- Analyst prompts add a `Snapshot Data Gaps:` block. `snapshotDossier.ts` stores `gapNotes` on the entry, and full/tight dossier formatters render them in `Gaps:` so Critic and Manager see the partial gap.
+- Events with no market and no real team-side fundamentals still fail with `missing_event_dossiers`; explicit market gaps still fail.
+
+## Regression tests
+- `snapshotContext.test.ts`: exact 2026-12-19 Fundamentals line passes the gate, reports both gap notes, and shows `Away form: unavailable (provider_error)` in the built analyst slate and full-board dossier. Separate test asserts no-market/no-fundamentals and placeholder events still fail.
+- `shadowSwarm.test.ts`: partial dossier snapshot runs to `finalStatus: ok` and all four seat prompts contain the away-form gap.
+
+## Checks
+- `npx vitest run scripts/shadow-swarm` — 5 files, 57 tests pass.
+- `npm run lint` — exit 0.
+- `npx tsc --noEmit` — exit 0.
+- `node scripts/generate-architecture-map.mjs` — exit 0.
+
+## PR
+- PR #391 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/391
+- Commit: `2ae7d7d` on `fix/shadow-partial-dossier-gap`.

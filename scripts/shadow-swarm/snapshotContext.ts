@@ -1,12 +1,18 @@
 import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
 import type { ShadowSnapshot } from './adapter.ts';
 
+export interface ShadowSnapshotContextGap {
+  eventId: string;
+  gaps: string[];
+}
+
 export interface ShadowSnapshotContextResult {
   ok: boolean;
   reason: string | null;
   missingEventIds: string[];
   contextSections: string[];
   dossierEventIds: string[];
+  dataGaps: ShadowSnapshotContextGap[];
 }
 
 const CONTEXT_SECTION_RE =
@@ -17,6 +23,31 @@ const PLACEHOLDER_RE =
 
 const UNUSABLE_PILLAR_RE =
   /\b(?:unavailable|not available|no data|missing|unknown|not fetched)\b/i;
+
+const FUNDAMENTALS_STAT_RE =
+  /\bW-L\s*\d+-\d+|\b\d+-\d+\b|\bNet\s+Margin\b|\bPF\/PA\b|\bL5\b/i;
+
+const FUNDAMENTALS_SIDE_RE =
+  /\b(Home|Away|Neutral|Site unknown)\s*(?:\(([^)]*)\))?\s*:/gi;
+
+const H2H_MARKER_RE = /\bH2H\b(?:\s*\([^)]*\))?\s*:/gi;
+
+const PROVIDER_ERROR_RE = /\bprovider_[a-z0-9_]+\b/i;
+
+type FundamentalsSideLabel = 'Home' | 'Away' | 'Neutral' | 'Site unknown';
+
+interface FundamentalsSide {
+  label: FundamentalsSideLabel;
+  abbr?: string;
+  body: string;
+  usable: boolean;
+}
+
+interface ParsedFundamentals {
+  sides: FundamentalsSide[];
+  h2h?: string;
+  usableSideCount: number;
+}
 
 interface ParsedSnapshotSection {
   header: string;
@@ -48,6 +79,141 @@ function extractPillar(lines: string[], label: string): string | null {
   return null;
 }
 
+function isUnusableDataGapText(value: string): boolean {
+  const clean = value.replace(/^[:\s\-–—]+/, '').trim();
+  if (!clean) return true;
+  if (PLACEHOLDER_RE.test(clean)) return true;
+  if (UNUSABLE_PILLAR_RE.test(clean)) return true;
+  if (PROVIDER_ERROR_RE.test(clean)) return true;
+  return false;
+}
+
+function normalizeSideLabel(raw: string): FundamentalsSideLabel {
+  const lower = raw.toLowerCase();
+  if (lower === 'home') return 'Home';
+  if (lower === 'away') return 'Away';
+  if (lower === 'neutral') return 'Neutral';
+  return 'Site unknown';
+}
+
+function cleanFundamentalsBody(rawBody: string): string {
+  return rawBody
+    .replace(/^[\s|:;\-–—]+/, '')
+    .replace(/[\s|;,\-–—]+$/, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*\|\s*/g, ' | ')
+    .trim();
+}
+
+function isUsableSideFundamentals(body: string): boolean {
+  if (isUnusableDataGapText(body)) return false;
+  return FUNDAMENTALS_STAT_RE.test(body);
+}
+
+function parseFundamentals(fundamentals: string | null): ParsedFundamentals {
+  const text = String(fundamentals ?? '').trim();
+  if (!text) return { sides: [], usableSideCount: 0 };
+
+  const markers: Array<
+    | {
+        kind: 'side';
+        label: FundamentalsSideLabel;
+        abbr?: string;
+        start: number;
+        bodyStart: number;
+      }
+    | { kind: 'h2h'; start: number; bodyStart: number }
+  > = [];
+
+  for (const match of text.matchAll(FUNDAMENTALS_SIDE_RE)) {
+    markers.push({
+      kind: 'side',
+      label: normalizeSideLabel(match[1] ?? 'Home'),
+      ...(match[2] ? { abbr: match[2] } : {}),
+      start: match.index ?? 0,
+      bodyStart: (match.index ?? 0) + match[0].length,
+    });
+  }
+  for (const match of text.matchAll(H2H_MARKER_RE)) {
+    markers.push({
+      kind: 'h2h',
+      start: match.index ?? 0,
+      bodyStart: (match.index ?? 0) + match[0].length,
+    });
+  }
+  markers.sort((a, b) => a.start - b.start);
+
+  const sides: FundamentalsSide[] = [];
+  let h2h: string | undefined;
+  for (let i = 0; i < markers.length; i += 1) {
+    const marker = markers[i]!;
+    const nextStart = markers[i + 1]?.start ?? text.length;
+    const body = cleanFundamentalsBody(text.slice(marker.bodyStart, nextStart));
+    if (marker.kind === 'h2h') {
+      if (body && h2h === undefined) h2h = body;
+      continue;
+    }
+    sides.push({
+      label: marker.label,
+      ...(marker.abbr ? { abbr: marker.abbr } : {}),
+      body,
+      usable: isUsableSideFundamentals(body),
+    });
+  }
+  return {
+    sides,
+    ...(h2h !== undefined ? { h2h } : {}),
+    usableSideCount: sides.filter((side) => side.usable).length,
+  };
+}
+
+function extractGapCause(body: string): string | undefined {
+  const provider = body.match(PROVIDER_ERROR_RE)?.[0];
+  if (provider) return provider.toLowerCase();
+  const paren = body.match(/\(([^)]*)\)/)?.[1]?.trim();
+  if (!paren) return undefined;
+  const parts = paren
+    .split(/[:;,]/)
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return undefined;
+  const specific =
+    parts.find(
+      (part) => !/^(?:missing|unavailable|no data|provider|error|not available)$/i.test(part),
+    ) ?? parts[parts.length - 1];
+  return specific ? specific.replace(/\s+/g, '_').toLowerCase() : undefined;
+}
+
+function formatUnavailableGap(subject: string, body: string): string {
+  const cause = extractGapCause(body);
+  return cause ? `${subject}: unavailable (${cause})` : `${subject}: unavailable`;
+}
+
+/**
+ * Extracts per-side form and H2H unavailability notes from a Fundamentals
+ * string so each seat sees the recorded gap instead of a missing event.
+ */
+export function extractFundamentalsGapNotes(
+  fundamentals: string | null | undefined,
+): string[] {
+  const parsed = parseFundamentals(fundamentals ?? null);
+  if (parsed.sides.length === 0) {
+    return fundamentals && !isUsableDossierPillar(fundamentals)
+      ? ['Fundamentals: unavailable']
+      : [];
+  }
+  const notes: string[] = [];
+  for (const side of parsed.sides) {
+    if (!side.usable) {
+      notes.push(formatUnavailableGap(`${side.label} form`, side.body));
+    }
+  }
+  if (parsed.h2h !== undefined && isUnusableDataGapText(parsed.h2h)) {
+    notes.push(formatUnavailableGap('H2H', parsed.h2h));
+  }
+  return notes;
+}
+
 function isUsableDossierPillar(value: string | null): boolean {
   if (value === null) return false;
   const clean = value.replace(/^[:\s\-–—]+/, '').trim();
@@ -57,11 +223,27 @@ function isUsableDossierPillar(value: string | null): boolean {
   return true;
 }
 
+function hasUsableFundamentals(value: string | null): boolean {
+  if (value === null) return false;
+  const parsed = parseFundamentals(value);
+  if (parsed.sides.length > 0) return parsed.usableSideCount > 0;
+  return isUsableDossierPillar(value);
+}
+
+function hasUsableMarketRow(value: string | null): boolean {
+  if (value === null) return false;
+  if (!isUsableDossierPillar(value)) return false;
+  return /\b(?:ML|SPR|SPREAD|TOT|TOTAL|MONEYLINE|O\/U|OVER|UNDER|OPEN|CURRENT|LINE)\b|[+-]\d{2,4}/i.test(
+    value,
+  );
+}
+
 /**
  * Checks that a snapshot carries usable game context, not only compact board odds.
  * Normal full-board snapshots have context sections (matchup/injuries/history) without
  * per-event dossiers. Snapshots with GAME DOSSIER blocks must cover every event with
- * usable Fundamentals and Market pillars.
+ * a usable Market row and at least one usable team side in Fundamentals. Per-side
+ * form/H2H unavailability is recorded in dataGaps, not treated as a missing event.
  */
 export function validateShadowSnapshotContext(
   snapshot: Pick<ShadowSnapshot, 'data' | 'eventIds'>,
@@ -71,7 +253,11 @@ export function validateShadowSnapshotContext(
     .map((header) => header.eventId)
     .filter(Boolean);
   const targetIds = Array.from(
-    new Set([...(snapshot.eventIds ?? []), ...compactEventIds].map((id) => String(id).trim()).filter(Boolean)),
+    new Set(
+      [...(snapshot.eventIds ?? []), ...compactEventIds]
+        .map((id) => String(id).trim())
+        .filter(Boolean),
+    ),
   );
   const sections = parseSections(data);
   const contextSections = sections
@@ -89,12 +275,14 @@ export function validateShadowSnapshotContext(
     ok: boolean,
     reason: string | null,
     missingEventIds: string[] = [],
+    dataGaps: ShadowSnapshotContextGap[] = [],
   ): ShadowSnapshotContextResult => ({
     ok,
     reason,
     missingEventIds,
     contextSections,
     dossierEventIds,
+    dataGaps,
   });
 
   if (!data.trim()) return result(false, 'empty_data');
@@ -107,6 +295,7 @@ export function validateShadowSnapshotContext(
 
   if (dossierSections.length > 0) {
     if (targetIds.length === 0) return result(false, 'no_event_ids');
+    const dataGaps: ShadowSnapshotContextGap[] = [];
     const missing = targetIds.filter((eventId) => {
       const dossier = dossierSections.find(
         (section) => section.eventId.toLowerCase() === eventId.toLowerCase(),
@@ -114,13 +303,19 @@ export function validateShadowSnapshotContext(
       if (!dossier) return true;
       const fundamentals = extractPillar(dossier.body, 'Fundamentals');
       const market = extractPillar(dossier.body, 'Market');
-      if (!isUsableDossierPillar(fundamentals) || !isUsableDossierPillar(market)) return true;
       const gaps = extractPillar(dossier.body, 'Gaps');
-      if (gaps && /\b(?:fundamentals|market)\b/i.test(gaps)) return true;
+      const gapNotes = extractFundamentalsGapNotes(fundamentals);
+      if (gapNotes.length > 0) {
+        dataGaps.push({ eventId: dossier.eventId, gaps: gapNotes });
+      }
+      if (!hasUsableFundamentals(fundamentals) || !hasUsableMarketRow(market)) return true;
+      if (gaps && /\bmarket\b/i.test(gaps)) return true;
       return false;
     });
-    if (missing.length > 0) return result(false, 'missing_event_dossiers', missing);
-    return result(true, null);
+    if (missing.length > 0) {
+      return result(false, 'missing_event_dossiers', missing, dataGaps);
+    }
+    return result(true, null, [], dataGaps);
   }
 
   const hasContextBody = sections.some(

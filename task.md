@@ -119,3 +119,13 @@ No schema, Qdrant, env, or flag changes.
 - [x] QA: added 2026-12-19-shape regressions in `shadowSwarm.test.ts` for (a) real fundamentals/injuries/market/venue/as-of for Critic and Manager, (b) uncited/misbound Critic row rejected after one repair, (c) `Overlap: 0 rows` and Manager consensus claim flagged; added Critic repair, Manager approval/veto, and Manager label-binding regressions; updated `dailyLoop.test.ts` fixtures for critic-approved rows; `npx vitest run scripts/shadow-swarm` 4 files / 47 tests PASS; `npx tsc --noEmit` exit 0; `npm run test:unit` 377 files / 2923 passed / 6 skipped; `node scripts/generate-architecture-map.mjs` exit 0.
 - [x] Scribe: updated `task.md` and `walkthrough.md`.
 - [x] Git Master: commit `5fa3f63`, pushed branch `fix/shadow-runner-contracts`, opened PR #390 against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/390
+
+---
+
+## **[Shadow Partial Dossier Gap Gate | 2026-12-20 | `fix/shadow-partial-dossier-gap`]**
+- [x] Architect: live 2026-12-19 replay failed `missing_event_dossiers` for `mens-college-basketball-401917580` because `isUsableDossierPillar` rejected the whole Fundamentals string when away form and H2H were unavailable. Fix: event is present when Market has a usable row and at least one team side in Fundamentals has real stats.
+- [x] Codesmith: updated `scripts/shadow-swarm/snapshotContext.ts` with per-side Fundamentals parsing, `dataGaps` extraction (`Away form: unavailable (provider_error)`, `H2H: unavailable (provider_error)`), usable-market row check, and retained failure for empty/placeholder events and explicit market gaps.
+- [x] Codesmith: surfaced gaps to seats: analyst Snapshot Context adds `Snapshot Data Gaps:` lines; `snapshotDossier.ts` stores `gapNotes` on `UnifiedGameDossierEntry`; full/tight dossier formatters render them in `Gaps:` so Critic and Manager boards show the partial gap. Added `formatDossierGapLine` in `unifiedDossier.ts` without changing live entries.
+- [x] QA: added exact-line partial dossier regression (gate pass, gaps in analyst slate and Critic/Manager board, all-seat integration run `finalStatus: ok`) and no-market/no-fundamentals failure regression in `snapshotContext.test.ts`; `npx vitest run scripts/shadow-swarm` 5 files / 57 tests PASS; `npm run lint` exit 0; `npx tsc --noEmit` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
+- [x] Scribe: updated `task.md` and `walkthrough.md`.
+- [x] Git Master: branch `fix/shadow-partial-dossier-gap` prepared against current `main` `f478331`; commit `2ae7d7d` pushed; PR #391 opened against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/391
