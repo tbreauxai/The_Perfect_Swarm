@@ -5,10 +5,20 @@ export type ShadowSeatId = 'a1' | 'a2' | 'critic' | 'manager';
 export type ShadowSeatStatus = 'ok' | 'invalid' | 'error' | 'skipped';
 export type ShadowFinalStatus = 'ok' | 'no_play' | 'failed';
 
+export interface ShadowContractViolation {
+  code: string;
+  message: string;
+  rows?: string[];
+}
+
 export interface ShadowValidation {
   ok: boolean;
   error?: string;
   synthesized?: boolean;
+  /** Critic-only: structured contract or schema violations for this attempt. */
+  violations?: ShadowContractViolation[];
+  /** Critic-only: short codes for violations. */
+  violationCodes?: string[];
 }
 
 export interface ShadowAttempt {
@@ -22,6 +32,12 @@ export interface ShadowAttempt {
   rawText: string;
   parsedJson: unknown;
   validation: ShadowValidation;
+  /** Critic-only: raw picks returned by the model for this attempt. */
+  rawPicks?: unknown[];
+  /** Critic-only: structured violations for this attempt. */
+  violations?: ShadowContractViolation[];
+  /** Critic-only: short codes for this attempt's violations. */
+  violationCodes?: string[];
   error?: string;
 }
 
@@ -43,6 +59,14 @@ export interface ShadowSeatReport {
   repaired: boolean;
   status: ShadowSeatStatus;
   attempts: ShadowAttempt[];
+  /** Critic-only: exact cited row shortlist given to the Critic. */
+  citedRows?: string[];
+  /** Critic-only: raw picks from the final attempt. */
+  rawPicks?: unknown[];
+  /** Critic-only: structured violations from the final attempt. */
+  violations?: ShadowContractViolation[];
+  /** Critic-only: short codes for the final attempt's violations. */
+  violationCodes?: string[];
   error?: string;
 }
 
@@ -51,6 +75,10 @@ export interface ShadowErrorEntry {
   role?: string;
   attempt?: number;
   message: string;
+  /** Critic-only: violation codes from the failed attempt. */
+  violationCodes?: string[];
+  /** Critic-only: raw picks from the failed attempt. */
+  rawPicks?: unknown[];
 }
 
 export interface ShadowSnapshotSummary {

@@ -262,3 +262,28 @@ Base: current `main` `f478331`. Branch: `fix/shadow-partial-dossier-gap`.
 ## PR
 - PR #391 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/391
 - Commit: `2ae7d7d` on `fix/shadow-partial-dossier-gap`.
+
+---
+
+# Shadow Critic Repair Prompt + Audit — Walkthrough (`fix/shadow-critic-repair-prompt`)
+
+Base: current `main` `5fcefd1`. Branch: `fix/shadow-critic-repair-prompt`.
+
+## Fix
+- Critic repair now appends a `CRITIC CONTRACT REPAIR` block with the exact allowed row ids in order, `Picks MUST come from that list`, `At most 8 picks.`, `Every cited row needs a row_risk entry in row_risks`, and the label/side binding reminder.
+- `validateCriticContract` returns structured violation codes: `INVALID_ROW_ID`, `UNCITED_ROW`, `LABEL_SIDE_MISMATCH`, `MISSING_ROW_RISK`. Schema failures map over-8 picks to `TOO_MANY_PICKS`; other schema failures use `SCHEMA_VALIDATION_FAILED`.
+- Failed critic attempts record `rawPicks`, `violations`, and `violationCodes` on the critic seat report, each `attempts[]` entry, `validation`, and the final critic `errors[]` entry. The repair prompt error includes the violation codes.
+- Fail-closed behavior is unchanged: after two failed Critic attempts the Manager is skipped, the run ends failed, and the daily lock records NO_PLAY. Roster and contract rules are unchanged.
+
+## Regression tests
+- `shadowSwarm.test.ts`: uncited rows twice fail closed with no Manager call, exact repaired prompt constraints, and recorded raw picks + `UNCITED_ROW`; cited-rows repair succeeds; >8 picks record `TOO_MANY_PICKS` and raw picks.
+- `dailyLoop.test.ts`: uncited rows twice locks `no_play` with zero legs and stake while keeping the critic audit fields.
+
+## Checks
+- `npx vitest run scripts/shadow-swarm` — 5 files, 60 tests pass.
+- `npm run lint` — exit 0.
+- `npx tsc --noEmit` — exit 0.
+- `node scripts/generate-architecture-map.mjs` — exit 0.
+
+## PR
+- Opened against `main`; not merged.

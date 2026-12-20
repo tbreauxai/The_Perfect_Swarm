@@ -135,7 +135,9 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
 
 - Each analyst/critic reply is validated by the real scorecard validator. An invalid scorecard
   gets one repair call on the same seat with the validation error; still invalid, or a provider
-  call failure, marks that seat failed.
+  call failure, marks that seat failed. Critic repair prompts list the exact allowed row ids in
+  order, repeat the 8-pick cap and row_risk coverage, and failed critic attempts record `rawPicks`
+  and `violationCodes` on the seat report, attempts, and errors.
 - If either proposer (`a1` or `a2`) fails, Risk Critic and Manager are **not** called.
 - If Risk Critic fails, Manager is **not** called.
 - Manager runs only after both analyst scorecards and the critic scorecard are valid, and receives
@@ -162,7 +164,8 @@ One JSON file per run in `--out`, named
   fallback to configured), `configuredProvider`/`configuredModel`, `startedAt`/`finishedAt`/`durationMs`,
   `rawText`, `parsedJson`, `validation` (`ok`, `error`, `synthesized`), `repaired`, `status`
   (`ok`/`invalid`/`error`/`skipped`), `attempts[]` (each attempt's model, duration, raw text,
-  parsed JSON, validation, error), and `error` when failed
+  parsed JSON, validation, error), and `error` when failed; critic seats/attempts also include
+  `citedRows` (seat), `rawPicks`, `violations`, and `violationCodes`
 - `finalStatus` (`ok`/`no_play`/`failed`), `finalManagerResult` (guarded ManagerResponse or null)
 - `lessons`: `{ path, provided, hash, version, ruleCount, observationCount, rulesApplied[], observationsApplied[], promptSeats[] }` when `--lessons` was used (otherwise `provided: false`)
 - `errors[]`: `{ seat?, role?, attempt?, message }`
