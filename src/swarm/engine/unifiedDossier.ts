@@ -62,6 +62,10 @@ export interface UnifiedGameDossierEntry {
   market?: string;
   /** Outdoor-only weather line. Absent for indoor leagues and roofed games. */
   weather?: string;
+  /** Venue line parsed from a snapshot dossier; absent for live tool-fetched dossiers. */
+  venue?: string;
+  /** Market snapshot timestamp ("as of ...") parsed from a snapshot dossier. */
+  asOf?: string;
   /** Missing or unusable core dossier pillars for this game. */
   dataGaps?: DossierGapPillar[];
   hasDirectionalSteam: boolean;
@@ -1350,7 +1354,13 @@ function formatSingleGameEntry(
   if (!entryOpts?.omitRows && entry.rows && entry.rows.trim()) {
     lines.push(`Rows: ${entry.rows.trim()}`);
   }
+  if (entry.venue && entry.venue.trim()) {
+    lines.push(`Venue: ${entry.venue.trim()}`);
+  }
   lines.push(`Fundamentals: ${fund}`, `Injuries: ${inj}`, `Market: ${mkt}`);
+  if (entry.asOf && entry.asOf.trim()) {
+    lines.push(`As of: ${entry.asOf.trim()}`);
+  }
   const gaps = getDossierEntryGaps(entry);
   if (gaps.length > 0) {
     lines.push(`Gaps: ${gaps.join(', ')}`);
@@ -1681,10 +1691,16 @@ export function formatUnifiedPerGameDossier(
       const rowsLen = !omitRows && item.entry.rows && item.entry.rows.trim()
         ? 1 + `Rows: ${item.entry.rows.trim()}`.length
         : 0;
+      const venueLen = item.entry.venue && item.entry.venue.trim()
+        ? 1 + `Venue: ${item.entry.venue.trim()}`.length
+        : 0;
+      const asOfLen = item.entry.asOf && item.entry.asOf.trim()
+        ? 1 + `As of: ${item.entry.asOf.trim()}`.length
+        : 0;
       const gaps = getDossierEntryGaps(item.entry);
       const gapLen = gaps.length > 0 ? 1 + `Gaps: ${gaps.join(', ')}`.length : 0;
       // \nFundamentals: \nInjuries: \nMarket:  => 37 chars
-      return sum + hdrLen + rowsLen + gapLen + 37;
+      return sum + hdrLen + rowsLen + venueLen + asOfLen + gapLen + 37;
     }, 0);
     return perEntries + sepOverhead;
   };

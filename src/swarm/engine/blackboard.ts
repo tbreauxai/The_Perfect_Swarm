@@ -40,6 +40,13 @@ export interface Blackboard {
     coveredEventIds?: string[];
     /** L78: cross-analyst consensus digest when computed for this run. */
     consensus?: AnalystConsensusDigest;
+    /** Shadow-runner analyst row overlap (a1 vs a2) injected into the manager context. */
+    analystOverlap?: {
+        count: number;
+        rows: string[];
+        a1Rows: string[];
+        a2Rows: string[];
+    };
     /** L94: live control-plane guardrails and skill packs (read-only). */
     controlPlanePromptBlock?: string;
 }

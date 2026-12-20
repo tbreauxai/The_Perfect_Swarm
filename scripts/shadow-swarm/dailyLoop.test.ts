@@ -50,7 +50,7 @@ const AGENTS = [
 const A1_CARD = {
   seat: 'a1',
   picks: [{ row: 'R1', note: 'home form edge' }],
-  parlay: { rows: ['R1', 'R4'], targetFit: 'in' },
+  parlay: { rows: ['R1', 'R4', 'R7'], targetFit: 'in' },
   edge: 2.4,
   key_risk: 'late line move',
   confidence: 0.61,
@@ -66,7 +66,11 @@ const A2_CARD = {
 };
 const CRITIC_CARD = {
   seat: 'critic',
-  picks: [{ row: 'R1', note: 'clean' }],
+  picks: [
+    { row: 'R1', note: 'clean' },
+    { row: 'R4', note: 'line value' },
+    { row: 'R7', note: 'roster edge' },
+  ],
   edge: 1.1,
   key_risk: 'guard risk',
   confidence: 0.58,
@@ -74,6 +78,7 @@ const CRITIC_CARD = {
   row_risks: [
     { row: 'R1', key_risk: 'injury risk' },
     { row: 'R4', key_risk: 'weather risk' },
+    { row: 'R7', key_risk: 'goalie risk' },
   ],
 };
 const DAILY_MANAGER_CARD = {
@@ -859,6 +864,29 @@ describe('daily pick lock', () => {
     expect(await readFile(logPath, 'utf8')).toContain('NO_PLAY');
 
     // Repeated event: 3 picks exists, but two are the same game.
+    handlers.a1 = () =>
+      JSON.stringify({
+        ...A1_CARD,
+        picks: [
+          { row: 'R1', note: 'home form edge' },
+          { row: 'R2', note: 'CHA ML price edge' },
+        ],
+      });
+    handlers.critic = () =>
+      JSON.stringify({
+        ...CRITIC_CARD,
+        picks: [
+          { row: 'R1', note: 'clean' },
+          { row: 'R2', note: 'price edge' },
+          { row: 'R4', note: 'line value' },
+        ],
+        row_risks: [
+          { row: 'R1', key_risk: 'injury risk' },
+          { row: 'R2', key_risk: 'price risk' },
+          { row: 'R4', key_risk: 'weather risk' },
+          { row: 'R7', key_risk: 'goalie risk' },
+        ],
+      });
     handlers.manager = () =>
       JSON.stringify({
         ...DAILY_MANAGER_CARD,
@@ -881,6 +909,29 @@ describe('daily pick lock', () => {
     expect(repeatedEventPick.noPlayReason).toMatch(/distinct games/i);
 
     // Unknown row: never invent a leg.
+    handlers.a1 = () =>
+      JSON.stringify({
+        ...A1_CARD,
+        picks: [
+          { row: 'R1', note: 'home form edge' },
+          { row: 'R99', note: 'market anomaly' },
+        ],
+      });
+    handlers.critic = () =>
+      JSON.stringify({
+        ...CRITIC_CARD,
+        picks: [
+          { row: 'R1', note: 'clean' },
+          { row: 'R4', note: 'line value' },
+          { row: 'R99', note: 'price edge' },
+        ],
+        row_risks: [
+          { row: 'R1', key_risk: 'injury risk' },
+          { row: 'R4', key_risk: 'weather risk' },
+          { row: 'R7', key_risk: 'goalie risk' },
+          { row: 'R99', key_risk: 'unknown row' },
+        ],
+      });
     handlers.manager = () =>
       JSON.stringify({
         ...DAILY_MANAGER_CARD,
