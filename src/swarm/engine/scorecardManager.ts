@@ -93,6 +93,14 @@ export function renderScorecardManagerSharedFrame(bb: Blackboard): string {
       )
     : '';
   const consensusSection = consensusBlock ? `\n\n${consensusBlock}` : '';
+  const overlapSection = bb.analystOverlap
+    ? `\n\nAnalyst row overlap (a1 vs a2):\nOverlap: ${bb.analystOverlap.count} rows` +
+      (bb.analystOverlap.count > 0 ? ` (${bb.analystOverlap.rows.join(', ')})` : '') +
+      `\nRow sets: a1 [${bb.analystOverlap.a1Rows.join(', ') || 'none'}] | a2 [${bb.analystOverlap.a2Rows.join(', ') || 'none'}]` +
+      (bb.analystOverlap.count === 0
+        ? '\nWhen Overlap is 0 rows, do not claim analyst consensus or agreement.'
+        : '')
+    : '';
   const controlPlaneBlock = String(bb.controlPlanePromptBlock || '').trim();
   const controlPlaneSection = controlPlaneBlock ? `\n\n${controlPlaneBlock}` : '';
   return `${formatUserTaskSection(userTask)}${contractNote}${coverageNote}${controlPlaneSection}
@@ -103,7 +111,7 @@ Critic scorecard:
 ${critic}
 
 Analyst shortlist (rows an analyst cited):
-${renderCitedRows(bb)}${consensusSection}`;
+${renderCitedRows(bb)}${overlapSection}${consensusSection}`;
 }
 
 /** Board-only paged manager prompt; the fixed frame travels once in the shared system block. */

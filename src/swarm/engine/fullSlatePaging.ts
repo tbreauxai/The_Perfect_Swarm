@@ -466,16 +466,24 @@ export function formatTightFullSlateDossier(
     const header = `=== GAME DOSSIER: ${entry.eventId} ===`;
     const rowsText = compactWhitespace(entry.rows || '');
     const rowsLine = rowsText ? `Rows: ${rowsText}` : '';
+    const venueText = compactWhitespace(entry.venue || '');
+    const venueLine = venueText ? `Venue: ${venueText}` : '';
+    const asOfText = compactWhitespace(entry.asOf || '');
+    const asOfLine = asOfText ? `As of: ${asOfText}` : '';
     const gaps = getDossierEntryGaps(entry);
     const gapLine = gaps.length > 0 ? `Gaps: ${gaps.join(', ')}` : '';
     const fixedLen = header.length
       + (rowsLine ? 1 + rowsLine.length : 0)
+      + (venueLine ? 1 + venueLine.length : 0)
+      + (asOfLine ? 1 + asOfLine.length : 0)
       + (gapLine ? 1 + gapLine.length : 0)
       + 35;
     return {
       entry,
       header,
       rowsLine,
+      venueLine,
+      asOfLine,
       gapLine,
       fixedLen,
       fundFull: compactFundamentalsText(entry),
@@ -564,7 +572,9 @@ export function formatTightFullSlateDossier(
     const mkt = formatMarketForCap(meta.market, cap.mkt);
     const lines = [meta.header];
     if (meta.rowsLine) lines.push(meta.rowsLine);
+    if (meta.venueLine) lines.push(meta.venueLine);
     lines.push(`Fundamentals: ${fund}`, `Injuries: ${inj}`, `Market: ${mkt}`);
+    if (meta.asOfLine) lines.push(meta.asOfLine);
     if (meta.gapLine) lines.push(meta.gapLine);
     return lines.join('\n');
   });

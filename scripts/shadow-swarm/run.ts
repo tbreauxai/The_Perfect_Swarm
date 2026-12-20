@@ -20,13 +20,18 @@ import {
 import { parseJsonSafe, guardManagerResponse } from '../../src/swarm/parser.ts';
 import { ManagerResponseSchema } from '../../src/swarm/schemas.ts';
 import { AnalystScorecardSchema, CriticScorecardSchema } from '../../src/swarm/types.ts';
+import { filterCriticScorecardBySideSignals } from '../../src/swarm/tools/claimGrounding/sideSignalGuard.ts';
+import { extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard } from '../../src/swarm/tools/criticAudit.ts';
+import { extractRowOptions } from '../../src/swarm/tools/marketRowBinding.ts';
 import type { ShadowAgentConfig, ShadowSnapshot } from './adapter.ts';
+import { computeAnalystOverlap, enforceManagerContract, validateCriticContract } from './contracts.ts';
 import {
   renderLessonsPromptBlock,
   summarizeLessons,
   type LessonsDocument,
 } from './lessons.ts';
 import { buildCriticSeatPrompt, buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
+import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import type {
   ShadowAttempt,
   ShadowErrorEntry,
@@ -192,8 +197,9 @@ async function callScorecardAttempt(params: {
   isCritic: boolean;
   runId: string;
   signal: AbortSignal;
+  validate?: (scorecard: any) => { ok: boolean; error?: string };
 }): Promise<AttemptOutcome> {
-  const { agent, seat, kind, attemptNo, prompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal } = params;
+  const { agent, seat, kind, attemptNo, prompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal, validate } = params;
   agent.setSystemInstruction(systemInstruction);
   const context = new SwarmContext();
   (context as any).id = `${runId}:${seat}`;
@@ -238,8 +244,16 @@ async function callScorecardAttempt(params: {
       ...(validated.synthesized ? { synthesized: true } : {}),
     });
     if (validated.ok && validated.scorecard) {
-      scorecard = validated.scorecard;
-      parsedJson = validated.scorecard;
+      const contract = validate ? validate(validated.scorecard) : { ok: true };
+      if (contract.ok) {
+        scorecard = validated.scorecard;
+        parsedJson = validated.scorecard;
+      } else {
+        const contractError = contract.error || 'scorecard contract validation failed';
+        validation = { ok: false, error: contractError };
+        parsedJson = validated.scorecard;
+        error = contractError;
+      }
     } else {
       parsedJson =
         typeof raw === 'string' ? parseJsonSafe<unknown>(raw, null) : (raw ?? null);
@@ -287,8 +301,9 @@ async function executeScorecardSeat(params: {
   signal: AbortSignal;
   snapshot: ShadowSnapshot;
   agents: Partial<Record<ShadowSeatId, Agent>>;
+  validate?: (scorecard: any) => { ok: boolean; error?: string };
 }): Promise<ScorecardSeatOutcome> {
-  const { agent, seat, order, prompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal, snapshot, agents } = params;
+  const { agent, seat, order, prompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal, snapshot, agents, validate } = params;
   const meta = configuredSeatMeta(seat, snapshot, agents);
   const errors: ShadowErrorEntry[] = [];
   const attempts: ShadowAttempt[] = [];
@@ -296,7 +311,7 @@ async function executeScorecardSeat(params: {
   const startedMs = startedAt.getTime();
 
   const first = await callScorecardAttempt({
-    agent, seat, kind: 'initial', attemptNo: 1, prompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal,
+    agent, seat, kind: 'initial', attemptNo: 1, prompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal, validate,
   });
   attempts.push(first.attempt);
 
@@ -316,7 +331,7 @@ async function executeScorecardSeat(params: {
   } else {
     const repairPrompt = buildScorecardRepairPrompt(prompt, first.validation.error);
     const second = await callScorecardAttempt({
-      agent, seat, kind: 'repair', attemptNo: 2, prompt: repairPrompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal,
+      agent, seat, kind: 'repair', attemptNo: 2, prompt: repairPrompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal, validate,
     });
     attempts.push(second.attempt);
     if (second.ok) {
@@ -590,13 +605,22 @@ export async function runShadowSwarm(
         [scorecardToAnalystReport({ seat: 'a1', scorecard: a1Outcome.scorecard, repaired: a1Outcome.report.repaired }, a1.role)],
         [scorecardToAnalystReport({ seat: 'a2', scorecard: a2Outcome.scorecard, repaired: a2Outcome.report.repaired }, a2.role)],
       ];
+      const overlap = computeAnalystOverlap(a1Outcome.scorecard, a2Outcome.scorecard);
+      const citedRows = Array.from(new Set([...overlap.a1Rows, ...overlap.a2Rows])).sort(
+        (a, b) => Number(a.slice(1)) - Number(b.slice(1))
+      );
       const blackboard = buildBlackboard({
         brief: snapshot.task,
         data: snapshot.data,
         analysts: [a1, a2],
         allAnalystReports: analystReports,
         degraded: [],
+        unifiedDossier: parseSnapshotUnifiedDossier(snapshot.data),
       });
+      const rowMap = extractRowOptions(
+        [blackboard.board || snapshot.data, snapshot.data],
+        blackboard.boardHeaders
+      );
       const criticPrompt = buildCriticSeatPrompt(blackboard);
       const criticOutcome = await executeScorecardSeat({
         agent: critic,
@@ -611,6 +635,12 @@ export async function runShadowSwarm(
         signal: controller.signal,
         snapshot,
         agents,
+        validate: (scorecard) => {
+          const contract = validateCriticContract({ scorecard, citedRows, rowMap });
+          return contract.ok
+            ? { ok: true }
+            : { ok: false, error: `critic contract violated: ${contract.errors.join('; ')}` };
+        },
       });
       reports.set('critic', criticOutcome.report);
       errors.push(...criticOutcome.errors);
@@ -620,7 +650,27 @@ export async function runShadowSwarm(
           message: 'fail-closed: Risk Critic scorecard was not valid after one repair attempt; Manager was not run',
         });
       } else {
-        blackboard.critic = criticOutcome.scorecard;
+        let criticScorecard = criticOutcome.scorecard;
+        const signalGuard = filterCriticScorecardBySideSignals(
+          criticScorecard,
+          blackboard.board || snapshot.data,
+          blackboard.boardHeaders ? { headers: blackboard.boardHeaders } : undefined
+        );
+        if (signalGuard.applied) {
+          criticScorecard = signalGuard.scorecard;
+          criticOutcome.report.parsedJson = criticScorecard;
+          errors.push({
+            seat: 'critic',
+            role: criticOutcome.report.role,
+            message: `critic side-signal guard removed row(s): ${signalGuard.removedRows.join(', ') || 'none'}`,
+          });
+        }
+        blackboard.critic = criticScorecard;
+        blackboard.analystOverlap = overlap;
+        const criticBlanketVeto = isBlanketCriticScorecard(criticScorecard);
+        const criticApprovedRowIds = criticBlanketVeto
+          ? []
+          : extractCriticScorecardApprovedRowIds(criticScorecard);
         const managerPrompt = buildManagerSeatPrompt(
           snapshot,
           blackboard,
@@ -642,6 +692,16 @@ export async function runShadowSwarm(
         reports.set('manager', managerOutcome.report);
         errors.push(...managerOutcome.errors);
         if (managerOutcome.finalManagerResult) {
+          const managerContract = enforceManagerContract({
+            result: managerOutcome.finalManagerResult,
+            rowMap,
+            approvedRowIds: criticApprovedRowIds,
+            criticBlanketVeto,
+            overlapCount: overlap.count,
+          });
+          for (const message of managerContract.errors) {
+            errors.push({ seat: 'manager', role: managerOutcome.report.role, message });
+          }
           finalManagerResult = managerOutcome.finalManagerResult;
         } else {
           errors.push({
