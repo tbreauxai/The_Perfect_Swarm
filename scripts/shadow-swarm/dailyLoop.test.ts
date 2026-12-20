@@ -833,6 +833,35 @@ describe('daily pick lock', () => {
     expect(pick.parlay.legCount).toBe(3);
   });
 
+  it('locks NO_PLAY when the Critic returns uncited rows twice and records the audit', async () => {
+    const uncitedPicks = [
+      { row: 'R2', note: 'uncited row' },
+      { row: 'R5', note: 'uncited row' },
+    ];
+    handlers.a1 = () => JSON.stringify(A1_CARD);
+    handlers.a2 = () => JSON.stringify(A2_CARD);
+    handlers.critic = () =>
+      JSON.stringify({
+        ...CRITIC_CARD,
+        picks: uncitedPicks,
+      });
+    handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    const report = await runShadowSwarm(snapshot, { runId: 'run-critic-uncited-daily' });
+
+    expect(report.finalStatus).toBe('failed');
+    expect(calls.critic).toHaveLength(2);
+    expect(calls.manager).toHaveLength(0);
+    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+    expect(criticSeat.violationCodes).toEqual(['UNCITED_ROW']);
+    expect(criticSeat.rawPicks).toEqual(uncitedPicks);
+    const pick = buildLockedPick({ report, snapshot, date: DATE, lessons: null });
+    expect(pick.status).toBe('no_play');
+    expect(pick.legs).toEqual([]);
+    expect(pick.stake.units).toBe(0);
+    expect(pick.noPlayReason).toMatch(/seat run ended failed/i);
+  });
+
   it('records a clear no-play instead of inventing legs when the manager does not return 3 valid legs', async () => {
     const dir = await makeTempDir();
     const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);

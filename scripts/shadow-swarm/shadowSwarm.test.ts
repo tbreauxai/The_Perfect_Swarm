@@ -805,10 +805,99 @@ describe('shadow swarm run', () => {
     expect(calls.critic).toHaveLength(2);
     expect(calls.manager).toHaveLength(1);
     expect(report.finalStatus).toBe('ok');
+    const repairPrompt = calls.critic[1]!.prompt;
+    expect(repairPrompt).toContain('Allowed row ids (exact, in order): R1, R5');
+    expect(repairPrompt).toContain('Picks MUST come from that list');
+    expect(repairPrompt).toContain('At most 8 picks.');
+    expect(repairPrompt).toContain('Every cited row needs a row_risk');
     const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
     expect(criticSeat.status).toBe('ok');
     expect(criticSeat.repaired).toBe(true);
+    expect(criticSeat.citedRows).toEqual(['R1', 'R5']);
     expect(report.errors).toEqual([]);
+  });
+
+  it('records raw picks and violation codes when the Critic returns uncited rows twice and fails closed NO PLAY', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    const uncitedPicks = [
+      { row: 'R12', note: 'uncited row' },
+      { row: 'R34', note: 'uncited row' },
+    ];
+    handlers.critic = () =>
+      JSON.stringify({
+        ...DOSSIER_CRITIC_CARD,
+        picks: uncitedPicks,
+        row_risks: [
+          { row: 'R1', key_risk: 'injury risk' },
+          { row: 'R5', key_risk: 'totals variance' },
+        ],
+      });
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runShadowSwarm(snapshot, {
+      timeoutMs: 5000,
+      runId: 'run-critic-uncited-twice',
+    });
+
+    expect(calls.critic).toHaveLength(2);
+    expect(calls.manager).toHaveLength(0);
+    expect(calls.critic[1]!.prompt).toContain('Allowed row ids (exact, in order): R1, R5');
+    expect(calls.critic[1]!.prompt).toContain('Picks MUST come from that list');
+    expect(calls.critic[1]!.prompt).toContain('At most 8 picks.');
+    expect(calls.critic[1]!.prompt).toContain('Every cited row needs a row_risk');
+    expect(report.finalStatus).toBe('failed');
+    expect(report.finalManagerResult).toBeNull();
+    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+    expect(criticSeat.status).toBe('invalid');
+    expect(criticSeat.repaired).toBe(false);
+    expect(criticSeat.citedRows).toEqual(['R1', 'R5']);
+    expect(criticSeat.rawPicks).toEqual(uncitedPicks);
+    expect(criticSeat.violationCodes).toEqual(['UNCITED_ROW']);
+    expect(criticSeat.validation.violationCodes).toEqual(['UNCITED_ROW']);
+    expect(criticSeat.attempts).toHaveLength(2);
+    for (const attempt of criticSeat.attempts) {
+      expect(attempt.rawPicks).toEqual(uncitedPicks);
+      expect(attempt.violationCodes).toEqual(['UNCITED_ROW']);
+    }
+    const finalError = report.errors.find(
+      (error) => error.seat === 'critic' && /scorecard validation failed after one repair/.test(error.message),
+    )!;
+    expect(finalError.violationCodes).toEqual(['UNCITED_ROW']);
+    expect(finalError.rawPicks).toEqual(uncitedPicks);
+    expect(report.seats.find((seat) => seat.seat === 'manager')!.status).toBe('skipped');
+    expect(report.errors.some((error) => /Manager was not run/.test(error.message))).toBe(true);
+  });
+
+  it('records TOO_MANY_PICKS when the repaired Critic returns more than 8 picks', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    const tooManyPicks = Array.from({ length: 9 }, (_, index) => ({
+      row: `R${index + 1}`,
+      note: 'too many',
+    }));
+    handlers.critic = () =>
+      JSON.stringify({
+        ...DOSSIER_CRITIC_CARD,
+        picks: tooManyPicks,
+      });
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runShadowSwarm(snapshot, {
+      timeoutMs: 5000,
+      runId: 'run-critic-too-many-picks',
+    });
+
+    expect(calls.critic).toHaveLength(2);
+    expect(calls.manager).toHaveLength(0);
+    expect(calls.critic[1]!.prompt).toContain('At most 8 picks.');
+    expect(calls.critic[1]!.prompt).toContain('Allowed row ids (exact, in order): R1, R5');
+    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+    expect(criticSeat.status).toBe('invalid');
+    expect(criticSeat.violationCodes).toEqual(['TOO_MANY_PICKS']);
+    expect(criticSeat.rawPicks).toEqual(tooManyPicks);
+    expect(report.finalStatus).toBe('failed');
+    expect(report.finalManagerResult).toBeNull();
   });
 
   it('regression (c): injects Overlap: 0 rows and flags a Manager consensus claim when a1 and a2 share no rows', async () => {

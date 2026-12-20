@@ -129,3 +129,12 @@ No schema, Qdrant, env, or flag changes.
 - [x] QA: added exact-line partial dossier regression (gate pass, gaps in analyst slate and Critic/Manager board, all-seat integration run `finalStatus: ok`) and no-market/no-fundamentals failure regression in `snapshotContext.test.ts`; `npx vitest run scripts/shadow-swarm` 5 files / 57 tests PASS; `npm run lint` exit 0; `npx tsc --noEmit` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
 - [x] Scribe: updated `task.md` and `walkthrough.md`.
 - [x] Git Master: branch `fix/shadow-partial-dossier-gap` prepared against current `main` `f478331`; commit `2ae7d7d` pushed; PR #391 opened against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/391
+
+---
+
+## **[Shadow Critic Repair Prompt + Audit | 2026-12-20 | `fix/shadow-critic-repair-prompt`]**
+- [x] Architect: live 2026-12-19 replay showed Critic attempt 1 uncited rows + label/side mismatch, repaired attempt 2 uncited rows with 9 picks (max 8); repair prompt did not state the exact cited row list or repeat caps, and failed repair did not record raw picks or violation codes.
+- [x] Codesmith: Critic repair prompt appends exact allowed row ids in order, `Picks MUST come from that list`, `At most 8 picks.`, and `Every cited row needs a row_risk entry in row_risks`; `validateCriticContract` returns coded violations (`INVALID_ROW_ID`, `UNCITED_ROW`, `LABEL_SIDE_MISMATCH`, `MISSING_ROW_RISK`); schema failures map >8 picks to `TOO_MANY_PICKS`. Failed critic attempts record `rawPicks`, `violations`, and `violationCodes` on seat report, attempts, validation, and errors; fail-closed behavior and contract rules unchanged.
+- [x] QA: added regressions in `shadowSwarm.test.ts` for uncited rows twice (fail closed, prompt exact list, raw picks + `UNCITED_ROW` audit), cited-row repair success, and >8 picks (`TOO_MANY_PICKS`); added `dailyLoop.test.ts` uncited-twice NO_PLAY lock test; `npx vitest run scripts/shadow-swarm` 5 files / 60 tests PASS; `npm run lint` exit 0; `npx tsc --noEmit` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
+- [x] Scribe: updated `task.md`, `walkthrough.md`, and `scripts/shadow-swarm/README.md`.
+- [x] Git Master: commit `9a13448`, pushed branch `fix/shadow-critic-repair-prompt`; PR #392 opened against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/392

@@ -10,9 +10,22 @@ export interface AnalystOverlap {
   a2Rows: string[];
 }
 
+export type CriticViolationCode =
+  | 'INVALID_ROW_ID'
+  | 'UNCITED_ROW'
+  | 'LABEL_SIDE_MISMATCH'
+  | 'MISSING_ROW_RISK';
+
+export interface CriticContractViolation {
+  code: CriticViolationCode;
+  message: string;
+  rows?: string[];
+}
+
 export interface CriticContractResult {
   ok: boolean;
   errors: string[];
+  violations: CriticContractViolation[];
 }
 
 export interface ManagerRejectedPick {
@@ -77,6 +90,24 @@ export function computeAnalystOverlap(a1Scorecard: any, a2Scorecard: any): Analy
   return { count: rows.length, rows, a1Rows, a2Rows };
 }
 
+/** Adds the exact cited-row shortlist and hard constraints to a Critic repair prompt. */
+export function appendCriticRepairGuidance(repairedPrompt: string, citedRows: string[]): string {
+  const allowed = citedRows
+    .map((row) => String(row || '').trim().toUpperCase())
+    .filter(Boolean);
+  const list = allowed.length > 0 ? allowed.join(', ') : 'none';
+  return [
+    repairedPrompt,
+    '',
+    'CRITIC CONTRACT REPAIR:',
+    `Allowed row ids (exact, in order): ${list}`,
+    `Picks MUST come from that list: ${list}. Do not pick any row outside it.`,
+    'At most 8 picks.',
+    'Every cited row needs a row_risk entry in row_risks (not only the picked rows).',
+    'Each pick label must match its row market and side.',
+  ].join('\n');
+}
+
 /** Hard Critic contract: cited-row subset, row_risks coverage, and row/side binding. */
 export function validateCriticContract(params: {
   scorecard: any;
@@ -87,27 +118,31 @@ export function validateCriticContract(params: {
   const cited = sortRows(params.citedRows.map((row) => row.toUpperCase()));
   const citedSet = new Set(cited);
   const errors: string[] = [];
+  const violations: CriticContractViolation[] = [];
 
   const picks = Array.isArray(scorecard?.picks) ? scorecard.picks : [];
   const uncited: string[] = [];
   for (const pick of picks) {
     const rowId = normalizeRowId(pick);
     if (!rowId) {
-      errors.push(`critic pick has no valid row id: ${JSON.stringify(pick).slice(0, 120)}`);
+      const message = `critic pick has no valid row id: ${JSON.stringify(pick).slice(0, 120)}`;
+      errors.push(message);
+      violations.push({ code: 'INVALID_ROW_ID', message });
       continue;
     }
     if (!citedSet.has(rowId)) uncited.push(rowId);
     const binding = checkPickRowSideBinding(pick, rowMap);
     if (!binding.valid) {
-      errors.push(
-        `critic pick ${rowId} label contradicts bound row: ${binding.reason || 'row/side mismatch'}`
-      );
+      const message = `critic pick ${rowId} label contradicts bound row: ${binding.reason || 'row/side mismatch'}`;
+      errors.push(message);
+      violations.push({ code: 'LABEL_SIDE_MISMATCH', message, rows: [rowId] });
     }
   }
   if (uncited.length > 0) {
-    errors.push(
-      `critic pick(s) ${sortRows(uncited).join(', ')} are not in the analysts' cited rows (${cited.join(', ') || 'none'})`
-    );
+    const rows = sortRows(uncited);
+    const message = `critic pick(s) ${rows.join(', ')} are not in the analysts' cited rows (${cited.join(', ') || 'none'})`;
+    errors.push(message);
+    violations.push({ code: 'UNCITED_ROW', message, rows });
   }
 
   const riskRows = new Set<string>();
@@ -117,10 +152,12 @@ export function validateCriticContract(params: {
   }
   const missingRisks = cited.filter((row) => !riskRows.has(row));
   if (missingRisks.length > 0) {
-    errors.push(`critic row_risks missing cited row(s): ${missingRisks.join(', ')}`);
+    const message = `critic row_risks missing cited row(s): ${missingRisks.join(', ')}`;
+    errors.push(message);
+    violations.push({ code: 'MISSING_ROW_RISK', message, rows: missingRisks });
   }
 
-  return { ok: errors.length === 0, errors };
+  return { ok: errors.length === 0, errors, violations };
 }
 
 function collectManagerText(result: any): string {
