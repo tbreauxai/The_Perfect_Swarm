@@ -57,7 +57,10 @@ const A2_CARD = {
 
 const CRITIC_CARD = {
   seat: 'critic',
-  picks: [{ row: 'R1', note: 'cleanest leg' }],
+  picks: [
+    { row: 'R1', note: 'cleanest leg' },
+    { row: 'R4', note: 'line value' },
+  ],
   edge: 1.2,
   key_risk: 'breakout guard risk',
   confidence: 0.6,
@@ -66,6 +69,101 @@ const CRITIC_CARD = {
     { row: 'R1', key_risk: 'injury risk' },
     { row: 'R4', key_risk: 'weather risk' },
   ],
+};
+
+// 2026-12-19 fixture shape: a stub snapshot carrying the real dossier sections
+// (no unifiedDossier was passed to buildBlackboard before this fix).
+const DOSSIER_DATA = [
+  '=== COMPACT SLATE ===',
+  'event_id=mens-college-basketball-40190001 | sport=basketball_ncaab | Georgia Tech @ Duke | commence=2026-12-19T19:00:00.000Z | rows=R1:SPR GT +7.5(-110),R2:SPR DUKE -7.5(-110),R3:ML GT(+260),R4:ML DUKE(-330),R5:TOT O 148.5(-110),R6:TOT U 148.5(-110)',
+  'event_id=mens-college-basketball-40190002 | sport=basketball_ncaab | North Carolina @ Kentucky | commence=2026-12-19T21:00:00.000Z | rows=R7:SPR UNC +3.5(-110),R8:SPR UK -3.5(-110),R9:ML UNC(+150),R10:ML UK(-175),R11:TOT U 163.5(-110),R12:TOT O 163.5(-110)',
+  '',
+  '=== MATCHUP & ENVIRONMENTAL INTEL ===',
+  'Matchup: Georgia Tech @ Duke [basketball_ncaab, mens-college-basketball-40190001, 2026-12-19T19:00:00.000Z]',
+  'Home (DUKE): W-L 8-2 | PF/PA 80.1/66.2 | Net Margin +13.9 | L5: 4-1',
+  'Away (GT): W-L 5-5 | PF/PA 71.4/73.8 | Net Margin -2.4 | L5: 2-3',
+  'H2H (2): 2025-01-08 DUKE 75-68 GT | 2024-02-03 GT 70-66 DUKE',
+  'Venue: Cameron Indoor Stadium (Durham, NC, USA) [indoor]',
+  'Weather: indoor venue (weather not applicable)',
+  '',
+  '---',
+  '',
+  'Matchup: North Carolina @ Kentucky [basketball_ncaab, mens-college-basketball-40190002, 2026-12-19T21:00:00.000Z]',
+  'Home (UK): W-L 9-1 | PF/PA 84.3/68.9 | Net Margin +15.4 | L5: 5-0',
+  'Away (UNC): W-L 6-4 | PF/PA 78.2/72.1 | Net Margin +6.1 | L5: 3-2',
+  'H2H (2): 2025-12-07 UK 82-74 UNC | 2024-12-14 UNC 79-76 UK',
+  'Venue: Rupp Arena (Lexington, KY, USA) [indoor]',
+  'Weather: indoor venue (weather not applicable)',
+  '',
+  '=== CRITICAL INJURIES & SCRATCHES ===',
+  '[mens-college-basketball-40190001] Georgia Tech @ Duke: Duke: J. Smith (questionable, ankle) | GT: M. Jones (out, knee) | Summary: Duke (0 OUT, 1 Q) vs Georgia Tech (1 OUT, 0 Q) | Health Balance: uncertain_questionable',
+  '[mens-college-basketball-40190002] North Carolina @ Kentucky: UNC: G. Smith (out, foot) | UK: T. Jones (questionable, wrist) | Summary: Kentucky (2 OUT, 1 Q) vs North Carolina (1 OUT, 2 Q) | Health Balance: away_advantage',
+  '',
+  '=== GAME DOSSIER: mens-college-basketball-40190001 ===',
+  'Rows: R1:SPR GT +7.5(-110) | R2:SPR DUKE -7.5(-110) | R3:ML GT(+260) | R4:ML DUKE(-330) | R5:TOT O 148.5(-110) | R6:TOT U 148.5(-110)',
+  'Neutral site: false',
+  'Site type: home',
+  'Fundamentals: Home (DUKE): W-L 8-2 | PF/PA 80.1/66.2 | Net Margin +13.9 | L5: 4-1 | Away (GT): W-L 5-5 | PF/PA 71.4/73.8 | Net Margin -2.4 | L5: 2-3 | H2H (2): 2025-01-08 DUKE 75-68 GT | 2024-02-03 GT 70-66 DUKE',
+  'Injuries: Duke: J. Smith (questionable, ankle) | GT: M. Jones (out, knee) | Summary: Duke (0 OUT, 1 Q) vs Georgia Tech (1 OUT, 0 Q) | Health Balance: uncertain_questionable',
+  'Market: ML Duke(-330) / Georgia Tech(+260) | SPR Duke -7.5(-110) / Georgia Tech +7.5(-110) | TOT O 148.5(-110) / U 148.5(-110) | Line history: 1 snapshot, no movement data | Steam: neutral (0 pts) | Divergence: none | as of 2026-12-19T17:00:00.000Z',
+  'Weather: indoor venue (weather not applicable)',
+  'Gaps:',
+  '',
+  '=== GAME DOSSIER: mens-college-basketball-40190002 ===',
+  'Rows: R7:SPR UNC +3.5(-110) | R8:SPR UK -3.5(-110) | R9:ML UNC(+150) | R10:ML UK(-175) | R11:TOT U 163.5(-110) | R12:TOT O 163.5(-110)',
+  'Neutral site: false',
+  'Site type: home',
+  'Venue: Rupp Arena (Lexington, KY, USA) [indoor]',
+  'Fundamentals: Home (UK): W-L 9-1 | PF/PA 84.3/68.9 | Net Margin +15.4 | L5: 5-0 | Away (UNC): W-L 6-4 | PF/PA 78.2/72.1 | Net Margin +6.1 | L5: 3-2 | H2H (2): 2025-12-07 UK 82-74 UNC | 2024-12-14 UNC 79-76 UK',
+  'Market: ML Kentucky(-175) / North Carolina(+150) | SPR Kentucky -3.5(-110) / North Carolina +3.5(-110) | TOT O 163.5(-110) / U 163.5(-110) | Line history: 1 snapshot, no movement data | Steam: neutral (0 pts) | Divergence: none | as of 2026-12-19T17:05:00.000Z',
+  'Weather: indoor venue (weather not applicable)',
+  'Gaps:',
+].join('\n');
+
+const DOSSIER_A1_CARD = {
+  seat: 'a1',
+  picks: [
+    { row: 'R1', note: 'home form edge' },
+    { row: 'R5', note: 'totals value' },
+  ],
+  parlay: { rows: ['R1', 'R5'], targetFit: 'in' },
+  edge: 2.4,
+  key_risk: 'late line move',
+  confidence: 0.61,
+  status: 'ok',
+};
+
+const DOSSIER_A2_CARD = {
+  seat: 'a2',
+  picks: [{ row: 'R1', note: 'market steam edge' }],
+  parlay: { rows: ['R1'], targetFit: 'in' },
+  edge: 1.7,
+  key_risk: 'weather risk',
+  confidence: 0.56,
+  status: 'ok',
+};
+
+const DOSSIER_CRITIC_CARD = {
+  seat: 'critic',
+  picks: [{ row: 'R1', note: 'cleanest leg' }],
+  edge: 1.1,
+  key_risk: 'guard risk',
+  confidence: 0.58,
+  status: 'ok',
+  row_risks: [
+    { row: 'R1', key_risk: 'injury risk' },
+    { row: 'R5', key_risk: 'totals variance' },
+  ],
+};
+
+const DOSSIER_MANAGER_CARD = {
+  ui_title: 'Shadow dossier card',
+  summary: 'R1 is the cleanest leg.',
+  picks: [{ row: 'R1' }],
+  wageringPass: false,
+  criticApproved: true,
+  scorecards: [],
+  components: [],
 };
 
 const MANAGER_CARD = {
@@ -180,6 +278,13 @@ function makeExportedSnapshot(): Record<string, any> {
     metadata: { source: 'duelodds-shadow-analyst-pilot-phase-a' },
     request_body: JSON.stringify(makeRawRequest()),
   };
+}
+
+function makeDossierRequest(): Record<string, any> {
+  const request = makeRawRequest();
+  request.eventIds = ['mens-college-basketball-40190001', 'mens-college-basketball-40190002'];
+  request.data = DOSSIER_DATA;
+  return request;
 }
 
 beforeEach(() => {
@@ -547,5 +652,183 @@ describe('shadow swarm run', () => {
     expect(content).not.toContain(SECRET);
     expect(content).not.toContain('apiKey');
     expect(content).not.toContain('groqApiKey');
+  });
+
+  it('regression (a): Critic and Manager see real fundamentals, injuries, market, venue, and as-of from a stub snapshot', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () => JSON.stringify(DOSSIER_CRITIC_CARD);
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    expect('unifiedDossier' in (snapshot as any)).toBe(false);
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-dossier-regression' });
+
+    expect(report.finalStatus).toBe('ok');
+    const criticPrompt = calls.critic[0]!.prompt;
+    const managerPrompt = calls.manager[0]!.prompt;
+    for (const prompt of [criticPrompt, managerPrompt]) {
+      expect(prompt).toContain('=== GAME DOSSIER: mens-college-basketball-40190001 ===');
+      expect(prompt).toContain('=== GAME DOSSIER: mens-college-basketball-40190002 ===');
+      expect(prompt).toContain('Fundamentals: W-L 8-2/5-5 L5 4-1/2-3 Net Margin +13.9/-2.4');
+      expect(prompt).toContain('Venue: Cameron Indoor Stadium (Durham, NC, USA) [indoor]');
+      expect(prompt).toContain('Injuries: Health Balance: uncertain_questionable Summary: 0O1Q vs 1O0Q');
+      expect(prompt).toContain('Market: ML Duke(-330)');
+      expect(prompt).toContain('Steam: neutral');
+      expect(prompt).toContain('Divergence: none');
+      expect(prompt).toContain('As of: 2026-12-19T17:00:00.000Z');
+      // Game 2 has no dossier Injuries line: its injuries come from the injuries section.
+      expect(prompt).toContain('Injuries: Health Balance: away_advantage Summary: 2O1Q vs 1O2Q');
+      // Game 2 carries Venue in its dossier instead of the intel block.
+      expect(prompt).toContain('Venue: Rupp Arena (Lexington, KY, USA) [indoor]');
+      expect(prompt).toContain('As of: 2026-12-19T17:05:00.000Z');
+      expect(prompt).not.toContain('Fundamentals: Unavailable');
+      expect(prompt).not.toContain('Market: Unavailable');
+      expect(prompt).not.toContain('Injuries: None');
+    }
+    expect(managerPrompt).toContain('Overlap: 1 rows');
+    expect(report.errors).toEqual([]);
+  });
+
+  it('regression (b): rejects an uncited or misbound Critic row after one repair and skips the Manager', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () =>
+      JSON.stringify({
+        ...DOSSIER_CRITIC_CARD,
+        picks: [
+          { row: 'R12', note: 'Georgia Tech +7.5' },
+          { row: 'R5', note: 'Georgia Tech +7.5' },
+        ],
+      });
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-contract' });
+
+    expect(calls.critic).toHaveLength(2);
+    expect(calls.manager).toHaveLength(0);
+    expect(calls.critic[1]!.prompt).toContain('critic contract violated');
+    expect(report.finalStatus).toBe('failed');
+    expect(report.finalManagerResult).toBeNull();
+    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+    expect(criticSeat.status).toBe('invalid');
+    expect(criticSeat.repaired).toBe(false);
+    expect(criticSeat.attempts).toHaveLength(2);
+    expect(report.seats.find((seat) => seat.seat === 'manager')!.status).toBe('skipped');
+    expect(report.errors.some((error) => error.seat === 'critic' && /R12.*not in the analysts' cited rows/.test(error.message))).toBe(true);
+    expect(report.errors.some((error) => /label contradicts bound row/.test(error.message))).toBe(true);
+    expect(report.errors.some((error) => /Manager was not run/.test(error.message))).toBe(true);
+  });
+
+  it('repairs one Critic contract violation when the retry cites allowed rows with full row_risks', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = (_options, callNumber) =>
+      JSON.stringify(
+        callNumber === 1
+          ? {
+              ...DOSSIER_CRITIC_CARD,
+              picks: [{ row: 'R12', note: 'Georgia Tech +7.5' }],
+              row_risks: [{ row: 'R1', key_risk: 'injury risk' }],
+            }
+          : DOSSIER_CRITIC_CARD
+      );
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-repair' });
+
+    expect(calls.critic).toHaveLength(2);
+    expect(calls.manager).toHaveLength(1);
+    expect(report.finalStatus).toBe('ok');
+    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+    expect(criticSeat.status).toBe('ok');
+    expect(criticSeat.repaired).toBe(true);
+    expect(report.errors).toEqual([]);
+  });
+
+  it('regression (c): injects Overlap: 0 rows and flags a Manager consensus claim when a1 and a2 share no rows', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () =>
+      JSON.stringify({
+        ...DOSSIER_A2_CARD,
+        picks: [{ row: 'R9', note: 'market steam edge' }],
+        parlay: { rows: ['R9'], targetFit: 'in' },
+      });
+    handlers.critic = () =>
+      JSON.stringify({
+        ...DOSSIER_CRITIC_CARD,
+        picks: [
+          { row: 'R1', note: 'cleanest leg' },
+          { row: 'R9', note: 'line value' },
+        ],
+        row_risks: [
+          { row: 'R1', key_risk: 'injury risk' },
+          { row: 'R5', key_risk: 'totals variance' },
+          { row: 'R9', key_risk: 'market variance' },
+        ],
+      });
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DOSSIER_MANAGER_CARD,
+        summary: 'Analyst consensus confirms R1 and R9 as the strongest legs.',
+        picks: [{ row: 'R1' }, { row: 'R9' }],
+      });
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-zero-overlap-consensus' });
+
+    const managerPrompt = calls.manager[0]!.prompt;
+    expect(managerPrompt).toContain('Overlap: 0 rows');
+    expect(managerPrompt).toContain('When Overlap is 0 rows, do not claim analyst consensus or agreement.');
+    expect(report.errors.some((error) => error.seat === 'manager' && /manager consensus claim rejected: Overlap: 0 rows/.test(error.message))).toBe(true);
+    expect((report.finalManagerResult as any).metadata.shadowContract).toMatchObject({
+      overlapRows: 0,
+      consensusClaimRejected: true,
+    });
+    expect((report.finalManagerResult as any).picks).toHaveLength(2);
+  });
+
+  it('enforces Critic approval/veto: drops unapproved Manager picks and rejects a misbound Manager label', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () => JSON.stringify(DOSSIER_CRITIC_CARD); // approves R1 only
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DOSSIER_MANAGER_CARD,
+        picks: [
+          { row: 'R1', side: 'Georgia Tech +7.5' },
+          { row: 'R5' },
+          { row: 'R1', side: 'Duke -7.5' },
+        ],
+      });
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-manager-approval' });
+
+    const result = report.finalManagerResult as any;
+    expect(result.picks).toEqual([{ row: 'R1', side: 'Georgia Tech +7.5' }]);
+    expect(report.errors.some((error) => /manager pick R5 rejected: not in critic-approved rows/.test(error.message))).toBe(true);
+    expect(report.errors.some((error) => /manager pick R1 rejected: .*does not match/.test(error.message))).toBe(true);
+    expect(result.metadata.shadowContract.rejectedPicks).toHaveLength(2);
+    expect(result.metadata.shadowContract.rejectedPicks.map((item: any) => item.row)).toEqual(['R5', 'R1']);
+  });
+
+  it('forces NO PLAY when the Critic issued a blanket veto and the Manager still returned picks', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () =>
+      JSON.stringify({
+        ...DOSSIER_CRITIC_CARD,
+        picks: [],
+        status: 'no_play',
+      });
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-veto' });
+
+    const result = report.finalManagerResult as any;
+    expect(report.finalStatus).toBe('no_play');
+    expect(result.picks).toEqual([]);
+    expect(result.wageringPass).toBe(true);
+    expect(result.criticApproved).toBe(false);
+    expect(result.metadata.shadowContract.criticBlanketVeto).toBe(true);
+    expect(report.errors.some((error) => /blanket NO PLAY veto/.test(error.message))).toBe(true);
   });
 });

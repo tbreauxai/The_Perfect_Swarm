@@ -199,3 +199,37 @@ Report: `.live-verify/2026-12-19-fix-full-board-sizing/verification-report.md`.
 - Proxy classic `wf-1797683307045` (old `b27bc10`): complete, `partial:false`, `degraded:[]`, 216,633 ms, 0 picks. a1 6/6 37/222 priced 222/222 (1,806–5,108); a2 7 started/6 completed 37/222 priced 258 entries (2,497–4,440); early critic 6/6 37/222 (4,181–7,483). Manager planned 7 pages (frame 15,013, system 15,902) -> sent 15 calls: pages 1–6 split 2 chunks each (12), page 7 retried 3x (Gemini 429 126 ms, NVIDIA timeout 36,004 ms, Cohere ok), 13 completed/2 failed; zero prompt-size/chain counts.
 - Proxy scorecard `wf-1797683546248` (old `b27bc10`): partial, `degraded:["a1","a2"]`, 130,840 ms, 0 picks. a1 page 1/6 7/42 priced 42/42 `seat_timeout` 105,900 ms on Gemini with no failover (old code); a2 6/5 completed 37/222 then page 6 Groq `seat_timeout` 114,896 ms; early critic 6/6 37/222; no manager stage. Old code did not log remaining deadline; OpenRouter/Cloudflare out on daily quota, Groq rate limited.
 - Live verification of `f68c820` is **blocked/pending** until PR #384 is deployed or a preview exists; proxy run only records old `b27bc10`.
+
+---
+
+# Shadow Runner Dossier + Contracts — Walkthrough (`fix/shadow-runner-contracts`)
+
+Base: `origin/main` `0dd7852`. Branch: `fix/shadow-runner-contracts`.
+
+## Bug 1 — Critic and Manager saw Unavailable dossier pillars
+- `scripts/shadow-swarm/run.ts` called `buildBlackboard(...)` without `unifiedDossier`; `buildFullBoardEntries` then fell back to `buildFallbackEntry`, so every game showed `fundamentals: 'Unavailable'`, `injuries: 'None'`, `market: 'Unavailable'` in the Critic and Manager board.
+- Added `scripts/shadow-swarm/snapshotDossier.ts`: parses compact slate headers, `=== MATCHUP & ENVIRONMENTAL INTEL ===` blocks, `=== CRITICAL INJURIES & SCRATCHES ===` lines, and `=== GAME DOSSIER ===` blocks into `UnifiedGameDossierEntry[]`, merging dossier fields with intel/injury fallbacks, Venue, and market `as of`. Market segments are labelled `Current:` when DuelOdds emits bare ML/SPR/TOT prices so the tight dossier formatter keeps prices.
+- `run.ts` now passes `unifiedDossier: parseSnapshotUnifiedDossier(snapshot.data)` to `buildBlackboard`.
+- `UnifiedGameDossierEntry` gained optional `venue` and `asOf` fields; full and tight dossier formatters render `Venue:` / `As of:` lines only when those fields are present (live tool-fetched entries are unchanged). `Blackboard` gained optional `analystOverlap`; `renderScorecardManagerSharedFrame` renders `Overlap: N rows` plus row sets and the 0-overlap no-consensus note.
+
+## Bug 2 — Hard Critic/Manager contracts
+- Added `scripts/shadow-swarm/contracts.ts`.
+- Critic contract (`validateCriticContract`): picks must be a subset of analyst-cited rows; `row_risks` must cover every cited row; every pick label must bind to its row's market/side via `checkPickRowSideBinding`. `executeScorecardSeat` now accepts a post-schema validator; the initial call plus one repair attempt run the contract, then the Critic fails closed and the Manager is skipped.
+- Critic approval/veto port: `run.ts` applies `filterCriticScorecardBySideSignals`, then computes `isBlanketCriticScorecard` and `extractCriticScorecardApprovedRowIds`, mirroring `scorecardManager.ts`.
+- Manager contract (`enforceManagerContract`): keeps only picks whose row is Critic-approved and whose label binds to the row; rejects unapproved/misbound picks with `report.errors` entries and `metadata.shadowContract.rejectedPicks`; a blanket Critic veto forces `NO PLAY` (`picks: []`, `wageringPass: true`, `status: 'no_play'`, `criticApproved: false`).
+- Overlap/consensus: `computeAnalystOverlap(a1, a2)` counts shared picks + parlay rows; `Overlap: N rows` is injected into the Manager context. At 0 overlap, a Manager summary/analysis/pick-reason claiming analyst consensus/agreement/unanimity is flagged in `report.errors` and `metadata.shadowContract.consensusClaimRejected`.
+
+## Regression Tests (`scripts/shadow-swarm/shadowSwarm.test.ts`)
+- `regression (a)`: stub snapshot (no `unifiedDossier`) with intel, injuries, and game dossier sections; asserts Critic and Manager prompts contain real `W-L/L5/Net Margin`, `Health Balance` + injury counts (game 1 from dossier, game 2 from injuries section), market price/Steam/Divergence, Venue (game 1 from intel, game 2 from dossier), and `As of:` stamps, with no `Unavailable`/`Injuries: None`, and `Overlap: 1 rows`.
+- `regression (b)`: Critic returns uncited R12 (misbound "Georgia Tech +7.5" on TOT O 163.5) and misbound R5; rejected on initial attempt, repair request includes `critic contract violated`, Critic ends `invalid` after 2 attempts, Manager skipped, `finalStatus: failed`, errors cite uncited rows and label contradiction.
+- Critic repair regression: first reply uncited, retry cites allowed rows with full `row_risks`; Critic `repaired: true`, `finalStatus: ok`.
+- `regression (c)`: a1/a2 share 0 rows; Manager prompt contains `Overlap: 0 rows`; Manager "Analyst consensus…" claim is flagged in `report.errors` and `metadata.shadowContract.consensusClaimRejected: true` while approved picks remain.
+- Manager approval/veto regressions: unapproved R5 and label-misbound R1 are dropped; blanket veto forces NO PLAY.
+- `dailyLoop.test.ts` fixtures updated so analysts cite and Critic approves the rows Manager selects (R1/R4/R7); repeated-event and unknown-row cases approve their special rows explicitly.
+
+## Checks
+- `npx tsc --noEmit` — exit 0.
+- `npx vitest run scripts/shadow-swarm/shadowSwarm.test.ts scripts/shadow-swarm/dailyLoop.test.ts` — 34 tests pass.
+- `npx vitest run scripts/shadow-swarm` — 47 tests pass (4 files).
+- `npm run test:unit` — 377 files, 2923 passed, 6 skipped.
+- `node scripts/generate-architecture-map.mjs` — exit 0.
