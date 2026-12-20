@@ -339,3 +339,44 @@ Base: current `main` `b8587e1`. Branch: `fix/shadow-critic-enumerated-verdicts`.
 ## PR
 - PR #394 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/394
 - Commit: `e23e97d` on `fix/shadow-critic-enumerated-verdicts`.
+
+---
+
+# Shadow Critic Provider Request + Strict Contract + Free Seat Fallback — Walkthrough (`fix/shadow-critic-provider-request-fallback`)
+
+Base: current `main` `6224ad4b` (PR #394 merged). Branch: `fix/shadow-critic-provider-request-fallback`.
+
+## Root cause
+Replay expected cited rows `R23, R47, R95, R114, R115, R128`, but OpenRouter `nvidia/nemotron-3.5-lightning:free` returned legacy free-pick JSON (`picks`, `row_risks`, `parlay_odds`/`parlay_legs`, `edge`) twice in under 4s each -> `SCHEMA_VALIDATION_FAILED` twice -> fail-closed NO_PLAY and Manager skipped. `Agent` pre-send critic compaction matched `SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION` with the legacy scorecard regex (`^You are the Swarm Scorecard Critic\.`) and replaced it with `COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION`; `buildStructuredCriticCompaction` classified the new `Critic task` and `CRITIC VERDICT OUTPUT FORMAT` chunks as generic `other` evidence that could be trimmed.
+
+## Fixes
+1. **Request proof + task delivery**
+   - `src/swarm/types.ts`, `agent.ts`, `providers/baseOpenAi.ts`, `providers/gemini.ts`: `ProviderRequestCapture` hook (`AgentRunConfig.onProviderRequest`, `ProviderCallOptions.onRequest`); Agent emits post-compaction `source: 'agent'` planned capture, base OpenAI-compatible and Gemini adapters emit exact `source: 'provider'` body capture before fetch/generate.
+   - `src/swarm/agent.ts`: `getCompactCriticSystemInstruction` returns null for enumerated verdict systems; `classifyCriticPromptChunk` adds `verdictTask` for `Critic task ... cited rows`; contract chunks include `CRITIC VERDICT OUTPUT FORMAT` / `Audit each enumerated row`; `buildStructuredCriticCompaction` keeps contract + enumerated task verbatim.
+   - `scripts/shadow-swarm/run.ts`, `types.ts`, `cli.ts`: `criticRequest` digest recorded on critic seat and every attempt (`source`, provider/model/maxTokens, `bodySha256`, `shortDigest`, `bodyBytes`, system/user hashes + previews + user tail, exact `responseFormat`, format type/name/strict, schema hash + row/verdict enums, `taskPresent`, `taskRows`, `verdictOutputFormatPresent`, `legacyScorecardFormatPresent`, `enumeratedSystemInstruction`); CLI prints `critic-request: ...`, `critic-answer: ...`, and `critic-coercion: ...`.
+2. **Strict schema + legacy coercion**
+   - `strictJsonSchema: true` on critic calls; `baseOpenAi` sends strict `response_format.json_schema` (`swarm_response`, all required, `additionalProperties: false`, min/max items, row/verdict enums) when config is JSON, no tools, and schema present; 400 downgrade to `json_object`, then no format.
+   - `scripts/shadow-swarm/contracts.ts`: `buildCriticVerdictResponseSchema` strict shape; `coerceLegacyCriticPicks` maps legacy `picks` onto cited rows when all referenced row ids (picks, `row_risks`, parlay rows/legs) are cited (`approve` for picked, `risk` for non-picked with risk note, `veto` remaining) and records `coercedFromLegacy: true`; uncited/malformed row ids fail with named `LEGACY_ROW_MISMATCH`.
+3. **Free critic seat fallback**
+   - `scripts/shadow-swarm/run.ts`, `adapter.ts`: after primary critic seat fails validation twice (or errors), builds next seats from the resolved critic fallback chain (existing order, no roster changes), allows only free models (`groq`, `cloudflare`, `nvidia`, `gemini`, `cohere`, `mistral` free allowlist; mock providers allowed for tests), reuses the same original prompt/system/schema/repair builder/cited rows, never switches to paid, records `answeredBy` and `triedCriticSeats[]`, combines attempts, and keeps configured provider/model separate from actual answering seat. Snapshot adapter preserves sanitized `fallbackProviders` (no API keys).
+4. **Regression tests**
+   - `shadowSwarm.test.ts`: legacy `picks` R1/R5 coerces and Manager runs; legacy `picks` with uncited R9 fails `LEGACY_ROW_MISMATCH`; extra/omitted/reordered verdict regressions remain; primary critic invalid twice then backup critic seat answers with same prompt/system/schema and Manager runs; assertions on digest, `answeredBy`, `triedCriticSeats`, attempts, configured vs actual seat.
+   - `src/swarm/engine/criticPromptBudget.test.ts`: six replay rows under >22k prompt + OpenRouter budget compaction keep shadow verdict system/task/format and planned strict `response_format` capture; compaction event reports `systemSwapped: false`, `fits: true`.
+   - `src/swarm/providers/openrouter.alias.test.ts`: strict `json_schema` sent + exact body captured + 400 downgrade to `json_object`.
+
+## Expected replay log lines
+```
+critic-request: source=provider provider=openrouter model=nvidia/nemotron-3.5-lightning:free maxTokens=2000 digest=<16 hex> bytes=<n> format=json_schema/swarm_response/strict=true schemaSha256=<16 hex> taskRows=R23,R47,R95,R114,R115,R128 taskPresent=true verdictFormat=true legacyFormat=false enumeratedSystem=true systemSha256=<16 hex> userSha256=<16 hex>
+critic-answer: source=primary provider=openrouter model=nvidia/nemotron-3.5-lightning:free tried=openrouter/nvidia/nemotron-3.5-lightning:free:ok(1)
+```
+On fallback: `critic-answer: source=fallback provider=groq model=openai/gpt-oss-120b tried=openrouter/nvidia/nemotron-3.5-lightning:free:invalid(2) -> groq/openai/gpt-oss-120b:ok(1)` and the fallback `critic-request` line shows the same `taskRows=R23,R47,R95,R114,R115,R128`, `taskPresent=true`, `verdictFormat=true`, `legacyFormat=false`, `enumeratedSystem=true`. On legacy coercion: `critic-coercion: legacy picks matched enumerated cited rows and were coerced to ordered verdicts` and `coercedFromLegacy: true` in the run record.
+
+## Checks
+- `npx vitest run scripts/shadow-swarm src/swarm/agent.criticFailover.test.ts src/swarm/engine/criticPromptBudget.test.ts src/swarm/providers/openrouter.alias.test.ts src/swarm/providers/cohere.test.ts src/swarm/providers/gemini.test.ts` — 10 files, 102 tests pass.
+- `npm run lint` — exit 0.
+- `node scripts/generate-architecture-map.mjs` — exit 0, no diff.
+- No real noon job, no grading, no Jarvis lessons write.
+
+## PR
+- PR #395 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/395
+- Commit: `8798e67` on `fix/shadow-critic-provider-request-fallback`.
