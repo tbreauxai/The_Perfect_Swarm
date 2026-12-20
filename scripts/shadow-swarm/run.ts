@@ -32,6 +32,8 @@ import {
   criticVerdictCardToScorecard,
   CriticVerdictScorecardSchema,
   enforceManagerContract,
+  reviseCriticLineMovementVerdicts,
+  summarizeCriticVerdictCard,
   validateCriticVerdictResponse,
   validateCriticVerdicts,
 } from './contracts.ts';
@@ -43,6 +45,7 @@ import {
 } from './lessons.ts';
 import { buildCriticSeatPrompt, buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
+import { buildCriticRowLineChecks } from './criticLineSource.ts';
 import { mergeScorecardSeatPages } from '../../src/swarm/engine/fullSlatePaging.ts';
 import { mergeManagerResponses } from '../../src/swarm/engine/fullBoardContext.ts';
 import type { SeatFitPage, SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
@@ -57,11 +60,13 @@ import type {
   ShadowAttempt,
   ShadowConsensusRecord,
   ShadowContractViolation,
+  ShadowCriticLineGuardAdjustment,
   ShadowCriticPromptDigest,
   ShadowCriticRequestDigest,
   ShadowCriticRowTaskEntry,
   ShadowCriticSeatAnswer,
   ShadowCriticSeatTrial,
+  ShadowCriticVerdictCounts,
   ShadowDiversityDegradation,
   ShadowErrorEntry,
   ShadowFallbackRecord,
@@ -1494,6 +1499,9 @@ function buildShadowConsensusRecord(params: {
   overlap: ReturnType<typeof computeAnalystOverlap>;
   approvedRowIds: string[];
   criticBlanketVeto: boolean;
+  criticVerdictCounts: ShadowCriticVerdictCounts;
+  criticBlanketVetoReasonCounts: Record<string, number>;
+  criticLineGuardAdjustments: ShadowCriticLineGuardAdjustment[];
   managerResult: any | null;
   managerReportStatus?: ShadowSeatStatus;
   managerConsensusClaimRejected: boolean;
@@ -1540,6 +1548,9 @@ function buildShadowConsensusRecord(params: {
     approvedRowIds,
     approvedRowsByProposer,
     criticBlanketVeto: params.criticBlanketVeto,
+    criticVerdictCounts: params.criticVerdictCounts,
+    criticBlanketVetoReasonCounts: params.criticBlanketVetoReasonCounts,
+    criticLineGuardAdjustments: params.criticLineGuardAdjustments,
     managerOutcome,
     noPlayCause,
     noPlayReason: managerOutcome === 'no_play' ? rawReason || null : null,
@@ -1677,6 +1688,9 @@ export async function runShadowSwarm(
   let overlapForConsensus: ReturnType<typeof computeAnalystOverlap> | null = null;
   let criticApprovedForConsensus: string[] = [];
   let criticBlanketForConsensus = false;
+  let criticVerdictCountsForConsensus: ShadowCriticVerdictCounts = { approve: 0, veto: 0, risk: 0 };
+  let criticBlanketVetoReasonCountsForConsensus: Record<string, number> = {};
+  let criticLineGuardAdjustmentsForConsensus: ShadowCriticLineGuardAdjustment[] = [];
   let managerConsensusClaimRejected = false;
   let managerConsensusClaim: string | null = null;
 
@@ -1785,26 +1799,43 @@ export async function runShadowSwarm(
       const citedRows = Array.from(new Set([...overlap.a1Rows, ...overlap.a2Rows])).sort(
         (a, b) => Number(a.slice(1)) - Number(b.slice(1))
       );
+      const snapshotDossier = parseSnapshotUnifiedDossier(snapshot.data);
       const blackboard = buildBlackboard({
         brief: snapshot.task,
         data: snapshot.data,
         analysts: [a1, a2],
         allAnalystReports: analystReports,
         degraded: [],
-        unifiedDossier: parseSnapshotUnifiedDossier(snapshot.data),
+        unifiedDossier: snapshotDossier,
       });
       const rowMap = extractRowOptions(
         [blackboard.board || snapshot.data, snapshot.data],
         blackboard.boardHeaders
       );
+      const analystInput = [
+        { seat: 'a1', scorecard: a1Outcome.scorecard },
+        { seat: 'a2', scorecard: a2Outcome.scorecard },
+      ];
+      const baseCriticTaskEntries = buildCriticRowTask({
+        citedRows,
+        rowMap,
+        citedLines: blackboard.citedRows,
+        analysts: analystInput,
+      });
+      const criticLineChecks = buildCriticRowLineChecks({
+        citedRows,
+        rowMap,
+        headers: blackboard.boardHeaders || [],
+        entries: snapshotDossier,
+        marketByRow: new Map(baseCriticTaskEntries.map((entry) => [entry.row, entry.market])),
+        sideByRow: new Map(baseCriticTaskEntries.map((entry) => [entry.row, entry.side])),
+      });
       const criticTaskEntries = buildCriticRowTask({
         citedRows,
         rowMap,
         citedLines: blackboard.citedRows,
-        analysts: [
-          { seat: 'a1', scorecard: a1Outcome.scorecard },
-          { seat: 'a2', scorecard: a2Outcome.scorecard },
-        ],
+        lineChecks: criticLineChecks,
+        analysts: analystInput,
       });
       const rawCriticPrompt = buildCriticSeatPrompt(blackboard, criticTaskEntries);
       const primaryCriticFit = fitCriticSeatContent({
@@ -1989,7 +2020,16 @@ export async function runShadowSwarm(
           message: 'fail-closed: Risk Critic scorecard was not valid after one repair attempt; Manager was not run',
         });
       } else {
-        const criticVerdictCard = criticOutcome.scorecard;
+        let criticVerdictCard = criticOutcome.scorecard;
+        const lineRevision = reviseCriticLineMovementVerdicts({
+          verdictCard: criticVerdictCard,
+          taskEntries: criticTaskEntries,
+        });
+        if (lineRevision.changed) {
+          criticVerdictCard = lineRevision.scorecard;
+          criticOutcome.report.parsedJson = criticVerdictCard;
+          criticLineGuardAdjustmentsForConsensus = lineRevision.adjustments;
+        }
         let criticScorecard = criticVerdictCardToScorecard(criticVerdictCard);
         const signalGuard = filterCriticScorecardBySideSignals(
           criticScorecard,
@@ -2019,6 +2059,14 @@ export async function runShadowSwarm(
         }
         blackboard.critic = criticScorecard;
         blackboard.analystOverlap = overlap;
+        const finalCriticCard =
+          criticOutcome.report.parsedJson &&
+          Array.isArray((criticOutcome.report.parsedJson as any).verdicts)
+            ? (criticOutcome.report.parsedJson as any)
+            : criticVerdictCard;
+        const verdictSummary = summarizeCriticVerdictCard(finalCriticCard);
+        criticVerdictCountsForConsensus = verdictSummary.counts;
+        criticBlanketVetoReasonCountsForConsensus = verdictSummary.reasonCounts;
         const criticBlanketVeto = isBlanketCriticScorecard(criticScorecard);
         const criticApprovedRowIds = criticBlanketVeto
           ? []
@@ -2102,6 +2150,9 @@ export async function runShadowSwarm(
         overlap: overlapForConsensus,
         approvedRowIds: criticApprovedForConsensus,
         criticBlanketVeto: criticBlanketForConsensus,
+        criticVerdictCounts: criticVerdictCountsForConsensus,
+        criticBlanketVetoReasonCounts: criticBlanketVetoReasonCountsForConsensus,
+        criticLineGuardAdjustments: criticLineGuardAdjustmentsForConsensus,
         managerResult: finalManagerResult,
         managerReportStatus: reports.get('manager')?.status,
         managerConsensusClaimRejected,

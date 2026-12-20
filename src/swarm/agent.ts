@@ -193,7 +193,7 @@ function classifyCriticPromptChunk(chunk: string): CriticPromptChunkKind {
     if (/^Critic task\b[^\n]*\b(?:exact )?cited rows/i.test(head)) return 'verdictTask';
     if (/^(?:Task:|<user_task>)/i.test(head)) return 'task';
     if (/^(?:Proposed Picks|Specialist seat readings)/i.test(head)) return 'picks';
-    if (/^Game Slate:/i.test(head)) return 'slate';
+    if (/^(?:Game Slate:|Full Board \(all games\b)/i.test(head)) return 'slate';
     if (/^(?:Curated Matchup Dossier:|Unified Matchup Dossier|=== GAME DOSSIER:)/i.test(head)) return 'dossier';
     if (/^(?:Existing Run Tool Evidence|Injury evidence:|Tool results:|Known gaps|\[Deterministic Pre-Check Flags\]|Specialist Coverage|Caller scorecards?)/i.test(head)) return 'evidence';
     return 'other';
@@ -354,16 +354,40 @@ function compactCriticDossierChunk(chunk: string, citedIds: string[], maxChars: 
     const compactMarket = (cap: number): string => {
         if (!marketRaw || cap <= 10) return '';
         if (marketRaw.length <= cap) return marketRaw;
-        const steam = /Steam:\s*([^\n]+)/i.exec(marketRaw)?.[1]?.trim();
-        const divergence = /Divergence:\s*([^|\n]+)/i.exec(marketRaw)?.[1]?.trim();
+        const body = marketRaw.replace(/^Market:\s*/i, '').trim();
+        const asOfMatch = body.match(/\bAs of:\s*([^\n]+?)(?=\s+(?:Steam:|Divergence:|Gaps:)|$)/i);
+        const asOfText = asOfMatch?.[1] ? `As of: ${asOfMatch[1].trim()}` : '';
+        const steam = /Steam:\s*([^\n]+)/i.exec(body)?.[1]?.trim();
+        const divergence = /Divergence:\s*([^|\n]+)/i.exec(body)?.[1]?.trim();
         const steamSegment = steam
-            ? steam.split(/\s*\|\s*/)[0]?.replace(/\s*(?:AGAINST|Divergence):.*$/i, '').trim()
+            ? steam.split(/\s*\|\s*/)[0]?.replace(/\s*(?:AGAINST|Divergence|As of):.*$/i, '').trim()
             : '';
-        const divText = divergence ? `Divergence: ${divergence}` : '';
-        const steamRoom = Math.max(14, cap - divText.length - (divText ? 11 : 7));
-        const steamText = steamSegment ? `Steam: ${trimCriticTextAtBoundary(steamSegment, steamRoom)}` : '';
-        const focused = [steamText, divText].filter(Boolean).join(' | ');
-        return trimCriticTextAtBoundary(focused ? `Market: ${focused}` : marketRaw, cap);
+        const divText = divergence
+            ? `Divergence: ${divergence.replace(/\s+As of:.*$/i, '').trim()}`
+            : '';
+        const cutAt = body.search(/\b(?:Steam:|Divergence:|As of:)/i);
+        const priceRaw = (cutAt >= 0 ? body.slice(0, cutAt) : body).trim();
+        const priceText = priceRaw
+            .replace(/\b(?:home|away)\s+/gi, '')
+            .replace(/\s*->\s*/g, '->')
+            .replace(/\s+/g, ' ')
+            .trim();
+        // Keep the row price/line source first; Steam/Divergence/As-of only if room.
+        let focused = priceText ? `Market: ${priceText}` : '';
+        if (!focused) {
+            const fallbackParts = [
+                steamSegment ? `Steam: ${steamSegment}` : '',
+                divText
+            ].filter(Boolean);
+            focused = fallbackParts.length > 0 ? `Market: ${fallbackParts.join(' | ')}` : marketRaw;
+        }
+        for (const extra of [asOfText, steamSegment ? `Steam: ${steamSegment}` : '', divText]) {
+            if (!extra) continue;
+            if (focused.length + 1 + extra.length <= cap) {
+                focused += ` | ${extra}`;
+            }
+        }
+        return trimCriticTextAtBoundary(focused, cap);
     };
     const compactFundamentals = (cap: number): string => {
         if (!fundamentalsRaw || cap <= 15) return '';
@@ -512,10 +536,18 @@ function buildStructuredCriticCompaction(prompt: string, targetChars: number): s
             if (text.trim()) blocks.push(text);
         }
         const headerCost = dossierHeader ? dossierHeader.length + 2 : 0;
-        const perBlock = Math.max(120, Math.floor((dossierBudget - headerCost) / Math.max(1, Math.min(blocks.length, 4))));
+        // Cited-event dossiers first, then the rest; share the budget across blocks
+        // instead of only ever showing the first four games on a 37-game slate.
+        const isCitedBlock = (block: string): boolean =>
+            citedIds.some(id => new RegExp(`\b${id}\b`, 'i').test(block));
+        const orderedBlocks = [
+            ...blocks.filter(isCitedBlock),
+            ...blocks.filter(block => !isCitedBlock(block))
+        ];
+        const perBlock = Math.max(120, Math.floor((dossierBudget - headerCost) / Math.max(1, Math.min(orderedBlocks.length, 8))));
         const kept: string[] = [];
         let used = headerCost;
-        for (const block of blocks) {
+        for (const block of orderedBlocks) {
             if (used >= dossierBudget) break;
             const room = Math.min(perBlock, dossierBudget - used);
             if (room < 100) break;

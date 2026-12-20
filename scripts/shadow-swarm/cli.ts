@@ -201,8 +201,19 @@ function printRunSummary(report: ShadowRunReport, outPath: string): void {
   }
   printCriticAuditLines(report);
   if (report.consensus) {
+    const verdicts = report.consensus.criticVerdictCounts;
+    const verdictCounts = verdicts
+      ? ` verdicts=${verdicts.approve}/${verdicts.veto}/${verdicts.risk}`
+      : '';
+    const reasonCounts = Object.entries(report.consensus.criticBlanketVetoReasonCounts || {})
+      .map(([reason, count]) => `${reason}:${count}`)
+      .join(',');
+    const reasons = reasonCounts ? ` vetoReasons=${reasonCounts}` : '';
+    const adjustments = report.consensus.criticLineGuardAdjustments?.length
+      ? ` lineGuardAdjustments=${report.consensus.criticLineGuardAdjustments.length}`
+      : '';
     console.log(
-      `consensus: overlap=${report.consensus.overlap} level=${report.consensus.level} reason=${report.consensus.reason} approved=${report.consensus.approvedRowIds.join(',') || 'none'} outcome=${report.consensus.managerOutcome}${report.consensus.noPlayCause ? ` noPlayCause=${report.consensus.noPlayCause}` : ''}${report.consensus.noPlayReason ? ` noPlayReason=${report.consensus.noPlayReason}` : ''}`
+      `consensus: overlap=${report.consensus.overlap} level=${report.consensus.level} reason=${report.consensus.reason} approved=${report.consensus.approvedRowIds.join(',') || 'none'} outcome=${report.consensus.managerOutcome}${report.consensus.noPlayCause ? ` noPlayCause=${report.consensus.noPlayCause}` : ''}${report.consensus.noPlayReason ? ` noPlayReason=${report.consensus.noPlayReason}` : ''}${verdictCounts}${reasons}${adjustments}`
     );
   }
   const picks = Array.isArray((report.finalManagerResult as any)?.picks)
