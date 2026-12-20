@@ -311,4 +311,5 @@ Base: current `main` `a175dc1`. Branch: `fix/shadow-fallback-diversity`.
 - `node scripts/generate-architecture-map.mjs` — exit 0.
 
 ## PR
-- Pending: branch `fix/shadow-fallback-diversity` against `main`.
+- PR #393 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/393
+- Commit: `0404399` on `fix/shadow-fallback-diversity`.
