@@ -188,6 +188,18 @@ export interface SwarmEvent {
     };
 }
 
+export interface ProviderRequestCapture {
+    source?: 'agent' | 'provider';
+    provider: string;
+    model: string;
+    maxTokens?: number;
+    systemPrompt?: string;
+    userPrompt?: string;
+    responseFormat?: unknown;
+    responseJsonSchema?: Record<string, any>;
+    body?: Record<string, any>;
+}
+
 export interface AgentRunConfig {
     responseMimeType?: string;
     temperature?: number;
@@ -204,6 +216,10 @@ export interface AgentRunConfig {
     zodSchema?: any;
     /** L85: optional JSON schema for providers that enforce structured output (Cohere response_format.json_schema). */
     responseJsonSchema?: Record<string, any>;
+    /** Send responseJsonSchema as a strict response_format.json_schema on OpenAI-compatible providers. */
+    strictJsonSchema?: boolean;
+    /** Optional observer for the exact request sent to a provider (Agent-level and provider body captures). */
+    onProviderRequest?: (capture: ProviderRequestCapture) => void;
     /** Optional OpenAI-compatible function calling schema for providers that support native tools. */
     tools?: NativeToolDefinition[];
     /** Optional tool choice override. Defaults to 'auto' when tools are provided. */
@@ -225,6 +241,7 @@ export interface ProviderCallOptions {
     agentId?: string;
     signal?: AbortSignal;
     onHeaders?: (headers: any) => void;
+    onRequest?: (capture: ProviderRequestCapture) => void;
 }
 
 export interface ProviderAdapter {

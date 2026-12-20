@@ -22,6 +22,8 @@ import { CloudflareAdapter } from '../providers/cloudflare.ts';
 import { OpenRouterAdapter } from '../providers/openrouter.ts';
 import { globalTokenBudgetManager } from '../loadBalancer.ts';
 import type { UnifiedGameDossierEntry, UnifiedSlateDossier } from './unifiedDossier.ts';
+import { SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION } from '../../../scripts/shadow-swarm/prompts.ts';
+import { buildCriticVerdictResponseSchema } from '../../../scripts/shadow-swarm/contracts.ts';
 
 const lbStub: any = {
     calculateScore: () => 0,
@@ -503,5 +505,88 @@ describe('L39 critic prompt budget and provider fit', () => {
         for (const eventId of fixture.events) {
             expect(allPrompts).toContain(eventId);
         }
+    }, 15000);
+
+    it('keeps the shadow enumerated verdict system, task rows, and contract under OpenRouter compaction and sends strict schema', async () => {
+        const rows = ['R23', 'R47', 'R95', 'R114', 'R115', 'R128'];
+        const schema = buildCriticVerdictResponseSchema(rows);
+        const calls: Array<{ system: string; prompt: string; config: any; modelName: string }> = [];
+        ProviderRegistry.register({
+            providerName: 'openrouter',
+            async call(opts: any) {
+                calls.push({
+                    system: opts.systemInstruction || '',
+                    prompt: opts.prompt || '',
+                    config: opts.config || {},
+                    modelName: opts.modelName,
+                });
+                return JSON.stringify({
+                    seat: 'critic',
+                    verdicts: rows.map(row => ({ row, verdict: 'approve', note: 'clean leg' })),
+                });
+            },
+        } as any);
+        const critic = new Agent('Risk Critic', 'nvidia/nemotron-3.5-lightning:free', 'openrouter', 'sk-or-test');
+        critic.id = 'critic';
+        const taskLines = rows.map((row, index) =>
+            `${index + 1}. row: ${row} | market: spread | side: Home | label: SPR HOME -2.5(-110) | analyst reason: a1: form edge`
+        ).join('\n');
+        const filler = Array.from({ length: 450 }, () =>
+            'event_id=nba-1 | sport=basketball_nba | Away @ Home | rows=R1:SPR HOME -2.5(-110)'
+        ).join('\n');
+        const prompt = [
+            'Task:\n<user_task>\nAudit the slate\n</user_task>',
+            `Game Slate:\n${filler}`,
+            `Critic task — exact cited rows (enumerated by the server; return one verdict per row in this exact order):\n${taskLines}`,
+            'Audit each enumerated row against the full board and the analyst reasons above. Pick one verdict per row.',
+            'CRITIC VERDICT OUTPUT FORMAT (this overrides any other output format):\nReply with ONE JSON object and nothing else:\n' +
+                `{\"seat\":\"critic\",\"verdicts\":[${rows.map(row => `{\"row\":\"${row}\",\"verdict\":\"approve\",\"note\":\"max 120 chars\"}`).join(',')}]}\n` +
+                `Rules:\n- verdicts MUST contain exactly ${rows.length} entries: the rows ${rows.join(', ')}, in the exact same order.\nJSON only.`,
+        ].join('\n\n');
+        expect(prompt.length).toBeGreaterThan(22000);
+        const captures: any[] = [];
+        critic.setSystemInstruction(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+        const context = new SwarmContext();
+        const result = await critic.run(prompt, context, {
+            responseMimeType: 'application/json',
+            responseJsonSchema: schema,
+            strictJsonSchema: true,
+            bypassCache: true,
+            groqMode: 'chat',
+            maxTokens: 2000,
+            onProviderRequest: (capture: any) => captures.push(capture),
+        } as any);
+
+        expect(result).toBeTruthy();
+        expect(calls.length).toBeGreaterThanOrEqual(1);
+        const call = calls[calls.length - 1]!;
+        expect(call.modelName).toBe('nvidia/nemotron-3.5-lightning:free');
+        expect(call.system).toBe(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+        expect(call.system).not.toBe(COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION);
+        expect(call.prompt).toContain('Critic task — exact cited rows');
+        for (const row of rows) expect(call.prompt).toContain(`row: ${row}`);
+        expect(call.prompt).toContain(
+            `verdicts MUST contain exactly ${rows.length} entries: the rows ${rows.join(', ')}, in the exact same order.`
+        );
+        expect(call.prompt).toContain('CRITIC VERDICT OUTPUT FORMAT');
+        expect(call.prompt).not.toMatch(/(?:^|\n)OUTPUT FORMAT \(this overrides any other output format\)/);
+        expect(call.config.strictJsonSchema).toBe(true);
+        expect(call.config.responseJsonSchema).toEqual(schema);
+
+        const capture = captures[captures.length - 1]!;
+        expect(capture.source).toBe('agent');
+        expect(capture.model).toBe('nvidia/nemotron-3.5-lightning:free');
+        expect(capture.systemPrompt).toBe(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
+        expect(capture.userPrompt).toContain('Critic task — exact cited rows');
+        expect(capture.responseFormat).toEqual({
+            type: 'json_schema',
+            json_schema: { name: 'swarm_response', strict: true, schema },
+        });
+        const compactEvent = context.events.find(
+            (e: any) => e.action === 'Critic Prompt Compacted for Provider Budget'
+        ) as any;
+        expect(compactEvent).toBeTruthy();
+        expect(compactEvent.output.systemSwapped).toBe(false);
+        expect(compactEvent.output.fits).toBe(true);
     }, 15000);
 });

@@ -193,11 +193,12 @@ export interface CriticPromptFitResult {
 
 const CRITIC_COMPACT_MARKER = '…[critic prompt compacted for provider budget]…';
 
-type CriticPromptChunkKind = 'contract' | 'task' | 'picks' | 'slate' | 'dossier' | 'evidence' | 'other';
+type CriticPromptChunkKind = 'contract' | 'task' | 'picks' | 'verdictTask' | 'slate' | 'dossier' | 'evidence' | 'other';
 
 function classifyCriticPromptChunk(chunk: string): CriticPromptChunkKind {
     const head = chunk.trimStart();
-    if (/^(?:OUTPUT FORMAT|OUTPUT CONTRACT|Respond with|Return (?:only )?JSON\b)/i.test(head)) return 'contract';
+    if (/^(?:OUTPUT FORMAT|OUTPUT CONTRACT|CRITIC VERDICT OUTPUT FORMAT|Audit each enumerated row|Respond with|Return (?:only )?JSON\b)/i.test(head)) return 'contract';
+    if (/^Critic task\b[^\n]*\b(?:exact )?cited rows/i.test(head)) return 'verdictTask';
     if (/^(?:Task:|<user_task>)/i.test(head)) return 'task';
     if (/^(?:Proposed Picks|Specialist seat readings)/i.test(head)) return 'picks';
     if (/^Game Slate:/i.test(head)) return 'slate';
@@ -455,6 +456,7 @@ function buildStructuredCriticCompaction(prompt: string, targetChars: number): s
     const usable = Math.max(240, targetChars - marker.length - 2);
 
     const contractChunks = classified.filter(item => item.kind === 'contract');
+    const verdictTaskChunks = classified.filter(item => item.kind === 'verdictTask');
     const taskChunks = classified.filter(item => item.kind === 'task');
     const picksChunks = classified.filter(item => item.kind === 'picks');
     const slateChunks = classified.filter(item => item.kind === 'slate');
@@ -463,6 +465,10 @@ function buildStructuredCriticCompaction(prompt: string, targetChars: number): s
 
     const contractText = contractChunks.length > 0
         ? contractChunks.map(item => item.text).join('\n\n')
+        : '';
+    // Enumerated critic task is mandatory: keep every row and its exact order verbatim.
+    const verdictTaskText = verdictTaskChunks.length > 0
+        ? verdictTaskChunks.map(item => item.text).join('\n\n')
         : '';
     const taskBudget = Math.min(420, Math.max(140, Math.floor(usable * 0.12)));
     const taskText = taskChunks.length > 0
@@ -474,12 +480,12 @@ function buildStructuredCriticCompaction(prompt: string, targetChars: number): s
         : '';
     if (picksCompacted.length > picksBudget) picksCompacted = trimCriticTextAtBoundary(picksCompacted, picksBudget);
 
-    let remaining = usable - contractText.length - taskText.length - picksCompacted.length - 8;
+    let remaining = usable - contractText.length - verdictTaskText.length - taskText.length - picksCompacted.length - 8;
     if (remaining < 120) {
-        // Protect picks first, then task; contract keeps its rules.
-        const pickRoom = Math.max(80, usable - contractText.length - taskText.length - 8);
+        // Protect the verdict contract/enumerated task and picks first; task keeps its rules.
+        const pickRoom = Math.max(80, usable - contractText.length - verdictTaskText.length - taskText.length - 8);
         picksCompacted = trimCriticTextAtBoundary(picksCompacted, pickRoom);
-        remaining = Math.max(0, usable - contractText.length - taskText.length - picksCompacted.length - 8);
+        remaining = Math.max(0, usable - contractText.length - verdictTaskText.length - taskText.length - picksCompacted.length - 8);
     }
 
     const hasSlate = slateChunks.length > 0;
@@ -536,9 +542,13 @@ function buildStructuredCriticCompaction(prompt: string, targetChars: number): s
         evidenceText = trimCriticTextAtBoundary(combined, evidenceBudget);
     }
 
+    const mandatory = [contractText, verdictTaskText].filter(Boolean).join('\n\n');
+    // Never trim the enumerated rows or the verdict output format to fit a budget.
+    if (mandatory.length >= targetChars - 40) return mandatory;
     const parts = [
         marker,
         contractText,
+        verdictTaskText,
         taskText,
         picksCompacted,
         slateText,
@@ -650,6 +660,10 @@ export function getCompactCriticSystemInstruction(systemInstruction?: string): s
     if (trimmed.includes(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION.trim())) return null;
     if (trimmed === COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION.trim()) return null;
     if (trimmed.includes(COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION.trim())) return null;
+    // Enumerated verdict critics (one verdict per cited row in order) must never be
+    // swapped to the legacy free-pick scorecard system during budget compaction.
+    if (/CRITIC VERDICT OUTPUT FORMAT/i.test(trimmed)) return null;
+    if (/verdicts?\b/i.test(trimmed) && /one verdict per enumerated row|exact cited row|enumerated rows?/i.test(trimmed)) return null;
     // L39c: scorecard-mode critic systems (stage-1 and stage-2) can swap to the
     // compact scorecard critic system when a fallback provider's budget is tight.
     if (/^You are the Swarm (?:Risk Critic in scorecard mode|Scorecard Critic)\./i.test(trimmed)) {
@@ -1674,6 +1688,30 @@ export class Agent {
                                         }
                                         return effectiveRuntimeConfig;
                                     })();
+                                    const providerRequestHook = effectiveConfig?.onProviderRequest || config?.onProviderRequest;
+                                    if (providerRequestHook) {
+                                        const plannedResponseFormat = (effectiveCallConfig as any).responseFormat ??
+                                            ((effectiveCallConfig as any).strictJsonSchema && (effectiveCallConfig as any).responseJsonSchema
+                                                ? {
+                                                    type: 'json_schema',
+                                                    json_schema: {
+                                                        name: 'swarm_response',
+                                                        strict: true,
+                                                        schema: (effectiveCallConfig as any).responseJsonSchema
+                                                    }
+                                                }
+                                                : ((effectiveCallConfig as any).responseJsonSchema ? { type: 'json_object' } : undefined));
+                                        providerRequestHook({
+                                            source: 'agent',
+                                            provider: String(currentTarget.provider),
+                                            model: targetModel,
+                                            maxTokens: (effectiveCallConfig as any).maxTokens,
+                                            systemPrompt: targetSystemInstruction,
+                                            userPrompt: targetPrompt,
+                                            responseFormat: plannedResponseFormat,
+                                            responseJsonSchema: (effectiveCallConfig as any).responseJsonSchema
+                                        });
+                                    }
                                     const out = await adapter.call({
                                         modelName: targetModel,
                                         prompt: targetPrompt,
@@ -1685,6 +1723,7 @@ export class Agent {
                                         role: this.role,
                                         agentId: this.id,
                                         signal: runSignal,
+                                        onRequest: providerRequestHook,
                                         onHeaders: (headers) => {
                                             capturedHeaders = headers;
                                             globalTokenBudgetManager.applyProviderHeaders(currentTarget.provider, headers, targetModel);
