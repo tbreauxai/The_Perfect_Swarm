@@ -313,3 +313,29 @@ Base: current `main` `a175dc1`. Branch: `fix/shadow-fallback-diversity`.
 ## PR
 - PR #393 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/393
 - Commit: `0404399` on `fix/shadow-fallback-diversity`.
+
+---
+
+# Shadow Critic Enumerated Verdicts — Walkthrough (`fix/shadow-critic-enumerated-verdicts`)
+
+Base: current `main` `b8587e1`. Branch: `fix/shadow-critic-enumerated-verdicts`.
+
+## Fix
+- Server-side Critic task (`buildCriticRowTask` in `scripts/shadow-swarm/contracts.ts`): for each exact cited row id in sorted order, builds an entry with the bound `market`, `side`, and `label` from `rowMap` plus analyst reason(s) (`a1`/`a2` pick notes, parlay fallback). Prompt in `prompts.ts` enumerates these entries and removes the old free-pick output format.
+- Critic schema (`CriticVerdictScorecardSchema`): strict `{ seat, verdicts: [{ row, verdict: 'approve' | 'veto' | 'risk', note }] }` (optional `key_risk`/`confidence`/`status`); old free-pick shape (`picks`/`row_risks`) fails schema validation with `SCHEMA_VALIDATION_FAILED`.
+- Contract (`validateCriticVerdicts`): requires exactly one verdict per cited row in the same order; codes `UNCITED_ROW`, `MISSING_ROW_VERDICT`, `DUPLICATE_ROW_VERDICT`, `VERDICT_ROW_ORDER_MISMATCH`. Repair prompt (`buildCriticVerdictRepairPrompt`) repeats expected rows in order and verdict shape; one repair attempt then fail closed. Report records `criticTask`, `rawVerdicts`, `rawPicks`, `violations`, `violationCodes` on seat/attempts/errors.
+- Manager behavior (`criticVerdictCardToScorecard`): only `approve` rows become allowlisted picks; `risk`/`veto` are not approved; no approved rows (or `status: no_play`) yields blanket-veto NO_PLAY. Side-signal guard, violation recording, and same-model degraded-diversity flag unchanged.
+
+## Regression tests
+- `shadowSwarm.test.ts`: enumerated task lines assert exact order, market/side/label/analyst reasons, response schema row enum, `criticTask`, valid verdicts letting Manager run; missing-verdict repair then success; extra row, omitted row, and reordered rows rejected after one repair with Manager skipped and NO_PLAY fail-closed; old free-pick shape rejected `SCHEMA_VALIDATION_FAILED`; allowlist/veto and blanket veto regressions.
+- `dailyLoop.test.ts`: Critic adding an extra row twice locks `no_play` with zero legs/stake and records `UNCITED_ROW` + `rawVerdicts`; repeated-event/missing-row fixtures use verdict shape.
+
+## Checks
+- `npx vitest run scripts/shadow-swarm` — 5 files, 64 tests pass.
+- `npm run lint` — exit 0.
+- `npx tsc --noEmit` — exit 0.
+- `node scripts/generate-architecture-map.mjs` — exit 0.
+
+## PR
+- PR #394 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/394
+- Commit: `e23e97d` on `fix/shadow-critic-enumerated-verdicts`.

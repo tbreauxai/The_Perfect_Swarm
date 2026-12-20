@@ -37,6 +37,31 @@ export interface ShadowDiversityDegradation {
   overlaps: ShadowDiversityOverlap[];
 }
 
+export type ShadowCriticVerdict = 'approve' | 'veto' | 'risk';
+
+export interface ShadowCriticRowTaskEntry {
+  row: string;
+  market: string;
+  side: string;
+  label: string;
+  analystReason: string;
+  analystReasons: Array<{ seat: string; reason: string }>;
+}
+
+export interface ShadowCriticRowVerdict {
+  row: string;
+  verdict: ShadowCriticVerdict;
+  note: string;
+}
+
+export interface ShadowCriticVerdictScorecard {
+  seat: string;
+  verdicts: ShadowCriticRowVerdict[];
+  key_risk?: string;
+  confidence?: number;
+  status?: 'ok' | 'no_play';
+}
+
 export interface ShadowValidation {
   ok: boolean;
   error?: string;
@@ -58,8 +83,10 @@ export interface ShadowAttempt {
   rawText: string;
   parsedJson: unknown;
   validation: ShadowValidation;
-  /** Critic-only: raw picks returned by the model for this attempt. */
+  /** Critic-only: raw picks returned by the model for this attempt (old free-pick shape audit). */
   rawPicks?: unknown[];
+  /** Critic-only: raw verdict entries returned by the model for this attempt. */
+  rawVerdicts?: unknown[];
   /** Critic-only: structured violations for this attempt. */
   violations?: ShadowContractViolation[];
   /** Critic-only: short codes for this attempt's violations. */
@@ -91,8 +118,12 @@ export interface ShadowSeatReport {
   attempts: ShadowAttempt[];
   /** Critic-only: exact cited row shortlist given to the Critic. */
   citedRows?: string[];
-  /** Critic-only: raw picks from the final attempt. */
+  /** Critic-only: server-enumerated row task given to the Critic. */
+  criticTask?: ShadowCriticRowTaskEntry[];
+  /** Critic-only: raw picks from the final attempt (old free-pick shape audit). */
   rawPicks?: unknown[];
+  /** Critic-only: raw verdict entries from the final attempt. */
+  rawVerdicts?: unknown[];
   /** Critic-only: structured violations from the final attempt. */
   violations?: ShadowContractViolation[];
   /** Critic-only: short codes for the final attempt's violations. */
@@ -111,8 +142,10 @@ export interface ShadowErrorEntry {
   message: string;
   /** Critic-only: violation codes from the failed attempt. */
   violationCodes?: string[];
-  /** Critic-only: raw picks from the failed attempt. */
+  /** Critic-only: raw picks from the failed attempt (old free-pick shape audit). */
   rawPicks?: unknown[];
+  /** Critic-only: raw verdict entries from the failed attempt. */
+  rawVerdicts?: unknown[];
 }
 
 export interface ShadowSnapshotSummary {

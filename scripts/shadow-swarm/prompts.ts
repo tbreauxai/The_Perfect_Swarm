@@ -7,15 +7,21 @@ import {
   UNCERTAIN_QUESTIONABLE_RULE,
 } from '../../src/swarm/engine/constants.ts';
 import { renderScorecardInstruction, scorecardV2 } from '../../src/swarm/engine/scorecard.ts';
-import {
-  renderCriticPrompt,
-  SCORECARD_CRITIC_SYSTEM_INSTRUCTION,
-} from '../../src/swarm/engine/scorecardCritic.ts';
+import { renderCriticPrompt } from '../../src/swarm/engine/scorecardCritic.ts';
 import { renderScorecardManagerPrompt } from '../../src/swarm/engine/scorecardManager.ts';
 import { isQuantSeatName } from '../../src/swarm/engine/seatToolLoop.ts';
 import type { Blackboard } from '../../src/swarm/engine/blackboard.ts';
 import type { ShadowSnapshot } from './adapter.ts';
 import { validateShadowSnapshotContext } from './snapshotContext.ts';
+import type { ShadowCriticRowTaskEntry } from './types.ts';
+
+export const SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION =
+  'You are the Swarm Scorecard Critic. You audit analyst scorecards against the full board and the exact cited row list. ' +
+  'Do not choose picks or row ids. The server enumerates the cited rows; return exactly one verdict per enumerated row in the same order. ' +
+  'Each verdict is "approve", "veto", or "risk", plus a short note; only "approve" lets the Manager use that row. ' +
+  'Never invent rows or numbers. Compare each row with the same-game signal (line-move side and healthier team); never approve a bare exception. ' +
+  'Reply with ONE scorecard JSON object matching the CRITIC VERDICT OUTPUT FORMAT in the prompt. ' +
+  'Do not emit picks or row_risks. Output strict JSON only.';
 
 export interface PromptParts {
   systemInstruction: string;
@@ -98,11 +104,47 @@ export function buildProposerSeatPrompt(
   return { systemInstruction, prompt };
 }
 
-/** Stage-2 Risk Critic prompt (scorecards + cited rows only), matching the live swarm. */
-export function buildCriticSeatPrompt(blackboard: Blackboard): PromptParts {
+/**
+ * Stage-2 Risk Critic prompt. The server enumerates the exact cited rows so the model
+ * never chooses row ids: one ordered verdict entry per cited row.
+ */
+export function buildCriticSeatPrompt(
+  blackboard: Blackboard,
+  taskEntries: ShadowCriticRowTaskEntry[]
+): PromptParts {
+  const basePrompt = renderCriticPrompt(blackboard, scorecardV2());
+  const legacyAuditMarker = "\n\nAudit the analysts' picks against these rows";
+  const markerIndex = basePrompt.indexOf(legacyAuditMarker);
+  const contextPrompt = markerIndex >= 0 ? basePrompt.slice(0, markerIndex) : basePrompt;
+  const rowIds = taskEntries.map((entry) => entry.row);
+  const taskLines = taskEntries.map(
+    (entry, index) =>
+      `${index + 1}. row: ${entry.row} | market: ${entry.market} | side: ${entry.side} | label: ${entry.label} | analyst reason: ${entry.analystReason}`
+  );
+  const taskBlock = taskLines.length > 0 ? taskLines.join('\n') : '(no cited rows)';
+  const exampleEntries = taskEntries
+    .map((entry) => `{"row":"${entry.row}","verdict":"approve","note":"max 120 chars"}`)
+    .join(',');
+  const prompt = `${contextPrompt}
+
+Critic task — exact cited rows (enumerated by the server; return one verdict per row in this exact order):
+${taskBlock}
+
+Audit each enumerated row against the full board and the analyst reasons above. For each row choose one verdict: "approve" (the Manager may use that row), "veto" (reject the row), or "risk" (flag a risk; not approved). Give one short note (1-120 chars) per row with the biggest risk or support. Compare every row with the same-game signal: the side the line moved toward and the healthier team; never approve a bare exception.
+
+CRITIC VERDICT OUTPUT FORMAT (this overrides any other output format):
+Reply with ONE JSON object and nothing else:
+{"seat":"critic","verdicts":[${exampleEntries}]}
+Rules:
+- verdicts MUST contain exactly ${taskEntries.length} entries: the rows ${rowIds.join(', ') || 'none'}, in the exact same order.
+- Do NOT add rows, omit rows, duplicate rows, or reorder rows.
+- verdict is one of "approve", "veto", "risk"; only "approve" rows are allowed for the Manager.
+- note is a short string (max 120 chars) for each row.
+- Do not emit "picks", "row_risks", or other fields.
+JSON only.`;
   return {
-    systemInstruction: SCORECARD_CRITIC_SYSTEM_INSTRUCTION,
-    prompt: renderCriticPrompt(blackboard, scorecardV2()),
+    systemInstruction: SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION,
+    prompt,
   };
 }
 

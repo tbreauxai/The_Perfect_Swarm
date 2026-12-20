@@ -19,16 +19,21 @@ import {
 } from '../../src/swarm/engine/scorecardCritic.ts';
 import { parseJsonSafe, guardManagerResponse } from '../../src/swarm/parser.ts';
 import { ManagerResponseSchema } from '../../src/swarm/schemas.ts';
-import { AnalystScorecardSchema, CriticScorecardSchema } from '../../src/swarm/types.ts';
+import { AnalystScorecardSchema } from '../../src/swarm/types.ts';
 import { filterCriticScorecardBySideSignals } from '../../src/swarm/tools/claimGrounding/sideSignalGuard.ts';
 import { extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard } from '../../src/swarm/tools/criticAudit.ts';
 import { extractRowOptions } from '../../src/swarm/tools/marketRowBinding.ts';
 import type { ShadowAgentConfig, ShadowSnapshot } from './adapter.ts';
 import {
-  appendCriticRepairGuidance,
+  buildCriticRowTask,
+  buildCriticVerdictRepairPrompt,
+  buildCriticVerdictResponseSchema,
   computeAnalystOverlap,
+  criticVerdictCardToScorecard,
+  CriticVerdictScorecardSchema,
   enforceManagerContract,
-  validateCriticContract,
+  validateCriticVerdictResponse,
+  validateCriticVerdicts,
 } from './contracts.ts';
 import { assertShadowSnapshotContextComplete } from './snapshotContext.ts';
 import {
@@ -148,11 +153,28 @@ function extractRawPicks(rawText: string, parsedJson: unknown): unknown[] {
   return [];
 }
 
+function extractRawVerdicts(rawText: string, parsedJson: unknown): unknown[] {
+  const verdictArray = (value: unknown): unknown[] | null => {
+    if (!value || typeof value !== 'object') return null;
+    const verdicts = (value as Record<string, unknown>).verdicts;
+    return Array.isArray(verdicts) ? verdicts : null;
+  };
+  const fromParsed = verdictArray(parsedJson);
+  if (fromParsed) return fromParsed;
+  if (rawText) {
+    try {
+      const fromText = verdictArray(JSON.parse(rawText));
+      if (fromText) return fromText;
+    } catch {
+      // Raw text is not JSON; rawText already keeps the full reply.
+    }
+  }
+  return [];
+}
+
 function schemaViolationFromError(error?: string): ShadowContractViolation {
-  const message = error || 'scorecard schema validation failed';
-  const tooManyPicks =
-    /\bpicks\b[^;]*(?:too (?:big|many)|<=?\s*8|at most\s*8|max(?:imum)?\s*(?:of\s*)?8)/i.test(message);
-  return { code: tooManyPicks ? 'TOO_MANY_PICKS' : 'SCHEMA_VALIDATION_FAILED', message };
+  const message = error || 'critic verdict schema validation failed';
+  return { code: 'SCHEMA_VALIDATION_FAILED', message };
 }
 
 interface RawFallbackTrigger {
@@ -394,6 +416,7 @@ interface AttemptOutcome {
   violations: ShadowContractViolation[];
   violationCodes: string[];
   rawPicks: unknown[];
+  rawVerdicts: unknown[];
   fallbacks: ShadowFallbackRecord[];
   scorecard?: any;
   finalManagerResult?: any;
@@ -413,6 +436,7 @@ async function callScorecardAttempt(params: {
   prompt: string;
   systemInstruction: string;
   schema: { safeParse: (data: unknown) => any };
+  responseJsonSchema?: Record<string, any>;
   maxTokens: number;
   maxTokensCap?: number;
   isCritic: boolean;
@@ -420,7 +444,7 @@ async function callScorecardAttempt(params: {
   signal: AbortSignal;
   validate?: (scorecard: any) => { ok: boolean; error?: string; violations?: ShadowContractViolation[] };
 }): Promise<AttemptOutcome> {
-  const { agent, seat, kind, attemptNo, prompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal, validate } = params;
+  const { agent, seat, kind, attemptNo, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal, validate } = params;
   agent.setSystemInstruction(systemInstruction);
   const context = new SwarmContext();
   (context as any).id = `${runId}:${seat}`;
@@ -432,7 +456,7 @@ async function callScorecardAttempt(params: {
   try {
     raw = await agent.run(prompt, context, {
       responseMimeType: 'application/json',
-      responseJsonSchema: buildScorecardResponseSchema(schema, scorecardV2()),
+      responseJsonSchema: responseJsonSchema || buildScorecardResponseSchema(schema, scorecardV2()),
       bypassCache: true,
       groqMode: 'chat',
       maxTokens,
@@ -464,13 +488,16 @@ async function callScorecardAttempt(params: {
   let error: string | undefined;
   let violations: ShadowContractViolation[] = [];
   let rawPicks: unknown[] = [];
+  let rawVerdicts: unknown[] = [];
 
   if (thrown !== undefined) {
     error = `provider call failed: ${errorText(thrown)}`;
     validation = { ok: false, error };
   } else {
     rawText = stringifyJson(raw);
-    const validated = validateScorecard<any>(raw, seat, schema, scorecardV2(), isCritic);
+    const validated: { ok: boolean; scorecard?: any; error?: string; synthesized?: boolean } = isCritic
+      ? validateCriticVerdictResponse(raw, seat)
+      : validateScorecard<any>(raw, seat, schema, scorecardV2(), isCritic);
     validation = cleanValidation({
       ok: validated.ok,
       ...(validated.error ? { error: validated.error } : {}),
@@ -508,7 +535,10 @@ async function callScorecardAttempt(params: {
         });
       }
     }
-    if (isCritic) rawPicks = extractRawPicks(rawText, parsedJson);
+    if (isCritic) {
+      rawPicks = extractRawPicks(rawText, parsedJson);
+      rawVerdicts = extractRawVerdicts(rawText, parsedJson);
+    }
   }
 
   const attempt: ShadowAttempt = {
@@ -525,6 +555,7 @@ async function callScorecardAttempt(params: {
     ...(isCritic
       ? {
           rawPicks,
+          rawVerdicts,
           ...(violations.length > 0
             ? { violations, violationCodes: violationCodes(violations) }
             : {}),
@@ -545,6 +576,7 @@ async function callScorecardAttempt(params: {
     violations,
     violationCodes: violationCodes(violations),
     rawPicks,
+    rawVerdicts,
     fallbacks,
     ...(scorecard ? { scorecard } : {}),
   };
@@ -557,6 +589,7 @@ async function executeScorecardSeat(params: {
   prompt: string;
   systemInstruction: string;
   schema: { safeParse: (data: unknown) => any };
+  responseJsonSchema?: Record<string, any>;
   maxTokens: number;
   maxTokensCap?: number;
   isCritic: boolean;
@@ -568,7 +601,7 @@ async function executeScorecardSeat(params: {
   buildRepairPrompt?: (basePrompt: string, error?: string) => string;
   validate?: (scorecard: any) => { ok: boolean; error?: string; violations?: ShadowContractViolation[] };
 }): Promise<ScorecardSeatOutcome> {
-  const { agent, seat, order, prompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal, snapshot, agents, citedRows, buildRepairPrompt, validate } = params;
+  const { agent, seat, order, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal, snapshot, agents, citedRows, buildRepairPrompt, validate } = params;
   const meta = configuredSeatMeta(seat, snapshot, agents);
   const errors: ShadowErrorEntry[] = [];
   const attempts: ShadowAttempt[] = [];
@@ -576,7 +609,7 @@ async function executeScorecardSeat(params: {
   const startedMs = startedAt.getTime();
 
   const first = await callScorecardAttempt({
-    agent, seat, kind: 'initial', attemptNo: 1, prompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal, validate,
+    agent, seat, kind: 'initial', attemptNo: 1, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal, validate,
   });
   attempts.push(first.attempt);
 
@@ -598,7 +631,7 @@ async function executeScorecardSeat(params: {
       ? buildRepairPrompt(prompt, first.validation.error)
       : buildScorecardRepairPrompt(prompt, first.validation.error);
     const second = await callScorecardAttempt({
-      agent, seat, kind: 'repair', attemptNo: 2, prompt: repairPrompt, systemInstruction, schema, maxTokens, maxTokensCap, isCritic, runId, signal, validate,
+      agent, seat, kind: 'repair', attemptNo: 2, prompt: repairPrompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal, validate,
     });
     attempts.push(second.attempt);
     if (second.ok) {
@@ -615,6 +648,7 @@ async function executeScorecardSeat(params: {
         violations: first.violations,
         violationCodes: first.violationCodes,
         rawPicks: first.rawPicks.length > 0 ? first.rawPicks : second.rawPicks,
+        rawVerdicts: first.rawVerdicts.length > 0 ? first.rawVerdicts : second.rawVerdicts,
         error: `repair call failed: ${second.error || 'provider call failed'}`,
       };
       errors.push({
@@ -625,7 +659,7 @@ async function executeScorecardSeat(params: {
         ...(isCritic && finalOutcome.violationCodes.length > 0
           ? { violationCodes: finalOutcome.violationCodes }
           : {}),
-        ...(isCritic ? { rawPicks: finalOutcome.rawPicks } : {}),
+        ...(isCritic ? { rawPicks: finalOutcome.rawPicks, rawVerdicts: finalOutcome.rawVerdicts } : {}),
       });
     } else {
       finalOutcome = second;
@@ -636,7 +670,7 @@ async function executeScorecardSeat(params: {
         ...(isCritic && second.violationCodes.length > 0
           ? { violationCodes: second.violationCodes }
           : {}),
-        ...(isCritic ? { rawPicks: second.rawPicks } : {}),
+        ...(isCritic ? { rawPicks: second.rawPicks, rawVerdicts: second.rawVerdicts } : {}),
       });
     }
   }
@@ -648,6 +682,11 @@ async function executeScorecardSeat(params: {
     ? finalOutcome.rawPicks.length > 0
       ? finalOutcome.rawPicks
       : extractRawPicks(stringifyJson(finalOutcome.rawText), finalOutcome.parsedJson)
+    : [];
+  const finalRawVerdicts = isCritic
+    ? finalOutcome.rawVerdicts.length > 0
+      ? finalOutcome.rawVerdicts
+      : extractRawVerdicts(stringifyJson(finalOutcome.rawText), finalOutcome.parsedJson)
     : [];
   const finalViolations = finalOutcome.violations || [];
   const finalViolationCodes = finalOutcome.violationCodes || [];
@@ -673,6 +712,7 @@ async function executeScorecardSeat(params: {
       ? {
           ...(citedRows ? { citedRows: citedRows.map((row) => row.toUpperCase()) } : {}),
           rawPicks: finalRawPicks,
+          rawVerdicts: finalRawVerdicts,
           ...(finalViolations.length > 0 ? { violations: finalViolations } : {}),
           ...(finalViolationCodes.length > 0 ? { violationCodes: finalViolationCodes } : {}),
         }
@@ -929,14 +969,24 @@ export async function runShadowSwarm(
         [blackboard.board || snapshot.data, snapshot.data],
         blackboard.boardHeaders
       );
-      const criticPrompt = buildCriticSeatPrompt(blackboard);
+      const criticTaskEntries = buildCriticRowTask({
+        citedRows,
+        rowMap,
+        citedLines: blackboard.citedRows,
+        analysts: [
+          { seat: 'a1', scorecard: a1Outcome.scorecard },
+          { seat: 'a2', scorecard: a2Outcome.scorecard },
+        ],
+      });
+      const criticPrompt = buildCriticSeatPrompt(blackboard, criticTaskEntries);
       const criticOutcome = await executeScorecardSeat({
         agent: critic,
         seat: 'critic',
         order: 3,
         prompt: criticPrompt.prompt,
         systemInstruction: criticPrompt.systemInstruction,
-        schema: CriticScorecardSchema,
+        schema: CriticVerdictScorecardSchema,
+        responseJsonSchema: buildCriticVerdictResponseSchema(citedRows),
         maxTokens: SCORECARD_CRITIC_MAX_TOKENS,
         isCritic: true,
         runId,
@@ -945,16 +995,17 @@ export async function runShadowSwarm(
         agents,
         citedRows,
         buildRepairPrompt: (basePrompt, error) =>
-          appendCriticRepairGuidance(buildScorecardRepairPrompt(basePrompt, error), citedRows),
+          buildCriticVerdictRepairPrompt(basePrompt, error, citedRows),
         validate: (scorecard) => {
-          const contract = validateCriticContract({ scorecard, citedRows, rowMap });
+          const contract = validateCriticVerdicts({ scorecard, citedRows });
           if (contract.ok) return { ok: true };
-          const error = `critic contract violated: ${contract.violations
+          const error = `critic verdict contract violated: ${contract.violations
             .map((violation) => `[${violation.code}] ${violation.message}`)
             .join('; ')}`;
           return { ok: false, error, violations: contract.violations };
         },
       });
+      criticOutcome.report.criticTask = criticTaskEntries;
       reports.set('critic', criticOutcome.report);
       errors.push(...criticOutcome.errors);
 
@@ -963,7 +1014,8 @@ export async function runShadowSwarm(
           message: 'fail-closed: Risk Critic scorecard was not valid after one repair attempt; Manager was not run',
         });
       } else {
-        let criticScorecard = criticOutcome.scorecard;
+        const criticVerdictCard = criticOutcome.scorecard;
+        let criticScorecard = criticVerdictCardToScorecard(criticVerdictCard);
         const signalGuard = filterCriticScorecardBySideSignals(
           criticScorecard,
           blackboard.board || snapshot.data,
@@ -971,7 +1023,19 @@ export async function runShadowSwarm(
         );
         if (signalGuard.applied) {
           criticScorecard = signalGuard.scorecard;
-          criticOutcome.report.parsedJson = criticScorecard;
+          if (Array.isArray(criticVerdictCard?.verdicts)) {
+            const removedRows = new Set(
+              signalGuard.removedRows.map((row) => String(row || '').toUpperCase())
+            );
+            criticOutcome.report.parsedJson = {
+              ...criticVerdictCard,
+              verdicts: criticVerdictCard.verdicts.map((entry: any) =>
+                removedRows.has(String(entry?.row || '').toUpperCase())
+                  ? { ...entry, verdict: 'veto' }
+                  : entry
+              ),
+            };
+          }
           errors.push({
             seat: 'critic',
             role: criticOutcome.report.role,

@@ -66,19 +66,10 @@ const A2_CARD = {
 };
 const CRITIC_CARD = {
   seat: 'critic',
-  picks: [
-    { row: 'R1', note: 'clean' },
-    { row: 'R4', note: 'line value' },
-    { row: 'R7', note: 'roster edge' },
-  ],
-  edge: 1.1,
-  key_risk: 'guard risk',
-  confidence: 0.58,
-  status: 'ok',
-  row_risks: [
-    { row: 'R1', key_risk: 'injury risk' },
-    { row: 'R4', key_risk: 'weather risk' },
-    { row: 'R7', key_risk: 'goalie risk' },
+  verdicts: [
+    { row: 'R1', verdict: 'approve', note: 'clean; injury risk' },
+    { row: 'R4', verdict: 'approve', note: 'line value; weather risk' },
+    { row: 'R7', verdict: 'approve', note: 'roster edge; goalie risk' },
   ],
 };
 const DAILY_MANAGER_CARD = {
@@ -833,28 +824,25 @@ describe('daily pick lock', () => {
     expect(pick.parlay.legCount).toBe(3);
   });
 
-  it('locks NO_PLAY when the Critic returns uncited rows twice and records the audit', async () => {
-    const uncitedPicks = [
-      { row: 'R2', note: 'uncited row' },
-      { row: 'R5', note: 'uncited row' },
+  it('locks NO_PLAY when the Critic adds an extra row twice and records the verdict audit', async () => {
+    const extraVerdicts = [
+      ...CRITIC_CARD.verdicts,
+      { row: 'R2', verdict: 'approve', note: 'uncited row' },
     ];
     handlers.a1 = () => JSON.stringify(A1_CARD);
     handlers.a2 = () => JSON.stringify(A2_CARD);
-    handlers.critic = () =>
-      JSON.stringify({
-        ...CRITIC_CARD,
-        picks: uncitedPicks,
-      });
+    handlers.critic = () => JSON.stringify({ seat: 'critic', verdicts: extraVerdicts });
     handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeRawRequest());
-    const report = await runShadowSwarm(snapshot, { runId: 'run-critic-uncited-daily' });
+    const report = await runShadowSwarm(snapshot, { runId: 'run-critic-extra-row-daily' });
 
     expect(report.finalStatus).toBe('failed');
     expect(calls.critic).toHaveLength(2);
     expect(calls.manager).toHaveLength(0);
     const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
     expect(criticSeat.violationCodes).toEqual(['UNCITED_ROW']);
-    expect(criticSeat.rawPicks).toEqual(uncitedPicks);
+    expect(criticSeat.rawVerdicts).toEqual(extraVerdicts);
+    expect(criticSeat.attempts).toHaveLength(2);
     const pick = buildLockedPick({ report, snapshot, date: DATE, lessons: null });
     expect(pick.status).toBe('no_play');
     expect(pick.legs).toEqual([]);
@@ -903,17 +891,12 @@ describe('daily pick lock', () => {
       });
     handlers.critic = () =>
       JSON.stringify({
-        ...CRITIC_CARD,
-        picks: [
-          { row: 'R1', note: 'clean' },
-          { row: 'R2', note: 'price edge' },
-          { row: 'R4', note: 'line value' },
-        ],
-        row_risks: [
-          { row: 'R1', key_risk: 'injury risk' },
-          { row: 'R2', key_risk: 'price risk' },
-          { row: 'R4', key_risk: 'weather risk' },
-          { row: 'R7', key_risk: 'goalie risk' },
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'approve', note: 'clean; injury risk' },
+          { row: 'R2', verdict: 'approve', note: 'price edge; price risk' },
+          { row: 'R4', verdict: 'approve', note: 'line value; weather risk' },
+          { row: 'R7', verdict: 'veto', note: 'goalie risk' },
         ],
       });
     handlers.manager = () =>
@@ -948,17 +931,12 @@ describe('daily pick lock', () => {
       });
     handlers.critic = () =>
       JSON.stringify({
-        ...CRITIC_CARD,
-        picks: [
-          { row: 'R1', note: 'clean' },
-          { row: 'R4', note: 'line value' },
-          { row: 'R99', note: 'price edge' },
-        ],
-        row_risks: [
-          { row: 'R1', key_risk: 'injury risk' },
-          { row: 'R4', key_risk: 'weather risk' },
-          { row: 'R7', key_risk: 'goalie risk' },
-          { row: 'R99', key_risk: 'unknown row' },
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'approve', note: 'clean; injury risk' },
+          { row: 'R4', verdict: 'approve', note: 'line value; weather risk' },
+          { row: 'R7', verdict: 'approve', note: 'roster edge; goalie risk' },
+          { row: 'R99', verdict: 'approve', note: 'price edge; unknown row' },
         ],
       });
     handlers.manager = () =>

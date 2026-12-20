@@ -120,9 +120,13 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
   the engine's Quant/Market role emphasis and distinct-game rule, compact slate, and
   `renderScorecardInstruction(seat, scorecardV2())`. Config: JSON response, `groqMode: 'chat'`,
   `maxTokens`/`maxTokensCap = scorecardAnalystMaxTokens(settings)` (default 800), `bypassCache`.
-- Risk Critic: `SCORECARD_CRITIC_SYSTEM_INSTRUCTION`, `renderCriticPrompt(blackboard, scorecardV2())`
-  (brief + analyst scorecards + cited rows only), config `maxTokens: 2000`, reasoning disabled.
-  Picked from `dedicatedCriticAgent` or `selectScorecardCritic`.
+- Risk Critic: shadow-specific `SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION` and prompt built from the
+  full board + analyst scorecards plus a server-enumerated `Critic task`: one entry per exact
+  cited row with `row`, bound `market`, `side`, `label`, and the analyst reason(s). The model
+  returns `{ seat, verdicts: [{ row, verdict: "approve" | "veto" | "risk", note }] }` and must
+  match the exact cited rows in the exact order; it never picks free row ids. Config
+  `maxTokens: 2000`, reasoning disabled. Picked from `dedicatedCriticAgent` or
+  `selectScorecardCritic`.
 - Manager: `MANAGER_SYSTEM_INSTRUCTION` (or `settings.managerInstruction`/`systemPrompts`, plus
   `NO_ROUNDED_PPG_RULE` when absent), `renderScorecardManagerPrompt(blackboard)` (analyst
   scorecards + critic scorecard + cited rows + board), `ManagerResponseSchema` via `zodSchema` and
@@ -133,11 +137,20 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
 
 ## Validation and fail-closed behavior
 
-- Each analyst/critic reply is validated by the real scorecard validator. An invalid scorecard
+- Each analyst reply is validated by the real scorecard validator. An invalid scorecard
   gets one repair call on the same seat with the validation error; still invalid, or a provider
-  call failure, marks that seat failed. Critic repair prompts list the exact allowed row ids in
-  order, repeat the 8-pick cap and row_risk coverage, and failed critic attempts record `rawPicks`
-  and `violationCodes` on the seat report, attempts, and errors.
+  call failure, marks that seat failed. The shadow Critic uses the strict verdict schema
+  (`CriticVerdictScorecardSchema`): one `approve`/`veto`/`risk` verdict + short note per enumerated
+  row. Extra, missing, duplicate, or reordered rows violate the contract (`UNCITED_ROW`,
+  `MISSING_ROW_VERDICT`, `DUPLICATE_ROW_VERDICT`, `VERDICT_ROW_ORDER_MISMATCH`); the old free-pick
+  shape (`picks`/`row_risks`) is rejected as `SCHEMA_VALIDATION_FAILED`. One repair prompt repeats
+  the exact expected rows in order and the verdict shape, then the Critic fails closed. Failed
+  critic attempts record `rawPicks`, `rawVerdicts`, and `violationCodes` on the seat report,
+  attempts, and errors.
+- Only Critic `approve` verdicts enter the Manager allowlist; `veto` and `risk` rows are rejected.
+  A blanket veto (no approved rows or `status: no_play`) still forces NO PLAY. The same-game
+  side-signal guard and the Manager overlap/consensus contract are unchanged; the Critic verdict
+  card is converted to the internal scorecard shape for those checks.
 - If either proposer (`a1` or `a2`) fails, Risk Critic and Manager are **not** called.
 - If Risk Critic fails, Manager is **not** called.
 - Manager runs only after both analyst scorecards and the critic scorecard are valid, and receives
@@ -175,8 +188,9 @@ One JSON file per run in `--out`, named
   `rawText`, `parsedJson`, `validation` (`ok`, `error`, `synthesized`), `repaired`, `status`
   (`ok`/`invalid`/`error`/`skipped`), `attempts[]` (each attempt's model, duration, raw text,
   parsed JSON, validation, error), and `error` when failed; critic seats/attempts also include
-  `citedRows` (seat), `rawPicks`, `violations`, and `violationCodes`; seats and attempts include
-  `fallbacks[]` and `fallback` when a provider fallback fired
+  `citedRows` (seat), `criticTask` (seat, server-enumerated row task), `rawPicks`, `rawVerdicts`,
+  `violations`, and `violationCodes`; seats and attempts include `fallbacks[]` and `fallback`
+  when a provider fallback fired
 - `fallbacks[]`: `{ seat, attempt, kind, originalProvider, originalModel, fallbackProvider,
   fallbackModel, status, error, reason, trigger }` for every fallback across seats and attempts
 - `degradedDiversity`: `true` when proposing seats share an actual model; `degradedDiversityDetail`
