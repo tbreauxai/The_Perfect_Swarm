@@ -286,4 +286,5 @@ Base: current `main` `5fcefd1`. Branch: `fix/shadow-critic-repair-prompt`.
 - `node scripts/generate-architecture-map.mjs` — exit 0.
 
 ## PR
-- Opened against `main`; not merged.
+- PR #392 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/392
+- Commit: `9a13448` on `fix/shadow-critic-repair-prompt`.
