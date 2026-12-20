@@ -6,7 +6,8 @@ import type {
   SwarmEngineSettings,
 } from "../types.ts";
 import { resolveProvider } from "./utils.ts";
-import { globalProviderLimiter, PROVIDER_LIMITS } from "../providers/limiter.ts";
+import { globalProviderLimiter } from "../providers/limiter.ts";
+import { getModelCapabilities } from "../modelCapabilities.ts";
 import { DEFAULT_PROVIDER_MODELS } from "../agent.ts";
 
 /**
@@ -36,13 +37,14 @@ function spreadContendedFallbacks(list: ProviderCredential[]): ProviderCredentia
   if (list.length <= 1) return list;
   const remaining = [...list];
   const out: ProviderCredential[] = [];
-  const isSingleSlotProvider = (p: string): boolean => {
-    const cfg = PROVIDER_LIMITS[p];
-    return !!cfg && cfg.concurrency <= 1 && cfg.tokensPerMinute !== undefined;
+  const isSingleSlotProvider = (cred: ProviderCredential): boolean => {
+    const cfg = getModelCapabilities(cred.provider, cred.modelName);
+    return cfg.managed && cfg.concurrency <= 1 && cfg.tokensPerMinute !== undefined;
   };
   let prevProvider: string | null = null;
+  let prevCred: ProviderCredential | null = null;
   while (remaining.length > 0) {
-    const prevWasSingleSlot = prevProvider !== null && isSingleSlotProvider(prevProvider);
+    const prevWasSingleSlot = prevCred !== null && isSingleSlotProvider(prevCred);
     // 1. Prefer uncontended candidate that avoids repeating a single-slot provider
     let idx = remaining.findIndex(
       (c) =>
@@ -65,6 +67,7 @@ function spreadContendedFallbacks(list: ProviderCredential[]): ProviderCredentia
     if (picked === undefined) break;
     out.push(picked);
     prevProvider = picked.provider;
+    prevCred = picked;
   }
   return out;
 }

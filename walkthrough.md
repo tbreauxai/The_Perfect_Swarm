@@ -380,3 +380,31 @@ On fallback: `critic-answer: source=fallback provider=groq model=openai/gpt-oss-
 ## PR
 - PR #395 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/395
 - Commit: `8798e67` on `fix/shadow-critic-provider-request-fallback`.
+
+---
+
+## Seat Model Capability Fit — Walkthrough (2026-12-20)
+
+Base `origin/main` `da020ee4`, branch `fix/seat-model-capability-fit`.
+
+### Problem
+Shadow a2 on Groq `openai/gpt-oss-120b` never made a call on the 37-game/222-row 2026-12-19 slate: the raw prompt overflowed the provider cap, `prompt_exceeds_provider_limit` skipped Groq, and a2 fell back to Gemini `gemini-3.5-flash-lite` with a1. Both proposers ran the same model (`degradedDiversity: true`).
+
+### Changes
+- `src/swarm/modelCapabilities.ts`: one capability profile keyed by provider/model (context size, max input/output tokens, tools, JSON schema support, prompt/tool/manager ceilings, TPM/concurrency/spacing). `PROVIDER_LIMITS` and Groq model TPM limits derive from it.
+- `src/swarm/engine/seatFit.ts`: `fitSeatContent` returns the raw model-agnostic request plus fitted pages and `fit: { strategy, droppedBlocks, pages, originalChars, sentChars }`. Strategies: `none`, `paged` (existing `planFullSlatePages`), `trimmed` (defined trim order), `paged_trimmed`, `unfit` (`SeatContentFitError`).
+- `src/swarm/agent.ts`: critic content is fitted per target model; prompt size never produces a `Provider Skipped`/`prompt_exceeds_provider_limit` provider switch. Unfit content stops the seat with a named error. Only hard provider error/timeout/invalid output fails over.
+- `src/swarm/engine/managerPageDispatch.ts`: prompt-size failure re-chunks the remaining games smaller for the same provider instead of switching provider.
+- `src/swarm/context/promptBudget.ts`, `limiter.ts`, `groq.ts`, `seatIndependence.ts`, `fullBoardContext.ts`: limits read capability profiles with existing numeric values preserved.
+- `scripts/shadow-swarm/seatContent.ts`, `run.ts`, `types.ts`, `cli.ts`: proposers, critic, and manager use capability fit; multi-page execution merges with existing page mergers; report `seats[].fit` and CLI `seat-fit` line added.
+
+### Replay evidence (37-game / 222-row fixture, offline)
+- a2 Groq: `{"strategy":"paged","droppedBlocks":[],"pages":6,"originalChars":69805,"sentChars":28420}`; all 6 calls use `groq / openai/gpt-oss-120b`, compact paged system, ≤5,600 chars; no fallbacks; `degradedDiversity: false`.
+- a1 Gemini pages 6; critic OpenRouter trims to `{"strategy":"trimmed","droppedBlocks":["critic_prompt_compaction"],"pages":1,"originalChars":30530,"sentChars":14187}`; manager Gemini pages 6.
+
+### Checks
+- New/updated regression tests: `scripts/shadow-swarm/seatModelFit.test.ts`, `src/swarm/agent.criticFailover.test.ts`, `src/swarm/engine/fullBoardAllSeats.test.ts`, `src/swarm/engine/managerFallback.test.ts`, `src/swarm/providers/groq.mode.test.ts`, `src/__repro__/toolCallingCriticTimeout.repro.test.ts`, `src/__repro__/wf1795448851648.consolidated.repro.test.ts`.
+- `npm run test:unit`: 379 files passed, 2950 tests passed, 6 skipped, exit 0.
+- `npm run lint` (tsc --noEmit): exit 0.
+- `node scripts/generate-architecture-map.mjs`: exit 0.
+- Offline 37-game/222-row shadow replay: a2 stays on Groq `openai/gpt-oss-120b` (6 pages), no fallbacks, `degradedDiversity: false`, errors `[]`.

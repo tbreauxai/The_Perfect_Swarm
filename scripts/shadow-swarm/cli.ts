@@ -193,6 +193,11 @@ function printRunSummary(report: ShadowRunReport, outPath: string): void {
     console.log(
       `  ${seat.order}. ${seat.seat} ${seat.role} [${seat.status}] ${providerModel} (${seat.durationMs}ms)${extra}`
     );
+    if (seat.fit) {
+      console.log(
+        `  seat-fit ${seat.seat}: strategy=${seat.fit.strategy} droppedBlocks=${seat.fit.droppedBlocks.join(',') || 'none'} pages=${seat.fit.pages} originalChars=${seat.fit.originalChars} sentChars=${seat.fit.sentChars}`
+      );
+    }
   }
   printCriticAuditLines(report);
   const picks = Array.isArray((report.finalManagerResult as any)?.picks)

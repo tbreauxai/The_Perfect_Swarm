@@ -43,6 +43,16 @@ import {
 } from './lessons.ts';
 import { buildCriticSeatPrompt, buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
+import { mergeScorecardSeatPages } from '../../src/swarm/engine/fullSlatePaging.ts';
+import { mergeManagerResponses } from '../../src/swarm/engine/fullBoardContext.ts';
+import type { SeatFitPage, SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
+import {
+  fitCriticSeatContent,
+  fitManagerSeatContent,
+  fitProposerSeatContent,
+  fitRepairPromptForSeat,
+  PROPOSER_REPAIR_RESERVE_CHARS,
+} from './seatContent.ts';
 import type {
   ShadowAttempt,
   ShadowContractViolation,
@@ -551,6 +561,42 @@ interface ScorecardSeatOutcome {
   errors: ShadowErrorEntry[];
 }
 
+function unfitSeatReport(params: {
+  seat: ShadowSeatId;
+  order: number;
+  snapshot: ShadowSnapshot;
+  agents: Partial<Record<ShadowSeatId, Agent>>;
+  fit: SeatFitRecord;
+  reason: string;
+}): { report: ShadowSeatReport; errors: ShadowErrorEntry[] } {
+  const meta = configuredSeatMeta(params.seat, params.snapshot, params.agents);
+  const now = new Date().toISOString();
+  const message = params.reason || 'seat_content_unfit_for_model';
+  return {
+    report: {
+      seat: params.seat,
+      role: meta.role,
+      order: params.order,
+      provider: meta.configuredProvider,
+      model: meta.configuredModel,
+      configuredProvider: meta.configuredProvider,
+      configuredModel: meta.configuredModel,
+      startedAt: now,
+      finishedAt: now,
+      durationMs: 0,
+      rawText: '',
+      parsedJson: null,
+      validation: { ok: false, error: message },
+      repaired: false,
+      status: 'error',
+      attempts: [],
+      fit: params.fit,
+      error: message,
+    },
+    errors: [{ seat: params.seat, role: meta.role, message }],
+  };
+}
+
 async function callScorecardAttempt(params: {
   agent: Agent;
   seat: 'a1' | 'a2' | 'critic';
@@ -742,12 +788,201 @@ async function callScorecardAttempt(params: {
   };
 }
 
+async function executePagedScorecardSeat(params: {
+  agent: Agent;
+  seat: 'a1' | 'a2' | 'critic';
+  order: number;
+  pages: SeatFitPage[];
+  fallbackPrompt: string;
+  fallbackSystem: string;
+  fit: SeatFitRecord;
+  schema: { safeParse: (data: unknown) => any };
+  responseJsonSchema?: Record<string, any>;
+  maxTokens: number;
+  maxTokensCap?: number;
+  isCritic: boolean;
+  runId: string;
+  signal: AbortSignal;
+  snapshot: ShadowSnapshot;
+  agents: Partial<Record<ShadowSeatId, Agent>>;
+  citedRows?: string[];
+  buildRepairPrompt?: (basePrompt: string, error?: string) => string;
+  validate?: (scorecard: any) => { ok: boolean; error?: string; violations?: ShadowContractViolation[] };
+}): Promise<ScorecardSeatOutcome> {
+  const { agent, seat, order, pages, fallbackPrompt, fallbackSystem, fit, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal, snapshot, agents, citedRows, buildRepairPrompt, validate } = params;
+  const meta = configuredSeatMeta(seat, snapshot, agents);
+  const errors: ShadowErrorEntry[] = [];
+  const attempts: ShadowAttempt[] = [];
+  const startedAt = new Date();
+  const startedMs = startedAt.getTime();
+  const builder = buildRepairPrompt || buildScorecardRepairPrompt;
+  const pageResults: any[] = [];
+  const pageIds: string[][] = [];
+  let failedOutcome: AttemptOutcome | undefined;
+  let lastOutcome: AttemptOutcome | undefined;
+  let repaired = false;
+
+  for (let index = 0; index < pages.length; index += 1) {
+    const page = pages[index]!;
+    const pagePrompt = page.prompt || fallbackPrompt;
+    const pageSystem = page.systemInstruction || fallbackSystem;
+    const pageLabel = `part ${index + 1}/${pages.length}`;
+    const first = await callScorecardAttempt({
+      agent, seat, kind: 'initial', attemptNo: attempts.length + 1, prompt: pagePrompt,
+      systemInstruction: pageSystem, schema, responseJsonSchema, maxTokens, maxTokensCap,
+      isCritic, citedRows, runId, signal, validate,
+    });
+    attempts.push(first.attempt);
+    let outcome = first;
+    let pageRepaired = false;
+    if (!first.ok) {
+      if (first.threw) {
+        errors.push({ seat, role: meta.role, attempt: attempts.length, message: `${first.error || 'provider call failed'} (${pageLabel})` });
+        failedOutcome = first;
+        break;
+      }
+      const repairPrompt = fitRepairPromptForSeat({
+        provider: String(agent.provider || ''),
+        model: String(agent.modelName || ''),
+        seatKind: isCritic ? 'critic' : 'analyst',
+        systemInstruction: pageSystem,
+        basePrompt: pagePrompt,
+        error: first.validation.error,
+        buildRepairPrompt: builder,
+        maxExtraChars: PROPOSER_REPAIR_RESERVE_CHARS,
+      });
+      const second = await callScorecardAttempt({
+        agent, seat, kind: 'repair', attemptNo: attempts.length + 1, prompt: repairPrompt,
+        systemInstruction: pageSystem, schema, responseJsonSchema, maxTokens, maxTokensCap,
+        isCritic, citedRows, runId, signal, validate,
+      });
+      attempts.push(second.attempt);
+      if (second.ok) {
+        outcome = second;
+        pageRepaired = true;
+        repaired = true;
+      } else if (second.threw) {
+        failedOutcome = {
+          ...second,
+          rawText: first.rawText || second.rawText,
+          parsedJson: first.parsedJson ?? second.parsedJson,
+          validation: first.validation,
+          violations: first.violations,
+          violationCodes: first.violationCodes,
+          rawPicks: first.rawPicks.length > 0 ? first.rawPicks : second.rawPicks,
+          rawVerdicts: first.rawVerdicts.length > 0 ? first.rawVerdicts : second.rawVerdicts,
+          coercedFromLegacy: first.coercedFromLegacy,
+          criticRequest: first.criticRequest || second.criticRequest,
+          error: `repair call failed: ${second.error || 'provider call failed'}`,
+        };
+        errors.push({ seat, role: meta.role, attempt: attempts.length, message: `${failedOutcome.error} (${pageLabel})` });
+        break;
+      } else {
+        failedOutcome = second;
+        errors.push({
+          seat, role: meta.role, attempt: attempts.length,
+          message: `scorecard validation failed after one repair: ${second.validation.error || 'invalid scorecard'} (${pageLabel})`,
+        });
+        break;
+      }
+    }
+    lastOutcome = outcome;
+    pageResults.push({
+      scorecard: outcome.scorecard,
+      coveredEventIds: page.eventIds,
+      repaired: pageRepaired,
+      unstructured: '',
+    });
+    pageIds.push(page.eventIds);
+  }
+
+  let finalOutcome: AttemptOutcome;
+  if (failedOutcome || pageResults.length !== pages.length) {
+    finalOutcome = failedOutcome || lastOutcome!;
+  } else {
+    const merged = mergeScorecardSeatPages({
+      seat: seat as any,
+      results: pageResults,
+      eventIdsByPage: pageIds,
+      coveredEventIdsByPage: pageIds,
+    });
+    const mergedScorecard: any = (merged as any).scorecard;
+    if (mergedScorecard) {
+      const last = lastOutcome!;
+      finalOutcome = {
+        ...last,
+        ok: true,
+        scorecard: mergedScorecard,
+        rawText: JSON.stringify(mergedScorecard),
+        parsedJson: mergedScorecard,
+        validation: { ok: true },
+        violations: [],
+        violationCodes: [],
+        error: undefined,
+      } as AttemptOutcome;
+    } else {
+      finalOutcome = {
+        ...lastOutcome!,
+        ok: false,
+        scorecard: undefined,
+        error: 'merged paged scorecard was empty',
+      };
+    }
+  }
+
+  const status: ShadowSeatStatus = finalOutcome.ok ? 'ok' : failedOutcome?.threw ? 'error' : 'invalid';
+  const finishedAt = new Date();
+  const lastAttempt = attempts[attempts.length - 1]!;
+  const seatFallbacks = attempts.flatMap((attempt) => attempt.fallbacks || []);
+  const finalViolations = finalOutcome.violations || [];
+  const finalViolationCodes = finalOutcome.violationCodes || [];
+  const report: ShadowSeatReport = {
+    seat,
+    role: meta.role,
+    order,
+    provider: lastAttempt.provider || meta.configuredProvider,
+    model: lastAttempt.model || meta.configuredModel,
+    configuredProvider: meta.configuredProvider,
+    configuredModel: meta.configuredModel,
+    startedAt: startedAt.toISOString(),
+    finishedAt: finishedAt.toISOString(),
+    durationMs: Math.max(0, finishedAt.getTime() - startedMs),
+    rawText: finalOutcome.rawText,
+    parsedJson: finalOutcome.parsedJson,
+    validation: finalOutcome.validation,
+    repaired,
+    status,
+    attempts,
+    fit,
+    ...(isCritic
+      ? {
+          ...(citedRows ? { citedRows: citedRows.map((row) => row.toUpperCase()) } : {}),
+          rawPicks: finalOutcome.rawPicks,
+          rawVerdicts: finalOutcome.rawVerdicts,
+          ...(finalOutcome.coercedFromLegacy ? { coercedFromLegacy: true } : {}),
+          ...(finalOutcome.criticRequest ? { criticRequest: finalOutcome.criticRequest } : {}),
+          ...(finalViolations.length > 0 ? { violations: finalViolations } : {}),
+          ...(finalViolationCodes.length > 0 ? { violationCodes: finalViolationCodes } : {}),
+        }
+      : {}),
+    ...(seatFallbacks.length > 0 ? { fallbacks: seatFallbacks, fallback: seatFallbacks[0] } : {}),
+    ...(!finalOutcome.ok && finalOutcome.error ? { error: finalOutcome.error } : {}),
+  };
+  return {
+    report,
+    ...(finalOutcome.ok && finalOutcome.scorecard ? { scorecard: finalOutcome.scorecard } : {}),
+    errors,
+  };
+}
+
 async function executeScorecardSeat(params: {
   agent: Agent;
   seat: 'a1' | 'a2' | 'critic';
   order: number;
   prompt: string;
   systemInstruction: string;
+  fit?: SeatFitRecord;
+  pages?: SeatFitPage[];
   schema: { safeParse: (data: unknown) => any };
   responseJsonSchema?: Record<string, any>;
   maxTokens: number;
@@ -763,6 +998,31 @@ async function executeScorecardSeat(params: {
 }): Promise<ScorecardSeatOutcome> {
   const { agent, seat, order, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal, snapshot, agents, citedRows, buildRepairPrompt, validate } = params;
   const meta = configuredSeatMeta(seat, snapshot, agents);
+  const fitRecord: SeatFitRecord = params.fit || {
+    strategy: 'none',
+    droppedBlocks: [],
+    pages: 1,
+    originalChars: systemInstruction.length + prompt.length,
+    sentChars: systemInstruction.length + prompt.length,
+  };
+  if (fitRecord.strategy === 'unfit') {
+    const unfit = unfitSeatReport({
+      seat,
+      order,
+      snapshot,
+      agents,
+      fit: fitRecord,
+      reason: `seat_content_unfit_for_model (${seat})`,
+    });
+    return unfit;
+  }
+  if (params.pages && params.pages.length > 1) {
+    return executePagedScorecardSeat({
+      agent, seat, order, pages: params.pages, fallbackPrompt: prompt, fallbackSystem: systemInstruction,
+      fit: fitRecord, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal,
+      snapshot, agents, citedRows, buildRepairPrompt, validate,
+    });
+  }
   const errors: ShadowErrorEntry[] = [];
   const attempts: ShadowAttempt[] = [];
   const startedAt = new Date();
@@ -787,9 +1047,16 @@ async function executeScorecardSeat(params: {
       message: first.error || 'provider call failed',
     });
   } else {
-    const repairPrompt = buildRepairPrompt
-      ? buildRepairPrompt(prompt, first.validation.error)
-      : buildScorecardRepairPrompt(prompt, first.validation.error);
+    const repairBuilder = buildRepairPrompt || buildScorecardRepairPrompt;
+    const repairPrompt = fitRepairPromptForSeat({
+      provider: String(agent.provider || ''),
+      model: String(agent.modelName || ''),
+      seatKind: isCritic ? 'critic' : 'analyst',
+      systemInstruction,
+      basePrompt: prompt,
+      error: first.validation.error,
+      buildRepairPrompt: repairBuilder,
+    });
     const second = await callScorecardAttempt({
       agent, seat, kind: 'repair', attemptNo: 2, prompt: repairPrompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, citedRows, runId, signal, validate,
     });
@@ -870,6 +1137,7 @@ async function executeScorecardSeat(params: {
     repaired,
     status,
     attempts,
+    fit: fitRecord,
     ...(isCritic
       ? {
           ...(citedRows ? { citedRows: citedRows.map((row) => row.toUpperCase()) } : {}),
@@ -892,10 +1160,176 @@ async function executeScorecardSeat(params: {
   };
 }
 
+async function executePagedManagerSeat(params: {
+  agent: Agent;
+  pages: SeatFitPage[];
+  fit: SeatFitRecord;
+  runId: string;
+  signal: AbortSignal;
+  snapshot: ShadowSnapshot;
+  agents: Partial<Record<ShadowSeatId, Agent>>;
+}): Promise<{ report: ShadowSeatReport; finalManagerResult: any | null; errors: ShadowErrorEntry[] }> {
+  const { agent, pages, fit, runId, signal, snapshot, agents } = params;
+  const meta = configuredSeatMeta('manager', snapshot, agents);
+  const errors: ShadowErrorEntry[] = [];
+  const attempts: ShadowAttempt[] = [];
+  const fallbackRecords: ShadowFallbackRecord[] = [];
+  const parsedPages: any[] = [];
+  const startedAt = new Date();
+  const startedMs = startedAt.getTime();
+  let validation: ShadowValidation = { ok: true };
+  let rawText = '';
+  let parsedJson: unknown = null;
+  let error: string | undefined;
+  let status: ShadowSeatStatus = 'ok';
+  let lastUsed = { provider: String(agent.provider || ''), model: String(agent.modelName || '') };
+
+  for (let index = 0; index < pages.length; index += 1) {
+    const page = pages[index]!;
+    const pageLabel = `part ${index + 1}/${pages.length}`;
+    agent.setSystemInstruction(page.systemInstruction);
+    const context = new SwarmContext();
+    (context as any).id = `${runId}:manager:${index + 1}`;
+    (context as any).abortSignal = signal;
+    const attemptStartedAt = new Date();
+    const attemptStartedMs = attemptStartedAt.getTime();
+    let raw: unknown;
+    let thrown: unknown;
+    try {
+      raw = await agent.run(page.prompt, context, {
+        responseMimeType: 'application/json',
+        zodSchema: ManagerResponseSchema,
+        bypassCache: true,
+        groqMode: 'chat',
+        signal,
+      } as any);
+    } catch (err) {
+      thrown = err;
+    }
+    const used = extractActualModel(context.events, String(agent.provider), String(agent.modelName || ''));
+    lastUsed = used;
+    const pageFallbacks = extractFallbackRecords({
+      events: context.events,
+      seat: 'manager',
+      attempt: attempts.length + 1,
+      kind: 'manager',
+      originalProvider: String(agent.provider || ''),
+      originalModel: String(agent.modelName || ''),
+      usedProvider: used.provider,
+      usedModel: used.model,
+    });
+    fallbackRecords.push(...pageFallbacks);
+    const attemptFinishedAt = new Date();
+    let pageRawText = '';
+    let pageParsedJson: unknown = null;
+    let pageError: string | undefined;
+    let pageValidation: ShadowValidation = { ok: true };
+    let pageParsed: any = null;
+    if (thrown !== undefined) {
+      pageError = `provider call failed: ${errorText(thrown)}`;
+      pageValidation = { ok: false, error: pageError };
+      status = 'error';
+    } else {
+      pageRawText = stringifyJson(raw);
+      try {
+        const guarded = guardManagerResponse(raw, 'Executive Swarm Synthesis');
+        const parsed = ManagerResponseSchema.safeParse(guarded);
+        if (parsed.success) {
+          pageParsedJson = guarded;
+          pageParsed = guarded;
+        } else {
+          const detail = (parsed.error.issues || [])
+            .map((issue: any) => `${(issue.path || []).join('.') || '(root)'}: ${issue.message}`)
+            .join('; ')
+            .slice(0, 400);
+          pageValidation = { ok: false, error: detail || 'invalid ManagerResponse' };
+          pageParsedJson = typeof raw === 'string' ? parseJsonSafe<unknown>(raw, null) : (raw ?? null);
+          pageError = `manager response validation failed: ${pageValidation.error}`;
+          status = 'invalid';
+        }
+      } catch (guardErr) {
+        pageValidation = { ok: false, error: `manager guard failed: ${errorText(guardErr)}` };
+        pageParsedJson = typeof raw === 'string' ? parseJsonSafe<unknown>(raw, null) : (raw ?? null);
+        pageError = pageValidation.error;
+        status = 'invalid';
+      }
+    }
+    const attempt: ShadowAttempt = {
+      attempt: attempts.length + 1,
+      kind: 'manager',
+      provider: used.provider,
+      model: used.model,
+      startedAt: attemptStartedAt.toISOString(),
+      finishedAt: attemptFinishedAt.toISOString(),
+      durationMs: Math.max(0, attemptFinishedAt.getTime() - attemptStartedMs),
+      rawText: pageRawText,
+      parsedJson: pageParsedJson,
+      validation: pageValidation,
+      fit,
+      ...(pageFallbacks.length > 0 ? { fallbacks: pageFallbacks, fallback: pageFallbacks[0] } : {}),
+      ...(pageError ? { error: pageError } : {}),
+    };
+    attempts.push(attempt);
+    rawText = pageRawText;
+    parsedJson = pageParsedJson;
+    validation = pageValidation;
+    if (!pageValidation.ok) {
+      error = `${pageError || 'manager page validation failed'} (${pageLabel})`;
+      errors.push({ seat: 'manager', role: meta.role, attempt: attempt.attempt, message: error });
+      parsedPages.length = 0;
+      break;
+    }
+    parsedPages.push(pageParsed);
+  }
+
+  let finalManagerResult: any | null = null;
+  if (status === 'ok' && parsedPages.length === pages.length) {
+    const merged = mergeManagerResponses(parsedPages);
+    const parsedMerged = ManagerResponseSchema.safeParse(merged);
+    if (merged && parsedMerged.success) {
+      finalManagerResult = merged;
+      rawText = JSON.stringify(merged);
+      parsedJson = merged;
+      validation = { ok: true };
+    } else {
+      status = 'invalid';
+      error = 'merged paged manager response failed validation';
+      validation = { ok: false, error };
+      errors.push({ seat: 'manager', role: meta.role, attempt: attempts.length, message: error });
+    }
+  }
+  const finishedAt = new Date();
+  const lastAttempt = attempts[attempts.length - 1];
+  const report: ShadowSeatReport = {
+    seat: 'manager',
+    role: meta.role,
+    order: 4,
+    provider: lastAttempt?.provider || lastUsed.provider || meta.configuredProvider,
+    model: lastAttempt?.model || lastUsed.model || meta.configuredModel,
+    configuredProvider: meta.configuredProvider,
+    configuredModel: meta.configuredModel,
+    startedAt: startedAt.toISOString(),
+    finishedAt: finishedAt.toISOString(),
+    durationMs: Math.max(0, finishedAt.getTime() - startedMs),
+    rawText,
+    parsedJson,
+    validation,
+    repaired: false,
+    status,
+    attempts,
+    fit,
+    ...(fallbackRecords.length > 0 ? { fallbacks: fallbackRecords, fallback: fallbackRecords[0] } : {}),
+    ...(error ? { error } : {}),
+  };
+  return { report, finalManagerResult, errors };
+}
+
 async function executeManagerSeat(params: {
   agent: Agent;
   prompt: string;
   systemInstruction: string;
+  fit?: SeatFitRecord;
+  pages?: SeatFitPage[];
   runId: string;
   signal: AbortSignal;
   snapshot: ShadowSnapshot;
@@ -903,6 +1337,29 @@ async function executeManagerSeat(params: {
 }): Promise<{ report: ShadowSeatReport; finalManagerResult: any | null; errors: ShadowErrorEntry[] }> {
   const { agent, prompt, systemInstruction, runId, signal, snapshot, agents } = params;
   const meta = configuredSeatMeta('manager', snapshot, agents);
+  const fitRecord: SeatFitRecord = params.fit || {
+    strategy: 'none',
+    droppedBlocks: [],
+    pages: 1,
+    originalChars: systemInstruction.length + prompt.length,
+    sentChars: systemInstruction.length + prompt.length,
+  };
+  if (fitRecord.strategy === 'unfit') {
+    const unfit = unfitSeatReport({
+      seat: 'manager',
+      order: 4,
+      snapshot,
+      agents,
+      fit: fitRecord,
+      reason: 'seat_content_unfit_for_model (manager)',
+    });
+    return { ...unfit, finalManagerResult: null };
+  }
+  if (params.pages && params.pages.length > 1) {
+    return executePagedManagerSeat({
+      agent, pages: params.pages, fit: fitRecord, runId, signal, snapshot, agents,
+    });
+  }
   const errors: ShadowErrorEntry[] = [];
   agent.setSystemInstruction(systemInstruction);
   const context = new SwarmContext();
@@ -1008,6 +1465,7 @@ async function executeManagerSeat(params: {
     repaired: false,
     status,
     attempts: [attempt],
+    fit: fitRecord,
     ...(fallbacks.length > 0 ? { fallbacks, fallback: fallbacks[0] } : {}),
     ...(error ? { error } : {}),
   };
@@ -1179,16 +1637,40 @@ export async function runShadowSwarm(
 
     const analystMaxTokens = scorecardAnalystMaxTokens(snapshot.settings as any);
     const lessonsBlock = options.lessons ? renderLessonsPromptBlock(options.lessons) : '';
-    const a1Prompt = buildProposerSeatPrompt(snapshot, 'a1', a1.role, String(a1.provider), lessonsBlock);
-    const a2Prompt = buildProposerSeatPrompt(snapshot, 'a2', a2.role, String(a2.provider), lessonsBlock);
+    // Seat request is built once without any provider/model input. The capability
+    // layer fits the same content to each model (none, paged, or trimmed).
+    const a1RawPrompt = buildProposerSeatPrompt(snapshot, 'a1', a1.role, undefined, lessonsBlock);
+    const a2RawPrompt = buildProposerSeatPrompt(snapshot, 'a2', a2.role, undefined, lessonsBlock);
+    const a1Fit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a1',
+      role: a1.role,
+      lessonsBlock,
+      provider: String(a1.provider || ''),
+      model: String(a1.modelName || ''),
+      raw: a1RawPrompt,
+    });
+    const a2Fit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a2',
+      role: a2.role,
+      lessonsBlock,
+      provider: String(a2.provider || ''),
+      model: String(a2.modelName || ''),
+      raw: a2RawPrompt,
+    });
+    if (a1Fit.fit.pages > 1) a1.preserveFallbackOrder = true;
+    if (a2Fit.fit.pages > 1) a2.preserveFallbackOrder = true;
 
     const [a1Outcome, a2Outcome] = await Promise.all([
       executeScorecardSeat({
         agent: a1,
         seat: 'a1',
         order: 1,
-        prompt: a1Prompt.prompt,
-        systemInstruction: a1Prompt.systemInstruction,
+        prompt: a1Fit.prompt,
+        systemInstruction: a1Fit.systemInstruction,
+        fit: a1Fit.fit,
+        pages: a1Fit.pages,
         schema: AnalystScorecardSchema,
         maxTokens: analystMaxTokens,
         maxTokensCap: analystMaxTokens,
@@ -1202,8 +1684,10 @@ export async function runShadowSwarm(
         agent: a2,
         seat: 'a2',
         order: 2,
-        prompt: a2Prompt.prompt,
-        systemInstruction: a2Prompt.systemInstruction,
+        prompt: a2Fit.prompt,
+        systemInstruction: a2Fit.systemInstruction,
+        fit: a2Fit.fit,
+        pages: a2Fit.pages,
         schema: AnalystScorecardSchema,
         maxTokens: analystMaxTokens,
         maxTokensCap: analystMaxTokens,
@@ -1252,13 +1736,21 @@ export async function runShadowSwarm(
           { seat: 'a2', scorecard: a2Outcome.scorecard },
         ],
       });
-      const criticPrompt = buildCriticSeatPrompt(blackboard, criticTaskEntries);
+      const rawCriticPrompt = buildCriticSeatPrompt(blackboard, criticTaskEntries);
+      const primaryCriticFit = fitCriticSeatContent({
+        provider: String(critic.provider || ''),
+        model: String(critic.modelName || ''),
+        raw: rawCriticPrompt,
+      });
+      if (primaryCriticFit.fit.pages > 1) critic.preserveFallbackOrder = true;
       const criticResponseSchema = buildCriticVerdictResponseSchema(citedRows);
       const criticSeatParams = {
         seat: 'critic' as const,
         order: 3,
-        prompt: criticPrompt.prompt,
-        systemInstruction: criticPrompt.systemInstruction,
+        prompt: primaryCriticFit.prompt,
+        systemInstruction: primaryCriticFit.systemInstruction,
+        fit: primaryCriticFit.fit,
+        pages: primaryCriticFit.pages,
         schema: CriticVerdictScorecardSchema,
         responseJsonSchema: criticResponseSchema,
         maxTokens: SCORECARD_CRITIC_MAX_TOKENS,
@@ -1294,7 +1786,11 @@ export async function runShadowSwarm(
         errors: primaryCriticOutcome.errors,
       } as ScorecardSeatOutcome;
 
-      if (!primaryCriticOutcome.scorecard && primaryCriticReport.status !== 'ok') {
+      if (
+        !primaryCriticOutcome.scorecard &&
+        primaryCriticReport.status !== 'ok' &&
+        primaryCriticReport.fit?.strategy !== 'unfit'
+      ) {
         const fallbackAgents = buildCriticFallbackAgents(critic);
         if (fallbackAgents.length > 0) {
           const primaryProvider = primaryTrial.provider;
@@ -1318,9 +1814,19 @@ export async function runShadowSwarm(
           let lastFailureReport: ShadowSeatReport = primaryCriticReport;
           for (let index = 0; index < fallbackAgents.length; index += 1) {
             const fallbackAgent = fallbackAgents[index]!;
+            const fallbackFit = fitCriticSeatContent({
+              provider: String(fallbackAgent.provider || ''),
+              model: String(fallbackAgent.modelName || ''),
+              raw: rawCriticPrompt,
+            });
+            if (fallbackFit.fit.pages > 1) fallbackAgent.preserveFallbackOrder = true;
             const fallbackOutcome = await executeScorecardSeat({
               ...criticSeatParams,
               agent: fallbackAgent,
+              prompt: fallbackFit.prompt,
+              systemInstruction: fallbackFit.systemInstruction,
+              fit: fallbackFit.fit,
+              pages: fallbackFit.pages,
             });
             const fallbackReport = fallbackOutcome.report;
             criticTrials.push(criticTrialEntry(fallbackReport, 'fallback'));
@@ -1456,10 +1962,21 @@ export async function runShadowSwarm(
           },
           lessonsBlock
         );
+        const managerFit = fitManagerSeatContent({
+          snapshot,
+          blackboard,
+          provider: String(manager.provider || ''),
+          model: String(manager.modelName || ''),
+          lessonsBlock,
+          raw: managerPrompt,
+        });
+        if (managerFit.fit.pages > 1) manager.preserveFallbackOrder = true;
         const managerOutcome = await executeManagerSeat({
           agent: manager,
-          prompt: managerPrompt.prompt,
-          systemInstruction: managerPrompt.systemInstruction,
+          prompt: managerFit.prompt,
+          systemInstruction: managerFit.systemInstruction,
+          fit: managerFit.fit,
+          pages: managerFit.pages,
           runId,
           signal: controller.signal,
           snapshot,

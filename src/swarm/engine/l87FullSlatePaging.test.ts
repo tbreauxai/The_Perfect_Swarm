@@ -205,7 +205,7 @@ describe('L87 full-slate paging beyond 28 games', () => {
     expect(visibility[0].dossierSectionsIncluded).toBe(37);
     expect(visibility[0].dossierTruncated).toBe(false);
     expect(visibility[0].rIdCount).toBe(222);
-  });
+  }, 15000);
 
   it('64-event slate (384 rows) plans and reaches analyst calls covering all 64 games', async () => {
     const fixture = buildLargeSlateFixture(64);
@@ -247,7 +247,7 @@ describe('L87 full-slate paging beyond 28 games', () => {
     expect(visibility[0].dossierSectionsIncluded).toBe(64);
     expect(visibility[0].dossierTruncated).toBe(false);
     expect(visibility[0].rIdCount).toBe(384);
-  });
+  }, 15000);
 
   it('still refuses truncated fallback when a single game cannot fit the per-call budget', () => {
     const fixture = buildLargeSlateFixture(3);

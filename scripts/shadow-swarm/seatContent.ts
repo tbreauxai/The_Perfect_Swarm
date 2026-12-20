@@ -1,0 +1,212 @@
+import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
+import { MAX_SLATE_EVENTS } from '../../src/swarm/contract/wireContract.ts';
+import {
+  formatUserTaskSection,
+  partitionTaskAndContract,
+} from '../../src/swarm/engine/analystExecution.ts';
+import type { Blackboard } from '../../src/swarm/engine/blackboard.ts';
+import {
+  COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION,
+  COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION,
+} from '../../src/swarm/engine/constants.ts';
+import { buildFullBoardEntries } from '../../src/swarm/engine/fullSlatePaging.ts';
+import { buildManagerSystemForTarget } from '../../src/swarm/engine/managerPageDispatch.ts';
+import {
+  renderCompactScorecardInstruction,
+  scorecardV2,
+} from '../../src/swarm/engine/scorecard.ts';
+import {
+  renderScorecardManagerBoardPage,
+  renderScorecardManagerSharedFrame,
+} from '../../src/swarm/engine/scorecardManager.ts';
+import { fitCriticPromptToProvider } from '../../src/swarm/agent.ts';
+import { isQuantSeatName } from '../../src/swarm/engine/seatToolLoop.ts';
+import {
+  fitSeatContent,
+  getSeatFitBounds,
+  seatContentFits,
+  type FitSeatContentResult,
+  type SeatTrimStep,
+} from '../../src/swarm/engine/seatFit.ts';
+import type { ShadowSnapshot } from './adapter.ts';
+import type { PromptParts } from './prompts.ts';
+import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
+
+/** 380 chars reserved on every paged proposer call for a one-shot repair note. */
+export const PROPOSER_REPAIR_RESERVE_CHARS = 380;
+export const PROPOSER_REPAIR_RESERVE_TEXT = (() => {
+  const sample =
+    ' [SYSTEM: Your previous reply was not a valid scorecard. Validation error: missing required field parlay.rows.targetFit. Reply again with one corrected JSON object only; keep the same row ids and output format.]';
+  return sample.repeat(Math.ceil(PROPOSER_REPAIR_RESERVE_CHARS / sample.length)).slice(0, PROPOSER_REPAIR_RESERVE_CHARS);
+})();
+
+/** Fits a repair prompt inside the model bounds, shrinking the error text first. */
+export function fitRepairPromptForSeat(params: {
+  provider: string;
+  model?: string;
+  seatKind: 'analyst' | 'critic' | 'manager';
+  systemInstruction: string;
+  basePrompt: string;
+  error?: string;
+  buildRepairPrompt: (basePrompt: string, error?: string) => string;
+  maxExtraChars?: number;
+}): string {
+  const bounds = getSeatFitBounds(params.provider, params.model, params.seatKind);
+  const base = params.basePrompt;
+  const fits = (candidate: string) => seatContentFits(params.systemInstruction, candidate, bounds);
+  const builder = params.buildRepairPrompt;
+  const maxExtra = params.maxExtraChars;
+  const errorText = String(params.error || 'invalid output');
+  const candidates: string[] = [];
+  const first = builder(base, errorText.slice(0, 240));
+  candidates.push(first);
+  for (const cap of [160, 120, 80, 40]) {
+    candidates.push(builder(base, errorText.slice(0, cap)));
+  }
+  candidates.push(builder(base, undefined));
+  candidates.push(`${base}\n\nReturn the corrected JSON only.`);
+  for (const candidate of candidates) {
+    if (maxExtra !== undefined && candidate.length > base.length + maxExtra) continue;
+    if (fits(candidate)) return candidate;
+  }
+  // Last resort: keep the base prompt unchanged (it already fits).
+  return base;
+}
+
+export function fitProposerSeatContent(params: {
+  snapshot: ShadowSnapshot;
+  seat: 'a1' | 'a2';
+  role: string;
+  lessonsBlock?: string;
+  provider: string;
+  model?: string;
+  raw: PromptParts;
+}): FitSeatContentResult {
+  const { snapshot, seat, role, lessonsBlock, provider, model, raw } = params;
+  const headers = parseGameHeaders(snapshot.data, undefined).slice(0, MAX_SLATE_EVENTS);
+  const entries = parseSnapshotUnifiedDossier(snapshot.data);
+  const { userTask, contractBlock } = partitionTaskAndContract(snapshot.task, snapshot.userPrompt);
+  const contractPrompt = contractBlock ? `\n\nOutput & Slate Contract:\n${contractBlock}` : '';
+  const isQuant = isQuantSeatName(seat) || /\bquant\b/i.test(role);
+  const roleLine =
+    `\n\nRole Emphasis (${isQuant ? 'Quant Proposer' : 'Market Proposer'}): ` +
+    (isQuant
+      ? 'Lead with season/L5 form, splits, net margin, and asymmetric roster health; confirm with market steam.'
+      : 'Lead with directional steam and line movement value; confirm with form and roster health.') +
+    ` Hard distinct-game rule: NEVER select two legs from the same event_id. Only ${headers.length} distinct game(s) exist; cap parlay legs at ${headers.length}.`;
+  const rawLessons = String(lessonsBlock || '').trim();
+  const pagedLessons = rawLessons ? rawLessons.slice(0, 300) : '';
+  const lessonsDropped = rawLessons.length > pagedLessons.length;
+  const droppedBlocks = lessonsDropped ? ['lessons'] : [];
+  const lessonsSection = pagedLessons ? `\n\n${pagedLessons}` : '';
+  const composePrompt = (page: {
+    headersText: string;
+    dossierText: string;
+    eventIds: string[];
+    index: number;
+    total: number;
+  }) =>
+    `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleLine}${lessonsSection}` +
+    `\n\nFull Slate Part ${page.index + 1}/${page.total}\n\nGame Slate:\n${page.headersText}` +
+    `${page.dossierText ? `\n\nUnified Matchup Dossier:\n${page.dossierText}` : ''}`;
+
+  return fitSeatContent({
+    provider,
+    model,
+    kind: 'analyst',
+    systemInstruction: raw.systemInstruction,
+    prompt: raw.prompt,
+    paging: {
+      headers,
+      entries,
+      pagedSystemInstruction: COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION,
+      suffix: renderCompactScorecardInstruction(seat, scorecardV2()),
+      repairReserveText: PROPOSER_REPAIR_RESERVE_TEXT,
+      maxPages: Math.ceil(MAX_SLATE_EVENTS / 7),
+      maxGamesPerPage: 7,
+      headerOptionsLimit: 0,
+      toolSchemaChars: 2,
+      dossierCharReserve: 35,
+      droppedBlocks,
+      composePrompt,
+    },
+  });
+}
+
+export function fitCriticSeatContent(params: {
+  provider: string;
+  model?: string;
+  raw: PromptParts;
+}): FitSeatContentResult {
+  const { provider, model, raw } = params;
+  const trimSteps: SeatTrimStep[] = [
+    {
+      name: 'critic_prompt_compaction',
+      apply: (prompt) => fitCriticPromptToProvider(provider, prompt, raw.systemInstruction, model).prompt,
+    },
+  ];
+  return fitSeatContent({
+    provider,
+    model,
+    kind: 'critic',
+    systemInstruction: raw.systemInstruction,
+    prompt: raw.prompt,
+    trimSteps,
+  });
+}
+
+export function fitManagerSeatContent(params: {
+  snapshot: ShadowSnapshot;
+  blackboard: Blackboard;
+  provider: string;
+  model?: string;
+  lessonsBlock?: string;
+  raw: PromptParts;
+}): FitSeatContentResult {
+  const { snapshot, blackboard, provider, model, lessonsBlock, raw } = params;
+  const headers = (blackboard.boardHeaders?.length
+    ? blackboard.boardHeaders
+    : parseGameHeaders(blackboard.board || snapshot.data, undefined)
+  ).slice(0, MAX_SLATE_EVENTS);
+  const rawEntries = blackboard.boardEntries?.length
+    ? blackboard.boardEntries
+    : parseSnapshotUnifiedDossier(snapshot.data);
+  const entries = buildFullBoardEntries(headers, rawEntries);
+  const lessons = String(lessonsBlock || '').trim();
+  const sharedFrameBase = renderScorecardManagerSharedFrame(blackboard);
+  const sharedFrame = lessons ? `${sharedFrameBase}\n\n${lessons}` : sharedFrameBase;
+  const built = buildManagerSystemForTarget(
+    { provider, modelName: model || '' },
+    sharedFrame,
+    raw.systemInstruction,
+  );
+  const pagedSystem =
+    built?.system ||
+    [COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION, sharedFrame].filter(Boolean).join('\n\n');
+
+  return fitSeatContent({
+    provider,
+    model,
+    kind: 'manager',
+    systemInstruction: raw.systemInstruction,
+    prompt: raw.prompt,
+    paging: {
+      headers,
+      entries,
+      pagedSystemInstruction: pagedSystem,
+      maxPages: MAX_SLATE_EVENTS,
+      maxGamesPerPage: 7,
+      headerOptionsLimit: 0,
+      toolSchemaChars: 2,
+      dossierCharReserve: 96,
+      composePrompt: (page) =>
+        renderScorecardManagerBoardPage({
+          headersText: page.headersText,
+          dossierText: page.dossierText,
+          eventIds: page.eventIds,
+          index: page.index,
+          total: page.total,
+        }),
+    },
+  });
+}

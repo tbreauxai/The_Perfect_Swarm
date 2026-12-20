@@ -140,6 +140,39 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
   (v2 twins when `JUDGMENT_SCHEMA_V2` is on), `scorecardToAnalystReport`, `buildBlackboard`,
   `ManagerResponseSchema`.
 
+## Model capability fit
+
+A seat is model agnostic. Seat prompts are built once without provider/model input (the
+proposer prompt builder has no provider argument). One profile per provider/model in
+`src/swarm/modelCapabilities.ts` holds context size, max input/output tokens, tools, JSON
+schema support, prompt chars, and manager ceilings. `src/swarm/engine/seatFit.ts` fits the same
+seat content to the configured model:
+
+- `none`: the raw prompt fits; behavior is unchanged.
+- `paged`: the existing full-slate or full-board paging path splits the content across pages
+  within the model's char/token caps (proposers use the compact paged scorecard delivery;
+  managers use the shared manager frame plus board-only pages).
+- `trimmed`: defined trim order (critic structured compaction; then low-value blocks; then
+  slate/dossier tail) when paging is unavailable.
+- `unfit`: named fit result; the seat stops without calling a provider or switching provider.
+
+Every executed shadow seat record carries
+`fit: { strategy, droppedBlocks, pages, originalChars, sentChars }`. The CLI prints a
+`seat-fit <seat>:` line after the seat line. Prompt size never causes a provider switch or a
+`prompt_exceeds_provider_limit` fallback; only a hard provider error, timeout, or invalid
+output after one repair moves to the next provider or seat.
+
+The 37-game / 222-row 2026-12-19 sized replay shows:
+
+```text
+  seat-fit a1: strategy=paged droppedBlocks=none pages=6 originalChars=69817 sentChars=29927
+  seat-fit a2: strategy=paged droppedBlocks=none pages=6 originalChars=69805 sentChars=28420
+  seat-fit critic: strategy=trimmed droppedBlocks=critic_prompt_compaction pages=1 originalChars=30530 sentChars=14187
+  seat-fit manager: strategy=paged droppedBlocks=none pages=6 originalChars=36885 sentChars=74999
+```
+
+a2 stays on `groq / openai/gpt-oss-120b` for all 6 pages; `degradedDiversity` is `false`.
+
 ## Validation and fail-closed behavior
 
 - Each analyst reply is validated by the real scorecard validator. An invalid scorecard
@@ -169,8 +202,9 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
   only the blackboard inputs (brief, scorecards, critic scorecard, cited rows, board).
 - If the Manager fails or its response is invalid/unusable, the run ends `failed` with no fallback
   verdict. Valid runs end `ok` or `no_play` (no picks / `wageringPass` / `pass` / `status: no_play`).
-- Provider failover behavior is unchanged, but any fallback is audited on the run report and the
-  seat report: `fallbacks[]` and first-trigger `fallback` carry `{ seat, attempt, kind,
+- Provider failover for hard failures (provider error, timeout, invalid output after one repair)
+  is unchanged, but any fallback is audited on the run report and the seat report: `fallbacks[]`
+  and first-trigger `fallback` carry `{ seat, attempt, kind,
   originalProvider, originalModel, fallbackProvider, fallbackModel, status, error, reason,
   trigger }` (`kind`: `initial`/`repair`/`manager`; `trigger` is the status like `429`, `timeout`,
   or the provider reason/error). Seat attempts also carry the fallback record that fired during
@@ -198,8 +232,10 @@ One JSON file per run in `--out`, named
 - `seats[]`: `seat`, `role`, `order`, actual `provider`/`model` (from the completed provider call,
   fallback to configured), `configuredProvider`/`configuredModel`, `startedAt`/`finishedAt`/`durationMs`,
   `rawText`, `parsedJson`, `validation` (`ok`, `error`, `synthesized`), `repaired`, `status`
-  (`ok`/`invalid`/`error`/`skipped`), `attempts[]` (each attempt's model, duration, raw text,
-  parsed JSON, validation, error), and `error` when failed; critic seats/attempts also include
+  (  `ok`/`invalid`/`error`/`skipped`), `fit`
+  (`{ strategy, droppedBlocks, pages, originalChars, sentChars }`), `attempts[]` (each
+  attempt's model, duration, raw text, parsed JSON, validation, error), and `error` when failed;
+  critic seats/attempts also include
   `citedRows` (seat), `criticTask` (seat, server-enumerated row task), `rawPicks`, `rawVerdicts`,
   `violations`, and `violationCodes`; critic seats also include `coercedFromLegacy` when legacy
   picks were coerced, `criticRequest` (digest of the exact shipped request: `source`

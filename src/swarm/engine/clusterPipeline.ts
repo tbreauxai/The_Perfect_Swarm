@@ -44,7 +44,8 @@ import type { MemoryCortex } from '../memory.ts';
 import { setupClusterTopology } from './clusterTopology.ts';
 import { createAnalystExecutor, getProviderChunkLimits } from './analystExecution.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
-import { globalProviderLimiter, PROVIDER_LIMITS } from '../providers/limiter.ts';
+import { globalProviderLimiter } from '../providers/limiter.ts';
+import { getModelCapabilities } from '../modelCapabilities.ts';
 import { isScorecardMode } from './scorecard.ts';
 import { evaluateEarlyExit } from './earlyExit.ts';
 import { isGuardedZeroPickShortCircuit } from './guardedZeroPickShortCircuit.ts';
@@ -225,8 +226,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             const unassigned = analysts.filter(a => !assignedRoles.has(a.role));
             if (unassigned.length > 0) {
                 unassigned.forEach((analyst, uIdx) => {
-                    const provLimit = PROVIDER_LIMITS[analyst.provider?.toLowerCase()];
-                    const maxCap = provLimit?.maxInputTokens ?? Infinity;
+                    const maxCap = getModelCapabilities(analyst.provider, (analyst as any).modelName).maxInputTokens;
                     let chunkIdx = uIdx % chunks.length;
 
                     if (maxCap <= 1500) {
@@ -268,8 +268,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
         } else {
             const rawEstTokens = Math.max(10, TokenEstimator.estimatePayloadTokens(chunks[0]));
             const assignments = analysts.map(analyst => {
-                const provLimit = PROVIDER_LIMITS[analyst.provider?.toLowerCase()];
-                const maxCap = provLimit?.maxInputTokens ?? Infinity;
+                const maxCap = getModelCapabilities(analyst.provider, (analyst as any).modelName).maxInputTokens;
                 const estTokens = Math.min(rawEstTokens, maxCap);
                 const { score: affinity, matchedDomain } = globalSpecialistRouter.scoreAffinity(analyst.role, `${task}\n${chunks[0]}`);
                 return {

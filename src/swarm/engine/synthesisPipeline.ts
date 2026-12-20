@@ -27,6 +27,7 @@ import { compileDebateDigest } from './coordinationPipeline.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { getAppProfile } from '../appProfiles.ts';
 import { seatBudget } from '../context/promptBudget.ts';
+import { getModelCapabilities } from '../modelCapabilities.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage, type GameHeader } from '../context/gameHeaders.ts';
 import { formatRunDebugOutputDigest, recordRunDebugAgreement, recordRunDebugSeat, recordRunDebugDrop, recordRunDebugEdit } from './runDebugRecord.ts';
 import {
@@ -41,7 +42,6 @@ import { normalizeFinalPickStakes } from '../tools/pickStakes.ts';
 import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditProposerRowLock, extractRowOptions, checkPickRowSideBinding, type MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { estimateTokens } from '../providers/limiter.ts';
 import { findPromptSection, PROMPT_TRIM_MARKER, replacePromptSectionText, trimPromptToLimit } from './promptTrimmer.ts';
-import { GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from '../providers/groq.ts';
 import { getManagerContextTokenCeiling, isFree1MContextModel, isManagerLongContextRoutingEnabled } from './seatIndependence.ts';
 export { getManagerContextTokenCeiling };
 import {
@@ -214,9 +214,8 @@ export interface SynthesisPipelineResult {
 const TRIM_MARKER = PROMPT_TRIM_MARKER;
 
 /**
- * Fits a Manager prompt inside both the provider's character ceiling and (for Groq)
- * the combined systemInstruction + prompt token budget so primary groq/openai/gpt-oss-120b
- * calls never trip PROMPT_EXCEEDS_LIMIT_REASON or GroqAdapter < 800 max_tokens skip.
+ * Fits a Manager prompt inside the target model's capability profile: character
+ * cap, adapter chat cap when present, and combined system+prompt token cap.
  * AG5: trimming cuts low-value text first, then shrinks memory classes by quota, and only
  * then falls back to the residual tail cut.
  */
@@ -225,17 +224,19 @@ export function fitManagerPromptToProviderCeiling(
     systemInstruction: string | undefined,
     provider: string | undefined,
     baseMaxChars: number,
-    onDropSection?: (sectionName: string) => void
+    onDropSection?: (sectionName: string) => void,
+    modelName?: string
 ): { prompt: string; maxChars: number } {
-    const prov = String(provider || '').toLowerCase().trim();
+    const caps = getModelCapabilities(provider, modelName);
     const sysLen = systemInstruction?.length || 0;
-    // Groq chat mode caps prompt at 18,000 and requires sysLen + promptLen <= (7000 - 800) * 4 = 24,800
-    const groqMaxCharsByChat = Math.max(1500, (GROQ_CHAT_TPM_BUDGET - GROQ_CHAT_MIN_TOKENS) * 4 - sysLen - 400);
-    const effectiveMaxChars = prov === 'groq'
-        ? Math.min(baseMaxChars, GROQ_CHAT_PROMPT_CHARS, groqMaxCharsByChat)
+    const adapterCharCap = caps.chatPromptChars;
+    const adapterTpmCharCap = caps.chatTpmBudget !== undefined && caps.minOutputTokens !== undefined
+        ? Math.max(1500, (caps.chatTpmBudget - caps.minOutputTokens) * 4 - sysLen - 400)
+        : Number.POSITIVE_INFINITY;
+    const effectiveMaxChars = adapterCharCap !== undefined
+        ? Math.min(baseMaxChars, adapterCharCap, adapterTpmCharCap)
         : baseMaxChars;
-    // Keep Groq combined system+prompt <= 5,800 tokens so 7,000 TPM floor - 800 min completion (6,200) and 8K TPM buckets have headroom
-    const maxTotalTokens = prov === 'groq' ? 5800 : Number.POSITIVE_INFINITY;
+    const maxTotalTokens = caps.managerMaxTotalTokens ?? Number.POSITIVE_INFINITY;
 
     let result = promptText;
     if (result.length > effectiveMaxChars) {
@@ -1065,11 +1066,11 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             ? buildToolCoverageSummaryLine(p.toolCallTrace, toolStatusHeaders)
             : '';
 
-        const pBudget = seatBudget(managerAgent.provider);
-        const isGroqManager = String(managerAgent.provider || '').toLowerCase().trim() === 'groq';
+        const pBudget = seatBudget(managerAgent.provider, managerAgent.modelName);
+        const managerCaps = getModelCapabilities(managerAgent.provider, managerAgent.modelName);
         const providerBudgetChars = managerLongContext
             ? maxChars
-            : (isGroqManager ? GROQ_CHAT_PROMPT_CHARS : Math.max(pBudget.maxPromptChars, 24000));
+            : Math.min(Math.max(pBudget.maxPromptChars, 24000), managerCaps.managerPromptChars);
         const promptCap = managerLongContext
             ? maxChars
             : Math.min(maxChars, providerBudgetChars, MANAGER_MAX_PROMPT_CHARS);
@@ -1514,7 +1515,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             const pagedBoardComposer: ManagerPageComposeFn = page => composePagedManagerBoardPrompt(page);
             const managerTargetLimits = resolveManagerBoardLimits(managerAgent);
             const pagedMaxChars = Math.min(promptCap, managerTargetLimits.maxPromptChars);
-            const pagedMaxInputTokens = managerTargetLimits.maxInputTokens ?? (isGroqManager ? 5800 : targetCeiling);
+            const pagedMaxInputTokens = managerTargetLimits.maxInputTokens ?? targetCeiling;
             for (const attempt of attempts) {
                 const attemptFrame = buildBettingFrame(
                     attempt.baselines,
@@ -1728,14 +1729,14 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
     if (!managerLongContext && isHierarchicalTreeReduction && TokenEstimator.estimatePayloadTokens(effectiveDynamicPrompt) >= 4000) {
         effectiveDynamicPrompt = TokenEstimator.truncateToTokens(effectiveDynamicPrompt, 3900);
     }
-    if (String(managerAgent.provider || '').toLowerCase() === 'groq') {
-        effectiveDynamicPrompt = fitManagerPromptToProviderCeiling(
-            effectiveDynamicPrompt,
-            managerInstructionWithFeedback,
-            managerAgent.provider,
-            maxChars
-        ).prompt;
-    }
+    effectiveDynamicPrompt = fitManagerPromptToProviderCeiling(
+        effectiveDynamicPrompt,
+        managerInstructionWithFeedback,
+        managerAgent.provider,
+        maxChars,
+        undefined,
+        managerAgent.modelName
+    ).prompt;
 
     context.addEvent({
         agentRole: managerAgent.role,
@@ -2056,7 +2057,8 @@ export async function executeManagerSynthesis(
                 managerInstruction,
                 managerAgent.provider,
                 baseMaxChars,
-                (section) => recordRunDebugDrop((context as any)?.id, 'manager', section)
+                (section) => recordRunDebugDrop((context as any)?.id, 'manager', section),
+                managerAgent.modelName
             );
             fittedPromptPages.push(pageFitted.prompt);
         }
@@ -2067,7 +2069,8 @@ export async function executeManagerSynthesis(
         managerInstruction,
         managerAgent.provider,
         baseMaxChars,
-        (section) => recordRunDebugDrop((context as any)?.id, 'manager', section)
+        (section) => recordRunDebugDrop((context as any)?.id, 'manager', section),
+        managerAgent.modelName
     );
     const maxChars = fitted.maxChars;
     const safeDynamicPrompt = fittedPromptPages[0] || fitted.prompt;

@@ -5,7 +5,7 @@
  * plus top z-score outlier rows, and sizes shards to each specialist seat's provider input token ceiling.
  */
 
-import { PROVIDER_LIMITS } from '../providers/limiter.ts';
+import { getModelCapabilities } from '../modelCapabilities.ts';
 
 export interface ColumnSketch {
     name: string;
@@ -564,8 +564,7 @@ export function planAdaptiveProviderShards(params: {
         return {
             shards: chunks,
             seatAllocations: analysts.map((a, idx) => {
-                const prov = (a.provider || '').toLowerCase();
-                const providerMaxInputTokens = PROVIDER_LIMITS[prov]?.maxInputTokens || 8000;
+                const providerMaxInputTokens = getModelCapabilities(a.provider, (a as any).modelName).maxInputTokens;
                 const effectiveTokenBudget = Math.max(600, providerMaxInputTokens - overheadTokens);
                 const rawShardTokens = Math.ceil((chunks[0] || '').length / 4);
                 const estimatedShardTokens = Math.min(rawShardTokens, providerMaxInputTokens);
@@ -618,8 +617,7 @@ export function planAdaptiveProviderShards(params: {
     }
 
     const seatAllocations: SeatShardAllocation[] = analysts.map((analyst, idx) => {
-        const prov = (analyst.provider || '').toLowerCase();
-        const providerMaxInputTokens = PROVIDER_LIMITS[prov]?.maxInputTokens || 8000;
+        const providerMaxInputTokens = getModelCapabilities(analyst.provider, (analyst as any).modelName).maxInputTokens;
         const effectiveTokenBudget = Math.max(600, providerMaxInputTokens - overheadTokens);
         const primaryShardIdx = idx % Math.max(1, effectiveShards.length);
         const rawChunkTokens = Math.ceil((chunks[primaryShardIdx] || chunks[0] || '').length / 4);

@@ -13,6 +13,7 @@
 import type { Agent } from '../agent.ts';
 import type { ToolRegistry } from '../tools/registry.ts';
 import { seatBudget, assertPromptFits, type SeatBudget } from '../context/promptBudget.ts';
+import { getModelCapabilities } from '../modelCapabilities.ts';
 import { executeToolWithCacheAndTimeout } from './triageExecutor.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { SwarmContext } from '../context.ts';
@@ -216,7 +217,8 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     ? params.gameIds
     : (gameId && gameId !== 'unknown-game' ? [gameId] : []);
 
-  const baseBudget = params.budget || seatBudget(agent.provider);
+  const agentCaps = getModelCapabilities(agent.provider, (agent as any).modelName);
+  const baseBudget = params.budget || seatBudget(agent.provider, (agent as any).modelName);
   const rawBaseTools = getRoleToolNames(seat);
   // P7: no weather call for a roofed game, for any seat.
   const allGamesIndoor = gameIds.length > 0 && gameIds.every(gId => isIndoorLeagueGame(gId));
@@ -246,10 +248,12 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
   const isCriticSeat = (s: string) => isCriticSeatName(s);
   const isBettingRoleSeat = (s: string) => isQuantSeatName(s) || isMarketSeatName(s);
 
-  const isFrontrunnerSeat = (isQuantSeatName(seat) || isMarketSeatName(seat)) &&
-    String(agent.provider || '').toLowerCase().trim() !== 'groq';
+  const isFrontrunnerSeat = isQuantSeatName(seat) || isMarketSeatName(seat);
+  const frontrunnerToolCallLimit = isFrontrunnerSeat
+    ? (agentCaps.frontrunnerToolCallLimit ?? Math.min(gameIds.length, 20))
+    : baseBudget.maxToolCalls;
   const budget = isFrontrunnerSeat
-    ? { ...baseBudget, maxToolCalls: Math.max(baseBudget.maxToolCalls, Math.min(gameIds.length, 20)) }
+    ? { ...baseBudget, maxToolCalls: Math.max(baseBudget.maxToolCalls, frontrunnerToolCallLimit) }
     : baseBudget;
 
   const willPrefetchBettingSeat = isBettingRoleSeat(seat) && gameIds.length > 0 && hasBaseTools;
@@ -259,7 +263,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     systemInstruction,
     toolSchemas: willPrefetchBettingSeat ? undefined : toolSchemasStr,
     prompt
-  });
+  }, { model: (agent as any).modelName });
 
   const fallbackList = (typeof (agent as any).getFallbacks === 'function'
     ? (agent as any).getFallbacks()
@@ -1061,7 +1065,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       msgLower.includes('tool call') ||
       msgLower.includes('tool choice');
 
-    if ((agent.provider === 'groq' || isCriticSeat(seat)) && isToolError) {
+    if ((agentCaps.prefetchToolsOnToolError || isCriticSeat(seat)) && isToolError) {
       // Native tool rejection fallback: prefetch role tools and run 1 round without tools
       const prefetchCalls = buildPrefetchCalls(getPrefetchToolsForSeat());
       const toolResultsSummary = prefetchCalls.length > 0 ? await executeCalls(prefetchCalls) : '';

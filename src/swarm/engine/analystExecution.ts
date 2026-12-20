@@ -12,7 +12,8 @@ import type { SwarmContext } from '../context.ts';
 import type { Provider, ProviderCredential, SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig } from '../experiment.ts';
 import { ToolRegistry } from '../tools/index.ts';
-import { PROVIDER_LIMITS, estimateTokens, globalProviderLimiter } from '../providers/limiter.ts';
+import { estimateTokens, globalProviderLimiter } from '../providers/limiter.ts';
+import { getModelCapabilities } from '../modelCapabilities.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { resolveProvider } from './utils.ts';
 import { isModelDead } from '../server/modelsProvider.ts';
@@ -235,9 +236,8 @@ export interface AnalystExecutorConfig {
  * Calculates max input token limit and target chunk threshold
  * targetChunkTokens = Math.min(providerMaxInputTokens * 0.75, 6000).
  */
-export function getProviderChunkLimits(provider: string): { maxInputTokens: number; targetChunkTokens: number } {
-    const p = provider?.toLowerCase() || '';
-    const maxInputTokens = PROVIDER_LIMITS[p]?.maxInputTokens || 8000;
+export function getProviderChunkLimits(provider: string, model?: string): { maxInputTokens: number; targetChunkTokens: number } {
+    const maxInputTokens = getModelCapabilities(provider, model).maxInputTokens;
     const targetChunkTokens = Math.min(Math.floor(maxInputTokens * 0.75), 6000);
     return { maxInputTokens, targetChunkTokens };
 }
@@ -615,8 +615,8 @@ function collectCitedRowIds(proposedAuditContext?: ProposedPicksAuditContext): s
     return Array.from(ids);
 }
 
-export function proposerHeaderBudget(provider: string | undefined): number {
-    const maxChars = seatBudget(provider).maxPromptChars;
+export function proposerHeaderBudget(provider: string | undefined, model?: string): number {
+    const maxChars = seatBudget(provider, model).maxPromptChars;
     return Math.min(maxChars, Math.floor(maxChars * 0.3));
 }
 
@@ -854,9 +854,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
               })
             : null;
         let criticEffectiveProvider = criticPromptLimit?.provider || String(analyst.provider || '');
+        const criticEffectiveModel = criticPromptLimit?.modelName || String((analyst as any).modelName || '');
         let criticBudget = isCritic && criticPromptLimit
-            ? seatBudget(criticEffectiveProvider)
-            : seatBudget(analyst.provider);
+            ? seatBudget(criticEffectiveProvider, criticEffectiveModel)
+            : seatBudget(analyst.provider, (analyst as any).modelName);
         const criticMaxInputTokens = criticPromptLimit?.maxInputTokens;
         const isTightCriticBudget = isCritic && (
             criticBudget.maxPromptChars <= 8000 ||
@@ -1022,7 +1023,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             ? (isTightCriticBudget
                 ? Math.min(1400, Math.max(400, Math.floor(criticAvailableRoom * 0.34)))
                 : Math.min(2000, Math.max(400, Math.floor(criticAvailableRoom * 0.48))))
-            : proposerHeaderBudget(analyst.provider);
+            : proposerHeaderBudget(analyst.provider, (analyst as any).modelName);
         const cappedFallbackChunk = chunk && chunk.length > headerBudget ? trimAtCleanBoundary(chunk, headerBudget) : chunk;
         const headerMaxOptions = Math.max(6, ...parsedHeaders.map(h => (h.options || []).length));
         const focusedCriticHeaderSource = isCritic && isTightCriticBudget && hasAuditContext && citedRIds.length > 0 && parsedHeaders.length > 0
@@ -1404,8 +1405,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         // leaves too little room, use the same compact instruction candidates as
                         // the multi-game paging path, then prefer the full dossier and fall back to
                         // the L27c compact dossier within the provider char and input-token caps.
-                        const providerKey = String(analyst.provider || '').toLowerCase().trim();
-                        const providerInputTokenCap = PROVIDER_LIMITS[providerKey]?.maxInputTokens;
+                        const providerInputTokenCap = getModelCapabilities(analyst.provider, analyst.modelName).maxInputTokens;
                         const defaultInstructionEligible = !hasExplicitSeatOverride && !isRedTeam;
                         const candidateSystems = defaultInstructionEligible && !isCritic
                             ? [
@@ -1584,12 +1584,15 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 allGameIds.length > 0 &&
                 seatActiveRegistry.has('get_injury_and_roster_delta');
             if (shouldPrefetchSharedInjury) {
-                const isNonGroqFrontrunner = isBettingSeat && String(analyst.provider || '').toLowerCase().trim() !== 'groq';
-                const injuryCap = isNonGroqFrontrunner ? Math.min(allGameIds.length, 20) : 8;
+                const prefetchCaps = getModelCapabilities(analyst.provider, analyst.modelName);
+                const injuryCap = Math.min(
+                    allGameIds.length,
+                    isBettingSeat ? (prefetchCaps.injuryPrefetchCap ?? 20) : (prefetchCaps.injuryPrefetchCap ?? 8)
+                );
                 const rawInjurySummary = await getSharedInjurySummary(allGameIds, seatActiveRegistry, mergedHeadersForRowCheck, injuryCap);
                 prefetchedInjurySummary = rawInjurySummary;
                 if (rawInjurySummary) {
-                    const pBudget = seatBudget(analyst.provider);
+                    const pBudget = seatBudget(analyst.provider, analyst.modelName);
                     const finalInstrReserve = isCritic ? 260 : 400;
                     const toolSchemaReserve = isCritic ? criticToolSchemasLen : 0;
                     const maxAllowed = Math.min(
@@ -1695,10 +1698,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 !isUniversalDataset;
             let existingSingleCoversAllGames = true;
             if (pagingEligible) {
-                const providerKey = String(analyst.provider || '').toLowerCase().trim();
-                const providerConfig = (PROVIDER_LIMITS as Record<string, { maxInputTokens?: number; tokensPerMinute?: number } | undefined>)[providerKey];
-                const providerMaxInputTokens = providerConfig?.maxInputTokens;
-                const providerTpm = providerConfig?.tokensPerMinute;
+                const providerCaps = getModelCapabilities(analyst.provider, analyst.modelName);
+                const providerMaxInputTokens = providerCaps.seatInputTokens;
+                const providerTpm = providerCaps.tokensPerMinute;
                 const toolSchemaReserve = 2;
                 const pagedCallerScorecardBlock = hasCallerScorecards
                     ? parseCallerScorecardRuleset({
@@ -1738,7 +1740,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     entries: dossier.entries,
                     maxPromptChars: criticBudget.maxPromptChars,
                     dossierCharReserve: pagedWrapperCharReserve,
-                    ...(typeof providerMaxInputTokens === 'number' && providerKey !== 'groq' ? { maxInputTokens: providerMaxInputTokens } : {}),
+                    ...(typeof providerMaxInputTokens === 'number' && providerMaxInputTokens > 0 ? { maxInputTokens: providerMaxInputTokens } : {}),
                     ...(typeof providerTpm === 'number' && providerTpm > 0 ? { maxTotalInputTokens: Math.max(1500, providerTpm - 400) } : {}),
                     toolSchemaChars: toolSchemaReserve,
                     headerOptionsLimit: 0,
@@ -1762,7 +1764,6 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     `${baseInstruction}\n${seatPrompt}${scorecardInstruction}`
                 );
                 const withinSingleTokenBudget =
-                    providerKey === 'groq' ||
                     typeof providerMaxInputTokens !== 'number' ||
                     providerMaxInputTokens <= 0 ||
                     singleInputTokens <= providerMaxInputTokens;
@@ -2045,27 +2046,27 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         if (modelName && isModelDead(provider, modelName)) continue;
                         if (globalProviderLimiter.getSkipReason(provider, modelName || undefined)) continue;
                         seen.add(key);
-                        const providerCfg = (PROVIDER_LIMITS as Record<string, { maxInputTokens?: number; tokensPerMinute?: number } | undefined>)[provider];
+                        const caps = getModelCapabilities(provider, modelName);
                         out.push({
                             provider,
                             modelName,
                             credential: { ...item.credential, provider, ...(modelName ? { modelName } : {}) },
-                            budget: seatBudget(provider),
-                            ...(typeof providerCfg?.maxInputTokens === 'number' ? { maxInputTokens: providerCfg.maxInputTokens } : {}),
-                            ...(typeof providerCfg?.tokensPerMinute === 'number' ? { tpm: providerCfg.tokensPerMinute } : {})
+                            budget: seatBudget(provider, modelName),
+                            maxInputTokens: caps.maxInputTokens,
+                            ...(typeof caps.tokensPerMinute === 'number' ? { tpm: caps.tokensPerMinute } : {})
                         });
                     }
                     if (out.length === 0) {
                         const provider = String(criticEffectiveProvider || analyst.provider || '').toLowerCase().trim();
                         const modelName = String((analyst as any).modelName || '');
-                        const providerCfg = (PROVIDER_LIMITS as Record<string, { maxInputTokens?: number; tokensPerMinute?: number } | undefined>)[provider];
+                        const caps = getModelCapabilities(provider, modelName);
                         out.push({
                             provider,
                             modelName,
                             credential: { ...primaryCredential, provider, ...(modelName ? { modelName } : {}) },
-                            budget: seatBudget(provider),
-                            ...(typeof providerCfg?.maxInputTokens === 'number' ? { maxInputTokens: providerCfg.maxInputTokens } : {}),
-                            ...(typeof providerCfg?.tokensPerMinute === 'number' ? { tpm: providerCfg.tokensPerMinute } : {})
+                            budget: seatBudget(provider, modelName),
+                            maxInputTokens: caps.maxInputTokens,
+                            ...(typeof caps.tokensPerMinute === 'number' ? { tpm: caps.tokensPerMinute } : {})
                         });
                     }
                     return out;

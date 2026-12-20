@@ -38,13 +38,15 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
     globalTokenBudgetManager.reset();
   });
 
-  it('skips Groq when the critic prompt exceeds its budget and falls to a provider that can take it', async () => {
+  it('fits the critic prompt for Groq instead of switching provider on prompt size', async () => {
     let groqCalls = 0;
     let cloudflareCalls = 0;
+    let groqPrompt = '';
     ProviderRegistry.register({
       providerName: 'groq',
-      async call() {
+      async call(opts: any) {
         groqCalls++;
+        groqPrompt = opts.prompt;
         return jsonOk();
       },
     } as any);
@@ -75,13 +77,22 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
       bypassCache: true,
     });
 
-    expect(groqCalls).toBe(0);
-    expect(cloudflareCalls).toBe(1);
+    expect(groqCalls).toBe(1);
+    expect(cloudflareCalls).toBe(0);
     expect(result.criticApproved).toBe(true);
-    const skipEvent = context.events.find((e) => e.action === 'Provider Skipped' && (e as any).failover?.fromProvider === 'groq');
-    expect(skipEvent).toBeTruthy();
-    expect((skipEvent as any).failover.reason).toBe(PROMPT_EXCEEDS_LIMIT_REASON);
-    expect((skipEvent as any).failover.toProvider).toBe('cloudflare');
+    expect(groqPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
+    expect(
+      context.events.some(
+        (e) =>
+          e.action === 'Provider Skipped' &&
+          (e as any).failover?.reason === PROMPT_EXCEEDS_LIMIT_REASON
+      )
+    ).toBe(false);
+    expect(
+      context.events.some(
+        (e) => e.action === 'Critic Prompt Compacted for Provider Budget' && (e as any).output?.fits === true
+      )
+    ).toBe(true);
   });
 
   it('compacts the critic prompt to fit Groq when no later target can accept the raw prompt', async () => {

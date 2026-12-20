@@ -1,5 +1,8 @@
 import type { ShadowAgentConfig } from './adapter.ts';
 import type { ShadowLessonsSummary } from './lessons.ts';
+import type { SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
+
+export type ShadowSeatFit = SeatFitRecord;
 
 export type ShadowSeatId = 'a1' | 'a2' | 'critic' | 'manager';
 export type ShadowSeatStatus = 'ok' | 'invalid' | 'error' | 'skipped';
@@ -151,6 +154,8 @@ export interface ShadowAttempt {
   fallbacks?: ShadowFallbackRecord[];
   /** First fallback trigger for quick access. */
   fallback?: ShadowFallbackRecord;
+  /** How the model capability layer fitted this seat content to the model. */
+  fit?: ShadowSeatFit;
   error?: string;
 }
 
@@ -196,6 +201,8 @@ export interface ShadowSeatReport {
   fallbacks?: ShadowFallbackRecord[];
   /** First fallback trigger for quick access. */
   fallback?: ShadowFallbackRecord;
+  /** How the model capability layer fitted this seat content to the model. */
+  fit?: ShadowSeatFit;
   error?: string;
 }
 

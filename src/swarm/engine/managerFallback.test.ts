@@ -144,7 +144,7 @@ describe('stability audit: manager fallback trim safety', () => {
         expect(context.events.some((e) => e.action === 'Manager Prompt Trimmed for Fallback')).toBe(true);
     });
 
-    it('keeps Groq as a narrow short-prompt fallback only', async () => {
+    it('trims a non-evidence manager prompt to fit Groq instead of switching provider', async () => {
         let groqCalls = 0;
         ProviderRegistry.register({
             providerName: 'nvidia',
@@ -176,19 +176,23 @@ describe('stability audit: manager fallback trim safety', () => {
         };
 
         const longContext = new SwarmContext();
-        await expect(
-            makeAgent().run(
-                `Task:\n<user_task>\nCompile slate\n</user_task>\n\n${'long_prompt '.repeat(2500)}`,
-                longContext,
-                { responseMimeType: 'application/json', bypassCache: true, groqMode: 'chat' }
+        const longResult: any = await makeAgent().run(
+            `Task:\n<user_task>\nCompile slate\n</user_task>\n\n${'long_prompt '.repeat(2500)}`,
+            longContext,
+            { responseMimeType: 'application/json', bypassCache: true, groqMode: 'chat' }
+        );
+        expect(longResult.summary).toBe('ok');
+        expect(groqCalls).toBe(1);
+        expect(
+            longContext.events.some(
+                (e) => e.action === 'Manager Prompt Trimmed for Fallback' && (e as any).output?.fit?.strategy === 'trimmed'
             )
-        ).rejects.toThrow(/groq_short_prompt_only|Refused Groq manager fallback/);
-        expect(groqCalls).toBe(0);
+        ).toBe(true);
         expect(
             longContext.events.some(
                 (e) => e.action === 'Provider Skipped' && (e as any).failover?.reason === 'groq_short_prompt_only'
             )
-        ).toBe(true);
+        ).toBe(false);
 
         globalProviderLimiter.reset();
         globalTokenBudgetManager.reset();
@@ -199,6 +203,6 @@ describe('stability audit: manager fallback trim safety', () => {
             groqMode: 'chat'
         });
         expect(result.summary).toBe('ok');
-        expect(groqCalls).toBe(1);
+        expect(groqCalls).toBe(2);
     });
 });

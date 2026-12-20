@@ -1,6 +1,9 @@
 import { cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { LimiterSkipError } from './limiter.ts';
+import { getModelCapabilities } from '../modelCapabilities.ts';
+
+const GROQ_CAPABILITIES = getModelCapabilities('groq', 'openai/gpt-oss-120b');
 
 /**
  * PS2 Groq budget modes (passed explicitly by callers via config.groqMode):
@@ -10,11 +13,11 @@ import { LimiterSkipError } from './limiter.ts';
  * A call with no groqMode (critic, verification, other callers) keeps the legacy/morning behavior.
  */
 export type GroqMode = 'chat' | 'morning';
-export const GROQ_CHAT_PROMPT_CHARS = 18_000;
-export const GROQ_MORNING_PROMPT_CHARS = 6_000;
-export const GROQ_CHAT_MAX_TOKENS = 2_000;
-export const GROQ_CHAT_TPM_BUDGET = 7_000;
-export const GROQ_CHAT_MIN_TOKENS = 800;
+export const GROQ_CHAT_PROMPT_CHARS = GROQ_CAPABILITIES.chatPromptChars ?? 18_000;
+export const GROQ_MORNING_PROMPT_CHARS = GROQ_CAPABILITIES.morningPromptChars ?? 6_000;
+export const GROQ_CHAT_MAX_TOKENS = GROQ_CAPABILITIES.chatMaxOutputTokens ?? 2_000;
+export const GROQ_CHAT_TPM_BUDGET = GROQ_CAPABILITIES.chatTpmBudget ?? 7_000;
+export const GROQ_CHAT_MIN_TOKENS = GROQ_CAPABILITIES.minOutputTokens ?? 800;
 
 export function groqPromptCharCap(mode?: unknown): number {
     return mode === 'chat' ? GROQ_CHAT_PROMPT_CHARS : GROQ_MORNING_PROMPT_CHARS;
@@ -103,7 +106,7 @@ export function computeGroqMaxTokens(options: ProviderCallOptions, estimatedProm
     return maxTokens;
 }
 
-export const GROQ_GPT_OSS_120B_MAX_COMPLETION_TOKENS = 1_500;
+export const GROQ_GPT_OSS_120B_MAX_COMPLETION_TOKENS = GROQ_CAPABILITIES.maxCompletionTokens ?? 1_500;
 
 export function isGroqGptOss120b(modelName?: string): boolean {
     return String(modelName || '').trim().toLowerCase().replace(/^groq\//, '') === 'openai/gpt-oss-120b';
