@@ -986,4 +986,113 @@ describe('shadow swarm run', () => {
     expect(result.metadata.shadowContract.criticBlanketVeto).toBe(true);
     expect(report.errors.some((error) => /blanket NO PLAY veto/.test(error.message))).toBe(true);
   });
+
+  it('falls back a failed a2 provider to its configured backup and records the trigger and both models', async () => {
+    let backupCalls = 0;
+    ProviderRegistry.register({
+      providerName: 'shadow-a2-backup-fallback-mock',
+      async call() {
+        backupCalls += 1;
+        return JSON.stringify(A2_CARD);
+      },
+    } as any);
+    handlers.a2 = () => {
+      throw Object.assign(new Error('429 Too Many Requests: rate limit exceeded'), { status: 429 });
+    };
+    const request = makeRawRequest();
+    request.settings.disableFallback = false;
+    const snapshot = adaptShadowSnapshot(request);
+    const agents = snapshot.settings.agents as Array<Record<string, any>>;
+    agents.find((agent) => agent.id === 'a2')!.fallbackProviders = [
+      { provider: 'shadow-a2-backup-fallback-mock', model: 'mock-a2-backup-model' },
+    ];
+
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-a2-fallback' });
+
+    expect(report.finalStatus).toBe('ok');
+    expect(backupCalls).toBe(1);
+    expect(report.errors).toEqual([]);
+    expect(report.degradedDiversity).toBe(false);
+    expect(report.fallbacks).toHaveLength(1);
+    const fallback = report.fallbacks[0]!;
+    expect(fallback).toMatchObject({
+      seat: 'a2',
+      attempt: 1,
+      kind: 'initial',
+      originalProvider: PROVIDERS.a2,
+      originalModel: 'mock-a2-model',
+      fallbackProvider: 'shadow-a2-backup-fallback-mock',
+      fallbackModel: 'mock-a2-backup-model',
+      status: 429,
+      trigger: '429',
+    });
+    expect(fallback.error).toMatch(/429|rate limit/i);
+    expect(fallback.reason).toMatch(/429|rate limit/i);
+
+    const a2Seat = report.seats.find((seat) => seat.seat === 'a2')!;
+    expect(a2Seat.provider).toBe('shadow-a2-backup-fallback-mock');
+    expect(a2Seat.model).toBe('mock-a2-backup-model');
+    expect(a2Seat.configuredProvider).toBe(PROVIDERS.a2);
+    expect(a2Seat.configuredModel).toBe('mock-a2-model');
+    expect(a2Seat.fallback).toEqual(fallback);
+    expect(a2Seat.fallbacks).toEqual([fallback]);
+    expect(a2Seat.attempts[0]!.provider).toBe('shadow-a2-backup-fallback-mock');
+    expect(a2Seat.attempts[0]!.model).toBe('mock-a2-backup-model');
+    expect(a2Seat.attempts[0]!.fallback).toEqual(fallback);
+    expect(a2Seat.attempts[0]!.fallbacks).toEqual([fallback]);
+  });
+
+  it('flags degraded diversity when a fallback puts a2 on the same model as a1 without blocking the run', async () => {
+    let backupCalls = 0;
+    ProviderRegistry.register({
+      providerName: 'shadow-a2-backup-diversity-mock',
+      async call() {
+        backupCalls += 1;
+        return JSON.stringify(A2_CARD);
+      },
+    } as any);
+    handlers.a2 = () => {
+      throw new Error('provider timeout after 30000ms');
+    };
+    const request = makeRawRequest();
+    request.settings.disableFallback = false;
+    const snapshot = adaptShadowSnapshot(request);
+    const agents = snapshot.settings.agents as Array<Record<string, any>>;
+    agents.find((agent) => agent.id === 'a1')!.model = 'mock-shared-model';
+    agents.find((agent) => agent.id === 'a2')!.fallbackProviders = [
+      { provider: 'shadow-a2-backup-diversity-mock', model: 'mock-shared-model' },
+    ];
+
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-a2-degraded-diversity' });
+
+    expect(backupCalls).toBe(1);
+    expect(report.finalStatus).toBe('ok');
+    expect(calls.manager).toHaveLength(1);
+    expect(report.degradedDiversity).toBe(true);
+    expect(report.degradedDiversityDetail).toMatchObject({
+      degraded: true,
+      overlaps: [
+        {
+          model: 'mock-shared-model',
+          seats: ['a1', 'a2'],
+          providers: [PROVIDERS.a1, 'shadow-a2-backup-diversity-mock'],
+        },
+      ],
+    });
+    expect(report.degradedDiversityDetail!.reason).toMatch(/degraded diversity/i);
+    expect(report.degradedDiversityDetail!.reason).toContain('mock-shared-model');
+    expect(report.fallbacks[0]).toMatchObject({
+      seat: 'a2',
+      attempt: 1,
+      originalProvider: PROVIDERS.a2,
+      originalModel: 'mock-a2-model',
+      fallbackProvider: 'shadow-a2-backup-diversity-mock',
+      fallbackModel: 'mock-shared-model',
+      status: null,
+      trigger: 'timeout',
+    });
+    const a2Seat = report.seats.find((seat) => seat.seat === 'a2')!;
+    expect(a2Seat.model).toBe('mock-shared-model');
+    expect(a2Seat.fallback?.trigger).toBe('timeout');
+  });
 });

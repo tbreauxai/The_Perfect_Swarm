@@ -41,7 +41,9 @@ import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import type {
   ShadowAttempt,
   ShadowContractViolation,
+  ShadowDiversityDegradation,
   ShadowErrorEntry,
+  ShadowFallbackRecord,
   ShadowFinalStatus,
   ShadowRunReport,
   ShadowSeatId,
@@ -153,6 +155,178 @@ function schemaViolationFromError(error?: string): ShadowContractViolation {
   return { code: tooManyPicks ? 'TOO_MANY_PICKS' : 'SCHEMA_VALIDATION_FAILED', message };
 }
 
+interface RawFallbackTrigger {
+  fromProvider: string;
+  fromModel: string;
+  toProvider: string;
+  toModel: string;
+  status: number | null;
+  error: string;
+  reason: string;
+}
+
+function numericStatus(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && /^\d{3}$/.test(value.trim())) return Number(value.trim());
+  return null;
+}
+
+function parseFallbackTriggers(events: Array<any>): RawFallbackTrigger[] {
+  const triggers: RawFallbackTrigger[] = [];
+  for (const event of events || []) {
+    if (!event || typeof event !== 'object') continue;
+    const action = String(event.action || '');
+    if (
+      action !== 'Provider Failover Triggered' &&
+      action !== 'Provider Skipped' &&
+      action !== 'Manager Fallback Refused'
+    ) {
+      continue;
+    }
+    const failover = event.failover && typeof event.failover === 'object' ? event.failover : {};
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    const fromProvider = String(
+      failover.fromProvider || output.fromProvider || output.failedProvider || output.provider || '',
+    ).trim();
+    const fromModel = String(
+      failover.fromModel || output.fromModel || output.failedModel || output.model || '',
+    ).trim();
+    const toProvider = String(
+      failover.toProvider || output.toProvider || output.fallbackProvider || '',
+    ).trim();
+    const toModel = String(
+      failover.toModel || output.toModel || output.fallbackModel || '',
+    ).trim();
+    const error = String(
+      failover.errorSnippet || output.errorSnippet || event.error || output.error || '',
+    ).trim();
+    const reason = String(failover.reason || output.reason || '').trim();
+    const status = numericStatus(failover.status ?? output.status);
+    if (!fromProvider && !fromModel && !toProvider && !toModel && !error && !reason) continue;
+    triggers.push({ fromProvider, fromModel, toProvider, toModel, status, error, reason });
+  }
+  return triggers;
+}
+
+function sameEndpoint(
+  provider: string,
+  model: string,
+  originalProvider: string,
+  originalModel: string,
+): boolean {
+  const providerMatches =
+    !originalProvider || !provider || provider.toLowerCase() === originalProvider.toLowerCase();
+  const modelMatches =
+    !originalModel || !model || model.toLowerCase() === originalModel.toLowerCase();
+  return providerMatches && modelMatches;
+}
+
+function formatFallbackTrigger(status: number | null, error: string, reason: string): string {
+  if (status !== null) return String(status);
+  const text = `${reason} ${error}`.toLowerCase();
+  if (/\btimeout\b|timed out|deadline exceeded|aborted/.test(text)) return 'timeout';
+  if (/\b429\b|rate.?limit|too many requests|quota|resource_exhausted/.test(text)) return '429';
+  if (reason) return reason;
+  if (error) return error.slice(0, 120);
+  return 'provider_error';
+}
+
+function extractFallbackRecords(params: {
+  events: Array<any>;
+  seat: ShadowSeatId;
+  attempt: number;
+  kind: 'initial' | 'repair' | 'manager';
+  originalProvider: string;
+  originalModel: string;
+  usedProvider: string;
+  usedModel: string;
+}): ShadowFallbackRecord[] {
+  const events = params.events || [];
+  const startedEvent = events.find((event) => String(event?.action || '') === 'Started execution');
+  const startedEndpoint = parseModelLabel(startedEvent?.modelName);
+  const originalProvider = String(startedEndpoint?.provider || params.originalProvider || '').trim();
+  const originalModel = String(startedEndpoint?.model || params.originalModel || '').trim();
+  const triggers = parseFallbackTriggers(events);
+  const usedProvider = String(params.usedProvider || '').trim();
+  const usedModel = String(params.usedModel || '').trim();
+  const providerDiffers = Boolean(
+    usedProvider && originalProvider && usedProvider.toLowerCase() !== originalProvider.toLowerCase(),
+  );
+  const modelDiffers = Boolean(
+    usedModel && originalModel && usedModel.toLowerCase() !== originalModel.toLowerCase(),
+  );
+  const actualDiffers = providerDiffers || modelDiffers;
+  const matchingOriginal = triggers.filter((trigger) =>
+    sameEndpoint(trigger.fromProvider, trigger.fromModel, originalProvider, originalModel),
+  );
+  const primaryTrigger =
+    matchingOriginal.find((trigger) => trigger.toProvider || trigger.toModel) ||
+    matchingOriginal[matchingOriginal.length - 1] ||
+    triggers.find((trigger) => trigger.toProvider || trigger.toModel) ||
+    triggers[0];
+  const lastTarget = [...triggers].reverse().find((trigger) => trigger.toProvider || trigger.toModel);
+  const targetProvider = primaryTrigger?.toProvider || lastTarget?.toProvider || '';
+  const targetModel = primaryTrigger?.toModel || lastTarget?.toModel || '';
+  if (!actualDiffers && !targetProvider && !targetModel) return [];
+
+  const fallbackProvider = actualDiffers ? usedProvider || targetProvider : targetProvider;
+  const fallbackModel = actualDiffers ? usedModel || targetModel : targetModel;
+  if (!fallbackProvider && !fallbackModel) return [];
+  const status = primaryTrigger?.status ?? null;
+  const error = primaryTrigger?.error || '';
+  const reason = primaryTrigger?.reason || '';
+  return [
+    {
+      seat: params.seat,
+      attempt: params.attempt,
+      kind: params.kind,
+      originalProvider,
+      originalModel,
+      fallbackProvider,
+      fallbackModel,
+      status,
+      error: error || null,
+      reason: reason || null,
+      trigger: formatFallbackTrigger(status, error, reason),
+    },
+  ];
+}
+
+function computeDiversityDegradation(seats: ShadowSeatReport[]): ShadowDiversityDegradation | null {
+  const proposers = seats.filter(
+    (seat) =>
+      (seat.seat === 'a1' || seat.seat === 'a2') &&
+      seat.status !== 'skipped' &&
+      String(seat.model || '').trim(),
+  );
+  if (proposers.length < 2) return null;
+  const byModel = new Map<string, ShadowSeatReport[]>();
+  for (const seat of proposers) {
+    const key = String(seat.model || '').trim().toLowerCase();
+    const group = byModel.get(key) || [];
+    group.push(seat);
+    byModel.set(key, group);
+  }
+  const overlaps = Array.from(byModel.values())
+    .filter((group) => group.length > 1)
+    .map((group) => ({
+      model: String(group[0]!.model || '').trim(),
+      seats: group.map((seat) => seat.seat),
+      providers: Array.from(
+        new Set(group.map((seat) => String(seat.provider || '').trim()).filter(Boolean)),
+      ),
+    }));
+  if (overlaps.length === 0) return null;
+  const summary = overlaps
+    .map((overlap) => `${overlap.seats.join(' and ')} both ran on ${overlap.model}`)
+    .join('; ');
+  return {
+    degraded: true,
+    reason: `degraded diversity: ${summary}; proposing seats no longer cover two different models.`,
+    overlaps,
+  };
+}
+
 function findAgentConfig(snapshot: ShadowSnapshot, seat: ShadowSeatId): ShadowAgentConfig | undefined {
   const patterns: Record<ShadowSeatId, RegExp> = {
     a1: /quant/i,
@@ -220,6 +394,7 @@ interface AttemptOutcome {
   violations: ShadowContractViolation[];
   violationCodes: string[];
   rawPicks: unknown[];
+  fallbacks: ShadowFallbackRecord[];
   scorecard?: any;
   finalManagerResult?: any;
 }
@@ -271,6 +446,16 @@ async function callScorecardAttempt(params: {
   const durationMs = Math.max(0, Date.now() - startedMs);
   const finishedAt = new Date();
   const used = extractActualModel(context.events, String(agent.provider), String(agent.modelName || ''));
+  const fallbacks = extractFallbackRecords({
+    events: context.events,
+    seat,
+    attempt: attemptNo,
+    kind,
+    originalProvider: String(agent.provider || ''),
+    originalModel: String(agent.modelName || ''),
+    usedProvider: used.provider,
+    usedModel: used.model,
+  });
 
   let validation: ShadowValidation;
   let rawText = '';
@@ -345,6 +530,7 @@ async function callScorecardAttempt(params: {
             : {}),
         }
       : {}),
+    ...(fallbacks.length > 0 ? { fallbacks, fallback: fallbacks[0] } : {}),
     ...(error ? { error } : {}),
   };
 
@@ -359,6 +545,7 @@ async function callScorecardAttempt(params: {
     violations,
     violationCodes: violationCodes(violations),
     rawPicks,
+    fallbacks,
     ...(scorecard ? { scorecard } : {}),
   };
 }
@@ -464,6 +651,7 @@ async function executeScorecardSeat(params: {
     : [];
   const finalViolations = finalOutcome.violations || [];
   const finalViolationCodes = finalOutcome.violationCodes || [];
+  const seatFallbacks = attempts.flatMap((attempt) => attempt.fallbacks || []);
   const report: ShadowSeatReport = {
     seat,
     role: meta.role,
@@ -489,6 +677,7 @@ async function executeScorecardSeat(params: {
           ...(finalViolationCodes.length > 0 ? { violationCodes: finalViolationCodes } : {}),
         }
       : {}),
+    ...(seatFallbacks.length > 0 ? { fallbacks: seatFallbacks, fallback: seatFallbacks[0] } : {}),
     ...(!finalOutcome.ok && finalOutcome.error ? { error: finalOutcome.error } : {}),
   };
 
@@ -534,6 +723,16 @@ async function executeManagerSeat(params: {
   const durationMs = Math.max(0, Date.now() - startedMs);
   const finishedAt = new Date();
   const used = extractActualModel(context.events, String(agent.provider), String(agent.modelName || ''));
+  const fallbacks = extractFallbackRecords({
+    events: context.events,
+    seat: 'manager',
+    attempt: 1,
+    kind: 'manager',
+    originalProvider: String(agent.provider || ''),
+    originalModel: String(agent.modelName || ''),
+    usedProvider: used.provider,
+    usedModel: used.model,
+  });
 
   let validation: ShadowValidation;
   let rawText = '';
@@ -584,6 +783,7 @@ async function executeManagerSeat(params: {
     rawText,
     parsedJson,
     validation,
+    ...(fallbacks.length > 0 ? { fallbacks, fallback: fallbacks[0] } : {}),
     ...(error ? { error } : {}),
   };
   const status: ShadowSeatStatus = validation.ok ? 'ok' : thrown !== undefined ? 'error' : 'invalid';
@@ -604,6 +804,7 @@ async function executeManagerSeat(params: {
     repaired: false,
     status,
     attempts: [attempt],
+    ...(fallbacks.length > 0 ? { fallbacks, fallback: fallbacks[0] } : {}),
     ...(error ? { error } : {}),
   };
   return { report, finalManagerResult, errors };
@@ -840,6 +1041,8 @@ export async function runShadowSwarm(
 
   const finishedAt = new Date();
   const finalStatus: ShadowFinalStatus = finalManagerResult ? deriveFinalStatus(finalManagerResult) : 'failed';
+  const allFallbacks = seats.flatMap((seat) => seat.fallbacks || []);
+  const degradedDiversity = computeDiversityDegradation(seats);
   const lessonsPromptBlock = options.lessons ? renderLessonsPromptBlock(options.lessons) : '';
   const lessonsSummary = summarizeLessons(
     options.lessons,
@@ -874,6 +1077,9 @@ export async function runShadowSwarm(
     finalManagerResult,
     errors,
     lessons: lessonsSummary,
+    fallbacks: allFallbacks,
+    degradedDiversity: Boolean(degradedDiversity),
+    ...(degradedDiversity ? { degradedDiversityDetail: degradedDiversity } : {}),
   };
 }
 

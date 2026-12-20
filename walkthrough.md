@@ -288,3 +288,27 @@ Base: current `main` `5fcefd1`. Branch: `fix/shadow-critic-repair-prompt`.
 ## PR
 - PR #392 open against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/392
 - Commit: `9a13448` on `fix/shadow-critic-repair-prompt`.
+
+---
+
+# Shadow Fallback Audit + Degraded Diversity — Walkthrough (`fix/shadow-fallback-diversity`)
+
+Base: current `main` `a175dc1`. Branch: `fix/shadow-fallback-diversity`.
+
+## Fix
+- `scripts/shadow-swarm/types.ts`: added `ShadowFallbackRecord`, `ShadowDiversityOverlap`, and `ShadowDiversityDegradation`; `ShadowAttempt`/`ShadowSeatReport` gain optional `fallbacks[]` + `fallback`, and `ShadowRunReport` gains `fallbacks[]`, `degradedDiversity`, and optional `degradedDiversityDetail`.
+- `scripts/shadow-swarm/run.ts`: `callScorecardAttempt` and `executeManagerSeat` now read `context.events` instead of discarding them. `extractFallbackRecords` matches fallback events (`Provider Failover Triggered`, `Provider Skipped`, `Manager Fallback Refused`) to the attempt, records original provider/model from `Started execution`, provider `status`/`error`/`reason`, fallback provider/model from the actual completed call (or cascade target), `attempt`, `kind`, and normalized `trigger` (`429`, `timeout`, status code, or provider reason/error). Records are attached to each attempt, each seat report, and the top-level run report.
+- Failover behavior in `src/swarm` is untouched. When proposing seats `a1` and `a2` finish on the same actual model (case-insensitive), `computeDiversityDegradation` sets `degradedDiversity: true` with `degradedDiversityDetail` (`degraded: true`, `reason` saying `degraded diversity`, `overlaps[]` with model/seats/providers). The run is not blocked and `errors[]` is unchanged.
+
+## Regression tests (`scripts/shadow-swarm/shadowSwarm.test.ts`)
+- Stubbed a2 primary returns HTTP 429; configured `fallbackProviders` backup answers. Asserts backup was called, `finalStatus: ok`, no errors, `degradedDiversity: false`, and run/seat/attempt fallback records contain original provider/model, fallback provider/model, `status: 429`, `trigger: '429'`, `attempt: 1`, and error/reason.
+- Stubbed a2 primary throws a 30s timeout; backup model matches a1's model. Asserts backup was called, `degradedDiversity: true`, overlap detail names both seats/provider/model with a `degraded diversity` reason, fallback trigger is `timeout`, and the Manager still runs with `finalStatus: ok` (not blocked).
+
+## Checks
+- `npx vitest run scripts/shadow-swarm` — 5 files, 62 tests pass.
+- `npm run lint` — exit 0.
+- `npx tsc --noEmit` — exit 0.
+- `node scripts/generate-architecture-map.mjs` — exit 0.
+
+## PR
+- Pending: branch `fix/shadow-fallback-diversity` against `main`.

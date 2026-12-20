@@ -138,3 +138,12 @@ No schema, Qdrant, env, or flag changes.
 - [x] QA: added regressions in `shadowSwarm.test.ts` for uncited rows twice (fail closed, prompt exact list, raw picks + `UNCITED_ROW` audit), cited-row repair success, and >8 picks (`TOO_MANY_PICKS`); added `dailyLoop.test.ts` uncited-twice NO_PLAY lock test; `npx vitest run scripts/shadow-swarm` 5 files / 60 tests PASS; `npm run lint` exit 0; `npx tsc --noEmit` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
 - [x] Scribe: updated `task.md`, `walkthrough.md`, and `scripts/shadow-swarm/README.md`.
 - [x] Git Master: commit `9a13448`, pushed branch `fix/shadow-critic-repair-prompt`; PR #392 opened against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/392
+
+---
+
+## **[Shadow Fallback Audit + Degraded Diversity | 2026-12-20 | `fix/shadow-fallback-diversity`]**
+- [x] Architect: live 2026-12-19 replay showed a2 configured as `groq / openai/gpt-oss-120b` ran `gemini / gemini-3.5-flash-lite`, same model as a1, with no recorded fallback trigger; `callScorecardAttempt`/`executeManagerSeat` discarded `context.events` after model extraction. Scope: audit only, failover behavior unchanged.
+- [x] Codesmith: added `ShadowFallbackRecord`, `ShadowDiversityOverlap`, `ShadowDiversityDegradation`, and report fields (`fallbacks`, `degradedDiversity`, optional `degradedDiversityDetail`) in `types.ts`; `run.ts` extracts fallback triggers from `Provider Failover Triggered` / `Provider Skipped` / `Manager Fallback Refused` events (original provider/model from `Started execution`, status/error/reason, fallback provider/model, attempt, kind, trigger label `429`/`timeout`/reason) and attaches `fallbacks`/`fallback` to attempts, seat reports, and the run report; computes actual-model overlap across ran `a1`/`a2` and sets degraded-diversity detail without adding errors or blocking.
+- [x] QA: added regressions in `shadowSwarm.test.ts` for a stubbed a2 429 failure falling back to its configured backup with trigger + both models in run/seat/attempt reports, and for an a2 timeout fallback onto a1's model setting `degradedDiversity: true` with detail while Manager still runs and `finalStatus: ok`; `npx vitest run scripts/shadow-swarm` 5 files / 62 tests PASS; `npm run lint` exit 0; `npx tsc --noEmit` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
+- [x] Scribe: updated `task.md`, `walkthrough.md`, and `scripts/shadow-swarm/README.md`.
+- [ ] Git Master: commit, push `fix/shadow-fallback-diversity`, open PR against `main` (not merged).
