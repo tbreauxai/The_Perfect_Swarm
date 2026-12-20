@@ -5,6 +5,7 @@ import {
   getDossierEntryGaps,
   type UnifiedGameDossierEntry,
 } from '../../src/swarm/engine/unifiedDossier.ts';
+import { extractFundamentalsGapNotes } from './snapshotContext.ts';
 
 /**
  * Parses the dossier sections embedded in a DuelOdds shadow snapshot into
@@ -284,6 +285,7 @@ function buildEntry(params: {
     cleanField(dossier?.asOf) ||
     cleanField(market.match(/\bas of\s+([^|\n]+)/i)?.[1]) ||
     undefined;
+  const gapNotes = fundamentals === 'Unavailable' ? [] : extractFundamentalsGapNotes(fundamentals);
   const matchup = header
     ? `${header.away} @ ${header.home}`
     : intel?.matchup || eventId;
@@ -299,6 +301,7 @@ function buildEntry(params: {
     ...(weather ? { weather } : {}),
     ...(venue ? { venue } : {}),
     ...(asOf ? { asOf } : {}),
+    ...(gapNotes.length > 0 ? { gapNotes } : {}),
     hasDirectionalSteam: /Steam:\s*(?!neutral\b|N\/A\b)/i.test(market),
     outCountDiff: /Health\s*Balance:\s*uncertain_questionable\b/i.test(injuries)
       ? 0

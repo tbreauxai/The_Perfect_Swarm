@@ -1,4 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
+import { formatFullBoardCompactText } from '../../src/swarm/engine/fullBoardContext.ts';
+import { adaptShadowSnapshot } from './adapter.ts';
+import { buildSlateSection } from './prompts.ts';
+import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import { validateShadowSnapshotContext } from './snapshotContext.ts';
 
 const COMPACT = [
@@ -37,6 +42,22 @@ const COMPLETE_DOSSIERS = [
 ].join('\n');
 
 const EVENT_IDS = ['nba-1', 'nfl-1'];
+
+const PARTIAL_EVENT_ID = 'mens-college-basketball-401917580';
+const PARTIAL_DOSSIER = [
+  '=== COMPACT SLATE ===',
+  `event_id=${PARTIAL_EVENT_ID} | sport=basketball_ncaab | Away Team @ Home Team | rows=R1:SPR HOME -2.5(-110)`,
+  '',
+  '=== MATCHUP & ENVIRONMENTAL INTEL ===',
+  `Matchup: Away Team @ Home Team [basketball_ncaab, ${PARTIAL_EVENT_ID}]`,
+  '',
+  '=== CRITICAL INJURIES & SCRATCHES ===',
+  `[${PARTIAL_EVENT_ID}] Away Team @ Home Team: None reported`,
+  '',
+  `=== GAME DOSSIER: ${PARTIAL_EVENT_ID} ===`,
+  'Fundamentals: Home (PP): W-L 2-3 | PF/PA 70.8/77.2 | Net Margin: -6.4 | L5: 2-3 | Away (WC): form unavailable (missing: provider_error) | H2H: unavailable (missing: provider_error)',
+  'Market: ML PP(-150) | SPR PP -2.5(-110)',
+].join('\n');
 
 describe('validateShadowSnapshotContext', () => {
   it('rejects a compact-slate-only snapshot', () => {
@@ -94,6 +115,67 @@ describe('validateShadowSnapshotContext', () => {
       ok: false,
       reason: 'missing_event_dossiers',
       missingEventIds: ['nfl-1'],
+    });
+  });
+
+  it('accepts a partial dossier with one real team side and surfaces the gap in built context', () => {
+    const result = validateShadowSnapshotContext({
+      data: PARTIAL_DOSSIER,
+      eventIds: [PARTIAL_EVENT_ID],
+    });
+    expect(result).toMatchObject({ ok: true, reason: null, missingEventIds: [] });
+    expect(result.dataGaps).toEqual([
+      {
+        eventId: PARTIAL_EVENT_ID,
+        gaps: ['Away form: unavailable (provider_error)', 'H2H: unavailable (provider_error)'],
+      },
+    ]);
+
+    const snapshot = adaptShadowSnapshot({
+      request_body: { task: 'test', data: PARTIAL_DOSSIER },
+    });
+    const slate = buildSlateSection(snapshot);
+    expect(slate.text).toContain('Away form: unavailable (provider_error)');
+
+    const entries = parseSnapshotUnifiedDossier(PARTIAL_DOSSIER);
+    expect(entries[0]?.gapNotes).toEqual([
+      'Away form: unavailable (provider_error)',
+      'H2H: unavailable (provider_error)',
+    ]);
+    const board = formatFullBoardCompactText(parseGameHeaders(PARTIAL_DOSSIER), entries);
+    expect(board).toContain('Away form: unavailable (provider_error)');
+    expect(board).toContain('H2H: unavailable (provider_error)');
+  });
+
+  it('still rejects an event with no market and no fundamentals', () => {
+    const noBoth = [
+      '=== COMPACT SLATE ===',
+      `event_id=${PARTIAL_EVENT_ID} | sport=basketball_ncaab | Away Team @ Home Team | rows=R1:SPR HOME -2.5(-110)`,
+      '',
+      '=== MATCHUP & ENVIRONMENTAL INTEL ===',
+      `Matchup: Away Team @ Home Team [basketball_ncaab, ${PARTIAL_EVENT_ID}]`,
+      '',
+      `=== GAME DOSSIER: ${PARTIAL_EVENT_ID} ===`,
+      'Gaps: fundamentals, market',
+    ].join('\n');
+    expect(
+      validateShadowSnapshotContext({ data: noBoth, eventIds: [PARTIAL_EVENT_ID] }),
+    ).toMatchObject({
+      ok: false,
+      reason: 'missing_event_dossiers',
+      missingEventIds: [PARTIAL_EVENT_ID],
+    });
+
+    const placeholderBoth = PARTIAL_DOSSIER.replace(
+      'Fundamentals: Home (PP): W-L 2-3 | PF/PA 70.8/77.2 | Net Margin: -6.4 | L5: 2-3 | Away (WC): form unavailable (missing: provider_error) | H2H: unavailable (missing: provider_error)',
+      'Fundamentals: Home (PP): unavailable (missing: provider_error) | Away (WC): unavailable (missing: provider_error) | H2H: unavailable (missing: provider_error)',
+    ).replace('Market: ML PP(-150) | SPR PP -2.5(-110)', 'Market: unavailable (no market rows)');
+    expect(
+      validateShadowSnapshotContext({ data: placeholderBoth, eventIds: [PARTIAL_EVENT_ID] }),
+    ).toMatchObject({
+      ok: false,
+      reason: 'missing_event_dossiers',
+      missingEventIds: [PARTIAL_EVENT_ID],
     });
   });
 

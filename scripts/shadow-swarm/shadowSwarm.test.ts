@@ -397,6 +397,72 @@ describe('shadow swarm run', () => {
     expect(calls.a1).toHaveLength(0);
   });
 
+  it('runs a partial dossier event and shows the away-form gap to every seat', async () => {
+    const eventId = 'mens-college-basketball-401917580';
+    const partialData = [
+      '=== COMPACT SLATE ===',
+      `event_id=${eventId} | sport=basketball_ncaab | Away Team @ Home Team | rows=R1:SPR HOME -2.5(-110),R2:ML HOME(-150)`,
+      '',
+      '=== MATCHUP & ENVIRONMENTAL INTEL ===',
+      `Matchup: Away Team @ Home Team [basketball_ncaab, ${eventId}]`,
+      '',
+      '=== CRITICAL INJURIES & SCRATCHES ===',
+      `[${eventId}] Away Team @ Home Team: None reported`,
+      '',
+      `=== GAME DOSSIER: ${eventId} ===`,
+      'Fundamentals: Home (PP): W-L 2-3 | PF/PA 70.8/77.2 | Net Margin: -6.4 | L5: 2-3 | Away (WC): form unavailable (missing: provider_error) | H2H: unavailable (missing: provider_error)',
+      'Market: ML PP(-150) | SPR PP -2.5(-110)',
+    ].join('\n');
+    handlers.a1 = () =>
+      JSON.stringify({
+        seat: 'a1',
+        picks: [{ row: 'R1', note: 'home form edge' }],
+        parlay: { rows: ['R1'], targetFit: 'in' },
+        edge: 2,
+        key_risk: 'away form gap',
+        confidence: 0.6,
+        status: 'ok',
+      });
+    handlers.a2 = () =>
+      JSON.stringify({
+        seat: 'a2',
+        picks: [{ row: 'R1', note: 'market edge' }],
+        edge: 1.5,
+        key_risk: 'away form gap',
+        confidence: 0.55,
+        status: 'ok',
+      });
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        picks: [{ row: 'R1', note: 'cleanest leg' }],
+        edge: 1,
+        key_risk: 'gap risk',
+        confidence: 0.58,
+        status: 'ok',
+        row_risks: [{ row: 'R1', key_risk: 'away form gap' }],
+      });
+    handlers.manager = () =>
+      JSON.stringify({
+        ui_title: 'Partial dossier card',
+        summary: 'R1 is the cleanest leg.',
+        picks: [{ row: 'R1' }],
+        wageringPass: false,
+        criticApproved: true,
+        scorecards: [],
+        components: [],
+      });
+    const request = makeRawRequest();
+    request.eventIds = [eventId];
+    request.data = partialData;
+    const report = await runShadowSwarm(adaptShadowSnapshot(request), { timeoutMs: 5000 });
+    expect(report.finalStatus).toBe('ok');
+    expect(calls.a1[0]!.prompt).toContain('Away form: unavailable (provider_error)');
+    expect(calls.a2[0]!.prompt).toContain('Away form: unavailable (provider_error)');
+    expect(calls.critic[0]!.prompt).toContain('Away form: unavailable (provider_error)');
+    expect(calls.manager[0]!.prompt).toContain('Away form: unavailable (provider_error)');
+  });
+
   it('reuses the real seat prompts, system instructions, schemas, and configs', async () => {
     const snapshot = adaptShadowSnapshot(makeExportedSnapshot());
     const report = await runShadowSwarm(snapshot, { timeoutMs: 5000 });

@@ -15,6 +15,7 @@ import { renderScorecardManagerPrompt } from '../../src/swarm/engine/scorecardMa
 import { isQuantSeatName } from '../../src/swarm/engine/seatToolLoop.ts';
 import type { Blackboard } from '../../src/swarm/engine/blackboard.ts';
 import type { ShadowSnapshot } from './adapter.ts';
+import { validateShadowSnapshotContext } from './snapshotContext.ts';
 
 export interface PromptParts {
   systemInstruction: string;
@@ -42,7 +43,15 @@ export function buildSlateSection(snapshot: ShadowSnapshot): { text: string; gam
   const maxOptions = Math.max(1, ...headers.map((header) => (header.options || []).length));
   const rendered = renderHeaders(headers, Number.MAX_SAFE_INTEGER, maxOptions);
   const extra = buildExtraSnapshotContext(snapshot.data);
-  const contextBlock = extra ? `\n\nSnapshot Context:\n${extra}` : '';
+  const snapshotCheck = validateShadowSnapshotContext(snapshot);
+  const gapLines = snapshotCheck.dataGaps.flatMap((entry) =>
+    entry.gaps.map((gap) => `[${entry.eventId}] ${gap}`),
+  );
+  const gapBlock = gapLines.length > 0 ? `Snapshot Data Gaps:\n${gapLines.join('\n')}` : '';
+  const contextParts = [extra, gapBlock].filter(Boolean);
+  const contextBlock = contextParts.length > 0
+    ? `\n\nSnapshot Context:\n${contextParts.join('\n\n')}`
+    : '';
   return { text: `\n\nGame Slate:\n${rendered}${contextBlock}`, gameCount: headers.length };
 }
 
