@@ -13,7 +13,7 @@ import {
   ANALYST_SYSTEM_INSTRUCTION,
   MANAGER_SYSTEM_INSTRUCTION,
 } from '../../src/swarm/engine/constants.ts';
-import { SCORECARD_CRITIC_SYSTEM_INSTRUCTION } from '../../src/swarm/engine/scorecardCritic.ts';
+import { SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './prompts.ts';
 import { ManagerResponseSchema } from '../../src/swarm/schemas.ts';
 import { adaptShadowSnapshot, ShadowSnapshotError } from './adapter.ts';
 import { runShadowSwarm, writeShadowReport } from './run.ts';
@@ -57,17 +57,9 @@ const A2_CARD = {
 
 const CRITIC_CARD = {
   seat: 'critic',
-  picks: [
-    { row: 'R1', note: 'cleanest leg' },
-    { row: 'R4', note: 'line value' },
-  ],
-  edge: 1.2,
-  key_risk: 'breakout guard risk',
-  confidence: 0.6,
-  status: 'ok',
-  row_risks: [
-    { row: 'R1', key_risk: 'injury risk' },
-    { row: 'R4', key_risk: 'weather risk' },
+  verdicts: [
+    { row: 'R1', verdict: 'approve', note: 'cleanest leg; injury risk; breakout guard risk' },
+    { row: 'R4', verdict: 'approve', note: 'line value; weather risk' },
   ],
 };
 
@@ -145,14 +137,9 @@ const DOSSIER_A2_CARD = {
 
 const DOSSIER_CRITIC_CARD = {
   seat: 'critic',
-  picks: [{ row: 'R1', note: 'cleanest leg' }],
-  edge: 1.1,
-  key_risk: 'guard risk',
-  confidence: 0.58,
-  status: 'ok',
-  row_risks: [
-    { row: 'R1', key_risk: 'injury risk' },
-    { row: 'R5', key_risk: 'totals variance' },
+  verdicts: [
+    { row: 'R1', verdict: 'approve', note: 'cleanest leg; injury risk' },
+    { row: 'R5', verdict: 'risk', note: 'totals variance' },
   ],
 };
 
@@ -435,12 +422,7 @@ describe('shadow swarm run', () => {
     handlers.critic = () =>
       JSON.stringify({
         seat: 'critic',
-        picks: [{ row: 'R1', note: 'cleanest leg' }],
-        edge: 1,
-        key_risk: 'gap risk',
-        confidence: 0.58,
-        status: 'ok',
-        row_risks: [{ row: 'R1', key_risk: 'away form gap' }],
+        verdicts: [{ row: 'R1', verdict: 'approve', note: 'cleanest leg; away form gap' }],
       });
     handlers.manager = () =>
       JSON.stringify({
@@ -491,13 +473,25 @@ describe('shadow swarm run', () => {
     expect(a2Call.prompt).toContain('Lead with directional steam and line movement value');
     expect(a2Call.systemInstruction).toContain(ANALYST_SYSTEM_INSTRUCTION.split('\n')[0]!);
 
-    expect(criticCall.systemInstruction).toBe(SCORECARD_CRITIC_SYSTEM_INSTRUCTION);
+    expect(criticCall.systemInstruction).toBe(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
     expect(criticCall.prompt).toContain('Analyst scorecards');
     expect(criticCall.prompt).toContain('Cited rows');
     expect(criticCall.prompt).toContain('"seat":"critic"');
-    expect(criticCall.prompt).toContain('"row_risks"');
+    expect(criticCall.prompt).toContain('"verdicts"');
+    const criticOutputFormat = criticCall.prompt.slice(
+      criticCall.prompt.indexOf('CRITIC VERDICT OUTPUT FORMAT')
+    );
+    expect(criticOutputFormat).not.toContain('"picks":[');
+    expect(criticOutputFormat).not.toContain('"row_risks":[');
+    expect(criticCall.config.responseJsonSchema.properties).not.toHaveProperty('picks');
+    expect(criticCall.config.responseJsonSchema.properties).not.toHaveProperty('row_risks');
     expect(criticCall.prompt).toContain('home line value');
     expect(criticCall.prompt).toContain('market steam edge');
+    expect(criticCall.config.responseJsonSchema.properties.verdicts.items.properties.verdict.enum).toEqual([
+      'approve',
+      'veto',
+      'risk',
+    ]);
     expect(criticCall.prompt).not.toContain('CRITICAL INJURIES & SCRATCHES');
     expect(criticCall.config.maxTokens).toBe(2000);
     expect(criticCall.config.reasoning).toEqual({ enabled: false, exclude: true });
@@ -658,7 +652,7 @@ describe('shadow swarm run', () => {
     expect(report.seats.find((seat) => seat.seat === 'manager')!.parsedJson).toEqual(report.finalManagerResult);
     expect(report.seats.find((seat) => seat.seat === 'critic')!.parsedJson).toMatchObject({
       seat: 'critic',
-      key_risk: 'breakout guard risk',
+      verdicts: CRITIC_CARD.verdicts,
     });
   });
 
@@ -755,149 +749,194 @@ describe('shadow swarm run', () => {
     expect(report.errors).toEqual([]);
   });
 
-  it('regression (b): rejects an uncited or misbound Critic row after one repair and skips the Manager', async () => {
+  it('enumerates exact cited rows for the Critic and lets the Manager run when verdicts match', async () => {
     handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
     handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
-    handlers.critic = () =>
-      JSON.stringify({
-        ...DOSSIER_CRITIC_CARD,
-        picks: [
-          { row: 'R12', note: 'Georgia Tech +7.5' },
-          { row: 'R5', note: 'Georgia Tech +7.5' },
-        ],
-      });
+    handlers.critic = () => JSON.stringify(DOSSIER_CRITIC_CARD);
     handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-contract' });
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-enumerated-ok' });
 
-    expect(calls.critic).toHaveLength(2);
-    expect(calls.manager).toHaveLength(0);
-    expect(calls.critic[1]!.prompt).toContain('critic contract violated');
-    expect(report.finalStatus).toBe('failed');
-    expect(report.finalManagerResult).toBeNull();
+    expect(calls.critic).toHaveLength(1);
+    expect(calls.manager).toHaveLength(1);
+    expect(report.finalStatus).toBe('ok');
+    expect(report.errors).toEqual([]);
+    const criticPrompt = calls.critic[0]!.prompt;
+    const row1Line = '1. row: R1 | market: spread | side: GT | label: SPR GT +7.5(-110) | analyst reason: a1: home form edge; a2: market steam edge';
+    const row5Line = '2. row: R5 | market: total | side: over | label: TOT O 148.5(-110) | analyst reason: a1: totals value';
+    expect(criticPrompt).toContain(row1Line);
+    expect(criticPrompt).toContain(row5Line);
+    expect(criticPrompt.indexOf(row1Line)).toBeLessThan(criticPrompt.indexOf(row5Line));
+    expect(criticPrompt).toContain('verdicts MUST contain exactly 2 entries: the rows R1, R5, in the exact same order.');
+    expect(calls.critic[0]!.config.responseJsonSchema.properties.verdicts.items.properties.row.enum).toEqual(['R1', 'R5']);
+    expect(calls.critic[0]!.config.responseJsonSchema.properties.verdicts.items.properties.verdict.enum).toEqual([
+      'approve',
+      'veto',
+      'risk',
+    ]);
     const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
-    expect(criticSeat.status).toBe('invalid');
+    expect(criticSeat.status).toBe('ok');
     expect(criticSeat.repaired).toBe(false);
-    expect(criticSeat.attempts).toHaveLength(2);
-    expect(report.seats.find((seat) => seat.seat === 'manager')!.status).toBe('skipped');
-    expect(report.errors.some((error) => error.seat === 'critic' && /R12.*not in the analysts' cited rows/.test(error.message))).toBe(true);
-    expect(report.errors.some((error) => /label contradicts bound row/.test(error.message))).toBe(true);
-    expect(report.errors.some((error) => /Manager was not run/.test(error.message))).toBe(true);
+    expect(criticSeat.citedRows).toEqual(['R1', 'R5']);
+    expect(criticSeat.criticTask).toEqual([
+      {
+        row: 'R1',
+        market: 'spread',
+        side: 'GT',
+        label: 'SPR GT +7.5(-110)',
+        analystReason: 'a1: home form edge; a2: market steam edge',
+        analystReasons: [
+          { seat: 'a1', reason: 'home form edge' },
+          { seat: 'a2', reason: 'market steam edge' },
+        ],
+      },
+      {
+        row: 'R5',
+        market: 'total',
+        side: 'over',
+        label: 'TOT O 148.5(-110)',
+        analystReason: 'a1: totals value',
+        analystReasons: [{ seat: 'a1', reason: 'totals value' }],
+      },
+    ]);
+    expect(criticSeat.parsedJson).toEqual(DOSSIER_CRITIC_CARD);
+    expect((report.finalManagerResult as any).picks).toEqual([{ row: 'R1' }]);
   });
 
-  it('repairs one Critic contract violation when the retry cites allowed rows with full row_risks', async () => {
+  it('repairs one Critic verdict violation when the retry returns the exact rows in order', async () => {
     handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
     handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    const missingRowCard = {
+      seat: 'critic',
+      verdicts: [{ row: 'R1', verdict: 'approve', note: 'cleanest leg; injury risk' }],
+    };
     handlers.critic = (_options, callNumber) =>
-      JSON.stringify(
-        callNumber === 1
-          ? {
-              ...DOSSIER_CRITIC_CARD,
-              picks: [{ row: 'R12', note: 'Georgia Tech +7.5' }],
-              row_risks: [{ row: 'R1', key_risk: 'injury risk' }],
-            }
-          : DOSSIER_CRITIC_CARD
-      );
+      JSON.stringify(callNumber === 1 ? missingRowCard : DOSSIER_CRITIC_CARD);
     handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-repair' });
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-verdict-repair' });
 
     expect(calls.critic).toHaveLength(2);
     expect(calls.manager).toHaveLength(1);
     expect(report.finalStatus).toBe('ok');
+    expect(report.errors).toEqual([]);
     const repairPrompt = calls.critic[1]!.prompt;
-    expect(repairPrompt).toContain('Allowed row ids (exact, in order): R1, R5');
-    expect(repairPrompt).toContain('Picks MUST come from that list');
-    expect(repairPrompt).toContain('At most 8 picks.');
-    expect(repairPrompt).toContain('Every cited row needs a row_risk');
+    expect(repairPrompt).toContain('Expected rows in exact order (2 entries): R1, R5');
+    expect(repairPrompt).toContain('Return exactly one verdict per expected row, in the same order.');
+    expect(repairPrompt).toContain('Do NOT add rows, omit rows, duplicate rows, reorder rows, or emit picks/row_risks.');
     const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
     expect(criticSeat.status).toBe('ok');
     expect(criticSeat.repaired).toBe(true);
     expect(criticSeat.citedRows).toEqual(['R1', 'R5']);
-    expect(report.errors).toEqual([]);
+    expect(criticSeat.attempts[0]!.violationCodes).toEqual(['MISSING_ROW_VERDICT']);
+    expect(criticSeat.attempts[0]!.rawVerdicts).toEqual(missingRowCard.verdicts);
+    expect(criticSeat.attempts[1]!.violationCodes).toBeUndefined();
   });
 
-  it('records raw picks and violation codes when the Critic returns uncited rows twice and fails closed NO PLAY', async () => {
+  for (const scenario of [
+    {
+      label: 'adds an extra uncited row',
+      verdicts: [
+        { row: 'R1', verdict: 'approve', note: 'cleanest leg' },
+        { row: 'R5', verdict: 'risk', note: 'totals variance' },
+        { row: 'R9', verdict: 'approve', note: 'extra row' },
+      ],
+      code: 'UNCITED_ROW',
+      offendingRow: 'R9',
+    },
+    {
+      label: 'omits a cited row',
+      verdicts: [{ row: 'R1', verdict: 'approve', note: 'cleanest leg' }],
+      code: 'MISSING_ROW_VERDICT',
+      offendingRow: 'R5',
+    },
+    {
+      label: 'reorders the cited rows',
+      verdicts: [
+        { row: 'R5', verdict: 'risk', note: 'totals variance' },
+        { row: 'R1', verdict: 'approve', note: 'cleanest leg' },
+      ],
+      code: 'VERDICT_ROW_ORDER_MISMATCH',
+      offendingRow: 'R1, R5',
+    },
+  ]) {
+    it(`rejects a Critic that ${scenario.label} after repair and fails closed NO PLAY`, async () => {
+      handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+      handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+      const badCard = { seat: 'critic', verdicts: scenario.verdicts };
+      handlers.critic = () => JSON.stringify(badCard);
+      handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+      const snapshot = adaptShadowSnapshot(makeDossierRequest());
+      const report = await runShadowSwarm(snapshot, {
+        timeoutMs: 5000,
+        runId: `run-critic-${scenario.code.toLowerCase()}`,
+      });
+
+      expect(calls.critic).toHaveLength(2);
+      expect(calls.manager).toHaveLength(0);
+      expect(calls.critic[1]!.prompt).toContain('Expected rows in exact order (2 entries): R1, R5');
+      expect(calls.critic[1]!.prompt).toContain(`critic verdict contract violated`);
+      expect(report.finalStatus).toBe('failed');
+      expect(report.finalManagerResult).toBeNull();
+      const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+      expect(criticSeat.status).toBe('invalid');
+      expect(criticSeat.repaired).toBe(false);
+      expect(criticSeat.citedRows).toEqual(['R1', 'R5']);
+      expect(criticSeat.violationCodes).toEqual([scenario.code]);
+      expect(criticSeat.validation.violationCodes).toEqual([scenario.code]);
+      expect(criticSeat.rawVerdicts).toEqual(scenario.verdicts);
+      expect(criticSeat.attempts).toHaveLength(2);
+      for (const attempt of criticSeat.attempts) {
+        expect(attempt.rawVerdicts).toEqual(scenario.verdicts);
+        expect(attempt.violationCodes).toEqual([scenario.code]);
+      }
+      const criticError = report.errors.find((error) => error.seat === 'critic' && /one repair/.test(error.message))!;
+      expect(criticError.message).toContain(scenario.offendingRow);
+      expect(criticError.message).toContain('R1, R5');
+      expect(criticError.violationCodes).toEqual([scenario.code]);
+      expect(criticError.rawVerdicts).toEqual(scenario.verdicts);
+      expect(report.seats.find((seat) => seat.seat === 'manager')!.status).toBe('skipped');
+      expect(report.errors.some((error) => /Manager was not run/.test(error.message))).toBe(true);
+    });
+  }
+
+  it('rejects the old free-pick Critic shape as schema-invalid after repair', async () => {
     handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
     handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
-    const uncitedPicks = [
-      { row: 'R12', note: 'uncited row' },
-      { row: 'R34', note: 'uncited row' },
-    ];
-    handlers.critic = () =>
-      JSON.stringify({
-        ...DOSSIER_CRITIC_CARD,
-        picks: uncitedPicks,
-        row_risks: [
-          { row: 'R1', key_risk: 'injury risk' },
-          { row: 'R5', key_risk: 'totals variance' },
-        ],
-      });
+    const oldFreePickCard = {
+      seat: 'critic',
+      picks: [{ row: 'R1', note: 'cleanest leg' }],
+      edge: 1.1,
+      key_risk: 'guard risk',
+      confidence: 0.58,
+      status: 'ok',
+      row_risks: [
+        { row: 'R1', key_risk: 'injury risk' },
+        { row: 'R5', key_risk: 'totals variance' },
+      ],
+    };
+    handlers.critic = () => JSON.stringify(oldFreePickCard);
     handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
     const report = await runShadowSwarm(snapshot, {
       timeoutMs: 5000,
-      runId: 'run-critic-uncited-twice',
+      runId: 'run-critic-old-free-pick',
     });
 
     expect(calls.critic).toHaveLength(2);
     expect(calls.manager).toHaveLength(0);
-    expect(calls.critic[1]!.prompt).toContain('Allowed row ids (exact, in order): R1, R5');
-    expect(calls.critic[1]!.prompt).toContain('Picks MUST come from that list');
-    expect(calls.critic[1]!.prompt).toContain('At most 8 picks.');
-    expect(calls.critic[1]!.prompt).toContain('Every cited row needs a row_risk');
+    expect(calls.critic[1]!.prompt).toContain('Expected rows in exact order (2 entries): R1, R5');
+    expect(calls.critic[1]!.prompt).toContain('critic verdict scorecard');
     expect(report.finalStatus).toBe('failed');
     expect(report.finalManagerResult).toBeNull();
     const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
     expect(criticSeat.status).toBe('invalid');
     expect(criticSeat.repaired).toBe(false);
-    expect(criticSeat.citedRows).toEqual(['R1', 'R5']);
-    expect(criticSeat.rawPicks).toEqual(uncitedPicks);
-    expect(criticSeat.violationCodes).toEqual(['UNCITED_ROW']);
-    expect(criticSeat.validation.violationCodes).toEqual(['UNCITED_ROW']);
-    expect(criticSeat.attempts).toHaveLength(2);
-    for (const attempt of criticSeat.attempts) {
-      expect(attempt.rawPicks).toEqual(uncitedPicks);
-      expect(attempt.violationCodes).toEqual(['UNCITED_ROW']);
-    }
-    const finalError = report.errors.find(
-      (error) => error.seat === 'critic' && /scorecard validation failed after one repair/.test(error.message),
-    )!;
-    expect(finalError.violationCodes).toEqual(['UNCITED_ROW']);
-    expect(finalError.rawPicks).toEqual(uncitedPicks);
+    expect(criticSeat.violationCodes).toEqual(['SCHEMA_VALIDATION_FAILED']);
+    expect(criticSeat.validation.error).toMatch(/verdicts|picks/i);
+    expect(criticSeat.rawPicks).toEqual(oldFreePickCard.picks);
+    expect(criticSeat.rawVerdicts).toEqual([]);
     expect(report.seats.find((seat) => seat.seat === 'manager')!.status).toBe('skipped');
-    expect(report.errors.some((error) => /Manager was not run/.test(error.message))).toBe(true);
-  });
-
-  it('records TOO_MANY_PICKS when the repaired Critic returns more than 8 picks', async () => {
-    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
-    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
-    const tooManyPicks = Array.from({ length: 9 }, (_, index) => ({
-      row: `R${index + 1}`,
-      note: 'too many',
-    }));
-    handlers.critic = () =>
-      JSON.stringify({
-        ...DOSSIER_CRITIC_CARD,
-        picks: tooManyPicks,
-      });
-    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
-    const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, {
-      timeoutMs: 5000,
-      runId: 'run-critic-too-many-picks',
-    });
-
-    expect(calls.critic).toHaveLength(2);
-    expect(calls.manager).toHaveLength(0);
-    expect(calls.critic[1]!.prompt).toContain('At most 8 picks.');
-    expect(calls.critic[1]!.prompt).toContain('Allowed row ids (exact, in order): R1, R5');
-    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
-    expect(criticSeat.status).toBe('invalid');
-    expect(criticSeat.violationCodes).toEqual(['TOO_MANY_PICKS']);
-    expect(criticSeat.rawPicks).toEqual(tooManyPicks);
-    expect(report.finalStatus).toBe('failed');
-    expect(report.finalManagerResult).toBeNull();
   });
 
   it('regression (c): injects Overlap: 0 rows and flags a Manager consensus claim when a1 and a2 share no rows', async () => {
@@ -910,15 +949,11 @@ describe('shadow swarm run', () => {
       });
     handlers.critic = () =>
       JSON.stringify({
-        ...DOSSIER_CRITIC_CARD,
-        picks: [
-          { row: 'R1', note: 'cleanest leg' },
-          { row: 'R9', note: 'line value' },
-        ],
-        row_risks: [
-          { row: 'R1', key_risk: 'injury risk' },
-          { row: 'R5', key_risk: 'totals variance' },
-          { row: 'R9', key_risk: 'market variance' },
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'approve', note: 'cleanest leg; injury risk' },
+          { row: 'R5', verdict: 'risk', note: 'totals variance' },
+          { row: 'R9', verdict: 'approve', note: 'line value; market variance' },
         ],
       });
     handlers.manager = () =>
@@ -970,9 +1005,11 @@ describe('shadow swarm run', () => {
     handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
     handlers.critic = () =>
       JSON.stringify({
-        ...DOSSIER_CRITIC_CARD,
-        picks: [],
-        status: 'no_play',
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'veto', note: 'injury risk' },
+          { row: 'R5', verdict: 'veto', note: 'totals variance' },
+        ],
       });
     handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeDossierRequest());

@@ -1,7 +1,15 @@
+import { z } from 'zod';
 import {
   checkPickRowSideBinding,
+  hydratePickFromBoundRow,
   type RowOptionEntry,
 } from '../../src/swarm/tools/marketRowBinding.ts';
+import { ScorecardRowIdSchema } from '../../src/swarm/types.ts';
+import { parseStrictJsonObject } from '../../src/swarm/parser.ts';
+import type {
+  ShadowCriticRowTaskEntry,
+  ShadowCriticVerdictScorecard,
+} from './types.ts';
 
 export interface AnalystOverlap {
   count: number;
@@ -13,8 +21,27 @@ export interface AnalystOverlap {
 export type CriticViolationCode =
   | 'INVALID_ROW_ID'
   | 'UNCITED_ROW'
+  | 'MISSING_ROW_VERDICT'
+  | 'DUPLICATE_ROW_VERDICT'
+  | 'VERDICT_ROW_ORDER_MISMATCH'
   | 'LABEL_SIDE_MISMATCH'
-  | 'MISSING_ROW_RISK';
+  | 'MISSING_ROW_RISK'
+  | 'SCHEMA_VALIDATION_FAILED';
+
+export const CRITIC_VERDICT_NOTE_MAX_CHARS = 120;
+export const CriticRowVerdictSchema = z.object({
+  row: ScorecardRowIdSchema,
+  verdict: z.enum(['approve', 'veto', 'risk']),
+  note: z.string().min(1).max(CRITIC_VERDICT_NOTE_MAX_CHARS),
+}).strict();
+
+export const CriticVerdictScorecardSchema = z.object({
+  seat: z.string().min(1),
+  verdicts: z.array(CriticRowVerdictSchema),
+  key_risk: z.string().max(CRITIC_VERDICT_NOTE_MAX_CHARS).optional(),
+  confidence: z.number().min(0).max(1).optional(),
+  status: z.enum(['ok', 'no_play']).optional(),
+}).strict();
 
 export interface CriticContractViolation {
   code: CriticViolationCode;
@@ -90,74 +117,249 @@ export function computeAnalystOverlap(a1Scorecard: any, a2Scorecard: any): Analy
   return { count: rows.length, rows, a1Rows, a2Rows };
 }
 
-/** Adds the exact cited-row shortlist and hard constraints to a Critic repair prompt. */
-export function appendCriticRepairGuidance(repairedPrompt: string, citedRows: string[]): string {
-  const allowed = citedRows
+function cleanReason(value: unknown, maxLen = 200): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+function fallbackMarketFromLabel(text: string): string | undefined {
+  if (/^\s*(?:ML|MONEYLINE|H2H)\b/i.test(text)) return 'moneyline';
+  if (/^\s*(?:TOT|TOTAL|O\/U|OVER|UNDER)\b/i.test(text)) return 'total';
+  if (/^\s*(?:SPR|SPREAD)\b/i.test(text)) return 'spread';
+  if (/[+-]\d+(?:\.\d+)?/.test(text) && !/\b(?:ml|h2h|moneyline)\b/i.test(text)) return 'spread';
+  if (/\b(?:ml|h2h|moneyline)\b/i.test(text)) return 'moneyline';
+  return undefined;
+}
+
+function fallbackSideFromLabel(text: string): string | undefined {
+  const ou = text.match(/\b(over|under|o|u)\s*\d/i);
+  if (ou) return /^o/i.test(ou[1] || '') ? 'over' : 'under';
+  return text
+    .replace(/^\s*(?:SPR|SPREAD|ML|MONEYLINE|H2H|TOT|TOTAL)\s*/i, '')
+    .replace(/\s*\([^)]*\)\s*$/g, '')
+    .replace(/\s*[+-]?\d+(?:\.\d+)?\s*$/g, '')
+    .trim() || undefined;
+}
+
+/**
+ * Server-side Critic task: one entry per exact cited row id (in the given order),
+ * with the bound market/side/label from the row map and the analysts' reasons.
+ */
+export function buildCriticRowTask(params: {
+  citedRows: string[];
+  rowMap: Map<string, RowOptionEntry>;
+  citedLines?: Array<{ row: string; line: string }>;
+  analysts: Array<{ seat: string; scorecard: any }>;
+}): ShadowCriticRowTaskEntry[] {
+  const reasonsByRow = new Map<string, Array<{ seat: string; reason: string }>>();
+  const addReason = (seat: string, row: string, reason: string) => {
+    const list = reasonsByRow.get(row) || [];
+    if (list.some((entry) => entry.seat === seat)) return;
+    list.push({ seat, reason: reason.slice(0, 120) });
+    reasonsByRow.set(row, list);
+  };
+  for (const analyst of params.analysts || []) {
+    const card = analyst?.scorecard;
+    if (!card || typeof card !== 'object') continue;
+    const seat = String(analyst.seat || 'analyst');
+    const cardKeyRisk = cleanReason(card.key_risk);
+    const seenRows = new Set<string>();
+    for (const pick of Array.isArray(card.picks) ? card.picks : []) {
+      const row = normalizeRowId(pick);
+      if (!row) continue;
+      const reason =
+        cleanReason(pick?.note) || cleanReason(pick?.reason) || cardKeyRisk || 'cited pick';
+      addReason(seat, row, reason);
+      seenRows.add(row);
+    }
+    for (const rawRow of Array.isArray(card.parlay?.rows) ? card.parlay.rows : []) {
+      const row = normalizeRowId(rawRow);
+      if (!row || seenRows.has(row)) continue;
+      const reason = cardKeyRisk ? `parlay leg; key risk: ${cardKeyRisk}` : 'parlay leg';
+      addReason(seat, row, reason);
+      seenRows.add(row);
+    }
+  }
+  const citedLineByRow = new Map(
+    (params.citedLines || []).map((line) => [String(line.row || '').toUpperCase(), line.line])
+  );
+  return (params.citedRows || []).map((rawRow) => {
+    const row = String(rawRow || '').trim().toUpperCase();
+    const rowEntry = params.rowMap.get(row);
+    const label = String(rowEntry?.text || citedLineByRow.get(row) || row).trim();
+    const hydrated: any = { row };
+    try {
+      hydratePickFromBoundRow(hydrated, params.rowMap);
+    } catch {
+      // Keep the raw label fallback when a row cannot be hydrated.
+    }
+    const market = String(hydrated.market || fallbackMarketFromLabel(label) || 'unknown').trim();
+    const side = String(hydrated.side || fallbackSideFromLabel(label) || label).trim();
+    const analystReasons = reasonsByRow.get(row) || [];
+    const analystReason =
+      analystReasons.length > 0
+        ? analystReasons.map((entry) => `${entry.seat}: ${entry.reason}`).join('; ')
+        : 'no analyst reason recorded';
+    return { row, market, side, label, analystReason, analystReasons };
+  });
+}
+
+/** JSON schema advertised to providers for the enumerated Critic verdict response. */
+export function buildCriticVerdictResponseSchema(citedRows: string[]): Record<string, any> {
+  const rows = citedRows
     .map((row) => String(row || '').trim().toUpperCase())
     .filter(Boolean);
-  const list = allowed.length > 0 ? allowed.join(', ') : 'none';
+  return {
+    type: 'object',
+    properties: {
+      seat: { type: 'string' },
+      verdicts: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            row: rows.length > 0 ? { type: 'string', enum: rows } : { type: 'string' },
+            verdict: { type: 'string', enum: ['approve', 'veto', 'risk'] },
+            note: { type: 'string' },
+          },
+          required: ['row', 'verdict', 'note'],
+        },
+      },
+      key_risk: { type: 'string' },
+      confidence: { type: 'number' },
+      status: { type: 'string', enum: ['ok', 'no_play'] },
+    },
+    required: ['seat', 'verdicts'],
+  };
+}
+
+/** Strict critic response validation: old free-pick scorecards fail schema validation. */
+export function validateCriticVerdictResponse(
+  raw: unknown,
+  seat: string = 'critic'
+): { ok: boolean; scorecard?: ShadowCriticVerdictScorecard; error?: string } {
+  const strict = parseStrictJsonObject(raw);
+  if (!strict.ok) {
+    return { ok: false, error: strict.error || 'critic reply is not a strict JSON object' };
+  }
+  const candidate = { ...(strict.data || {}), seat };
+  const parsed = CriticVerdictScorecardSchema.safeParse(candidate);
+  if (!parsed.success) {
+    const error = (parsed.error.issues || [])
+      .map((issue: any) => `${(issue.path || []).join('.') || '(root)'}: ${issue.message}`)
+      .join('; ')
+      .slice(0, 400);
+    return { ok: false, error: error || 'invalid critic verdict scorecard' };
+  }
+  return { ok: true, scorecard: parsed.data };
+}
+
+/** Adds the exact ordered cited rows and verdict shape to a Critic repair prompt. */
+export function buildCriticVerdictRepairPrompt(
+  basePrompt: string,
+  error: string | undefined,
+  citedRows: string[]
+): string {
+  const expected = citedRows
+    .map((row) => String(row || '').trim().toUpperCase())
+    .filter(Boolean);
+  const list = expected.length > 0 ? expected.join(', ') : 'none';
   return [
-    repairedPrompt,
+    basePrompt,
     '',
-    'CRITIC CONTRACT REPAIR:',
-    `Allowed row ids (exact, in order): ${list}`,
-    `Picks MUST come from that list: ${list}. Do not pick any row outside it.`,
-    'At most 8 picks.',
-    'Every cited row needs a row_risk entry in row_risks (not only the picked rows).',
-    'Each pick label must match its row market and side.',
+    `[SYSTEM: Your previous reply was not a valid critic verdict scorecard (${error || 'validation failed'}). Reply again with the corrected JSON object only.]`,
+    '',
+    'CRITIC VERDICT REPAIR:',
+    `Expected rows in exact order (${expected.length} entries): ${list}`,
+    'Return exactly one verdict per expected row, in the same order.',
+    'Each entry MUST be {"row":"R1","verdict":"approve|veto|risk","note":"short note"}.',
+    'Do NOT add rows, omit rows, duplicate rows, reorder rows, or emit picks/row_risks.',
   ].join('\n');
 }
 
-/** Hard Critic contract: cited-row subset, row_risks coverage, and row/side binding. */
-export function validateCriticContract(params: {
+/** Hard Critic verdict contract: exactly one verdict per cited row, in the same order. */
+export function validateCriticVerdicts(params: {
   scorecard: any;
   citedRows: string[];
-  rowMap: Map<string, RowOptionEntry>;
 }): CriticContractResult {
-  const { scorecard, rowMap } = params;
-  const cited = sortRows(params.citedRows.map((row) => row.toUpperCase()));
-  const citedSet = new Set(cited);
+  const expected: string[] = params.citedRows
+    .map((row) => String(row || '').trim().toUpperCase())
+    .filter(Boolean);
+  const expectedText = expected.length > 0 ? expected.join(', ') : 'none';
+  const expectedSet = new Set<string>(expected);
+  const verdicts: any[] = Array.isArray(params.scorecard?.verdicts) ? params.scorecard.verdicts : [];
+  const actualRows: string[] = verdicts.map((entry: any) => normalizeRowId(entry?.row) || '');
+  const actualSet = new Set<string>(actualRows.filter(Boolean));
   const errors: string[] = [];
   const violations: CriticContractViolation[] = [];
 
-  const picks = Array.isArray(scorecard?.picks) ? scorecard.picks : [];
-  const uncited: string[] = [];
-  for (const pick of picks) {
-    const rowId = normalizeRowId(pick);
-    if (!rowId) {
-      const message = `critic pick has no valid row id: ${JSON.stringify(pick).slice(0, 120)}`;
-      errors.push(message);
-      violations.push({ code: 'INVALID_ROW_ID', message });
-      continue;
-    }
-    if (!citedSet.has(rowId)) uncited.push(rowId);
-    const binding = checkPickRowSideBinding(pick, rowMap);
-    if (!binding.valid) {
-      const message = `critic pick ${rowId} label contradicts bound row: ${binding.reason || 'row/side mismatch'}`;
-      errors.push(message);
-      violations.push({ code: 'LABEL_SIDE_MISMATCH', message, rows: [rowId] });
-    }
-  }
-  if (uncited.length > 0) {
-    const rows = sortRows(uncited);
-    const message = `critic pick(s) ${rows.join(', ')} are not in the analysts' cited rows (${cited.join(', ') || 'none'})`;
+  const missing: string[] = expected.filter((row) => !actualSet.has(row));
+  if (missing.length > 0) {
+    const message = `critic verdicts missing cited row(s): ${missing.join(', ')}; expected exactly ${expected.length} verdict(s) in order: ${expectedText}`;
     errors.push(message);
-    violations.push({ code: 'UNCITED_ROW', message, rows });
+    violations.push({ code: 'MISSING_ROW_VERDICT', message, rows: missing });
   }
-
-  const riskRows = new Set<string>();
-  for (const risk of Array.isArray(scorecard?.row_risks) ? scorecard.row_risks : []) {
-    const rowId = normalizeRowId(risk);
-    if (rowId) riskRows.add(rowId);
-  }
-  const missingRisks = cited.filter((row) => !riskRows.has(row));
-  if (missingRisks.length > 0) {
-    const message = `critic row_risks missing cited row(s): ${missingRisks.join(', ')}`;
+  const extra: string[] = Array.from(
+    new Set<string>(actualRows.filter((row) => row && !expectedSet.has(row)))
+  );
+  if (extra.length > 0) {
+    const message = `critic verdict added uncited row(s): ${extra.join(', ')}; expected exactly ${expected.length} verdict(s) in order: ${expectedText}`;
     errors.push(message);
-    violations.push({ code: 'MISSING_ROW_RISK', message, rows: missingRisks });
+    violations.push({ code: 'UNCITED_ROW', message, rows: sortRows(extra) });
   }
-
+  const duplicates: string[] = Array.from(
+    new Set<string>(actualRows.filter((row, index) => row && actualRows.indexOf(row) !== index))
+  );
+  if (duplicates.length > 0) {
+    const message = `critic verdicts duplicate row(s): ${sortRows(duplicates).join(', ')}; expected exactly one verdict per row in order: ${expectedText}`;
+    errors.push(message);
+    violations.push({ code: 'DUPLICATE_ROW_VERDICT', message, rows: sortRows(duplicates) });
+  }
+  if (
+    missing.length === 0 &&
+    extra.length === 0 &&
+    duplicates.length === 0 &&
+    actualRows.join(',') !== expected.join(',')
+  ) {
+    const message = `critic verdicts must use the exact cited row order: ${expectedText}; got ${actualRows.join(', ') || 'none'}`;
+    errors.push(message);
+    violations.push({ code: 'VERDICT_ROW_ORDER_MISMATCH', message, rows: expected });
+  }
   return { ok: errors.length === 0, errors, violations };
+}
+
+/** Converts the Critic's verdict scorecard into the internal allowlist/veto shape. */
+export function criticVerdictCardToScorecard(verdictCard: any): any {
+  const verdicts = Array.isArray(verdictCard?.verdicts) ? verdictCard.verdicts : [];
+  const approved = verdicts.filter((entry: any) => entry?.verdict === 'approve');
+  const picks = approved.map((entry: any) => ({
+    row: String(entry.row || '').toUpperCase(),
+    note: String(entry.note || '').slice(0, CRITIC_VERDICT_NOTE_MAX_CHARS),
+  }));
+  const row_risks = verdicts.map((entry: any) => ({
+    row: String(entry.row || '').toUpperCase(),
+    key_risk: String(entry.note || '').slice(0, CRITIC_VERDICT_NOTE_MAX_CHARS),
+  }));
+  const explicitKeyRisk = cleanReason(verdictCard?.key_risk, CRITIC_VERDICT_NOTE_MAX_CHARS);
+  const riskNote =
+    verdicts.find((entry: any) => entry?.verdict === 'veto')?.note ||
+    verdicts.find((entry: any) => entry?.verdict === 'risk')?.note ||
+    approved[0]?.note ||
+    'No critic veto or risk note';
+  const status =
+    verdictCard?.status === 'no_play' || approved.length === 0 ? 'no_play' : 'ok';
+  return {
+    seat: 'critic',
+    picks,
+    edge: 0,
+    key_risk: explicitKeyRisk || String(riskNote).slice(0, CRITIC_VERDICT_NOTE_MAX_CHARS),
+    confidence:
+      typeof verdictCard?.confidence === 'number' && Number.isFinite(verdictCard.confidence)
+        ? Math.min(1, Math.max(0, verdictCard.confidence))
+        : 0.5,
+    status,
+    row_risks,
+  };
 }
 
 function collectManagerText(result: any): string {
