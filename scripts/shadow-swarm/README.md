@@ -193,9 +193,16 @@ a2 stays on `groq / openai/gpt-oss-120b` for all 6 pages; `degradedDiversity` is
   `rawPicks`, `rawVerdicts`, and `violationCodes` on the seat report, attempts, and errors; the
   final critic seat records `answeredBy` and `triedCriticSeats[]`.
 - Only Critic `approve` verdicts enter the Manager allowlist; `veto` and `risk` rows are rejected.
-  A blanket veto (no approved rows or `status: no_play`) still forces NO PLAY. The same-game
-  side-signal guard and the Manager overlap/consensus contract are unchanged; the Critic verdict
-  card is converted to the internal scorecard shape for those checks.
+  A blanket veto (no approved rows or `status: no_play`) still forces NO PLAY with the explicit
+  reason `No Critic-approved rows are available; NO_PLAY.` when the Manager did not try to pick
+  rejected rows. The same-game side-signal guard applies; the Critic verdict card is converted
+  to the internal scorecard shape for those checks.
+- Zero or low proposer row overlap is a normal outcome and is never an `errors[]` entry. The
+  report exposes `consensus` with `overlap`, `level` (`none`/`low`/`full`), and `reason`. The
+  Manager may pick any Critic-approved row, even when every approved row comes from one proposer,
+  and must not invent rows or claim analyst consensus/agreement at 0 overlap. A false consensus
+  claim at 0 overlap is flagged in `metadata.shadowContract` and `consensus`, not in `errors[]`,
+  and does not block other valid approved picks.
 - If either proposer (`a1` or `a2`) fails, Risk Critic and Manager are **not** called.
 - If Risk Critic fails, Manager is **not** called.
 - Manager runs only after both analyst scorecards and the critic scorecard are valid, and receives
@@ -249,6 +256,10 @@ One JSON file per run in `--out`, named
   fallback fired
 - `fallbacks[]`: `{ seat, attempt, kind, originalProvider, originalModel, fallbackProvider,
   fallbackModel, status, error, reason, trigger }` for every fallback across seats and attempts
+- `consensus`: `{ overlap, overlapRows, a1Rows, a2Rows, level, reason, approvedRowIds,
+  approvedRowsByProposer: { a1Only, a2Only, both }, criticBlanketVeto, managerOutcome,
+  noPlayCause, noPlayReason, managerConsensusClaimRejected, managerConsensusClaim }` when both
+  proposer scorecards were valid; zero/low overlap is a structured outcome, not an error
 - `degradedDiversity`: `true` when proposing seats share an actual model; `degradedDiversityDetail`
   has `{ degraded: true, reason, overlaps[] }` (run still completes normally)
 - `finalStatus` (`ok`/`no_play`/`failed`), `finalManagerResult` (guarded ManagerResponse or null)

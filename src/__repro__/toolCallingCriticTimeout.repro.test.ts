@@ -450,12 +450,12 @@ describe('Tool calling regression + Critic 45s deadline & failover citations', (
     expect(workflowPayload).not.toContain('Tool choice is none');
     expect(result.degraded || []).not.toContain('critic');
 
-    // Critic Stage 2 prompt exceeds Groq's budget, so prompt-aware failover skips Groq
-    // and sends _v1 tools with toolChoice: 'auto' directly to Cloudflare.
+    // Critic Stage 2 content is fitted to Groq and sent with _v1 tools and toolChoice: 'auto'.
+    // Groq fails with a hard 503 here, so only that hard failure moves to Cloudflare.
     const round1CriticCalls = criticRequests.filter(r => r.toolNames.length > 0);
-    expect(round1CriticCalls.length).toBeGreaterThanOrEqual(1);
-    expect(round1CriticCalls[0].provider).toBe('cloudflare');
-    expect(round1CriticCalls.some(r => r.provider === 'groq')).toBe(false);
+    expect(round1CriticCalls.length).toBeGreaterThanOrEqual(2);
+    expect(round1CriticCalls[0].provider).toBe('groq');
+    expect(round1CriticCalls.some(r => r.provider === 'cloudflare')).toBe(true);
     expect(round1CriticCalls[0].toolChoice).toBe('auto');
     expect(round1CriticCalls[0].toolNames).toEqual([
       'get_injury_and_roster_delta_v1',
