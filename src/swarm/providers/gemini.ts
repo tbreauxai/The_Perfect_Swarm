@@ -48,6 +48,9 @@ export function buildGeminiRequestConfig(
     delete reqConfig.reasoningEffort;
     delete reqConfig.zodSchema;
     delete reqConfig.responseJsonSchema;
+    delete reqConfig.strictJsonSchema;
+    delete reqConfig.onProviderRequest;
+    delete reqConfig.onRequest;
     delete reqConfig.bypassCache;
     delete reqConfig.fallbackProviders;
     delete reqConfig.loadBalancer;
@@ -169,6 +172,15 @@ export class GeminiAdapter implements ProviderAdapter {
 
         const executeGeneration = async (cfg: any): Promise<any> => {
             throwIfAborted(options.signal);
+            (options.onRequest || options.config?.onProviderRequest)?.({
+                source: 'provider',
+                provider: this.providerName,
+                model: effectiveModelName,
+                maxTokens: cfg.maxOutputTokens,
+                systemPrompt: cfg.systemInstruction,
+                userPrompt: options.prompt,
+                body: { model: effectiveModelName, contents: options.prompt, config: cfg },
+            });
             let timeoutId: any;
             let removeAbortListener: (() => void) | undefined;
             const timeoutPromise = new Promise<never>((_, reject) => {

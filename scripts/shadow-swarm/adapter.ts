@@ -6,6 +6,8 @@ export interface ShadowAgentConfig {
   provider: string;
   model: string;
   maxTokens?: number;
+  /** Optional sanitized fallback chain from the request roster (no API keys kept). */
+  fallbackProviders?: Array<{ provider: string; model?: string; modelName?: string }>;
 }
 
 export interface ShadowSnapshot {
@@ -72,6 +74,20 @@ function sanitizeAgent(raw: unknown, label: string, index: number): ShadowAgentC
   const config: ShadowAgentConfig = { id, role, provider, model };
   if (typeof raw.maxTokens === 'number' && Number.isFinite(raw.maxTokens) && raw.maxTokens > 0) {
     config.maxTokens = Math.floor(raw.maxTokens);
+  }
+  const rawFallbacks = Array.isArray(raw.fallbackProviders)
+    ? raw.fallbackProviders
+    : (Array.isArray(raw.fallbacks) ? raw.fallbacks : undefined);
+  if (rawFallbacks) {
+    const fallbackProviders: Array<{ provider: string; model?: string }> = [];
+    for (const fb of rawFallbacks) {
+      if (!isRecord(fb)) continue;
+      const fbProvider = nonEmptyString(fb.provider);
+      if (!fbProvider) continue;
+      const fbModel = nonEmptyString(fb.model ?? fb.modelName);
+      fallbackProviders.push({ provider: fbProvider, ...(fbModel ? { model: fbModel } : {}) });
+    }
+    if (fallbackProviders.length > 0) config.fallbackProviders = fallbackProviders;
   }
   return config;
 }

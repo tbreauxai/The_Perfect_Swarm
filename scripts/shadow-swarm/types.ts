@@ -62,10 +62,62 @@ export interface ShadowCriticVerdictScorecard {
   status?: 'ok' | 'no_play';
 }
 
+export interface ShadowCriticPromptDigest {
+  chars: number;
+  sha256: string;
+  preview: string;
+  tail?: string;
+}
+
+export interface ShadowCriticRequestDigest {
+  source: 'provider' | 'agent' | 'planned';
+  provider: string;
+  model: string;
+  maxTokens: number | null;
+  bodySha256: string;
+  shortDigest: string;
+  bodyBytes: number;
+  systemPrompt: ShadowCriticPromptDigest;
+  userPrompt: ShadowCriticPromptDigest;
+  responseFormat: unknown;
+  responseFormatType: string | null;
+  responseFormatName?: string;
+  responseFormatStrict?: boolean;
+  responseSchemaSha256?: string | null;
+  schemaRowEnum?: string[];
+  schemaVerdictEnum?: string[];
+  taskPresent: boolean;
+  taskRows: string[];
+  verdictOutputFormatPresent: boolean;
+  legacyScorecardFormatPresent: boolean;
+  enumeratedSystemInstruction: boolean;
+}
+
+export interface ShadowCriticSeatAnswer {
+  seat: 'critic';
+  role: string;
+  provider: string;
+  model: string;
+  source: 'primary' | 'fallback';
+  fallbackIndex?: number;
+}
+
+export interface ShadowCriticSeatTrial {
+  provider: string;
+  model: string;
+  source: 'primary' | 'fallback';
+  status: ShadowSeatStatus;
+  attempts: number;
+  violationCodes?: string[];
+  error?: string;
+}
+
 export interface ShadowValidation {
   ok: boolean;
   error?: string;
   synthesized?: boolean;
+  /** Critic-only: true when a legacy `picks` reply was coerced to ordered verdicts. */
+  coercedFromLegacy?: boolean;
   /** Critic-only: structured contract or schema violations for this attempt. */
   violations?: ShadowContractViolation[];
   /** Critic-only: short codes for violations. */
@@ -87,6 +139,10 @@ export interface ShadowAttempt {
   rawPicks?: unknown[];
   /** Critic-only: raw verdict entries returned by the model for this attempt. */
   rawVerdicts?: unknown[];
+  /** Critic-only: true when a legacy `picks` reply was coerced to ordered verdicts. */
+  coercedFromLegacy?: boolean;
+  /** Critic-only: digest of the exact request body handed to the provider for this attempt. */
+  criticRequest?: ShadowCriticRequestDigest;
   /** Critic-only: structured violations for this attempt. */
   violations?: ShadowContractViolation[];
   /** Critic-only: short codes for this attempt's violations. */
@@ -124,6 +180,14 @@ export interface ShadowSeatReport {
   rawPicks?: unknown[];
   /** Critic-only: raw verdict entries from the final attempt. */
   rawVerdicts?: unknown[];
+  /** Critic-only: true when the final scorecard came from coercing a legacy `picks` reply. */
+  coercedFromLegacy?: boolean;
+  /** Critic-only: digest of the exact request body for the seat that answered. */
+  criticRequest?: ShadowCriticRequestDigest;
+  /** Critic-only: which seat actually produced the valid crit scorecard. */
+  answeredBy?: ShadowCriticSeatAnswer;
+  /** Critic-only: every critic seat tried, in order, with its outcome. */
+  triedCriticSeats?: ShadowCriticSeatTrial[];
   /** Critic-only: structured violations from the final attempt. */
   violations?: ShadowContractViolation[];
   /** Critic-only: short codes for the final attempt's violations. */

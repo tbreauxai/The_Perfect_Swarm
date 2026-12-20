@@ -96,6 +96,31 @@ export async function executeOpenAiCompatibleChat(
     const resolvedToolChoice = resolvedTools.length > 0
         ? (!rawToolChoice || isToolChoiceNone ? 'auto' : rawToolChoice)
         : undefined;
+    const responseJsonSchema = options.config?.responseJsonSchema;
+    const useStrictJsonSchema = Boolean(
+        config.isJson &&
+        !resolvedTools.length &&
+        options.config?.strictJsonSchema &&
+        responseJsonSchema &&
+        typeof responseJsonSchema === 'object'
+    );
+    let schemaDowngradedToJsonObject = false;
+    const buildResponseFormat = (useJson: boolean): Record<string, any> | undefined => {
+        if (!useJson || resolvedTools.length) return undefined;
+        if (config.responseFormat) return config.responseFormat;
+        if (useStrictJsonSchema && !schemaDowngradedToJsonObject) {
+            return {
+                type: 'json_schema',
+                json_schema: {
+                    name: 'swarm_response',
+                    strict: true,
+                    schema: responseJsonSchema,
+                },
+            };
+        }
+        return { type: 'json_object' };
+    };
+    const notifyRequest = options.onRequest || options.config?.onProviderRequest;
 
     const makeRequest = async (useJson: boolean): Promise<Response> => {
         throwIfAborted(options.signal);
@@ -106,17 +131,27 @@ export async function executeOpenAiCompatibleChat(
                 delete sanitizedExtraBody.tool_choice;
             }
         }
+        const responseFormat = buildResponseFormat(useJson);
         const bodyPayload: Record<string, any> = {
             model: effectiveModel,
             messages: config.messages,
             max_tokens: config.maxTokens,
             ...(config.temperature !== undefined ? { temperature: config.temperature } : {}),
-            ...(useJson && !resolvedTools.length
-                ? { response_format: config.responseFormat ?? { type: 'json_object' } }
-                : {}),
+            ...(responseFormat ? { response_format: responseFormat } : {}),
             ...(sanitizedExtraBody || {}),
             ...(resolvedTools.length > 0 ? { tools: resolvedTools, tool_choice: resolvedToolChoice } : {})
         };
+        notifyRequest?.({
+            source: 'provider',
+            provider: config.providerName,
+            model: effectiveModel,
+            maxTokens: config.maxTokens,
+            systemPrompt: options.systemInstruction,
+            userPrompt: options.prompt,
+            responseFormat,
+            responseJsonSchema,
+            body: JSON.parse(JSON.stringify(bodyPayload)),
+        });
 
         const headers: Record<string, string> = {
             'Authorization': `Bearer ${config.apiKey}`,
@@ -178,9 +213,31 @@ export async function executeOpenAiCompatibleChat(
             );
 
             if (isFormatRejection) {
-                console.warn(`[${providerLabel}] Model '${options.modelName}' rejected response_format (${peekError}); retrying without format flag.`);
-                activeJson = false;
-                response = await attemptFetch(false);
+                if (useStrictJsonSchema && !schemaDowngradedToJsonObject) {
+                    console.warn(`[${providerLabel}] Model '${options.modelName}' rejected json_schema response_format (${peekError}); retrying with json_object.`);
+                    schemaDowngradedToJsonObject = true;
+                    response = await attemptFetch(activeJson);
+                    if (!response.ok && response.status === 400) {
+                        const secondPeek = await response.clone().text().catch(() => '');
+                        const secondSalvaged = trySalvageToolUseFailed(secondPeek);
+                        if (secondSalvaged !== null) return secondSalvaged;
+                        const secondRejection = !secondPeek.includes('tool_use_failed') && (
+                            !secondPeek ||
+                            secondPeek.toLowerCase().includes('response_format') ||
+                            secondPeek.toLowerCase().includes('format') ||
+                            secondPeek.toLowerCase().includes('json')
+                        );
+                        if (secondRejection) {
+                            console.warn(`[${providerLabel}] Model '${options.modelName}' rejected response_format (${secondPeek}); retrying without format flag.`);
+                            activeJson = false;
+                            response = await attemptFetch(false);
+                        }
+                    }
+                } else {
+                    console.warn(`[${providerLabel}] Model '${options.modelName}' rejected response_format (${peekError}); retrying without format flag.`);
+                    activeJson = false;
+                    response = await attemptFetch(false);
+                }
             }
         }
     } catch (err: any) {

@@ -24,6 +24,7 @@ export type CriticViolationCode =
   | 'MISSING_ROW_VERDICT'
   | 'DUPLICATE_ROW_VERDICT'
   | 'VERDICT_ROW_ORDER_MISMATCH'
+  | 'LEGACY_ROW_MISMATCH'
   | 'LABEL_SIDE_MISMATCH'
   | 'MISSING_ROW_RISK'
   | 'SCHEMA_VALIDATION_FAILED';
@@ -204,7 +205,11 @@ export function buildCriticRowTask(params: {
   });
 }
 
-/** JSON schema advertised to providers for the enumerated Critic verdict response. */
+/**
+ * Strict JSON schema sent to providers for the enumerated Critic verdict response.
+ * All fields are required and additionalProperties is false so it is compatible
+ * with provider strict structured-output modes (OpenRouter, Groq, Cloudflare).
+ */
 export function buildCriticVerdictResponseSchema(citedRows: string[]): Record<string, any> {
   const rows = citedRows
     .map((row) => String(row || '').trim().toUpperCase())
@@ -215,43 +220,168 @@ export function buildCriticVerdictResponseSchema(citedRows: string[]): Record<st
       seat: { type: 'string' },
       verdicts: {
         type: 'array',
+        minItems: rows.length,
+        maxItems: rows.length,
         items: {
           type: 'object',
           properties: {
             row: rows.length > 0 ? { type: 'string', enum: rows } : { type: 'string' },
             verdict: { type: 'string', enum: ['approve', 'veto', 'risk'] },
-            note: { type: 'string' },
+            note: { type: 'string', minLength: 1, maxLength: CRITIC_VERDICT_NOTE_MAX_CHARS },
           },
           required: ['row', 'verdict', 'note'],
+          additionalProperties: false,
         },
       },
-      key_risk: { type: 'string' },
-      confidence: { type: 'number' },
-      status: { type: 'string', enum: ['ok', 'no_play'] },
     },
     required: ['seat', 'verdicts'],
+    additionalProperties: false,
   };
 }
 
-/** Strict critic response validation: old free-pick scorecards fail schema validation. */
-export function validateCriticVerdictResponse(
+export interface CriticResponseValidation {
+  ok: boolean;
+  scorecard?: ShadowCriticVerdictScorecard;
+  error?: string;
+  violations?: CriticContractViolation[];
+  coercedFromLegacy?: boolean;
+}
+
+/**
+ * Deterministic legacy coercion: maps a legacy free-pick `picks` reply onto the
+ * exact enumerated cited rows when every referenced row id is cited. Non-picked
+ * cited rows become `risk` (or `veto` when no legacy risk note exists). Any
+ * uncited or malformed row id fails with the named LEGACY_ROW_MISMATCH violation.
+ */
+export function coerceLegacyCriticPicks(
   raw: unknown,
-  seat: string = 'critic'
-): { ok: boolean; scorecard?: ShadowCriticVerdictScorecard; error?: string } {
-  const strict = parseStrictJsonObject(raw);
-  if (!strict.ok) {
-    return { ok: false, error: strict.error || 'critic reply is not a strict JSON object' };
+  seat: string = 'critic',
+  citedRows: string[] = []
+): CriticResponseValidation | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const data = raw as Record<string, any>;
+  if (Array.isArray(data.verdicts)) return null;
+  if (!Array.isArray(data.picks)) return null;
+  const expected = citedRows
+    .map((row) => String(row || '').trim().toUpperCase())
+    .filter(Boolean);
+  const expectedSet = new Set(expected);
+  const referenced = new Set<string>();
+  const malformed: string[] = [];
+  const addRow = (value: unknown, label: string) => {
+    if (value === undefined || value === null) return;
+    const row = normalizeRowId(value);
+    if (row) {
+      referenced.add(row);
+      return;
+    }
+    malformed.push(`${label} has no valid row id`);
+  };
+  for (const pick of data.picks) addRow(pick, 'legacy picks entry');
+  for (const risk of Array.isArray(data.row_risks) ? data.row_risks : []) {
+    addRow(risk, 'legacy row_risks entry');
   }
-  const candidate = { ...(strict.data || {}), seat };
+  for (const row of Array.isArray(data.parlay?.rows) ? data.parlay.rows : []) {
+    addRow(row, 'legacy parlay row');
+  }
+  for (const row of Array.isArray(data.parlay_legs) ? data.parlay_legs : []) {
+    if (row && typeof row === 'object') addRow(row, 'legacy parlay_legs entry');
+  }
+  const uncited = sortRows(Array.from(referenced).filter((row) => !expectedSet.has(row)));
+  if (expected.length === 0 || malformed.length > 0 || uncited.length > 0) {
+    const details: string[] = [];
+    if (uncited.length > 0) details.push(`referenced uncited row(s): ${uncited.join(', ')}`);
+    if (malformed.length > 0) details.push(malformed.join('; '));
+    if (expected.length === 0) details.push('no cited rows are enumerated');
+    const message = `[LEGACY_ROW_MISMATCH] legacy critic picks do not match the enumerated cited rows (${details.join('; ')}); expected rows: ${expected.join(', ') || 'none'}`;
+    return {
+      ok: false,
+      error: message,
+      violations: [{
+        code: 'LEGACY_ROW_MISMATCH',
+        message,
+        ...(uncited.length > 0 ? { rows: uncited } : { rows: expected }),
+      }],
+    };
+  }
+  const picksByRow = new Map<string, any>();
+  for (const pick of data.picks) {
+    const row = normalizeRowId(pick);
+    if (row && !picksByRow.has(row)) picksByRow.set(row, pick);
+  }
+  const risksByRow = new Map<string, any>();
+  for (const risk of Array.isArray(data.row_risks) ? data.row_risks : []) {
+    const row = normalizeRowId(risk);
+    if (row && !risksByRow.has(row)) risksByRow.set(row, risk);
+  }
+  const globalKeyRisk = cleanReason(data.key_risk, CRITIC_VERDICT_NOTE_MAX_CHARS);
+  const verdicts = expected.map((row) => {
+    const pick = picksByRow.get(row);
+    const risk = risksByRow.get(row);
+    const riskNote =
+      cleanReason(risk?.key_risk, CRITIC_VERDICT_NOTE_MAX_CHARS) ||
+      cleanReason(risk?.note, CRITIC_VERDICT_NOTE_MAX_CHARS) ||
+      cleanReason(risk?.reason, CRITIC_VERDICT_NOTE_MAX_CHARS);
+    if (pick) {
+      const note =
+        cleanReason(pick?.note, CRITIC_VERDICT_NOTE_MAX_CHARS) ||
+        cleanReason(pick?.reason, CRITIC_VERDICT_NOTE_MAX_CHARS) ||
+        riskNote || globalKeyRisk || 'legacy pick';
+      return { row, verdict: 'approve' as const, note };
+    }
+    if (risk || globalKeyRisk) {
+      return {
+        row,
+        verdict: 'risk' as const,
+        note: riskNote || globalKeyRisk || 'legacy non-pick risk',
+      };
+    }
+    return { row, verdict: 'veto' as const, note: 'legacy critic did not pick this row' };
+  });
+  const candidate: Record<string, any> = { seat, verdicts };
+  if (globalKeyRisk) candidate.key_risk = globalKeyRisk;
+  if (typeof data.confidence === 'number' && Number.isFinite(data.confidence)) {
+    candidate.confidence = Math.min(1, Math.max(0, data.confidence));
+  }
+  if (data.status === 'ok' || data.status === 'no_play') candidate.status = data.status;
   const parsed = CriticVerdictScorecardSchema.safeParse(candidate);
   if (!parsed.success) {
     const error = (parsed.error.issues || [])
       .map((issue: any) => `${(issue.path || []).join('.') || '(root)'}: ${issue.message}`)
       .join('; ')
       .slice(0, 400);
-    return { ok: false, error: error || 'invalid critic verdict scorecard' };
+    const message = error || 'coerced legacy critic response failed verdict schema';
+    return {
+      ok: false,
+      error: message,
+      violations: [{ code: 'SCHEMA_VALIDATION_FAILED', message }],
+    };
   }
-  return { ok: true, scorecard: parsed.data };
+  return { ok: true, scorecard: parsed.data, coercedFromLegacy: true };
+}
+
+/** Strict critic response validation with deterministic legacy `picks` coercion. */
+export function validateCriticVerdictResponse(
+  raw: unknown,
+  seat: string = 'critic',
+  citedRows: string[] = []
+): CriticResponseValidation {
+  const strict = parseStrictJsonObject(raw);
+  if (!strict.ok) {
+    return { ok: false, error: strict.error || 'critic reply is not a strict JSON object' };
+  }
+  const candidate = { ...(strict.data || {}), seat };
+  const parsed = CriticVerdictScorecardSchema.safeParse(candidate);
+  if (parsed.success) {
+    return { ok: true, scorecard: parsed.data };
+  }
+  const coerced = coerceLegacyCriticPicks(strict.data, seat, citedRows);
+  if (coerced) return coerced;
+  const error = (parsed.error.issues || [])
+    .map((issue: any) => `${(issue.path || []).join('.') || '(root)'}: ${issue.message}`)
+    .join('; ')
+    .slice(0, 400);
+  return { ok: false, error: error || 'invalid critic verdict scorecard' };
 }
 
 /** Adds the exact ordered cited rows and verdict shape to a Critic repair prompt. */

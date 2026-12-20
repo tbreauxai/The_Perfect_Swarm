@@ -63,6 +63,77 @@ describe("OpenRouter model routing", () => {
     expect(result).toBe('{"status":"ok_openrouter"}');
   });
 
+  it("sends strict response_format.json_schema when enabled, captures the exact body, and downgrades on 400", async () => {
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const schema = {
+      type: "object",
+      properties: {
+        seat: { type: "string" },
+        verdicts: { type: "array", items: { type: "object" } },
+      },
+      required: ["seat", "verdicts"],
+      additionalProperties: false,
+    };
+    const bodies: any[] = [];
+    const captures: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: any) => {
+        const body = JSON.parse(init.body);
+        bodies.push(body);
+        if (bodies.length === 1) {
+          return new Response("response_format json_schema rejected by model", { status: 400 });
+        }
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '{"seat":"critic","verdicts":[]}' } }],
+          }),
+          { status: 200 },
+        );
+      }),
+    );
+    const result = await new OpenRouterAdapter().call({
+      modelName: ULTRA,
+      prompt: "hi",
+      systemInstruction: "system rules",
+      apiKey: "sk-or-v1-test",
+      config: {
+        responseMimeType: "application/json",
+        responseJsonSchema: schema,
+        strictJsonSchema: true,
+        maxTokens: 2000,
+      },
+      onRequest: (capture: any) => captures.push(capture),
+    } as any);
+
+    expect(result).toBe('{"seat":"critic","verdicts":[]}');
+    expect(bodies.length).toBe(2);
+    expect(bodies[0].response_format).toEqual({
+      type: "json_schema",
+      json_schema: { name: "swarm_response", strict: true, schema },
+    });
+    expect(bodies[1].response_format).toEqual({ type: "json_object" });
+    expect(bodies[0].model).toBe(ULTRA);
+    expect(bodies[0].max_tokens).toBe(2000);
+    expect(captures.length).toBeGreaterThanOrEqual(2);
+    expect(captures[0]).toMatchObject({
+      source: "provider",
+      provider: "openrouter",
+      model: ULTRA,
+      maxTokens: 2000,
+      responseFormat: {
+        type: "json_schema",
+        json_schema: { name: "swarm_response", strict: true, schema },
+      },
+    });
+    expect(captures[0].body.model).toBe(ULTRA);
+    expect(captures[0].body.max_tokens).toBe(2000);
+    expect(JSON.stringify(captures[0].body.messages)).toContain("system rules");
+    expect(JSON.stringify(captures[0].body.messages)).toContain("hi");
+    expect(captures[1].responseFormat).toEqual({ type: "json_object" });
+    expect(warnings).toHaveBeenCalled();
+  });
+
   it("transparently falls back to openrouter/free when upstream Nvidia endpoint returns 404", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const bodies: any[] = [];

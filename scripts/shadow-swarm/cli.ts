@@ -160,6 +160,26 @@ function usage(): string {
   ].join('\n');
 }
 
+function printCriticAuditLines(report: ShadowRunReport): void {
+  const critic = report.seats.find((seat) => seat.seat === 'critic');
+  const digest = critic?.criticRequest;
+  if (digest) {
+    console.log(
+      `critic-request: source=${digest.source} provider=${digest.provider} model=${digest.model} maxTokens=${digest.maxTokens ?? 'none'} digest=${digest.shortDigest} bytes=${digest.bodyBytes} format=${digest.responseFormatType ?? 'none'}/${digest.responseFormatName ?? 'none'}/strict=${String(digest.responseFormatStrict ?? false)} schemaSha256=${(digest.responseSchemaSha256 || 'none').slice(0, 16)} taskRows=${digest.taskRows.join(',') || 'none'} taskPresent=${digest.taskPresent} verdictFormat=${digest.verdictOutputFormatPresent} legacyFormat=${digest.legacyScorecardFormatPresent} enumeratedSystem=${digest.enumeratedSystemInstruction} systemSha256=${digest.systemPrompt.sha256.slice(0, 16)} userSha256=${digest.userPrompt.sha256.slice(0, 16)}`
+    );
+  }
+  if (critic?.answeredBy) {
+    console.log(
+      `critic-answer: source=${critic.answeredBy.source} provider=${critic.answeredBy.provider} model=${critic.answeredBy.model} tried=${(critic.triedCriticSeats || [])
+        .map((trial) => `${trial.provider}/${trial.model}:${trial.status}(${trial.attempts})`)
+        .join(' -> ') || 'none'}`
+    );
+  }
+  if (critic?.coercedFromLegacy) {
+    console.log('critic-coercion: legacy picks matched enumerated cited rows and were coerced to ordered verdicts');
+  }
+}
+
 function printRunSummary(report: ShadowRunReport, outPath: string): void {
   console.log(`shadow-swarm ${report.runId} | snapshot ${report.snapshotId ?? '(none)'} | input ${report.inputKind}`);
   if (report.lessons?.provided) {
@@ -174,6 +194,7 @@ function printRunSummary(report: ShadowRunReport, outPath: string): void {
       `  ${seat.order}. ${seat.seat} ${seat.role} [${seat.status}] ${providerModel} (${seat.durationMs}ms)${extra}`
     );
   }
+  printCriticAuditLines(report);
   const picks = Array.isArray((report.finalManagerResult as any)?.picks)
     ? (report.finalManagerResult as any).picks
     : [];
@@ -231,6 +252,7 @@ async function pickMode(args: CliArgs): Promise<void> {
   const lessons = args.lessons ? await loadLessonsDocument(args.lessons) : null;
   const report = await runShadowSwarm(snapshot, { timeoutMs: args.timeoutMs, lessons });
   const reportPath = await writeShadowReport(report, dateDirFor(runsDir, args.date));
+  printCriticAuditLines(report);
   const pick = buildLockedPick({
     report,
     snapshot,

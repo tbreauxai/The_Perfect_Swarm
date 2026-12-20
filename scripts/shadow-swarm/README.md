@@ -125,8 +125,13 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
   cited row with `row`, bound `market`, `side`, `label`, and the analyst reason(s). The model
   returns `{ seat, verdicts: [{ row, verdict: "approve" | "veto" | "risk", note }] }` and must
   match the exact cited rows in the exact order; it never picks free row ids. Config
-  `maxTokens: 2000`, reasoning disabled. Picked from `dedicatedCriticAgent` or
-  `selectScorecardCritic`.
+  `maxTokens: 2000`, reasoning disabled, `strictJsonSchema: true`: the strict verdict schema is sent
+  as `response_format: { type: "json_schema", json_schema: { name: "swarm_response", strict: true,
+  schema } }` on OpenAI-compatible providers (base adapter downgrades to `json_object` then no format
+  on a 400 format rejection). Picked from `dedicatedCriticAgent` or `selectScorecardCritic`. Enumerated
+  verdict critics are excluded from the legacy scorecard system swap during provider budget
+  compaction, and the enumerated `Critic task` plus `CRITIC VERDICT OUTPUT FORMAT` chunks are kept
+  verbatim by `Agent` compaction.
 - Manager: `MANAGER_SYSTEM_INSTRUCTION` (or `settings.managerInstruction`/`systemPrompts`, plus
   `NO_ROUNDED_PPG_RULE` when absent), `renderScorecardManagerPrompt(blackboard)` (analyst
   scorecards + critic scorecard + cited rows + board), `ManagerResponseSchema` via `zodSchema` and
@@ -142,11 +147,18 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
   call failure, marks that seat failed. The shadow Critic uses the strict verdict schema
   (`CriticVerdictScorecardSchema`): one `approve`/`veto`/`risk` verdict + short note per enumerated
   row. Extra, missing, duplicate, or reordered rows violate the contract (`UNCITED_ROW`,
-  `MISSING_ROW_VERDICT`, `DUPLICATE_ROW_VERDICT`, `VERDICT_ROW_ORDER_MISMATCH`); the old free-pick
-  shape (`picks`/`row_risks`) is rejected as `SCHEMA_VALIDATION_FAILED`. One repair prompt repeats
-  the exact expected rows in order and the verdict shape, then the Critic fails closed. Failed
-  critic attempts record `rawPicks`, `rawVerdicts`, and `violationCodes` on the seat report,
-  attempts, and errors.
+  `MISSING_ROW_VERDICT`, `DUPLICATE_ROW_VERDICT`, `VERDICT_ROW_ORDER_MISMATCH`). A legacy `picks`
+  reply (no `verdicts` array) is coerced deterministically onto the enumerated rows when every
+  referenced row id (picks, `row_risks`, parlay rows/legs) is cited: picked rows become `approve`,
+  non-picked cited rows with a risk note become `risk`, and remaining cited rows become `veto`;
+  uncited or malformed row ids fail with `LEGACY_ROW_MISMATCH`. The coercion is recorded as
+  `coercedFromLegacy: true` on the seat and attempt. One repair prompt repeats the exact expected
+  rows in order and the verdict shape. If the primary critic seat still fails validation after
+  repair (or errors), the runner tries the next reachable free critic seat from the existing
+  resolved fallback chain (same original prompt, system instruction, schema, and repair prompt),
+  never a paid model, without changing roster config values. Failed critic attempts record
+  `rawPicks`, `rawVerdicts`, and `violationCodes` on the seat report, attempts, and errors; the
+  final critic seat records `answeredBy` and `triedCriticSeats[]`.
 - Only Critic `approve` verdicts enter the Manager allowlist; `veto` and `risk` rows are rejected.
   A blanket veto (no approved rows or `status: no_play`) still forces NO PLAY. The same-game
   side-signal guard and the Manager overlap/consensus contract are unchanged; the Critic verdict
@@ -189,8 +201,16 @@ One JSON file per run in `--out`, named
   (`ok`/`invalid`/`error`/`skipped`), `attempts[]` (each attempt's model, duration, raw text,
   parsed JSON, validation, error), and `error` when failed; critic seats/attempts also include
   `citedRows` (seat), `criticTask` (seat, server-enumerated row task), `rawPicks`, `rawVerdicts`,
-  `violations`, and `violationCodes`; seats and attempts include `fallbacks[]` and `fallback`
-  when a provider fallback fired
+  `violations`, and `violationCodes`; critic seats also include `coercedFromLegacy` when legacy
+  picks were coerced, `criticRequest` (digest of the exact shipped request: `source`
+  `provider`/`agent`/`planned`, provider/model/maxTokens, `bodySha256`, `shortDigest`,
+  `bodyBytes`, system/user prompt `chars`/`sha256`/`preview` (user also `tail`), exact
+  `responseFormat` plus `responseFormatType`/`responseFormatName`/`responseFormatStrict`,
+  `responseSchemaSha256`, `schemaRowEnum`/`schemaVerdictEnum`, `taskPresent`, `taskRows`,
+  `verdictOutputFormatPresent`, `legacyScorecardFormatPresent`, `enumeratedSystemInstruction`),
+  `answeredBy`, and `triedCriticSeats[]`; each critic attempt carries `criticRequest` and
+  `coercedFromLegacy`; seats and attempts include `fallbacks[]` and `fallback` when a provider
+  fallback fired
 - `fallbacks[]`: `{ seat, attempt, kind, originalProvider, originalModel, fallbackProvider,
   fallbackModel, status, error, reason, trigger }` for every fallback across seats and attempts
 - `degradedDiversity`: `true` when proposing seats share an actual model; `degradedDiversityDetail`
