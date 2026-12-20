@@ -1,0 +1,380 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { ProviderRegistry } from '../../src/swarm/providers/registry.ts';
+import { globalProviderLimiter } from '../../src/swarm/providers/limiter.ts';
+import {
+  globalTokenBudgetManager,
+  globalSpecialistProfiler,
+  globalNodeCapacityManager,
+} from '../../src/swarm/loadBalancer.ts';
+import { getModelCapabilities } from '../../src/swarm/modelCapabilities.ts';
+import { getSeatFitBounds, seatContentFits } from '../../src/swarm/engine/seatFit.ts';
+import { COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION } from '../../src/swarm/engine/constants.ts';
+import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
+import { buildBlackboard } from '../../src/swarm/engine/blackboard.ts';
+import { buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
+import { fitManagerSeatContent, fitProposerSeatContent } from './seatContent.ts';
+import { adaptShadowSnapshot } from './adapter.ts';
+import { runShadowSwarm } from './run.ts';
+import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
+
+function buildFixture(gameCount: number) {
+  const headers: string[] = [];
+  const intel: string[] = [];
+  const injuries: string[] = [];
+  const dossiers: string[] = [];
+  let nextRow = 1;
+  for (let i = 0; i < gameCount; i++) {
+    const eventId = i < 8
+      ? `nba-${40190000 + i}`
+      : i < 16
+        ? `mens-college-basketball-${40190000 + i}`
+        : i < 18
+          ? `nfl-${40190000 + i}`
+          : `nhl-${40190000 + i}`;
+    const sport = i < 8
+      ? 'basketball_nba'
+      : i < 16
+        ? 'basketball_ncaab'
+        : i < 18
+          ? 'americanfootball_nfl'
+          : 'icehockey_nhl';
+    const opts: string[] = [];
+    const rows: string[] = [];
+    for (let k = 0; k < 6; k++) {
+      const rowId = `R${nextRow++}`;
+      opts.push(
+        `${rowId} ${k < 2 ? 'SPR' : k < 4 ? 'ML' : 'TOT'} Team ${i} ` +
+        `${k === 0 ? '-3.5 (-110)' : k === 1 ? '+3.5 (-110)' : k === 2 ? '(-165)' : k === 3 ? '(+140)' : k === 4 ? 'O 221.5 (-110)' : 'U 221.5 (-110)'}`
+      );
+      rows.push(
+        `${rowId}:${k < 2 ? 'SPR' : k < 4 ? 'ML' : 'TOT'} Team ${i} ` +
+        `${k === 0 ? '-3.5' : k === 1 ? '+3.5' : k === 2 ? '(-165)' : k === 3 ? '(+140)' : k === 4 ? 'O 221.5' : 'U 221.5'}`
+      );
+    }
+    headers.push(
+      `event_id=${eventId} | sport=${sport} | Away Team ${i} @ Home Team ${i} | commence=2026-12-19T19:${String(i).padStart(2, '0')}:00.000Z | options: ${opts.join(', ')}`
+    );
+    intel.push(
+      `Matchup: Away Team ${i} @ Home Team ${i} [${sport}, ${eventId}, 2026-12-19T19:00:00.000Z]\n` +
+      `Home (Home Team ${i}): W-L 8-2 | PF/PA 118.0/109.0 | Net Margin +9.2 | L5: 4-1\n` +
+      `Away (Away Team ${i}): W-L 2-8 | PF/PA 109.0/118.0 | Net Margin -9.2 | L5: 1-4\n` +
+      `H2H (2): 2025-01-08 HOME 75-68 AWAY | 2024-02-03 AWAY 70-66 HOME\n` +
+      `Venue: Arena ${i}\nWeather: indoor venue (weather not applicable)`
+    );
+    injuries.push(
+      `[${eventId}] Away Team ${i} @ Home Team ${i}: Home: J. Smith (questionable, ankle) | Away: M. Jones (out, knee) | Summary: Home (0 OUT, 1 Q) vs Away (1 OUT, 0 Q) | Health Balance: ${i % 3 === 0 ? 'uncertain_questionable' : 'home_advantage'}`
+    );
+    dossiers.push(
+      `=== GAME DOSSIER: ${eventId} ===\n` +
+      `Rows: ${rows.join(' | ')}\nNeutral site: false\nSite type: home\nVenue: Arena ${i}\n` +
+      `Fundamentals: Home (Home Team ${i}): W-L 8-2 | PF/PA 118.0/109.0 | Net Margin 9.2 | L5: 4-1 | Away (Away Team ${i}): W-L 2-8 | PF/PA 109.0/118.0 | Net Margin -9.2 | L5: 1-4 | H2H: unavailable\n` +
+      `Injuries: Summary: Home (0 OUT, 1 Q) vs Away (1 OUT, 0 Q) | Health Balance: home_advantage\n` +
+      `Market: ML Home Team ${i}(-165) / Away Team ${i}(+140) | SPR Home Team ${i} -3.5(-110) / Away Team ${i} +3.5(-110) | TOT O 221.5(-110) / U 221.5(-110) | Line history: 1 snapshot, no movement data | Steam: neutral (0 pts) | Divergence: none | as of 2026-12-19T17:00:00.000Z\n` +
+      `Weather: indoor venue (weather not applicable)\nGaps:`
+    );
+  }
+  return [
+    '=== COMPACT SLATE ===', ...headers, '',
+    '=== MATCHUP & ENVIRONMENTAL INTEL ===', intel.join('\n\n'), '',
+    '=== CRITICAL INJURIES & SCRATCHES ===', injuries.join('\n'), '',
+    ...dossiers,
+  ].join('\n');
+}
+
+function makeRequest(gameCount: number, agents?: any[]): Record<string, any> {
+  return {
+    task: `Analyze today's full ${gameCount}-game slate and build the best parlay using only the slate rows.`,
+    eventIds: [],
+    data: buildFixture(gameCount),
+    scorecardMode: true,
+    settings: {
+      ...(agents ? { agents } : {}),
+      disableFallback: false,
+    },
+  };
+}
+
+const SIGNALS: Array<{ id: string; role: string; provider: string; model: string }> = [
+  { id: 'a1', role: 'Quant Proposer', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+  { id: 'a2', role: 'Market Proposer', provider: 'groq', model: 'openai/gpt-oss-120b' },
+  { id: 'critic', role: 'Risk Critic', provider: 'openrouter', model: 'nvidia/nemotron-3.5-lightning:free' },
+  { id: 'manager', role: 'GodView Compiler', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+];
+
+const A1_CARD = {
+  seat: 'a1',
+  picks: [{ row: 'R1', note: 'home form edge' }],
+  parlay: { rows: ['R1', 'R4'], targetFit: 'in' },
+  edge: 2.4,
+  key_risk: 'late line move',
+  confidence: 0.61,
+  status: 'ok',
+};
+const A2_CARD = {
+  seat: 'a2',
+  picks: [{ row: 'R4', note: 'market steam edge' }],
+  edge: 1.7,
+  key_risk: 'weather risk',
+  confidence: 0.56,
+  status: 'ok',
+};
+const CRITIC_CARD = {
+  seat: 'critic',
+  verdicts: [
+    { row: 'R1', verdict: 'approve', note: 'clean leg; injury risk' },
+    { row: 'R4', verdict: 'approve', note: 'line value; weather risk' },
+  ],
+};
+const MANAGER_CARD = {
+  ui_title: 'Shadow 37-game card',
+  summary: 'R1 is the cleanest leg.',
+  picks: [{ row: 'R1' }],
+  wageringPass: false,
+  criticApproved: true,
+  scorecards: [],
+  components: [],
+};
+
+let calls: Array<{ provider: string; role: string; model: string; system: string; prompt: string }>;
+
+beforeEach(() => {
+  calls = [];
+  vi.stubEnv('GEMINI_API_KEY', 'test-gemini');
+  vi.stubEnv('GROQ_API_KEY', 'test-groq');
+  vi.stubEnv('OPENROUTER_API_KEY', 'sk-or-v1-test-openrouter');
+  vi.stubEnv('MISTRAL_API_KEY', '');
+  vi.stubEnv('NVIDIA_API_KEY', '');
+  vi.stubEnv('CLOUDFLARE_API_TOKEN', '');
+  vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', '');
+  globalProviderLimiter.reset();
+  globalTokenBudgetManager.reset();
+  globalSpecialistProfiler.reset();
+  globalNodeCapacityManager.reset();
+  for (const provider of ['gemini', 'groq', 'openrouter']) {
+    ProviderRegistry.register({
+      providerName: provider,
+      async call(options: any) {
+        const role = String(options.role || '');
+        calls.push({
+          provider,
+          role,
+          model: String(options.modelName || ''),
+          system: String(options.systemInstruction || ''),
+          prompt: String(options.prompt || ''),
+        });
+        if (/quant/i.test(role)) return JSON.stringify(A1_CARD);
+        if (/market/i.test(role)) return JSON.stringify(A2_CARD);
+        if (/critic|risk/i.test(role)) {
+          const rowMatches = Array.from(String(options.prompt || '').matchAll(/^\s*\d+\.\s*row:\s*(R\d+)\b/gim))
+            .map(match => String(match[1] || '').toUpperCase());
+          const rows = rowMatches.length > 0 ? rowMatches : ['R1', 'R4'];
+          const verdicts = rows.map(row => ({ row, verdict: 'approve', note: 'clean leg; injury risk' }));
+          return JSON.stringify({ seat: 'critic', verdicts });
+        }
+        return JSON.stringify(MANAGER_CARD);
+      },
+    } as any);
+  }
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  globalProviderLimiter.reset();
+  globalTokenBudgetManager.reset();
+});
+
+describe('seat model capability fit', () => {
+  it('uses one capability profile keyed by provider/model', () => {
+    const groq = getModelCapabilities('groq', 'openai/gpt-oss-120b');
+    expect(groq.contextSize).toBeGreaterThan(0);
+    expect(groq.maxInputTokens).toBe(1500);
+    expect(groq.maxOutputTokens).toBe(800);
+    expect(groq.tools).toBe(true);
+    expect(groq.jsonSchema).toBe(true);
+    expect(groq.maxPromptChars).toBe(5600);
+    expect(getModelCapabilities('groq', 'llama-3.3-70b-versatile').tokensPerMinute).toBe(12000);
+    expect(getModelCapabilities('gemini', 'gemini-3.5-flash-lite').jsonSchema).toBe(false);
+  });
+
+  it('keeps the seat request identical across two models; only the fit result differs', () => {
+    const snapshot = adaptShadowSnapshot(makeRequest(7));
+    const raw = buildProposerSeatPrompt(snapshot, 'a2', 'Market Proposer', undefined);
+    const rawWithProviderArg = buildProposerSeatPrompt(snapshot, 'a2', 'Market Proposer', 'groq');
+    expect(rawWithProviderArg.prompt).toBe(raw.prompt);
+    expect(rawWithProviderArg.systemInstruction).toBe(raw.systemInstruction);
+
+    const geminiFit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a2',
+      role: 'Market Proposer',
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+      raw,
+    });
+    const groqFit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a2',
+      role: 'Market Proposer',
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      raw,
+    });
+
+    // The seat asks for the same content on every model.
+    expect(geminiFit.requestSystemInstruction).toBe(groqFit.requestSystemInstruction);
+    expect(geminiFit.requestPrompt).toBe(groqFit.requestPrompt);
+    expect(geminiFit.requestPrompt).toBe(raw.prompt);
+
+    // Only how the content reaches each model differs.
+    expect(geminiFit.fits).toBe(true);
+    expect(geminiFit.fit.strategy).toBe('none');
+    expect(geminiFit.fit.pages).toBe(1);
+    expect(groqFit.fits).toBe(true);
+    expect(groqFit.fit.strategy).toBe('paged');
+    expect(groqFit.fit.pages).toBeGreaterThanOrEqual(1);
+    expect(groqFit.systemInstruction).toBe(COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION);
+    expect(geminiFit.systemInstruction).toBe(raw.systemInstruction);
+    expect(groqFit.fit.originalChars).toBe(raw.systemInstruction.length + raw.prompt.length);
+    expect(groqFit.fit.droppedBlocks).toEqual([]);
+    expect(Object.keys(groqFit.fit).sort()).toEqual([
+      'droppedBlocks',
+      'originalChars',
+      'pages',
+      'sentChars',
+      'strategy',
+    ]);
+    const groqBounds = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst');
+    for (const page of groqFit.pages) {
+      expect(seatContentFits(page.systemInstruction, page.prompt, groqBounds)).toBe(true);
+    }
+  });
+
+  it('fits a 37-game manager board for Groq by paging instead of overflowing', () => {
+    const snapshot = adaptShadowSnapshot(makeRequest(37));
+    const dossier = parseSnapshotUnifiedDossier(snapshot.data);
+    const headers = parseGameHeaders(snapshot.data, undefined);
+    const boardReportA1 = {
+      seat: 'a1',
+      picks: [{ row: 'R1', note: 'home form edge' }],
+      parlay: { rows: ['R1', 'R4'], targetFit: 'in' },
+      key_risk: 'late line move',
+      confidence: 0.61,
+      status: 'ok',
+    };
+    const blackboard = buildBlackboard({
+      brief: snapshot.task,
+      data: snapshot.data,
+      analysts: [] as any[],
+      allAnalystReports: [
+        [JSON.stringify(boardReportA1)],
+        [JSON.stringify({ ...A2_CARD, seat: 'a2' })],
+      ],
+      degraded: [],
+      unifiedDossier: dossier,
+      eventIds: snapshot.eventIds,
+    });
+    const raw = buildManagerSeatPrompt(snapshot, blackboard, { id: 'manager', role: 'GodView Compiler' });
+    const rawBounds = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'manager');
+    expect(seatContentFits(raw.systemInstruction, raw.prompt, rawBounds)).toBe(false);
+
+    const fit = fitManagerSeatContent({
+      snapshot,
+      blackboard,
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      raw,
+    });
+    expect(fit.fits).toBe(true);
+    expect(fit.fit.strategy).toBe('paged');
+    expect(fit.fit.pages).toBeGreaterThan(1);
+    expect(fit.requestPrompt).toBe(raw.prompt);
+    expect(fit.requestSystemInstruction).toBe(raw.systemInstruction);
+    const bounds = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'manager');
+    expect(bounds.maxPromptChars).toBe(18000);
+    expect(bounds.maxInputTokens).toBe(5800);
+    for (const page of fit.pages) {
+      expect(seatContentFits(page.systemInstruction, page.prompt, bounds)).toBe(true);
+    }
+    const coveredEventIds = new Set(fit.pages.flatMap(page => page.eventIds));
+    expect(coveredEventIds.size).toBe(headers.length);
+    expect(headers.length).toBe(37);
+  });
+
+  it('runs shadow replay with a2 Groq on the 37-game slate: paged fit, no prompt-size fallback, no degraded diversity', async () => {
+    const waitSpy = vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    const capacitySpy = vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    const snapshot = adaptShadowSnapshot(makeRequest(37, SIGNALS));
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 15000, runId: 'fit-replay-37' });
+
+    expect(report.finalStatus).toBe('ok');
+    expect(report.errors).toEqual([]);
+    expect(report.degradedDiversity).toBe(false);
+
+    const a1 = report.seats.find(seat => seat.seat === 'a1')!;
+    const a2 = report.seats.find(seat => seat.seat === 'a2')!;
+    const critic = report.seats.find(seat => seat.seat === 'critic')!;
+    const manager = report.seats.find(seat => seat.seat === 'manager')!;
+    for (const seat of [a1, a2, critic, manager]) {
+      expect(seat.status).toBe('ok');
+      expect(seat.fit).toBeTruthy();
+      expect(Object.keys(seat.fit!).sort()).toEqual([
+        'droppedBlocks',
+        'originalChars',
+        'pages',
+        'sentChars',
+        'strategy',
+      ]);
+    }
+
+    expect(a1.provider).toBe('gemini');
+    expect(a1.model).toBe('gemini-3.5-flash-lite');
+    expect(a2.provider).toBe('groq');
+    expect(a2.model).toBe('openai/gpt-oss-120b');
+    expect(a2.fit!.strategy).toBe('paged');
+    expect(a2.fit!.pages).toBeGreaterThan(1);
+    expect(a2.fit!.droppedBlocks).toEqual([]);
+    expect(a2.fit!.originalChars).toBeGreaterThan(a2.fit!.sentChars);
+    expect(a2.fallbacks).toBeUndefined();
+    expect(critic.provider).toBe('openrouter');
+    expect(manager.provider).toBe('gemini');
+
+    // No provider switch on prompt size anywhere in the run.
+    expect(report.fallbacks.some(fallback => /prompt_exceeds_provider_limit/i.test(String(fallback.reason || fallback.error || '')))).toBe(false);
+    for (const seat of report.seats) {
+      expect((seat.fallbacks || []).some(fallback => /prompt_exceeds_provider_limit/i.test(String(fallback.reason || fallback.error || '')))).toBe(false);
+      expect(seat.attempts.some(attempt => (attempt.fallbacks || []).some(fallback => /prompt_exceeds_provider_limit/i.test(String(fallback.reason || fallback.error || ''))))).toBe(false);
+    }
+
+    const a2Calls = calls.filter(call => /market/i.test(call.role));
+    expect(a2Calls.length).toBe(a2.fit!.pages);
+    expect(a2Calls.every(call => call.provider === 'groq')).toBe(true);
+    expect(a2Calls.every(call => call.model === 'openai/gpt-oss-120b')).toBe(true);
+    expect(a2Calls.every(call => call.system === COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION)).toBe(true);
+    const a2Bounds = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst');
+    for (const call of a2Calls) {
+      expect(seatContentFits(call.system, call.prompt, a2Bounds)).toBe(true);
+      expect(call.system.length + call.prompt.length).toBeLessThanOrEqual(5600);
+      expect(call.system).not.toContain('http://');
+      // Same seat content: page headings cover all 37 events across pages.
+    }
+    const allA2Text = a2Calls.map(call => call.prompt).join('\n');
+    for (const header of parseGameHeaders(snapshot.data, undefined).slice(0, 37)) {
+      expect(allA2Text.split(`event_id=${header.eventId}`).length - 1).toBe(1);
+    }
+
+    // Manager on Gemini also pages the 37-game board through the capability layer.
+    expect(manager.fit!.strategy).toBe('paged');
+    expect(manager.fit!.pages).toBeGreaterThan(1);
+    const managerCalls = calls.filter(call => /godview|compiler|manager/i.test(call.role));
+    expect(managerCalls.length).toBe(manager.fit!.pages);
+    expect(managerCalls.every(call => call.provider === 'gemini')).toBe(true);
+    const managerBounds = getSeatFitBounds('gemini', 'gemini-3.5-flash-lite', 'manager');
+    for (const call of managerCalls) {
+      expect(seatContentFits(call.system, call.prompt, managerBounds)).toBe(true);
+    }
+
+    expect(waitSpy).toHaveBeenCalled();
+    expect(capacitySpy).toHaveBeenCalled();
+  });
+});

@@ -10,7 +10,8 @@ import { buildFullBoardEntries } from './engine/fullSlatePaging.ts';
 import type { UnifiedGameDossierEntry } from './engine/unifiedDossier.ts';
 import { MANAGER_SYSTEM_INSTRUCTION } from './engine/constants.ts';
 import { redactForLog, sanitizeCompilerProposalOddsAndSummary } from './parser/responseGuards.ts';
-import { groqPromptCharCap, GROQ_CHAT_PROMPT_CHARS, GROQ_CHAT_TPM_BUDGET, GROQ_CHAT_MIN_TOKENS } from './providers/groq.ts';
+import { getModelCapabilities } from './modelCapabilities.ts';
+import { getSeatFitBounds } from './engine/seatFit.ts';
 import { estimateTokens } from './providers/limiter.ts';
 import { trimPromptToLimit } from './engine/promptTrimmer.ts';
 import { seatBudget } from './context/promptBudget.ts';
@@ -483,15 +484,17 @@ export class AnalysisLifecycle {
                 executePrompt = proposerPrompt;
             }
 
-            if (String((this.proposer as any).provider || '').toLowerCase() === 'groq') {
+            const proposerCaps = getModelCapabilities((this.proposer as any).provider, this.proposer.modelName);
+            const proposerBounds = getSeatFitBounds((this.proposer as any).provider, this.proposer.modelName, 'manager');
+            if (proposerCaps.chatPromptChars !== undefined) {
                 const sysPrefix = typeof this.proposer.getSystemInstruction === 'function'
                     ? (this.proposer.getSystemInstruction() || '')
                     : '';
                 const sysLen = sysPrefix.length;
-                const safeCharCeiling = Math.min(
-                    GROQ_CHAT_PROMPT_CHARS,
-                    Math.max(1500, (GROQ_CHAT_TPM_BUDGET - GROQ_CHAT_MIN_TOKENS) * 4 - sysLen - 400)
-                );
+                const adapterTpmCharCap = proposerCaps.chatTpmBudget !== undefined && proposerCaps.minOutputTokens !== undefined
+                    ? Math.max(1500, (proposerCaps.chatTpmBudget - proposerCaps.minOutputTokens) * 4 - sysLen - 400)
+                    : Number.POSITIVE_INFINITY;
+                const safeCharCeiling = Math.min(proposerCaps.chatPromptChars, proposerBounds.maxPromptChars, adapterTpmCharCap);
                 const trimToBudget = (text: string, targetPromptLen: number): string => {
                     if (text.length <= targetPromptLen) return text;
                     return trimPromptToLimit(text, targetPromptLen, {
@@ -520,36 +523,41 @@ export class AnalysisLifecycle {
                         }
                     }).prompt;
                 };
-                const groqMaxCombinedTokens = feedback ? 3800 : 5800;
-                const groqTargetCombinedTokens = feedback ? 3600 : 5600;
+                const baseMaxCombinedTokens = proposerCaps.managerMaxTotalTokens;
+                const maxCombinedTokens = baseMaxCombinedTokens === undefined
+                    ? Number.POSITIVE_INFINITY
+                    : Math.min(baseMaxCombinedTokens, feedback ? 3800 : Number.POSITIVE_INFINITY);
+                const targetCombinedTokens = baseMaxCombinedTokens === undefined
+                    ? Number.POSITIVE_INFINITY
+                    : Math.min(maxCombinedTokens, feedback ? 3600 : Math.max(0, baseMaxCombinedTokens - 200));
                 if (executePrompt.length > safeCharCeiling) {
                     executePrompt = trimToBudget(executePrompt, safeCharCeiling);
-                    recordRunDebugDrop((context as any)?.id, 'manager', 'groq lifecycle prompt char ceiling');
+                    recordRunDebugDrop((context as any)?.id, 'manager', 'manager lifecycle prompt char ceiling');
                 }
                 let guard = 0;
                 while (guard++ < 5) {
                     const combined = sysPrefix ? `${sysPrefix}\n${executePrompt}` : executePrompt;
                     const est = estimateTokens(combined);
-                    if (est <= groqMaxCombinedTokens || executePrompt.length <= 1000) break;
-                    const targetChars = Math.max(800, Math.floor(executePrompt.length * (groqTargetCombinedTokens / Math.max(1, est)) * 0.92));
+                    if (est <= maxCombinedTokens || executePrompt.length <= 1000) break;
+                    const targetChars = Math.max(800, Math.floor(executePrompt.length * (targetCombinedTokens / Math.max(1, est)) * 0.92));
                     executePrompt = trimToBudget(executePrompt, targetChars);
-                    recordRunDebugDrop((context as any)?.id, 'manager', 'groq lifecycle token ceiling');
+                    recordRunDebugDrop((context as any)?.id, 'manager', 'manager lifecycle token ceiling');
                 }
                 if (executePagePrompts && !structuredPageDispatch) {
                     executePagePrompts = executePagePrompts.map(pagePrompt => {
                         let fittedPage = pagePrompt;
                         if (fittedPage.length > safeCharCeiling) {
                             fittedPage = trimToBudget(fittedPage, safeCharCeiling);
-                            recordRunDebugDrop((context as any)?.id, 'manager', 'groq lifecycle prompt char ceiling');
+                            recordRunDebugDrop((context as any)?.id, 'manager', 'manager lifecycle prompt char ceiling');
                         }
                         let pageGuard = 0;
                         while (pageGuard++ < 5) {
                             const combined = sysPrefix ? `${sysPrefix}\n${fittedPage}` : fittedPage;
                             const est = estimateTokens(combined);
-                            if (est <= groqMaxCombinedTokens || fittedPage.length <= 1000) break;
-                            const targetChars = Math.max(800, Math.floor(fittedPage.length * (groqTargetCombinedTokens / Math.max(1, est)) * 0.92));
+                            if (est <= maxCombinedTokens || fittedPage.length <= 1000) break;
+                            const targetChars = Math.max(800, Math.floor(fittedPage.length * (targetCombinedTokens / Math.max(1, est)) * 0.92));
                             fittedPage = trimToBudget(fittedPage, targetChars);
-                            recordRunDebugDrop((context as any)?.id, 'manager', 'groq lifecycle token ceiling');
+                            recordRunDebugDrop((context as any)?.id, 'manager', 'manager lifecycle token ceiling');
                         }
                         return fittedPage;
                     });
@@ -579,7 +587,7 @@ export class AnalysisLifecycle {
                 promptChars: executePagePrompts
                     ? Math.max(...executePagePrompts.map(pagePrompt => pagePrompt.length))
                     : executePrompt.length,
-                limitChars: seatBudget(this.proposer.provider).maxPromptChars,
+                limitChars: seatBudget(this.proposer.provider, this.proposer.modelName).maxPromptChars,
                 toolResultsSent: proposerToolSent
             });
 
@@ -705,7 +713,7 @@ export class AnalysisLifecycle {
             // S3.3: Strictly scope Verification prompt to <= 3,000 input tokens (~11,600 chars)
             // instead of dumping full 20-game slates (11,457+ tokens).
             const VERIFIER_MAX_PROMPT_CHARS = 11_600;
-            const CAP = Math.min(seatBudget(this.critic.provider).maxPromptChars, VERIFIER_MAX_PROMPT_CHARS);
+            const CAP = Math.min(seatBudget(this.critic.provider, this.critic.modelName).maxPromptChars, VERIFIER_MAX_PROMPT_CHARS);
             const PROPOSAL_MAX = Math.min(2600, Math.floor(CAP * 0.32));
             const REMINDER = 'Do not call any tools or code-execution helpers. Reply only {"pass":boolean,"feedback":string}.';
 

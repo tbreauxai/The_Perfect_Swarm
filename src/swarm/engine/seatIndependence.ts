@@ -3,6 +3,7 @@ import type { Provider, ProviderCredential, SwarmEngineSettings } from '../types
 import { resolveProvider } from './utils.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import { isModelDead } from '../server/modelsProvider.ts';
+import { getModelCapabilities } from '../modelCapabilities.ts';
 
 /**
  * Stability audit PR #1: off-by-default config for seat independence and manager
@@ -83,15 +84,7 @@ export function getManagerContextTokenCeiling(
   ) {
     return MANAGER_1M_CONTEXT_TOKENS;
   }
-  const p = provider?.toLowerCase() || '';
-  if (p === 'groq') return 6000;
-  if (p === 'mistral') return 8000;
-  if (p === 'cohere') return 16000;
-  if (p === 'openrouter') return 16000;
-  if (p === 'gemini') return 32000;
-  if (p === 'nvidia') return 16000;
-  if (p === 'cloudflare') return 12000;
-  return 8000;
+  return getModelCapabilities(provider, model).managerContextTokens;
 }
 
 export interface Resolved1MCandidate extends ProviderCredential {

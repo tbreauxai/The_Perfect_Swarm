@@ -826,7 +826,7 @@ describe('Full board context reaches every slate-reasoning seat', () => {
     expect(boardRoom).toBeGreaterThanOrEqual(2000);
   });
 
-  it('re-chunks a manager page for the next provider after prompt_exceeds_provider_limit', async () => {
+  it('re-chunks a manager page for the same provider after prompt_exceeds_provider_limit', async () => {
     globalProviderLimiter.reset();
     const fixture = buildFullBoardFixture(37);
     const headers = parseGameHeaders(fixture.board);
@@ -857,7 +857,8 @@ describe('Full board context reaches every slate-reasoning seat', () => {
       runCall: async (agent: any, prompt: string, _context: any, cfg: any) => {
         const provider = String(cfg?.forceTarget?.provider || '');
         recorded.push({ provider, prompt, system: agent.getSystemInstruction() });
-        if (provider === 'gemini') {
+        const priorGeminiCalls = recorded.filter(call => call.provider === 'gemini').length;
+        if (provider === 'gemini' && priorGeminiCalls === 1) {
           throw new Error('prompt_exceeds_provider_limit: page too large for gemini');
         }
         return JSON.stringify({ summary: 'chunk ok', picks: [], components: [] });
@@ -866,18 +867,17 @@ describe('Full board context reaches every slate-reasoning seat', () => {
     });
     const geminiCalls = recorded.filter(call => call.provider === 'gemini');
     const mistralCalls = recorded.filter(call => call.provider === 'mistral');
-    expect(geminiCalls).toHaveLength(1);
-    expect(mistralCalls.length).toBeGreaterThanOrEqual(2);
+    expect(geminiCalls.length).toBeGreaterThanOrEqual(2);
+    expect(mistralCalls).toHaveLength(0);
     expect(result.pagesCompleted).toBe(1);
-    expect(result.responses).toHaveLength(mistralCalls.length);
-    const allChunkText = mistralCalls.map(call => call.prompt).join('\n');
+    expect(result.responses).toHaveLength(geminiCalls.length - 1);
+    const allChunkText = geminiCalls.slice(1).map(call => call.prompt).join('\n');
     for (const eventId of pageEventIds) {
       expect(allChunkText.split(`event_id=${eventId}`).length - 1).toBe(1);
     }
-    for (const call of mistralCalls) {
-      expect(TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`)).toBeLessThanOrEqual(2000);
+    for (const call of geminiCalls) {
+      expect(TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`)).toBeLessThanOrEqual(8000);
     }
-    expect(TokenEstimator.estimatePayloadTokens(`${geminiCalls[0]!.system}\n${geminiCalls[0]!.prompt}`)).toBeLessThanOrEqual(8000);
   });
 
   it('fails one manager page on provider 1 and completes it on provider 2', async () => {

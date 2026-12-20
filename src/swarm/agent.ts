@@ -5,19 +5,19 @@ import { ProviderRegistry } from './providers/registry.ts';
 import { sanitizeModelOutput, extractLargestValidJson } from './providers/adapter.ts';
 import { recordRunDebugFailover } from './engine/runDebugRecord.ts';
 import { seatBudget } from './context/promptBudget.ts';
+import { getModelCapabilities } from './modelCapabilities.ts';
+import { fitSeatContent, getSeatFitBounds, seatContentFits, SeatContentFitError, type SeatFitRecord } from './engine/seatFit.ts';
 import { SwarmTracer } from './profiler.ts';
 import { globalLoadBalancer, type AdaptiveLoadBalancer } from './loadBalancer.ts';
 import { globalTokenBudgetManager } from './loadBalancer/tokenBudgetManager.ts';
 import {
     globalProviderLimiter,
     estimateTokens,
-    PROVIDER_LIMITS,
     PROVIDER_CALL_TIMEOUT_MS,
     MAX_BUDGET_WAIT_MS,
     DEFAULT_STRICT_BUDGET_WAIT_MS,
     INTERACTIVE_MAX_BUDGET_WAIT_MS,
     FAILOVER_MAX_TPM_WAIT_MS,
-    PROMPT_EXCEEDS_LIMIT_REASON,
     UNSATISFIABLE_BUDGET_WAIT_MS,
     MODEL_COOLDOWN_MS,
     BREAKER_OPEN_MS,
@@ -31,9 +31,8 @@ import { isGemini3Or4Model } from './providers/gemini.ts';
 import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, isNvidiaSuperModel } from './providers/nvidia.ts';
 import { parseRetryAfterMs } from './utils/httpTimeouts.ts';
 import { isModelDead, DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
-import { groqPromptCharCap, isGroqGptOss120b, isManagerSeatRole, resolveGroqGptOss120bReasoningEffort } from './providers/groq.ts';
+import { isGroqGptOss120b, isManagerSeatRole, resolveGroqGptOss120bReasoningEffort } from './providers/groq.ts';
 import {
-    getManagerContextTokenCeiling,
     isFree1MContextModel,
     isManagerLongContextRoutingEnabled
 } from './engine/seatIndependence.ts';
@@ -128,14 +127,15 @@ export interface CriticPromptLimitInfo {
 /** Provider char + token limits that a critic payload must fit before it is sent. */
 export function getCriticPromptLimitInfo(provider: string, modelName?: string): CriticPromptLimitInfo {
     const providerNorm = String(provider || '').toLowerCase().trim();
-    const budget = seatBudget(providerNorm);
-    const tokenCap = PROVIDER_LIMITS[providerNorm]?.maxInputTokens;
+    const bounds = getSeatFitBounds(providerNorm, modelName, 'critic');
+    const caps = getModelCapabilities(providerNorm, modelName);
+    const tokenCap = bounds.maxInputTokens;
     return {
         provider: providerNorm,
         ...(modelName ? { modelName } : {}),
-        maxPromptChars: budget.maxPromptChars,
+        maxPromptChars: bounds.maxPromptChars,
         ...(tokenCap !== undefined ? { maxInputTokens: tokenCap } : {}),
-        tight: budget.maxPromptChars <= 8000 || (tokenCap !== undefined && tokenCap <= 2000)
+        tight: bounds.maxPromptChars <= 8000 || (tokenCap !== undefined && tokenCap <= 2000) || caps.maxPromptChars <= 8000
     };
 }
 
@@ -170,17 +170,9 @@ export function resolveCriticPromptLimitInfo(params: {
  * budget (char cap + input token cap) before trying it, so failover skips providers
  * like Groq that cannot accept the prompt instead of burning a call or truncating.
  */
-export function criticPromptFitsProvider(provider: string, prompt: string, systemInstruction?: string): boolean {
+export function criticPromptFitsProvider(provider: string, prompt: string, systemInstruction?: string, modelName?: string): boolean {
     const providerNorm = String(provider || '').toLowerCase().trim();
-    const budget = seatBudget(providerNorm);
-    const totalChars = (systemInstruction?.length || 0) + prompt.length;
-    if (totalChars > budget.maxPromptChars) return false;
-    const tokenCap = PROVIDER_LIMITS[providerNorm]?.maxInputTokens;
-    if (tokenCap !== undefined) {
-        const payload = systemInstruction ? `${systemInstruction}\n${prompt}` : prompt;
-        if (estimateTokens(payload) > tokenCap) return false;
-    }
-    return true;
+    return seatContentFits(systemInstruction || '', prompt, getSeatFitBounds(providerNorm, modelName, 'critic'));
 }
 
 export interface CriticPromptFitResult {
@@ -588,13 +580,14 @@ function legacyCompactCriticPrompt(prompt: string, targetChars: number): string 
 export function fitCriticPromptToProvider(
     provider: string,
     prompt: string,
-    systemInstruction?: string
+    systemInstruction?: string,
+    modelName?: string
 ): CriticPromptFitResult {
     const providerNorm = String(provider || '').toLowerCase().trim();
-    const budget = seatBudget(providerNorm);
-    const tokenCap = PROVIDER_LIMITS[providerNorm]?.maxInputTokens;
+    const budget = getSeatFitBounds(providerNorm, modelName, 'critic');
+    const tokenCap = budget.maxInputTokens;
     const sysLen = systemInstruction?.length || 0;
-    const fitsAt = (candidate: string): boolean => criticPromptFitsProvider(providerNorm, candidate, systemInstruction);
+    const fitsAt = (candidate: string): boolean => criticPromptFitsProvider(providerNorm, candidate, systemInstruction, modelName);
     const estimateFor = (candidate: string): number => estimateTokens(systemInstruction ? `${systemInstruction}\n${candidate}` : candidate);
     if (fitsAt(prompt)) {
         return { prompt, compacted: false, fits: true, chars: sysLen + prompt.length, estimatedTokens: estimateFor(prompt) };
@@ -702,13 +695,14 @@ export interface CriticPayloadFitResult extends CriticPromptFitResult {
 export function fitCriticPayloadToProvider(
     provider: string,
     prompt: string,
-    systemInstruction?: string
+    systemInstruction?: string,
+    modelName?: string
 ): CriticPayloadFitResult {
     const providerNorm = String(provider || '').toLowerCase().trim();
     const sysLen = systemInstruction?.length || 0;
     const estimateFor = (candidatePrompt: string, candidateSystem?: string) =>
         estimateTokens(candidateSystem ? `${candidateSystem}\n${candidatePrompt}` : candidatePrompt);
-    if (criticPromptFitsProvider(providerNorm, prompt, systemInstruction)) {
+    if (criticPromptFitsProvider(providerNorm, prompt, systemInstruction, modelName)) {
         return {
             prompt,
             compacted: false,
@@ -721,7 +715,7 @@ export function fitCriticPayloadToProvider(
     }
     const compactSystem = getCompactCriticSystemInstruction(systemInstruction);
     if (compactSystem) {
-        const compactFit = fitCriticPromptToProvider(providerNorm, prompt, compactSystem);
+        const compactFit = fitCriticPromptToProvider(providerNorm, prompt, compactSystem, modelName);
         if (compactFit.fits) {
             return {
                 ...compactFit,
@@ -730,7 +724,7 @@ export function fitCriticPayloadToProvider(
             };
         }
     }
-    const fit = fitCriticPromptToProvider(providerNorm, prompt, systemInstruction);
+    const fit = fitCriticPromptToProvider(providerNorm, prompt, systemInstruction, modelName);
     return {
         ...fit,
         systemInstruction,
@@ -744,6 +738,7 @@ interface ManagerFallbackFitResult {
     trimmed?: boolean;
     refused?: boolean;
     reason?: string;
+    fit?: SeatFitRecord;
 }
 
 function managerPromptEvidenceSnapshot(prompt: string): {
@@ -773,73 +768,63 @@ function managerEvidenceWouldBeLost(before: string, after: string): boolean {
     return false;
 }
 
-const MANAGER_GROQ_MAX_TOTAL_TOKENS = 5800;
-
 /**
  * Manager fallback context safety (behind SWARM_MANAGER_1M_CONTEXT):
- * - Groq is a narrow short-prompt fallback only; never trim a long manager prompt to fit it.
- * - Non-Groq fallbacks may trim only low-value text when evidence sections stay intact.
- * - If trimming would lose Tool evidence / Analyst Reports, refuse the fallback.
+ * - Bounds come from the target model capability profile, not the provider name.
+ * - Content that fits is sent unchanged.
+ * - Content that does not fit is trimmed in a defined order; if the trim would
+ *   lose Tool evidence / Analyst Reports, the seat records a named unfit result
+ *   and stops. It never switches provider because of prompt size.
  */
 function fitManagerPromptForFallback(
     prompt: string,
     systemInstruction: string | undefined,
     provider: string,
     modelName: string,
-    groqMode?: 'chat' | 'morning'
+    _groqMode?: 'chat' | 'morning'
 ): ManagerFallbackFitResult {
     if (!isManagerLongContextRoutingEnabled()) return { ok: true, prompt };
     if (isFree1MContextModel(provider, modelName)) return { ok: true, prompt };
 
-    const prov = String(provider || '').toLowerCase().trim();
+    const bounds = getSeatFitBounds(provider, modelName, 'manager');
     const sysLen = systemInstruction?.length || 0;
-    let limitChars = getManagerContextTokenCeiling(provider, modelName) * 4;
-    if (prov === 'groq') {
-        const charCap = groqPromptCharCap(groqMode === 'chat' ? 'chat' : 'morning');
-        const tokenBudgetChars = Math.max(400, MANAGER_GROQ_MAX_TOTAL_TOKENS * 4 - sysLen - 20);
-        limitChars = Math.min(limitChars, charCap, tokenBudgetChars);
-    }
-
     const payloadForEstimate = systemInstruction ? `${systemInstruction}\n${prompt}` : prompt;
-    const rawFitsChars = sysLen + prompt.length <= limitChars;
-    const rawFitsTokens = prov !== 'groq' || estimateTokens(payloadForEstimate) <= MANAGER_GROQ_MAX_TOTAL_TOKENS;
+    const rawFitsChars = sysLen + prompt.length <= bounds.maxPromptChars;
+    const rawFitsTokens =
+        bounds.maxInputTokens === undefined || estimateTokens(payloadForEstimate) <= bounds.maxInputTokens;
     if (rawFitsChars && rawFitsTokens) return { ok: true, prompt };
 
-    // Groq stays a narrow short-prompt fallback only: do not shrink a long prompt for it.
-    if (prov === 'groq') {
+    const tokenCharBudget = bounds.maxInputTokens !== undefined
+        ? Math.max(400, Math.floor(bounds.maxInputTokens * 4) - sysLen - 20)
+        : Number.POSITIVE_INFINITY;
+    const limitChars = Math.max(1, Math.min(bounds.maxPromptChars - sysLen, tokenCharBudget));
+    const fit = fitSeatContent({
+        provider,
+        model: modelName,
+        kind: 'manager',
+        systemInstruction: systemInstruction || '',
+        prompt,
+        trimSteps: [{
+            name: 'manager_prompt_trim',
+            apply: (candidate) => trimPromptToLimit(candidate, limitChars, {
+                scope: 'manager_fallback',
+                marker: PROMPT_TRIM_MARKER
+            }).prompt
+        }]
+    });
+    if (!fit.fits || managerEvidenceWouldBeLost(prompt, fit.prompt)) {
         return {
             ok: false,
             prompt,
             refused: true,
+            fit: fit.fit,
             reason: managerPromptHasEvidenceSections(prompt)
                 ? 'manager_fallback_evidence_loss'
-                : 'groq_short_prompt_only'
+                : 'seat_content_unfit_for_model'
         };
     }
-
-    const trimmed = trimPromptToLimit(prompt, limitChars, {
-        scope: 'manager_fallback',
-        marker: PROMPT_TRIM_MARKER
-    }).prompt;
-    if (!trimmed || trimmed === prompt || sysLen + trimmed.length > limitChars) {
-        return {
-            ok: false,
-            prompt,
-            refused: true,
-            reason: managerPromptHasEvidenceSections(prompt)
-                ? 'manager_fallback_evidence_loss'
-                : 'prompt_exceeds_provider_limit'
-        };
-    }
-    if (managerEvidenceWouldBeLost(prompt, trimmed)) {
-        return {
-            ok: false,
-            prompt,
-            refused: true,
-            reason: 'manager_fallback_evidence_loss'
-        };
-    }
-    return { ok: true, prompt: trimmed, trimmed: true };
+    if (fit.prompt === prompt) return { ok: true, prompt };
+    return { ok: true, prompt: fit.prompt, trimmed: true, fit: fit.fit };
 }
 
 function checkTargetLimits(
@@ -863,30 +848,17 @@ function checkTargetLimits(
         ? resolveTargetModelName(target, primaryProvider, defaultModelName)
         : (target.modelName || defaultModelName);
     const knownSkip = globalProviderLimiter.getSkipReason(String(target.provider), targetModel);
-    if (criticMode && !knownSkip && !criticPromptFitsProvider(String(target.provider), prompt, systemInstruction)) {
-        const payload = systemInstruction ? `${systemInstruction}\n${prompt}` : prompt;
-        return {
-            ok: false,
-            targetModel,
-            reason: PROMPT_EXCEEDS_LIMIT_REASON,
-            needsBudgetWait: false,
-            estimatedTokens: estimateTokens(payload),
-            estimatedWaitMs: UNSATISFIABLE_BUDGET_WAIT_MS
-        };
-    }
-    const promptCharCap = target.provider === 'groq' ? groqPromptCharCap(groqMode) : prompt.length;
-    const effectivePrompt = target.provider === 'groq' && prompt.length > promptCharCap
-        ? prompt.slice(0, promptCharCap)
-        : prompt;
+    // Content is already fitted to this model by the capability layer. Prompt size
+    // never skips a target here; capacity overflow returns a named fit result.
     const payloadToEstimate = systemInstruction
-        ? `${systemInstruction}\n${effectivePrompt}`
-        : effectivePrompt;
+        ? `${systemInstruction}\n${prompt}`
+        : prompt;
     const estimatedTokens = estimateTokens(payloadToEstimate);
     if (globalProviderLimiter.exceedsTokenBudgetCapacity(String(target.provider), estimatedTokens, targetModel)) {
         return {
             ok: false,
             targetModel,
-            reason: knownSkip || PROMPT_EXCEEDS_LIMIT_REASON,
+            reason: knownSkip || 'seat_content_unfit_for_model',
             needsBudgetWait: false,
             estimatedTokens,
             estimatedWaitMs: UNSATISFIABLE_BUDGET_WAIT_MS
@@ -901,7 +873,7 @@ function checkTargetLimits(
 
     if (knownSkip || !Number.isFinite(limiterWait) || limiterWait >= UNSATISFIABLE_BUDGET_WAIT_MS || limiterWait > maxBudgetWait) {
         const waitReason = !Number.isFinite(limiterWait) || limiterWait >= UNSATISFIABLE_BUDGET_WAIT_MS
-            ? PROMPT_EXCEEDS_LIMIT_REASON
+            ? 'seat_content_unfit_for_model'
             : `skipped_tpm_wait: ${Math.ceil(limiterWait)}ms`;
         return {
             ok: false,
@@ -1218,8 +1190,22 @@ export class Agent {
                     });
                     lastFailedProvider = String(currentTarget.provider);
                     lastFailedModel = targetModel;
-                    lastError = new Error(reason);
-                    continue;
+                    lastError = reason === 'seat_content_unfit_for_model'
+                        ? new SeatContentFitError(
+                            String(currentTarget.provider),
+                            targetModel,
+                            fallbackFit.fit || {
+                                strategy: 'unfit',
+                                droppedBlocks: [],
+                                pages: 1,
+                                originalChars: activePrompt.length,
+                                sentChars: 0
+                            },
+                            'manager'
+                        )
+                        : new Error(reason);
+                    // Prompt fit failure stops this seat. Only hard failures move on.
+                    break;
                 }
                 if (fallbackFit.trimmed) {
                     context.addEvent({
@@ -1233,7 +1219,8 @@ export class Agent {
                             beforeChars: activePrompt.length,
                             afterChars: fallbackFit.prompt.length,
                             reason: 'fallback_context_ceiling',
-                            evidencePreserved: true
+                            evidencePreserved: true,
+                            ...(fallbackFit.fit ? { fit: fallbackFit.fit } : {})
                         },
                         durationMs: 0
                     });
@@ -1247,68 +1234,73 @@ export class Agent {
             let targetSystemInstruction = this.systemInstruction;
             if (isCriticRole) {
                 const providerName = String(currentTarget.provider);
-                if (!criticPromptFitsProvider(providerName, targetPrompt, targetSystemInstruction)) {
+                if (!criticPromptFitsProvider(providerName, targetPrompt, targetSystemInstruction, targetModel)) {
                     const originalPromptChars = targetPrompt.length;
                     const originalSystemChars = targetSystemInstruction?.length || 0;
-                    let usedCompactSystem = false;
-                    const compactSystem = getCompactCriticSystemInstruction(targetSystemInstruction);
-                    if (compactSystem) {
-                        const compactFit = fitCriticPromptToProvider(providerName, targetPrompt, compactSystem);
-                        if (compactFit.fits) {
-                            targetPrompt = compactFit.prompt;
-                            targetSystemInstruction = compactSystem;
-                            usedCompactSystem = true;
-                            context.addEvent({
-                                agentRole: eventRole,
-                                action: 'Critic Prompt Compacted for Provider Budget',
-                                modelName: `${currentTarget.provider}/${targetModel}`,
-                                prompt: `Compacted critic prompt from ${originalPromptChars} to ${targetPrompt.length} chars and swapped system instruction ${originalSystemChars} to ${compactSystem.length} chars (${compactFit.estimatedTokens} est tokens) to fit ${currentTarget.provider} budget before retry.`,
-                                output: {
-                                    provider: currentTarget.provider,
-                                    model: targetModel,
-                                    fromChars: originalPromptChars,
-                                    toChars: targetPrompt.length,
-                                    fromSystemChars: originalSystemChars,
-                                    toSystemChars: compactSystem.length,
-                                    systemSwapped: true,
-                                    estimatedTokens: compactFit.estimatedTokens,
-                                    fits: compactFit.fits
-                                },
-                                durationMs: 0
-                            });
-                        }
-                    }
-                    if (!usedCompactSystem) {
-                        const hasLaterFittingCriticTarget = targetChain.slice(targetIdx + 1).some((cand) => {
-                            if (!cand) return false;
-                            const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
-                            if (isModelDead(String(cand.provider), candModel)) return false;
-                            if (globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) return false;
-                            return criticPromptFitsProvider(String(cand.provider), targetPrompt, targetSystemInstruction);
+                    const payloadFit = fitCriticPayloadToProvider(
+                        providerName,
+                        targetPrompt,
+                        targetSystemInstruction,
+                        targetModel
+                    );
+                    if (!payloadFit.fits) {
+                        // A seat asks for the same content on every model. If the
+                        // configured model cannot take it after fit, record a named
+                        // unfit result and stop; never switch provider on prompt size.
+                        const fitRecord = {
+                            strategy: 'unfit' as const,
+                            droppedBlocks: [] as string[],
+                            pages: 1,
+                            originalChars: originalPromptChars + originalSystemChars,
+                            sentChars: 0
+                        };
+                        lastFailedProvider = providerName;
+                        lastFailedModel = targetModel;
+                        lastError = new SeatContentFitError(providerName, targetModel, fitRecord, 'critic');
+                        context.addEvent({
+                            agentRole: eventRole,
+                            action: 'Seat Content Unfit for Model',
+                            modelName: `${currentTarget.provider}/${targetModel}`,
+                            prompt: `Critic content does not fit ${currentTarget.provider}/${targetModel} after fit; seat stopped without provider switch.`,
+                            output: {
+                                provider: currentTarget.provider,
+                                model: targetModel,
+                                fit: fitRecord,
+                                reason: 'critic_content_unfit_for_model'
+                            },
+                            durationMs: 0
                         });
-                        if (!hasLaterFittingCriticTarget) {
-                            const fit = fitCriticPromptToProvider(providerName, targetPrompt, targetSystemInstruction);
-                            if (fit.compacted) {
-                                context.addEvent({
-                                    agentRole: eventRole,
-                                    action: 'Critic Prompt Compacted for Provider Budget',
-                                    modelName: `${currentTarget.provider}/${targetModel}`,
-                                    prompt: `Compacted critic prompt from ${originalPromptChars} to ${fit.prompt.length} chars (${fit.estimatedTokens} est tokens) to fit ${currentTarget.provider} budget before retry.`,
-                                    output: {
-                                        provider: currentTarget.provider,
-                                        model: targetModel,
-                                        fromChars: originalPromptChars,
-                                        toChars: fit.prompt.length,
-                                        systemSwapped: false,
-                                        estimatedTokens: fit.estimatedTokens,
-                                        fits: fit.fits
-                                    },
-                                    durationMs: 0
-                                });
-                                targetPrompt = fit.prompt;
-                            }
-                        }
+                        break;
                     }
+                    if (payloadFit.compacted || payloadFit.systemSwapped) {
+                        const nextSystem = payloadFit.systemInstruction ?? targetSystemInstruction;
+                        context.addEvent({
+                            agentRole: eventRole,
+                            action: 'Critic Prompt Compacted for Provider Budget',
+                            modelName: `${currentTarget.provider}/${targetModel}`,
+                            prompt: payloadFit.systemSwapped
+                                ? `Compacted critic prompt from ${originalPromptChars} to ${payloadFit.prompt.length} chars and swapped system instruction ${originalSystemChars} to ${(nextSystem?.length || 0)} chars (${payloadFit.estimatedTokens} est tokens) to fit ${currentTarget.provider} budget before retry.`
+                                : `Compacted critic prompt from ${originalPromptChars} to ${payloadFit.prompt.length} chars (${payloadFit.estimatedTokens} est tokens) to fit ${currentTarget.provider} budget before retry.`,
+                            output: {
+                                provider: currentTarget.provider,
+                                model: targetModel,
+                                fromChars: originalPromptChars,
+                                toChars: payloadFit.prompt.length,
+                                ...(payloadFit.systemSwapped
+                                    ? {
+                                        fromSystemChars: originalSystemChars,
+                                        toSystemChars: nextSystem?.length || 0,
+                                        systemSwapped: true
+                                    }
+                                    : { systemSwapped: false }),
+                                estimatedTokens: payloadFit.estimatedTokens,
+                                fits: payloadFit.fits
+                            },
+                            durationMs: 0
+                        });
+                    }
+                    targetPrompt = payloadFit.prompt;
+                    targetSystemInstruction = payloadFit.systemInstruction ?? targetSystemInstruction;
                 }
             }
             // Don't call a provider the limiter already knows will refuse. A circuit,
@@ -1345,6 +1337,34 @@ export class Agent {
             if (!preCheck.ok) {
                 if (!preCheck.needsBudgetWait) {
                     const skipReason = preCheck.reason || 'skipped by limiter/budget';
+                    if (skipReason.includes('seat_content_unfit_for_model')) {
+                        lastFailedProvider = String(currentTarget.provider);
+                        lastFailedModel = preCheck.targetModel;
+                        lastError = new SeatContentFitError(
+                            String(currentTarget.provider),
+                            preCheck.targetModel,
+                            {
+                                strategy: 'unfit',
+                                droppedBlocks: [],
+                                pages: 1,
+                                originalChars: targetPrompt.length + (targetSystemInstruction?.length || 0),
+                                sentChars: 0
+                            }
+                        );
+                        context.addEvent({
+                            agentRole: eventRole,
+                            action: 'Seat Content Unfit for Model',
+                            modelName: `${currentTarget.provider}/${preCheck.targetModel}`,
+                            prompt: `Seat content does not fit ${currentTarget.provider}/${preCheck.targetModel}; stopped without provider switch.`,
+                            output: {
+                                provider: currentTarget.provider,
+                                model: preCheck.targetModel,
+                                reason: 'seat_content_unfit_for_model'
+                            },
+                            durationMs: 0
+                        });
+                        break;
+                    }
                     if (skipReason.startsWith('skipped_tpm_wait:')) {
                         console.warn(`[${this.role}][${currentTarget.provider}/${preCheck.targetModel}] ${skipReason}`);
                     }
@@ -1589,21 +1609,25 @@ export class Agent {
                         SwarmTracer.getInstance().logEvent(cacheHitEvent);
                     } else {
                         const targetModel = resolveTargetModelName(currentTarget, String(this.provider), this.modelName);
-                        // Budget estimate (chars/4) uses what the adapter will actually send: Groq caps the prompt by mode (chat 18k / morning 6k).
-                        const promptCharCap = currentTarget.provider === 'groq' ? groqPromptCharCap(effectiveConfig.groqMode) : targetPrompt.length;
-                        const effectivePrompt = currentTarget.provider === 'groq' && targetPrompt.length > promptCharCap
-                            ? targetPrompt.slice(0, promptCharCap)
-                            : targetPrompt;
+                        // Budget estimate uses the content already fitted to this model.
                         const payloadToEstimate = targetSystemInstruction
-                            ? `${targetSystemInstruction}\n${effectivePrompt}`
-                            : effectivePrompt;
+                            ? `${targetSystemInstruction}\n${targetPrompt}`
+                            : targetPrompt;
                         // Hard cap check: never send a critic prompt over the provider's
                         // configured char or input-token limit.
-                        if (isCriticRole && !criticPromptFitsProvider(String(currentTarget.provider), targetPrompt, targetSystemInstruction)) {
-                            throw new LimiterSkipError(
+                        if (isCriticRole && !criticPromptFitsProvider(String(currentTarget.provider), targetPrompt, targetSystemInstruction, targetModel)) {
+                            const payload = targetSystemInstruction ? `${targetSystemInstruction}\n${targetPrompt}` : targetPrompt;
+                            throw new SeatContentFitError(
                                 String(currentTarget.provider),
                                 targetModel,
-                                PROMPT_EXCEEDS_LIMIT_REASON
+                                {
+                                    strategy: 'unfit',
+                                    droppedBlocks: [],
+                                    pages: 1,
+                                    originalChars: payload.length,
+                                    sentChars: 0
+                                },
+                                'critic'
                             );
                         }
                         textOutput = await globalProviderLimiter.run(
@@ -1968,6 +1992,12 @@ export class Agent {
                     context.addEvent(errorEvent);
                     SwarmTracer.getInstance().logEvent(errorEvent);
 
+                    if (err instanceof SeatContentFitError || errMsg.includes('seat_content_unfit_for_model')) {
+                        lastFailedProvider = String(currentTarget.provider);
+                        lastFailedModel = targetModel;
+                        lastError = err instanceof Error ? err : new Error(errMsg);
+                        break;
+                    }
                     const isLimiterSkip = errMsg.includes('[LIMITER_SKIP]');
                     const isRateLimit429 =
                         !isBadOutputFailure && (

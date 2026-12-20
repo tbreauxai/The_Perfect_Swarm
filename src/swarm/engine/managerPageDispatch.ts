@@ -35,6 +35,12 @@ export function isProviderCapOrTpmFailure(err: unknown): boolean {
   return /prompt_exceeds_provider_limit|manager_fallback_evidence_loss|groq_short_prompt_only|skipped_tpm_wait|token budget remaining|exceeds.*(?:limit|budget|capacity)|context.*(?:length|limit)|too many tokens/i.test(msg);
 }
 
+/** True when the call failed because the prompt did not fit the target model. */
+export function isPromptSizeFailure(err: unknown): boolean {
+  const msg = typeof err === 'string' ? err : String((err as any)?.message || err || '');
+  return /prompt_exceeds_provider_limit|too many tokens|context.*(?:length|limit)/i.test(msg);
+}
+
 export class ManagerPageBudgetError extends Error {
   readonly code = 'manager_page_budget';
   constructor(message: string) {
@@ -190,8 +196,8 @@ export interface ManagerPageDispatchResult {
 
 /**
  * Dispatches manager pages target-by-target. Before each call the page is chunked to
- * that provider's char/token cap. If a provider returns prompt_exceeds_provider_limit,
- * a long TPM wait, or fails, the remaining rows are re-chunked for the next provider.
+ * the target model's capability limits. Prompt-size failures re-chunk the same target;
+ * only hard provider failures move the page to the next fallback target.
  * Provider failures share a per-pass retry budget so one bad page cannot end the run.
  */
 export async function dispatchManagerPagesByProvider(
@@ -377,6 +383,39 @@ export async function dispatchManagerPagesByProvider(
               lastError = err;
               failed = true;
               const reason = String((err as any)?.message || err || 'provider_failed');
+              const promptSizeFailure = isPromptSizeFailure(err);
+              const remainingIds = planned.plan.pages.slice(ci).flatMap(p => p.eventIds);
+              if (promptSizeFailure) {
+                // Prompt size is a fit failure, never a provider switch. Re-chunk the
+                // remaining games smaller for the same provider/model.
+                input.context.addEvent({
+                  agentRole: input.managerAgent?.role || 'Manager Node',
+                  action: 'Manager Page Re-chunk for Same Provider',
+                  modelName: `${target.provider}/${target.modelName || 'manager'}`,
+                  prompt: `Page ${page.index + 1}/${page.total} chunk ${ci + 1}/${chunkTotal} did not fit ${target.provider}; re-chunking ${remainingIds.length} game(s) for the same provider.`,
+                  error: reason.slice(0, 240),
+                  output: {
+                    provider: target.provider,
+                    model: target.modelName,
+                    page: page.index + 1,
+                    pages: page.total,
+                    chunk: ci + 1,
+                    chunks: chunkTotal,
+                    reason: 'prompt_size_refit_same_provider',
+                    remainingGames: remainingIds.length
+                  },
+                  durationMs: 0
+                });
+                if (remainingIds.length <= 1) {
+                  throw new ManagerPageBudgetError(
+                    `Full-board manager page does not fit ${target.provider}/${target.modelName || 'default'} after same-provider re-chunking; refusing provider switch on prompt size. (${reason.slice(0, 160)})`
+                  );
+                }
+                const mid = Math.ceil(remainingIds.length / 2);
+                segments.unshift({ eventIds: remainingIds.slice(mid), targetStart: ti });
+                segments.unshift({ eventIds: remainingIds.slice(0, mid), targetStart: ti });
+                break;
+              }
               const capOrTpm = isProviderCapOrTpmFailure(err);
               if (capOrTpm) excludedTargets.add(key);
               const failures = (providerFailures.get(key) || 0) + 1;
@@ -412,7 +451,6 @@ export async function dispatchManagerPagesByProvider(
                   err
                 );
               }
-              const remainingIds = planned.plan.pages.slice(ci).flatMap(p => p.eventIds);
               if (remainingIds.length > 0) {
                 segments.unshift({ eventIds: remainingIds, targetStart: ti + 1 });
               }

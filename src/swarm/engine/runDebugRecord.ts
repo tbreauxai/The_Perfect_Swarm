@@ -1,4 +1,5 @@
 import type { SeedManifest } from '../server/slimPayload.ts';
+import type { SeatFitRecord } from './seatFit.ts';
 
 const MAX_RUN_DEBUG_RECORDS = 10;
 const MAX_TOOL_RESULTS = 32;
@@ -49,6 +50,8 @@ export interface RunDebugSeatRecord {
   outputDigest?: string;
   verdict?: RunDebugVerdict;
   droppedBlocks: string[];
+  /** How the model capability layer fitted this seat content to its model. */
+  fit?: SeatFitRecord;
   edits: RunDebugEdit[];
 }
 
@@ -176,6 +179,15 @@ export function recordRunDebugSeat(
   }
   if (typeof data.outputDigest === 'string') {
     seat.outputDigest = scrubKeyLikeStrings(data.outputDigest).slice(0, 600);
+  }
+  if (data.fit && typeof data.fit === 'object') {
+    seat.fit = {
+      strategy: data.fit.strategy,
+      droppedBlocks: Array.isArray(data.fit.droppedBlocks) ? data.fit.droppedBlocks.map(String) : [],
+      pages: Number(data.fit.pages) || 1,
+      originalChars: Number(data.fit.originalChars) || 0,
+      sentChars: Number(data.fit.sentChars) || 0,
+    };
   }
   if (data.verdict && typeof data.verdict === 'object' && typeof data.verdict.pass === 'boolean') {
     seat.verdict = {

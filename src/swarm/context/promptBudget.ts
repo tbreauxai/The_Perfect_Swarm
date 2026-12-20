@@ -1,13 +1,8 @@
 /**
- * Prompt & output token budgets per provider.
- *
- * Math for Groq:
- * 2 execution rounds:
- * - Round 1: ~1,400 input + ~300 output tokens
- * - Round 2: ~1,350 input + ~800 output tokens
- * Total ~3.85k tokens, comfortably under Groq's 6,000 TPM limit.
+ * Prompt & output token budgets, derived from the model capability profile.
  * maxPromptChars counts system instruction + tool schemas + prompt text.
  */
+import { getModelCapabilities } from '../modelCapabilities.ts';
 
 export interface SeatBudget {
   maxPromptChars: number;
@@ -25,38 +20,13 @@ export interface PromptParts {
   [key: string]: string | undefined;
 }
 
-export function seatBudget(provider?: string): SeatBudget {
-  const norm = (provider || '').toLowerCase().trim();
-  if (norm === 'groq') {
-    return {
-      maxPromptChars: 5600,
-      maxOutTokens: 800,
-      maxToolResultChars: 2000,
-      maxToolCalls: 6
-    };
-  }
-  if (norm === 'mistral') {
-    return {
-      maxPromptChars: 7200,
-      maxOutTokens: 1000,
-      maxToolResultChars: 2800,
-      maxToolCalls: 6
-    };
-  }
-  if (norm === 'cloudflare' || norm === 'openrouter') {
-    return {
-      maxPromptChars: 22000,
-      maxOutTokens: 1500,
-      maxToolResultChars: 12000,
-      maxToolCalls: 20
-    };
-  }
-  // nvidia (8k tokens), gemini (8k tokens), and default providers
+export function seatBudget(provider?: string, model?: string): SeatBudget {
+  const caps = getModelCapabilities(provider, model);
   return {
-    maxPromptChars: 28000,
-    maxOutTokens: 1500,
-    maxToolResultChars: 16000,
-    maxToolCalls: 20
+    maxPromptChars: caps.maxPromptChars,
+    maxOutTokens: caps.maxOutputTokens,
+    maxToolResultChars: caps.maxToolResultChars,
+    maxToolCalls: caps.maxToolCalls
   };
 }
 
@@ -71,16 +41,16 @@ export function assemblePrompt(parts: PromptParts): string {
 }
 
 /**
- * Asserts that the total prompt parts fit within provider maxPromptChars.
+ * Asserts that the total prompt parts fit within model maxPromptChars.
  * Throws in test environments when exceeding budget.
  * In production, trims reports and toolResults (never instructions/schemas).
  */
 export function assertPromptFits(
   provider: string | undefined,
   parts: PromptParts,
-  options?: { isTest?: boolean }
+  options?: { isTest?: boolean; model?: string }
 ): string {
-  const budget = seatBudget(provider);
+  const budget = seatBudget(provider, options?.model);
   const isTest =
     options?.isTest ??
     (typeof process !== 'undefined' &&

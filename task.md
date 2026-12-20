@@ -165,3 +165,17 @@ No schema, Qdrant, env, or flag changes.
 - [x] QA: updated legacy free-pick regression to coercion success and added uncited-row `LEGACY_ROW_MISMATCH`; kept extra/omitted/reordered verdict fail-closed regressions; added second-critic-seat fallback regression; added six-row OpenRouter compaction regression proving shadow verdict system/task/format reach provider and strict schema/response format is captured; added OpenRouter strict `json_schema` body-capture + downgrade regression. Changed-path tests: 10 files / 102 tests PASS; `npm run lint` (`tsc --noEmit`) pass; `node scripts/generate-architecture-map.mjs` pass (no diff). No noon job, grading, or Jarvis lessons writes.
 - [x] Scribe: updated `scripts/shadow-swarm/README.md`, `task.md`, and `walkthrough.md`.
 - [x] Git Master: commit `8798e67`, pushed `fix/shadow-critic-provider-request-fallback`, opened PR #395 against `main` (not merged): https://github.com/tbreauxai/The_Perfect_Swarm/pull/395
+
+---
+
+## **[Seat Model Capability Fit | 2026-12-20 | `fix/seat-model-capability-fit`]**
+
+Base: `origin/main` `da020ee4`.
+
+- [x] Architect: audited every provider/model-specific seat behavior (Groq seat budget, manager full-board Groq guard, provider prompt caps throwing `prompt_exceeds_provider_limit`, compact system/prompt swaps, provider chunk limits, TPM floor).
+- [x] Codesmith: added `src/swarm/modelCapabilities.ts` (single provider/model capability profile) and `src/swarm/engine/seatFit.ts` (`fitSeatContent`, fit record, named `unfit`, ordered trim/paging).
+- [x] Codesmith: refactored `promptBudget.ts`, `limiter.ts`, `groq.ts`, `agent.ts`, `seatIndependence.ts`, `fullBoardContext.ts`, `managerPageDispatch.ts` to read capability profiles; critic prompt size fits instead of skipping; manager page prompt-size failure re-chunks same provider.
+- [x] Codesmith: wired capability fit into shadow runner (`scripts/shadow-swarm/seatContent.ts`, `run.ts`, `types.ts`, `cli.ts`): proposers page raw seat content, critic trims, manager pages shared frame; seat record carries `fit`.
+- [x] QA: added `scripts/shadow-swarm/seatModelFit.test.ts` (profile, identical seat request across models, 37-game Groq manager board fit, 37-game a2 Groq replay with no prompt-size fallback and `degradedDiversity: false`); updated critic failover and manager re-chunk tests for no provider switch on prompt size.
+- [x] Codesmith: refactored remaining hard-coded content limits to capability profiles in `synthesisPipeline.ts`, `lifecycle.ts`, `analystExecution.ts`, `seatToolLoop.ts`, `clusterPipeline.ts`, `fastPath.ts`, `columnarSketcher.ts`, `specialistAffinityRouter.ts`, `managerChain.ts`; updated `managerFallback`, `groq.mode`, critic failover, and limiter repro tests for no provider switch on prompt size.
+- [x] Final: changed-path tests PASS (9 files / 73 tests), offline 37-game shadow replay PASS, `npm run lint` exit 0, `node scripts/generate-architecture-map.mjs` exit 0, `npm run test:unit` 379 files / 2950 passed / 6 skipped exit 0; commit, push, open one PR with provider-specific behavior list and exact seat-fit lines.

@@ -14,18 +14,10 @@ export interface ProviderLimitConfig {
   maxBudgetWaitMs?: number;
 }
 
-export const PROVIDER_LIMITS: Record<string, ProviderLimitConfig> = {
-  // 7000 TPM. The seat computes the real room per call, so this is only a floor.
-  groq: { concurrency: 1, minSpacingMs: 0, tokensPerMinute: 7000, maxInputTokens: 1500 },
-  // Free tier is 2 requests a minute. One call has to count, so keep it compact.
-  mistral: { concurrency: 1, minSpacingMs: 30000, maxInputTokens: 2000 },
-  // Trial key is ~20 requests a minute and 1,000 requests a month.
-  cohere: { concurrency: 1, minSpacingMs: 3000, maxInputTokens: 8000 },
-  gemini: { concurrency: 2, minSpacingMs: 0, maxInputTokens: 8000 },
-  openrouter: { concurrency: 1, minSpacingMs: 0, maxInputTokens: 6000 },
-  nvidia: { concurrency: 2, minSpacingMs: 0, maxInputTokens: 8000 },
-  cloudflare: { concurrency: 2, minSpacingMs: 0, maxInputTokens: 6000 },
-};
+import { buildProviderLimits, getGroqModelTpmLimits, getModelTokensPerMinute } from "../modelCapabilities.ts";
+
+// Provider limiter configs come from the model capability profiles.
+export const PROVIDER_LIMITS: Record<string, ProviderLimitConfig> = buildProviderLimits();
 
 export const BREAKER_FAILURE_THRESHOLD = 3;
 export const BREAKER_OPEN_MS = 5 * 60 * 1000;
@@ -37,11 +29,7 @@ export const INTERACTIVE_MAX_BUDGET_WAIT_MS = 10_000;
 export const MAX_BUDGET_WAIT_MS = 10_000;
 /** Hard cap for failover TPM bucket waits when another healthy provider has <= 5s wait. */
 export const FAILOVER_MAX_TPM_WAIT_MS = 5_000;
-export const GROQ_MODEL_TPM_LIMITS: Record<string, number> = {
-  "openai/gpt-oss-120b": 8_000,
-  "openai/gpt-oss-20b": 8_000,
-  "llama-3.3-70b-versatile": 12_000,
-};
+export const GROQ_MODEL_TPM_LIMITS: Record<string, number> = getGroqModelTpmLimits();
 export const UNSATISFIABLE_BUDGET_WAIT_MS = DEFAULT_STRICT_BUDGET_WAIT_MS + 1;
 export const PROMPT_EXCEEDS_LIMIT_REASON = "prompt_exceeds_provider_limit";
 export const PROVIDER_CALL_TIMEOUT_MS = 25_000;
@@ -607,12 +595,9 @@ export class ProviderLimiter {
     const cfg = this.limits[provider];
     if (!cfg || cfg.tokensPerMinute === undefined) return undefined;
     if (provider === "groq" && model && !this.hasCustomLimits) {
-      const normModel = model.trim().toLowerCase();
-      if (normModel === "llama-3.3-70b-versatile") {
-        return GROQ_MODEL_TPM_LIMITS["llama-3.3-70b-versatile"];
-      }
-      // Keep the conservative 7,000 TPM floor for 8K-TPM Groq models (gpt-oss-120b, gpt-oss-20b)
-      return cfg.tokensPerMinute;
+      // Model profile carries the conservative 7,000 TPM floor for 8K-TPM Groq
+      // models and the 12,000 TPM budget for llama-3.3-70b-versatile.
+      return getModelTokensPerMinute(provider, model) ?? cfg.tokensPerMinute;
     }
     return cfg.tokensPerMinute;
   }
@@ -753,7 +738,8 @@ export class ProviderLimiter {
     if (skip) throw new LimiterSkipError(provider, model, skip);
 
     if (this.exceedsTokenBudgetCapacity(provider, estTokens, model)) {
-      throw new LimiterSkipError(provider, model, PROMPT_EXCEEDS_LIMIT_REASON);
+      // Prompt size is a model-fit result, never a provider-switch reason.
+      throw new LimiterSkipError(provider, model, "seat_content_unfit_for_model");
     }
 
     // S3.2: Compute estimatedWaitMs BEFORE sleeping or waiting for a concurrency slot.
@@ -761,7 +747,7 @@ export class ProviderLimiter {
     const maxBudgetWait = this.getMaxBudgetWaitMs(provider, req.maxBudgetWaitMs);
     const preWait = this.budgetWaitMs(provider, estTokens, model);
     if (!Number.isFinite(preWait) || preWait >= UNSATISFIABLE_BUDGET_WAIT_MS) {
-      throw new LimiterSkipError(provider, model, PROMPT_EXCEEDS_LIMIT_REASON);
+      throw new LimiterSkipError(provider, model, "seat_content_unfit_for_model");
     }
     if (preWait > maxBudgetWait) {
       throw new LimiterSkipError(
@@ -775,7 +761,7 @@ export class ProviderLimiter {
     try {
       const wait = this.budgetWaitMs(provider, estTokens, model);
       if (!Number.isFinite(wait) || wait >= UNSATISFIABLE_BUDGET_WAIT_MS) {
-        throw new LimiterSkipError(provider, model, PROMPT_EXCEEDS_LIMIT_REASON);
+        throw new LimiterSkipError(provider, model, "seat_content_unfit_for_model");
       }
       if (wait > maxBudgetWait) {
         throw new LimiterSkipError(

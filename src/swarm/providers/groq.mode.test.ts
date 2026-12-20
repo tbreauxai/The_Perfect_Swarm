@@ -70,10 +70,12 @@ describe("Groq mode budget (PS2)", () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
-  it("chat: Agent.run moves on to the next fallback when Groq is skipped for budget", async () => {
+  it("chat: Agent.run stops with a named fit result instead of switching provider when Groq content is oversized", async () => {
+    let backupCalls = 0;
     ProviderRegistry.register({
       providerName: "groq-budget-backup-mock",
       async call() {
+        backupCalls++;
         return JSON.stringify({ source: "backup" });
       },
     } as any);
@@ -92,12 +94,14 @@ describe("Groq mode budget (PS2)", () => {
       ],
     );
     agent.setSystemInstruction("S".repeat(8_000));
-    const result = await agent.run("x".repeat(18_000), new SwarmContext(), {
-      responseMimeType: "application/json",
-      groqMode: "chat",
-      bypassCache: true,
-    });
-    expect(result.source).toBe("backup");
+    await expect(
+      agent.run("x".repeat(18_000), new SwarmContext(), {
+        responseMimeType: "application/json",
+        groqMode: "chat",
+        bypassCache: true,
+      }),
+    ).rejects.toThrow(/seat_content_unfit_for_model/);
+    expect(backupCalls).toBe(0);
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 

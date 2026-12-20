@@ -3,7 +3,7 @@ import { SpecialistCapabilityProfiler, globalSpecialistProfiler } from './specia
 import { NodeCapacityManager, globalNodeCapacityManager } from './nodeCapacityManager.ts';
 import { AdaptiveLoadBalancer, globalLoadBalancer } from './adaptiveLoadBalancer.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
-import { PROVIDER_LIMITS } from '../providers/limiter.ts';
+import { getModelCapabilities } from '../modelCapabilities.ts';
 export interface SpecialistDomainRule {
     domain: string;
     roleKeywords: string[];
@@ -184,22 +184,16 @@ export class SpecialistAffinityRouter {
             let eligibleAgents = agents;
             if (estTokens > 1500) {
                 const highCapacityAgents = agents.filter(agent => {
-                    const provKey = (agent.provider || '').toLowerCase();
-                    const limit = PROVIDER_LIMITS[provKey];
-                    if (limit && typeof limit.maxInputTokens === 'number') {
-                        return limit.maxInputTokens > 1500 && limit.maxInputTokens >= estTokens;
-                    }
-                    return true;
+                    const limit = getModelCapabilities(agent.provider, (agent as any).modelName);
+                    return limit.maxInputTokens > 1500 && limit.maxInputTokens >= estTokens;
                 });
 
                 if (highCapacityAgents.length > 0) {
                     eligibleAgents = highCapacityAgents;
                 } else {
-                    const fallbackHigh = agents.filter(agent => {
-                        const provKey = (agent.provider || '').toLowerCase();
-                        const limit = PROVIDER_LIMITS[provKey];
-                        return !limit || (limit.maxInputTokens ?? Infinity) > 1500;
-                    });
+                    const fallbackHigh = agents.filter(agent =>
+                        getModelCapabilities(agent.provider, (agent as any).modelName).maxInputTokens > 1500
+                    );
                     if (fallbackHigh.length > 0) {
                         eligibleAgents = fallbackHigh;
                     }

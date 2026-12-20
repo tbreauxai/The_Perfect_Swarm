@@ -1,7 +1,4 @@
 import { renderHeaders, type GameHeader } from '../context/gameHeaders.ts';
-import { seatBudget } from '../context/promptBudget.ts';
-import { PROVIDER_LIMITS } from '../providers/limiter.ts';
-import { GROQ_CHAT_PROMPT_CHARS } from '../providers/groq.ts';
 import { resolveCriticPromptLimitInfo } from '../agent.ts';
 import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
 import {
@@ -14,11 +11,12 @@ import {
 import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
 import type { AnalystScorecard, CriticScorecard } from '../types.ts';
 import type { ScorecardSeatResult } from './scorecard.ts';
-import { getManagerContextTokenCeiling } from './seatIndependence.ts';
+import { getModelCapabilities } from '../modelCapabilities.ts';
 
+const GROQ_MANAGER_CAPS = getModelCapabilities('groq', 'openai/gpt-oss-120b');
 export const MANAGER_FULL_BOARD_MAX_PROMPT_CHARS = 32000;
-export const MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS = GROQ_CHAT_PROMPT_CHARS;
-export const MANAGER_FULL_BOARD_GROQ_INPUT_TOKENS = 5800;
+export const MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS = GROQ_MANAGER_CAPS.managerPromptChars;
+export const MANAGER_FULL_BOARD_GROQ_INPUT_TOKENS = GROQ_MANAGER_CAPS.managerInputTokens;
 
 export interface FullBoardLimits {
   provider: string;
@@ -48,35 +46,15 @@ export function resolveCriticBoardLimits(critic: any): FullBoardLimits {
   };
 }
 
-/** Provider-specific manager prompt limits for any target in the manager chain. */
+/** Manager prompt limits derived from the target model capability profile. */
 export function resolveManagerTargetBoardLimits(providerRaw: string, modelName?: string): FullBoardLimits {
   const provider = String(providerRaw || '').toLowerCase().trim() || 'default';
-  if (provider === 'groq') {
-    return {
-      provider,
-      maxPromptChars: MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS,
-      maxInputTokens: MANAGER_FULL_BOARD_GROQ_INPUT_TOKENS,
-      tokensPerMinute: PROVIDER_LIMITS[provider]?.tokensPerMinute,
-    };
-  }
-  const pBudget = seatBudget(provider);
-  const contextCeilingTokens = getManagerContextTokenCeiling(provider, modelName || '');
-  const maxPromptChars = Math.min(
-    MANAGER_FULL_BOARD_MAX_PROMPT_CHARS,
-    Math.max(pBudget.maxPromptChars, 24000, contextCeilingTokens * 4)
-  );
-  const providerTokenCap = PROVIDER_LIMITS[provider]?.maxInputTokens;
-  const maxInputTokens =
-    typeof contextCeilingTokens === 'number' && contextCeilingTokens > 0
-      ? Math.min(contextCeilingTokens, providerTokenCap ?? contextCeilingTokens)
-      : providerTokenCap;
+  const caps = getModelCapabilities(provider, modelName);
   return {
     provider,
-    maxPromptChars,
-    ...(maxInputTokens !== undefined ? { maxInputTokens } : {}),
-    ...(PROVIDER_LIMITS[provider]?.tokensPerMinute !== undefined
-      ? { tokensPerMinute: PROVIDER_LIMITS[provider]!.tokensPerMinute }
-      : {}),
+    maxPromptChars: Math.min(MANAGER_FULL_BOARD_MAX_PROMPT_CHARS, caps.managerPromptChars),
+    ...(caps.managerInputTokens !== undefined ? { maxInputTokens: caps.managerInputTokens } : {}),
+    ...(caps.tokensPerMinute !== undefined ? { tokensPerMinute: caps.tokensPerMinute } : {}),
   };
 }
 

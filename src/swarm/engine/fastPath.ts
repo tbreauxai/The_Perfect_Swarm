@@ -23,6 +23,7 @@ import { describeAnalystGuardRepair, getSeatFeedbackNote, recordSeatFeedback } f
 import { createSeatMemoryBudget } from './memoryGrounding.ts';
 import { buildCompactRunDiagnostics, buildSeatModelSummary } from './runDiagnostics.ts';
 import { sanitizeMemoryRecallFields, sanitizeStaleRowReferences } from '../memory/memorySanitizer.ts';
+import { getModelCapabilities } from '../modelCapabilities.ts';
 import { loadControlPlanePromptContext } from './controlPlaneReadPath.ts';
 
 export async function executeFastPath(
@@ -59,7 +60,7 @@ export async function executeFastPath(
         // No specialist seat available for the fast-path dispatch; let the caller fall through to the full swarm.
         return null;
     }
-    const adHocTools = String(fastAnalyst.provider).toLowerCase() !== 'groq';
+    const adHocTools = getModelCapabilities(fastAnalyst.provider, (fastAnalyst as any).modelName).adHocTools;
     context.addEvent({
         agentRole: 'Model Router',
         action: 'Fast-Path Short-Circuit Activated',
