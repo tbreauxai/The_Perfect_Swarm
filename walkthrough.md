@@ -462,3 +462,37 @@ The shadow Critic had no row-bound line source and its compact prompt dropped th
 - `npm run test:unit` — 379 files / 2955 passed / 6 skipped, exit 0.
 - `npm run lint` — exit 0.
 - `node scripts/generate-architecture-map.mjs` — exit 0.
+
+---
+
+## Shadow Manager Leg Count & Paged Decision — Walkthrough (2026-12-20)
+
+Branch `fix/shadow-manager-leg-count`, base new `main` `171dc4a` (after squash merge of PR #398).
+
+### Problem
+The 2026-12-19 replay produced 9 Manager picks across 7 paged calls (all Critic-approved), and the CLI ended NO_PLAY with `manager produced 9 pick(s); a locked daily pick requires exactly 3 legs`.
+
+### Root cause
+- `mergeManagerResponses` in `src/swarm/engine/fullBoardContext.ts` unioned `picks` from every paged Manager response, so the 7 pages accumulated 9 candidates.
+- Manager prompts did not require one final ticket or an exact target leg count, and did not require row-bound side/odds/reason per leg.
+- `enforceManagerContract` neither capped/enriched picks to the target leg count nor recorded approved/selected counts; fewer approved rows than legs produced no named reason.
+
+### Changes
+- `src/swarm/engine/fullBoardContext.ts`: paged Manager merge selects ONE final page decision (prefer the last page with exact target leg count, else the last non-empty page), dedupes picks by row, and combines summaries/analyses/components without unioning page picks.
+- `src/swarm/engine/scorecardManager.ts`: Manager prompts state one final decision, exact target legs, Critic-approved rows only, and row side/odds/reason per leg while keeping the existing output format.
+- `scripts/shadow-swarm/contracts.ts`, `prompts.ts`, `seatContent.ts`: added target-leg parsing (`parseTargetLegCount`), target-leg prompt section (full and paged Manager), strict target-leg enforcement for explicit options or task targets `>= 3`, odds/reason hydration, `insufficient_approved_legs` named reason, and metadata fields.
+- `scripts/shadow-swarm/run.ts`, `types.ts`, `daily.ts`, `cli.ts`: CLI passes `SHADOW_DAILY_PARLAY_LEGS` (3); `consensus` records `approvedRowCount`, `managerSelectedLegCount`, `managerSelectedRowIds`, `targetLegCount`, `legCountReason`, and `noPlayCause: 'insufficient_approved_legs'`; `buildLockedPick` preserves the named reason and fails with it when fewer than 3 approved rows exist; CLI prints counts.
+- `scripts/shadow-swarm/README.md`, `task.md`: documented the one-decision rule, named reason, and report fields.
+- Tests: `scripts/shadow-swarm/dailyLoop.test.ts` covers 3 approved rows locking 3 legs, 9 approved rows trimmed to exactly 3 with odds/reason, and 2 approved rows returning the named insufficient-legs reason in report/consensus and locked pick; `scripts/shadow-swarm/seatModelFit.test.ts` covers a 37-game paged Manager (6 pages) returning one 3-leg decision with no page accumulation/duplication while legacy 2-leg fixtures and verdict/order tests stay green.
+
+### Checks
+- `npx tsc --noEmit` — exit 0.
+- Focused suites (`scripts/shadow-swarm/*.test.ts`, `fullBoardAllSeats.test.ts`, `scorecardMode.test.ts`, `scorecardManager.proposedPicks.test.ts`): 7 files / 90 tests pass.
+- `npm run test:unit`: 379 files / 2957 passed / 6 skipped, exit 0.
+- `npm run lint`: exit 0.
+- `node scripts/generate-architecture-map.mjs`: exit 0.
+
+### Follow-up (same PR #399): pick reasoning matches selected legs
+- `src/swarm/engine/fullBoardContext.ts`: `mergeManagerResponses` now keeps summary/analysis/components only from the chosen final page, never combines text from discarded pages.
+- `scripts/shadow-swarm/daily.ts`: locked pick `reasoning` accepts a page summary/analysis/reason only when it names every selected row id and no other row id; otherwise it builds reasoning from the selected legs and their Critic notes (from the Critic seat verdicts).
+- `scripts/shadow-swarm/seatModelFit.test.ts`: paged Manager regression now has earlier-page summary naming `R1` and a thin final-page summary; the locked pick reasoning names only `R7`, `R13`, `R19` and includes the Critic note, with no `R1`.

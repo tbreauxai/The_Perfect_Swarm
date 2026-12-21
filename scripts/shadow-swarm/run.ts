@@ -32,7 +32,9 @@ import {
   criticVerdictCardToScorecard,
   CriticVerdictScorecardSchema,
   enforceManagerContract,
+  parseTargetLegCount,
   reviseCriticLineMovementVerdicts,
+  SHADOW_DAILY_PARLAY_LEGS,
   summarizeCriticVerdictCard,
   validateCriticVerdictResponse,
   validateCriticVerdicts,
@@ -93,6 +95,8 @@ export interface RunShadowSwarmOptions {
   timeoutMs?: number;
   runId?: string;
   lessons?: LessonsDocument | null;
+  /** Target Manager ticket size (shadow daily parlay = 3). Overrides task parsing. */
+  targetLegs?: number;
 }
 
 function errorText(err: unknown): string {
@@ -1174,8 +1178,9 @@ async function executePagedManagerSeat(params: {
   signal: AbortSignal;
   snapshot: ShadowSnapshot;
   agents: Partial<Record<ShadowSeatId, Agent>>;
+  targetLegs?: number;
 }): Promise<{ report: ShadowSeatReport; finalManagerResult: any | null; errors: ShadowErrorEntry[] }> {
-  const { agent, pages, fit, runId, signal, snapshot, agents } = params;
+  const { agent, pages, fit, runId, signal, snapshot, agents, targetLegs } = params;
   const meta = configuredSeatMeta('manager', snapshot, agents);
   const errors: ShadowErrorEntry[] = [];
   const attempts: ShadowAttempt[] = [];
@@ -1290,7 +1295,7 @@ async function executePagedManagerSeat(params: {
 
   let finalManagerResult: any | null = null;
   if (status === 'ok' && parsedPages.length === pages.length) {
-    const merged = mergeManagerResponses(parsedPages);
+    const merged = mergeManagerResponses(parsedPages, { targetLegs });
     const parsedMerged = ManagerResponseSchema.safeParse(merged);
     if (merged && parsedMerged.success) {
       finalManagerResult = merged;
@@ -1340,8 +1345,9 @@ async function executeManagerSeat(params: {
   signal: AbortSignal;
   snapshot: ShadowSnapshot;
   agents: Partial<Record<ShadowSeatId, Agent>>;
+  targetLegs?: number;
 }): Promise<{ report: ShadowSeatReport; finalManagerResult: any | null; errors: ShadowErrorEntry[] }> {
-  const { agent, prompt, systemInstruction, runId, signal, snapshot, agents } = params;
+  const { agent, prompt, systemInstruction, runId, signal, snapshot, agents, targetLegs } = params;
   const meta = configuredSeatMeta('manager', snapshot, agents);
   const fitRecord: SeatFitRecord = params.fit || {
     strategy: 'none',
@@ -1363,7 +1369,7 @@ async function executeManagerSeat(params: {
   }
   if (params.pages && params.pages.length > 1) {
     return executePagedManagerSeat({
-      agent, pages: params.pages, fit: fitRecord, runId, signal, snapshot, agents,
+      agent, pages: params.pages, fit: fitRecord, runId, signal, snapshot, agents, targetLegs,
     });
   }
   const errors: ShadowErrorEntry[] = [];
@@ -1502,6 +1508,8 @@ function buildShadowConsensusRecord(params: {
   criticVerdictCounts: ShadowCriticVerdictCounts;
   criticBlanketVetoReasonCounts: Record<string, number>;
   criticLineGuardAdjustments: ShadowCriticLineGuardAdjustment[];
+  targetLegCount: number | null;
+  legCountReason: ShadowConsensusRecord['legCountReason'];
   managerResult: any | null;
   managerReportStatus?: ShadowSeatStatus;
   managerConsensusClaimRejected: boolean;
@@ -1535,8 +1543,20 @@ function buildShadowConsensusRecord(params: {
   const rawReason = params.managerResult && typeof params.managerResult.reason === 'string'
     ? params.managerResult.reason.trim()
     : '';
+  const managerPicks = params.managerResult && Array.isArray(params.managerResult.picks)
+    ? params.managerResult.picks
+    : [];
+  const managerSelectedRowIds = sortConsensusRows(
+    managerPicks.map((pick: any) =>
+      typeof pick === 'string' ? pick : pick?.row ?? pick?.rowId ?? pick?.row_id ?? ''
+    ).filter((row: unknown) => typeof row === 'string' && row.trim())
+  );
+  const insufficientLegs = params.legCountReason === 'insufficient_approved_legs' ||
+    /^insufficient_approved_legs\b/i.test(rawReason);
   const noPlayCause: ShadowConsensusRecord['noPlayCause'] = managerOutcome === 'no_play'
-    ? (approvedRowIds.length === 0 ? 'no_approved_rows' : 'manager_pass')
+    ? (approvedRowIds.length === 0
+        ? 'no_approved_rows'
+        : (insufficientLegs ? 'insufficient_approved_legs' : 'manager_pass'))
     : null;
   return {
     overlap: params.overlap.count,
@@ -1551,6 +1571,11 @@ function buildShadowConsensusRecord(params: {
     criticVerdictCounts: params.criticVerdictCounts,
     criticBlanketVetoReasonCounts: params.criticBlanketVetoReasonCounts,
     criticLineGuardAdjustments: params.criticLineGuardAdjustments,
+    approvedRowCount: approvedRowIds.length,
+    managerSelectedLegCount: managerPicks.length,
+    managerSelectedRowIds,
+    targetLegCount: params.targetLegCount,
+    legCountReason: params.legCountReason,
     managerOutcome,
     noPlayCause,
     noPlayReason: managerOutcome === 'no_play' ? rawReason || null : null,
@@ -1680,6 +1705,13 @@ export async function runShadowSwarm(
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = new Date();
   const startedMs = startedAt.getTime();
+  const parsedTaskTargetLegs = parseTargetLegCount(snapshot.task, snapshot.userPrompt);
+  const managerTargetLegs =
+    typeof options.targetLegs === 'number' && Number.isFinite(options.targetLegs) && options.targetLegs > 0
+      ? Math.floor(options.targetLegs)
+      : (parsedTaskTargetLegs !== null && parsedTaskTargetLegs >= SHADOW_DAILY_PARLAY_LEGS
+          ? parsedTaskTargetLegs
+          : undefined);
 
   const reports = new Map<ShadowSeatId, ShadowSeatReport>();
   const errors: ShadowErrorEntry[] = [];
@@ -1693,6 +1725,8 @@ export async function runShadowSwarm(
   let criticLineGuardAdjustmentsForConsensus: ShadowCriticLineGuardAdjustment[] = [];
   let managerConsensusClaimRejected = false;
   let managerConsensusClaim: string | null = null;
+  let managerTargetLegCountForConsensus: number | null = managerTargetLegs ?? null;
+  let managerLegCountReasonForConsensus: ShadowConsensusRecord['legCountReason'] = null;
 
   try {
     const resolved = resolveSwarmAgents(snapshot.settings as any, undefined);
@@ -2073,6 +2107,12 @@ export async function runShadowSwarm(
           : extractCriticScorecardApprovedRowIds(criticScorecard);
         criticApprovedForConsensus = criticApprovedRowIds;
         criticBlanketForConsensus = criticBlanketVeto;
+        const approvedNotes = new Map<string, string>();
+        for (const entry of Array.isArray((finalCriticCard as any)?.verdicts) ? (finalCriticCard as any).verdicts : []) {
+          if (entry?.verdict === 'approve' && entry?.row) {
+            approvedNotes.set(String(entry.row).trim().toUpperCase(), String(entry.note || '').trim());
+          }
+        }
         const managerPrompt = buildManagerSeatPrompt(
           snapshot,
           blackboard,
@@ -2080,7 +2120,8 @@ export async function runShadowSwarm(
             id: manager.id,
             role: manager.role,
           },
-          lessonsBlock
+          lessonsBlock,
+          managerTargetLegs
         );
         const managerFit = fitManagerSeatContent({
           snapshot,
@@ -2088,6 +2129,7 @@ export async function runShadowSwarm(
           provider: String(manager.provider || ''),
           model: String(manager.modelName || ''),
           lessonsBlock,
+          targetLegs: managerTargetLegs,
           raw: managerPrompt,
         });
         if (managerFit.fit.pages > 1) manager.preserveFallbackOrder = true;
@@ -2101,6 +2143,7 @@ export async function runShadowSwarm(
           signal: controller.signal,
           snapshot,
           agents,
+          targetLegs: managerTargetLegs,
         });
         reports.set('manager', managerOutcome.report);
         errors.push(...managerOutcome.errors);
@@ -2111,9 +2154,13 @@ export async function runShadowSwarm(
             approvedRowIds: criticApprovedRowIds,
             criticBlanketVeto,
             overlapCount: overlap.count,
+            targetLegs: managerTargetLegs,
+            approvedNotes,
           });
           managerConsensusClaimRejected = managerContract.consensusClaimRejected;
           managerConsensusClaim = managerContract.consensusClaim;
+          managerTargetLegCountForConsensus = managerContract.targetLegCount;
+          managerLegCountReasonForConsensus = managerContract.legCountReason;
           for (const message of managerContract.errors) {
             errors.push({ seat: 'manager', role: managerOutcome.report.role, message });
           }
@@ -2153,6 +2200,8 @@ export async function runShadowSwarm(
         criticVerdictCounts: criticVerdictCountsForConsensus,
         criticBlanketVetoReasonCounts: criticBlanketVetoReasonCountsForConsensus,
         criticLineGuardAdjustments: criticLineGuardAdjustmentsForConsensus,
+        targetLegCount: managerTargetLegCountForConsensus,
+        legCountReason: managerLegCountReasonForConsensus,
         managerResult: finalManagerResult,
         managerReportStatus: reports.get('manager')?.status,
         managerConsensusClaimRejected,

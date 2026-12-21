@@ -15,6 +15,7 @@ import { buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
 import { fitManagerSeatContent, fitProposerSeatContent } from './seatContent.ts';
 import { adaptShadowSnapshot } from './adapter.ts';
 import { runShadowSwarm } from './run.ts';
+import { buildLockedPick } from './daily.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 
 function buildFixture(gameCount: number) {
@@ -374,6 +375,110 @@ describe('seat model capability fit', () => {
       expect(seatContentFits(call.system, call.prompt, managerBounds)).toBe(true);
     }
 
+    expect(waitSpy).toHaveBeenCalled();
+    expect(capacitySpy).toHaveBeenCalled();
+  });
+
+  it('paged Manager pages return one final 3-leg decision and never accumulate page picks', async () => {
+    const waitSpy = vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    const capacitySpy = vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    const a1Card = {
+      seat: 'a1',
+      picks: [
+        { row: 'R1', note: 'home form edge' },
+        { row: 'R7', note: 'home form edge' },
+        { row: 'R13', note: 'home form edge' },
+        { row: 'R19', note: 'home form edge' },
+      ],
+      parlay: { rows: ['R1', 'R7', 'R13', 'R19'], targetFit: 'in' },
+      edge: 2.4,
+      key_risk: 'late line move',
+      confidence: 0.61,
+      status: 'ok',
+    };
+    let managerCalls = 0;
+    for (const provider of ['gemini', 'groq', 'openrouter']) {
+      ProviderRegistry.register({
+        providerName: provider,
+        async call(options: any) {
+          const role = String(options.role || '');
+          if (/quant/i.test(role)) {
+            const prompt = String(options.prompt || '');
+            const pageMatch = /Full Slate Part\s+(\d+)\s*\/\s*(\d+)/i.exec(prompt);
+            const firstPage = !pageMatch || Number(pageMatch[1]) === 1;
+            const rows = firstPage ? ['R1', 'R7', 'R13', 'R19'] : [];
+            const card: any = {
+              ...a1Card,
+              picks: rows.map(row => ({ row, note: 'home form edge' })),
+            };
+            if (rows.length >= 2) card.parlay = { rows, targetFit: 'in' };
+            else delete card.parlay;
+            return JSON.stringify(card);
+          }
+          if (/market/i.test(role)) return JSON.stringify(A2_CARD);
+          if (/critic|risk/i.test(role)) {
+            const rows = Array.from(String(options.prompt || '').matchAll(/^\s*\d+\.\s*row:\s*(R\d+)\b/gim))
+              .map(match => String(match[1] || '').toUpperCase());
+            const verdicts = rows.map(row => ({ row, verdict: 'approve', note: 'clean leg; injury risk' }));
+            return JSON.stringify({ seat: 'critic', verdicts });
+          }
+          managerCalls += 1;
+          const firstPage = managerCalls === 1;
+          const picks = firstPage
+            ? [
+                { row: 'R1', reason: 'page one final leg' },
+                { row: 'R7', reason: 'page one final leg' },
+                { row: 'R13', reason: 'page one final leg' },
+              ]
+            : [
+                { row: 'R7', reason: 'later page final leg' },
+                { row: 'R13', reason: 'later page final leg' },
+                { row: 'R19', reason: 'later page final leg' },
+              ];
+          return JSON.stringify({
+            ui_title: 'Paged Manager final decision',
+            summary: firstPage ? 'Earlier page candidates: R1, R7, and R13.' : 'Final decision: best three legs.',
+            picks,
+            wageringPass: false,
+            criticApproved: true,
+            scorecards: [],
+            components: [],
+          });
+        },
+      } as any);
+    }
+    const request = makeRequest(37, SIGNALS);
+    request.task = "Analyze today's full 37-game slate and build the best 3-leg parlay using only the slate rows.";
+    const snapshot = adaptShadowSnapshot(request);
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 15000, runId: 'fit-paged-legs-37' });
+
+    expect(report.finalStatus).toBe('ok');
+    expect(report.errors).toEqual([]);
+    const manager = report.seats.find(seat => seat.seat === 'manager')!;
+    expect(manager.fit!.strategy).toBe('paged');
+    expect(manager.fit!.pages).toBeGreaterThan(1);
+    expect(managerCalls).toBe(manager.fit!.pages);
+    const picks = (report.finalManagerResult as any).picks;
+    expect(picks).toHaveLength(3);
+    expect(new Set(picks.map((pick: any) => pick.row)).size).toBe(3);
+    expect(picks.map((pick: any) => pick.row)).toEqual(['R7', 'R13', 'R19']);
+    expect(picks.some((pick: any) => pick.row === 'R1')).toBe(false);
+    expect(picks.every((pick: any) => pick.oddsAmerican && pick.reason)).toBe(true);
+    expect(report.consensus).toMatchObject({
+      approvedRowCount: 5,
+      managerSelectedLegCount: 3,
+      managerSelectedRowIds: ['R7', 'R13', 'R19'],
+      targetLegCount: 3,
+    });
+    expect((report.finalManagerResult as any).summary).not.toContain('R1');
+    const pick = buildLockedPick({ report, snapshot, date: '2026-12-19', lessons: null });
+    expect(pick.status).toBe('locked');
+    expect(pick.legs.map(leg => leg.rowId)).toEqual(['R7', 'R13', 'R19']);
+    expect(pick.reasoning).toContain('R7');
+    expect(pick.reasoning).toContain('R13');
+    expect(pick.reasoning).toContain('R19');
+    expect(pick.reasoning).not.toMatch(/\bR1\b/);
+    expect(pick.reasoning).toContain('clean leg; injury risk');
     expect(waitSpy).toHaveBeenCalled();
     expect(capacitySpy).toHaveBeenCalled();
   });

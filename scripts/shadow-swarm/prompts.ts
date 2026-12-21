@@ -14,6 +14,7 @@ import type { Blackboard } from '../../src/swarm/engine/blackboard.ts';
 import type { ShadowSnapshot } from './adapter.ts';
 import { validateShadowSnapshotContext } from './snapshotContext.ts';
 import type { ShadowCriticRowTaskEntry } from './types.ts';
+import { buildManagerTargetLegInstruction, parseTargetLegCount } from './contracts.ts';
 
 export const SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION =
   'You are the Swarm Scorecard Critic. You audit analyst scorecards against the full board and the exact cited row list. ' +
@@ -164,7 +165,8 @@ export function buildManagerSeatPrompt(
   snapshot: ShadowSnapshot,
   blackboard: Blackboard,
   manager: { id?: string; role: string },
-  lessonsBlock?: string
+  lessonsBlock?: string,
+  targetLegs?: number
 ): PromptParts {
   const settings = snapshot.settings;
   const systemPrompts = settings.systemPrompts || {};
@@ -180,8 +182,12 @@ export function buildManagerSeatPrompt(
       : base;
   const managerPrompt = renderScorecardManagerPrompt(blackboard);
   const lessonsSection = lessonsBlock?.trim() ? `${lessonsBlock.trim()}\n\n` : '';
+  const resolvedTargetLegs = targetLegs ?? parseTargetLegCount(snapshot.task, snapshot.userPrompt) ?? undefined;
+  const targetLegSection = resolvedTargetLegs
+    ? `\n\n${buildManagerTargetLegInstruction(resolvedTargetLegs)}`
+    : '';
   return {
     systemInstruction,
-    prompt: `${lessonsSection}${managerPrompt}`,
+    prompt: `${lessonsSection}${managerPrompt}${targetLegSection}`,
   };
 }

@@ -1494,6 +1494,130 @@ describe('audit and lessons updates', () => {
     expect(lessonsText).not.toContain('Brier 0.3844');
   });
 
+  it('Manager leg count: 3 approved rows lock 3 legs; 9 approved rows trim to 3; 2 approved rows give the named insufficient reason', async () => {
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+
+    handlers.a1 = () => JSON.stringify(A1_CARD);
+    handlers.a2 = () => JSON.stringify(A2_CARD);
+    handlers.critic = () => JSON.stringify(CRITIC_CARD);
+    handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
+    const threeReport = await runShadowSwarm(snapshot, { runId: 'run-legs-3' });
+    expect(threeReport.finalStatus).toBe('ok');
+    expect(threeReport.errors).toEqual([]);
+    expect(threeReport.consensus).toMatchObject({
+      approvedRowCount: 3,
+      managerSelectedLegCount: 3,
+      targetLegCount: 3,
+      legCountReason: null,
+    });
+    const threePicks = (threeReport.finalManagerResult as any).picks;
+    expect(threePicks).toHaveLength(3);
+    expect(threePicks.every((pick: any) => pick.row && pick.side && pick.oddsAmerican && pick.reason)).toBe(true);
+    const threePick = buildLockedPick({ report: threeReport, snapshot, date: DATE, lessons: null });
+    expect(threePick.status).toBe('locked');
+    expect(threePick.legs.map((leg) => leg.rowId)).toEqual(['R1', 'R4', 'R7']);
+    expect(threePick.parlay.legCount).toBe(3);
+    expect(threePick.legs.every((leg) => leg.oddsAmerican !== null && Boolean(leg.pickReason))).toBe(true);
+
+    handlers.a1 = () =>
+      JSON.stringify({
+        ...A1_CARD,
+        picks: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8'].map((row, index) => ({
+          row,
+          note: `edge ${index + 1}`,
+        })),
+        parlay: { rows: ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9'], targetFit: 'in' },
+      });
+    handlers.a2 = () => JSON.stringify(A2_CARD);
+    handlers.critic = (options: any) => {
+      const rows = Array.from(String(options.prompt || '').matchAll(/^\s*\d+\.\s*row:\s*(R\d+)\b/gim))
+        .map((match) => String(match[1] || '').toUpperCase());
+      return JSON.stringify({
+        seat: 'critic',
+        verdicts: rows.map((row) => ({ row, verdict: 'approve', note: 'clean leg; injury risk' })),
+      });
+    };
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        picks: ['R1', 'R4', 'R7', 'R2', 'R5', 'R8', 'R3', 'R6', 'R9'].map((row, index) => ({
+          row,
+          reason: `leg reason ${index + 1}`,
+        })),
+        summary: 'Nine candidate legs; final three legs.',
+      });
+    const nineReport = await runShadowSwarm(snapshot, { runId: 'run-legs-9' });
+    expect(nineReport.finalStatus).toBe('ok');
+    expect(nineReport.errors).toEqual([]);
+    expect(nineReport.consensus).toMatchObject({
+      approvedRowCount: 9,
+      managerSelectedLegCount: 3,
+      managerSelectedRowIds: ['R1', 'R4', 'R7'],
+      targetLegCount: 3,
+    });
+    const ninePicks = (nineReport.finalManagerResult as any).picks;
+    expect(ninePicks).toHaveLength(3);
+    expect(ninePicks.map((pick: any) => pick.row)).toEqual(['R1', 'R4', 'R7']);
+    expect(ninePicks.every((pick: any) => pick.oddsAmerican && pick.reason)).toBe(true);
+    const ninePick = buildLockedPick({ report: nineReport, snapshot, date: DATE, lessons: null });
+    expect(ninePick.status).toBe('locked');
+    expect(ninePick.parlay.legCount).toBe(3);
+
+    handlers.a1 = () =>
+      JSON.stringify({
+        ...A1_CARD,
+        picks: [
+          { row: 'R1', note: 'home form edge' },
+          { row: 'R4', note: 'line value' },
+        ],
+        parlay: { rows: ['R1', 'R4'], targetFit: 'in' },
+      });
+    handlers.a2 = () =>
+      JSON.stringify({
+        ...A2_CARD,
+        picks: [{ row: 'R4', note: 'market value' }],
+      });
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'approve', note: 'clean; injury risk' },
+          { row: 'R4', verdict: 'approve', note: 'line value; weather risk' },
+        ],
+      });
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        picks: [
+          { row: 'R1', reason: 'home form edge' },
+          { row: 'R4', reason: 'line value' },
+        ],
+        summary: 'Only two approved legs exist.',
+      });
+    const twoReport = await runShadowSwarm(snapshot, { runId: 'run-legs-2' });
+    expect(twoReport.finalStatus).toBe('no_play');
+    expect(twoReport.errors).toEqual([]);
+    expect(twoReport.consensus).toMatchObject({
+      approvedRowCount: 2,
+      managerSelectedLegCount: 0,
+      managerSelectedRowIds: [],
+      targetLegCount: 3,
+      legCountReason: 'insufficient_approved_legs',
+      noPlayCause: 'insufficient_approved_legs',
+    });
+    expect(twoReport.consensus?.noPlayReason).toContain('insufficient_approved_legs: 2 approved row(s) available; 3 legs required');
+    expect(twoReport.finalManagerResult).toMatchObject({
+      status: 'no_play',
+      wageringPass: true,
+      pass: true,
+      picks: [],
+      reason: expect.stringContaining('insufficient_approved_legs: 2 approved row(s) available; 3 legs required'),
+    });
+    const twoPick = buildLockedPick({ report: twoReport, snapshot, date: DATE, lessons: null });
+    expect(twoPick.status).toBe('no_play');
+    expect(twoPick.noPlayReason).toContain('insufficient_approved_legs: 2 approved row(s) available; 3 legs required');
+  });
+
   it('L63: falls back to lessonsApplied rules for a legacy pick with no citation data', async () => {
     const dir = await makeTempDir();
     const runsDir = path.join(dir, 'shadow-runs');

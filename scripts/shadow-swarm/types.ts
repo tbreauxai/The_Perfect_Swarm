@@ -281,8 +281,15 @@ export interface ShadowConsensusRecord {
   criticVerdictCounts: ShadowCriticVerdictCounts;
   criticBlanketVetoReasonCounts: Record<string, number>;
   criticLineGuardAdjustments: ShadowCriticLineGuardAdjustment[];
+  /** Number of Critic-approved rows available to the Manager. */
+  approvedRowCount: number;
+  /** Number of legs in the final enforced Manager response. */
+  managerSelectedLegCount: number;
+  managerSelectedRowIds: string[];
+  targetLegCount: number | null;
+  legCountReason: 'insufficient_approved_legs' | null;
   managerOutcome: 'not_run' | 'ok' | 'no_play' | 'failed';
-  noPlayCause: 'no_approved_rows' | 'manager_pass' | null;
+  noPlayCause: 'no_approved_rows' | 'insufficient_approved_legs' | 'manager_pass' | null;
   noPlayReason: string | null;
   managerConsensusClaimRejected: boolean;
   managerConsensusClaim: string | null;
