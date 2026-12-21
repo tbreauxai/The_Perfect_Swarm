@@ -6,7 +6,6 @@ export const LIVE_MODEL_PROVIDERS = [
     'gemini',
     'nvidia',
     'groq',
-    'mistral',
     'cohere',
     'openrouter',
     'cloudflare'
@@ -43,14 +42,12 @@ const GEMINI_PRICING_MD_URL = 'https://ai.google.dev/gemini-api/docs/pricing.md.
 const GEMINI_MODELS_EXCLUDE_RE = /embedding|imagen|veo|lyria|tts|native-audio|robotics|aqa|transcribe|audio|live/i;
 const NVIDIA_MODELS_EXCLUDE_RE = /gliner|pii|synthetic-video|ising-calibration|content-safety|nvclip|starcoder|laguna|embed|rerank|parse|ocr|guard|shield|cosmos|sdxl|flux|canary|parakeet|riva|deplot|paligemma|vila|neva/i;
 const GROQ_MODELS_EXCLUDE_RE = /orpheus|playai|whisper|tts|guard|safeguard|embed|distil-whisper/i;
-const MISTRAL_MODELS_EXCLUDE_RE = /embed|ocr|moderation|voxtral/i;
 const CLOUDFLARE_MODELS_EXCLUDE_RE = /guard|vision|coder|whisper|bge|m2m|resnet|detr|stable-diffusion|flux|melotts|deepgram|aura/i;
 
 const SECRET_ENV_KEYS = [
     'GEMINI_API_KEY',
     'NVIDIA_API_KEY',
     'GROQ_API_KEY',
-    'MISTRAL_API_KEY',
     'COHERE_API_KEY',
     'OPENROUTER_API_KEY',
     'CLOUDFLARE_API_TOKEN',
@@ -433,43 +430,6 @@ async function discoverGroqLiveModels(env: Record<string, any>, fetchFn: typeof 
     };
 }
 
-async function discoverMistralLiveModels(env: Record<string, any>, fetchFn: typeof fetch): Promise<LiveModelsResponse> {
-    const apiKey = typeof env.MISTRAL_API_KEY === 'string' ? env.MISTRAL_API_KEY.trim() : '';
-    const verifiedAt = new Date().toISOString();
-    if (!apiKey) {
-        return { provider: 'mistral', keyConfigured: false, source: 'unconfigured', verifiedAt, models: [] };
-    }
-    const data = await fetchJsonSafe(
-        fetchFn,
-        'https://api.mistral.ai/v1/models',
-        { headers: { Authorization: `Bearer ${apiKey}` } },
-        env,
-        'Mistral'
-    );
-    const raw: any[] = Array.isArray(data?.data) ? data.data : [];
-    const models: LiveModelEntry[] = raw
-        .filter((m) => {
-            const id = String(m?.id || '').trim();
-            return id.length > 0 && !MISTRAL_MODELS_EXCLUDE_RE.test(id);
-        })
-        .map((m) => {
-            const id = String(m.id).trim();
-            return {
-                id,
-                label: String(m.name || '').trim() || id,
-                freeTierVerified: true,
-                ...(typeof m.max_context_length === 'number' ? { inputTokenLimit: m.max_context_length } : {})
-            };
-        });
-    return {
-        provider: 'mistral',
-        keyConfigured: true,
-        source: 'live_api',
-        verifiedAt,
-        models
-    };
-}
-
 async function discoverCohereLiveModels(env: Record<string, any>, fetchFn: typeof fetch): Promise<LiveModelsResponse> {
     const apiKey = typeof env.COHERE_API_KEY === 'string' ? env.COHERE_API_KEY.trim() : '';
     const verifiedAt = new Date().toISOString();
@@ -627,9 +587,6 @@ export async function discoverLiveModels(
             break;
         case 'groq':
             result = await discoverGroqLiveModels(env, fetchFn);
-            break;
-        case 'mistral':
-            result = await discoverMistralLiveModels(env, fetchFn);
             break;
         case 'cohere':
             result = await discoverCohereLiveModels(env, fetchFn);

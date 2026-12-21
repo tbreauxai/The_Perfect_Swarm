@@ -189,10 +189,10 @@ describe("provider quota accounting and dead routes", () => {
     expect(classifyAuthOrBillingFailure("HTTP 401 Unauthorized invalid api key")).toBe(AUTH_FAILURE_REASON);
     expect(classifyAuthOrBillingFailure("HTTP 402 Payment Required")).toBe(BILLING_FAILURE_REASON);
 
-    limiter.recordFailure("mistral", "mistral-small-latest", "HTTP 401 Unauthorized invalid api key");
-    const authSkip = limiter.getSkipReason("mistral", "mistral-small-latest");
+    limiter.recordFailure("cohere", "command-a-03-2025", "HTTP 401 Unauthorized invalid api key");
+    const authSkip = limiter.getSkipReason("cohere", "command-a-03-2025");
     expect(authSkip).toContain(AUTH_FAILURE_REASON);
-    expect(authSkip).toContain("mistral");
+    expect(authSkip).toContain("cohere");
     expect(authSkip).not.toContain("[BILLING_COOLDOWN_SKIP]");
 
     let billingCalls = 0;
@@ -211,10 +211,10 @@ describe("provider quota accounting and dead routes", () => {
     expect(billingSkip).toContain("nvidia");
 
     const report = limiter.getProviderReport();
-    const mistral = report.providers.find((p) => p.provider === "mistral");
+    const cohere = report.providers.find((p) => p.provider === "cohere");
     const nvidia = report.providers.find((p) => p.provider === "nvidia");
-    expect(mistral?.lastFailureReason).toBe(AUTH_FAILURE_REASON);
-    expect(mistral?.cooldowns.find((c) => c.kind === AUTH_FAILURE_REASON)).toMatchObject({
+    expect(cohere?.lastFailureReason).toBe(AUTH_FAILURE_REASON);
+    expect(cohere?.cooldowns.find((c) => c.kind === AUTH_FAILURE_REASON)).toMatchObject({
       runScoped: true,
       until: null,
       untilIso: null,
@@ -224,7 +224,7 @@ describe("provider quota accounting and dead routes", () => {
 
     // Not a timed 30-minute retry: still cooled after 31 minutes and after a new day.
     clock.advance(31 * 60 * 1000);
-    expect(limiter.isAvailable("mistral", "mistral-small-latest")).toBe(false);
+    expect(limiter.isAvailable("cohere", "command-a-03-2025")).toBe(false);
     expect(limiter.isAvailable("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b")).toBe(false);
     await expect(
       limiter.run({ provider: "nvidia", model: "nvidia/nemotron-3.5-lightning-30b-a3b", estTokens: 1 }, async () => {
@@ -235,28 +235,30 @@ describe("provider quota accounting and dead routes", () => {
     expect(billingCalls).toBe(1);
   });
 
-  it("never selects retired GitHub and reports named Mistral/Cohere route status", () => {
+  it("never selects retired GitHub or removed Mistral, reports only registered providers, and keeps Cohere status", () => {
     expect(ProviderRegistry.list()).not.toContain("github");
     expect(() => ProviderRegistry.get("github")).toThrow(/retired/i);
+    expect(ProviderRegistry.list()).not.toContain("mistral");
     expect(getProviderRouteInfo("github")).toMatchObject({ status: "retired", selectable: false });
+    expect(getProviderRouteInfo("mistral")).toMatchObject({ selectable: false });
 
-    const report = new ProviderLimiter().getProviderReport();
+    const limiter = new ProviderLimiter();
+    limiter.recordFailure("mistral", "mistral-small-latest", "HTTP 402 Payment Required");
+    const report = limiter.getProviderReport();
     const byProvider = new Map(report.providers.map((p) => [p.provider, p]));
-    expect(byProvider.get("github")).toMatchObject({
-      status: "retired",
-      statusLabel: "retired_github_adapter",
-      selectable: false,
-    });
-    expect(byProvider.get("mistral")).toMatchObject({
-      status: "unreliable",
-      statusLabel: "unreliable_mistral_route",
-    });
+    expect(byProvider.has("github")).toBe(false);
+    expect(byProvider.has("mistral")).toBe(false);
     expect(byProvider.get("cohere")).toMatchObject({
       status: "unreliable",
       statusLabel: "unreliable_cohere_route",
     });
-    expect(report.providers.map((p) => p.provider)).toEqual(
-      expect.arrayContaining(["gemini", "groq", "openrouter", "mistral", "cohere", "cloudflare", "nvidia", "github"]),
-    );
+    expect(report.providers.map((p) => p.provider)).toEqual([
+      "gemini",
+      "groq",
+      "openrouter",
+      "cohere",
+      "cloudflare",
+      "nvidia",
+    ]);
   });
 });

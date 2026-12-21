@@ -8,7 +8,6 @@ export interface AppSettings {
     geminiApiKey?: string;
     openRouterApiKey?: string;
     groqApiKey?: string;
-    mistralApiKey?: string;
     cohereApiKey?: string;
     nvidiaApiKey?: string;
     cloudflareApiToken?: string;
@@ -39,7 +38,6 @@ interface SettingsModalProps {
         hasGeminiKey?: boolean;
         hasOpenRouterKey?: boolean;
         hasGroqKey?: boolean;
-        hasMistralKey?: boolean;
         hasCohereKey?: boolean;
         hasQdrantUrl?: boolean;
         hasQdrantKey?: boolean;
@@ -127,14 +125,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                     <div className="p-2.5 bg-white rounded-lg border border-neutral-200 flex items-center justify-between">
                                         <span className="text-xs font-medium text-neutral-700">OpenRouter</span>
                                         {safeEnvStatus.hasOpenRouterKey ? (
-                                            <span className="text-[11px] text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 font-medium">✅ Loaded</span>
-                                        ) : (
-                                            <span className="text-[11px] text-neutral-400 bg-neutral-100 px-2 py-0.5 rounded-full border border-neutral-200">Not Set</span>
-                                        )}
-                                    </div>
-                                    <div className="p-2.5 bg-white rounded-lg border border-neutral-200 flex items-center justify-between">
-                                        <span className="text-xs font-medium text-neutral-700">Mistral</span>
-                                        {safeEnvStatus.hasMistralKey ? (
                                             <span className="text-[11px] text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200 font-medium">✅ Loaded</span>
                                         ) : (
                                             <span className="text-[11px] text-neutral-400 bg-neutral-100 px-2 py-0.5 rounded-full border border-neutral-200">Not Set</span>
@@ -282,7 +272,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <div className="flex items-center justify-between border-t border-neutral-200/80 pt-2.5">
                                     <div>
                                         <h4 className="text-xs font-semibold text-neutral-800">Provider-Aware Adaptive Sharding</h4>
-                                        <p className="text-[11px] text-neutral-500">Sizes data shards to each specialist's live TPM headroom (Groq/Mistral/Gemini).</p>
+                                        <p className="text-[11px] text-neutral-500">Sizes data shards to each specialist's live TPM headroom (Groq/Gemini/Cohere).</p>
                                     </div>
                                     <input
                                         type="checkbox"

@@ -23,7 +23,7 @@ const ALL = {
   GEMINI_API_KEY: "g-key",
   GROQ_API_KEY: "gsk-key",
   OPENROUTER_API_KEY: "sk-or-v1-key",
-  MISTRAL_API_KEY: "m-key",
+  COHERE_API_KEY: "co-key",
 };
 const settingsFor = (env: Record<string, string>) =>
   ({
@@ -31,7 +31,6 @@ const settingsFor = (env: Record<string, string>) =>
     geminiApiKey: env.GEMINI_API_KEY,
     groqApiKey: env.GROQ_API_KEY,
     openRouterApiKey: env.OPENROUTER_API_KEY,
-    mistralApiKey: env.MISTRAL_API_KEY,
     cohereApiKey: env.COHERE_API_KEY,
   }) as any;
 const seats = (agents: any[]) =>
@@ -43,7 +42,6 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
       "GEMINI_API_KEY",
       "GROQ_API_KEY",
       "OPENROUTER_API_KEY",
-      "MISTRAL_API_KEY",
       "COHERE_API_KEY",
       "CLOUDFLARE_API_TOKEN",
       "CLOUDFLARE_ACCOUNT_ID",
@@ -53,7 +51,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
   });
   afterEach(() => vi.unstubAllEnvs());
 
-  it("all 4 standard keys (no CF/NV): manager keeps Mistral and critic uses Groq last-resort", () => {
+  it("all 4 standard keys (no CF/NV): manager keeps Cohere and critic uses Groq last-resort", () => {
     const out = applyMorningProviderPolicy(
       buildDefaultAgents(ALL),
       settingsFor(ALL),
@@ -62,17 +60,17 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
       "a1:gemini/gemini-3.1-flash-lite",
       "a2:openrouter/nvidia/nemotron-3.5-lightning:free",
       "critic:groq/openai/gpt-oss-20b",
-      "manager:mistral/mistral-small-latest",
+      "manager:cohere/command-a-03-2025",
     ]);
     expect(new Set(out.map((a) => `${a.provider}/${a.model}`)).size).toBe(out.length);
     expect(out.filter((a) => a.provider === "groq").map((a) => a.id)).toEqual(["critic"]);
   });
 
-  it("no Groq key: critic uses OpenRouter and manager rotates to Mistral for a distinct model", () => {
+  it("no Groq key: critic uses OpenRouter and Cohere stays morning manager", () => {
     const env = {
       GEMINI_API_KEY: "g",
       OPENROUTER_API_KEY: "sk-or-v1-x",
-      MISTRAL_API_KEY: "m",
+      COHERE_API_KEY: "co",
     };
     expect(
       seats(
@@ -81,7 +79,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     ).toEqual([
       "a1:gemini/gemini-3.1-flash-lite",
       "critic:openrouter/nvidia/nemotron-3.5-lightning:free",
-      "manager:mistral/mistral-small-latest",
+      "manager:cohere/command-a-03-2025",
     ]);
   });
 
@@ -130,7 +128,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
       "a1:gemini/gemini-3.1-flash-lite",
       "a2:cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast",
       `critic:nvidia/${MORNING_NVIDIA_MODEL}`,
-      "manager:mistral/mistral-small-latest",
+      "manager:cohere/command-a-03-2025",
     ]);
     expect(new Set(out.map((a) => `${a.provider}/${a.model}`)).size).toBe(out.length);
     expect(out.some((a) => a.provider === "groq")).toBe(false);
@@ -139,20 +137,22 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
   it("L73: unavailable providers fall to different next providers instead of one shared model", () => {
     const env = {
       OPENROUTER_API_KEY: "sk-or-v1-x",
-      MISTRAL_API_KEY: "m-key",
+      COHERE_API_KEY: "co-key",
       GEMINI_API_KEY: "g-key",
     };
     const agents = [
       { id: "a2", role: "Market Proposer", provider: "groq", model: "openai/gpt-oss-120b" },
       { id: "critic", role: "Risk Critic", provider: "openrouter", model: "nvidia/nemotron-3.5-lightning:free" },
+      // Legacy removed Mistral seat must be replaced, never kept.
       { id: "manager", role: "GodView Compiler", provider: "mistral", model: "mistral-small-latest" },
     ];
     const out = applyMorningProviderPolicy(agents, settingsFor(env));
     expect(seats(out)).toEqual([
       "a2:openrouter/nvidia/nemotron-3.5-lightning:free",
-      "critic:gemini/gemini-3.1-flash-lite",
-      "manager:mistral/mistral-small-latest",
+      "critic:cohere/command-a-03-2025",
+      "manager:gemini/gemini-3.1-flash-lite",
     ]);
+    expect(out.some((a) => String(a.provider) === "mistral")).toBe(false);
     expect(new Set(out.map((a) => `${a.provider}/${a.model}`)).size).toBe(out.length);
   });
 
@@ -160,7 +160,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     const env = {
       GEMINI_API_KEY: "g-key",
       OPENROUTER_API_KEY: "sk-or-v1-x",
-      MISTRAL_API_KEY: "m-key",
+      COHERE_API_KEY: "co-key",
     };
     const agents = [
       { id: "a1", role: "Quant Proposer", provider: "gemini", model: "gemini-3.1-flash-lite" },
@@ -171,7 +171,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     expect(seats(out)).toEqual([
       "a1:gemini/gemini-3.1-flash-lite",
       "a2:openrouter/nvidia/nemotron-3.5-lightning:free",
-      "critic:mistral/mistral-small-latest",
+      "critic:cohere/command-a-03-2025",
     ]);
     expect(new Set(out.map((a) => `${a.provider}/${a.model}`)).size).toBe(out.length);
   });
@@ -194,7 +194,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
       responseSchema: "morning_judge",
       nvidiaApiKey: "nv-key",
       openRouterApiKey: "sk-or-v1-x",
-      mistralApiKey: "m-key",
+      cohereApiKey: "co-key",
     } as any;
     const agents = [
       { id: "a2", role: "Market Proposer", provider: "groq", model: "openai/gpt-oss-120b" },
@@ -205,7 +205,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     expect(seats(out)).toEqual([
       `a2:nvidia/${MORNING_NVIDIA_MODEL}`,
       "critic:openrouter/nvidia/nemotron-3.5-lightning:free",
-      "manager:mistral/mistral-small-latest",
+      "manager:cohere/command-a-03-2025",
     ]);
     for (const retired of retiredModelIds) {
       expect(out.some((a) => a.model === retired)).toBe(false);
@@ -221,12 +221,13 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     }
   });
 
-  it("L82: Cohere joins the morning roster after OpenRouter and ahead of Mistral with command-a-03-2025", () => {
+  it("L82: Cohere joins the morning roster after OpenRouter and ahead of Gemini with command-a-03-2025; Mistral is absent", () => {
+    expect(MORNING_POOL_PROVIDERS).not.toContain("mistral");
     expect(MORNING_POOL_PROVIDERS.indexOf("cohere")).toBeGreaterThan(
       MORNING_POOL_PROVIDERS.indexOf("openrouter"),
     );
     expect(MORNING_POOL_PROVIDERS.indexOf("cohere")).toBeLessThan(
-      MORNING_POOL_PROVIDERS.indexOf("mistral"),
+      MORNING_POOL_PROVIDERS.indexOf("gemini"),
     );
     expect(MORNING_POOL_PROVIDERS[MORNING_POOL_PROVIDERS.length - 1]).toBe("groq");
     for (const list of [MORNING_NO_GROQ_SEAT_REPLACEMENTS, MORNING_NO_GROQ_JUDGE_REPLACEMENTS]) {
@@ -255,13 +256,12 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     ]);
   });
 
-  it("L84: morning plan uses the manager seat and keeps Cohere ahead of Mistral in pool order", () => {
+  it("L84: morning plan uses the manager seat with Cohere and keeps Groq last in pool order", () => {
     const expectedOrder = [
       "cloudflare",
       "nvidia",
       "openrouter",
       "cohere",
-      "mistral",
       "gemini",
       "groq",
     ];
@@ -325,7 +325,7 @@ describe("morning provider policy (non-Groq primary, Groq last-resort fallback)"
     expect(seats(applyMorningProviderPolicy(buildDefaultAgents(both), settingsFor(both)))).toEqual([
       "a1:gemini/gemini-3.1-flash-lite",
       "a2:openrouter/nvidia/nemotron-3.5-lightning:free",
-      "critic:mistral/mistral-small-latest",
+      "critic:groq/openai/gpt-oss-20b",
       "manager:cohere/command-a-03-2025",
     ]);
   });
@@ -402,7 +402,6 @@ describe("morning run end to end: non-Groq primary with Groq last-resort fallbac
       "GEMINI_API_KEY",
       "GROQ_API_KEY",
       "OPENROUTER_API_KEY",
-      "MISTRAL_API_KEY",
       "COHERE_API_KEY",
       "CLOUDFLARE_API_TOKEN",
       "CLOUDFLARE_ACCOUNT_ID",
@@ -416,7 +415,7 @@ describe("morning run end to end: non-Groq primary with Groq last-resort fallbac
       }),
     );
     ProviderRegistry.list();
-    for (const providerName of ["gemini", "groq", "openrouter", "mistral"]) {
+    for (const providerName of ["gemini", "groq", "openrouter", "cohere"]) {
       ProviderRegistry.register({
         providerName,
         async call(o: any) {
@@ -462,7 +461,7 @@ describe("morning run end to end: non-Groq primary with Groq last-resort fallbac
     globalProviderLimiter.reset();
   });
 
-  it("all four standard keys: seats get distinct primaries and the judge runs on Mistral", async () => {
+  it("all four standard keys: seats get distinct primaries and the judge runs on Cohere", async () => {
     const result = await runMorningSlate({
       dateInput: "2026-10-18",
       env: { ...ALL },
@@ -470,8 +469,8 @@ describe("morning run end to end: non-Groq primary with Groq last-resort fallbac
     });
     expect(result.judged).toBe(1);
     expect(calls.find((c) => c.judge)).toMatchObject({
-      provider: "mistral",
-      model: "mistral-small-latest",
+      provider: "cohere",
+      model: "command-a-03-2025",
     });
     expect(
       calls.some(
@@ -489,7 +488,7 @@ describe("morning run end to end: non-Groq primary with Groq last-resort fallbac
           c.model === "openai/gpt-oss-20b",
       ),
     ).toBe(true);
-    expect(calls.some((c) => !c.judge && c.provider === "mistral")).toBe(false);
+    expect(calls.some((c) => c.provider === "mistral")).toBe(false);
   });
 
   it("OpenRouter down (429): OpenRouter seat fails over while the distinct judge still completes", async () => {
@@ -502,8 +501,8 @@ describe("morning run end to end: non-Groq primary with Groq last-resort fallbac
     expect(result.judged).toBe(1);
     const judgeCalls = calls.filter((c) => c.judge);
     expect(judgeCalls[0]).toMatchObject({
-      provider: "mistral",
-      model: "mistral-small-latest",
+      provider: "cohere",
+      model: "command-a-03-2025",
     });
     expect(calls.some((c) => c.provider === "openrouter")).toBe(true);
     expect(calls.some((c) => !c.judge && c.provider !== "openrouter")).toBe(true);

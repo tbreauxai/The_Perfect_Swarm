@@ -102,7 +102,6 @@ export async function fetchAvailableModels(provider: string, apiKey?: string): P
             case 'openrouter':
             case 'groq':
             case 'gemini':
-            case 'mistral':
             case 'cohere':
             case 'nvidia':
             case 'cloudflare': {

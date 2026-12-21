@@ -197,3 +197,33 @@ Wire TPS `calibrateProbability()` into one production owner layer for shadow par
 - [x] `npm run test:unit` — 382 files / 2978 passed / 6 skipped
 - [x] `npm run lint` — exit 0
 - [x] `node scripts/generate-architecture-map.mjs` — exit 0, no map diff
+
+---
+
+# Remove Mistral from Provider Roster Plan (2026-12-21)
+
+Base: `main` `011c93b6`; branch `fix/tps-remove-mistral`.
+
+## Goal
+Remove Mistral from every selectable code path and model/route map; keep Cohere as morning manager unchanged; end removed-only chains with `no_remaining_provider`; report only registered providers.
+
+## Design
+- `src/swarm/providers/registry.ts`: `REMOVED_PROVIDERS = ['mistral']`, `isRemovedProvider()`, `NO_REMAINING_PROVIDER_OUTCOME`; delete Mistral adapter/export; `register/get` reject removed provider.
+- `src/swarm/engine/utils.ts`: `resolveProvider` normalizes provider and returns an empty key for removed providers, ignoring legacy `mistralApiKey`/`MISTRAL_API_KEY`.
+- Chains: `managerChain.ts` drops Mistral; `agent.ts` filters removed targets, records `Provider Chain Exhausted` event with `outcome: 'no_remaining_provider'` and attaches it to the thrown error; `managerPageDispatch.ts` skips removed targets and throws `ManagerChainExhaustedError(..., outcome)`; `analystExecution.ts` names exhaustion; `offlineReflection.ts` drops Mistral priority and names no-provider fallback; `engine/index.ts` carries manager outcome into partial-result event.
+- Morning: `morning/index.ts` manager is Cohere when `COHERE_API_KEY` exists; no Mistral fallback; empty roster returns `outcome: 'no_remaining_provider'`. `morningProviders.ts` pool/replacements drop Mistral; incoming removed seats are replaced when a keyed candidate exists or dropped with a named warning.
+- Report/limiter: `limiter.getProviderReport()` emits registered roster providers only (no GitHub/Mistral placeholder); `grading/run` routes reject removed provider with 400; capability/catalog/live-model maps have no Mistral; precheck/shadow/UI/env docs cleaned.
+
+## Regression tests
+- Registry does not list/get/register `mistral`.
+- No seat, fallback, manager chain, analyst pool, or morning pool resolves to Mistral.
+- Legacy only-Mistral chains (Agent, morning manager/analyst, offline reflection) end with named `no_remaining_provider`.
+- Cohere still resolves as morning manager when `COHERE_API_KEY` exists.
+- Report omits removed/unregistered providers while Cohere remains `unreliable`.
+
+## Checks
+- [x] Changed-path tests — 13 files / 124 tests pass
+- [x] Shadow-swarm suite — 8 files / 89 tests pass
+- [x] `npm run test:unit` — 382 files / 2979 passed / 6 skipped
+- [x] `npm run lint` — exit 0
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0

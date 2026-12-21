@@ -9,7 +9,6 @@ export async function runDoctor() {
         { name: 'Gemini (15 RPM / 1M TPM Free)', env: 'GEMINI_API_KEY' },
         { name: 'Groq (30 RPM / 6K TPM Free)', env: 'GROQ_API_KEY' },
         { name: 'OpenRouter (Guaranteed :free endpoints)', env: 'OPENROUTER_API_KEY' },
-        { name: 'Mistral (Small Free Tier)', env: 'MISTRAL_API_KEY' },
         { name: 'GitHub Models (150 RPD Free)', env: 'GITHUB_TOKEN' }
     ];
 

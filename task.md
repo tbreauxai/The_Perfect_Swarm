@@ -284,3 +284,16 @@ Base: `main` `3cc42a20`.
 - [x] QA: added regressions in `src/swarm/feedback/probabilityCalibration.test.ts` and `scripts/shadow-swarm/dailyLoop.test.ts` (apply once, second call no-op, missing state raw + `calibration_unavailable`, report raw/calibrated/version/sample size, leg count/stake/odds unchanged).
 - [x] Checks: changed-path tests (2 files / 30 tests), shadow-swarm suite (8 files / 89 tests), `npm run test:unit` (382 files / 2978 passed / 6 skipped), `npm run lint` (exit 0), `node scripts/generate-architecture-map.mjs` (exit 0, no map diff).
 - [ ] Git Master: commit, push, open one PR against `main`.
+
+---
+
+## **[Remove Mistral from Provider Roster | 2026-12-21 | `fix/tps-remove-mistral`]**
+Base: `main` `011c93b6`.
+- [x] Architect: removed Mistral from the active roster while leaving Cohere and every other provider/model/seat unchanged; mapped every remaining selectable path (registry, manager chain, morning policy, precheck, live models, catalogs, pricing, UI).
+- [x] Codesmith: deleted `src/swarm/providers/mistral.ts`; registry rejects removed `mistral` (`REMOVED_PROVIDERS`, `isRemovedProvider`, `NO_REMAINING_PROVIDER_OUTCOME`); removed Mistral from `managerChain.ts`, `morning/index.ts`, `morningProviders.ts` (legacy seats replaced or dropped, never kept), `agentResolution.ts`, `seatIndependence.ts`, `limiter.ts` (route/roster/run/getSkipReason), `agent.ts`, `managerPageDispatch.ts`, `analystExecution.ts`, `engine/index.ts`, `offlineReflection.ts`, `modelCapabilities.ts`, `server/{modelsProvider,liveModels,capabilities,streaming,routes/helpers,routes/models}.ts`, `router.ts`, `telemetry.ts`, scheduler/load-balancer defaults, UI settings/provider maps, `server.ts`, live-verify precheck, shadow fallback map, env/config/docs.
+- [x] Cohere unchanged: still the morning manager (`command-a-03-2025`) whenever `COHERE_API_KEY` exists; still on the roster with `unreliable` status in the report.
+- [x] Named outcome: `no_remaining_provider` is recorded on `Agent.run` exhausted events/errors, manager chain exhausted errors + partial-result event, seat chain exhaustion, offline reflection result, morning empty-agents result, and dropped removed morning seats. Filtering happens before report generation: `getProviderReport()` lists only registered roster providers (GitHub/Mistral omitted, no placeholder).
+- [x] Regression tests: new `src/swarm/providers/mistralRemoved.test.ts` (registry lacks/rejects Mistral; no seat/fallback/chain/morning pool resolves it; legacy seat-only chains end with named outcome; Cohere resolves as morning manager); updated managerChain, morningProviders, morningNoGroqPrimary, providerQuotaDeadRoutes, limiter, shadow seatModelFit, live-verify precheck, router, UI, and repro fixtures.
+- [x] Read-only real-call evidence: recorded live reports in `task.md` (lines 87-109) and `walkthrough.md` name Mistral 402 subscription and Cohere answers/deadline/Cohere ok; available `.live-verify` files are blocked auth reports with no provider calls. No live calls made for this change.
+- [x] QA: changed-path tests 13 files / 124 tests pass; shadow-swarm suite 8 files / 89 tests pass; `npm run test:unit` 382 files / 2979 passed / 6 skipped; `npm run lint` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
+- [ ] Git Master: commit, push `fix/tps-remove-mistral`, open one PR against `main`.

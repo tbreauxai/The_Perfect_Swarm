@@ -4,6 +4,7 @@ import type { ProviderCredential } from '../types.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import { isModelDead } from '../server/modelsProvider.ts';
+import { isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from '../providers/registry.ts';
 import { COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION } from './constants.ts';
 import { planFullBoardPages, resolveManagerTargetBoardLimits, type FullBoardLimits } from './fullBoardContext.ts';
 import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
@@ -51,11 +52,13 @@ export class ManagerPageBudgetError extends Error {
 
 export class ManagerChainExhaustedError extends Error {
   readonly code = 'manager_chain_exhausted';
+  readonly outcome?: string;
   readonly lastError?: unknown;
-  constructor(message: string, lastError?: unknown) {
+  constructor(message: string, lastError?: unknown, outcome?: string) {
     super(message);
     this.name = 'ManagerChainExhaustedError';
     this.lastError = lastError;
+    this.outcome = outcome;
   }
 }
 
@@ -87,6 +90,7 @@ export function resolveManagerProviderTargets(managerAgent: any): ProviderCreden
   const push = (cred: ProviderCredential | undefined | null) => {
     if (!cred || !cred.provider) return;
     const provider = String(cred.provider).toLowerCase().trim();
+    if (isRemovedProvider(provider)) return;
     const modelName = String(cred.modelName || '').trim();
     const key = `${provider}::${modelName}`;
     if (seen.has(key)) return;
@@ -207,7 +211,15 @@ export async function dispatchManagerPagesByProvider(
   if (pages.length === 0) return { responses: [], pagesCompleted: 0, providersUsed: [] };
   const targets = resolveManagerProviderTargets(input.managerAgent);
   if (targets.length === 0) {
-    throw new ManagerChainExhaustedError('Manager Chain Exhausted: no available provider target for full-board pages');
+    input.context.addEvent({
+      agentRole: input.managerAgent?.role || 'Manager Node',
+      action: 'Manager Chain Exhausted',
+      modelName: 'Local/ManagerChain',
+      prompt: `No manager provider target remains (${NO_REMAINING_PROVIDER_OUTCOME}).`,
+      output: { outcome: NO_REMAINING_PROVIDER_OUTCOME, reason: NO_REMAINING_PROVIDER_OUTCOME },
+      durationMs: 0
+    });
+    throw new ManagerChainExhaustedError(`Manager Chain Exhausted: ${NO_REMAINING_PROVIDER_OUTCOME}: no available provider target for full-board pages`, undefined, NO_REMAINING_PROVIDER_OUTCOME);
   }
   const originalSystem = typeof input.managerAgent?.getSystemInstruction === 'function'
     ? input.managerAgent.getSystemInstruction()
@@ -463,9 +475,18 @@ export async function dispatchManagerPagesByProvider(
         }
         if (!delivered && segments.length === 0) {
           if (!triedAnyTarget) {
+            input.context.addEvent({
+              agentRole: input.managerAgent?.role || 'Manager Node',
+              action: 'Manager Chain Exhausted',
+              modelName: 'Local/ManagerChain',
+              prompt: `No manager provider target remains for page ${page.index + 1}/${page.total} (${NO_REMAINING_PROVIDER_OUTCOME}).`,
+              output: { outcome: NO_REMAINING_PROVIDER_OUTCOME, reason: NO_REMAINING_PROVIDER_OUTCOME },
+              durationMs: 0
+            });
             throw new ManagerChainExhaustedError(
-              `Manager Chain Exhausted: no available provider target for full-board page ${page.index + 1}/${page.total} (${segment.eventIds.length} game(s))`,
-              lastError
+              `Manager Chain Exhausted: ${NO_REMAINING_PROVIDER_OUTCOME}: no available provider target for full-board page ${page.index + 1}/${page.total} (${segment.eventIds.length} game(s))`,
+              lastError,
+              NO_REMAINING_PROVIDER_OUTCOME
             );
           }
           const reason = String((lastError as any)?.message || lastError || 'no provider could answer');

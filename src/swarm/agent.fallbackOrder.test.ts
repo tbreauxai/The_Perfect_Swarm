@@ -3,7 +3,7 @@ import { Agent, DEFAULT_PROVIDER_MODELS } from "./agent.ts";
 import { SwarmContext } from "./context.ts";
 import { ProviderRegistry } from "./providers/registry.ts";
 import { GeminiAdapter } from "./providers/gemini.ts";
-import { MistralAdapter } from "./providers/mistral.ts";
+import { CohereAdapter } from "./providers/cohere.ts";
 import { GroqAdapter } from "./providers/groq.ts";
 import { globalProviderLimiter } from "./providers/limiter.ts";
 import { globalPayloadCache, PayloadCache } from "./cache.ts";
@@ -39,7 +39,7 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
 
   afterEach(() => {
     ProviderRegistry.register(new GeminiAdapter());
-    ProviderRegistry.register(new MistralAdapter());
+    ProviderRegistry.register(new CohereAdapter());
     ProviderRegistry.register(new GroqAdapter());
     globalProviderLimiter.reset();
   });
@@ -198,7 +198,7 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
 
   it("in configured order, skips an open circuit and a dead model without calling them", async () => {
     registerMock("gemini", true);
-    registerMock("mistral", true);
+    registerMock("cohere", true);
     registerMock("groq", true);
     for (let i = 0; i < 3; i++) {
       globalProviderLimiter.recordFailure(
@@ -213,12 +213,12 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
       );
     }
     globalProviderLimiter.recordFailure(
-      "mistral",
+      "cohere",
       "dead-model",
-      "Mistral API Error (404): model not found",
+      "Cohere API Error (404): model not found",
     );
 
-    // Same shape as MANAGER_CHAIN: gemini (circuit open, both models), mistral (dead model), then groq.
+    // Same shape as MANAGER_CHAIN: gemini (circuit open, both models), cohere (dead model), then groq.
     const agent = new Agent(
       "Manager Node",
       "m",
@@ -236,7 +236,7 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
           apiKey: "k",
           modelName: "gemini-2.5-flash-lite",
         },
-        { provider: "mistral" as any, apiKey: "k", modelName: "dead-model" },
+        { provider: "cohere" as any, apiKey: "k", modelName: "dead-model" },
         {
           provider: "groq" as any,
           apiKey: "k",

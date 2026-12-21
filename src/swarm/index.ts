@@ -14,7 +14,6 @@ export * from './providers/registry.ts';
 export * from './providers/gemini.ts';
 export * from './providers/groq.ts';
 export * from './providers/openrouter.ts';
-export * from './providers/mistral.ts';
 export * from './providers/cohere.ts';
 export * from './providers/github.ts';
 

@@ -1615,7 +1615,6 @@ const FREE_CRITIC_FALLBACK_MODELS: Record<string, RegExp[]> = {
   nvidia: [/nemotron/i],
   gemini: [/^(?:gemini-3\.5-flash-lite|gemini-3\.1-flash-lite|gemini-3\.8-flash)$/i],
   cohere: [/^command-a-03-2025$/i],
-  mistral: [/^mistral-small-latest$/i],
 };
 
 function isFreeCriticFallbackCredential(provider: string, model: string): boolean {

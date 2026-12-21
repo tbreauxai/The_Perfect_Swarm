@@ -12,7 +12,7 @@ import { DEFAULT_PROVIDER_MODELS } from "../agent.ts";
 
 /**
  * Ordered server-side manager/critic fallback chain (S2 non-Google-first order).
- * Free providers first; Cohere and Mistral are the last-resort free providers so one
+ * Free providers first; Cohere is the last-resort free provider so one
  * bad page/provider cooldown cannot end the whole manager pass. NEVER includes gemini-4-hydrogen.
  */
 export const MANAGER_CHAIN: ReadonlyArray<{
@@ -25,7 +25,6 @@ export const MANAGER_CHAIN: ReadonlyArray<{
   { provider: "nvidia" as Provider, model: "nvidia/nemotron-3.5-lightning-30b-a3b" },
   { provider: "gemini" as Provider, model: "gemini-3.5-flash-lite" },
   { provider: "cohere" as Provider, model: "command-a-03-2025" },
-  { provider: "mistral" as Provider, model: "mistral-small-latest" },
   { provider: "groq" as Provider, model: "qwen/qwen3.8-27b" },
 ];
 

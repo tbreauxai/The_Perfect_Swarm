@@ -66,7 +66,6 @@ export function buildEdgeSettings(env: Record<string, any>): Record<string, any>
         geminiApiKey: env.GEMINI_API_KEY,
         groqApiKey: env.GROQ_API_KEY,
         openRouterApiKey: env.OPENROUTER_API_KEY,
-        mistralApiKey: env.MISTRAL_API_KEY,
         cohereApiKey: env.COHERE_API_KEY,
         cloudflareApiToken: env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_WORKERS_AI_TOKEN,
         cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID,

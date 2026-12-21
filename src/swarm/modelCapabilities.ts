@@ -162,29 +162,6 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     managerPromptChars: 32_000,
     managerInputTokens: 8_000,
   },
-  mistral: {
-    contextSize: 128_000,
-    contextTokens: 128_000,
-    maxInputTokens: 2_000,
-    seatInputTokens: 2_000,
-    maxOutputTokens: 1_000,
-    maxPromptChars: 7_200,
-    maxToolResultChars: 2_800,
-    maxToolCalls: 6,
-    tools: true,
-    jsonSchema: true,
-    supportsTools: true,
-    supportsJsonSchema: true,
-    supportsStrictJsonSchema: true,
-    requestsPerMinute: 60,
-    requestsPerDay: 1_000,
-    concurrency: 1,
-    minSpacingMs: 30_000,
-    managed: true,
-    managerContextTokens: 8_000,
-    managerPromptChars: 32_000,
-    managerInputTokens: 2_000,
-  },
   cohere: {
     contextSize: 256_000,
     contextTokens: 256_000,
@@ -347,7 +324,6 @@ const PROVIDER_DAILY_RESET_BOUNDARIES: Record<string, { name: string; timeZone: 
   cloudflare: { name: 'utc_midnight', timeZone: 'UTC', description: 'midnight UTC' },
   nvidia: { name: 'utc_midnight', timeZone: 'UTC', description: 'midnight UTC' },
   cohere: { name: 'utc_midnight', timeZone: 'UTC', description: 'midnight UTC' },
-  mistral: { name: 'utc_midnight', timeZone: 'UTC', description: 'midnight UTC' },
 };
 
 export function getProviderDailyResetBoundary(provider?: string): ProviderDailyResetBoundary {

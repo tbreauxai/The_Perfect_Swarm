@@ -8,7 +8,7 @@ import { NvidiaAdapter } from '../providers/nvidia.ts';
 import { GeminiAdapter } from '../providers/gemini.ts';
 import { GroqAdapter } from '../providers/groq.ts';
 import { CloudflareAdapter } from '../providers/cloudflare.ts';
-import { MistralAdapter } from '../providers/mistral.ts';
+import { CohereAdapter } from '../providers/cohere.ts';
 import { MANAGER_1M_NVIDIA_MODEL } from './seatIndependence.ts';
 
 const lbStub: any = {
@@ -30,7 +30,7 @@ describe('stability audit: manager fallback trim safety', () => {
         ProviderRegistry.register(new GeminiAdapter());
         ProviderRegistry.register(new GroqAdapter());
         ProviderRegistry.register(new CloudflareAdapter());
-        ProviderRegistry.register(new MistralAdapter());
+        ProviderRegistry.register(new CohereAdapter());
         globalProviderLimiter.reset();
         globalTokenBudgetManager.reset();
         vi.unstubAllEnvs();

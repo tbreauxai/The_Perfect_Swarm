@@ -13,9 +13,9 @@ describe('Module 3: Dynamic Provider-Aware Chunk Sizing', () => {
         expect(geminiLimits.maxInputTokens).toBe(8000);
         expect(geminiLimits.targetChunkTokens).toBe(6000); // min(8000 * 0.75, 6000)
 
-        const mistralLimits = getProviderChunkLimits('mistral');
-        expect(mistralLimits.maxInputTokens).toBe(2000);
-        expect(mistralLimits.targetChunkTokens).toBe(1500); // 2000 * 0.75
+        const cohereLimits = getProviderChunkLimits('cohere');
+        expect(cohereLimits.maxInputTokens).toBe(8000);
+        expect(cohereLimits.targetChunkTokens).toBe(6000); // min(8000 * 0.75, 6000)
 
         const nvidiaLimits = getProviderChunkLimits('nvidia');
         expect(nvidiaLimits.maxInputTokens).toBe(8000);

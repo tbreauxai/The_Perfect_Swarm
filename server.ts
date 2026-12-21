@@ -57,7 +57,6 @@ export function createMainApp(options: { defaultAi?: any; defaultCortex?: any; s
       hasGeminiKey: !!process.env.GEMINI_API_KEY,
       hasGroqKey: !!process.env.GROQ_API_KEY,
       hasOpenRouterKey: !!process.env.OPENROUTER_API_KEY,
-      hasMistralKey: !!process.env.MISTRAL_API_KEY,
       hasCohereKey: !!process.env.COHERE_API_KEY,
       hasQdrantUrl: !!process.env.QDRANT_URL,
       hasQdrantKey: !!process.env.QDRANT_API_KEY,
@@ -151,7 +150,7 @@ async function startServer() {
 
     // Warn (never exit) when a configured default/routing model id is unknown to its provider.
     const configuredModels: Record<string, string[]> = {};
-    for (const provider of ['gemini', 'groq', 'openrouter', 'mistral', 'cohere'] as const) {
+    for (const provider of ['gemini', 'groq', 'openrouter', 'cohere'] as const) {
       configuredModels[provider] = [
         DEFAULT_PROVIDER_MODELS[provider],
         ...(['instant', 'simple', 'formatting', 'complex'] as const).map((c) => ModelRouter.getRecommendedModel(provider as any, c))

@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import { Agent, isQuantOpenRouterReasoningEnabled } from '../agent.ts';
 import { DEFAULT_PROVIDER_MODELS, remapDeprecatedGeminiModel, isModelDead } from '../server/modelsProvider.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
+import { isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from '../providers/registry.ts';
 import type { ProviderCredential, Provider, AgentConfig } from '../types.ts';
 import type { SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig, AgentExperiment } from '../experiment.ts';
@@ -21,7 +22,7 @@ import {
 
 const safeEnv = typeof process !== "undefined" ? process.env : {} as Record<string, string | undefined>;
 // 'github' removed: GitHub Models was retired on 2026-07-30, so it can never be a fallback or a pool provider.
-const ALL_PROVIDERS: Provider[] = ['gemini', 'openrouter', 'groq', 'mistral', 'cohere', 'nvidia', 'cloudflare'];
+const ALL_PROVIDERS: Provider[] = ['gemini', 'openrouter', 'groq', 'cohere', 'nvidia', 'cloudflare'];
 
 export interface ExperimentResolutionResult {
     activeExperiment?: AgentExperiment;
@@ -169,7 +170,7 @@ export function resolveSwarmAgents(
     // PS3: global analyst fallback pool. Any keyed, healthy provider can cover a failed seat,
     // not only providers that already have a seat in this run.
     // Morning runs (morning_judge) do NOT borrow from the global pool: seat-model providers only (pre-PS3 behavior),
-    // routing Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Mistral -> Gemini ahead of Groq last-resort fallback.
+    // routing Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Gemini ahead of Groq last-resort fallback.
     const fallbackPoolProviders = isMorningRun ? getMorningPoolProviders() : ALL_PROVIDERS;
     // Manager/critic chains keep their existing pool; analyst seats get the L43
     // server-keyed NVIDIA Super + Cloudflare safety fallbacks appended.
@@ -200,6 +201,7 @@ export function resolveSwarmAgents(
         const out: ProviderCredential[] = [];
         for (const fb of rawFallbacks) {
             if (!fb || !fb.provider) continue;
+            if (isRemovedProvider(String(fb.provider))) continue;
             const prov = fb.provider as Provider;
             const { key, client } = resolveProvider(prov, settings || ({} as SwarmEngineSettings), defaultAi);
             const fbKey = fb.apiKey ? sanitizeApiKey(fb.apiKey) : key;
@@ -335,6 +337,11 @@ export function resolveSwarmAgents(
         delete (effectiveManagerConfig as any).apiKey;
     }
     const managerRerouted = managerModel !== originalManagerModel || effectiveManagerProvider !== managerConfig.provider;
+    if (isRemovedProvider(String(effectiveManagerProvider))) {
+        throw new Error(
+            `${NO_REMAINING_PROVIDER_OUTCOME}: manager provider '${effectiveManagerProvider}' was removed from the provider roster`
+        );
+    }
     const { key: mKey, client: mClient } = resolveProvider(effectiveManagerProvider, settings, defaultAi);
     const managerLongCandidate = managerRerouted
         ? longContextCandidates.find((c) => c.provider === effectiveManagerProvider && c.modelName === managerModel)
@@ -374,7 +381,13 @@ export function resolveSwarmAgents(
     };
 
     const analystSeats: PendingSeat[] = [];
+    let removedAnalystSeats = 0;
     for (const ac of analystConfigs) {
+        if (isRemovedProvider(String(ac.provider))) {
+            removedAnalystSeats += 1;
+            console.warn(`Skipping ${ac.role}: provider ${ac.provider} was removed from the provider roster`);
+            continue;
+        }
         const { key: aKey, client: aClient } = resolveProvider(ac.provider, settings, defaultAi);
         const finalAKey = ac.apiKey ? sanitizeApiKey(ac.apiKey) : aKey;
         const isMock = ac.provider === 'simulated' || ac.provider === 'mock' || ac.provider === 'custom-mock' || ac.provider.includes('mock') || ac.provider.includes('simulated');
@@ -462,7 +475,7 @@ export function resolveSwarmAgents(
     }
 
     let criticSeat: PendingSeat | null = null;
-    if (dedicatedCriticConfig) {
+    if (dedicatedCriticConfig && !isRemovedProvider(String(dedicatedCriticConfig.provider))) {
         const { key: cKey, client: cClient } = resolveProvider(dedicatedCriticConfig.provider, settings, defaultAi);
         const finalCKey = dedicatedCriticConfig.apiKey ? sanitizeApiKey(dedicatedCriticConfig.apiKey) : cKey;
         const isCriticMock = dedicatedCriticConfig.provider === 'simulated' || dedicatedCriticConfig.provider === 'mock' || dedicatedCriticConfig.provider === 'custom-mock' || dedicatedCriticConfig.provider.includes('mock') || dedicatedCriticConfig.provider.includes('simulated');
@@ -550,7 +563,12 @@ export function resolveSwarmAgents(
     }
 
     if (analysts.length === 0) {
-        throw new Error('No active Analysts found. Please configure at least one Analyst agent in settings and ensure its API key is provided.');
+        const message = removedAnalystSeats > 0
+            ? `${NO_REMAINING_PROVIDER_OUTCOME}: all analyst seats used removed providers`
+            : 'No active Analysts found. Please configure at least one Analyst agent in settings and ensure its API key is provided.';
+        const error: any = new Error(message);
+        if (removedAnalystSeats > 0) error.outcome = NO_REMAINING_PROVIDER_OUTCOME;
+        throw error;
     }
 
     return {

@@ -135,9 +135,9 @@ describe('ModelRouter', () => {
             expect(ModelRouter.getRecommendedModel('openrouter', 'simple')).toBe('nvidia/nemotron-3.5-lightning:free');
         });
 
-        it('should return mistral-small-latest for mistral', () => {
-            expect(ModelRouter.getRecommendedModel('mistral', 'instant')).toBe('mistral-small-latest');
-            expect(ModelRouter.getRecommendedModel('mistral', 'simple')).toBe('mistral-small-latest');
+        it('never routes a removed Mistral provider to a Mistral model', () => {
+            expect(ModelRouter.getRecommendedModel('mistral', 'instant')).not.toBe('mistral-small-latest');
+            expect(ModelRouter.getRecommendedModel('mistral', 'simple')).not.toBe('mistral-small-latest');
         });
 
         it('should return current models for nvidia and cloudflare', () => {

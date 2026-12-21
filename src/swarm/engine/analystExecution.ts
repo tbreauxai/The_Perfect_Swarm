@@ -817,7 +817,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         if (chunkIdx > 0) {
             const providerName = analyst.provider?.toLowerCase();
             const providerPacingMs = (settings as any)?.providerPacingMs?.[providerName]
-                ?? (typeof process !== 'undefined' && process.env?.VITEST ? 0 : (providerName === 'groq' ? 500 : providerName === 'mistral' ? 1000 : 0));
+                ?? (typeof process !== 'undefined' && process.env?.VITEST ? 0 : (providerName === 'groq' ? 500 : 0));
             if (providerPacingMs > 0) {
                 await new Promise(resolve => setTimeout(resolve, providerPacingMs));
             }
@@ -2277,7 +2277,14 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         });
                     }
                 }
-                throw lastError || new Error('seat_provider_chain_exhausted');
+                const exhausted = lastError || new Error('seat_provider_chain_exhausted: no_remaining_provider');
+                if (exhausted && typeof exhausted === 'object') {
+                    (exhausted as any).outcome = (exhausted as any).outcome || 'no_remaining_provider';
+                    if (!/no_remaining_provider/.test(String((exhausted as any).message || ''))) {
+                        (exhausted as any).message = `${(exhausted as any).message || 'seat_provider_chain_exhausted'} [no_remaining_provider]`;
+                    }
+                }
+                throw exhausted;
             };
             try {
                 if (pagedSlatePlans) {

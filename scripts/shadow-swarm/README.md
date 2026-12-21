@@ -62,7 +62,7 @@ API keys found inside the snapshot are stripped.
 - `GEMINI_API_KEY` — default a1 Quant Proposer and Manager
 - `GROQ_API_KEY` — default a2 Market Proposer
 - `OPENROUTER_API_KEY` — default Risk Critic (must start with `sk-or-v1-`)
-- Optional fallbacks used by the existing resolver when keys exist: `MISTRAL_API_KEY`,
+- Optional fallbacks used by the existing resolver when keys exist: `COHERE_API_KEY`,
   `NVIDIA_API_KEY`, `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` (or `CLOUDFLARE_WORKERS_AI_TOKEN` / `CF_ACCOUNT_ID`)
 - `JUDGMENT_SCHEMA_V2` — optional; when `1`/`true`, the live `scorecardV2()` path is used (default off, v1 `edge`)
 - `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` — optional; used read-only by `compare` (and auto-compare after `pick`) to look up the actual same-day swarm bet/recommendation. Missing keys record `skipped_lookup_error` in `comparison.json`; the shadow pick is still locked.
@@ -236,11 +236,10 @@ The shadow report top level carries `providerReport` from
 `dailyResetBoundary`, `dailyResetAt`, `limits` (RPM/RPD/TPM/input), and `cooldowns` with named
 `kind`/`reason` (`daily_cap_reached`, `rate_limited`, `auth_failure`, `billing_failure`,
 `circuit_open`, `model_dead`, `model_cooldown`). Each provider also carries a named route status:
-GitHub is `retired` (`retired_github_adapter`, `selectable: false`, never registered or
-selectable at runtime); Mistral and Cohere stay on the roster with `unreliable` status
-(`unreliable_mistral_route`, `unreliable_cohere_route`) so Tyler can decide the roster while
-calls stop wasting requests. The CLI prints a `provider` line for providers with calls, cap hits,
-cooldowns, or non-active status.
+The report lists only registered providers. Cohere stays on the roster with `unreliable` status
+(`unreliable_cohere_route`) so calls stop wasting requests. Removed providers (Mistral) are not
+registered, never selectable, and never listed in the report. The CLI prints a `provider` line for
+providers with calls, cap hits, cooldowns, or non-active status.
 
 Request counters are per provider and per `provider::model` for requests per minute and per day and
 increment before the provider call, so a reached cap skips with `daily_cap_reached` or

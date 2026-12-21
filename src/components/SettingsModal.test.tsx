@@ -17,7 +17,7 @@ describe('SettingsModal - Provider Key Input Removal & Server Status Badges', ()
         hasGeminiKey: true,
         hasGroqKey: true,
         hasOpenRouterKey: false,
-        hasMistralKey: true,
+        hasCohereKey: true,
         hasQdrantUrl: true,
         hasQdrantKey: true
     };
@@ -40,7 +40,8 @@ describe('SettingsModal - Provider Key Input Removal & Server Status Badges', ()
         expect(html).toContain('Gemini');
         expect(html).toContain('Groq');
         expect(html).toContain('OpenRouter');
-        expect(html).toContain('Mistral');
+        expect(html).toContain('Cohere');
+        expect(html).not.toContain('Mistral');
         expect(html).toContain('Qdrant Vector DB');
         expect(html).toContain('Loaded');
 
