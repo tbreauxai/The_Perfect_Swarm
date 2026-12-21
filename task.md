@@ -233,3 +233,17 @@ Base: `main` `694093a`; branch `fix/shadow-line-freshness`.
 - [x] QA: changed-path tests 5 files / 69 tests pass; `npm run test:unit` 380 files / 2962 passed / 6 skipped exit 0; `npm run lint` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
 - [x] Scribe: updated `scripts/shadow-swarm/README.md` and `walkthrough.md`.
 - [x] Git Master: commit, push branch, open PR against `main`; report changed items and what Tyler needs.
+
+---
+
+## **[Shadow Opening/Current Line Movement & Steam | 2026-12-21 | `fix/shadow-line-movement-steam`]**
+
+Base: `main` `f7fd57bcd6a9f7388716c773922dc8776f66d0bd` (PR #400 squash-merged; `fix/shadow-line-movement-steam` created from fetched main).
+
+- [x] Architect: map opening/current line, delta/direction, current-line age, and steam contract onto the existing freshness builder without adding a second age calculation; define shared movement/steam constants and parser.
+- [x] Codesmith: add row `lineMovement` metadata (opening/current quotes with as-of/source, named `opening_missing`, delta/direction, current line age from freshness, steam flag, thresholds/window); attach in board builder and prompt formatters.
+- [x] Codesmith: proposer and Critic prompts show opening/current/delta/direction/steam on each row; Critic line check returns named `steam_against_leg`; guard forces veto instead of silent approval; report records steam counts and missing-opening counts.
+- [x] Tests: unmoved row not steam; moved row steam with Critic `steam_against_leg`; missing opening named not guessed; proposer and Critic use same constants; keep freshness/line-guard/leg-count/paged-fit tests green.
+- [x] QA: changed-path tests (6 files / 74 tests), `npm run test:unit` (381 files / 2967 passed / 6 skipped), `npm run lint` (exit 0), `node scripts/generate-architecture-map.mjs` (exit 0).
+- [x] Scribe: update README, walkthrough, task.md.
+- [x] Git Master: commit, push branch, open PR against `main`, report changes and Tyler needs.

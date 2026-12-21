@@ -13,11 +13,20 @@ import { isQuantSeatName } from '../../src/swarm/engine/seatToolLoop.ts';
 import type { Blackboard } from '../../src/swarm/engine/blackboard.ts';
 import type { ShadowSnapshot } from './adapter.ts';
 import { validateShadowSnapshotContext } from './snapshotContext.ts';
-import type { RowLineFreshness } from '../../src/swarm/tools/marketRowBinding.ts';
+import type {
+  RowLineFreshness,
+  RowLineMovement,
+} from '../../src/swarm/tools/marketRowBinding.ts';
 import type { ShadowCriticRowTaskEntry } from './types.ts';
+import {
+  buildMovementRuleText,
+  formatMovementFields,
+  SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE,
+  SHADOW_STEAM_MOVE_THRESHOLD_POINTS,
+  SHADOW_STEAM_WINDOW_MINUTES,
+} from './lineMovement.ts';
 import { buildManagerTargetLegInstruction, parseTargetLegCount } from './contracts.ts';
 import {
-  buildFreshnessRuleText,
   buildSnapshotBoardFreshness,
   formatBoardFreshnessPrompt,
   SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES,
@@ -36,6 +45,9 @@ export const SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION =
   `Use the same freshness threshold as the proposers (${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES} minutes) and the row freshness metadata: ` +
   'stale_age, stale_date, and stale_market rows must be vetoed with the named stale-line reason; age_unavailable means age cannot be computed. ' +
   'Compare each row with the same-game signal (fresh line-move side and healthier team); never approve a bare exception. ' +
+  `Steam rule: a row is steam when |delta| > ${SHADOW_STEAM_MOVE_THRESHOLD_POINTS} points ` +
+  `(or > ${SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE} American odds on moneyline) within ${SHADOW_STEAM_WINDOW_MINUTES} minutes; ` +
+  'opening_missing means no opening line, never zero or current. A leg on the wrong side of a steam move has line check steam_against_leg and MUST be vetoed with that named reason, never approved. ' +
   'Reply with ONE scorecard JSON object matching the CRITIC VERDICT OUTPUT FORMAT in the prompt. ' +
   'Do not emit picks or row_risks. Output strict JSON only.';
 
@@ -103,16 +115,15 @@ export function buildProposerSeatPrompt(
   const distinctGameHardRule =
     ` Hard distinct-game rule: NEVER select two legs from the same event_id (or opposing sides of the same matchup).` +
     (gameCount > 0
-      ? ` Only ${gameCount} distinct game(s) exist on this slate; cap parlay legs at ${gameCount} (or 1 single leg if only 1 game qualifies).`
-      : ' If fewer than N distinct games exist on the slate, cap parlay legs at the number of distinct games (or a single if only 1 game qualifies).');
+      ? ` Cap parlay legs at ${gameCount} distinct game(s).`
+      : ' Cap parlay legs at the number of distinct games.');
   const isQuant = isQuantSeatName(seat) || /\bquant\b/i.test(role);
   const roleEmphasis =
     `\n\nRole Emphasis (${isQuant ? 'Quant Proposer' : 'Market Proposer'}): ` +
     (isQuant
       ? 'Lead with season/L5 form, splits, net margin, and asymmetric roster health; confirm with market steam.'
       : 'Lead with directional steam and line movement value; confirm with form and roster health.') +
-    distinctGameHardRule +
-    ` ${buildFreshnessRuleText()}`;
+    distinctGameHardRule;
   const freshness = boardFreshness || buildSnapshotBoardFreshness(snapshot);
   const freshnessSection = formatBoardFreshnessPrompt(freshness);
   const lessonsSection = lessonsBlock?.trim() ? `\n\n${lessonsBlock.trim()}` : '';
@@ -130,7 +141,8 @@ export function buildProposerSeatPrompt(
 export function buildCriticSeatPrompt(
   blackboard: Blackboard,
   taskEntries: ShadowCriticRowTaskEntry[],
-  freshnessByRow?: Map<string, RowLineFreshness>
+  freshnessByRow?: Map<string, RowLineFreshness>,
+  movementsByRow?: Map<string, RowLineMovement>
 ): PromptParts {
   const basePrompt = renderCriticPrompt(blackboard, scorecardV2());
   const legacyAuditMarker = "\n\nAudit the analysts' picks against these rows";
@@ -145,8 +157,10 @@ export function buildCriticSeatPrompt(
     const freshnessText = freshness
       ? ` | freshness: ${freshness.ageStatus} ageMinutes=${freshness.ageMinutes !== null ? freshness.ageMinutes : 'age_unavailable'} asOf=${freshness.asOf || 'unavailable'} sourceDate=${freshness.sourceDate || 'unavailable'}${freshness.stale ? ' STALE' : ''}`
       : '';
+    const movement = movementsByRow?.get(String(entry.row || '').toUpperCase());
+    const movementText = movement ? ` | movement: ${formatMovementFields(movement)}` : '';
     return (
-      `${index + 1}. row: ${entry.row} | market: ${entry.market} | side: ${entry.side} | label: ${entry.label} | analyst reason: ${entry.analystReason}${lineCheck}${freshnessText}`
+      `${index + 1}. row: ${entry.row} | market: ${entry.market} | side: ${entry.side} | label: ${entry.label} | analyst reason: ${entry.analystReason}${lineCheck}${freshnessText}${movementText}`
     );
   });
   const taskBlock = taskLines.length > 0 ? taskLines.join('\n') : '(no cited rows)';
@@ -161,6 +175,7 @@ ${taskBlock}
 Audit each enumerated row against the full board and the analyst reasons above. For each row choose one verdict: "approve" (the Manager may use that row), "veto" (reject the row), or "risk" (flag a risk; not approved). Give one short note (1-120 chars) per row with the biggest risk or support. Each veto/risk note must cite a specific defect in that row; general slate-level caution is not a row defect and cannot veto rows individually. A generic label such as "heavy chalk risk" or "bare-exception risk" without the row-specific fact behind it is not a valid veto; real defects (stale line, fresh movement against pick, injury edge, unsupported claim) stay strict.
 Line movement rubric: judge movement ONLY between the row placed line (label) and the line check snapshot source. When line check is matched with movement none or for, the line matches the row source; do not veto or flag it for line movement against the pick. When line check is stale_line_date, stale_line_mismatch, or stale_line_missing, cite that named stale-line reason; never turn a stale/foreign line into a line-movement veto on every row. Do not compare to current live or outside lines not in this prompt.
 Freshness gate: use the same ${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES}-minute threshold as the proposers. A row with freshness stale_age, stale_date, or stale_market (or source date not equal to slate date) is stale and must be vetoed with the named stale-line reason; age_unavailable means the age cannot be computed.
+Opening/current movement and steam: each row carries opening line, current line, each with its own asOf and source, plus delta, direction, current line age, and steam flag. ${buildMovementRuleText()} When line check is steam_against_leg, the row is on the wrong side of a steam move: veto it with the named reason steam_against_leg, never approve silently. If opening=opening_missing, name the opening line missing; never treat it as zero or the current line.
 Compare every row with the same-game signal: the side the fresh line moved toward and the healthier team; never approve a bare exception. Keep vetoes strict for real cited defects.
 
 CRITIC VERDICT OUTPUT FORMAT (this overrides any other output format):
