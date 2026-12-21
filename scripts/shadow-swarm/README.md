@@ -212,6 +212,15 @@ a2 stays on `groq / openai/gpt-oss-120b` for all 6 pages; `degradedDiversity` is
   Critic prompt compaction keeps `Full Board` slate headers and cited dossiers first, keeps
   Market price/line source before Steam/Divergence/As-of, and keeps every snapshot price segment
   (`ML`, `SPR`, `TOT`, Open/Current) instead of only the first segment.
+- Manager makes one final decision with the target leg count (3 for the shadow daily parlay; parsed
+  from the task when `>= 3`, or passed by the CLI). Paged Manager calls never union picks from
+  every page: the final page decision with the exact target leg count is selected (or the last
+  non-empty page), with summaries/analyses combined. The enforced response has exactly the target
+  legs, chosen and ordered from Critic-approved rows, each with hydrated side/market/line, odds,
+  and a reason. If fewer approved rows exist than the target, the result is a named
+  `insufficient_approved_legs: N approved row(s) available; 3 legs required` NO_PLAY instead of a
+  silent pass; `consensus` records `approvedRowCount`, `managerSelectedLegCount`,
+  `managerSelectedRowIds`, `targetLegCount`, and `legCountReason`.
 - Zero or low proposer row overlap is a normal outcome and is never an `errors[]` entry. The
   report exposes `consensus` with `overlap`, `level` (`none`/`low`/`full`), and `reason`. The
   Manager may pick any Critic-approved row, even when every approved row comes from one proposer,
@@ -273,8 +282,10 @@ One JSON file per run in `--out`, named
   fallbackModel, status, error, reason, trigger }` for every fallback across seats and attempts
 - `consensus`: `{ overlap, overlapRows, a1Rows, a2Rows, level, reason, approvedRowIds,
   approvedRowsByProposer: { a1Only, a2Only, both }, criticBlanketVeto, criticVerdictCounts,
-  criticBlanketVetoReasonCounts, criticLineGuardAdjustments, managerOutcome,
-  noPlayCause, noPlayReason, managerConsensusClaimRejected, managerConsensusClaim }` when both
+  criticBlanketVetoReasonCounts, criticLineGuardAdjustments, approvedRowCount,
+  managerSelectedLegCount, managerSelectedRowIds, targetLegCount, legCountReason,
+  managerOutcome, noPlayCause (`no_approved_rows`/`insufficient_approved_legs`/`manager_pass`),
+  noPlayReason, managerConsensusClaimRejected, managerConsensusClaim }` when both
   proposer scorecards were valid; zero/low overlap is a structured outcome, not an error
 - `degradedDiversity`: `true` when proposing seats share an actual model; `degradedDiversityDetail`
   has `{ degraded: true, reason, overlaps[] }` (run still completes normally)

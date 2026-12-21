@@ -61,6 +61,8 @@ export interface CriticContractResult {
 }
 
 export const SHADOW_NO_APPROVED_ROWS_REASON = 'No Critic-approved rows are available; NO_PLAY.';
+export const SHADOW_DAILY_PARLAY_LEGS = 3;
+export const SHADOW_INSUFFICIENT_APPROVED_LEGS = 'insufficient_approved_legs';
 
 export interface ManagerRejectedPick {
   row: string | null;
@@ -71,10 +73,30 @@ export interface ManagerContractResult {
   approvedRowIds: string[];
   criticBlanketVeto: boolean;
   overlapCount: number;
+  approvedRowCount: number;
+  selectedLegCount: number;
+  selectedRowIds: string[];
+  targetLegCount: number | null;
+  legCountReason: 'insufficient_approved_legs' | null;
   rejectedPicks: ManagerRejectedPick[];
   consensusClaimRejected: boolean;
   consensusClaim: string | null;
   errors: string[];
+}
+
+/** Parses "3-leg" / "3 legs" from the task or user prompt; null when absent. */
+export function parseTargetLegCount(task?: string | null, userPrompt?: string | null): number | null {
+  const text = `${task || ''} ${userPrompt || ''}`;
+  const match = text.match(/\b(\d+)\s*[- ]?\s*leg(?:s)?\b/i);
+  if (!match) return null;
+  const count = Number(match[1]);
+  return Number.isInteger(count) && count >= 1 && count <= 20 ? count : null;
+}
+
+/** Prompt rule shared by the single-call and paged shadow Manager. */
+export function buildManagerTargetLegInstruction(targetLegs: number): string {
+  const count = Math.max(1, Math.floor(targetLegs));
+  return `Final ticket leg count: exactly ${count} leg(s). Return ONE final ManagerResponse ticket for the whole request, not one pick per page and not a candidate list. Order the legs. Each leg must cite a Critic-approved row id and include side, odds, and a reason. If fewer than ${count} Critic-approved rows exist, pass with picks: [] and reason "${SHADOW_INSUFFICIENT_APPROVED_LEGS}".`;
 }
 
 function rowNumber(row: string): number {
@@ -710,12 +732,64 @@ function shortPickLabel(pick: unknown): string {
   }
 }
 
+function parseOddsFromOptionText(text: string | undefined): number | null {
+  if (!text) return null;
+  const matches = Array.from(text.matchAll(/\(([+-]?\d{2,4})\)/g));
+  if (matches.length === 0) return null;
+  const value = Number(matches[matches.length - 1]![1]);
+  return Number.isFinite(value) && Math.abs(value) >= 100 ? value : null;
+}
+
+function americanToDecimalOdds(american: number): number {
+  const decimal = american > 0 ? 1 + american / 100 : 1 + 100 / Math.abs(american);
+  return Math.round(decimal * 10000) / 10000;
+}
+
+function extractManagerPickReason(pick: any): string {
+  if (!pick || typeof pick !== 'object') return '';
+  const values: unknown[] = [pick.reason, pick.pickReason, pick.rationale, pick.note];
+  if (Array.isArray(pick.reasons)) values.push(...pick.reasons);
+  const parts: string[] = [];
+  for (const value of values) {
+    if (Array.isArray(value)) {
+      parts.push(...value.map((entry) => String(entry ?? '').trim()).filter(Boolean));
+    } else if (typeof value === 'string' && value.trim()) {
+      parts.push(value.trim());
+    }
+  }
+  return parts.join(' | ');
+}
+
+function enrichFinalManagerPick(
+  pick: any,
+  rowId: string,
+  rowMap: Map<string, RowOptionEntry>,
+  approvedNotes?: Map<string, string>
+): any {
+  const out = pick && typeof pick === 'object' && !Array.isArray(pick) ? { ...pick } : { row: rowId };
+  out.row = rowId;
+  hydratePickFromBoundRow(out, rowMap);
+  const entry = rowMap.get(rowId);
+  const oddsAmerican = parseOddsFromOptionText(entry?.text);
+  if (oddsAmerican !== null) {
+    out.odds = oddsAmerican;
+    out.oddsAmerican = oddsAmerican;
+    out.oddsDecimal = americanToDecimalOdds(oddsAmerican);
+  }
+  const reason = extractManagerPickReason(out) || approvedNotes?.get(rowId) || `Critic-approved row ${rowId}`;
+  out.reason = reason;
+  return out;
+}
+
 /**
  * Ports scorecardManager.ts approval/veto filtering into the shadow runner:
  * the Manager may only keep rows the Critic approved (from either proposer, even
  * when overlap is 0 or low), every kept pick must bind to its row label, and a
  * false consensus claim with 0 analyst row overlap is flagged in metadata only
- * (never as an errors[] entry). Mutates result in place and returns contract checks.
+ * (never as an errors[] entry). When targetLegs is set, the final response is
+ * one ordered ticket of exactly that many approved legs (with odds + reason), or
+ * a named insufficient_approved_legs no-play reason when rows cannot support it.
+ * Mutates result in place and returns contract checks.
  */
 export function enforceManagerContract(params: {
   result: any;
@@ -723,15 +797,22 @@ export function enforceManagerContract(params: {
   approvedRowIds: string[];
   criticBlanketVeto: boolean;
   overlapCount: number;
+  targetLegs?: number;
+  approvedNotes?: Map<string, string>;
 }): ManagerContractResult {
   const { result, rowMap, criticBlanketVeto, overlapCount } = params;
   const approvedRowIds = sortRows(params.approvedRowIds.map((row) => row.toUpperCase()));
   const approvedSet = new Set(approvedRowIds);
+  const targetLegCount =
+    typeof params.targetLegs === 'number' && Number.isFinite(params.targetLegs) && params.targetLegs > 0
+      ? Math.floor(params.targetLegs)
+      : null;
   const errors: string[] = [];
   const rejectedPicks: ManagerRejectedPick[] = [];
   const originalPicks = Array.isArray(result?.picks) ? result.picks : [];
   let consensusClaim: string | null = null;
   let consensusClaimRejected = false;
+  let legCountReason: ManagerContractResult['legCountReason'] = null;
 
   if (result && typeof result === 'object') {
     if (criticBlanketVeto) {
@@ -801,6 +882,36 @@ export function enforceManagerContract(params: {
         result.reason =
           result.reason || 'No manager picks survived critic approval and row-binding checks.';
       }
+      if (targetLegCount !== null && approvedRowIds.length > 0) {
+        if (approvedRowIds.length < targetLegCount) {
+          legCountReason = SHADOW_INSUFFICIENT_APPROVED_LEGS;
+          result.picks = [];
+          result.criticApproved = false;
+          result.wageringPass = true;
+          result.pass = true;
+          result.status = 'no_play';
+          result.reason = `${SHADOW_INSUFFICIENT_APPROVED_LEGS}: ${approvedRowIds.length} approved row(s) available; ${targetLegCount} legs required`;
+        } else {
+          const deduped: any[] = [];
+          const seenRows = new Set<string>();
+          for (const pick of Array.isArray(result.picks) ? result.picks : []) {
+            const rowId = normalizeRowId(pick);
+            if (!rowId || seenRows.has(rowId)) continue;
+            seenRows.add(rowId);
+            deduped.push(pick);
+          }
+          const selected = deduped.slice(0, targetLegCount).map((pick) => {
+            const rowId = normalizeRowId(pick) || '';
+            return enrichFinalManagerPick(pick, rowId, rowMap, params.approvedNotes);
+          });
+          result.picks = selected;
+          if (selected.length === targetLegCount) {
+            result.wageringPass = false;
+            result.pass = false;
+            if (result.status === 'no_play') result.status = 'ok';
+          }
+        }
+      }
     }
 
     if (overlapCount === 0) {
@@ -812,7 +923,13 @@ export function enforceManagerContract(params: {
       }
     }
 
-    const shadowContract: Record<string, unknown> = { overlapRows: overlapCount };
+    const shadowContract: Record<string, unknown> = {
+      overlapRows: overlapCount,
+      approvedRowCount: approvedRowIds.length,
+      selectedLegCount: Array.isArray(result.picks) ? result.picks.length : 0,
+    };
+    if (targetLegCount !== null) shadowContract.targetLegCount = targetLegCount;
+    if (legCountReason) shadowContract.legCountReason = legCountReason;
     if (rejectedPicks.length > 0) shadowContract.rejectedPicks = rejectedPicks;
     if (consensusClaimRejected) {
       shadowContract.consensusClaimRejected = true;
@@ -825,10 +942,18 @@ export function enforceManagerContract(params: {
     };
   }
 
+  const selectedRowIds = (Array.isArray(result?.picks) ? result.picks : [])
+    .map((pick: unknown) => normalizeRowId(pick))
+    .filter((row: string | undefined): row is string => Boolean(row));
   return {
     approvedRowIds,
     criticBlanketVeto,
     overlapCount,
+    approvedRowCount: approvedRowIds.length,
+    selectedLegCount: selectedRowIds.length,
+    selectedRowIds,
+    targetLegCount,
+    legCountReason,
     rejectedPicks,
     consensusClaimRejected,
     consensusClaim,

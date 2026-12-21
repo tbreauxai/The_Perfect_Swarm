@@ -424,44 +424,74 @@ export function mergeClassicCriticPages(input: {
   return { ...base, report: JSON.stringify(merged) };
 }
 
+export interface MergeManagerResponsesOptions {
+  /** Target ticket size. When set, prefer one page decision that already has this many legs. */
+  targetLegs?: number;
+}
+
+function managerPickKey(pick: unknown): string {
+  if (pick && typeof pick === 'object' && !Array.isArray(pick)) {
+    const obj = pick as Record<string, unknown>;
+    const row = obj.row ?? obj.rowId ?? obj.row_id ?? obj.id;
+    if (typeof row === 'string' && row.trim()) return row.trim().toUpperCase();
+    return String(obj.event_id ?? obj.eventId ?? obj.selection ?? obj.side ?? obj.pick ?? JSON.stringify(obj)).toUpperCase();
+  }
+  return String(pick ?? '').toUpperCase();
+}
+
+function dedupeManagerPicks(picks: unknown): any[] {
+  if (!Array.isArray(picks)) return [];
+  const out: any[] = [];
+  const seen = new Set<string>();
+  for (const pick of picks) {
+    const key = managerPickKey(pick);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(pick);
+  }
+  return out;
+}
+
 /**
- * Merges per-page manager JSON outputs into one manager response. Picks are de-duplicated
- * by row/event/selection; summaries, analyses, and UI components from every page are kept.
+ * Merges per-page manager JSON outputs into ONE final manager decision. Pages are not
+ * candidate lists: picks come from a single page decision (never a union of every page).
+ * The last page with a complete target-leg ticket wins; if no page has the exact target,
+ * the last non-empty page decision is kept (capped by the caller's leg contract).
+ * Summaries, analyses, and UI components from every page are still kept.
  */
-export function mergeManagerResponses(responses: any[]): any {
+export function mergeManagerResponses(
+  responses: any[],
+  options: MergeManagerResponsesOptions = {}
+): any {
   const objects = responses.filter(
     (response): response is Record<string, any> =>
       Boolean(response) && typeof response === 'object' && !Array.isArray(response)
   );
   if (objects.length === 0) return null;
   if (objects.length === 1) return objects[0];
-  const merged: Record<string, any> = { ...objects[0] };
-  const pickList: any[] = [];
-  const seenPicks = new Set<string>();
-  for (const obj of objects) {
-    if (!Array.isArray(obj.picks)) continue;
-    for (const pick of obj.picks) {
-      const key =
-        pick && typeof pick === 'object'
-          ? String(
-              pick.row ||
-                pick.rowId ||
-                pick.event_id ||
-                pick.eventId ||
-                pick.match ||
-                pick.selection ||
-                pick.side ||
-                pick.pick ||
-                JSON.stringify(pick)
-            ).toUpperCase()
-          : String(pick).toUpperCase();
-      if (!key || seenPicks.has(key)) continue;
-      seenPicks.add(key);
-      pickList.push(pick);
-    }
+  const targetLegs = typeof options.targetLegs === 'number' && Number.isFinite(options.targetLegs) && options.targetLegs > 0
+    ? Math.floor(options.targetLegs)
+    : null;
+  const pageDecisions = objects.map((obj, index) => ({
+    index,
+    obj,
+    picks: dedupeManagerPicks(obj.picks),
+  }));
+  const nonEmpty = pageDecisions.filter(page => page.picks.length > 0);
+  let chosenIndex = -1;
+  if (targetLegs !== null) {
+    const exact = nonEmpty.filter(page => page.picks.length === targetLegs);
+    if (exact.length > 0) chosenIndex = exact[exact.length - 1]!.index;
   }
-  if (pickList.length > 0 || objects.some(obj => Array.isArray(obj.picks))) {
-    merged.picks = pickList;
+  if (chosenIndex < 0 && nonEmpty.length > 0) {
+    chosenIndex = nonEmpty[nonEmpty.length - 1]!.index;
+  }
+  if (chosenIndex < 0) chosenIndex = objects.length - 1;
+  const chosen = objects[chosenIndex]!;
+  const chosenPicks = dedupeManagerPicks(chosen.picks);
+  const merged: Record<string, any> = { ...chosen };
+  if (Array.isArray(chosen.picks) || objects.some(obj => Array.isArray(obj.picks))) {
+    merged.picks = chosenPicks;
   }
   const summaries: string[] = [];
   const seenSummary = new Set<string>();
@@ -497,7 +527,7 @@ export function mergeManagerResponses(responses: any[]): any {
     }
   }
   if (components.length > 0) merged.components = components;
-  if (pickList.length > 0) {
+  if (chosenPicks.length > 0) {
     merged.wageringPass = false;
     merged.pass = false;
   } else if (objects.some(obj => obj.wageringPass === true)) {

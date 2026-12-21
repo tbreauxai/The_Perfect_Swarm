@@ -112,3 +112,15 @@ Chosen unified behavior:
 - [x] Full test suite — unit, portable, simulation, dist, CLI, server all pass
 - [x] `npm run build`
 - [x] `node scripts/generate-architecture-map.mjs` — no tracked diff
+
+---
+
+## Shadow Manager Leg Count & Paged Decision (2026-12-20)
+
+Branch `fix/shadow-manager-leg-count` off `main` `171dc4a`.
+
+- Fix paged Manager merge: select one final decision from page responses, never union every page's picks.
+- Prompt Manager (single and paged) to return one final ticket of exactly the target leg count, ordered from Critic-approved rows, each with row, side, odds, and reason.
+- Enforce target leg count in shadow Manager contract: trim/dedupe to target approved legs; named `insufficient_approved_legs` with approved count when rows cannot support target; keep odds and reason on selected legs.
+- Record approved-row count, selected leg count, target leg count, and leg-count reason in `consensus` and CLI.
+- Regressions: 3 approved -> 3 legs; 9 approved -> 3 legs; paged pages do not accumulate; 2 approved -> named reason.

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { adaptShadowSnapshot, ShadowSnapshotError } from './adapter.ts';
 import { DEFAULT_SHADOW_TIMEOUT_MS, runShadowSwarm, writeShadowReport } from './run.ts';
+import { SHADOW_DAILY_PARLAY_LEGS } from './contracts.ts';
 import { loadLessonsDocument } from './lessons.ts';
 import {
   assertDateString,
@@ -213,7 +214,7 @@ function printRunSummary(report: ShadowRunReport, outPath: string): void {
       ? ` lineGuardAdjustments=${report.consensus.criticLineGuardAdjustments.length}`
       : '';
     console.log(
-      `consensus: overlap=${report.consensus.overlap} level=${report.consensus.level} reason=${report.consensus.reason} approved=${report.consensus.approvedRowIds.join(',') || 'none'} outcome=${report.consensus.managerOutcome}${report.consensus.noPlayCause ? ` noPlayCause=${report.consensus.noPlayCause}` : ''}${report.consensus.noPlayReason ? ` noPlayReason=${report.consensus.noPlayReason}` : ''}${verdictCounts}${reasons}${adjustments}`
+      `consensus: overlap=${report.consensus.overlap} level=${report.consensus.level} reason=${report.consensus.reason} approved=${report.consensus.approvedRowIds.join(',') || 'none'} approvedCount=${report.consensus.approvedRowCount ?? report.consensus.approvedRowIds.length} managerLegs=${report.consensus.managerSelectedLegCount ?? 0} targetLegs=${report.consensus.targetLegCount ?? 'none'}${report.consensus.legCountReason ? ` legCountReason=${report.consensus.legCountReason}` : ''} outcome=${report.consensus.managerOutcome}${report.consensus.noPlayCause ? ` noPlayCause=${report.consensus.noPlayCause}` : ''}${report.consensus.noPlayReason ? ` noPlayReason=${report.consensus.noPlayReason}` : ''}${verdictCounts}${reasons}${adjustments}`
     );
   }
   const picks = Array.isArray((report.finalManagerResult as any)?.picks)
@@ -250,7 +251,11 @@ async function runMode(args: CliArgs): Promise<void> {
     throw err;
   }
   const lessons = args.lessons ? await loadLessonsDocument(args.lessons) : null;
-  const report = await runShadowSwarm(snapshot, { timeoutMs: args.timeoutMs, lessons });
+  const report = await runShadowSwarm(snapshot, {
+    timeoutMs: args.timeoutMs,
+    lessons,
+    targetLegs: SHADOW_DAILY_PARLAY_LEGS,
+  });
   const outPath = await writeShadowReport(report, args.out || '.shadow-swarm');
   printRunSummary(report, outPath);
   if (report.finalStatus === 'failed') process.exitCode = 1;
@@ -271,7 +276,11 @@ async function pickMode(args: CliArgs): Promise<void> {
     throw err;
   }
   const lessons = args.lessons ? await loadLessonsDocument(args.lessons) : null;
-  const report = await runShadowSwarm(snapshot, { timeoutMs: args.timeoutMs, lessons });
+  const report = await runShadowSwarm(snapshot, {
+    timeoutMs: args.timeoutMs,
+    lessons,
+    targetLegs: SHADOW_DAILY_PARLAY_LEGS,
+  });
   const reportPath = await writeShadowReport(report, dateDirFor(runsDir, args.date));
   printCriticAuditLines(report);
   const pick = buildLockedPick({

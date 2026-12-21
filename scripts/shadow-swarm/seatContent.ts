@@ -31,6 +31,7 @@ import {
 import type { ShadowSnapshot } from './adapter.ts';
 import type { PromptParts } from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
+import { buildManagerTargetLegInstruction } from './contracts.ts';
 
 /** 380 chars reserved on every paged proposer call for a one-shot repair note. */
 export const PROPOSER_REPAIR_RESERVE_CHARS = 380;
@@ -161,9 +162,10 @@ export function fitManagerSeatContent(params: {
   provider: string;
   model?: string;
   lessonsBlock?: string;
+  targetLegs?: number;
   raw: PromptParts;
 }): FitSeatContentResult {
-  const { snapshot, blackboard, provider, model, lessonsBlock, raw } = params;
+  const { snapshot, blackboard, provider, model, lessonsBlock, targetLegs, raw } = params;
   const headers = (blackboard.boardHeaders?.length
     ? blackboard.boardHeaders
     : parseGameHeaders(blackboard.board || snapshot.data, undefined)
@@ -174,7 +176,8 @@ export function fitManagerSeatContent(params: {
   const entries = buildFullBoardEntries(headers, rawEntries);
   const lessons = String(lessonsBlock || '').trim();
   const sharedFrameBase = renderScorecardManagerSharedFrame(blackboard);
-  const sharedFrame = lessons ? `${sharedFrameBase}\n\n${lessons}` : sharedFrameBase;
+  const targetLegSection = targetLegs ? `\n\n${buildManagerTargetLegInstruction(targetLegs)}` : '';
+  const sharedFrame = `${sharedFrameBase}${lessons ? `\n\n${lessons}` : ''}${targetLegSection}`;
   const built = buildManagerSystemForTarget(
     { provider, modelName: model || '' },
     sharedFrame,
