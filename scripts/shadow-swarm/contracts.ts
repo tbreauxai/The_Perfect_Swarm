@@ -352,11 +352,25 @@ export function reviseCriticLineMovementVerdicts(params: {
     const row = String(entry?.row || '').toUpperCase();
     const verdict = String(entry?.verdict || '').toLowerCase() as ShadowCriticVerdict;
     const note = String(entry?.note || '');
+    const check = checksByRow.get(row);
+    if (!check) return entry;
+    const freshnessStale =
+      check.status === 'stale_line_date' && /\(stale_(?:age|date|market)\)/.test(String(check.reason || ''));
+    if (freshnessStale && verdict === 'approve') {
+      changed = true;
+      adjustments.push({
+        row,
+        from: verdict,
+        to: 'veto',
+        action: 'vetoed_stale_line',
+        basis: check.status,
+        note: check.reason || note,
+      });
+      return { ...entry, verdict: 'veto', note: STALE_LINE_NOTE[check.status] || check.reason };
+    }
     if ((verdict !== 'veto' && verdict !== 'risk') || !isLineMovementOnlyCriticNote(note)) {
       return entry;
     }
-    const check = checksByRow.get(row);
-    if (!check) return entry;
     if (check.status === 'matched' && (check.movement === 'none' || check.movement === 'for')) {
       const nextNote = 'line check matched snapshot source; movement-only veto cleared';
       changed = true;

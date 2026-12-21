@@ -50,6 +50,13 @@ import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import { buildCriticRowLineChecks } from './criticLineSource.ts';
 import { mergeScorecardSeatPages } from '../../src/swarm/engine/fullSlatePaging.ts';
 import { mergeManagerResponses } from '../../src/swarm/engine/fullBoardContext.ts';
+import {
+  buildSnapshotBoardFreshness,
+  filterScorecardForFreshness,
+  runFreshnessSummary,
+  seatFreshnessStats,
+  type ShadowBoardFreshness,
+} from './lineFreshness.ts';
 import type { SeatFitPage, SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
 import {
   fitCriticSeatContent,
@@ -97,6 +104,12 @@ export interface RunShadowSwarmOptions {
   lessons?: LessonsDocument | null;
   /** Target Manager ticket size (shadow daily parlay = 3). Overrides task parsing. */
   targetLegs?: number;
+  /** Optional build clock for line age; defaults to the newest line as-of in the board. */
+  now?: Date;
+  /** Overrides the per-row slate date (date part) used for source-date checks. */
+  slateDate?: string;
+  /** Explicit row build time in epoch milliseconds; overrides now and newest as-of. */
+  referenceTimeMs?: number;
 }
 
 function errorText(err: unknown): string {
@@ -1712,6 +1725,13 @@ export async function runShadowSwarm(
       : (parsedTaskTargetLegs !== null && parsedTaskTargetLegs >= SHADOW_DAILY_PARLAY_LEGS
           ? parsedTaskTargetLegs
           : undefined);
+  let boardFreshness: ShadowBoardFreshness = buildSnapshotBoardFreshness(snapshot, {
+    now: options.now,
+    referenceTimeMs: options.referenceTimeMs,
+    slateDate: options.slateDate,
+  });
+  const a1ProposalDroppedRowIds: string[] = [];
+  const a2ProposalDroppedRowIds: string[] = [];
 
   const reports = new Map<ShadowSeatId, ShadowSeatReport>();
   const errors: ShadowErrorEntry[] = [];
@@ -1756,8 +1776,8 @@ export async function runShadowSwarm(
     const lessonsBlock = options.lessons ? renderLessonsPromptBlock(options.lessons) : '';
     // Seat request is built once without any provider/model input. The capability
     // layer fits the same content to each model (none, paged, or trimmed).
-    const a1RawPrompt = buildProposerSeatPrompt(snapshot, 'a1', a1.role, undefined, lessonsBlock);
-    const a2RawPrompt = buildProposerSeatPrompt(snapshot, 'a2', a2.role, undefined, lessonsBlock);
+    const a1RawPrompt = buildProposerSeatPrompt(snapshot, 'a1', a1.role, undefined, lessonsBlock, boardFreshness);
+    const a2RawPrompt = buildProposerSeatPrompt(snapshot, 'a2', a2.role, undefined, lessonsBlock, boardFreshness);
     const a1Fit = fitProposerSeatContent({
       snapshot,
       seat: 'a1',
@@ -1766,6 +1786,7 @@ export async function runShadowSwarm(
       provider: String(a1.provider || ''),
       model: String(a1.modelName || ''),
       raw: a1RawPrompt,
+      boardFreshness,
     });
     const a2Fit = fitProposerSeatContent({
       snapshot,
@@ -1775,6 +1796,7 @@ export async function runShadowSwarm(
       provider: String(a2.provider || ''),
       model: String(a2.modelName || ''),
       raw: a2RawPrompt,
+      boardFreshness,
     });
     if (a1Fit.fit.pages > 1) a1.preserveFallbackOrder = true;
     if (a2Fit.fit.pages > 1) a2.preserveFallbackOrder = true;
@@ -1815,6 +1837,19 @@ export async function runShadowSwarm(
         agents,
       }),
     ]);
+    const applyFreshnessFilter = (outcome: ScorecardSeatOutcome, droppedOut: string[]) => {
+      if (!outcome.scorecard) return;
+      // An all-stale board still goes to the Critic audit so every stale cited row gets a named veto.
+      if (boardFreshness.rowIds.length > 0 && boardFreshness.staleRowIds.length >= boardFreshness.rowIds.length) return;
+      const filtered = filterScorecardForFreshness(outcome.scorecard, boardFreshness.rows);
+      if (filtered.droppedRowIds.length === 0) return;
+      outcome.scorecard = filtered.scorecard;
+      outcome.report.parsedJson = filtered.scorecard;
+      outcome.report.rawText = JSON.stringify(filtered.scorecard);
+      droppedOut.push(...filtered.droppedRowIds);
+    };
+    applyFreshnessFilter(a1Outcome, a1ProposalDroppedRowIds);
+    applyFreshnessFilter(a2Outcome, a2ProposalDroppedRowIds);
     reports.set('a1', a1Outcome.report);
     reports.set('a2', a2Outcome.report);
     errors.push(...a1Outcome.errors, ...a2Outcome.errors);
@@ -1846,6 +1881,12 @@ export async function runShadowSwarm(
         [blackboard.board || snapshot.data, snapshot.data],
         blackboard.boardHeaders
       );
+      boardFreshness = buildSnapshotBoardFreshness(snapshot, {
+        rowMap,
+        now: options.now,
+        referenceTimeMs: options.referenceTimeMs,
+        slateDate: options.slateDate,
+      });
       const analystInput = [
         { seat: 'a1', scorecard: a1Outcome.scorecard },
         { seat: 'a2', scorecard: a2Outcome.scorecard },
@@ -1863,6 +1904,8 @@ export async function runShadowSwarm(
         entries: snapshotDossier,
         marketByRow: new Map(baseCriticTaskEntries.map((entry) => [entry.row, entry.market])),
         sideByRow: new Map(baseCriticTaskEntries.map((entry) => [entry.row, entry.side])),
+        referenceTimeMs: boardFreshness.referenceTimeMs,
+        slateDate: options.slateDate,
       });
       const criticTaskEntries = buildCriticRowTask({
         citedRows,
@@ -1871,7 +1914,7 @@ export async function runShadowSwarm(
         lineChecks: criticLineChecks,
         analysts: analystInput,
       });
-      const rawCriticPrompt = buildCriticSeatPrompt(blackboard, criticTaskEntries);
+      const rawCriticPrompt = buildCriticSeatPrompt(blackboard, criticTaskEntries, boardFreshness.rows);
       const primaryCriticFit = fitCriticSeatContent({
         provider: String(critic.provider || ''),
         model: String(critic.modelName || ''),
@@ -2188,6 +2231,14 @@ export async function runShadowSwarm(
     return makeSkippedSeat(seat, index + 1, snapshot, agents, skipReason);
   });
 
+  const a1Dropped = a1ProposalDroppedRowIds.length;
+  const a2Dropped = a2ProposalDroppedRowIds.length;
+  for (const seat of seats) {
+    const proposalDropped =
+      seat.seat === 'a1' ? a1Dropped : seat.seat === 'a2' ? a2Dropped : 0;
+    seat.freshness = seatFreshnessStats(boardFreshness, { proposalRowsDropped: proposalDropped });
+  }
+
   const finishedAt = new Date();
   const finalStatus: ShadowFinalStatus = finalManagerResult ? deriveFinalStatus(finalManagerResult) : 'failed';
   const allFallbacks = seats.flatMap((seat) => seat.fallbacks || []);
@@ -2243,6 +2294,7 @@ export async function runShadowSwarm(
     errors,
     lessons: lessonsSummary,
     ...(consensus ? { consensus } : {}),
+    freshness: runFreshnessSummary(boardFreshness),
     fallbacks: allFallbacks,
     degradedDiversity: Boolean(degradedDiversity),
     ...(degradedDiversity ? { degradedDiversityDetail: degradedDiversity } : {}),

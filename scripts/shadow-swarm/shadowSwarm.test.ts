@@ -888,6 +888,65 @@ describe('shadow swarm run', () => {
     ]);
   });
 
+  it('drops a previous-day row before the Critic and records per-seat freshness counts and age range', async () => {
+    handlers.a1 = () =>
+      JSON.stringify({
+        ...DOSSIER_A1_CARD,
+        picks: [
+          { row: 'R1', note: 'home form edge' },
+          { row: 'R7', note: 'previous-day edge' },
+        ],
+        parlay: { rows: ['R1', 'R7'], targetFit: 'in' },
+      });
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [{ row: 'R1', verdict: 'approve', note: 'cleanest leg; injury risk' }],
+      });
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    const request = makeDossierRequest();
+    request.data = String(request.data).replace(
+      'as of 2026-12-19T17:05:00.000Z',
+      'as of 2026-12-18T17:00:00.000Z'
+    );
+    const snapshot = adaptShadowSnapshot(request);
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-mixed-freshness' });
+
+    expect(calls.a1[0]!.prompt).toContain('R7:1440m:stale_date:STALE_DO_NOT_PROPOSE');
+    expect(calls.critic[0]!.prompt).toContain('row: R1');
+    expect(calls.critic[0]!.prompt).not.toContain('row: R7');
+    const a1 = report.seats.find((seat) => seat.seat === 'a1')!;
+    expect(a1.parsedJson).toMatchObject({
+      picks: [{ row: 'R1' }],
+    });
+    expect((a1.parsedJson as any).parlay).toBeUndefined();
+    expect(a1.freshness).toMatchObject({
+      thresholdMinutes: 180,
+      rowsInBoard: 12,
+      droppedForFreshness: 6,
+      proposalRowsDropped: 1,
+      oldestLineAgeMinutes: 1440,
+      newestLineAgeMinutes: 0,
+      ageUnavailableRows: 0,
+    });
+    expect(a1.freshness?.droppedRowIds).toEqual(['R7', 'R8', 'R9', 'R10', 'R11', 'R12']);
+    for (const seat of report.seats) {
+      expect(seat.freshness?.thresholdMinutes).toBe(180);
+      expect(seat.freshness?.droppedForFreshness).toBe(6);
+      expect(seat.freshness?.oldestLineAgeMinutes).toBe(1440);
+      expect(seat.freshness?.newestLineAgeMinutes).toBe(0);
+    }
+    expect(report.freshness).toMatchObject({
+      thresholdMinutes: 180,
+      rowsInBoard: 12,
+      droppedForFreshness: 6,
+      oldestLineAgeMinutes: 1440,
+      newestLineAgeMinutes: 0,
+      ageUnavailableRows: 0,
+    });
+  });
+
   it('relabels a movement-only veto on a stale/another-day snapshot as a named stale-line reason', async () => {
     handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
     handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);

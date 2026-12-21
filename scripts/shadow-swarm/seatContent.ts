@@ -32,6 +32,12 @@ import type { ShadowSnapshot } from './adapter.ts';
 import type { PromptParts } from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import { buildManagerTargetLegInstruction } from './contracts.ts';
+import {
+  buildFreshnessRuleText,
+  buildSnapshotBoardFreshness,
+  formatBoardFreshnessPrompt,
+  type ShadowBoardFreshness,
+} from './lineFreshness.ts';
 
 /** 380 chars reserved on every paged proposer call for a one-shot repair note. */
 export const PROPOSER_REPAIR_RESERVE_CHARS = 380;
@@ -82,6 +88,7 @@ export function fitProposerSeatContent(params: {
   provider: string;
   model?: string;
   raw: PromptParts;
+  boardFreshness?: ShadowBoardFreshness;
 }): FitSeatContentResult {
   const { snapshot, seat, role, lessonsBlock, provider, model, raw } = params;
   const headers = parseGameHeaders(snapshot.data, undefined).slice(0, MAX_SLATE_EVENTS);
@@ -89,12 +96,13 @@ export function fitProposerSeatContent(params: {
   const { userTask, contractBlock } = partitionTaskAndContract(snapshot.task, snapshot.userPrompt);
   const contractPrompt = contractBlock ? `\n\nOutput & Slate Contract:\n${contractBlock}` : '';
   const isQuant = isQuantSeatName(seat) || /\bquant\b/i.test(role);
+  const boardFreshness = params.boardFreshness || buildSnapshotBoardFreshness(snapshot);
   const roleLine =
     `\n\nRole Emphasis (${isQuant ? 'Quant Proposer' : 'Market Proposer'}): ` +
     (isQuant
       ? 'Lead with season/L5 form, splits, net margin, and asymmetric roster health; confirm with market steam.'
       : 'Lead with directional steam and line movement value; confirm with form and roster health.') +
-    ` Hard distinct-game rule: NEVER select two legs from the same event_id. Only ${headers.length} distinct game(s) exist; cap parlay legs at ${headers.length}.`;
+    ` Hard distinct-game rule: NEVER select two legs from the same event_id. Only ${headers.length} distinct game(s) exist; cap parlay legs at ${headers.length}. ${buildFreshnessRuleText()}`;
   const rawLessons = String(lessonsBlock || '').trim();
   const pagedLessons = rawLessons ? rawLessons.slice(0, 300) : '';
   const lessonsDropped = rawLessons.length > pagedLessons.length;
@@ -106,10 +114,19 @@ export function fitProposerSeatContent(params: {
     eventIds: string[];
     index: number;
     total: number;
-  }) =>
-    `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleLine}${lessonsSection}` +
-    `\n\nFull Slate Part ${page.index + 1}/${page.total}\n\nGame Slate:\n${page.headersText}` +
-    `${page.dossierText ? `\n\nUnified Matchup Dossier:\n${page.dossierText}` : ''}`;
+  }) => {
+    const pageEventIds = new Set((page.eventIds || []).map((id) => String(id).toLowerCase()));
+    const pageRowIds = boardFreshness.rowIds.filter((rowId) =>
+      pageEventIds.has((boardFreshness.eventIdByRow.get(rowId) || '').toLowerCase())
+    );
+    const freshnessSection = formatBoardFreshnessPrompt(boardFreshness, { rowIds: pageRowIds });
+    return (
+      `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleLine}${lessonsSection}` +
+      `\n\nFull Slate Part ${page.index + 1}/${page.total}\n\nGame Slate:\n${page.headersText}` +
+      `${page.dossierText ? `\n\nUnified Matchup Dossier:\n${page.dossierText}` : ''}` +
+      freshnessSection
+    );
+  };
 
   return fitSeatContent({
     provider,
@@ -123,7 +140,7 @@ export function fitProposerSeatContent(params: {
       pagedSystemInstruction: COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION,
       suffix: renderCompactScorecardInstruction(seat, scorecardV2()),
       repairReserveText: PROPOSER_REPAIR_RESERVE_TEXT,
-      maxPages: Math.ceil(MAX_SLATE_EVENTS / 7),
+      maxPages: MAX_SLATE_EVENTS,
       maxGamesPerPage: 7,
       headerOptionsLimit: 0,
       toolSchemaChars: 2,

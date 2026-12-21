@@ -67,6 +67,31 @@ export interface ShadowCriticRowTaskEntry {
   lineCheck?: ShadowCriticLineCheck;
 }
 
+export interface ShadowSeatFreshnessStats {
+  thresholdMinutes: number;
+  rowsInBoard: number;
+  droppedForFreshness: number;
+  droppedRowIds: string[];
+  proposalRowsDropped: number;
+  oldestLineAgeMinutes: number | null;
+  newestLineAgeMinutes: number | null;
+  oldestEligibleLineAgeMinutes: number | null;
+  newestEligibleLineAgeMinutes: number | null;
+  ageUnavailableRows: number;
+}
+
+export interface ShadowRunFreshnessSummary {
+  thresholdMinutes: number;
+  referenceTime: string | null;
+  rowsInBoard: number;
+  droppedForFreshness: number;
+  oldestLineAgeMinutes: number | null;
+  newestLineAgeMinutes: number | null;
+  oldestEligibleLineAgeMinutes: number | null;
+  newestEligibleLineAgeMinutes: number | null;
+  ageUnavailableRows: number;
+}
+
 export interface ShadowCriticVerdictCounts {
   approve: number;
   veto: number;
@@ -77,7 +102,7 @@ export interface ShadowCriticLineGuardAdjustment {
   row: string;
   from: ShadowCriticVerdict;
   to: ShadowCriticVerdict;
-  action: 'cleared_false_movement_veto' | 'relabeled_stale_line';
+  action: 'cleared_false_movement_veto' | 'relabeled_stale_line' | 'vetoed_stale_line';
   basis: string;
   note: string;
 }
@@ -234,6 +259,8 @@ export interface ShadowSeatReport {
   fallback?: ShadowFallbackRecord;
   /** How the model capability layer fitted this seat content to the model. */
   fit?: ShadowSeatFit;
+  /** Per-seat line freshness counts and line age range that went into the board. */
+  freshness?: ShadowSeatFreshnessStats;
   error?: string;
 }
 
@@ -315,6 +342,8 @@ export interface ShadowRunReport {
   fallbacks: ShadowFallbackRecord[];
   /** Proposer row overlap, critic approvals, and Manager outcome signal. */
   consensus?: ShadowConsensusRecord;
+  /** Board-wide line freshness age range and reference time. */
+  freshness?: ShadowRunFreshnessSummary;
   /** True when two proposing seats ended on the same actual model. */
   degradedDiversity: boolean;
   /** Explanation and model overlap when degradedDiversity is true. */

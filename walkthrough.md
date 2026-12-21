@@ -496,3 +496,25 @@ The 2026-12-19 replay produced 9 Manager picks across 7 paged calls (all Critic-
 - `src/swarm/engine/fullBoardContext.ts`: `mergeManagerResponses` now keeps summary/analysis/components only from the chosen final page, never combines text from discarded pages.
 - `scripts/shadow-swarm/daily.ts`: locked pick `reasoning` accepts a page summary/analysis/reason only when it names every selected row id and no other row id; otherwise it builds reasoning from the selected legs and their Critic notes (from the Critic seat verdicts).
 - `scripts/shadow-swarm/seatModelFit.test.ts`: paged Manager regression now has earlier-page summary naming `R1` and a thin final-page summary; the locked pick reasoning names only `R7`, `R13`, `R19` and includes the Critic note, with no `R1`.
+
+---
+
+## Shadow Line Freshness Contract — Walkthrough (2026-12-21)
+
+Branch `fix/shadow-line-freshness`, base `main` `694093a`.
+
+### Problem
+Board rows carried placed lines but no line freshness metadata. A noon board could mix lines of different ages or a previous day, and proposers, Critic, and lock had no shared stale gate, so an older line could be proposed, approved, and locked as current.
+
+### Changes
+- `src/swarm/tools/marketRowBinding.ts`, `scripts/shadow-swarm/lineFreshness.ts`: added `RowLineFreshness` metadata to `RowOptionEntry` (`placedLine`, `asOf`, `ageMinutes`, `ageStatus`, `sourceDate`, `slateDate`, `stale`, `reason`, `thresholdMinutes`). One shared constant `SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES = 180`; named `age_unavailable` when as-of is missing/unparseable; default row build time is newest board as-of with optional `now`/`slateDate`/`referenceTimeMs` overrides. Board builder returns row map, stale ids, age range, and prompt formatter.
+- `scripts/shadow-swarm/run.ts`, `prompts.ts`, `seatContent.ts`, `types.ts`: rowMap rows get freshness; proposer prompts show per-row age, as-of, source date, and shared threshold rule (grouped by event to keep 7-game Gemini fit and paged Groq fit); stale proposal picks/parlay rows are dropped before the Critic (all-stale board still reaches Critic audit); report records per-seat freshness counts and oldest/newest ages plus top-level freshness summary.
+- `scripts/shadow-swarm/criticLineSource.ts`, `contracts.ts`: Critic line checks use the same freshness builder/threshold; stale rows return `stale_line_date` with named `stale_age`/`stale_date`/`stale_market` and age; Critic approve on a freshness-stale row is forced to veto (`vetoed_stale_line`).
+- `scripts/shadow-swarm/daily.ts`: catalog rows and locked legs carry freshness; lock uses slate date/report reference time and refuses stale legs with `stale_leg_line: <leg> age=<age> status=<status> (<reason>)`.
+- Tests: `scripts/shadow-swarm/lineFreshness.test.ts` and `shadowSwarm.test.ts` cover fresh board unchanged, full metadata, `age_unavailable`, shared threshold boundary/gate, stale-age skip/Critic/lock, mixed-date named reasons, lock refusal, and per-seat report stats.
+
+### Checks
+- Changed-path tests: 5 files / 69 tests pass.
+- `npm run test:unit`: 380 files / 2962 passed / 6 skipped, exit 0.
+- `npm run lint`: exit 0.
+- `node scripts/generate-architecture-map.mjs`: exit 0.
