@@ -312,4 +312,4 @@ Base: `main` `011c93b6`.
 - [x] Rebase onto `c8109baa`; conflicts only in `task.md`/`implementation_plan.md`, resolved keeping both #404 section and Mistral section. #404 approved-row enumeration, `rejectedPickIds`, record scrub, and manager prompts remain; Mistral removal and `no_remaining_provider` remain.
 - [x] Verify code: `buildManagerSeatPrompt`/`fitManagerSeatContent` pass `approvedRowIds` + `boardContextOnly: true` to `scorecardManager.ts`; full board is marked `[CONTEXT ONLY — NOT PICKABLE]` and only Critic-approved rows are pickable. `getProviderReport()` filters to registered `PROVIDER_ROSTER` providers and excludes removed providers.
 - [x] QA: changed-path tests 34 files / 299 tests pass (#404 + #405 paths); shadow-swarm suite 8 files / 90 tests pass; `npm run test:unit` 382 files / 2980 passed / 6 skipped; `npm run lint` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
-- [ ] Push rebased branch and report new head SHA.
+- [x] Pushed rebased branch via fast-forward bridge merge (tree equals rebased `9050978`); remote branch updated.
