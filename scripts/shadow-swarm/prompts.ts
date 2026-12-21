@@ -34,6 +34,7 @@ import {
   buildSnapshotBoardFreshness,
   formatBoardFreshnessPrompt,
   SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES,
+  SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE,
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
 
@@ -45,9 +46,9 @@ export const SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION =
   'A generic label such as "heavy chalk risk" or "bare-exception risk" without the row-specific fact behind it is not a valid veto. ' +
   'Judge line movement ONLY between the row placed line (label) and the line check snapshot source; never use outside or live lines not in the prompt. ' +
   'If line check is matched with no movement against the pick, do not cite line movement against the pick. ' +
-  'If line check is stale_line_date, stale_line_mismatch, or stale_line_missing, cite that named stale-line reason and never call it line movement. ' +
+  'If line check is stale_line_date, stale_line_mismatch, stale_line_missing, or stale_line_age_unavailable, cite that named stale-line reason and never call it line movement; never approve a mismatch, missing source, or unavailable line age. ' +
   `Use the same freshness threshold as the proposers (${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES} minutes) and the row freshness metadata: ` +
-  'stale_age, stale_date, and stale_market rows must be vetoed with the named stale-line reason; age_unavailable means age cannot be computed. ' +
+  `stale_age, stale_date, and stale_market rows must be vetoed with the named stale-line reason; age_unavailable means age cannot be computed and must be vetoed with the named rejection ${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE}. ` +
   'Compare each row with the same-game signal (fresh line-move side and healthier team); never approve a bare exception. ' +
   `Steam rule: a row is steam when |delta| > ${SHADOW_STEAM_MOVE_THRESHOLD_POINTS} points ` +
   `(or > ${SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE} American odds on moneyline) within ${SHADOW_STEAM_WINDOW_MINUTES} minutes; ` +
@@ -158,8 +159,10 @@ export function buildCriticSeatPrompt(
       ? ` | line check: ${entry.lineCheck.status} (${entry.lineCheck.reason})${entry.lineCheck.sourceLine ? ` | source line: ${entry.lineCheck.sourceLine}` : ''}`
       : '';
     const freshness = freshnessByRow?.get(String(entry.row || '').toUpperCase());
+    const freshnessRejection =
+      freshness?.ageStatus === 'age_unavailable' ? ` ${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE}` : '';
     const freshnessText = freshness
-      ? ` | freshness: ${freshness.ageStatus} ageMinutes=${freshness.ageMinutes !== null ? freshness.ageMinutes : 'age_unavailable'} asOf=${freshness.asOf || 'unavailable'} sourceDate=${freshness.sourceDate || 'unavailable'}${freshness.stale ? ' STALE' : ''}`
+      ? ` | freshness: ${freshness.ageStatus} ageMinutes=${freshness.ageMinutes !== null ? freshness.ageMinutes : 'age_unavailable'} asOf=${freshness.asOf || 'unavailable'} sourceDate=${freshness.sourceDate || 'unavailable'}${freshnessRejection}${freshness.stale ? ' STALE' : ''}`
       : '';
     const movement = movementsByRow?.get(String(entry.row || '').toUpperCase());
     const movementText = movement ? ` | movement: ${formatMovementFields(movement)}` : '';
@@ -177,8 +180,8 @@ Critic task — exact cited rows (enumerated by the server; return one verdict p
 ${taskBlock}
 
 Audit each enumerated row against the full board and the analyst reasons above. For each row choose one verdict: "approve" (the Manager may use that row), "veto" (reject the row), or "risk" (flag a risk; not approved). Give one short note (1-120 chars) per row with the biggest risk or support. Each veto/risk note must cite a specific defect in that row; general slate-level caution is not a row defect and cannot veto rows individually. A generic label such as "heavy chalk risk" or "bare-exception risk" without the row-specific fact behind it is not a valid veto; real defects (stale line, fresh movement against pick, injury edge, unsupported claim) stay strict.
-Line movement rubric: judge movement ONLY between the row placed line (label) and the line check snapshot source. When line check is matched with movement none or for, the line matches the row source; do not veto or flag it for line movement against the pick. When line check is stale_line_date, stale_line_mismatch, or stale_line_missing, cite that named stale-line reason; never turn a stale/foreign line into a line-movement veto on every row. Do not compare to current live or outside lines not in this prompt.
-Freshness gate: use the same ${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES}-minute threshold as the proposers. A row with freshness stale_age, stale_date, or stale_market (or source date not equal to slate date) is stale and must be vetoed with the named stale-line reason; age_unavailable means the age cannot be computed.
+Line movement rubric: judge movement ONLY between the row placed line (label) and the line check snapshot source. When line check is matched with movement none or for, the line matches the row source; do not veto or flag it for line movement against the pick. When line check is stale_line_date, stale_line_mismatch, stale_line_missing, or stale_line_age_unavailable, cite that named stale-line reason; never approve a mismatch, missing source, or unavailable line age, and never turn a stale/foreign line into a line-movement veto on every row. Do not compare to current live or outside lines not in this prompt.
+Freshness gate: use the same ${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES}-minute threshold as the proposers. A row with freshness stale_age, stale_date, or stale_market (or source date not equal to slate date) is stale and must be vetoed with the named stale-line reason; age_unavailable means the age cannot be computed and must be vetoed with the named rejection ${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE}.
 Opening/current movement and steam: each row carries opening line, current line, each with its own asOf and source, plus delta, direction, current line age, and steam flag. ${buildMovementRuleText()} When line check is steam_against_leg, the row is on the wrong side of a steam move: veto it with the named reason steam_against_leg, never approve silently. If opening=opening_missing, name the opening line missing; never treat it as zero or the current line.
 Compare every row with the same-game signal: the side the fresh line moved toward and the healthier team; never approve a bare exception. Keep vetoes strict for real cited defects.
 

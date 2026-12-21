@@ -193,6 +193,27 @@ export function buildCriticLineCheck(params: {
       thresholdMinutes: SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES,
     });
   const tokens = extractRowLineTokens(label);
+  const missingSource = !isMarketAvailable(market);
+  const missingSourceCheck: ShadowCriticLineCheck = {
+    status: 'stale_line_missing',
+    movement: 'unknown',
+    rowLine: label,
+    sourceLine: null,
+    sourceAsOf: asOf,
+    reason: 'no snapshot Market source; named stale_line_missing; do not cite movement',
+  };
+  if (freshness.ageStatus === 'age_unavailable') {
+    if (missingSource) return missingSourceCheck;
+    const ageText = 'line age age_unavailable';
+    return {
+      status: 'stale_line_age_unavailable',
+      movement: 'unknown',
+      rowLine: label,
+      sourceLine: null,
+      sourceAsOf: asOf,
+      reason: `${freshness.reason} (${ageText}); named stale_line_age_unavailable (age_unavailable), not movement`,
+    };
+  }
   if (freshness.stale) {
     const ageText = freshness.ageMinutes !== null ? `line age ${freshness.ageMinutes}m` : `line age ${freshness.ageStatus}`;
     return {
@@ -204,16 +225,7 @@ export function buildCriticLineCheck(params: {
       reason: `${freshness.reason} (${ageText}); named stale_line_date (${freshness.ageStatus}), not movement`,
     };
   }
-  if (!isMarketAvailable(market)) {
-    return {
-      status: 'stale_line_missing',
-      movement: 'unknown',
-      rowLine: label,
-      sourceLine: null,
-      sourceAsOf: asOf,
-      reason: 'no snapshot Market source; named stale_line_missing; do not cite movement',
-    };
-  }
+  if (missingSource) return missingSourceCheck;
   if (!marketHasTokens(market, tokens)) {
     return {
       status: 'stale_line_mismatch',

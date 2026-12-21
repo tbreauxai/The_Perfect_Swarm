@@ -112,11 +112,11 @@ export interface RunShadowSwarmOptions {
   lessons?: LessonsDocument | null;
   /** Target Manager ticket size (shadow daily parlay = 3). Overrides task parsing. */
   targetLegs?: number;
-  /** Optional build clock for line age; defaults to the newest line as-of in the board. */
+  /** Optional build clock for line age; defaults to Date.now() (the run start clock). */
   now?: Date;
   /** Overrides the per-row slate date (date part) used for source-date checks. */
   slateDate?: string;
-  /** Explicit row build time in epoch milliseconds; overrides now and newest as-of. */
+  /** Explicit row build time in epoch milliseconds; overrides now and Date.now(). */
   referenceTimeMs?: number;
   /** App namespace for restored probability calibration observations (default duelodds). */
   calibrationAppId?: string;
@@ -1735,6 +1735,10 @@ export async function runShadowSwarm(
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   const startedAt = new Date();
   const startedMs = startedAt.getTime();
+  const runReferenceNow =
+    options.now instanceof Date && Number.isFinite(options.now.getTime())
+      ? options.now
+      : new Date(Date.now());
   const parsedTaskTargetLegs = parseTargetLegCount(snapshot.task, snapshot.userPrompt);
   const managerTargetLegs =
     typeof options.targetLegs === 'number' && Number.isFinite(options.targetLegs) && options.targetLegs > 0
@@ -1743,7 +1747,7 @@ export async function runShadowSwarm(
           ? parsedTaskTargetLegs
           : undefined);
   let boardFreshness: ShadowBoardFreshness = buildSnapshotBoardFreshness(snapshot, {
-    now: options.now,
+    now: runReferenceNow,
     referenceTimeMs: options.referenceTimeMs,
     slateDate: options.slateDate,
   });
@@ -1910,7 +1914,7 @@ export async function runShadowSwarm(
       );
       boardFreshness = buildSnapshotBoardFreshness(snapshot, {
         rowMap,
-        now: options.now,
+        now: runReferenceNow,
         referenceTimeMs: options.referenceTimeMs,
         slateDate: options.slateDate,
       });

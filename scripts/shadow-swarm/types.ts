@@ -50,7 +50,8 @@ export type ShadowCriticLineStatus =
   | 'steam_against_leg'
   | 'stale_line_date'
   | 'stale_line_mismatch'
-  | 'stale_line_missing';
+  | 'stale_line_missing'
+  | 'stale_line_age_unavailable';
 
 export interface ShadowCriticLineCheck {
   status: ShadowCriticLineStatus;
@@ -92,6 +93,9 @@ export interface ShadowRunFreshnessSummary {
   referenceTime: string | null;
   rowsInBoard: number;
   droppedForFreshness: number;
+  staleRowIds: string[];
+  ageUnavailableRowIds: string[];
+  staleReasons: Array<{ rowId: string; ageStatus: string; reason: string }>;
   oldestLineAgeMinutes: number | null;
   newestLineAgeMinutes: number | null;
   oldestEligibleLineAgeMinutes: number | null;

@@ -19,6 +19,8 @@ import { adaptShadowSnapshot, ShadowSnapshotError } from './adapter.ts';
 import { runShadowSwarm, writeShadowReport } from './run.ts';
 
 const SECRET = 'SNAPSHOT_SECRET_SHOULD_NOT_LEAK';
+const RUN_NOW = new Date('2026-12-19T17:00:00.000Z');
+const RUN_SLATE = '2026-12-19';
 
 const DATA = [
   '=== COMPACT SLATE ===',
@@ -27,6 +29,16 @@ const DATA = [
   '',
   '=== CRITICAL INJURIES & SCRATCHES ===',
   'CHA 1 OUT 0 Q vs LAC 0 OUT 1 Q | Health Balance: uncertain_questionable',
+  '',
+  '=== GAME DOSSIER: nba-1 ===',
+  'Fundamentals: Home (CHA): W-L 7-3 | PF/PA 112.0/108.0 | Net Margin +4.0 | L5: 4-1 | Away (LAC): W-L 5-5 | PF/PA 108.0/112.0 | Net Margin -4.0 | L5: 2-3',
+  'Market: ML CHA(-150) / LAC(+130) | SPR CHA -2.5(-110) / LAC +2.5(-110) | TOT O 220.5(-110) / U 220.5(-110) | Line history: 1 snapshot, no movement data | Steam: neutral (0 pts) | Divergence: none | as of 2026-12-19T17:00:00.000Z',
+  'Gaps:',
+  '',
+  '=== GAME DOSSIER: nfl-1 ===',
+  'Fundamentals: Home (BUF): W-L 8-2 | PF/PA 27.0/20.0 | Net Margin +7.0 | L5: 4-1 | Away (KC): W-L 6-4 | PF/PA 22.0/24.0 | Net Margin -2.0 | L5: 3-2',
+  'Market: ML BUF(-120) / KC(+100) | SPR BUF -1.5(-110) / KC +1.5(-110) | TOT O 47.5(-110) / U 47.5(-110) | Line history: 1 snapshot, no movement data | Steam: neutral (0 pts) | Divergence: none | as of 2026-12-19T17:00:00.000Z',
+  'Gaps:',
 ].join('\n');
 
 const AGENTS = [
@@ -274,6 +286,10 @@ function makeDossierRequest(): Record<string, any> {
   return request;
 }
 
+function runSwarm(snapshot: any, options: any = {}) {
+  return runShadowSwarm(snapshot, { now: RUN_NOW, slateDate: RUN_SLATE, ...options });
+}
+
 beforeEach(() => {
   calls = { a1: [], a2: [], critic: [], manager: [] };
   handlers = defaultHandlers();
@@ -353,7 +369,7 @@ describe('shadow swarm run', () => {
       'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | rows=R4:SPR BUF -1.5(-110)',
     ].join('\n');
     const snapshot = adaptShadowSnapshot(raw);
-    await expect(runShadowSwarm(snapshot, { timeoutMs: 5000 })).rejects.toThrow(
+    await expect(runSwarm(snapshot, { timeoutMs: 5000 })).rejects.toThrow(
       /incomplete snapshot.*compact_slate_only/i,
     );
     expect(calls.a1).toHaveLength(0);
@@ -378,7 +394,7 @@ describe('shadow swarm run', () => {
       'Market: unavailable (no FanDuel market rows)',
     ].join('\n');
     const snapshot = adaptShadowSnapshot(raw);
-    await expect(runShadowSwarm(snapshot, { timeoutMs: 5000 })).rejects.toThrow(
+    await expect(runSwarm(snapshot, { timeoutMs: 5000 })).rejects.toThrow(
       /incomplete snapshot.*missing_event_dossiers.*nfl-1/i,
     );
     expect(calls.a1).toHaveLength(0);
@@ -388,7 +404,7 @@ describe('shadow swarm run', () => {
     const eventId = 'mens-college-basketball-401917580';
     const partialData = [
       '=== COMPACT SLATE ===',
-      `event_id=${eventId} | sport=basketball_ncaab | Away Team @ Home Team | rows=R1:SPR HOME -2.5(-110),R2:ML HOME(-150)`,
+      `event_id=${eventId} | sport=basketball_ncaab | Away Team @ Home Team | commence=2026-12-19T19:00:00.000Z | rows=R1:SPR HOME -2.5(-110),R2:ML HOME(-150)`,
       '',
       '=== MATCHUP & ENVIRONMENTAL INTEL ===',
       `Matchup: Away Team @ Home Team [basketball_ncaab, ${eventId}]`,
@@ -398,7 +414,7 @@ describe('shadow swarm run', () => {
       '',
       `=== GAME DOSSIER: ${eventId} ===`,
       'Fundamentals: Home (PP): W-L 2-3 | PF/PA 70.8/77.2 | Net Margin: -6.4 | L5: 2-3 | Away (WC): form unavailable (missing: provider_error) | H2H: unavailable (missing: provider_error)',
-      'Market: ML PP(-150) | SPR PP -2.5(-110)',
+      'Market: ML PP(-150) | SPR PP -2.5(-110) | as of 2026-12-19T17:00:00.000Z',
     ].join('\n');
     handlers.a1 = () =>
       JSON.stringify({
@@ -437,7 +453,7 @@ describe('shadow swarm run', () => {
     const request = makeRawRequest();
     request.eventIds = [eventId];
     request.data = partialData;
-    const report = await runShadowSwarm(adaptShadowSnapshot(request), { timeoutMs: 5000 });
+    const report = await runSwarm(adaptShadowSnapshot(request), { timeoutMs: 5000 });
     expect(report.finalStatus).toBe('ok');
     expect(calls.a1[0]!.prompt).toContain('Away form: unavailable (provider_error)');
     expect(calls.a2[0]!.prompt).toContain('Away form: unavailable (provider_error)');
@@ -447,8 +463,9 @@ describe('shadow swarm run', () => {
 
   it('reuses the real seat prompts, system instructions, schemas, and configs', async () => {
     const snapshot = adaptShadowSnapshot(makeExportedSnapshot());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000 });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000 });
     expect(report.finalStatus).toBe('ok');
+    expect(report.freshness?.referenceTime).toBe(RUN_NOW.toISOString());
 
     const a1Call = calls.a1[0]!;
     const a2Call = calls.a2[0]!;
@@ -512,9 +529,22 @@ describe('shadow swarm run', () => {
     expect(managerCall.config.groqMode).toBe('chat');
   });
 
+  it('reports Date.now as the freshness reference when no now is passed', async () => {
+    const fakeNowMs = Date.parse('2026-12-19T17:00:00.000Z');
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(fakeNowMs);
+    try {
+      const snapshot = adaptShadowSnapshot(makeRawRequest());
+      const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-default-reference' });
+      expect(report.finalStatus).toBe('ok');
+      expect(report.freshness?.referenceTime).toBe('2026-12-19T17:00:00.000Z');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
   it('runs a1 and a2 in parallel, then critic, then manager, and records actual models and durations', async () => {
     const snapshot = adaptShadowSnapshot(makeRawRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-order-test' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-order-test' });
 
     expect(report.runId).toBe('run-order-test');
     expect(report.seatOrder).toEqual(['a1', 'a2', 'critic', 'manager']);
@@ -567,7 +597,7 @@ describe('shadow swarm run', () => {
           : { ...A1_CARD, parlay: { rows: ['R1', 'R4'], targetFit: 'in' } }
       );
     const snapshot = adaptShadowSnapshot(makeRawRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000 });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000 });
 
     expect(report.finalStatus).toBe('ok');
     expect(calls.a1).toHaveLength(2);
@@ -587,7 +617,7 @@ describe('shadow swarm run', () => {
   it('fails closed when an analyst scorecard stays invalid after one repair', async () => {
     handlers.a1 = () => JSON.stringify(INVALID_CARD);
     const snapshot = adaptShadowSnapshot(makeExportedSnapshot());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000 });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000 });
 
     expect(calls.a1.length).toBe(2); // initial + one repair
     expect(calls.a2.length).toBe(1);
@@ -613,7 +643,7 @@ describe('shadow swarm run', () => {
   it('fails closed when a proposer provider returns non-JSON text', async () => {
     handlers.a1 = () => 'not valid json at all';
     const snapshot = adaptShadowSnapshot(makeExportedSnapshot());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000 });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000 });
 
     expect(calls.a1.length).toBeGreaterThanOrEqual(1);
     expect(calls.critic.length).toBe(0);
@@ -629,7 +659,7 @@ describe('shadow swarm run', () => {
 
   it('gives the manager the analyst scorecards and critic scorecard, and returns the validated manager result', async () => {
     const snapshot = adaptShadowSnapshot(makeRawRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000 });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000 });
 
     const managerPrompt = calls.manager[0]!.prompt;
     expect(managerPrompt).toContain('"seat":"a1"');
@@ -658,7 +688,7 @@ describe('shadow swarm run', () => {
 
   it('writes one JSON report file with the required shape and no secrets', async () => {
     const snapshot = adaptShadowSnapshot(makeExportedSnapshot());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-file-test' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-file-test' });
     const dir = await mkdtemp(path.join(os.tmpdir(), 'shadow-swarm-test-'));
     tempDirs.push(dir);
     const outPath = await writeShadowReport(report, dir);
@@ -721,7 +751,7 @@ describe('shadow swarm run', () => {
     handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
     expect('unifiedDossier' in (snapshot as any)).toBe(false);
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-dossier-regression' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-dossier-regression' });
 
     expect(report.finalStatus).toBe('ok');
     const criticPrompt = calls.critic[0]!.prompt;
@@ -755,7 +785,7 @@ describe('shadow swarm run', () => {
     handlers.critic = () => JSON.stringify(DOSSIER_CRITIC_CARD);
     handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-enumerated-ok' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-enumerated-ok' });
 
     expect(calls.critic).toHaveLength(1);
     expect(calls.manager).toHaveLength(1);
@@ -843,7 +873,7 @@ describe('shadow swarm run', () => {
       });
     handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-matched-lines' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-matched-lines' });
 
     const criticPrompt = calls.critic[0]!.prompt;
     expect(criticPrompt).toContain('line check: matched');
@@ -911,7 +941,7 @@ describe('shadow swarm run', () => {
       'as of 2026-12-18T17:00:00.000Z'
     );
     const snapshot = adaptShadowSnapshot(request);
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-mixed-freshness' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-mixed-freshness' });
 
     expect(calls.a1[0]!.prompt).toContain('R7:1440m:stale_date:STALE_DO_NOT_PROPOSE');
     expect(calls.critic[0]!.prompt).toContain('row: R1');
@@ -965,7 +995,7 @@ describe('shadow swarm run', () => {
       'Market: ML Duke(-330) / Georgia Tech(+260) | SPR Duke -7.5(-110) / Georgia Tech +7.5(-110) | TOT O 148.5(-110) / U 148.5(-110) | Open: SPR Duke -5.5(-110) / Georgia Tech +5.5(-110) -> Current: SPR Duke -7.5(-110) / Georgia Tech +7.5(-110) | Steam: TOWARD home Duke (-5.5 -> -7.5, 2.0 pts) | Divergence: none | as of 2026-12-19T17:00:00.000Z'
     );
     const snapshot = adaptShadowSnapshot(request);
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-steam-against-leg' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-steam-against-leg' });
 
     const criticPrompt = calls.critic[0]!.prompt;
     expect(criticPrompt).toContain('opening=+5.5');
@@ -1050,7 +1080,7 @@ describe('shadow swarm run', () => {
       '2026-12-20T17:00:00.000Z'
     ).replaceAll('2026-12-19T17:05:00.000Z', '2026-12-20T17:05:00.000Z');
     const snapshot = adaptShadowSnapshot(request);
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-stale-lines' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-stale-lines' });
 
     expect(calls.critic[0]!.prompt).toContain('line check: stale_line_date');
     expect(calls.critic[0]!.prompt).toContain('snapshot source as-of is after event start');
@@ -1112,7 +1142,7 @@ describe('shadow swarm run', () => {
         criticApproved: false,
       });
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-blanket-reasons' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-blanket-reasons' });
 
     expect(report.finalStatus).toBe('no_play');
     expect(report.errors).toEqual([]);
@@ -1143,7 +1173,7 @@ describe('shadow swarm run', () => {
       JSON.stringify(callNumber === 1 ? missingRowCard : DOSSIER_CRITIC_CARD);
     handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-verdict-repair' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-verdict-repair' });
 
     expect(calls.critic).toHaveLength(2);
     expect(calls.manager).toHaveLength(1);
@@ -1196,7 +1226,7 @@ describe('shadow swarm run', () => {
       handlers.critic = () => JSON.stringify(badCard);
       handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
       const snapshot = adaptShadowSnapshot(makeDossierRequest());
-      const report = await runShadowSwarm(snapshot, {
+      const report = await runSwarm(snapshot, {
         timeoutMs: 5000,
         runId: `run-critic-${scenario.code.toLowerCase()}`,
       });
@@ -1247,7 +1277,7 @@ describe('shadow swarm run', () => {
     handlers.critic = () => JSON.stringify(oldFreePickCard);
     handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, {
+    const report = await runSwarm(snapshot, {
       timeoutMs: 5000,
       runId: 'run-critic-legacy-picks-coerced',
     });
@@ -1306,7 +1336,7 @@ describe('shadow swarm run', () => {
     handlers.critic = () => JSON.stringify(mismatchedLegacyCard);
     handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, {
+    const report = await runSwarm(snapshot, {
       timeoutMs: 5000,
       runId: 'run-critic-legacy-picks-mismatch',
     });
@@ -1359,7 +1389,7 @@ describe('shadow swarm run', () => {
     ];
     const snapshot = adaptShadowSnapshot(request);
     expect(JSON.stringify(snapshot)).not.toContain(SECRET);
-    const report = await runShadowSwarm(snapshot, {
+    const report = await runSwarm(snapshot, {
       timeoutMs: 5000,
       runId: 'run-critic-seat-fallback',
     });
@@ -1442,7 +1472,7 @@ describe('shadow swarm run', () => {
         picks: [{ row: 'R1' }, { row: 'R9' }],
       });
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-zero-overlap-consensus' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-zero-overlap-consensus' });
 
     const managerPrompt = calls.manager[0]!.prompt;
     expect(managerPrompt).toContain('Overlap: 0 rows');
@@ -1495,7 +1525,7 @@ describe('shadow swarm run', () => {
         picks: [{ row: 'R1' }],
       });
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-zero-overlap-one-proposer-approved' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-zero-overlap-one-proposer-approved' });
 
     const managerPrompt = calls.manager[0]!.prompt;
     expect(managerPrompt).toContain('Overlap: 0 rows');
@@ -1551,7 +1581,7 @@ describe('shadow swarm run', () => {
         criticApproved: false,
       });
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-zero-overlap-no-approved' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-zero-overlap-no-approved' });
 
     const managerPrompt = calls.manager[0]!.prompt;
     expect(managerPrompt).toContain('Critic-approved rows (Manager may cite ONLY these):');
@@ -1602,7 +1632,7 @@ describe('shadow swarm run', () => {
         ],
       });
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-manager-approval' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-manager-approval' });
 
     const result = report.finalManagerResult as any;
     expect(result.picks).toEqual([{ row: 'R1', side: 'Georgia Tech +7.5' }]);
@@ -1625,7 +1655,7 @@ describe('shadow swarm run', () => {
       });
     handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeDossierRequest());
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-veto' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-veto' });
 
     const result = report.finalManagerResult as any;
     expect(report.finalStatus).toBe('no_play');
@@ -1656,7 +1686,7 @@ describe('shadow swarm run', () => {
       { provider: 'shadow-a2-backup-fallback-mock', model: 'mock-a2-backup-model' },
     ];
 
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-a2-fallback' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-a2-fallback' });
 
     expect(report.finalStatus).toBe('ok');
     expect(backupCalls).toBe(1);
@@ -1712,7 +1742,7 @@ describe('shadow swarm run', () => {
       { provider: 'shadow-a2-backup-diversity-mock', model: 'mock-shared-model' },
     ];
 
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-a2-degraded-diversity' });
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-a2-degraded-diversity' });
 
     expect(backupCalls).toBe(1);
     expect(report.finalStatus).toBe('ok');

@@ -323,3 +323,14 @@ Base: `main` `32ab25c0`.
 - [x] QA: added regressions in `scripts/shadow-swarm/dailyLoop.test.ts`, `src/swarm/feedback/probabilityCalibration.test.ts`, `src/schemas.test.ts`, `scripts/shadow-swarm/seatModelFit.test.ts`. Changed-path tests: 4 files / 45 passed; shadow-swarm suite: 8 files / 93 passed; `npm run test:unit`: 382 files / 2984 passed, 6 skipped; `npm run lint`: exit 0; `node scripts/generate-architecture-map.mjs`: exit 0.
 - [x] Scribe: updated `scripts/shadow-swarm/README.md`, `task.md`, `implementation_plan.md`, `walkthrough.md`.
 - [x] Git Master: commit `bfbddac`, push `fix/tps-manager-win-probability`, open PR **#406** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/406); not merged.
+
+---
+
+## **[Shadow Line Freshness Chain Fix | 2026-12-21 | `fix/tps-line-freshness-chain`]**
+Base: `main` `b6be0ebe2772363066719d587365f963615afa72`.
+- [x] Architect: audited three HIGH line-freshness gaps: freshness defaulted to newest observed `asOf` instead of the clock, missing/unparseable line times were treated as fresh and only `Z` timestamps parsed, and Critic `approve` on `stale_line_mismatch`/`stale_line_missing` was not forced to veto or rejected at lock.
+- [x] Codesmith: default freshness reference is `Date.now()`; `runShadowSwarm` computes one run reference from `options.now` or `Date.now()`, passes it to both board freshness builds, and reports `freshness.referenceTime`; CLI passes explicit `now` and slate date for `run` and `pick`, prints the reference, and lock uses its own lock-time clock. Timestamp parsing accepts `Z` and ISO-8601 offsets (`+00:00`, `-05:00`, `+0000`). Missing/unparseable `asOf` is `age_unavailable` with `stale: true` and named `stale_line_age_unavailable` at proposal filter/prompt, Critic line check, forced veto, lock, and report `staleReasons`.
+- [x] Codesmith: `reviseCriticLineMovementVerdicts` forces veto for approve on `stale_line_mismatch`, `stale_line_missing`, `stale_line_age_unavailable`, and freshness-stale `stale_line_date`; lock rejects mismatch/missing/age-unavailable from snapshot source and reported Critic task with named status. Threshold 180m, three-leg lock, calibration, and roster unchanged.
+- [x] QA: added regressions in `scripts/shadow-swarm/lineFreshness.test.ts` and `shadowSwarm.test.ts` for default-now reference, 6-hour-old board failing at lock, `-05:00` parsing, `age_unavailable` rejected by name at proposal/critic/lock, and approve on mismatch/missing becoming veto; updated existing fixtures for explicit clocks and dossiers.
+- [x] Checks: `npm run lint` exit 0; `npx vitest run scripts/shadow-swarm` 8 files / 99 tests pass; `npm run test:unit` 382 files / 2990 passed / 6 skipped; `node scripts/generate-architecture-map.mjs` exit 0.
+- [x] Scribe: updated `scripts/shadow-swarm/README.md`, `task.md`, `implementation_plan.md`, `walkthrough.md`.

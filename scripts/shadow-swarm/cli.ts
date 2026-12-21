@@ -147,7 +147,7 @@ function usage(): string {
     'Shadow Swarm pilot: seats, daily pick lock, grading, and audit.',
     '',
     'Usage:',
-    '  npm run shadow:swarm -- [run] --snapshot <path> [--out <dir>] [--lessons <path>] [--timeout-ms <ms>]',
+    '  npm run shadow:swarm -- [run] --snapshot <path> [--out <dir>] [--date <YYYY-MM-DD>] [--lessons <path>] [--timeout-ms <ms>]',
     '  npm run shadow:swarm -- pick --snapshot <path> --date <YYYY-MM-DD> [--runs-dir <dir>] [--lessons <path>] [--timeout-ms <ms>] [--bet-id <id>] [--skip-compare]',
     '  npm run shadow:swarm -- no-play --date <YYYY-MM-DD> --reason <text> [--runs-dir <dir>] [--lessons <path>]',
     '  npm run shadow:swarm -- compare --date <YYYY-MM-DD> [--runs-dir <dir>] [--bet-id <id>] [--out <comparison.json>]',
@@ -161,7 +161,7 @@ function usage(): string {
     '  --snapshot <path>   Exported snapshot ({ request_body }) or raw TPS request ({ task, data }) JSON (run/pick)',
     '  --out <dir|file>    Run mode: report directory (default .shadow-swarm). Grade/audit/compare: output JSON override.',
     '  --lessons <path>    Jarvis lessons markdown (Jarvis/Plans/Cross-Repo/Shadow-Analyst-Lessons.md on TBro)',
-    '  --date <YYYY-MM-DD> Daily slate date; pick/grade/audit read/write <runs-dir>/<date>/',
+    '  --date <YYYY-MM-DD> Daily slate date (run/pick); pick/grade/audit read/write <runs-dir>/<date>/',
     '  --runs-dir <dir>    Daily records root (default shadow-runs)',
     '  --pick <path>       Explicit pick.json override for grade/audit',
     '  --grade <path>      Explicit grade.json override for audit',
@@ -197,6 +197,11 @@ function printCriticAuditLines(report: ShadowRunReport): void {
 
 function printRunSummary(report: ShadowRunReport, outPath: string): void {
   console.log(`shadow-swarm ${report.runId} | snapshot ${report.snapshotId ?? '(none)'} | input ${report.inputKind}`);
+  if (report.freshness) {
+    console.log(
+      `freshness: referenceTime=${report.freshness.referenceTime ?? 'unavailable'} threshold=${report.freshness.thresholdMinutes}m rows=${report.freshness.rowsInBoard} stale=${report.freshness.droppedForFreshness} ageUnavailable=${report.freshness.ageUnavailableRows}`
+    );
+  }
   if (report.lessons?.provided) {
     console.log(
       `lessons: version ${report.lessons.version} | ${report.lessons.ruleCount} rule(s), ${report.lessons.observationCount} observation(s) | applied to ${report.lessons.promptSeats.join(', ') || '(none)'}`
@@ -263,6 +268,8 @@ async function readJsonFile(filePath: string, label: string): Promise<unknown> {
 
 async function runMode(args: CliArgs): Promise<void> {
   if (!args.snapshot) throw new Error('Missing required --snapshot <path>');
+  if (args.date) assertDateString(args.date);
+  const now = new Date();
   const input = await readJsonFile(args.snapshot, 'snapshot');
   let snapshot;
   try {
@@ -278,6 +285,8 @@ async function runMode(args: CliArgs): Promise<void> {
     lessons,
     targetLegs: SHADOW_DAILY_PARLAY_LEGS,
     calibrationAppId: SHADOW_CALIBRATION_APP_ID,
+    now,
+    slateDate: args.date,
   });
   const outPath = await writeShadowReport(report, args.out || '.shadow-swarm');
   printRunSummary(report, outPath);
@@ -300,20 +309,25 @@ async function pickMode(args: CliArgs): Promise<void> {
   }
   const lessons = args.lessons ? await loadLessonsDocument(args.lessons) : null;
   await restoreShadowCalibrationState();
+  const runNow = new Date();
   const report = await runShadowSwarm(snapshot, {
     timeoutMs: args.timeoutMs,
     lessons,
     targetLegs: SHADOW_DAILY_PARLAY_LEGS,
     calibrationAppId: SHADOW_CALIBRATION_APP_ID,
+    now: runNow,
+    slateDate: args.date,
   });
   const reportPath = await writeShadowReport(report, dateDirFor(runsDir, args.date));
   printCriticAuditLines(report);
+  const lockNow = new Date();
   const pick = buildLockedPick({
     report,
     snapshot,
     date: args.date,
     lessons,
     reportFile: reportPath,
+    now: lockNow,
   });
   const { pickPath, logPath } = await lockDailyPick({
     runsDir,

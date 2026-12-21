@@ -683,3 +683,31 @@ Branch `fix/provider-quota-dead-routes`, base `main` `f7fd57bc`.
 - [x] `npm run test:unit` — 382 files / 2984 passed / 6 skipped
 - [x] `npm run lint` — exit 0
 - [x] `node scripts/generate-architecture-map.mjs` — exit 0
+
+---
+
+# Shadow Line Freshness Chain Fix Walkthrough (2026-12-21)
+
+## Base / branch
+- Base: `main` `b6be0ebe2772363066719d587365f963615afa72`
+- Branch: `fix/tps-line-freshness-chain`
+
+## Changes
+- `scripts/shadow-swarm/lineFreshness.ts`: default reference is `Date.now()`; board freshness no longer falls back to newest observed `asOf`; timestamp regex accepts every ISO-8601 offset (`Z`, `±HH:MM`, `±HHMM`); missing/unparseable line time yields `stale: true`, `ageStatus: 'age_unavailable'`, and reason prefixed with named `stale_line_age_unavailable`; adds exported `SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE`; run freshness summary includes `staleRowIds`, `ageUnavailableRowIds`, and named `staleReasons`.
+- `scripts/shadow-swarm/run.ts`, `cli.ts`: `runShadowSwarm` computes one `runReferenceNow` from valid `options.now` or `Date.now()`, passes it to both board freshness builds, and reports it; CLI passes explicit `now` and slate date in `run`/`pick`, prints freshness reference, and passes a fresh lock-time `now`.
+- `scripts/shadow-swarm/daily.ts`: `buildLockedPick` uses its own lock-time clock (or passed `now`) for catalog freshness and ignores the report reference; rejects `stale_line_mismatch`, `stale_line_missing`, and `stale_line_age_unavailable` from the snapshot line check and the reported Critic task with named status/reason.
+- `scripts/shadow-swarm/criticLineSource.ts`, `types.ts`: adds `stale_line_age_unavailable` Critic line status; checks missing source, unavailable age, freshness stale, and token mismatch in order.
+- `scripts/shadow-swarm/contracts.ts`, `prompts.ts`: force veto for any approve on `stale_line_mismatch`, `stale_line_missing`, `stale_line_age_unavailable`, or freshness-stale `stale_line_date`; prompts name the unavailable rejection.
+- `scripts/shadow-swarm/lineMovement.ts`: offset-aware ISO timestamp regex.
+- `scripts/shadow-swarm/README.md`: documented clock reference, offsets, named unavailable rejection, forced veto, lock rejection, and report fields.
+
+## Regression
+- `scripts/shadow-swarm/lineFreshness.test.ts`: reference defaults to now; newest line 6 hours old fails at lock; `-05:00` parses; `age_unavailable` rejected by name at proposal, critic, and lock; approve on mismatch/missing becomes veto.
+- `scripts/shadow-swarm/shadowSwarm.test.ts`: report reference time with explicit and default clock; dossier fixtures updated.
+- Existing fixtures updated for explicit clocks/dossiers: `dailyLoop.test.ts`, `seatModelFit.test.ts`, `lineMovement.test.ts`.
+
+## Checks
+- [x] `npm run lint` — exit 0
+- [x] `npx vitest run scripts/shadow-swarm` — 8 files / 99 tests pass
+- [x] `npm run test:unit` — 382 files / 2990 passed / 6 skipped
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0

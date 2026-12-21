@@ -282,3 +282,21 @@ Make the Manager output require one explicit parlay win probability (0 to 1), ro
 - [x] `npm run test:unit` — 382 files / 2984 passed / 6 skipped
 - [x] `npm run lint` — exit 0
 - [x] `node scripts/generate-architecture-map.mjs` — exit 0
+
+---
+
+## Shadow Line Freshness Chain Fix (2026-12-21)
+
+### Base / branch
+- Base: `main` `b6be0ebe2772363066719d587365f963615afa72`
+- Branch: `fix/tps-line-freshness-chain`
+
+### Design
+1. Clock-based reference: `buildRowLineFreshness` defaults to `Date.now()`; `buildBoardFreshness` no longer falls back to max observed `asOf`; `runShadowSwarm` computes one reference from valid `options.now` or `Date.now()` and reports it as `freshness.referenceTime`; CLI passes explicit `now` and slate date for `run`/`pick` and prints the reference; `buildLockedPick` uses its own lock-time clock and ignores the report reference.
+2. Named unavailable age: `parseLineIsoMs` and `lineMovement.ts` accept `Z` and ISO-8601 offsets (`+00:00`, `-05:00`, `+0000`); missing/unparseable `asOf` yields `age_unavailable` with `stale: true` and named rejection `stale_line_age_unavailable` in proposal filtering/prompts, Critic line checks, forced veto, lock, and report `staleReasons`.
+3. Critic/lock guard: `reviseCriticLineMovementVerdicts` forces veto for any approve whose check is `stale_line_mismatch`, `stale_line_missing`, `stale_line_age_unavailable`, or freshness-stale `stale_line_date`; `buildLockedPick` rejects mismatch/missing/age-unavailable statuses from both snapshot source and reported Critic task. Threshold, leg count, calibration, and roster unchanged.
+
+### Regression tests
+- `scripts/shadow-swarm/lineFreshness.test.ts`: reference defaults to now; 6-hour-old board fails freshness at lock; `-05:00`/`+00:00` parse; `age_unavailable` rejected by name at proposal, critic, and lock; approve on mismatch/missing becomes veto.
+- `scripts/shadow-swarm/shadowSwarm.test.ts`: run report reference time with explicit and default clock; fixtures use valid dossiers and explicit run clocks.
+- Existing shadow-swarm tests updated for clock/dossier contracts: `dailyLoop.test.ts`, `seatModelFit.test.ts`, `lineMovement.test.ts`.

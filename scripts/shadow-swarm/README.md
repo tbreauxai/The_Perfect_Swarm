@@ -124,13 +124,16 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
   full board + analyst scorecards plus a server-enumerated `Critic task`: one entry per exact
   cited row with `row`, bound `market`, `side`, `label`, the analyst reason(s), and a deterministic
   `line check` binding the row placed line (`label`) to the snapshot `Market` source and its
-  `as of` stamp. `line check` status is `matched` (row line matches fresh snapshot source),
+  `as of` stamp.   `line check` status is `matched` (row line matches fresh snapshot source),
   `stale_line_date` (source marked STALE, after event start, or >24h before event),
+  `stale_line_age_unavailable` (line time missing or unparseable),
   `stale_line_mismatch` (row line not in snapshot source), or `stale_line_missing` (no source).
   The Critic judges line movement only between the row placed line and its fresh snapshot source;
   if `matched` has no movement against the pick, a movement-only veto/risk is cleared to `approve`
   and recorded in `criticLineGuardAdjustments`; a movement-only note on a stale source is relabeled
-  with the named `stale_line_*` reason. Other concrete defects in a note keep the verdict strict.
+  with the named `stale_line_*` reason. Any `approve` on `stale_line_date` (freshness-stale),
+  `stale_line_age_unavailable`, `stale_line_mismatch`, or `stale_line_missing` is forced to `veto`
+  with the named reason. Other concrete defects in a note keep the verdict strict.
   The model returns `{ seat, verdicts: [{ row, verdict: "approve" | "veto" | "risk", note }] }`
   and must match the exact cited rows in the exact order; it never picks free row ids. Config
   `maxTokens: 2000`, reasoning disabled, `strictJsonSchema: true`: the strict verdict schema is sent
@@ -151,21 +154,29 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
 ## Line freshness contract
 
 Every slate row carries `lineFreshness` metadata: placed line, `asOf`, age in minutes at row build time,
-`ageStatus`, source date, slate date, stale flag, reason, and the shared threshold. The default row build
-time is the newest line `asOf` on the board; `runShadowSwarm` accepts optional `now`, `slateDate`, and
-`referenceTimeMs` overrides. Missing or unparseable `asOf` yields the named `age_unavailable` status,
-never a silent age. One constant `SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES = 180` in
-`scripts/shadow-swarm/lineFreshness.ts` is shared by proposers, the Critic gate, and lock/report code.
+`ageStatus`, source date, slate date, stale flag, reason, and the shared threshold. The default reference
+is `Date.now()`; callers can pass `now`/`referenceTimeMs` and `slateDate`. The CLI passes an explicit
+`now` and slate date for `run` and `pick`; `buildLockedPick` computes freshness against its own
+lock-time clock (or passed `now`) and never reuses the report reference. The report and CLI summary show
+the reference time used (`freshness.referenceTime`). Line timestamps accept `Z` and every ISO-8601
+offset (`+00:00`, `-05:00`, `+0000`, and so on). Missing or unparseable `asOf` yields `age_unavailable`
+with `stale: true` and the named rejection `stale_line_age_unavailable`, never a silent fresh age. One
+constant `SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES = 180` in `scripts/shadow-swarm/lineFreshness.ts` is
+shared by proposers, the Critic gate, and lock/report code.
 
 Proposer prompts show the line age on every row and the rule to skip stale rows; the server also drops
 freshness-stale proposal picks and parlay rows before the Critic (an all-stale board is still sent to the
 Critic audit so every cited row gets a named veto). Critic line checks use the same freshness builder and
-return `stale_line_date` with the named `stale_age`/`stale_date`/`stale_market` reason; an approve verdict
-on a freshness-stale row is forced to veto. The lock (`pick`) refuses any stale leg with
-`stale_leg_line: <leg> age=<age> status=<status> (<reason>)`. Each seat report entry has `freshness`
-(threshold, rows in board, `droppedForFreshness`, dropped row ids, proposal rows dropped, oldest/newest
-line age for all and eligible rows, age-unavailable rows); the report top level also records a freshness
-summary.
+return `stale_line_date` with the named `stale_age`/`stale_date`/`stale_market` reason, or
+`stale_line_age_unavailable` for an unavailable line time; an approve verdict on a freshness-stale row,
+`stale_line_age_unavailable`, `stale_line_mismatch`, or `stale_line_missing` is forced to veto with that
+named reason. The lock (`pick`) refuses any stale leg with
+`stale_leg_line: <leg> age=<age> status=<status> (<reason>)`, and rejects `stale_line_mismatch`,
+`stale_line_missing`, and `stale_line_age_unavailable` from both the snapshot source and the reported
+Critic task. Each seat report entry has `freshness` (threshold, rows in board, `droppedForFreshness`,
+dropped row ids, proposal rows dropped, oldest/newest line age for all and eligible rows,
+age-unavailable rows); the report top level also records a freshness summary with `referenceTime`,
+`staleRowIds`, `ageUnavailableRowIds`, and named `staleReasons`.
 
 ## Opening/current line movement and steam
 
@@ -379,7 +390,9 @@ One JSON file per run in `--out`, named
 - `steam`: `{ thresholdPoints, thresholdMoneyline, windowMinutes, rowsInBoard, steamCount, steamRowIds,
   steamForLegCount, steamForLegRowIds, steamAgainstLegCount, steamAgainstLegRowIds,
   missingOpeningLineCount, missingOpeningLineRowIds }`; `freshness` also carries `steamCount` and
-  `missingOpeningLineCount`
+  `missingOpeningLineCount`, plus `thresholdMinutes`, `referenceTime`, `rowsInBoard`,
+  `droppedForFreshness`, `staleRowIds`, `ageUnavailableRowIds`, `staleReasons[]` (`{ rowId, ageStatus,
+  reason }`), and age range fields
 - `lessons`: `{ path, provided, hash, version, ruleCount, observationCount, rulesApplied[], observationsApplied[], promptSeats[] }` when `--lessons` was used (otherwise `provided: false`)
 - `probabilityCalibration`: `{ rawProbability, calibratedProbability, calibrationVersion,
   sampleSize, status, reason? }` for the Manager-selected parlay; `status` is `calibrated` or

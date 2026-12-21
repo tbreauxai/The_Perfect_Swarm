@@ -110,7 +110,7 @@ describe('shadow opening/current line movement and steam contract', () => {
     expect(buildMovementRuleText()).toContain(`${SHADOW_STEAM_MOVE_THRESHOLD_POINTS} points`);
 
     const snapshot = makePromptSnapshot(marketText, 'Away A +2.5(-110)', 'Home A -2.5(-110)');
-    const board = buildSnapshotBoardFreshness(snapshot);
+    const board = buildSnapshotBoardFreshness(snapshot, { now: new Date(AS_OF) });
     const promptText = formatBoardFreshnessPrompt(board);
     expect(promptText).toContain('steam=false');
     expect(promptText).toContain('opening=-2.5');
@@ -217,7 +217,7 @@ describe('shadow opening/current line movement and steam contract', () => {
     });
 
     const snapshot = makePromptSnapshot(marketText, 'Away A +4.5(-110)', 'Home A -4.5(-110)');
-    const board = buildSnapshotBoardFreshness(snapshot);
+    const board = buildSnapshotBoardFreshness(snapshot, { now: new Date(AS_OF) });
     const proposer = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, board);
     expect(proposer.prompt).toContain('opening=+2.5');
     expect(proposer.prompt).toContain('current=+4.5');
@@ -282,7 +282,7 @@ describe('shadow opening/current line movement and steam contract', () => {
     expect(movement.opening.value).not.toBe(movement.current.value);
 
     const snapshot = makePromptSnapshot(marketText, '+2.5(-110)', '-2.5(-110)');
-    const board = buildSnapshotBoardFreshness(snapshot);
+    const board = buildSnapshotBoardFreshness(snapshot, { now: new Date(AS_OF) });
     expect(board.openingMissingRowIds).toEqual(['R1', 'R2']);
     expect(board.movements.get('R1')?.opening.status).toBe('opening_missing');
     expect(board.movements.get('R2')?.opening.status).toBe('opening_missing');
@@ -366,7 +366,7 @@ describe('shadow opening/current line movement and steam contract', () => {
     expect(buildMovementRuleText()).toContain(`${SHADOW_STEAM_WINDOW_MINUTES} minutes`);
 
     const snapshot = makePromptSnapshot(aboveThresholdMarket, `+${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS + 0.5}(-110)`, `-${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS + 0.5}(-110)`);
-    const proposer = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, buildSnapshotBoardFreshness(snapshot));
+    const proposer = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, buildSnapshotBoardFreshness(snapshot, { now: new Date(AS_OF) }));
     expect(proposer.prompt).toContain(`> ${SHADOW_STEAM_MOVE_THRESHOLD_POINTS} points`);
     expect(proposer.prompt).toContain(`> ${SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE} ML`);
     expect(proposer.prompt).toContain(`within ${SHADOW_STEAM_WINDOW_MINUTES} minutes`);

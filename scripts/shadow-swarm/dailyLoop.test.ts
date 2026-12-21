@@ -35,15 +35,35 @@ import { gradeDailyPick, gradeLockedPick, gradePathFor, type ShadowGrade } from 
 import { auditDailyPick, auditPathFor } from './audit.ts';
 
 const DATE = '2026-12-17';
+const LOCK_NOW = new Date(`${DATE}T12:00:00.000Z`);
+const RUN_SLATE = DATE;
 const DATA3 = [
   '=== COMPACT SLATE ===',
-  'event_id=nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | sp -2.5 | ml -150/+130 | tot 220.5 | rows=R1:SPR CHA -2.5(-110),R2:ML CHA(-150),R3:TOT O 220.5(-110)',
-  'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | sp -1.5 | ml -120/+100 | tot 47.5 | rows=R4:SPR BUF -1.5(-110),R5:ML BUF(-120),R6:TOT O 47.5(-110)',
-  'event_id=nhl-1 | sport=icehockey_nhl | New York Rangers @ Colorado Avalanche | sp -1.5 | ml -110/+120 | tot 6.5 | rows=R7:SPR COL -1.5(-110),R8:ML COL(-110),R9:TOT O 6.5(-110)',
+  'event_id=nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | commence=2026-12-17T19:00:00.000Z | sp -2.5 | ml -150/+130 | tot 220.5 | rows=R1:SPR CHA -2.5(-110),R2:ML CHA(-150),R3:TOT O 220.5(-110)',
+  'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | commence=2026-12-17T19:00:00.000Z | sp -1.5 | ml -120/+100 | tot 47.5 | rows=R4:SPR BUF -1.5(-110),R5:ML BUF(-120),R6:TOT O 47.5(-110)',
+  'event_id=nhl-1 | sport=icehockey_nhl | New York Rangers @ Colorado Avalanche | commence=2026-12-17T19:00:00.000Z | sp -1.5 | ml -110/+120 | tot 6.5 | rows=R7:SPR COL -1.5(-110),R8:ML COL(-110),R9:TOT O 6.5(-110)',
   '',
   '=== CRITICAL INJURIES & SCRATCHES ===',
   'CHA 1 OUT 0 Q vs LAC 0 OUT 1 Q | Health Balance: uncertain_questionable',
 ].join('\n');
+const DAILY_DOSSIERS = [
+  '',
+  '=== GAME DOSSIER: nba-1 ===',
+  'Fundamentals: Home (CHA): W-L 7-3 | PF/PA 112.0/108.0 | Net Margin +4.0 | L5: 4-1 | Away (LAC): W-L 5-5 | PF/PA 108.0/112.0 | Net Margin -4.0 | L5: 2-3',
+  'Market: SPR CHA -2.5(-110) / LAC +2.5(-110) | ML CHA(-150) / LAC(+130) | TOT O 220.5(-110) / U 220.5(-110) | Line history: 1 snapshot, no movement data | Steam: neutral (0 pts) | Divergence: none | as of 2026-12-17T11:55:00.000Z',
+  'Gaps:',
+  '',
+  '=== GAME DOSSIER: nfl-1 ===',
+  'Fundamentals: Home (BUF): W-L 8-2 | PF/PA 27.0/20.0 | Net Margin +7.0 | L5: 4-1 | Away (KC): W-L 6-4 | PF/PA 22.0/24.0 | Net Margin -2.0 | L5: 3-2',
+  'Market: SPR BUF -1.5(-110) / KC +1.5(-110) | ML BUF(-120) / KC(+100) | TOT O 47.5(-110) / U 47.5(-110) | Line history: 1 snapshot, no movement data | Steam: neutral (0 pts) | Divergence: none | as of 2026-12-17T11:55:00.000Z',
+  'Gaps:',
+  '',
+  '=== GAME DOSSIER: nhl-1 ===',
+  'Fundamentals: Home (COL): W-L 9-1 | PF/PA 4.5/2.5 | Net Margin +2.0 | L5: 5-0 | Away (NYR): W-L 5-5 | PF/PA 2.8/3.1 | Net Margin -0.3 | L5: 2-3',
+  'Market: SPR COL -1.5(-110) / NYR +1.5(-110) | ML COL(-110) / NYR(+120) | TOT O 6.5(-110) / U 6.5(-110) | Line history: 1 snapshot, no movement data | Steam: neutral (0 pts) | Divergence: none | as of 2026-12-17T11:55:00.000Z',
+  'Gaps:',
+].join('\n');
+const DAILY_DATA = `${DATA3}${DAILY_DOSSIERS}`;
 
 const AGENTS = [
   { id: 'a1', role: 'Quant Proposer', provider: 'shadow-a1-mock', model: 'mock-a1-model' },
@@ -177,7 +197,7 @@ function makeRawRequest(): Record<string, any> {
   return {
     task: "Analyze today's 3-game slate and build the best 3-leg parlay using only the slate rows.",
     eventIds: ['nba-1', 'nfl-1', 'nhl-1'],
-    data: DATA3,
+    data: DAILY_DATA,
     scorecardMode: true,
     allowParlay: true,
     allowSameGame: false,
@@ -188,6 +208,14 @@ function makeRawRequest(): Record<string, any> {
       forceFullSwarm: true,
     },
   };
+}
+
+function runDailySwarm(snapshot: any, options: any = {}) {
+  return runShadowSwarm(snapshot, { now: LOCK_NOW, slateDate: RUN_SLATE, ...options });
+}
+
+function lockDailyPickForTest(params: Parameters<typeof buildLockedPick>[0]) {
+  return buildLockedPick({ now: LOCK_NOW, ...params });
 }
 
 async function makeTempDir(prefix = 'shadow-daily-test-'): Promise<string> {
@@ -413,7 +441,7 @@ describe('lessons input and prompt inclusion', () => {
     const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
     const lessons = await loadLessonsDocument(lessonsPath);
     const snapshot = adaptShadowSnapshot(makeRawRequest());
-    const report = await runShadowSwarm(snapshot, { lessons, runId: 'run-lessons' });
+    const report = await runDailySwarm(snapshot, { lessons, runId: 'run-lessons' });
 
     expect(report.finalStatus).toBe('ok');
     for (const seat of ['a1', 'a2', 'manager'] as const) {
@@ -440,7 +468,7 @@ describe('lessons input and prompt inclusion', () => {
     expect(report.lessons.rulesApplied[0]).toMatchObject({ games: 2, wins: 1, losses: 1 });
     expect(report.lessons.observationsApplied.map((obs) => obs.id)).toEqual(['OBS-001']);
 
-    const noLessonsReport = await runShadowSwarm(adaptShadowSnapshot(makeRawRequest()), { runId: 'run-no-lessons' });
+    const noLessonsReport = await runDailySwarm(adaptShadowSnapshot(makeRawRequest()), { runId: 'run-no-lessons' });
     expect(noLessonsReport.lessons.provided).toBe(false);
     expect(noLessonsReport.lessons.hash).toBeNull();
     expect(noLessonsReport.lessons.rulesApplied).toEqual([]);
@@ -574,9 +602,9 @@ describe('daily pick lock', () => {
     const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
     const lessons = await loadLessonsDocument(lessonsPath);
     const snapshot = adaptShadowSnapshot(makeRawRequest());
-    const report = await runShadowSwarm(snapshot, { lessons, runId: 'run-pick' });
+    const report = await runDailySwarm(snapshot, { lessons, runId: 'run-pick' });
 
-    const pick = buildLockedPick({
+    const pick = lockDailyPickForTest({
       report,
       snapshot,
       date: DATE,
@@ -654,8 +682,8 @@ describe('daily pick lock', () => {
         ...DAILY_MANAGER_CARD,
         metadata: { ...DAILY_MANAGER_CARD.metadata, winProbability: 0.71 },
       });
-    const reportWithProbability = await runShadowSwarm(snapshot, { lessons, runId: 'run-pick-prob' });
-    const pickWithProbability = buildLockedPick({
+    const reportWithProbability = await runDailySwarm(snapshot, { lessons, runId: 'run-pick-prob' });
+    const pickWithProbability = lockDailyPickForTest({
       report: reportWithProbability,
       snapshot,
       date: DATE,
@@ -667,8 +695,8 @@ describe('daily pick lock', () => {
     expect(pickWithProbability.winProbabilitySource).toBe('manager.metadata.winProbability');
 
     handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
-    const reportConfidenceOnly = await runShadowSwarm(snapshot, { lessons, runId: 'run-pick-confidence' });
-    const pickConfidenceOnly = buildLockedPick({
+    const reportConfidenceOnly = await runDailySwarm(snapshot, { lessons, runId: 'run-pick-confidence' });
+    const pickConfidenceOnly = lockDailyPickForTest({
       report: reportConfidenceOnly,
       snapshot,
       date: DATE,
@@ -699,7 +727,7 @@ describe('daily pick lock', () => {
       });
 
     handlers.manager = managerWithProbability;
-    const unavailableReport = await runShadowSwarm(snapshot, {
+    const unavailableReport = await runDailySwarm(snapshot, {
       lessons: null,
       runId: 'run-cal-unavailable',
       calibrationFit: null,
@@ -708,7 +736,7 @@ describe('daily pick lock', () => {
     expect(managerPrompt).toContain('winProbability');
     expect(managerPrompt).toContain('0 to 1');
     expect(managerPrompt).toMatch(/honest estimate/i);
-    const unavailablePick = buildLockedPick({ report: unavailableReport, snapshot, date: DATE, lessons: null });
+    const unavailablePick = lockDailyPickForTest({ report: unavailableReport, snapshot, date: DATE, lessons: null });
     expect(unavailableReport.probabilityCalibration).toMatchObject({
       rawProbability: 0.71,
       calibratedProbability: 0.71,
@@ -721,12 +749,12 @@ describe('daily pick lock', () => {
     expect(unavailablePick.probabilityCalibration).toEqual(unavailableReport.probabilityCalibration);
 
     handlers.manager = managerWithProbability;
-    const calibratedReport = await runShadowSwarm(snapshot, {
+    const calibratedReport = await runDailySwarm(snapshot, {
       lessons: null,
       runId: 'run-cal-applied',
       calibrationFit: fit,
     });
-    const calibratedPick = buildLockedPick({ report: calibratedReport, snapshot, date: DATE, lessons: null });
+    const calibratedPick = lockDailyPickForTest({ report: calibratedReport, snapshot, date: DATE, lessons: null });
     const provenance = calibratedReport.probabilityCalibration!;
     expect(provenance.status).toBe('calibrated');
     expect(provenance.rawProbability).toBe(0.71);
@@ -747,12 +775,12 @@ describe('daily pick lock', () => {
   it('keeps the same locked legs and records calibration_unavailable when the Manager omits winProbability', async () => {
     const snapshot = adaptShadowSnapshot(makeRawRequest());
     handlers.manager = () => JSON.stringify({ ...DAILY_MANAGER_CARD, winProbability: 0.71 });
-    const baselineReport = await runShadowSwarm(snapshot, { lessons: null, runId: 'run-prob-baseline', calibrationFit: null });
-    const baselinePick = buildLockedPick({ report: baselineReport, snapshot, date: DATE, lessons: null });
+    const baselineReport = await runDailySwarm(snapshot, { lessons: null, runId: 'run-prob-baseline', calibrationFit: null });
+    const baselinePick = lockDailyPickForTest({ report: baselineReport, snapshot, date: DATE, lessons: null });
 
     handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
-    const missingReport = await runShadowSwarm(snapshot, { lessons: null, runId: 'run-prob-missing', calibrationFit: null });
-    const missingPick = buildLockedPick({ report: missingReport, snapshot, date: DATE, lessons: null });
+    const missingReport = await runDailySwarm(snapshot, { lessons: null, runId: 'run-prob-missing', calibrationFit: null });
+    const missingPick = lockDailyPickForTest({ report: missingReport, snapshot, date: DATE, lessons: null });
     expect(missingReport.finalStatus).toBe('ok');
     expect(missingReport.probabilityCalibration).toMatchObject({
       rawProbability: null,
@@ -784,8 +812,8 @@ describe('daily pick lock', () => {
       }))
     );
     handlers.manager = () => JSON.stringify({ ...DAILY_MANAGER_CARD, winProbability: 1.5 });
-    const report = await runShadowSwarm(snapshot, { lessons: null, runId: 'run-prob-range', calibrationFit: fit });
-    const pick = buildLockedPick({ report, snapshot, date: DATE, lessons: null });
+    const report = await runDailySwarm(snapshot, { lessons: null, runId: 'run-prob-range', calibrationFit: fit });
+    const pick = lockDailyPickForTest({ report, snapshot, date: DATE, lessons: null });
     expect(report.finalStatus).toBe('ok');
     expect(report.probabilityCalibration).toMatchObject({
       rawProbability: null,
@@ -816,8 +844,8 @@ describe('daily pick lock', () => {
       }))
     );
     handlers.manager = () => JSON.stringify({ ...DAILY_MANAGER_CARD, winProbability: 0.71 });
-    const report = await runShadowSwarm(snapshot, { lessons: null, runId: 'run-prob-small', calibrationFit: smallFit });
-    const pick = buildLockedPick({ report, snapshot, date: DATE, lessons: null });
+    const report = await runDailySwarm(snapshot, { lessons: null, runId: 'run-prob-small', calibrationFit: smallFit });
+    const pick = lockDailyPickForTest({ report, snapshot, date: DATE, lessons: null });
     expect(report.probabilityCalibration).toMatchObject({
       rawProbability: 0.71,
       calibratedProbability: 0.71,
@@ -882,7 +910,7 @@ describe('daily pick lock', () => {
       status: 'no_play',
     };
     expect(() =>
-      buildLockedPick({
+      lockDailyPickForTest({
         report: passReport,
         snapshot,
         date: DATE,
@@ -896,7 +924,7 @@ describe('daily pick lock', () => {
       finalManagerResult: null,
     };
     expect(() =>
-      buildLockedPick({
+      lockDailyPickForTest({
         report: failedReport as any,
         snapshot,
         date: DATE,
@@ -913,7 +941,7 @@ describe('daily pick lock', () => {
       'run-incomplete-fallback'
     );
     expect(() =>
-      buildLockedPick({
+      lockDailyPickForTest({
         report: fallbackReport,
         snapshot,
         date: DATE,
@@ -925,12 +953,22 @@ describe('daily pick lock', () => {
   it('L68: rejects duplicate legs by canonical event id + market + selection without locking', () => {
     const data = [
       '=== COMPACT SLATE ===',
-      'event_id=NBA-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R1:SPR CHA -2.5(-110)',
-      'event_id= nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R4:SPR  cha -2.5(-110)',
-      'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | rows=R7:SPR BUF -1.5(-110)',
+      'event_id=NBA-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | commence=2026-12-17T19:00:00.000Z | rows=R1:SPR CHA -2.5(-110)',
+      'event_id= nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | commence=2026-12-17T19:00:00.000Z | rows=R4:SPR  cha -2.5(-110)',
+      'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | commence=2026-12-17T19:00:00.000Z | rows=R7:SPR BUF -1.5(-110)',
       '',
       '=== CRITICAL INJURIES & SCRATCHES ===',
       'None reported',
+      '',
+      '=== GAME DOSSIER: NBA-1 ===',
+      'Fundamentals: Home (CHA): W-L 7-3 | L5: 4-1 | Away (LAC): W-L 5-5 | L5: 2-3',
+      'Market: SPR CHA -2.5(-110) / LAC +2.5(-110) | as of 2026-12-17T11:55:00.000Z',
+      'Gaps:',
+      '',
+      '=== GAME DOSSIER: nfl-1 ===',
+      'Fundamentals: Home (BUF): W-L 8-2 | L5: 4-1 | Away (KC): W-L 6-4 | L5: 3-2',
+      'Market: SPR BUF -1.5(-110) / KC +1.5(-110) | as of 2026-12-17T11:55:00.000Z',
+      'Gaps:',
     ].join('\n');
     const rawRequest = makeRawRequest();
     rawRequest.data = data;
@@ -944,7 +982,7 @@ describe('daily pick lock', () => {
       ],
       'run-l68-duplicate'
     );
-    const pick = buildLockedPick({
+    const pick = lockDailyPickForTest({
       report,
       snapshot,
       date: DATE,
@@ -960,11 +998,21 @@ describe('daily pick lock', () => {
   it('L68: rejects same-event duplicate legs with a duplicate reason', () => {
     const data = [
       '=== COMPACT SLATE ===',
-      'event_id=nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R1:SPR CHA -2.5(-110),R4:SPR CHA -2.5(-110)',
-      'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | rows=R7:SPR BUF -1.5(-110)',
+      'event_id=nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | commence=2026-12-17T19:00:00.000Z | rows=R1:SPR CHA -2.5(-110),R4:SPR CHA -2.5(-110)',
+      'event_id=nfl-1 | sport=americanfootball_nfl | Kansas City Chiefs @ Buffalo Bills | commence=2026-12-17T19:00:00.000Z | rows=R7:SPR BUF -1.5(-110)',
       '',
       '=== CRITICAL INJURIES & SCRATCHES ===',
       'None reported',
+      '',
+      '=== GAME DOSSIER: nba-1 ===',
+      'Fundamentals: Home (CHA): W-L 7-3 | L5: 4-1 | Away (LAC): W-L 5-5 | L5: 2-3',
+      'Market: SPR CHA -2.5(-110) / LAC +2.5(-110) | as of 2026-12-17T11:55:00.000Z',
+      'Gaps:',
+      '',
+      '=== GAME DOSSIER: nfl-1 ===',
+      'Fundamentals: Home (BUF): W-L 8-2 | L5: 4-1 | Away (KC): W-L 6-4 | L5: 3-2',
+      'Market: SPR BUF -1.5(-110) / KC +1.5(-110) | as of 2026-12-17T11:55:00.000Z',
+      'Gaps:',
     ].join('\n');
     const rawRequest = makeRawRequest();
     rawRequest.data = data;
@@ -978,7 +1026,7 @@ describe('daily pick lock', () => {
       ],
       'run-l68-same-event-duplicate'
     );
-    const pick = buildLockedPick({
+    const pick = lockDailyPickForTest({
       report,
       snapshot,
       date: DATE,
@@ -1000,7 +1048,7 @@ describe('daily pick lock', () => {
       ],
       'run-l68-unique'
     );
-    const pick = buildLockedPick({
+    const pick = lockDailyPickForTest({
       report,
       snapshot,
       date: DATE,
@@ -1023,7 +1071,7 @@ describe('daily pick lock', () => {
     handlers.critic = () => JSON.stringify({ seat: 'critic', verdicts: extraVerdicts });
     handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
     const snapshot = adaptShadowSnapshot(makeRawRequest());
-    const report = await runShadowSwarm(snapshot, { runId: 'run-critic-extra-row-daily' });
+    const report = await runDailySwarm(snapshot, { runId: 'run-critic-extra-row-daily' });
 
     expect(report.finalStatus).toBe('failed');
     expect(calls.critic).toHaveLength(2);
@@ -1032,7 +1080,7 @@ describe('daily pick lock', () => {
     expect(criticSeat.violationCodes).toEqual(['UNCITED_ROW']);
     expect(criticSeat.rawVerdicts).toEqual(extraVerdicts);
     expect(criticSeat.attempts).toHaveLength(2);
-    const pick = buildLockedPick({ report, snapshot, date: DATE, lessons: null });
+    const pick = lockDailyPickForTest({ report, snapshot, date: DATE, lessons: null });
     expect(pick.status).toBe('no_play');
     expect(pick.legs).toEqual([]);
     expect(pick.stake.units).toBe(0);
@@ -1052,8 +1100,8 @@ describe('daily pick lock', () => {
         picks: DAILY_MANAGER_CARD.picks.slice(0, 2),
         summary: 'Only two legs qualified.',
       });
-    const twoLegReport = await runShadowSwarm(snapshot, { lessons, runId: 'run-two-legs' });
-    const twoLegPick = buildLockedPick({ report: twoLegReport, snapshot, date: DATE, lessons });
+    const twoLegReport = await runDailySwarm(snapshot, { lessons, runId: 'run-two-legs' });
+    const twoLegPick = lockDailyPickForTest({ report: twoLegReport, snapshot, date: DATE, lessons });
     expect(twoLegPick.status).toBe('no_play');
     expect(twoLegPick.legs).toEqual([]);
     expect(twoLegPick.noPlayReason).toContain('exactly 3 legs');
@@ -1098,8 +1146,8 @@ describe('daily pick lock', () => {
         ],
         summary: 'Three picks but only two games.',
       });
-    const repeatedEventReport = await runShadowSwarm(snapshot, { lessons, runId: 'run-repeat-event' });
-    const repeatedEventPick = buildLockedPick({
+    const repeatedEventReport = await runDailySwarm(snapshot, { lessons, runId: 'run-repeat-event' });
+    const repeatedEventPick = lockDailyPickForTest({
       report: repeatedEventReport,
       snapshot,
       date: '2026-12-18',
@@ -1137,8 +1185,8 @@ describe('daily pick lock', () => {
           { row: 'R99', reason: 'missing row' },
         ],
       });
-    const missingRowReport = await runShadowSwarm(snapshot, { lessons, runId: 'run-missing-row' });
-    const missingRowPick = buildLockedPick({
+    const missingRowReport = await runDailySwarm(snapshot, { lessons, runId: 'run-missing-row' });
+    const missingRowPick = lockDailyPickForTest({
       report: missingRowReport,
       snapshot,
       date: '2026-12-19',
@@ -1556,10 +1604,10 @@ describe('audit and lessons updates', () => {
     const lessonsPath = await writeTempFile(dir, 'Shadow-Analyst-Lessons.md', LESSONS_MD);
     const lessons = await loadLessonsDocument(lessonsPath);
     const snapshot = adaptShadowSnapshot(makeRawRequest());
-    const report = await runShadowSwarm(snapshot, { lessons, runId: 'run-l63-citations' });
+    const report = await runDailySwarm(snapshot, { lessons, runId: 'run-l63-citations' });
     expect(report.lessons.rulesApplied.map((rule) => rule.id)).toEqual(['RULE-001', 'RULE-002']);
 
-    const pick = buildLockedPick({
+    const pick = lockDailyPickForTest({
       report,
       snapshot,
       date: DATE,
@@ -1690,7 +1738,7 @@ describe('audit and lessons updates', () => {
     handlers.a2 = () => JSON.stringify(A2_CARD);
     handlers.critic = () => JSON.stringify(CRITIC_CARD);
     handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
-    const threeReport = await runShadowSwarm(snapshot, { runId: 'run-legs-3' });
+    const threeReport = await runDailySwarm(snapshot, { runId: 'run-legs-3' });
     expect(threeReport.finalStatus).toBe('ok');
     expect(threeReport.errors).toEqual([]);
     expect(threeReport.consensus).toMatchObject({
@@ -1702,7 +1750,7 @@ describe('audit and lessons updates', () => {
     const threePicks = (threeReport.finalManagerResult as any).picks;
     expect(threePicks).toHaveLength(3);
     expect(threePicks.every((pick: any) => pick.row && pick.side && pick.oddsAmerican && pick.reason)).toBe(true);
-    const threePick = buildLockedPick({ report: threeReport, snapshot, date: DATE, lessons: null });
+    const threePick = lockDailyPickForTest({ report: threeReport, snapshot, date: DATE, lessons: null });
     expect(threePick.status).toBe('locked');
     expect(threePick.legs.map((leg) => leg.rowId)).toEqual(['R1', 'R4', 'R7']);
     expect(threePick.parlay.legCount).toBe(3);
@@ -1735,7 +1783,7 @@ describe('audit and lessons updates', () => {
         })),
         summary: 'Nine candidate legs; final three legs.',
       });
-    const nineReport = await runShadowSwarm(snapshot, { runId: 'run-legs-9' });
+    const nineReport = await runDailySwarm(snapshot, { runId: 'run-legs-9' });
     expect(nineReport.finalStatus).toBe('ok');
     expect(nineReport.errors).toEqual([]);
     expect(nineReport.consensus).toMatchObject({
@@ -1748,7 +1796,7 @@ describe('audit and lessons updates', () => {
     expect(ninePicks).toHaveLength(3);
     expect(ninePicks.map((pick: any) => pick.row)).toEqual(['R1', 'R4', 'R7']);
     expect(ninePicks.every((pick: any) => pick.oddsAmerican && pick.reason)).toBe(true);
-    const ninePick = buildLockedPick({ report: nineReport, snapshot, date: DATE, lessons: null });
+    const ninePick = lockDailyPickForTest({ report: nineReport, snapshot, date: DATE, lessons: null });
     expect(ninePick.status).toBe('locked');
     expect(ninePick.parlay.legCount).toBe(3);
 
@@ -1783,7 +1831,7 @@ describe('audit and lessons updates', () => {
         ],
         summary: 'Only two approved legs exist.',
       });
-    const twoReport = await runShadowSwarm(snapshot, { runId: 'run-legs-2' });
+    const twoReport = await runDailySwarm(snapshot, { runId: 'run-legs-2' });
     expect(twoReport.finalStatus).toBe('no_play');
     expect(twoReport.errors).toEqual([]);
     expect(twoReport.consensus).toMatchObject({
@@ -1802,13 +1850,13 @@ describe('audit and lessons updates', () => {
       picks: [],
       reason: expect.stringContaining('insufficient_approved_legs: 2 approved row(s) available; 3 legs required'),
     });
-    const twoPick = buildLockedPick({ report: twoReport, snapshot, date: DATE, lessons: null });
+    const twoPick = lockDailyPickForTest({ report: twoReport, snapshot, date: DATE, lessons: null });
     expect(twoPick.status).toBe('no_play');
     expect(twoPick.noPlayReason).toContain('insufficient_approved_legs: 2 approved row(s) available; 3 legs required');
   });
 
   it('replay regression: Manager names unapproved R165 plus two approved rows; records rejection, keeps two legs, and scrubs R165 from reasoning/components', async () => {
-    const replayData = DATA3.replace(
+    const replayData = DAILY_DATA.replace(
       'rows=R1:SPR CHA -2.5(-110),R2:ML CHA(-150),R3:TOT O 220.5(-110)',
       'rows=R1:SPR CHA -2.5(-110),R2:ML CHA(-150),R3:TOT O 220.5(-110),R165:ML USU(-800)'
     );
@@ -1860,7 +1908,7 @@ describe('audit and lessons updates', () => {
         ],
       });
 
-    const report = await runShadowSwarm(snapshot, { runId: 'run-replay-r165', targetLegs: 3 });
+    const report = await runDailySwarm(snapshot, { runId: 'run-replay-r165', targetLegs: 3 });
     const managerPrompt = calls.manager[0]!.prompt;
     const approved = report.consensus!.approvedRowIds;
     expect(approved).toEqual(['R1', 'R4', 'R7']);
@@ -1895,7 +1943,7 @@ describe('audit and lessons updates', () => {
       report.errors.some((error) => /manager pick R165 rejected: not in critic-approved rows/.test(error.message))
     ).toBe(true);
 
-    const pick = buildLockedPick({ report, snapshot, date: DATE, lessons: null });
+    const pick = lockDailyPickForTest({ report, snapshot, date: DATE, lessons: null });
     expect(pick.status).toBe('no_play');
     expect(pick.noPlayReason).toMatch(/^manager_unapproved_pick\b/);
     const storedText = JSON.stringify({
