@@ -307,3 +307,9 @@ Base: `main` `011c93b6`.
 - [x] Read-only real-call evidence: recorded live reports in `task.md` (lines 87-109) and `walkthrough.md` name Mistral 402 subscription and Cohere answers/deadline/Cohere ok; available `.live-verify` files are blocked auth reports with no provider calls. No live calls made for this change.
 - [x] QA: changed-path tests 13 files / 124 tests pass; shadow-swarm suite 8 files / 89 tests pass; `npm run test:unit` 382 files / 2979 passed / 6 skipped; `npm run lint` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
 - [x] Git Master: commit `722bda9`, push `fix/tps-remove-mistral`, open PR **#405** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/405); not merged.
+
+### Rebase `fix/tps-remove-mistral` onto `c8109baa` (post #404)
+- [x] Rebase onto `c8109baa`; conflicts only in `task.md`/`implementation_plan.md`, resolved keeping both #404 section and Mistral section. #404 approved-row enumeration, `rejectedPickIds`, record scrub, and manager prompts remain; Mistral removal and `no_remaining_provider` remain.
+- [x] Verify code: `buildManagerSeatPrompt`/`fitManagerSeatContent` pass `approvedRowIds` + `boardContextOnly: true` to `scorecardManager.ts`; full board is marked `[CONTEXT ONLY — NOT PICKABLE]` and only Critic-approved rows are pickable. `getProviderReport()` filters to registered `PROVIDER_ROSTER` providers and excludes removed providers.
+- [x] QA: changed-path tests 34 files / 299 tests pass (#404 + #405 paths); shadow-swarm suite 8 files / 90 tests pass; `npm run test:unit` 382 files / 2980 passed / 6 skipped; `npm run lint` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
+- [ ] Push rebased branch and report new head SHA.
