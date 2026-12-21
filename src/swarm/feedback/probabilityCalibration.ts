@@ -101,11 +101,13 @@ export function calibrateProbability(raw: number, fit: CalibrationFit, sportKey?
 export type ProbabilityCalibrationStatus = 'calibrated' | 'calibration_unavailable';
 
 export interface ProbabilityCalibrationResult {
-  rawProbability: number;
-  calibratedProbability: number;
+  rawProbability: number | null;
+  calibratedProbability: number | null;
   calibrationVersion: string;
   sampleSize: number;
   status: ProbabilityCalibrationStatus;
+  /** Named reason when status is calibration_unavailable. */
+  reason?: string;
 }
 
 function calibrationSampleSize(fit: CalibrationFit, sportKey?: string): number {
@@ -114,13 +116,15 @@ function calibrationSampleSize(fit: CalibrationFit, sportKey?: string): number {
   return fit.sampleSize;
 }
 
-function preserveRawProbability(raw: number): number {
-  return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : clampProbability(raw);
+function preserveRawProbability(raw: number | null): number | null {
+  if (raw === null || !Number.isFinite(raw) || raw < 0 || raw > 1) return null;
+  return raw;
 }
 
 export function unavailableProbabilityCalibration(
-  raw: number,
-  sampleSize = 0
+  raw: number | null,
+  sampleSize = 0,
+  reason = 'calibration_state_missing'
 ): ProbabilityCalibrationResult {
   const rawProbability = preserveRawProbability(raw);
   return {
@@ -129,6 +133,7 @@ export function unavailableProbabilityCalibration(
     calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
     sampleSize,
     status: 'calibration_unavailable',
+    reason,
   };
 }
 
@@ -136,20 +141,30 @@ export function readProbabilityCalibrationMarker(value: unknown): ProbabilityCal
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const candidate = value as Record<string, unknown>;
   if (typeof candidate.calibrationVersion !== 'string' || !candidate.calibrationVersion.trim()) return null;
-  const raw = Number(candidate.rawProbability);
-  const calibrated = Number(candidate.calibratedProbability);
-  if (!Number.isFinite(raw) || raw < 0 || raw > 1 || !Number.isFinite(calibrated) || calibrated < 0 || calibrated > 1) {
-    return null;
-  }
+  const parseProbability = (entry: unknown): number | null | undefined => {
+    if (entry === null || entry === undefined) return null;
+    const numeric = Number(entry);
+    if (!Number.isFinite(numeric) || numeric < 0 || numeric > 1) return undefined;
+    return numeric;
+  };
+  const raw = parseProbability(candidate.rawProbability);
+  const calibrated = parseProbability(candidate.calibratedProbability);
+  if (raw === undefined || calibrated === undefined) return null;
   const sampleSize = Math.max(0, Math.floor(Number(candidate.sampleSize) || 0));
   const status: ProbabilityCalibrationStatus =
     candidate.status === 'calibration_unavailable' ? 'calibration_unavailable' : 'calibrated';
+  if (status === 'calibrated' && (raw === null || calibrated === null)) return null;
+  if (status === 'calibration_unavailable' && (raw === null) !== (calibrated === null)) return null;
+  const reason = typeof candidate.reason === 'string' && candidate.reason.trim()
+    ? candidate.reason.trim()
+    : undefined;
   return {
     rawProbability: raw,
     calibratedProbability: calibrated,
     calibrationVersion: candidate.calibrationVersion.trim(),
     sampleSize,
     status,
+    ...(reason ? { reason } : {}),
   };
 }
 
@@ -167,9 +182,16 @@ export function applyProbabilityCalibration(
   if (input && typeof input === 'object' && typeof input.calibrationVersion === 'string') {
     return { ...input };
   }
-  const raw = preserveRawProbability(Number(input));
-  if (!fit || fit.sampleSize < PROBABILITY_CALIBRATION_MIN_SAMPLES) {
-    return unavailableProbabilityCalibration(raw, fit?.sampleSize ?? 0);
+  const rawNumber = Number(input);
+  const raw = preserveRawProbability(Number.isFinite(rawNumber) ? rawNumber : null);
+  if (!fit) {
+    return unavailableProbabilityCalibration(raw, 0, 'calibration_state_missing');
+  }
+  if (fit.sampleSize < PROBABILITY_CALIBRATION_MIN_SAMPLES) {
+    return unavailableProbabilityCalibration(raw, fit.sampleSize, 'calibration_sample_too_small');
+  }
+  if (raw === null) {
+    return unavailableProbabilityCalibration(null, fit.sampleSize, 'win_probability_out_of_range');
   }
   const calibrated = calibrateProbability(raw, fit, sportKey);
   return {

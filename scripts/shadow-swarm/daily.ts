@@ -378,44 +378,76 @@ function extractConfidence(manager: any, report: ShadowRunReport): { confidence:
   return { confidence: 0.5, source: 'default' };
 }
 
-function extractWinProbability(manager: any): {
-  winProbability: number;
-  source: string;
+function extractWinProbability(
+  manager: any,
+  reportCalibration?: ProbabilityCalibrationResult | null
+): {
+  winProbability: number | null;
+  source: string | null;
   probabilityCalibration: ProbabilityCalibrationResult;
 } | null {
-  const meta = manager && typeof manager.metadata === 'object' && manager.metadata ? manager.metadata : {};
+  if (!manager || typeof manager !== 'object') {
+    if (!reportCalibration) return null;
+    return {
+      winProbability:
+        reportCalibration.status === 'calibrated'
+          ? reportCalibration.calibratedProbability
+          : reportCalibration.rawProbability,
+      source: null,
+      probabilityCalibration: reportCalibration,
+    };
+  }
+  const meta = manager.metadata && typeof manager.metadata === 'object' ? manager.metadata : {};
   const marker = readProbabilityCalibrationMarker(
-    meta.probabilityCalibration ?? manager?.probabilityCalibration
+    meta.probabilityCalibration ?? manager.probabilityCalibration ?? reportCalibration
   );
   const candidates: Array<[unknown, string]> = [
+    [manager.winProbability, 'manager.winProbability'],
+    [manager.win_probability, 'manager.win_probability'],
+    [manager.parlayWinProbability, 'manager.parlayWinProbability'],
+    [manager.parlay_win_probability, 'manager.parlay_win_probability'],
+    [manager.probability, 'manager.probability'],
     [meta.winProbability, 'manager.metadata.winProbability'],
     [meta.win_probability, 'manager.metadata.win_probability'],
     [meta.parlayWinProbability, 'manager.metadata.parlayWinProbability'],
     [meta.parlay_win_probability, 'manager.metadata.parlay_win_probability'],
     [meta.probability, 'manager.metadata.probability'],
-    [manager?.winProbability, 'manager.winProbability'],
-    [manager?.win_probability, 'manager.win_probability'],
-    [manager?.parlayWinProbability, 'manager.parlayWinProbability'],
-    [manager?.parlay_win_probability, 'manager.parlay_win_probability'],
-    [manager?.probability, 'manager.probability'],
   ];
+  let sawInvalid = false;
   for (const [raw, source] of candidates) {
     if (raw === undefined || raw === null || raw === '') continue;
     const winProbability = normalizeWinProbability(raw);
     if (winProbability !== null) {
       const probabilityCalibration =
-        marker ?? unavailableProbabilityCalibration(winProbability);
+        marker ?? unavailableProbabilityCalibration(winProbability, 0, 'calibration_state_missing');
+      const calibratedValue =
+        probabilityCalibration.status === 'calibrated'
+          ? probabilityCalibration.calibratedProbability
+          : probabilityCalibration.rawProbability;
       return {
-        winProbability:
-          probabilityCalibration.status === 'calibrated'
-            ? probabilityCalibration.calibratedProbability
-            : probabilityCalibration.rawProbability,
+        winProbability: calibratedValue ?? null,
         source,
         probabilityCalibration,
       };
     }
+    sawInvalid = true;
   }
-  return null;
+  const probabilityCalibration =
+    marker ??
+    unavailableProbabilityCalibration(
+      null,
+      0,
+      sawInvalid ? 'win_probability_out_of_range' : 'missing_win_probability'
+    );
+  const markerValue =
+    probabilityCalibration.status === 'calibrated'
+      ? probabilityCalibration.calibratedProbability
+      : probabilityCalibration.rawProbability;
+  return {
+    winProbability: markerValue ?? null,
+    source: null,
+    probabilityCalibration,
+  };
 }
 
 function extractManagerPicks(manager: any): Array<{ rowId: string; reason: string | null }> {
@@ -758,7 +790,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
 
   const stake = extractStake(manager);
   const { confidence, source: confidenceSource } = extractConfidence(manager, report);
-  const explicitWinProbability = extractWinProbability(manager);
+  const explicitWinProbability = extractWinProbability(manager, report.probabilityCalibration);
   let parlayDecimalOdds: number | null = null;
   if (legs.every((leg) => leg.oddsDecimal !== null)) {
     parlayDecimalOdds = roundTo(

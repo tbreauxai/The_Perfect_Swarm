@@ -252,3 +252,33 @@ Remove Mistral from every selectable code path and model/route map; keep Cohere 
 - [x] `npm run test:unit` — 382 files / 2979 passed / 6 skipped
 - [x] `npm run lint` — exit 0
 - [x] `node scripts/generate-architecture-map.mjs` — exit 0
+
+---
+
+# Manager Parlay Win Probability Plan (2026-12-21)
+
+Base: `main` `32ab25c0`; branch `fix/tps-manager-win-probability`.
+
+## Goal
+Make the Manager output require one explicit parlay win probability (0 to 1), route it through the #403 calibration owner, and keep the pick with named `calibration_unavailable` provenance when the probability is missing/out of range or calibration state is missing/under-sampled.
+
+## Design
+- `src/swarm/schemas.ts`: `ManagerResponseSchema` includes required top-level `winProbability` with description "honest estimate (0 to 1) that the selected parlay wins; not confidence; null when passing". Preprocessing tolerates an omitted key (null) and invalid/out-of-range values reach the contract for named rejection. `guardManagerResponse` preserves it (and normalizes `win_probability`/`parlayWinProbability`/`probability` aliases).
+- Prompt contract: shared `MANAGER_WIN_PROBABILITY_INSTRUCTION` appended to `buildManagerTargetLegInstruction` and used as fallback in single/paged shadow Manager prompts (`prompts.ts`, `seatContent.ts`); live Manager prompts (`MANAGER_SYSTEM_INSTRUCTION`, `COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION`, `renderScorecardManagerPrompt`, `renderScorecardManagerBoardPage`) include the same short instruction.
+- `src/swarm/feedback/probabilityCalibration.ts`: `ProbabilityCalibrationResult` carries optional `reason`; `rawProbability`/`calibratedProbability` are nullable for omitted/out-of-range values; reasons are `missing_win_probability`, `win_probability_out_of_range`, `calibration_state_missing`, `calibration_sample_too_small`. `readProbabilityCalibrationMarker` accepts null pairs on unavailable markers. Calibration formula unchanged.
+- `scripts/shadow-swarm/contracts.ts`: `calibrateManagerProbability` is still the single owner. It returns existing marker on repeat (no-op); valid probability goes through `applyProbabilityCalibration`; missing/out-of-range returns unavailable marker with null raw/calibrated and named reason (invalid field cleared to null); never drops legs or changes staking/odds/leg count.
+- `scripts/shadow-swarm/run.ts`, `daily.ts`: report top-level `probabilityCalibration` is set whenever the Manager contract ran (including `calibration_unavailable` with reason); `buildLockedPick` reads the marker and writes the full provenance into `pick.json`, keeping raw probability when under-sampled and null when omitted/out-of-range.
+
+## Regression tests
+- Manager reporting top-level `winProbability` gets raw/calibrated/version/sample size in report and pick; prompt includes required instruction.
+- Omitted probability records `calibration_unavailable` + `missing_win_probability`, keeps same locked legs/stake/parlay.
+- Out-of-range probability rejects with `win_probability_out_of_range`, keeps legs, pick probability null, invalid field cleared.
+- Under-sampled calibration records raw probability + sample size + `calibration_sample_too_small`.
+- Second calibration call remains a no-op; `ManagerResponseSchema` preserves/defaults `winProbability`; marker round-trips.
+
+## Checks
+- [x] Changed-path tests — 4 files / 45 tests pass
+- [x] Shadow-swarm suite — 8 files / 93 tests pass
+- [x] `npm run test:unit` — 382 files / 2984 passed / 6 skipped
+- [x] `npm run lint` — exit 0
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0

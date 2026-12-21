@@ -44,7 +44,7 @@ export function isUsableManagerOutput(input: unknown): boolean {
     // may use custom fields. They are usable when at least one unknown field carries
     // a real value; a null/empty manager shell still fails the checks above.
     const knownManagerKeys = new Set([
-        '_repaired', 'ui_title', 'summary', 'analysis', 'picks', 'wageringPass',
+        '_repaired', 'ui_title', 'summary', 'analysis', 'picks', 'wageringPass', 'winProbability',
         'criticApproved', 'pass', 'status', 'reason', 'components', 'scorecards',
         'metadata', 'winProbHome', 'win_prob_home', 'verdict', 'insights',
         'recommendations', 'title'
@@ -112,6 +112,12 @@ export function guardManagerResponse(input: unknown, defaultTitle: string = 'Exe
             raw.metadata = raw.md;
             wasRepaired = true;
         }
+    }
+
+    if (raw && typeof raw === 'object' && raw.winProbability === undefined) {
+        const alias = [raw.win_probability, raw.parlayWinProbability, raw.parlay_win_probability, raw.probability]
+            .find((value) => value !== undefined && value !== null && value !== '');
+        if (alias !== undefined) raw.winProbability = alias;
     }
 
     const normalizedScorecards = Array.isArray(raw?.scorecards)
@@ -325,6 +331,7 @@ export function guardManagerResponse(input: unknown, defaultTitle: string = 'Exe
         ...(raw && typeof raw.pass === 'boolean' ? { pass: raw.pass } : {}),
         ...(typeof resolvedCriticApproved === 'boolean' ? { criticApproved: resolvedCriticApproved } : {}),
         ...(raw && typeof raw.wageringPass === 'boolean' ? { wageringPass: raw.wageringPass } : {}),
+        ...(raw && raw.winProbability !== undefined ? { winProbability: raw.winProbability } : {}),
         ...(raw && raw.status ? { status: raw.status } : {}),
         ...(raw && raw.reason ? { reason: raw.reason } : {}),
         ...(wasRepaired ? { _repaired: true } : {})

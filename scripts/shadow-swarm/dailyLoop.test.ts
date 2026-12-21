@@ -695,7 +695,7 @@ describe('daily pick lock', () => {
     const managerWithProbability = () =>
       JSON.stringify({
         ...DAILY_MANAGER_CARD,
-        metadata: { ...DAILY_MANAGER_CARD.metadata, winProbability: 0.71 },
+        winProbability: 0.71,
       });
 
     handlers.manager = managerWithProbability;
@@ -704,6 +704,10 @@ describe('daily pick lock', () => {
       runId: 'run-cal-unavailable',
       calibrationFit: null,
     });
+    const managerPrompt = `${calls.manager.at(-1)?.systemInstruction || ''}\n${calls.manager.at(-1)?.prompt || ''}`;
+    expect(managerPrompt).toContain('winProbability');
+    expect(managerPrompt).toContain('0 to 1');
+    expect(managerPrompt).toMatch(/honest estimate/i);
     const unavailablePick = buildLockedPick({ report: unavailableReport, snapshot, date: DATE, lessons: null });
     expect(unavailableReport.probabilityCalibration).toMatchObject({
       rawProbability: 0.71,
@@ -711,6 +715,7 @@ describe('daily pick lock', () => {
       calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
       sampleSize: 0,
       status: 'calibration_unavailable',
+      reason: 'calibration_state_missing',
     });
     expect(unavailablePick.winProbability).toBe(0.71);
     expect(unavailablePick.probabilityCalibration).toEqual(unavailableReport.probabilityCalibration);
@@ -728,14 +733,103 @@ describe('daily pick lock', () => {
     expect(provenance.calibrationVersion).toBe(PROBABILITY_CALIBRATION_VERSION);
     expect(provenance.sampleSize).toBe(20);
     expect(provenance.calibratedProbability).toBeLessThan(0.71);
+    expect(provenance.reason).toBeUndefined();
     expect(calibratedPick.winProbability).toBe(provenance.calibratedProbability);
     expect(calibratedPick.probabilityCalibration).toEqual(provenance);
     expect((calibratedReport.finalManagerResult as any).metadata.probabilityCalibration).toEqual(provenance);
-    expect((calibratedReport.finalManagerResult as any).metadata.winProbability).toBe(provenance.calibratedProbability);
+    expect((calibratedReport.finalManagerResult as any).winProbability).toBe(provenance.calibratedProbability);
     expect(calibratedPick.legs.map((leg) => leg.rowId)).toEqual(unavailablePick.legs.map((leg) => leg.rowId));
     expect(calibratedPick.stake).toEqual(unavailablePick.stake);
     expect(calibratedPick.parlay).toEqual(unavailablePick.parlay);
     expect(calibratedReport.consensus?.managerSelectedLegCount).toBe(3);
+  });
+
+  it('keeps the same locked legs and records calibration_unavailable when the Manager omits winProbability', async () => {
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    handlers.manager = () => JSON.stringify({ ...DAILY_MANAGER_CARD, winProbability: 0.71 });
+    const baselineReport = await runShadowSwarm(snapshot, { lessons: null, runId: 'run-prob-baseline', calibrationFit: null });
+    const baselinePick = buildLockedPick({ report: baselineReport, snapshot, date: DATE, lessons: null });
+
+    handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
+    const missingReport = await runShadowSwarm(snapshot, { lessons: null, runId: 'run-prob-missing', calibrationFit: null });
+    const missingPick = buildLockedPick({ report: missingReport, snapshot, date: DATE, lessons: null });
+    expect(missingReport.finalStatus).toBe('ok');
+    expect(missingReport.probabilityCalibration).toMatchObject({
+      rawProbability: null,
+      calibratedProbability: null,
+      calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
+      sampleSize: 0,
+      status: 'calibration_unavailable',
+      reason: 'missing_win_probability',
+    });
+    expect(missingPick.status).toBe('locked');
+    expect(missingPick.winProbability).toBeNull();
+    expect(missingPick.winProbabilitySource).toBeNull();
+    expect(missingPick.probabilityCalibration).toEqual(missingReport.probabilityCalibration);
+    expect(missingPick.legs.map((leg) => leg.rowId)).toEqual(baselinePick.legs.map((leg) => leg.rowId));
+    expect(missingPick.stake).toEqual(baselinePick.stake);
+    expect(missingPick.parlay).toEqual(baselinePick.parlay);
+  });
+
+  it('rejects an out-of-range Manager winProbability with a named reason without corrupting the pick', async () => {
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    const fit = fitCalibration(
+      Array.from({ length: 20 }, (_, index) => ({
+        workflowId: `cal-range-${index}`,
+        appId: 'duelodds',
+        predictedProbability: 0.66,
+        outcome: 0 as const,
+        sportKey: 'baseball_mlb',
+        gradedAt: '2026-12-01T00:00:00Z',
+      }))
+    );
+    handlers.manager = () => JSON.stringify({ ...DAILY_MANAGER_CARD, winProbability: 1.5 });
+    const report = await runShadowSwarm(snapshot, { lessons: null, runId: 'run-prob-range', calibrationFit: fit });
+    const pick = buildLockedPick({ report, snapshot, date: DATE, lessons: null });
+    expect(report.finalStatus).toBe('ok');
+    expect(report.probabilityCalibration).toMatchObject({
+      rawProbability: null,
+      calibratedProbability: null,
+      calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
+      sampleSize: 20,
+      status: 'calibration_unavailable',
+      reason: 'win_probability_out_of_range',
+    });
+    expect(pick.status).toBe('locked');
+    expect(pick.winProbability).toBeNull();
+    expect(pick.winProbabilitySource).toBeNull();
+    expect(pick.probabilityCalibration).toEqual(report.probabilityCalibration);
+    expect(pick.legs.map((leg) => leg.rowId)).toEqual(['R1', 'R4', 'R7']);
+    expect((report.finalManagerResult as any).winProbability).toBeNull();
+  });
+
+  it('keeps the raw probability and sample size when calibration state is under-sampled', async () => {
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    const smallFit = fitCalibration(
+      Array.from({ length: 2 }, (_, index) => ({
+        workflowId: `cal-small-${index}`,
+        appId: 'duelodds',
+        predictedProbability: 0.66,
+        outcome: 0 as const,
+        sportKey: 'baseball_mlb',
+        gradedAt: '2026-12-01T00:00:00Z',
+      }))
+    );
+    handlers.manager = () => JSON.stringify({ ...DAILY_MANAGER_CARD, winProbability: 0.71 });
+    const report = await runShadowSwarm(snapshot, { lessons: null, runId: 'run-prob-small', calibrationFit: smallFit });
+    const pick = buildLockedPick({ report, snapshot, date: DATE, lessons: null });
+    expect(report.probabilityCalibration).toMatchObject({
+      rawProbability: 0.71,
+      calibratedProbability: 0.71,
+      calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
+      sampleSize: 2,
+      status: 'calibration_unavailable',
+      reason: 'calibration_sample_too_small',
+    });
+    expect(pick.winProbability).toBe(0.71);
+    expect(pick.winProbabilitySource).toBe('manager.winProbability');
+    expect(pick.probabilityCalibration).toEqual(report.probabilityCalibration);
+    expect(pick.legs.map((leg) => leg.rowId)).toEqual(['R1', 'R4', 'R7']);
   });
 
   it('treats a second Manager contract calibration call as a no-op', () => {

@@ -6,6 +6,8 @@ import {
   fitCalibration,
   formatCalibrationBrief,
   PROBABILITY_CALIBRATION_VERSION,
+  readProbabilityCalibrationMarker,
+  unavailableProbabilityCalibration,
   type ProbabilityObservation
 } from './probabilityCalibration.ts';
 import { sanitizeUngroundedClaims } from '../tools/claimGrounding.ts';
@@ -56,7 +58,8 @@ describe('swarm probability calibration', () => {
       calibratedProbability: 0.71,
       calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
       sampleSize: 0,
-      status: 'calibration_unavailable'
+      status: 'calibration_unavailable',
+      reason: 'calibration_state_missing'
     });
 
     const smallFit = fitCalibration([row(0.62, 0), row(0.62, 0)]);
@@ -66,8 +69,12 @@ describe('swarm probability calibration', () => {
       calibratedProbability: 0.71,
       calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
       sampleSize: 2,
-      status: 'calibration_unavailable'
+      status: 'calibration_unavailable',
+      reason: 'calibration_sample_too_small'
     });
+
+    const missingMarker = unavailableProbabilityCalibration(null, 0, 'missing_win_probability');
+    expect(readProbabilityCalibrationMarker(missingMarker)).toEqual(missingMarker);
   });
 
   it('builds a chronological Brier score trend series comparing Swarm against baselines', () => {

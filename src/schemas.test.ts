@@ -38,6 +38,23 @@ test('ManagerResponseSchema validates correct output', () => {
   expect(result.success).toBe(true);
 });
 
+test('ManagerResponseSchema preserves top-level winProbability and defaults an omitted value to null', () => {
+  const withProbability = ManagerResponseSchema.safeParse({
+    ui_title: 'Dashboard',
+    winProbability: 0.62,
+    components: []
+  });
+  expect(withProbability.success).toBe(true);
+  if (withProbability.success) expect(withProbability.data.winProbability).toBe(0.62);
+
+  const omitted = ManagerResponseSchema.safeParse({
+    ui_title: 'Dashboard',
+    components: []
+  });
+  expect(omitted.success).toBe(true);
+  if (omitted.success) expect(omitted.data.winProbability).toBeNull();
+});
+
 test('ManagerResponseSchema normalizes case variations and synonyms in trend', () => {
   const cases: Array<[any, 'up' | 'down' | 'neutral' | undefined]> = [
     ['UP', 'up'],

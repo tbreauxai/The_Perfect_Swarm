@@ -383,6 +383,6 @@ export interface ShadowRunReport {
   degradedDiversityDetail?: ShadowDiversityDegradation;
   /** Per-provider call counts, cap hits, cooldowns and named route status. */
   providerReport?: ProviderLimiterReport;
-  /** Raw and calibrated Manager parlay probability provenance when one is reported. */
+  /** Raw and calibrated Manager parlay probability provenance; unavailable entries name the reason. */
   probabilityCalibration?: ProbabilityCalibrationResult | null;
 }

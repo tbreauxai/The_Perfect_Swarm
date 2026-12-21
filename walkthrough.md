@@ -654,3 +654,32 @@ Branch `fix/provider-quota-dead-routes`, base `main` `f7fd57bc`.
 - `npm run test:unit`: 382 files, 2979 passed, 6 skipped.
 - `npm run lint`: exit 0.
 - `node scripts/generate-architecture-map.mjs`: exit 0, no map diff.
+
+---
+
+# Manager Parlay Win Probability Walkthrough (2026-12-21)
+
+## Base / branch
+- Base: `main` `32ab25c0`
+- Branch: `fix/tps-manager-win-probability`
+
+## Changes
+- `src/swarm/schemas.ts`, `src/swarm/parser/managerGuards.ts`: Manager output schema now carries `winProbability` (required for a parlay ticket: 0 to 1, honest estimate the selected parlay wins, not confidence; null when passing). Omitted values pass as null; out-of-range/invalid values reach the contract; top-level aliases normalize to `winProbability`.
+- `src/swarm/engine/constants.ts`, `src/swarm/engine/scorecardManager.ts`, `scripts/shadow-swarm/contracts.ts`, `prompts.ts`, `seatContent.ts`: added one short `winProbability` instruction to the Manager response contract and both single and paged Manager prompts (live and shadow), keeping only Critic-approved rows pickable and the full board context-only.
+- `src/swarm/feedback/probabilityCalibration.ts`: added optional `reason` and nullable raw/calibrated values for unavailable markers; named reasons `missing_win_probability`, `win_probability_out_of_range`, `calibration_state_missing`, `calibration_sample_too_small`; marker reader accepts unavailable null pairs; calibration formula untouched.
+- `scripts/shadow-swarm/contracts.ts`: `enforceManagerContract` still owns calibration once. Valid probability gets raw/calibrated/version/sample size; omitted/out-of-range returns `calibration_unavailable` with reason and null probability without dropping legs; under-sampled/missing state keeps raw probability and sample size; second call returns existing marker.
+- `scripts/shadow-swarm/daily.ts`, `types.ts`, `run.ts`: report top-level `probabilityCalibration` and `pick.json` carry the full marker; pick keeps null probability when omitted/out-of-range and raw when unavailable calibration; staking, odds maths, leg selection and leg count unchanged.
+- `scripts/shadow-swarm/README.md`: documented required `winProbability`, prompt instruction, unavailable reasons, and report/pick provenance.
+
+## Regression
+- `scripts/shadow-swarm/dailyLoop.test.ts`: top-level probability calibration + prompt instruction; omitted probability keeps the same locked legs with `missing_win_probability`; out-of-range rejected with `win_probability_out_of_range` without corrupting the pick; under-sampled calibration keeps raw + sample size; second contract call no-op.
+- `src/swarm/feedback/probabilityCalibration.test.ts`: missing/under-sampled reasons and unavailable null marker round-trip.
+- `src/schemas.test.ts`: schema preserves top-level probability and defaults omitted to null.
+- `scripts/shadow-swarm/seatModelFit.test.ts`: paged Manager pages include the `winProbability` instruction.
+
+## Checks
+- [x] Changed-path tests — 4 files / 45 tests pass
+- [x] Shadow-swarm suite — 8 files / 93 tests pass
+- [x] `npm run test:unit` — 382 files / 2984 passed / 6 skipped
+- [x] `npm run lint` — exit 0
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0

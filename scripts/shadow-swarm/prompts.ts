@@ -25,7 +25,11 @@ import {
   SHADOW_STEAM_MOVE_THRESHOLD_POINTS,
   SHADOW_STEAM_WINDOW_MINUTES,
 } from './lineMovement.ts';
-import { buildManagerTargetLegInstruction, parseTargetLegCount } from './contracts.ts';
+import {
+  buildManagerTargetLegInstruction,
+  MANAGER_WIN_PROBABILITY_INSTRUCTION,
+  parseTargetLegCount,
+} from './contracts.ts';
 import {
   buildSnapshotBoardFreshness,
   formatBoardFreshnessPrompt,
@@ -223,7 +227,7 @@ export function buildManagerSeatPrompt(
   const resolvedTargetLegs = targetLegs ?? parseTargetLegCount(snapshot.task, snapshot.userPrompt) ?? undefined;
   const targetLegSection = resolvedTargetLegs
     ? `\n\n${buildManagerTargetLegInstruction(resolvedTargetLegs)}`
-    : '';
+    : `\n\n${MANAGER_WIN_PROBABILITY_INSTRUCTION}`;
   return {
     systemInstruction,
     prompt: `${lessonsSection}${managerPrompt}${targetLegSection}`,
