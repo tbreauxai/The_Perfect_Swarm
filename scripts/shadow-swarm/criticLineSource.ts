@@ -1,7 +1,14 @@
 import type { GameHeader } from '../../src/swarm/context/gameHeaders.ts';
 import type { UnifiedGameDossierEntry } from '../../src/swarm/engine/unifiedDossier.ts';
-import type { RowOptionEntry } from '../../src/swarm/tools/marketRowBinding.ts';
+import type { RowLineFreshness, RowOptionEntry } from '../../src/swarm/tools/marketRowBinding.ts';
 import type { ShadowCriticLineCheck } from './types.ts';
+import {
+  buildBoardFreshness,
+  buildRowLineFreshness,
+  SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES,
+} from './lineFreshness.ts';
+
+export { SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES };
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -11,13 +18,6 @@ function clean(value: unknown): string {
   return String(value ?? '').replace(/\s+/g, ' ').trim();
 }
 
-function parseIsoMs(value: string | undefined): number | null {
-  if (!value) return null;
-  const match = value.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/i);
-  if (!match) return null;
-  const ms = Date.parse(match[0]);
-  return Number.isFinite(ms) ? ms : null;
-}
 
 function isMarketAvailable(market: string | undefined): boolean {
   const text = clean(market);
@@ -146,23 +146,6 @@ function inferSteamMovement(params: {
   return pickRole === steamRole ? 'for' : 'against';
 }
 
-function staleDateReason(params: {
-  market: string;
-  asOf: string | null;
-  commence: string | undefined;
-}): string | null {
-  const { market, asOf, commence } = params;
-  if (/\bSTALE\b/i.test(market)) return 'snapshot market source is marked STALE';
-  const asOfMs = parseIsoMs(asOf || market.match(/\bas of\s+([^|\n]+)/i)?.[1]);
-  const commenceMs = parseIsoMs(commence);
-  if (asOfMs !== null && commenceMs !== null) {
-    if (asOfMs > commenceMs) return 'snapshot source as-of is after event start';
-    if (commenceMs - asOfMs > 24 * 60 * 60 * 1000) {
-      return 'snapshot source is from another day (>24h before event)';
-    }
-  }
-  return null;
-}
 
 /**
  * Binds one cited row to the snapshot market source. The row label is the line
@@ -177,13 +160,38 @@ export function buildCriticLineCheck(params: {
   rowEntry?: RowOptionEntry;
   header?: GameHeader;
   entry?: UnifiedGameDossierEntry;
+  freshness?: RowLineFreshness | null;
+  referenceTimeMs?: number | null;
+  slateDate?: string | null;
 }): ShadowCriticLineCheck {
-  const { label, marketKind, side, header, entry } = params;
+  const { label, marketKind, side, header, entry, rowEntry } = params;
   void params.row;
-  void params.rowEntry;
   const market = clean(entry?.market);
   const asOf = clean(entry?.asOf) || clean(market.match(/\bas of\s+([^|\n]+)/i)?.[1]) || null;
+  const freshness =
+    params.freshness ||
+    rowEntry?.lineFreshness ||
+    buildRowLineFreshness({
+      placedLine: label,
+      market,
+      asOf,
+      header,
+      slateDate: params.slateDate,
+      referenceTimeMs: params.referenceTimeMs,
+      thresholdMinutes: SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES,
+    });
   const tokens = extractRowLineTokens(label);
+  if (freshness.stale) {
+    const ageText = freshness.ageMinutes !== null ? `line age ${freshness.ageMinutes}m` : `line age ${freshness.ageStatus}`;
+    return {
+      status: 'stale_line_date',
+      movement: 'unknown',
+      rowLine: label,
+      sourceLine: null,
+      sourceAsOf: asOf,
+      reason: `${freshness.reason} (${ageText}); named stale_line_date (${freshness.ageStatus}), not movement`,
+    };
+  }
   if (!isMarketAvailable(market)) {
     return {
       status: 'stale_line_missing',
@@ -192,17 +200,6 @@ export function buildCriticLineCheck(params: {
       sourceLine: null,
       sourceAsOf: asOf,
       reason: 'no snapshot Market source; named stale_line_missing; do not cite movement',
-    };
-  }
-  const dateReason = staleDateReason({ market, asOf, commence: header?.commence });
-  if (dateReason) {
-    return {
-      status: 'stale_line_date',
-      movement: 'unknown',
-      rowLine: label,
-      sourceLine: null,
-      sourceAsOf: asOf,
-      reason: `${dateReason}; named stale_line_date, not movement`,
     };
   }
   if (!marketHasTokens(market, tokens)) {
@@ -244,6 +241,8 @@ export function buildCriticRowLineChecks(params: {
   entries: UnifiedGameDossierEntry[];
   marketByRow: Map<string, string>;
   sideByRow: Map<string, string>;
+  referenceTimeMs?: number | null;
+  slateDate?: string | null;
 }): Map<string, ShadowCriticLineCheck> {
   const headerById = new Map(
     (params.headers || []).map((header) => [String(header.eventId || '').toLowerCase(), header])
@@ -251,6 +250,13 @@ export function buildCriticRowLineChecks(params: {
   const entryById = new Map(
     (params.entries || []).map((entry) => [String(entry.eventId || '').toLowerCase(), entry])
   );
+  const boardFreshness = buildBoardFreshness({
+    headers: params.headers,
+    entries: params.entries,
+    rowMap: params.rowMap,
+    referenceTimeMs: params.referenceTimeMs,
+    slateDate: params.slateDate,
+  });
   const checks = new Map<string, ShadowCriticLineCheck>();
   for (const rawRow of params.citedRows || []) {
     const row = String(rawRow || '').trim().toUpperCase();
@@ -269,6 +275,9 @@ export function buildCriticRowLineChecks(params: {
         rowEntry,
         header,
         entry,
+        freshness: rowEntry?.lineFreshness || boardFreshness.rows.get(row),
+        referenceTimeMs: boardFreshness.referenceTimeMs,
+        slateDate: params.slateDate,
       })
     );
   }

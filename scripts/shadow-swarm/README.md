@@ -148,6 +148,25 @@ always runs the scorecard seat flow even if the exported request had `scorecardM
   (v2 twins when `JUDGMENT_SCHEMA_V2` is on), `scorecardToAnalystReport`, `buildBlackboard`,
   `ManagerResponseSchema`.
 
+## Line freshness contract
+
+Every slate row carries `lineFreshness` metadata: placed line, `asOf`, age in minutes at row build time,
+`ageStatus`, source date, slate date, stale flag, reason, and the shared threshold. The default row build
+time is the newest line `asOf` on the board; `runShadowSwarm` accepts optional `now`, `slateDate`, and
+`referenceTimeMs` overrides. Missing or unparseable `asOf` yields the named `age_unavailable` status,
+never a silent age. One constant `SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES = 180` in
+`scripts/shadow-swarm/lineFreshness.ts` is shared by proposers, the Critic gate, and lock/report code.
+
+Proposer prompts show the line age on every row and the rule to skip stale rows; the server also drops
+freshness-stale proposal picks and parlay rows before the Critic (an all-stale board is still sent to the
+Critic audit so every cited row gets a named veto). Critic line checks use the same freshness builder and
+return `stale_line_date` with the named `stale_age`/`stale_date`/`stale_market` reason; an approve verdict
+on a freshness-stale row is forced to veto. The lock (`pick`) refuses any stale leg with
+`stale_leg_line: <leg> age=<age> status=<status> (<reason>)`. Each seat report entry has `freshness`
+(threshold, rows in board, `droppedForFreshness`, dropped row ids, proposal rows dropped, oldest/newest
+line age for all and eligible rows, age-unavailable rows); the report top level also records a freshness
+summary.
+
 ## Model capability fit
 
 A seat is model agnostic. Seat prompts are built once without provider/model input (the

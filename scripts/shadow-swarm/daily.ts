@@ -2,7 +2,14 @@ import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getEventIdForPick, parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
 import type { ShadowSnapshot } from './adapter.ts';
+import type { RowLineFreshness } from '../../src/swarm/tools/marketRowBinding.ts';
 import { assertShadowSnapshotContextComplete } from './snapshotContext.ts';
+import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
+import {
+  buildBoardFreshness,
+  buildRowLineFreshness,
+  SHADOW_LINE_FRESHNESS_AGE_UNAVAILABLE,
+} from './lineFreshness.ts';
 import {
   SHADOW_DAILY_PARLAY_LEGS,
   SHADOW_INSUFFICIENT_APPROVED_LEGS,
@@ -33,6 +40,7 @@ export interface ShadowPickLeg {
   oddsAmerican: number | null;
   oddsDecimal: number | null;
   pickReason: string | null;
+  lineFreshness?: RowLineFreshness | null;
 }
 
 export interface ShadowLessonCitation {
@@ -83,6 +91,7 @@ export interface RowCatalogEntry {
   line: number | null;
   oddsAmerican: number | null;
   oddsDecimal: number | null;
+  lineFreshness?: RowLineFreshness | null;
 }
 
 export function roundTo(value: number, digits = 4): number {
@@ -163,8 +172,18 @@ export function parseOptionText(optionText: string): {
 }
 
 /** Indexes compact-slate option rows (and R# table lines as fallback) from snapshot data. */
-export function buildRowCatalog(data: string): Map<string, RowCatalogEntry> {
+export function buildRowCatalog(
+  data: string,
+  options: { slateDate?: string | null; referenceTimeMs?: number | null } = {}
+): Map<string, RowCatalogEntry> {
   const headers = parseGameHeaders(data, undefined);
+  const entries = parseSnapshotUnifiedDossier(data);
+  const boardFreshness = buildBoardFreshness({
+    headers,
+    entries,
+    slateDate: options.slateDate,
+    referenceTimeMs: options.referenceTimeMs,
+  });
   const catalog = new Map<string, RowCatalogEntry>();
   for (const header of headers) {
     for (const option of header.options || []) {
@@ -172,6 +191,14 @@ export function buildRowCatalog(data: string): Map<string, RowCatalogEntry> {
       const rowId = option.id.trim().toUpperCase();
       if (catalog.has(rowId)) continue;
       const parsed = parseOptionText(option.text);
+      const lineFreshness =
+        boardFreshness.rows.get(rowId) ||
+        buildRowLineFreshness({
+          placedLine: option.text.trim(),
+          header,
+          slateDate: options.slateDate,
+          referenceTimeMs: boardFreshness.referenceTimeMs,
+        });
       catalog.set(rowId, {
         rowId,
         eventId: header.eventId || null,
@@ -183,6 +210,7 @@ export function buildRowCatalog(data: string): Map<string, RowCatalogEntry> {
         line: parsed.line,
         oddsAmerican: parsed.oddsAmerican,
         oddsDecimal: americanToDecimal(parsed.oddsAmerican),
+        lineFreshness,
       });
     }
   }
@@ -202,6 +230,16 @@ export function buildRowCatalog(data: string): Map<string, RowCatalogEntry> {
       eventId = null;
     }
     const header = eventId ? headers.find((h) => h.eventId === eventId) : undefined;
+    const lineFreshness =
+      boardFreshness.rows.get(rowId) ||
+      buildRowLineFreshness({
+        placedLine: optionText,
+        header,
+        market: entries.find((entry) => entry.eventId === eventId)?.market,
+        asOf: entries.find((entry) => entry.eventId === eventId)?.asOf,
+        slateDate: options.slateDate,
+        referenceTimeMs: boardFreshness.referenceTimeMs,
+      });
     catalog.set(rowId, {
       rowId,
       eventId,
@@ -213,6 +251,7 @@ export function buildRowCatalog(data: string): Map<string, RowCatalogEntry> {
       line: parsed.line,
       oddsAmerican: parsed.oddsAmerican,
       oddsDecimal: americanToDecimal(parsed.oddsAmerican),
+      lineFreshness,
     });
   }
   return catalog;
@@ -600,8 +639,13 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
   }
 
   const headers = parseGameHeaders(snapshot.data, undefined);
-  const catalog = buildRowCatalog(snapshot.data);
+  const reportReferenceMs = report.freshness?.referenceTime ? Date.parse(report.freshness.referenceTime) : NaN;
+  const catalog = buildRowCatalog(snapshot.data, {
+    slateDate: date,
+    referenceTimeMs: Number.isFinite(reportReferenceMs) ? reportReferenceMs : null,
+  });
   const legs: ShadowPickLeg[] = [];
+  const staleLegs: string[] = [];
   for (const pick of managerPicks) {
     const entry = catalog.get(pick.rowId);
     if (!entry) {
@@ -609,6 +653,14 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
         `manager pick row ${pick.rowId} is not present in the snapshot slate rows`,
         typeof manager.summary === 'string' ? manager.summary.trim() : undefined
       );
+    }
+    const lineFreshness = entry.lineFreshness || null;
+    if (lineFreshness?.stale) {
+      const ageText =
+        lineFreshness.ageMinutes !== null
+          ? `${lineFreshness.ageMinutes}m`
+          : SHADOW_LINE_FRESHNESS_AGE_UNAVAILABLE;
+      staleLegs.push(`${entry.rowId} age=${ageText} status=${lineFreshness.ageStatus} (${lineFreshness.reason})`);
     }
     legs.push({
       rowId: entry.rowId,
@@ -622,7 +674,14 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
       oddsAmerican: entry.oddsAmerican,
       oddsDecimal: entry.oddsDecimal,
       pickReason: pick.reason || `Critic-approved row ${entry.rowId}`,
+      lineFreshness,
     });
+  }
+  if (staleLegs.length > 0) {
+    return makeNoPlay(
+      `stale_leg_line: ${staleLegs.join('; ')}`,
+      typeof manager.summary === 'string' ? manager.summary.trim() : undefined
+    );
   }
 
   const eventIds = legs.map((leg) => leg.eventId);

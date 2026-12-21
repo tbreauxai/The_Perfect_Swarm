@@ -15,6 +15,25 @@ export const SPREAD_SIDE_RULE = `SPREAD SIDE:
 
 export type RowPriceTier = 'value' | 'fair' | 'taxed';
 
+export type RowLineFreshnessStatus =
+  | 'fresh'
+  | 'stale_age'
+  | 'stale_date'
+  | 'stale_market'
+  | 'age_unavailable';
+
+export interface RowLineFreshness {
+  placedLine: string;
+  asOf: string | null;
+  ageMinutes: number | null;
+  ageStatus: RowLineFreshnessStatus;
+  sourceDate: string | null;
+  slateDate: string | null;
+  stale: boolean;
+  reason: string;
+  thresholdMinutes: number;
+}
+
 export interface RowOptionEntry {
   rowId: string;
   text: string;
@@ -23,6 +42,7 @@ export interface RowOptionEntry {
   sport?: string;
   away?: string;
   home?: string;
+  lineFreshness?: RowLineFreshness;
 }
 
 export interface MarketToolRecord {
