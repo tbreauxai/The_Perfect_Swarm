@@ -270,13 +270,27 @@ export function buildCompactRunDiagnostics(params: {
             const parsedFrom = fromProvider
                 ? { provider: fromProvider, model: fromModel }
                 : parseProviderAndModel(ev.modelName);
+            const isNamedProviderSkip =
+                rawReason === 'auth_failure' ||
+                rawReason === 'billing_failure' ||
+                rawReason === 'daily_cap_reached' ||
+                rawReason === 'rate_limited' ||
+                promptStr.includes('auth_failure') ||
+                promptStr.includes('billing_failure') ||
+                promptStr.includes('daily_cap_reached') ||
+                promptStr.includes('rate_limited');
+            const namedProviderSkipReason = /\b(auth_failure|billing_failure|daily_cap_reached|rate_limited)\b/.exec(rawReason)?.[1]
+                || /\b(auth_failure|billing_failure|daily_cap_reached|rate_limited)\b/.exec(promptStr)?.[1];
             const isBillingCooldownSkip =
                 rawReason === '[BILLING_COOLDOWN_SKIP]' ||
                 rawReason.includes('[BILLING_COOLDOWN_SKIP]') ||
                 snippetStr.includes('[BILLING_COOLDOWN_SKIP]') ||
-                promptStr.includes('[BILLING_COOLDOWN_SKIP]');
+                promptStr.includes('[BILLING_COOLDOWN_SKIP]') ||
+                namedProviderSkipReason === 'auth_failure' ||
+                namedProviderSkipReason === 'billing_failure';
             const isCooldownSkip =
                 isBillingCooldownSkip ||
+                isNamedProviderSkip ||
                 rawReason === '[COOLDOWN_SKIP]' ||
                 rawReason.includes('[COOLDOWN_SKIP]') ||
                 snippetStr.includes('[COOLDOWN_SKIP]') ||
@@ -286,11 +300,12 @@ export function buildCompactRunDiagnostics(params: {
             const status = typeof rawStatus === 'number' && Number.isFinite(rawStatus)
                 ? rawStatus
                 : extractHttpStatus(rawErr);
-            const reasonCode = isBillingCooldownSkip
-                ? '[BILLING_COOLDOWN_SKIP]'
-                : (isCooldownSkip
-                    ? '[COOLDOWN_SKIP]'
-                    : (/^(?:LIMITER_SKIP|dead_model|unparsed_json|max_tokens|[a-z0-9_:-]{3,40})$/i.test(rawReason) ? rawReason : undefined));
+            const reasonCode = namedProviderSkipReason
+                || (isBillingCooldownSkip
+                    ? '[BILLING_COOLDOWN_SKIP]'
+                    : (isCooldownSkip
+                        ? '[COOLDOWN_SKIP]'
+                        : (/^(?:LIMITER_SKIP|dead_model|unparsed_json|max_tokens|[a-z0-9_:-]{3,40})$/i.test(rawReason) ? rawReason : undefined)));
             const skipDurationMs = typeof fo?.durationMs === 'number' && Number.isFinite(fo.durationMs)
                 ? Math.max(0, Math.round(fo.durationMs))
                 : (typeof ev.durationMs === 'number' && Number.isFinite(ev.durationMs) ? Math.max(0, Math.round(ev.durationMs)) : 0);

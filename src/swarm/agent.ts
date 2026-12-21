@@ -21,8 +21,9 @@ import {
     UNSATISFIABLE_BUDGET_WAIT_MS,
     MODEL_COOLDOWN_MS,
     BREAKER_OPEN_MS,
-    BILLING_COOLDOWN_MS,
     isBillingOrAuthError,
+    classifyAuthOrBillingFailure,
+    classifyProviderError,
     isBadOutputError,
     isGeminiProjectWideFailure,
     LimiterSkipError
@@ -1400,8 +1401,14 @@ export class Agent {
                     if (skipReason.startsWith('skipped_tpm_wait:')) {
                         console.warn(`[${this.role}][${currentTarget.provider}/${preCheck.targetModel}] ${skipReason}`);
                     }
-                    const isBillingCooldownSkip = skipReason.includes('[BILLING_COOLDOWN_SKIP]');
-                    const isCooldownSkip = !isBillingCooldownSkip && skipReason.includes('[COOLDOWN_SKIP]');
+                    const authBillingSkipMatch = skipReason.match(/\b(auth_failure|billing_failure)\b/);
+                    const namedSkipReason = authBillingSkipMatch
+                        ? authBillingSkipMatch[1]
+                        : (skipReason.includes('daily_cap_reached')
+                            ? 'daily_cap_reached'
+                            : (skipReason.includes('rate_limited') ? 'rate_limited' : null));
+                    const isBillingCooldownSkip = Boolean(authBillingSkipMatch) || skipReason.includes('[BILLING_COOLDOWN_SKIP]');
+                    const isCooldownSkip = isBillingCooldownSkip || skipReason.includes('[COOLDOWN_SKIP]') || skipReason.includes('model on cooldown') || Boolean(namedSkipReason);
                     let nextHealthyFallback: ProviderCredential | undefined;
                     let nextHealthyFallbackModel = '';
                     for (let j = targetIdx + 1; j < targetChain.length; j++) {
@@ -1428,9 +1435,10 @@ export class Agent {
                     lastFailedModel = preCheck.targetModel;
                     lastError = new Error(skipReason);
                     const redactedSkipReason = redactErrorSnippet(skipReason);
-                    const resolvedReason = isBillingCooldownSkip
-                        ? '[BILLING_COOLDOWN_SKIP]'
-                        : (isCooldownSkip ? '[COOLDOWN_SKIP]' : skipReason);
+                    const resolvedReason = namedSkipReason
+                        || (isBillingCooldownSkip
+                            ? '[BILLING_COOLDOWN_SKIP]'
+                            : (isCooldownSkip ? '[COOLDOWN_SKIP]' : skipReason));
                     context.addEvent({
                         agentRole: eventRole,
                         action: 'Provider Skipped',
@@ -1996,6 +2004,16 @@ export class Agent {
                     const failoverReason = typeof err?.reason === 'string' && err.reason.trim()
                         ? err.reason.trim()
                         : errorSnippet;
+                    const authBillingNamedReason = isBadOutputFailure
+                        ? null
+                        : classifyAuthOrBillingFailure(err);
+                    const providerFailureKind = isBadOutputFailure
+                        ? null
+                        : classifyProviderError(String(currentTarget.provider), errMsg);
+                    const namedProviderFailureReason = authBillingNamedReason
+                        || (providerFailureKind === 'daily_cap' && (httpStatus === 429 || /429|quota|daily|rpd/i.test(errMsg))
+                            ? 'daily_cap_reached'
+                            : (providerFailureKind === 'rate_limit' && httpStatus === 429 ? 'rate_limited' : null));
                     const attemptDurationMs = Math.max(0, Date.now() - attemptStartTime);
                     const errorEvent = {
                         agentRole: eventRole,
@@ -2010,6 +2028,7 @@ export class Agent {
                             status: httpStatus,
                             errorSnippet,
                             reason: failoverReason,
+                            ...(namedProviderFailureReason ? { providerFailureReason: namedProviderFailureReason } : {}),
                             durationMs: attemptDurationMs
                         },
                         failover: {
@@ -2018,6 +2037,7 @@ export class Agent {
                             status: httpStatus,
                             errorSnippet,
                             reason: failoverReason,
+                            ...(namedProviderFailureReason ? { providerFailureReason: namedProviderFailureReason } : {}),
                             durationMs: attemptDurationMs
                         }
                     };
@@ -2183,13 +2203,12 @@ export class Agent {
                         hasNonGeminiFallbackLater &&
                         (geminiTimeoutRetriedByAdapter || geminiTimeoutRetryUsed);
                     const skipGeminiSiblings = isProjectWideGeminiFailure || skipGeminiAfterTimeout;
-                    if (isProjectWideGeminiFailure) {
-                        const cooldownMs = (httpStatus === 401 || httpStatus === 402 || httpStatus === 403) ? BILLING_COOLDOWN_MS : MODEL_COOLDOWN_MS;
-                        const reasonPrefix = (httpStatus === 401 || httpStatus === 402 || httpStatus === 403) ? '[BILLING_COOLDOWN_SKIP] ' : '';
+                    if (isProjectWideGeminiFailure && httpStatus !== 401 && httpStatus !== 402 && httpStatus !== 403) {
+                        // Auth/billing already set a run-scoped cooldown via recordFailure; never add a timed retry path.
                         globalProviderLimiter.openProviderCooldown(
                             'gemini',
-                            cooldownMs,
-                            `${reasonPrefix}gemini project-wide error (${httpStatus ?? 'unknown'}): ${errorSnippet}`
+                            MODEL_COOLDOWN_MS,
+                            `gemini_project_wide_error (${httpStatus ?? 'unknown'}): ${errorSnippet}`
                         );
                     }
 
@@ -2264,6 +2283,7 @@ export class Agent {
                                     status: httpStatus,
                                     errorSnippet,
                                     reason: failoverReason,
+                                    ...(namedProviderFailureReason ? { providerFailureReason: namedProviderFailureReason } : {}),
                                     durationMs: attemptDurationMs
                                 },
                                 failover: {
@@ -2274,6 +2294,7 @@ export class Agent {
                                     status: httpStatus,
                                     errorSnippet,
                                     reason: failoverReason,
+                                    ...(namedProviderFailureReason ? { providerFailureReason: namedProviderFailureReason } : {}),
                                     durationMs: attemptDurationMs
                                 }
                             });

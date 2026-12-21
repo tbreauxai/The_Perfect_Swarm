@@ -137,9 +137,11 @@ const MANAGER_CARD = {
 };
 
 let calls: Array<{ provider: string; role: string; model: string; system: string; prompt: string }>;
+let quotaClock: { advance(): void } | null = null;
 
 beforeEach(() => {
   calls = [];
+  quotaClock = null;
   vi.stubEnv('GEMINI_API_KEY', 'test-gemini');
   vi.stubEnv('GROQ_API_KEY', 'test-groq');
   vi.stubEnv('OPENROUTER_API_KEY', 'sk-or-v1-test-openrouter');
@@ -163,6 +165,7 @@ beforeEach(() => {
           system: String(options.systemInstruction || ''),
           prompt: String(options.prompt || ''),
         });
+        quotaClock?.advance();
         if (/quant/i.test(role)) return JSON.stringify(A1_CARD);
         if (/market/i.test(role)) return JSON.stringify(A2_CARD);
         if (/critic|risk/i.test(role)) {
@@ -303,6 +306,11 @@ describe('seat model capability fit', () => {
   });
 
   it('runs shadow replay with a2 Groq on the 37-game slate: paged fit, no prompt-size fallback, no degraded diversity', async () => {
+    // Gemini pages both a1 and Manager (6 + 6 calls); keep the 10 RPM quota window clear
+    // so this test measures seat-fit paging, not the pre-call RPM cap.
+    let fakeNow = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    quotaClock = { advance: () => { fakeNow += 60_001; } };
     const waitSpy = vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
     const capacitySpy = vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
     const snapshot = adaptShadowSnapshot(makeRequest(37, SIGNALS));
@@ -311,6 +319,9 @@ describe('seat model capability fit', () => {
     expect(report.finalStatus).toBe('ok');
     expect(report.errors).toEqual([]);
     expect(report.degradedDiversity).toBe(false);
+    expect(report.freshness).toBeTruthy();
+    expect(report.steam).toBeTruthy();
+    expect(report.providerReport).toBeTruthy();
 
     const a1 = report.seats.find(seat => seat.seat === 'a1')!;
     const a2 = report.seats.find(seat => seat.seat === 'a2')!;
@@ -339,6 +350,13 @@ describe('seat model capability fit', () => {
     expect(a2.fallbacks).toBeUndefined();
     expect(critic.provider).toBe('openrouter');
     expect(manager.provider).toBe('gemini');
+
+    const geminiReport = report.providerReport!.providers.find(p => p.provider === 'gemini');
+    expect(geminiReport?.calls).toBe(calls.filter(call => call.provider === 'gemini').length);
+    expect(geminiReport?.dailyResetBoundary).toBe('gemini_pacific_midnight');
+    const reportByProvider = new Map(report.providerReport!.providers.map(p => [p.provider, p]));
+    expect(reportByProvider.get('github')).toMatchObject({ status: 'retired', selectable: false });
+    expect(reportByProvider.get('mistral')).toMatchObject({ status: 'unreliable' });
 
     // No provider switch on prompt size anywhere in the run.
     expect(report.fallbacks.some(fallback => /prompt_exceeds_provider_limit/i.test(String(fallback.reason || fallback.error || '')))).toBe(false);

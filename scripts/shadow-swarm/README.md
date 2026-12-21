@@ -228,6 +228,29 @@ The 37-game / 222-row 2026-12-19 sized replay shows:
 
 a2 stays on `groq / openai/gpt-oss-120b` for all 6 pages; `degradedDiversity` is `false`.
 
+## Provider quota accounting and route status
+
+The shadow report top level carries `providerReport` from
+`globalProviderLimiter.getProviderReport()`: per-provider `calls`, `callsLastMinute`,
+`callsToday`, `capHits`, `rateLimitHits`, `dailyCapHits`, `lastFailureReason`, `skipReason`,
+`dailyResetBoundary`, `dailyResetAt`, `limits` (RPM/RPD/TPM/input), and `cooldowns` with named
+`kind`/`reason` (`daily_cap_reached`, `rate_limited`, `auth_failure`, `billing_failure`,
+`circuit_open`, `model_dead`, `model_cooldown`). Each provider also carries a named route status:
+GitHub is `retired` (`retired_github_adapter`, `selectable: false`, never registered or
+selectable at runtime); Mistral and Cohere stay on the roster with `unreliable` status
+(`unreliable_mistral_route`, `unreliable_cohere_route`) so Tyler can decide the roster while
+calls stop wasting requests. The CLI prints a `provider` line for providers with calls, cap hits,
+cooldowns, or non-active status.
+
+Request counters are per provider and per `provider::model` for requests per minute and per day and
+increment before the provider call, so a reached cap skips with `daily_cap_reached` or
+`rate_limited` instead of eating a 429. Daily resets use provider-specific boundaries: Gemini
+resets at `gemini_pacific_midnight` (America/Los_Angeles); the UTC-reset providers name their own
+`<provider>_utc_midnight` boundary. Daily-cap 429 responses cool only until the provider reset and
+never open the 5-minute breaker; short 429s cool the model for 60s (`rate_limited`), never until
+tomorrow. HTTP 401/402/403 set run-scoped `auth_failure`/`billing_failure` with the provider name
+and no timed 30-minute retry.
+
 ## Validation and fail-closed behavior
 
 - Each analyst reply is validated by the real scorecard validator. An invalid scorecard

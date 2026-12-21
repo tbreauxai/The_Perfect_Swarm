@@ -247,3 +247,30 @@ Base: `main` `f7fd57bcd6a9f7388716c773922dc8776f66d0bd` (PR #400 squash-merged; 
 - [x] QA: changed-path tests (6 files / 74 tests), `npm run test:unit` (381 files / 2967 passed / 6 skipped), `npm run lint` (exit 0), `node scripts/generate-architecture-map.mjs` (exit 0).
 - [x] Scribe: update README, walkthrough, task.md.
 - [x] Git Master: commit, push branch, open PR against `main`, report changes and Tyler needs.
+
+---
+
+## **[Provider Quota Accounting & Dead Routes | 2026-12-21 | `fix/provider-quota-dead-routes`]**
+
+Base: `main` `f7fd57bc`; branch `fix/provider-quota-dead-routes`.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Audited limiter/registry/report gaps: no pre-call RPM/RPD counters for provider or model; daily reset/cooldown shared UTC midnight; daily cap 429 mixed with short 429; 401/402/403 took 30-minute timed cooldown; GitHub adapter still registered; Mistral/Cohere had no named route status in reports.
+- [x] Plan: add capability RPM/RPD caps and per-provider reset boundaries; pre-call counters and named `daily_cap_reached`/`rate_limited` reasons; run-scoped `auth_failure`/`billing_failure`; gate retired GitHub out of registry; provider report in shadow + workflow result; regressions.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] `modelCapabilities.ts`: added RPM/RPD caps per provider/model (Groq 30/1,000; gpt-oss 120b/20b model 100 RPD; Gemini 10/250; OpenRouter 20/50; Mistral 60/1,000; Cohere 20/1,000; NVIDIA 40/1,000; Cloudflare 30/10,000) and provider-specific daily reset helpers: `gemini_pacific_midnight` via America/Los_Angeles, UTC providers `<provider>_utc_midnight`.
+- [x] `limiter.ts`: pre-call provider + `provider::model` RPM/RPD timestamp counters prune at each provider's reset boundary, increment before each provider call (including 503 retry) and skip with named `daily_cap_reached` or `rate_limited`; daily cap 429 cools until provider reset with no breaker; short 429 cools model for 60s (`RATE_LIMIT_COOLDOWN_MS`) with `rate_limited`; 401/402/403 classify `auth_failure`/`billing_failure` with provider name and run-scoped cooldown (no timed 30-minute path); `getProviderReport()`/`getReport()` records calls, cap hits, cooldowns and named route status (GitHub `retired`, Mistral/Cohere `unreliable`, roster unchanged).
+- [x] `registry.ts`: removed GitHub registration and added retired gate so `list()` omits github and `get('github')` throws the retired message; `agent.ts`/`runDiagnostics.ts` preserve named auth/billing/rate/daily skip reasons and add `providerFailureReason`; `engine/types.ts`, `engine/index.ts`, `fastPath.ts`, `scripts/shadow-swarm/{types,run,cli}.ts`, `scripts/shadow-swarm/README.md`, `README.md` emit/print `providerReport`; architecture map updated.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Added `src/swarm/providers/providerQuotaDeadRoutes.test.ts`: low daily cap stops calls before cap; model RPD counter; daily cap 429 `daily_cap_reached` no breaker + restart at reset; Gemini Pacific reset boundary; short 429 `rate_limited` 60s cooldown; 401/402 auth/billing run-scoped no timed retry and zero extra calls; retired GitHub never selectable + named Mistral/Cohere report statuses.
+- [x] Updated limiter/backpressure/registry/billing repro expectations; `seatModelFit.test.ts` advances the fake provider clock for the 12-call Gemini paging replay and asserts `providerReport` wiring (calls, reset boundary, retired/unreliable routes).
+- [x] QA results: changed-path 10 files / 58 tests pass; shadow-swarm suite 7 files / 82 tests pass; `npm run test:unit` 381 files / 2969 passed / 6 skipped exit 0; `npm run lint` exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `task.md`, `implementation_plan.md`, `walkthrough.md`, `README.md`, `scripts/shadow-swarm/README.md`.
+
+## **[Stage 5 | Persona: Git Master]**
+- [x] Commit, push `fix/provider-quota-dead-routes`, open one PR against `main` (not merged); report changes and what Tyler needs.
+- [x] Rebased onto `9c00ca80` (PR #401 merged); resolved docs/types conflicts keeping freshness, `lineMovement`/steam, and `providerReport`/quota fields together; prompt and shared freshness modules unchanged from #401. Changed-path 13 files / 99 tests pass; shadow-swarm suite 8 files / 87 tests pass; `npm run test:unit` 382 files / 2974 passed / 6 skipped exit 0; `npm run lint` exit 0; architecture map exit 0.

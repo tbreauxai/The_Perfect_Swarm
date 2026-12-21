@@ -201,6 +201,13 @@ function printRunSummary(report: ShadowRunReport, outPath: string): void {
     }
   }
   printCriticAuditLines(report);
+  for (const provider of report.providerReport?.providers || []) {
+    if (provider.calls === 0 && provider.capHits === 0 && provider.cooldowns.length === 0 && provider.status === 'active') continue;
+    const cooldowns = provider.cooldowns.map((c) => `${c.scope}:${c.model || provider.provider}=${c.reason}`).join(',') || 'none';
+    console.log(
+      `  provider ${provider.provider} [${provider.statusLabel}] calls=${provider.calls} capHits=${provider.capHits} cooldowns=${cooldowns}`
+    );
+  }
   if (report.consensus) {
     const verdicts = report.consensus.criticVerdictCounts;
     const verdictCounts = verdicts

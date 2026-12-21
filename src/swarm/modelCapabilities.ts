@@ -34,6 +34,10 @@ export interface ModelCapabilities {
   supportsStrictJsonSchema: boolean;
   /** Provider limiter: requests/tokens per minute (when managed). */
   tokensPerMinute?: number;
+  /** Pre-call request cap per minute (provider and model counters). */
+  requestsPerMinute?: number;
+  /** Pre-call request cap per provider day (reset boundary is provider-specific). */
+  requestsPerDay?: number;
   concurrency: number;
   minSpacingMs: number;
   /** True for real providers that have limiter/TPM tracking. */
@@ -63,6 +67,8 @@ export interface ProviderLimitsShape {
   concurrency: number;
   minSpacingMs: number;
   tokensPerMinute?: number;
+  requestsPerMinute?: number;
+  requestsPerDay?: number;
   maxInputTokens?: number;
 }
 
@@ -111,6 +117,8 @@ const GROQ_DEFAULTS: CapabilityOverrides = {
   supportsJsonSchema: true,
   supportsStrictJsonSchema: true,
   tokensPerMinute: 7_000,
+  requestsPerMinute: 30,
+  requestsPerDay: 1_000,
   concurrency: 1,
   minSpacingMs: 0,
   managed: true,
@@ -145,6 +153,8 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     supportsTools: true,
     supportsJsonSchema: false,
     supportsStrictJsonSchema: false,
+    requestsPerMinute: 10,
+    requestsPerDay: 250,
     concurrency: 2,
     minSpacingMs: 0,
     managed: true,
@@ -166,6 +176,8 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     supportsTools: true,
     supportsJsonSchema: true,
     supportsStrictJsonSchema: true,
+    requestsPerMinute: 60,
+    requestsPerDay: 1_000,
     concurrency: 1,
     minSpacingMs: 30_000,
     managed: true,
@@ -187,6 +199,8 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     supportsTools: true,
     supportsJsonSchema: true,
     supportsStrictJsonSchema: false,
+    requestsPerMinute: 20,
+    requestsPerDay: 1_000,
     concurrency: 1,
     minSpacingMs: 3_000,
     managed: true,
@@ -208,6 +222,8 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     supportsTools: true,
     supportsJsonSchema: true,
     supportsStrictJsonSchema: true,
+    requestsPerMinute: 20,
+    requestsPerDay: 50,
     concurrency: 1,
     minSpacingMs: 0,
     managed: true,
@@ -229,6 +245,8 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     supportsTools: true,
     supportsJsonSchema: true,
     supportsStrictJsonSchema: true,
+    requestsPerMinute: 40,
+    requestsPerDay: 1_000,
     concurrency: 2,
     minSpacingMs: 0,
     managed: true,
@@ -250,6 +268,8 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     supportsTools: true,
     supportsJsonSchema: true,
     supportsStrictJsonSchema: true,
+    requestsPerMinute: 30,
+    requestsPerDay: 10_000,
     concurrency: 2,
     minSpacingMs: 0,
     managed: true,
@@ -268,9 +288,12 @@ const MODEL_OVERRIDES: Record<string, CapabilityOverrides> = {
     maxCompletionTokens: 1_500,
     // Published free-tier limit is 8K TPM; the limiter keeps a 7K floor.
     publishedTokensPerMinute: 8_000,
+    // Observed key cap is 100 RPD; keep the pre-call model counter below the 429.
+    requestsPerDay: 100,
   } as CapabilityOverrides,
   'groq::openai/gpt-oss-20b': {
     publishedTokensPerMinute: 8_000,
+    requestsPerDay: 100,
   } as CapabilityOverrides,
   'groq::llama-3.3-70b-versatile': {
     tokensPerMinute: 12_000,
@@ -307,6 +330,101 @@ interface InternalOverrides extends CapabilityOverrides {
 }
 
 const INTERNAL_MODEL_OVERRIDES = MODEL_OVERRIDES as Record<string, InternalOverrides>;
+
+export interface ProviderDailyResetBoundary {
+  /** Named boundary, e.g. gemini_pacific_midnight. */
+  name: string;
+  timeZone: string;
+  description: string;
+}
+
+/** Real daily reset boundaries per provider (not one shared UTC midnight). */
+const PROVIDER_DAILY_RESET_BOUNDARIES: Record<string, { name: string; timeZone: string; description: string }> = {
+  // Google AI Studio free-tier RPD resets at midnight Pacific Time.
+  gemini: { name: 'pacific_midnight', timeZone: 'America/Los_Angeles', description: 'midnight America/Los_Angeles' },
+  groq: { name: 'utc_midnight', timeZone: 'UTC', description: 'midnight UTC' },
+  openrouter: { name: 'utc_midnight', timeZone: 'UTC', description: 'midnight UTC' },
+  cloudflare: { name: 'utc_midnight', timeZone: 'UTC', description: 'midnight UTC' },
+  nvidia: { name: 'utc_midnight', timeZone: 'UTC', description: 'midnight UTC' },
+  cohere: { name: 'utc_midnight', timeZone: 'UTC', description: 'midnight UTC' },
+  mistral: { name: 'utc_midnight', timeZone: 'UTC', description: 'midnight UTC' },
+};
+
+export function getProviderDailyResetBoundary(provider?: string): ProviderDailyResetBoundary {
+  const p = String(provider || '').trim().toLowerCase() || 'default';
+  const def = PROVIDER_DAILY_RESET_BOUNDARIES[p] || PROVIDER_DAILY_RESET_BOUNDARIES.groq!;
+  return {
+    name: `${p}_${def.name}`,
+    timeZone: def.timeZone,
+    description: def.description,
+  };
+}
+
+export function getProviderDailyResetName(provider?: string): string {
+  return getProviderDailyResetBoundary(provider).name;
+}
+
+function zonedParts(ms: number, timeZone: string): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(ms));
+  const value = (type: string): number => {
+    const part = parts.find((p) => p.type === type);
+    return part ? Number(part.value) : 0;
+  };
+  return {
+    year: value('year'),
+    month: value('month'),
+    day: value('day'),
+    hour: value('hour'),
+    minute: value('minute'),
+    second: value('second'),
+  };
+}
+
+function zonedMidnightUtc(year: number, month: number, day: number, timeZone: string): number {
+  if (timeZone === 'UTC') return Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+  const targetWallAsUtc = Date.UTC(year, month - 1, day, 0, 0, 0, 0);
+  let guess = targetWallAsUtc;
+  for (let i = 0; i < 4; i += 1) {
+    const p = zonedParts(guess, timeZone);
+    const actualWallAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+    const diff = targetWallAsUtc - actualWallAsUtc;
+    if (diff === 0) break;
+    guess += diff;
+  }
+  return guess;
+}
+
+/** Start (local midnight) of the provider's current quota day. */
+export function providerDayStart(provider: string, nowMs: number): number {
+  const { timeZone } = getProviderDailyResetBoundary(provider);
+  if (timeZone === 'UTC') {
+    const d = new Date(nowMs);
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0, 0);
+  }
+  const p = zonedParts(nowMs, timeZone);
+  return zonedMidnightUtc(p.year, p.month, p.day, timeZone);
+}
+
+/** Next provider-specific daily reset instant in epoch ms. */
+export function nextProviderDailyReset(provider: string, nowMs: number): number {
+  const { timeZone } = getProviderDailyResetBoundary(provider);
+  if (timeZone === 'UTC') {
+    const d = new Date(nowMs);
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0, 0);
+  }
+  const p = zonedParts(nowMs, timeZone);
+  const next = new Date(Date.UTC(p.year, p.month - 1, p.day + 1));
+  return zonedMidnightUtc(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), timeZone);
+}
 
 export function normalizeCapabilityProvider(provider?: string): string {
   return String(provider || '').trim().toLowerCase();
@@ -352,6 +470,8 @@ export function buildProviderLimits(): Record<string, ProviderLimitsShape> {
       concurrency: caps.concurrency,
       minSpacingMs: caps.minSpacingMs,
       ...(caps.tokensPerMinute !== undefined ? { tokensPerMinute: caps.tokensPerMinute } : {}),
+      ...(caps.requestsPerMinute !== undefined ? { requestsPerMinute: caps.requestsPerMinute } : {}),
+      ...(caps.requestsPerDay !== undefined ? { requestsPerDay: caps.requestsPerDay } : {}),
       maxInputTokens: caps.maxInputTokens,
     };
   }

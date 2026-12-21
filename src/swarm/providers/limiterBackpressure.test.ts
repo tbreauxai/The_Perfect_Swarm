@@ -30,7 +30,7 @@ describe("Module 2: Resilient Token Backpressure & Circuit Breaker Isolation", (
     expect(classifyProviderError("gemini", "RESOURCE_EXHAUSTED: quota exceeded")).toBe("rate_limit");
     expect(classifyProviderError("openrouter", "[SERVER_ERROR_503] service unavailable")).toBe("server_error");
     expect(classifyProviderError("groq", "[SERVER_ERROR_500] internal error")).toBe("server_error");
-    expect(classifyProviderError("openrouter", "free-models-per-day")).toBe("daily_quota");
+    expect(classifyProviderError("openrouter", "free-models-per-day")).toBe("daily_cap");
     expect(classifyProviderError("groq", "404 model not found")).toBe("model_dead");
     expect(classifyProviderError("groq", "400 invalid request")).toBe("other");
   });

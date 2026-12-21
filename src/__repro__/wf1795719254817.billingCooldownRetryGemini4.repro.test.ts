@@ -5,7 +5,7 @@ import { buildCompactRunDiagnostics } from '../swarm/engine/runDiagnostics.ts';
 import { runDeepAnalysisVerification } from '../swarm/engine/verificationPipeline.ts';
 import { AnalysisLifecycle } from '../swarm/lifecycle.ts';
 import { buildGeminiRequestConfig, GeminiAdapter } from '../swarm/providers/gemini.ts';
-import { BILLING_COOLDOWN_MS, globalProviderLimiter } from '../swarm/providers/limiter.ts';
+import { globalProviderLimiter } from '../swarm/providers/limiter.ts';
 import { clearCatalogCache } from '../swarm/server/modelsProvider.ts';
 import { auditMarketCoverageAndRowBinding } from '../swarm/tools/marketRowBinding.ts';
 
@@ -23,7 +23,7 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
     });
 
     describe('S1: Zero-retry instant cooldown on HTTP 401/402/403 & limit: 0 billing errors', () => {
-        it('aborts Mistral HTTP 402 in <50ms with 1 fetch total, fails over immediately, and skips Mistral in 0ms with [BILLING_COOLDOWN_SKIP] on subsequent call', async () => {
+        it('aborts Mistral HTTP 402 in <50ms with 1 fetch total, fails over immediately, and skips Mistral in 0ms with billing_failure on subsequent call', async () => {
             let mistralFetchCount = 0;
             let groqFetchCount = 0;
 
@@ -83,7 +83,8 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             expect(typeof firstOut).toBe('object');
 
             const skipReason = globalProviderLimiter.getSkipReason('mistral', 'mistral-small-2603');
-            expect(skipReason).toContain('[BILLING_COOLDOWN_SKIP]');
+            expect(skipReason).toContain('billing_failure');
+            expect(skipReason).toContain('mistral');
             expect(globalProviderLimiter.isAvailable('mistral', 'mistral-other-model')).toBe(false);
 
             // Second call in same workflow (e.g. Attempt 2 / Verifier) skips Mistral in 0ms without calling fetch
@@ -109,14 +110,14 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             expect(secondElapsedMs).toBeLessThan(100);
 
             const diag = buildCompactRunDiagnostics({ events: context.events, totalMs: 100 });
-            const billingSkipEntry = diag.failovers.find((f) => f.reason === '[BILLING_COOLDOWN_SKIP]');
+            const billingSkipEntry = diag.failovers.find((f) => f.reason === 'billing_failure');
             expect(billingSkipEntry).toBeDefined();
             expect(billingSkipEntry?.from.startsWith('mistral/')).toBe(true);
             expect(billingSkipEntry?.durationMs).toBe(0);
             expect(fetchSpy).toHaveBeenCalledTimes(3);
         });
 
-        it('places HTTP 401, 403, and 429 limit:0 on immediate 30-minute billing cooldown with zero retries', async () => {
+        it('places HTTP 401, 403, and 429 limit:0 on run-scoped auth/billing cooldown with zero retries', async () => {
             let calls401 = 0;
             let calls429Zero = 0;
             vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any) => {
@@ -158,7 +159,8 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             );
             await mAgent.run('Prompt 1', context, { responseMimeType: 'application/json', bypassCache: true });
             expect(calls401).toBe(1);
-            expect(globalProviderLimiter.getSkipReason('mistral', 'mistral-small-2603')).toContain('[BILLING_COOLDOWN_SKIP]');
+            expect(globalProviderLimiter.getSkipReason('mistral', 'mistral-small-2603')).toContain('auth_failure');
+            expect(globalProviderLimiter.getSkipReason('mistral', 'mistral-small-2603')).toContain('mistral');
 
             globalProviderLimiter.reset();
             const orAgent = new Agent(
@@ -173,12 +175,13 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             await orAgent.run('Prompt 2', context, { responseMimeType: 'application/json', bypassCache: true });
             expect(Date.now() - tStart).toBeLessThan(250);
             expect(calls429Zero).toBe(1);
-            expect(globalProviderLimiter.getSkipReason('openrouter', 'meta-llama/llama-3.3-70b-instruct:free')).toContain('[BILLING_COOLDOWN_SKIP]');
+            expect(globalProviderLimiter.getSkipReason('openrouter', 'meta-llama/llama-3.3-70b-instruct:free')).toContain('billing_failure');
 
-            // Also verify 403 directly sets a 30-minute cooldown
-            expect(BILLING_COOLDOWN_MS).toBe(30 * 60 * 1000);
+            // Also verify 403 billing directly sets a run-scoped billing cooldown
             globalProviderLimiter.recordFailure('nvidia', 'nv-model', 'Nvidia API Error (403): billing credit exhausted', true);
-            expect(globalProviderLimiter.getSkipReason('nvidia', 'nv-model')).toContain('[BILLING_COOLDOWN_SKIP]');
+            const nvidiaSkip = globalProviderLimiter.getSkipReason('nvidia', 'nv-model');
+            expect(nvidiaSkip).toContain('billing_failure');
+            expect(nvidiaSkip).toContain('nvidia');
         });
     });
 
