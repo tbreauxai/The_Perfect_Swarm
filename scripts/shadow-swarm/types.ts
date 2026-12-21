@@ -343,9 +343,11 @@ export interface ShadowConsensusRecord {
   managerSelectedLegCount: number;
   managerSelectedRowIds: string[];
   targetLegCount: number | null;
-  legCountReason: 'insufficient_approved_legs' | null;
+  legCountReason: 'insufficient_approved_legs' | 'manager_unapproved_pick' | null;
+  /** Manager picks rejected by the contract, with the rejection reason. */
+  rejectedPickIds: Array<{ row: string | null; reason: string }>;
   managerOutcome: 'not_run' | 'ok' | 'no_play' | 'failed';
-  noPlayCause: 'no_approved_rows' | 'insufficient_approved_legs' | 'manager_pass' | null;
+  noPlayCause: 'no_approved_rows' | 'insufficient_approved_legs' | 'manager_unapproved_pick' | 'manager_pass' | null;
   noPlayReason: string | null;
   managerConsensusClaimRejected: boolean;
   managerConsensusClaim: string | null;

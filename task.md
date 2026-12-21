@@ -284,3 +284,13 @@ Base: `main` `3cc42a20`.
 - [x] QA: added regressions in `src/swarm/feedback/probabilityCalibration.test.ts` and `scripts/shadow-swarm/dailyLoop.test.ts` (apply once, second call no-op, missing state raw + `calibration_unavailable`, report raw/calibrated/version/sample size, leg count/stake/odds unchanged).
 - [x] Checks: changed-path tests (2 files / 30 tests), shadow-swarm suite (8 files / 89 tests), `npm run test:unit` (382 files / 2978 passed / 6 skipped), `npm run lint` (exit 0), `node scripts/generate-architecture-map.mjs` (exit 0, no map diff).
 - [ ] Git Master: commit, push, open one PR against `main`.
+
+---
+
+## **[Manager Approved Rows + Record Cleanliness | 2026-12-21 | `fix/tps-manager-approved-rows`]**
+Base: `main` `011c93b6`.
+- [x] Architect: inspect replay failure, Manager prompt/renderer, Manager contract, pick reasoning, report consensus; plan one server-approved row list shared by prompt and contract, named rejection, fail-closed incomplete ticket, and post-contract text/component sanitization.
+- [x] Codesmith: pass `criticApprovedRowIds` from `runShadowSwarm` to `buildManagerSeatPrompt` and `fitManagerSeatContent`; render only that list as pickable and mark full board CONTEXT ONLY / NOT PICKABLE (including paged manager prompts); add `rejectedPickIds` with `{row, reason}` and named `manager_unapproved_pick` NO_PLAY when rejected picks leave fewer than target legs; keep remaining legs in result/consensus; sanitize summary, analysis, reason, pick reasons, scorecards, metadata reasoning text, and components to remove rejected row ids.
+- [x] QA: added replay regression in `scripts/shadow-swarm/dailyLoop.test.ts` (R165 + R1 + R4, target 3) and prompt/list assertions; changed-path tests (4 files / 72 tests), shadow-swarm suite (8 files / 90 tests), `npm run test:unit` (382 files / 2979 passed / 6 skipped), `npm run lint` (exit 0), architecture map (exit 0, no map diff).
+- [x] Scribe: updated `scripts/shadow-swarm/README.md`, `implementation_plan.md`, `walkthrough.md`.
+- [ ] Git Master: commit, push, open one PR against `main`.

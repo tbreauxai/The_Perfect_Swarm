@@ -179,9 +179,10 @@ export function fitManagerSeatContent(params: {
   model?: string;
   lessonsBlock?: string;
   targetLegs?: number;
+  approvedRowIds?: string[];
   raw: PromptParts;
 }): FitSeatContentResult {
-  const { snapshot, blackboard, provider, model, lessonsBlock, targetLegs, raw } = params;
+  const { snapshot, blackboard, provider, model, lessonsBlock, targetLegs, approvedRowIds, raw } = params;
   const headers = (blackboard.boardHeaders?.length
     ? blackboard.boardHeaders
     : parseGameHeaders(blackboard.board || snapshot.data, undefined)
@@ -191,7 +192,10 @@ export function fitManagerSeatContent(params: {
     : parseSnapshotUnifiedDossier(snapshot.data);
   const entries = buildFullBoardEntries(headers, rawEntries);
   const lessons = String(lessonsBlock || '').trim();
-  const sharedFrameBase = renderScorecardManagerSharedFrame(blackboard);
+  const sharedFrameBase = renderScorecardManagerSharedFrame(blackboard, {
+    ...(approvedRowIds ? { approvedRowIds } : {}),
+    boardContextOnly: true,
+  });
   const targetLegSection = targetLegs ? `\n\n${buildManagerTargetLegInstruction(targetLegs)}` : '';
   const sharedFrame = `${sharedFrameBase}${lessons ? `\n\n${lessons}` : ''}${targetLegSection}`;
   const built = buildManagerSystemForTarget(
@@ -219,13 +223,16 @@ export function fitManagerSeatContent(params: {
       toolSchemaChars: 2,
       dossierCharReserve: 96,
       composePrompt: (page) =>
-        renderScorecardManagerBoardPage({
-          headersText: page.headersText,
-          dossierText: page.dossierText,
-          eventIds: page.eventIds,
-          index: page.index,
-          total: page.total,
-        }),
+        renderScorecardManagerBoardPage(
+          {
+            headersText: page.headersText,
+            dossierText: page.dossierText,
+            eventIds: page.eventIds,
+            index: page.index,
+            total: page.total,
+          },
+          { boardContextOnly: true },
+        ),
     },
   });
 }

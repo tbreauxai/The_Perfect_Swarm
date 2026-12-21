@@ -197,3 +197,28 @@ Wire TPS `calibrateProbability()` into one production owner layer for shadow par
 - [x] `npm run test:unit` — 382 files / 2978 passed / 6 skipped
 - [x] `npm run lint` — exit 0
 - [x] `node scripts/generate-architecture-map.mjs` — exit 0, no map diff
+
+---
+
+# Manager Approved Rows & Record Cleanliness (2026-12-21)
+
+## Goal
+Prevent the Manager from inventing a pick row, and keep stored Manager reasoning/summary/components clean after the contract.
+
+## Root cause
+`buildManagerSeatPrompt` renders the full board with a cite-these-rows heading; only a later contract filter rejects unapproved row ids. The contract rejects the row and keeps the other picks, while summary/analysis/components still describe the rejected pick. With target 3 and 2 remaining picks, the run can silently continue short and later become a generic NO_PLAY.
+
+## Design
+- `runShadowSwarm` computes `criticApprovedRowIds` once (after line guard/side-signal guard/blanket-veto) and passes the exact same list to `buildManagerSeatPrompt`, `fitManagerSeatContent`, and `enforceManagerContract`.
+- `renderScorecardManagerSharedFrame` / `renderScorecardManagerPrompt` / `renderScorecardManagerBoardPage` accept an explicit server-enumerated approved list and `boardContextOnly` flag. Shadow Manager prompts list only those rows as pickable and mark the full board `CONTEXT ONLY — NOT PICKABLE`, including paged manager prompts.
+- `enforceManagerContract` keeps remaining approved/bound picks, records rejected picks in `rejectedPickIds` (`{row, reason}`) on the result, `metadata.shadowContract`, and report `consensus`. If a rejected unapproved pick leaves fewer legs than `targetLegs`, set named `manager_unapproved_pick` NO_PLAY (`legCountReason`, `reason`, `noPlayCause`) while still recording the remaining legs in `picks`/`managerSelectedRowIds`.
+- After filtering, sanitize stored Manager fields: remove rejected row mentions from `summary`, `analysis`, `reason`, pick reasons, scorecards, and metadata reasoning text; filter rejected rows/insights/cards from `components`; fall back to a summary built from the remaining legs when needed. Never write rejected ids into reasoning or components.
+- `buildLockedPick` recognizes the named `manager_unapproved_pick` no-play reason and keeps reasoning/legs limited to remaining rows.
+- No changes to leg count rules, Critic, calibration, freshness, or steam gates.
+
+## Checks
+- [x] Changed-path tests — 4 files / 72 tests pass
+- [x] Shadow-swarm suite — 8 files / 90 tests pass
+- [x] `npm run test:unit` — 382 files / 2979 passed / 6 skipped
+- [x] `npm run lint` — exit 0
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0, no map diff

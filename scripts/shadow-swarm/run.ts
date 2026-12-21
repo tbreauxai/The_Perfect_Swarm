@@ -1535,6 +1535,7 @@ function buildShadowConsensusRecord(params: {
   criticLineGuardAdjustments: ShadowCriticLineGuardAdjustment[];
   targetLegCount: number | null;
   legCountReason: ShadowConsensusRecord['legCountReason'];
+  rejectedPickIds?: Array<{ row: string | null; reason: string }>;
   managerResult: any | null;
   managerReportStatus?: ShadowSeatStatus;
   managerConsensusClaimRejected: boolean;
@@ -1578,10 +1579,14 @@ function buildShadowConsensusRecord(params: {
   );
   const insufficientLegs = params.legCountReason === 'insufficient_approved_legs' ||
     /^insufficient_approved_legs\b/i.test(rawReason);
+  const unapprovedPick = params.legCountReason === 'manager_unapproved_pick' ||
+    /^manager_unapproved_pick\b/i.test(rawReason);
   const noPlayCause: ShadowConsensusRecord['noPlayCause'] = managerOutcome === 'no_play'
     ? (approvedRowIds.length === 0
         ? 'no_approved_rows'
-        : (insufficientLegs ? 'insufficient_approved_legs' : 'manager_pass'))
+        : (unapprovedPick
+            ? 'manager_unapproved_pick'
+            : (insufficientLegs ? 'insufficient_approved_legs' : 'manager_pass')))
     : null;
   return {
     overlap: params.overlap.count,
@@ -1601,6 +1606,7 @@ function buildShadowConsensusRecord(params: {
     managerSelectedRowIds,
     targetLegCount: params.targetLegCount,
     legCountReason: params.legCountReason,
+    rejectedPickIds: params.rejectedPickIds || [],
     managerOutcome,
     noPlayCause,
     noPlayReason: managerOutcome === 'no_play' ? rawReason || null : null,
@@ -1759,6 +1765,7 @@ export async function runShadowSwarm(
   let managerConsensusClaim: string | null = null;
   let managerTargetLegCountForConsensus: number | null = managerTargetLegs ?? null;
   let managerLegCountReasonForConsensus: ShadowConsensusRecord['legCountReason'] = null;
+  let managerRejectedPickIdsForConsensus: Array<{ row: string | null; reason: string }> = [];
   let managerProbabilityCalibration: ProbabilityCalibrationResult | null = null;
   const calibrationAppId = options.calibrationAppId?.trim() || 'duelodds';
   const calibrationFit =
@@ -2190,7 +2197,8 @@ export async function runShadowSwarm(
             role: manager.role,
           },
           lessonsBlock,
-          managerTargetLegs
+          managerTargetLegs,
+          criticApprovedRowIds
         );
         const managerFit = fitManagerSeatContent({
           snapshot,
@@ -2199,6 +2207,7 @@ export async function runShadowSwarm(
           model: String(manager.modelName || ''),
           lessonsBlock,
           targetLegs: managerTargetLegs,
+          approvedRowIds: criticApprovedRowIds,
           raw: managerPrompt,
         });
         if (managerFit.fit.pages > 1) manager.preserveFallbackOrder = true;
@@ -2232,6 +2241,7 @@ export async function runShadowSwarm(
           managerConsensusClaim = managerContract.consensusClaim;
           managerTargetLegCountForConsensus = managerContract.targetLegCount;
           managerLegCountReasonForConsensus = managerContract.legCountReason;
+          managerRejectedPickIdsForConsensus = managerContract.rejectedPickIds;
           for (const message of managerContract.errors) {
             errors.push({ seat: 'manager', role: managerOutcome.report.role, message });
           }
@@ -2281,6 +2291,7 @@ export async function runShadowSwarm(
         criticLineGuardAdjustments: criticLineGuardAdjustmentsForConsensus,
         targetLegCount: managerTargetLegCountForConsensus,
         legCountReason: managerLegCountReasonForConsensus,
+        rejectedPickIds: managerRejectedPickIdsForConsensus,
         managerResult: finalManagerResult,
         managerReportStatus: reports.get('manager')?.status,
         managerConsensusClaimRejected,

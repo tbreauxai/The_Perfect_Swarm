@@ -1713,6 +1713,119 @@ describe('audit and lessons updates', () => {
     expect(twoPick.noPlayReason).toContain('insufficient_approved_legs: 2 approved row(s) available; 3 legs required');
   });
 
+  it('replay regression: Manager names unapproved R165 plus two approved rows; records rejection, keeps two legs, and scrubs R165 from reasoning/components', async () => {
+    const replayData = DATA3.replace(
+      'rows=R1:SPR CHA -2.5(-110),R2:ML CHA(-150),R3:TOT O 220.5(-110)',
+      'rows=R1:SPR CHA -2.5(-110),R2:ML CHA(-150),R3:TOT O 220.5(-110),R165:ML USU(-800)'
+    );
+    const request = makeRawRequest();
+    request.data = replayData;
+    const snapshot = adaptShadowSnapshot(request);
+    handlers.a1 = () => JSON.stringify(A1_CARD);
+    handlers.a2 = () => JSON.stringify(A2_CARD);
+    handlers.critic = () => JSON.stringify(CRITIC_CARD);
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        summary: 'R165 anchors the ticket with R1 and R4. R165 (Utah State ML -800) is the safest leg.',
+        analysis: 'R165 is a lock. R1 and R4 complete the parlay.',
+        picks: [
+          { row: 'R165', reason: 'Utah State ML -800 lock' },
+          { row: 'R1', reason: 'Home form edge' },
+          { row: 'R4', reason: 'Line value' },
+        ],
+        components: [
+          {
+            id: 'legs',
+            type: 'DataTable',
+            props: {
+              title: 'Selected wagers',
+              columns: [
+                { key: 'row', header: 'Row' },
+                { key: 'leg', header: 'Leg' },
+                { key: 'reason', header: 'Reason' },
+              ],
+              rows: [
+                { row: 'R165', leg: 'Utah State ML -800', reason: 'anchor' },
+                { row: 'R1', leg: 'CHA -2.5', reason: 'home form edge' },
+                { row: 'R4', leg: 'BUF -1.5', reason: 'line value' },
+              ],
+            },
+          },
+          {
+            id: 'notes',
+            type: 'InsightList',
+            props: {
+              title: 'Why this ticket',
+              insights: [
+                { type: 'success', message: 'R165 anchors the parlay.' },
+                { type: 'info', message: 'R1 and R4 are approved legs.' },
+              ],
+            },
+          },
+        ],
+      });
+
+    const report = await runShadowSwarm(snapshot, { runId: 'run-replay-r165', targetLegs: 3 });
+    const managerPrompt = calls.manager[0]!.prompt;
+    const approved = report.consensus!.approvedRowIds;
+    expect(approved).toEqual(['R1', 'R4', 'R7']);
+    expect(managerPrompt).toContain(
+      `Critic-approved rows (Manager may cite ONLY these):\n${approved.join(', ')}`
+    );
+    expect(managerPrompt).toContain(`PICKABLE rows (server-enumerated): ${approved.join(', ')}`);
+    expect(managerPrompt).toContain('[CONTEXT ONLY — NOT PICKABLE]');
+    expect(managerPrompt).toContain('R165 ML USU(-800)');
+    const pickableLine = managerPrompt.split('\n').find((line) => line.startsWith('PICKABLE rows')) || '';
+    expect(pickableLine).not.toContain('R165');
+
+    expect(report.finalStatus).toBe('no_play');
+    const result = report.finalManagerResult as any;
+    expect(result.status).toBe('no_play');
+    expect(result.wageringPass).toBe(true);
+    expect(result.picks.map((pick: any) => pick.row)).toEqual(['R1', 'R4']);
+    expect(result.rejectedPickIds).toEqual([
+      { row: 'R165', reason: 'not in critic-approved rows (R1, R4, R7)' },
+    ]);
+    expect(result.metadata.shadowContract.rejectedPickIds).toEqual(result.rejectedPickIds);
+    expect(result.metadata.shadowContract.legCountReason).toBe('manager_unapproved_pick');
+    expect(report.consensus).toMatchObject({
+      approvedRowIds: ['R1', 'R4', 'R7'],
+      managerSelectedLegCount: 2,
+      managerSelectedRowIds: ['R1', 'R4'],
+      legCountReason: 'manager_unapproved_pick',
+      noPlayCause: 'manager_unapproved_pick',
+      rejectedPickIds: [{ row: 'R165', reason: 'not in critic-approved rows (R1, R4, R7)' }],
+    });
+    expect(
+      report.errors.some((error) => /manager pick R165 rejected: not in critic-approved rows/.test(error.message))
+    ).toBe(true);
+
+    const pick = buildLockedPick({ report, snapshot, date: DATE, lessons: null });
+    expect(pick.status).toBe('no_play');
+    expect(pick.noPlayReason).toMatch(/^manager_unapproved_pick\b/);
+    const storedText = JSON.stringify({
+      summary: result.summary,
+      analysis: result.analysis,
+      reasoning: result.reasoning,
+      pickReasons: result.picks.map((entry: any) => ({ reason: entry.reason, reasons: entry.reasons })),
+      components: result.components,
+      scorecards: result.scorecards,
+    });
+    expect(storedText).not.toMatch(/\bR165\b/);
+    expect(result.summary).toContain('R1');
+    expect(result.summary).toContain('R4');
+    const table = result.components.find((component: any) => component.type === 'DataTable');
+    expect(table.props.rows.map((row: any) => row.row)).toEqual(['R1', 'R4']);
+    expect(
+      result.components.some((component: any) =>
+        Array.isArray(component.props?.insights) &&
+        component.props.insights.some((insight: any) => /\bR165\b/.test(String(insight.message || '')))
+      )
+    ).toBe(false);
+    expect(pick.reasoning).not.toMatch(/\bR165\b/);
+  });
+
   it('L63: falls back to lessonsApplied rules for a legacy pick with no citation data', async () => {
     const dir = await makeTempDir();
     const runsDir = path.join(dir, 'shadow-runs');
