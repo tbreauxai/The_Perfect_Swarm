@@ -34,6 +34,45 @@ export interface RowLineFreshness {
   thresholdMinutes: number;
 }
 
+export type RowLineMovementKind = 'spread' | 'total' | 'moneyline' | 'unknown';
+
+export interface RowLineMovementQuote {
+  /** The line/priced selection for this row side, or null when missing. */
+  line: string | null;
+  /** Numeric line in the market's own units (points or American odds). */
+  value: number | null;
+  /** As-of timestamp recorded for this quote, or null when absent. */
+  asOf: string | null;
+  asOfStatus: 'present' | 'opening_missing' | 'opening_as_of_missing' | 'age_unavailable';
+  /** Source label for this quote, or null when the opening line is missing. */
+  source: string | null;
+  status: 'present' | 'opening_missing' | 'current_missing';
+  /** Named missing state: `opening_missing` instead of zero or the current line. */
+  missing: 'opening_missing' | null;
+}
+
+export interface RowLineMovement {
+  marketKind: RowLineMovementKind;
+  opening: RowLineMovementQuote;
+  current: RowLineMovementQuote;
+  /** current - opening in the market's own units (points or American odds). */
+  delta: number | null;
+  deltaStatus: 'available' | 'opening_missing' | 'current_missing';
+  direction: 'up' | 'down' | 'flat' | 'unknown';
+  /** Age of the current line, copied from RowLineFreshness (single age source). */
+  currentAgeMinutes: number | null;
+  currentAgeStatus: RowLineFreshnessStatus;
+  steam: boolean;
+  steamStatus: 'steam' | 'not_steam' | 'opening_missing' | 'window_unavailable';
+  steamReason: string;
+  steamThreshold: number;
+  windowMinutes: number | null;
+  windowBasis: 'open_to_current_asof' | 'current_line_age' | 'unavailable';
+  withinSteamWindow: boolean;
+  steamForLeg: boolean | null;
+  steamAgainstLeg: boolean;
+}
+
 export interface RowOptionEntry {
   rowId: string;
   text: string;
@@ -43,6 +82,7 @@ export interface RowOptionEntry {
   away?: string;
   home?: string;
   lineFreshness?: RowLineFreshness;
+  lineMovement?: RowLineMovement;
 }
 
 export interface MarketToolRecord {

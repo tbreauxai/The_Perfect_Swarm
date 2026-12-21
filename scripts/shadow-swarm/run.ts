@@ -54,6 +54,7 @@ import {
   buildSnapshotBoardFreshness,
   filterScorecardForFreshness,
   runFreshnessSummary,
+  runSteamSummary,
   seatFreshnessStats,
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
@@ -1914,7 +1915,12 @@ export async function runShadowSwarm(
         lineChecks: criticLineChecks,
         analysts: analystInput,
       });
-      const rawCriticPrompt = buildCriticSeatPrompt(blackboard, criticTaskEntries, boardFreshness.rows);
+      const rawCriticPrompt = buildCriticSeatPrompt(
+        blackboard,
+        criticTaskEntries,
+        boardFreshness.rows,
+        boardFreshness.movements
+      );
       const primaryCriticFit = fitCriticSeatContent({
         provider: String(critic.provider || ''),
         model: String(critic.modelName || ''),
@@ -2295,6 +2301,7 @@ export async function runShadowSwarm(
     lessons: lessonsSummary,
     ...(consensus ? { consensus } : {}),
     freshness: runFreshnessSummary(boardFreshness),
+    steam: runSteamSummary(boardFreshness),
     fallbacks: allFallbacks,
     degradedDiversity: Boolean(degradedDiversity),
     ...(degradedDiversity ? { degradedDiversityDetail: degradedDiversity } : {}),

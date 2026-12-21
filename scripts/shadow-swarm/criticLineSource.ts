@@ -5,10 +5,22 @@ import type { ShadowCriticLineCheck } from './types.ts';
 import {
   buildBoardFreshness,
   buildRowLineFreshness,
+  extractMarketAsOf,
   SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES,
 } from './lineFreshness.ts';
+import {
+  buildRowLineMovement,
+  SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE,
+  SHADOW_STEAM_MOVE_THRESHOLD_POINTS,
+  SHADOW_STEAM_WINDOW_MINUTES,
+} from './lineMovement.ts';
 
-export { SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES };
+export {
+  SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES,
+  SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE,
+  SHADOW_STEAM_MOVE_THRESHOLD_POINTS,
+  SHADOW_STEAM_WINDOW_MINUTES,
+};
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -167,7 +179,7 @@ export function buildCriticLineCheck(params: {
   const { label, marketKind, side, header, entry, rowEntry } = params;
   void params.row;
   const market = clean(entry?.market);
-  const asOf = clean(entry?.asOf) || clean(market.match(/\bas of\s+([^|\n]+)/i)?.[1]) || null;
+  const asOf = clean(entry?.asOf) || extractMarketAsOf(market) || null;
   const freshness =
     params.freshness ||
     rowEntry?.lineFreshness ||
@@ -213,9 +225,53 @@ export function buildCriticLineCheck(params: {
     };
   }
   const sourceLine = selectSourceLine(market, tokens);
+  const movementInfo =
+    rowEntry?.lineMovement ||
+    buildRowLineMovement({
+      placedLine: label,
+      market,
+      header,
+      freshness,
+    });
   const rawMovement = inferSteamMovement({ market, marketKind, side, label, header });
-  const movement = rawMovement === 'unknown' ? 'unknown' : rawMovement;
   const asOfLabel = asOf ? `as of ${asOf}` : 'as-of not recorded';
+  const fmt = (value: number | null) =>
+    value === null ? 'opening_missing' : value > 0 ? `+${value}` : `${value}`;
+  if (movementInfo.steam && movementInfo.steamAgainstLeg) {
+    return {
+      status: 'steam_against_leg',
+      movement: 'against',
+      rowLine: label,
+      sourceLine,
+      sourceAsOf: asOf,
+      reason:
+        `steam_against_leg: ${movementInfo.steamReason}; opening ${fmt(movementInfo.opening.value)} ` +
+        `current ${fmt(movementInfo.current.value)} delta ${fmt(movementInfo.delta)} against ${side} leg ` +
+        `(threshold ${movementInfo.steamThreshold} in ${SHADOW_STEAM_WINDOW_MINUTES}m)`,
+    };
+  }
+  const movement = movementInfo.steam
+    ? movementInfo.steamForLeg
+      ? 'for'
+      : rawMovement === 'unknown'
+        ? 'unknown'
+        : rawMovement
+    : rawMovement === 'unknown'
+      ? 'unknown'
+      : rawMovement;
+  if (movementInfo.steam) {
+    return {
+      status: 'matched',
+      movement,
+      rowLine: label,
+      sourceLine,
+      sourceAsOf: asOf,
+      reason:
+        `row line matches snapshot source; ${asOfLabel}; steam ${movement === 'for' ? 'for' : 'not against'} pick side ` +
+        `(opening ${fmt(movementInfo.opening.value)} current ${fmt(movementInfo.current.value)} ` +
+        `delta ${fmt(movementInfo.delta)} threshold ${movementInfo.steamThreshold} within ${SHADOW_STEAM_WINDOW_MINUTES}m)`,
+    };
+  }
   const movementNote =
     movement === 'none'
       ? 'no movement against pick'

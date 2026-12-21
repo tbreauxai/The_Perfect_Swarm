@@ -947,6 +947,91 @@ describe('shadow swarm run', () => {
     });
   });
 
+  it('flags steam, forces a named steam_against_leg Critic veto, and reports steam and missing-opening counts', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'approve', note: 'cleanest leg; injury risk' },
+          { row: 'R5', verdict: 'approve', note: 'totals value' },
+        ],
+      });
+    handlers.manager = () => JSON.stringify({ ...DOSSIER_MANAGER_CARD, picks: [{ row: 'R5' }] });
+    const request = makeDossierRequest();
+    request.data = String(request.data).replace(
+      'Market: ML Duke(-330) / Georgia Tech(+260) | SPR Duke -7.5(-110) / Georgia Tech +7.5(-110) | TOT O 148.5(-110) / U 148.5(-110) | Line history: 1 snapshot, no movement data | Steam: neutral (0 pts) | Divergence: none | as of 2026-12-19T17:00:00.000Z',
+      'Market: ML Duke(-330) / Georgia Tech(+260) | SPR Duke -7.5(-110) / Georgia Tech +7.5(-110) | TOT O 148.5(-110) / U 148.5(-110) | Open: SPR Duke -5.5(-110) / Georgia Tech +5.5(-110) -> Current: SPR Duke -7.5(-110) / Georgia Tech +7.5(-110) | Steam: TOWARD home Duke (-5.5 -> -7.5, 2.0 pts) | Divergence: none | as of 2026-12-19T17:00:00.000Z'
+    );
+    const snapshot = adaptShadowSnapshot(request);
+    const report = await runShadowSwarm(snapshot, { timeoutMs: 5000, runId: 'run-steam-against-leg' });
+
+    const criticPrompt = calls.critic[0]!.prompt;
+    expect(criticPrompt).toContain('opening=+5.5');
+    expect(criticPrompt).toContain('current=+7.5');
+    expect(criticPrompt).toContain('delta=+2');
+    expect(criticPrompt).toContain('steam=true');
+    expect(criticPrompt).toContain('steam_against_leg');
+    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+    const r1Task = criticSeat.criticTask?.find((entry) => entry.row === 'R1');
+    const r5Task = criticSeat.criticTask?.find((entry) => entry.row === 'R5');
+    expect(r1Task?.lineCheck?.status).toBe('steam_against_leg');
+    expect(r1Task?.lineCheck?.reason).toContain('steam_against_leg');
+    expect(r1Task?.lineMovement).toMatchObject({
+      opening: { status: 'present', value: 5.5 },
+      current: { status: 'present', value: 7.5 },
+      delta: 2,
+      direction: 'up',
+      steam: true,
+      steamAgainstLeg: true,
+    });
+    expect(r5Task?.lineCheck?.status).toBe('matched');
+    expect(r5Task?.lineMovement).toBeUndefined();
+    expect(criticPrompt).toContain('movement: opening=opening_missing');
+    expect(criticPrompt).toContain('current=+148.5');
+    expect(criticPrompt).toContain('delta=missing');
+    expect(criticPrompt).toContain('steam=false');
+
+    const verdicts = (criticSeat.parsedJson as any).verdicts;
+    const r1Verdict = verdicts.find((entry: any) => entry.row === 'R1');
+    expect(r1Verdict.verdict).toBe('veto');
+    expect(r1Verdict.note).toContain('steam_against_leg');
+    expect(report.consensus?.criticLineGuardAdjustments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          row: 'R1',
+          from: 'approve',
+          to: 'veto',
+          action: 'vetoed_steam_against_leg',
+          basis: 'steam_against_leg',
+        }),
+      ])
+    );
+    expect(report.steam).toEqual({
+      thresholdPoints: 1,
+      thresholdMoneyline: 20,
+      windowMinutes: 30,
+      rowsInBoard: 12,
+      steamCount: 2,
+      steamRowIds: ['R1', 'R2'],
+      steamForLegCount: 1,
+      steamForLegRowIds: ['R2'],
+      steamAgainstLegCount: 1,
+      steamAgainstLegRowIds: ['R1'],
+      missingOpeningLineCount: 10,
+      missingOpeningLineRowIds: ['R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12'],
+    });
+    expect(report.freshness).toMatchObject({
+      steamCount: 2,
+      missingOpeningLineCount: 10,
+    });
+    for (const seat of report.seats) {
+      expect(seat.freshness?.steamCount).toBe(2);
+      expect(seat.freshness?.missingOpeningLineCount).toBe(10);
+    }
+  });
+
   it('relabels a movement-only veto on a stale/another-day snapshot as a named stale-line reason', async () => {
     handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
     handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);

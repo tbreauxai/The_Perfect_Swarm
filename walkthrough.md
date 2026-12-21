@@ -518,3 +518,27 @@ Board rows carried placed lines but no line freshness metadata. A noon board cou
 - `npm run test:unit`: 380 files / 2962 passed / 6 skipped, exit 0.
 - `npm run lint`: exit 0.
 - `node scripts/generate-architecture-map.mjs`: exit 0.
+
+---
+
+## Shadow Opening/Current Line Movement & Steam — Walkthrough (2026-12-21)
+
+Branch `fix/shadow-line-movement-steam`, base `main` `f7fd57bcd6a9f7388716c773922dc8776f66d0bd` (after PR #400).
+
+### Problem
+Board rows showed only the current placed line. A proposer could not see where the line opened, how far/fast it moved, or whether it was steam; the Critic could not name a leg on the wrong side of a steam move. Rows missing an opening line had no named missing state, and the report had no steam or missing-opening counts.
+
+### Changes
+- `src/swarm/tools/marketRowBinding.ts`: `RowLineMovement` / `RowLineMovementQuote` and `RowOptionEntry.lineMovement` (opening and current quotes with own `asOf`/`source`, named `opening_missing`, delta/status, direction, current age copied from `RowLineFreshness`, steam status/reason/threshold/window, steam-for/against leg).
+- `scripts/shadow-swarm/lineMovement.ts` (new): single shared constants `SHADOW_STEAM_MOVE_THRESHOLD_POINTS = 1.0`, `SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE = 20`, `SHADOW_STEAM_WINDOW_MINUTES = 30`; parser for `Open -> Current`, plain `Open`/`Current`, `moved from X to Y`, and Steam arrow/move text; strict `|delta| > threshold` gate; opening/current as-of window with fallback to freshness age (no second age calculation); side-aware `steamAgainstLeg` detection; prompt/movement formatters.
+- `scripts/shadow-swarm/lineFreshness.ts`, `snapshotDossier.ts`: board builder attaches movement to every row and returns movement maps/counts (`steamRowIds`, `steamForLegRowIds`, `steamAgainstLegRowIds`, `openingMissingRowIds`); current-line as-of extraction stops at `->`/`|` and takes the current/last as-of so opening timestamps never leak into freshness.
+- `scripts/shadow-swarm/prompts.ts`, `seatContent.ts`: proposer rows show opening, current, delta, direction, and steam (present rows inline; missing-opening rows use compact `[om]` legend naming `opening_missing`/`delta=missing`/`steam=false` to keep the 7-game Gemini raw prompt at strategy `none` and paged Groq fit); Critic task rows carry the same movement fields with as-of/source and the steam rubric; duplicates removed from role emphasis to hold the fit budget.
+- `scripts/shadow-swarm/criticLineSource.ts`, `contracts.ts`, `types.ts`: Critic line check returns `steam_against_leg` with named reason (opening/current/delta/threshold/window) when steam is against the cited leg; line guard forces approve/risk to veto (`vetoed_steam_against_leg`) or relabels a veto lacking the named reason (`relabeled_steam_against_leg`); new `steam_against_leg` verdict reason bucket.
+- `scripts/shadow-swarm/run.ts`, `daily.ts`: report top-level `steam` summary and freshness `steamCount`/`missingOpeningLineCount` per seat and board; daily row catalog and locked legs carry `lineMovement`.
+- Tests: `lineMovement.test.ts` covers unmoved row not steam, moved row steam + Critic `steam_against_leg` veto, missing opening named, and shared constants/boundary; `shadowSwarm.test.ts` covers end-to-end steam flag, forced Critic veto with named reason, and steam/missing-opening report counts; existing freshness, line-guard, leg-count, and paged-fit suites stay green.
+
+### Checks
+- Changed-path tests: 6 files / 74 tests pass (`lineMovement`, `lineFreshness`, `shadowSwarm`, `dailyLoop`, `seatModelFit`, `snapshotContext`).
+- `npm run test:unit`: 381 files / 2967 passed / 6 skipped, exit 0.
+- `npm run lint` (`tsc --noEmit`): exit 0.
+- `node scripts/generate-architecture-map.mjs`: exit 0.

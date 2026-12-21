@@ -5,9 +5,22 @@ import {
   type RowLineFreshness,
   type RowOptionEntry,
 } from '../../src/swarm/tools/marketRowBinding.ts';
+import type { RowLineMovement } from '../../src/swarm/tools/marketRowBinding.ts';
 import type { ShadowSnapshot } from './adapter.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
-import type { ShadowRunFreshnessSummary, ShadowSeatFreshnessStats } from './types.ts';
+import {
+  buildMovementRuleText,
+  buildRowLineMovement,
+  SHADOW_OPENING_LINE_MISSING,
+  SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE,
+  SHADOW_STEAM_MOVE_THRESHOLD_POINTS,
+  SHADOW_STEAM_WINDOW_MINUTES,
+} from './lineMovement.ts';
+import type {
+  ShadowRunFreshnessSummary,
+  ShadowSeatFreshnessStats,
+  ShadowSteamSummary,
+} from './types.ts';
 
 /** Single freshness threshold shared by proposer, Critic, and lock gates. */
 export const SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES = 180;
@@ -19,10 +32,15 @@ export interface ShadowBoardFreshness {
   referenceTimeMs: number | null;
   referenceTime: string | null;
   rows: Map<string, RowLineFreshness>;
+  movements: Map<string, RowLineMovement>;
   rowIds: string[];
   eventIdByRow: Map<string, string>;
   staleRowIds: string[];
   ageUnavailableRowIds: string[];
+  steamRowIds: string[];
+  steamAgainstLegRowIds: string[];
+  steamForLegRowIds: string[];
+  openingMissingRowIds: string[];
   oldestLineAgeMinutes: number | null;
   newestLineAgeMinutes: number | null;
   oldestEligibleLineAgeMinutes: number | null;
@@ -49,9 +67,14 @@ function sourceDateFromMs(ms: number): string {
 export function extractMarketAsOf(market: unknown): string | null {
   const text = clean(market);
   if (!text) return null;
-  const match = text.match(/\bas of\s+([^|\n]+)/i);
-  const raw = clean(match?.[1]);
-  return raw || null;
+  const arrowIndex = text.search(/->\s*Current\s*:/i);
+  const currentText = arrowIndex >= 0 ? text.slice(arrowIndex) : text;
+  const matches = Array.from(currentText.matchAll(/\bas of\s+([^|]+?)(?=\s*(?:\||->|$))/gi));
+  const raw = clean(matches[matches.length - 1]?.[1]);
+  if (raw) return raw;
+  if (arrowIndex >= 0) return null;
+  const fallback = clean(text.match(/\bas of\s+([^|\n]+)/i)?.[1]);
+  return fallback || null;
 }
 
 function asOfFromEntry(entry?: UnifiedGameDossierEntry): string | null {
@@ -201,6 +224,7 @@ export function buildBoardFreshness(params: {
   const referenceTimeMs =
     optionReference ?? (observedMs.length > 0 ? Math.max(...observedMs) : null);
   const rows = new Map<string, RowLineFreshness>();
+  const movements = new Map<string, RowLineMovement>();
   const eventIdByRow = new Map<string, string>();
   for (const rowId of rowIds) {
     const info = rowText.get(rowId)!;
@@ -216,12 +240,28 @@ export function buildBoardFreshness(params: {
       referenceTimeMs,
     });
     rows.set(rowId, freshness);
+    const movement = buildRowLineMovement({
+      placedLine,
+      market: entry?.market,
+      header,
+      freshness,
+    });
+    movements.set(rowId, movement);
     eventIdByRow.set(rowId, info.eventId);
     const rowEntry = params.rowMap?.get(rowId);
-    if (rowEntry) rowEntry.lineFreshness = freshness;
+    if (rowEntry) {
+      rowEntry.lineFreshness = freshness;
+      rowEntry.lineMovement = movement;
+    }
   }
   const staleRowIds = rowIds.filter((rowId) => rows.get(rowId)?.stale === true);
   const ageUnavailableRowIds = rowIds.filter((rowId) => rows.get(rowId)?.ageMinutes === null);
+  const steamRowIds = rowIds.filter((rowId) => movements.get(rowId)?.steam === true);
+  const steamAgainstLegRowIds = rowIds.filter((rowId) => movements.get(rowId)?.steamAgainstLeg === true);
+  const steamForLegRowIds = rowIds.filter((rowId) => movements.get(rowId)?.steamForLeg === true);
+  const openingMissingRowIds = rowIds.filter(
+    (rowId) => movements.get(rowId)?.opening.status === SHADOW_OPENING_LINE_MISSING
+  );
   const computedAges = rowIds
     .map((rowId) => rows.get(rowId))
     .filter((item): item is RowLineFreshness => item !== undefined && item.ageMinutes !== null)
@@ -235,10 +275,15 @@ export function buildBoardFreshness(params: {
     referenceTimeMs,
     referenceTime: referenceTimeMs !== null ? new Date(referenceTimeMs).toISOString() : null,
     rows,
+    movements,
     rowIds,
     eventIdByRow,
     staleRowIds,
     ageUnavailableRowIds,
+    steamRowIds,
+    steamAgainstLegRowIds,
+    steamForLegRowIds,
+    openingMissingRowIds,
     oldestLineAgeMinutes: computedAges.length > 0 ? Math.max(...computedAges) : null,
     newestLineAgeMinutes: computedAges.length > 0 ? Math.min(...computedAges) : null,
     oldestEligibleLineAgeMinutes: eligibleAges.length > 0 ? Math.max(...eligibleAges) : null,
@@ -303,20 +348,40 @@ export function formatBoardFreshnessPrompt(
     if (existing) existing.rowIds.push(rowId);
     else groups.set(key, { eventId, freshness, rowIds: [rowId] });
   }
+  const fmt = (value: number | null) =>
+    value === null ? 'unavailable' : value > 0 ? `+${value}` : `${value}`;
+  const movementToken = (rowId: string): string => {
+    const movement = boardFreshness.movements?.get(rowId);
+    if (!movement) return '';
+    if (movement.opening.status === SHADOW_OPENING_LINE_MISSING) {
+      return '[om]';
+    }
+    return (
+      `[opening=${fmt(movement.opening.value)} current=${fmt(movement.current.value)} ` +
+      `delta=${fmt(movement.delta)} direction=${movement.direction} steam=${movement.steam}` +
+      `${movement.steam ? (movement.steamAgainstLeg ? ' steam_against_leg' : movement.steamForLeg ? ' steam_for_leg' : '') : ''}]`
+    );
+  };
   const lines = Array.from(groups.values()).map((group) => {
     const f = group.freshness;
     const age = f.ageMinutes !== null ? `${f.ageMinutes}m` : SHADOW_LINE_FRESHNESS_AGE_UNAVAILABLE;
     const rows = group.rowIds
-      .map((rowId) => (f.stale ? `${rowId}:${age}:${f.ageStatus}:STALE_DO_NOT_PROPOSE` : `${rowId}:${age}`))
+      .map((rowId) => {
+        const base = f.stale ? `${rowId}:${age}:${f.ageStatus}:STALE_DO_NOT_PROPOSE` : `${rowId}:${age}`;
+        return `${base}${movementToken(rowId)}`;
+      })
       .join(' ');
     return (
       `${group.eventId} asOf=${f.asOf || 'unavailable'} sourceDate=${f.sourceDate || 'unavailable'} ` +
-      `ageMinutes=${age} ${f.ageStatus}${f.stale ? ' STALE_DO_NOT_PROPOSE' : ''} rows: ${rows}`
+      `${age} ${f.ageStatus}${f.stale ? ' STALE_DO_NOT_PROPOSE' : ''} rows: ${rows}`
     );
   });
   return (
-    `\n\nRow Freshness (threshold ${boardFreshness.thresholdMinutes}m, builtAt ${boardFreshness.referenceTime || 'unavailable'}; ` +
-    `skip stale rows or sourceDate != slate date; age_unavailable = no age):\n${lines.join('\n')}`
+    `\n\nRow Freshness (threshold ${boardFreshness.thresholdMinutes}m; ` +
+    `skip stale rows or sourceDate != slate date; age_unavailable = no age; current=row label; ` +
+    `[om]=opening_missing,current=row label,delta=missing,direction=unknown,steam=false; ` +
+    `present rows show opening,current,delta,direction,steam):\n` +
+    `${lines.join('\n')}\n${buildMovementRuleText()}`
   );
 }
 
@@ -374,6 +439,8 @@ export function seatFreshnessStats(
     oldestEligibleLineAgeMinutes: boardFreshness.oldestEligibleLineAgeMinutes,
     newestEligibleLineAgeMinutes: boardFreshness.newestEligibleLineAgeMinutes,
     ageUnavailableRows: boardFreshness.ageUnavailableRowIds.length,
+    steamCount: boardFreshness.steamRowIds.length,
+    missingOpeningLineCount: boardFreshness.openingMissingRowIds.length,
   };
 }
 
@@ -388,5 +455,24 @@ export function runFreshnessSummary(boardFreshness: ShadowBoardFreshness): Shado
     oldestEligibleLineAgeMinutes: boardFreshness.oldestEligibleLineAgeMinutes,
     newestEligibleLineAgeMinutes: boardFreshness.newestEligibleLineAgeMinutes,
     ageUnavailableRows: boardFreshness.ageUnavailableRowIds.length,
+    steamCount: boardFreshness.steamRowIds.length,
+    missingOpeningLineCount: boardFreshness.openingMissingRowIds.length,
+  };
+}
+
+export function runSteamSummary(boardFreshness: ShadowBoardFreshness): ShadowSteamSummary {
+  return {
+    thresholdPoints: SHADOW_STEAM_MOVE_THRESHOLD_POINTS,
+    thresholdMoneyline: SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE,
+    windowMinutes: SHADOW_STEAM_WINDOW_MINUTES,
+    rowsInBoard: boardFreshness.rowIds.length,
+    steamCount: boardFreshness.steamRowIds.length,
+    steamRowIds: [...boardFreshness.steamRowIds],
+    steamForLegCount: boardFreshness.steamForLegRowIds.length,
+    steamForLegRowIds: [...boardFreshness.steamForLegRowIds],
+    steamAgainstLegCount: boardFreshness.steamAgainstLegRowIds.length,
+    steamAgainstLegRowIds: [...boardFreshness.steamAgainstLegRowIds],
+    missingOpeningLineCount: boardFreshness.openingMissingRowIds.length,
+    missingOpeningLineRowIds: [...boardFreshness.openingMissingRowIds],
   };
 }

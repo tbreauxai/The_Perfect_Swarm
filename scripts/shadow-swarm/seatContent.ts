@@ -33,7 +33,6 @@ import type { PromptParts } from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import { buildManagerTargetLegInstruction } from './contracts.ts';
 import {
-  buildFreshnessRuleText,
   buildSnapshotBoardFreshness,
   formatBoardFreshnessPrompt,
   type ShadowBoardFreshness,
@@ -102,7 +101,7 @@ export function fitProposerSeatContent(params: {
     (isQuant
       ? 'Lead with season/L5 form, splits, net margin, and asymmetric roster health; confirm with market steam.'
       : 'Lead with directional steam and line movement value; confirm with form and roster health.') +
-    ` Hard distinct-game rule: NEVER select two legs from the same event_id. Only ${headers.length} distinct game(s) exist; cap parlay legs at ${headers.length}. ${buildFreshnessRuleText()}`;
+    ` Hard distinct-game rule: NEVER select two legs from the same event_id; cap parlay legs at ${headers.length}.`;
   const rawLessons = String(lessonsBlock || '').trim();
   const pagedLessons = rawLessons ? rawLessons.slice(0, 300) : '';
   const lessonsDropped = rawLessons.length > pagedLessons.length;

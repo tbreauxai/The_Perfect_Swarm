@@ -2,7 +2,7 @@ import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { getEventIdForPick, parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
 import type { ShadowSnapshot } from './adapter.ts';
-import type { RowLineFreshness } from '../../src/swarm/tools/marketRowBinding.ts';
+import type { RowLineFreshness, RowLineMovement } from '../../src/swarm/tools/marketRowBinding.ts';
 import { assertShadowSnapshotContextComplete } from './snapshotContext.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import {
@@ -10,6 +10,7 @@ import {
   buildRowLineFreshness,
   SHADOW_LINE_FRESHNESS_AGE_UNAVAILABLE,
 } from './lineFreshness.ts';
+import { buildRowLineMovement } from './lineMovement.ts';
 import {
   SHADOW_DAILY_PARLAY_LEGS,
   SHADOW_INSUFFICIENT_APPROVED_LEGS,
@@ -41,6 +42,7 @@ export interface ShadowPickLeg {
   oddsDecimal: number | null;
   pickReason: string | null;
   lineFreshness?: RowLineFreshness | null;
+  lineMovement?: RowLineMovement | null;
 }
 
 export interface ShadowLessonCitation {
@@ -92,6 +94,7 @@ export interface RowCatalogEntry {
   oddsAmerican: number | null;
   oddsDecimal: number | null;
   lineFreshness?: RowLineFreshness | null;
+  lineMovement?: RowLineMovement | null;
 }
 
 export function roundTo(value: number, digits = 4): number {
@@ -199,6 +202,13 @@ export function buildRowCatalog(
           slateDate: options.slateDate,
           referenceTimeMs: boardFreshness.referenceTimeMs,
         });
+      const lineMovement =
+        boardFreshness.movements.get(rowId) ||
+        buildRowLineMovement({
+          placedLine: option.text.trim(),
+          header,
+          freshness: lineFreshness,
+        });
       catalog.set(rowId, {
         rowId,
         eventId: header.eventId || null,
@@ -211,6 +221,7 @@ export function buildRowCatalog(
         oddsAmerican: parsed.oddsAmerican,
         oddsDecimal: americanToDecimal(parsed.oddsAmerican),
         lineFreshness,
+        lineMovement,
       });
     }
   }
@@ -240,6 +251,15 @@ export function buildRowCatalog(
         slateDate: options.slateDate,
         referenceTimeMs: boardFreshness.referenceTimeMs,
       });
+    const entryMarket = entries.find((entry) => entry.eventId === eventId)?.market;
+    const lineMovement =
+      boardFreshness.movements.get(rowId) ||
+      buildRowLineMovement({
+        placedLine: optionText,
+        market: entryMarket,
+        header,
+        freshness: lineFreshness,
+      });
     catalog.set(rowId, {
       rowId,
       eventId,
@@ -252,6 +272,7 @@ export function buildRowCatalog(
       oddsAmerican: parsed.oddsAmerican,
       oddsDecimal: americanToDecimal(parsed.oddsAmerican),
       lineFreshness,
+      lineMovement,
     });
   }
   return catalog;
@@ -675,6 +696,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
       oddsDecimal: entry.oddsDecimal,
       pickReason: pick.reason || `Critic-approved row ${entry.rowId}`,
       lineFreshness,
+      lineMovement: entry.lineMovement || null,
     });
   }
   if (staleLegs.length > 0) {

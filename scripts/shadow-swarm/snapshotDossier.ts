@@ -184,6 +184,16 @@ function parseIntelBlocks(lines: string[]): IntelBlock[] {
   });
 }
 
+function extractMarketAsOfText(text: string): string | undefined {
+  const joined = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!joined) return undefined;
+  const arrowIndex = joined.search(/->\s*Current\s*:/i);
+  const currentText = arrowIndex >= 0 ? joined.slice(arrowIndex) : joined;
+  const matches = Array.from(currentText.matchAll(/\bas of\s+([^|\n]+?)(?=\s*(?:\||->|\n|$))/gi));
+  const value = cleanField(matches[matches.length - 1]?.[1] || '');
+  return value || undefined;
+}
+
 function parseDossierBlock(header: string, lines: string[]): DossierBlock {
   const block: DossierBlock = { fields: new Map() };
   const headerEventId = header.replace(/^GAME DOSSIER\s*:?\s*/i, '').trim();
@@ -201,7 +211,7 @@ function parseDossierBlock(header: string, lines: string[]): DossierBlock {
       continue;
     }
     if (/^as of\s+/i.test(line) && !block.asOf) {
-      block.asOf = cleanField(line.replace(/^as of\s+/i, ''));
+      block.asOf = extractMarketAsOfText(line);
       continue;
     }
     if (currentField) {
@@ -216,8 +226,7 @@ function parseDossierBlock(header: string, lines: string[]): DossierBlock {
   }
   const market = block.fields.get('market') || '';
   if (!block.asOf) {
-    const asOf = `${body}\n${market}`.match(/\bas of\s+([^|\n]+)/i);
-    if (asOf?.[1]) block.asOf = cleanField(asOf[1]);
+    block.asOf = extractMarketAsOfText(market) || extractMarketAsOfText(body) || undefined;
   }
   return block;
 }
@@ -283,7 +292,7 @@ function buildEntry(params: {
   const venue = cleanField(fields?.get('venue')) || intel?.venue;
   const asOf =
     cleanField(dossier?.asOf) ||
-    cleanField(market.match(/\bas of\s+([^|\n]+)/i)?.[1]) ||
+    extractMarketAsOfText(market) ||
     undefined;
   const gapNotes = fundamentals === 'Unavailable' ? [] : extractFundamentalsGapNotes(fundamentals);
   const matchup = header

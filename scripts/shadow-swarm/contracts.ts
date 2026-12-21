@@ -231,6 +231,10 @@ export function buildCriticRowTask(params: {
         ? analystReasons.map((entry) => `${entry.seat}: ${entry.reason}`).join('; ')
         : 'no analyst reason recorded';
     const lineCheck = params.lineChecks?.get(row);
+    const lineMovement = rowEntry?.lineMovement;
+    const includeLineMovement =
+      lineMovement !== undefined &&
+      (lineMovement.steam || lineMovement.opening.status !== 'opening_missing');
     return {
       row,
       market,
@@ -239,12 +243,14 @@ export function buildCriticRowTask(params: {
       analystReason,
       analystReasons,
       ...(lineCheck ? { lineCheck } : {}),
+      ...(includeLineMovement ? { lineMovement } : {}),
     };
   });
 }
 
 export type CriticVetoReasonCategory =
   | 'stale_line'
+  | 'steam_against_leg'
   | 'line_movement'
   | 'heavy_chalk'
   | 'bare_exception'
@@ -253,6 +259,7 @@ export type CriticVetoReasonCategory =
 
 const CRITIC_REASON_CATEGORY_ORDER: CriticVetoReasonCategory[] = [
   'stale_line',
+  'steam_against_leg',
   'line_movement',
   'heavy_chalk',
   'bare_exception',
@@ -266,6 +273,7 @@ export function classifyCriticVerdictReason(note: string): CriticVetoReasonCateg
   if (/\bstale[_-]?line|\bstale\b|another\s+day|wrong\s+day|old\s+line|snapshot\s+(?:line|source|mismatch|missing|after)/i.test(text)) {
     return 'stale_line';
   }
+  if (/\bsteam[_-]?against[_-]?leg\b/i.test(text)) return 'steam_against_leg';
   if (/\bbare[- ]?exception\b|\bexception\b/i.test(text)) return 'bare_exception';
   if (/\bline\s*(?:move(?:ment)?|moved|moving|shift)|\bmarket\s*(?:move(?:ment)?|moved)|\bmovement\s+against|\bcontra[- ]?steam|\bsteam\b|\brlm\b|reverse\s+line/i.test(text)) {
     return 'line_movement';
@@ -354,6 +362,35 @@ export function reviseCriticLineMovementVerdicts(params: {
     const note = String(entry?.note || '');
     const check = checksByRow.get(row);
     if (!check) return entry;
+    if (check.status === 'steam_against_leg') {
+      const rawSteamNote = check.reason || 'steam_against_leg: steam move is against the leg';
+      const steamNote = rawSteamNote.length <= 120 ? rawSteamNote : `${rawSteamNote.slice(0, 116)}...`;
+      if (verdict === 'approve' || verdict === 'risk') {
+        changed = true;
+        adjustments.push({
+          row,
+          from: verdict,
+          to: 'veto',
+          action: 'vetoed_steam_against_leg',
+          basis: check.status,
+          note: steamNote,
+        });
+        return { ...entry, verdict: 'veto', note: steamNote };
+      }
+      if (!/steam_against_leg/i.test(note)) {
+        changed = true;
+        adjustments.push({
+          row,
+          from: verdict,
+          to: verdict,
+          action: 'relabeled_steam_against_leg',
+          basis: check.status,
+          note,
+        });
+        return { ...entry, note: steamNote };
+      }
+      return entry;
+    }
     const freshnessStale =
       check.status === 'stale_line_date' && /\(stale_(?:age|date|market)\)/.test(String(check.reason || ''));
     if (freshnessStale && verdict === 'approve') {

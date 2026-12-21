@@ -1,6 +1,7 @@
 import type { ShadowAgentConfig } from './adapter.ts';
 import type { ShadowLessonsSummary } from './lessons.ts';
 import type { SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
+import type { RowLineMovement } from '../../src/swarm/tools/marketRowBinding.ts';
 
 export type ShadowSeatFit = SeatFitRecord;
 
@@ -44,6 +45,7 @@ export type ShadowCriticVerdict = 'approve' | 'veto' | 'risk';
 
 export type ShadowCriticLineStatus =
   | 'matched'
+  | 'steam_against_leg'
   | 'stale_line_date'
   | 'stale_line_mismatch'
   | 'stale_line_missing';
@@ -65,6 +67,7 @@ export interface ShadowCriticRowTaskEntry {
   analystReason: string;
   analystReasons: Array<{ seat: string; reason: string }>;
   lineCheck?: ShadowCriticLineCheck;
+  lineMovement?: RowLineMovement;
 }
 
 export interface ShadowSeatFreshnessStats {
@@ -78,6 +81,8 @@ export interface ShadowSeatFreshnessStats {
   oldestEligibleLineAgeMinutes: number | null;
   newestEligibleLineAgeMinutes: number | null;
   ageUnavailableRows: number;
+  steamCount: number;
+  missingOpeningLineCount: number;
 }
 
 export interface ShadowRunFreshnessSummary {
@@ -90,6 +95,23 @@ export interface ShadowRunFreshnessSummary {
   oldestEligibleLineAgeMinutes: number | null;
   newestEligibleLineAgeMinutes: number | null;
   ageUnavailableRows: number;
+  steamCount: number;
+  missingOpeningLineCount: number;
+}
+
+export interface ShadowSteamSummary {
+  thresholdPoints: number;
+  thresholdMoneyline: number;
+  windowMinutes: number;
+  rowsInBoard: number;
+  steamCount: number;
+  steamRowIds: string[];
+  steamForLegCount: number;
+  steamForLegRowIds: string[];
+  steamAgainstLegCount: number;
+  steamAgainstLegRowIds: string[];
+  missingOpeningLineCount: number;
+  missingOpeningLineRowIds: string[];
 }
 
 export interface ShadowCriticVerdictCounts {
@@ -102,7 +124,12 @@ export interface ShadowCriticLineGuardAdjustment {
   row: string;
   from: ShadowCriticVerdict;
   to: ShadowCriticVerdict;
-  action: 'cleared_false_movement_veto' | 'relabeled_stale_line' | 'vetoed_stale_line';
+  action:
+    | 'cleared_false_movement_veto'
+    | 'relabeled_stale_line'
+    | 'vetoed_stale_line'
+    | 'vetoed_steam_against_leg'
+    | 'relabeled_steam_against_leg';
   basis: string;
   note: string;
 }
@@ -344,6 +371,8 @@ export interface ShadowRunReport {
   consensus?: ShadowConsensusRecord;
   /** Board-wide line freshness age range and reference time. */
   freshness?: ShadowRunFreshnessSummary;
+  /** Board-wide steam counts and rows with a named missing opening line. */
+  steam?: ShadowSteamSummary;
   /** True when two proposing seats ended on the same actual model. */
   degradedDiversity: boolean;
   /** Explanation and model overlap when degradedDiversity is true. */

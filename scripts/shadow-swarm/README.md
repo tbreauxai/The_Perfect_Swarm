@@ -167,6 +167,34 @@ on a freshness-stale row is forced to veto. The lock (`pick`) refuses any stale 
 line age for all and eligible rows, age-unavailable rows); the report top level also records a freshness
 summary.
 
+## Opening/current line movement and steam
+
+Every board row also carries `lineMovement`: `opening` and `current` quotes (line, value, `asOf`,
+`asOfStatus`, `source`, status/missing), `delta` (`current - opening` in the market's own units:
+points or American odds), `direction` (`up`/`down`/`flat`/`unknown`), and current line age copied
+directly from the freshness contract (`currentAgeMinutes`/`currentAgeStatus`; no second age
+calculation). A missing opening line is the named `opening_missing` state with null value/as-of/source,
+never zero and never the current line. Opening/current quotes keep their own as-of and source.
+
+One module `scripts/shadow-swarm/lineMovement.ts` owns the named constants
+`SHADOW_STEAM_MOVE_THRESHOLD_POINTS = 1.0`, `SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE = 20`,
+`SHADOW_STEAM_WINDOW_MINUTES = 30`, and `steamThresholdForKind`. A row is steam only when
+`|delta| > threshold` (strict) within the shared window; the window uses opening/current as-of when
+both exist, otherwise the freshness current-line age. `steamForLeg` and `steamAgainstLeg` mark the
+side relative to the row: positive spread/moneyline delta moves against the row, negative moves for
+it; totals use over=up/under=down.
+
+Proposer prompt rows show opening, current, delta, direction, and steam (missing openings use the
+compact `[om]` legend that names `opening_missing`/`delta=missing`/`steam=false` so the 7-game
+Gemini raw prompt still fits without paging). Critic task rows carry the same movement fields with
+as-of/source; a steam move against the cited leg returns line check status `steam_against_leg` with
+the named reason, and the deterministic line guard forces `approve`/`risk` to `veto` with that reason
+(`vetoed_steam_against_leg`) instead of silent approval. The report records a `steam` summary
+(`thresholdPoints`, `thresholdMoneyline`, `windowMinutes`, `steamCount`/`steamRowIds`,
+`steamForLegCount`/`steamForLegRowIds`, `steamAgainstLegCount`/`steamAgainstLegRowIds`,
+`missingOpeningLineCount`/`missingOpeningLineRowIds`); freshness summaries also include
+`steamCount` and `missingOpeningLineCount`, and daily catalog rows/locked legs carry `lineMovement`.
+
 ## Model capability fit
 
 A seat is model agnostic. Seat prompts are built once without provider/model input (the
@@ -311,6 +339,10 @@ One JSON file per run in `--out`, named
 - `degradedDiversity`: `true` when proposing seats share an actual model; `degradedDiversityDetail`
   has `{ degraded: true, reason, overlaps[] }` (run still completes normally)
 - `finalStatus` (`ok`/`no_play`/`failed`), `finalManagerResult` (guarded ManagerResponse or null)
+- `steam`: `{ thresholdPoints, thresholdMoneyline, windowMinutes, rowsInBoard, steamCount, steamRowIds,
+  steamForLegCount, steamForLegRowIds, steamAgainstLegCount, steamAgainstLegRowIds,
+  missingOpeningLineCount, missingOpeningLineRowIds }`; `freshness` also carries `steamCount` and
+  `missingOpeningLineCount`
 - `lessons`: `{ path, provided, hash, version, ruleCount, observationCount, rulesApplied[], observationsApplied[], promptSeats[] }` when `--lessons` was used (otherwise `provided: false`)
 - `errors[]`: `{ seat?, role?, attempt?, message }`
 
