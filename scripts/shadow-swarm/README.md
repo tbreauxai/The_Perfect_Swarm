@@ -215,9 +215,11 @@ a2 stays on `groq / openai/gpt-oss-120b` for all 6 pages; `degradedDiversity` is
 - Manager makes one final decision with the target leg count (3 for the shadow daily parlay; parsed
   from the task when `>= 3`, or passed by the CLI). Paged Manager calls never union picks from
   every page: the final page decision with the exact target leg count is selected (or the last
-  non-empty page), with summaries/analyses combined. The enforced response has exactly the target
-  legs, chosen and ordered from Critic-approved rows, each with hydrated side/market/line, odds,
-  and a reason. If fewer approved rows exist than the target, the result is a named
+  non-empty page); summary, analysis, and components come only from the chosen page. The locked
+  pick reasoning names only the selected leg row ids; if the chosen page summary is thin or names
+  other rows, it is built from the selected legs and their Critic notes. The enforced response has
+  exactly the target legs, chosen and ordered from Critic-approved rows, each with hydrated
+  side/market/line, odds, and a reason. If fewer approved rows exist than the target, the result is a named
   `insufficient_approved_legs: N approved row(s) available; 3 legs required` NO_PLAY instead of a
   silent pass; `consensus` records `approvedRowCount`, `managerSelectedLegCount`,
   `managerSelectedRowIds`, `targetLegCount`, and `legCountReason`.

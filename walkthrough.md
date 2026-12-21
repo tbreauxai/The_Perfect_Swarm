@@ -491,3 +491,8 @@ The 2026-12-19 replay produced 9 Manager picks across 7 paged calls (all Critic-
 - `npm run test:unit`: 379 files / 2957 passed / 6 skipped, exit 0.
 - `npm run lint`: exit 0.
 - `node scripts/generate-architecture-map.mjs`: exit 0.
+
+### Follow-up (same PR #399): pick reasoning matches selected legs
+- `src/swarm/engine/fullBoardContext.ts`: `mergeManagerResponses` now keeps summary/analysis/components only from the chosen final page, never combines text from discarded pages.
+- `scripts/shadow-swarm/daily.ts`: locked pick `reasoning` accepts a page summary/analysis/reason only when it names every selected row id and no other row id; otherwise it builds reasoning from the selected legs and their Critic notes (from the Critic seat verdicts).
+- `scripts/shadow-swarm/seatModelFit.test.ts`: paged Manager regression now has earlier-page summary naming `R1` and a thin final-page summary; the locked pick reasoning names only `R7`, `R13`, `R19` and includes the Critic note, with no `R1`.

@@ -457,7 +457,8 @@ function dedupeManagerPicks(picks: unknown): any[] {
  * candidate lists: picks come from a single page decision (never a union of every page).
  * The last page with a complete target-leg ticket wins; if no page has the exact target,
  * the last non-empty page decision is kept (capped by the caller's leg contract).
- * Summaries, analyses, and UI components from every page are still kept.
+ * Summary, analysis, and components come only from the chosen page so reasoning does
+ * not describe picks from discarded pages.
  */
 export function mergeManagerResponses(
   responses: any[],
@@ -493,40 +494,6 @@ export function mergeManagerResponses(
   if (Array.isArray(chosen.picks) || objects.some(obj => Array.isArray(obj.picks))) {
     merged.picks = chosenPicks;
   }
-  const summaries: string[] = [];
-  const seenSummary = new Set<string>();
-  for (const obj of objects) {
-    const text = typeof obj.summary === 'string' ? obj.summary.trim() : '';
-    if (!text) continue;
-    const key = text.toLowerCase().slice(0, 160);
-    if (seenSummary.has(key)) continue;
-    seenSummary.add(key);
-    summaries.push(text);
-  }
-  if (summaries.length > 0) merged.summary = summaries.join(' | ').slice(0, 4000);
-  const analyses: string[] = [];
-  const seenAnalysis = new Set<string>();
-  for (const obj of objects) {
-    const text = typeof obj.analysis === 'string' ? obj.analysis.trim() : '';
-    if (!text) continue;
-    const key = text.toLowerCase().slice(0, 160);
-    if (seenAnalysis.has(key)) continue;
-    seenAnalysis.add(key);
-    analyses.push(text);
-  }
-  if (analyses.length > 0) merged.analysis = analyses.join('\n\n').slice(0, 6000);
-  const components: any[] = [];
-  const seenComponents = new Set<string>();
-  for (const obj of objects) {
-    if (!Array.isArray(obj.components)) continue;
-    for (const component of obj.components) {
-      const key = JSON.stringify(component);
-      if (seenComponents.has(key)) continue;
-      seenComponents.add(key);
-      components.push(component);
-    }
-  }
-  if (components.length > 0) merged.components = components;
   if (chosenPicks.length > 0) {
     merged.wageringPass = false;
     merged.pass = false;

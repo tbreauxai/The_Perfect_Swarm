@@ -446,6 +446,55 @@ function canonicalLegPart(value: string | null | undefined): string {
   return String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
+function criticNotesByRow(report: ShadowRunReport): Map<string, string> {
+  const notes = new Map<string, string>();
+  const criticSeat = report.seats.find((seat) => seat.seat === 'critic');
+  const sources = [criticSeat?.rawVerdicts, (criticSeat?.parsedJson as any)?.verdicts];
+  for (const source of sources) {
+    if (!Array.isArray(source)) continue;
+    for (const entry of source) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (entry.verdict !== 'approve' && entry.verdict !== undefined) continue;
+      const row = String(entry.row || '').trim().toUpperCase();
+      const note = String(entry.note || entry.reason || '').replace(/\s+/g, ' ').trim();
+      if (row && note && !notes.has(row)) notes.set(row, note);
+    }
+  }
+  return notes;
+}
+
+function buildReasoningFromLegs(legs: ShadowPickLeg[], criticNotes: Map<string, string>): string {
+  return legs.map((leg) => {
+    const managerReason = String(leg.pickReason || '').replace(/\s+/g, ' ').trim();
+    const criticNote = criticNotes.get(leg.rowId.toUpperCase()) || '';
+    const parts: string[] = [];
+    if (managerReason && !/^Critic-approved row\b/i.test(managerReason)) parts.push(managerReason);
+    if (criticNote && !parts.some((part) => part.toLowerCase().includes(criticNote.toLowerCase()))) {
+      parts.push(criticNote);
+    }
+    return `${leg.rowId} (${leg.optionText}): ${parts.join('; ') || 'Critic-approved leg'}`;
+  }).join(' | ');
+}
+
+function selectPickReasoning(
+  manager: any,
+  legs: ShadowPickLeg[],
+  criticNotes: Map<string, string>
+): string {
+  const selectedRows = legs.map((leg) => leg.rowId.toUpperCase());
+  const selectedSet = new Set(selectedRows);
+  const candidates = [manager?.summary, manager?.analysis, manager?.reason]
+    .map((value) => (typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : ''))
+    .filter(Boolean);
+  for (const candidate of candidates) {
+    const mentionedRows = Array.from(candidate.matchAll(/\bR\d+\b/gi), (match) => match[0].toUpperCase());
+    const hasForeignRow = mentionedRows.some((row) => !selectedSet.has(row));
+    const namesAllSelected = selectedRows.every((row) => mentionedRows.includes(row));
+    if (!hasForeignRow && namesAllSelected) return candidate;
+  }
+  return buildReasoningFromLegs(legs, criticNotes);
+}
+
 function canonicalLegIdentity(leg: Pick<ShadowPickLeg, 'eventId' | 'market' | 'selection'>): string {
   return [canonicalLegPart(leg.eventId), canonicalLegPart(leg.market), canonicalLegPart(leg.selection)].join('|');
 }
@@ -610,11 +659,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
       4
     );
   }
-  const reasoning =
-    (typeof manager.summary === 'string' && manager.summary.trim()) ||
-    (typeof manager.analysis === 'string' && manager.analysis.trim()) ||
-    (typeof manager.reason === 'string' && manager.reason.trim()) ||
-    legs.map((leg) => `${leg.rowId}: ${leg.pickReason || leg.optionText}`).join('; ');
+  const reasoning = selectPickReasoning(manager, legs, criticNotesByRow(report));
 
   return {
     ...base,

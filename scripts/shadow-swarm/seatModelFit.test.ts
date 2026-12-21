@@ -15,6 +15,7 @@ import { buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
 import { fitManagerSeatContent, fitProposerSeatContent } from './seatContent.ts';
 import { adaptShadowSnapshot } from './adapter.ts';
 import { runShadowSwarm } from './run.ts';
+import { buildLockedPick } from './daily.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 
 function buildFixture(gameCount: number) {
@@ -436,7 +437,7 @@ describe('seat model capability fit', () => {
               ];
           return JSON.stringify({
             ui_title: 'Paged Manager final decision',
-            summary: 'One final ticket from the page decision.',
+            summary: firstPage ? 'Earlier page candidates: R1, R7, and R13.' : 'Final decision: best three legs.',
             picks,
             wageringPass: false,
             criticApproved: true,
@@ -469,6 +470,15 @@ describe('seat model capability fit', () => {
       managerSelectedRowIds: ['R7', 'R13', 'R19'],
       targetLegCount: 3,
     });
+    expect((report.finalManagerResult as any).summary).not.toContain('R1');
+    const pick = buildLockedPick({ report, snapshot, date: '2026-12-19', lessons: null });
+    expect(pick.status).toBe('locked');
+    expect(pick.legs.map(leg => leg.rowId)).toEqual(['R7', 'R13', 'R19']);
+    expect(pick.reasoning).toContain('R7');
+    expect(pick.reasoning).toContain('R13');
+    expect(pick.reasoning).toContain('R19');
+    expect(pick.reasoning).not.toMatch(/\bR1\b/);
+    expect(pick.reasoning).toContain('clean leg; injury risk');
     expect(waitSpy).toHaveBeenCalled();
     expect(capacitySpy).toHaveBeenCalled();
   });
