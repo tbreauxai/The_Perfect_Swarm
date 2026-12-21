@@ -598,3 +598,30 @@ Branch `fix/provider-quota-dead-routes`, base `main` `f7fd57bc`.
 
 ## DuelOdds read-only answer
 - `tbreauxai/DuelOdds` `src/services/swarm/normalizer/singlePick.ts` → `normalizeSinglePick` reads `pCal` and calls `calibrateWinProbability(uncalibratedProbability, sportKey, calibrationFit, ...)` for non-model fair probabilities. It does not check a TPS calibration marker, so TPS-calibrated probabilities entering `normalizeSinglePick` would be calibrated a second time. DuelOdds shadow ingestion (`scripts/log-shadow-day.ts` → `buildTrackedPickPayloadFromFile`, `scripts/sync-shadow-runs.ts`) stores/logs the pick without applying calibration, so current TPS shadow picks are not double-corrected there. Queue DuelOdds separately to skip `calibrateWinProbability` when the incoming pick carries `probabilityCalibration.calibrationVersion`.
+
+---
+
+# Manager Approved Rows & Record Cleanliness Walkthrough (2026-12-21)
+
+## Base / branch
+- Base: `main` `011c93b6`
+- Branch: `fix/tps-manager-approved-rows`
+
+## Changes
+- `src/swarm/engine/scorecardManager.ts`: Manager prompt renderer accepts explicit server-enumerated `approvedRowIds` plus `boardContextOnly`; renders `PICKABLE rows (server-enumerated)` from that exact list and marks the full board `[CONTEXT ONLY — NOT PICKABLE]`, including paged board pages.
+- `scripts/shadow-swarm/prompts.ts`, `seatContent.ts`, `run.ts`: `runShadowSwarm` passes the same `criticApprovedRowIds` list (after line guard, side-signal guard and blanket veto) to `buildManagerSeatPrompt`, `fitManagerSeatContent`, and `enforceManagerContract`, so prompt and contract cannot drift.
+- `scripts/shadow-swarm/contracts.ts`: unapproved picks are rejected as before, but now recorded in `rejectedPickIds` (`{row, reason}`) on the Manager result, `metadata.shadowContract`, and report `consensus`. If rejected unapproved picks leave fewer than the target legs, the contract sets named `manager_unapproved_pick` NO_PLAY (`legCountReason`, `reason`, `noPlayCause`) while keeping the remaining legs in `picks`/`managerSelectedRowIds`. Post-contract sanitization removes rejected row ids from summary, analysis, reasoning, pick reasons, scorecards and metadata reasoning text; filters rejected DataTable rows/InsightList entries and drops stale components; falls back to a summary built from the remaining legs.
+- `scripts/shadow-swarm/types.ts`, `run.ts`: `ShadowConsensusRecord` records `rejectedPickIds`, adds `manager_unapproved_pick` to `legCountReason`/`noPlayCause`.
+- `scripts/shadow-swarm/daily.ts`: `buildLockedPick` preserves the named `manager_unapproved_pick` NO_PLAY reason and sanitized reasoning.
+- `scripts/shadow-swarm/README.md`: documented prompt enumeration/context marking, rejection fields, NO_PLAY behavior, sanitization, and consensus fields.
+- No changes to leg count rules, Critic, calibration, freshness, or steam gates.
+
+## Regression
+- `scripts/shadow-swarm/dailyLoop.test.ts`: replay regression with R165 (unapproved) plus R1 and R4 (approved), target 3. Asserts prompt lists only R1,R4,R7 as pickable and marks R165 as context-only/not pickable; contract records `rejectedPickIds` for R165, keeps R1 and R4, returns `no_play` with `manager_unapproved_pick`, and scrubs R165 from summary/analysis/pick reasons/components/scorecards and locked-pick reasoning.
+
+## Checks
+- Changed-path tests (`dailyLoop`, `shadowSwarm`, `scorecardMode`, `seatModelFit`): 4 files, 72 passed.
+- Shadow-swarm suite: 8 files, 90 passed.
+- `npm run test:unit`: 382 files, 2979 passed, 6 skipped.
+- `npm run lint`: exit 0.
+- `node scripts/generate-architecture-map.mjs`: exit 0, no map diff.

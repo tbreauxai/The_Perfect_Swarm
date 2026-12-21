@@ -69,13 +69,29 @@ function capConsensusPromptBlock(block: string, maxChars: number): string {
   return `${kept.join("\n")}${marker}`;
 }
 
+export interface ScorecardManagerPromptOptions {
+  /** Server-enumerated Critic-approved rows; when set, overrides blackboard re-derivation. */
+  approvedRowIds?: string[];
+  /** Mark the full board as context only; only the approved-row list is pickable. */
+  boardContextOnly?: boolean;
+}
+
+function managerBoardHeading(options: ScorecardManagerPromptOptions): string {
+  const heading = 'Board (cite these row ids, header first):';
+  if (!options.boardContextOnly) return heading;
+  return `${heading}\n[CONTEXT ONLY — NOT PICKABLE] The full board below is for context, not a pick list. Only Critic-approved rows listed above are pickable. Never cite a row id from this board unless it is in that list.`;
+}
+
 /**
  * The manager gets the brief, the scorecards, the cited rows, the consensus block when
  * available, and the board table. Cited rows are the analysts' shortlist. The board is
  * always there, capped, so a failed analyst seat cannot leave the manager with nothing to price.
  */
 /** Fixed manager framing (brief, scorecards, shortlist, consensus) shared across board pages. */
-export function renderScorecardManagerSharedFrame(bb: Blackboard): string {
+export function renderScorecardManagerSharedFrame(
+  bb: Blackboard,
+  options: ScorecardManagerPromptOptions = {},
+): string {
   const critic = !bb.critic
     ? "(no critic this run)"
     : (bb.critic as any).unstructured
@@ -95,14 +111,26 @@ export function renderScorecardManagerSharedFrame(bb: Blackboard): string {
   const consensusSection = consensusBlock ? `\n\n${consensusBlock}` : '';
   const criticStructured = Boolean(bb.critic && !(bb.critic as any).unstructured);
   const criticBlanketVeto = Boolean(criticStructured && isBlanketCriticScorecard(bb.critic));
-  const criticApprovedRows = criticStructured && !criticBlanketVeto
-    ? extractCriticScorecardApprovedRowIds(bb.critic).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
-    : [];
-  const criticApprovedSection = !criticStructured
+  const explicitApprovedRows = Array.isArray(options.approvedRowIds)
+    ? Array.from(
+        new Set(
+          options.approvedRowIds
+            .map((row) => String(row || '').trim().toUpperCase())
+            .filter(Boolean),
+        ),
+      ).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+    : null;
+  const criticApprovedRows = explicitApprovedRows !== null
+    ? explicitApprovedRows
+    : (criticStructured && !criticBlanketVeto
+        ? extractCriticScorecardApprovedRowIds(bb.critic).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
+        : []);
+  const approvedList = criticApprovedRows.join(', ') || 'none';
+  const criticApprovedSection = !criticStructured && explicitApprovedRows === null
     ? ''
     : criticApprovedRows.length > 0
-      ? `\n\nCritic-approved rows (Manager may cite ONLY these):\n${criticApprovedRows.join(', ')}\nZero or low proposer overlap is not a reason to pass. The Manager may build picks from any Critic-approved row, even when every approved row comes from one proposer (a1 or a2). Do not invent rows and do not merge proposer claims into a consensus claim.`
-      : `\n\nCritic-approved rows (Manager may cite ONLY these):\n(none - the Critic approved no rows; return picks: [] with wageringPass: true, pass: true, status: "no_play", and a clear reason)`;
+      ? `\n\nCritic-approved rows (Manager may cite ONLY these):\n${criticApprovedRows.join(', ')}\nPICKABLE rows (server-enumerated): ${approvedList}. Only these row ids are pickable; every other board row is CONTEXT ONLY and NOT PICKABLE.\nZero or low proposer overlap is not a reason to pass. The Manager may build picks from any Critic-approved row, even when every approved row comes from one proposer (a1 or a2). Do not invent rows and do not merge proposer claims into a consensus claim.`
+      : `\n\nCritic-approved rows (Manager may cite ONLY these):\n(none - the Critic approved no rows; return picks: [] with wageringPass: true, pass: true, status: "no_play", and a clear reason)\nPICKABLE rows (server-enumerated): none. No row is pickable; do not pick any board row.`;
   const a1Set = new Set(bb.analystOverlap?.a1Rows || []);
   const a2Set = new Set(bb.analystOverlap?.a2Rows || []);
   const fullOverlap = Boolean(bb.analystOverlap && bb.analystOverlap.count > 0 &&
@@ -131,25 +159,31 @@ ${renderCitedRows(bb)}${overlapSection}${consensusSection}`;
 }
 
 /** Board-only paged manager prompt; the fixed frame travels once in the shared system block. */
-export function renderScorecardManagerBoardPage(page: ManagerPageComposeInput): string {
+export function renderScorecardManagerBoardPage(
+  page: ManagerPageComposeInput,
+  options: ScorecardManagerPromptOptions = {},
+): string {
   const chunkLabel = page.chunkTotal && page.chunkTotal > 1
     ? ` (Chunk ${(page.chunkIndex ?? 0) + 1}/${page.chunkTotal})`
     : '';
   return `Full Slate Part ${page.index + 1}/${page.total}${chunkLabel}
 
-Board (cite these row ids, header first):
+${managerBoardHeading(options)}
 ${pageBoardText(page.headersText, page.dossierText)}
 
-Keep the existing output format. Give every leg as its row id (for example R12) from the board above. Never invent a row id. Return ONE final decision for the whole request (not one pick per page and not a candidate list): order the legs, return exactly the leg count the task asks for, and give row id, side, odds, and a reason for each leg. When the shared frame lists Critic-approved rows, cite only those rows.`;
+Keep the existing output format. Give every leg as its row id (for example R12) from the board above. Never invent a row id. Return ONE final decision for the whole request (not one pick per page and not a candidate list): order the legs, return exactly the leg count the task asks for, and give row id, side, odds, and a reason for each leg. When the shared frame lists Critic-approved rows, cite only those rows${options.boardContextOnly ? '; rows outside that list are NOT PICKABLE' : ''}.`;
 }
 
-export function renderScorecardManagerPrompt(bb: Blackboard): string {
-  return `${renderScorecardManagerSharedFrame(bb)}
+export function renderScorecardManagerPrompt(
+  bb: Blackboard,
+  options: ScorecardManagerPromptOptions = {},
+): string {
+  return `${renderScorecardManagerSharedFrame(bb, options)}
 
-Board (cite these row ids, header first):
+${managerBoardHeading(options)}
 ${bb.board || '(no board table in this request)'}
 
-Keep the existing output format. Give every leg as its row id (for example R12) from the board above. Never invent a row id. Return ONE final decision for the whole request (not one pick per page and not a candidate list): order the legs, return exactly the leg count the task asks for, and give row id, side, odds, and a reason for each leg. When the shared frame lists Critic-approved rows, cite only those rows.`;
+Keep the existing output format. Give every leg as its row id (for example R12) from the board above. Never invent a row id. Return ONE final decision for the whole request (not one pick per page and not a candidate list): order the legs, return exactly the leg count the task asks for, and give row id, side, odds, and a reason for each leg. When the shared frame lists Critic-approved rows, cite only those rows${options.boardContextOnly ? '; rows outside that list are NOT PICKABLE' : ''}.`;
 }
 
 /** In scorecard mode compileSynthesisPrompt is skipped (its prompt would be unused). */

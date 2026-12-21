@@ -83,8 +83,9 @@ export interface ManagerContractResult {
   selectedLegCount: number;
   selectedRowIds: string[];
   targetLegCount: number | null;
-  legCountReason: 'insufficient_approved_legs' | null;
+  legCountReason: 'insufficient_approved_legs' | 'manager_unapproved_pick' | null;
   rejectedPicks: ManagerRejectedPick[];
+  rejectedPickIds: ManagerRejectedPick[];
   consensusClaimRejected: boolean;
   consensusClaim: string | null;
   probabilityCalibration: ProbabilityCalibrationResult | null;
@@ -103,7 +104,7 @@ export function parseTargetLegCount(task?: string | null, userPrompt?: string | 
 /** Prompt rule shared by the single-call and paged shadow Manager. */
 export function buildManagerTargetLegInstruction(targetLegs: number): string {
   const count = Math.max(1, Math.floor(targetLegs));
-  return `Final ticket leg count: exactly ${count} leg(s). Return ONE final ManagerResponse ticket for the whole request, not one pick per page and not a candidate list. Order the legs. Each leg must cite a Critic-approved row id and include side, odds, and a reason. If fewer than ${count} Critic-approved rows exist, pass with picks: [] and reason "${SHADOW_INSUFFICIENT_APPROVED_LEGS}".`;
+  return `Final ticket leg count: exactly ${count} leg(s). Return ONE final ManagerResponse ticket for the whole request, not one pick per page and not a candidate list. Order the legs. Each leg must cite a Critic-approved row id and include side, odds, and a reason. Only rows listed under Critic-approved rows are pickable; never pick a row from the full board unless it is in that list. If fewer than ${count} Critic-approved rows exist, pass with picks: [] and reason "${SHADOW_INSUFFICIENT_APPROVED_LEGS}".`;
 }
 
 function rowNumber(row: string): number {
@@ -897,6 +898,237 @@ function enrichFinalManagerPick(
   return out;
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function rejectedRowPattern(rowIds: string[]): RegExp | null {
+  if (rowIds.length === 0) return null;
+  return new RegExp(`\\b(?:${rowIds.map(escapeRegExp).join('|')})\\b`, 'i');
+}
+
+function containsRejectedRow(value: unknown, pattern: RegExp | null): boolean {
+  if (!pattern) return false;
+  if (typeof value === 'string') return pattern.test(value);
+  if (Array.isArray(value)) return value.some((entry) => containsRejectedRow(entry, pattern));
+  if (value && typeof value === 'object') {
+    return Object.values(value as Record<string, unknown>).some((entry) => containsRejectedRow(entry, pattern));
+  }
+  return false;
+}
+
+/** Drops sentences/clauses that mention rejected row ids and scrubs any remaining tokens. */
+function sanitizeRejectedRowText(text: string, rowIds: string[], pattern: RegExp | null): string {
+  if (!pattern || !pattern.test(text)) return text;
+  const sentences = text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((part) => part.trim())
+    .filter((part) => part && !pattern.test(part));
+  if (sentences.length > 0) return sentences.join(' ').replace(/\s+/g, ' ').trim();
+  let scrubbed = text;
+  for (const rowId of rowIds) {
+    scrubbed = scrubbed.replace(new RegExp(`\\b${escapeRegExp(rowId)}\\b`, 'gi'), ' ');
+  }
+  return scrubbed
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([,.;:])/g, '$1')
+    .replace(/^[,.;:\s-]+|[,.;:\s-]+$/g, '')
+    .trim();
+}
+
+function sanitizeDeepValues<T>(value: T, rowIds: string[], pattern: RegExp | null): T {
+  if (!pattern) return value;
+  if (typeof value === 'string') {
+    return sanitizeRejectedRowText(value, rowIds, pattern) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((entry) => sanitizeDeepValues(entry, rowIds, pattern)) as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = sanitizeDeepValues(entry, rowIds, pattern);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+const MANAGER_METADATA_RESERVED_KEYS = new Set([
+  'shadowContract',
+  'probabilityCalibration',
+  'winProbability',
+  'win_probability',
+  'parlayWinProbability',
+  'parlay_win_probability',
+  'probability',
+]);
+
+function sanitizeManagerComponents(
+  components: unknown,
+  rowIds: string[],
+  pattern: RegExp | null
+): any[] {
+  if (!Array.isArray(components)) return [];
+  const out: any[] = [];
+  for (const component of components) {
+    if (!component || typeof component !== 'object' || Array.isArray(component)) {
+      if (!containsRejectedRow(component, pattern)) out.push(component);
+      continue;
+    }
+    const comp = component as Record<string, any>;
+    if (comp.type === 'DataTable' && Array.isArray(comp.props?.rows)) {
+      const originalRows = comp.props.rows;
+      const rows = originalRows
+        .filter((row: unknown) => !containsRejectedRow(row, pattern))
+        .map((row: unknown) => sanitizeDeepValues(row, rowIds, pattern));
+      if (originalRows.length > 0 && rows.length === 0) continue;
+      const props = sanitizeDeepValues({ ...comp.props, rows }, rowIds, pattern);
+      out.push({ ...comp, props });
+      continue;
+    }
+    if (comp.type === 'InsightList' && Array.isArray(comp.props?.insights)) {
+      const originalInsights = comp.props.insights;
+      const insights = originalInsights
+        .filter((insight: unknown) => !containsRejectedRow(insight, pattern))
+        .map((insight: unknown) => sanitizeDeepValues(insight, rowIds, pattern));
+      if (originalInsights.length > 0 && insights.length === 0) continue;
+      const props = sanitizeDeepValues({ ...comp.props, insights }, rowIds, pattern);
+      out.push({ ...comp, props });
+      continue;
+    }
+    if (containsRejectedRow(comp, pattern)) continue;
+    out.push(comp);
+  }
+  return out;
+}
+
+function fallbackSummaryFromRemainingPicks(
+  result: any,
+  rowIds: string[],
+  pattern: RegExp | null,
+  rowMap: Map<string, RowOptionEntry>,
+  approvedNotes?: Map<string, string>
+): string {
+  const picks = Array.isArray(result?.picks) ? result.picks : [];
+  const parts: string[] = [];
+  for (const pick of picks) {
+    const rowId = normalizeRowId(pick);
+    if (!rowId || (pattern && pattern.test(rowId))) continue;
+    const entry = rowMap.get(rowId);
+    const label = entry?.text ? `${rowId} ${entry.text}` : rowId;
+    const rawReason = extractManagerPickReason(pick);
+    const reason = rawReason
+      ? sanitizeRejectedRowText(rawReason, rowIds, pattern)
+      : (approvedNotes?.get(rowId) || 'Critic-approved leg');
+    parts.push(`${label} — ${reason || 'Critic-approved leg'}`);
+  }
+  return parts.length > 0
+    ? `Final Critic-approved legs: ${parts.join('; ')}.`
+    : 'No selected legs remain after Manager contract enforcement.';
+}
+
+function sanitizePickReasonFields(
+  pick: any,
+  rowId: string,
+  rowIds: string[],
+  pattern: RegExp | null,
+  approvedNotes?: Map<string, string>
+): void {
+  if (!pick || typeof pick !== 'object' || Array.isArray(pick) || !pattern) return;
+  const fallback = approvedNotes?.get(rowId) || `Critic-approved row ${rowId}`;
+  for (const key of ['reason', 'pickReason', 'rationale', 'note']) {
+    if (typeof pick[key] === 'string' && pattern.test(pick[key])) {
+      pick[key] = sanitizeRejectedRowText(pick[key], rowIds, pattern) || fallback;
+    }
+  }
+  if (Array.isArray(pick.reasons)) {
+    pick.reasons = pick.reasons
+      .map((entry: unknown) =>
+        typeof entry === 'string' ? sanitizeRejectedRowText(entry, rowIds, pattern) : entry
+      )
+      .filter((entry: unknown) => typeof entry !== 'string' || entry.trim().length > 0);
+  }
+}
+
+/**
+ * After the contract rejects picks, stored Manager text/components must name only the
+ * remaining legs. Rejected ids live only in rejectedPickIds/rejectedPicks.
+ */
+function sanitizeManagerRecordAfterContract(
+  result: any,
+  rejectedPicks: ManagerRejectedPick[],
+  rowMap: Map<string, RowOptionEntry>,
+  approvedNotes?: Map<string, string>
+): void {
+  if (!result || typeof result !== 'object') return;
+  const remainingRowIds = new Set(
+    (Array.isArray(result.picks) ? result.picks : [])
+      .map((pick: unknown) => normalizeRowId(pick) || '')
+      .filter(Boolean)
+  );
+  const rowIds = Array.from(
+    new Set(
+      rejectedPicks
+        .map((rejected) => String(rejected.row || '').trim().toUpperCase())
+        .filter((rowId) => Boolean(rowId) && !remainingRowIds.has(rowId))
+    )
+  );
+  const pattern = rejectedRowPattern(rowIds);
+  if (!pattern) return;
+  for (const pick of Array.isArray(result.picks) ? result.picks : []) {
+    const rowId = normalizeRowId(pick) || '';
+    sanitizePickReasonFields(pick, rowId, rowIds, pattern, approvedNotes);
+  }
+  if (Array.isArray(result.components)) {
+    result.components = sanitizeManagerComponents(result.components, rowIds, pattern);
+  }
+  if (Array.isArray(result.scorecards)) {
+    result.scorecards = sanitizeDeepValues(result.scorecards, rowIds, pattern);
+  }
+  if (result.metadata && typeof result.metadata === 'object' && !Array.isArray(result.metadata)) {
+    const nextMetadata: Record<string, unknown> = { ...result.metadata };
+    for (const key of Object.keys(nextMetadata)) {
+      if (MANAGER_METADATA_RESERVED_KEYS.has(key)) continue;
+      nextMetadata[key] = sanitizeDeepValues(nextMetadata[key], rowIds, pattern);
+    }
+    result.metadata = nextMetadata;
+  }
+  const fallbackSummary = fallbackSummaryFromRemainingPicks(result, rowIds, pattern, rowMap, approvedNotes);
+  if (typeof result.ui_title === 'string' && pattern.test(result.ui_title)) {
+    result.ui_title = sanitizeRejectedRowText(result.ui_title, rowIds, pattern) || 'Selected legs';
+  }
+  if (typeof result.summary === 'string' && pattern.test(result.summary)) {
+    result.summary = fallbackSummary;
+  }
+  for (const key of ['analysis', 'reasoning', 'key_risk']) {
+    if (typeof result[key] === 'string' && pattern.test(result[key])) {
+      const cleaned = sanitizeRejectedRowText(result[key], rowIds, pattern);
+      result[key] = key === 'key_risk' ? cleaned : (cleaned || fallbackSummary);
+    }
+  }
+  if (
+    typeof result.reason === 'string' &&
+    pattern.test(result.reason) &&
+    !/^(?:manager_unapproved_pick|insufficient_approved_legs|No Critic-approved rows are available)\b/i.test(result.reason)
+  ) {
+    result.reason = sanitizeRejectedRowText(result.reason, rowIds, pattern) || fallbackSummary;
+  }
+}
+
+function unapprovedPickNoPlayReason(
+  rejectedPicks: ManagerRejectedPick[],
+  targetLegCount: number,
+  remainingCount: number
+): string {
+  const rows = rejectedPicks
+    .filter((rejected) => /^not in critic-approved rows\b/i.test(rejected.reason))
+    .map((rejected) => rejected.row)
+    .filter((row): row is string => Boolean(row));
+  const named = rows.join(', ') || '(invalid)';
+  return `manager_unapproved_pick: Manager named row(s) outside the Critic-approved list (${named}); ${remainingCount} of ${targetLegCount} required legs remain`;
+}
+
 /**
  * Ports scorecardManager.ts approval/veto filtering into the shadow runner:
  * the Manager may only keep rows the Critic approved (from either proposer, even
@@ -929,6 +1161,7 @@ export function enforceManagerContract(params: {
   const errors: string[] = [];
   const rejectedPicks: ManagerRejectedPick[] = [];
   const originalPicks = Array.isArray(result?.picks) ? result.picks : [];
+  let unapprovedPickRejected = false;
   let consensusClaim: string | null = null;
   let consensusClaimRejected = false;
   let legCountReason: ManagerContractResult['legCountReason'] = null;
@@ -963,6 +1196,7 @@ export function enforceManagerContract(params: {
           continue;
         }
         if (!approvedSet.has(rowId)) {
+          unapprovedPickRejected = true;
           rejectedPicks.push({
             row: rowId,
             reason: `not in critic-approved rows (${approvedRowIds.join(', ') || 'none'})`,
@@ -999,8 +1233,9 @@ export function enforceManagerContract(params: {
         result.wageringPass = true;
         result.pass = true;
         result.status = 'no_play';
-        result.reason =
-          result.reason || 'No manager picks survived critic approval and row-binding checks.';
+        result.reason = unapprovedPickRejected
+          ? unapprovedPickNoPlayReason(rejectedPicks, targetLegCount ?? 1, 0)
+          : (result.reason || 'No manager picks survived critic approval and row-binding checks.');
       }
       if (targetLegCount !== null && approvedRowIds.length > 0) {
         if (approvedRowIds.length < targetLegCount) {
@@ -1029,9 +1264,17 @@ export function enforceManagerContract(params: {
             result.wageringPass = false;
             result.pass = false;
             if (result.status === 'no_play') result.status = 'ok';
+          } else if (selected.length < targetLegCount && unapprovedPickRejected) {
+            legCountReason = 'manager_unapproved_pick';
+            result.criticApproved = false;
+            result.wageringPass = true;
+            result.pass = true;
+            result.status = 'no_play';
+            result.reason = unapprovedPickNoPlayReason(rejectedPicks, targetLegCount, selected.length);
           }
         }
       }
+      sanitizeManagerRecordAfterContract(result, rejectedPicks, rowMap, params.approvedNotes);
     }
 
     if (overlapCount === 0) {
@@ -1056,7 +1299,11 @@ export function enforceManagerContract(params: {
     };
     if (targetLegCount !== null) shadowContract.targetLegCount = targetLegCount;
     if (legCountReason) shadowContract.legCountReason = legCountReason;
-    if (rejectedPicks.length > 0) shadowContract.rejectedPicks = rejectedPicks;
+    if (rejectedPicks.length > 0) {
+      result.rejectedPickIds = rejectedPicks;
+      shadowContract.rejectedPicks = rejectedPicks;
+      shadowContract.rejectedPickIds = rejectedPicks;
+    }
     if (consensusClaimRejected) {
       shadowContract.consensusClaimRejected = true;
       shadowContract.consensusClaim = consensusClaim;
@@ -1082,6 +1329,7 @@ export function enforceManagerContract(params: {
     targetLegCount,
     legCountReason,
     rejectedPicks,
+    rejectedPickIds: rejectedPicks,
     consensusClaimRejected,
     consensusClaim,
     probabilityCalibration,

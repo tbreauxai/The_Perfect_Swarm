@@ -626,17 +626,18 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     lessonCitations,
   });
 
+  const namedNoPlayPrefixes = [SHADOW_INSUFFICIENT_APPROVED_LEGS, 'manager_unapproved_pick'];
+  const namedNoPlayReason = (value: unknown): string => {
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim();
+    return namedNoPlayPrefixes.some((prefix) => trimmed.startsWith(prefix)) ? trimmed : '';
+  };
   const reasonSummary = typeof manager?.summary === 'string' && manager.summary.trim()
     ? manager.summary.trim()
     : undefined;
   const namedInsufficientReason =
-    typeof report.consensus?.noPlayReason === 'string' &&
-    report.consensus.noPlayReason.trim().startsWith(SHADOW_INSUFFICIENT_APPROVED_LEGS)
-      ? report.consensus.noPlayReason.trim()
-      : (manager && typeof manager.reason === 'string' &&
-          manager.reason.trim().startsWith(SHADOW_INSUFFICIENT_APPROVED_LEGS)
-          ? manager.reason.trim()
-          : '');
+    namedNoPlayReason(report.consensus?.noPlayReason) ||
+    namedNoPlayReason(manager?.reason);
   if (namedInsufficientReason) {
     return makeNoPlay(namedInsufficientReason, reasonSummary);
   }

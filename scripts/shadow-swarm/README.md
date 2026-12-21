@@ -283,16 +283,27 @@ and no timed 30-minute retry.
   Market price/line source before Steam/Divergence/As-of, and keeps every snapshot price segment
   (`ML`, `SPR`, `TOT`, Open/Current) instead of only the first segment.
 - Manager makes one final decision with the target leg count (3 for the shadow daily parlay; parsed
-  from the task when `>= 3`, or passed by the CLI). Paged Manager calls never union picks from
-  every page: the final page decision with the exact target leg count is selected (or the last
-  non-empty page); summary, analysis, and components come only from the chosen page. The locked
-  pick reasoning names only the selected leg row ids; if the chosen page summary is thin or names
-  other rows, it is built from the selected legs and their Critic notes. The enforced response has
-  exactly the target legs, chosen and ordered from Critic-approved rows, each with hydrated
-  side/market/line, odds, and a reason. If fewer approved rows exist than the target, the result is a named
+  from the task when `>= 3`, or passed by the CLI). The Manager prompt receives the exact same
+  server-enumerated `approvedRowIds` list the contract enforces: only those rows are pickable, and
+  the full board is included as context clearly marked `CONTEXT ONLY — NOT PICKABLE` (the same
+  shared frame and board note are used for paged Manager calls). Paged Manager calls never union
+  picks from every page: the final page decision with the exact target leg count is selected (or
+  the last non-empty page); summary, analysis, and components come only from the chosen page. The
+  locked pick reasoning names only the selected leg row ids; if the chosen page summary is thin or
+  names other rows, it is built from the selected legs and their Critic notes. The enforced
+  response has exactly the target legs, chosen and ordered from Critic-approved rows, each with
+  hydrated side/market/line, odds, and a reason. A Manager pick outside the Critic-approved list is
+  rejected and recorded in `rejectedPickIds` (`{ row, reason }`) on `finalManagerResult`,
+  `metadata.shadowContract`, and `consensus`; it is an `errors[]` entry and never appears in
+  reasoning or components. If rejected unapproved picks leave fewer legs than the target, the
+  result is a named `manager_unapproved_pick` NO_PLAY (remaining legs stay recorded in `picks` and
+  `consensus.managerSelectedRowIds`; `consensus.noPlayCause` is `manager_unapproved_pick`), not a
+  silent short ticket. If fewer approved rows exist than the target, the result is a named
   `insufficient_approved_legs: N approved row(s) available; 3 legs required` NO_PLAY instead of a
-  silent pass; `consensus` records `approvedRowCount`, `managerSelectedLegCount`,
-  `managerSelectedRowIds`, `targetLegCount`, and `legCountReason`.
+  silent pass. After the contract, stored Manager summary/analysis/reasoning, pick reasons, and
+  components name only the legs that remain (rejected row ids are scrubbed or rows/insights are
+  dropped). `consensus` records `approvedRowCount`, `managerSelectedLegCount`,
+  `managerSelectedRowIds`, `targetLegCount`, `legCountReason`, and `rejectedPickIds`.
 - Zero or low proposer row overlap is a normal outcome and is never an `errors[]` entry. The
   report exposes `consensus` with `overlap`, `level` (`none`/`low`/`full`), and `reason`. The
   Manager may pick any Critic-approved row, even when every approved row comes from one proposer,
@@ -356,7 +367,8 @@ One JSON file per run in `--out`, named
   approvedRowsByProposer: { a1Only, a2Only, both }, criticBlanketVeto, criticVerdictCounts,
   criticBlanketVetoReasonCounts, criticLineGuardAdjustments, approvedRowCount,
   managerSelectedLegCount, managerSelectedRowIds, targetLegCount, legCountReason,
-  managerOutcome, noPlayCause (`no_approved_rows`/`insufficient_approved_legs`/`manager_pass`),
+  rejectedPickIds (array of `{ row, reason }`), managerOutcome, noPlayCause
+  (`no_approved_rows`/`insufficient_approved_legs`/`manager_unapproved_pick`/`manager_pass`),
   noPlayReason, managerConsensusClaimRejected, managerConsensusClaim }` when both
   proposer scorecards were valid; zero/low overlap is a structured outcome, not an error
 - `degradedDiversity`: `true` when proposing seats share an actual model; `degradedDiversityDetail`

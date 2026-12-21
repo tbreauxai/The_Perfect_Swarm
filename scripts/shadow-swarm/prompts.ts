@@ -200,7 +200,8 @@ export function buildManagerSeatPrompt(
   blackboard: Blackboard,
   manager: { id?: string; role: string },
   lessonsBlock?: string,
-  targetLegs?: number
+  targetLegs?: number,
+  approvedRowIds?: string[]
 ): PromptParts {
   const settings = snapshot.settings;
   const systemPrompts = settings.systemPrompts || {};
@@ -214,7 +215,10 @@ export function buildManagerSeatPrompt(
     typeof base === 'string' && !base.includes('NEVER round or estimate PPG')
       ? `${base}\n\n${NO_ROUNDED_PPG_RULE}`
       : base;
-  const managerPrompt = renderScorecardManagerPrompt(blackboard);
+  const managerPrompt = renderScorecardManagerPrompt(blackboard, {
+    ...(approvedRowIds ? { approvedRowIds } : {}),
+    boardContextOnly: true,
+  });
   const lessonsSection = lessonsBlock?.trim() ? `${lessonsBlock.trim()}\n\n` : '';
   const resolvedTargetLegs = targetLegs ?? parseTargetLegCount(snapshot.task, snapshot.userPrompt) ?? undefined;
   const targetLegSection = resolvedTargetLegs
