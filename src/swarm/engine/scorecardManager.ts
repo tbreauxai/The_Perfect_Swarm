@@ -171,7 +171,7 @@ export function renderScorecardManagerBoardPage(
 ${managerBoardHeading(options)}
 ${pageBoardText(page.headersText, page.dossierText)}
 
-Keep the existing output format. Give every leg as its row id (for example R12) from the board above. Never invent a row id. Return ONE final decision for the whole request (not one pick per page and not a candidate list): order the legs, return exactly the leg count the task asks for, and give row id, side, odds, and a reason for each leg. When the shared frame lists Critic-approved rows, cite only those rows${options.boardContextOnly ? '; rows outside that list are NOT PICKABLE' : ''}.`;
+Keep the existing output format. Give every leg as its row id (for example R12) from the board above. Never invent a row id. Return ONE final decision for the whole request (not one pick per page and not a candidate list): order the legs, return exactly the leg count the task asks for, and give row id, side, odds, and a reason for each leg. When the shared frame lists Critic-approved rows, cite only those rows${options.boardContextOnly ? '; rows outside that list are NOT PICKABLE' : ''}. Also include top-level winProbability (0 to 1): your honest estimate that the selected parlay wins; it is not confidence (null when passing).`;
 }
 
 export function renderScorecardManagerPrompt(
@@ -183,7 +183,7 @@ export function renderScorecardManagerPrompt(
 ${managerBoardHeading(options)}
 ${bb.board || '(no board table in this request)'}
 
-Keep the existing output format. Give every leg as its row id (for example R12) from the board above. Never invent a row id. Return ONE final decision for the whole request (not one pick per page and not a candidate list): order the legs, return exactly the leg count the task asks for, and give row id, side, odds, and a reason for each leg. When the shared frame lists Critic-approved rows, cite only those rows${options.boardContextOnly ? '; rows outside that list are NOT PICKABLE' : ''}.`;
+Keep the existing output format. Give every leg as its row id (for example R12) from the board above. Never invent a row id. Return ONE final decision for the whole request (not one pick per page and not a candidate list): order the legs, return exactly the leg count the task asks for, and give row id, side, odds, and a reason for each leg. When the shared frame lists Critic-approved rows, cite only those rows${options.boardContextOnly ? '; rows outside that list are NOT PICKABLE' : ''}. Also include top-level winProbability (0 to 1): your honest estimate that the selected parlay wins; it is not confidence (null when passing).`;
 }
 
 /** In scorecard mode compileSynthesisPrompt is skipped (its prompt would be unused). */

@@ -9,6 +9,7 @@ import { parseStrictJsonObject } from '../../src/swarm/parser.ts';
 import {
   applyProbabilityCalibration,
   readProbabilityCalibrationMarker,
+  unavailableProbabilityCalibration,
   type CalibrationFit,
   type ProbabilityCalibrationResult,
 } from '../../src/swarm/feedback/probabilityCalibration.ts';
@@ -101,10 +102,14 @@ export function parseTargetLegCount(task?: string | null, userPrompt?: string | 
   return Number.isInteger(count) && count >= 1 && count <= 20 ? count : null;
 }
 
+/** Required Manager parlay probability rule, shared by single-call and paged prompts. */
+export const MANAGER_WIN_PROBABILITY_INSTRUCTION =
+  'Required field winProbability (0 to 1): your honest estimate that the selected parlay wins. It is not confidence. Use null when passing.';
+
 /** Prompt rule shared by the single-call and paged shadow Manager. */
 export function buildManagerTargetLegInstruction(targetLegs: number): string {
   const count = Math.max(1, Math.floor(targetLegs));
-  return `Final ticket leg count: exactly ${count} leg(s). Return ONE final ManagerResponse ticket for the whole request, not one pick per page and not a candidate list. Order the legs. Each leg must cite a Critic-approved row id and include side, odds, and a reason. Only rows listed under Critic-approved rows are pickable; never pick a row from the full board unless it is in that list. If fewer than ${count} Critic-approved rows exist, pass with picks: [] and reason "${SHADOW_INSUFFICIENT_APPROVED_LEGS}".`;
+  return `Final ticket leg count: exactly ${count} leg(s). Return ONE final ManagerResponse ticket for the whole request, not one pick per page and not a candidate list. Order the legs. Each leg must cite a Critic-approved row id and include side, odds, and a reason. Only rows listed under Critic-approved rows are pickable; never pick a row from the full board unless it is in that list. ${MANAGER_WIN_PROBABILITY_INSTRUCTION} If fewer than ${count} Critic-approved rows exist, pass with picks: [] and reason "${SHADOW_INSUFFICIENT_APPROVED_LEGS}".`;
 }
 
 function rowNumber(row: string): number {
@@ -759,26 +764,33 @@ function normalizeManagerProbability(value: unknown): number | null {
   return null;
 }
 
-function findManagerProbability(result: any): { container: Record<string, any>; key: string; value: number } | null {
+type ManagerProbabilityLookup =
+  | { kind: 'valid'; container: Record<string, any>; key: string; value: number }
+  | { kind: 'invalid'; container: Record<string, any>; key: string }
+  | { kind: 'missing' };
+
+function findManagerProbability(result: any): ManagerProbabilityLookup {
   const meta = result?.metadata && typeof result.metadata === 'object' ? result.metadata : null;
   const candidates: Array<[unknown, Record<string, any> | null, string]> = [
-    [meta?.winProbability, meta, 'winProbability'],
-    [meta?.win_probability, meta, 'win_probability'],
-    [meta?.parlayWinProbability, meta, 'parlayWinProbability'],
-    [meta?.parlay_win_probability, meta, 'parlay_win_probability'],
-    [meta?.probability, meta, 'probability'],
     [result?.winProbability, result, 'winProbability'],
     [result?.win_probability, result, 'win_probability'],
     [result?.parlayWinProbability, result, 'parlayWinProbability'],
     [result?.parlay_win_probability, result, 'parlay_win_probability'],
     [result?.probability, result, 'probability'],
+    [meta?.winProbability, meta, 'winProbability'],
+    [meta?.win_probability, meta, 'win_probability'],
+    [meta?.parlayWinProbability, meta, 'parlayWinProbability'],
+    [meta?.parlay_win_probability, meta, 'parlay_win_probability'],
+    [meta?.probability, meta, 'probability'],
   ];
+  let invalid: { container: Record<string, any>; key: string } | null = null;
   for (const [raw, container, key] of candidates) {
     if (!container || raw === undefined || raw === null || raw === '') continue;
     const value = normalizeManagerProbability(raw);
-    if (value !== null) return { container, key, value };
+    if (value !== null) return { kind: 'valid', container, key, value };
+    if (!invalid) invalid = { container, key };
   }
-  return null;
+  return invalid ? { kind: 'invalid', ...invalid } : { kind: 'missing' };
 }
 
 function calibrateManagerProbability(
@@ -789,11 +801,18 @@ function calibrateManagerProbability(
   if (!result || typeof result !== 'object') return null;
   const meta = result.metadata && typeof result.metadata === 'object' ? result.metadata : null;
   const existing = readProbabilityCalibrationMarker(meta?.probabilityCalibration ?? result.probabilityCalibration);
-  const candidate = findManagerProbability(result);
-  if (!candidate) return existing;
   if (existing) return existing;
-  const calibrated = applyProbabilityCalibration(candidate.value, fit, sportKey);
-  candidate.container[candidate.key] = calibrated.calibratedProbability;
+  const candidate = findManagerProbability(result);
+  let calibrated: ProbabilityCalibrationResult;
+  if (candidate.kind === 'valid') {
+    calibrated = applyProbabilityCalibration(candidate.value, fit, sportKey);
+    candidate.container[candidate.key] = calibrated.calibratedProbability;
+  } else if (candidate.kind === 'invalid') {
+    calibrated = unavailableProbabilityCalibration(null, fit?.sampleSize ?? 0, 'win_probability_out_of_range');
+    candidate.container[candidate.key] = null;
+  } else {
+    calibrated = unavailableProbabilityCalibration(null, fit?.sampleSize ?? 0, 'missing_win_probability');
+  }
   if (!result.metadata || typeof result.metadata !== 'object') result.metadata = {};
   result.metadata.probabilityCalibration = calibrated;
   return calibrated;

@@ -282,7 +282,10 @@ and no timed 30-minute retry.
   Market price/line source before Steam/Divergence/As-of, and keeps every snapshot price segment
   (`ML`, `SPR`, `TOT`, Open/Current) instead of only the first segment.
 - Manager makes one final decision with the target leg count (3 for the shadow daily parlay; parsed
-  from the task when `>= 3`, or passed by the CLI). The Manager prompt receives the exact same
+  from the task when `>= 3`, or passed by the CLI). The Manager response schema and prompt require
+  one top-level `winProbability` (0 to 1): its honest estimate that the selected parlay wins (not
+  confidence; `null` when passing). The single-call and paged Manager prompts include that short
+  instruction. The Manager prompt receives the exact same
   server-enumerated `approvedRowIds` list the contract enforces: only those rows are pickable, and
   the full board is included as context clearly marked `CONTEXT ONLY — NOT PICKABLE` (the same
   shared frame and board note are used for paged Manager calls). Paged Manager calls never union
@@ -378,6 +381,10 @@ One JSON file per run in `--out`, named
   missingOpeningLineCount, missingOpeningLineRowIds }`; `freshness` also carries `steamCount` and
   `missingOpeningLineCount`
 - `lessons`: `{ path, provided, hash, version, ruleCount, observationCount, rulesApplied[], observationsApplied[], promptSeats[] }` when `--lessons` was used (otherwise `provided: false`)
+- `probabilityCalibration`: `{ rawProbability, calibratedProbability, calibrationVersion,
+  sampleSize, status, reason? }` for the Manager-selected parlay; `status` is `calibrated` or
+  `calibration_unavailable` with a named reason (`missing_win_probability`,
+  `win_probability_out_of_range`, `calibration_state_missing`, `calibration_sample_too_small`)
 - `errors[]`: `{ seat?, role?, attempt?, message }`
 
 `rawText` is the text available from `Agent.run`: with JSON mode a successful reply is returned as
@@ -430,14 +437,18 @@ npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
   each with its original slate option text, market/selection/line, original American and decimal
   odds, event/matchup, pick reason, stake (manager `metadata.stakeUnits`, default `1`), confidence
   (manager `metadata.confidence`, or scorecard average, default `0.5`; never treated as a win
-  probability), optional explicit parlay win probability (`metadata.winProbability` /
-  `metadata.parlayWinProbability`, 0..1; `null` when the manager does not report one), reasoning,
+  probability), the required top-level `winProbability` (0..1; legacy
+  `metadata.winProbability`/`win_probability` aliases still read), reasoning,
   parlay odds, lesson citations, and lesson set hash/version. The Manager contract applies
   TPS app-level logit calibration once to that parlay probability and records
   `probabilityCalibration` (`rawProbability`, `calibratedProbability`, `calibrationVersion`,
-  `sampleSize`, `status`) in both the run report and the pick; a second application is a no-op.
-  When calibration state is missing or has fewer than 8 samples, the raw number is kept with
-  `status: "calibration_unavailable"`. `run` and `pick` restore calibration observations from
+  `sampleSize`, `status`, and `reason` when unavailable) in both the run report and the pick;
+  a second application is a no-op. When calibration state is missing or has fewer than 8 samples,
+  the raw number is kept with `status: "calibration_unavailable"` and the sample size. When the
+  Manager omits the probability or returns a value outside 0..1, the contract does not invent one:
+  it records `status: "calibration_unavailable"` with reason `missing_win_probability` or
+  `win_probability_out_of_range`, keeps the same locked legs, and sets the pick probability to
+  null. `run` and `pick` restore calibration observations from
   Qdrant and Supabase before the run (app namespace `duelodds`, override with
   `SHADOW_CALIBRATION_APP_ID`). Calibration does not change staking, odds maths or leg selection.
 - If the run failed, the manager passed/`no_play`, there are not exactly 3 picks, a row is unknown,

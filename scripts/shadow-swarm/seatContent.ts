@@ -31,7 +31,7 @@ import {
 import type { ShadowSnapshot } from './adapter.ts';
 import type { PromptParts } from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
-import { buildManagerTargetLegInstruction } from './contracts.ts';
+import { buildManagerTargetLegInstruction, MANAGER_WIN_PROBABILITY_INSTRUCTION } from './contracts.ts';
 import {
   buildSnapshotBoardFreshness,
   formatBoardFreshnessPrompt,
@@ -196,7 +196,9 @@ export function fitManagerSeatContent(params: {
     ...(approvedRowIds ? { approvedRowIds } : {}),
     boardContextOnly: true,
   });
-  const targetLegSection = targetLegs ? `\n\n${buildManagerTargetLegInstruction(targetLegs)}` : '';
+  const targetLegSection = targetLegs
+    ? `\n\n${buildManagerTargetLegInstruction(targetLegs)}`
+    : `\n\n${MANAGER_WIN_PROBABILITY_INSTRUCTION}`;
   const sharedFrame = `${sharedFrameBase}${lessons ? `\n\n${lessons}` : ''}${targetLegSection}`;
   const built = buildManagerSystemForTarget(
     { provider, modelName: model || '' },

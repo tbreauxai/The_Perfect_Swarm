@@ -299,6 +299,7 @@ describe('seat model capability fit', () => {
     expect(bounds.maxInputTokens).toBe(5800);
     for (const page of fit.pages) {
       expect(seatContentFits(page.systemInstruction, page.prompt, bounds)).toBe(true);
+      expect(`${page.systemInstruction}\n${page.prompt}`).toContain('winProbability');
     }
     const coveredEventIds = new Set(fit.pages.flatMap(page => page.eventIds));
     expect(coveredEventIds.size).toBe(headers.length);

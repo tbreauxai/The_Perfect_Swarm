@@ -60,6 +60,9 @@ export const ManagerResponseSchema = z.object({
   analysis: z.string().optional().describe("Detailed analytical synthesis aligned with summary and picks"),
   picks: z.array(z.union([z.record(z.string(), z.any()), z.string()])).optional().describe("Top-level recommended wager picks: [{ row, side, confidence, reasons, reason, reasonSource }]. NEVER put picks only in components/DataTable—top-level 'picks' MUST contain every recommended wager; leave [] ONLY when intentionally passing with wageringPass: true."),
   wageringPass: z.boolean().optional().describe("Set false whenever picks is non-empty; set true ONLY when intentionally passing with picks: []"),
+  winProbability: z
+    .preprocess((value) => (value === undefined ? null : value), z.union([z.number(), z.string(), z.null()]))
+    .describe("Required for any parlay ticket: the Manager's honest estimate (0 to 1) that the selected parlay wins; it is not confidence. Use null when passing."),
   criticApproved: z.boolean().optional().describe("Whether the Risk Critic approved the recommended picks"),
   pass: z.boolean().optional(),
   status: z.string().optional(),
