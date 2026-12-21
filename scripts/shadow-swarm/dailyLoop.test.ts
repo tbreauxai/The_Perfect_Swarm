@@ -16,6 +16,11 @@ import {
   renderLessonsPromptBlock,
 } from './lessons.ts';
 import { runShadowSwarm } from './run.ts';
+import { enforceManagerContract } from './contracts.ts';
+import {
+  fitCalibration,
+  PROBABILITY_CALIBRATION_VERSION,
+} from '../../src/swarm/feedback/probabilityCalibration.ts';
 import {
   assertPickNotLocked,
   buildLockedPick,
@@ -673,6 +678,96 @@ describe('daily pick lock', () => {
     expect(pickConfidenceOnly.confidence).toBe(0.62);
     expect(pickConfidenceOnly.winProbability).toBeNull();
     expect(pickConfidenceOnly.winProbabilitySource).toBeNull();
+  });
+
+  it('calibrates the Manager parlay probability once and records raw, calibrated, version and sample size in report and pick', async () => {
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    const fit = fitCalibration(
+      Array.from({ length: 20 }, (_, index) => ({
+        workflowId: `cal-shadow-${index}`,
+        appId: 'duelodds',
+        predictedProbability: 0.66,
+        outcome: 0 as const,
+        sportKey: 'baseball_mlb',
+        gradedAt: '2026-12-01T00:00:00Z',
+      }))
+    );
+    const managerWithProbability = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        metadata: { ...DAILY_MANAGER_CARD.metadata, winProbability: 0.71 },
+      });
+
+    handlers.manager = managerWithProbability;
+    const unavailableReport = await runShadowSwarm(snapshot, {
+      lessons: null,
+      runId: 'run-cal-unavailable',
+      calibrationFit: null,
+    });
+    const unavailablePick = buildLockedPick({ report: unavailableReport, snapshot, date: DATE, lessons: null });
+    expect(unavailableReport.probabilityCalibration).toMatchObject({
+      rawProbability: 0.71,
+      calibratedProbability: 0.71,
+      calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
+      sampleSize: 0,
+      status: 'calibration_unavailable',
+    });
+    expect(unavailablePick.winProbability).toBe(0.71);
+    expect(unavailablePick.probabilityCalibration).toEqual(unavailableReport.probabilityCalibration);
+
+    handlers.manager = managerWithProbability;
+    const calibratedReport = await runShadowSwarm(snapshot, {
+      lessons: null,
+      runId: 'run-cal-applied',
+      calibrationFit: fit,
+    });
+    const calibratedPick = buildLockedPick({ report: calibratedReport, snapshot, date: DATE, lessons: null });
+    const provenance = calibratedReport.probabilityCalibration!;
+    expect(provenance.status).toBe('calibrated');
+    expect(provenance.rawProbability).toBe(0.71);
+    expect(provenance.calibrationVersion).toBe(PROBABILITY_CALIBRATION_VERSION);
+    expect(provenance.sampleSize).toBe(20);
+    expect(provenance.calibratedProbability).toBeLessThan(0.71);
+    expect(calibratedPick.winProbability).toBe(provenance.calibratedProbability);
+    expect(calibratedPick.probabilityCalibration).toEqual(provenance);
+    expect((calibratedReport.finalManagerResult as any).metadata.probabilityCalibration).toEqual(provenance);
+    expect((calibratedReport.finalManagerResult as any).metadata.winProbability).toBe(provenance.calibratedProbability);
+    expect(calibratedPick.legs.map((leg) => leg.rowId)).toEqual(unavailablePick.legs.map((leg) => leg.rowId));
+    expect(calibratedPick.stake).toEqual(unavailablePick.stake);
+    expect(calibratedPick.parlay).toEqual(unavailablePick.parlay);
+    expect(calibratedReport.consensus?.managerSelectedLegCount).toBe(3);
+  });
+
+  it('treats a second Manager contract calibration call as a no-op', () => {
+    const fit = fitCalibration(
+      Array.from({ length: 20 }, (_, index) => ({
+        workflowId: `cal-twice-${index}`,
+        appId: 'duelodds',
+        predictedProbability: 0.66,
+        outcome: 0 as const,
+        sportKey: 'baseball_mlb',
+        gradedAt: '2026-12-01T00:00:00Z',
+      }))
+    );
+    const result: any = { ui_title: 'calibration', picks: [], metadata: { winProbability: 0.71 } };
+    const params = {
+      result,
+      rowMap: new Map(),
+      approvedRowIds: [],
+      criticBlanketVeto: false,
+      overlapCount: 0,
+      calibrationFit: fit,
+    };
+    const first = enforceManagerContract(params);
+    const firstProbability = result.metadata.winProbability;
+    const firstMarker = result.metadata.probabilityCalibration;
+    expect(first.probabilityCalibration?.status).toBe('calibrated');
+    expect(firstProbability).toBeLessThan(0.71);
+
+    const second = enforceManagerContract(params);
+    expect(second.probabilityCalibration).toEqual(first.probabilityCalibration);
+    expect(result.metadata.winProbability).toBe(firstProbability);
+    expect(result.metadata.probabilityCalibration).toEqual(firstMarker);
   });
 
   it('fails an incomplete snapshot as an error instead of recording Manager no_play', () => {

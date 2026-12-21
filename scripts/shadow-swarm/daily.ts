@@ -15,6 +15,11 @@ import {
   SHADOW_DAILY_PARLAY_LEGS,
   SHADOW_INSUFFICIENT_APPROVED_LEGS,
 } from './contracts.ts';
+import {
+  readProbabilityCalibrationMarker,
+  unavailableProbabilityCalibration,
+  type ProbabilityCalibrationResult,
+} from '../../src/swarm/feedback/probabilityCalibration.ts';
 import type { ShadowRunReport } from './types.ts';
 import {
   americanToDecimal,
@@ -68,6 +73,8 @@ export interface ShadowLockedPick {
   /** Explicit calibrated parlay win probability (0..1) only when the manager reports one; never derived from confidence. */
   winProbability?: number | null;
   winProbabilitySource?: string | null;
+  /** Raw/calibrated probability provenance, version and sample size from the Manager contract. */
+  probabilityCalibration?: ProbabilityCalibrationResult | null;
   legs: ShadowPickLeg[];
   parlay: { legCount: number; decimalOdds: number | null; americanOdds: number | null };
   lessonCitations: ShadowLessonCitation[];
@@ -371,8 +378,15 @@ function extractConfidence(manager: any, report: ShadowRunReport): { confidence:
   return { confidence: 0.5, source: 'default' };
 }
 
-function extractWinProbability(manager: any): { winProbability: number; source: string } | null {
+function extractWinProbability(manager: any): {
+  winProbability: number;
+  source: string;
+  probabilityCalibration: ProbabilityCalibrationResult;
+} | null {
   const meta = manager && typeof manager.metadata === 'object' && manager.metadata ? manager.metadata : {};
+  const marker = readProbabilityCalibrationMarker(
+    meta.probabilityCalibration ?? manager?.probabilityCalibration
+  );
   const candidates: Array<[unknown, string]> = [
     [meta.winProbability, 'manager.metadata.winProbability'],
     [meta.win_probability, 'manager.metadata.win_probability'],
@@ -388,7 +402,18 @@ function extractWinProbability(manager: any): { winProbability: number; source: 
   for (const [raw, source] of candidates) {
     if (raw === undefined || raw === null || raw === '') continue;
     const winProbability = normalizeWinProbability(raw);
-    if (winProbability !== null) return { winProbability, source };
+    if (winProbability !== null) {
+      const probabilityCalibration =
+        marker ?? unavailableProbabilityCalibration(winProbability);
+      return {
+        winProbability:
+          probabilityCalibration.status === 'calibrated'
+            ? probabilityCalibration.calibratedProbability
+            : probabilityCalibration.rawProbability,
+        source,
+        probabilityCalibration,
+      };
+    }
   }
   return null;
 }
@@ -751,6 +776,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     confidenceSource,
     winProbability: explicitWinProbability?.winProbability ?? null,
     winProbabilitySource: explicitWinProbability?.source ?? null,
+    probabilityCalibration: explicitWinProbability?.probabilityCalibration ?? null,
     legs,
     parlay: {
       legCount: legs.length,

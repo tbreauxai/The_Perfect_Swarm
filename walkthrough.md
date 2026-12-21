@@ -575,3 +575,26 @@ Branch `fix/provider-quota-dead-routes`, base `main` `f7fd57bc`.
 - Shadow-swarm suite: 8 files / 87 tests pass.
 - `npm run test:unit`: 382 files / 2974 passed / 6 skipped, exit 0.
 - `npm run lint`: exit 0; `node scripts/generate-architecture-map.mjs`: exit 0.
+
+---
+
+# Shadow Probability Calibration Walkthrough (2026-12-21)
+
+## Base / branch
+- Base: `main` `3cc42a20`
+- Branch: `fix/tps-probability-calibration`
+
+## Changes
+- `src/swarm/feedback/probabilityCalibration.ts`: added `PROBABILITY_CALIBRATION_VERSION`, `ProbabilityCalibrationResult`, `applyProbabilityCalibration`, `unavailableProbabilityCalibration`, and `readProbabilityCalibrationMarker`. Calibration applies once; a marker with `calibrationVersion` makes a second call a no-op. Missing or `<8` sample state preserves raw probability and sets `status: 'calibration_unavailable'`.
+- `scripts/shadow-swarm/contracts.ts`: `enforceManagerContract` now calibrates the Manager parlay probability once, writes the calibrated number back to the winning Manager probability field, stores `metadata.probabilityCalibration`, and returns it. Contract filtering/legs/stake/odds are unchanged.
+- `scripts/shadow-swarm/run.ts` + `types.ts`: `RunShadowSwarmOptions` accepts `calibrationAppId` (default `duelodds`) and `calibrationFit`; `runShadowSwarm` builds fit from restored observations when no explicit fit is given and records `probabilityCalibration` on the run report.
+- `scripts/shadow-swarm/daily.ts`: pick records `probabilityCalibration` from the Manager contract marker and keeps the raw number when `calibration_unavailable`.
+- `scripts/shadow-swarm/cli.ts`: `run` and `pick` restore Qdrant/Supabase learning state and hydrate calibration observations for the shadow app before running.
+- `scripts/shadow-swarm/README.md`: documented the owner layer, provenance fields, missing-state behavior, and CLI restore.
+
+## Regressions
+- `src/swarm/feedback/probabilityCalibration.test.ts`: calibration applies once; second call with marker is a no-op; missing/too-small state gives raw number + `calibration_unavailable`.
+- `scripts/shadow-swarm/dailyLoop.test.ts`: report and pick carry raw/calibrated/version/sample size; missing state keeps 0.71 + `calibration_unavailable`; second `enforceManagerContract` call is a no-op; calibrated report keeps the same legs, stake, parlay odds and leg count.
+
+## DuelOdds read-only answer
+- `tbreauxai/DuelOdds` `src/services/swarm/normalizer/singlePick.ts` → `normalizeSinglePick` reads `pCal` and calls `calibrateWinProbability(uncalibratedProbability, sportKey, calibrationFit, ...)` for non-model fair probabilities. It does not check a TPS calibration marker, so TPS-calibrated probabilities entering `normalizeSinglePick` would be calibrated a second time. DuelOdds shadow ingestion (`scripts/log-shadow-day.ts` → `buildTrackedPickPayloadFromFile`, `scripts/sync-shadow-runs.ts`) stores/logs the pick without applying calibration, so current TPS shadow picks are not double-corrected there. Queue DuelOdds separately to skip `calibrateWinProbability` when the incoming pick carries `probabilityCalibration.calibrationVersion`.

@@ -421,7 +421,14 @@ npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
   (manager `metadata.confidence`, or scorecard average, default `0.5`; never treated as a win
   probability), optional explicit parlay win probability (`metadata.winProbability` /
   `metadata.parlayWinProbability`, 0..1; `null` when the manager does not report one), reasoning,
-  parlay odds, lesson citations, and lesson set hash/version.
+  parlay odds, lesson citations, and lesson set hash/version. The Manager contract applies
+  TPS app-level logit calibration once to that parlay probability and records
+  `probabilityCalibration` (`rawProbability`, `calibratedProbability`, `calibrationVersion`,
+  `sampleSize`, `status`) in both the run report and the pick; a second application is a no-op.
+  When calibration state is missing or has fewer than 8 samples, the raw number is kept with
+  `status: "calibration_unavailable"`. `run` and `pick` restore calibration observations from
+  Qdrant and Supabase before the run (app namespace `duelodds`, override with
+  `SHADOW_CALIBRATION_APP_ID`). Calibration does not change staking, odds maths or leg selection.
 - If the run failed, the manager passed/`no_play`, there are not exactly 3 picks, a row is unknown,
   a row is duplicated, two legs resolve to the same canonical event id + market + selection
   (duplicate leg, ignoring case/whitespace), or two legs are from the same event, the record is

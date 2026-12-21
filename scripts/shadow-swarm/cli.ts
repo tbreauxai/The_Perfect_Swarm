@@ -22,7 +22,21 @@ import {
   ShadowOutcomeError,
 } from './grade.ts';
 import { auditDailyPick } from './audit.ts';
+import { restoreLearningState } from '../../src/swarm/server/learningState.ts';
+import { hydrateFromOutcomeRecords } from '../../src/swarm/feedback/probabilityCalibration.ts';
+import { globalFeedbackEngine } from '../../src/swarm/feedback.ts';
 import type { ShadowRunReport } from './types.ts';
+
+const SHADOW_CALIBRATION_APP_ID = process.env.SHADOW_CALIBRATION_APP_ID?.trim() || 'duelodds';
+
+async function restoreShadowCalibrationState(): Promise<void> {
+  await restoreLearningState();
+  const outcomes = globalFeedbackEngine.getKnowledgeRepository().queryOutcomes({
+    appId: SHADOW_CALIBRATION_APP_ID,
+    limit: 500,
+  });
+  hydrateFromOutcomeRecords(SHADOW_CALIBRATION_APP_ID, outcomes as any);
+}
 
 type Mode = 'run' | 'pick' | 'grade' | 'audit' | 'compare' | 'no-play';
 
@@ -258,10 +272,12 @@ async function runMode(args: CliArgs): Promise<void> {
     throw err;
   }
   const lessons = args.lessons ? await loadLessonsDocument(args.lessons) : null;
+  await restoreShadowCalibrationState();
   const report = await runShadowSwarm(snapshot, {
     timeoutMs: args.timeoutMs,
     lessons,
     targetLegs: SHADOW_DAILY_PARLAY_LEGS,
+    calibrationAppId: SHADOW_CALIBRATION_APP_ID,
   });
   const outPath = await writeShadowReport(report, args.out || '.shadow-swarm');
   printRunSummary(report, outPath);
@@ -283,10 +299,12 @@ async function pickMode(args: CliArgs): Promise<void> {
     throw err;
   }
   const lessons = args.lessons ? await loadLessonsDocument(args.lessons) : null;
+  await restoreShadowCalibrationState();
   const report = await runShadowSwarm(snapshot, {
     timeoutMs: args.timeoutMs,
     lessons,
     targetLegs: SHADOW_DAILY_PARLAY_LEGS,
+    calibrationAppId: SHADOW_CALIBRATION_APP_ID,
   });
   const reportPath = await writeShadowReport(report, dateDirFor(runsDir, args.date));
   printCriticAuditLines(report);
