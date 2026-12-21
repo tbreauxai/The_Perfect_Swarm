@@ -18,7 +18,7 @@ import { ProviderRegistry } from '../swarm/providers/registry.ts';
 import { GeminiAdapter } from '../swarm/providers/gemini.ts';
 import { GroqAdapter } from '../swarm/providers/groq.ts';
 import { CloudflareAdapter } from '../swarm/providers/cloudflare.ts';
-import { MistralAdapter } from '../swarm/providers/mistral.ts';
+import { CohereAdapter } from '../swarm/providers/cohere.ts';
 import { globalProviderLimiter, isGeminiProjectWideFailure } from '../swarm/providers/limiter.ts';
 import { NvidiaAdapter } from '../swarm/providers/nvidia.ts';
 import { buildCompactRunDiagnostics } from '../swarm/engine/runDiagnostics.ts';
@@ -31,7 +31,7 @@ describe('wf-1795631514400: S1 model_signal guard + scorecards, S2 injury parity
     ProviderRegistry.register(new GeminiAdapter());
     ProviderRegistry.register(new GroqAdapter());
     ProviderRegistry.register(new CloudflareAdapter());
-    ProviderRegistry.register(new MistralAdapter());
+    ProviderRegistry.register(new CohereAdapter());
     ProviderRegistry.register(new NvidiaAdapter());
   });
 

@@ -81,8 +81,7 @@ export const WORKING_MODELS = [
     { provider: 'gemini', model: 'gemini-3.5-flash-lite' }, // verified live 2026-09-28, cheapest grader pick
     { provider: 'gemini', model: 'gemini-3.1-flash-lite' }, // verified free tier
     { provider: 'gemini', model: 'gemini-3.8-flash' }, // verified live 2026-09-28
-    { provider: 'mistral', model: 'mistral-small-latest' }, // valid ID
-    { provider: 'mistral', model: 'open-mistral-nemo' } // valid ID
+    { provider: 'cohere', model: 'command-a-03-2025' }
 ];
 
 export let promptGenCursor = 0;

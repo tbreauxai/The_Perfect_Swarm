@@ -1,7 +1,7 @@
 import type { GoogleGenAI } from '@google/genai';
 import type { Provider, AgentRunConfig, ProviderCredential } from './types.ts';
 import { SwarmContext } from './context.ts';
-import { ProviderRegistry } from './providers/registry.ts';
+import { ProviderRegistry, isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from './providers/registry.ts';
 import { sanitizeModelOutput, extractLargestValidJson } from './providers/adapter.ts';
 import { recordRunDebugFailover } from './engine/runDebugRecord.ts';
 import { seatBudget } from './context/promptBudget.ts';
@@ -1062,10 +1062,18 @@ export class Agent {
         const timeoutMs = isQuantRole ? Math.min(rawTimeoutMs, 30000) : rawTimeoutMs; // Fresh budget per target in targetChain (NVIDIA a1 further capped to 15s below)
 
         const lb = (config?.loadBalancer as AdaptiveLoadBalancer) || this.loadBalancer || globalLoadBalancer;
-        const candidateFallbacks =
+        const removedProvidersSeen = new Set<string>();
+        const rejectRemovedTarget = (cred: ProviderCredential | undefined | null): boolean => {
+            if (!cred || !cred.provider) return false;
+            if (!isRemovedProvider(String(cred.provider))) return false;
+            removedProvidersSeen.add(String(cred.provider).toLowerCase());
+            return true;
+        };
+        const rawCandidateFallbacks =
             Array.isArray(config?.fallbackProviders) && config.fallbackProviders.length > 0
                 ? config.fallbackProviders
                 : this.fallbacks;
+        const candidateFallbacks = rawCandidateFallbacks.filter((fb) => !rejectRemovedTarget(fb));
         const sortedFallbacks = candidateFallbacks.length > 1 && !this.preserveFallbackOrder
             ? [...candidateFallbacks].sort((a, b) => lb.calculateScore(b.provider) - lb.calculateScore(a.provider))
             : candidateFallbacks;
@@ -1080,19 +1088,43 @@ export class Agent {
             })
             : sortedFallbacks;
 
-        const forcedTarget = (config as any)?.forceTarget as ProviderCredential | undefined;
+        const forcedTargetRaw = (config as any)?.forceTarget as ProviderCredential | undefined;
+        const forcedTarget = forcedTargetRaw && !rejectRemovedTarget(forcedTargetRaw) ? forcedTargetRaw : undefined;
         const forcedTargetChainRaw = (config as any)?.forceTargetChain as ProviderCredential[] | undefined;
         const forcedTargetChain = Array.isArray(forcedTargetChainRaw)
-            ? forcedTargetChainRaw.filter((target): target is ProviderCredential => Boolean(target && target.provider))
+            ? forcedTargetChainRaw.filter((target): target is ProviderCredential => Boolean(target && target.provider) && !rejectRemovedTarget(target))
             : [];
+        const primaryCredential: ProviderCredential = {
+            provider: this.provider,
+            modelName: this.modelName,
+            apiKey: this.apiKey,
+            aiClient: this.aiClient
+        };
         const targetChain: ProviderCredential[] = forcedTargetChain.length > 0
             ? forcedTargetChain
             : forcedTarget
                 ? [forcedTarget]
-                : [
-                    { provider: this.provider, modelName: this.modelName, apiKey: this.apiKey, aiClient: this.aiClient },
-                    ...filteredFallbacks
-                ];
+                : [primaryCredential, ...filteredFallbacks].filter((target) => !rejectRemovedTarget(target));
+        if (targetChain.length === 0) {
+            const removed = Array.from(removedProvidersSeen);
+            const message = `${NO_REMAINING_PROVIDER_OUTCOME}: no provider target remains in the chain${removed.length > 0 ? ` (removed: ${removed.join(', ')})` : ''}`;
+            context.addEvent({
+                agentRole: eventRole,
+                action: 'Provider Chain Exhausted',
+                modelName: `${this.provider} / ${this.modelName}`,
+                prompt: 'No provider target remains in the chain.',
+                output: {
+                    outcome: NO_REMAINING_PROVIDER_OUTCOME,
+                    ...(removed.length > 0 ? { removedProviders: removed } : {}),
+                    remainingProviders: 0
+                },
+                error: message,
+                durationMs: 0
+            });
+            const emptyChainError: any = new Error(message);
+            emptyChainError.outcome = NO_REMAINING_PROVIDER_OUTCOME;
+            throw emptyChainError;
+        }
         // Critic prompt may be compacted only when no remaining target can take the raw prompt.
         let activePrompt = prompt;
 
@@ -2328,17 +2360,42 @@ export class Agent {
         }
 
         const durationMs = Date.now() - startTime;
+        const removedProviders = Array.from(removedProvidersSeen);
+        if (removedProviders.length > 0) {
+            context.addEvent({
+                agentRole: eventRole,
+                action: 'Provider Chain Exhausted',
+                modelName: `${lastFailedProvider} / ${lastFailedModel}`,
+                prompt: 'Provider chain exhausted with no remaining provider target.',
+                output: {
+                    outcome: NO_REMAINING_PROVIDER_OUTCOME,
+                    removedProviders,
+                    remainingProviders: 0,
+                    lastFailedProvider,
+                    lastFailedModel
+                },
+                durationMs
+            });
+        }
         const errorEvent = {
             agentRole: eventRole,
             action: 'Failed execution',
             modelName: `${lastFailedProvider} / ${lastFailedModel}`,
             prompt,
             error: lastError?.stack || lastError?.message || String(lastError),
+            ...(removedProviders.length > 0 ? { output: { outcome: NO_REMAINING_PROVIDER_OUTCOME, removedProviders } } : {}),
             durationMs
         };
         context.addEvent(errorEvent);
         SwarmTracer.getInstance().logEvent(errorEvent);
 
-        throw lastError;
+        if (lastError && typeof lastError === 'object' && removedProviders.length > 0) {
+            (lastError as any).outcome = (lastError as any).outcome || NO_REMAINING_PROVIDER_OUTCOME;
+            if (!/no_remaining_provider/.test(String((lastError as any).message || ''))) {
+                (lastError as any).message = `${(lastError as any).message || 'provider chain exhausted'} [${NO_REMAINING_PROVIDER_OUTCOME}]`;
+            }
+        }
+
+        throw lastError || new Error(`${NO_REMAINING_PROVIDER_OUTCOME}: provider chain exhausted`);
     }
 }

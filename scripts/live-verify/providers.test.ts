@@ -169,7 +169,7 @@ describe('live-verify provider precheck', () => {
     });
     expect(partial.authOk).toBe(true);
     expect(partial.overall).toBe('WARN');
-    expect(partial.providers).toHaveLength(7);
+    expect(partial.providers).toHaveLength(6);
     expect(partial.providers.find((item) => item.provider === 'nvidia')?.status).toBe('FAIL');
     expect(partial.providers.find((item) => item.provider === 'cloudflare')?.status).toBe('WARN');
     expect(partial.token).toBe('session-token-123');
@@ -187,8 +187,8 @@ describe('live-verify provider precheck', () => {
   });
 
   it('L84: provider precheck includes Mistral and probes it through /models/live', async () => {
-    expect(PRECHECK_PROVIDERS).toContain('mistral');
-    expect(PRECHECK_PROVIDERS).toHaveLength(7);
+    expect(PRECHECK_PROVIDERS).not.toContain('mistral');
+    expect(PRECHECK_PROVIDERS).toHaveLength(6);
     const fetchFn = vi.fn(async (input: any) => {
       const url = String(input);
       if (url.includes('/auth/v1/token')) {
@@ -215,13 +215,13 @@ describe('live-verify provider precheck', () => {
     });
     expect(summary.authOk).toBe(true);
     expect(summary.providers.map((item) => item.provider)).toEqual([...PRECHECK_PROVIDERS]);
-    expect(summary.providers.find((item) => item.provider === 'mistral')).toMatchObject({
+    expect(summary.providers.find((item) => item.provider === 'cohere')).toMatchObject({
       status: 'PASS',
       modelCount: 1,
     });
     expect(
       fetchFn.mock.calls.some(([url]) => String(url).includes('provider=mistral'))
-    ).toBe(true);
+    ).toBe(false);
   });
 
   it('runProviderPrecheck fails closed on auth error', async () => {

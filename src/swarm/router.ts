@@ -158,9 +158,6 @@ export class ModelRouter {
                 return complexity === 'instant' ? ROUTER_GROQ_INSTANT_MODEL : 'openai/gpt-oss-120b';
             case 'openrouter':
                 return ROUTER_OPENROUTER_FREE_MODEL;
-            case 'mistral':
-                // mistral-small-latest is available on Mistral free API tier
-                return 'mistral-small-latest';
             case 'cohere':
                 return 'command-a-03-2025';
             case 'nvidia':

@@ -26,7 +26,7 @@ describe("POST /api/swarm/analyze morning-judgment default seats (S2)", () => {
     vi.stubEnv("GEMINI_API_KEY", "gem-key");
     vi.stubEnv("GROQ_API_KEY", "gsk_test_key");
     vi.stubEnv("OPENROUTER_API_KEY", "sk-or-v1-test-key");
-    vi.stubEnv("MISTRAL_API_KEY", "mis-key");
+    vi.stubEnv("COHERE_API_KEY", "co-key");
     execMock.mockReset();
   });
 
@@ -66,7 +66,7 @@ describe("POST /api/swarm/analyze morning-judgment default seats (S2)", () => {
       "a1:gemini:gemini-3.1-flash-lite",
       "a2:groq:openai/gpt-oss-120b",
       "critic:openrouter:nvidia/nemotron-3.5-lightning:free",
-      "manager:mistral:mistral-small-latest",
+      "manager:cohere:command-a-03-2025",
     ]);
     const groqCount = passedSettings?.agents.filter(
       (a: any) => a.provider === "groq" || String(a.model).includes("gpt-oss"),

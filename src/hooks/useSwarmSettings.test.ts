@@ -12,7 +12,7 @@ describe('useSwarmSettings - Client Key Decontamination & Ephemeral Defaults', (
         expect(DEFAULT_SWARM_SETTINGS.geminiApiKey).toBe('');
         expect(DEFAULT_SWARM_SETTINGS.openRouterApiKey).toBe('');
         expect(DEFAULT_SWARM_SETTINGS.groqApiKey).toBe('');
-        expect(DEFAULT_SWARM_SETTINGS.mistralApiKey).toBe('');
+        expect((DEFAULT_SWARM_SETTINGS as any).mistralApiKey).toBeUndefined();
         expect(DEFAULT_SWARM_SETTINGS.cohereApiKey).toBe('');
         expect(DEFAULT_SWARM_SETTINGS.qdrantApiKey).toBe('');
         expect(DEFAULT_SWARM_SETTINGS.qdrantUrl).toBe('');
@@ -52,7 +52,7 @@ describe('useSwarmSettings - Client Key Decontamination & Ephemeral Defaults', (
         expect(cleaned.geminiApiKey).toBe('');
         expect(cleaned.openRouterApiKey).toBe('');
         expect(cleaned.groqApiKey).toBe('');
-        expect(cleaned.mistralApiKey).toBe('');
+        expect((cleaned as any).mistralApiKey).toBeUndefined();
         expect(cleaned.cohereApiKey).toBe('');
         expect(cleaned.qdrantApiKey).toBe('');
         expect(cleaned.qdrantUrl).toBe('');

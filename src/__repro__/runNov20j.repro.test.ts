@@ -49,7 +49,6 @@ describe('runNov20j repros (wf-1795237523010)', () => {
       'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
       'gemini:gemini-3.5-flash-lite',
       'cohere:command-a-03-2025',
-      'mistral:mistral-small-latest',
       'groq:qwen/qwen3.8-27b'
     ]);
     expect(models.some(m => m.includes('gemini-2.5'))).toBe(false);

@@ -536,7 +536,7 @@ export function sketchDataset(
 
 /**
  * Builds a Provider-Aware Adaptive Shard Plan that sizes chunks to match each specialist seat's
- * real input token ceiling (avoiding mid-chunk truncation on tight free-tier providers like Groq/Mistral).
+ * real input token ceiling (avoiding mid-chunk truncation on tight free-tier providers like Groq).
  */
 export function planAdaptiveProviderShards(params: {
     rawInput: string;

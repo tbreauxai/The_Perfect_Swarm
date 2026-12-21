@@ -78,7 +78,7 @@ export * from "./gameBlackboard.ts";
 export interface MorningAgentConfig {
   id: string;
   role: string;
-  provider: 'gemini' | 'groq' | 'openrouter' | 'mistral' | 'cohere';
+  provider: 'gemini' | 'groq' | 'openrouter' | 'cohere';
   model: string;
 }
 
@@ -87,8 +87,7 @@ export interface MorningAgentConfig {
  * - a1: Quant Proposer (gemini-3.1-flash-lite) if GEMINI_API_KEY
  * - a2: Market Proposer (openai/gpt-oss-120b) if GROQ_API_KEY
  * - critic: Risk Critic (nvidia/nemotron-3.5-lightning:free) if OPENROUTER_API_KEY
- * - manager: GodView Compiler uses Cohere (command-a-03-2025) when COHERE_API_KEY is set,
- *   ahead of Mistral (mistral-small-latest) when MISTRAL_API_KEY is set
+ * - manager: GodView Compiler uses Cohere (command-a-03-2025) when COHERE_API_KEY is set
  */
 export function buildDefaultAgents(env: Record<string, string | undefined> = {}): MorningAgentConfig[] {
   const agents: MorningAgentConfig[] = [];
@@ -126,13 +125,6 @@ export function buildDefaultAgents(env: Record<string, string | undefined> = {})
       role: 'GodView Compiler',
       provider: 'cohere',
       model: 'command-a-03-2025'
-    });
-  } else if (env.MISTRAL_API_KEY?.trim()) {
-    agents.push({
-      id: 'manager',
-      role: 'GodView Compiler',
-      provider: 'mistral',
-      model: 'mistral-small-latest'
     });
   }
 
@@ -328,9 +320,10 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
       replaced: 0,
       skipped: 0,
       snapshots: 0,
+      outcome: 'no_remaining_provider',
       errors: [{
         eventId: 'slate',
-        error: 'No active LLM provider keys found (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, MISTRAL_API_KEY, COHERE_API_KEY). Unable to judge slate.'
+        error: 'no_remaining_provider: No active LLM provider keys found (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, COHERE_API_KEY). Unable to judge slate.'
       }],
       settled: 0
     };
@@ -618,7 +611,6 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         geminiApiKey: env.GEMINI_API_KEY,
         groqApiKey: env.GROQ_API_KEY,
         openRouterApiKey: env.OPENROUTER_API_KEY,
-        mistralApiKey: env.MISTRAL_API_KEY,
         cohereApiKey: env.COHERE_API_KEY,
         cloudflareApiToken: env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_WORKERS_AI_TOKEN,
         cloudflareAccountId: env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID,

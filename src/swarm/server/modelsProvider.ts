@@ -9,7 +9,6 @@ export const DEFAULT_PROVIDER_MODELS: Record<string, string> = {
     gemini: DEFAULT_GEMINI_MODEL,
     groq: 'openai/gpt-oss-120b',
     openrouter: 'nvidia/nemotron-3.5-lightning:free',
-    mistral: 'mistral-small-latest',
     cohere: COHERE_DEFAULT_MODEL,
     cloudflare: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
     nvidia: 'nvidia/nemotron-3.5-lightning-30b-a3b'
@@ -317,7 +316,7 @@ export async function fetchProviderModels(
     return probePromise;
 }
 
-const CATALOG_PROVIDERS = ['groq', 'gemini', 'openrouter', 'mistral', 'cohere', 'nvidia', 'cloudflare'];
+const CATALOG_PROVIDERS = ['groq', 'gemini', 'openrouter', 'cohere', 'nvidia', 'cloudflare'];
 
 export interface ProbeAllOptions {
     /** Daily probes update strikes and persist state; short-TTL refreshes only refresh the in-memory catalogue. */
@@ -494,10 +493,6 @@ const FIXED_CATALOGS: Record<string, { id: string; name: string }[]> = {
         { id: 'google/gemma-4-31b-it:free', name: 'Gemma 4 31B' },
         { id: 'nvidia/nemotron-3.5-lightning:free', name: 'Nemotron 3.5 Lightning' }
     ],
-    mistral: [
-        { id: 'ministral-14b-latest', name: 'Ministral 14B' },
-        { id: 'mistral-small-latest', name: 'Mistral Small' }
-    ],
     cohere: [
         { id: COHERE_DEFAULT_MODEL, name: 'Command A' }
     ]
@@ -599,8 +594,8 @@ export async function rankModelsForAccount(
     const PROBE_CAP = 20;
     const toProbe = ranked.slice(0, PROBE_CAP);
 
-    // OpenRouter/Mistral/Cohere free or trial models rate limit fast.
-    const paced = prov === 'mistral' || prov === 'openrouter' || prov === 'cohere';
+    // OpenRouter/Cohere free or trial models rate limit fast.
+    const paced = prov === 'openrouter' || prov === 'cohere';
     const cap = paced ? 8 : PROBE_CAP;
     const batch = toProbe.slice(0, cap);
     await mapLimit(batch, paced ? 1 : 6, async (m) => {
@@ -666,7 +661,6 @@ function keyFor(provider: string, env: Record<string, any>): string | undefined 
     switch (provider.toLowerCase()) {
         case 'gemini': return env.GEMINI_API_KEY;
         case 'groq': return env.GROQ_API_KEY;
-        case 'mistral': return env.MISTRAL_API_KEY;
         case 'cohere': return env.COHERE_API_KEY;
         case 'cloudflare': {
             const token = env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_WORKERS_AI_TOKEN;
@@ -698,7 +692,7 @@ async function pingModel(provider: string, modelId: string, apiKey: string): Pro
     if (first !== 'dead') return first;
     // A paced provider already spent its budget. Do not spend it again.
     const prov = provider.toLowerCase();
-    if (prov === 'mistral' || prov === 'openrouter' || prov === 'cohere' || prov === 'gemini') return first;
+    if (prov === 'openrouter' || prov === 'cohere' || prov === 'gemini') return first;
     return probeOnce(provider, modelId, apiKey);
 }
 
@@ -817,14 +811,6 @@ async function listProviderModels(provider: string, clientKey?: string, env: Rec
             const apiKey = clientKey || env.GEMINI_API_KEY;
             if (!apiKey) return [];
             return fetchGeminiModelsZeroQuota(apiKey);
-        }
-        case 'mistral': {
-            const apiKey = clientKey || env.MISTRAL_API_KEY;
-            if (!apiKey) return [];
-            const res = await fetch('https://api.mistral.ai/v1/models', { headers: { Authorization: `Bearer ${apiKey}` } });
-            if (!res.ok) throw new Error('Failed to fetch Mistral models');
-            const data = await res.json();
-            return (data.data || []).map((m: any) => ({ id: m.id, name: m.id, free: true }));
         }
         case 'cohere': {
             const apiKey = clientKey || env.COHERE_API_KEY;

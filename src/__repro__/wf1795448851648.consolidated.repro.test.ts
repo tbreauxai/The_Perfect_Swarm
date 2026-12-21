@@ -305,7 +305,6 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       // Part B: Full Manager chain order & sibling failover before leaving Gemini
       vi.stubEnv('GEMINI_API_KEY', 'gem-key');
       vi.stubEnv('GROQ_API_KEY', 'groq-key');
-      vi.stubEnv('MISTRAL_API_KEY', 'mis-key');
       vi.stubEnv('CLOUDFLARE_API_TOKEN', 'acc:cf-key');
       vi.stubEnv('OPENROUTER_API_KEY', '');
       vi.stubEnv('NVIDIA_API_KEY', 'nv-key');
@@ -317,7 +316,6 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
         'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
         'gemini:gemini-3.5-flash-lite',
         'cohere:command-a-03-2025',
-        'mistral:mistral-small-latest',
         'groq:qwen/qwen3.8-27b',
       ]);
 
@@ -339,9 +337,8 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
         'groq:openai/gpt-oss-120b',
         'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
         'groq:openai/gpt-oss-20b',
-        'mistral:mistral-small-latest',
-        'groq:qwen/qwen3.8-27b',
         'gemini:gemini-2.5-flash',
+        'groq:qwen/qwen3.8-27b',
       ]);
 
       // Simulate 503 on gemini-3.5-flash-lite (fails twice) -> falls over to Cloudflare BEFORE touching Groq!

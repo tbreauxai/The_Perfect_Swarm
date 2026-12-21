@@ -18,6 +18,7 @@ export interface ProviderLimitConfig {
   maxBudgetWaitMs?: number;
 }
 
+import { isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from "./registry.ts";
 import {
   buildProviderLimits,
   getGroqModelTpmLimits,
@@ -390,19 +391,13 @@ export interface ProviderRouteInfo {
   note: string;
 }
 
-/** Roster visibility only: no provider is removed; retired/unreliable routes are named. */
+/** Roster visibility only for registered providers; retired routes are named but never listed in reports. */
 export const PROVIDER_ROUTES: Record<string, ProviderRouteInfo> = {
   gemini: { status: "active", statusLabel: "active_gemini_route", selectable: true, note: "active route" },
   groq: { status: "active", statusLabel: "active_groq_route", selectable: true, note: "active route" },
   openrouter: { status: "active", statusLabel: "active_openrouter_route", selectable: true, note: "active route" },
   cloudflare: { status: "active", statusLabel: "active_cloudflare_route", selectable: true, note: "active route" },
   nvidia: { status: "active", statusLabel: "active_nvidia_route", selectable: true, note: "active route" },
-  mistral: {
-    status: "unreliable",
-    statusLabel: "unreliable_mistral_route",
-    selectable: true,
-    note: "unreliable route kept on roster: live 402 subscription/payment failures observed; first auth/billing error cools it for the run",
-  },
   cohere: {
     status: "unreliable",
     statusLabel: "unreliable_cohere_route",
@@ -417,19 +412,26 @@ export const PROVIDER_ROUTES: Record<string, ProviderRouteInfo> = {
   },
 };
 
+/** Providers that appear in run reports: registered runtime providers only. */
 export const PROVIDER_ROSTER = [
   "gemini",
   "groq",
   "openrouter",
-  "mistral",
   "cohere",
   "cloudflare",
   "nvidia",
-  "github",
 ] as const;
 
 export function getProviderRouteInfo(provider: string): ProviderRouteInfo {
   const p = String(provider || "").trim().toLowerCase();
+  if (isRemovedProvider(p)) {
+    return {
+      status: "retired",
+      statusLabel: `removed_${p}_provider`,
+      selectable: false,
+      note: `removed from provider roster; never selectable (${NO_REMAINING_PROVIDER_OUTCOME})`,
+    };
+  }
   return PROVIDER_ROUTES[p] || { status: "active", statusLabel: `active_${p || "unknown"}_route`, selectable: true, note: "active route" };
 }
 
@@ -673,6 +675,9 @@ export class ProviderLimiter {
 
   /** null = callable now; otherwise why the provider/model is skipped instantly. */
   getSkipReason(provider: string, model?: string): string | null {
+    if (isRemovedProvider(provider)) {
+      return `${NO_REMAINING_PROVIDER_OUTCOME}: provider '${provider}' was removed from the provider roster`;
+    }
     const t = this.now();
     if (this.isManaged(provider)) {
       const s = this.state(provider);
@@ -907,15 +912,20 @@ export class ProviderLimiter {
   /** Per-provider report: call counts, cap hits, cooldowns and named route status. */
   getProviderReport(): ProviderLimiterReport {
     const now = this.now();
-    const names = new Set<string>([
-      ...PROVIDER_ROSTER,
+    // Reports only ever list registered roster providers. Stats/cooldowns for removed
+    // or unregistered providers are intentionally omitted (no placeholder entries).
+    const roster = new Set<string>(PROVIDER_ROSTER);
+    const names = new Set<string>([...PROVIDER_ROSTER]);
+    for (const name of [
       ...Object.keys(this.limits),
       ...this.states.keys(),
       ...this.reportStats.keys(),
-    ]);
-    for (const key of [...this.modelCooldowns.keys(), ...this.deadModels.keys()]) {
-      const provider = key.split("::")[0];
-      if (provider) names.add(provider);
+      ...[...this.modelCooldowns.keys(), ...this.deadModels.keys()].map((key) => key.split("::")[0]),
+    ]) {
+      if (name && roster.has(name)) names.add(name);
+    }
+    for (const name of [...names]) {
+      if (isRemovedProvider(name)) names.delete(name);
     }
     const rosterIndex = new Map<string, number>(PROVIDER_ROSTER.map((p, i) => [p, i]));
     const ordered = Array.from(names).sort((a, b) => {
@@ -1175,6 +1185,9 @@ export class ProviderLimiter {
 
   async run<T>(req: LimiterRunRequest, fn: () => Promise<T>): Promise<T> {
     const { provider, model, estTokens, skip503Retry } = req;
+    if (isRemovedProvider(provider)) {
+      throw new LimiterSkipError(provider, model, `${NO_REMAINING_PROVIDER_OUTCOME}: provider '${provider}' was removed from the provider roster`);
+    }
     if (!this.isManaged(provider)) return fn();
 
     const skip = this.getSkipReason(provider, model);

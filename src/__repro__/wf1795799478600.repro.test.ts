@@ -10,7 +10,7 @@ import { ProviderRegistry } from '../swarm/providers/registry.ts';
 import { GroqAdapter } from '../swarm/providers/groq.ts';
 import { CloudflareAdapter } from '../swarm/providers/cloudflare.ts';
 import { GeminiAdapter } from '../swarm/providers/gemini.ts';
-import { MistralAdapter } from '../swarm/providers/mistral.ts';
+import { CohereAdapter } from '../swarm/providers/cohere.ts';
 import { globalProviderLimiter, estimateTokens } from '../swarm/providers/limiter.ts';
 import { globalTokenBudgetManager } from '../swarm/loadBalancer/tokenBudgetManager.ts';
 import {
@@ -98,7 +98,7 @@ describe('wf-1795799478600: Manager Groq primary routing + Proposer Row Lock + R
     ProviderRegistry.register(new GroqAdapter());
     ProviderRegistry.register(new CloudflareAdapter());
     ProviderRegistry.register(new GeminiAdapter());
-    ProviderRegistry.register(new MistralAdapter());
+    ProviderRegistry.register(new CohereAdapter());
   });
 
   describe('Bug 1: Manager configured as groq / openai/gpt-oss-120b routes to Groq first, not Cloudflare', () => {

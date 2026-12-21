@@ -5,7 +5,7 @@ import { ProviderRegistry } from '../swarm/providers/registry.ts';
 import { GroqAdapter } from '../swarm/providers/groq.ts';
 import { GeminiAdapter, buildGeminiRequestConfig } from '../swarm/providers/gemini.ts';
 import { CloudflareAdapter } from '../swarm/providers/cloudflare.ts';
-import { MistralAdapter } from '../swarm/providers/mistral.ts';
+import { CohereAdapter } from '../swarm/providers/cohere.ts';
 import {
   ProviderLimiter,
   globalProviderLimiter,
@@ -53,14 +53,14 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
     ProviderRegistry.register(new GeminiAdapter());
     ProviderRegistry.register(new GroqAdapter());
     ProviderRegistry.register(new CloudflareAdapter());
-    ProviderRegistry.register(new MistralAdapter());
+    ProviderRegistry.register(new CohereAdapter());
   });
 
   describe('S1: Eliminate 50-60s Groq TPM Sleeps', () => {
-    it('fast-skip: when Groq requires 45,000ms wait and Cloudflare/Mistral has 0ms wait, Manager failover skips Groq in < 50ms', async () => {
+    it('fast-skip: when Groq requires 45,000ms wait and Cloudflare/Cohere has 0ms wait, Manager failover skips Groq in < 50ms', async () => {
       expect(FAILOVER_MAX_TPM_WAIT_MS).toBe(5_000);
 
-      // Mock Groq's bucket wait to 45,000ms and Cloudflare/Mistral to 0ms
+      // Mock Groq's bucket wait to 45,000ms and Cloudflare/Cohere to 0ms
       const waitSpy = vi
         .spyOn(globalProviderLimiter, 'budgetWaitMs')
         .mockImplementation((provider: string) => {
@@ -93,10 +93,10 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
         },
       } as any);
       ProviderRegistry.register({
-        providerName: 'mistral',
+        providerName: 'cohere',
         async call() {
-          calledProviders.push('mistral');
-          return JSON.stringify({ ui_title: 'OK', summary: 'Completed on Mistral', components: [] });
+          calledProviders.push('cohere');
+          return JSON.stringify({ ui_title: 'OK', summary: 'Completed on Cohere', components: [] });
         },
       } as any);
 
@@ -114,7 +114,7 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
           [
             { provider: 'groq', modelName: 'openai/gpt-oss-120b', apiKey: 'gsk-key' },
             { provider: 'cloudflare', modelName: '@cf/meta/llama-3.3-70b-instruct-fp8-fast', apiKey: 'acc:tok' },
-            { provider: 'mistral', modelName: 'mistral-small-latest', apiKey: 'mis-key' },
+            { provider: 'cohere', modelName: 'command-a-03-2025', apiKey: 'co-key' },
           ],
         );
         agent.preserveFallbackOrder = true;
@@ -145,11 +145,11 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
       }
     });
 
-    it('MANAGER_CHAIN keeps Cloudflare ahead of Groq and places Mistral/Cohere as last-resort free providers', () => {
+    it('MANAGER_CHAIN keeps Cloudflare ahead of Groq and places Cohere as the last-resort free provider', () => {
       const providers = MANAGER_CHAIN.map((e) => e.provider);
       expect(providers.indexOf('cloudflare')).toBeLessThan(providers.indexOf('groq'));
       expect(providers.indexOf('cohere')).toBeGreaterThan(providers.indexOf('gemini'));
-      expect(providers.indexOf('mistral')).toBeGreaterThan(providers.indexOf('gemini'));
+      expect(providers).not.toContain('mistral');
       expect(providers.indexOf('groq')).toBeLessThan(providers.indexOf('nvidia'));
     });
 

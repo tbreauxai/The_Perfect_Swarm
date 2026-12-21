@@ -2,6 +2,7 @@ import type { GoogleGenAI } from '@google/genai';
 import type { Provider, ProviderCredential, SwarmEngineSettings } from '../types.ts';
 import { resolveProvider } from './utils.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
+import { isRemovedProvider } from '../providers/registry.ts';
 import { isModelDead } from '../server/modelsProvider.ts';
 import { getModelCapabilities } from '../modelCapabilities.ts';
 
@@ -158,9 +159,9 @@ export function classifySeatRole(role?: string, id?: string): SeatRoleKind {
  * analysts keep provider diversity first.
  */
 export const ROLE_FALLBACK_PROVIDER_PRIORITY: Record<SeatRoleKind, readonly string[]> = {
-  manager: ['nvidia', 'gemini', 'cloudflare', 'mistral', 'openrouter', 'cohere', 'groq'],
-  critic: ['cloudflare', 'nvidia', 'gemini', 'mistral', 'openrouter', 'cohere', 'groq'],
-  analyst: ['gemini', 'nvidia', 'mistral', 'cloudflare', 'openrouter', 'cohere', 'groq']
+  manager: ['nvidia', 'gemini', 'cloudflare', 'openrouter', 'cohere', 'groq'],
+  critic: ['cloudflare', 'nvidia', 'gemini', 'openrouter', 'cohere', 'groq'],
+  analyst: ['gemini', 'nvidia', 'cloudflare', 'openrouter', 'cohere', 'groq']
 };
 
 export function orderFallbacksForRole(
@@ -180,6 +181,7 @@ export function orderFallbacksForRole(
     return 0;
   };
   return fallbacks
+    .filter((fallback) => fallback && !isRemovedProvider(String(fallback.provider || '')))
     .map((fallback, index) => ({ fallback, index }))
     .sort((a, b) =>
       tier(a.fallback) - tier(b.fallback) ||
@@ -234,6 +236,7 @@ export function applySeatIndependenceGuard<T extends SeatRoutingCandidate>(
     if (existingOwner === seat.seat) continue;
     const alternativeIdx = seat.fallbacks.findIndex((fallback) => {
       if (!fallback || !fallback.modelName) return false;
+      if (isRemovedProvider(String(fallback.provider || ''))) return false;
       const key = fallbackEndpointKey(fallback);
       return !originalPrimaryKeys.has(key) && !primaryOwnerByKey.has(key);
     });
@@ -255,6 +258,7 @@ export function applySeatIndependenceGuard<T extends SeatRoutingCandidate>(
     const list: ProviderCredential[] = [];
     for (const fallback of seat.fallbacks || []) {
       if (!fallback || !fallback.modelName) continue;
+      if (isRemovedProvider(String(fallback.provider || ''))) continue;
       const key = fallbackEndpointKey(fallback);
       if (seen.has(key)) continue;
       if (!globalProviderLimiter.isAvailable(String(fallback.provider), fallback.modelName)) continue;

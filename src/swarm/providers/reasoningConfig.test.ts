@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GroqAdapter } from "./groq.ts";
-import { MistralAdapter } from "./mistral.ts";
+import { CohereAdapter } from "./cohere.ts";
 import { OpenRouterAdapter } from "./openrouter.ts";
 
 describe("provider reasoning configuration", () => {
@@ -187,7 +187,7 @@ describe("provider reasoning configuration", () => {
     expect(calls).toBe(1);
   });
 
-  it("does not add the OpenRouter reasoning field to Groq or Mistral requests", async () => {
+  it("does not add the OpenRouter reasoning field to Groq or Cohere requests", async () => {
     const bodies: Record<string, unknown>[] = [];
     vi.stubGlobal(
       "fetch",
@@ -207,7 +207,7 @@ describe("provider reasoning configuration", () => {
       config: { reasoning: { enabled: false, exclude: true } },
     };
     await new GroqAdapter().call(options);
-    await new MistralAdapter().call(options);
+    await new CohereAdapter().call(options);
 
     expect(bodies).toHaveLength(2);
     expect(bodies[0]).not.toHaveProperty("reasoning");

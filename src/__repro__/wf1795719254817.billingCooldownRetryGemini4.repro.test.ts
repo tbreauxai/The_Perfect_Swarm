@@ -23,14 +23,14 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
     });
 
     describe('S1: Zero-retry instant cooldown on HTTP 401/402/403 & limit: 0 billing errors', () => {
-        it('aborts Mistral HTTP 402 in <50ms with 1 fetch total, fails over immediately, and skips Mistral in 0ms with billing_failure on subsequent call', async () => {
-            let mistralFetchCount = 0;
+        it('aborts Cohere HTTP 402 in <50ms with 1 fetch total, fails over immediately, and skips Cohere in 0ms with billing_failure on subsequent call', async () => {
+            let cohereFetchCount = 0;
             let groqFetchCount = 0;
 
             const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any) => {
                 const url = String(input);
-                if (url.includes('mistral.ai')) {
-                    mistralFetchCount += 1;
+                if (url.includes('api.cohere.ai') || url.includes('api.cohere.com')) {
+                    cohereFetchCount += 1;
                     return new Response(
                         JSON.stringify({ message: 'Payment Required: billing balance exhausted' }),
                         { status: 402, headers: { 'content-type': 'application/json' } }
@@ -62,9 +62,9 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             const context = new SwarmContext();
             const agent1 = new Agent(
                 'Manager Node',
-                'mistral-small-2603',
-                'mistral',
-                'mistral-test-key',
+                'command-a-03-2025',
+                'cohere',
+                'cohere-test-key',
                 undefined,
                 [{ provider: 'groq', modelName: 'openai/gpt-oss-120b', apiKey: 'groq-test-key' }]
             );
@@ -77,22 +77,22 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             });
             const elapsedMs = Date.now() - t0;
 
-            expect(mistralFetchCount).toBe(1);
+            expect(cohereFetchCount).toBe(1);
             expect(groqFetchCount).toBe(1);
             expect(elapsedMs).toBeLessThan(250);
             expect(typeof firstOut).toBe('object');
 
-            const skipReason = globalProviderLimiter.getSkipReason('mistral', 'mistral-small-2603');
+            const skipReason = globalProviderLimiter.getSkipReason('cohere', 'command-a-03-2025');
             expect(skipReason).toContain('billing_failure');
-            expect(skipReason).toContain('mistral');
-            expect(globalProviderLimiter.isAvailable('mistral', 'mistral-other-model')).toBe(false);
+            expect(skipReason).toContain('cohere');
+            expect(globalProviderLimiter.isAvailable('cohere', 'command-other-model')).toBe(false);
 
-            // Second call in same workflow (e.g. Attempt 2 / Verifier) skips Mistral in 0ms without calling fetch
+            // Second call in same workflow (e.g. Attempt 2 / Verifier) skips Cohere in 0ms without calling fetch
             const agent2 = new Agent(
                 'Verification Critic',
-                'mistral-small-2603',
-                'mistral',
-                'mistral-test-key',
+                'command-a-03-2025',
+                'cohere',
+                'cohere-test-key',
                 undefined,
                 [{ provider: 'groq', modelName: 'openai/gpt-oss-120b', apiKey: 'groq-test-key' }]
             );
@@ -105,14 +105,14 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             });
             const secondElapsedMs = Date.now() - t1;
 
-            expect(mistralFetchCount).toBe(1);
+            expect(cohereFetchCount).toBe(1);
             expect(groqFetchCount).toBe(2);
             expect(secondElapsedMs).toBeLessThan(100);
 
             const diag = buildCompactRunDiagnostics({ events: context.events, totalMs: 100 });
             const billingSkipEntry = diag.failovers.find((f) => f.reason === 'billing_failure');
             expect(billingSkipEntry).toBeDefined();
-            expect(billingSkipEntry?.from.startsWith('mistral/')).toBe(true);
+            expect(billingSkipEntry?.from.startsWith('cohere/')).toBe(true);
             expect(billingSkipEntry?.durationMs).toBe(0);
             expect(fetchSpy).toHaveBeenCalledTimes(3);
         });
@@ -122,7 +122,7 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             let calls429Zero = 0;
             vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any) => {
                 const url = String(input);
-                if (url.includes('api.mistral.ai')) {
+                if (url.includes('api.cohere.ai') || url.includes('api.cohere.com')) {
                     calls401 += 1;
                     return new Response(
                         JSON.stringify({ message: 'Unauthorized: invalid api key' }),
@@ -151,16 +151,16 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             const context = new SwarmContext();
             const mAgent = new Agent(
                 'Analyst 1',
-                'mistral-small-2603',
-                'mistral',
+                'command-a-03-2025',
+                'cohere',
                 'bad-key',
                 undefined,
                 [{ provider: 'groq', modelName: 'openai/gpt-oss-120b', apiKey: 'groq-k' }]
             );
             await mAgent.run('Prompt 1', context, { responseMimeType: 'application/json', bypassCache: true });
             expect(calls401).toBe(1);
-            expect(globalProviderLimiter.getSkipReason('mistral', 'mistral-small-2603')).toContain('auth_failure');
-            expect(globalProviderLimiter.getSkipReason('mistral', 'mistral-small-2603')).toContain('mistral');
+            expect(globalProviderLimiter.getSkipReason('cohere', 'command-a-03-2025')).toContain('auth_failure');
+            expect(globalProviderLimiter.getSkipReason('cohere', 'command-a-03-2025')).toContain('cohere');
 
             globalProviderLimiter.reset();
             const orAgent = new Agent(

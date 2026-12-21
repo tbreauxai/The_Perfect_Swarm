@@ -129,34 +129,34 @@ describe("ProviderLimiter (PS2)", () => {
     const clock = makeClock(Date.UTC(2026, 9, 16, 12, 0, 0));
     const limiter = new ProviderLimiter(undefined, clock.now, clock.sleep);
     const fail429 = async () => {
-      throw new Error("[RATE_LIMIT_429] Mistral API rate limit exceeded");
+      throw new Error("[RATE_LIMIT_429] NVIDIA API rate limit exceeded");
     };
 
     // Short 429s cool each model for 60s; distinct models still trip the provider breaker.
     await expect(
-      limiter.run({ provider: "mistral", model: "m1", estTokens: 1 }, fail429),
+      limiter.run({ provider: "nvidia", model: "m1", estTokens: 1 }, fail429),
     ).rejects.toThrow();
     await expect(
-      limiter.run({ provider: "mistral", model: "m2", estTokens: 1 }, fail429),
+      limiter.run({ provider: "nvidia", model: "m2", estTokens: 1 }, fail429),
     ).rejects.toThrow();
     await limiter.run(
-      { provider: "mistral", model: "m3", estTokens: 1 },
+      { provider: "nvidia", model: "m3", estTokens: 1 },
       async () => "ok",
     ); // resets the count
     await expect(
-      limiter.run({ provider: "mistral", model: "m4", estTokens: 1 }, fail429),
+      limiter.run({ provider: "nvidia", model: "m4", estTokens: 1 }, fail429),
     ).rejects.toThrow();
     await expect(
-      limiter.run({ provider: "mistral", model: "m5", estTokens: 1 }, fail429),
+      limiter.run({ provider: "nvidia", model: "m5", estTokens: 1 }, fail429),
     ).rejects.toThrow();
-    expect(limiter.isAvailable("mistral")).toBe(true);
+    expect(limiter.isAvailable("nvidia")).toBe(true);
     await expect(
-      limiter.run({ provider: "mistral", model: "m6", estTokens: 1 }, fail429),
+      limiter.run({ provider: "nvidia", model: "m6", estTokens: 1 }, fail429),
     ).rejects.toThrow();
-    expect(limiter.isAvailable("mistral")).toBe(false);
+    expect(limiter.isAvailable("nvidia")).toBe(false);
 
     clock.advance(BREAKER_OPEN_MS + 1);
-    expect(limiter.isAvailable("mistral")).toBe(true);
+    expect(limiter.isAvailable("nvidia")).toBe(true);
   });
 
   it("retries a 503 exactly once after a backoff, and never retries a 429", async () => {
@@ -177,18 +177,18 @@ describe("ProviderLimiter (PS2)", () => {
     expect(calls503).toBe(2);
     expect(clock.sleeps.some((ms) => ms >= 1200 && ms <= 2000)).toBe(true);
 
-    let mistralCalls = 0;
-    const mistralOut = await limiter.run(
-      { provider: "mistral", model: "m", estTokens: 1 },
+    let nvidiaCalls = 0;
+    const nvidiaOut = await limiter.run(
+      { provider: "nvidia", model: "m", estTokens: 1 },
       async () => {
-        mistralCalls++;
-        if (mistralCalls === 1)
+        nvidiaCalls++;
+        if (nvidiaCalls === 1)
           throw new Error("[SERVER_ERROR_503] service unavailable");
         return "ok";
       },
     );
-    expect(mistralOut).toBe("ok");
-    expect(mistralCalls).toBe(2);
+    expect(nvidiaOut).toBe("ok");
+    expect(nvidiaCalls).toBe(2);
     expect(clock.sleeps).toContain(RETRY_503_BACKOFF_MS);
 
     let calls429 = 0;
