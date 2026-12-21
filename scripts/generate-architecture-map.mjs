@@ -208,8 +208,7 @@ function buildArchitectureMap() {
   const breakerThreshold = extractNumberConst(limiterSrc, 'BREAKER_FAILURE_THRESHOLD', '3');
   const breakerOpenMs = extractNumberConst(limiterSrc, 'BREAKER_OPEN_MS', '300000');
   const modelCooldownMs = extractNumberConst(limiterSrc, 'MODEL_COOLDOWN_MS', '60000');
-  const timeoutCooldownMs = extractNumberConst(limiterSrc, 'MODEL_TIMEOUT_COOLDOWN_MS', '600000');
-  const billingCooldownMs = extractNumberConst(limiterSrc, 'BILLING_COOLDOWN_MS', '1800000');
+  const rateLimitCooldownMs = extractNumberConst(limiterSrc, 'RATE_LIMIT_COOLDOWN_MS', '60000');
   const providerTimeoutMs = extractNumberConst(limiterSrc, 'PROVIDER_CALL_TIMEOUT_MS', '25000');
   const adapters = extractProviderAdapters(registrySrc);
 
@@ -304,14 +303,18 @@ function buildArchitectureMap() {
     '### Free-Tier Provider/Model Routing & Circuit-Breaker Fallbacks (`src/swarm/providers/`)',
     '',
     `- **Registered Adapters (${adapters.length})**: ${adapters.map((a) => `\`${a}\``).join(', ')}.`,
+    '- **Retired Route Gate**: GitHub Models (`github`) is retired and never registered or selectable at runtime; Mistral and Cohere stay on the roster with named `unreliable` status in the provider report.',
     `- **Provider Rate & Input Floors (\`PROVIDER_LIMITS\`)**:`,
-    '  - `groq`: concurrency `1`, `7,000` TPM floor (`llama-3.3-70b-versatile`: `12,000` TPM; `openai/gpt-oss-120b`/`20b`: `8,000` TPM), `maxInputTokens: 1500`.',
-    '  - `mistral`: concurrency `1`, `minSpacingMs: 30000` (2 RPM free tier), `maxInputTokens: 2000`.',
-    '  - `gemini`: concurrency `2`, `maxInputTokens: 8000` (retries transient 503 with `1200–2000ms` jitter).',
-    '  - `openrouter`: concurrency `1`, `maxInputTokens: 6000`.',
-    '  - `nvidia`: concurrency `2`, `maxInputTokens: 8000`.',
-    '  - `cloudflare`: concurrency `2`, `maxInputTokens: 6000`.',
-    `- **Circuit Breaker & Cooldowns**: \`BREAKER_FAILURE_THRESHOLD\` = \`${breakerThreshold}\`, \`BREAKER_OPEN_MS\` = \`${breakerOpenMs}\` (5 min), \`MODEL_COOLDOWN_MS\` = \`${modelCooldownMs}\` (60s), \`MODEL_TIMEOUT_COOLDOWN_MS\` = \`${timeoutCooldownMs}\` (10 min), \`BILLING_COOLDOWN_MS\` = \`${billingCooldownMs}\` (30 min), \`PROVIDER_CALL_TIMEOUT_MS\` = \`${providerTimeoutMs}\` (25s).`,
+    '  - `groq`: concurrency `1`, `7,000` TPM floor (`llama-3.3-70b-versatile`: `12,000` TPM; `openai/gpt-oss-120b`/`20b`: `8,000` TPM), `30` RPM, `1,000` RPD (`gpt-oss-120b`/`20b` model `100` RPD), `maxInputTokens: 1500`.',
+    '  - `mistral`: concurrency `1`, `minSpacingMs: 30000` (2 RPM free tier), `60` RPM, `1,000` RPD, `maxInputTokens: 2000`.',
+    '  - `gemini`: concurrency `2`, `10` RPM, `250` RPD, `maxInputTokens: 8000` (retries transient 503 with `1200–2000ms` jitter).',
+    '  - `openrouter`: concurrency `1`, `20` RPM, `50` RPD, `maxInputTokens: 6000`.',
+    '  - `cohere`: concurrency `1`, `minSpacingMs: 3000`, `20` RPM, `1,000` RPD, `maxInputTokens: 8000`.',
+    '  - `nvidia`: concurrency `2`, `40` RPM, `1,000` RPD, `maxInputTokens: 8000`.',
+    '  - `cloudflare`: concurrency `2`, `30` RPM, `10,000` RPD, `maxInputTokens: 6000`.',
+    `- **Pre-Call Quota Counters**: Per-provider and per-provider::model RPM/RPD counters increment before each provider call; a reached cap skips with named \`daily_cap_reached\` or \`rate_limited\` before a 429. Daily resets use provider-specific boundaries (Gemini \`gemini_pacific_midnight\`; UTC providers \`<provider>_utc_midnight\`).`,
+    `- **Circuit Breaker & Cooldowns**: \`BREAKER_FAILURE_THRESHOLD\` = \`${breakerThreshold}\`, \`BREAKER_OPEN_MS\` = \`${breakerOpenMs}\` (5 min), \`MODEL_COOLDOWN_MS\` = \`${modelCooldownMs}\` (60s), \`RATE_LIMIT_COOLDOWN_MS\` = \`${rateLimitCooldownMs}\` (short 429 cooldown), \`PROVIDER_CALL_TIMEOUT_MS\` = \`${providerTimeoutMs}\` (25s). Daily cap 429 sets \`daily_cap_reached\` until the provider reset and never opens the 5-minute breaker; 401/402/403 set run-scoped \`auth_failure\`/\`billing_failure\` with the provider name and no timed 30-minute retry.`,
+    '- **Provider Report**: `globalProviderLimiter.getProviderReport()` / `getReport()` records per-provider calls, cap hits, cooldowns with names, reset boundary, and route status (`retired`, `unreliable`, `active`); emitted in the shadow-swarm `providerReport` and workflow result.',
     '- **Model Policy**: User-configured models in settings are preserved without silent substitution or blacklisting (`MEMORY.md` / `.omg/rules/model-configuration-policy.md`).',
     '',
     '### Qdrant Collection Config (`src/swarm/memory/`)',

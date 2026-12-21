@@ -542,3 +542,36 @@ Board rows showed only the current placed line. A proposer could not see where t
 - `npm run test:unit`: 381 files / 2967 passed / 6 skipped, exit 0.
 - `npm run lint` (`tsc --noEmit`): exit 0.
 - `node scripts/generate-architecture-map.mjs`: exit 0.
+
+---
+
+## Provider Quota Accounting & Dead Routes — Walkthrough (2026-12-21)
+
+Branch `fix/provider-quota-dead-routes`, base `main` `f7fd57bc`.
+
+### Problem
+- Limiter had token windows but no request counters, so Groq/OpenRouter/Gemini runs kept calling into RPM/RPD caps and eating 429s.
+- Daily resets used one shared UTC midnight; daily cap 429 and short 429 shared behavior; 401/402/403 entered a timed 30-minute retry cooldown; GitHub was still registered; Mistral/Cohere had no named report status; no provider call/cap/cooldown report.
+
+### Changes
+- `src/swarm/modelCapabilities.ts`: per-provider/model `requestsPerMinute`/`requestsPerDay` caps (Groq 30 RPM/1,000 RPD with gpt-oss 120b/20b model 100 RPD; Gemini 10/250; OpenRouter 20/50; Mistral 60/1,000; Cohere 20/1,000; NVIDIA 40/1,000; Cloudflare 30/10,000). Added `getProviderDailyResetName` and `nextProviderDailyReset` with Gemini `gemini_pacific_midnight` (America/Los_Angeles) and named `<provider>_utc_midnight` UTC boundaries.
+- `src/swarm/providers/limiter.ts`: pre-call provider and `provider::model` timestamp counters increment before every provider call (including 503 retry) and prune at the provider day boundary; reached caps skip with `daily_cap_reached` (RPD) or `rate_limited` (RPM). Daily-cap 429 opens a provider/model cooldown to the provider reset boundary with `daily_cap_reached` and never opens the 5-minute breaker; short 429 sets a 60s model cooldown with `rate_limited` (`RATE_LIMIT_COOLDOWN_MS`); 401/402/403 classify `auth_failure`/`billing_failure` with provider name and set a non-expiring run-scoped provider cooldown (`runCooldownReason`) with no timed 30-minute retry. Added `getProviderReport()`/`getReport()` with per-provider calls, callsLastMinute/Today, capHits/rateLimitHits/dailyCapHits, lastFailureReason, skipReason, reset boundary/at, limits, active cooldowns with named kind/reason, and named route status (GitHub `retired`/`retired_github_adapter` selectable false; Mistral/Cohere `unreliable` with named labels; roster unchanged).
+- `src/swarm/providers/registry.ts`: GitHub adapter no longer registered; `ProviderRegistry.list()` omits github and `get('github')` throws `GITHUB_MODELS_RETIRED_MESSAGE`.
+- `src/swarm/agent.ts`, `src/swarm/engine/runDiagnostics.ts`: preserve auth_failure/billing_failure/daily_cap_reached/rate_limited skip reasons and carry `providerFailureReason` on failover events; Gemini auth/billing no longer opens a timed 30-minute cooldown.
+- Reports: `ShadowRunReport.providerReport`, `SwarmWorkflowResult.providerReport`, CLI provider lines, shadow README and root README documentation.
+- Regression tests: `src/swarm/providers/providerQuotaDeadRoutes.test.ts` covers all requested cases (low daily counter stops before cap, model RPD counter, daily cap 429 no breaker + reset, Gemini Pacific boundary, short 429 `rate_limited` short cooldown, 401/402 `auth_failure`/`billing_failure` run-scoped no retry, retired GitHub never selectable, named Mistral/Cohere statuses, report counts/cap hits/cooldowns); updated limiter/backpressure/registry and billing repro expectations.
+
+### Checks
+- Changed-path tests: 10 files / 58 tests pass.
+- Shadow-swarm suite: 7 files / 82 tests pass (`seatModelFit.test.ts` advances the fake provider clock for the 12-call Gemini paging replay so it tests paging, not the 10 RPM cap; also asserts `providerReport` calls, Gemini reset boundary, and retired/unreliable route statuses).
+- `npm run test:unit`: 381 files / 2969 passed / 6 skipped, exit 0.
+- `npm run lint`: exit 0.
+- `node scripts/generate-architecture-map.mjs`: exit 0.
+
+### Rebase onto `9c00ca80` (PR #401 merged)
+- Resolved conflicts in `scripts/shadow-swarm/types.ts`, `task.md`, `implementation_plan.md`, and `walkthrough.md`; kept both `RowLineMovement` and `ProviderLimiterReport` imports/types, and both documentation sections.
+- Verified auto-merged report keeps `freshness`, `steam`, and `providerReport` together; `lineMovement`/steam prompt and report code plus `lineFreshness.ts` are unchanged from `9c00ca80` (freshness age still comes only from the shared freshness module); `seatModelFit.test.ts` asserts all three report sections exist together.
+- Changed-path tests (freshness/steam + quota): 13 files / 99 tests pass.
+- Shadow-swarm suite: 8 files / 87 tests pass.
+- `npm run test:unit`: 382 files / 2974 passed / 6 skipped, exit 0.
+- `npm run lint`: exit 0; `node scripts/generate-architecture-map.mjs`: exit 0.

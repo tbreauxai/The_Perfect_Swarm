@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Agent, redactErrorSnippet } from '../../src/swarm/agent.ts';
 import { SwarmContext } from '../../src/swarm/context.ts';
 import { resolveSwarmAgents } from '../../src/swarm/engine/agentResolution.ts';
+import { globalProviderLimiter } from '../../src/swarm/providers/limiter.ts';
 import { buildBlackboard } from '../../src/swarm/engine/blackboard.ts';
 import {
   buildScorecardRepairPrompt,
@@ -2305,6 +2306,7 @@ export async function runShadowSwarm(
     fallbacks: allFallbacks,
     degradedDiversity: Boolean(degradedDiversity),
     ...(degradedDiversity ? { degradedDiversityDetail: degradedDiversity } : {}),
+    providerReport: globalProviderLimiter.getProviderReport(),
   };
 }
 

@@ -1,5 +1,6 @@
 import { sanitizeApiKey, validateProviderKey, resolveProvider, type ProviderResolution } from "./utils.ts";
 import { throwIfAborted } from "../utils/abort.ts";
+import { globalProviderLimiter } from "../providers/limiter.ts";
 export { sanitizeApiKey, validateProviderKey, resolveProvider, type ProviderResolution };
 import { ANALYST_SYSTEM_INSTRUCTION, MANAGER_SYSTEM_INSTRUCTION } from "./constants.ts";
 export { ANALYST_SYSTEM_INSTRUCTION, MANAGER_SYSTEM_INSTRUCTION };
@@ -2222,6 +2223,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 diagnostics,
                 seat_models: seatModelSummary.seat_models,
                 model_substitutions: seatModelSummary.model_substitutions,
+                providerReport: globalProviderLimiter.getProviderReport(),
                 ...(hop1Plan ? { hop1Plan } : {}),
                 ...(curatedDossier ? { curatedDossier } : {}),
                 ...(evidencePlanList.length > 0

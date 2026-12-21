@@ -47,12 +47,14 @@ describe('simulated provider gate', () => {
         expect(() => ProviderRegistry.get('simulated')).toThrow(/SWARM_ALLOW_SIMULATED/);
     });
 
-    it('keeps every real provider available in production', async () => {
+    it('keeps every live provider available in production and gates retired github out of selection', async () => {
         const { ProviderRegistry } = await loadRegistry({ NODE_ENV: 'production' });
 
-        for (const provider of ['gemini', 'groq', 'openrouter', 'mistral', 'cohere', 'cloudflare', 'nvidia', 'github']) {
+        for (const provider of ['gemini', 'groq', 'openrouter', 'mistral', 'cohere', 'cloudflare', 'nvidia']) {
             expect(ProviderRegistry.get(provider).providerName).toBe(provider);
         }
+        expect(ProviderRegistry.list()).not.toContain('github');
+        expect(() => ProviderRegistry.get('github')).toThrow(/retired/i);
     });
 
     it('ignores SWARM_ALLOW_SIMULATED in production', async () => {

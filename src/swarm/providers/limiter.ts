@@ -8,13 +8,25 @@ export interface ProviderLimitConfig {
   concurrency: number;
   minSpacingMs: number;
   tokensPerMinute?: number;
+  /** Pre-call request cap per minute (provider and model counters). */
+  requestsPerMinute?: number;
+  /** Pre-call request cap per provider day (provider-specific reset boundary). */
+  requestsPerDay?: number;
   /** Max input tokens a single seat call should send. The seat trims data to fit. */
   maxInputTokens?: number;
   /** Max milliseconds to wait for sliding token budget before skipping. Default: 65,000ms (strict backpressure). */
   maxBudgetWaitMs?: number;
 }
 
-import { buildProviderLimits, getGroqModelTpmLimits, getModelTokensPerMinute } from "../modelCapabilities.ts";
+import {
+  buildProviderLimits,
+  getGroqModelTpmLimits,
+  getModelTokensPerMinute,
+  getModelCapabilities,
+  getProviderDailyResetName,
+  nextProviderDailyReset,
+  providerDayStart,
+} from "../modelCapabilities.ts";
 
 // Provider limiter configs come from the model capability profiles.
 export const PROVIDER_LIMITS: Record<string, ProviderLimitConfig> = buildProviderLimits();
@@ -22,8 +34,13 @@ export const PROVIDER_LIMITS: Record<string, ProviderLimitConfig> = buildProvide
 export const BREAKER_FAILURE_THRESHOLD = 3;
 export const BREAKER_OPEN_MS = 5 * 60 * 1000;
 export const MODEL_COOLDOWN_MS = 60_000;
-export const BILLING_COOLDOWN_MS = 30 * 60 * 1000;
+/** Short rate-limit cooldown (never until tomorrow). */
+export const RATE_LIMIT_COOLDOWN_MS = MODEL_COOLDOWN_MS;
 export const DEAD_MODEL_MS = 24 * 60 * 60 * 1000;
+export const DAILY_CAP_REASON = "daily_cap_reached";
+export const RATE_LIMIT_REASON = "rate_limited";
+export const AUTH_FAILURE_REASON = "auth_failure";
+export const BILLING_FAILURE_REASON = "billing_failure";
 export const DEFAULT_STRICT_BUDGET_WAIT_MS = 65_000;
 export const INTERACTIVE_MAX_BUDGET_WAIT_MS = 10_000;
 export const MAX_BUDGET_WAIT_MS = 10_000;
@@ -86,7 +103,7 @@ export function nextUtcMidnight(nowMs: number): number {
 }
 
 export type ProviderFailureKind =
-  | "daily_quota"
+  | "daily_cap"
   | "model_dead"
   | "rate_limit"
   | "server_error"
@@ -271,6 +288,28 @@ export function isBadOutputError(errOrMsg: unknown): boolean {
   return /\[PARSE_FAILED:[^\]]*\]|\[EMPTY_COMPLETION\]|SCHEMA_VALIDATION_FAILED/i.test(msg);
 }
 
+export type AuthOrBillingFailureReason = "auth_failure" | "billing_failure";
+
+/** Named auth/billing classification used for run-scoped route cooldowns. */
+export function classifyAuthOrBillingFailure(errOrMsg: unknown): AuthOrBillingFailureReason | null {
+  const info = isBillingOrAuthError(errOrMsg);
+  if (!info.match) return null;
+  const msg = typeof errOrMsg === "string" ? errOrMsg : String((errOrMsg as any)?.message || errOrMsg || "");
+  const lower = msg.toLowerCase();
+  if (info.status === 401) return AUTH_FAILURE_REASON;
+  if (info.status === 402) return BILLING_FAILURE_REASON;
+  if (info.status === 403) {
+    return /billing|credit|quota|payment|plan|spend|tier|subscription|limit\s*:\s*0|exhausted/.test(lower)
+      ? BILLING_FAILURE_REASON
+      : AUTH_FAILURE_REASON;
+  }
+  const billingSignal = `${info.reason} ${msg}`.toLowerCase();
+  if (/billing|credit|quota|payment|spend|insufficient|balance|subscription|limit\s*:\s*0|exhausted/.test(billingSignal)) {
+    return BILLING_FAILURE_REASON;
+  }
+  return AUTH_FAILURE_REASON;
+}
+
 export function classifyProviderError(
   provider: string,
   message: string,
@@ -278,20 +317,22 @@ export function classifyProviderError(
   const msg = message || "";
   const lower = msg.toLowerCase();
   if (provider === "openrouter" && lower.includes("free-models-per-day"))
-    return "daily_quota";
+    return "daily_cap";
   if (
     /\b404\b/.test(msg) ||
     msg.includes("NOT_FOUND") ||
     lower.includes("model_not_found")
   )
     return "model_dead";
-  if (
+  const is429Signal =
     msg.includes("RATE_LIMIT") ||
     /\b429\b/.test(msg) ||
     lower.includes("resource_exhausted") ||
     lower.includes("rate limit") ||
-    lower.includes("quota exceeded")
-  ) {
+    lower.includes("quota exceeded");
+  // Daily caps and short RPM/TPM rate limits have different cooldowns.
+  if (is429Signal && isExplicitDailyRpdError(msg)) return "daily_cap";
+  if (is429Signal) {
     return "rate_limit";
   }
   if (
@@ -335,7 +376,127 @@ interface ProviderState {
   consecutiveFailures: number;
   openUntil: number;
   openReason: string;
+  /** Non-expiring route cooldown for the current run (auth/billing failures). */
+  runCooldownReason: string;
   tokenLog: Array<{ at: number; tokens: number }>;
+}
+
+export type ProviderRouteStatus = "active" | "unreliable" | "retired";
+
+export interface ProviderRouteInfo {
+  status: ProviderRouteStatus;
+  statusLabel: string;
+  selectable: boolean;
+  note: string;
+}
+
+/** Roster visibility only: no provider is removed; retired/unreliable routes are named. */
+export const PROVIDER_ROUTES: Record<string, ProviderRouteInfo> = {
+  gemini: { status: "active", statusLabel: "active_gemini_route", selectable: true, note: "active route" },
+  groq: { status: "active", statusLabel: "active_groq_route", selectable: true, note: "active route" },
+  openrouter: { status: "active", statusLabel: "active_openrouter_route", selectable: true, note: "active route" },
+  cloudflare: { status: "active", statusLabel: "active_cloudflare_route", selectable: true, note: "active route" },
+  nvidia: { status: "active", statusLabel: "active_nvidia_route", selectable: true, note: "active route" },
+  mistral: {
+    status: "unreliable",
+    statusLabel: "unreliable_mistral_route",
+    selectable: true,
+    note: "unreliable route kept on roster: live 402 subscription/payment failures observed; first auth/billing error cools it for the run",
+  },
+  cohere: {
+    status: "unreliable",
+    statusLabel: "unreliable_cohere_route",
+    selectable: true,
+    note: "unreliable free-trial route kept on roster; paced and capped before calls",
+  },
+  github: {
+    status: "retired",
+    statusLabel: "retired_github_adapter",
+    selectable: false,
+    note: "GitHub Models retired 2026-07-30; adapter is gated out of runtime selection",
+  },
+};
+
+export const PROVIDER_ROSTER = [
+  "gemini",
+  "groq",
+  "openrouter",
+  "mistral",
+  "cohere",
+  "cloudflare",
+  "nvidia",
+  "github",
+] as const;
+
+export function getProviderRouteInfo(provider: string): ProviderRouteInfo {
+  const p = String(provider || "").trim().toLowerCase();
+  return PROVIDER_ROUTES[p] || { status: "active", statusLabel: `active_${p || "unknown"}_route`, selectable: true, note: "active route" };
+}
+
+export type ProviderCooldownKind =
+  | "rate_limited"
+  | "daily_cap_reached"
+  | "auth_failure"
+  | "billing_failure"
+  | "circuit_open"
+  | "model_dead"
+  | "model_cooldown";
+
+export interface ProviderCooldownInfo {
+  provider: string;
+  model?: string;
+  scope: "provider" | "model";
+  kind: ProviderCooldownKind;
+  reason: string;
+  message: string;
+  until: number | null;
+  untilIso: string | null;
+  runScoped: boolean;
+}
+
+export interface ProviderUsageReportEntry {
+  provider: string;
+  status: ProviderRouteStatus;
+  statusLabel: string;
+  selectable: boolean;
+  note: string;
+  calls: number;
+  callsLastMinute: number;
+  callsToday: number;
+  capHits: number;
+  rateLimitHits: number;
+  dailyCapHits: number;
+  lastFailureReason: string | null;
+  skipReason: string | null;
+  dailyResetBoundary: string;
+  dailyResetAt: string;
+  limits: {
+    requestsPerMinute?: number;
+    requestsPerDay?: number;
+    tokensPerMinute?: number;
+    maxInputTokens?: number;
+  };
+  cooldowns: ProviderCooldownInfo[];
+}
+
+export interface ProviderLimiterReport {
+  generatedAt: string;
+  providers: ProviderUsageReportEntry[];
+}
+
+interface ProviderReportStats {
+  calls: number;
+  capHits: number;
+  rateLimitHits: number;
+  dailyCapHits: number;
+  lastFailureReason: string | null;
+}
+
+interface QuotaLimitSet {
+  providerRpm?: number;
+  providerRpd?: number;
+  modelRpm?: number;
+  modelRpd?: number;
 }
 
 export interface LimiterRunRequest {
@@ -351,6 +512,10 @@ export class ProviderLimiter {
   private modelTokenLogs = new Map<string, Array<{ at: number; tokens: number }>>();
   private deadModels = new Map<string, number>();
   private modelCooldowns = new Map<string, { until: number; reason: string }>();
+  /** Pre-call request timestamps keyed by provider and provider::model. */
+  private quotaLogs = new Map<string, number[]>();
+  private reportStats = new Map<string, ProviderReportStats>();
+  private capHitKeys = new Set<string>();
 
   private readonly limits: Record<string, ProviderLimitConfig>;
   private readonly hasCustomLimits: boolean;
@@ -384,6 +549,7 @@ export class ProviderLimiter {
         consecutiveFailures: 0,
         openUntil: 0,
         openReason: "",
+        runCooldownReason: "",
         tokenLog: [],
       };
       this.states.set(provider, s);
@@ -391,12 +557,130 @@ export class ProviderLimiter {
     return s;
   }
 
+  private stats(provider: string): ProviderReportStats {
+    const p = String(provider || "").toLowerCase();
+    let st = this.reportStats.get(p);
+    if (!st) {
+      st = { calls: 0, capHits: 0, rateLimitHits: 0, dailyCapHits: 0, lastFailureReason: null };
+      this.reportStats.set(p, st);
+    }
+    return st;
+  }
+
+  private getQuotaLimits(provider: string, model?: string): QuotaLimitSet | null {
+    const cfg = this.limits[provider];
+    if (!cfg) return null;
+    let modelRpm = cfg.requestsPerMinute;
+    let modelRpd = cfg.requestsPerDay;
+    if (!this.hasCustomLimits && model && model.trim()) {
+      const caps = getModelCapabilities(provider, model.trim());
+      if (typeof caps.requestsPerMinute === "number") modelRpm = caps.requestsPerMinute;
+      if (typeof caps.requestsPerDay === "number") modelRpd = caps.requestsPerDay;
+    }
+    return {
+      providerRpm: cfg.requestsPerMinute,
+      providerRpd: cfg.requestsPerDay,
+      modelRpm,
+      modelRpd,
+    };
+  }
+
+  private quotaKey(provider: string, model?: string): string {
+    const m = String(model || "").trim().toLowerCase();
+    return m ? `${provider}::${m}` : provider;
+  }
+
+  private pruneQuotaLog(key: string, provider: string, t: number): number[] {
+    const dayStart = providerDayStart(provider, t);
+    const existing = this.quotaLogs.get(key) || [];
+    const fresh = existing.filter((at) => at >= dayStart);
+    this.quotaLogs.set(key, fresh);
+    return fresh;
+  }
+
+  private recordQuotaRequest(provider: string, model: string, t: number): void {
+    for (const key of [provider, this.quotaKey(provider, model)]) {
+      const log = this.pruneQuotaLog(key, provider, t);
+      log.push(t);
+    }
+  }
+
+  private recordCapHitOnce(
+    provider: string,
+    model: string | undefined,
+    kind: "daily_cap_reached" | "rate_limited",
+    t: number,
+  ): void {
+    const bucket = kind === DAILY_CAP_REASON ? providerDayStart(provider, t) : Math.floor(t / TOKEN_WINDOW_MS);
+    // One cap hit per provider and window; repeated skip/report reads must not inflate the count.
+    const key = `${provider}|${kind}|${bucket}`;
+    if (this.capHitKeys.has(key)) return;
+    this.capHitKeys.add(key);
+    const st = this.stats(provider);
+    st.capHits += 1;
+    if (kind === DAILY_CAP_REASON) st.dailyCapHits += 1;
+    else st.rateLimitHits += 1;
+    st.lastFailureReason = kind;
+  }
+
+  private quotaSkipReason(
+    provider: string,
+    model: string | undefined,
+    t: number,
+  ): { reason: string; kind: "daily_cap_reached" | "rate_limited"; scope: "provider" | "model" } | null {
+    const limits = this.getQuotaLimits(provider, model);
+    if (!limits) return null;
+    const providerLog = this.pruneQuotaLog(provider, provider, t);
+    const resetName = getProviderDailyResetName(provider);
+    const resetAt = new Date(nextProviderDailyReset(provider, t)).toISOString();
+    const today = providerLog.length;
+    const minute = providerLog.filter((at) => t - at < TOKEN_WINDOW_MS).length;
+    if (limits.providerRpd !== undefined && today >= limits.providerRpd) {
+      return {
+        kind: DAILY_CAP_REASON,
+        scope: "provider",
+        reason: `${DAILY_CAP_REASON}: ${provider} provider requests/day cap reached (${today}/${limits.providerRpd}, reset ${resetName} at ${resetAt})`,
+      };
+    }
+    if (limits.providerRpm !== undefined && minute >= limits.providerRpm) {
+      return {
+        kind: RATE_LIMIT_REASON,
+        scope: "provider",
+        reason: `${RATE_LIMIT_REASON}: ${provider} provider requests/minute cap reached (${minute}/${limits.providerRpm})`,
+      };
+    }
+    const m = String(model || "").trim();
+    if (!m) return null;
+    const modelLog = this.pruneQuotaLog(this.quotaKey(provider, m), provider, t);
+    const modelToday = modelLog.length;
+    const modelMinute = modelLog.filter((at) => t - at < TOKEN_WINDOW_MS).length;
+    if (limits.modelRpd !== undefined && modelToday >= limits.modelRpd) {
+      return {
+        kind: DAILY_CAP_REASON,
+        scope: "model",
+        reason: `${DAILY_CAP_REASON}: ${provider}/${m} model requests/day cap reached (${modelToday}/${limits.modelRpd}, reset ${resetName} at ${resetAt})`,
+      };
+    }
+    if (limits.modelRpm !== undefined && modelMinute >= limits.modelRpm) {
+      return {
+        kind: RATE_LIMIT_REASON,
+        scope: "model",
+        reason: `${RATE_LIMIT_REASON}: ${provider}/${m} model requests/minute cap reached (${modelMinute}/${limits.modelRpm})`,
+      };
+    }
+    return null;
+  }
+
   /** null = callable now; otherwise why the provider/model is skipped instantly. */
   getSkipReason(provider: string, model?: string): string | null {
     const t = this.now();
     if (this.isManaged(provider)) {
       const s = this.state(provider);
+      if (s.runCooldownReason) return s.runCooldownReason;
       if (s.openUntil > t) {
+        if (s.openReason.startsWith(DAILY_CAP_REASON)) {
+          return `${s.openReason}; available at ${new Date(s.openUntil).toISOString()}`;
+        }
         return `circuit open until ${new Date(s.openUntil).toISOString()} (${s.openReason})`;
       }
     }
@@ -408,7 +692,17 @@ export class ProviderLimiter {
       }
       const cooldown = this.modelCooldowns.get(key);
       if (cooldown && cooldown.until > t) {
-        return `model on cooldown until ${new Date(cooldown.until).toISOString()} (${cooldown.reason})`;
+        const until = Number.isFinite(cooldown.until)
+          ? new Date(cooldown.until).toISOString()
+          : "end of run";
+        return `model on cooldown until ${until} (${cooldown.reason})`;
+      }
+    }
+    if (this.isManaged(provider)) {
+      const quota = this.quotaSkipReason(provider, model, t);
+      if (quota) {
+        this.recordCapHitOnce(provider, model, quota.kind, t);
+        return quota.reason;
       }
     }
     return null;
@@ -476,98 +770,96 @@ export class ProviderLimiter {
     inputTokens: number = 0,
   ): void {
     if (isBadOutputError(message)) return;
+    const p = String(provider || "").toLowerCase();
+    const m = String(model || "").trim();
     const t = this.now();
+    const msg = String(message || "");
+    const st = this.stats(p);
     // Timeouts never open a model cooldown: failover/retry owns them. Cooldowns stay
-    // scoped to rate-limit, overload/5xx, billing, and dead-model failures below.
-    const billing = isBillingOrAuthError(message);
+    // scoped to rate-limit, overload/5xx, auth/billing, daily cap, and dead-model failures below.
+    const billing = isBillingOrAuthError(msg);
     if (billing.match) {
-      if (provider === "gemini" && isFreeTierZeroLimitError(message)) {
-        if (model) {
-          this.modelCooldowns.set(`${provider}::${model}`, {
-            until: nextUtcMidnight(t),
-            reason: `[COOLDOWN_SKIP] free_tier limit: 0 on ${model}`,
-          });
-        }
+      if (p === "gemini" && isFreeTierZeroLimitError(msg) && m) {
+        const until = nextProviderDailyReset(p, t);
+        this.modelCooldowns.set(`${p}::${m}`, {
+          until,
+          reason: `${DAILY_CAP_REASON} (provider=${p}, model=${m}, free_tier limit: 0)`,
+        });
+        st.capHits += 1;
+        st.dailyCapHits += 1;
+        st.lastFailureReason = DAILY_CAP_REASON;
         return;
       }
-      const coolReason = `[BILLING_COOLDOWN_SKIP] ${billing.reason}`;
-      if (model) {
-        this.modelCooldowns.set(`${provider}::${model}`, {
-          until: t + BILLING_COOLDOWN_MS,
+      // Auth/billing failures cool the route for the run; never a timed 30-minute retry.
+      const reason = classifyAuthOrBillingFailure(msg) || AUTH_FAILURE_REASON;
+      const coolReason = `${reason} (provider=${p}) - route cooled for run`;
+      if (this.isManaged(p)) {
+        const s = this.state(p);
+        s.runCooldownReason = coolReason;
+        s.consecutiveFailures = 0;
+      } else if (m) {
+        this.modelCooldowns.set(`${p}::${m}`, {
+          until: Number.POSITIVE_INFINITY,
           reason: coolReason,
         });
       }
-      if (this.isManaged(provider)) {
-        const s = this.state(provider);
-        if (billing.scope === "provider") {
-          s.openUntil = Math.max(s.openUntil, t + BILLING_COOLDOWN_MS);
-          s.openReason = coolReason;
-        }
-        s.consecutiveFailures = 0;
-      }
+      st.lastFailureReason = reason;
       return;
     }
 
-    if (!this.isManaged(provider)) return;
-    const s = this.state(provider);
-    const kind = classifyProviderError(provider, message);
-    if (kind === "daily_quota") {
-      s.openUntil = nextUtcMidnight(t);
-      s.openReason = "openrouter free-models-per-day quota exhausted";
-      s.consecutiveFailures = 0;
-    } else if (kind === "model_dead") {
-      if (model)
-        this.deadModels.set(`${provider}::${model}`, t + DEAD_MODEL_MS);
-    } else if (provider === "gemini" && isFreeTierZeroLimitError(message)) {
-      if (model) {
-        this.modelCooldowns.set(`${provider}::${model}`, {
-          until: nextUtcMidnight(t),
-          reason: `[COOLDOWN_SKIP] free_tier limit: 0 on ${model}`,
+    if (!this.isManaged(p)) return;
+    const s = this.state(p);
+    const kind = classifyProviderError(p, msg);
+    if (kind === "daily_cap") {
+      const resetAt = nextProviderDailyReset(p, t);
+      const boundary = getProviderDailyResetName(p);
+      const geminiModelDaily = p === "gemini" && Boolean(m) && !isGeminiProjectWideFailure(msg);
+      if (geminiModelDaily) {
+        this.modelCooldowns.set(`${p}::${m}`, {
+          until: resetAt,
+          reason: `${DAILY_CAP_REASON} (provider=${p}, model=${m}, reset=${boundary})`,
         });
+      } else if (resetAt > s.openUntil) {
+        s.openUntil = resetAt;
+        s.openReason = `${DAILY_CAP_REASON} (provider=${p}, reset=${boundary})`;
       }
-    } else if (provider === "gemini" && isGeminiProjectWideFailure(message)) {
-      // S3.1: Project-wide / auth / 400 / daily-quota Gemini failure opens provider-level cooldown
-      // immediately so remaining Gemini siblings are skipped in 1 hop.
-      const isDailyOrZeroLimit = isExplicitDailyRpdError(message) || /\blimit\s*:\s*0\b/i.test(message);
-      const isAuth = /\b(?:401|403)\b|API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED/i.test(message);
-      const until = isDailyOrZeroLimit
-        ? nextUtcMidnight(t)
-        : (isAuth ? t + BREAKER_OPEN_MS : t + MODEL_COOLDOWN_MS);
+      // Daily caps never count toward the 5-minute breaker.
+      s.consecutiveFailures = 0;
+      st.capHits += 1;
+      st.dailyCapHits += 1;
+      st.lastFailureReason = DAILY_CAP_REASON;
+      return;
+    }
+    if (kind === "model_dead") {
+      if (m) this.deadModels.set(`${p}::${m}`, t + DEAD_MODEL_MS);
+      st.lastFailureReason = "model_dead";
+      return;
+    }
+    if (p === "gemini" && isGeminiProjectWideFailure(msg)) {
+      // Project-wide bad request (401/403/429 handled above): fast-abort siblings for 60s.
+      const until = t + MODEL_COOLDOWN_MS;
       if (until > s.openUntil) {
         s.openUntil = until;
-        s.openReason = isDailyOrZeroLimit
-          ? "gemini project-wide daily/zero quota exhausted"
-          : (isAuth ? "gemini auth/billing failure (401/403)" : "gemini bad request (400) fast-abort");
+        s.openReason = `bad_request_fast_abort (provider=gemini)`;
       }
       s.consecutiveFailures = 0;
-    } else if (provider === "gemini" && model) {
-      // S3: Per-model runtime cooldown on Gemini 503/500/429 without marking unrelated siblings unhealthy.
-      if (isExplicitDailyRpdError(message)) {
-        this.modelCooldowns.set(`${provider}::${model}`, {
-          until: nextUtcMidnight(t),
-          reason: "daily RPD quota exhausted",
-        });
-      } else if (
-        kind === "server_error" ||
-        kind === "rate_or_server" ||
-        (kind === "rate_limit" && isFinalAttempt)
-      ) {
-        this.modelCooldowns.set(`${provider}::${model}`, {
-          until: t + MODEL_COOLDOWN_MS,
-          reason:
-            kind === "rate_limit"
-              ? "429 RPM rate limit"
-              : "503/500 transient overload",
+      st.lastFailureReason = "bad_request_fast_abort";
+      return;
+    }
+    if (kind === "rate_limit") {
+      // Short rate limit: model cooldown for 60s, named rate_limited; never until day reset.
+      if (m) {
+        const key = `${p}::${m}`;
+        const existing = this.modelCooldowns.get(key);
+        const until = Math.max(existing?.until ?? 0, t + RATE_LIMIT_COOLDOWN_MS);
+        this.modelCooldowns.set(key, {
+          until,
+          reason: `${RATE_LIMIT_REASON} (provider=${p}, model=${m})`,
         });
       }
-    } else if (kind === "server_error" || kind === "rate_or_server") {
-      s.consecutiveFailures += 1;
-      if (s.consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
-        s.openUntil = t + BREAKER_OPEN_MS;
-        s.openReason = `${s.consecutiveFailures} consecutive 5xx server errors`;
-        s.consecutiveFailures = 0;
-      }
-    } else if (kind === "rate_limit") {
+      st.capHits += 1;
+      st.rateLimitHits += 1;
+      st.lastFailureReason = RATE_LIMIT_REASON;
       if (isFinalAttempt) {
         s.consecutiveFailures += 1;
         if (s.consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
@@ -576,8 +868,159 @@ export class ProviderLimiter {
           s.consecutiveFailures = 0;
         }
       }
+      return;
     }
+    if (kind === "server_error" || kind === "rate_or_server") {
+      if (p === "gemini" && m) {
+        // S3: Per-model runtime cooldown on Gemini 503/500 without marking unrelated siblings unhealthy.
+        const until = Math.max(this.modelCooldowns.get(`${p}::${m}`)?.until ?? 0, t + MODEL_COOLDOWN_MS);
+        this.modelCooldowns.set(`${p}::${m}`, {
+          until,
+          reason: `server_error (provider=${p}, model=${m})`,
+        });
+      } else {
+        s.consecutiveFailures += 1;
+        if (s.consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
+          s.openUntil = t + BREAKER_OPEN_MS;
+          s.openReason = `${s.consecutiveFailures} consecutive 5xx server errors`;
+          s.consecutiveFailures = 0;
+        }
+      }
+      st.lastFailureReason = kind === "server_error" ? "server_error" : "rate_or_server";
+      return;
+    }
+    st.lastFailureReason = kind;
     // 'other' (timeouts, 400s, parse errors) leaves the breaker untouched.
+  }
+
+  private cooldownKindFromReason(reason: string): ProviderCooldownKind {
+    const r = String(reason || "").toLowerCase();
+    if (r.includes(DAILY_CAP_REASON)) return "daily_cap_reached";
+    if (r.includes(BILLING_FAILURE_REASON) || r.includes("billing")) return "billing_failure";
+    if (r.includes(AUTH_FAILURE_REASON)) return "auth_failure";
+    if (r.includes(RATE_LIMIT_REASON)) return "rate_limited";
+    if (r.includes("model-not-found") || r.includes("404")) return "model_dead";
+    if (r.includes("circuit") || r.includes("consecutive")) return "circuit_open";
+    return "model_cooldown";
+  }
+
+  /** Per-provider report: call counts, cap hits, cooldowns and named route status. */
+  getProviderReport(): ProviderLimiterReport {
+    const now = this.now();
+    const names = new Set<string>([
+      ...PROVIDER_ROSTER,
+      ...Object.keys(this.limits),
+      ...this.states.keys(),
+      ...this.reportStats.keys(),
+    ]);
+    for (const key of [...this.modelCooldowns.keys(), ...this.deadModels.keys()]) {
+      const provider = key.split("::")[0];
+      if (provider) names.add(provider);
+    }
+    const rosterIndex = new Map<string, number>(PROVIDER_ROSTER.map((p, i) => [p, i]));
+    const ordered = Array.from(names).sort((a, b) => {
+      const ai = rosterIndex.get(a as any) ?? 999;
+      const bi = rosterIndex.get(b as any) ?? 999;
+      return ai - bi || a.localeCompare(b);
+    });
+    const providers = ordered.map((provider) => {
+      const route = getProviderRouteInfo(provider);
+      const skipReason = this.getSkipReason(provider);
+      const st = this.stats(provider);
+      const cfg = this.limits[provider];
+      const providerLog = this.quotaLogs.get(provider) || [];
+      const callsToday = providerLog.filter((at) => at >= providerDayStart(provider, now)).length;
+      const callsLastMinute = providerLog.filter((at) => now - at < TOKEN_WINDOW_MS).length;
+      const cooldowns: ProviderCooldownInfo[] = [];
+      const s = this.states.get(provider);
+      if (s) {
+        if (s.runCooldownReason) {
+          const kind = this.cooldownKindFromReason(s.runCooldownReason);
+          cooldowns.push({
+            provider,
+            scope: "provider",
+            kind,
+            reason: kind,
+            message: s.runCooldownReason,
+            until: null,
+            untilIso: null,
+            runScoped: true,
+          });
+        }
+        if (s.openUntil > now) {
+          const kind = this.cooldownKindFromReason(s.openReason);
+          cooldowns.push({
+            provider,
+            scope: "provider",
+            kind,
+            reason: kind,
+            message: s.openReason,
+            until: s.openUntil,
+            untilIso: new Date(s.openUntil).toISOString(),
+            runScoped: false,
+          });
+        }
+      }
+      for (const [key, cd] of this.modelCooldowns.entries()) {
+        if (!key.startsWith(`${provider}::`) || cd.until <= now) continue;
+        const kind = this.cooldownKindFromReason(cd.reason);
+        cooldowns.push({
+          provider,
+          model: key.slice(provider.length + 2),
+          scope: "model",
+          kind,
+          reason: kind,
+          message: cd.reason,
+          until: Number.isFinite(cd.until) ? cd.until : null,
+          untilIso: Number.isFinite(cd.until) ? new Date(cd.until).toISOString() : null,
+          runScoped: !Number.isFinite(cd.until) || /run/i.test(cd.reason),
+        });
+      }
+      for (const [key, until] of this.deadModels.entries()) {
+        if (!key.startsWith(`${provider}::`) || until <= now) continue;
+        cooldowns.push({
+          provider,
+          model: key.slice(provider.length + 2),
+          scope: "model",
+          kind: "model_dead",
+          reason: "model_dead",
+          message: "404 model-not-found",
+          until,
+          untilIso: new Date(until).toISOString(),
+          runScoped: false,
+        });
+      }
+      return {
+        provider,
+        status: route.status,
+        statusLabel: route.statusLabel,
+        selectable: route.selectable,
+        note: route.note,
+        calls: st.calls,
+        callsLastMinute,
+        callsToday,
+        capHits: st.capHits,
+        rateLimitHits: st.rateLimitHits,
+        dailyCapHits: st.dailyCapHits,
+        lastFailureReason: st.lastFailureReason,
+        skipReason,
+        dailyResetBoundary: getProviderDailyResetName(provider),
+        dailyResetAt: new Date(nextProviderDailyReset(provider, now)).toISOString(),
+        limits: {
+          ...(cfg?.requestsPerMinute !== undefined ? { requestsPerMinute: cfg.requestsPerMinute } : {}),
+          ...(cfg?.requestsPerDay !== undefined ? { requestsPerDay: cfg.requestsPerDay } : {}),
+          ...(cfg?.tokensPerMinute !== undefined ? { tokensPerMinute: cfg.tokensPerMinute } : {}),
+          ...(cfg?.maxInputTokens !== undefined ? { maxInputTokens: cfg.maxInputTokens } : {}),
+        },
+        cooldowns,
+      };
+    });
+    return { generatedAt: new Date(now).toISOString(), providers };
+  }
+
+  /** Alias for callers that treat the provider snapshot as the limiter report. */
+  getReport(): ProviderLimiterReport {
+    return this.getProviderReport();
   }
 
   getMaxBudgetWaitMs(provider: string, requestWaitMs?: number): number {
@@ -786,6 +1229,11 @@ export class ProviderLimiter {
 
       let retried503 = false;
       while (true) {
+        const callSkip = this.getSkipReason(provider, model);
+        if (callSkip) throw new LimiterSkipError(provider, model, callSkip);
+        // Pre-call quota counters (provider and model) increment before the provider call.
+        this.recordQuotaRequest(provider, model, this.now());
+        this.stats(provider).calls += 1;
         try {
           const out = await fn();
           this.recordSuccess(provider, model);
@@ -836,6 +1284,9 @@ export class ProviderLimiter {
     this.modelTokenLogs.clear();
     this.deadModels.clear();
     this.modelCooldowns.clear();
+    this.quotaLogs.clear();
+    this.reportStats.clear();
+    this.capHitKeys.clear();
   }
 }
 

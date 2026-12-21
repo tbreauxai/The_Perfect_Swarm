@@ -25,6 +25,7 @@ import { buildCompactRunDiagnostics, buildSeatModelSummary } from './runDiagnost
 import { sanitizeMemoryRecallFields, sanitizeStaleRowReferences } from '../memory/memorySanitizer.ts';
 import { getModelCapabilities } from '../modelCapabilities.ts';
 import { loadControlPlanePromptContext } from './controlPlaneReadPath.ts';
+import { globalProviderLimiter } from '../providers/limiter.ts';
 
 export async function executeFastPath(
     fastPathDecision: any, analysts: Agent[], context: SwarmContext, params: SwarmWorkflowParams, settings: any,
@@ -403,6 +404,7 @@ export async function executeFastPath(
             diagnostics: fastDiagnostics,
             seat_models: fastSeatSummary.seat_models,
             model_substitutions: fastSeatSummary.model_substitutions,
+            providerReport: globalProviderLimiter.getProviderReport(),
             experiment: activeExperiment && activeVariant ? {
                 experimentId: activeExperiment.id,
                 variantId: activeVariant.variantId,

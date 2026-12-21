@@ -88,6 +88,7 @@ describe("ProviderLimiter (PS2)", () => {
     ).rejects.toThrow(/free-models-per-day/);
 
     expect(limiter.isAvailable("openrouter")).toBe(false);
+    expect(limiter.getSkipReason("openrouter", "x:free")).toContain("daily_cap_reached");
     await expect(
       limiter.run(
         { provider: "openrouter", model: "other:free", estTokens: 10 },
@@ -131,25 +132,26 @@ describe("ProviderLimiter (PS2)", () => {
       throw new Error("[RATE_LIMIT_429] Mistral API rate limit exceeded");
     };
 
+    // Short 429s cool each model for 60s; distinct models still trip the provider breaker.
     await expect(
-      limiter.run({ provider: "mistral", model: "m", estTokens: 1 }, fail429),
+      limiter.run({ provider: "mistral", model: "m1", estTokens: 1 }, fail429),
     ).rejects.toThrow();
     await expect(
-      limiter.run({ provider: "mistral", model: "m", estTokens: 1 }, fail429),
+      limiter.run({ provider: "mistral", model: "m2", estTokens: 1 }, fail429),
     ).rejects.toThrow();
     await limiter.run(
-      { provider: "mistral", model: "m", estTokens: 1 },
+      { provider: "mistral", model: "m3", estTokens: 1 },
       async () => "ok",
     ); // resets the count
     await expect(
-      limiter.run({ provider: "mistral", model: "m", estTokens: 1 }, fail429),
+      limiter.run({ provider: "mistral", model: "m4", estTokens: 1 }, fail429),
     ).rejects.toThrow();
     await expect(
-      limiter.run({ provider: "mistral", model: "m", estTokens: 1 }, fail429),
+      limiter.run({ provider: "mistral", model: "m5", estTokens: 1 }, fail429),
     ).rejects.toThrow();
     expect(limiter.isAvailable("mistral")).toBe(true);
     await expect(
-      limiter.run({ provider: "mistral", model: "m", estTokens: 1 }, fail429),
+      limiter.run({ provider: "mistral", model: "m6", estTokens: 1 }, fail429),
     ).rejects.toThrow();
     expect(limiter.isAvailable("mistral")).toBe(false);
 
@@ -217,14 +219,15 @@ describe("ProviderLimiter (PS2)", () => {
     expect(limiter.isAvailable("custom-mock")).toBe(true);
   });
 
-  it("marks [COOLDOWN_SKIP] / [BILLING_COOLDOWN_SKIP] unavailable immediately and reports contention on saturated slots", async () => {
+  it("marks auth/billing and model cooldowns unavailable immediately and reports contention on saturated slots", async () => {
     const clock = makeClock(Date.UTC(2026, 9, 16, 12, 0, 0));
     const limiter = new ProviderLimiter(undefined, clock.now, clock.sleep);
 
     limiter.recordFailure("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "HTTP 403 Forbidden");
     expect(limiter.isAvailable("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")).toBe(false);
     expect(limiter.isContended("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")).toBe(true);
-    expect(limiter.getSkipReason("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")).toContain("[BILLING_COOLDOWN_SKIP]");
+    expect(limiter.getSkipReason("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")).toContain("auth_failure");
+    expect(limiter.getSkipReason("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")).toContain("cloudflare");
 
     await expect(
       limiter.run(
@@ -284,6 +287,7 @@ describe("ProviderLimiter (PS2)", () => {
 
     limiter.recordFailure("gemini", "gemini-3.5-flash-lite", "429 rate limit exceeded", true, 1000);
     expect(limiter.getSkipReason("gemini", "gemini-3.5-flash-lite")).toContain("model on cooldown");
+    expect(limiter.getSkipReason("gemini", "gemini-3.5-flash-lite")).toContain("rate_limited");
 
     limiter.recordFailure("groq", "openai/gpt-oss-120b", "503 overloaded", true, 1000);
     limiter.recordFailure("groq", "openai/gpt-oss-120b", "503 overloaded", true, 1000);

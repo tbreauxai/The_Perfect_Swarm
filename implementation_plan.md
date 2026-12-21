@@ -133,3 +133,42 @@ Branch `fix/shadow-manager-leg-count` off `main` `171dc4a`.
 - Critic line check returns named `steam_against_leg` for steam against cited leg; deterministic guard forces approve/risk to veto (`vetoed_steam_against_leg`) and relabels other vetoes (`relabeled_steam_against_leg`); reason bucket `steam_against_leg`.
 - Report top-level `steam` summary plus freshness `steamCount`/`missingOpeningLineCount`; daily catalog rows and locked legs carry `lineMovement`.
 - Regressions: `lineMovement.test.ts` (unmoved not steam, moved steam + Critic named reason + forced veto, missing opening named, shared constants/boundaries, opening-only as-of, one-sided spread mirror); `shadowSwarm.test.ts` integration steam flag, Critic veto, report counts; keep freshness/line-guard/leg-count/paged-fit tests green.
+
+---
+
+## Provider Quota Accounting & Dead Routes (2026-12-21)
+
+Branch `fix/provider-quota-dead-routes` off `main` `f7fd57bc`.
+
+### Goal
+1. Pre-call RPM/RPD counters per provider and `provider::model`, incremented before each call (including 503 retry), so reached caps skip before a 429.
+2. Provider-specific daily reset boundaries (Gemini `gemini_pacific_midnight` in America/Los_Angeles; UTC providers named `<provider>_utc_midnight`).
+3. Daily cap 429 -> `daily_cap_reached` with cooldown until provider reset and no 5-minute breaker; short 429 -> `rate_limited` with 60s model cooldown.
+4. 401/402/403 -> run-scoped route cooldown recorded as `auth_failure`/`billing_failure` with provider name; no timed 30-minute retry.
+5. Retired GitHub adapter not registered/selectable at runtime; Mistral and Cohere stay on roster with named `unreliable` status in the report.
+6. `getProviderReport()` / `getReport()` records per-provider calls, cap hits, cooldown names, reset boundary, and route status; emitted on shadow-swarm `providerReport` and `SwarmWorkflowResult.providerReport`.
+
+### Changes
+- `src/swarm/modelCapabilities.ts`: RPM/RPD caps and daily reset helpers.
+- `src/swarm/providers/limiter.ts`: counters, classification, named cooldowns, report; `RATE_LIMIT_COOLDOWN_MS`; removed timed billing cooldown path.
+- `src/swarm/providers/registry.ts`: retired GitHub gate (removed registration; explicit error on `get`).
+- `src/swarm/agent.ts`, `src/swarm/engine/runDiagnostics.ts`: preserve named skip reasons and `providerFailureReason`; no timed Gemini auth/billing cooldown.
+- `src/swarm/engine/types.ts`, `src/swarm/engine/index.ts`, `src/swarm/engine/fastPath.ts`, `scripts/shadow-swarm/{types,run,cli}.ts`: emit/print provider report.
+- Tests: new `providerQuotaDeadRoutes.test.ts` plus updated limiter/backpressure/registry/billing repro tests and `seatModelFit.test.ts` (fake clock for Gemini paging replay, `providerReport` assertions).
+
+### Checks
+- Changed-path tests: 10 files / 58 tests pass; shadow-swarm: 7 files / 82 tests pass; unit: 381 files / 2969 passed / 6 skipped; lint and architecture map exit 0.
+
+### Rebase onto `9c00ca80` (PR #401 merged)
+- Kept both `RowLineMovement` and `ProviderLimiterReport` in `scripts/shadow-swarm/types.ts`; kept both docs sections.
+- Report keeps `freshness`, `steam`, and `providerReport` together; prompt/freshness modules remain #401's shared implementation.
+- Changed-path: 13 files / 99 tests pass; shadow-swarm: 8 files / 87 tests pass; unit: 382 files / 2974 passed / 6 skipped; lint and architecture map exit 0.
+
+### Regression tests
+- Low daily counter stops calls before cap (third call skipped, reset next day works).
+- Model daily counter stops at gpt-oss model RPD before provider RPD.
+- Daily cap 429 sets `daily_cap_reached` and does not open breaker (still unavailable past 5m, available at reset).
+- Gemini reset boundary is Pacific midnight, differs from UTC providers.
+- Short 429 sets `rate_limited` with 60s cooldown and frees after it.
+- 401/402 set `auth_failure`/`billing_failure` with provider name, run-scoped, still cooled after 31m, zero extra calls.
+- GitHub never listed/selectable; Mistral/Cohere named `unreliable` in report; report includes calls/cap hits/cooldowns.

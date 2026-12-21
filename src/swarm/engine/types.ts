@@ -19,6 +19,7 @@ import type { CompactRunDiagnostics, ModelSubstitutionDiagnostic, SeatModelDiagn
 import type { CallerScorecardPayload } from "./callerScorecards.ts";
 import type { RunMemoryBudget } from "./memoryGrounding.ts";
 import type { GameEvidencePlan } from "./evidencePlanner.ts";
+import type { ProviderLimiterReport } from "../providers/limiter.ts";
 export type { RetrievalContextEnvelope, SnapshotRef, TrustedRetrievalScope };
 export interface SwarmStagePayload {
     stage: 'routing' | 'cluster_aggregation' | 'partial_prediction' | 'manager_synthesis' | 'critic_verification' | 'completed' | 'scorecard' | 'critic_scorecard' | 'wave_progress' | 'hop1_plan' | 'hop1_exec' | 'curated_dossier' | 'analyst_start';
@@ -187,6 +188,8 @@ export interface SwarmWorkflowResult {
     seat_models?: Record<string, SeatModelDiagnostic>;
     /** Top-level model substitutions and timeouts in execution order. */
     model_substitutions?: ModelSubstitutionDiagnostic[];
+    /** Per-provider call counts, cap hits, cooldowns and named route status. */
+    providerReport?: ProviderLimiterReport;
 }
 
 export interface SwarmFeedbackReport {

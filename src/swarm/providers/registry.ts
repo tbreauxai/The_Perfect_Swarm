@@ -4,7 +4,7 @@ import { GroqAdapter } from './groq.ts';
 import { OpenRouterAdapter } from './openrouter.ts';
 import { MistralAdapter } from './mistral.ts';
 import { CohereAdapter } from './cohere.ts';
-import { GitHubAdapter } from './github.ts';
+import { GITHUB_MODELS_RETIRED_MESSAGE } from './github.ts';
 import { CloudflareAdapter } from './cloudflare.ts';
 import { NvidiaAdapter } from './nvidia.ts';
 import { SimulatedAdapter } from './simulated.ts';
@@ -29,6 +29,10 @@ export function isSimulatedProviderEnabled(
     return env.SWARM_ALLOW_SIMULATED === 'true';
 }
 
+export function isRetiredProvider(providerName: string): boolean {
+    return String(providerName || '').trim().toLowerCase() === 'github';
+}
+
 export class ProviderRegistry {
     private static adapters: Map<string, ProviderAdapter> = new Map();
     private static initialized = false;
@@ -43,7 +47,7 @@ export class ProviderRegistry {
         this.register(new CohereAdapter());
         this.register(new CloudflareAdapter());
         this.register(new NvidiaAdapter());
-        this.register(new GitHubAdapter());
+        // GitHub Models was retired on 2026-07-30: never register it for runtime selection.
         if (isSimulatedProviderEnabled()) {
             this.register(new SimulatedAdapter());
         }
@@ -56,6 +60,9 @@ export class ProviderRegistry {
     static get(providerName: string): ProviderAdapter {
         this.init();
         const key = providerName.toLowerCase();
+        if (isRetiredProvider(key)) {
+            throw new Error(GITHUB_MODELS_RETIRED_MESSAGE);
+        }
         const adapter = this.adapters.get(key);
         if (adapter) {
             return adapter;
