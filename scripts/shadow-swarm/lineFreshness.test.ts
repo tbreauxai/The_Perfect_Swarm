@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { adaptShadowSnapshot } from './adapter.ts';
 import {
   buildBoardFreshness,
@@ -6,12 +6,15 @@ import {
   buildSnapshotBoardFreshness,
   filterScorecardForFreshness,
   formatBoardFreshnessPrompt,
+  parseLineIsoMs,
   SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES,
+  SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE,
 } from './lineFreshness.ts';
 import {
   buildCriticLineCheck,
   SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES as CRITIC_THRESHOLD,
 } from './criticLineSource.ts';
+import { reviseCriticLineMovementVerdicts } from './contracts.ts';
 import { SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION, buildProposerSeatPrompt } from './prompts.ts';
 import { buildLockedPick } from './daily.ts';
 
@@ -113,7 +116,8 @@ describe('shadow line freshness contract', () => {
   it('fresh board is unaffected and every row carries placed line, as-of, age, and source date', () => {
     const data = makeFreshnessData();
     const snapshot = adaptShadowSnapshot(makeRequest(data));
-    const board = buildSnapshotBoardFreshness(snapshot);
+    const boardNow = new Date('2026-12-19T17:00:00.000Z');
+    const board = buildSnapshotBoardFreshness(snapshot, { now: boardNow });
     expect(board.rows.size).toBe(6);
     expect(board.staleRowIds).toEqual([]);
     expect(board.ageUnavailableRowIds).toEqual([]);
@@ -140,7 +144,7 @@ describe('shadow line freshness contract', () => {
     });
     expect(attached.rows.size).toBe(1);
 
-    const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined).prompt;
+    const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, board).prompt;
     expect(prompt).toContain('Row Freshness');
     expect(prompt).toContain('R1:0m');
     expect(prompt).toContain('sourceDate=2026-12-19');
@@ -181,19 +185,22 @@ describe('shadow line freshness contract', () => {
     expect(lineCheck.status).toBe('matched');
   });
 
-  it('names age_unavailable when the line as-of cannot produce an age', () => {
+  it('rejects age_unavailable by name stale_line_age_unavailable when the line as-of cannot produce an age', () => {
     const snapshot = adaptShadowSnapshot(makeRequest(makeFreshnessData({ omitAsOf: true })));
-    const board = buildSnapshotBoardFreshness(snapshot);
+    const board = buildSnapshotBoardFreshness(snapshot, { now: new Date('2026-12-19T17:00:00.000Z') });
     expect(board.ageUnavailableRowIds).toEqual(['R1', 'R2', 'R3', 'R4', 'R5', 'R6']);
+    expect(board.staleRowIds).toEqual(['R1', 'R2', 'R3', 'R4', 'R5', 'R6']);
     for (const freshness of board.rows.values()) {
       expect(freshness.ageMinutes).toBeNull();
       expect(freshness.ageStatus).toBe('age_unavailable');
-      expect(freshness.stale).toBe(false);
+      expect(freshness.stale).toBe(true);
       expect(freshness.reason).toContain('age unavailable');
+      expect(freshness.reason).toContain(SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE);
     }
-    const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined).prompt;
+    const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, board).prompt;
     expect(prompt).toContain('age_unavailable');
     expect(prompt).toContain('age_unavailable = no age');
+    expect(prompt).toContain(SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE);
     expect(formatBoardFreshnessPrompt(board)).toContain('R1:age_unavailable');
   });
 
@@ -216,7 +223,7 @@ describe('shadow line freshness contract', () => {
       Date.parse('2026-12-19T17:00:00.000Z') - (SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES + 1) * 60000
     ).toISOString();
     const snapshot = adaptShadowSnapshot(makeRequest(makeFreshnessData({ staleAsOf })));
-    const board = buildSnapshotBoardFreshness(snapshot);
+    const board = buildSnapshotBoardFreshness(snapshot, { now: new Date('2026-12-19T17:00:00.000Z') });
     const staleFreshness = board.rows.get('R5')!;
     expect(staleFreshness.ageMinutes).toBe(SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES + 1);
     expect(staleFreshness.ageStatus).toBe('stale_age');
@@ -224,7 +231,7 @@ describe('shadow line freshness contract', () => {
     expect(staleFreshness.reason).toContain(`${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES}m`);
     expect(board.staleRowIds).toEqual(['R5', 'R6']);
 
-    const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined).prompt;
+    const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, board).prompt;
     expect(prompt).toContain(`R5:${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES + 1}m`);
     expect(prompt).toContain('stale_age');
     expect(prompt).toContain('STALE_DO_NOT_PROPOSE');
@@ -271,7 +278,7 @@ describe('shadow line freshness contract', () => {
     const snapshot = adaptShadowSnapshot(
       makeRequest(makeFreshnessData({ staleAsOf: '2026-12-18T17:00:00.000Z' }))
     );
-    const board = buildSnapshotBoardFreshness(snapshot);
+    const board = buildSnapshotBoardFreshness(snapshot, { now: new Date('2026-12-19T17:00:00.000Z') });
     expect(board.staleRowIds).toEqual(['R5', 'R6']);
     const staleFreshness = board.rows.get('R5')!;
     expect(staleFreshness.ageStatus).toBe('stale_date');
@@ -280,7 +287,7 @@ describe('shadow line freshness contract', () => {
     expect(staleFreshness.ageMinutes).toBe(24 * 60);
     expect(staleFreshness.reason).toContain('snapshot source date 2026-12-18 is not the slate date 2026-12-19');
 
-    const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined).prompt;
+    const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, board).prompt;
     expect(prompt).toContain('R5:1440m:stale_date:STALE_DO_NOT_PROPOSE');
     expect(prompt).toContain('sourceDate=2026-12-18');
     expect(prompt).toContain('asOf=2026-12-18T17:00:00.000Z');
@@ -333,5 +340,299 @@ describe('shadow line freshness contract', () => {
       `age=${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES + 1}m`
     );
     expect(staleAgePick.noPlayReason).toContain('stale_age');
+  });
+
+  it('defaults the freshness reference to now when no reference time is passed', () => {
+    const nowMs = Date.parse('2026-12-19T23:00:00.000Z');
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(nowMs);
+    try {
+      const snapshot = adaptShadowSnapshot(makeRequest(makeFreshnessData()));
+      const board = buildSnapshotBoardFreshness(snapshot);
+      expect(board.referenceTimeMs).toBe(nowMs);
+      expect(board.referenceTime).toBe('2026-12-19T23:00:00.000Z');
+      for (const freshness of board.rows.values()) {
+        expect(freshness.ageMinutes).toBe(360);
+        expect(freshness.ageStatus).toBe('stale_age');
+        expect(freshness.stale).toBe(true);
+      }
+      const direct = buildRowLineFreshness({
+        placedLine: 'SPR Home A -2.5(-110)',
+        market: 'SPR Home A -2.5(-110) / Away A +2.5(-110) | as of 2026-12-19T17:00:00.000Z',
+        header: { eventId: 'nba-1', commence: '2026-12-19T19:00:00.000Z' } as any,
+      });
+      expect(direct.ageMinutes).toBe(360);
+      expect(direct.ageStatus).toBe('stale_age');
+      expect(direct.stale).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('parses valid ISO-8601 offsets including -05:00 and +00:00', () => {
+    expect(parseLineIsoMs('2026-12-19T12:00:00-05:00')).toBe(Date.parse('2026-12-19T17:00:00.000Z'));
+    expect(parseLineIsoMs('2026-12-19T17:00:00+00:00')).toBe(Date.parse('2026-12-19T17:00:00.000Z'));
+    const offsetAsOf = '2026-12-19T12:00:00-05:00';
+    const data = makeFreshnessData().replaceAll('2026-12-19T17:00:00.000Z', offsetAsOf);
+    const snapshot = adaptShadowSnapshot(makeRequest(data));
+    const board = buildSnapshotBoardFreshness(snapshot, { now: new Date('2026-12-19T17:00:00.000Z') });
+    for (const freshness of board.rows.values()) {
+      expect(freshness.asOf).toBe(offsetAsOf);
+      expect(freshness.ageMinutes).toBe(0);
+      expect(freshness.ageStatus).toBe('fresh');
+      expect(freshness.stale).toBe(false);
+      expect(freshness.sourceDate).toBe('2026-12-19');
+    }
+    expect(board.movements.get('R1')?.current.asOf).toBe(offsetAsOf);
+  });
+
+  it('rejects age_unavailable by name stale_line_age_unavailable at proposal, critic, and lock', () => {
+    const snapshot = adaptShadowSnapshot(makeRequest(makeFreshnessData({ omitAsOf: true })));
+    const board = buildSnapshotBoardFreshness(snapshot, { now: new Date('2026-12-19T17:00:00.000Z') });
+    const freshness = board.rows.get('R1')!;
+    expect(freshness.ageStatus).toBe('age_unavailable');
+    expect(freshness.stale).toBe(true);
+    expect(freshness.reason).toContain(SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE);
+
+    const filtered = filterScorecardForFreshness(
+      {
+        seat: 'a1',
+        picks: [{ row: 'R1', note: 'no age' }, { row: 'R3', note: 'no age' }],
+        parlay: { rows: ['R1', 'R3'], targetFit: 'in' },
+        status: 'ok',
+      },
+      board.rows
+    );
+    expect(filtered.droppedRowIds).toEqual(['R1', 'R3']);
+    expect(filtered.scorecard.picks).toEqual([]);
+    expect(filtered.scorecard.parlay).toBeUndefined();
+    const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, board).prompt;
+    expect(prompt).toContain(SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE);
+
+    const lineCheck = buildCriticLineCheck({
+      row: 'R1',
+      label: 'SPR Home A -2.5(-110)',
+      marketKind: 'spread',
+      side: 'Home A',
+      header: { eventId: 'nba-1', commence: '2026-12-19T19:00:00.000Z' } as any,
+      entry: {
+        eventId: 'nba-1',
+        matchup: 'Away A @ Home A',
+        sport: 'basketball_nba',
+        fundamentals: '',
+        injuries: '',
+        market: 'SPR Home A -2.5(-110) / Away A +2.5(-110)',
+        hasDirectionalSteam: false,
+        outCountDiff: 0,
+        netMarginGap: 0,
+      },
+      freshness,
+    });
+    expect(lineCheck.status).toBe('stale_line_age_unavailable');
+    expect(lineCheck.reason).toContain(SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE);
+    const revised = reviseCriticLineMovementVerdicts({
+      verdictCard: {
+        seat: 'critic',
+        verdicts: [{ row: 'R1', verdict: 'approve', note: 'looks fresh' }],
+      },
+      taskEntries: [
+        {
+          row: 'R1',
+          market: 'spread',
+          side: 'Home A',
+          label: 'SPR Home A -2.5(-110)',
+          analystReason: 'a1: edge',
+          analystReasons: [{ seat: 'a1', reason: 'edge' }],
+          lineCheck,
+        },
+      ],
+    });
+    expect(revised.scorecard.verdicts[0].verdict).toBe('veto');
+    expect(revised.scorecard.verdicts[0].note).toContain(SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE);
+    expect(revised.adjustments[0]).toMatchObject({
+      row: 'R1',
+      from: 'approve',
+      to: 'veto',
+      action: 'vetoed_stale_line',
+      basis: 'stale_line_age_unavailable',
+    });
+
+    const pick = buildLockedPick({
+      report: makeLockReport([{ row: 'R1' }, { row: 'R3' }, { row: 'R5' }]),
+      snapshot,
+      date: '2026-12-19',
+      lessons: null,
+      now: new Date('2026-12-19T17:00:00.000Z'),
+    });
+    expect(pick.status).toBe('no_play');
+    expect(pick.noPlayReason).toContain('stale_leg_line');
+    expect(pick.noPlayReason).toContain(SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE);
+  });
+
+  it('rejects a board whose newest line is 6 hours old at lock even when the report reference is newer', () => {
+    const lockNow = new Date('2026-12-19T23:00:00.000Z');
+    const staleAsOf = new Date(lockNow.getTime() - 6 * 60 * 60 * 1000).toISOString();
+    const snapshot = adaptShadowSnapshot(
+      makeRequest(makeFreshnessData().replaceAll('2026-12-19T17:00:00.000Z', staleAsOf))
+    );
+    const report = makeLockReport([{ row: 'R1' }, { row: 'R3' }, { row: 'R5' }]);
+    report.freshness = {
+      thresholdMinutes: SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES,
+      referenceTime: staleAsOf,
+      rowsInBoard: 6,
+      droppedForFreshness: 0,
+      oldestLineAgeMinutes: 0,
+      newestLineAgeMinutes: 0,
+      oldestEligibleLineAgeMinutes: 0,
+      newestEligibleLineAgeMinutes: 0,
+      ageUnavailableRows: 0,
+      steamCount: 0,
+      missingOpeningLineCount: 0,
+    };
+    const pick = buildLockedPick({
+      report,
+      snapshot,
+      date: '2026-12-19',
+      lessons: null,
+      now: lockNow,
+    });
+    expect(pick.status).toBe('no_play');
+    expect(pick.legs).toEqual([]);
+    expect(pick.noPlayReason).toContain('stale_leg_line');
+    expect(pick.noPlayReason).toContain('age=360m');
+    expect(pick.noPlayReason).toContain('stale_age');
+  });
+
+  it('forces veto for approve on stale_line_mismatch and stale_line_missing, and rejects both at lock', () => {
+    const header = { eventId: 'nba-1', commence: '2026-12-19T19:00:00.000Z' } as any;
+    const referenceTimeMs = Date.parse('2026-12-19T17:00:00.000Z');
+    const baseEntry = {
+      eventId: 'nba-1',
+      matchup: 'Away A @ Home A',
+      sport: 'basketball_nba',
+      fundamentals: '',
+      injuries: '',
+      hasDirectionalSteam: false,
+      outCountDiff: 0,
+      netMarginGap: 0,
+    };
+    const missingFreshness = buildRowLineFreshness({
+      placedLine: 'SPR Home A -2.5(-110)',
+      market: 'SPR Home A -2.5(-110) / Away A +2.5(-110) | as of 2026-12-19T17:00:00.000Z',
+      header,
+      referenceTimeMs,
+    });
+    const missingCheck = buildCriticLineCheck({
+      row: 'R1',
+      label: 'SPR Home A -2.5(-110)',
+      marketKind: 'spread',
+      side: 'Home A',
+      header,
+      entry: { ...baseEntry, market: 'Unavailable' },
+      freshness: missingFreshness,
+    });
+    expect(missingCheck.status).toBe('stale_line_missing');
+
+    const mismatchMarket = 'SPR Home A -3.5(-110) / Away A +3.5(-110) | as of 2026-12-19T17:00:00.000Z';
+    const mismatchFreshness = buildRowLineFreshness({
+      placedLine: 'SPR Home A -2.5(-110)',
+      market: mismatchMarket,
+      header,
+      referenceTimeMs,
+    });
+    const mismatchCheck = buildCriticLineCheck({
+      row: 'R2',
+      label: 'SPR Home A -2.5(-110)',
+      marketKind: 'spread',
+      side: 'Home A',
+      header,
+      entry: { ...baseEntry, market: mismatchMarket },
+      freshness: mismatchFreshness,
+    });
+    expect(mismatchCheck.status).toBe('stale_line_mismatch');
+
+    const taskEntries = [
+      {
+        row: 'R1',
+        market: 'spread',
+        side: 'Home A',
+        label: 'SPR Home A -2.5(-110)',
+        analystReason: 'a1: edge',
+        analystReasons: [{ seat: 'a1', reason: 'edge' }],
+        lineCheck: missingCheck,
+      },
+      {
+        row: 'R2',
+        market: 'spread',
+        side: 'Home A',
+        label: 'SPR Home A -2.5(-110)',
+        analystReason: 'a1: edge',
+        analystReasons: [{ seat: 'a1', reason: 'edge' }],
+        lineCheck: mismatchCheck,
+      },
+    ];
+    const revised = reviseCriticLineMovementVerdicts({
+      verdictCard: {
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'approve', note: 'looks fine' },
+          { row: 'R2', verdict: 'approve', note: 'looks fine' },
+        ],
+      },
+      taskEntries,
+    });
+    expect(revised.scorecard.verdicts.map((entry: any) => entry.verdict)).toEqual(['veto', 'veto']);
+    expect(revised.scorecard.verdicts[0].note).toContain('stale_line_missing');
+    expect(revised.scorecard.verdicts[1].note).toContain('stale_line_mismatch');
+    expect(revised.adjustments).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ row: 'R1', action: 'vetoed_stale_line', basis: 'stale_line_missing' }),
+        expect.objectContaining({ row: 'R2', action: 'vetoed_stale_line', basis: 'stale_line_mismatch' }),
+      ])
+    );
+
+    const mismatchData = makeFreshnessData().replace(
+      'SPR Home A -2.5(-110) / Away A +2.5(-110)',
+      'SPR Home A -3.5(-110) / Away A +3.5(-110)'
+    );
+    const mismatchSnapshot = adaptShadowSnapshot(makeRequest(mismatchData));
+    const mismatchPick = buildLockedPick({
+      report: makeLockReport([{ row: 'R1' }, { row: 'R3' }, { row: 'R5' }]),
+      snapshot: mismatchSnapshot,
+      date: '2026-12-19',
+      lessons: null,
+      now: new Date('2026-12-19T17:00:00.000Z'),
+    });
+    expect(mismatchPick.status).toBe('no_play');
+    expect(mismatchPick.noPlayReason).toContain('stale_line_mismatch');
+
+    const missingSnapshot = adaptShadowSnapshot(makeRequest(makeFreshnessData()));
+    const missingReport = makeLockReport([{ row: 'R1' }, { row: 'R3' }, { row: 'R5' }]);
+    missingReport.seats = [
+      {
+        seat: 'critic',
+        criticTask: [
+          {
+            row: 'R1',
+            lineCheck: {
+              status: 'stale_line_missing',
+              movement: 'unknown',
+              rowLine: 'SPR Home A -2.5(-110)',
+              sourceLine: null,
+              sourceAsOf: null,
+              reason: 'no snapshot Market source; named stale_line_missing; do not cite movement',
+            },
+          },
+        ],
+      },
+    ];
+    const missingPick = buildLockedPick({
+      report: missingReport,
+      snapshot: missingSnapshot,
+      date: '2026-12-19',
+      lessons: null,
+      now: new Date('2026-12-19T17:00:00.000Z'),
+    });
+    expect(missingPick.status).toBe('no_play');
+    expect(missingPick.noPlayReason).toContain('stale_line_missing');
   });
 });

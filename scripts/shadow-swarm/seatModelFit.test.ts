@@ -16,6 +16,7 @@ import { fitManagerSeatContent, fitProposerSeatContent } from './seatContent.ts'
 import { adaptShadowSnapshot } from './adapter.ts';
 import { runShadowSwarm } from './run.ts';
 import { buildLockedPick } from './daily.ts';
+import { buildSnapshotBoardFreshness } from './lineFreshness.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 
 function buildFixture(gameCount: number) {
@@ -203,8 +204,11 @@ describe('seat model capability fit', () => {
 
   it('keeps the seat request identical across two models; only the fit result differs', () => {
     const snapshot = adaptShadowSnapshot(makeRequest(7));
-    const raw = buildProposerSeatPrompt(snapshot, 'a2', 'Market Proposer', undefined);
-    const rawWithProviderArg = buildProposerSeatPrompt(snapshot, 'a2', 'Market Proposer', 'groq');
+    const boardFreshness = buildSnapshotBoardFreshness(snapshot, {
+      now: new Date('2026-12-19T17:00:00.000Z'),
+    });
+    const raw = buildProposerSeatPrompt(snapshot, 'a2', 'Market Proposer', undefined, undefined, boardFreshness);
+    const rawWithProviderArg = buildProposerSeatPrompt(snapshot, 'a2', 'Market Proposer', 'groq', undefined, boardFreshness);
     expect(rawWithProviderArg.prompt).toBe(raw.prompt);
     expect(rawWithProviderArg.systemInstruction).toBe(raw.systemInstruction);
 
@@ -215,6 +219,7 @@ describe('seat model capability fit', () => {
       provider: 'gemini',
       model: 'gemini-3.5-flash-lite',
       raw,
+      boardFreshness,
     });
     const groqFit = fitProposerSeatContent({
       snapshot,
@@ -223,6 +228,7 @@ describe('seat model capability fit', () => {
       provider: 'groq',
       model: 'openai/gpt-oss-120b',
       raw,
+      boardFreshness,
     });
 
     // The seat asks for the same content on every model.
@@ -315,7 +321,13 @@ describe('seat model capability fit', () => {
     const waitSpy = vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
     const capacitySpy = vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
     const snapshot = adaptShadowSnapshot(makeRequest(37, SIGNALS));
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 15000, runId: 'fit-replay-37' });
+    const runNow = new Date('2026-12-19T17:00:00.000Z');
+    const report = await runShadowSwarm(snapshot, {
+      timeoutMs: 15000,
+      runId: 'fit-replay-37',
+      now: runNow,
+      slateDate: '2026-12-19',
+    });
 
     expect(report.finalStatus).toBe('ok');
     expect(report.errors).toEqual([]);
@@ -472,7 +484,13 @@ describe('seat model capability fit', () => {
     const request = makeRequest(37, SIGNALS);
     request.task = "Analyze today's full 37-game slate and build the best 3-leg parlay using only the slate rows.";
     const snapshot = adaptShadowSnapshot(request);
-    const report = await runShadowSwarm(snapshot, { timeoutMs: 15000, runId: 'fit-paged-legs-37' });
+    const runNow = new Date('2026-12-19T17:00:00.000Z');
+    const report = await runShadowSwarm(snapshot, {
+      timeoutMs: 15000,
+      runId: 'fit-paged-legs-37',
+      now: runNow,
+      slateDate: '2026-12-19',
+    });
 
     expect(report.finalStatus).toBe('ok');
     expect(report.errors).toEqual([]);
@@ -493,7 +511,13 @@ describe('seat model capability fit', () => {
       targetLegCount: 3,
     });
     expect((report.finalManagerResult as any).summary).not.toContain('R1');
-    const pick = buildLockedPick({ report, snapshot, date: '2026-12-19', lessons: null });
+    const pick = buildLockedPick({
+      report,
+      snapshot,
+      date: '2026-12-19',
+      lessons: null,
+      now: new Date('2026-12-19T17:00:00.000Z'),
+    });
     expect(pick.status).toBe('locked');
     expect(pick.legs.map(leg => leg.rowId)).toEqual(['R7', 'R13', 'R19']);
     expect(pick.reasoning).toContain('R7');

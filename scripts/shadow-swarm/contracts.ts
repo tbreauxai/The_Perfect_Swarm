@@ -341,6 +341,8 @@ const STALE_LINE_NOTE: Record<string, string> = {
   stale_line_date: 'stale_line_date: snapshot source line is stale/from another day, not movement',
   stale_line_mismatch: 'stale_line_mismatch: row line not in snapshot source; stale line, not movement',
   stale_line_missing: 'stale_line_missing: no snapshot source; stale line, do not cite movement',
+  stale_line_age_unavailable:
+    'stale_line_age_unavailable: line age unavailable (missing or unparseable timestamp); stale line, not movement',
 };
 
 /**
@@ -406,7 +408,13 @@ export function reviseCriticLineMovementVerdicts(params: {
     }
     const freshnessStale =
       check.status === 'stale_line_date' && /\(stale_(?:age|date|market)\)/.test(String(check.reason || ''));
-    if (freshnessStale && verdict === 'approve') {
+    const forcedVetoStatus =
+      freshnessStale ||
+      check.status === 'stale_line_age_unavailable' ||
+      check.status === 'stale_line_mismatch' ||
+      check.status === 'stale_line_missing';
+    if (forcedVetoStatus && verdict === 'approve') {
+      const staleNote = STALE_LINE_NOTE[check.status] || check.reason || note;
       changed = true;
       adjustments.push({
         row,
@@ -414,9 +422,9 @@ export function reviseCriticLineMovementVerdicts(params: {
         to: 'veto',
         action: 'vetoed_stale_line',
         basis: check.status,
-        note: check.reason || note,
+        note: check.reason || staleNote,
       });
-      return { ...entry, verdict: 'veto', note: STALE_LINE_NOTE[check.status] || check.reason };
+      return { ...entry, verdict: 'veto', note: staleNote };
     }
     if ((verdict !== 'veto' && verdict !== 'risk') || !isLineMovementOnlyCriticNote(note)) {
       return entry;

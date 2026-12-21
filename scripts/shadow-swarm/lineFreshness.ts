@@ -26,6 +26,10 @@ import type {
 export const SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES = 180;
 
 export const SHADOW_LINE_FRESHNESS_AGE_UNAVAILABLE = 'age_unavailable' as const;
+export const SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE = 'stale_line_age_unavailable' as const;
+
+const ISO_LINE_TIMESTAMP_RX =
+  /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})/i;
 
 export interface ShadowBoardFreshness {
   thresholdMinutes: number;
@@ -54,7 +58,7 @@ function clean(value: unknown): string {
 export function parseLineIsoMs(value: unknown): number | null {
   const text = clean(value);
   if (!text) return null;
-  const match = text.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/i);
+  const match = text.match(ISO_LINE_TIMESTAMP_RX);
   if (!match) return null;
   const ms = Date.parse(match[0]);
   return Number.isFinite(ms) ? ms : null;
@@ -112,9 +116,9 @@ export function buildRowLineFreshness(params: {
   const referenceMs =
     typeof params.referenceTimeMs === 'number' && Number.isFinite(params.referenceTimeMs)
       ? params.referenceTimeMs
-      : asOfMs;
+      : Date.now();
   const ageMinutes =
-    asOfMs !== null && referenceMs !== null
+    asOfMs !== null
       ? Math.max(0, Math.round((referenceMs - asOfMs) / 60000))
       : null;
   const base = {
@@ -129,10 +133,10 @@ export function buildRowLineFreshness(params: {
     return {
       ...base,
       ageStatus: 'age_unavailable',
-      stale: false,
+      stale: true,
       reason: rawAsOf
-        ? 'line age unavailable: as-of timestamp is unparseable'
-        : 'line age unavailable: as-of timestamp is missing',
+        ? `${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE}: line age unavailable: as-of timestamp is unparseable`
+        : `${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE}: line age unavailable: as-of timestamp is missing`,
     };
   }
   if (/\bSTALE\b/i.test(market)) {
@@ -207,22 +211,12 @@ export function buildBoardFreshness(params: {
     }
   }
   const rowIds = Array.from(rowText.keys()).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
-  const parsedAsOfMs = new Map<string, number | null>();
-  for (const rowId of rowIds) {
-    const info = rowText.get(rowId)!;
-    const header = headerByEvent.get(info.eventId.toLowerCase());
-    const entry = entryByEvent.get(info.eventId.toLowerCase());
-    parsedAsOfMs.set(rowId, parseLineIsoMs(asOfFromEntry(entry)));
-  }
-  const optionReference =
+  const referenceTimeMs =
     typeof params.referenceTimeMs === 'number' && Number.isFinite(params.referenceTimeMs)
       ? params.referenceTimeMs
       : params.now instanceof Date && Number.isFinite(params.now.getTime())
         ? params.now.getTime()
-        : null;
-  const observedMs = Array.from(parsedAsOfMs.values()).filter((value): value is number => value !== null);
-  const referenceTimeMs =
-    optionReference ?? (observedMs.length > 0 ? Math.max(...observedMs) : null);
+        : Date.now();
   const rows = new Map<string, RowLineFreshness>();
   const movements = new Map<string, RowLineMovement>();
   const eventIdByRow = new Map<string, string>();
@@ -315,17 +309,19 @@ export function buildSnapshotBoardFreshness(
 
 export function buildFreshnessRuleText(): string {
   return (
-    `Line freshness rule: NEVER propose a row whose placed line has freshness status stale_age, stale_date, or stale_market, ` +
+    `Line freshness rule: NEVER propose a row whose placed line has freshness status stale_age, stale_date, stale_market, or age_unavailable (named rejection ${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE}), ` +
     `or whose source date is not the slate date. Skip rows whose line age exceeds ${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES} minutes. ` +
-    `The value ${SHADOW_LINE_FRESHNESS_AGE_UNAVAILABLE} means the age cannot be computed; never invent an age.`
+    `The value ${SHADOW_LINE_FRESHNESS_AGE_UNAVAILABLE} means the age cannot be computed and the line is rejected as ${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE}; never invent an age.`
   );
 }
 
 export function formatRowFreshnessLine(rowId: string, freshness: RowLineFreshness): string {
   const age = freshness.ageMinutes !== null ? `${freshness.ageMinutes}m` : SHADOW_LINE_FRESHNESS_AGE_UNAVAILABLE;
+  const rejection =
+    freshness.ageStatus === 'age_unavailable' ? ` ${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE}` : '';
   return (
     `${rowId}|${freshness.placedLine || 'line_unavailable'}|asOf ${freshness.asOf || 'unavailable'}|` +
-    `ageMinutes ${age}|sourceDate ${freshness.sourceDate || 'unavailable'}|${freshness.ageStatus}` +
+    `ageMinutes ${age}|sourceDate ${freshness.sourceDate || 'unavailable'}|${freshness.ageStatus}${rejection}` +
     `${freshness.stale ? ' STALE_DO_NOT_PROPOSE' : ''}`
   );
 }
@@ -371,14 +367,16 @@ export function formatBoardFreshnessPrompt(
         return `${base}${movementToken(rowId)}`;
       })
       .join(' ');
+    const rejection =
+      f.ageStatus === 'age_unavailable' ? ` ${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE}` : '';
     return (
       `${group.eventId} asOf=${f.asOf || 'unavailable'} sourceDate=${f.sourceDate || 'unavailable'} ` +
-      `${age} ${f.ageStatus}${f.stale ? ' STALE_DO_NOT_PROPOSE' : ''} rows: ${rows}`
+      `${age} ${f.ageStatus}${rejection}${f.stale ? ' STALE_DO_NOT_PROPOSE' : ''} rows: ${rows}`
     );
   });
   return (
     `\n\nRow Freshness (threshold ${boardFreshness.thresholdMinutes}m; ` +
-    `skip stale rows or sourceDate != slate date; age_unavailable = no age; current=row label; ` +
+    `skip stale rows or sourceDate != slate date; age_unavailable = no age; ${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE} = line rejected; current=row label; ` +
     `[om]=opening_missing,current=row label,delta=missing,direction=unknown,steam=false; ` +
     `present rows show opening,current,delta,direction,steam):\n` +
     `${lines.join('\n')}\n${buildMovementRuleText()}`
@@ -445,11 +443,19 @@ export function seatFreshnessStats(
 }
 
 export function runFreshnessSummary(boardFreshness: ShadowBoardFreshness): ShadowRunFreshnessSummary {
+  const staleReasons = boardFreshness.staleRowIds.flatMap((rowId) => {
+    const freshness = boardFreshness.rows.get(rowId);
+    if (!freshness) return [];
+    return [{ rowId, ageStatus: freshness.ageStatus, reason: freshness.reason }];
+  });
   return {
     thresholdMinutes: boardFreshness.thresholdMinutes,
     referenceTime: boardFreshness.referenceTime,
     rowsInBoard: boardFreshness.rowIds.length,
     droppedForFreshness: boardFreshness.staleRowIds.length,
+    staleRowIds: [...boardFreshness.staleRowIds],
+    ageUnavailableRowIds: [...boardFreshness.ageUnavailableRowIds],
+    staleReasons,
     oldestLineAgeMinutes: boardFreshness.oldestLineAgeMinutes,
     newestLineAgeMinutes: boardFreshness.newestLineAgeMinutes,
     oldestEligibleLineAgeMinutes: boardFreshness.oldestEligibleLineAgeMinutes,

@@ -11,6 +11,7 @@ import {
   SHADOW_LINE_FRESHNESS_AGE_UNAVAILABLE,
 } from './lineFreshness.ts';
 import { buildRowLineMovement } from './lineMovement.ts';
+import { buildCriticLineCheck } from './criticLineSource.ts';
 import {
   SHADOW_DAILY_PARLAY_LEGS,
   SHADOW_INSUFFICIENT_APPROVED_LEGS,
@@ -20,7 +21,7 @@ import {
   unavailableProbabilityCalibration,
   type ProbabilityCalibrationResult,
 } from '../../src/swarm/feedback/probabilityCalibration.ts';
-import type { ShadowRunReport } from './types.ts';
+import type { ShadowCriticLineCheck, ShadowRunReport } from './types.ts';
 import {
   americanToDecimal,
   decimalToAmerican,
@@ -620,7 +621,10 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
   const { report, snapshot, date, lessons, reportFile } = params;
   assertDateString(date);
   assertShadowSnapshotContextComplete(snapshot);
-  const lockedAt = (params.now || new Date()).toISOString();
+  const lockNow =
+    params.now instanceof Date && Number.isFinite(params.now.getTime()) ? params.now : new Date(Date.now());
+  const lockReferenceMs = lockNow.getTime();
+  const lockedAt = lockNow.toISOString();
   const manager = report.finalManagerResult as any;
   const snapshotKey = snapshot.snapshotId || 'slate';
   const pickId = `${date}:${snapshotKey}`;
@@ -718,11 +722,29 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
   }
 
   const headers = parseGameHeaders(snapshot.data, undefined);
-  const reportReferenceMs = report.freshness?.referenceTime ? Date.parse(report.freshness.referenceTime) : NaN;
   const catalog = buildRowCatalog(snapshot.data, {
     slateDate: date,
-    referenceTimeMs: Number.isFinite(reportReferenceMs) ? reportReferenceMs : null,
+    referenceTimeMs: lockReferenceMs,
   });
+  const headerByEvent = new Map(
+    headers.map((header) => [String(header.eventId || '').toLowerCase(), header] as const)
+  );
+  const dossierEntries = parseSnapshotUnifiedDossier(snapshot.data);
+  const dossierByEvent = new Map(
+    dossierEntries.map((entry) => [String(entry.eventId || '').toLowerCase(), entry] as const)
+  );
+  const reportedLineChecks = new Map<string, ShadowCriticLineCheck>();
+  const criticSeat = (report.seats || []).find((seat) => seat?.seat === 'critic');
+  for (const task of criticSeat?.criticTask || []) {
+    if (task?.row && task.lineCheck) {
+      reportedLineChecks.set(String(task.row).trim().toUpperCase(), task.lineCheck);
+    }
+  }
+  const lockRejectedLineStatuses = new Set<ShadowCriticLineCheck['status']>([
+    'stale_line_mismatch',
+    'stale_line_missing',
+    'stale_line_age_unavailable',
+  ]);
   const legs: ShadowPickLeg[] = [];
   const staleLegs: string[] = [];
   for (const pick of managerPicks) {
@@ -740,6 +762,30 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
           ? `${lineFreshness.ageMinutes}m`
           : SHADOW_LINE_FRESHNESS_AGE_UNAVAILABLE;
       staleLegs.push(`${entry.rowId} age=${ageText} status=${lineFreshness.ageStatus} (${lineFreshness.reason})`);
+    }
+    const eventKey = String(entry.eventId || '').toLowerCase();
+    const snapshotLineCheck = buildCriticLineCheck({
+      row: entry.rowId,
+      label: entry.optionText,
+      marketKind: String(entry.market || '').toLowerCase(),
+      side: String(entry.selection || ''),
+      header: eventKey ? headerByEvent.get(eventKey) : undefined,
+      entry: eventKey ? dossierByEvent.get(eventKey) : undefined,
+      freshness: lineFreshness,
+      referenceTimeMs: lockReferenceMs,
+      slateDate: date,
+    });
+    const reportedLineCheck = reportedLineChecks.get(entry.rowId.toUpperCase());
+    const seenLineStatuses = new Set<string>();
+    for (const check of [snapshotLineCheck, reportedLineCheck]) {
+      if (!check || !lockRejectedLineStatuses.has(check.status) || seenLineStatuses.has(check.status)) continue;
+      seenLineStatuses.add(check.status);
+      const alreadyRecorded = staleLegs.some(
+        (item) => item.startsWith(`${entry.rowId} `) && item.includes(check.status)
+      );
+      if (!alreadyRecorded) {
+        staleLegs.push(`${entry.rowId} line check ${check.status} (${check.reason})`);
+      }
     }
     legs.push({
       rowId: entry.rowId,

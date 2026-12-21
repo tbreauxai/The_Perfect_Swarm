@@ -22,7 +22,7 @@ export const SHADOW_STEAM_THRESHOLD_MONEYLINE = SHADOW_STEAM_MOVE_THRESHOLD_MONE
 export const SHADOW_OPENING_LINE_MISSING = 'opening_missing' as const;
 export const SHADOW_OPENING_AS_OF_MISSING = 'opening_as_of_missing' as const;
 
-const ISO_RX = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/i;
+const ISO_RX = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})/i;
 
 function clean(value: unknown): string {
   return String(value ?? '').replace(/\s+/g, ' ').trim();
