@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyProbabilityCalibration,
   buildBrierTrendSeries,
   calibrateProbability,
   fitCalibration,
   formatCalibrationBrief,
+  PROBABILITY_CALIBRATION_VERSION,
   type ProbabilityObservation
 } from './probabilityCalibration.ts';
 import { sanitizeUngroundedClaims } from '../tools/claimGrounding.ts';
@@ -31,6 +33,41 @@ describe('swarm probability calibration', () => {
     expect(fit.globalBias).toBeLessThan(-0.2);
     expect(calibrateProbability(0.66, fit, 'basketball_nba')).toBeLessThan(0.55);
     expect(formatCalibrationBrief(fit, 'duelodds')).toContain('overconfident');
+  });
+
+  it('applies calibration once and a second call with the marker is a no-op', () => {
+    const fit = fitCalibration(Array.from({ length: 20 }, () => row(0.66, 0)));
+    const first = applyProbabilityCalibration(0.66, fit);
+    expect(first.status).toBe('calibrated');
+    expect(first.calibrationVersion).toBe(PROBABILITY_CALIBRATION_VERSION);
+    expect(first.sampleSize).toBe(20);
+    expect(first.rawProbability).toBeCloseTo(0.66, 4);
+    expect(first.calibratedProbability).toBeLessThan(0.55);
+
+    const second = applyProbabilityCalibration(first, fit);
+    expect(second).toEqual(first);
+    expect(second.calibratedProbability).toBe(first.calibratedProbability);
+  });
+
+  it('keeps the raw probability and names calibration_unavailable when state is missing or too small', () => {
+    const missing = applyProbabilityCalibration(0.71, null);
+    expect(missing).toMatchObject({
+      rawProbability: 0.71,
+      calibratedProbability: 0.71,
+      calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
+      sampleSize: 0,
+      status: 'calibration_unavailable'
+    });
+
+    const smallFit = fitCalibration([row(0.62, 0), row(0.62, 0)]);
+    const tooSmall = applyProbabilityCalibration(0.71, smallFit);
+    expect(tooSmall).toMatchObject({
+      rawProbability: 0.71,
+      calibratedProbability: 0.71,
+      calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
+      sampleSize: 2,
+      status: 'calibration_unavailable'
+    });
   });
 
   it('builds a chronological Brier score trend series comparing Swarm against baselines', () => {

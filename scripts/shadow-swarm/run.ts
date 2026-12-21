@@ -20,6 +20,12 @@ import {
 } from '../../src/swarm/engine/scorecardCritic.ts';
 import { parseJsonSafe, guardManagerResponse } from '../../src/swarm/parser.ts';
 import { ManagerResponseSchema } from '../../src/swarm/schemas.ts';
+import {
+  fitCalibration,
+  observationsForApp,
+  type CalibrationFit,
+  type ProbabilityCalibrationResult,
+} from '../../src/swarm/feedback/probabilityCalibration.ts';
 import { AnalystScorecardSchema, type ProviderRequestCapture } from '../../src/swarm/types.ts';
 import { filterCriticScorecardBySideSignals } from '../../src/swarm/tools/claimGrounding/sideSignalGuard.ts';
 import { extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard } from '../../src/swarm/tools/criticAudit.ts';
@@ -112,6 +118,10 @@ export interface RunShadowSwarmOptions {
   slateDate?: string;
   /** Explicit row build time in epoch milliseconds; overrides now and newest as-of. */
   referenceTimeMs?: number;
+  /** App namespace for restored probability calibration observations (default duelodds). */
+  calibrationAppId?: string;
+  /** Explicit calibration fit override; null forces calibration_unavailable. */
+  calibrationFit?: CalibrationFit | null;
 }
 
 function errorText(err: unknown): string {
@@ -1749,6 +1759,15 @@ export async function runShadowSwarm(
   let managerConsensusClaim: string | null = null;
   let managerTargetLegCountForConsensus: number | null = managerTargetLegs ?? null;
   let managerLegCountReasonForConsensus: ShadowConsensusRecord['legCountReason'] = null;
+  let managerProbabilityCalibration: ProbabilityCalibrationResult | null = null;
+  const calibrationAppId = options.calibrationAppId?.trim() || 'duelodds';
+  const calibrationFit =
+    options.calibrationFit !== undefined
+      ? options.calibrationFit
+      : (() => {
+          const rows = observationsForApp(calibrationAppId);
+          return rows.length > 0 ? fitCalibration(rows) : null;
+        })();
 
   try {
     const resolved = resolveSwarmAgents(snapshot.settings as any, undefined);
@@ -2206,7 +2225,9 @@ export async function runShadowSwarm(
             overlapCount: overlap.count,
             targetLegs: managerTargetLegs,
             approvedNotes,
+            calibrationFit,
           });
+          managerProbabilityCalibration = managerContract.probabilityCalibration;
           managerConsensusClaimRejected = managerContract.consensusClaimRejected;
           managerConsensusClaim = managerContract.consensusClaim;
           managerTargetLegCountForConsensus = managerContract.targetLegCount;
@@ -2307,6 +2328,7 @@ export async function runShadowSwarm(
     degradedDiversity: Boolean(degradedDiversity),
     ...(degradedDiversity ? { degradedDiversityDetail: degradedDiversity } : {}),
     providerReport: globalProviderLimiter.getProviderReport(),
+    ...(managerProbabilityCalibration ? { probabilityCalibration: managerProbabilityCalibration } : {}),
   };
 }
 

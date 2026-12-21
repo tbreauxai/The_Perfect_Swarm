@@ -6,6 +6,12 @@ import {
 } from '../../src/swarm/tools/marketRowBinding.ts';
 import { ScorecardRowIdSchema } from '../../src/swarm/types.ts';
 import { parseStrictJsonObject } from '../../src/swarm/parser.ts';
+import {
+  applyProbabilityCalibration,
+  readProbabilityCalibrationMarker,
+  type CalibrationFit,
+  type ProbabilityCalibrationResult,
+} from '../../src/swarm/feedback/probabilityCalibration.ts';
 import type {
   ShadowCriticLineCheck,
   ShadowCriticLineGuardAdjustment,
@@ -81,6 +87,7 @@ export interface ManagerContractResult {
   rejectedPicks: ManagerRejectedPick[];
   consensusClaimRejected: boolean;
   consensusClaim: string | null;
+  probabilityCalibration: ProbabilityCalibrationResult | null;
   errors: string[];
 }
 
@@ -733,6 +740,64 @@ export function criticVerdictCardToScorecard(verdictCard: any): any {
   };
 }
 
+function normalizeManagerProbability(value: unknown): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value < 0 || value > 1) return null;
+    return Math.round(value * 10000) / 10000;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const isPercent = trimmed.endsWith('%');
+    const numeric = Number(isPercent ? trimmed.slice(0, -1).trim() : trimmed);
+    if (!Number.isFinite(numeric)) return null;
+    const probability = isPercent ? numeric / 100 : numeric;
+    if (probability < 0 || probability > 1) return null;
+    return Math.round(probability * 10000) / 10000;
+  }
+  return null;
+}
+
+function findManagerProbability(result: any): { container: Record<string, any>; key: string; value: number } | null {
+  const meta = result?.metadata && typeof result.metadata === 'object' ? result.metadata : null;
+  const candidates: Array<[unknown, Record<string, any> | null, string]> = [
+    [meta?.winProbability, meta, 'winProbability'],
+    [meta?.win_probability, meta, 'win_probability'],
+    [meta?.parlayWinProbability, meta, 'parlayWinProbability'],
+    [meta?.parlay_win_probability, meta, 'parlay_win_probability'],
+    [meta?.probability, meta, 'probability'],
+    [result?.winProbability, result, 'winProbability'],
+    [result?.win_probability, result, 'win_probability'],
+    [result?.parlayWinProbability, result, 'parlayWinProbability'],
+    [result?.parlay_win_probability, result, 'parlay_win_probability'],
+    [result?.probability, result, 'probability'],
+  ];
+  for (const [raw, container, key] of candidates) {
+    if (!container || raw === undefined || raw === null || raw === '') continue;
+    const value = normalizeManagerProbability(raw);
+    if (value !== null) return { container, key, value };
+  }
+  return null;
+}
+
+function calibrateManagerProbability(
+  result: any,
+  fit: CalibrationFit | null | undefined,
+  sportKey?: string
+): ProbabilityCalibrationResult | null {
+  if (!result || typeof result !== 'object') return null;
+  const meta = result.metadata && typeof result.metadata === 'object' ? result.metadata : null;
+  const existing = readProbabilityCalibrationMarker(meta?.probabilityCalibration ?? result.probabilityCalibration);
+  const candidate = findManagerProbability(result);
+  if (!candidate) return existing;
+  if (existing) return existing;
+  const calibrated = applyProbabilityCalibration(candidate.value, fit, sportKey);
+  candidate.container[candidate.key] = calibrated.calibratedProbability;
+  if (!result.metadata || typeof result.metadata !== 'object') result.metadata = {};
+  result.metadata.probabilityCalibration = calibrated;
+  return calibrated;
+}
+
 function collectManagerText(result: any): string {
   if (!result || typeof result !== 'object') return '';
   const texts: string[] = [];
@@ -850,6 +915,9 @@ export function enforceManagerContract(params: {
   overlapCount: number;
   targetLegs?: number;
   approvedNotes?: Map<string, string>;
+  /** App-level calibration fit from restored observations; null/omitted = calibration_unavailable. */
+  calibrationFit?: CalibrationFit | null;
+  calibrationSportKey?: string;
 }): ManagerContractResult {
   const { result, rowMap, criticBlanketVeto, overlapCount } = params;
   const approvedRowIds = sortRows(params.approvedRowIds.map((row) => row.toUpperCase()));
@@ -864,6 +932,7 @@ export function enforceManagerContract(params: {
   let consensusClaim: string | null = null;
   let consensusClaimRejected = false;
   let legCountReason: ManagerContractResult['legCountReason'] = null;
+  let probabilityCalibration: ProbabilityCalibrationResult | null = null;
 
   if (result && typeof result === 'object') {
     if (criticBlanketVeto) {
@@ -974,6 +1043,12 @@ export function enforceManagerContract(params: {
       }
     }
 
+    probabilityCalibration = calibrateManagerProbability(
+      result,
+      params.calibrationFit,
+      params.calibrationSportKey
+    );
+
     const shadowContract: Record<string, unknown> = {
       overlapRows: overlapCount,
       approvedRowCount: approvedRowIds.length,
@@ -990,6 +1065,7 @@ export function enforceManagerContract(params: {
     result.metadata = {
       ...(result.metadata && typeof result.metadata === 'object' ? result.metadata : {}),
       shadowContract,
+      ...(probabilityCalibration ? { probabilityCalibration } : {}),
     };
   }
 
@@ -1008,6 +1084,7 @@ export function enforceManagerContract(params: {
     rejectedPicks,
     consensusClaimRejected,
     consensusClaim,
+    probabilityCalibration,
     errors,
   };
 }

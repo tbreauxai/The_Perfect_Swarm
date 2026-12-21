@@ -172,3 +172,28 @@ Branch `fix/provider-quota-dead-routes` off `main` `f7fd57bc`.
 - Short 429 sets `rate_limited` with 60s cooldown and frees after it.
 - 401/402 set `auth_failure`/`billing_failure` with provider name, run-scoped, still cooled after 31m, zero extra calls.
 - GitHub never listed/selectable; Mistral/Cohere named `unreliable` in report; report includes calls/cap hits/cooldowns.
+
+---
+
+# Probability Calibration Wiring Plan (2026-12-21)
+
+## Goal
+Wire TPS `calibrateProbability()` into one production owner layer for shadow parlay probability with idempotence and provenance, without changing staking, odds maths, or leg selection.
+
+## Owner layer
+`enforceManagerContract` in `scripts/shadow-swarm/contracts.ts` owns the Manager's final parlay win probability (`metadata.winProbability` aliases). Proposers/critics do not own the parlay number; `buildLockedPick` and `writeShadowReport` only carry provenance.
+
+## Design
+- `src/swarm/feedback/probabilityCalibration.ts`: `PROBABILITY_CALIBRATION_VERSION = 'tps-logit-bias-v1'`; `applyProbabilityCalibration(input, fit, sportKey)` returns `{ rawProbability, calibratedProbability, calibrationVersion, sampleSize, status }`; an object carrying `calibrationVersion` is returned unchanged; missing state or `<8` samples returns raw + `calibration_unavailable`; `readProbabilityCalibrationMarker` validates metadata markers.
+- `enforceManagerContract`: calibrates the Manager probability once after contract filtering, updates the probability field to the calibrated number, stores `metadata.probabilityCalibration`, exposes it on the contract result; repeats are no-ops.
+- `runShadowSwarm`: builds fit from restored `observationsForApp(calibrationAppId)` (default `duelodds`) or explicit `calibrationFit`; adds report `probabilityCalibration`.
+- `buildLockedPick`: reads the marker only (no calibration in writer) and records pick `probabilityCalibration`; keeps raw value when unavailable.
+- `cli.ts`: `run`/`pick` call `restoreLearningState()` and hydrate Qdrant outcomes for the app namespace before running.
+- No prompt, staking, odds, or leg-selection changes.
+
+## Checks
+- [x] Changed-path tests — 2 files / 30 tests pass
+- [x] Shadow-swarm suite — 8 files / 89 tests pass
+- [x] `npm run test:unit` — 382 files / 2978 passed / 6 skipped
+- [x] `npm run lint` — exit 0
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0, no map diff

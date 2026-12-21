@@ -3,6 +3,7 @@ import type { ShadowLessonsSummary } from './lessons.ts';
 import type { SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
 import type { RowLineMovement } from '../../src/swarm/tools/marketRowBinding.ts';
 import type { ProviderLimiterReport } from '../../src/swarm/providers/limiter.ts';
+import type { ProbabilityCalibrationResult } from '../../src/swarm/feedback/probabilityCalibration.ts';
 
 export type ShadowSeatFit = SeatFitRecord;
 
@@ -380,4 +381,6 @@ export interface ShadowRunReport {
   degradedDiversityDetail?: ShadowDiversityDegradation;
   /** Per-provider call counts, cap hits, cooldowns and named route status. */
   providerReport?: ProviderLimiterReport;
+  /** Raw and calibrated Manager parlay probability provenance when one is reported. */
+  probabilityCalibration?: ProbabilityCalibrationResult | null;
 }

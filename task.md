@@ -274,3 +274,13 @@ Base: `main` `f7fd57bc`; branch `fix/provider-quota-dead-routes`.
 ## **[Stage 5 | Persona: Git Master]**
 - [x] Commit, push `fix/provider-quota-dead-routes`, open one PR against `main` (not merged); report changes and what Tyler needs.
 - [x] Rebased onto `9c00ca80` (PR #401 merged); resolved docs/types conflicts keeping freshness, `lineMovement`/steam, and `providerReport`/quota fields together; prompt and shared freshness modules unchanged from #401. Changed-path 13 files / 99 tests pass; shadow-swarm suite 8 files / 87 tests pass; `npm run test:unit` 382 files / 2974 passed / 6 skipped exit 0; `npm run lint` exit 0; architecture map exit 0.
+
+---
+
+## **[Shadow Probability Calibration | 2026-12-21 | `fix/tps-probability-calibration`]**
+Base: `main` `3cc42a20`.
+- [x] Architect: found the owner layer for shadow parlay probability is the Manager output contract (`enforceManagerContract`), not proposer/critic seats or the pick/report writer; DuelOdds swarm normalizer `normalizeSinglePick` applies its own `pCal`/`calibrateWinProbability`, while shadow-pick logging does not calibrate.
+- [x] Codesmith: added `applyProbabilityCalibration` + `PROBABILITY_CALIBRATION_VERSION` + idempotent `calibrationVersion` marker; missing/insufficient state returns raw + `calibration_unavailable`; wired exactly once in `enforceManagerContract`; report and pick carry `probabilityCalibration` (raw, calibrated, version, sample size); shadow CLI restores Qdrant + Supabase calibration state for `run`/`pick`; no staking/odds/leg-selection changes.
+- [x] QA: added regressions in `src/swarm/feedback/probabilityCalibration.test.ts` and `scripts/shadow-swarm/dailyLoop.test.ts` (apply once, second call no-op, missing state raw + `calibration_unavailable`, report raw/calibrated/version/sample size, leg count/stake/odds unchanged).
+- [x] Checks: changed-path tests (2 files / 30 tests), shadow-swarm suite (8 files / 89 tests), `npm run test:unit` (382 files / 2978 passed / 6 skipped), `npm run lint` (exit 0), `node scripts/generate-architecture-map.mjs` (exit 0, no map diff).
+- [ ] Git Master: commit, push, open one PR against `main`.

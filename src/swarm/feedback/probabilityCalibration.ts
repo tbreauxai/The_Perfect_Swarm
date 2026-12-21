@@ -29,6 +29,8 @@ export { clampProbability, logit, sigmoid };
 
 const PRIOR_PRECISION = 8;
 const SPORT_MIN_SAMPLES = 12;
+export const PROBABILITY_CALIBRATION_VERSION = 'tps-logit-bias-v1';
+export const PROBABILITY_CALIBRATION_MIN_SAMPLES = 8;
 
 
 
@@ -88,12 +90,95 @@ export function fitCalibration(rows: ProbabilityObservation[]): CalibrationFit {
 }
 
 export function calibrateProbability(raw: number, fit: CalibrationFit, sportKey?: string): number {
-  if (fit.sampleSize < 8) return clampProbability(raw);
+  if (fit.sampleSize < PROBABILITY_CALIBRATION_MIN_SAMPLES) return clampProbability(raw);
   const sportN = sportKey ? (fit.sportSamples[sportKey] || 0) : 0;
   const bias = sportKey && sportN >= SPORT_MIN_SAMPLES && fit.sportBias[sportKey] != null
     ? fit.sportBias[sportKey]
     : fit.globalBias;
   return Number(clampProbability(sigmoid(logit(raw) + bias)).toFixed(4));
+}
+
+export type ProbabilityCalibrationStatus = 'calibrated' | 'calibration_unavailable';
+
+export interface ProbabilityCalibrationResult {
+  rawProbability: number;
+  calibratedProbability: number;
+  calibrationVersion: string;
+  sampleSize: number;
+  status: ProbabilityCalibrationStatus;
+}
+
+function calibrationSampleSize(fit: CalibrationFit, sportKey?: string): number {
+  const sportN = sportKey ? (fit.sportSamples?.[sportKey] || 0) : 0;
+  if (sportKey && sportN >= SPORT_MIN_SAMPLES && fit.sportBias?.[sportKey] != null) return sportN;
+  return fit.sampleSize;
+}
+
+function preserveRawProbability(raw: number): number {
+  return Number.isFinite(raw) && raw >= 0 && raw <= 1 ? raw : clampProbability(raw);
+}
+
+export function unavailableProbabilityCalibration(
+  raw: number,
+  sampleSize = 0
+): ProbabilityCalibrationResult {
+  const rawProbability = preserveRawProbability(raw);
+  return {
+    rawProbability,
+    calibratedProbability: rawProbability,
+    calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
+    sampleSize,
+    status: 'calibration_unavailable',
+  };
+}
+
+export function readProbabilityCalibrationMarker(value: unknown): ProbabilityCalibrationResult | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.calibrationVersion !== 'string' || !candidate.calibrationVersion.trim()) return null;
+  const raw = Number(candidate.rawProbability);
+  const calibrated = Number(candidate.calibratedProbability);
+  if (!Number.isFinite(raw) || raw < 0 || raw > 1 || !Number.isFinite(calibrated) || calibrated < 0 || calibrated > 1) {
+    return null;
+  }
+  const sampleSize = Math.max(0, Math.floor(Number(candidate.sampleSize) || 0));
+  const status: ProbabilityCalibrationStatus =
+    candidate.status === 'calibration_unavailable' ? 'calibration_unavailable' : 'calibrated';
+  return {
+    rawProbability: raw,
+    calibratedProbability: calibrated,
+    calibrationVersion: candidate.calibrationVersion.trim(),
+    sampleSize,
+    status,
+  };
+}
+
+/**
+ * Applies app-level logit calibration once. A result that already carries a
+ * calibrationVersion marker is returned unchanged (idempotent no-op).
+ * Missing or insufficient calibration state keeps the raw probability and is
+ * named calibration_unavailable instead of silently passing as calibrated.
+ */
+export function applyProbabilityCalibration(
+  input: number | ProbabilityCalibrationResult,
+  fit: CalibrationFit | null | undefined,
+  sportKey?: string
+): ProbabilityCalibrationResult {
+  if (input && typeof input === 'object' && typeof input.calibrationVersion === 'string') {
+    return { ...input };
+  }
+  const raw = preserveRawProbability(Number(input));
+  if (!fit || fit.sampleSize < PROBABILITY_CALIBRATION_MIN_SAMPLES) {
+    return unavailableProbabilityCalibration(raw, fit?.sampleSize ?? 0);
+  }
+  const calibrated = calibrateProbability(raw, fit, sportKey);
+  return {
+    rawProbability: raw,
+    calibratedProbability: calibrated,
+    calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
+    sampleSize: calibrationSampleSize(fit, sportKey),
+    status: 'calibrated',
+  };
 }
 
 const CALIBRATION_BRIEF_PREFIX = 'Cite only verbatim; not an App-computed count; never a pick edge.';
