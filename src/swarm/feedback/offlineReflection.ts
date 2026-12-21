@@ -46,6 +46,8 @@ export interface OfflineReflectionResult {
     lessonId: string;
     storedId?: string | null;
     distilledGuardrail: DistilledDomainGuardrail;
+    /** Named outcome when no reflection provider remains (for example after provider removal). */
+    providerOutcome?: 'no_remaining_provider';
 }
 
 const MAX_DISTILLED_GUARDRAILS = 200;
@@ -228,7 +230,7 @@ function computeNumericErrorRatio(actual?: number, predicted?: number): number |
     return Number((Math.abs(actual - predicted) / Math.max(Math.abs(actual), 1)).toFixed(4));
 }
 
-const REFLECTION_PROVIDER_PRIORITY: readonly Provider[] = ['gemini', 'groq', 'mistral'];
+const REFLECTION_PROVIDER_PRIORITY: readonly Provider[] = ['gemini', 'groq'];
 
 type ReflectionTarget = ProviderCredential & { modelName: string };
 
@@ -317,6 +319,12 @@ Output strictly valid JSON matching this schema:
 
     // 1. Attempt LLM execution with provided agent or available provider
     const reflectionAgent = input.agent || buildDefaultReflectionAgent();
+    const providerOutcome: 'no_remaining_provider' | undefined = !reflectionAgent
+        ? 'no_remaining_provider'
+        : undefined;
+    if (!reflectionAgent) {
+        console.warn('[offlineReflection] no_remaining_provider: no reflection provider key remains; using heuristic guardrail');
+    }
 
     if (reflectionAgent && typeof reflectionAgent.run === 'function') {
         try {
@@ -410,6 +418,7 @@ Output strictly valid JSON matching this schema:
         category: 'failure_reflection',
         lessonId,
         storedId,
-        distilledGuardrail
+        distilledGuardrail,
+        ...(providerOutcome ? { providerOutcome } : {})
     };
 }

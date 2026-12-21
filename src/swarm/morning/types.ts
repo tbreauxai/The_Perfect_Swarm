@@ -84,6 +84,8 @@ export interface MorningBatchResult {
   skippedGames?: MorningSkippedGame[];
   /** True when a run cap or the run budget stopped the slate early. */
   capped?: boolean;
+  /** Named reason when the run stopped before any seat could start. */
+  outcome?: 'no_remaining_provider';
   /** Set only when the run-level deadline stopped the run. */
   status?: 'timed_out';
   /** True when the run-level deadline stopped the run. */

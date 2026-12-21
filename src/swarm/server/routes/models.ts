@@ -9,6 +9,7 @@ import { globalSpecialistProfiler } from '../../loadBalancer.ts';
 import { buildCortexDiagnostics } from '../cortexDiagnostics.ts';
 import { buildSwarmCapabilitiesManifest, buildSwarmOpenApiSpec } from '../capabilities.ts';
 import { getProviderCatalogSnapshot } from '../modelsProvider.ts';
+import { isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from '../../providers/registry.ts';
 import { discoverLiveModels, LiveModelsError, redactSecretValues } from '../liveModels.ts';
 import type { ServerRouteContext } from './types.ts';
 import { resolveEnvironment, handleServerError } from './helpers.ts';
@@ -27,6 +28,9 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
             const provider = c.req.query('provider');
             if (!provider) {
                 return c.json({ error: 'Missing required query parameter: provider' }, 400);
+            }
+            if (isRemovedProvider(provider)) {
+                return c.json({ error: `${NO_REMAINING_PROVIDER_OUTCOME}: provider '${provider}' was removed from the provider roster` }, 400);
             }
             const refresh = String(c.req.query('refresh') || '').toLowerCase() === 'true';
             const probe = String(c.req.query('probe') || '').toLowerCase() === 'true';
@@ -49,6 +53,9 @@ export function registerModelsRoutes(app: Hono, ctx: ServerRouteContext): void {
             const provider = c.req.query('provider');
             if (!provider) {
                 return c.json({ error: 'Missing required query parameter: provider' }, 400);
+            }
+            if (isRemovedProvider(provider)) {
+                return c.json({ error: `${NO_REMAINING_PROVIDER_OUTCOME}: provider '${provider}' was removed from the provider roster` }, 400);
             }
 
             const env = resolveEnvironment(c);

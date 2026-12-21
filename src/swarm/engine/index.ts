@@ -1643,7 +1643,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             modelName: 'Local/PartialResult',
                             prompt: `Manager chain failed; returning best analyst output from ${best.role} (${best.provider}) as a partial result.`,
                             error: managerErr?.message || String(managerErr),
-                            output: { degraded: getDegraded(context) },
+                            output: {
+                                degraded: getDegraded(context),
+                                ...(managerErr?.outcome ? { outcome: managerErr.outcome } : {})
+                            },
                             durationMs: 0
                         });
                     }

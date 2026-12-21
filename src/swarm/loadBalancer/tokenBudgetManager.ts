@@ -47,7 +47,6 @@ export class TokenBudgetManager {
             groq: 6000,          // Legacy provider-level Groq fallback threshold
             ...GROQ_MODEL_TPM_DEFAULTS,
             cloudflare: 30000,   // Cloudflare Workers AI high TPM window
-            mistral: 30000,      // Mistral free tier
             cohere: 30000,       // Cohere trial tier
             github: 40000,       // GitHub Models free tier
             openrouter: 25000,   // OpenRouter free tier

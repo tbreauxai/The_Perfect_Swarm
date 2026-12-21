@@ -578,6 +578,35 @@ Branch `fix/provider-quota-dead-routes`, base `main` `f7fd57bc`.
 
 ---
 
+# Remove Mistral from Provider Roster Walkthrough (2026-12-21)
+
+## Base / branch
+- Base: `main` `011c93b6`
+- Branch: `fix/tps-remove-mistral`
+
+## Changes
+- Removed Mistral adapter (`src/swarm/providers/mistral.ts` deleted) and export; `ProviderRegistry` defines `REMOVED_PROVIDERS`, `isRemovedProvider`, `NO_REMAINING_PROVIDER_OUTCOME` and rejects registering/getting `mistral` (`no_remaining_provider`). `resolveProvider` returns no key for removed providers even when legacy `mistralApiKey`/`MISTRAL_API_KEY` exists.
+- Removed Mistral from manager chain, morning manager/seat policy (`morningProviders.ts` replaces legacy removed seats or drops them with a named warning; `morning/index.ts` uses Cohere when `COHERE_API_KEY` exists), agent resolution, seat independence, limiter routes/roster/run/skip, model capabilities, server catalogs/live models/capabilities/routes, router, telemetry, scheduler/load-balanced defaults, UI settings/provider maps, `server.ts`, live-verify precheck, shadow fallback map, env/config, and docs.
+- Named outcome `no_remaining_provider`: `Agent.run` records a `Provider Chain Exhausted` event and error outcome when only removed targets were left; manager page dispatch, seat execution, partial-result fallback event, offline reflection, morning empty roster, and removed morning seats record the same named outcome.
+- Report: `getProviderReport()` only emits registered roster providers; GitHub and Mistral entries are omitted with no placeholder, while Cohere stays `unreliable`.
+- Cohere unchanged as morning manager: `buildDefaultAgents({ COHERE_API_KEY })` yields `{ provider: 'cohere', model: 'command-a-03-2025' }` and `applyMorningProviderPolicy`/`resolveSwarmAgents` keep it.
+
+## Regression tests
+- New `src/swarm/providers/mistralRemoved.test.ts`: registry lacks/rejects Mistral; no seat/fallback/chain/morning pool resolves it; legacy only-Mistral chains end with `no_remaining_provider`; Cohere resolves as morning manager.
+- Updated managerChain, morningProviders, morningNoGroqPrimary, providerQuotaDeadRoutes, limiter, shadow seatModelFit, live-verify precheck, router, UI settings, and repro fixtures for the new roster/report contract.
+
+## Read-only real-call evidence
+- `task.md` lines 87-109 and `walkthrough.md` live sections record Mistral 402 subscription in the 2026-12-19 local branch run (`.live-verify/2026-12-19-fix-full-board-sizing/verification-report.md`), Mistral not called due to the 2,000 input-token cap in the `b27bc10` run (`.live-verify/2026-12-19-b27bc10/verification-report.md`), and Cohere answered (`Cohere worked after the schema-format fix`; `Cohere ok` page 7 in `.live-verify/2026-12-19-f68c820/verification-report.md`; Cohere `run_deadline_exceeded` on classic page 10 in `b27bc10`). Those report directories are not present in this workspace; available `.live-verify/2026-12-19-85e92bd` and `.live-verify/2026-12-19-a3f02b4c` are blocked/unexecuted auth reports with no provider calls.
+
+## Checks
+- [x] Changed-path tests — 13 files / 124 tests pass
+- [x] Shadow-swarm suite — 8 files / 89 tests pass
+- [x] `npm run test:unit` — 382 files / 2979 passed / 6 skipped
+- [x] `npm run lint` — exit 0
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0
+
+---
+
 # Shadow Probability Calibration Walkthrough (2026-12-21)
 
 ## Base / branch

@@ -355,8 +355,11 @@ describe('seat model capability fit', () => {
     expect(geminiReport?.calls).toBe(calls.filter(call => call.provider === 'gemini').length);
     expect(geminiReport?.dailyResetBoundary).toBe('gemini_pacific_midnight');
     const reportByProvider = new Map(report.providerReport!.providers.map(p => [p.provider, p]));
-    expect(reportByProvider.get('github')).toMatchObject({ status: 'retired', selectable: false });
-    expect(reportByProvider.get('mistral')).toMatchObject({ status: 'unreliable' });
+    // The report lists registered roster providers only: removed Mistral and retired GitHub get no entry.
+    expect(reportByProvider.has('github')).toBe(false);
+    expect(reportByProvider.has('mistral')).toBe(false);
+    expect(reportByProvider.get('cohere')).toMatchObject({ status: 'unreliable' });
+    expect(report.providerReport!.providers.map(p => p.provider)).not.toContain('mistral');
 
     // No provider switch on prompt size anywhere in the run.
     expect(report.fallbacks.some(fallback => /prompt_exceeds_provider_limit/i.test(String(fallback.reason || fallback.error || '')))).toBe(false);

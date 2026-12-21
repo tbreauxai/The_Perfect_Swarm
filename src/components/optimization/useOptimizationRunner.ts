@@ -106,7 +106,6 @@ export function useOptimizationRunner({ task, data, settings, onApplyModelToSett
                                 const m = updates[matchingKey];
                                 let prov = a.provider;
                                 if (m.startsWith('gemini')) prov = 'gemini';
-                                else if (m.startsWith('mistral') || m.startsWith('open-mistral')) prov = 'mistral';
                                 else if (m.includes('llama') || m.includes('mixtral')) prov = 'groq';
                                 return { ...a, provider: prov, model: m, temperature: a.role.toLowerCase().includes('manager') ? 0.3 : (a.role.toLowerCase().includes('grader') ? 0.15 : 0.7) };
                             }

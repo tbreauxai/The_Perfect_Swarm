@@ -1,8 +1,9 @@
 import type { AgentConfig, Provider, SwarmEngineSettings } from "../types.ts";
 import { resolveProvider } from "./utils.ts";
+import { isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from "../providers/registry.ts";
 
 /**
- * Morning runs (responseSchema 'morning_judge') route to Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Mistral -> Gemini first,
+ * Morning runs (responseSchema 'morning_judge') route to Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Gemini first,
  * keeping Groq as last-resort fallback only so interactive chat/analyze runs keep Groq budget clean.
  */
 export const MORNING_POOL_PROVIDERS: Provider[] = [
@@ -10,7 +11,6 @@ export const MORNING_POOL_PROVIDERS: Provider[] = [
   "nvidia",
   "openrouter",
   "cohere",
-  "mistral",
   "gemini",
   "groq",
 ];
@@ -31,7 +31,6 @@ export const MORNING_NO_GROQ_SEAT_REPLACEMENTS: ReadonlyArray<{
   { provider: "nvidia" as Provider, model: MORNING_NVIDIA_MODEL },
   { provider: "openrouter" as Provider, model: "nvidia/nemotron-3.5-lightning:free" },
   { provider: "cohere" as Provider, model: "command-a-03-2025" },
-  { provider: "mistral" as Provider, model: "mistral-small-latest" },
   { provider: "gemini" as Provider, model: "gemini-3.1-flash-lite" },
   { provider: "groq" as Provider, model: "openai/gpt-oss-20b" },
 ];
@@ -45,7 +44,6 @@ export const MORNING_NO_GROQ_JUDGE_REPLACEMENTS: ReadonlyArray<{
   { provider: "nvidia" as Provider, model: MORNING_NVIDIA_MODEL },
   { provider: "openrouter" as Provider, model: "nvidia/nemotron-3.5-lightning:free" },
   { provider: "cohere" as Provider, model: "command-a-03-2025" },
-  { provider: "mistral" as Provider, model: "mistral-small-latest" },
   { provider: "gemini" as Provider, model: "gemini-3.1-flash-lite" },
   { provider: "groq" as Provider, model: MORNING_GROQ_JUDGE_MODEL },
 ];
@@ -57,7 +55,6 @@ function isManagerSeat(a: AgentConfig): boolean {
 const HOSTED_PROVIDERS = new Set<string>([
   "groq",
   "gemini",
-  "mistral",
   "cohere",
   "openrouter",
   "nvidia",
@@ -94,9 +91,9 @@ function withReplacement(a: AgentConfig, pick: MorningReplacement): AgentConfig 
  * Builds the morning seat plan with one distinct provider/model per seat.
  *
  * Seats that keep their configured non-Groq/non-OpenRouter provider (including
- * the manager when it already has Cohere/Mistral/Gemini) reserve their model
+ * the manager when it already has Cohere/Gemini) reserve their model
  * first. Remaining judge and Groq/OpenRouter seats then walk the existing
- * Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Mistral -> Gemini -> Groq
+ * Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Gemini -> Groq
  * preference order and skip provider/models already assigned. When fewer
  * distinct options exist than seats, the plan warns and assigns the preferred
  * available option instead of duplicating silently or dropping a role.
@@ -124,10 +121,12 @@ export function buildMorningSeatPlan(
   // duplicate kept seat to the next different available option.
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
-    if (!HOSTED_PROVIDERS.has(a.provider)) {
+    const removed = isRemovedProvider(a.provider);
+    if (!HOSTED_PROVIDERS.has(a.provider) && !removed) {
       plan[i] = a;
       continue;
     }
+    if (removed) continue;
     if (a.provider === "groq" || a.provider === "openrouter") continue;
 
     const label = seatLabel(a, i);
@@ -154,15 +153,16 @@ export function buildMorningSeatPlan(
   // provider/model that no other seat uses.
   for (let i = 0; i < agents.length; i++) {
     const a = agents[i]!;
-    if (!HOSTED_PROVIDERS.has(a.provider)) continue;
+    const wasRemoved = isRemovedProvider(a.provider);
+    if (!HOSTED_PROVIDERS.has(a.provider) && !wasRemoved) continue;
     if (plan[i] !== null) continue;
     const manager = isManagerSeat(a);
-    if (!manager && a.provider !== "groq" && a.provider !== "openrouter") continue;
+    if (!manager && a.provider !== "groq" && a.provider !== "openrouter" && !wasRemoved) continue;
 
     const label = seatLabel(a, i);
     const candidates = manager ? judgeCandidates : seatCandidates;
     if (candidates.length === 0) {
-      if (manager) {
+      if (manager && !wasRemoved) {
         const ownKey = normalizeSeatModelKey(a.provider, a.model);
         const existing = usedByKey.get(ownKey);
         if (existing && existing !== label) {
@@ -172,6 +172,11 @@ export function buildMorningSeatPlan(
         }
         if (!existing) usedByKey.set(ownKey, label);
         plan[i] = a;
+      } else if (wasRemoved) {
+        console.warn(
+          `[Morning] Dropping seat ${label}: provider ${a.provider} was removed and no remaining provider key is set (${NO_REMAINING_PROVIDER_OUTCOME}).`,
+        );
+        plan[i] = null;
       } else {
         console.warn(
           `[Morning] Dropping seat ${label}: no non-Groq or fallback key is set.`,

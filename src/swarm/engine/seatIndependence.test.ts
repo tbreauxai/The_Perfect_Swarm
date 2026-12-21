@@ -128,7 +128,7 @@ describe('stability audit: seat independence (off by default)', () => {
 
     it('guards overlapping fallback lists round-robin while alternatives exist', () => {
         const shared = { provider: 'cloudflare' as any, modelName: 'cf-shared', apiKey: 'k' };
-        const otherShared = { provider: 'mistral' as any, modelName: 'mistral-shared', apiKey: 'k' };
+        const otherShared = { provider: 'cohere' as any, modelName: 'cohere-shared', apiKey: 'k' };
         const seats: any[] = [
             {
                 seat: 'a1',

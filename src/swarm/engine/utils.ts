@@ -1,5 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import type { Provider, SwarmEngineSettings } from "../types.ts";
+import { isRemovedProvider } from "../providers/registry.ts";
 export interface ProviderResolution {
     key: string;
     client?: GoogleGenAI;
@@ -46,8 +47,14 @@ export function resolveProvider(
 ): ProviderResolution {
     let key = '';
     let client: GoogleGenAI | undefined = undefined;
+    const providerKey = String(provider || '').trim().toLowerCase();
 
-    switch (provider) {
+    // Removed providers never resolve a key, even from legacy settings or environment values.
+    if (isRemovedProvider(providerKey)) {
+        return { key: '', client: undefined };
+    }
+
+    switch (providerKey) {
         case 'gemini': {
             key = sanitizeApiKey(settings?.geminiApiKey || safeEnv.GEMINI_API_KEY);
             client = key
@@ -61,10 +68,6 @@ export function resolveProvider(
         }
         case 'openrouter': {
             key = sanitizeApiKey(settings?.openRouterApiKey || safeEnv.OPENROUTER_API_KEY);
-            break;
-        }
-        case 'mistral': {
-            key = sanitizeApiKey(settings?.mistralApiKey || safeEnv.MISTRAL_API_KEY);
             break;
         }
         case 'cohere': {

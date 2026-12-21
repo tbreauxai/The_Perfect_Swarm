@@ -4,11 +4,10 @@ import { DEFAULT_PROVIDER_MODELS } from '../agent.ts';
 import { ProviderRegistry } from '../providers/registry.ts';
 import { GeminiAdapter } from '../providers/gemini.ts';
 import { GroqAdapter } from '../providers/groq.ts';
-import { MistralAdapter } from '../providers/mistral.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import { MemoryCortex } from '../memory/cortex.ts';
 
-const REFLECTION_ENV_KEYS = ['GEMINI_API_KEY', 'GROQ_API_KEY', 'MISTRAL_API_KEY'] as const;
+const REFLECTION_ENV_KEYS = ['GEMINI_API_KEY', 'GROQ_API_KEY'] as const;
 const originalReflectionEnv = Object.fromEntries(REFLECTION_ENV_KEYS.map((key) => [key, process.env[key]]));
 
 function resetReflectionEnv(): void {
@@ -34,7 +33,6 @@ describe('Meta-Learning Failure Reflection (offline)', () => {
     restoreReflectionEnv();
     ProviderRegistry.register(new GeminiAdapter());
     ProviderRegistry.register(new GroqAdapter());
-    ProviderRegistry.register(new MistralAdapter());
     clearDistilledGuardrails();
     globalProviderLimiter.reset();
   });

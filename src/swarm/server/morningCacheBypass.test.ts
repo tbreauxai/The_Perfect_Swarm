@@ -89,7 +89,7 @@ describe("morning run: every game gets its own model call (no cross-game cache h
     globalHypothesisLayer.clear();
     vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("OPENROUTER_API_KEY", "");
-    vi.stubEnv("MISTRAL_API_KEY", "");
+    vi.stubEnv("COHERE_API_KEY", "");
     vi.stubEnv("GROQ_API_KEY", "");
     // No network: any real provider HTTP call fails the test loudly.
     vi.stubGlobal(
@@ -102,7 +102,7 @@ describe("morning run: every game gets its own model call (no cross-game cache h
     ProviderRegistry.list();
     // One double for both morning providers: the judge is recognized by its system prompt, so this test doesn't
     // depend on which provider hosts the judge seat.
-    for (const providerName of ["groq", "mistral"]) {
+    for (const providerName of ["groq", "cohere"]) {
       ProviderRegistry.register({
         providerName,
         async call(o: any) {
@@ -144,7 +144,7 @@ describe("morning run: every game gets its own model call (no cross-game cache h
   it("two NBA games in one run: two manager calls, analysts called for both games, two different verdicts", async () => {
     const result = await runMorningSlate({
       dateInput: "2026-10-16",
-      env: { GROQ_API_KEY: "gsk-test", MISTRAL_API_KEY: "mistral-test" },
+      env: { GROQ_API_KEY: "gsk-test", COHERE_API_KEY: "cohere-test" },
       fetchFn: espnFetch(),
     });
 

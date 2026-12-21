@@ -39,7 +39,6 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "gemini:gemini-3.5-flash-lite",
       "cohere:command-a-03-2025",
-      "mistral:mistral-small-latest",
       "groq:qwen/qwen3.8-27b",
     ]);
     expect(MANAGER_CHAIN.some((e) => String(e.provider) === "github")).toBe(
@@ -71,7 +70,6 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "groq:openai/gpt-oss-20b",
       "gemini:gemini-3.5-flash-lite",
       "cohere:command-a-03-2025",
-      "mistral:mistral-small-latest",
       "groq:qwen/qwen3.8-27b",
     ]);
     vi.stubEnv("GEMINI_API_KEY", "");
@@ -81,7 +79,6 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "nvidia",
       "groq",
       "cohere",
-      "mistral",
       "groq",
     ]);
   });
@@ -98,7 +95,6 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "groq:openai/gpt-oss-20b",
       "cohere:command-a-03-2025",
-      "mistral:mistral-small-latest",
       "groq:qwen/qwen3.8-27b",
     ]);
     globalProviderLimiter.recordFailure(
@@ -112,7 +108,6 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "groq:openai/gpt-oss-20b",
       "cohere:command-a-03-2025",
-      "mistral:mistral-small-latest",
     ]);
   });
 
@@ -128,7 +123,6 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "groq:openai/gpt-oss-20b",
       "gemini:gemini-3.5-flash-lite",
       "cohere:command-a-03-2025",
-      "mistral:mistral-small-latest",
     ]);
     const noGroq = buildManagerChain(undefined, { provider: "groq" });
     expect(noGroq.map((c) => c.provider)).toEqual([
@@ -136,7 +130,6 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "nvidia",
       "gemini",
       "cohere",
-      "mistral",
     ]);
   });
 
@@ -166,7 +159,8 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
         { id: "m", role: "C", provider: "mistral", model: "mistral-small-latest" } as any,
       ],
     );
-    expect(multi.map((p) => p.provider)).toEqual(["gemini", "groq", "mistral"]);
+    // Mistral is removed from the roster: a legacy Mistral seat is never resolved into the pool.
+    expect(multi.map((p) => p.provider)).toEqual(["gemini", "groq"]);
   });
 
   it("morning runs never borrow from the global analyst pool (chat runs do, and never from github)", () => {
@@ -379,7 +373,6 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "groq:openai/gpt-oss-20b",
       "gemini:gemini-3.5-flash-lite",
       "cohere:command-a-03-2025",
-      "mistral:mistral-small-latest",
     ]);
 
     const merged = mergeFallbacks(

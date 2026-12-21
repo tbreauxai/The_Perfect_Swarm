@@ -23,7 +23,7 @@ describe('AgentConfigurator & SettingsModal Swarm Agents Tab', () => {
         geminiApiKey: 'test-gemini-key',
         openRouterApiKey: '',
         groqApiKey: 'test-groq-key',
-        mistralApiKey: '',
+        cohereApiKey: '',
         qdrantUrl: 'http://localhost:6333',
         qdrantApiKey: 'test-qdrant-key',
         githubToken: '',
@@ -34,7 +34,7 @@ describe('AgentConfigurator & SettingsModal Swarm Agents Tab', () => {
     it('getApiKeyForProvider returns correct key and safely handles undefined/partial settings', () => {
         expect(getApiKeyForProvider(mockSettings, 'gemini')).toBe('test-gemini-key');
         expect(getApiKeyForProvider(mockSettings, 'groq')).toBe('test-groq-key');
-        expect(getApiKeyForProvider(mockSettings, 'mistral')).toBe('');
+        expect(getApiKeyForProvider(mockSettings, 'cohere')).toBe('');
         // Safe fallbacks for undefined or empty settings
         expect(getApiKeyForProvider(undefined, 'gemini')).toBe('');
         expect(getApiKeyForProvider({} as any, 'gemini')).toBe('');

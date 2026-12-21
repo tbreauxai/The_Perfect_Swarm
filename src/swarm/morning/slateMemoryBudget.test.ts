@@ -23,7 +23,7 @@ const ALL_KEYS = {
   GEMINI_API_KEY: 'g-key',
   GROQ_API_KEY: 'gsk-key',
   OPENROUTER_API_KEY: 'sk-or-v1-key',
-  MISTRAL_API_KEY: 'm-key'
+  COHERE_API_KEY: 'co-key'
 };
 
 const JUDGE_REPLY = (home: string) => ({
@@ -162,7 +162,7 @@ describe('S4a morning slate memory budget', () => {
       'GEMINI_API_KEY',
       'GROQ_API_KEY',
       'OPENROUTER_API_KEY',
-      'MISTRAL_API_KEY',
+      'COHERE_API_KEY',
       'CLOUDFLARE_API_TOKEN',
       'CLOUDFLARE_ACCOUNT_ID',
       'NVIDIA_API_KEY'
@@ -176,7 +176,7 @@ describe('S4a morning slate memory budget', () => {
       })
     );
     ProviderRegistry.list();
-    for (const providerName of ['gemini', 'groq', 'openrouter', 'mistral']) {
+    for (const providerName of ['gemini', 'groq', 'openrouter', 'cohere']) {
       ProviderRegistry.register({
         providerName,
         async call(o: any) {

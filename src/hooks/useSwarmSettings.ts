@@ -6,7 +6,6 @@ export const DEFAULT_SWARM_SETTINGS: AppSettings = {
   geminiApiKey: '',
   openRouterApiKey: '',
   groqApiKey: '',
-  mistralApiKey: '',
   cohereApiKey: '',
   qdrantUrl: '',
   qdrantApiKey: '',
@@ -20,7 +19,7 @@ export const DEFAULT_SWARM_SETTINGS: AppSettings = {
     { id: 'a1', role: 'Analyst 1', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
     { id: 'a2', role: 'Analyst 2', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
     { id: 'a3', role: 'Analyst 3', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
-    { id: 'a4', role: 'Analyst 4', provider: 'mistral', model: 'mistral-small-latest' },
+    { id: 'a4', role: 'Analyst 4', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
     { id: 'redteam', role: 'RedTeamAnalyst', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
     { id: 'critic', role: 'Verification Critic', provider: 'gemini', model: 'gemini-3.5-flash-lite' }
   ]
@@ -41,7 +40,6 @@ export function sanitizeSettingsForStorage(stg: Partial<AppSettings>): Partial<A
     geminiApiKey: '',
     openRouterApiKey: '',
     groqApiKey: '',
-    mistralApiKey: '',
     cohereApiKey: '',
     qdrantApiKey: '',
     qdrantUrl: '',
@@ -53,7 +51,6 @@ export function sanitizeSettingsForStorage(stg: Partial<AppSettings>): Partial<A
       delete (copy as any).geminiApiKey;
       delete (copy as any).openRouterApiKey;
       delete (copy as any).groqApiKey;
-      delete (copy as any).mistralApiKey;
       delete (copy as any).cohereApiKey;
       delete (copy as any).githubToken;
       return copy;
@@ -79,7 +76,7 @@ export function cleanSavedSettings(saved: string | null): { cleanedSettings: Par
     parsed.geminiApiKey = '';
     parsed.openRouterApiKey = '';
     parsed.groqApiKey = '';
-    parsed.mistralApiKey = '';
+    delete parsed.mistralApiKey;
     parsed.cohereApiKey = '';
     parsed.githubToken = '';
     parsed.qdrantUrl = '';
