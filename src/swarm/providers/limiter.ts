@@ -379,7 +379,7 @@ interface ProviderState {
   openReason: string;
   /** Non-expiring route cooldown for the current run (auth/billing failures). */
   runCooldownReason: string;
-  tokenLog: Array<{ at: number; tokens: number }>;
+  tokenLog: Array<{ at: number; tokens: number; agentId?: string }>;
 }
 
 export type ProviderRouteStatus = "active" | "unreliable" | "retired";
@@ -507,11 +507,13 @@ export interface LimiterRunRequest {
   estTokens: number;
   maxBudgetWaitMs?: number;
   skip503Retry?: boolean;
+  /** Seat/agent key for per-seat pacing; omitted callers pace against the latest provider call. */
+  agentId?: string;
 }
 
 export class ProviderLimiter {
   private states = new Map<string, ProviderState>();
-  private modelTokenLogs = new Map<string, Array<{ at: number; tokens: number }>>();
+  private modelTokenLogs = new Map<string, Array<{ at: number; tokens: number; agentId?: string }>>();
   private deadModels = new Map<string, number>();
   private modelCooldowns = new Map<string, { until: number; reason: string }>();
   /** Pre-call request timestamps keyed by provider and provider::model. */
@@ -1055,7 +1057,7 @@ export class ProviderLimiter {
     return cfg.tokensPerMinute;
   }
 
-  private getTokenLog(provider: string, model?: string): Array<{ at: number; tokens: number }> {
+  private getTokenLog(provider: string, model?: string): Array<{ at: number; tokens: number; agentId?: string }> {
     if (provider === "groq" && model && model.trim()) {
       const key = `groq::${model.trim().toLowerCase()}`;
       let log = this.modelTokenLogs.get(key);
@@ -1068,7 +1070,7 @@ export class ProviderLimiter {
     return this.state(provider).tokenLog;
   }
 
-  private setTokenLog(provider: string, model: string | undefined, log: Array<{ at: number; tokens: number }>): void {
+  private setTokenLog(provider: string, model: string | undefined, log: Array<{ at: number; tokens: number; agentId?: string }>): void {
     if (provider === "groq" && model && model.trim()) {
       this.modelTokenLogs.set(`groq::${model.trim().toLowerCase()}`, log);
       return;
@@ -1091,13 +1093,47 @@ export class ProviderLimiter {
     return fresh.reduce((sum, e) => sum + e.tokens, 0);
   }
 
+  /** True when the provider/model has its own TPM limit that the limiter paces up front. */
+  hasUpfrontTokenPacing(provider: string, model?: string): boolean {
+    return this.isManaged(provider) && this.getTokenLimit(provider, model) !== undefined;
+  }
+
+  /**
+   * Up-front spacing wait so calls from the provider's own TPM rate do not burst
+   * the window and then stall for ~60s when the oldest token expires.
+   */
+  pacingWaitMs(provider: string, estTokens: number, model?: string, agentId?: string): number {
+    const limit = this.getTokenLimit(provider, model);
+    if (limit === undefined) return 0;
+    if (!Number.isFinite(limit) || limit <= 0) return UNSATISFIABLE_BUDGET_WAIT_MS;
+    if (!Number.isFinite(estTokens) || estTokens <= 0 || estTokens > limit) return 0;
+    const log = this.getTokenLog(provider, model);
+    let last: { at: number; tokens: number; agentId?: string } | undefined;
+    if (agentId !== undefined) {
+      for (let i = log.length - 1; i >= 0; i -= 1) {
+        if (log[i]!.agentId === agentId) {
+          last = log[i];
+          break;
+        }
+      }
+    } else {
+      last = log.length > 0 ? log[log.length - 1] : undefined;
+    }
+    if (!last) return 0;
+    const intervalMs = Math.ceil((TOKEN_WINDOW_MS * estTokens) / limit);
+    const wait = last.at + intervalMs - this.now();
+    return wait > 0 ? Math.ceil(wait) : 0;
+  }
+
   /**
    * Finite ms until estTokens fits the per-minute budget (0 = fits now).
    * Never returns Infinity or NaN; returns UNSATISFIABLE_BUDGET_WAIT_MS when
    * requestedTokens > bucketCapacity or tokensPerMs <= 0.
+   * Includes up-front pacing from the provider/model TPM so sequential calls are
+   * spaced instead of consuming the burst and waiting ~58s for the window to clear.
    * For Groq, token windows are tracked independently per `(provider, model)`.
    */
-  budgetWaitMs(provider: string, estTokens: number, model?: string): number {
+  budgetWaitMs(provider: string, estTokens: number, model?: string, agentId?: string): number {
     const limit = this.getTokenLimit(provider, model);
     if (limit === undefined) return 0;
     const tokensPerMs = limit / TOKEN_WINDOW_MS;
@@ -1109,15 +1145,21 @@ export class ProviderLimiter {
     }
     const t = this.now();
     const used = this.tokensUsed(provider, model, t);
-    if (used + estTokens <= limit) return 0;
-    const mustFree = used + estTokens - limit;
-    let freed = 0;
-    const log = this.getTokenLog(provider, model);
-    for (const e of log) {
-      freed += e.tokens;
-      if (freed >= mustFree) return Math.max(0, e.at + TOKEN_WINDOW_MS - t);
+    let slidingWait = 0;
+    if (used + estTokens > limit) {
+      const mustFree = used + estTokens - limit;
+      let freed = 0;
+      const log = this.getTokenLog(provider, model);
+      slidingWait = TOKEN_WINDOW_MS;
+      for (const e of log) {
+        freed += e.tokens;
+        if (freed >= mustFree) {
+          slidingWait = Math.max(0, e.at + TOKEN_WINDOW_MS - t);
+          break;
+        }
+      }
     }
-    return TOKEN_WINDOW_MS;
+    return Math.max(slidingWait, this.pacingWaitMs(provider, estTokens, model, agentId));
   }
 
   private async acquireSlot(
@@ -1184,7 +1226,7 @@ export class ProviderLimiter {
   }
 
   async run<T>(req: LimiterRunRequest, fn: () => Promise<T>): Promise<T> {
-    const { provider, model, estTokens, skip503Retry } = req;
+    const { provider, model, estTokens, skip503Retry, agentId } = req;
     if (isRemovedProvider(provider)) {
       throw new LimiterSkipError(provider, model, `${NO_REMAINING_PROVIDER_OUTCOME}: provider '${provider}' was removed from the provider roster`);
     }
@@ -1201,7 +1243,7 @@ export class ProviderLimiter {
     // S3.2: Compute estimatedWaitMs BEFORE sleeping or waiting for a concurrency slot.
     // If estimatedWaitMs > maxBudgetWait, skip immediately in 0ms instead of stalling 5,000ms.
     const maxBudgetWait = this.getMaxBudgetWaitMs(provider, req.maxBudgetWaitMs);
-    const preWait = this.budgetWaitMs(provider, estTokens, model);
+    const preWait = this.budgetWaitMs(provider, estTokens, model, agentId);
     if (!Number.isFinite(preWait) || preWait >= UNSATISFIABLE_BUDGET_WAIT_MS) {
       throw new LimiterSkipError(provider, model, "seat_content_unfit_for_model");
     }
@@ -1215,7 +1257,7 @@ export class ProviderLimiter {
 
     await this.acquireSlot(provider, model, maxBudgetWait, estTokens);
     try {
-      const wait = this.budgetWaitMs(provider, estTokens, model);
+      const wait = this.budgetWaitMs(provider, estTokens, model, agentId);
       if (!Number.isFinite(wait) || wait >= UNSATISFIABLE_BUDGET_WAIT_MS) {
         throw new LimiterSkipError(provider, model, "seat_content_unfit_for_model");
       }
@@ -1233,14 +1275,8 @@ export class ProviderLimiter {
         await this.sleep(wait);
         s.activeExpectedFreeAt = 0;
       }
-      if (this.getTokenLimit(provider, model) !== undefined) {
-        this.getTokenLog(provider, model).push({
-          at: this.now(),
-          tokens: estTokens,
-        });
-      }
-
       let retried503 = false;
+      let loggedTokens = false;
       while (true) {
         const callSkip = this.getSkipReason(provider, model);
         if (callSkip) throw new LimiterSkipError(provider, model, callSkip);
@@ -1250,6 +1286,14 @@ export class ProviderLimiter {
         try {
           const out = await fn();
           this.recordSuccess(provider, model);
+          if (!loggedTokens && this.getTokenLimit(provider, model) !== undefined) {
+            this.getTokenLog(provider, model).push({
+              at: this.now(),
+              tokens: estTokens,
+              ...(agentId !== undefined ? { agentId } : {}),
+            });
+            loggedTokens = true;
+          }
           return out;
         } catch (err: any) {
           const msg = err?.message || String(err);

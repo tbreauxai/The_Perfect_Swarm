@@ -151,6 +151,48 @@ describe("Module 2: Resilient Token Backpressure & Circuit Breaker Isolation", (
     }
   });
 
+  it("paces sequential calls up front from the provider TPM limit instead of a 58s window stall", async () => {
+    const clock = makeClock(Date.UTC(2026, 9, 23, 12, 0, 0));
+    const limiter = new ProviderLimiter(
+      {
+        groq: { concurrency: 1, minSpacingMs: 0, tokensPerMinute: 7000, maxInputTokens: 1500, maxBudgetWaitMs: 65_000 }
+      },
+      clock.now,
+      clock.sleep
+    );
+    const start = clock.now();
+    for (let i = 0; i < 6; i += 1) {
+      await limiter.run({ provider: 'groq', model: 'test-model', estTokens: 1400 }, async () => `ok-${i}`);
+    }
+    // 6 calls x 1400 tokens at 7000 TPM: first call starts immediately, each next call
+    // waits its own proportional share (~12s), never a ~58s oldest-token expiry stall.
+    expect(clock.sleeps.length).toBe(5);
+    for (const ms of clock.sleeps) {
+      expect(ms).toBeGreaterThanOrEqual(11_000);
+      expect(ms).toBeLessThanOrEqual(20_000);
+    }
+    expect(clock.now() - start).toBeGreaterThanOrEqual(60_000);
+  });
+
+  it("derives pacing wait from the provider/model own TPM limit", async () => {
+    const clock = makeClock(Date.UTC(2026, 9, 23, 12, 0, 0));
+    const limiter = new ProviderLimiter(undefined, clock.now, clock.sleep);
+    await limiter.run(
+      { provider: "groq", model: "llama-3.3-70b-versatile", estTokens: 2000, maxBudgetWaitMs: 65_000 },
+      async () => "llama-ok"
+    );
+    await limiter.run(
+      { provider: "groq", model: "openai/gpt-oss-120b", estTokens: 2000, maxBudgetWaitMs: 65_000 },
+      async () => "gpt-oss-ok"
+    );
+    const llamaWait = limiter.pacingWaitMs("groq", 2000, "llama-3.3-70b-versatile");
+    const gptOssWait = limiter.pacingWaitMs("groq", 2000, "openai/gpt-oss-120b");
+    expect(llamaWait).toBeGreaterThan(0);
+    expect(gptOssWait).toBeGreaterThan(0);
+    // llama is 12,000 TPM (10s spacing) vs gpt-oss 7,000 TPM (~17.1s spacing).
+    expect(gptOssWait).toBeGreaterThan(llamaWait);
+  });
+
   it("transient 429 errors with successful retry do not trip circuit breaker", async () => {
     const limiter = new ProviderLimiter({
       groq: { concurrency: 1, minSpacingMs: 0, tokensPerMinute: 7000 }

@@ -14,7 +14,7 @@ import { buildBlackboard } from '../../src/swarm/engine/blackboard.ts';
 import { buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
 import { fitManagerSeatContent, fitProposerSeatContent } from './seatContent.ts';
 import { adaptShadowSnapshot } from './adapter.ts';
-import { runShadowSwarm } from './run.ts';
+import { DEFAULT_SEAT_TIMEOUT_MS, runShadowSwarm } from './run.ts';
 import { buildLockedPick } from './daily.ts';
 import { buildSnapshotBoardFreshness } from './lineFreshness.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
@@ -599,11 +599,16 @@ describe('seat model capability fit', () => {
       expect(joined).toContain(line);
     }
     const lessonOnlyPages = fit.pages.filter(page => /Lessons delivery page/i.test(page.prompt));
-    expect(lessonOnlyPages.length).toBeGreaterThan(0);
+    // 14,358 chars against 5,600 per page needs at least 3 pages; greedy boundary packing hits that minimum.
+    expect(lessonOnlyPages).toHaveLength(3);
     for (const page of lessonOnlyPages) {
+      expect(page.systemInstruction.length + page.prompt.length).toBeGreaterThan(5000);
       expect(page.prompt).toContain('"seat":"a2"');
       expect(page.prompt).toContain('"edge":0');
       expect(page.prompt).toContain('"status":"no_play"');
+      // Lesson-only pages do not repeat the task/slate/dossier context.
+      expect(page.prompt).not.toMatch(/event_id=|Game Slate:|Unified Matchup Dossier:|=== GAME DOSSIER:|Full Slate Part|Analyze today/i);
+      expect(page.systemInstruction).not.toMatch(/event_id=|Game Slate:|Unified Matchup Dossier:|=== GAME DOSSIER:|Full Slate Part/i);
     }
     expect(joined).toMatch(/Jarvis Shadow Lessons[^\n]*page 1\/\d+/i);
     expect(joined).toMatch(/continued on next page/i);
@@ -639,6 +644,112 @@ describe('seat model capability fit', () => {
       expect(seatContentFits(a2Calls[i]!.system, a2Calls[i]!.prompt, bounds)).toBe(true);
     }
   });
+
+  it('sends a2 pages in fewer round trips where the provider budget allows (no hard 7-game cap)', () => {
+    const snapshot = adaptShadowSnapshot(makeRequest(37, SIGNALS));
+    const role = 'Market Proposer';
+    const raw = buildProposerSeatPrompt(snapshot, 'a2', role, undefined, undefined);
+    const geminiFit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a2',
+      role,
+      lessonsBlock: '',
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+      raw,
+    });
+    expect(geminiFit.fits).toBe(true);
+    // The old 7-games-per-page cap forced at least 6 pages for 37 games.
+    expect(geminiFit.pages.length).toBeLessThan(6);
+    expect(new Set(geminiFit.pages.flatMap(page => page.eventIds)).size).toBe(37);
+  });
+
+  it('finishes an 18-call a2 seat within the per-seat budget and continues with the other proposer on timeout', async () => {
+    // 60 games page as 15 slate pages; the 14,358-char lessons add 3 lesson pages = 18 Groq calls.
+    const snapshot = adaptShadowSnapshot(makeRequest(60, SIGNALS));
+    const role = 'Market Proposer';
+    const { doc, block } = buildLessonsBlockOfLength(14_358);
+    const runNow = new Date('2026-12-19T17:00:00.000Z');
+    const boardFreshness = buildSnapshotBoardFreshness(snapshot, { now: runNow });
+    const raw = buildProposerSeatPrompt(snapshot, 'a2', role, undefined, block, boardFreshness);
+    const fit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a2',
+      role,
+      lessonsBlock: block,
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      raw,
+      boardFreshness,
+    });
+    expect(fit.fits).toBe(true);
+    expect(fit.pages).toHaveLength(18);
+    expect(DEFAULT_SEAT_TIMEOUT_MS).toBeGreaterThan(240_000);
+
+    let fakeNow = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    quotaClock = { advance: () => { fakeNow += 60_001; } };
+    vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    const okReport = await runShadowSwarm(snapshot, {
+      timeoutMs: 15000,
+      runId: 'fit-18-calls-ok',
+      now: runNow,
+      slateDate: '2026-12-19',
+      lessons: doc,
+    });
+    expect(okReport.finalStatus).toBe('ok');
+    const a2Ok = okReport.seats.find(seat => seat.seat === 'a2')!;
+    expect(a2Ok.status).toBe('ok');
+    expect(a2Ok.fit?.pages).toBe(18);
+    expect(calls.filter(call => /market/i.test(call.role))).toHaveLength(18);
+
+    // Now make a2 hang on its second page with a tiny seat budget.
+    calls = [];
+    let a2Calls = 0;
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(options: any) {
+        const roleName = String(options.role || '');
+        calls.push({
+          provider: 'groq',
+          role: roleName,
+          model: String(options.modelName || ''),
+          system: String(options.systemInstruction || ''),
+          prompt: String(options.prompt || ''),
+        });
+        if (!/market/i.test(roleName)) return JSON.stringify(MANAGER_CARD);
+        a2Calls += 1;
+        if (a2Calls === 1) return JSON.stringify(A2_CARD);
+        await new Promise((_, reject) => {
+          const timer = setTimeout(() => reject(new Error('mock a2 page stayed slow')), 1000);
+          options.signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(new Error('aborted'));
+          }, { once: true });
+        });
+      },
+    } as any);
+    const timeoutReport = await runShadowSwarm(snapshot, {
+      seatTimeoutMs: 120,
+      runId: 'fit-18-calls-timeout',
+      now: runNow,
+      slateDate: '2026-12-19',
+      lessons: doc,
+    });
+    const a2 = timeoutReport.seats.find(seat => seat.seat === 'a2')!;
+    expect(a2.status).toBe('error');
+    expect(a2.error).toMatch(/seat_timeout/);
+    expect(a2.error).toContain('a2');
+    expect(a2.error).toContain('pages needed: 18');
+    expect(a2.error).toContain('pages got: 1');
+    expect(timeoutReport.errors.some(entry => entry.seat === 'a2' && /seat_timeout.*pages needed: 18.*pages got: 1/i.test(entry.message))).toBe(true);
+    expect(timeoutReport.seats.find(seat => seat.seat === 'critic')!.status).toBe('ok');
+    expect(calls.filter(call => /godview|compiler|manager/i.test(call.role)).length).toBeGreaterThan(0);
+    expect(timeoutReport.finalStatus).toBe('ok');
+    expect(timeoutReport.finalManagerResult).toBeTruthy();
+    expect((timeoutReport.finalManagerResult as any).picks?.length).toBeGreaterThan(0);
+  }, 30000);
 
   it('fails a2 on a lesson block that cannot fit after paging with a named block and size reason', async () => {
     const hugeDoc = parseLessonsMarkdown(

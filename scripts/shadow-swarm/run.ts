@@ -95,7 +95,10 @@ import type {
   ShadowValidation,
 } from './types.ts';
 
-export const DEFAULT_SHADOW_TIMEOUT_MS = 240_000;
+/** Per-seat time budget. A slow seat fails with a named reason without stopping other seats. */
+export const DEFAULT_SEAT_TIMEOUT_MS = 360_000;
+/** Back-compat alias: timeoutMs now maps to the per-seat budget. */
+export const DEFAULT_SHADOW_TIMEOUT_MS = DEFAULT_SEAT_TIMEOUT_MS;
 
 const SEAT_ORDER: ShadowSeatId[] = ['a1', 'a2', 'critic', 'manager'];
 const PARALLEL_GROUPS: ShadowSeatId[][] = [['a1', 'a2'], ['critic'], ['manager']];
@@ -107,7 +110,12 @@ const DEFAULT_ROLES: Record<ShadowSeatId, string> = {
 };
 
 export interface RunShadowSwarmOptions {
+  /** Per-seat time budget in ms. */
+  seatTimeoutMs?: number;
+  /** Legacy alias for seatTimeoutMs (per-seat budget). */
   timeoutMs?: number;
+  /** Optional whole-run safety cap in ms; normal limits come from each seat budget. */
+  runTimeoutMs?: number;
   runId?: string;
   lessons?: LessonsDocument | null;
   /** Target Manager ticket size (shadow daily parlay = 3). Overrides task parsing. */
@@ -632,6 +640,163 @@ function unfitSeatReport(params: {
   };
 }
 
+interface SeatBudget {
+  seat: ShadowSeatId;
+  controller: AbortController;
+  signal: AbortSignal;
+  timeoutMs: number;
+  pagesNeeded: number;
+  pagesCompleted: number;
+  timedOut: boolean;
+  startedAtMs: number;
+  timeoutPromise: Promise<'seat_timeout'>;
+  timeoutMessage(): string;
+  notePageCompleted(): void;
+  dispose(): void;
+}
+
+function seatTimeoutMessage(seat: ShadowSeatId, timeoutMs: number, pagesNeeded: number, pagesGot: number): string {
+  return `seat_timeout (${seat}): ran out of time after ${pagesGot}/${pagesNeeded} pages (pages needed: ${pagesNeeded}, pages got: ${pagesGot}; seat budget: ${timeoutMs}ms)`;
+}
+
+function createSeatBudget(
+  seat: ShadowSeatId,
+  pagesNeeded: number,
+  timeoutMs: number,
+  parentSignal: AbortSignal,
+): SeatBudget {
+  const controller = new AbortController();
+  let resolveTimeout!: (value: 'seat_timeout') => void;
+  const timeoutPromise = new Promise<'seat_timeout'>((resolve) => {
+    resolveTimeout = resolve;
+  });
+  const budget: SeatBudget = {
+    seat,
+    controller,
+    signal: controller.signal,
+    timeoutMs,
+    pagesNeeded: Math.max(1, pagesNeeded),
+    pagesCompleted: 0,
+    timedOut: false,
+    startedAtMs: Date.now(),
+    timeoutPromise,
+    timeoutMessage() {
+      return seatTimeoutMessage(seat, timeoutMs, budget.pagesNeeded, budget.pagesCompleted);
+    },
+    notePageCompleted() {
+      budget.pagesCompleted = Math.min(budget.pagesNeeded, budget.pagesCompleted + 1);
+    },
+    dispose() {
+      clearTimeout(timer);
+      parentSignal.removeEventListener('abort', onParentAbort);
+    },
+  };
+  const onParentAbort = () => {
+    if (!controller.signal.aborted) controller.abort(parentSignal.reason || new Error('Run aborted'));
+  };
+  if (parentSignal.aborted) {
+    onParentAbort();
+  } else {
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    budget.timedOut = true;
+    const message = budget.timeoutMessage();
+    if (!controller.signal.aborted) controller.abort(new Error(message));
+    resolveTimeout('seat_timeout');
+  }, timeoutMs);
+  (timer as any).unref?.();
+  return budget;
+}
+
+function timeoutAttempt(budget: SeatBudget, kind: 'initial' | 'repair' | 'manager' = 'initial'): AttemptOutcome {
+  const message = budget.timeoutMessage();
+  const now = new Date();
+  const attempt: ShadowAttempt = {
+    attempt: 1,
+    kind,
+    provider: '',
+    model: '',
+    startedAt: new Date(budget.startedAtMs).toISOString(),
+    finishedAt: now.toISOString(),
+    durationMs: Math.max(0, now.getTime() - budget.startedAtMs),
+    rawText: '',
+    parsedJson: null,
+    validation: { ok: false, error: message },
+    error: message,
+  };
+  return {
+    attempt,
+    ok: false,
+    threw: true,
+    error: message,
+    rawText: '',
+    parsedJson: null,
+    validation: { ok: false, error: message },
+    violations: [],
+    violationCodes: [],
+    rawPicks: [],
+    rawVerdicts: [],
+    fallbacks: [],
+  };
+}
+
+function seatTimeoutOutcome(params: {
+  budget: SeatBudget;
+  order: number;
+  snapshot: ShadowSnapshot;
+  agents: Partial<Record<ShadowSeatId, Agent>>;
+  fit: SeatFitRecord;
+  isCritic?: boolean;
+  citedRows?: string[];
+}): ScorecardSeatOutcome {
+  const { budget, order, snapshot, agents, fit, isCritic, citedRows } = params;
+  const seat = budget.seat;
+  const meta = configuredSeatMeta(seat, snapshot, agents);
+  const message = budget.timeoutMessage();
+  const now = new Date();
+  return {
+    report: {
+      seat,
+      role: meta.role,
+      order,
+      provider: meta.configuredProvider,
+      model: meta.configuredModel,
+      configuredProvider: meta.configuredProvider,
+      configuredModel: meta.configuredModel,
+      startedAt: new Date(budget.startedAtMs).toISOString(),
+      finishedAt: now.toISOString(),
+      durationMs: Math.max(0, now.getTime() - budget.startedAtMs),
+      rawText: '',
+      parsedJson: null,
+      validation: { ok: false, error: message },
+      repaired: false,
+      status: 'error',
+      attempts: [],
+      fit,
+      ...(isCritic
+        ? {
+            ...(citedRows ? { citedRows: citedRows.map((row) => row.toUpperCase()) } : {}),
+            rawPicks: [],
+            rawVerdicts: [],
+          }
+        : {}),
+      error: message,
+    },
+    errors: [{ seat, role: meta.role, message }],
+  };
+}
+
+function managerTimeoutOutcome(params: {
+  budget: SeatBudget;
+  snapshot: ShadowSnapshot;
+  agents: Partial<Record<ShadowSeatId, Agent>>;
+  fit: SeatFitRecord;
+}): { report: ShadowSeatReport; finalManagerResult: null; errors: ShadowErrorEntry[] } {
+  const outcome = seatTimeoutOutcome({ ...params, order: 4 });
+  return { report: outcome.report, finalManagerResult: null, errors: outcome.errors };
+}
+
 async function callScorecardAttempt(params: {
   agent: Agent;
   seat: 'a1' | 'a2' | 'critic';
@@ -838,13 +1003,14 @@ async function executePagedScorecardSeat(params: {
   isCritic: boolean;
   runId: string;
   signal: AbortSignal;
+  budget: SeatBudget;
   snapshot: ShadowSnapshot;
   agents: Partial<Record<ShadowSeatId, Agent>>;
   citedRows?: string[];
   buildRepairPrompt?: (basePrompt: string, error?: string) => string;
   validate?: (scorecard: any) => { ok: boolean; error?: string; violations?: ShadowContractViolation[] };
 }): Promise<ScorecardSeatOutcome> {
-  const { agent, seat, order, pages, fallbackPrompt, fallbackSystem, fit, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal, snapshot, agents, citedRows, buildRepairPrompt, validate } = params;
+  const { agent, seat, order, pages, fallbackPrompt, fallbackSystem, fit, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal, budget, snapshot, agents, citedRows, buildRepairPrompt, validate } = params;
   const meta = configuredSeatMeta(seat, snapshot, agents);
   const errors: ShadowErrorEntry[] = [];
   const attempts: ShadowAttempt[] = [];
@@ -857,16 +1023,35 @@ async function executePagedScorecardSeat(params: {
   let lastOutcome: AttemptOutcome | undefined;
   let repaired = false;
 
+  const pageSignal = budget.signal;
+  const applyTimeoutName = (outcome: AttemptOutcome): AttemptOutcome => {
+    if (!budget.timedOut || outcome.ok) return outcome;
+    const message = budget.timeoutMessage();
+    outcome.error = message;
+    outcome.threw = true;
+    outcome.validation = { ok: false, error: message };
+    outcome.attempt.error = message;
+    outcome.attempt.validation = { ok: false, error: message };
+    return outcome;
+  };
   for (let index = 0; index < pages.length; index += 1) {
     const page = pages[index]!;
     const pagePrompt = page.prompt || fallbackPrompt;
     const pageSystem = page.systemInstruction || fallbackSystem;
     const pageLabel = `part ${index + 1}/${pages.length}`;
-    const first = await callScorecardAttempt({
+    if (budget.timedOut) {
+      const timedOut = timeoutAttempt(budget);
+      timedOut.attempt.attempt = attempts.length + 1;
+      attempts.push(timedOut.attempt);
+      errors.push({ seat, role: meta.role, attempt: attempts.length, message: `${timedOut.error} (${pageLabel})` });
+      failedOutcome = timedOut;
+      break;
+    }
+    const first = applyTimeoutName(await callScorecardAttempt({
       agent, seat, kind: 'initial', attemptNo: attempts.length + 1, prompt: pagePrompt,
       systemInstruction: pageSystem, schema, responseJsonSchema, maxTokens, maxTokensCap,
-      isCritic, citedRows, runId, signal, validate,
-    });
+      isCritic, citedRows, runId, signal: pageSignal, validate,
+    }));
     attempts.push(first.attempt);
     let outcome = first;
     let pageRepaired = false;
@@ -886,11 +1071,11 @@ async function executePagedScorecardSeat(params: {
         buildRepairPrompt: builder,
         maxExtraChars: PROPOSER_REPAIR_RESERVE_CHARS,
       });
-      const second = await callScorecardAttempt({
+      const second = applyTimeoutName(await callScorecardAttempt({
         agent, seat, kind: 'repair', attemptNo: attempts.length + 1, prompt: repairPrompt,
         systemInstruction: pageSystem, schema, responseJsonSchema, maxTokens, maxTokensCap,
-        isCritic, citedRows, runId, signal, validate,
-      });
+        isCritic, citedRows, runId, signal: pageSignal, validate,
+      }));
       attempts.push(second.attempt);
       if (second.ok) {
         outcome = second;
@@ -901,14 +1086,16 @@ async function executePagedScorecardSeat(params: {
           ...second,
           rawText: first.rawText || second.rawText,
           parsedJson: first.parsedJson ?? second.parsedJson,
-          validation: first.validation,
+          validation: budget.timedOut ? second.validation : first.validation,
           violations: first.violations,
           violationCodes: first.violationCodes,
           rawPicks: first.rawPicks.length > 0 ? first.rawPicks : second.rawPicks,
           rawVerdicts: first.rawVerdicts.length > 0 ? first.rawVerdicts : second.rawVerdicts,
           coercedFromLegacy: first.coercedFromLegacy,
           criticRequest: first.criticRequest || second.criticRequest,
-          error: `repair call failed: ${second.error || 'provider call failed'}`,
+          error: budget.timedOut
+            ? budget.timeoutMessage()
+            : `repair call failed: ${second.error || 'provider call failed'}`,
         };
         errors.push({ seat, role: meta.role, attempt: attempts.length, message: `${failedOutcome.error} (${pageLabel})` });
         break;
@@ -929,6 +1116,7 @@ async function executePagedScorecardSeat(params: {
       unstructured: '',
     });
     pageIds.push(page.eventIds);
+    budget.notePageCompleted();
   }
 
   let finalOutcome: AttemptOutcome;
@@ -965,7 +1153,7 @@ async function executePagedScorecardSeat(params: {
     }
   }
 
-  const status: ShadowSeatStatus = finalOutcome.ok ? 'ok' : failedOutcome?.threw ? 'error' : 'invalid';
+  const status: ShadowSeatStatus = finalOutcome.ok ? 'ok' : (failedOutcome?.threw || budget.timedOut) ? 'error' : 'invalid';
   const finishedAt = new Date();
   const lastAttempt = attempts[attempts.length - 1]!;
   const seatFallbacks = attempts.flatMap((attempt) => attempt.fallbacks || []);
@@ -1010,7 +1198,7 @@ async function executePagedScorecardSeat(params: {
   };
 }
 
-async function executeScorecardSeat(params: {
+async function executeScorecardSeatInner(params: {
   agent: Agent;
   seat: 'a1' | 'a2' | 'critic';
   order: number;
@@ -1031,8 +1219,8 @@ async function executeScorecardSeat(params: {
   citedRows?: string[];
   buildRepairPrompt?: (basePrompt: string, error?: string) => string;
   validate?: (scorecard: any) => { ok: boolean; error?: string; violations?: ShadowContractViolation[] };
-}): Promise<ScorecardSeatOutcome> {
-  const { agent, seat, order, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal, snapshot, agents, citedRows, buildRepairPrompt, validate } = params;
+}, budget: SeatBudget): Promise<ScorecardSeatOutcome> {
+  const { agent, seat, order, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, snapshot, agents, citedRows, buildRepairPrompt, validate } = params;
   const meta = configuredSeatMeta(seat, snapshot, agents);
   const fitRecord: SeatFitRecord = params.fit || {
     strategy: 'none',
@@ -1057,7 +1245,7 @@ async function executeScorecardSeat(params: {
   if (params.pages && params.pages.length > 1) {
     return executePagedScorecardSeat({
       agent, seat, order, pages: params.pages, fallbackPrompt: prompt, fallbackSystem: systemInstruction,
-      fit: fitRecord, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal,
+      fit: fitRecord, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, runId, signal: budget.signal, budget,
       snapshot, agents, citedRows, buildRepairPrompt, validate,
     });
   }
@@ -1066,9 +1254,19 @@ async function executeScorecardSeat(params: {
   const startedAt = new Date();
   const startedMs = startedAt.getTime();
 
-  const first = await callScorecardAttempt({
-    agent, seat, kind: 'initial', attemptNo: 1, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, citedRows, runId, signal, validate,
-  });
+  const applySingleTimeoutName = (outcome: AttemptOutcome): AttemptOutcome => {
+    if (!budget.timedOut || outcome.ok) return outcome;
+    const message = budget.timeoutMessage();
+    outcome.error = message;
+    outcome.threw = true;
+    outcome.validation = { ok: false, error: message };
+    outcome.attempt.error = message;
+    outcome.attempt.validation = { ok: false, error: message };
+    return outcome;
+  };
+  const first = applySingleTimeoutName(await callScorecardAttempt({
+    agent, seat, kind: 'initial', attemptNo: 1, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, citedRows, runId, signal: budget.signal, validate,
+  }));
   attempts.push(first.attempt);
 
   let finalOutcome = first;
@@ -1084,6 +1282,14 @@ async function executeScorecardSeat(params: {
       attempt: 1,
       message: first.error || 'provider call failed',
     });
+  } else if (budget.timedOut) {
+    finalOutcome = applySingleTimeoutName({ ...first, threw: true } as AttemptOutcome);
+    errors.push({
+      seat,
+      role: meta.role,
+      attempt: 1,
+      message: finalOutcome.error || 'seat_timeout',
+    });
   } else {
     const repairBuilder = buildRepairPrompt || buildScorecardRepairPrompt;
     const repairPrompt = fitRepairPromptForSeat({
@@ -1095,9 +1301,9 @@ async function executeScorecardSeat(params: {
       error: first.validation.error,
       buildRepairPrompt: repairBuilder,
     });
-    const second = await callScorecardAttempt({
-      agent, seat, kind: 'repair', attemptNo: 2, prompt: repairPrompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, citedRows, runId, signal, validate,
-    });
+    const second = applySingleTimeoutName(await callScorecardAttempt({
+      agent, seat, kind: 'repair', attemptNo: 2, prompt: repairPrompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, citedRows, runId, signal: budget.signal, validate,
+    }));
     attempts.push(second.attempt);
     if (second.ok) {
       finalOutcome = second;
@@ -1109,14 +1315,16 @@ async function executeScorecardSeat(params: {
         ...second,
         rawText: first.rawText || second.rawText,
         parsedJson: first.parsedJson ?? second.parsedJson,
-        validation: first.validation,
+        validation: budget.timedOut ? second.validation : first.validation,
         violations: first.violations,
         violationCodes: first.violationCodes,
         rawPicks: first.rawPicks.length > 0 ? first.rawPicks : second.rawPicks,
         rawVerdicts: first.rawVerdicts.length > 0 ? first.rawVerdicts : second.rawVerdicts,
         coercedFromLegacy: first.coercedFromLegacy,
         criticRequest: first.criticRequest || second.criticRequest,
-        error: `repair call failed: ${second.error || 'provider call failed'}`,
+        error: budget.timedOut
+          ? budget.timeoutMessage()
+          : `repair call failed: ${second.error || 'provider call failed'}`,
       };
       errors.push({
         seat,
@@ -1142,7 +1350,8 @@ async function executeScorecardSeat(params: {
     }
   }
 
-  const status: ShadowSeatStatus = finalOutcome.ok ? 'ok' : first.threw ? 'error' : 'invalid';
+  if (finalOutcome.ok) budget.notePageCompleted();
+  const status: ShadowSeatStatus = finalOutcome.ok ? 'ok' : (first.threw || budget.timedOut) ? 'error' : 'invalid';
   const finishedAt = new Date();
   const lastAttempt = attempts[attempts.length - 1]!;
   const finalRawPicks = isCritic
@@ -1198,17 +1407,97 @@ async function executeScorecardSeat(params: {
   };
 }
 
+async function executeScorecardSeat(params: {
+  agent: Agent;
+  seat: 'a1' | 'a2' | 'critic';
+  order: number;
+  prompt: string;
+  systemInstruction: string;
+  fit?: SeatFitRecord;
+  unfitReason?: string;
+  pages?: SeatFitPage[];
+  schema: { safeParse: (data: unknown) => any };
+  responseJsonSchema?: Record<string, any>;
+  maxTokens: number;
+  maxTokensCap?: number;
+  isCritic: boolean;
+  runId: string;
+  signal: AbortSignal;
+  seatTimeoutMs?: number;
+  snapshot: ShadowSnapshot;
+  agents: Partial<Record<ShadowSeatId, Agent>>;
+  citedRows?: string[];
+  buildRepairPrompt?: (basePrompt: string, error?: string) => string;
+  validate?: (scorecard: any) => { ok: boolean; error?: string; violations?: ShadowContractViolation[] };
+}): Promise<ScorecardSeatOutcome> {
+  const pagesNeeded = params.pages && params.pages.length > 1 ? params.pages.length : 1;
+  const budgetMs = params.seatTimeoutMs && params.seatTimeoutMs > 0
+    ? params.seatTimeoutMs
+    : DEFAULT_SEAT_TIMEOUT_MS;
+  const budget = createSeatBudget(params.seat, pagesNeeded, budgetMs, params.signal);
+  const fitRecord: SeatFitRecord = params.fit || {
+    strategy: 'none',
+    droppedBlocks: [],
+    pages: 1,
+    originalChars: params.systemInstruction.length + params.prompt.length,
+    sentChars: params.systemInstruction.length + params.prompt.length,
+  };
+  const sentinel = Symbol('seat_timeout');
+  try {
+    const raced = await Promise.race([
+      executeScorecardSeatInner(params, budget),
+      budget.timeoutPromise.then(() => sentinel),
+    ]);
+    if (typeof raced === 'symbol') {
+      return seatTimeoutOutcome({
+        budget,
+        order: params.order,
+        snapshot: params.snapshot,
+        agents: params.agents,
+        fit: fitRecord,
+        isCritic: params.isCritic,
+        citedRows: params.citedRows,
+      });
+    }
+    if (budget.timedOut && !raced.scorecard) {
+      const named = seatTimeoutOutcome({
+        budget,
+        order: params.order,
+        snapshot: params.snapshot,
+        agents: params.agents,
+        fit: fitRecord,
+        isCritic: params.isCritic,
+        citedRows: params.citedRows,
+      });
+      const hasNamed = (raced.errors || []).some((entry) => /seat_timeout/i.test(String(entry.message || '')));
+      return {
+        report: {
+          ...named.report,
+          attempts: raced.report.attempts || [],
+          startedAt: raced.report.startedAt || named.report.startedAt,
+          durationMs: raced.report.durationMs || named.report.durationMs,
+        },
+        errors: hasNamed ? raced.errors : named.errors,
+      };
+    }
+    return raced;
+  } finally {
+    budget.dispose();
+  }
+}
+
 async function executePagedManagerSeat(params: {
   agent: Agent;
   pages: SeatFitPage[];
   fit: SeatFitRecord;
   runId: string;
   signal: AbortSignal;
+  budget: SeatBudget;
   snapshot: ShadowSnapshot;
   agents: Partial<Record<ShadowSeatId, Agent>>;
   targetLegs?: number;
 }): Promise<{ report: ShadowSeatReport; finalManagerResult: any | null; errors: ShadowErrorEntry[] }> {
-  const { agent, pages, fit, runId, signal, snapshot, agents, targetLegs } = params;
+  const { agent, pages, fit, runId, budget, snapshot, agents, targetLegs } = params;
   const meta = configuredSeatMeta('manager', snapshot, agents);
   const errors: ShadowErrorEntry[] = [];
   const attempts: ShadowAttempt[] = [];
@@ -1226,10 +1515,37 @@ async function executePagedManagerSeat(params: {
   for (let index = 0; index < pages.length; index += 1) {
     const page = pages[index]!;
     const pageLabel = `part ${index + 1}/${pages.length}`;
+    if (budget.timedOut) {
+      const message = budget.timeoutMessage();
+      const now = new Date();
+      const attempt: ShadowAttempt = {
+        attempt: attempts.length + 1,
+        kind: 'manager',
+        provider: lastUsed.provider,
+        model: lastUsed.model,
+        startedAt: now.toISOString(),
+        finishedAt: now.toISOString(),
+        durationMs: 0,
+        rawText: '',
+        parsedJson: null,
+        validation: { ok: false, error: message },
+        fit,
+        error: message,
+      };
+      attempts.push(attempt);
+      rawText = '';
+      parsedJson = null;
+      validation = attempt.validation;
+      error = `${message} (${pageLabel})`;
+      errors.push({ seat: 'manager', role: meta.role, attempt: attempt.attempt, message: error });
+      parsedPages.length = 0;
+      status = 'error';
+      break;
+    }
     agent.setSystemInstruction(page.systemInstruction);
     const context = new SwarmContext();
     (context as any).id = `${runId}:manager:${index + 1}`;
-    (context as any).abortSignal = signal;
+    (context as any).abortSignal = budget.signal;
     const attemptStartedAt = new Date();
     const attemptStartedMs = attemptStartedAt.getTime();
     let raw: unknown;
@@ -1240,7 +1556,7 @@ async function executePagedManagerSeat(params: {
         zodSchema: ManagerResponseSchema,
         bypassCache: true,
         groqMode: 'chat',
-        signal,
+        signal: budget.signal,
       } as any);
     } catch (err) {
       thrown = err;
@@ -1265,7 +1581,9 @@ async function executePagedManagerSeat(params: {
     let pageValidation: ShadowValidation = { ok: true };
     let pageParsed: any = null;
     if (thrown !== undefined) {
-      pageError = `provider call failed: ${errorText(thrown)}`;
+      pageError = budget.timedOut
+        ? budget.timeoutMessage()
+        : `provider call failed: ${errorText(thrown)}`;
       pageValidation = { ok: false, error: pageError };
       status = 'error';
     } else {
@@ -1319,9 +1637,15 @@ async function executePagedManagerSeat(params: {
       break;
     }
     parsedPages.push(pageParsed);
+    budget.notePageCompleted();
   }
 
   let finalManagerResult: any | null = null;
+  if (status === 'error' && budget.timedOut && !error) {
+    error = budget.timeoutMessage();
+    validation = { ok: false, error };
+    errors.push({ seat: 'manager', role: meta.role, attempt: attempts.length, message: error });
+  }
   if (status === 'ok' && parsedPages.length === pages.length) {
     const merged = mergeManagerResponses(parsedPages, { targetLegs });
     const parsedMerged = ManagerResponseSchema.safeParse(merged);
@@ -1363,7 +1687,7 @@ async function executePagedManagerSeat(params: {
   return { report, finalManagerResult, errors };
 }
 
-async function executeManagerSeat(params: {
+async function executeManagerSeatInner(params: {
   agent: Agent;
   prompt: string;
   systemInstruction: string;
@@ -1375,8 +1699,8 @@ async function executeManagerSeat(params: {
   snapshot: ShadowSnapshot;
   agents: Partial<Record<ShadowSeatId, Agent>>;
   targetLegs?: number;
-}): Promise<{ report: ShadowSeatReport; finalManagerResult: any | null; errors: ShadowErrorEntry[] }> {
-  const { agent, prompt, systemInstruction, runId, signal, snapshot, agents, targetLegs } = params;
+}, budget: SeatBudget): Promise<{ report: ShadowSeatReport; finalManagerResult: any | null; errors: ShadowErrorEntry[] }> {
+  const { agent, prompt, systemInstruction, runId, snapshot, agents, targetLegs } = params;
   const meta = configuredSeatMeta('manager', snapshot, agents);
   const fitRecord: SeatFitRecord = params.fit || {
     strategy: 'none',
@@ -1400,14 +1724,14 @@ async function executeManagerSeat(params: {
   }
   if (params.pages && params.pages.length > 1) {
     return executePagedManagerSeat({
-      agent, pages: params.pages, fit: fitRecord, runId, signal, snapshot, agents, targetLegs,
+      agent, pages: params.pages, fit: fitRecord, runId, signal: budget.signal, budget, snapshot, agents, targetLegs,
     });
   }
   const errors: ShadowErrorEntry[] = [];
   agent.setSystemInstruction(systemInstruction);
   const context = new SwarmContext();
   (context as any).id = `${runId}:manager`;
-  (context as any).abortSignal = signal;
+  (context as any).abortSignal = budget.signal;
   const startedAt = new Date();
   const startedMs = startedAt.getTime();
 
@@ -1419,7 +1743,7 @@ async function executeManagerSeat(params: {
       zodSchema: ManagerResponseSchema,
       bypassCache: true,
       groqMode: 'chat',
-      signal,
+      signal: budget.signal,
     } as any);
   } catch (err) {
     thrown = err;
@@ -1445,7 +1769,9 @@ async function executeManagerSeat(params: {
   let error: string | undefined;
 
   if (thrown !== undefined) {
-    error = `provider call failed: ${errorText(thrown)}`;
+    error = budget.timedOut
+      ? budget.timeoutMessage()
+      : `provider call failed: ${errorText(thrown)}`;
     validation = { ok: false, error };
     errors.push({ seat: 'manager', role: meta.role, attempt: 1, message: error });
   } else {
@@ -1490,7 +1816,8 @@ async function executeManagerSeat(params: {
     ...(fallbacks.length > 0 ? { fallbacks, fallback: fallbacks[0] } : {}),
     ...(error ? { error } : {}),
   };
-  const status: ShadowSeatStatus = validation.ok ? 'ok' : thrown !== undefined ? 'error' : 'invalid';
+  if (validation.ok) budget.notePageCompleted();
+  const status: ShadowSeatStatus = validation.ok ? 'ok' : (thrown !== undefined || budget.timedOut) ? 'error' : 'invalid';
   const report: ShadowSeatReport = {
     seat: 'manager',
     role: meta.role,
@@ -1513,6 +1840,71 @@ async function executeManagerSeat(params: {
     ...(error ? { error } : {}),
   };
   return { report, finalManagerResult, errors };
+}
+
+async function executeManagerSeat(params: {
+  agent: Agent;
+  prompt: string;
+  systemInstruction: string;
+  fit?: SeatFitRecord;
+  unfitReason?: string;
+  pages?: SeatFitPage[];
+  runId: string;
+  signal: AbortSignal;
+  seatTimeoutMs?: number;
+  snapshot: ShadowSnapshot;
+  agents: Partial<Record<ShadowSeatId, Agent>>;
+  targetLegs?: number;
+}): Promise<{ report: ShadowSeatReport; finalManagerResult: any | null; errors: ShadowErrorEntry[] }> {
+  const pagesNeeded = params.pages && params.pages.length > 1 ? params.pages.length : 1;
+  const budgetMs = params.seatTimeoutMs && params.seatTimeoutMs > 0
+    ? params.seatTimeoutMs
+    : DEFAULT_SEAT_TIMEOUT_MS;
+  const budget = createSeatBudget('manager', pagesNeeded, budgetMs, params.signal);
+  const fitRecord: SeatFitRecord = params.fit || {
+    strategy: 'none',
+    droppedBlocks: [],
+    pages: 1,
+    originalChars: params.systemInstruction.length + params.prompt.length,
+    sentChars: params.systemInstruction.length + params.prompt.length,
+  };
+  const sentinel = Symbol('seat_timeout');
+  try {
+    const raced = await Promise.race([
+      executeManagerSeatInner(params, budget),
+      budget.timeoutPromise.then(() => sentinel),
+    ]);
+    if (typeof raced === 'symbol') {
+      return managerTimeoutOutcome({
+        budget,
+        snapshot: params.snapshot,
+        agents: params.agents,
+        fit: fitRecord,
+      });
+    }
+    if (budget.timedOut && !raced.finalManagerResult) {
+      const named = managerTimeoutOutcome({
+        budget,
+        snapshot: params.snapshot,
+        agents: params.agents,
+        fit: fitRecord,
+      });
+      const hasNamed = (raced.errors || []).some((entry) => /seat_timeout/i.test(String(entry.message || '')));
+      return {
+        report: {
+          ...named.report,
+          attempts: raced.report.attempts || [],
+          startedAt: raced.report.startedAt || named.report.startedAt,
+          durationMs: raced.report.durationMs || named.report.durationMs,
+        },
+        finalManagerResult: null,
+        errors: hasNamed ? raced.errors : named.errors,
+      };
+    }
+    return raced;
+  } finally {
+    budget.dispose();
+  }
 }
 
 function deriveFinalStatus(managerResult: any): ShadowFinalStatus {
@@ -1736,9 +2128,13 @@ export async function runShadowSwarm(
 ): Promise<ShadowRunReport> {
   assertShadowSnapshotContextComplete(snapshot);
   const runId = options.runId || `shadow-${randomUUID()}`;
-  const timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_SHADOW_TIMEOUT_MS;
+  const seatTimeoutMs =
+    options.seatTimeoutMs && options.seatTimeoutMs > 0
+      ? options.seatTimeoutMs
+      : (options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : DEFAULT_SEAT_TIMEOUT_MS);
+  const runTimeoutMs = options.runTimeoutMs && options.runTimeoutMs > 0 ? options.runTimeoutMs : undefined;
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const timeout = runTimeoutMs ? setTimeout(() => controller.abort(), runTimeoutMs) : undefined;
   const startedAt = new Date();
   const startedMs = startedAt.getTime();
   const runReferenceNow =
@@ -1854,6 +2250,7 @@ export async function runShadowSwarm(
         isCritic: false,
         runId,
         signal: controller.signal,
+        seatTimeoutMs,
         snapshot,
         agents,
       }),
@@ -1872,6 +2269,7 @@ export async function runShadowSwarm(
         isCritic: false,
         runId,
         signal: controller.signal,
+        seatTimeoutMs,
         snapshot,
         agents,
       }),
@@ -1893,16 +2291,29 @@ export async function runShadowSwarm(
     reports.set('a2', a2Outcome.report);
     errors.push(...a1Outcome.errors, ...a2Outcome.errors);
 
-    if (!a1Outcome.scorecard || !a2Outcome.scorecard) {
+    const analystConfigs = [
+      { seat: 'a1' as const, agent: a1, outcome: a1Outcome },
+      { seat: 'a2' as const, agent: a2, outcome: a2Outcome },
+    ];
+    const isSeatTimeoutOutcome = (outcome: ScorecardSeatOutcome): boolean =>
+      /seat_timeout/i.test(String(outcome.report.error || '')) ||
+      outcome.errors.some((entry) => /seat_timeout/i.test(String(entry.message || '')));
+    const missingAnalysts = analystConfigs.filter(({ outcome }) => !outcome.scorecard);
+    const onlyTimedOutMissing =
+      missingAnalysts.length > 0 &&
+      missingAnalysts.length < analystConfigs.length &&
+      missingAnalysts.every(({ outcome }) => isSeatTimeoutOutcome(outcome));
+    if (missingAnalysts.length >= analystConfigs.length || (missingAnalysts.length > 0 && !onlyTimedOutMissing)) {
       errors.push({
         message: 'fail-closed: a required analyst scorecard was not valid after one repair attempt; Risk Critic and Manager were not run',
       });
     } else {
-      const analystReports = [
-        [scorecardToAnalystReport({ seat: 'a1', scorecard: a1Outcome.scorecard, repaired: a1Outcome.report.repaired }, a1.role)],
-        [scorecardToAnalystReport({ seat: 'a2', scorecard: a2Outcome.scorecard, repaired: a2Outcome.report.repaired }, a2.role)],
-      ];
-      const overlap = computeAnalystOverlap(a1Outcome.scorecard, a2Outcome.scorecard);
+      const analystReports = analystConfigs.map(({ seat, agent, outcome }) =>
+        outcome.scorecard
+          ? [scorecardToAnalystReport({ seat, scorecard: outcome.scorecard, repaired: outcome.report.repaired }, agent.role)]
+          : []
+      );
+      const overlap = computeAnalystOverlap(a1Outcome.scorecard || undefined, a2Outcome.scorecard || undefined);
       overlapForConsensus = overlap;
       const citedRows = Array.from(new Set([...overlap.a1Rows, ...overlap.a2Rows])).sort(
         (a, b) => Number(a.slice(1)) - Number(b.slice(1))
@@ -1926,10 +2337,9 @@ export async function runShadowSwarm(
         referenceTimeMs: options.referenceTimeMs,
         slateDate: options.slateDate,
       });
-      const analystInput = [
-        { seat: 'a1', scorecard: a1Outcome.scorecard },
-        { seat: 'a2', scorecard: a2Outcome.scorecard },
-      ];
+      const analystInput = analystConfigs
+        .filter(({ outcome }) => Boolean(outcome.scorecard))
+        .map(({ seat, outcome }) => ({ seat, scorecard: outcome.scorecard }));
       const baseCriticTaskEntries = buildCriticRowTask({
         citedRows,
         rowMap,
@@ -1980,6 +2390,7 @@ export async function runShadowSwarm(
         isCritic: true,
         runId,
         signal: controller.signal,
+        seatTimeoutMs,
         snapshot,
         agents,
         citedRows,
@@ -2233,6 +2644,7 @@ export async function runShadowSwarm(
           pages: managerFit.pages,
           runId,
           signal: controller.signal,
+          seatTimeoutMs,
           snapshot,
           agents,
           targetLegs: managerTargetLegs,
@@ -2270,7 +2682,7 @@ export async function runShadowSwarm(
   } catch (err) {
     errors.push({ message: `shadow swarm setup/run failed: ${errorText(err)}` });
   } finally {
-    clearTimeout(timeout);
+    if (timeout) clearTimeout(timeout);
   }
 
   const skipReason =
