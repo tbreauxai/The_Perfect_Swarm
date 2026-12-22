@@ -746,3 +746,24 @@ Base: `main` `dcaf732`. Branch: `fix/tps-lesson-whole-text`.
 - [x] `npm run test:portable` — mock-provider swarm pass, exit 0
 - [x] `npm run test:simulation` — exit 0
 - [x] `node scripts/generate-architecture-map.mjs` — exit 0
+
+---
+
+# Stale Line Veto Regression (`fix/tps-stale-line-veto`)
+
+Base: `main` `4966e3c`. Branch: `fix/tps-stale-line-veto`.
+
+## Audit
+- Current `main` already contains the staleness veto from PR #407 (`dcaf732`): `filterScorecardForFreshness` drops stale proposal rows, `reviseCriticLineMovementVerdicts` forces veto for stale Critic approvals, and `buildLockedPick` refuses stale legs.
+- Local branch `fix/tps-line-freshness-chain` (`49a767d`) is tree-identical to `dcaf732`; rebase on current `main` changed nothing.
+- No separate unpushed staleness branch or commit exists in this workspace.
+
+## Change
+- `scripts/shadow-swarm/lineFreshness.test.ts`: new regression `rejects one stale-age line at proposal, critic, and lock`. Uses a line `SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES + 1` minutes old and checks the proposal filter/prompt, forced Critic veto, and lock rejection on the same row.
+- No production code changed.
+
+## Checks
+- [x] `npx vitest run scripts/shadow-swarm` — 8 files / 101 tests pass
+- [x] `npm run test:unit` — 383 files / 2993 passed / 6 skipped
+- [x] `npm run lint` — exit 0
+- [x] `npm run build` — exit 0
