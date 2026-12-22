@@ -862,3 +862,55 @@ Base: `main` `d02037c`. Branch: `fix/tps-require-lock-win-probability`.
 - **Changed:** `src/swarm/parlayTrigger.ts` (exported via `src/swarm/index.ts`) adds `planParlayTriggerBatches`, `logParlayTriggerPlan`, and `sliceSnapshotDataForEvents`. Eligibility excludes only named rules (`invalid_event_id`, `duplicate_event_id`, `missing_slate_context`, `not_today_ct`, `event_already_started`, `no_priced_main_market_option`); eligible events are kept in order and split into batches of at most 64. Each batch's data preserves all global sections and full untrimmed headers/matchups/injuries/dossiers for its events. The plan log lists every batch id and every excluded event with its rule and detail. `SwarmClient` remote `analyze`/`stream` apply the planner for >64-event parlay triggers and merge multi-batch results. Limit, server route cap, dossiers, and prompt content are untouched.
 - **Tests:** `src/swarm/parlayTrigger.test.ts` 4 tests (81-event slate -> batches 64+6; every input event accounted for by batch or named rule; per-batch context complete; plan log complete; SwarmClient remote stream trigger sends <=64 unique event ids per batch and logs exclusions). Related suites 6 files / 36 tests pass; full unit 385 files passed (exit 0); lint exit 0; architecture map exit 0 (no diff).
 - **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/415 (open, not merged).
+
+---
+
+# Shadow Critic Provider-Capacity Fallback — Walkthrough (`fix/tps-seat-provider-fallback`)
+
+Base: current `main` `6308a7c808f8be121bef48b1be5f4aae75d62cee` (PR #415 merged). Branch: `fix/tps-seat-provider-fallback`.
+
+## Root cause
+
+Live runs at 09:56 UTC and 10:5x UTC on 2026-12-22 ended `NO_PLAY` with `seat run ended failed; no valid ManagerResponse for a 3-leg parlay` even though the slate data was present. OpenRouter returned HTTP 429 `free-models-per-day` for the critic model `nvidia/nemotron-3.5-lightning:free` (daily free quota 50 requests).
+
+A 429/quota error was handled as the end of that seat attempt: the core critic failover hit an unfit backup provider (Groq cannot fit the enumerated verdict critic content in 5,600 chars / 1,500 tokens) and stopped the target loop, and runner-level backup attempts did not keep the seat alive across capacity failures. With no valid critic scorecard the Manager never ran, so the daily pick fell back to the generic failure no-play.
+
+## What changed
+
+1. **Capacity failure classification** (`src/swarm/providers/limiter.ts`)
+   - `ALL_PROVIDERS_EXHAUSTED_OUTCOME = 'all_providers_exhausted'`.
+   - `assessProviderCapacityFailure(provider, err)` classifies HTTP 429 and quota/rate-limit text (`free-models-per-day`, `daily_cap_reached`, `rate_limited`, `quota exceeded`, `RESOURCE_EXHAUSTED`, `too many requests`) as provider capacity failures with named reasons. Non-429 hard 4xx/auth/billing errors are never capacity.
+2. **Core Agent fallback** (`src/swarm/agent.ts`)
+   - Tracks capacity failures per provider.
+   - When a seat is already failing over due to capacity, a backup that cannot take the seat content unchanged is skipped (recorded as unfit) and the next target is tried; no trimming, shorter prompt, or capability downgrade for the backup.
+   - 429/quota with no remaining backup breaks immediately instead of retrying the same provider in place.
+   - Logs `[ProviderCapacity] seat=... provider=... model=... status=... attempt=... outcome=...` and on recovered success `answeredBy=<provider>/<model>`.
+   - If the chain ends with only capacity/unfit/unavailable failures, throws with `outcome = 'all_providers_exhausted'`, `providerFailures[]`, and a message listing every provider/model/status/attempt/reason.
+3. **Shadow critic seat fallback** (`scripts/shadow-swarm/adapter.ts`, `run.ts`, `types.ts`)
+   - `DEFAULT_SHADOW_CRITIC_BACKUP_PROVIDERS` in provider roster order: `gemini/gemini-3.5-flash-lite`, `groq/openai/gpt-oss-20b`, `cohere/command-a-03-2025`, `cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `nvidia/nemotron-3.5-lightning-30b-a3b`. `withDefaultShadowCriticBackups` appends missing defaults to every critic seat (explicit snapshot fallbacks stay first) on a copy so the snapshot summary is unchanged.
+   - The primary critic agent's internal fallbacks are cleared after resolving its backup agents; the seat loop owns provider-by-provider retries so each provider attempt is logged and counted in order.
+   - Every backup receives the same primary-fitted prompt, system instruction, strict verdict schema, and max tokens. If a backup would need trimming, it is marked unfit and skipped (no data trimming, no shorter prompt, no capability downgrade).
+   - 429/quota/invalid-output/timeout/5xx failures continue to the next backup in roster order; non-429 hard 4xx/auth/billing errors fail fast with no backup attempts.
+   - Logs `[ShadowSeatProvider] seat=critic provider=<p> model=<m> status=<429|200|...> attempt=<n> outcome=... reason=...` and on backup success `answeredBy=<provider>/<model>`.
+   - True exhaustion sets `seat.errorCode = 'all_providers_exhausted'`, `seat.providerFailures[]`, `triedCriticSeats[]`, and a named error entry `all_providers_exhausted: seat=critic ...` with each provider reason. `daily.ts` uses that named reason for the no-play pick instead of the generic seat failure.
+   - Learning flag and `SWARM_VERDICT_V1` untouched.
+
+## Fallback chain on live Render keys
+
+`openrouter/nvidia/nemotron-3.5-lightning:free` (primary) → `gemini/gemini-3.5-flash-lite` → `groq/openai/gpt-oss-20b` (recorded unfit for the enumerated critic prompt, no call) → `cohere/command-a-03-2025` → optional keyed `cloudflare` and `nvidia` entries → existing resolved manager-chain entries. At least three backups are configured by default (Gemini, Groq, Cohere on Render).
+
+## Tests
+
+- `scripts/shadow-swarm/shadowSwarm.test.ts`
+  - Critic 429 `free-models-per-day` on OpenRouter falls through to backup providers and returns a valid ManagerResponse; asserts `seat`, `provider`, `model`, `status`, `attempt`, `answeredBy` log fields and that the answering backup got the same prompt/system/schema/maxTokens as the primary.
+  - All providers 429 sets `critic.errorCode = 'all_providers_exhausted'`, `providerFailures` (4 entries, status 429, attempt 1), an errors entry with all reasons, per-provider logs + exhausted summary log, and a named no-play pick reason.
+  - Non-429 hard 400 error fails fast with one primary call, zero backup calls, no `all_providers_exhausted`.
+  - Default critic seat resolves at least 3 keyed backups in roster order.
+- `src/swarm/agent.criticFailover.test.ts`
+  - OpenRouter 429 skips unfit Groq and answers on Gemini with identical content; no compaction event.
+  - All providers 429 throws `all_providers_exhausted` with `providerFailures` and every provider reason.
+- Evidence: related suites 12 files / 179 tests pass; `npm run test:unit` 385 files / 3022 passed / 6 skipped exit 0; `npm run lint` exit 0; `node scripts/generate-architecture-map.mjs` exit 0 (no diff).
+
+## PR
+
+https://github.com/tbreauxai/The_Perfect_Swarm/pull/416 (open, not merged). Commit `9148b63`.
