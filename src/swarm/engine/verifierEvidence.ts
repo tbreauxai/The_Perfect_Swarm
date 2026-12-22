@@ -1,6 +1,7 @@
 import { parseGameHeaders, type GameHeader } from '../context/gameHeaders.ts';
 import type { ToolEvidenceItem } from './seatToolLoop.ts';
 import { isEmptyToolSummary } from '../tools/pullBeforePass.ts';
+import { formatInjuryUnknown, normalizeInjurySummary } from '../injuryState.ts';
 
 function normalizeEvidenceToolName(name: string): string {
   return String(name || '').trim().replace(/_v1$/i, '');
@@ -15,35 +16,13 @@ export function compactInjurySummary(summary: string): string {
     .split(/\r?\n/)
     .map(l => l.trim().replace(INJURY_HEADER_PREFIX, '').trim())
     .filter(Boolean);
-  if (lines.length === 0) return 'No injuries reported';
+  if (lines.length === 0) return formatInjuryUnknown('empty_tool_summary: injury tool returned an empty summary');
 
-  const statusRegex = /\b(OUT|DOUBTFUL|QUESTIONABLE|IR|INJURED\s+RESERVE|SUSPENDED)\b/i;
-  const summaryLines: string[] = [];
-  const keptTeams: string[] = [];
-  for (const rawLine of lines) {
-    if (/^Summary:/i.test(rawLine)) {
-      summaryLines.push(rawLine.replace(/\s+/g, ' ').trim());
-      continue;
-    }
-    const line = rawLine.replace(/^-\s*/, '');
-    const colonIdx = line.indexOf(':');
-    if (colonIdx > 0 && !/:\s*(OUT|DOUBTFUL|QUESTIONABLE|PROBABLE|IR|SUSPENDED)\b/i.test(line.slice(0, colonIdx + 12))) {
-      // Team-grouped format: "BAL: Lamar Jackson (QB): OUT; Adisa Isaac: QUESTIONABLE"
-      const team = line.slice(0, colonIdx).trim();
-      const rest = line.slice(colonIdx + 1).trim();
-      const filteredPlayers = rest
-        .split(';')
-        .map(p => p.trim())
-        .filter(p => statusRegex.test(p));
-      if (filteredPlayers.length > 0) {
-        keptTeams.push(`${team}: ${filteredPlayers.join('; ')}`);
-      }
-    } else if (statusRegex.test(line)) {
-      keptTeams.push(line);
-    }
+  const joined = lines.join(' | ').replace(/\s+/g, ' ').trim();
+  if (isEmptyToolSummary(joined)) {
+    return formatInjuryUnknown('empty_tool_summary: injury tool returned no injury rows');
   }
-  const combined = [...summaryLines, ...keptTeams];
-  return (combined.length > 0 ? combined.join(' | ') : lines.join(' | ')).replace(/\s+/g, ' ').trim();
+  return normalizeInjurySummary(joined, 'empty_tool_summary: injury tool returned no injury rows').text;
 }
 
 export function compactMarketSummary(summary: string): string {

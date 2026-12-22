@@ -8,6 +8,7 @@ import type { GameHeader } from '../../context/gameHeaders.ts';
 import { ESPN_TEAMS, isExplicitNonProSportHint, matchTeamByLabel, normalizeSportHint } from '../injuryAttribution.ts';
 import type { AuthoritativeInjury, EspnTeamEntry } from '../injuryAttribution.ts';
 
+import { isInjuryUnknownOrUnavailable, isMissingInjurySummary } from '../../injuryState.ts';
 import { escapeRegex, normalizeText, rxGroup } from './groundingRules.ts';
 import type { TeamDescriptor } from './groundingRules.ts';
 
@@ -171,6 +172,13 @@ export function collectSuccessfulInjuryCoverage(successfulEvidence: string | und
   }
 
   let currentEventId: string | undefined;
+  let injuryBlockEventId: string | undefined;
+  const lineUnavailable = (text: string): boolean => {
+    // A line that carries real injury statuses is usable coverage, even if the same line
+    // is prefixed with an explicit unknown/unavailable marker or health balance note.
+    if (/\b(?:OUT|DOUBTFUL|QUESTIONABLE|PROBABLE|IR|INJURED\s+RESERVE|SUSPENDED)\b/i.test(text)) return false;
+    return isInjuryUnknownOrUnavailable(text) || isMissingInjurySummary(text);
+  };
   const lines = successfulEvidence.split(/\r?\n/);
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -181,23 +189,48 @@ export function collectSuccessfulInjuryCoverage(successfulEvidence: string | und
       line.match(/^([a-z]{2,5}-\d+):/i);
     if (evMatch) {
       currentEventId = rxGroup(evMatch, 1).trim();
+      injuryBlockEventId = undefined;
+    }
+    if (/^event_id=/i.test(line)) {
+      injuryBlockEventId = undefined;
     }
 
     const bracketInjuryMatch = line.match(/\[INJURY(?:\s*&\s*ROSTER\s*DELTA)?:\s*([a-z0-9-]+)[^\]]*\]/i);
     if (bracketInjuryMatch) {
-      coveredEventIds.add(rxGroup(bracketInjuryMatch, 1).trim());
+      const eventId = rxGroup(bracketInjuryMatch, 1).trim();
+      const rest = line.replace(bracketInjuryMatch[0], '').trim();
+      if (rest) {
+        if (!lineUnavailable(rest)) {
+          coveredEventIds.add(eventId);
+          for (const hit of findTeamMentionsInText(rest, candidates)) {
+            coveredTeamKeys.add(hit.team.key);
+          }
+        }
+        injuryBlockEventId = undefined;
+      } else {
+        injuryBlockEventId = eventId;
+      }
+      continue;
+    }
+
+    if (/^(?:INJ:|Injuries:|-\s*\*\*Injury\s*\/\s*Roster\s*Delta\*\*:|\[INJURY\b)/i.test(line)) {
+      const body = line.replace(/^(?:INJ:|Injuries:|-\s*\*\*Injury\s*\/\s*Roster\s*Delta\*\*:|\[INJURY[^\]]*\])\s*/i, '').trim();
+      // Unknown/unavailable/empty injury reads are NOT successful coverage.
+      if (lineUnavailable(body)) continue;
+      if (currentEventId) {
+        coveredEventIds.add(currentEventId);
+      } else {
+        hasGlobalCoverage = true;
+      }
       for (const hit of findTeamMentionsInText(line, candidates)) {
         coveredTeamKeys.add(hit.team.key);
       }
       continue;
     }
 
-    if (/^(?:INJ:|Injuries:|-\s*\*\*Injury\s*\/\s*Roster\s*Delta\*\*:|\[INJURY\b)/i.test(line)) {
-      if (currentEventId) {
-        coveredEventIds.add(currentEventId);
-      } else {
-        hasGlobalCoverage = true;
-      }
+    if (injuryBlockEventId && !/^===/.test(line)) {
+      if (lineUnavailable(line)) continue;
+      coveredEventIds.add(injuryBlockEventId);
       for (const hit of findTeamMentionsInText(line, candidates)) {
         coveredTeamKeys.add(hit.team.key);
       }

@@ -6,6 +6,12 @@ import type { ValidatedEventContextRow } from '../morning/gameContext.ts';
 import type { SeedManifest } from '../server/slimPayload.ts';
 import type { SlateGame } from '../morning/types.ts';
 import type { PregameLearningContext } from '../morning/supabase.ts';
+import {
+  formatInjuryUnknown,
+  isInjuryUnknownOrUnavailable,
+  normalizeInjurySummary,
+  type InjuryDataState,
+} from '../injuryState.ts';
 
 /** AG10: default-off flag for the deterministic per-game evidence plan. */
 export const GAME_EVIDENCE_PLAN_ENV = 'GAME_EVIDENCE_PLAN';
@@ -61,7 +67,12 @@ export interface GameEvidenceFacts {
   } | null;
   boardData?: { present?: boolean; summary?: string | null } | null;
   injurySummary?: string | null;
-  injuryStatus?: { present?: boolean; uncertain?: boolean } | null;
+  injuryStatus?: {
+    present?: boolean;
+    uncertain?: boolean;
+    state?: InjuryDataState;
+    reason?: string;
+  } | null;
   weatherSummary?: string | null;
   weather?: {
     indoor?: boolean | null;
@@ -106,6 +117,7 @@ function normalizeToolName(tool: string): string {
 function hasUsableSummary(summary?: string | null): boolean {
   const text = String(summary ?? '').trim();
   if (!text) return false;
+  if (isInjuryUnknownOrUnavailable(text)) return false;
   if (/^(?:unavailable|n\/a|not available|error|no data)$/i.test(text)) return false;
   return !isEmptyToolSummary(text);
 }
@@ -226,9 +238,13 @@ export function planGameEvidence(facts: GameEvidenceFacts): GameEvidencePlan {
   const boardDataOk = hasBoardData(normalizedFacts);
 
   const injuryText = String(normalizedFacts.injurySummary ?? '').trim();
+  const injuryUnknown =
+    normalizedFacts.injuryStatus?.state === 'unknown' ||
+    normalizedFacts.injuryStatus?.state === 'unavailable' ||
+    isInjuryUnknownOrUnavailable(injuryText);
   const injuryPresent =
     normalizedFacts.injuryStatus?.present === true ||
-    (normalizedFacts.injuryStatus?.present !== false && hasUsableSummary(injuryText));
+    (!injuryUnknown && normalizedFacts.injuryStatus?.present !== false && hasUsableSummary(injuryText));
   const injuryUncertain =
     normalizedFacts.injuryStatus?.uncertain === true ||
     /\buncertain_questionable\b/i.test(injuryText);
@@ -397,6 +413,10 @@ export function buildGameEvidenceFactsFromDossierEntry(
     .join(' | ');
   const rowsText = String(entry.rows || '').trim();
   const boardText = [optionText, rowsText].filter(Boolean).join(' | ');
+  const injuryResolved = normalizeInjurySummary(
+    entry.injuries,
+    entry.injuryStatusReason || 'missing_injury_data: no injury read carried for this game'
+  );
   return {
     eventId: entry.eventId,
     sport: entry.sport || header?.sport,
@@ -404,7 +424,13 @@ export function buildGameEvidenceFactsFromDossierEntry(
     awayTeam: header?.away,
     postedLines: boardText ? { details: boardText } : null,
     boardData: { present: Boolean(header || rowsText), summary: boardText || undefined },
-    injurySummary: entry.injuries,
+    injurySummary: injuryResolved.text,
+    injuryStatus: {
+      present: injuryResolved.state === 'available',
+      uncertain: /\buncertain_questionable\b/i.test(injuryResolved.text),
+      state: injuryResolved.state,
+      ...(injuryResolved.reason ? { reason: injuryResolved.reason } : {})
+    },
     weatherSummary: entry.weather,
     // The two-hop fetcher skips weather for indoor leagues and roofed games.
     weather: entry.weather === undefined ? { indoor: true } : null,
@@ -418,11 +444,14 @@ export function buildGameEvidenceFactsFromPreloadedContext(
 ): GameEvidenceFacts {
   const sections = row.sections;
   if (!sections) {
+    const reason = 'missing_section: game context has no sections';
     return {
       eventId: row.event_id,
       sport: row.sport,
       postedLines: null,
-      boardData: { present: false }
+      boardData: { present: false },
+      injurySummary: formatInjuryUnknown(reason),
+      injuryStatus: { present: false, uncertain: false, state: 'unknown', reason }
     };
   }
 
@@ -441,21 +470,18 @@ export function buildGameEvidenceFactsFromPreloadedContext(
 
   const injuries = Array.isArray(sections.injuries) ? sections.injuries : [];
   const injuryStatusValue = row.source_status?.injuries?.status;
-  const injuryStatusPresent =
-    injuries.length > 0 ||
-    injuryStatusValue === 'ok' ||
-    injuryStatusValue === 'ready' ||
-    injuryStatusValue === 'empty' ||
-    injuryStatusValue === 'empty_valid';
+  const injuryStatusPresent = injuries.length > 0;
+  const injuryUnavailableReason = `source_status=${injuryStatusValue || 'missing'}: injury feed returned no injury items`;
   const injurySummary =
     injuries.length > 0
       ? injuries
-          .slice(0, 8)
-          .map((injury) => `${injury.player_name}:${injury.status}`)
+          .map((injury) => {
+            const position = injury.position ? ` (${injury.position})` : '';
+            const reason = injury.reason ? ` (${injury.reason})` : '';
+            return `${injury.player_name}${position}:${injury.status}${reason}`;
+          })
           .join(', ')
-      : injuryStatusPresent
-        ? 'None'
-        : undefined;
+      : formatInjuryUnknown(injuryUnavailableReason);
   const injuryUncertain = injuries.some(
     (injury) => injury.status === 'questionable' || injury.status === 'doubtful'
   );
@@ -513,7 +539,12 @@ export function buildGameEvidenceFactsFromPreloadedContext(
     postedLines,
     boardData: { present: odds.length > 0, summary: odds.length > 0 ? 'context_odds' : undefined },
     injurySummary,
-    injuryStatus: { present: injuryStatusPresent, uncertain: injuryUncertain },
+    injuryStatus: {
+      present: injuryStatusPresent,
+      uncertain: injuryUncertain,
+      state: injuryStatusPresent ? 'available' : 'unknown',
+      ...(injuryStatusPresent ? {} : { reason: injuryUnavailableReason })
+    },
     weatherSummary,
     weather: {
       indoor: sections.venue?.indoor === true || weather?.dome_closed === true,
@@ -550,7 +581,22 @@ export function buildGameEvidenceFactsFromSeedManifest(
     const summary = String(section?.summary ?? '').trim();
     return summary || undefined;
   };
-  const injurySummary = summaryFor('get_injury_and_roster_delta');
+  const injurySection = sections.find(
+    (candidate) => normalizeToolName(String(candidate?.tool || '')) === 'get_injury_and_roster_delta'
+  );
+  const rawInjurySummary = String(injurySection?.summary ?? '').trim();
+  const injuryFallbackReason = !injurySection
+    ? 'missing_injury_section: injury tool did not run'
+    : injurySection.success === false
+      ? `feed_error: ${rawInjurySummary || 'injury tool failed'}`
+      : rawInjurySummary
+        ? 'injury_data_unavailable: injury summary had no usable data'
+        : 'empty_tool_summary: injury section has no summary';
+  const injuryResolved = normalizeInjurySummary(
+    injurySection?.success === false ? '' : rawInjurySummary,
+    injuryFallbackReason
+  );
+  const injurySummary = injuryResolved.text;
   const marketSummary = summaryFor('get_market_movement');
   const weatherSummary = summaryFor('get_environment_and_weather');
   const formSummary = summaryFor('get_matchup_fundamentals');
@@ -562,6 +608,12 @@ export function buildGameEvidenceFactsFromSeedManifest(
     },
     boardData: { present: true, summary: manifest.pricing.selection },
     injurySummary,
+    injuryStatus: {
+      present: injuryResolved.state === 'available',
+      uncertain: /\buncertain_questionable\b/i.test(injurySummary),
+      state: injuryResolved.state,
+      ...(injuryResolved.reason ? { reason: injuryResolved.reason } : {})
+    },
     weatherSummary,
     weather: { indoor: manifest.flags.is_dome },
     marketSummary,
@@ -624,6 +676,13 @@ export function buildGameEvidenceFactsFromMorningGame(
           snapshotsCount: lineMovement.snapshotsCount
         }
       : null,
+    injurySummary: formatInjuryUnknown('missing_injury_section: morning slate game has no injury read'),
+    injuryStatus: {
+      present: false,
+      uncertain: false,
+      state: 'unknown',
+      reason: 'missing_injury_section: morning slate game has no injury read'
+    },
     formSummary:
       teamHistory && teamHistory.sampleCount > 0
         ? teamHistory.recentNotes.join('; ')
