@@ -109,7 +109,10 @@ other secret fields are never copied.
 
 Slate data is extracted with the live `parseGameHeaders`/`renderHeaders` helpers. Every compact
 slate line and row option is preserved, and non-slate extra sections already in `data` (intel,
-injuries, guardrails) are included as `Snapshot Context` for the proposers only. The shadow tool
+injuries, guardrails) are included as `Snapshot Context` for the proposers only. Snapshot injury
+lines with no real rows (`None reported`, zero-out counts, or metadata-only summaries) normalize to
+`Injury status: unknown` with a named reason; genuine injury rows stay available with the full
+list. The shadow tool
 always runs the scorecard seat flow even if the exported request had `scorecardMode: false`
 (recorded in the report snapshot summary as `scorecardMode`).
 
@@ -430,7 +433,11 @@ The prompt block includes only active rules (`status: active`, `validated`, or `
 `inactive`, `killed`, `demo`, and unknown-status rules are excluded. Active rules and observations
 are ordered by newest applied/updated date first, then id, and at most 12 lessons are rendered in
 total; when more are available, a final line notes the omitted count. Prompt lines keep the
-`[RULE-...]` / `[OBS-...]` format used by citation parsing.
+`[RULE-...]` / `[OBS-...]` format used by citation parsing. When the rendered block does not fit
+the seat provider budget, the fit layer splits it whole at lesson boundaries into numbered pages
+with continuation markers and gives every page to the seat in order; lesson pages never cut or
+drop a lesson. A block that still cannot fit fails the seat with a named reason that includes the
+block name and size (for example `block "lessons" size=... chars`).
 
 The lesson set has a SHA-256 `hash` (`sha256:...`) and a 12-char `version`. `run` stores the
 full summary in report `lessons` (`rulesApplied`, `observationsApplied`, `promptSeats`, hash,

@@ -26,6 +26,7 @@ import {
   getSeatFitBounds,
   seatContentFits,
   type FitSeatContentResult,
+  type SeatFitPagingExtras,
   type SeatTrimStep,
 } from '../../src/swarm/engine/seatFit.ts';
 import type { ShadowSnapshot } from './adapter.ts';
@@ -37,6 +38,7 @@ import {
   formatBoardFreshnessPrompt,
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
+import { splitLessonsPromptBlock } from './lessons.ts';
 
 /** 380 chars reserved on every paged proposer call for a one-shot repair note. */
 export const PROPOSER_REPAIR_RESERVE_CHARS = 380;
@@ -103,22 +105,37 @@ export function fitProposerSeatContent(params: {
       : 'Lead with directional steam and line movement value; confirm with form and roster health.') +
     ` Hard distinct-game rule: NEVER select two legs from the same event_id; cap parlay legs at ${headers.length}.`;
   const rawLessons = String(lessonsBlock || '').trim();
-  const lessonsSection = rawLessons ? `\n\n${rawLessons}` : '';
   const composePrompt = (page: {
     headersText: string;
     dossierText: string;
     eventIds: string[];
     index: number;
     total: number;
-  }) => {
+  }, extras?: SeatFitPagingExtras) => {
+    const pageLessons = extras?.requiredBlockText !== undefined ? extras.requiredBlockText : rawLessons;
+    const lessonsSection = pageLessons ? `\n\n${pageLessons}` : '';
+    const base = `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleLine}${lessonsSection}`;
+    if (extras?.blockOnly) {
+      const blankCard = JSON.stringify({
+        seat,
+        picks: [],
+        edge: 0,
+        key_risk: 'lessons page only',
+        confidence: 0,
+        status: 'no_play',
+      });
+      return (
+        `${base}\n\nLessons delivery page ${page.index + 1}/${page.total} (no game slate on this page).` +
+        `\n\nThis page delivers lesson guidance only. Return ONLY this valid scorecard JSON with no game picks: ${blankCard}`
+      );
+    }
     const pageEventIds = new Set((page.eventIds || []).map((id) => String(id).toLowerCase()));
     const pageRowIds = boardFreshness.rowIds.filter((rowId) =>
       pageEventIds.has((boardFreshness.eventIdByRow.get(rowId) || '').toLowerCase())
     );
     const freshnessSection = formatBoardFreshnessPrompt(boardFreshness, { rowIds: pageRowIds });
     return (
-      `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleLine}${lessonsSection}` +
-      `\n\nFull Slate Part ${page.index + 1}/${page.total}\n\nGame Slate:\n${page.headersText}` +
+      `${base}\n\nFull Slate Part ${page.index + 1}/${page.total}\n\nGame Slate:\n${page.headersText}` +
       `${page.dossierText ? `\n\nUnified Matchup Dossier:\n${page.dossierText}` : ''}` +
       freshnessSection
     );
@@ -141,6 +158,15 @@ export function fitProposerSeatContent(params: {
       headerOptionsLimit: 0,
       toolSchemaChars: 2,
       dossierCharReserve: 35,
+      ...(rawLessons
+        ? {
+            requiredBlock: {
+              name: 'lessons',
+              text: rawLessons,
+              split: splitLessonsPromptBlock,
+            },
+          }
+        : {}),
       composePrompt,
     },
   });
@@ -195,7 +221,7 @@ export function fitManagerSeatContent(params: {
   const targetLegSection = targetLegs
     ? `\n\n${buildManagerTargetLegInstruction(targetLegs)}`
     : `\n\n${MANAGER_WIN_PROBABILITY_INSTRUCTION}`;
-  const sharedFrame = `${sharedFrameBase}${lessons ? `\n\n${lessons}` : ''}${targetLegSection}`;
+  const sharedFrame = `${sharedFrameBase}${targetLegSection}`;
   const built = buildManagerSystemForTarget(
     { provider, modelName: model || '' },
     sharedFrame,
@@ -204,6 +230,44 @@ export function fitManagerSeatContent(params: {
   const pagedSystem =
     built?.system ||
     [COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION, sharedFrame].filter(Boolean).join('\n\n');
+  const composePrompt = (page: {
+    headersText: string;
+    dossierText: string;
+    eventIds: string[];
+    index: number;
+    total: number;
+  }, extras?: SeatFitPagingExtras) => {
+    const pageLessons = extras?.requiredBlockText !== undefined ? extras.requiredBlockText : lessons;
+    if (!pageLessons) {
+      return renderScorecardManagerBoardPage(
+        {
+          headersText: page.headersText,
+          dossierText: page.dossierText,
+          eventIds: page.eventIds,
+          index: page.index,
+          total: page.total,
+        },
+        { boardContextOnly: true },
+      );
+    }
+    if (extras?.blockOnly) {
+      return (
+        `${pageLessons}\n\nLessons delivery page ${page.index + 1}/${page.total} (no game board on this page).` +
+        '\n\nThis page delivers lesson guidance only. Return ONE ManagerResponse JSON with wageringPass: true, picks: [], winProbability: null, criticApproved: false, ui_title: "Lessons only", summary: "lessons page only", scorecards: [], components: [], and a clear reason.'
+      );
+    }
+    const boardPage = renderScorecardManagerBoardPage(
+      {
+        headersText: page.headersText,
+        dossierText: page.dossierText,
+        eventIds: page.eventIds,
+        index: page.index,
+        total: page.total,
+      },
+      { boardContextOnly: true },
+    );
+    return `${pageLessons}\n\n${boardPage}`;
+  };
 
   return fitSeatContent({
     provider,
@@ -220,17 +284,16 @@ export function fitManagerSeatContent(params: {
       headerOptionsLimit: 0,
       toolSchemaChars: 2,
       dossierCharReserve: 96,
-      composePrompt: (page) =>
-        renderScorecardManagerBoardPage(
-          {
-            headersText: page.headersText,
-            dossierText: page.dossierText,
-            eventIds: page.eventIds,
-            index: page.index,
-            total: page.total,
-          },
-          { boardContextOnly: true },
-        ),
+      ...(lessons
+        ? {
+            requiredBlock: {
+              name: 'lessons',
+              text: lessons,
+              split: splitLessonsPromptBlock,
+            },
+          }
+        : {}),
+      composePrompt,
     },
   });
 }

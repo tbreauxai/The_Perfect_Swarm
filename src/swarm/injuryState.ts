@@ -32,9 +32,70 @@ export function extractInjuryUnknownReason(text: unknown, fallback = 'injury dat
 
 const MISSING_INJURY_SUMMARY_RE =
   /^(?:none|n\/a|na|not available|no data|missing|unknown|unavailable|no injuries reported\.?|no injury report available\.?|none reported\.?|no significant roster deltas or injury tags reported\.?)$/i;
+const INJURY_STATUS_TAG_RE =
+  /\b(?:OUT|DOUBTFUL|QUESTIONABLE|PROBABLE|IR|INJURED\s+RESERVE|SUSPENDED|GTD|GAME[-\s]?TIME\s+DECISION|DAY[-\s]?TO[-\s]?DAY)\b/i;
+
+function injuryCountValues(text: string): number[] {
+  const counts: number[] = [];
+  const patterns = [
+    /\b(\d+)\s*(?:OUT|Q|QUESTIONABLE|DOUBTFUL|PROBABLE)\b/gi,
+    /\b(\d+)\s*O\s*(\d+)\s*Q\b/gi,
+  ];
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) {
+      for (const group of match.slice(1)) {
+        if (group === undefined) continue;
+        const value = Number(group);
+        if (Number.isFinite(value)) counts.push(value);
+      }
+    }
+  }
+  return counts;
+}
+
+function hasPositiveInjuryEvidence(text: string): boolean {
+  const counts = injuryCountValues(text);
+  if (counts.some((value) => value > 0)) return true;
+  const withoutCounts = text
+    .replace(/\b\d+\s*(?:OUT|Q|QUESTIONABLE|DOUBTFUL|PROBABLE)\b/gi, ' ')
+    .replace(/\b\d+\s*O\s*\d+\s*Q\b/gi, ' ');
+  return INJURY_STATUS_TAG_RE.test(withoutCounts);
+}
+
+function hasZeroInjuryCounts(text: string): boolean {
+  const counts = injuryCountValues(text);
+  return counts.length > 0 && counts.every((value) => value === 0);
+}
+
+function missingInjuryReason(
+  raw: string,
+  fallbackReason = 'feed_reported_no_injuries',
+): string | null {
+  const body = raw.replace(/^Injuries\s*:\s*/i, '').trim();
+  if (!body) return fallbackReason;
+  if (MISSING_INJURY_SUMMARY_RE.test(body)) {
+    if (/no injury report available/i.test(body)) return 'feed_reported_no_injury_report';
+    if (/no injuries reported|none reported/i.test(body)) return 'feed_reported_no_injuries';
+    if (/no significant roster deltas/i.test(body)) return 'feed_reported_no_injury_rows';
+    return fallbackReason;
+  }
+  if (hasPositiveInjuryEvidence(body)) return null;
+  if (/no injury report available/i.test(body)) return 'feed_reported_no_injury_report';
+  if (/\b(?:no injuries reported|none reported)\b/i.test(body)) return 'feed_reported_no_injuries';
+  if (/no significant roster deltas/i.test(body)) return 'feed_reported_no_injury_rows';
+  if (hasZeroInjuryCounts(body)) return 'feed_reported_zero_injury_counts';
+  const segments = body.split(/\s*\|\s*/).filter(Boolean);
+  const metadataOnly = segments.length > 0 && segments.every((segment) =>
+    /^(?:Summary\s*:.*|Health\s*Balance\s*:.*|(?:[A-Za-z0-9 .'-]+:\s*)?None reported\.?)$/i.test(segment.trim()),
+  );
+  if (metadataOnly) return 'feed_reported_no_injury_rows';
+  return null;
+}
 
 export function isMissingInjurySummary(text: unknown): boolean {
-  return MISSING_INJURY_SUMMARY_RE.test(String(text ?? '').replace(/\s+/g, ' ').trim());
+  const raw = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!raw) return true;
+  return missingInjuryReason(raw) !== null;
 }
 
 export interface NormalizedInjurySummary {
@@ -54,15 +115,12 @@ export function normalizeInjurySummary(
   fallbackReason = 'injury data unavailable',
 ): NormalizedInjurySummary {
   const raw = String(value ?? '').replace(/\s+/g, ' ').trim();
-  if (!raw || isMissingInjurySummary(raw)) {
-    const reason = /no injury report available/i.test(raw)
-      ? 'feed_reported_no_injury_report'
-      : /no injuries reported|none reported/i.test(raw)
-        ? 'feed_reported_no_injuries'
-        : /no significant roster deltas/i.test(raw)
-          ? 'feed_reported_no_injury_rows'
-          : fallbackReason;
-    return { text: formatInjuryUnknown(reason), state: 'unknown', reason };
+  if (!raw) {
+    return { text: formatInjuryUnknown(fallbackReason), state: 'unknown', reason: fallbackReason };
+  }
+  const missingReason = missingInjuryReason(raw, fallbackReason);
+  if (missingReason) {
+    return { text: formatInjuryUnknown(missingReason), state: 'unknown', reason: missingReason };
   }
   if (isInjuryUnknownOrUnavailable(raw)) {
     const reason = extractInjuryUnknownReason(raw, fallbackReason);

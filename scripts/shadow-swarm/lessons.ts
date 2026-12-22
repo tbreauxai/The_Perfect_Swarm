@@ -447,6 +447,165 @@ export function renderLessonsPromptBlock(doc: LessonsDocument): string {
   return lines.join('\n');
 }
 
+/**
+ * Splits a rendered lessons prompt block whole at lesson boundaries into
+ * numbered pages with continuation markers. Returns null when one lesson
+ * cannot fit the page budget (the block cannot be cut or dropped).
+ */
+export function splitLessonsPromptBlock(block: string, maxChars: number): string[] | null {
+  const raw = String(block || '').trim();
+  if (!raw) return [];
+  if (!Number.isFinite(maxChars) || maxChars <= 0) return null;
+  if (raw.length <= maxChars) return [raw];
+
+  const lines = raw.split(/\r?\n/);
+  const headerLines: string[] = [];
+  const footerLines: string[] = [];
+  const trailingLines: string[] = [];
+  let items: Array<{ section: string; lines: string[] }> = [];
+  let currentSection = '';
+  let currentItem: { section: string; lines: string[] } | null = null;
+  let sawLesson = false;
+  let inFooter = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (inFooter) {
+      footerLines.push(line);
+      continue;
+    }
+    if (/^Use these lessons\b/i.test(trimmed)) {
+      inFooter = true;
+      currentItem = null;
+      footerLines.push(line);
+      continue;
+    }
+    if (/^-\s*\.\.\.\s*\d+\s+more lesson/i.test(trimmed)) {
+      trailingLines.push(line);
+      currentItem = null;
+      continue;
+    }
+    if (/^-\s+/.test(line)) {
+      sawLesson = true;
+      currentItem = { section: currentSection, lines: [line] };
+      items.push(currentItem);
+      continue;
+    }
+    if (currentItem && trimmed) {
+      currentItem.lines.push(line);
+      continue;
+    }
+    if (!trimmed) continue;
+    if (!sawLesson) {
+      if (/^(?:Rules|Observations|Lessons)\b/i.test(trimmed)) {
+        currentSection = line;
+      } else {
+        headerLines.push(line);
+      }
+      continue;
+    }
+    currentSection = line;
+  }
+
+  if (items.length === 0) {
+    // Plain-text lesson blocks without bullet markers: treat each non-empty line
+    // as one lesson boundary so the block can still be paged whole without cutting.
+    const fallbackHeader: string[] = [];
+    const fallbackFooter: string[] = [];
+    const fallbackItems: Array<{ section: string; lines: string[] }> = [];
+    let fallbackSection = '';
+    let fallbackFooterMode = false;
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      if (/^Use these lessons\b/i.test(trimmed)) {
+        fallbackFooterMode = true;
+        fallbackFooter.push(line);
+        continue;
+      }
+      if (fallbackFooterMode) {
+        fallbackFooter.push(line);
+        continue;
+      }
+      if (fallbackItems.length === 0 && /^Jarvis Shadow Lessons\b/i.test(trimmed)) {
+        fallbackHeader.push(line);
+        continue;
+      }
+      if (/^(?:Rules|Observations|Lessons)\b/i.test(trimmed) && /:\s*$/.test(trimmed)) {
+        fallbackSection = line;
+        continue;
+      }
+      fallbackItems.push({ section: fallbackSection, lines: [line] });
+    }
+    if (fallbackItems.length === 0) return null;
+    headerLines.length = 0;
+    headerLines.push(...fallbackHeader);
+    footerLines.length = 0;
+    footerLines.push(...fallbackFooter);
+    items = fallbackItems;
+  }
+  items = items.map((item) => ({ ...item }));
+  const headerBase = headerLines.length > 0
+    ? headerLines.join('\n').trim()
+    : 'Jarvis Shadow Lessons';
+  const footer = footerLines.join('\n').trim();
+  const trailing = trailingLines.join('\n').trim();
+
+  const renderPage = (
+    group: Array<{ section: string; lines: string[] }>,
+    index: number,
+    total: number,
+    includeTrailing: boolean,
+  ): string => {
+    const header =
+      `${headerBase} — page ${index + 1}/${total}` +
+      (index > 0 ? ' (continued from previous page)' : '');
+    const body: string[] = [];
+    let lastSection: string | null = null;
+    for (const item of group) {
+      if (item.section && item.section !== lastSection) {
+        body.push(item.section);
+        lastSection = item.section;
+      }
+      body.push(...item.lines);
+    }
+    if (includeTrailing && trailing) body.push(trailing);
+    if (footer) body.push(footer);
+    const marker = index < total - 1
+      ? `[Lessons page ${index + 1}/${total} — continued on next page]`
+      : `[Lessons page ${index + 1}/${total} — end of lessons]`;
+    return [header, ...body, marker].join('\n');
+  };
+
+  // Estimate with wide page numbers so the final real page labels never grow past the budget.
+  const totalPlaceholder = 999;
+  const groups: Array<Array<{ section: string; lines: string[] }>> = [];
+  let group: Array<{ section: string; lines: string[] }> = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!;
+    const isLast = i === items.length - 1;
+    const candidate = [...group, item];
+    const estimate = renderPage(candidate, groups.length, totalPlaceholder, isLast);
+    if (estimate.length <= maxChars) {
+      group = candidate;
+      continue;
+    }
+    if (group.length === 0) return null;
+    groups.push(group);
+    const singleEstimate = renderPage([item], groups.length, totalPlaceholder, isLast);
+    if (singleEstimate.length > maxChars) return null;
+    group = [item];
+  }
+  if (group.length > 0) groups.push(group);
+
+  const total = groups.length;
+  const rendered = groups.map((entries, index) =>
+    renderPage(entries, index, total, index === total - 1)
+  );
+  if (rendered.some((page) => page.length > maxChars)) return null;
+  return rendered;
+}
+
 export function summarizeLessons(
   doc: LessonsDocument | null | undefined,
   promptSeats: string[]

@@ -1017,6 +1017,7 @@ async function executeScorecardSeat(params: {
   prompt: string;
   systemInstruction: string;
   fit?: SeatFitRecord;
+  unfitReason?: string;
   pages?: SeatFitPage[];
   schema: { safeParse: (data: unknown) => any };
   responseJsonSchema?: Record<string, any>;
@@ -1047,7 +1048,9 @@ async function executeScorecardSeat(params: {
       snapshot,
       agents,
       fit: fitRecord,
-      reason: `seat_content_unfit_for_model (${seat})`,
+      reason: params.unfitReason
+        ? `seat_content_unfit_for_model (${seat}): ${params.unfitReason}`
+        : `seat_content_unfit_for_model (${seat})`,
     });
     return unfit;
   }
@@ -1365,6 +1368,7 @@ async function executeManagerSeat(params: {
   prompt: string;
   systemInstruction: string;
   fit?: SeatFitRecord;
+  unfitReason?: string;
   pages?: SeatFitPage[];
   runId: string;
   signal: AbortSignal;
@@ -1388,7 +1392,9 @@ async function executeManagerSeat(params: {
       snapshot,
       agents,
       fit: fitRecord,
-      reason: 'seat_content_unfit_for_model (manager)',
+      reason: params.unfitReason
+        ? `seat_content_unfit_for_model (manager): ${params.unfitReason}`
+        : 'seat_content_unfit_for_model (manager)',
     });
     return { ...unfit, finalManagerResult: null };
   }
@@ -1840,6 +1846,7 @@ export async function runShadowSwarm(
         prompt: a1Fit.prompt,
         systemInstruction: a1Fit.systemInstruction,
         fit: a1Fit.fit,
+        unfitReason: a1Fit.unfitReason,
         pages: a1Fit.pages,
         schema: AnalystScorecardSchema,
         maxTokens: analystMaxTokens,
@@ -1857,6 +1864,7 @@ export async function runShadowSwarm(
         prompt: a2Fit.prompt,
         systemInstruction: a2Fit.systemInstruction,
         fit: a2Fit.fit,
+        unfitReason: a2Fit.unfitReason,
         pages: a2Fit.pages,
         schema: AnalystScorecardSchema,
         maxTokens: analystMaxTokens,
@@ -1964,6 +1972,7 @@ export async function runShadowSwarm(
         prompt: primaryCriticFit.prompt,
         systemInstruction: primaryCriticFit.systemInstruction,
         fit: primaryCriticFit.fit,
+        unfitReason: primaryCriticFit.unfitReason,
         pages: primaryCriticFit.pages,
         schema: CriticVerdictScorecardSchema,
         responseJsonSchema: criticResponseSchema,
@@ -2040,6 +2049,7 @@ export async function runShadowSwarm(
               prompt: fallbackFit.prompt,
               systemInstruction: fallbackFit.systemInstruction,
               fit: fallbackFit.fit,
+              unfitReason: fallbackFit.unfitReason,
               pages: fallbackFit.pages,
             });
             const fallbackReport = fallbackOutcome.report;
@@ -2219,6 +2229,7 @@ export async function runShadowSwarm(
           prompt: managerFit.prompt,
           systemInstruction: managerFit.systemInstruction,
           fit: managerFit.fit,
+          unfitReason: managerFit.unfitReason,
           pages: managerFit.pages,
           runId,
           signal: controller.signal,
