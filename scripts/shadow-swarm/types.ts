@@ -20,6 +20,10 @@ export interface ShadowProviderFailure {
   attempt: number;
   kind: 'capacity' | 'unfit' | 'invalid_output' | 'timeout' | 'error' | 'hard_error';
   reason: string;
+  /** Seat page count that shaped the provider call timeout budget (timeout failures). */
+  pages?: number;
+  /** Page-aware provider call timeout budget used, in ms (timeout failures). */
+  timeoutBudgetMs?: number;
 }
 
 export interface ShadowContractViolation {

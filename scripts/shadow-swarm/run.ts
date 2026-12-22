@@ -75,6 +75,7 @@ import {
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
 import { getSeatFitBounds, seatContentFits, type FitSeatContentResult, type SeatFitPage, type SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
+import { getSeatTimeoutBudget } from '../../src/swarm/modelCapabilities.ts';
 import {
   fitCriticSeatContent,
   fitManagerSeatContent,
@@ -825,9 +826,10 @@ async function callScorecardAttempt(params: {
   citedRows?: string[];
   runId: string;
   signal: AbortSignal;
+  timeoutMs?: number;
   validate?: (scorecard: any) => { ok: boolean; error?: string; violations?: ShadowContractViolation[] };
 }): Promise<AttemptOutcome> {
-  const { agent, seat, kind, attemptNo, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, citedRows, runId, signal, validate } = params;
+  const { agent, seat, kind, attemptNo, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, citedRows, runId, signal, timeoutMs, validate } = params;
   agent.setSystemInstruction(systemInstruction);
   const context = new SwarmContext();
   (context as any).id = `${runId}:${seat}`;
@@ -847,6 +849,7 @@ async function callScorecardAttempt(params: {
       groqMode: 'chat',
       maxTokens,
       ...(maxTokensCap ? { maxTokensCap } : {}),
+      ...(timeoutMs ? { seatTimeoutBudgetMs: timeoutMs } : {}),
       ...(isCritic ? { reasoning: { enabled: false, exclude: true } } : {}),
       onProviderRequest: (capture: ProviderRequestCapture) => {
         capturedRequests.push(capture);
@@ -1037,6 +1040,11 @@ async function executePagedScorecardSeat(params: {
   let repaired = false;
 
   const pageSignal = budget.signal;
+  const pageTimeoutMs = getSeatTimeoutBudget(
+    String(agent.provider || ''),
+    String(agent.modelName || ''),
+    pages.length,
+  ).timeoutMs;
   const applyTimeoutName = (outcome: AttemptOutcome): AttemptOutcome => {
     if (!budget.timedOut || outcome.ok) return outcome;
     const message = budget.timeoutMessage();
@@ -1063,7 +1071,7 @@ async function executePagedScorecardSeat(params: {
     const first = applyTimeoutName(await callScorecardAttempt({
       agent, seat, kind: 'initial', attemptNo: attempts.length + 1, prompt: pagePrompt,
       systemInstruction: pageSystem, schema, responseJsonSchema, maxTokens, maxTokensCap,
-      isCritic, citedRows, runId, signal: pageSignal, validate,
+      isCritic, citedRows, runId, signal: pageSignal, timeoutMs: pageTimeoutMs, validate,
     }));
     attempts.push(first.attempt);
     let outcome = first;
@@ -1087,7 +1095,7 @@ async function executePagedScorecardSeat(params: {
       const second = applyTimeoutName(await callScorecardAttempt({
         agent, seat, kind: 'repair', attemptNo: attempts.length + 1, prompt: repairPrompt,
         systemInstruction: pageSystem, schema, responseJsonSchema, maxTokens, maxTokensCap,
-        isCritic, citedRows, runId, signal: pageSignal, validate,
+        isCritic, citedRows, runId, signal: pageSignal, timeoutMs: pageTimeoutMs, validate,
       }));
       attempts.push(second.attempt);
       if (second.ok) {
@@ -1279,8 +1287,13 @@ async function executeScorecardSeatInner(params: {
     outcome.attempt.validation = { ok: false, error: message };
     return outcome;
   };
+  const singlePageTimeoutMs = getSeatTimeoutBudget(
+    String(agent.provider || ''),
+    String(agent.modelName || ''),
+    1,
+  ).timeoutMs;
   const first = applySingleTimeoutName(await callScorecardAttempt({
-    agent, seat, kind: 'initial', attemptNo: 1, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, citedRows, runId, signal: budget.signal, validate,
+    agent, seat, kind: 'initial', attemptNo: 1, prompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, citedRows, runId, signal: budget.signal, timeoutMs: singlePageTimeoutMs, validate,
   }));
   attempts.push(first.attempt);
 
@@ -1317,7 +1330,7 @@ async function executeScorecardSeatInner(params: {
       buildRepairPrompt: repairBuilder,
     });
     const second = applySingleTimeoutName(await callScorecardAttempt({
-      agent, seat, kind: 'repair', attemptNo: 2, prompt: repairPrompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, citedRows, runId, signal: budget.signal, validate,
+      agent, seat, kind: 'repair', attemptNo: 2, prompt: repairPrompt, systemInstruction, schema, responseJsonSchema, maxTokens, maxTokensCap, isCritic, citedRows, runId, signal: budget.signal, timeoutMs: singlePageTimeoutMs, validate,
     }));
     attempts.push(second.attempt);
     if (second.ok) {
@@ -1518,6 +1531,11 @@ async function executePagedManagerSeat(params: {
   const attempts: ShadowAttempt[] = [];
   const fallbackRecords: ShadowFallbackRecord[] = [];
   const parsedPages: any[] = [];
+  const pageTimeoutMs = getSeatTimeoutBudget(
+    String(agent.provider || ''),
+    String(agent.modelName || ''),
+    pages.length,
+  ).timeoutMs;
   const startedAt = new Date();
   const startedMs = startedAt.getTime();
   let validation: ShadowValidation = { ok: true };
@@ -1572,6 +1590,7 @@ async function executePagedManagerSeat(params: {
         bypassCache: true,
         groqMode: 'chat',
         noRetry: true,
+        seatTimeoutBudgetMs: pageTimeoutMs,
         signal: budget.signal,
       } as any);
     } catch (err) {
@@ -1760,6 +1779,11 @@ async function executeManagerSeatInner(params: {
       bypassCache: true,
       groqMode: 'chat',
       noRetry: true,
+      seatTimeoutBudgetMs: getSeatTimeoutBudget(
+        String(agent.provider || ''),
+        String(agent.modelName || ''),
+        1,
+      ).timeoutMs,
       signal: budget.signal,
     } as any);
   } catch (err) {
@@ -2138,6 +2162,77 @@ function namedProviderUnfitReason(params: {
   return `provider_unfit_for_model:${provider}/${model} (${detail})`;
 }
 
+interface KeyedSeatProvider {
+  provider: string;
+  model: string;
+}
+
+/** Keyed provider/model pairs available to the run (resolved primaries and fallbacks). */
+function collectKeyedSeatProviders(agents: Partial<Record<ShadowSeatId, Agent>>): KeyedSeatProvider[] {
+  const out: KeyedSeatProvider[] = [];
+  const seen = new Set<string>();
+  for (const seat of SEAT_ORDER) {
+    const agent = agents[seat];
+    if (!agent) continue;
+    const creds = [agent.getPrimaryCredential(), ...agent.getFallbacks()];
+    for (const cred of creds) {
+      if (!cred || !cred.provider) continue;
+      const provider = String(cred.provider || '').trim();
+      const model = String(cred.modelName || '').trim();
+      if (!provider) continue;
+      const key = `${provider.toLowerCase()}::${model.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      const isMock = /mock|simulated/i.test(provider);
+      const keyed = isMock || Boolean(String(cred.apiKey || '').trim() || cred.aiClient);
+      if (!keyed) continue;
+      seen.add(key);
+      out.push({ provider, model });
+    }
+  }
+  return out;
+}
+
+/**
+ * Named hint line for the all-providers-unfit case: lists keyed providers that
+ * can take the unchanged seat content, computed from each capability profile's
+ * fit bounds, so the fix path (a key for a larger provider) is visible.
+ */
+export function buildAllUnfitHintLine(params: {
+  seat: ShadowSeatId;
+  seatKind: 'analyst' | 'critic' | 'manager';
+  pages: SeatFitPage[];
+  systemInstruction: string;
+  prompt: string;
+  keyedProviders: KeyedSeatProvider[];
+}): string {
+  const pages = params.pages && params.pages.length > 0
+    ? params.pages
+    : [{
+        index: 0,
+        total: 1,
+        eventIds: [],
+        systemInstruction: params.systemInstruction,
+        prompt: params.prompt,
+      }];
+  const canTake: string[] = [];
+  const cannotTake: string[] = [];
+  for (const candidate of params.keyedProviders) {
+    const bounds = getSeatFitBounds(candidate.provider, candidate.model, params.seatKind);
+    const fits = pages.every((page) => seatContentFits(page.systemInstruction, page.prompt, bounds));
+    const label = `${candidate.provider}/${candidate.model || 'default'} (provider_limit=${bounds.maxPromptChars} chars)`;
+    if (fits) canTake.push(label);
+    else cannotTake.push(label);
+  }
+  const maxPageChars = Math.max(
+    ...pages.map((page) => page.systemInstruction.length + page.prompt.length),
+  );
+  return (
+    `unfit_capacity_hint: seat=${params.seat} content_pages=${pages.length} max_page_chars=${maxPageChars} ` +
+    `keyed providers that can take the seat content unchanged: ${canTake.length > 0 ? canTake.join(', ') : 'none'}; ` +
+    `keyed providers that cannot: ${cannotTake.length > 0 ? cannotTake.join(', ') : 'none'}`
+  );
+}
+
 /**
  * Checks whether a backup provider can take the primary's fitted seat content
  * unchanged (every page). No trimming, shortening, or dropped data is allowed.
@@ -2233,6 +2328,8 @@ interface CriticFailureInfo {
   attempt: number;
   kind: CriticFailureKind;
   reason: string;
+  pages?: number;
+  timeoutBudgetMs?: number;
 }
 
 /**
@@ -2273,7 +2370,21 @@ function classifyCriticSeatFailure(
     return { provider, model, status: status ?? 429, attempt, kind: 'capacity', reason: errText || 'provider capacity failure' };
   }
   if (/seat_timeout|timed out|\btimeout\b|deadline exceeded|aborted/i.test(errText)) {
-    return { provider, model, status: status ?? null, attempt, kind: 'timeout', reason: errText || 'timeout' };
+    const pages = Math.max(1, Number(report.fit?.pages) || 1);
+    const isSeatLevelTimeout = /seat_timeout/i.test(errText);
+    const timeoutBudgetMs = isSeatLevelTimeout
+      ? undefined
+      : getSeatTimeoutBudget(provider, model, pages).timeoutMs;
+    return {
+      provider,
+      model,
+      status: status ?? null,
+      attempt,
+      kind: 'timeout',
+      reason: errText || 'timeout',
+      pages,
+      ...(timeoutBudgetMs !== undefined ? { timeoutBudgetMs } : {}),
+    };
   }
   if (status !== null && status >= 500) {
     return { provider, model, status, attempt, kind: 'error', reason: errText || `HTTP ${status}` };
@@ -2296,6 +2407,8 @@ function toProviderFailure(failure: CriticFailureInfo, seat: ShadowSeatId = 'cri
     attempt: failure.attempt,
     kind: failure.kind,
     reason: redactErrorSnippet(failure.reason, 300),
+    ...(failure.pages !== undefined ? { pages: failure.pages } : {}),
+    ...(failure.timeoutBudgetMs !== undefined ? { timeoutBudgetMs: failure.timeoutBudgetMs } : {}),
   };
 }
 
@@ -2306,6 +2419,8 @@ function logCriticProviderEvent(params: {
   status: number | null;
   attempt: number;
   outcome?: string;
+  pages?: number;
+  timeoutBudgetMs?: number;
   reason?: string;
   reasonMaxLen?: number;
   answeredBy?: string;
@@ -2318,6 +2433,8 @@ function logCriticProviderEvent(params: {
     `attempt=${params.attempt}`,
   ];
   if (params.outcome) fields.push(`outcome=${params.outcome}`);
+  if (params.pages !== undefined) fields.push(`pages=${params.pages}`);
+  if (params.timeoutBudgetMs !== undefined) fields.push(`timeout_budget_ms=${params.timeoutBudgetMs}`);
   if (params.reason) fields.push(`reason=${JSON.stringify(redactErrorSnippet(params.reason, params.reasonMaxLen ?? 220))}`);
   if (params.answeredBy) fields.push(`answeredBy=${params.answeredBy}`);
   const line = `[ShadowSeatProvider] ${fields.join(' ')}`;
@@ -2430,10 +2547,11 @@ async function executeAnalystSeatWithUnfitFailover(params: {
   seatTimeoutMs?: number;
   snapshot: ShadowSnapshot;
   agents: Partial<Record<ShadowSeatId, Agent>>;
+  keyedProviders: KeyedSeatProvider[];
 }): Promise<ScorecardSeatOutcome> {
   const {
     agent, seat, order, fitResult, schema, maxTokens, maxTokensCap,
-    runId, signal, seatTimeoutMs, snapshot, agents,
+    runId, signal, seatTimeoutMs, snapshot, agents, keyedProviders,
   } = params;
   const baseParams = {
     agent,
@@ -2480,6 +2598,8 @@ async function executeAnalystSeatWithUnfitFailover(params: {
     status: null,
     attempt: Math.max(1, primaryReport.attempts.length),
     outcome: providerFailureLogOutcome(primaryFailure.kind),
+    pages: primaryFailure.pages,
+    timeoutBudgetMs: primaryFailure.timeoutBudgetMs,
     reason: primaryFailure.reason,
   });
   const backupAgents = buildSeatFallbackAgents(agent, seat);
@@ -2539,6 +2659,8 @@ async function executeAnalystSeatWithUnfitFailover(params: {
         status: backupFailure.status,
         attempt: backupFailure.attempt,
         outcome: providerFailureLogOutcome(backupFailure.kind),
+        pages: backupFailure.pages,
+        timeoutBudgetMs: backupFailure.timeoutBudgetMs,
         reason: backupFailure.reason,
       });
     }
@@ -2600,7 +2722,18 @@ async function executeAnalystSeatWithUnfitFailover(params: {
     const reasonSummary = providerFailures
       .map((failure) => `${failure.provider}/${failure.model || 'default'} status=${failure.status ?? 'none'} attempt=${failure.attempt} ${failure.kind}: ${failure.reason}`)
       .join(' | ');
-    const namedError = `${ALL_PROVIDERS_EXHAUSTED_OUTCOME}: seat=${seat} every provider failed or was unavailable: ${reasonSummary}`;
+    const allUnfit = providerFailures.every((failure) => failure.kind === 'unfit');
+    const hint = allUnfit
+      ? `\n${buildAllUnfitHintLine({
+          seat,
+          seatKind: 'analyst',
+          pages: fitResult.pages,
+          systemInstruction: fitResult.systemInstruction,
+          prompt: fitResult.prompt,
+          keyedProviders,
+        })}`
+      : '';
+    const namedError = `${ALL_PROVIDERS_EXHAUSTED_OUTCOME}: seat=${seat} every provider failed or was unavailable: ${reasonSummary}${hint}`;
     finalReport = {
       ...finalReport,
       status: 'error',
@@ -2712,6 +2845,7 @@ export async function runShadowSwarm(
     agents.a2 = a2;
     agents.critic = critic;
     agents.manager = manager;
+    const keyedSeatProviders = collectKeyedSeatProviders(agents);
 
     const analystMaxTokens = scorecardAnalystMaxTokens(snapshot.settings as any);
     const lessonsBlock = options.lessons ? renderLessonsPromptBlock(options.lessons) : '';
@@ -2756,6 +2890,7 @@ export async function runShadowSwarm(
         seatTimeoutMs,
         snapshot,
         agents,
+        keyedProviders: keyedSeatProviders,
       }),
       executeAnalystSeatWithUnfitFailover({
         agent: a2,
@@ -2770,6 +2905,7 @@ export async function runShadowSwarm(
         seatTimeoutMs,
         snapshot,
         agents,
+        keyedProviders: keyedSeatProviders,
       }),
     ]);
     const applyFreshnessFilter = (outcome: ScorecardSeatOutcome, droppedOut: string[]) => {
@@ -2933,6 +3069,8 @@ export async function runShadowSwarm(
           status: primaryFailure.status,
           attempt: primaryFailure.attempt,
           outcome: providerFailureLogOutcome(primaryFailure.kind),
+          pages: primaryFailure.pages,
+          timeoutBudgetMs: primaryFailure.timeoutBudgetMs,
           reason: primaryFailure.reason,
         });
       }
@@ -3028,6 +3166,8 @@ export async function runShadowSwarm(
               status: fallbackFailure.status,
               attempt: fallbackFailure.attempt,
               outcome: providerFailureLogOutcome(fallbackFailure.kind),
+              pages: fallbackFailure.pages,
+              timeoutBudgetMs: fallbackFailure.timeoutBudgetMs,
               reason: fallbackFailure.reason,
             });
           }
@@ -3112,7 +3252,18 @@ export async function runShadowSwarm(
             const reasonSummary = providerFailures
               .map((failure) => `${failure.provider}/${failure.model || 'default'} status=${failure.status ?? 'none'} attempt=${failure.attempt} ${failure.kind}: ${failure.reason}`)
               .join(' | ');
-            const namedError = `${ALL_PROVIDERS_EXHAUSTED_OUTCOME}: seat=critic every provider failed or was unavailable: ${reasonSummary}`;
+            const allUnfit = providerFailures.every((failure) => failure.kind === 'unfit');
+            const hint = allUnfit
+              ? `\n${buildAllUnfitHintLine({
+                  seat: 'critic',
+                  seatKind: 'critic',
+                  pages: primaryCriticFit.pages,
+                  systemInstruction: primaryCriticFit.systemInstruction,
+                  prompt: primaryCriticFit.prompt,
+                  keyedProviders: keyedSeatProviders,
+                })}`
+              : '';
+            const namedError = `${ALL_PROVIDERS_EXHAUSTED_OUTCOME}: seat=critic every provider failed or was unavailable: ${reasonSummary}${hint}`;
             finalReport = {
               ...finalReport,
               status: 'error',
@@ -3295,6 +3446,8 @@ export async function runShadowSwarm(
               : primaryManagerFailure.kind === 'unfit'
                 ? 'unfit_skipped'
                 : primaryManagerFailure.kind,
+            pages: primaryManagerFailure.pages,
+            timeoutBudgetMs: primaryManagerFailure.timeoutBudgetMs,
             reason: primaryManagerFailure.reason,
           });
         }
@@ -3405,6 +3558,8 @@ export async function runShadowSwarm(
                   : fallbackFailure.kind === 'unfit'
                     ? 'unfit_skipped'
                     : fallbackFailure.kind,
+                pages: fallbackFailure.pages,
+                timeoutBudgetMs: fallbackFailure.timeoutBudgetMs,
                 reason: fallbackFailure.reason,
               });
             }
@@ -3478,7 +3633,18 @@ export async function runShadowSwarm(
               const reasonSummary = managerProviderFailures
                 .map((failure) => `${failure.provider}/${failure.model || 'default'} status=${failure.status ?? 'none'} attempt=${failure.attempt} ${failure.kind}: ${failure.reason}`)
                 .join(' | ');
-              const namedError = `${ALL_PROVIDERS_EXHAUSTED_OUTCOME}: seat=manager every provider failed or was unavailable: ${reasonSummary}`;
+              const allUnfit = managerProviderFailures.every((failure) => failure.kind === 'unfit');
+              const hint = allUnfit
+                ? `\n${buildAllUnfitHintLine({
+                    seat: 'manager',
+                    seatKind: 'manager',
+                    pages: managerFit.pages,
+                    systemInstruction: managerFit.systemInstruction,
+                    prompt: managerFit.prompt,
+                    keyedProviders: keyedSeatProviders,
+                  })}`
+                : '';
+              const namedError = `${ALL_PROVIDERS_EXHAUSTED_OUTCOME}: seat=manager every provider failed or was unavailable: ${reasonSummary}${hint}`;
               finalReport = {
                 ...finalReport,
                 status: 'error',

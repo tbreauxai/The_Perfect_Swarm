@@ -55,6 +55,10 @@ export interface ModelCapabilities {
   maxCompletionTokens?: number;
   /** Manager total system+prompt token cap when the model has a tight TPM floor. */
   managerMaxTotalTokens?: number;
+  /** Base provider call timeout for a one-page seat call (single page, unchanged). */
+  seatTimeoutBaseMs: number;
+  /** Extra timeout budget per seat page: call budget = max(base, perPage × pages). */
+  seatTimeoutPerPageMs: number;
   /** Tool-call ceiling for frontrunner analyst seats when it differs from maxToolCalls. */
   frontrunnerToolCallLimit?: number;
   /** Prefer one prefetched no-tools call when the model rejects native tool calls. */
@@ -97,6 +101,8 @@ const DEFAULT_CAPABILITIES: ModelCapabilities = {
   managerContextTokens: 8_000,
   managerPromptChars: 32_000,
   managerInputTokens: 8_000,
+  seatTimeoutBaseMs: 25_000,
+  seatTimeoutPerPageMs: 6_000,
 };
 
 const GROQ_DEFAULTS: CapabilityOverrides = {
@@ -131,6 +137,8 @@ const GROQ_DEFAULTS: CapabilityOverrides = {
   chatTpmBudget: 7_000,
   minOutputTokens: 800,
   managerMaxTotalTokens: 5_800,
+  seatTimeoutBaseMs: 18_000,
+  seatTimeoutPerPageMs: 6_000,
   frontrunnerToolCallLimit: 6,
   prefetchToolsOnToolError: true,
   injuryPrefetchCap: 8,
@@ -161,6 +169,8 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     managerContextTokens: 32_000,
     managerPromptChars: 32_000,
     managerInputTokens: 8_000,
+    seatTimeoutBaseMs: 25_000,
+    seatTimeoutPerPageMs: 6_000,
   },
   cohere: {
     contextSize: 256_000,
@@ -184,6 +194,8 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     managerContextTokens: 16_000,
     managerPromptChars: 32_000,
     managerInputTokens: 8_000,
+    seatTimeoutBaseMs: 25_000,
+    seatTimeoutPerPageMs: 6_000,
   },
   openrouter: {
     contextSize: 200_000,
@@ -207,6 +219,8 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     managerContextTokens: 16_000,
     managerPromptChars: 32_000,
     managerInputTokens: 6_000,
+    seatTimeoutBaseMs: 18_000,
+    seatTimeoutPerPageMs: 6_000,
   },
   nvidia: {
     contextSize: 131_072,
@@ -230,6 +244,8 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     managerContextTokens: 16_000,
     managerPromptChars: 32_000,
     managerInputTokens: 8_000,
+    seatTimeoutBaseMs: 18_000,
+    seatTimeoutPerPageMs: 6_000,
   },
   cloudflare: {
     contextSize: 131_072,
@@ -253,6 +269,8 @@ const PROVIDER_DEFAULTS: Record<string, CapabilityOverrides> = {
     managerContextTokens: 12_000,
     managerPromptChars: 32_000,
     managerInputTokens: 6_000,
+    seatTimeoutBaseMs: 18_000,
+    seatTimeoutPerPageMs: 6_000,
   },
 };
 
@@ -435,6 +453,29 @@ export function getModelCapabilities(provider?: string, model?: string): ModelCa
   const p = normalizeCapabilityProvider(provider) || 'default';
   const m = normalizeCapabilityModel(provider, model);
   return buildProfile(p, m);
+}
+
+export interface SeatTimeoutBudget {
+  baseMs: number;
+  perPageMs: number;
+  pageCount: number;
+  /** Page-aware provider call timeout: max(base, perPage × pageCount). */
+  timeoutMs: number;
+}
+
+/** Page-aware seat call timeout budget from the provider/model capability profile. */
+export function getSeatTimeoutBudget(provider?: string, model?: string, pageCount?: number): SeatTimeoutBudget {
+  const caps = getModelCapabilities(provider, model);
+  const rawPages = Number(pageCount);
+  const pages = Number.isFinite(rawPages) && rawPages >= 1 ? Math.ceil(rawPages) : 1;
+  const baseMs = caps.seatTimeoutBaseMs;
+  const perPageMs = caps.seatTimeoutPerPageMs;
+  return {
+    baseMs,
+    perPageMs,
+    pageCount: pages,
+    timeoutMs: Math.max(baseMs, perPageMs * pages),
+  };
 }
 
 /** Provider defaults as managed limiter configs (existing PROVIDER_LIMITS shape). */
