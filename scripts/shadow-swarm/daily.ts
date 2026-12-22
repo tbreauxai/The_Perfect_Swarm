@@ -71,7 +71,7 @@ export interface ShadowLockedPick {
   stake: { units: number; source: 'manager' | 'default' };
   confidence: number;
   confidenceSource: string;
-  /** Explicit calibrated parlay win probability (0..1) only when the manager reports one; never derived from confidence. */
+  /** Explicit calibrated parlay win probability (0..1) required to lock; never derived from confidence. */
   winProbability?: number | null;
   winProbabilitySource?: string | null;
   /** Raw/calibrated probability provenance, version and sample size from the Manager contract. */
@@ -647,7 +647,11 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     ...(reportFile ? { sourceReportFile: reportFile } : {}),
   };
 
-  const makeNoPlay = (reason: string, reasoning?: string): ShadowLockedPick => ({
+  const makeNoPlay = (
+    reason: string,
+    reasoning?: string,
+    probabilityCalibration: ProbabilityCalibrationResult | null = report.probabilityCalibration ?? null
+  ): ShadowLockedPick => ({
     ...base,
     status: 'no_play',
     noPlayReason: reason,
@@ -657,6 +661,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     confidenceSource: 'no_play',
     winProbability: null,
     winProbabilitySource: null,
+    ...(probabilityCalibration ? { probabilityCalibration } : {}),
     legs: [],
     parlay: { legCount: 0, decimalOdds: null, americanOdds: null },
     lessonCitations,
@@ -697,6 +702,20 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     return makeNoPlay(
       `${SHADOW_INSUFFICIENT_APPROVED_LEGS}: ${approvedRowCount} approved row(s) available; ${SHADOW_DAILY_PARLAY_LEGS} legs required`,
       reasonSummary
+    );
+  }
+
+  const explicitWinProbability = extractWinProbability(manager, report.probabilityCalibration);
+  const probabilityCalibration = explicitWinProbability?.probabilityCalibration ?? report.probabilityCalibration ?? null;
+  const statedWinProbability = explicitWinProbability?.winProbability ?? null;
+  if (statedWinProbability === null) {
+    const outOfRange = probabilityCalibration?.reason === 'win_probability_out_of_range';
+    return makeNoPlay(
+      outOfRange
+        ? 'win_probability_out_of_range: manager winProbability is outside 0..1'
+        : 'win_probability_missing: manager output has no stated win probability',
+      reasonSummary,
+      probabilityCalibration
     );
   }
 
@@ -836,7 +855,6 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
 
   const stake = extractStake(manager);
   const { confidence, source: confidenceSource } = extractConfidence(manager, report);
-  const explicitWinProbability = extractWinProbability(manager, report.probabilityCalibration);
   let parlayDecimalOdds: number | null = null;
   if (legs.every((leg) => leg.oddsDecimal !== null)) {
     parlayDecimalOdds = roundTo(
@@ -853,9 +871,9 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     stake,
     confidence,
     confidenceSource,
-    winProbability: explicitWinProbability?.winProbability ?? null,
+    winProbability: statedWinProbability,
     winProbabilitySource: explicitWinProbability?.source ?? null,
-    probabilityCalibration: explicitWinProbability?.probabilityCalibration ?? null,
+    probabilityCalibration,
     legs,
     parlay: {
       legCount: legs.length,
@@ -912,7 +930,7 @@ export function formatPickLogLine(pick: ShadowLockedPick): string {
   const legs = pick.legs.map((leg) => `${leg.rowId} ${leg.optionText}`).join(' + ');
   const citations = pick.lessonCitations.map((c) => c.id).join(', ') || 'none';
   const reasoning = clean(pick.reasoning).slice(0, 180);
-  return `- ${pick.date} | LOCKED | ${pick.pickId} | ${legs} | stake: ${pick.stake.units}u | confidence: ${pick.confidence} | lessons: ${citations} | ${reasoning}`;
+  return `- ${pick.date} | LOCKED | ${pick.pickId} | ${legs} | stake: ${pick.stake.units}u | confidence: ${pick.confidence} | winProbability: ${pick.winProbability} | lessons: ${citations} | ${reasoning}`;
 }
 
 export function dateDirFor(runsDir: string, date: string): string {

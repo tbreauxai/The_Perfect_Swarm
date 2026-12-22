@@ -460,11 +460,13 @@ npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
   the raw number is kept with `status: "calibration_unavailable"` and the sample size. When the
   Manager omits the probability or returns a value outside 0..1, the contract does not invent one:
   it records `status: "calibration_unavailable"` with reason `missing_win_probability` or
-  `win_probability_out_of_range`, keeps the same locked legs, and sets the pick probability to
-  null. `run` and `pick` restore calibration observations from
+  `win_probability_out_of_range`, and the lock fails as `no_play` with named `noPlayReason`
+  `win_probability_missing` or `win_probability_out_of_range`, empty legs, zero stake, and the
+  `probabilityCalibration` marker kept on the pick for audit. `run` and `pick` restore calibration observations from
   Qdrant and Supabase before the run (app namespace `duelodds`, override with
   `SHADOW_CALIBRATION_APP_ID`). Calibration does not change staking, odds maths or leg selection.
-- If the run failed, the manager passed/`no_play`, there are not exactly 3 picks, a row is unknown,
+- If the run failed, the manager passed/`no_play`, the Manager output has no stated win
+  probability in 0..1, there are not exactly 3 picks, a row is unknown,
   a row is duplicated, two legs resolve to the same canonical event id + market + selection
   (duplicate leg, ignoring case/whitespace), or two legs are from the same event, the record is
   written with `status: "no_play"`, empty `legs`, a clear `noPlayReason`, and zero stake. The tool
@@ -509,7 +511,8 @@ npm run shadow:swarm -- compare --date 2026-12-17 [--bet-id <id>] [--out compari
   `aiModel` contains `Swarm` (parlay = `market: "parlay"`, `eventId: "evt-swarm-parlay"`, or a
   legs array of 2+).
 - Writes `<runs-dir>/<date>/comparison.json` (or `--out`) with: both picks, leg matching
-  (`sameLegs`, `shadowOnly`, `actualOnly`, counts), odds, confidence, reasoning, data used/missed
+  (`sameLegs`, `shadowOnly`, `actualOnly`, counts), odds, confidence, shadow `winProbability`,
+  `winProbabilitySource`, and `probabilityCalibration`, reasoning, data used/missed
   (shadow `managerReported` vs actual stored fields), and a short `logicDifferenceTrace` plus a
   one-line `comparisonObservation`.
 - If no same-day actual swarm parlay exists, the file is still written with
