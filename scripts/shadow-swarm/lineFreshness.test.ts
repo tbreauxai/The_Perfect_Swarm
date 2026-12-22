@@ -102,6 +102,7 @@ function makeLockReport(picks: Array<{ row: string; reason?: string }>): any {
       summary: 'Freshness lock test.',
       picks: picks.map((pick) => ({ row: pick.row, reason: pick.reason || 'test leg' })),
       wageringPass: false,
+      winProbability: 0.71,
       criticApproved: true,
       scorecards: [],
       components: [],

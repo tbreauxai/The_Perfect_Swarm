@@ -6,6 +6,7 @@ import {
   type ShadowLockedPick,
   type ShadowPickLeg,
 } from './daily.ts';
+import type { ProbabilityCalibrationResult } from '../../src/swarm/feedback/probabilityCalibration.ts';
 
 export type ComparisonStatus =
   | 'compared'
@@ -77,6 +78,9 @@ export interface ShadowComparison {
     noPlayReason?: string;
     confidence: number;
     confidenceSource: string;
+    winProbability: number | null;
+    winProbabilitySource: string | null;
+    probabilityCalibration: ProbabilityCalibrationResult | null;
     stakeUnits: number;
     parlayAmericanOdds: number | null;
     parlayDecimalOdds: number | null;
@@ -726,6 +730,9 @@ export async function runDailyComparison(
     ...(pick.noPlayReason ? { noPlayReason: pick.noPlayReason } : {}),
     confidence: pick.confidence,
     confidenceSource: pick.confidenceSource,
+    winProbability: pick.winProbability ?? null,
+    winProbabilitySource: pick.winProbabilitySource ?? null,
+    probabilityCalibration: pick.probabilityCalibration ?? null,
     stakeUnits: pick.stake.units,
     parlayAmericanOdds: pick.parlay.americanOdds,
     parlayDecimalOdds: pick.parlay.decimalOdds,

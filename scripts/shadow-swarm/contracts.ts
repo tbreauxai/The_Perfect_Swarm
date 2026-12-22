@@ -104,7 +104,7 @@ export function parseTargetLegCount(task?: string | null, userPrompt?: string | 
 
 /** Required Manager parlay probability rule, shared by single-call and paged prompts. */
 export const MANAGER_WIN_PROBABILITY_INSTRUCTION =
-  'Required field winProbability (0 to 1): your honest estimate that the selected parlay wins. It is not confidence. Use null when passing.';
+  'Required field winProbability (0 to 1) to lock a parlay ticket: your honest estimate that the selected parlay wins. It is not confidence. A missing or out-of-range value blocks the lock (win_probability_missing / win_probability_out_of_range). Use null only when passing.';
 
 /** Prompt rule shared by the single-call and paged shadow Manager. */
 export function buildManagerTargetLegInstruction(targetLegs: number): string {
