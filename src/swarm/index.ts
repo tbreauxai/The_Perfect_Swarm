@@ -28,6 +28,7 @@ export * from './server.ts';
 export * from './tools/index.ts';
 export * from './parser.ts';
 export * from './client.ts';
+export * from './parlayTrigger.ts';
 export * from './communication.ts';
 export * from './vectorIndex.ts';
 export * from './speculative.ts';

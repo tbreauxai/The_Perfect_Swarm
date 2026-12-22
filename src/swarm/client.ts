@@ -8,7 +8,12 @@ import {
     formatCallerScorecardBlock,
     type CallerScorecardPayload
 } from './engine/index.ts';
-import type { RetrievalContextEnvelope, SnapshotRef } from './contract/wireContract.ts';
+import { MAX_SLATE_EVENTS, type RetrievalContextEnvelope, type SnapshotRef } from './contract/wireContract.ts';
+import {
+    planParlayTriggerBatches,
+    logParlayTriggerPlan,
+    type ParlayTriggerPlan
+} from './parlayTrigger.ts';
 import { getRunDebugRecord } from './engine/runDebugRecord.ts';
 import {
     MemoryCortex,
@@ -306,6 +311,42 @@ export class SwarmClient {
         };
     }
 
+    /**
+     * Plans caller-side parlay trigger requests. Slates above MAX_SLATE_EVENTS are
+     * filtered to parlay-eligible events with named exclusions, then split into
+     * bounded batches where every batch keeps full context for its events.
+     */
+    private buildRemoteRequestBatches(request: AnalyzeRequest): {
+        bodies: Array<Record<string, any>>;
+        plan?: ParlayTriggerPlan;
+    } {
+        const eventIds = Array.isArray(request.eventIds) ? request.eventIds : [];
+        const isParlayTrigger = request.allowParlay === true || /\bparlay\b/i.test(request.task || '');
+        if (eventIds.length <= MAX_SLATE_EVENTS || !isParlayTrigger) {
+            return { bodies: [this.buildRemoteAnalyzeBody(request)] };
+        }
+        const plan = planParlayTriggerBatches({
+            eventIds,
+            data: request.data,
+            date: request.date
+        });
+        logParlayTriggerPlan(plan);
+        if (plan.batches.length === 0) {
+            const rules = Array.from(new Set(plan.excluded.map((entry) => entry.rule))).join(', ');
+            throw new Error(
+                `No parlay-eligible events to trigger (${plan.excluded.length} excluded; rules: ${rules || 'none'})`
+            );
+        }
+        const bodies = plan.batches.map((batch) =>
+            this.buildRemoteAnalyzeBody({
+                ...request,
+                eventIds: batch.eventIds,
+                ...(typeof request.data === 'string' ? { data: batch.data } : {})
+            })
+        );
+        return { bodies, plan };
+    }
+
     private buildRemoteAnalyzeBody(request: AnalyzeRequest): Record<string, any> {
         return {
             task: request.task,
@@ -372,27 +413,60 @@ export class SwarmClient {
     }
 
     private async analyzeRemote(request: AnalyzeRequest): Promise<AnalyzeResponse> {
-        const res = await fetch(`${this.serverUrl}/api/swarm/analyze`, {
-            method: 'POST',
-            headers: this.buildAuthHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify(this.buildRemoteAnalyzeBody(request))
-        });
+        const { bodies, plan } = this.buildRemoteRequestBatches(request);
+        const responses: AnalyzeResponse[] = [];
+        for (const body of bodies) {
+            const res = await fetch(`${this.serverUrl}/api/swarm/analyze`, {
+                method: 'POST',
+                headers: this.buildAuthHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify(body)
+            });
 
-        if (!res.ok) {
-            const errText = await res.text();
-            throw new Error(`Remote Swarm server returned error ${res.status}: ${errText}`);
+            if (!res.ok) {
+                const errText = await res.text();
+                throw new Error(`Remote Swarm server returned error ${res.status}: ${errText}`);
+            }
+
+            const data: any = await res.json();
+            responses.push({
+                ...(data.workflowId ? { workflowId: String(data.workflowId) } : {}),
+                ...(data.status ? { status: data.status } : {}),
+                ...(data.degraded ? { degraded: data.degraded } : {}),
+                ...(data.tools_called ? { tools_called: data.tools_called } : {}),
+                ...(data.consensus ? { consensus: data.consensus } : {}),
+                ...(data.metrics ? { metrics: data.metrics } : {}),
+                finalAnalysis: data.finalAnalysis,
+                events: data.events || []
+            });
         }
 
-        const data: any = await res.json();
+        if (responses.length === 1) return responses[0]!;
+        const last = responses[responses.length - 1];
+        const batchSummary = plan
+            ? {
+                  batchEventIds: plan.batches.map((batch) => batch.eventIds),
+                  excluded: plan.excluded,
+                  batchResults: responses.map((response) => response.finalAnalysis)
+              }
+            : undefined;
         return {
-            ...(data.workflowId ? { workflowId: String(data.workflowId) } : {}),
-            ...(data.status ? { status: data.status } : {}),
-            ...(data.degraded ? { degraded: data.degraded } : {}),
-            ...(data.tools_called ? { tools_called: data.tools_called } : {}),
-            ...(data.consensus ? { consensus: data.consensus } : {}),
-            ...(data.metrics ? { metrics: data.metrics } : {}),
-            finalAnalysis: data.finalAnalysis,
-            events: data.events || []
+            ...(responses[0]?.workflowId ? { workflowId: responses[0].workflowId } : {}),
+            status: responses.every((response) => response.status === 'complete') ? 'complete' : 'partial',
+            degraded: Array.from(new Set(responses.flatMap((response) => response.degraded || []))),
+            tools_called: Array.from(
+                new Set(responses.flatMap((response) => response.tools_called || []))
+            ),
+            ...(responses.find((response) => response.consensus)?.consensus !== undefined
+                ? { consensus: responses.find((response) => response.consensus)?.consensus }
+                : {}),
+            ...(responses.find((response) => response.metrics)?.metrics !== undefined
+                ? { metrics: responses.find((response) => response.metrics)?.metrics }
+                : {}),
+            finalAnalysis:
+                last?.finalAnalysis && typeof last.finalAnalysis === 'object'
+                    ? { ...last.finalAnalysis, ...(batchSummary ? { parlayTriggerBatches: batchSummary } : {}) }
+                    : { ...(batchSummary ? { parlayTriggerBatches: batchSummary } : {}) },
+            events: responses.flatMap((response) => response.events || [])
         };
     }
 
@@ -868,32 +942,63 @@ export class SwarmClient {
     }
 
     private async *streamRemote(request: AnalyzeRequest): AsyncIterable<StreamEventPayload> {
-        const res = await fetch(`${this.serverUrl}/api/swarm/stream`, {
-            method: 'POST',
-            headers: this.buildAuthHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify(this.buildRemoteAnalyzeBody(request))
-        });
+        const { bodies, plan } = this.buildRemoteRequestBatches(request);
+        const batchFinals: any[] = [];
+        for (const body of bodies) {
+            const res = await fetch(`${this.serverUrl}/api/swarm/stream`, {
+                method: 'POST',
+                headers: this.buildAuthHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify(body)
+            });
 
-        if (!res.ok || !res.body) {
-            const errText = await res.text();
-            throw new Error(`Remote SSE server connection failed ${res.status}: ${errText}`);
-        }
-
-        for await (const { event: eventType, data: parsedData } of parseSseStream(res.body)) {
-            if (eventType === 'swarm_event') {
-                yield { type: 'event', event: parsedData };
-            } else if (eventType === 'swarm_stage') {
-                yield { type: 'stage', stagePayload: parsedData };
-            } else if (eventType === 'swarm_complete') {
-                yield { type: 'complete', finalAnalysis: parsedData.finalAnalysis };
-            } else if (eventType === 'swarm_error') {
-                const errMsg = formatActionableError(parsedData.error || 'Swarm remote error');
-                yield {
-                    type: 'error',
-                    error: errMsg,
-                    finalAnalysis: { ui_title: 'Execution Error', error: errMsg }
-                };
+            if (!res.ok || !res.body) {
+                const errText = await res.text();
+                throw new Error(`Remote SSE server connection failed ${res.status}: ${errText}`);
             }
+
+            for await (const { event: eventType, data: parsedData } of parseSseStream(res.body)) {
+                if (eventType === 'swarm_event') {
+                    yield { type: 'event', event: parsedData };
+                } else if (eventType === 'swarm_stage') {
+                    yield { type: 'stage', stagePayload: parsedData };
+                } else if (eventType === 'swarm_complete') {
+                    if (bodies.length === 1) {
+                        yield { type: 'complete', finalAnalysis: parsedData.finalAnalysis };
+                    } else {
+                        batchFinals.push(parsedData.finalAnalysis);
+                    }
+                } else if (eventType === 'swarm_error') {
+                    const errMsg = formatActionableError(parsedData.error || 'Swarm remote error');
+                    yield {
+                        type: 'error',
+                        error: errMsg,
+                        finalAnalysis: { ui_title: 'Execution Error', error: errMsg }
+                    };
+                }
+            }
+        }
+        if (bodies.length > 1) {
+            const lastFinal = batchFinals[batchFinals.length - 1];
+            yield {
+                type: 'complete',
+                finalAnalysis:
+                    lastFinal && typeof lastFinal === 'object'
+                        ? {
+                              ...lastFinal,
+                              ...(plan
+                                  ? {
+                                        parlayTriggerBatches: {
+                                            batchEventIds: plan.batches.map((batch) => batch.eventIds),
+                                            excluded: plan.excluded,
+                                            batchResults: batchFinals
+                                        }
+                                    }
+                                  : {})
+                          }
+                        : plan
+                          ? { parlayTriggerBatches: { batchEventIds: plan.batches.map((batch) => batch.eventIds), excluded: plan.excluded, batchResults: batchFinals } }
+                          : undefined
+            };
         }
     }
 
