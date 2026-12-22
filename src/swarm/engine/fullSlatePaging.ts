@@ -12,6 +12,7 @@ import {
   type UnifiedGameDossierEntry
 } from './unifiedDossier.ts';
 import type { AnalystScorecard, CriticScorecard } from '../types.ts';
+import { formatInjuryUnknown, normalizeInjurySummary } from '../injuryState.ts';
 import type { ScorecardSeatResult } from './scorecard.ts';
 
 /**
@@ -193,20 +194,16 @@ interface CompactInjuryFields {
 }
 
 function compactInjuryFields(entry: UnifiedGameDossierEntry): CompactInjuryFields {
-  if (!entry.injuries || entry.injuries === 'None') {
-    return {
-      compressed: 'None',
-      healthCore: '',
-      healthShort: '',
-      healthTag: '',
-      summaryShort: '',
-      summaryCompressed: '',
-      summaryUltra: ''
-    };
-  }
-  const compressed = compactWhitespace(
-    compressDossierPillarSummary('get_injury_and_roster_delta', entry.injuries || 'None')
+  const normalized = normalizeInjurySummary(
+    entry.injuries,
+    entry.injuryStatusReason || 'missing_injury_data: no injury read carried for this game'
   );
+  const hasPresentInjuryStatus =
+    normalized.state === 'available' ||
+    /\b(?:OUT|DOUBTFUL|QUESTIONABLE|PROBABLE|IR|INJURED\s+RESERVE|SUSPENDED)\b/i.test(normalized.text);
+  const compressed = hasPresentInjuryStatus
+    ? compactWhitespace(compressDossierPillarSummary('get_injury_and_roster_delta', normalized.text))
+    : 'Injury status: unknown';
   const healthRaw = compressed.match(/Health\s*Balance:\s*([^|\n]+)/i)?.[1]?.trim() || '';
   const healthShort = compactWhitespace(healthRaw.replace(/\s*\([^)]*\)/g, ' ')) || healthRaw;
   const healthTag = compactWhitespace(healthShort.split(/\s+/)[0] || healthShort);
@@ -239,13 +236,13 @@ function minimumInjuryText(fields: CompactInjuryFields): string {
     const summary = fields.summaryUltra || fields.summaryCompressed || fields.summaryShort;
     return `Summary: ${summary}`;
   }
-  return fields.compressed || 'None';
+  return fields.compressed || formatInjuryUnknown('missing_injury_data: no injury read carried for this game');
 }
 
 function formatInjuryForCap(fields: CompactInjuryFields, cap: number): string {
   const safeCap = Math.max(1, Math.floor(cap));
   if (!fields.healthCore && !fields.summaryShort) {
-    return trimCompactText(fields.compressed || 'None', safeCap);
+    return trimCompactText(fields.compressed || formatInjuryUnknown('missing_injury_data: no injury read carried for this game'), safeCap);
   }
   const healthVariants: string[] = [];
   const addHealth = (value: string) => {
@@ -284,7 +281,7 @@ function formatInjuryForCap(fields: CompactInjuryFields, cap: number): string {
     const candidate = `Summary: ${summary}`;
     if (candidate.length <= safeCap) return candidate;
   }
-  return trimCompactText(fields.compressed || (fields.summaryShort ? `Summary: ${fields.summaryShort}` : 'None'), safeCap);
+  return trimCompactText(fields.compressed || (fields.summaryShort ? `Summary: ${fields.summaryShort}` : formatInjuryUnknown('missing_injury_data: no injury read carried for this game')), safeCap);
 }
 
 interface CompactMarketFields {
@@ -630,6 +627,7 @@ export function formatTightFullSlateDossier(
 
 function buildFallbackEntry(header: GameHeader): UnifiedGameDossierEntry {
   const rows = rowsWithBoardPrices(header, formatCompactDossierRows(header));
+  const injuryReason = 'missing_injury_data: no dossier entry for this game';
   return {
     eventId: header.eventId,
     matchup: `${header.away} @ ${header.home}`,
@@ -637,7 +635,9 @@ function buildFallbackEntry(header: GameHeader): UnifiedGameDossierEntry {
     ...(rows ? { rows } : {}),
     ...(header.modelSignal ? { modelSignal: header.modelSignal } : {}),
     fundamentals: 'Unavailable',
-    injuries: 'None',
+    injuries: formatInjuryUnknown(injuryReason),
+    injuryStatus: 'unknown',
+    injuryStatusReason: injuryReason,
     market: 'Unavailable',
     hasDirectionalSteam: false,
     outCountDiff: 0,

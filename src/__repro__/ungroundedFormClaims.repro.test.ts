@@ -214,7 +214,7 @@ describe('Swarm Fix: No ungrounded form claims, contradicted health claims, or v
       'EVENT nhl-401892752 Utah Mammoth @ Seattle Kraken',
       'INJ: Seattle Kraken (SEA): Jared McCann (C): OUT; Vince Dunn (D): OUT',
       'EVENT nhl-401892758 Anaheim Ducks @ Colorado Avalanche',
-      'INJ: No injuries reported'
+      'INJ: Summary: Colorado Avalanche (0 OUT, 0 Q) vs Anaheim Ducks (0 OUT, 0 Q) | Health Balance: symmetric'
     ].join('\n');
 
     // Contradicted: Jared McCann & Vince Dunn are OUT for Seattle
@@ -252,7 +252,7 @@ describe('Swarm Fix: No ungrounded form claims, contradicted health claims, or v
     expect(ungroundedHealthAudit.pass).toBe(false);
     expect(ungroundedHealthAudit.flags).toContain('ungrounded_health_claim');
 
-    // Allowed: Utah Mammoth has 0 OUTs on a successful injury pull for nhl-401892752, and Colorado has INJ: No injuries reported
+    // Allowed: Utah Mammoth has 0 OUTs on a successful injury pull, and Colorado has explicit symmetric 0-0 data.
     expect(
       auditClaimGrounding(
         { summary: 'Utah is relatively healthy, and Colorado is relatively healthy, while Seattle is missing Jared McCann.' },
@@ -260,6 +260,21 @@ describe('Swarm Fix: No ungrounded form claims, contradicted health claims, or v
         SLATE_ANA_SEA
       ).pass
     ).toBe(true);
+
+    // Unknown/missing injury reads must not ground a healthy claim.
+    const unknownInjuryEvidence = [
+      'EVENT nhl-401892752 Utah Mammoth @ Seattle Kraken',
+      'INJ: Seattle Kraken (SEA): Jared McCann (C): OUT; Vince Dunn (D): OUT',
+      'EVENT nhl-401892758 Anaheim Ducks @ Colorado Avalanche',
+      'INJ: Injury status: unknown (reason: empty_feed: injury feed returned no rows; injury data unavailable — do not treat as healthy).'
+    ].join('\n');
+    const unknownHealthAudit = auditClaimGrounding(
+      { summary: 'Colorado is relatively healthy at forward.' },
+      unknownInjuryEvidence,
+      SLATE_ANA_SEA
+    );
+    expect(unknownHealthAudit.pass).toBe(false);
+    expect(unknownHealthAudit.flags).toContain('ungrounded_health_claim');
 
     // Allowed: non-sports prose does not false-positive
     expect(

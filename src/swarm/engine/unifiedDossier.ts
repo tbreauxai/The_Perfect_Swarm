@@ -8,6 +8,13 @@ import type { MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { isEmptyToolSummary, type ToolCallTraceEntry } from '../tools/pullBeforePass.ts';
 import { isIndoorLeagueGame } from '../tools/duelodds/environmentWeather.ts';
 import { americanOddsToImpliedPct } from '../math/probabilityMath.ts';
+import {
+  extractInjuryUnknownReason,
+  formatInjuryUnknown,
+  isInjuryUnknownOrUnavailable,
+  normalizeInjurySummary,
+  type InjuryDataState,
+} from '../injuryState.ts';
 
 const TWO_HOP_DOSSIER_TOOLS = [
   'get_matchup_fundamentals',
@@ -59,6 +66,9 @@ export interface UnifiedGameDossierEntry {
   modelSignal?: string;
   fundamentals?: string;
   injuries?: string;
+  /** Named state of the injury read; unknown/unavailable when missing or failed. */
+  injuryStatus?: InjuryDataState;
+  injuryStatusReason?: string;
   market?: string;
   /** Outdoor-only weather line. Absent for indoor leagues and roofed games. */
   weather?: string;
@@ -222,16 +232,18 @@ export function compressDossierPillarSummary(tool: string, summary: string): str
     .filter(Boolean);
 
   if (lines.length === 0) {
-    return normTool === 'get_injury_and_roster_delta' ? 'None' : 'Unavailable';
+    return normTool === 'get_injury_and_roster_delta'
+      ? formatInjuryUnknown('empty_tool_summary: injury tool returned an empty summary')
+      : 'Unavailable';
   }
 
   const joined = lines.join(' | ').replace(/\s+/g, ' ').trim();
-  if (
-    normTool === 'get_injury_and_roster_delta' &&
-    (/^(?:no\s+significant\s+roster\s+deltas\s+or\s+injury\s+tags\s+reported\.?|no\s+injuries\s+reported\.?|no\s+injury\s+report\s+available\.?|none\s+reported\.?)$/i.test(joined) ||
-      isEmptyToolSummary(summary))
-  ) {
-    return 'None';
+  if (normTool === 'get_injury_and_roster_delta') {
+    if (isEmptyToolSummary(summary)) {
+      return formatInjuryUnknown('empty_tool_summary: injury tool returned no injury rows');
+    }
+    const normalized = normalizeInjurySummary(joined, 'injury_feed_unavailable: injury tool returned no injury data');
+    if (normalized.state !== 'available') return normalized.text;
   }
   return joined;
 }
@@ -857,7 +869,7 @@ function extractNumericMargins(text?: string): number[] {
 }
 
 export function computeOutCountDiff(injuriesText?: string): number {
-  if (!injuriesText || injuriesText === 'None') return 0;
+  if (!injuriesText || injuriesText === 'None' || isInjuryUnknownOrUnavailable(injuriesText)) return 0;
   const summaryMatch = injuriesText.match(
     /Summary:\s*[^(]+\((\d+)\s+OUT(?:\s*\[impact\s+(\d+(?:\.\d+)?)[^\]]*\]|\s*\[[^\]]*\])?,\s*\d+\s+Q\)\s+vs\s+[^(]+\((\d+)\s+OUT(?:\s*\[impact\s+(\d+(?:\.\d+)?)[^\]]*\]|\s*\[[^\]]*\])?,\s*\d+\s+Q\)/i
   );
@@ -935,6 +947,7 @@ export async function fetchTwoHopSlateDossier(
   );
 
   if (activeHeaders.length === 0 || availableTools.length === 0) {
+    const missingInjuryReason = 'tool_not_called: injury tool is not registered';
     const entries: UnifiedGameDossierEntry[] = activeHeaders.map((h) => {
       const compactRows = formatCompactDossierRows(h);
       return {
@@ -943,6 +956,9 @@ export async function fetchTwoHopSlateDossier(
         sport: h.sport,
         ...(compactRows ? { rows: compactRows } : {}),
         ...(h.modelSignal ? { modelSignal: h.modelSignal } : {}),
+        injuries: formatInjuryUnknown(missingInjuryReason),
+        injuryStatus: 'unknown' as const,
+        injuryStatusReason: missingInjuryReason,
         hasDirectionalSteam: false,
         outCountDiff: 0,
         netMarginGap: 0,
@@ -1064,6 +1080,8 @@ export async function fetchTwoHopSlateDossier(
   const marketToolRecords: MarketToolRecord[] = [];
   const entryById = new Map<string, UnifiedGameDossierEntry>();
 
+  const injuryToolAvailable = availableTools.includes('get_injury_and_roster_delta');
+  const missingInjuryReason = 'tool_not_called: injury tool is not registered';
   for (const h of activeHeaders) {
     const compactRows = formatCompactDossierRows(h);
     entryById.set(h.eventId, {
@@ -1072,6 +1090,13 @@ export async function fetchTwoHopSlateDossier(
       sport: h.sport,
       ...(compactRows ? { rows: compactRows } : {}),
       ...(h.modelSignal ? { modelSignal: h.modelSignal } : {}),
+      ...(injuryToolAvailable
+        ? {}
+        : {
+            injuries: formatInjuryUnknown(missingInjuryReason),
+            injuryStatus: 'unknown' as const,
+            injuryStatusReason: missingInjuryReason,
+          }),
       hasDirectionalSteam: false,
       outCountDiff: 0,
       netMarginGap: 0,
@@ -1146,7 +1171,30 @@ export async function fetchTwoHopSlateDossier(
           entry.netMarginGap = Math.abs((margins[0] ?? 0) - (margins[1] ?? 0));
         }
       } else if (call.tool === 'get_injury_and_roster_delta') {
-        entry.injuries = compact || 'None';
+        if (sectionStatus === 'ok' && compact) {
+          entry.injuries = compact;
+          if (isInjuryUnknownOrUnavailable(compact)) {
+            entry.injuryStatus = 'unknown';
+            entry.injuryStatusReason = extractInjuryUnknownReason(
+              compact,
+              'injury_feed_unavailable: injury tool returned no usable injury data',
+            );
+          } else {
+            entry.injuryStatus = 'available';
+            delete entry.injuryStatusReason;
+          }
+        } else {
+          const reason = !res.success
+            ? `feed_error: ${res.error || (res as any).message || rawSummary || 'injury tool failed'}`
+            : res.empty === true
+              ? 'empty_feed: injury tool returned an empty result'
+              : rawSummary
+                ? `empty_tool_summary: ${rawSummary}`
+                : 'empty_tool_summary: injury tool returned no summary';
+          entry.injuries = formatInjuryUnknown(reason);
+          entry.injuryStatus = 'unknown';
+          entry.injuryStatusReason = reason;
+        }
         entry.outCountDiff = /Health\s*Balance:\s*uncertain_questionable\b/i.test(entry.injuries)
           ? 0
           : computeOutCountDiff(entry.injuries);
@@ -1303,7 +1351,9 @@ function trimFieldPreservingSignal(
     if (/^Steam:/i.test(seg)) return 85;
     if (/^AGAINST\b:?/i.test(seg)) return 80;
     if (/^Summary:/i.test(seg)) return 70;
-    if (/^(?:Home\s*\(|Away\s*\(|L5:|Rest:|Goalies:)/i.test(seg)) return 60;
+    if (/^Goalies:/i.test(seg)) return 67;
+    if (/^Rest:/i.test(seg)) return 66;
+    if (/^(?:Home\s*\(|Away\s*\(|L5:)/i.test(seg)) return 60;
     return 0;
   };
   if (segments.length > 1) {
@@ -1336,16 +1386,24 @@ function trimFieldPreservingSignal(
   return hardTruncateSignal(variants[0] || text, maxChars);
 }
 
+function resolveEntryInjury(entry: UnifiedGameDossierEntry): ReturnType<typeof normalizeInjurySummary> {
+  const fallbackReason =
+    entry.injuryStatusReason ||
+    (entry.injuryStatus ? 'injury_data_unavailable: injury read did not return usable data' : 'missing_injury_data: no injury read carried for this game');
+  const normalized = normalizeInjurySummary(entry.injuries, fallbackReason);
+  if (normalized.state !== 'available') return normalized;
+  return {
+    ...normalized,
+    text: compressDossierPillarSummary('get_injury_and_roster_delta', normalized.text),
+  };
+}
+
 function compactInjuryForTightBudget(injRaw: string): string {
-  if (!injRaw || injRaw === 'None') return 'None';
   const segments = injRaw.split(/\s*\|\s*/).filter(Boolean);
   const summaryAndBalance = segments.filter((s) =>
     /^(?:Summary:|Health\s*Balance:)/i.test(s.trim()),
   );
-  if (summaryAndBalance.length > 0) {
-    return summaryAndBalance.join(' | ');
-  }
-  return injRaw;
+  return summaryAndBalance.length > 0 ? summaryAndBalance.join(' | ') : injRaw;
 }
 
 function formatSingleGameEntry(
@@ -1354,14 +1412,14 @@ function formatSingleGameEntry(
   entryOpts?: { compactInjuries?: boolean; omitRows?: boolean },
 ): string {
   const fundRaw = compressDossierPillarSummary('get_matchup_fundamentals', entry.fundamentals || 'Unavailable');
-  const injBase = entry.injuries === 'None'
-    ? 'None'
-    : compressDossierPillarSummary('get_injury_and_roster_delta', entry.injuries || 'None');
-  const injRaw = entryOpts?.compactInjuries ? compactInjuryForTightBudget(injBase) : injBase;
+  const injuryResolved = resolveEntryInjury(entry);
+  const useTightInjury = entryOpts?.compactInjuries === true && injuryResolved.state === 'available';
+  const injRaw = useTightInjury ? compactInjuryForTightBudget(injuryResolved.text) : injuryResolved.text;
   const mktRaw = compressDossierPillarSummary('get_market_movement', entry.market || 'Unavailable');
 
   const fund = caps ? trimFieldPreservingSignal(fundRaw, caps.fund, 'fund') : fundRaw;
-  const inj = caps ? trimFieldPreservingSignal(injRaw, caps.inj, 'injury') : injRaw;
+  // Keep the full injury payload and full unknown marker outside the marked tight-budget fallback.
+  const inj = caps && useTightInjury ? trimFieldPreservingSignal(injRaw, caps.inj, 'injury') : injRaw;
   const mkt = caps ? trimFieldPreservingSignal(mktRaw, caps.mkt, 'market') : mktRaw;
 
   const lines = [`=== GAME DOSSIER: ${entry.eventId} ===`];
@@ -1421,9 +1479,14 @@ function formatCompactOneLineEntry(
   evalInfo: QualitativePillarEvaluation,
   maxLineChars: number = 125,
 ): string {
-  const healthMatch = String(entry.injuries || '').match(/Health\s*Balance:\s*([^|\n]+)/i);
+  const injuryResolved = resolveEntryInjury(entry);
+  const healthMatch = injuryResolved.state === 'available'
+    ? injuryResolved.text.match(/Health\s*Balance:\s*([^|\n]+)/i)
+    : null;
   const healthText = healthMatch?.[1];
-  const healthPart = healthText !== undefined ? `Health: ${healthText.trim()}` : 'Health: None';
+  const healthPart = healthText !== undefined
+    ? `Health: ${healthText.trim()}`
+    : 'Health: Unknown (injury data unavailable)';
   const steamMatch = String(entry.market || '').match(/Steam:\s*([^|\n]+)/i);
   const steamText = steamMatch?.[1];
   const steamPart = steamText !== undefined ? `Steam: ${steamText.trim()}` : 'Steam: NEUTRAL';

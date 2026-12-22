@@ -87,6 +87,7 @@ import {
 } from './memoryGrounding.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat, recordRunDebugEdit } from './runDebugRecord.ts';
 import { auditInjuryAttribution, sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
+import { formatInjuryUnknown, normalizeInjurySummary } from '../injuryState.ts';
 import {
     auditClaimGrounding,
     auditCriticPremiseContradictions,
@@ -557,14 +558,11 @@ function formatMinimalCriticDossier(
             : [];
         const rows = citedParts.length > 0 ? citedParts : rowParts.slice(0, 2);
         if (rows.length > 0) lines.push(`Rows: ${rows.join(' | ')}`);
-        const injuriesText = String(entry.injuries || '');
-        const health = /Health Balance:\s*([^|\n]+)/i.exec(injuriesText)?.[1]?.trim();
-        const summary = /Summary:\s*([^|\n]+)/i.exec(injuriesText)?.[1]?.trim();
-        const injuryBits = [
-            health ? `Health Balance: ${health}` : '',
-            summary ? `Summary: ${summary}` : ''
-        ].filter(Boolean);
-        if (injuryBits.length > 0) lines.push(`Injuries: ${trimFlat(injuryBits.join(' | '), 190)}`);
+        const injuriesResolved = normalizeInjurySummary(
+            entry.injuries,
+            entry.injuryStatusReason || 'missing_injury_data: no injury read carried for this game'
+        );
+        lines.push(`Injuries: ${injuriesResolved.text.replace(/\s+/g, ' ').trim()}`);
         const marketText = String(entry.market || '');
         const steam = /Steam:\s*([^\n]+)/i.exec(marketText)?.[1]?.trim();
         const divergence = /Divergence:\s*([^\n|]+)/i.exec(marketText)?.[1]?.trim();
@@ -766,23 +764,43 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             status,
                             ...(typeof res?.summary === 'string' && res.summary.trim() ? { summary: res.summary.trim() } : {})
                         });
+                        const failureReason = status === 'error'
+                            ? `feed_error: ${res?.error || (res as any)?.message || 'injury tool failed'}`
+                            : status === 'empty'
+                                ? 'empty_feed: injury tool returned an empty result'
+                                : 'empty_tool_summary: injury tool returned no injury summary';
                         if (res && res.success && typeof res.summary === 'string' && res.summary.trim()) {
+                            const normalized = normalizeInjurySummary(res.summary, failureReason);
                             sharedInjuryItemsByGame.set(gId, {
                                 tool: 'get_injury_and_roster_delta',
                                 eventId: gId,
-                                summary: res.summary.trim()
+                                // Keep the raw present payload (including line structure) whole; never trim it.
+                                summary: normalized.state === 'available' ? res.summary.trim() : normalized.text
                             });
-                            const singleLine = res.summary.replace(/\s*\r?\n\s*/g, ' | ').trim();
+                            const singleLine = normalized.text.replace(/\s*\r?\n\s*/g, ' | ').trim();
                             return singleLine.includes(gId) ? singleLine : `${gId}: ${singleLine}`;
                         }
-                        return '';
+                        const unknownSummary = formatInjuryUnknown(failureReason);
+                        sharedInjuryItemsByGame.set(gId, {
+                            tool: 'get_injury_and_roster_delta',
+                            eventId: gId,
+                            summary: unknownSummary
+                        });
+                        return `${gId}: ${unknownSummary}`;
                     } catch {
+                        const unknownSummary = formatInjuryUnknown('feed_error: injury prefetch threw');
                         sharedInjuryTraceByGame.set(gId, {
                             tool: 'get_injury_and_roster_delta',
                             eventId: gId,
-                            status: 'error'
+                            status: 'error',
+                            summary: unknownSummary
                         });
-                        return '';
+                        sharedInjuryItemsByGame.set(gId, {
+                            tool: 'get_injury_and_roster_delta',
+                            eventId: gId,
+                            summary: unknownSummary
+                        });
+                        return `${gId}: ${unknownSummary}`;
                     }
                 }
             );
@@ -1600,18 +1618,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         const blockPrefix = '\n\nInjury evidence:\n';
                         const bodyBudget = maxAllowed - blockPrefix.length;
                         if (bodyBudget >= 30) {
-                            let trimmedBody = rawInjurySummary;
-                            if (rawInjurySummary.length > bodyBudget) {
-                                const lines = rawInjurySummary.split('\n').map(l => l.trim()).filter(Boolean);
-                                const perLineMax = Math.max(20, Math.floor((bodyBudget - Math.max(0, lines.length - 1)) / Math.max(1, lines.length)));
-                                trimmedBody = lines
-                                    .map(l => (l.length > perLineMax ? `${l.slice(0, perLineMax - 1)}…` : l))
-                                    .join('\n');
-                                if (trimmedBody.length > bodyBudget) {
-                                    trimmedBody = trimAtCleanBoundary(trimmedBody, bodyBudget);
-                                }
-                            }
-                            seatPrompt += `${blockPrefix}${trimmedBody}`;
+                            // Keep the full injury payload (or full unknown-state marker); never trim it.
+                            seatPrompt += `${blockPrefix}${rawInjurySummary}`;
                         }
                     }
                 }

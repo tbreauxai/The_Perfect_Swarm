@@ -6,6 +6,7 @@ import {
   type UnifiedGameDossierEntry,
 } from '../../src/swarm/engine/unifiedDossier.ts';
 import { extractFundamentalsGapNotes } from './snapshotContext.ts';
+import { normalizeInjurySummary } from '../../src/swarm/injuryState.ts';
 
 /**
  * Parses the dossier sections embedded in a DuelOdds shadow snapshot into
@@ -283,10 +284,11 @@ function buildEntry(params: {
     cleanField(fields?.get('fundamentals')) ||
     composeIntelFundamentals(intel) ||
     'Unavailable';
-  const injuries =
-    cleanField(fields?.get('injuries')) ||
-    cleanField(injuriesLine) ||
-    'None';
+  const injuryNormalized = normalizeInjurySummary(
+    cleanField(fields?.get('injuries')) || cleanField(injuriesLine),
+    'missing_injury_data: snapshot has no injury read for this game'
+  );
+  const injuries = injuryNormalized.text;
   const market = normalizeMarketText(fields?.get('market')) || 'Unavailable';
   const weather = cleanField(fields?.get('weather')) || intel?.weather;
   const venue = cleanField(fields?.get('venue')) || intel?.venue;
@@ -306,6 +308,8 @@ function buildEntry(params: {
     ...(rows ? { rows } : {}),
     fundamentals,
     injuries,
+    injuryStatus: injuryNormalized.state,
+    ...(injuryNormalized.reason ? { injuryStatusReason: injuryNormalized.reason } : {}),
     market,
     ...(weather ? { weather } : {}),
     ...(venue ? { venue } : {}),

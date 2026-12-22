@@ -767,3 +767,32 @@ Base: `main` `4966e3c`. Branch: `fix/tps-stale-line-veto`.
 - [x] `npm run test:unit` — 383 files / 2993 passed / 6 skipped
 - [x] `npm run lint` — exit 0
 - [x] `npm run build` — exit 0
+
+---
+
+# Injury Unknown State (`fix/tps-injury-unknown-state`)
+
+Base: `main` `4966e3c`. Branch: `fix/tps-injury-unknown-state`.
+
+## Root cause
+- `src/swarm/engine/unifiedDossier.ts:1149` (`entry.injuries = compact || 'None'`) and `:225` (`'None'` for empty/no-report injury summaries) turned failed/missing injury reads into `Injuries: None`, read as healthy.
+- Other defaults: `verifierEvidence.ts:18` (`'No injuries reported'`), `morning/gameContext.ts:1288-1299` (empty omitted, present capped at 8), `snapshotDossier.ts:289` (`'None'`), `fullSlatePaging.ts:196,640` (`'None'`), `evidencePlanner.ts` (`'None'`/undefined), claim grounding treating unknown `INJ:` lines as coverage.
+
+## Change
+- `src/swarm/injuryState.ts`: shared `formatInjuryUnknown` / `normalizeInjurySummary` state helpers.
+- Tool, dossier, full-slate pager, verifier evidence, evidence planner, morning prompt, shadow dossier, critic compaction, prefetched injury evidence, and claim grounding carry explicit unknown/unavailable state with reason; present injury payloads stay full in normal prompts; unknown state never counts as healthy evidence.
+- No DuelOdds change.
+
+## Regression
+- `src/injuryStatePrompt.test.ts`: feed error 503, empty `[]` response, and present 13-player injury payload each reach the unified seat prompt with the right state.
+- `src/swarm/morning/gameContext.test.ts`: missing injury read prints unknown; 10 present injuries all reach the morning prompt.
+- `src/__repro__/ungroundedFormClaims.repro.test.ts`: unknown/no-report lines cannot ground a healthy claim.
+
+## Checks
+- [x] Changed-path tests — 10 files / 129 tests pass
+- [x] Shadow suite — 8 files / 100 tests pass
+- [x] `npm test` — exit 0 (unit 384 files / 2997 passed / 6 skipped; portable mock, simulation, dist, CLI, server pass)
+- [x] `npm run lint` — exit 0
+- [x] `npm run build` — exit 0
+- [x] Mock live pass — `npm run test:portable` exit 0 (mock providers, no real keys)
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0
