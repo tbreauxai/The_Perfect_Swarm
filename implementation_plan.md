@@ -300,3 +300,35 @@ Make the Manager output require one explicit parlay win probability (0 to 1), ro
 - `scripts/shadow-swarm/lineFreshness.test.ts`: reference defaults to now; 6-hour-old board fails freshness at lock; `-05:00`/`+00:00` parse; `age_unavailable` rejected by name at proposal, critic, and lock; approve on mismatch/missing becomes veto.
 - `scripts/shadow-swarm/shadowSwarm.test.ts`: run report reference time with explicit and default clock; fixtures use valid dossiers and explicit run clocks.
 - Existing shadow-swarm tests updated for clock/dossier contracts: `dailyLoop.test.ts`, `seatModelFit.test.ts`, `lineMovement.test.ts`.
+
+---
+
+## Lesson Whole Text (`fix/tps-lesson-whole-text`)
+- Base: `main` `dcaf732`
+- Branch: `fix/tps-lesson-whole-text`
+
+### Root cause
+- The write path cut first: `MAX_LESSON_FEEDBACK_CHARS = 300` in `src/swarm/memory/memorySanitizer.ts` (`sanitizeMemoryWrite`) and `src/swarm/engine/learningPipeline.ts` capped `lesson`/`feedback`/pass text to 300 chars; `content` was capped at 480 chars (with a 420-char `stripContractBoilerplate` call). Qdrant stored the already-cut prefix.
+- The read and prompt paths stacked more cuts: `memoryGrounding.ts` (`MAX_LESSON_RULE_CHARS = 160`, `MAX_MEMORY_SNIPPET_CHARS = 350`, `MAX_CORTEX_MEMORY_BLOCK_CHARS = 1200`, `MAX_PROMPT_HISTORY_BYTES = 6000`), `analystExecution.ts` (450-char lesson room and paged lesson trim), `synthesisPipeline.ts` (silent 3900-token cut), `cortexConsolidator.ts` (100/110/220/260/350-char cuts), `seatFeedback.ts` (140/180-char stored field cuts), `offlineReflection.ts` fallback slices, and `scripts/shadow-swarm/seatContent.ts` (300-char lesson slice with fake dropped block).
+- Not the cause: no embedding input character cap exists in the provider call path; Qdrant JSON payload holds whole strings; TPS does not write a Supabase `lessons` table (the DuelOdds-owned table is read-only here). No column widening or migration was required.
+
+### Design
+1. Lesson writes store whole text: `memorySanitizer.sanitizeMemoryWrite`, `learningPipeline.runLearningPipeline`, `seatFeedback.recordSeatFeedback`, `offlineReflection` fallback all keep full `lesson`/`feedback`/`reason`/`fix`/`rule`/`produced` fields. Seat-feedback `content` contains the full wrong/fix guidance and leaves the raw `produced` dump in the payload's `produced` field so exemplar prompts are not flooded by raw JSON.
+2. Lesson reads inject whole text: `memoryGrounding.formatLessonRule` prefers full `lesson`/`feedback` over short fields; no snippet/block/history byte cuts; `cortexConsolidator` exemplars and contrastive summaries use full text.
+3. Prompt assembly keeps lessons whole: `analystExecution` reserves the full `Lessons:` block in single-game and paged budgets, appends it whole, trims only non-lesson head text, and throws `Seat ... prompt exceeds provider char budget ... with full lesson text; refusing to truncate lessons.` if full lessons cannot fit; `synthesisPipeline` no longer applies the silent 3900-token cut; shadow proposer paging composes whole lessons on every page and sizes pages around them.
+4. Kept limits are point-of-use and explicit: provider-ceiling trimmers (`promptTrimmer.ts` with `[trimmed for manager context ceiling]`, `lifecycle.ts` `[context trimmed]`), derived short seat-feedback note caps (360 total / 160 line), and retrieval/prompt lesson count caps (`MAX_LESSONS_PER_RETRIEVAL`, `MAX_PROMPT_LESSONS` with omission note).
+
+### Regression tests
+- `src/swarm/engine/lessonWholeText.test.ts`: 1306-char lesson survives learning pipeline metadata/content, Cortex store payload, grounding retrieval, manager synthesis prompt, and analyst prompt.
+- `scripts/shadow-swarm/seatModelFit.test.ts`: >300-char lesson with tail sentinel stays whole on every paged Groq proposer page.
+- `src/__repro__/wf1795321520065.p0_1.repro.test.ts`: updated stale 300/1200-cap expectations to expect whole lesson text.
+- Changed-path suites: 7 files (`lessonWholeText`, `memoryGrounding`, `seatFeedback`, `cortexConsolidator`, `seatModelFit`, repro, `compression-engine`) pass; full unit 383 files / 2992 passed / 6 skipped.
+
+### Checks
+- [x] `npm run lint` (`tsc --noEmit`) — exit 0
+- [x] `npm run build` — exit 0
+- [x] Changed-path tests — 7 files pass
+- [x] `npm test` — exit 0 (unit 383 files / 2992 passed / 6 skipped; portable, simulation, dist, CLI, server pass)
+- [x] `npm run test:portable` — mock-provider swarm pass, exit 0
+- [x] `npm run test:simulation` — exit 0
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0

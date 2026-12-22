@@ -1234,8 +1234,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             // L41: the single-game scorecard contract is appended after the prompt; reserve it
             // before sizing the dossier so the final prompt is not trimmed after the dossier.
             let singleGameScorecardReserve = !isCritic && scorecardMode ? scorecardInstruction.length + 2 : 0;
+            const lessonsSection = !isCritic && historicalContext.trim()
+                ? `\n\nLessons:\n${historicalContext.trim()}`
+                : '';
             const remainingBudget = () =>
-                Math.max(0, criticBudget.maxPromptChars - baseInstruction.length - schemaReserve - seatPrompt.length - finalReserve - criticScorecardReserve - (parsedHeaders.length === 1 ? singleGameScorecardReserve : 0));
+                Math.max(0, criticBudget.maxPromptChars - baseInstruction.length - schemaReserve - seatPrompt.length - finalReserve - criticScorecardReserve - (parsedHeaders.length === 1 ? singleGameScorecardReserve : 0) - lessonsSection.length);
 
             if (isCritic && proposedAuditContext?.summaryText) {
                 const avail = remainingBudget();
@@ -1454,11 +1457,12 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                         seatPrompt.length -
                                         finalReserve -
                                         scorecardFit.reserve -
-                                        dossierPrefix.length;
+                                        dossierPrefix.length -
+                                        lessonsSection.length;
                                     if (room < 60) continue;
                                     const candidateDossier = formatDossier(room);
                                     if (!candidateDossier) continue;
-                                    const promptWithDossier = `${seatPrompt}${dossierPrefix}${candidateDossier.text}`;
+                                    const promptWithDossier = `${seatPrompt}${dossierPrefix}${candidateDossier.text}${lessonsSection}`;
                                     const totalChars = candidateSystem.length + schemaReserve + promptWithDossier.length + scorecardFit.reserve;
                                     if (totalChars > criticBudget.maxPromptChars) continue;
                                     if (typeof providerInputTokenCap === 'number' && providerInputTokenCap > 0) {
@@ -1565,15 +1569,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         }
                     }
                 }
-                if (historicalContext) {
-                    const lessonsPrefix = '\n\nLessons:\n';
-                    const lessonsRoom = Math.min(450, remainingBudget() - lessonsPrefix.length);
-                    if (lessonsRoom >= 60) {
-                        const trimmedLessons = trimAtCleanBoundary(historicalContext, lessonsRoom);
-                        if (trimmedLessons) {
-                            seatPrompt += `${lessonsPrefix}${trimmedLessons}`;
-                        }
-                    }
+                if (lessonsSection) {
+                    seatPrompt += lessonsSection;
                 }
             }
 
@@ -1710,7 +1707,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                       }).compactBlock
                     : '';
                 const pagedLessonsBlock = historicalContext
-                    ? trimAtCleanBoundary(historicalContext, 250)
+                    ? historicalContext.trim()
                     : '';
                 const pagedQuantSeat = isQuantSeatName(seat) || /quant/i.test(analyst.role);
                 const pagedRoleEmphasisLine = isBettingSeat && !isMorningJudgeRun
@@ -2476,7 +2473,18 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             analyst.setSystemInstruction(singleSystemInstruction);
                             singlePromptRoom = criticBudget.maxPromptChars - singleSystemInstruction.length - scorecardInstruction.length - singleFixedReserve;
                         }
-                        if (singlePrompt.length > Math.max(0, singlePromptRoom)) {
+                        if (singlePrompt.length > Math.max(0, singlePromptRoom) && lessonsSection) {
+                            // Keep lesson text whole; trim only the non-lesson head when needed.
+                            const room = Math.max(0, singlePromptRoom);
+                            if (room >= lessonsSection.length) {
+                                const head = singlePrompt.slice(0, singlePrompt.length - lessonsSection.length);
+                                singlePrompt = `${trimAtCleanBoundary(head, room - lessonsSection.length)}${lessonsSection}`;
+                            } else {
+                                throw new Error(
+                                    `Seat ${seat} prompt exceeds provider char budget (${criticBudget.maxPromptChars}) with full lesson text; refusing to truncate lessons.`
+                                );
+                            }
+                        } else if (singlePrompt.length > Math.max(0, singlePromptRoom)) {
                             singlePrompt = singlePromptRoom > 0 ? trimAtCleanBoundary(singlePrompt, singlePromptRoom) : '';
                         }
                         scorecardPrompt = singlePrompt + scorecardInstruction;

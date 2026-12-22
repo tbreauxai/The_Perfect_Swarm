@@ -104,7 +104,7 @@ describe('wf-1795321520065 P0-1: HybridCortex Sanitization, Pass Blocking & v3 M
         expect(storedMeta.task).toBe("what's the best parlay to place today?");
         expect(storedMeta.userPrompt.length).toBeLessThanOrEqual(160);
         expect(storedMeta.resultSummary.length).toBeLessThanOrEqual(240);
-        expect(storedMeta.lesson.length).toBeLessThanOrEqual(300);
+        expect(storedMeta.lesson).toBe('Verified FanDuel prices and injury status before approval.');
         expect(storedMeta.mode).toBe('pregame');
         expect(storedMeta.picksCount).toBe(2);
 
@@ -238,7 +238,7 @@ describe('wf-1795321520065 P0-1: HybridCortex Sanitization, Pass Blocking & v3 M
         expect(contrastive.formattedBlock).not.toContain('Strategic Pass');
     });
 
-    it('retrieval sanitizer drops legacy TOOL RULE / MORNING BASELINE / PICK OUTPUT records and caps output <= 1200 chars', async () => {
+    it('retrieval sanitizer drops legacy TOOL RULE / MORNING BASELINE / PICK OUTPUT records and keeps full lesson text', async () => {
         const fakeCortex: any = {
             retrieve: vi.fn().mockResolvedValue([
                 {
@@ -287,7 +287,7 @@ describe('wf-1795321520065 P0-1: HybridCortex Sanitization, Pass Blocking & v3 M
             context: ctx
         });
 
-        expect(grounding.historicalContext.length).toBeLessThanOrEqual(1200);
+        expect(grounding.historicalContext).toContain('A'.repeat(600));
         expect(grounding.historicalContext).not.toContain('TOOL RULE:');
         expect(grounding.historicalContext).not.toContain('MORNING BASELINE');
         expect(grounding.historicalContext).not.toContain('PICK OUTPUT');

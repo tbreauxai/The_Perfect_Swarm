@@ -7,22 +7,16 @@ import type {
     SnapshotRef,
     TrustedRetrievalScope
 } from './historyScope.ts';
-import { utf8ByteLength } from './historyScope.ts';
 import { getSupabaseConfig, fetchOnDemandSupabaseContext, type OnDemandSupabaseContext } from '../morning/supabase.ts';
 import {
     getSupabaseReadOnlyConfig,
     readGameContextFromStore,
-    MAX_PROMPT_HISTORY_BYTES,
     type GameContextStoreReadResult
 } from '../morning/gameContext.ts';
 import {
-    capCortexMemoryBlock,
     containsLegacyContractBoilerplate,
     isSafeRetrievedBaseline,
-    MAX_CORTEX_MEMORY_BLOCK_CHARS,
-    MAX_MEMORY_SNIPPET_CHARS,
-    STRATEGIC_PASS_RESULT_RE,
-    truncateMemorySnippet
+    STRATEGIC_PASS_RESULT_RE
 } from '../memory/memorySanitizer.ts';
 import { parseGameHeaders } from '../context/gameHeaders.ts';
 import { normalizeMemorySportToken } from '../memory/storage/types.ts';
@@ -35,7 +29,6 @@ type ContrastivePostMortems = { wins: any[]; losses: any[]; formattedBlock: stri
 const EMPTY_CONTRASTIVE_POST_MORTEMS: ContrastivePostMortems = { wins: [], losses: [], formattedBlock: '' };
 
 export const MAX_PUBLIC_LESSONS_PER_EVENT = 3;
-export const MAX_LESSON_RULE_CHARS = 160;
 export const MAX_LESSONS_PER_RETRIEVAL = 9;
 export const DEFAULT_MEMORY_RETRIEVAL_LIMIT = 3;
 export const DEFAULT_RUN_MEMORY_LESSON_LIMIT = MAX_LESSONS_PER_RETRIEVAL * 2;
@@ -271,13 +264,16 @@ export function guardCallerMemoryBudget(input: CallerMemoryBudgetInput): CallerM
     return { budget };
 }
 
-function formatBoundedLessonRule(item: any): string {
-    const rawCandidate = String(item?.rule || item?.reason || item?.resultSummary || item?.content || JSON.stringify(item))
+function formatLessonRule(item: any): string {
+    const candidates = [item?.lesson, item?.feedback, item?.rule, item?.reason, item?.content, item?.resultSummary];
+    const chosen = candidates.find(
+        (value) => typeof value === 'string' && value.trim().length > 0 && value.trim().toLowerCase() !== 'none'
+    );
+    const rawCandidate = String(typeof chosen === 'string' ? chosen : JSON.stringify(item ?? {}))
         .replace(/[\r\n\t]+/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
-    const cleaned = truncateMemorySnippet(rawCandidate, Math.min(MAX_LESSON_RULE_CHARS, MAX_MEMORY_SNIPPET_CHARS));
-    return sanitizeStaleRowReferences(cleaned || rawCandidate.slice(0, MAX_LESSON_RULE_CHARS));
+    return sanitizeStaleRowReferences(rawCandidate);
 }
 
 const SPECIFIC_SPORT_QUERY_REGEX = /\b(?:nfl|nba|nhl|mlb|ncaaf|ncaab|wnba|football|basketball|hockey|baseball|cfb|cbb)\b/i;
@@ -703,10 +699,7 @@ export async function resolveMemoryGrounding(
                                 if (/^\s*\+\s*\[Win/i.test(line) && STRATEGIC_PASS_RESULT_RE.test(line)) {
                                     return '';
                                 }
-                                const safeLine = sanitizeStaleRowReferences(line);
-                                return safeLine.length > MAX_MEMORY_SNIPPET_CHARS
-                                    ? `${safeLine.slice(0, MAX_MEMORY_SNIPPET_CHARS - 3).trimEnd()}...`
-                                    : safeLine;
+                                return sanitizeStaleRowReferences(line);
                             })
                             .filter(Boolean);
                         const firstFilteredLine = filteredLines[0];
@@ -738,7 +731,7 @@ export async function resolveMemoryGrounding(
                           retrieved
                               .map(
                                   (m: any, idx: number) =>
-                                      `[Baseline ${idx + 1}]: ${formatBoundedLessonRule(m)}`
+                                      `[Baseline ${idx + 1}]: ${formatLessonRule(m)}`
                               )
                               .join('\n')
                         : (!safeExemplars && !safeContrastiveBlock
@@ -750,10 +743,7 @@ export async function resolveMemoryGrounding(
                 if (safeExemplars) cortexMemoryParts.push(`High-Quality Exemplars from Past Runs:\n${safeExemplars}`);
                 if (safeContrastiveBlock) cortexMemoryParts.push(safeContrastiveBlock);
 
-                historicalContext = capCortexMemoryBlock(
-                    cortexMemoryParts.filter(Boolean).join('\n\n'),
-                    MAX_CORTEX_MEMORY_BLOCK_CHARS
-                );
+                historicalContext = cortexMemoryParts.filter(Boolean).join('\n\n');
 
                 // Inject validated immutable game context snapshot block if available
                 let contextStoreInjected = false;
@@ -761,14 +751,7 @@ export async function resolveMemoryGrounding(
                     if (String(p.data || '').includes('[IMMUTABLE GAME CONTEXT SNAPSHOTS')) {
                         contextStoreInjected = true;
                     } else {
-                        const currentBytes = utf8ByteLength(historicalContext);
-                        const storeBytes = utf8ByteLength(gameContextResult.formattedBlock);
-                        if (currentBytes + storeBytes <= MAX_PROMPT_HISTORY_BYTES) {
-                            historicalContext += `\n\n${gameContextResult.formattedBlock}`;
-                        } else {
-                            // Prioritize immutable game context within the 6000-byte history budget
-                            historicalContext = gameContextResult.formattedBlock;
-                        }
+                        historicalContext += `\n\n${gameContextResult.formattedBlock}`;
                         contextStoreInjected = true;
                     }
                 }
@@ -794,9 +777,7 @@ export async function resolveMemoryGrounding(
                             '[MemoryGrounding] sports/duelodds task without Supabase config; on-demand pull skipped'
                         );
                         const suffix = '[DUELODDS SUPABASE ON-DEMAND] supabase_not_configured';
-                        const maxBase = Math.max(0, MAX_CORTEX_MEMORY_BLOCK_CHARS - suffix.length - 2);
-                        const cappedBase = capCortexMemoryBlock(historicalContext, maxBase);
-                        historicalContext = cappedBase ? `${cappedBase}\n\n${suffix}` : suffix;
+                        historicalContext = historicalContext ? `${historicalContext}\n\n${suffix}` : suffix;
                     } else {
                         const onDemand = await fetchOnDemandSupabaseContext(supaCfg, {
                             task,

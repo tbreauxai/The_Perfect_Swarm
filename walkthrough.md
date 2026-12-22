@@ -711,3 +711,38 @@ Branch `fix/provider-quota-dead-routes`, base `main` `f7fd57bc`.
 - [x] `npx vitest run scripts/shadow-swarm` — 8 files / 99 tests pass
 - [x] `npm run test:unit` — 382 files / 2990 passed / 6 skipped
 - [x] `node scripts/generate-architecture-map.mjs` — exit 0
+
+---
+
+# Lesson Whole Text (`fix/tps-lesson-whole-text`)
+
+Base: `main` `dcaf732`. Branch: `fix/tps-lesson-whole-text`.
+
+## What changed
+- `src/swarm/memory/memorySanitizer.ts`: removed `MAX_LESSON_FEEDBACK_CHARS` (300), `MAX_MEMORY_SNIPPET_CHARS` (350), `MAX_CORTEX_MEMORY_BLOCK_CHARS` (1200), `truncateMemorySnippet`, `capCortexMemoryBlock`; `sanitizeMemoryWrite` keeps `lesson`/`feedback`/`content` whole (no 480/420 cuts).
+- `src/swarm/engine/learningPipeline.ts`: removed 300-char feedback cap and 480-char content cuts; pass lessons store `passLessonText = feedback || stripContractBoilerplate(rawSummary) || passReason` whole in `lesson`, `feedback`, and content `Reason:`.
+- `src/swarm/engine/memoryGrounding.ts`: `formatLessonRule` prefers whole `lesson`/`feedback`/`rule`/`reason`/`content`/`resultSummary`; removed 160-char line, 350-char snippet, 1200-char block, and 6000-byte history caps.
+- `src/swarm/engine/analystExecution.ts`: full `Lessons:` block reserved in single-game and paged budgets; single-game scorecard trim preserves the whole lesson tail or throws a named error; paged lessons appended whole.
+- `src/swarm/engine/seatFeedback.ts`: stored `reason`/`fix`/`produced`/`rule`/`before` keep whole text (`cleanWholeLessonLine`); embedded `content` carries full wrong/fix guidance without raw `produced` dump; derived short note caps (360/160) remain for the seat hint only.
+- `src/swarm/memory/consolidation/cortexConsolidator.ts`: exemplar and contrastive win/loss summaries use full text (no 100/110/220/260/350 cuts).
+- `src/swarm/feedback/offlineReflection.ts`: fallback task/correction/rule/trigger text kept whole.
+- `src/swarm/engine/synthesisPipeline.ts`: removed silent 3900-token truncation; marked provider-ceiling trimmer remains.
+- `scripts/shadow-swarm/seatContent.ts`: removed 300-char lesson slice and fake `droppedBlocks: ['lessons']`; planner sizes pages with whole lessons.
+
+## Root cause and left limits
+- Actual bite: explicit 300-char `MAX_LESSON_FEEDBACK_CHARS` on write in `memorySanitizer.ts` and `learningPipeline.ts` (stored prefix), plus 480-char content cuts. Read/prompt caps (160/350/1200/6000-byte/450/3900-token/shadow 300) compounded it.
+- No embedding input cap or DB column width; no migration. Left explicit downstream limits: `promptTrimmer.ts` manager ceiling trimmer (marked `[trimmed for manager context ceiling]`), `lifecycle.ts` `[context trimmed]`, derived seat-note caps (360/160), lesson count caps (9/12 with omission note).
+
+## Regression
+- `src/swarm/engine/lessonWholeText.test.ts`: 1306-char lesson with tail sentinel keeps full text through learning pipeline store, Cortex payload, grounding retrieval, manager synthesis prompt, and analyst prompt.
+- `scripts/shadow-swarm/seatModelFit.test.ts`: >300-char lesson stays whole on every paged Groq proposer page.
+- `src/__repro__/wf1795321520065.p0_1.repro.test.ts`: updated old 300/1200-cap expectations to whole text.
+
+## Checks
+- [x] Changed-path tests — 7 files pass
+- [x] `npm test` — exit 0 (unit 383 files / 2992 passed / 6 skipped; portable, simulation, dist, CLI, server pass)
+- [x] `npm run lint` — exit 0
+- [x] `npm run build` — exit 0
+- [x] `npm run test:portable` — mock-provider swarm pass, exit 0
+- [x] `npm run test:simulation` — exit 0
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0

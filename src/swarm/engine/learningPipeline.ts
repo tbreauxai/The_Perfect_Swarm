@@ -7,7 +7,6 @@ import { type MemoryCortex, normalizeDomain, extractEntityIds } from '../memory.
 import {
     extractCleanUserPrompt,
     isZeroBetPassAnalysis,
-    MAX_LESSON_FEEDBACK_CHARS,
     MAX_RESULT_SUMMARY_CHARS,
     MAX_USER_PROMPT_CHARS,
     sanitizeMemoryRecallFields,
@@ -104,14 +103,14 @@ export function formatLearnedVerdictContent(
         extractCleanUserPrompt(task, options?.userPrompt, MAX_USER_PROMPT_CHARS) ||
         stripContractBoilerplate(task, MAX_USER_PROMPT_CHARS)
     );
-    const cleanFeedback = sanitizeStaleRowReferences(stripContractBoilerplate(feedback || '', MAX_LESSON_FEEDBACK_CHARS));
+    const cleanFeedback = sanitizeStaleRowReferences(stripContractBoilerplate(feedback || ''));
 
     if (!finalAnalysis) {
         const lines: string[] = [];
         if (cleanTask) lines.push(`Task: ${cleanTask}`);
         if (cleanFeedback && cleanFeedback !== 'None') lines.push(`Feedback: ${cleanFeedback}`);
         lines.push('Result: Analysis complete');
-        return truncateCleanText(sanitizeStaleRowReferences(lines.join('\n')), 480);
+        return sanitizeStaleRowReferences(lines.join('\n'));
     }
 
     // Extract candidate DuelOdds / quantitative verdict fields if present directly or nested
@@ -177,7 +176,7 @@ export function formatLearnedVerdictContent(
         }
     }
 
-    return truncateCleanText(sanitizeStaleRowReferences(lines.join('\n')), 480);
+    return sanitizeStaleRowReferences(lines.join('\n'));
 }
 
 export async function runLearningPipeline(p: LearningPipelineParams): Promise<LearningPipelineResult> {
@@ -235,10 +234,7 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
         const isPass = isZeroBetPassAnalysis(finalAnalysis);
         const qualityRating = workflowLifecycleResult?.computedRating;
         const verified = workflowLifecycleResult ? workflowLifecycleResult.success : false;
-        const feedback = stripContractBoilerplate(
-            workflowLifecycleResult?.criticFeedback || '',
-            MAX_LESSON_FEEDBACK_CHARS
-        );
+        const feedback = stripContractBoilerplate(workflowLifecycleResult?.criticFeedback || '');
         const isFact = verified;
         const writeOriginApp = (params as any).originApp || (params as any).callerAppId || targetAppId;
         const rawUserPrompt = (params as any).userPrompt ?? (params as any).userQuestion;
@@ -264,14 +260,15 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
             ? passResult.passReason.trim()
             : (finalAnalysis.wageringPass === true ? 'wagering_pass' : 'unknown');
         const passReasonText = stripContractBoilerplate(rawSummary, MAX_RESULT_SUMMARY_CHARS) || passReason;
+        const passLessonText = feedback || stripContractBoilerplate(rawSummary) || passReason;
         const cleanTask = extractCleanUserPrompt(task, rawUserPrompt, MAX_USER_PROMPT_CHARS);
         const content = isPass
-            ? truncateCleanText([
+            ? [
                 cleanTask ? `Task: ${cleanTask}` : '',
                 `Result: PASS (${passReason})`,
                 `PassReason: ${passReason}`,
-                `Reason: ${passReasonText}`
-            ].filter(Boolean).join('\n'), 480)
+                `Reason: ${passLessonText}`
+            ].filter(Boolean).join('\n')
             : formatLearnedVerdictContent(userPrompt || task, finalAnalysis, feedback, {
                 userPrompt,
                 domain,
@@ -294,8 +291,8 @@ export async function runLearningPipeline(p: LearningPipelineParams): Promise<Le
             userPrompt,
             task: userPrompt,
             resultSummary: isPass ? `PASS (${passReason}): ${passReasonText}`.slice(0, MAX_RESULT_SUMMARY_CHARS) : resultSummary,
-            lesson: isPass ? passReasonText : (feedback || undefined),
-            feedback: isPass ? passReasonText : (feedback || undefined),
+            lesson: isPass ? passLessonText : (feedback || undefined),
+            feedback: isPass ? passLessonText : (feedback || undefined),
             ...(picksCount !== undefined ? { picksCount: isPass ? 0 : picksCount } : {}),
             ...(priceAtPick !== undefined ? { priceAtPick } : {}),
             ...(fairProbAtPick !== undefined ? { fairProbAtPick } : {}),

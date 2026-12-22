@@ -9,9 +9,7 @@ import {
 import {
     containsLegacyContractBoilerplate,
     isZeroBetPassRecord,
-    MAX_MEMORY_SNIPPET_CHARS,
-    truncateCleanText,
-    truncateMemorySnippet
+    stripContractBoilerplate
 } from '../memorySanitizer.ts';
 
 export interface CortexConsolidatorConfig {
@@ -158,12 +156,11 @@ export class CortexConsolidator {
             const score = m.qualityRating !== undefined
                 ? ` (Quality Rating: ${(m.qualityRating * 100).toFixed(0)}%)`
                 : '';
-            const rawBody = truncateMemorySnippet(String(m.content || m.resultSummary || JSON.stringify(m)), 260);
+            const rawBody = stripContractBoilerplate(String(m.content || m.resultSummary || JSON.stringify(m)));
             const rawFeedback = m.feedback || m.lesson;
-            const cleanFeedback = rawFeedback ? truncateMemorySnippet(String(rawFeedback), 100) : '';
+            const cleanFeedback = rawFeedback ? stripContractBoilerplate(String(rawFeedback)) : '';
             const feedbackText = cleanFeedback ? `\nFeedback: ${cleanFeedback}` : '';
-            const entry = `[Learning Exemplar ${idx + 1}]${score}:\n${rawBody}${feedbackText}`;
-            return truncateCleanText(entry, MAX_MEMORY_SNIPPET_CHARS);
+            return `[Learning Exemplar ${idx + 1}]${score}:\n${rawBody}${feedbackText}`;
         }).join('\n\n');
     }
 
@@ -200,8 +197,8 @@ export class CortexConsolidator {
                 cleanWins.map((w, i) => {
                     const brierTag = typeof w.brierScore === 'number' ? `, Brier=${w.brierScore.toFixed(3)}` : '';
                     const marginTag = typeof w.margin === 'number' ? `, FinalMargin=${w.margin > 0 ? '+' : ''}${w.margin}` : '';
-                    const body = truncateMemorySnippet(String(w.content || w.resultSummary || JSON.stringify(w)), 260);
-                    return truncateCleanText(`  + [Win #${i + 1}${brierTag}${marginTag}]: ${body}`, MAX_MEMORY_SNIPPET_CHARS);
+                    const body = stripContractBoilerplate(String(w.content || w.resultSummary || JSON.stringify(w)));
+                    return `  + [Win #${i + 1}${brierTag}${marginTag}]: ${body}`;
                 }).join('\n')
             );
         }
@@ -212,10 +209,10 @@ export class CortexConsolidator {
                 cleanLosses.map((l, i) => {
                     const brierTag = typeof l.brierScore === 'number' ? `, Brier=${l.brierScore.toFixed(3)}` : '';
                     const marginTag = typeof l.margin === 'number' ? `, FinalMargin=${l.margin > 0 ? '+' : ''}${l.margin}` : '';
-                    const cleanSummary = l.settledSummary ? truncateMemorySnippet(String(l.settledSummary), 110) : '';
+                    const cleanSummary = l.settledSummary ? stripContractBoilerplate(String(l.settledSummary)) : '';
                     const summaryTag = cleanSummary ? ` | Settled: ${cleanSummary}` : '';
-                    const body = truncateMemorySnippet(String(l.content || l.resultSummary || JSON.stringify(l)), 220);
-                    return truncateCleanText(`  - [Loss/Miss #${i + 1}${brierTag}${marginTag}]: ${body}${summaryTag}`, MAX_MEMORY_SNIPPET_CHARS);
+                    const body = stripContractBoilerplate(String(l.content || l.resultSummary || JSON.stringify(l)));
+                    return `  - [Loss/Miss #${i + 1}${brierTag}${marginTag}]: ${body}${summaryTag}`;
                 }).join('\n')
             );
         }
