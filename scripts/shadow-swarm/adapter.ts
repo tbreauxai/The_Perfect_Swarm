@@ -43,6 +43,59 @@ export const DEFAULT_SHADOW_AGENTS: readonly ShadowAgentConfig[] = [
   { id: 'manager', role: 'GodView Compiler', provider: 'gemini', model: 'gemini-3.5-flash-lite' },
 ];
 
+/**
+ * Critic backup providers in provider roster order (PROVIDER_ROSTER, excluding the
+ * OpenRouter primary). resolveSwarmAgents keeps only entries with a server/env key.
+ * The primary critic seat remains model-agnostic; these are capacity-failure backups.
+ */
+export const DEFAULT_SHADOW_CRITIC_BACKUP_PROVIDERS: ReadonlyArray<{ provider: string; model: string }> = [
+  { provider: 'gemini', model: 'gemini-3.5-flash-lite' },
+  { provider: 'groq', model: 'openai/gpt-oss-20b' },
+  { provider: 'cohere', model: 'command-a-03-2025' },
+  { provider: 'cloudflare', model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
+  { provider: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
+];
+
+/**
+ * Gives every shadow critic seat at least three backup providers in roster order.
+ * Explicit snapshot fallbacks stay first; defaults are appended only for missing
+ * entries. Works on a copy so the sanitized snapshot summary is unchanged.
+ */
+export function withDefaultShadowCriticBackups(settings: Record<string, any>): Record<string, any> {
+  const enrich = (raw: any): any => {
+    if (!isRecord(raw)) return raw;
+    const id = nonEmptyString(raw.id).toLowerCase();
+    const role = nonEmptyString(raw.role).toLowerCase();
+    const isCritic = id === 'critic' || role.includes('critic') || role.includes('risk');
+    if (!isCritic) return raw;
+    const rawFallbacks = Array.isArray(raw.fallbackProviders)
+      ? raw.fallbackProviders
+      : (Array.isArray(raw.fallbacks) ? raw.fallbacks : []);
+    const existing: Array<{ provider: string; model?: string }> = [];
+    for (const fb of rawFallbacks) {
+      if (!isRecord(fb)) continue;
+      const provider = nonEmptyString(fb.provider);
+      if (!provider) continue;
+      const model = nonEmptyString(fb.model ?? fb.modelName);
+      existing.push({ provider, ...(model ? { model } : {}) });
+    }
+    const merged = [...existing];
+    const seen = new Set(existing.map((fb) => `${fb.provider.toLowerCase()}::${String(fb.model || '').toLowerCase()}`));
+    for (const backup of DEFAULT_SHADOW_CRITIC_BACKUP_PROVIDERS) {
+      const key = `${backup.provider.toLowerCase()}::${backup.model.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push({ ...backup });
+    }
+    return { ...raw, fallbackProviders: merged };
+  };
+  const agents = Array.isArray(settings?.agents) ? settings.agents.map(enrich) : undefined;
+  const out: Record<string, any> = { ...settings };
+  if (agents) out.agents = agents;
+  if (isRecord(settings?.critic)) out.critic = enrich(settings.critic);
+  return out;
+}
+
 function isRecord(value: unknown): value is Record<string, any> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }

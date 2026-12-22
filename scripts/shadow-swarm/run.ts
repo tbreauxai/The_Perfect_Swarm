@@ -4,7 +4,12 @@ import path from 'node:path';
 import { Agent, redactErrorSnippet } from '../../src/swarm/agent.ts';
 import { SwarmContext } from '../../src/swarm/context.ts';
 import { resolveSwarmAgents } from '../../src/swarm/engine/agentResolution.ts';
-import { globalProviderLimiter } from '../../src/swarm/providers/limiter.ts';
+import {
+  ALL_PROVIDERS_EXHAUSTED_OUTCOME,
+  assessProviderCapacityFailure,
+  extractProviderErrorStatus,
+  globalProviderLimiter,
+} from '../../src/swarm/providers/limiter.ts';
 import { buildBlackboard } from '../../src/swarm/engine/blackboard.ts';
 import {
   buildScorecardRepairPrompt,
@@ -30,7 +35,11 @@ import { AnalystScorecardSchema, type ProviderRequestCapture } from '../../src/s
 import { filterCriticScorecardBySideSignals } from '../../src/swarm/tools/claimGrounding/sideSignalGuard.ts';
 import { extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard } from '../../src/swarm/tools/criticAudit.ts';
 import { extractRowOptions } from '../../src/swarm/tools/marketRowBinding.ts';
-import type { ShadowAgentConfig, ShadowSnapshot } from './adapter.ts';
+import {
+  withDefaultShadowCriticBackups,
+  type ShadowAgentConfig,
+  type ShadowSnapshot,
+} from './adapter.ts';
 import {
   buildCriticRowTask,
   buildCriticVerdictRepairPrompt,
@@ -88,6 +97,7 @@ import type {
   ShadowErrorEntry,
   ShadowFallbackRecord,
   ShadowFinalStatus,
+  ShadowProviderFailure,
   ShadowRunReport,
   ShadowSeatId,
   ShadowSeatReport,
@@ -611,6 +621,9 @@ function unfitSeatReport(params: {
   agents: Partial<Record<ShadowSeatId, Agent>>;
   fit: SeatFitRecord;
   reason: string;
+  /** Actual provider/model whose content was unfit (fallback seats differ from the primary config). */
+  provider?: string;
+  model?: string;
 }): { report: ShadowSeatReport; errors: ShadowErrorEntry[] } {
   const meta = configuredSeatMeta(params.seat, params.snapshot, params.agents);
   const now = new Date().toISOString();
@@ -620,8 +633,8 @@ function unfitSeatReport(params: {
       seat: params.seat,
       role: meta.role,
       order: params.order,
-      provider: meta.configuredProvider,
-      model: meta.configuredModel,
+      provider: params.provider || meta.configuredProvider,
+      model: params.model || meta.configuredModel,
       configuredProvider: meta.configuredProvider,
       configuredModel: meta.configuredModel,
       startedAt: now,
@@ -1239,6 +1252,8 @@ async function executeScorecardSeatInner(params: {
       reason: params.unfitReason
         ? `seat_content_unfit_for_model (${seat}): ${params.unfitReason}`
         : `seat_content_unfit_for_model (${seat})`,
+      provider: String(agent.provider || '') || undefined,
+      model: String(agent.modelName || '') || undefined,
     });
     return unfit;
   }
@@ -2066,6 +2081,103 @@ function buildCriticFallbackAgents(critic: Agent): Agent[] {
   return out;
 }
 
+type CriticFailureKind = 'capacity' | 'unfit' | 'invalid_output' | 'timeout' | 'error' | 'hard_error';
+
+interface CriticFailureInfo {
+  provider: string;
+  model: string;
+  status: number | null;
+  attempt: number;
+  kind: CriticFailureKind;
+  reason: string;
+}
+
+/**
+ * Classifies why a critic provider attempt failed. 429/quota errors are provider
+ * capacity failures and keep the seat alive on the next backup provider; non-429
+ * hard 4xx/auth/billing errors fail the seat fast without trying backups.
+ */
+function classifyCriticSeatFailure(
+  report: ShadowSeatReport,
+  outcome: ScorecardSeatOutcome,
+): CriticFailureInfo {
+  const provider = String(report.provider || report.configuredProvider || '').trim();
+  const model = String(report.model || report.configuredModel || '').trim();
+  const attempt = Math.max(1, report.attempts.length);
+  const errText = String(
+    report.error ||
+      outcome.errors.map((entry) => entry.message).filter(Boolean).join('; ') ||
+      report.validation?.error ||
+      'provider call failed',
+  ).trim();
+  if (report.fit?.strategy === 'unfit' || /seat_content_unfit_for_model/.test(errText)) {
+    return { provider, model, status: null, attempt, kind: 'unfit', reason: errText || 'seat_content_unfit_for_model' };
+  }
+  if (report.status === 'invalid') {
+    return { provider, model, status: null, attempt, kind: 'invalid_output', reason: errText || 'invalid scorecard' };
+  }
+  const assessment = assessProviderCapacityFailure(provider, errText);
+  const fallbackStatus = report.fallback?.status ?? report.fallbacks?.[0]?.status;
+  const status =
+    assessment.status ??
+    (typeof fallbackStatus === 'number' && Number.isFinite(fallbackStatus) ? fallbackStatus : null) ??
+    extractProviderErrorStatus(errText);
+  if (assessment.capacity || status === 429) {
+    return { provider, model, status: status ?? 429, attempt, kind: 'capacity', reason: errText || 'provider capacity failure' };
+  }
+  if (/seat_timeout|timed out|\btimeout\b|deadline exceeded|aborted/i.test(errText)) {
+    return { provider, model, status: status ?? null, attempt, kind: 'timeout', reason: errText || 'timeout' };
+  }
+  if (status !== null && status >= 500) {
+    return { provider, model, status, attempt, kind: 'error', reason: errText || `HTTP ${status}` };
+  }
+  if (
+    (status !== null && status >= 400 && status < 500) ||
+    /invalid api key|unauthorized|forbidden|bad request|billing|payment required|not found|model_decommissioned/i.test(errText)
+  ) {
+    return { provider, model, status: status ?? null, attempt, kind: 'hard_error', reason: errText || `HTTP ${status ?? 'error'}` };
+  }
+  return { provider, model, status: status ?? null, attempt, kind: 'error', reason: errText || 'provider call failed' };
+}
+
+function toProviderFailure(failure: CriticFailureInfo): ShadowProviderFailure {
+  return {
+    seat: 'critic',
+    provider: failure.provider,
+    model: failure.model,
+    status: failure.status,
+    attempt: failure.attempt,
+    kind: failure.kind,
+    reason: redactErrorSnippet(failure.reason, 300),
+  };
+}
+
+function logCriticProviderEvent(params: {
+  seat: ShadowSeatId;
+  provider: string;
+  model: string;
+  status: number | null;
+  attempt: number;
+  outcome?: string;
+  reason?: string;
+  reasonMaxLen?: number;
+  answeredBy?: string;
+}): void {
+  const fields = [
+    `seat=${params.seat}`,
+    `provider=${params.provider || 'unknown'}`,
+    `model=${params.model || 'default'}`,
+    `status=${params.status ?? 'none'}`,
+    `attempt=${params.attempt}`,
+  ];
+  if (params.outcome) fields.push(`outcome=${params.outcome}`);
+  if (params.reason) fields.push(`reason=${JSON.stringify(redactErrorSnippet(params.reason, params.reasonMaxLen ?? 220))}`);
+  if (params.answeredBy) fields.push(`answeredBy=${params.answeredBy}`);
+  const line = `[ShadowSeatProvider] ${fields.join(' ')}`;
+  if (params.answeredBy && params.answeredBy !== 'none') console.info(line);
+  else console.warn(line);
+}
+
 function criticTrialEntry(
   report: ShadowSeatReport,
   source: 'primary' | 'fallback'
@@ -2091,8 +2203,9 @@ function mergeCriticSeatReport(params: {
   trials: ShadowCriticSeatTrial[];
   criticTask: ShadowCriticRowTaskEntry[];
   answeredBy?: ShadowCriticSeatAnswer;
+  providerFailures?: ShadowProviderFailure[];
 }): ShadowSeatReport {
-  const { base, primary, attempts, trials, criticTask, answeredBy } = params;
+  const { base, primary, attempts, trials, criticTask, answeredBy, providerFailures } = params;
   const combinedAttempts = attempts.map((attempt, index) => ({
     ...attempt,
     attempt: index + 1,
@@ -2115,6 +2228,7 @@ function mergeCriticSeatReport(params: {
     ...(seatFallbacks.length > 0
       ? { fallbacks: seatFallbacks, fallback: seatFallbacks[0] }
       : {}),
+    ...(providerFailures && providerFailures.length > 0 ? { providerFailures } : {}),
   };
   if (!answeredBy) {
     delete report.answeredBy;
@@ -2182,7 +2296,7 @@ export async function runShadowSwarm(
         })();
 
   try {
-    const resolved = resolveSwarmAgents(snapshot.settings as any, undefined);
+    const resolved = resolveSwarmAgents(withDefaultShadowCriticBackups(snapshot.settings as any), undefined);
     const proposers = resolved.analysts.filter((agent) => {
       const idRole = `${agent.id || ''} ${agent.role || ''}`;
       return !/critic|risk|manager/i.test(idRole);
@@ -2405,6 +2519,10 @@ export async function runShadowSwarm(
           return { ok: false, error, violations: contract.violations };
         },
       };
+      const criticBackupAgents = buildCriticFallbackAgents(critic);
+      // The critic seat loop owns provider-capacity retries so every backup attempt
+      // is logged with seat/provider/model/status/attempt and counted for exhaustion.
+      critic.setFallbacks([]);
       const primaryCriticOutcome = await executeScorecardSeat({
         ...criticSeatParams,
         agent: critic,
@@ -2414,26 +2532,49 @@ export async function runShadowSwarm(
       const criticTrials: ShadowCriticSeatTrial[] = [primaryTrial];
       const criticCombinedAttempts: ShadowAttempt[] = [...primaryCriticReport.attempts];
       const criticCombinedErrors: ShadowErrorEntry[] = [...primaryCriticOutcome.errors];
+      const providerFailures: ShadowProviderFailure[] = [];
+      const primaryFailure = primaryCriticOutcome.scorecard
+        ? null
+        : classifyCriticSeatFailure(primaryCriticReport, primaryCriticOutcome);
+      if (primaryFailure) {
+        providerFailures.push(toProviderFailure(primaryFailure));
+        if (primaryFailure.kind === 'capacity') {
+          logCriticProviderEvent({
+            seat: 'critic',
+            provider: primaryFailure.provider,
+            model: primaryFailure.model,
+            status: primaryFailure.status,
+            attempt: primaryFailure.attempt,
+            outcome: 'capacity_failure',
+            reason: primaryFailure.reason,
+          });
+        }
+      }
       let criticOutcome = {
         report: primaryCriticReport,
         ...(primaryCriticOutcome.scorecard ? { scorecard: primaryCriticOutcome.scorecard } : {}),
         errors: primaryCriticOutcome.errors,
       } as ScorecardSeatOutcome;
+      const canTryCriticBackups = Boolean(
+        primaryFailure &&
+        primaryFailure.kind !== 'unfit' &&
+        primaryFailure.kind !== 'hard_error' &&
+        primaryCriticReport.fit?.strategy !== 'unfit',
+      );
 
-      if (
-        !primaryCriticOutcome.scorecard &&
-        primaryCriticReport.status !== 'ok' &&
-        primaryCriticReport.fit?.strategy !== 'unfit'
-      ) {
-        const fallbackAgents = buildCriticFallbackAgents(critic);
-        if (fallbackAgents.length > 0) {
-          const primaryProvider = primaryTrial.provider;
-          const primaryModel = primaryTrial.model;
+      if (canTryCriticBackups) {
+        const primaryProvider = primaryTrial.provider;
+        const primaryModel = primaryTrial.model;
+        if (criticBackupAgents.length > 0) {
           criticCombinedErrors.push({
             seat: 'critic',
             role: primaryCriticReport.role,
             attempt: primaryCriticReport.attempts.length,
-            message: `critic seat schema failed after one repair on ${primaryProvider}/${primaryModel}; trying next critic seat`,
+            message: primaryFailure!.kind === 'invalid_output'
+              ? `critic seat schema failed after one repair on ${primaryProvider}/${primaryModel}; trying next critic seat`
+              : primaryFailure!.kind === 'capacity'
+                ? `critic provider capacity failure on ${primaryProvider}/${primaryModel} (status=${primaryFailure!.status ?? 'none'}): ${redactErrorSnippet(primaryFailure!.reason, 200)}; trying next critic seat`
+                : `critic seat provider error on ${primaryProvider}/${primaryModel}: ${redactErrorSnippet(primaryFailure!.reason, 200)}; trying next critic seat`,
             ...(primaryCriticReport.violationCodes && primaryCriticReport.violationCodes.length > 0
               ? { violationCodes: primaryCriticReport.violationCodes }
               : {}),
@@ -2444,92 +2585,187 @@ export async function runShadowSwarm(
               ? { rawVerdicts: primaryCriticReport.rawVerdicts }
               : {}),
           });
-          let fallbackSucceeded = false;
-          let lastFailureReport: ShadowSeatReport = primaryCriticReport;
-          for (let index = 0; index < fallbackAgents.length; index += 1) {
-            const fallbackAgent = fallbackAgents[index]!;
-            const fallbackFit = fitCriticSeatContent({
-              provider: String(fallbackAgent.provider || ''),
-              model: String(fallbackAgent.modelName || ''),
-              raw: rawCriticPrompt,
+        }
+        let fallbackSucceeded = false;
+        let lastFailureReport: ShadowSeatReport = primaryCriticReport;
+        for (let index = 0; index < criticBackupAgents.length; index += 1) {
+          const fallbackAgent = criticBackupAgents[index]!;
+          // Model-agnostic seat: every backup receives the same primary-fitted seat
+          // content. No data trimming, no shorter prompt, no capability downgrade.
+          const fallbackFit = fitCriticSeatContent({
+            provider: String(fallbackAgent.provider || ''),
+            model: String(fallbackAgent.modelName || ''),
+            raw: {
+              prompt: primaryCriticFit.prompt,
+              systemInstruction: primaryCriticFit.systemInstruction,
+            },
+          });
+          const backupNeedsTrim = !fallbackFit.fits || fallbackFit.fit.strategy !== 'none';
+          const effectiveFallbackFit = backupNeedsTrim
+            ? {
+                ...fallbackFit,
+                prompt: primaryCriticFit.prompt,
+                systemInstruction: primaryCriticFit.systemInstruction,
+                fit: { ...fallbackFit.fit, strategy: 'unfit' as const, droppedBlocks: [], pages: 1, sentChars: 0 },
+                unfitReason: `backup ${String(fallbackAgent.provider)}/${String(fallbackAgent.modelName || '')} cannot take the seat content unchanged (${fallbackFit.fit.strategy})`,
+              }
+            : fallbackFit;
+          if (effectiveFallbackFit.fit.pages > 1) fallbackAgent.preserveFallbackOrder = true;
+          const fallbackOutcome = await executeScorecardSeat({
+            ...criticSeatParams,
+            agent: fallbackAgent,
+            prompt: effectiveFallbackFit.prompt,
+            systemInstruction: effectiveFallbackFit.systemInstruction,
+            fit: effectiveFallbackFit.fit,
+            unfitReason: effectiveFallbackFit.unfitReason,
+            pages: effectiveFallbackFit.pages,
+          });
+          const fallbackReport = fallbackOutcome.report;
+          const fallbackFailure = fallbackOutcome.scorecard
+            ? null
+            : classifyCriticSeatFailure(fallbackReport, fallbackOutcome);
+          if (fallbackFailure) {
+            providerFailures.push(toProviderFailure(fallbackFailure));
+            logCriticProviderEvent({
+              seat: 'critic',
+              provider: fallbackFailure.provider,
+              model: fallbackFailure.model,
+              status: fallbackFailure.status,
+              attempt: fallbackFailure.attempt,
+              outcome:
+                fallbackFailure.kind === 'capacity'
+                  ? 'capacity_failure'
+                  : fallbackFailure.kind === 'unfit'
+                    ? 'unfit_skipped'
+                    : fallbackFailure.kind,
+              reason: fallbackFailure.reason,
             });
-            if (fallbackFit.fit.pages > 1) fallbackAgent.preserveFallbackOrder = true;
-            const fallbackOutcome = await executeScorecardSeat({
-              ...criticSeatParams,
-              agent: fallbackAgent,
-              prompt: fallbackFit.prompt,
-              systemInstruction: fallbackFit.systemInstruction,
-              fit: fallbackFit.fit,
-              unfitReason: fallbackFit.unfitReason,
-              pages: fallbackFit.pages,
-            });
-            const fallbackReport = fallbackOutcome.report;
-            criticTrials.push(criticTrialEntry(fallbackReport, 'fallback'));
-            criticCombinedAttempts.push(...fallbackReport.attempts);
-            criticCombinedErrors.push(...fallbackOutcome.errors);
-            if (fallbackOutcome.scorecard) {
-              const answeredBy: ShadowCriticSeatAnswer = {
-                seat: 'critic',
-                role: fallbackReport.role,
-                provider: fallbackReport.provider,
-                model: fallbackReport.model,
-                source: 'fallback',
-                fallbackIndex: index + 1,
-              };
-              criticOutcome = {
-                report: mergeCriticSeatReport({
-                  base: fallbackReport,
-                  primary: primaryCriticReport,
-                  attempts: criticCombinedAttempts,
-                  trials: criticTrials,
-                  criticTask: criticTaskEntries,
-                  answeredBy,
-                }),
-                scorecard: fallbackOutcome.scorecard,
-                errors: criticCombinedErrors,
-              };
-              fallbackSucceeded = true;
-              break;
-            }
-            lastFailureReport = fallbackReport;
-            const nextFallback = fallbackAgents[index + 1];
-            if (nextFallback) {
-              criticCombinedErrors.push({
-                seat: 'critic',
-                role: fallbackReport.role,
-                attempt: fallbackReport.attempts.length,
-                message: `critic fallback seat schema failed after one repair on ${fallbackReport.provider}/${fallbackReport.model}; trying next critic seat`,
-                ...(fallbackReport.violationCodes && fallbackReport.violationCodes.length > 0
-                  ? { violationCodes: fallbackReport.violationCodes }
-                  : {}),
-                ...(fallbackReport.rawPicks && fallbackReport.rawPicks.length > 0
-                  ? { rawPicks: fallbackReport.rawPicks }
-                  : {}),
-                ...(fallbackReport.rawVerdicts && fallbackReport.rawVerdicts.length > 0
-                  ? { rawVerdicts: fallbackReport.rawVerdicts }
-                  : {}),
-              });
-            }
           }
-          if (!fallbackSucceeded) {
+          criticTrials.push(criticTrialEntry(fallbackReport, 'fallback'));
+          criticCombinedAttempts.push(...fallbackReport.attempts);
+          criticCombinedErrors.push(...fallbackOutcome.errors);
+          if (fallbackOutcome.scorecard) {
+            const answeredBy: ShadowCriticSeatAnswer = {
+              seat: 'critic',
+              role: fallbackReport.role,
+              provider: fallbackReport.provider,
+              model: fallbackReport.model,
+              source: 'fallback',
+              fallbackIndex: index + 1,
+            };
+            logCriticProviderEvent({
+              seat: 'critic',
+              provider: fallbackReport.provider,
+              model: fallbackReport.model,
+              status: 200,
+              attempt: Math.max(1, fallbackReport.attempts.length),
+              outcome: 'backup_answered',
+              answeredBy: `${fallbackReport.provider}/${fallbackReport.model}`,
+            });
             criticOutcome = {
               report: mergeCriticSeatReport({
-                base: lastFailureReport,
+                base: fallbackReport,
                 primary: primaryCriticReport,
                 attempts: criticCombinedAttempts,
                 trials: criticTrials,
                 criticTask: criticTaskEntries,
+                answeredBy,
+                providerFailures,
               }),
+              scorecard: fallbackOutcome.scorecard,
               errors: criticCombinedErrors,
             };
+            fallbackSucceeded = true;
+            break;
           }
-        } else {
-          criticOutcome.report = {
-            ...criticOutcome.report,
+          lastFailureReport = fallbackReport;
+          if (fallbackFailure?.kind === 'hard_error') break;
+          const nextFallback = criticBackupAgents[index + 1];
+          if (nextFallback) {
+            const capacityFailure = fallbackFailure?.kind === 'capacity';
+            const unfitFailure = fallbackFailure?.kind === 'unfit';
+            criticCombinedErrors.push({
+              seat: 'critic',
+              role: fallbackReport.role,
+              attempt: fallbackReport.attempts.length,
+              message: capacityFailure
+                ? `critic provider capacity failure on ${fallbackReport.provider}/${fallbackReport.model} (status=${fallbackFailure?.status ?? 'none'}): ${redactErrorSnippet(fallbackFailure?.reason || '', 200)}; trying next critic seat`
+                : unfitFailure
+                  ? `critic backup seat content unfit on ${fallbackReport.provider}/${fallbackReport.model}; trying next critic seat`
+                  : `critic fallback seat schema failed after one repair on ${fallbackReport.provider}/${fallbackReport.model}; trying next critic seat`,
+              ...(fallbackReport.violationCodes && fallbackReport.violationCodes.length > 0
+                ? { violationCodes: fallbackReport.violationCodes }
+                : {}),
+              ...(fallbackReport.rawPicks && fallbackReport.rawPicks.length > 0
+                ? { rawPicks: fallbackReport.rawPicks }
+                : {}),
+              ...(fallbackReport.rawVerdicts && fallbackReport.rawVerdicts.length > 0
+                ? { rawVerdicts: fallbackReport.rawVerdicts }
+                : {}),
+            });
+          }
+        }
+        if (!fallbackSucceeded) {
+          const anyCapacity = providerFailures.some((failure) => failure.kind === 'capacity');
+          const allCapacityOrUnfit =
+            providerFailures.length > 0 &&
+            providerFailures.every((failure) => failure.kind === 'capacity' || failure.kind === 'unfit');
+          const allExhausted =
+            anyCapacity &&
+            allCapacityOrUnfit &&
+            primaryFailure?.kind === 'capacity';
+          let finalReport = mergeCriticSeatReport({
+            base: lastFailureReport,
+            primary: primaryCriticReport,
+            attempts: criticCombinedAttempts,
+            trials: criticTrials,
             criticTask: criticTaskEntries,
-            triedCriticSeats: criticTrials,
+            providerFailures,
+          });
+          if (allExhausted) {
+            const reasonSummary = providerFailures
+              .map((failure) => `${failure.provider}/${failure.model || 'default'} status=${failure.status ?? 'none'} attempt=${failure.attempt} ${failure.kind}: ${failure.reason}`)
+              .join(' | ');
+            const namedError = `${ALL_PROVIDERS_EXHAUSTED_OUTCOME}: seat=critic every provider failed or was unavailable: ${reasonSummary}`;
+            finalReport = {
+              ...finalReport,
+              status: 'error',
+              errorCode: ALL_PROVIDERS_EXHAUSTED_OUTCOME,
+              error: namedError,
+              providerFailures,
+            };
+            criticCombinedErrors.push({
+              seat: 'critic',
+              role: primaryCriticReport.role,
+              message: namedError,
+              errorCode: ALL_PROVIDERS_EXHAUSTED_OUTCOME,
+              providerFailures,
+            });
+            logCriticProviderEvent({
+              seat: 'critic',
+              provider: 'chain',
+              model: 'all_providers',
+              status: providerFailures.find((failure) => failure.status !== null)?.status ?? null,
+              attempt: providerFailures[0]?.attempt ?? 1,
+              outcome: ALL_PROVIDERS_EXHAUSTED_OUTCOME,
+              answeredBy: 'none',
+              reason: reasonSummary,
+              reasonMaxLen: 4000,
+            });
+          }
+          criticOutcome = {
+            report: finalReport,
+            errors: criticCombinedErrors,
           };
         }
+      } else if (primaryFailure) {
+        // Unfit primary or non-429 hard error: fail fast, no backup attempts.
+        criticOutcome.report = {
+          ...criticOutcome.report,
+          criticTask: criticTaskEntries,
+          triedCriticSeats: criticTrials,
+          ...(providerFailures.length > 0 ? { providerFailures } : {}),
+        };
       } else {
         const answeredBy: ShadowCriticSeatAnswer = {
           seat: 'critic',

@@ -89,6 +89,26 @@ Seat resolution reuses `resolveSwarmAgents` from `src/swarm/engine/agentResoluti
 clients, model normalization, fallbacks, provider health/limiter, and keys follow the app's current
 free routing. No paid models are configured by this tool.
 
+### Critic provider-capacity fallback
+
+`adapter.ts` exports `DEFAULT_SHADOW_CRITIC_BACKUP_PROVIDERS` in provider roster order
+(`gemini`, `groq`, `cohere`, `cloudflare`, `nvidia`, excluding the OpenRouter primary), and
+`withDefaultShadowCriticBackups` appends any missing defaults to every critic seat (explicit
+snapshot fallbacks stay first). `resolveSwarmAgents` keeps only entries with a provider key, so
+the live Render keys yield at least three backups: Gemini, Groq, and Cohere.
+
+A 429 or quota/rate-limit error is a **provider capacity failure**, not a seat failure. The critic
+seat loop retries the seat on its backups in roster order, sending the same primary-fitted seat
+content (no data trimming, no shorter prompt, no capability downgrade; a backup that cannot take
+the content unchanged is skipped as unfit). Every attempt logs
+`[ShadowSeatProvider] seat=critic provider=... model=... status=... attempt=...`; when a backup
+answers it logs `answeredBy=<provider>/<model>` and records `answeredBy`/`triedCriticSeats[]`.
+Non-429 hard 4xx/auth/billing errors fail fast with no backup attempts. A seat fails only when
+every provider is exhausted (429/quota/unfit); it then reports `errorCode: all_providers_exhausted`,
+`providerFailures[]` (provider, model, status, attempt, kind, reason), and a named
+`all_providers_exhausted: seat=critic ...` error with every reason. A failed daily pick uses that
+named reason instead of the generic `seat run ended failed...` message.
+
 ## Input format
 
 Accepted JSON shapes:
@@ -280,9 +300,11 @@ and no timed 30-minute retry.
   rows in order and the verdict shape. If the primary critic seat still fails validation after
   repair (or errors), the runner tries the next reachable free critic seat from the existing
   resolved fallback chain (same original prompt, system instruction, schema, and repair prompt),
-  never a paid model, without changing roster config values. Failed critic attempts record
-  `rawPicks`, `rawVerdicts`, and `violationCodes` on the seat report, attempts, and errors; the
-  final critic seat records `answeredBy` and `triedCriticSeats[]`.
+  never a paid model, without changing roster config values. Capacity failures (429/quota) use the
+  same primary-fitted prompt/system/schema unchanged and skip backups that would require trimming.
+  Failed critic attempts record `rawPicks`, `rawVerdicts`, and `violationCodes` on the seat report,
+  attempts, and errors; the final critic seat records `answeredBy`, `triedCriticSeats[]`, and
+  `providerFailures[]`, with `errorCode: all_providers_exhausted` when every provider is exhausted.
 - Only Critic `approve` verdicts enter the Manager allowlist; `veto` and `risk` rows are rejected.
   A veto/risk note must cite a specific defect in that row; slate-level caution does not veto
   rows individually. A blanket veto (no approved rows or `status: no_play`) still forces NO PLAY
@@ -365,6 +387,8 @@ One JSON file per run in `--out`, named
   (  `ok`/`invalid`/`error`/`skipped`), `fit`
   (`{ strategy, droppedBlocks, pages, originalChars, sentChars }`), `attempts[]` (each
   attempt's model, duration, raw text, parsed JSON, validation, error), and `error` when failed;
+  failed seats also include `errorCode` (`all_providers_exhausted` when every provider failed) and
+  `providerFailures[]` (`seat`, `provider`, `model`, `status`, `attempt`, `kind`, `reason`);
   critic seats/attempts also include
   `citedRows` (seat), `criticTask` (seat, server-enumerated row task), `rawPicks`, `rawVerdicts`,
   `violations`, and `violationCodes`; critic seats also include `coercedFromLegacy` when legacy
