@@ -60,6 +60,21 @@ const PARTIAL_DOSSIER = [
   'Market: ML PP(-150) | SPR PP -2.5(-110)',
 ].join('\n');
 
+const OPTIONAL_FIELD_DOSSIER = [
+  '=== COMPACT SLATE ===',
+  `event_id=${PARTIAL_EVENT_ID} | sport=basketball_ncaab | Away Team @ Home Team | rows=R1:SPR HOME -2.5(-110)`,
+  '',
+  '=== MATCHUP & ENVIRONMENTAL INTEL ===',
+  `Matchup: Away Team @ Home Team [basketball_ncaab, ${PARTIAL_EVENT_ID}]`,
+  '',
+  '=== CRITICAL INJURIES & SCRATCHES ===',
+  `[${PARTIAL_EVENT_ID}] Away Team @ Home Team: None reported`,
+  '',
+  `=== GAME DOSSIER: ${PARTIAL_EVENT_ID} ===`,
+  'Fundamentals: Home (PP): W-L 12-3 | Net Margin +8.4 | SOS: unavailable (missing: provider_error) | Adj Eff: unavailable (missing: provider_error) | Away (WC): W-L 9-5 | Net Margin -4.2 | SOS: unavailable (missing: provider_error) | Adj Eff: unavailable (missing: provider_error)',
+  'Market: ML PP(-150) | SPR PP -2.5(-110)',
+].join('\n');
+
 describe('validateShadowSnapshotContext', () => {
   it('rejects a compact-slate-only snapshot', () => {
     const result = validateShadowSnapshotContext({ data: COMPACT, eventIds: EVENT_IDS });
@@ -146,6 +161,61 @@ describe('validateShadowSnapshotContext', () => {
     const board = formatFullBoardCompactText(parseGameHeaders(PARTIAL_DOSSIER), entries);
     expect(board).toContain('Away form: unavailable (provider_error)');
     expect(board).toContain('H2H: unavailable (provider_error)');
+  });
+
+  it('accepts W-L and Net Margin when optional SOS/Adj Eff fields are unavailable and shows them as unknown', () => {
+    const result = validateShadowSnapshotContext({
+      data: OPTIONAL_FIELD_DOSSIER,
+      eventIds: [PARTIAL_EVENT_ID],
+    });
+    expect(result).toMatchObject({ ok: true, reason: null, missingEventIds: [] });
+    const expectedGaps = [
+      'Home SOS: unknown (provider_error)',
+      'Home Adj Eff: unknown (provider_error)',
+      'Away SOS: unknown (provider_error)',
+      'Away Adj Eff: unknown (provider_error)',
+    ];
+    expect(result.dataGaps).toEqual([{ eventId: PARTIAL_EVENT_ID, gaps: expectedGaps }]);
+
+    const snapshot = adaptShadowSnapshot({
+      request_body: { task: 'test', data: OPTIONAL_FIELD_DOSSIER },
+    });
+    const slate = buildSlateSection(snapshot);
+    expect(slate.text).toContain('Snapshot Data Gaps:');
+    expect(slate.text).toContain(`[${PARTIAL_EVENT_ID}] Home SOS: unknown (provider_error)`);
+    expect(slate.text).toContain(`[${PARTIAL_EVENT_ID}] Away Adj Eff: unknown (provider_error)`);
+
+    const entries = parseSnapshotUnifiedDossier(OPTIONAL_FIELD_DOSSIER);
+    expect(entries[0]?.gapNotes).toEqual(expectedGaps);
+    const board = formatFullBoardCompactText(parseGameHeaders(OPTIONAL_FIELD_DOSSIER), entries);
+    expect(board).toContain('Home SOS: unknown (provider_error)');
+    expect(board).toContain('Away Adj Eff: unknown (provider_error)');
+  });
+
+  it('rejects a dossier with truly missing fundamentals or no usable core fundamentals', () => {
+    const missingFundamentals = OPTIONAL_FIELD_DOSSIER.replace(
+      'Fundamentals: Home (PP): W-L 12-3 | Net Margin +8.4 | SOS: unavailable (missing: provider_error) | Adj Eff: unavailable (missing: provider_error) | Away (WC): W-L 9-5 | Net Margin -4.2 | SOS: unavailable (missing: provider_error) | Adj Eff: unavailable (missing: provider_error)',
+      'Fundamentals: unavailable (missing: provider_error)',
+    );
+    expect(
+      validateShadowSnapshotContext({ data: missingFundamentals, eventIds: [PARTIAL_EVENT_ID] }),
+    ).toMatchObject({
+      ok: false,
+      reason: 'missing_event_dossiers',
+      missingEventIds: [PARTIAL_EVENT_ID],
+    });
+
+    const optionalOnlyNoCore = OPTIONAL_FIELD_DOSSIER.replace(
+      'Fundamentals: Home (PP): W-L 12-3 | Net Margin +8.4 | SOS: unavailable (missing: provider_error) | Adj Eff: unavailable (missing: provider_error) | Away (WC): W-L 9-5 | Net Margin -4.2 | SOS: unavailable (missing: provider_error) | Adj Eff: unavailable (missing: provider_error)',
+      'Fundamentals: Home (PP): SOS: unavailable (missing: provider_error) | Adj Eff: unavailable (missing: provider_error) | Away (WC): form unavailable (missing: provider_error)',
+    );
+    expect(
+      validateShadowSnapshotContext({ data: optionalOnlyNoCore, eventIds: [PARTIAL_EVENT_ID] }),
+    ).toMatchObject({
+      ok: false,
+      reason: 'missing_event_dossiers',
+      missingEventIds: [PARTIAL_EVENT_ID],
+    });
   });
 
   it('still rejects an event with no market and no fundamentals', () => {

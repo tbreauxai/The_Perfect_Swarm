@@ -24,8 +24,10 @@ const PLACEHOLDER_RE =
 const UNUSABLE_PILLAR_RE =
   /\b(?:unavailable|not available|no data|missing|unknown|not fetched)\b/i;
 
-const FUNDAMENTALS_STAT_RE =
-  /\bW-L\s*\d+-\d+|\b\d+-\d+\b|\bNet\s+Margin\b|\bPF\/PA\b|\bL5\b/i;
+const FUNDAMENTALS_CORE_RE =
+  /\bW-L\s*\d+-\d+|\bNet\s+Margin\s*:?\s*[+-]?\d|\bPF\/PA\b|\bL5\b/i;
+
+const FUNDAMENTALS_FIELD_RE = /^([A-Za-z][A-Za-z0-9 /()+.-]{0,40}?)\s*:\s*(.+)$/;
 
 const FUNDAMENTALS_SIDE_RE =
   /\b(Home|Away|Neutral|Site unknown)\s*(?:\(([^)]*)\))?\s*:/gi;
@@ -105,9 +107,43 @@ function cleanFundamentalsBody(rawBody: string): string {
     .trim();
 }
 
+interface FundamentalsFieldSegment {
+  raw: string;
+  label?: string;
+  value?: string;
+}
+
+function splitFundamentalsSegments(body: string): FundamentalsFieldSegment[] {
+  return body
+    .split(/\s*\|\s*/)
+    .map((segment) => segment.trim())
+    .filter(Boolean)
+    .map((raw) => {
+      const match = raw.match(FUNDAMENTALS_FIELD_RE);
+      if (!match) return { raw };
+      return { raw, label: match[1]!.trim(), value: match[2]!.trim() };
+    });
+}
+
+function isUnknownFundamentalsSegment(segment: FundamentalsFieldSegment): boolean {
+  if (segment.label && segment.value) return isUnusableDataGapText(segment.value);
+  return isUnusableDataGapText(segment.raw);
+}
+
+/** Core fundamentals are present when a segment carries real form/margin stats. */
 function isUsableSideFundamentals(body: string): boolean {
-  if (isUnusableDataGapText(body)) return false;
-  return FUNDAMENTALS_STAT_RE.test(body);
+  const segments = splitFundamentalsSegments(body);
+  return segments.some(
+    (segment) => !isUnknownFundamentalsSegment(segment) && FUNDAMENTALS_CORE_RE.test(segment.raw),
+  );
+}
+
+function extractUnknownFieldSegments(body: string): Array<{ label: string; value: string }> {
+  return splitFundamentalsSegments(body).flatMap((segment) => {
+    if (!segment.label || !segment.value) return [];
+    if (!isUnusableDataGapText(segment.value)) return [];
+    return [{ label: segment.label, value: segment.value }];
+  });
 }
 
 function parseFundamentals(fundamentals: string | null): ParsedFundamentals {
@@ -189,6 +225,16 @@ function formatUnavailableGap(subject: string, body: string): string {
   return cause ? `${subject}: unavailable (${cause})` : `${subject}: unavailable`;
 }
 
+function formatUnknownFieldGap(
+  sideLabel: string | null,
+  fieldLabel: string,
+  body: string,
+): string {
+  const cause = extractGapCause(body);
+  const subject = sideLabel ? `${sideLabel} ${fieldLabel}` : fieldLabel;
+  return cause ? `${subject}: unknown (${cause})` : `${subject}: unknown`;
+}
+
 /**
  * Extracts per-side form and H2H unavailability notes from a Fundamentals
  * string so each seat sees the recorded gap instead of a missing event.
@@ -198,14 +244,20 @@ export function extractFundamentalsGapNotes(
 ): string[] {
   const parsed = parseFundamentals(fundamentals ?? null);
   if (parsed.sides.length === 0) {
-    return fundamentals && !isUsableDossierPillar(fundamentals)
-      ? ['Fundamentals: unavailable']
-      : [];
+    if (!fundamentals) return [];
+    if (!hasUsableFundamentals(fundamentals)) return ['Fundamentals: unavailable'];
+    return extractUnknownFieldSegments(fundamentals).map((field) =>
+      formatUnknownFieldGap(null, field.label, field.value),
+    );
   }
   const notes: string[] = [];
   for (const side of parsed.sides) {
     if (!side.usable) {
       notes.push(formatUnavailableGap(`${side.label} form`, side.body));
+      continue;
+    }
+    for (const field of extractUnknownFieldSegments(side.body)) {
+      notes.push(formatUnknownFieldGap(side.label, field.label, field.value));
     }
   }
   if (parsed.h2h !== undefined && isUnusableDataGapText(parsed.h2h)) {
@@ -227,7 +279,7 @@ function hasUsableFundamentals(value: string | null): boolean {
   if (value === null) return false;
   const parsed = parseFundamentals(value);
   if (parsed.sides.length > 0) return parsed.usableSideCount > 0;
-  return isUsableDossierPillar(value);
+  return isUsableSideFundamentals(value);
 }
 
 function hasUsableMarketRow(value: string | null): boolean {
