@@ -1,6 +1,7 @@
 import type { SlateGame } from './types.ts';
 import type { PregameLearningContext } from './supabase.ts';
 import { parseJsonSafe } from '../parser/parseJsonSafe.ts';
+import { formatInjuryUnknown } from '../injuryState.ts';
 
 /**
  * AG7: code-owned morning working memory shared by propers, critic and judge.
@@ -754,7 +755,21 @@ export function addGameBlackboardDossierFacts(
                     if (!eventIdMatches(board, entry.eventId ?? entry.event_id)) continue;
                     for (const field of ['fundamentals', 'injuries', 'market']) {
                         const value = (entry as any)[field];
-                        if (typeof value === 'string' && value.trim()) {
+                        if (field === 'injuries') {
+                            const rawInjury = typeof value === 'string' ? value.trim() : '';
+                            if (!rawInjury || /^none$/i.test(rawInjury)) {
+                                add(
+                                    formatInjuryUnknown('missing_injury_data: dossier entry has no injury read'),
+                                    'dossier:injuries',
+                                    'dossier'
+                                );
+                            } else if (rawInjury) {
+                                add(safeText(rawInjury, 500), 'dossier:injuries', 'dossier');
+                            } else if (value && typeof value === 'object') {
+                                const injuryText = JSON.stringify(value);
+                                add(safeText(injuryText, 500), 'dossier:injuries', 'dossier');
+                            }
+                        } else if (typeof value === 'string' && value.trim()) {
                             add(safeText(value, 320), `dossier:${field}`, 'dossier');
                         } else if (value && typeof value === 'object') {
                             const text = JSON.stringify(value).slice(0, 320);

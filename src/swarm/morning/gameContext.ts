@@ -10,6 +10,7 @@ import {
     utf8ByteLength
 } from '../engine/historyScope.ts';
 import { resolveInjuryTeam } from '../tools/injuryAttribution.ts';
+import { formatInjuryUnknown } from '../injuryState.ts';
 
 export interface SupabaseReadOnlyConfig {
     supabaseUrl: string;
@@ -1286,20 +1287,22 @@ export function formatGameContextForPrompt(
         }
 
         if (sec.injuries.length > 0) {
-            const injSummaries = sec.injuries
-                .map((inj) => {
-                    const resolved = resolveInjuryTeam(
-                        { team_id: inj.team_id },
-                        { teamLabelMap, sportHint: g.sport || g.event_id, matchupTeams: [g.away_team, g.home_team] }
-                    );
-                    if (!resolved) return null;
-                    return `${sanitizePromptValue(resolved.name)}:${sanitizePromptValue(inj.player_name)}(${inj.status})`;
-                })
-                .filter((x): x is string => Boolean(x))
-                .slice(0, 8);
-            if (injSummaries.length > 0) {
-                lines.push(`  Injuries: ${injSummaries.join(', ')}`);
-            }
+            // Keep the full injury list when injury data is present; never drop players.
+            const injSummaries = sec.injuries.map((inj) => {
+                const resolved = resolveInjuryTeam(
+                    { team_id: inj.team_id },
+                    { teamLabelMap, sportHint: g.sport || g.event_id, matchupTeams: [g.away_team, g.home_team] }
+                );
+                const teamName = resolved?.name || mapTeamLabel(inj.team_id) || inj.team_id || 'Unknown team';
+                const reasonPart = inj.reason ? ` [${sanitizePromptValue(inj.reason)}]` : '';
+                return `${sanitizePromptValue(teamName)}:${sanitizePromptValue(inj.player_name)}(${inj.status})${reasonPart}`;
+            });
+            lines.push(`  Injuries: ${injSummaries.join(', ')}`);
+        } else {
+            const injuryStatus = row.source_status?.injuries?.status || 'missing';
+            lines.push(
+                `  Injuries: ${formatInjuryUnknown(`source_status=${injuryStatus}: injury feed returned no injury items`)}`
+            );
         }
 
         if (sec.weather) {

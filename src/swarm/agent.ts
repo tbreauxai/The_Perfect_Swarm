@@ -5,6 +5,7 @@ import { ProviderRegistry, isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } fr
 import { sanitizeModelOutput, extractLargestValidJson } from './providers/adapter.ts';
 import { recordRunDebugFailover } from './engine/runDebugRecord.ts';
 import { seatBudget } from './context/promptBudget.ts';
+import { normalizeInjurySummary } from './injuryState.ts';
 import { getModelCapabilities } from './modelCapabilities.ts';
 import { fitSeatContent, getSeatFitBounds, seatContentFits, SeatContentFitError, type SeatFitRecord } from './engine/seatFit.ts';
 import { SwarmTracer } from './profiler.ts';
@@ -341,16 +342,17 @@ function compactCriticDossierChunk(chunk: string, citedIds: string[], maxChars: 
         if (rowsLine.length <= cap) return rowsLine;
         return trimCriticTextAtBoundary(`${prefix} ${body.replace(/\s*\|\s*/g, '|')}`, cap);
     };
-    const compactInjuries = (cap: number): string => {
-        if (!injuriesRaw || cap <= 10) return '';
-        if (injuriesRaw.length <= cap) return injuriesRaw;
-        const health = /Health Balance:\s*([^|\n]+)/i.exec(injuriesRaw)?.[1]?.trim();
-        const summary = /Summary:\s*([^|\n]+)/i.exec(injuriesRaw)?.[1]?.trim();
-        const focused = [
-            health ? `Health Balance: ${health}` : '',
-            summary ? `Summary: ${summary}` : ''
-        ].filter(Boolean).join(' | ');
-        return trimCriticTextAtBoundary(focused ? `Injuries: ${focused}` : injuriesRaw, cap);
+    const compactInjuries = (_cap: number): string => {
+        const body = injuriesRaw.replace(/^Injuries:\s*/i, '').trim();
+        const normalized = normalizeInjurySummary(
+            body,
+            'missing_injury_data: dossier has no usable injury line'
+        );
+        if (normalized.state !== 'available') {
+            return `Injuries: ${normalized.text}`;
+        }
+        // Keep the full injury payload when it is present; never trim or drop it.
+        return /^Injuries:/i.test(injuriesRaw) ? injuriesRaw : `Injuries: ${injuriesRaw}`;
     };
     const compactMarket = (cap: number): string => {
         if (!marketRaw || cap <= 10) return '';

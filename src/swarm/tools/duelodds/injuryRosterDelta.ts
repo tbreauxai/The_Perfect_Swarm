@@ -13,6 +13,7 @@ import type { InjuryHealthSummaryResult, PlayerGameLogRow } from './playerLogs.t
 import { callSupabaseRpc, isCanonicalOrHexId, isOptionCitationId, isRpcEmptyResult } from './rpcClient.ts';
 import { scoreInjuryStarterTier } from './starterTier.ts';
 import type { PlayerGameLogStarterRow } from './starterTier.ts';
+import { formatInjuryUnknown } from '../../injuryState.ts';
 
 /**
  * Tool 2: get_injury_and_roster_delta
@@ -63,11 +64,19 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
     );
 
     if (!rpcRes.ok) {
+      const feedErrorReason = `feed_error: ${rpcRes.error || rpcRes.message || 'injury feed request failed'}`;
       return {
         success: false,
         error: rpcRes.error,
         message: rpcRes.message,
-        summary: `Error fetching injury/roster delta for ${gameId}: ${rpcRes.message}`
+        injury_status: 'unknown',
+        injury_status_reason: feedErrorReason,
+        data: {
+          injury_status: 'unknown',
+          injury_status_reason: feedErrorReason,
+          health_balance: 'unavailable'
+        },
+        summary: `Error fetching injury/roster delta for ${gameId}: ${rpcRes.message}\n${formatInjuryUnknown(feedErrorReason)}`
       };
     }
 
@@ -367,7 +376,6 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
           weight: typeof p.impact_weight === 'number' ? p.impact_weight : 1
         }))
         .sort((a, b) => a.rank - b.rank || b.weight - a.weight || a.idx - b.idx)
-        .slice(0, 5)
         .map(({ p }) => {
           const name = p.player_name || p.name || p.player_id || 'Unknown';
           const pos = p.position || p.pos || '';
@@ -407,9 +415,19 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
     const isUnavailableEmptyRpc =
       keptInjuries.length === 0 &&
       (isRpcEmptyResult(d) || (d && typeof d === 'object' && !Array.isArray(d) && (d as any).source === 'empty'));
+    const rawInjuryCount = Array.isArray(d)
+      ? d.length
+      : d && typeof d === 'object'
+        ? (Array.isArray((d as any).injuries) ? (d as any).injuries.length : 0)
+        : 0;
+    const allRowsUnresolved = keptInjuries.length === 0 && rawInjuryCount > 0;
+    const injuryReadUnavailable = isUnavailableEmptyRpc || allRowsUnresolved;
 
-    if (isUnavailableEmptyRpc) {
-      summaryHeaderLine = 'Health Balance: unavailable';
+    const emptyFeedReason = allRowsUnresolved
+      ? `unresolved_injury_teams: injury feed returned ${rawInjuryCount} rows but none could be attributed to a team`
+      : 'empty_feed: injury feed returned no rows';
+    if (injuryReadUnavailable) {
+      summaryHeaderLine = `${formatInjuryUnknown(emptyFeedReason)} | Health Balance: unavailable`;
     } else if (homeTeamDisplay && awayTeamDisplay) {
       let homeOut = 0;
       let homeQ = 0;
@@ -543,7 +561,15 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
           ...d,
           total_injuries: strippedKept.length,
           raw_total_injuries: rawTotalInjuries,
-          ...(isUnavailableEmptyRpc ? { health_balance: 'unavailable' } : {}),
+          ...(injuryReadUnavailable
+            ? {
+                health_balance: 'unavailable',
+                injury_status: 'unknown',
+                injury_status_reason: emptyFeedReason
+              }
+            : {
+                injury_status: 'available'
+              }),
           ...(healthSummaryObj
             ? {
                 health_balance: healthSummaryObj.label,
@@ -568,7 +594,7 @@ export const getInjuryAndRosterDeltaTool: SwarmTool = {
           ...(Array.isArray(d.players) ? { players: strippedKept } : {})
         };
 
-    const emptyBodyText = isUnavailableEmptyRpc
+    const emptyBodyText = injuryReadUnavailable
       ? 'Injury data unavailable — do not treat as healthy.'
       : 'No significant roster deltas or injury tags reported.';
     const summary = [

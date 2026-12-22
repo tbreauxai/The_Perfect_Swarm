@@ -518,6 +518,47 @@ describe('readGameContextFromStore & gameContext validation', () => {
             expect(res.formattedBlock).not.toContain('129764');
         }
     });
+
+    it('writes an explicit unknown injury state when the context injury feed has no items', () => {
+        const row = buildValidRpcRow();
+        (row as any).sections.injuries = [];
+        (row as any).source_status.injuries = { status: 'missing', observed_at: null, source_ref: null };
+        const res = formatGameContextForPrompt({
+            rows: [row as any],
+            requiredContext: ['game'],
+            asOf: '2026-11-06T18:00:00.000Z'
+        });
+        expect(res.ok).toBe(true);
+        if (!res.ok) return;
+        expect(res.formattedBlock).toContain('Injuries: Injury status: unknown');
+        expect(res.formattedBlock).toContain('source_status=missing');
+        expect(res.formattedBlock).toContain('do not treat as healthy');
+        expect(res.formattedBlock).not.toContain('Injuries: None');
+    });
+
+    it('keeps every present injury in the prompt without an 8-player cap', () => {
+        const row = buildValidRpcRow();
+        (row as any).sections.injuries = Array.from({ length: 10 }, (_, i) => ({
+            team_id: 'BUF',
+            player_id: `p-${i + 1}`,
+            player_name: `Injury Player ${i + 1}`,
+            position: 'G',
+            status: 'out',
+            reason: 'lower body',
+            reported_at: null
+        }));
+        const res = formatGameContextForPrompt({
+            rows: [row as any],
+            requiredContext: ['game'],
+            asOf: '2026-11-06T18:00:00.000Z'
+        });
+        expect(res.ok).toBe(true);
+        if (!res.ok) return;
+        for (let i = 1; i <= 10; i++) {
+            expect(res.formattedBlock).toContain(`Injury Player ${i}`);
+        }
+        expect(res.formattedBlock).not.toContain('…');
+    });
 });
 
 describe('neutral-site and venue formatting', () => {

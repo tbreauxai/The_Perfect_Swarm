@@ -332,3 +332,41 @@ Make the Manager output require one explicit parlay win probability (0 to 1), ro
 - [x] `npm run test:portable` — mock-provider swarm pass, exit 0
 - [x] `npm run test:simulation` — exit 0
 - [x] `node scripts/generate-architecture-map.mjs` — exit 0
+
+---
+
+# Injury Unknown State (`fix/tps-injury-unknown-state`)
+
+Base: `main` `4966e3c`. Branch: `fix/tps-injury-unknown-state`.
+
+## Root cause
+- `src/swarm/engine/unifiedDossier.ts:1149` set a missing/failed injury tool result to `entry.injuries = compact || 'None'`; `compressDossierPillarSummary` at line 225 mapped empty/no-report summaries to `'None'`. `Injuries: None` reads as "no injuries" / healthy.
+- Other silence paths: `verifierEvidence.ts:18` returned `'No injuries reported'` for an empty summary; `morning/gameContext.ts:1288-1299` omitted injuries when the list was empty and capped present lists at 8; `snapshotDossier.ts:289` and `fullSlatePaging.ts:196,640` defaulted missing injury data to `'None'`; `evidencePlanner.ts` mapped empty/undefined injury context to `'None'`/undefined; claim grounding counted any `INJ:` line (even unknown/no-report) as injury coverage.
+
+## Change
+- New `src/swarm/injuryState.ts`: `InjuryDataState`, `formatInjuryUnknown(reason)`, `normalizeInjurySummary(value, fallbackReason)`; unknown/unavailable text is `Injury status: unknown (reason: ...; injury data unavailable — do not treat as healthy).` Present payloads pass through whole.
+- `src/swarm/tools/duelodds/injuryRosterDelta.ts`: feed/RPC error and empty feed set `injury_status: 'unknown'` + `injury_status_reason` and emit the explicit unknown summary line; present feeds set `injury_status: 'available'`; removed the 5-player-per-team cap.
+- `src/swarm/engine/unifiedDossier.ts`: added `injuryStatus`/`injuryStatusReason` to entries; failed/empty/missing injury calls become unknown with error/empty/tool-missing reason; empty/no-report summaries normalize to unknown; present injuries kept full in normal formatting (unknown markers never trimmed); compact one-line index shows `Health: Unknown (injury data unavailable)` instead of `Health: None`; `computeOutCountDiff` returns 0 for unknown.
+- `src/swarm/engine/fullSlatePaging.ts`: missing/'None' entries normalize to explicit unknown; fallback entries carry unknown state; unknown markers are mandatory full text in tight pages.
+- `src/swarm/engine/verifierEvidence.ts`: `compactInjurySummary` keeps all present raw injury lines (no filtering/trimming) and returns explicit unknown for empty summaries.
+- `src/swarm/engine/analystExecution.ts`: minimal critic dossier prints full normalized injury text (no 190-char cut); shared injury prefetch produces unknown with reason on failure/empty/catch and never trims the `Injury evidence` block.
+- `src/swarm/agent.ts`: critic dossier compaction preserves full present injury lines and writes an explicit unknown line when the dossier has no injury line.
+- `src/swarm/morning/gameContext.ts`: always prints an Injuries line; empty list emits unknown with `source_status` reason; present injuries map all players (removed 8-player cap) and include reason when present.
+- `src/swarm/engine/evidencePlanner.ts`: facts carry full present injuries (removed 8-player cap) or unknown state with source_status/tool reason; unknown never counts as injury-satisfied evidence.
+- `src/swarm/tools/claimGrounding/teamDescriptors.ts`: unknown/unavailable/no-report/error injury reads do not count as successful injury coverage for positive health claims.
+- `scripts/shadow-swarm/snapshotDossier.ts`: snapshot entries default missing injury data to unknown with reason, not `'None'`.
+- No DuelOdds repository files were touched; the TPS side now distinguishes feed error/empty via tool result state and context `source_status`.
+
+## Regression tests
+- `src/injuryStatePrompt.test.ts`: real `get_injury_and_roster_delta` with 503 feed error, HTTP 200 `[]` empty response, and 13 present injuries -> `fetchTwoHopSlateDossier` -> seat dossier prompt asserts unknown + reason / full payload.
+- `src/swarm/morning/gameContext.test.ts`: missing injury list prints unknown with `source_status=missing`; 10 present injuries all appear with no 8-cap/ellipsis.
+- `src/__repro__/ungroundedFormClaims.repro.test.ts`: genuine symmetric line replaces `'No injuries reported'`; added unknown-read ungrounded-health assertion.
+
+## Checks
+- [x] Changed-path tests — 10 files / 129 tests pass
+- [x] Shadow suite — 8 files / 100 tests pass
+- [x] `npm test` — exit 0 (unit 384 files / 2997 passed / 6 skipped; portable mock, simulation, dist, CLI, server pass)
+- [x] `npm run lint` — exit 0
+- [x] `npm run build` — exit 0
+- [x] Mock live pass — `npm run test:portable` exit 0 (mock providers, no real keys)
+- [x] `node scripts/generate-architecture-map.mjs` — exit 0
