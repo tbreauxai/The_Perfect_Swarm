@@ -391,3 +391,31 @@ Base: `main` `4966e3c`. Branch: `fix/tps-injury-unknown-state`.
 - [x] `npm run build` — exit 0
 - [x] Mock live pass — `npm run test:portable` exit 0 (mock providers, no real keys)
 - [x] `node scripts/generate-architecture-map.mjs` — exit 0
+---
+
+# Manager Lock Requires Stated Win Probability (`fix/tps-require-lock-win-probability`)
+
+Base: `main` `d02037c`. Branch: `fix/tps-require-lock-win-probability`.
+
+## Audit and root cause
+- Producer: Manager prompt instructions (`src/swarm/engine/constants.ts` lines 214/248, `src/swarm/engine/scorecardManager.ts` lines 174/186, `scripts/shadow-swarm/contracts.ts` lines 105-112 and `prompts.ts`) and output schema (`ManagerResponseSchema` in `src/swarm/schemas.ts` lines 63-65, tolerant preprocess omitted -> null).
+- Parser: `guardManagerResponse` in `src/swarm/parser/managerGuards.ts` preserves top-level `winProbability` and normalizes aliases; shadow runner calls it before ManagerResponseSchema validation and merges paged decisions by copying the chosen page.
+- Carrier/calibration: `enforceManagerContract` (`scripts/shadow-swarm/contracts.ts`) calls `calibrateManagerProbability`, writes the calibrated value back to the Manager field, and always records `metadata.probabilityCalibration` with `missing_win_probability` or `win_probability_out_of_range` when absent/invalid; `run.ts` puts the marker on `ShadowRunReport.probabilityCalibration` and in `finalManagerResult`.
+- Lock/parlay assembly: `buildLockedPick` (`scripts/shadow-swarm/daily.ts`) called `extractWinProbability` only after choosing legs, wrote the marker/probability onto the pick, and returned `status: 'locked'` at line 851 even when `winProbability` was null (lines 856-858). `formatPickLogLine` omitted win probability; `makeNoPlay` dropped `probabilityCalibration`.
+- Comparison/reader: `comparison.ts` `ShadowComparison.shadowPick` omitted win probability/provenance; `audit.ts` `buildConfidenceBrier` already reads explicit `pick.winProbability`/source for Brier and refuses to use confidence.
+
+## Change
+- `scripts/shadow-swarm/daily.ts`: `buildLockedPick` now gates on `statedWinProbability !== null` before leg selection; missing -> `no_play` with `noPlayReason` prefixed `win_probability_missing`, out-of-range -> `win_probability_out_of_range`. Both preserve `probabilityCalibration`, `winProbability: null`, `winProbabilitySource: null`, empty legs, zero stake, null parlay odds; no placeholder number is created. `makeNoPlay` preserves `report.probabilityCalibration`; locked pick-log rows include `winProbability`.
+- `scripts/shadow-swarm/comparison.ts`: shadowPick carries `winProbability`, `winProbabilitySource`, `probabilityCalibration` into `comparison.json`.
+- Prompts/schema: lock condition stated in `constants.ts`, `scorecardManager.ts`, `contracts.ts`, and `ManagerResponseSchema` description; parsing stays tolerant so a gap reaches the lock gate and is recorded by name.
+- Tests: missing, out-of-range, and normal-lock regressions in `dailyLoop.test.ts` (including `pick.json` and pick-log checks); fixtures updated in `lineFreshness.test.ts`/`seatModelFit.test.ts`; parser and comparison coverage.
+- Docs: `scripts/shadow-swarm/README.md` daily pick/comparison sections updated.
+
+## Checks
+- [x] Changed-path tests: 6 files / 96 tests pass
+- [x] Shadow suite: 8 files / 101 tests pass
+- [x] Full `npm test`: exit 0 (unit 383 files / 2994 passed / 6 skipped; portable mock-provider, simulation, dist, CLI, server pass)
+- [x] Mock live pass: `npm run test:portable` (mock providers; no real keys)
+- [x] `npm run lint`: exit 0
+- [x] `npm run build`: exit 0
+- [x] `node scripts/generate-architecture-map.mjs`: exit 0 (no map diff)

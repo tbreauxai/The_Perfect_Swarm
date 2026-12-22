@@ -313,6 +313,13 @@ describe('guardManagerResponse', () => {
         expect(result.components[0]?.id).toBe('metric-0');
     });
 
+    it('preserves winProbability values and aliases for the lock gate', () => {
+        expect(guardManagerResponse({ ui_title: 'T', components: [], winProbability: 0.62 }).winProbability).toBe(0.62);
+        expect(guardManagerResponse({ ui_title: 'T', components: [], winProbability: 1.5 }).winProbability).toBe(1.5);
+        expect(guardManagerResponse({ ui_title: 'T', components: [], win_probability: 0.58 }).winProbability).toBe(0.58);
+        expect(guardManagerResponse({ ui_title: 'T', components: [] }).winProbability).toBeNull();
+    });
+
     it('preserves summary field when provided in native valid payload', () => {
         const input = {
             ui_title: 'Executive Title',

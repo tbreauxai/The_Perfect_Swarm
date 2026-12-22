@@ -57,6 +57,16 @@ function lockedPick(date = DATE): ShadowLockedPick {
     stake: { units: 1, source: 'manager' },
     confidence: 0.62,
     confidenceSource: 'manager',
+    winProbability: 0.71,
+    winProbabilitySource: 'manager.winProbability',
+    probabilityCalibration: {
+      rawProbability: 0.71,
+      calibratedProbability: 0.71,
+      calibrationVersion: 'tps-logit-bias-v1',
+      sampleSize: 0,
+      status: 'calibration_unavailable',
+      reason: 'calibration_state_missing',
+    },
     legs: [
       shadowLeg({
         rowId: 'R1',
@@ -182,6 +192,9 @@ describe('post-lock comparison', () => {
     expect(comparison.legComparison.actualOnlyCount).toBe(1);
     expect(comparison.legComparison.actualOnly[0]?.label).toContain('Over 220.5');
     expect(comparison.shadowPick.parlayAmericanOdds).toBe(596);
+    expect(comparison.shadowPick.winProbability).toBe(0.71);
+    expect(comparison.shadowPick.winProbabilitySource).toBe('manager.winProbability');
+    expect(comparison.shadowPick.probabilityCalibration?.status).toBe('calibration_unavailable');
     expect(comparison.confidenceComparison.actual).toBeNull();
     expect(comparison.dataUsedMissed.shadow.missingData).toContain('weather forecast');
     expect(comparison.logicDifferenceTrace.join(' ')).toContain('Observation only');
@@ -190,6 +203,8 @@ describe('post-lock comparison', () => {
 
     const written = JSON.parse(await readFile(comparisonPath, 'utf8'));
     expect(written.tool).toBe('shadow-swarm-daily-comparison');
+    expect(written.shadowPick.winProbability).toBe(0.71);
+    expect(written.shadowPick.probabilityCalibration.reason).toBe('calibration_state_missing');
     expect(written.comparisonObservation).toContain('no rule change');
     expect(await readFile(pickPath, 'utf8')).toBe(before);
   });

@@ -62,7 +62,7 @@ export const ManagerResponseSchema = z.object({
   wageringPass: z.boolean().optional().describe("Set false whenever picks is non-empty; set true ONLY when intentionally passing with picks: []"),
   winProbability: z
     .preprocess((value) => (value === undefined ? null : value), z.union([z.number(), z.string(), z.null()]))
-    .describe("Required for any parlay ticket: the Manager's honest estimate (0 to 1) that the selected parlay wins; it is not confidence. Use null when passing."),
+    .describe("Required for any parlay ticket to lock: the Manager's honest estimate (0 to 1) that the selected parlay wins; it is not confidence. Missing or out-of-range values fail the lock with win_probability_missing or win_probability_out_of_range. Use null when passing."),
   criticApproved: z.boolean().optional().describe("Whether the Risk Critic approved the recommended picks"),
   pass: z.boolean().optional(),
   status: z.string().optional(),

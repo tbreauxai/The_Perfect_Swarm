@@ -474,6 +474,7 @@ describe('seat model capability fit', () => {
             summary: firstPage ? 'Earlier page candidates: R1, R7, and R13.' : 'Final decision: best three legs.',
             picks,
             wageringPass: false,
+            winProbability: 0.71,
             criticApproved: true,
             scorecards: [],
             components: [],

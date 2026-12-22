@@ -106,6 +106,7 @@ const DAILY_MANAGER_CARD = {
     { row: 'R7', reason: 'Roster health edge' },
   ],
   wageringPass: false,
+  winProbability: 0.71,
   criticApproved: true,
   scorecards: [],
   components: [],
@@ -117,6 +118,11 @@ const DAILY_MANAGER_CARD = {
     nextChanges: ['Capture closing line movement earlier'],
   },
 };
+
+function managerCardWithoutWinProbability(): Record<string, any> {
+  const { winProbability: _omitted, ...rest } = DAILY_MANAGER_CARD as Record<string, any>;
+  return rest;
+}
 
 const LESSONS_MD = [
   '# Shadow Analyst Lessons',
@@ -632,6 +638,8 @@ describe('daily pick lock', () => {
     expect(pick.stake).toEqual({ units: 1.5, source: 'manager' });
     expect(pick.confidence).toBe(0.62);
     expect(pick.confidenceSource).toBe('manager');
+    expect(pick.winProbability).toBe(0.71);
+    expect(pick.winProbabilitySource).toBe('manager.winProbability');
     expect(pick.reasoning).toContain('[RULE-001]');
     expect(pick.lessonCitations.map((c) => c.id)).toEqual(['RULE-001']);
     expect(pick.lessonsHash).toBe(lessons.hash);
@@ -656,6 +664,7 @@ describe('daily pick lock', () => {
     expect(lessonsAfter).toContain('lessons: RULE-001');
     expect(lessonsAfter).toContain('stake: 1.5u');
     expect(lessonsAfter).toContain('confidence: 0.62');
+    expect(lessonsAfter).toContain('winProbability: 0.71');
 
     // Locked pick is never overwritten.
     const before = await readFile(pickPath, 'utf8');
@@ -679,7 +688,7 @@ describe('daily pick lock', () => {
 
     handlers.manager = () =>
       JSON.stringify({
-        ...DAILY_MANAGER_CARD,
+        ...managerCardWithoutWinProbability(),
         metadata: { ...DAILY_MANAGER_CARD.metadata, winProbability: 0.71 },
       });
     const reportWithProbability = await runDailySwarm(snapshot, { lessons, runId: 'run-pick-prob' });
@@ -690,11 +699,12 @@ describe('daily pick lock', () => {
       lessons,
       now: new Date(`${DATE}T12:00:00.000Z`),
     });
+    expect(pickWithProbability.status).toBe('locked');
     expect(pickWithProbability.confidence).toBe(0.62);
     expect(pickWithProbability.winProbability).toBe(0.71);
     expect(pickWithProbability.winProbabilitySource).toBe('manager.metadata.winProbability');
 
-    handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
+    handlers.manager = () => JSON.stringify(managerCardWithoutWinProbability());
     const reportConfidenceOnly = await runDailySwarm(snapshot, { lessons, runId: 'run-pick-confidence' });
     const pickConfidenceOnly = lockDailyPickForTest({
       report: reportConfidenceOnly,
@@ -703,7 +713,9 @@ describe('daily pick lock', () => {
       lessons,
       now: new Date(`${DATE}T12:00:00.000Z`),
     });
-    expect(pickConfidenceOnly.confidence).toBe(0.62);
+    expect(pickConfidenceOnly.status).toBe('no_play');
+    expect(pickConfidenceOnly.noPlayReason).toMatch(/^win_probability_missing\b/);
+    expect(pickConfidenceOnly.confidence).toBe(0);
     expect(pickConfidenceOnly.winProbability).toBeNull();
     expect(pickConfidenceOnly.winProbabilitySource).toBeNull();
   });
@@ -772,13 +784,16 @@ describe('daily pick lock', () => {
     expect(calibratedReport.consensus?.managerSelectedLegCount).toBe(3);
   });
 
-  it('keeps the same locked legs and records calibration_unavailable when the Manager omits winProbability', async () => {
+  it('fails the lock with win_probability_missing and keeps provenance when the Manager omits winProbability', async () => {
+    const dir = await makeTempDir();
+    const runsDir = path.join(dir, 'shadow-runs');
     const snapshot = adaptShadowSnapshot(makeRawRequest());
     handlers.manager = () => JSON.stringify({ ...DAILY_MANAGER_CARD, winProbability: 0.71 });
     const baselineReport = await runDailySwarm(snapshot, { lessons: null, runId: 'run-prob-baseline', calibrationFit: null });
     const baselinePick = lockDailyPickForTest({ report: baselineReport, snapshot, date: DATE, lessons: null });
+    expect(baselinePick.status).toBe('locked');
 
-    handlers.manager = () => JSON.stringify(DAILY_MANAGER_CARD);
+    handlers.manager = () => JSON.stringify(managerCardWithoutWinProbability());
     const missingReport = await runDailySwarm(snapshot, { lessons: null, runId: 'run-prob-missing', calibrationFit: null });
     const missingPick = lockDailyPickForTest({ report: missingReport, snapshot, date: DATE, lessons: null });
     expect(missingReport.finalStatus).toBe('ok');
@@ -790,16 +805,34 @@ describe('daily pick lock', () => {
       status: 'calibration_unavailable',
       reason: 'missing_win_probability',
     });
-    expect(missingPick.status).toBe('locked');
+    expect(missingPick.status).toBe('no_play');
+    expect(missingPick.noPlayReason).toMatch(/^win_probability_missing\b/);
+    expect(missingPick.noPlayReason).toContain('no stated win probability');
     expect(missingPick.winProbability).toBeNull();
     expect(missingPick.winProbabilitySource).toBeNull();
     expect(missingPick.probabilityCalibration).toEqual(missingReport.probabilityCalibration);
-    expect(missingPick.legs.map((leg) => leg.rowId)).toEqual(baselinePick.legs.map((leg) => leg.rowId));
-    expect(missingPick.stake).toEqual(baselinePick.stake);
-    expect(missingPick.parlay).toEqual(baselinePick.parlay);
+    expect(missingPick.legs).toEqual([]);
+    expect(missingPick.stake).toEqual({ units: 0, source: 'default' });
+    expect(missingPick.parlay).toEqual({ legCount: 0, decimalOdds: null, americanOdds: null });
+    expect(missingPick.runId).toBe('run-prob-missing');
+    expect(missingPick.snapshotId).toBe(snapshot.snapshotId);
+
+    const { pickPath, logPath } = await lockDailyPick({ runsDir, date: DATE, pick: missingPick });
+    const saved = JSON.parse(await readFile(pickPath, 'utf8'));
+    expect(saved).toMatchObject({
+      status: 'no_play',
+      winProbability: null,
+      winProbabilitySource: null,
+      probabilityCalibration: missingReport.probabilityCalibration,
+      legs: [],
+      noPlayReason: missingPick.noPlayReason,
+    });
+    const log = await readFile(logPath, 'utf8');
+    expect(log).toContain('NO_PLAY');
+    expect(log).toContain('win_probability_missing');
   });
 
-  it('rejects an out-of-range Manager winProbability with a named reason without corrupting the pick', async () => {
+  it('fails the lock with win_probability_out_of_range without corrupting the pick', async () => {
     const snapshot = adaptShadowSnapshot(makeRawRequest());
     const fit = fitCalibration(
       Array.from({ length: 20 }, (_, index) => ({
@@ -823,11 +856,14 @@ describe('daily pick lock', () => {
       status: 'calibration_unavailable',
       reason: 'win_probability_out_of_range',
     });
-    expect(pick.status).toBe('locked');
+    expect(pick.status).toBe('no_play');
+    expect(pick.noPlayReason).toMatch(/^win_probability_out_of_range\b/);
     expect(pick.winProbability).toBeNull();
     expect(pick.winProbabilitySource).toBeNull();
     expect(pick.probabilityCalibration).toEqual(report.probabilityCalibration);
-    expect(pick.legs.map((leg) => leg.rowId)).toEqual(['R1', 'R4', 'R7']);
+    expect(pick.legs).toEqual([]);
+    expect(pick.stake.units).toBe(0);
+    expect(pick.parlay).toEqual({ legCount: 0, decimalOdds: null, americanOdds: null });
     expect((report.finalManagerResult as any).winProbability).toBeNull();
   });
 
