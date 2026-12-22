@@ -844,3 +844,12 @@ Base: `main` `d02037c`. Branch: `fix/tps-require-lock-win-probability`.
 - **Injury reason:** compact unknown injury lines keep readable reasons, e.g. `Injury status: unknown (feed reported no injuries)`, for feed/empty/missing reasons. Unavailable fundamentals/market render `none` to keep the lean manager budget.
 - **Checks:** changed-path 16 files / 152 tests; shadow 8 files / 107 tests; full `npm test` exit 0 (unit 384 files / 3010 passed / 6 skipped; portable, simulation, dist, CLI, server pass); lint 0; build 0; portable mock 0; architecture map 0 (no diff).
 - **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/413 (open, not merged).
+
+---
+
+## Parlay trigger event filtering & batching (`fix/tps-parlay-trigger-batching`, 2026-12-22)
+
+- **Root cause:** an 81-event slate exceeds the 64 unique root `eventIds` wire cap (`MAX_SLATE_EVENTS` in `src/swarm/engine/historyScope.ts`). The caller sent all board events in one trigger request without parlay eligibility filtering or batching, so TPS returned HTTP 400 `event_ids_limit_exceeded` before the workflow.
+- **Changed:** `src/swarm/parlayTrigger.ts` (exported via `src/swarm/index.ts`) adds `planParlayTriggerBatches`, `logParlayTriggerPlan`, and `sliceSnapshotDataForEvents`. Eligibility excludes only named rules (`invalid_event_id`, `duplicate_event_id`, `missing_slate_context`, `not_today_ct`, `event_already_started`, `no_priced_main_market_option`); eligible events are kept in order and split into batches of at most 64. Each batch's data preserves all global sections and full untrimmed headers/matchups/injuries/dossiers for its events. The plan log lists every batch id and every excluded event with its rule and detail. `SwarmClient` remote `analyze`/`stream` apply the planner for >64-event parlay triggers and merge multi-batch results. Limit, server route cap, dossiers, and prompt content are untouched.
+- **Tests:** `src/swarm/parlayTrigger.test.ts` 4 tests (81-event slate -> batches 64+6; every input event accounted for by batch or named rule; per-batch context complete; plan log complete; SwarmClient remote stream trigger sends <=64 unique event ids per batch and logs exclusions). Related suites 6 files / 36 tests pass; full unit 385 files passed (exit 0); lint exit 0; architecture map exit 0 (no diff).
+- **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/415 (open, not merged).

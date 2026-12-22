@@ -399,3 +399,13 @@ Base: `main` `6e0d925` (PR #412). Branch off current main; do not merge.
 - [x] QA: full `npm test` exit 0 (unit 384 files / 3010 passed / 6 skipped; portable mock-provider, simulation, dist, CLI, server pass).
 - [x] Scribe: updated `task.md`, `implementation_plan.md`, `walkthrough.md`.
 - [x] Git Master: commit `2b6dfb4`, push `fix/tps-live-pass-budget`, open PR **#413** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/413); not merged.
+
+---
+
+## **[Parlay Trigger Event Filtering & Batching | 2026-12-22 | `fix/tps-parlay-trigger-batching`]**
+Base: `main` `22dcbd7d`. Fixes Part B from live DuelOdds `dedb04b7` 81-event slate trigger HTTP 400 `event_ids_limit_exceeded`.
+- [x] Architect: root cause: `MAX_SLATE_EVENTS = 64` provider wire cap in `src/swarm/engine/historyScope.ts` rejects 81 root `eventIds`; caller sent every board event in one trigger with no parlay eligibility filter or batching.
+- [x] Codesmith: added `src/swarm/parlayTrigger.ts` exported from `src/swarm/index.ts`: `planParlayTriggerBatches` applies named eligibility rules (`invalid_event_id`, `duplicate_event_id`, `missing_slate_context`, `not_today_ct`, `event_already_started`, `no_priced_main_market_option`), keeps eligible events in <=64 batches, slices per-batch data without trimming selected dossiers/prompt context, and `logParlayTriggerPlan` logs batch ids plus complete exclusion list. Wired into `SwarmClient` remote `analyze`/`stream` for >64-event parlay requests and merged multi-batch results.
+- [x] QA: `src/swarm/parlayTrigger.test.ts` 4 tests (81-event slate -> 64+6 batches, all events accounted by batch or named rule, full context preserved, log verified; SwarmClient remote stream trigger sends 2 bounded batches <=64 unique event ids and logs exclusions). Related suites 6 files / 36 tests pass; full unit 385 files passed exit 0; lint exit 0; architecture map regenerated exit 0 (no diff).
+- [x] Scribe: updated `task.md`, `implementation_plan.md`, `walkthrough.md`.
+- [x] Git Master: commit `b2dde05`, push `fix/tps-parlay-trigger-batching`, open PR **#415** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/415); not merged.

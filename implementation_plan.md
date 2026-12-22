@@ -462,3 +462,14 @@ Base: `main` `6e0d925` (PR #412). Branch off current main; not merged.
 - **Injury reason:** `compactInjuryFields` in `fullSlatePaging.ts` keeps readable named reasons such as `Injury status: unknown (feed reported no injuries)`; unavailable fundamentals/market render as `none` to stay within the lean manager token budget.
 - **Checks:** changed-path 16 files / 152 tests; shadow suite 8 files / 107 tests; full `npm test` exit 0 (unit 384 files / 3010 passed / 6 skipped; portable mock, simulation, dist, CLI, server pass); lint, build, portable mock pass, architecture map all exit 0 with no map diff.
 - **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/413 (open, not merged).
+
+---
+
+## Parlay trigger event filtering & batching (`fix/tps-parlay-trigger-batching`, 2026-12-22)
+
+Base: `main` `22dcbd7d` (Fixes Part B from live DuelOdds `dedb04b7` snapshot trigger HTTP 400 `event_ids_limit_exceeded`).
+
+- **Root cause:** TPS enforces the provider constraint `MAX_SLATE_EVENTS = 64` on root `eventIds` in `src/swarm/engine/historyScope.ts`; the 81-event slate trigger sent every board event in one request with no parlay eligibility filter or batching, so it failed before the workflow.
+- **Fix:** added caller-side `src/swarm/parlayTrigger.ts` (exported from `src/swarm/index.ts`). `planParlayTriggerBatches` decides parlay-eligible events using named slate rules (`invalid_event_id`, `duplicate_event_id`, `missing_slate_context`, `not_today_ct`, `event_already_started`, `no_priced_main_market_option`), splits eligible events into batches `<=64`, and builds each batch's data with full untrimmed selected context and global sections intact (`sliceSnapshotDataForEvents`). `logParlayTriggerPlan` logs `[ParlayTriggerPlan]` with batch event ids and the complete exclusion list. `SwarmClient` remote `analyze`/`stream` now use the planner for >64-event parlay triggers and merge multi-batch results. Server cap and dossier/prompt caps unchanged.
+- **Tests:** `src/swarm/parlayTrigger.test.ts` (4 tests) covers an 81-event slate -> 64+6 batches with every event accounted by batch or named rule, full context preservation, log output, and the `SwarmClient` remote stream trigger path sending bounded batches. Related suites 6 files / 36 tests pass; full unit 385 files passed (exit 0); lint 0; architecture map 0 (no diff).
+- **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/415 (open, not merged).
