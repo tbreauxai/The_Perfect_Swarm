@@ -462,3 +462,14 @@ Base: `main` `6e0d925` (PR #412). Branch off current main; not merged.
 - **Injury reason:** `compactInjuryFields` in `fullSlatePaging.ts` keeps readable named reasons such as `Injury status: unknown (feed reported no injuries)`; unavailable fundamentals/market render as `none` to stay within the lean manager token budget.
 - **Checks:** changed-path 16 files / 152 tests; shadow suite 8 files / 107 tests; full `npm test` exit 0 (unit 384 files / 3010 passed / 6 skipped; portable mock, simulation, dist, CLI, server pass); lint, build, portable mock pass, architecture map all exit 0 with no map diff.
 - **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/413 (open, not merged).
+
+---
+
+## Shadow snapshot optional fundamentals (`fix/tps-snapshot-optional-fundamentals`, 2026-12-22)
+
+Base: `main` `22dcbd7d` (Fixes Part A from DuelOdds `dedb04b7` live snapshot `5847d991-365d-4113-b660-e1e87db9da42`).
+
+- **Root cause:** `validateShadowSnapshotContext` called `isUsableSideFundamentals` on the full Fundamentals side; any side containing the word `unavailable` (including optional `SOS` / `Adj Eff`) was rejected as missing context.
+- **Fix:** parse Fundamentals into segments and count a side usable when a non-unavailable segment carries a real core field (`W-L`, `Net Margin`, `PF/PA`, or `L5`). Record each unavailable labeled optional field as a named unknown gap (`<side> <field>: unknown (<cause>)`) in `dataGaps` / `gapNotes`, the prompt `Snapshot Data Gaps` block, and the compact board. Keep side form/H2H gap text and hard rejection for no dossier, no usable core fundamentals, or missing/placeholder market.
+- **Tests:** `scripts/shadow-swarm/snapshotContext.test.ts` adds accepted optional-gap regression (W-L + Net Margin with unavailable SOS/Adj Eff) and rejected missing-fundamentals/no-core-fundamentals regressions. Changed-path 3 files / 72 tests; shadow 8 files / 109 tests; full unit 384 files / 3012 passed / 6 skipped; lint 0; architecture map 0 (no diff).
+- **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/414 (open, not merged).

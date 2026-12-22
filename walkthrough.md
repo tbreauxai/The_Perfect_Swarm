@@ -844,3 +844,12 @@ Base: `main` `d02037c`. Branch: `fix/tps-require-lock-win-probability`.
 - **Injury reason:** compact unknown injury lines keep readable reasons, e.g. `Injury status: unknown (feed reported no injuries)`, for feed/empty/missing reasons. Unavailable fundamentals/market render `none` to keep the lean manager budget.
 - **Checks:** changed-path 16 files / 152 tests; shadow 8 files / 107 tests; full `npm test` exit 0 (unit 384 files / 3010 passed / 6 skipped; portable, simulation, dist, CLI, server pass); lint 0; build 0; portable mock 0; architecture map 0 (no diff).
 - **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/413 (open, not merged).
+
+---
+
+## Shadow snapshot optional fundamentals (`fix/tps-snapshot-optional-fundamentals`, 2026-12-22)
+
+- **Root cause:** valid NCAAB dossiers with real W-L and Net Margin were rejected as missing because an optional `SOS: unavailable` / `Adj Eff: unavailable` field made the whole Fundamentals side match the unavailable check.
+- **Changed:** `scripts/shadow-swarm/snapshotContext.ts` checks usable core fundamentals per segment; missing optional fields become named unknown gaps (`Home SOS: unknown (provider_error)`, `Away Adj Eff: unknown (provider_error)`) shown in snapshot data gaps for proposer seats and in dossier gap notes for Critic/Manager. Hard rejection stays for no dossier, no usable core fundamentals, or missing market.
+- **Tests:** `scripts/shadow-swarm/snapshotContext.test.ts` regressions cover accepted W-L+Net Margin with unavailable SOS/Adj Eff and rejected truly missing/no-core fundamentals. Changed-path 3 files / 72 tests; shadow 8 files / 109 tests; full unit 384 files / 3012 passed / 6 skipped; lint exit 0; architecture map exit 0 (no diff).
+- **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/414 (open, not merged).
