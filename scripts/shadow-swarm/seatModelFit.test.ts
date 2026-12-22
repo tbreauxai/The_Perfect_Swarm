@@ -11,8 +11,12 @@ import { getSeatFitBounds, seatContentFits } from '../../src/swarm/engine/seatFi
 import { COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION } from '../../src/swarm/engine/constants.ts';
 import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
 import { buildBlackboard } from '../../src/swarm/engine/blackboard.ts';
-import { buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
-import { fitManagerSeatContent, fitProposerSeatContent } from './seatContent.ts';
+import { buildCriticSeatPrompt, buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
+import { fitCriticSeatContent, fitManagerSeatContent, fitProposerSeatContent } from './seatContent.ts';
+import { buildCriticRowTask, buildCriticVerdictResponseSchema, computeAnalystOverlap } from './contracts.ts';
+import { buildCriticRowLineChecks } from './criticLineSource.ts';
+import { scorecardToAnalystReport } from '../../src/swarm/engine/scorecard.ts';
+import { extractRowOptions } from '../../src/swarm/tools/marketRowBinding.ts';
 import { adaptShadowSnapshot } from './adapter.ts';
 import { DEFAULT_SEAT_TIMEOUT_MS, runShadowSwarm } from './run.ts';
 import { buildLockedPick } from './daily.ts';
@@ -94,6 +98,74 @@ function makeRequest(gameCount: number, agents?: any[]): Record<string, any> {
       ...(agents ? { agents } : {}),
       disableFallback: false,
     },
+  };
+}
+
+/** Mirrors the shadow run's critic prompt + fit so tests can compare backup content to the primary's. */
+function buildExpectedCriticFit(
+  snapshot: ReturnType<typeof adaptShadowSnapshot>,
+  a1Card: any,
+  a2Card: any,
+  provider: string,
+  model: string,
+) {
+  const overlap = computeAnalystOverlap(a1Card, a2Card);
+  const citedRows = Array.from(new Set([...overlap.a1Rows, ...overlap.a2Rows]))
+    .sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+  const dossier = parseSnapshotUnifiedDossier(snapshot.data);
+  const analystReports = [
+    [scorecardToAnalystReport({ seat: 'a1', scorecard: a1Card, repaired: false }, 'Quant Proposer')],
+    [scorecardToAnalystReport({ seat: 'a2', scorecard: a2Card, repaired: false }, 'Market Proposer')],
+  ];
+  const fakeAgents: any[] = [
+    { id: 'a1', role: 'Quant Proposer' },
+    { id: 'a2', role: 'Market Proposer' },
+  ];
+  const blackboard = buildBlackboard({
+    brief: snapshot.task,
+    data: snapshot.data,
+    analysts: fakeAgents,
+    allAnalystReports: analystReports,
+    degraded: [],
+    unifiedDossier: dossier,
+  });
+  const rowMap = extractRowOptions([blackboard.board || snapshot.data, snapshot.data], blackboard.boardHeaders);
+  const freshness = buildSnapshotBoardFreshness(snapshot, {
+    rowMap,
+    now: new Date('2026-12-19T17:00:00.000Z'),
+    slateDate: '2026-12-19',
+  });
+  const analystInput = [
+    { seat: 'a1', scorecard: a1Card },
+    { seat: 'a2', scorecard: a2Card },
+  ];
+  const baseEntries = buildCriticRowTask({
+    citedRows,
+    rowMap,
+    citedLines: blackboard.citedRows,
+    analysts: analystInput,
+  });
+  const lineChecks = buildCriticRowLineChecks({
+    citedRows,
+    rowMap,
+    headers: blackboard.boardHeaders || [],
+    entries: dossier,
+    marketByRow: new Map(baseEntries.map((entry) => [entry.row, entry.market])),
+    sideByRow: new Map(baseEntries.map((entry) => [entry.row, entry.side])),
+    referenceTimeMs: freshness.referenceTimeMs,
+    slateDate: '2026-12-19',
+  });
+  const entries = buildCriticRowTask({
+    citedRows,
+    rowMap,
+    citedLines: blackboard.citedRows,
+    lineChecks,
+    analysts: analystInput,
+  });
+  const raw = buildCriticSeatPrompt(blackboard, entries, freshness.rows, freshness.movements);
+  return {
+    citedRows,
+    fit: fitCriticSeatContent({ provider, model, raw }),
   };
 }
 
@@ -752,6 +824,8 @@ describe('seat model capability fit', () => {
   }, 30000);
 
   it('fails a2 on a lesson block that cannot fit after paging with a named block and size reason', async () => {
+    vi.stubEnv('GEMINI_API_KEY', '');
+    vi.stubEnv('OPENROUTER_API_KEY', '');
     const hugeDoc = parseLessonsMarkdown(
       [
         '## Observations',
@@ -759,7 +833,12 @@ describe('seat model capability fit', () => {
       ].join('\n'),
     );
     const hugeBlock = renderLessonsPromptBlock(hugeDoc);
-    const snapshot = adaptShadowSnapshot(makeRequest(4, SIGNALS));
+    const groqOnlyAgents = SIGNALS.map((agent) => ({
+      ...agent,
+      provider: 'groq',
+      model: agent.id === 'a2' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+    }));
+    const snapshot = adaptShadowSnapshot(makeRequest(4, groqOnlyAgents));
     const role = 'Market Proposer';
     const raw = buildProposerSeatPrompt(snapshot, 'a2', role, undefined, hugeBlock);
     const fit = fitProposerSeatContent({
@@ -789,6 +868,8 @@ describe('seat model capability fit', () => {
     const a2 = report.seats.find(seat => seat.seat === 'a2')!;
     expect(a2.fit!.strategy).toBe('unfit');
     expect(a2.status).toBe('error');
+    expect(a2.errorCode).toBe('all_providers_exhausted');
+    expect(a2.error).toContain('provider_unfit_for_model:groq/openai/gpt-oss-120b');
     expect(a2.error).toContain('block "lessons"');
     expect(a2.error).toContain(`size=${hugeBlock.length} chars`);
     expect(a2.error).toContain('provider_limit=5600 chars');
@@ -975,4 +1056,422 @@ describe('seat model capability fit', () => {
     expect(waitSpy).toHaveBeenCalled();
     expect(capacitySpy).toHaveBeenCalled();
   }, 30000);
+
+  it('critic primary unfit after compaction skips an unfit backup and answers from a later backup with identical prompt pages, schema and no trimming', async () => {
+    vi.stubEnv('COHERE_API_KEY', 'test-cohere');
+    const waitSpy = vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    const capacitySpy = vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    const citedRows = Array.from({ length: 18 }, (_, i) => `R${i + 1}`);
+    const a1Card = {
+      ...A1_CARD,
+      picks: [{ row: 'R1', note: 'home form edge' }],
+      parlay: { rows: citedRows, targetFit: 'in' },
+    };
+    const a2Card = {
+      ...A2_CARD,
+      picks: [{ row: 'R1', note: 'market steam edge' }],
+      parlay: { rows: citedRows, targetFit: 'in' },
+    };
+    let openrouterCriticCalls = 0;
+    let groqCriticCalls = 0;
+    let cohereCriticCalls = 0;
+    const cohereCaptured: Array<any> = [];
+    const criticVerdicts = (options: any) => {
+      const rows = Array.from(String(options.prompt || '').matchAll(/^\s*\d+\.\s*row:\s*(R\d+)\b/gim))
+        .map((match) => String(match[1] || '').toUpperCase());
+      return JSON.stringify({
+        seat: 'critic',
+        verdicts: rows.map((row) => ({ row, verdict: 'approve', note: 'clean leg; injury risk' })),
+      });
+    };
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(options: any) {
+        const role = String(options.role || '');
+        if (/quant/i.test(role)) return JSON.stringify(a1Card);
+        if (/market/i.test(role)) return JSON.stringify(a2Card);
+        if (/critic|risk/i.test(role)) return criticVerdicts(options);
+        return JSON.stringify(MANAGER_CARD);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(options: any) {
+        const role = String(options.role || '');
+        if (/critic|risk/i.test(role)) {
+          groqCriticCalls += 1;
+          return criticVerdicts(options);
+        }
+        if (/market/i.test(role)) return JSON.stringify(a2Card);
+        return JSON.stringify(MANAGER_CARD);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'openrouter',
+      async call(options: any) {
+        if (/critic|risk/i.test(String(options.role || ''))) openrouterCriticCalls += 1;
+        return criticVerdicts(options);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'cohere',
+      async call(options: any) {
+        cohereCriticCalls += 1;
+        cohereCaptured.push({
+          role: String(options.role || ''),
+          prompt: String(options.prompt || ''),
+          system: String(options.systemInstruction || ''),
+          model: String(options.modelName || ''),
+          config: options.config,
+        });
+        return criticVerdicts(options);
+      },
+    } as any);
+    const agents = SIGNALS.map((agent) =>
+      agent.id === 'critic'
+        ? {
+            ...agent,
+            fallbackProviders: [
+              { provider: 'groq', model: 'openai/gpt-oss-20b' },
+              { provider: 'cohere', model: 'command-a-03-2025' },
+            ],
+          }
+        : agent.id === 'a2'
+          ? { ...agent, provider: 'gemini', model: 'gemini-3.5-flash-lite' }
+          : { ...agent }
+    );
+    const snapshot = adaptShadowSnapshot(makeRequest(8, agents));
+    const expected = buildExpectedCriticFit(
+      snapshot,
+      a1Card,
+      a2Card,
+      'openrouter',
+      'nvidia/nemotron-3.5-lightning:free',
+    );
+    expect(expected.fit.fits).toBe(false);
+    expect(expected.fit.fit.strategy).toBe('unfit');
+    expect(expected.fit.pages).toHaveLength(1);
+    expect(expected.fit.unfitReason).toContain('block=contract');
+    expect(expected.fit.unfitReason).toContain('trimmed=critic_prompt_compaction');
+    expect(expected.fit.unfitReason).toContain('provider_limit=22000 chars');
+
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    let report: Awaited<ReturnType<typeof runShadowSwarm>>;
+    let warnLines: string[] = [];
+    let infoLines: string[] = [];
+    try {
+      report = await runShadowSwarm(snapshot, {
+        timeoutMs: 30000,
+        runId: 'fit-critic-unfit-fallback',
+        now: new Date('2026-12-19T17:00:00.000Z'),
+        slateDate: '2026-12-19',
+      });
+    } finally {
+      warnLines = warnSpy.mock.calls.map((args) => args.map(String).join(' '));
+      infoLines = infoSpy.mock.calls.map((args) => args.map(String).join(' '));
+      warnSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+
+    expect(waitSpy).toHaveBeenCalled();
+    expect(capacitySpy).toHaveBeenCalled();
+    expect(openrouterCriticCalls).toBe(0);
+    expect(groqCriticCalls).toBe(0);
+    expect(cohereCriticCalls).toBe(expected.fit.pages.length);
+    expect(report.finalStatus).toBe('ok');
+    expect(report.finalManagerResult).not.toBeNull();
+    const critic = report.seats.find((seat) => seat.seat === 'critic')!;
+    expect(critic.status).toBe('ok');
+    expect(critic.provider).toBe('cohere');
+    expect(critic.model).toBe('command-a-03-2025');
+    expect(critic.answeredBy).toEqual({
+      seat: 'critic',
+      role: 'Risk Critic',
+      provider: 'cohere',
+      model: 'command-a-03-2025',
+      source: 'fallback',
+      fallbackIndex: 2,
+    });
+    expect(critic.triedCriticSeats).toHaveLength(3);
+    expect(critic.providerFailures).toHaveLength(2);
+    const primaryFailure = critic.providerFailures![0]!;
+    expect(primaryFailure).toMatchObject({
+      seat: 'critic',
+      provider: 'openrouter',
+      model: 'nvidia/nemotron-3.5-lightning:free',
+      status: null,
+      attempt: 1,
+      kind: 'unfit',
+    });
+    expect(primaryFailure.reason).toContain('provider_unfit_for_model:openrouter/nvidia/nemotron-3.5-lightning:free');
+    expect(primaryFailure.reason).toMatch(/block=contract size=\d+ chars/);
+    expect(primaryFailure.reason).toContain('trimmed=critic_prompt_compaction');
+    expect(primaryFailure.reason).toContain('provider_limit=22000 chars');
+    const groqFailure = critic.providerFailures![1]!;
+    expect(groqFailure).toMatchObject({
+      seat: 'critic',
+      provider: 'groq',
+      model: 'openai/gpt-oss-20b',
+      status: null,
+      kind: 'unfit',
+    });
+    expect(groqFailure.reason).toContain('provider_unfit_for_model:groq/openai/gpt-oss-20b');
+    expect(groqFailure.reason).toMatch(/block=\S+ size=\d+ chars/);
+    expect(groqFailure.reason).toMatch(/trimmed=\S+/);
+    expect(groqFailure.reason).toContain('provider_limit=5600 chars');
+
+    // No trimming: the backup received the primary fit's exact pages and characters.
+    const cohereCriticCallsCaptured = cohereCaptured.filter((call) => /critic|risk/i.test(call.role));
+    expect(cohereCriticCallsCaptured).toHaveLength(expected.fit.pages.length);
+    const sentChars = cohereCriticCallsCaptured.reduce(
+      (sum, call) => sum + call.prompt.length + call.system.length,
+      0,
+    );
+    expect(sentChars).toBe(expected.fit.systemInstruction.length + expected.fit.prompt.length);
+    for (let index = 0; index < expected.fit.pages.length; index += 1) {
+      expect(cohereCriticCallsCaptured[index]!.prompt).toBe(expected.fit.pages[index]!.prompt);
+      expect(cohereCriticCallsCaptured[index]!.system).toBe(expected.fit.pages[index]!.systemInstruction);
+    }
+    expect(cohereCriticCallsCaptured[0]!.config.responseJsonSchema).toEqual(
+      buildCriticVerdictResponseSchema(expected.citedRows),
+    );
+
+    const primaryLog = warnLines.find((line) => line.includes('[ShadowSeatProvider]') && line.includes('provider=openrouter'));
+    expect(primaryLog).toContain('seat=critic');
+    expect(primaryLog).toContain('model=nvidia/nemotron-3.5-lightning:free');
+    expect(primaryLog).toContain('status=none');
+    expect(primaryLog).toContain('attempt=1');
+    expect(primaryLog).toContain('outcome=unfit_skipped');
+    expect(primaryLog).toContain('provider_unfit_for_model');
+    const groqLog = warnLines.find((line) => line.includes('[ShadowSeatProvider]') && line.includes('provider=groq') && line.includes('seat=critic'));
+    expect(groqLog).toContain('seat=critic');
+    expect(groqLog).toContain('model=openai/gpt-oss-20b');
+    expect(groqLog).toContain('outcome=unfit_skipped');
+    const answeredLog = infoLines.find((line) => line.includes('answeredBy=cohere/command-a-03-2025'));
+    expect(answeredLog).toBeTruthy();
+    expect(answeredLog).toContain('seat=critic');
+    expect(answeredLog).toContain('provider=cohere');
+    expect(answeredLog).toContain('model=command-a-03-2025');
+    expect(answeredLog).toContain('status=200');
+    expect(answeredLog).toContain('attempt=1');
+  }, 30000);
+
+  it('reports critic all_providers_exhausted with every unfit provider reason and the pick keeps the named reason', async () => {
+    const waitSpy = vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    const capacitySpy = vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    const citedRows = Array.from({ length: 26 }, (_, i) => `R${i + 1}`);
+    const a1Card = {
+      ...A1_CARD,
+      picks: [{ row: 'R1', note: 'home form edge' }],
+      parlay: { rows: citedRows, targetFit: 'in' },
+    };
+    const a2Card = {
+      ...A2_CARD,
+      picks: [{ row: 'R1', note: 'market steam edge' }],
+      parlay: { rows: citedRows, targetFit: 'in' },
+    };
+    let openrouterCriticCalls = 0;
+    let geminiCriticCalls = 0;
+    let groqCriticCalls = 0;
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(options: any) {
+        const role = String(options.role || '');
+        if (/critic|risk/i.test(role)) geminiCriticCalls += 1;
+        if (/quant/i.test(role)) return JSON.stringify(a1Card);
+        if (/market/i.test(role)) return JSON.stringify(a2Card);
+        return JSON.stringify(MANAGER_CARD);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(options: any) {
+        const role = String(options.role || '');
+        if (/critic|risk/i.test(role)) groqCriticCalls += 1;
+        if (/market/i.test(role)) return JSON.stringify(a2Card);
+        return JSON.stringify(MANAGER_CARD);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'openrouter',
+      async call(options: any) {
+        if (/critic|risk/i.test(String(options.role || ''))) openrouterCriticCalls += 1;
+        return JSON.stringify({ seat: 'critic', verdicts: [] });
+      },
+    } as any);
+    const agents = SIGNALS.map((agent) =>
+      agent.id === 'a2' ? { ...agent, provider: 'gemini', model: 'gemini-3.5-flash-lite' } : { ...agent }
+    );
+    const snapshot = adaptShadowSnapshot(makeRequest(8, agents));
+    const report = await runShadowSwarm(snapshot, {
+      timeoutMs: 30000,
+      runId: 'fit-critic-all-unfit',
+      now: new Date('2026-12-19T17:00:00.000Z'),
+      slateDate: '2026-12-19',
+    });
+
+    expect(waitSpy).toHaveBeenCalled();
+    expect(capacitySpy).toHaveBeenCalled();
+    expect(openrouterCriticCalls).toBe(0);
+    expect(geminiCriticCalls).toBe(0);
+    expect(groqCriticCalls).toBe(0);
+    expect(report.finalStatus).toBe('failed');
+    expect(report.finalManagerResult).toBeNull();
+    const critic = report.seats.find((seat) => seat.seat === 'critic')!;
+    expect(critic.status).toBe('error');
+    expect(critic.errorCode).toBe('all_providers_exhausted');
+    expect(critic.error).toContain('all_providers_exhausted: seat=critic');
+    expect(critic.providerFailures!.length).toBeGreaterThanOrEqual(3);
+    expect(critic.providerFailures![0]!.provider).toBe('openrouter');
+    expect(new Set(critic.providerFailures!.map((failure) => failure.provider))).toEqual(
+      new Set(['openrouter', 'gemini', 'groq']),
+    );
+    for (const failure of critic.providerFailures!) {
+      expect(failure).toMatchObject({ seat: 'critic', status: null, attempt: 1, kind: 'unfit' });
+      expect(failure.reason).toContain(`provider_unfit_for_model:${failure.provider}/${failure.model}`);
+      expect(failure.reason).toMatch(/block=\S+ size=\d+ chars/);
+      expect(failure.reason).toMatch(/trimmed=\S+/);
+      expect(failure.reason).toMatch(/provider_limit=\d+ chars/);
+      expect(critic.error).toContain(failure.reason);
+    }
+    expect(critic.providerFailures![0]!.reason).toContain('block=contract');
+    expect(critic.providerFailures![0]!.reason).toContain('trimmed=critic_prompt_compaction');
+    expect(critic.providerFailures![0]!.reason).toContain('provider_limit=22000 chars');
+    expect(critic.providerFailures!.find((failure) => failure.provider === 'groq')!.reason).toContain('provider_limit=5600 chars');
+    const namedError = report.errors.find(
+      (entry) => entry.seat === 'critic' && entry.errorCode === 'all_providers_exhausted',
+    );
+    expect(namedError).toBeDefined();
+    expect(namedError!.providerFailures).toHaveLength(critic.providerFailures!.length);
+    expect(namedError!.message).toBe(critic.error);
+
+    const pick = buildLockedPick({
+      report,
+      snapshot,
+      date: '2026-12-19',
+      lessons: null,
+      now: new Date('2026-12-19T17:00:00.000Z'),
+    });
+    expect(pick.status).toBe('no_play');
+    expect(pick.noPlayReason).toContain('all_providers_exhausted: seat=critic');
+    expect(pick.noPlayReason).toContain('provider_unfit_for_model:openrouter/nvidia/nemotron-3.5-lightning:free');
+    expect(pick.noPlayReason).toContain('provider_unfit_for_model:gemini/');
+    expect(pick.noPlayReason).toContain('provider_unfit_for_model:groq/');
+    expect(pick.noPlayReason).not.toContain('no valid ManagerResponse');
+    expect(pick.reasoning).toBe(pick.noPlayReason);
+  }, 30000);
+
+  it('a2 unfit primary falls through to a keyed backup with identical content and records answeredBy', async () => {
+    const hugeDoc = parseLessonsMarkdown(
+      [
+        '## Observations',
+        `- [2026-12-20] [OBS-HUGE] ${'x'.repeat(7000)}`,
+      ].join('\n'),
+    );
+    const hugeBlock = renderLessonsPromptBlock(hugeDoc);
+    const backupCaptured: Array<any> = [];
+    ProviderRegistry.register({
+      providerName: 'shadow-a2-backup-mock',
+      async call(options: any) {
+        backupCaptured.push({
+          role: String(options.role || ''),
+          prompt: String(options.prompt || ''),
+          system: String(options.systemInstruction || ''),
+          model: String(options.modelName || ''),
+          config: options.config,
+        });
+        return JSON.stringify(A2_CARD);
+      },
+    } as any);
+    const agents = SIGNALS.map((agent) =>
+      agent.id === 'a2'
+        ? {
+            ...agent,
+            fallbackProviders: [
+              { provider: 'shadow-a2-backup-mock', model: 'analyst-backup-model' },
+            ],
+          }
+        : { ...agent }
+    );
+    const snapshot = adaptShadowSnapshot(makeRequest(4, agents));
+    const role = 'Market Proposer';
+    const runNow = new Date('2026-12-19T17:00:00.000Z');
+    const boardFreshness = buildSnapshotBoardFreshness(snapshot, {
+      now: runNow,
+      slateDate: '2026-12-19',
+    });
+    const raw = buildProposerSeatPrompt(snapshot, 'a2', role, undefined, hugeBlock, boardFreshness);
+    const expected = fitProposerSeatContent({
+      snapshot,
+      seat: 'a2',
+      role,
+      lessonsBlock: hugeBlock,
+      provider: 'groq',
+      model: SIGNALS.find((agent) => agent.id === 'a2')!.model,
+      raw,
+    });
+    expect(expected.fit.strategy).toBe('unfit');
+
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    let report: Awaited<ReturnType<typeof runShadowSwarm>>;
+    let infoLines: string[] = [];
+    try {
+      report = await runShadowSwarm(snapshot, {
+        timeoutMs: 30000,
+        runId: 'fit-a2-unfit-fallback',
+        now: new Date('2026-12-19T17:00:00.000Z'),
+        slateDate: '2026-12-19',
+        lessons: hugeDoc,
+      });
+      infoLines = infoSpy.mock.calls.map((args) => args.map(String).join(' '));
+    } finally {
+      infoSpy.mockRestore();
+    }
+
+    expect(calls.filter((call) => call.provider === 'groq' && /market/i.test(call.role))).toHaveLength(0);
+    expect(backupCaptured).toHaveLength(expected.pages.length);
+    const sentChars = backupCaptured.reduce(
+      (sum, call) => sum + call.prompt.length + call.system.length,
+      0,
+    );
+    expect(sentChars).toBe(expected.systemInstruction.length + expected.prompt.length);
+    for (let index = 0; index < expected.pages.length; index += 1) {
+      expect(backupCaptured[index]!.prompt).toBe(expected.pages[index]!.prompt);
+      expect(backupCaptured[index]!.system).toBe(expected.pages[index]!.systemInstruction);
+    }
+    expect(report.finalStatus).toBe('ok');
+    expect(report.finalManagerResult).not.toBeNull();
+    const a2 = report.seats.find((seat) => seat.seat === 'a2')!;
+    expect(a2.status).toBe('ok');
+    expect(a2.provider).toBe('shadow-a2-backup-mock');
+    expect(a2.model).toBe('analyst-backup-model');
+    expect(a2.configuredProvider).toBe('groq');
+    expect(a2.answeredBy).toEqual({
+      seat: 'a2',
+      role: 'Market Proposer',
+      provider: 'shadow-a2-backup-mock',
+      model: 'analyst-backup-model',
+      source: 'fallback',
+      fallbackIndex: 1,
+    });
+    expect(a2.providerFailures).toHaveLength(1);
+    expect(a2.providerFailures![0]).toMatchObject({
+      seat: 'a2',
+      provider: 'groq',
+      model: SIGNALS.find((agent) => agent.id === 'a2')!.model,
+      status: null,
+      attempt: 1,
+      kind: 'unfit',
+    });
+    expect(a2.providerFailures![0]!.reason).toContain('provider_unfit_for_model:groq/');
+    expect(a2.providerFailures![0]!.reason).toContain('block "lessons"');
+    expect(a2.providerFailures![0]!.reason).toContain('provider_limit=5600 chars');
+    const answeredLog = infoLines.find((line) => line.includes('answeredBy=shadow-a2-backup-mock/analyst-backup-model'));
+    expect(answeredLog).toBeTruthy();
+    expect(answeredLog).toContain('seat=a2');
+    expect(answeredLog).toContain('status=200');
+    expect(answeredLog).toContain('attempt=1');
+  }, 30000);
+
 });
