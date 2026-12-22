@@ -57,17 +57,32 @@ export const DEFAULT_SHADOW_CRITIC_BACKUP_PROVIDERS: ReadonlyArray<{ provider: s
 ];
 
 /**
- * Gives every shadow critic seat at least three backup providers in roster order.
- * Explicit snapshot fallbacks stay first; defaults are appended only for missing
- * entries. Works on a copy so the sanitized snapshot summary is unchanged.
+ * Manager backup providers in provider roster order (excluding the Gemini primary).
+ * resolveSwarmAgents keeps only entries with a server/env key. OpenRouter uses the
+ * free Nemotron model already in the roster; paid models are skipped.
  */
-export function withDefaultShadowCriticBackups(settings: Record<string, any>): Record<string, any> {
-  const enrich = (raw: any): any => {
-    if (!isRecord(raw)) return raw;
+export const DEFAULT_SHADOW_MANAGER_BACKUP_PROVIDERS: ReadonlyArray<{ provider: string; model: string }> = [
+  { provider: 'groq', model: 'openai/gpt-oss-20b' },
+  { provider: 'openrouter', model: 'nvidia/nemotron-3.5-lightning:free' },
+  { provider: 'cohere', model: 'command-a-03-2025' },
+  { provider: 'cloudflare', model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
+  { provider: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
+];
+
+function enrichSeatDefaults(
+  settings: Record<string, any>,
+  seat: 'critic' | 'manager',
+  defaults: ReadonlyArray<{ provider: string; model: string }>,
+): Record<string, any> {
+  const isTarget = (raw: any): boolean => {
+    if (!isRecord(raw)) return false;
     const id = nonEmptyString(raw.id).toLowerCase();
     const role = nonEmptyString(raw.role).toLowerCase();
-    const isCritic = id === 'critic' || role.includes('critic') || role.includes('risk');
-    if (!isCritic) return raw;
+    if (seat === 'critic') return id === 'critic' || role.includes('critic') || role.includes('risk');
+    return id === 'manager' || role.includes('manager') || role.includes('godview') || role.includes('compiler');
+  };
+  const enrich = (raw: any): any => {
+    if (!isRecord(raw) || !isTarget(raw)) return raw;
     const rawFallbacks = Array.isArray(raw.fallbackProviders)
       ? raw.fallbackProviders
       : (Array.isArray(raw.fallbacks) ? raw.fallbacks : []);
@@ -81,7 +96,7 @@ export function withDefaultShadowCriticBackups(settings: Record<string, any>): R
     }
     const merged = [...existing];
     const seen = new Set(existing.map((fb) => `${fb.provider.toLowerCase()}::${String(fb.model || '').toLowerCase()}`));
-    for (const backup of DEFAULT_SHADOW_CRITIC_BACKUP_PROVIDERS) {
+    for (const backup of defaults) {
       const key = `${backup.provider.toLowerCase()}::${backup.model.toLowerCase()}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -92,8 +107,27 @@ export function withDefaultShadowCriticBackups(settings: Record<string, any>): R
   const agents = Array.isArray(settings?.agents) ? settings.agents.map(enrich) : undefined;
   const out: Record<string, any> = { ...settings };
   if (agents) out.agents = agents;
-  if (isRecord(settings?.critic)) out.critic = enrich(settings.critic);
+  if (isRecord(settings?.[seat])) out[seat] = enrich(settings[seat]);
   return out;
+}
+
+/**
+ * Gives every shadow critic seat at least three backup providers in roster order.
+ * Explicit snapshot fallbacks stay first; defaults are appended only for missing
+ * entries. Works on a copy so the sanitized snapshot summary is unchanged.
+ */
+export function withDefaultShadowCriticBackups(settings: Record<string, any>): Record<string, any> {
+  return enrichSeatDefaults(settings, 'critic', DEFAULT_SHADOW_CRITIC_BACKUP_PROVIDERS);
+}
+
+/** Gives every shadow manager seat roster-order backup providers (at least three keyed). */
+export function withDefaultShadowManagerBackups(settings: Record<string, any>): Record<string, any> {
+  return enrichSeatDefaults(settings, 'manager', DEFAULT_SHADOW_MANAGER_BACKUP_PROVIDERS);
+}
+
+/** Injects both critic and manager default backup providers for a shadow run. */
+export function withDefaultShadowSeatBackups(settings: Record<string, any>): Record<string, any> {
+  return withDefaultShadowCriticBackups(withDefaultShadowManagerBackups(settings));
 }
 
 function isRecord(value: unknown): value is Record<string, any> {

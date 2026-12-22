@@ -826,4 +826,153 @@ describe('seat model capability fit', () => {
       expect(page.prompt).toContain('LESSON_TAIL_SENTINEL');
     }
   });
+
+  it('manager 503 then an unfit Groq backup still ends with a manager answer from a later backup', async () => {
+    vi.stubEnv('COHERE_API_KEY', 'test-cohere');
+    const waitSpy = vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    const capacitySpy = vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    const lessons = buildLessonsBlockOfLength(25000);
+    expect(lessons.block.length).toBeGreaterThan(18000);
+    let managerGeminiCalls = 0;
+    let managerGroqCalls = 0;
+    let managerCohereCalls = 0;
+    const cohereCaptured: Array<any> = [];
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(options: any) {
+        const role = String(options.role || '');
+        calls.push({
+          provider: 'gemini',
+          role,
+          model: String(options.modelName || ''),
+          system: String(options.systemInstruction || ''),
+          prompt: String(options.prompt || ''),
+        });
+        if (/quant/i.test(role)) return JSON.stringify(A1_CARD);
+        if (/critic|risk/i.test(role)) {
+          const rows = Array.from(String(options.prompt || '').matchAll(/^\s*\d+\.\s*row:\s*(R\d+)\b/gim))
+            .map(match => String(match[1] || '').toUpperCase());
+          const verdicts = (rows.length > 0 ? rows : ['R1', 'R4']).map(row => ({ row, verdict: 'approve', note: 'clean leg; injury risk' }));
+          return JSON.stringify({ seat: 'critic', verdicts });
+        }
+        managerGeminiCalls += 1;
+        throw Object.assign(new Error('Mock API Error (503): Service Unavailable'), { status: 503 });
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(options: any) {
+        const role = String(options.role || '');
+        calls.push({
+          provider: 'groq',
+          role,
+          model: String(options.modelName || ''),
+          system: String(options.systemInstruction || ''),
+          prompt: String(options.prompt || ''),
+        });
+        if (/market/i.test(role)) return JSON.stringify(A2_CARD);
+        if (/godview|manager|compiler/i.test(role)) {
+          managerGroqCalls += 1;
+          return JSON.stringify(MANAGER_CARD);
+        }
+        return JSON.stringify(MANAGER_CARD);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'cohere',
+      async call(options: any) {
+        const role = String(options.role || '');
+        if (/godview|manager|compiler/i.test(role)) managerCohereCalls += 1;
+        cohereCaptured.push({
+          role,
+          prompt: String(options.prompt || ''),
+          system: String(options.systemInstruction || ''),
+          model: String(options.modelName || ''),
+        });
+        calls.push({
+          provider: 'cohere',
+          role,
+          model: String(options.modelName || ''),
+          system: String(options.systemInstruction || ''),
+          prompt: String(options.prompt || ''),
+        });
+        return JSON.stringify(MANAGER_CARD);
+      },
+    } as any);
+    const agents = SIGNALS.map(agent =>
+      agent.id === 'manager'
+        ? {
+            ...agent,
+            fallbackProviders: [
+              { provider: 'groq', model: 'openai/gpt-oss-20b' },
+              { provider: 'cohere', model: 'command-a-03-2025' },
+            ],
+          }
+        : { ...agent }
+    );
+    const snapshot = adaptShadowSnapshot(makeRequest(37, agents));
+    const report = await runShadowSwarm(snapshot, {
+      timeoutMs: 30000,
+      runId: 'fit-manager-503-unfit-backup',
+      now: new Date('2026-12-19T17:00:00.000Z'),
+      slateDate: '2026-12-19',
+      lessons: lessons.doc,
+    });
+
+    const manager = report.seats.find(seat => seat.seat === 'manager')!;
+    expect(report.finalManagerResult).not.toBeNull();
+    expect(report.finalStatus).toBe('ok');
+    expect(managerGeminiCalls).toBeGreaterThan(0);
+    expect(managerGroqCalls).toBe(0);
+    expect(managerCohereCalls).toBeGreaterThan(0);
+    expect(manager.status).toBe('ok');
+    expect(manager.provider).toBe('cohere');
+    expect(manager.model).toBe('command-a-03-2025');
+    expect(manager.configuredProvider).toBe('gemini');
+    expect(manager.configuredModel).toBe('gemini-3.5-flash-lite');
+    expect(manager.answeredBy).toEqual({
+      seat: 'manager',
+      role: 'Manager Node',
+      provider: 'cohere',
+      model: 'command-a-03-2025',
+      source: 'fallback',
+      fallbackIndex: 2,
+    });
+    expect(manager.fit!.strategy).toBe('paged');
+    expect(manager.fit!.pages).toBeGreaterThan(1);
+    expect(manager.fit!.droppedBlocks).toEqual([]);
+    expect(cohereCaptured.filter(call => /godview|manager|compiler/i.test(call.role)).length).toBe(manager.fit!.pages);
+    const geminiManagerCalls = calls.filter(call => call.provider === 'gemini' && /godview|manager|compiler/i.test(call.role));
+    expect(geminiManagerCalls.length).toBe(managerGeminiCalls);
+    expect(geminiManagerCalls.some(call => /Full Slate Part|Lessons delivery page/.test(call.prompt))).toBe(true);
+    // Backup got the same page prompt/system as the primary fit (no trimming or shortening).
+    const cohereManagerCalls = cohereCaptured.filter(call => /godview|manager|compiler/i.test(call.role));
+    expect(cohereManagerCalls).toHaveLength(manager.fit!.pages);
+    expect(cohereManagerCalls.some(call => /Full Slate Part/.test(call.prompt))).toBe(true);
+    expect(cohereManagerCalls[0]!.prompt).toBe(geminiManagerCalls[0]!.prompt);
+    expect(cohereManagerCalls[0]!.system).toBe(geminiManagerCalls[0]!.system);
+    expect(manager.providerFailures).toBeDefined();
+    const kinds = manager.providerFailures!.map(failure => failure.kind);
+    expect(kinds).toContain('error');
+    expect(kinds).toContain('unfit');
+    expect(manager.providerFailures!.find(failure => failure.kind === 'error')).toMatchObject({
+      seat: 'manager',
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+      status: 503,
+      attempt: 1,
+    });
+    expect(manager.providerFailures!.find(failure => failure.kind === 'error')!.reason).toContain('503');
+    expect(manager.providerFailures!.find(failure => failure.kind === 'unfit')).toMatchObject({
+      seat: 'manager',
+      provider: 'groq',
+      model: 'openai/gpt-oss-20b',
+      status: null,
+      kind: 'unfit',
+    });
+    expect(manager.providerFailures!.map(failure => failure.provider)).toEqual(['gemini', 'groq']);
+    expect(report.errors.some(entry => /manager backup seat content unfit on groq\/openai\/gpt-oss-20b/.test(entry.message))).toBe(true);
+    expect(waitSpy).toHaveBeenCalled();
+    expect(capacitySpy).toHaveBeenCalled();
+  }, 30000);
 });

@@ -197,7 +197,7 @@ export interface ShadowCriticRequestDigest {
 }
 
 export interface ShadowCriticSeatAnswer {
-  seat: 'critic';
+  seat: ShadowSeatId;
   role: string;
   provider: string;
   model: string;
@@ -289,7 +289,7 @@ export interface ShadowSeatReport {
   coercedFromLegacy?: boolean;
   /** Critic-only: digest of the exact request body for the seat that answered. */
   criticRequest?: ShadowCriticRequestDigest;
-  /** Critic-only: which seat actually produced the valid crit scorecard. */
+  /** Which provider/model actually produced the valid seat answer (critic or manager). */
   answeredBy?: ShadowCriticSeatAnswer;
   /** Critic-only: every critic seat tried, in order, with its outcome. */
   triedCriticSeats?: ShadowCriticSeatTrial[];
