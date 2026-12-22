@@ -914,3 +914,51 @@ A 429/quota error was handled as the end of that seat attempt: the core critic f
 ## PR
 
 https://github.com/tbreauxai/The_Perfect_Swarm/pull/416 (open, not merged). Commit `9148b63`.
+
+---
+
+# Shadow Manager No-Play Reason & Provider Failover — Walkthrough (`fix/tps-manager-no-play-fallback`)
+
+Base: current `main` `46f30ef386295f2e81731f3e633d00c3081720cd` (PR #416 merged). Branch: `fix/tps-manager-no-play-fallback`.
+
+## Root cause
+
+1. Live snapshot `a7601b96`: every seat answered and the Manager returned a valid `no_play` (`status: no_play`, `reason: No Critic-approved rows are available; NO_PLAY.`), but `buildLockedPick` treated `finalStatus: no_play` as failure and overwrote it with the generic `seat run ended no_play; no valid ManagerResponse for a 3-leg parlay` text.
+2. Live snapshot `254e4f3a`: the Manager had no seat-level provider failover. Gemini returned 503 on part 6/7, the internal Groq fallback was unfit for that page, and the run ended failed.
+
+## What changed
+
+1. **`scripts/shadow-swarm/daily.ts`**
+   - Detect a valid Manager answer (`finalManagerResult` present and manager seat not invalid/error/skipped, validation not failed).
+   - A valid Manager no-play (`status: no_play`, `wageringPass`, `pass`, or empty picks) keeps its `status` and `reason` word for word in both `noPlayReason` and `reasoning`: `<reason> (manager status=<status>)`.
+   - Generic `no valid ManagerResponse` text now appears only when there is no valid Manager response.
+   - Named `insufficient_approved_legs` / `manager_unapproved_pick` reasons keep their existing prefix and scrubbed reasoning (to keep rejected-row scrubbing intact), with the status suffix on `noPlayReason`.
+2. **`scripts/shadow-swarm/adapter.ts`**
+   - `DEFAULT_SHADOW_MANAGER_BACKUP_PROVIDERS` in provider roster order excluding the Gemini primary: `groq/openai/gpt-oss-20b`, `openrouter/nvidia/nemotron-3.5-lightning:free`, `cohere/command-a-03-2025`, `cloudflare/@cf/meta/llama-3.3-70b-instruct-fp8-fast`, `nvidia/nvidia/nemotron-3.5-lightning-30b-a3b`.
+   - `withDefaultShadowManagerBackups` appends missing defaults to manager seats on a copy; `withDefaultShadowSeatBackups` injects both critic and manager defaults. Snapshot summary is unchanged.
+3. **`scripts/shadow-swarm/run.ts`, `types.ts`**
+   - Manager seat loop builds backup agents (including the free OpenRouter Nemotron model in the free-model filter), clears internal manager fallbacks, and reuses the primary-fitted prompt/pages, system instruction, `ManagerResponseSchema`, and `maxTokens` unchanged on every backup.
+   - Each backup's capability bounds are checked against every primary page; an unfit backup is skipped and recorded without trimming, shortening, or a provider call.
+   - 503/error, 429/quota, timeout, and invalid-output failures retry the next backup; non-429 hard 4xx/auth/billing errors fail fast with no backup attempts. Manager `agent.run` uses `noRetry: true` so a 503 keeps its status for failover/classification.
+   - Logs `[ShadowSeatProvider] seat=manager provider=... model=... status=... attempt=...` and `answeredBy=<provider>/<model>` for the answering provider; manager seat reports record `answeredBy` and `providerFailures[]`.
+   - True manager exhaustion sets `status: error`, `errorCode: all_providers_exhausted`, `providerFailures[]` with every provider reason, a named error entry `all_providers_exhausted: seat=manager ...`, and an exhaustion log line (`answeredBy=none`).
+
+## Fallback chain on live Render keys
+
+`gemini/gemini-3.5-flash-lite` (primary) → `groq/openai/gpt-oss-20b` (skipped as unfit when the primary-fitted page does not fit unchanged) → `openrouter/nvidia/nemotron-3.5-lightning:free` → `cohere/command-a-03-2025` → optional keyed `cloudflare` and `nvidia` → existing resolved manager-chain entries.
+
+## Tests
+
+- `scripts/shadow-swarm/shadowSwarm.test.ts`
+  - Exact live manager response keeps `status` and reason word for word in `noPlayReason` and `reasoning`; generic text absent.
+  - Manager 503 falls through to backup with same prompt/schema; logs `seat=manager`, provider/model/status/attempt, and `answeredBy=<provider>/<model>`; valid answer.
+  - All manager providers 429 reports `all_providers_exhausted` with each provider reason and named pick reason.
+  - Non-429 hard 400 manager error fails fast without backups.
+  - Manager default backups resolve at least 3 keyed providers in roster order.
+- `scripts/shadow-swarm/seatModelFit.test.ts`
+  - 37-game paged Manager: Gemini 503, unfit Groq backup skipped with no call, later Cohere backup answers with identical primary page prompt/system; `providerFailures` records the 503 error and Groq unfit; logs match.
+- Evidence: focused shadow suites 4 files / 92 tests passed; full `npm run test:unit` 385 files / 3028 passed / 6 skipped exit 0; `npm run lint` exit 0; `node scripts/generate-architecture-map.mjs` exit 0 (no diff).
+
+## PR
+
+https://github.com/tbreauxai/The_Perfect_Swarm/pull/417 (open, not merged). Commit `1413257`. No deploy, no env change.
