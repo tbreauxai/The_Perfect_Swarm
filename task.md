@@ -345,3 +345,13 @@ Base: `main` `dcaf732`.
 - [x] QA: added `src/swarm/engine/lessonWholeText.test.ts` (1306-char lesson through learning pipeline storage/content, Cortex store payload, grounding retrieval, manager synthesis prompt, analyst prompt); added >300-char lesson paged shadow regression in `scripts/shadow-swarm/seatModelFit.test.ts`; updated stale 300/1200-cap assertions in `src/__repro__/wf1795321520065.p0_1.repro.test.ts`. Changed-path tests 7 files pass; full `npm test` exit 0 (unit 383 files / 2992 passed / 6 skipped, portable, simulation, dist, CLI, server); `npm run lint` exit 0; `npm run build` exit 0; mock-provider swarm pass `npm run test:portable` and `npm run test:simulation` pass; `node scripts/generate-architecture-map.mjs` exit 0.
 - [x] Scribe: updated `task.md`, `implementation_plan.md`, `walkthrough.md`.
 - [x] Git Master: commit `232ce8e`, push `fix/tps-lesson-whole-text`, open PR **#408** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/408); not merged.
+
+---
+
+## **[Stale Line Veto Regression | 2026-12-22 | `fix/tps-stale-line-veto`]**
+Base: `main` `4966e3c`.
+- [x] Architect: audited current main and local refs for the staleness veto work. Existing #407 code in `scripts/shadow-swarm` already drops stale proposal rows (`filterScorecardForFreshness`), forces Critic veto on stale line checks (`reviseCriticLineMovementVerdicts`), and refuses stale legs at lock (`buildLockedPick`). Local branch `fix/tps-line-freshness-chain` (`49a767d`) has an identical tree to merged #407 (`dcaf732`, ancestor of `main`); rebasing onto current `main` changes nothing. No separate unpushed staleness branch or commit exists in this workspace.
+- [x] Codesmith: added regression `rejects one stale-age line at proposal, critic, and lock` in `scripts/shadow-swarm/lineFreshness.test.ts` (stale line past the shared age threshold: dropped at proposal with prompt marker, forced Critic veto, lock `no_play` with `stale_leg_line`). No production code changed.
+- [x] QA: shadow-swarm suite 8 files / 101 tests pass; `npm run test:unit` 383 files / 2993 passed / 6 skipped; `npm run lint` exit 0; `npm run build` exit 0.
+- [x] Scribe: updated `task.md`, `implementation_plan.md`, `walkthrough.md`.
+- [ ] Git Master: commit, push `fix/tps-stale-line-veto`, open PR against `main`; do not merge.

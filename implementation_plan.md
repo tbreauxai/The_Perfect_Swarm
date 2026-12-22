@@ -332,3 +332,24 @@ Make the Manager output require one explicit parlay win probability (0 to 1), ro
 - [x] `npm run test:portable` — mock-provider swarm pass, exit 0
 - [x] `npm run test:simulation` — exit 0
 - [x] `node scripts/generate-architecture-map.mjs` — exit 0
+
+---
+
+## Stale Line Veto Regression (`fix/tps-stale-line-veto`)
+- Base: `main` `4966e3c`
+- Branch: `fix/tps-stale-line-veto`
+
+### Findings
+- The staleness veto logic is already on current `main` from PR #407 (`dcaf732`): proposal filter drops stale rows and marks `STALE_DO_NOT_PROPOSE`; Critic line checks return named `stale_line_*` statuses and force approve to veto; lock refuses stale legs with `stale_leg_line`.
+- Local branch `fix/tps-line-freshness-chain` (`49a767d`) is the source commit for #407 and has an identical tree to `dcaf732`; no unpushed staleness commit or separate branch exists in this workspace.
+- Rebase result: no code delta and no conflicts; current `main` already contains the change.
+
+### Change
+- Added one regression test in `scripts/shadow-swarm/lineFreshness.test.ts`: a line older than `SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES` is rejected at proposal (row dropped from picks/parlay, prompt says `STALE_DO_NOT_PROPOSE`), at Critic (line check `stale_line_date` with `stale_age`; approve forced to `veto` with `action: 'vetoed_stale_line'`), and at lock (`no_play` with `stale_leg_line`).
+- No production code changed.
+
+### Checks
+- [x] `npx vitest run scripts/shadow-swarm` — 8 files / 101 tests pass
+- [x] `npm run test:unit` — 383 files / 2993 passed / 6 skipped
+- [x] `npm run lint` — exit 0
+- [x] `npm run build` — exit 0

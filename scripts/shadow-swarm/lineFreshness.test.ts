@@ -635,4 +635,105 @@ describe('shadow line freshness contract', () => {
     expect(missingPick.status).toBe('no_play');
     expect(missingPick.noPlayReason).toContain('stale_line_missing');
   });
+
+  it('rejects one stale-age line at proposal, critic, and lock', () => {
+    const now = new Date('2026-12-19T17:00:00.000Z');
+    const staleAgeMinutes = SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES + 1;
+    const staleAsOf = new Date(now.getTime() - staleAgeMinutes * 60000).toISOString();
+    const snapshot = adaptShadowSnapshot(makeRequest(makeFreshnessData({ staleAsOf })));
+    const board = buildSnapshotBoardFreshness(snapshot, { now });
+    const staleFreshness = board.rows.get('R5')!;
+    expect(staleFreshness.ageMinutes).toBe(staleAgeMinutes);
+    expect(staleFreshness.ageStatus).toBe('stale_age');
+    expect(staleFreshness.stale).toBe(true);
+    expect(board.staleRowIds).toContain('R5');
+
+    // Proposal: stale row is dropped from picks and parlay; prompt marks it do-not-propose.
+    const filtered = filterScorecardForFreshness(
+      {
+        seat: 'a1',
+        picks: [
+          { row: 'R5', note: 'stale leg' },
+          { row: 'R1', note: 'fresh leg' },
+          { row: 'R3', note: 'fresh leg 2' },
+        ],
+        parlay: { rows: ['R5', 'R1', 'R3'], targetFit: 'in' },
+        status: 'ok',
+      },
+      board.rows
+    );
+    expect(filtered.droppedRowIds).toEqual(['R5']);
+    expect(filtered.scorecard.picks.map((pick: any) => pick.row)).toEqual(['R1', 'R3']);
+    expect(filtered.scorecard.parlay.rows).toEqual(['R1', 'R3']);
+    expect(filtered.scorecard.status).toBe('ok');
+    const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, board).prompt;
+    expect(prompt).toContain(`R5:${staleAgeMinutes}m:stale_age:STALE_DO_NOT_PROPOSE`);
+
+    // Critic: the line check names stale_line_date and an approve is forced to veto.
+    const lineCheck = buildCriticLineCheck({
+      row: 'R5',
+      label: 'SPR Home C -2.5(-110)',
+      marketKind: 'spread',
+      side: 'Home C',
+      header: { eventId: 'nba-3', commence: '2026-12-19T20:00:00.000Z' } as any,
+      entry: {
+        eventId: 'nba-3',
+        matchup: 'Away C @ Home C',
+        sport: 'basketball_nba',
+        fundamentals: '',
+        injuries: '',
+        market: `SPR Home C -2.5(-110) / Away C +2.5(-110) | as of ${staleAsOf}`,
+        hasDirectionalSteam: false,
+        outCountDiff: 0,
+        netMarginGap: 0,
+      },
+      freshness: staleFreshness,
+      referenceTimeMs: now.getTime(),
+      slateDate: '2026-12-19',
+    });
+    expect(lineCheck.status).toBe('stale_line_date');
+    expect(lineCheck.reason).toContain('stale_line_date');
+    expect(lineCheck.reason).toContain('stale_age');
+    const revised = reviseCriticLineMovementVerdicts({
+      verdictCard: {
+        seat: 'critic',
+        verdicts: [{ row: 'R5', verdict: 'approve', note: 'looks fine' }],
+      },
+      taskEntries: [
+        {
+          row: 'R5',
+          market: 'spread',
+          side: 'Home C',
+          label: 'SPR Home C -2.5(-110)',
+          analystReason: 'a1: edge',
+          analystReasons: [{ seat: 'a1', reason: 'edge' }],
+          lineCheck,
+        },
+      ],
+    });
+    expect(revised.scorecard.verdicts[0].verdict).toBe('veto');
+    expect(revised.scorecard.verdicts[0].note).toContain('stale_line_date');
+    expect(revised.adjustments[0]).toMatchObject({
+      row: 'R5',
+      from: 'approve',
+      to: 'veto',
+      action: 'vetoed_stale_line',
+      basis: 'stale_line_date',
+    });
+
+    // Lock: a pick on the stale row is refused with the named stale leg reason.
+    const pick = buildLockedPick({
+      report: makeLockReport([{ row: 'R1' }, { row: 'R3' }, { row: 'R5' }]),
+      snapshot,
+      date: '2026-12-19',
+      lessons: null,
+      now,
+    });
+    expect(pick.status).toBe('no_play');
+    expect(pick.legs).toEqual([]);
+    expect(pick.noPlayReason).toContain('stale_leg_line');
+    expect(pick.noPlayReason).toContain('R5');
+    expect(pick.noPlayReason).toContain(`age=${staleAgeMinutes}m`);
+    expect(pick.noPlayReason).toContain('stale_age');
+  });
 });
