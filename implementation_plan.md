@@ -382,3 +382,4 @@ Base: `main` `d02037c`. Branch: `fix/tps-require-lock-win-probability`.
 - [x] `npm run lint`: exit 0
 - [x] `npm run build`: exit 0
 - [x] `node scripts/generate-architecture-map.mjs`: exit 0 (no map diff)
+- [x] PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/411 (open, not merged)

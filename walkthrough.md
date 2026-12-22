@@ -795,3 +795,4 @@ Base: `main` `d02037c`. Branch: `fix/tps-require-lock-win-probability`.
 - [x] Changed-path tests: 6 files / 96 tests pass; shadow suite: 8 files / 101 tests pass
 - [x] Full `npm test`: exit 0 (unit 383 files / 2994 passed / 6 skipped; portable, simulation, dist, CLI, server pass)
 - [x] Mock live pass: `npm run test:portable` (mock providers, exit 0; no real provider keys)
+- [x] PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/411 (open, not merged)
