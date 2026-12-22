@@ -289,7 +289,7 @@ export interface ShadowSeatReport {
   coercedFromLegacy?: boolean;
   /** Critic-only: digest of the exact request body for the seat that answered. */
   criticRequest?: ShadowCriticRequestDigest;
-  /** Which provider/model actually produced the valid seat answer (critic or manager). */
+  /** Which provider/model actually produced the valid seat answer (analyst, critic, or manager). */
   answeredBy?: ShadowCriticSeatAnswer;
   /** Critic-only: every critic seat tried, in order, with its outcome. */
   triedCriticSeats?: ShadowCriticSeatTrial[];
@@ -307,7 +307,7 @@ export interface ShadowSeatReport {
   freshness?: ShadowSeatFreshnessStats;
   /** Named terminal error code when the seat failed for a specific reason. */
   errorCode?: ShadowSeatErrorCode;
-  /** Per-provider failures recorded while trying this seat (capacity, unfit, hard error). */
+  /** Per-provider failures recorded while trying this seat (capacity, unfit, timeout, invalid output, error, hard error). */
   providerFailures?: ShadowProviderFailure[];
   error?: string;
 }

@@ -74,7 +74,7 @@ import {
   seatFreshnessStats,
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
-import { getSeatFitBounds, seatContentFits, type SeatFitPage, type SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
+import { getSeatFitBounds, seatContentFits, type FitSeatContentResult, type SeatFitPage, type SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
 import {
   fitCriticSeatContent,
   fitManagerSeatContent,
@@ -2088,6 +2088,144 @@ function buildSeatFallbackAgents(primaryAgent: Agent, seat: ShadowSeatId): Agent
 
 type CriticFailureKind = 'capacity' | 'unfit' | 'invalid_output' | 'timeout' | 'error' | 'hard_error';
 
+const EXHAUSTIBLE_PROVIDER_FAILURE_KINDS: ReadonlySet<CriticFailureKind> = new Set([
+  'capacity',
+  'unfit',
+  'invalid_output',
+  'timeout',
+  'error',
+]);
+
+function isExhaustibleProviderFailure(kind: CriticFailureKind): boolean {
+  return EXHAUSTIBLE_PROVIDER_FAILURE_KINDS.has(kind);
+}
+
+function providerFailureLogOutcome(kind: CriticFailureKind): string {
+  if (kind === 'capacity') return 'capacity_failure';
+  if (kind === 'unfit') return 'unfit_skipped';
+  return kind;
+}
+
+/** Names an unfit provider skip with provider, model, block size, trim mode and provider limit. */
+function namedProviderUnfitReason(params: {
+  provider: string;
+  model: string;
+  reason?: string;
+  blockSize?: number;
+  trimMode?: string;
+  providerLimit?: number;
+}): string {
+  const provider = String(params.provider || '').trim() || 'unknown';
+  const model = String(params.model || '').trim() || 'default';
+  const raw = String(params.reason || '').trim();
+  let detail = '';
+  for (const prefix of ['provider_unfit_for_model:', 'content_unfit_for_model:']) {
+    const idx = raw.indexOf(prefix);
+    if (idx < 0) continue;
+    const tail = raw.slice(idx + prefix.length);
+    const open = tail.indexOf('(');
+    const close = tail.lastIndexOf(')');
+    if (open >= 0 && close > open) detail = tail.slice(open + 1, close).trim();
+    break;
+  }
+  if (!detail) {
+    const parts: string[] = [];
+    if (params.blockSize !== undefined) parts.push(`block=seat_content size=${params.blockSize} chars`);
+    if (params.trimMode !== undefined) parts.push(`trimmed=${params.trimMode || 'none'}`);
+    if (params.providerLimit !== undefined) parts.push(`provider_limit=${params.providerLimit} chars`);
+    detail = parts.length > 0 ? parts.join('; ') : (raw || 'content does not fit provider limit');
+  }
+  return `provider_unfit_for_model:${provider}/${model} (${detail})`;
+}
+
+/**
+ * Checks whether a backup provider can take the primary's fitted seat content
+ * unchanged (every page). No trimming, shortening, or dropped data is allowed.
+ */
+function evaluateBackupSeatFit(params: {
+  provider: string;
+  model: string;
+  seatKind: 'critic' | 'analyst';
+  pages: SeatFitPage[];
+  prompt: string;
+  systemInstruction: string;
+  primaryFit: SeatFitRecord;
+  primaryUnfitReason?: string;
+}): {
+  fits: boolean;
+  pages: SeatFitPage[];
+  prompt: string;
+  systemInstruction: string;
+  fit: SeatFitRecord;
+  unfitReason?: string;
+} {
+  const pages = params.pages && params.pages.length > 0
+    ? params.pages
+    : [{
+        index: 0,
+        total: 1,
+        eventIds: [],
+        systemInstruction: params.systemInstruction,
+        prompt: params.prompt,
+      }];
+  const provider = String(params.provider || '').trim();
+  const model = String(params.model || '').trim();
+  const bounds = getSeatFitBounds(provider, model, params.seatKind);
+  const fitsUnchanged = pages.every((page) =>
+    seatContentFits(page.systemInstruction, page.prompt, bounds)
+  );
+  const sentChars = pages.reduce(
+    (sum, page) => sum + page.systemInstruction.length + page.prompt.length,
+    0
+  );
+  if (fitsUnchanged) {
+    return {
+      fits: true,
+      pages,
+      prompt: pages[0]!.prompt,
+      systemInstruction: pages[0]!.systemInstruction,
+      fit: {
+        strategy: pages.length > 1 ? 'paged' : 'none',
+        droppedBlocks: [],
+        pages: pages.length,
+        originalChars: params.primaryFit.originalChars,
+        sentChars,
+      },
+    };
+  }
+  const largestPageChars = Math.max(
+    ...pages.map((page) => page.systemInstruction.length + page.prompt.length)
+  );
+  const primaryDetail = String(params.primaryUnfitReason || '');
+  const blockMatch = primaryDetail.match(/block=([a-z_]+)\s+size=(\d+)\s+chars/i);
+  const trimMatch = primaryDetail.match(/trimmed=([^;)]+)/i);
+  const trimMode = trimMatch?.[1]?.trim() || params.primaryFit.droppedBlocks.join(',') || 'none';
+  const blockSize = blockMatch ? Number(blockMatch[2]) : largestPageChars;
+  const blockName = blockMatch ? blockMatch[1] : 'seat_content';
+  const detail =
+    `block=${blockName} size=${blockSize} chars; trimmed=${trimMode}; ` +
+    `provider_limit=${bounds.maxPromptChars} chars`;
+  const unfitReason = namedProviderUnfitReason({
+    provider,
+    model,
+    reason: `content_unfit_for_model:${provider || 'unknown'}/${model || 'default'} (${detail})`,
+  });
+  return {
+    fits: false,
+    pages,
+    prompt: pages[0]!.prompt,
+    systemInstruction: pages[0]!.systemInstruction,
+    fit: {
+      strategy: 'unfit',
+      droppedBlocks: [],
+      pages: pages.length,
+      originalChars: params.primaryFit.originalChars,
+      sentChars: 0,
+    },
+    unfitReason,
+  };
+}
+
 interface CriticFailureInfo {
   provider: string;
   model: string;
@@ -2115,8 +2253,12 @@ function classifyCriticSeatFailure(
       report.validation?.error ||
       'provider call failed',
   ).trim();
-  if (report.fit?.strategy === 'unfit' || /seat_content_unfit_for_model/.test(errText)) {
-    return { provider, model, status: null, attempt, kind: 'unfit', reason: errText || 'seat_content_unfit_for_model' };
+  if (
+    report.fit?.strategy === 'unfit' ||
+    /seat_content_unfit_for_model|provider_unfit_for_model|content_unfit_for_model/.test(errText)
+  ) {
+    const namedReason = namedProviderUnfitReason({ provider, model, reason: errText });
+    return { provider, model, status: null, attempt, kind: 'unfit', reason: namedReason };
   }
   if (report.status === 'invalid') {
     return { provider, model, status: null, attempt, kind: 'invalid_output', reason: errText || 'invalid scorecard' };
@@ -2241,7 +2383,7 @@ function mergeCriticSeatReport(params: {
   return report;
 }
 
-function mergeManagerSeatReport(params: {
+function mergeFallbackSeatReport(params: {
   base: ShadowSeatReport;
   primary: ShadowSeatReport;
   attempts: ShadowAttempt[];
@@ -2273,6 +2415,219 @@ function mergeManagerSeatReport(params: {
   if (answeredBy) report.answeredBy = answeredBy;
   else delete report.answeredBy;
   return report;
+}
+
+async function executeAnalystSeatWithUnfitFailover(params: {
+  agent: Agent;
+  seat: 'a1' | 'a2';
+  order: number;
+  fitResult: FitSeatContentResult;
+  schema: { safeParse: (data: unknown) => any };
+  maxTokens: number;
+  maxTokensCap?: number;
+  runId: string;
+  signal: AbortSignal;
+  seatTimeoutMs?: number;
+  snapshot: ShadowSnapshot;
+  agents: Partial<Record<ShadowSeatId, Agent>>;
+}): Promise<ScorecardSeatOutcome> {
+  const {
+    agent, seat, order, fitResult, schema, maxTokens, maxTokensCap,
+    runId, signal, seatTimeoutMs, snapshot, agents,
+  } = params;
+  const baseParams = {
+    agent,
+    seat,
+    order,
+    prompt: fitResult.prompt,
+    systemInstruction: fitResult.systemInstruction,
+    fit: fitResult.fit,
+    unfitReason: fitResult.unfitReason,
+    pages: fitResult.pages,
+    schema,
+    maxTokens,
+    maxTokensCap,
+    isCritic: false,
+    runId,
+    signal,
+    seatTimeoutMs,
+    snapshot,
+    agents,
+  };
+  const primaryOutcome = await executeScorecardSeat(baseParams);
+  const primaryFailure = primaryOutcome.scorecard
+    ? null
+    : classifyCriticSeatFailure(primaryOutcome.report, primaryOutcome);
+  if (!primaryFailure || primaryFailure.kind !== 'unfit') return primaryOutcome;
+
+  const primaryReport = primaryOutcome.report;
+  primaryReport.error = primaryFailure.reason;
+  primaryReport.validation = { ...primaryReport.validation, error: primaryFailure.reason };
+  const providerFailures: ShadowProviderFailure[] = [toProviderFailure(primaryFailure, seat)];
+  const combinedErrors: ShadowErrorEntry[] = [
+    ...primaryOutcome.errors,
+    {
+      seat,
+      role: primaryReport.role,
+      attempt: Math.max(1, primaryReport.attempts.length),
+      message: `analyst provider unfit on ${primaryFailure.provider}/${primaryFailure.model}: ${redactErrorSnippet(primaryFailure.reason, 300)}; trying next ${seat} provider`,
+    },
+  ];
+  logCriticProviderEvent({
+    seat,
+    provider: primaryFailure.provider,
+    model: primaryFailure.model,
+    status: null,
+    attempt: Math.max(1, primaryReport.attempts.length),
+    outcome: providerFailureLogOutcome(primaryFailure.kind),
+    reason: primaryFailure.reason,
+  });
+  const backupAgents = buildSeatFallbackAgents(agent, seat);
+  const combinedAttempts: ShadowAttempt[] = [...primaryReport.attempts];
+  let lastReport = primaryReport;
+
+  for (let index = 0; index < backupAgents.length; index += 1) {
+    const backupAgent = backupAgents[index]!;
+    const backupProvider = String(backupAgent.provider || '');
+    const backupModel = String(backupAgent.modelName || '');
+    const backupFit = evaluateBackupSeatFit({
+      provider: backupProvider,
+      model: backupModel,
+      seatKind: 'analyst',
+      pages: fitResult.pages,
+      prompt: fitResult.prompt,
+      systemInstruction: fitResult.systemInstruction,
+      primaryFit: fitResult.fit,
+      primaryUnfitReason: fitResult.unfitReason,
+    });
+    let backupOutcome: ScorecardSeatOutcome;
+    if (!backupFit.fits) {
+      backupOutcome = unfitSeatReport({
+        seat,
+        order,
+        snapshot,
+        agents,
+        fit: backupFit.fit,
+        reason: backupFit.unfitReason || `provider_unfit_for_model:${backupProvider}/${backupModel || 'default'}`,
+        provider: backupProvider || undefined,
+        model: backupModel || undefined,
+      });
+    } else {
+      if (backupFit.fit.pages > 1) backupAgent.preserveFallbackOrder = true;
+      backupOutcome = await executeScorecardSeat({
+        ...baseParams,
+        agent: backupAgent,
+        prompt: backupFit.prompt,
+        systemInstruction: backupFit.systemInstruction,
+        fit: backupFit.fit,
+        unfitReason: undefined,
+        pages: backupFit.pages,
+      });
+    }
+    const backupReport = backupOutcome.report;
+    const backupFailure = backupOutcome.scorecard
+      ? null
+      : classifyCriticSeatFailure(backupReport, backupOutcome);
+    combinedAttempts.push(...backupReport.attempts);
+    combinedErrors.push(...backupOutcome.errors);
+    if (backupFailure) {
+      providerFailures.push(toProviderFailure(backupFailure, seat));
+      logCriticProviderEvent({
+        seat,
+        provider: backupFailure.provider,
+        model: backupFailure.model,
+        status: backupFailure.status,
+        attempt: backupFailure.attempt,
+        outcome: providerFailureLogOutcome(backupFailure.kind),
+        reason: backupFailure.reason,
+      });
+    }
+    if (backupOutcome.scorecard) {
+      const answeredBy: ShadowCriticSeatAnswer = {
+        seat,
+        role: backupReport.role,
+        provider: backupReport.provider,
+        model: backupReport.model,
+        source: 'fallback',
+        fallbackIndex: index + 1,
+      };
+      logCriticProviderEvent({
+        seat,
+        provider: backupReport.provider,
+        model: backupReport.model,
+        status: 200,
+        attempt: Math.max(1, backupReport.attempts.length),
+        outcome: 'backup_answered',
+        answeredBy: `${backupReport.provider}/${backupReport.model}`,
+      });
+      return {
+        report: mergeFallbackSeatReport({
+          base: backupReport,
+          primary: primaryReport,
+          attempts: combinedAttempts,
+          answeredBy,
+          providerFailures,
+        }),
+        scorecard: backupOutcome.scorecard,
+        errors: combinedErrors,
+      };
+    }
+    lastReport = backupReport;
+    if (backupFailure?.kind === 'hard_error') break;
+    const nextBackup = backupAgents[index + 1];
+    if (nextBackup) {
+      combinedErrors.push({
+        seat,
+        role: backupReport.role,
+        attempt: Math.max(1, backupReport.attempts.length),
+        message: backupFailure?.kind === 'unfit'
+          ? `analyst backup seat content unfit on ${backupReport.provider}/${backupReport.model}; trying next ${seat} provider`
+          : `analyst provider ${backupFailure?.kind || 'error'} on ${backupReport.provider}/${backupReport.model}: ${redactErrorSnippet(backupFailure?.reason || '', 200)}; trying next ${seat} provider`,
+      });
+    }
+  }
+
+  const allExhausted =
+    providerFailures.length > 0 &&
+    providerFailures.every((failure) => isExhaustibleProviderFailure(failure.kind));
+  let finalReport = mergeFallbackSeatReport({
+    base: lastReport,
+    primary: primaryReport,
+    attempts: combinedAttempts,
+    providerFailures,
+  });
+  if (allExhausted) {
+    const reasonSummary = providerFailures
+      .map((failure) => `${failure.provider}/${failure.model || 'default'} status=${failure.status ?? 'none'} attempt=${failure.attempt} ${failure.kind}: ${failure.reason}`)
+      .join(' | ');
+    const namedError = `${ALL_PROVIDERS_EXHAUSTED_OUTCOME}: seat=${seat} every provider failed or was unavailable: ${reasonSummary}`;
+    finalReport = {
+      ...finalReport,
+      status: 'error',
+      errorCode: ALL_PROVIDERS_EXHAUSTED_OUTCOME,
+      error: namedError,
+      providerFailures,
+    };
+    combinedErrors.push({
+      seat,
+      role: primaryReport.role,
+      message: namedError,
+      errorCode: ALL_PROVIDERS_EXHAUSTED_OUTCOME,
+      providerFailures,
+    });
+    logCriticProviderEvent({
+      seat,
+      provider: 'chain',
+      model: 'all_providers',
+      status: providerFailures.find((failure) => failure.status !== null)?.status ?? null,
+      attempt: providerFailures[0]?.attempt ?? 1,
+      outcome: ALL_PROVIDERS_EXHAUSTED_OUTCOME,
+      answeredBy: 'none',
+      reason: reasonSummary,
+      reasonMaxLen: 4000,
+    });
+  }
+  return { report: finalReport, errors: combinedErrors };
 }
 
 export async function runShadowSwarm(
@@ -2388,38 +2743,28 @@ export async function runShadowSwarm(
     if (a2Fit.fit.pages > 1) a2.preserveFallbackOrder = true;
 
     const [a1Outcome, a2Outcome] = await Promise.all([
-      executeScorecardSeat({
+      executeAnalystSeatWithUnfitFailover({
         agent: a1,
         seat: 'a1',
         order: 1,
-        prompt: a1Fit.prompt,
-        systemInstruction: a1Fit.systemInstruction,
-        fit: a1Fit.fit,
-        unfitReason: a1Fit.unfitReason,
-        pages: a1Fit.pages,
+        fitResult: a1Fit,
         schema: AnalystScorecardSchema,
         maxTokens: analystMaxTokens,
         maxTokensCap: analystMaxTokens,
-        isCritic: false,
         runId,
         signal: controller.signal,
         seatTimeoutMs,
         snapshot,
         agents,
       }),
-      executeScorecardSeat({
+      executeAnalystSeatWithUnfitFailover({
         agent: a2,
         seat: 'a2',
         order: 2,
-        prompt: a2Fit.prompt,
-        systemInstruction: a2Fit.systemInstruction,
-        fit: a2Fit.fit,
-        unfitReason: a2Fit.unfitReason,
-        pages: a2Fit.pages,
+        fitResult: a2Fit,
         schema: AnalystScorecardSchema,
         maxTokens: analystMaxTokens,
         maxTokensCap: analystMaxTokens,
-        isCritic: false,
         runId,
         signal: controller.signal,
         seatTimeoutMs,
@@ -2567,27 +2912,29 @@ export async function runShadowSwarm(
         agent: critic,
       });
       const primaryCriticReport = primaryCriticOutcome.report;
+      const primaryFailure = primaryCriticOutcome.scorecard
+        ? null
+        : classifyCriticSeatFailure(primaryCriticReport, primaryCriticOutcome);
+      if (primaryFailure?.kind === 'unfit') {
+        primaryCriticReport.error = primaryFailure.reason;
+        primaryCriticReport.validation = { ...primaryCriticReport.validation, error: primaryFailure.reason };
+      }
       const primaryTrial = criticTrialEntry(primaryCriticReport, 'primary');
       const criticTrials: ShadowCriticSeatTrial[] = [primaryTrial];
       const criticCombinedAttempts: ShadowAttempt[] = [...primaryCriticReport.attempts];
       const criticCombinedErrors: ShadowErrorEntry[] = [...primaryCriticOutcome.errors];
       const providerFailures: ShadowProviderFailure[] = [];
-      const primaryFailure = primaryCriticOutcome.scorecard
-        ? null
-        : classifyCriticSeatFailure(primaryCriticReport, primaryCriticOutcome);
       if (primaryFailure) {
         providerFailures.push(toProviderFailure(primaryFailure));
-        if (primaryFailure.kind === 'capacity') {
-          logCriticProviderEvent({
-            seat: 'critic',
-            provider: primaryFailure.provider,
-            model: primaryFailure.model,
-            status: primaryFailure.status,
-            attempt: primaryFailure.attempt,
-            outcome: 'capacity_failure',
-            reason: primaryFailure.reason,
-          });
-        }
+        logCriticProviderEvent({
+          seat: 'critic',
+          provider: primaryFailure.provider,
+          model: primaryFailure.model,
+          status: primaryFailure.status,
+          attempt: primaryFailure.attempt,
+          outcome: providerFailureLogOutcome(primaryFailure.kind),
+          reason: primaryFailure.reason,
+        });
       }
       let criticOutcome = {
         report: primaryCriticReport,
@@ -2596,9 +2943,7 @@ export async function runShadowSwarm(
       } as ScorecardSeatOutcome;
       const canTryCriticBackups = Boolean(
         primaryFailure &&
-        primaryFailure.kind !== 'unfit' &&
-        primaryFailure.kind !== 'hard_error' &&
-        primaryCriticReport.fit?.strategy !== 'unfit',
+        primaryFailure.kind !== 'hard_error',
       );
 
       if (canTryCriticBackups) {
@@ -2608,12 +2953,14 @@ export async function runShadowSwarm(
           criticCombinedErrors.push({
             seat: 'critic',
             role: primaryCriticReport.role,
-            attempt: primaryCriticReport.attempts.length,
+            attempt: Math.max(1, primaryCriticReport.attempts.length),
             message: primaryFailure!.kind === 'invalid_output'
               ? `critic seat schema failed after one repair on ${primaryProvider}/${primaryModel}; trying next critic seat`
               : primaryFailure!.kind === 'capacity'
                 ? `critic provider capacity failure on ${primaryProvider}/${primaryModel} (status=${primaryFailure!.status ?? 'none'}): ${redactErrorSnippet(primaryFailure!.reason, 200)}; trying next critic seat`
-                : `critic seat provider error on ${primaryProvider}/${primaryModel}: ${redactErrorSnippet(primaryFailure!.reason, 200)}; trying next critic seat`,
+                : primaryFailure!.kind === 'unfit'
+                  ? `critic provider unfit on ${primaryProvider}/${primaryModel}: ${redactErrorSnippet(primaryFailure!.reason, 300)}; trying next critic seat`
+                  : `critic seat provider error on ${primaryProvider}/${primaryModel}: ${redactErrorSnippet(primaryFailure!.reason, 200)}; trying next critic seat`,
             ...(primaryCriticReport.violationCodes && primaryCriticReport.violationCodes.length > 0
               ? { violationCodes: primaryCriticReport.violationCodes }
               : {}),
@@ -2629,36 +2976,45 @@ export async function runShadowSwarm(
         let lastFailureReport: ShadowSeatReport = primaryCriticReport;
         for (let index = 0; index < criticBackupAgents.length; index += 1) {
           const fallbackAgent = criticBackupAgents[index]!;
+          const fallbackProvider = String(fallbackAgent.provider || '');
+          const fallbackModel = String(fallbackAgent.modelName || '');
           // Model-agnostic seat: every backup receives the same primary-fitted seat
-          // content. No data trimming, no shorter prompt, no capability downgrade.
-          const fallbackFit = fitCriticSeatContent({
-            provider: String(fallbackAgent.provider || ''),
-            model: String(fallbackAgent.modelName || ''),
-            raw: {
-              prompt: primaryCriticFit.prompt,
-              systemInstruction: primaryCriticFit.systemInstruction,
-            },
+          // content and pages. Each backup is checked against its own bounds and is
+          // skipped when the content does not fit unchanged; nothing is trimmed.
+          const fallbackFit = evaluateBackupSeatFit({
+            provider: fallbackProvider,
+            model: fallbackModel,
+            seatKind: 'critic',
+            pages: primaryCriticFit.pages,
+            prompt: primaryCriticFit.prompt,
+            systemInstruction: primaryCriticFit.systemInstruction,
+            primaryFit: primaryCriticFit.fit,
+            primaryUnfitReason: primaryCriticFit.unfitReason,
           });
-          const backupNeedsTrim = !fallbackFit.fits || fallbackFit.fit.strategy !== 'none';
-          const effectiveFallbackFit = backupNeedsTrim
-            ? {
-                ...fallbackFit,
-                prompt: primaryCriticFit.prompt,
-                systemInstruction: primaryCriticFit.systemInstruction,
-                fit: { ...fallbackFit.fit, strategy: 'unfit' as const, droppedBlocks: [], pages: 1, sentChars: 0 },
-                unfitReason: `backup ${String(fallbackAgent.provider)}/${String(fallbackAgent.modelName || '')} cannot take the seat content unchanged (${fallbackFit.fit.strategy})`,
-              }
-            : fallbackFit;
-          if (effectiveFallbackFit.fit.pages > 1) fallbackAgent.preserveFallbackOrder = true;
-          const fallbackOutcome = await executeScorecardSeat({
-            ...criticSeatParams,
-            agent: fallbackAgent,
-            prompt: effectiveFallbackFit.prompt,
-            systemInstruction: effectiveFallbackFit.systemInstruction,
-            fit: effectiveFallbackFit.fit,
-            unfitReason: effectiveFallbackFit.unfitReason,
-            pages: effectiveFallbackFit.pages,
-          });
+          let fallbackOutcome: ScorecardSeatOutcome;
+          if (!fallbackFit.fits) {
+            fallbackOutcome = unfitSeatReport({
+              seat: 'critic',
+              order: 3,
+              snapshot,
+              agents,
+              fit: fallbackFit.fit,
+              reason: fallbackFit.unfitReason || `provider_unfit_for_model:${fallbackProvider}/${fallbackModel || 'default'}`,
+              provider: fallbackProvider || undefined,
+              model: fallbackModel || undefined,
+            });
+          } else {
+            if (fallbackFit.fit.pages > 1) fallbackAgent.preserveFallbackOrder = true;
+            fallbackOutcome = await executeScorecardSeat({
+              ...criticSeatParams,
+              agent: fallbackAgent,
+              prompt: fallbackFit.prompt,
+              systemInstruction: fallbackFit.systemInstruction,
+              fit: fallbackFit.fit,
+              unfitReason: undefined,
+              pages: fallbackFit.pages,
+            });
+          }
           const fallbackReport = fallbackOutcome.report;
           const fallbackFailure = fallbackOutcome.scorecard
             ? null
@@ -2671,12 +3027,7 @@ export async function runShadowSwarm(
               model: fallbackFailure.model,
               status: fallbackFailure.status,
               attempt: fallbackFailure.attempt,
-              outcome:
-                fallbackFailure.kind === 'capacity'
-                  ? 'capacity_failure'
-                  : fallbackFailure.kind === 'unfit'
-                    ? 'unfit_skipped'
-                    : fallbackFailure.kind,
+              outcome: providerFailureLogOutcome(fallbackFailure.kind),
               reason: fallbackFailure.reason,
             });
           }
@@ -2745,14 +3096,10 @@ export async function runShadowSwarm(
           }
         }
         if (!fallbackSucceeded) {
-          const anyCapacity = providerFailures.some((failure) => failure.kind === 'capacity');
-          const allCapacityOrUnfit =
-            providerFailures.length > 0 &&
-            providerFailures.every((failure) => failure.kind === 'capacity' || failure.kind === 'unfit');
           const allExhausted =
-            anyCapacity &&
-            allCapacityOrUnfit &&
-            primaryFailure?.kind === 'capacity';
+            providerFailures.length > 0 &&
+            providerFailures.every((failure) => isExhaustibleProviderFailure(failure.kind)) &&
+            providerFailures.some((failure) => failure.kind !== 'invalid_output');
           let finalReport = mergeCriticSeatReport({
             base: lastFailureReport,
             primary: primaryCriticReport,
@@ -3082,7 +3429,7 @@ export async function runShadowSwarm(
                 answeredBy: `${fallbackReport.provider}/${fallbackReport.model}`,
               });
               managerOutcome = {
-                report: mergeManagerSeatReport({
+                report: mergeFallbackSeatReport({
                   base: fallbackReport,
                   primary: primaryManagerReport,
                   attempts: managerCombinedAttempts,
@@ -3121,7 +3468,7 @@ export async function runShadowSwarm(
                 failure.kind === 'timeout' ||
                 failure.kind === 'invalid_output'
               );
-            let finalReport = mergeManagerSeatReport({
+            let finalReport = mergeFallbackSeatReport({
               base: lastManagerFailureReport,
               primary: primaryManagerReport,
               attempts: managerCombinedAttempts,
