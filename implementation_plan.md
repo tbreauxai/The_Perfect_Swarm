@@ -473,3 +473,14 @@ Base: `main` `22dcbd7d` (Fixes Part A from DuelOdds `dedb04b7` live snapshot `58
 - **Fix:** parse Fundamentals into segments and count a side usable when a non-unavailable segment carries a real core field (`W-L`, `Net Margin`, `PF/PA`, or `L5`). Record each unavailable labeled optional field as a named unknown gap (`<side> <field>: unknown (<cause>)`) in `dataGaps` / `gapNotes`, the prompt `Snapshot Data Gaps` block, and the compact board. Keep side form/H2H gap text and hard rejection for no dossier, no usable core fundamentals, or missing/placeholder market.
 - **Tests:** `scripts/shadow-swarm/snapshotContext.test.ts` adds accepted optional-gap regression (W-L + Net Margin with unavailable SOS/Adj Eff) and rejected missing-fundamentals/no-core-fundamentals regressions. Changed-path 3 files / 72 tests; shadow 8 files / 109 tests; full unit 384 files / 3012 passed / 6 skipped; lint 0; architecture map 0 (no diff).
 - **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/414 (open, not merged).
+
+---
+
+## Parlay trigger event filtering & batching (`fix/tps-parlay-trigger-batching`, 2026-12-22)
+
+Base: `main` `22dcbd7d` (Fixes Part B from live DuelOdds `dedb04b7` snapshot trigger HTTP 400 `event_ids_limit_exceeded`).
+
+- **Root cause:** TPS enforces the provider constraint `MAX_SLATE_EVENTS = 64` on root `eventIds` in `src/swarm/engine/historyScope.ts`; the 81-event slate trigger sent every board event in one request with no parlay eligibility filter or batching, so it failed before the workflow.
+- **Fix:** added caller-side `src/swarm/parlayTrigger.ts` (exported from `src/swarm/index.ts`). `planParlayTriggerBatches` decides parlay-eligible events using named slate rules (`invalid_event_id`, `duplicate_event_id`, `missing_slate_context`, `not_today_ct`, `event_already_started`, `no_priced_main_market_option`), splits eligible events into batches `<=64`, and builds each batch's data with full untrimmed selected context and global sections intact (`sliceSnapshotDataForEvents`). `logParlayTriggerPlan` logs `[ParlayTriggerPlan]` with batch event ids and the complete exclusion list. `SwarmClient` remote `analyze`/`stream` now use the planner for >64-event parlay triggers and merge multi-batch results. Server cap and dossier/prompt caps unchanged.
+- **Tests:** `src/swarm/parlayTrigger.test.ts` (4 tests) covers an 81-event slate -> 64+6 batches with every event accounted by batch or named rule, full context preservation, log output, and the `SwarmClient` remote stream trigger path sending bounded batches. Related suites 6 files / 36 tests pass; full unit 385 files passed (exit 0); lint 0; architecture map 0 (no diff).
+- **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/415 (open, not merged).
