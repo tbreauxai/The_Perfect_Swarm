@@ -21,6 +21,7 @@ import {
   unavailableProbabilityCalibration,
   type ProbabilityCalibrationResult,
 } from '../../src/swarm/feedback/probabilityCalibration.ts';
+import { ALL_PROVIDERS_EXHAUSTED_OUTCOME } from '../../src/swarm/providers/limiter.ts';
 import type { ShadowCriticLineCheck, ShadowRunReport } from './types.ts';
 import {
   americanToDecimal,
@@ -683,6 +684,17 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     return makeNoPlay(namedInsufficientReason, reasonSummary);
   }
   if (report.finalStatus !== 'ok' || !manager) {
+    const exhaustedSeat = (report.seats || []).find(
+      (seat) =>
+        seat.errorCode === ALL_PROVIDERS_EXHAUSTED_OUTCOME ||
+        (typeof seat.error === 'string' && seat.error.startsWith(`${ALL_PROVIDERS_EXHAUSTED_OUTCOME}:`))
+    );
+    if (exhaustedSeat) {
+      return makeNoPlay(
+        exhaustedSeat.error || `${ALL_PROVIDERS_EXHAUSTED_OUTCOME}: ${exhaustedSeat.seat} providers exhausted`,
+        typeof manager?.summary === 'string' ? manager.summary : undefined
+      );
+    }
     return makeNoPlay(
       `seat run ended ${report.finalStatus}; no valid ManagerResponse for a 3-leg parlay`,
       typeof manager?.summary === 'string' ? manager.summary : undefined

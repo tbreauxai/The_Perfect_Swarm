@@ -348,6 +348,78 @@ export function classifyProviderError(
   return "other";
 }
 
+/** Named terminal outcome: every provider for a seat failed or was exhausted. */
+export const ALL_PROVIDERS_EXHAUSTED_OUTCOME = "all_providers_exhausted";
+
+/** Extracts a numeric HTTP status from an adapter error object or message. */
+export function extractProviderErrorStatus(errOrMsg: unknown): number | null {
+  if (!errOrMsg) return null;
+  if (typeof errOrMsg === "object") {
+    const obj = errOrMsg as Record<string, any>;
+    const direct = obj.status ?? obj.statusCode ?? obj.code ?? obj.response?.status;
+    if (typeof direct === "number" && direct >= 100 && direct <= 599) return direct;
+    if (typeof direct === "string" && /^\d{3}$/.test(direct.trim())) {
+      const parsed = Number(direct.trim());
+      if (parsed >= 100 && parsed <= 599) return parsed;
+    }
+  }
+  const msg = typeof errOrMsg === "string" ? errOrMsg : String((errOrMsg as any)?.message || errOrMsg || "");
+  const tagged = msg.match(/(?:RATE_LIMIT_|SERVER_ERROR_|BAD_REQUEST_|AUTH_ERROR_|BILLING_ERROR_|HTTP\s+|status[=:\s]+|API Error\s*\()([1-5]\d{2})\b/i);
+  if (tagged) return Number(tagged[1]);
+  const generic = msg.match(/\b(400|401|402|403|404|408|409|422|429|500|502|503|504)\b/);
+  if (generic) return Number(generic[1]);
+  return null;
+}
+
+export interface ProviderCapacityAssessment {
+  /** True for HTTP 429 and provider quota/rate-limit exhaustion. */
+  capacity: boolean;
+  status: number | null;
+  kind: ProviderFailureKind;
+  /** Named reason (daily_cap_reached / rate_limited) when capacity is true. */
+  reason: string | null;
+}
+
+/**
+ * A 429 or quota/rate-limit error is a provider capacity failure: the seat's
+ * content is unchanged and another provider may answer it. Non-429 hard 4xx
+ * errors (bad request, auth, billing, missing model) are never capacity.
+ */
+export function assessProviderCapacityFailure(
+  provider: string,
+  errOrMsg: unknown,
+): ProviderCapacityAssessment {
+  const msg = typeof errOrMsg === "string" ? errOrMsg : String((errOrMsg as any)?.message || errOrMsg || "");
+  let status = extractProviderErrorStatus(errOrMsg);
+  let kind = classifyProviderError(provider, msg);
+  if (status !== null && status !== 429 && status >= 400 && status < 500) {
+    return { capacity: false, status, kind, reason: null };
+  }
+  const dailyText =
+    isExplicitDailyRpdError(msg) ||
+    /daily_cap_reached|free[-_ ]models?[-_ ]per[-_ ]day/i.test(msg) ||
+    kind === "daily_cap";
+  const rateOrQuotaText =
+    kind === "rate_limit" ||
+    /\b429\b|rate_limit_429|rate[\s_-]*limit|too many requests|resource[_ ]exhausted|insufficient[_ ]quota|quota[\s_-]*(?:exceeded|exhausted)/i.test(msg);
+  const capacity =
+    dailyText ||
+    status === 429 ||
+    kind === "rate_limit" ||
+    (status === null && rateOrQuotaText);
+  if (!capacity) {
+    return { capacity: false, status, kind, reason: null };
+  }
+  if (dailyText) kind = "daily_cap";
+  else if (kind !== "rate_limit") kind = "rate_limit";
+  return {
+    capacity: true,
+    status,
+    kind,
+    reason: kind === "daily_cap" ? DAILY_CAP_REASON : RATE_LIMIT_REASON,
+  };
+}
+
 export function is503(message: string): boolean {
   const msg = message || "";
   const lower = msg.toLowerCase();

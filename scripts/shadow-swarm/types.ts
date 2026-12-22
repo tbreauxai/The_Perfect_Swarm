@@ -10,6 +10,17 @@ export type ShadowSeatFit = SeatFitRecord;
 export type ShadowSeatId = 'a1' | 'a2' | 'critic' | 'manager';
 export type ShadowSeatStatus = 'ok' | 'invalid' | 'error' | 'skipped';
 export type ShadowFinalStatus = 'ok' | 'no_play' | 'failed';
+export type ShadowSeatErrorCode = 'all_providers_exhausted';
+
+export interface ShadowProviderFailure {
+  seat: ShadowSeatId;
+  provider: string;
+  model: string;
+  status: number | null;
+  attempt: number;
+  kind: 'capacity' | 'unfit' | 'invalid_output' | 'timeout' | 'error' | 'hard_error';
+  reason: string;
+}
 
 export interface ShadowContractViolation {
   code: string;
@@ -294,6 +305,10 @@ export interface ShadowSeatReport {
   fit?: ShadowSeatFit;
   /** Per-seat line freshness counts and line age range that went into the board. */
   freshness?: ShadowSeatFreshnessStats;
+  /** Named terminal error code when the seat failed for a specific reason. */
+  errorCode?: ShadowSeatErrorCode;
+  /** Per-provider failures recorded while trying this seat (capacity, unfit, hard error). */
+  providerFailures?: ShadowProviderFailure[];
   error?: string;
 }
 
@@ -302,6 +317,10 @@ export interface ShadowErrorEntry {
   role?: string;
   attempt?: number;
   message: string;
+  /** Named error state, e.g. all_providers_exhausted. */
+  errorCode?: ShadowSeatErrorCode;
+  /** Per-provider failure reasons for a named exhaustion error. */
+  providerFailures?: ShadowProviderFailure[];
   /** Critic-only: violation codes from the failed attempt. */
   violationCodes?: string[];
   /** Critic-only: raw picks from the failed attempt (old free-pick shape audit). */

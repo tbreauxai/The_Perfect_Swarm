@@ -6,6 +6,8 @@ import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NV
 import { GeminiAdapter } from './providers/gemini.ts';
 import { GroqAdapter } from './providers/groq.ts';
 import { CloudflareAdapter } from './providers/cloudflare.ts';
+import { OpenRouterAdapter } from './providers/openrouter.ts';
+import { CohereAdapter } from './providers/cohere.ts';
 import { globalProviderLimiter, PROMPT_EXCEEDS_LIMIT_REASON, PROVIDER_LIMITS } from './providers/limiter.ts';
 import { globalTokenBudgetManager } from './loadBalancer.ts';
 import { seatBudget } from './context/promptBudget.ts';
@@ -34,6 +36,8 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
     ProviderRegistry.register(new GeminiAdapter());
     ProviderRegistry.register(new GroqAdapter());
     ProviderRegistry.register(new CloudflareAdapter());
+    ProviderRegistry.register(new OpenRouterAdapter());
+    ProviderRegistry.register(new CohereAdapter());
     globalProviderLimiter.reset();
     globalTokenBudgetManager.reset();
   });
@@ -481,6 +485,162 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
     expect(capturedTimeoutMs).toBe(NVIDIA_ULTRA_TIMEOUT_MS);
     expect(capturedTimeoutMs).toBeGreaterThanOrEqual(60000);
     expect(capturedTimeoutMs).toBeLessThanOrEqual(90000);
+  });
+
+  it('429 on OpenRouter critic skips an unfit Groq backup and answers on the next provider with the same content', async () => {
+    let openrouterCalls = 0;
+    let groqCalls = 0;
+    let geminiCalls = 0;
+    let geminiPrompt = '';
+    let geminiSystem = '';
+    ProviderRegistry.register({
+      providerName: 'openrouter',
+      async call() {
+        openrouterCalls++;
+        throw Object.assign(
+          new Error('[RATE_LIMIT_429] OpenRouter rate limit / credit exhaustion: free-models-per-day'),
+          { status: 429 },
+        );
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call() {
+        groqCalls++;
+        return jsonOk();
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(opts: any) {
+        geminiCalls++;
+        geminiPrompt = opts.prompt;
+        geminiSystem = opts.systemInstruction || '';
+        return jsonOk();
+      },
+    } as any);
+
+    const agent = new Agent(
+      'Risk Critic',
+      'nvidia/nemotron-3.5-lightning:free',
+      'openrouter',
+      'sk-or-v1-test',
+      undefined,
+      [
+        { provider: 'groq', modelName: 'openai/gpt-oss-20b', apiKey: 'groq-test' },
+        { provider: 'gemini', modelName: 'gemini-3.5-flash-lite', apiKey: 'gemini-test' },
+      ],
+      lbStub,
+      'critic'
+    );
+    agent.preserveFallbackOrder = true;
+    const longEnumeratedSystem = 'CRITIC VERDICT OUTPUT FORMAT\n' + 'rule '.repeat(1200);
+    agent.setSystemInstruction(longEnumeratedSystem);
+    const prompt = 'Critic task: audit R1. Return one verdict per enumerated row. Game Slate:\nR1 SPR Home -3.5';
+    const context = new SwarmContext();
+
+    const result: any = await agent.run(prompt, context, {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+    });
+
+    expect(result.criticApproved).toBe(true);
+    expect(openrouterCalls).toBe(1);
+    expect(groqCalls).toBe(0);
+    expect(geminiCalls).toBe(1);
+    expect(geminiPrompt).toBe(prompt);
+    expect(geminiSystem).toBe(longEnumeratedSystem);
+    const unfitSkip = context.events.find(
+      (event) => event.action === 'Seat Content Unfit for Model' && (event as any).output?.provider === 'groq',
+    );
+    expect(unfitSkip).toBeTruthy();
+    expect((unfitSkip as any).output?.capacityFallback).toBe(true);
+    expect(
+      context.events.some(
+        (event) =>
+          event.action === 'Critic Prompt Compacted for Provider Budget' &&
+          (event as any).output?.provider === 'groq',
+      ),
+    ).toBe(false);
+    expect(
+      context.events.some((event) => event.action === 'Provider Chain Exhausted'),
+    ).toBe(false);
+  });
+
+  it('reports all_providers_exhausted with per-provider reasons when every critic provider returns 429', async () => {
+    const called: string[] = [];
+    ProviderRegistry.register({
+      providerName: 'openrouter',
+      async call() {
+        called.push('openrouter');
+        throw Object.assign(
+          new Error('[RATE_LIMIT_429] OpenRouter rate limit / credit exhaustion: free-models-per-day'),
+          { status: 429 },
+        );
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call() {
+        called.push('gemini');
+        throw Object.assign(new Error('[RATE_LIMIT_429] Gemini quota exceeded: daily request quota exhausted'), {
+          status: 429,
+        });
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'cohere',
+      async call() {
+        called.push('cohere');
+        throw Object.assign(new Error('[RATE_LIMIT_429] Cohere too many requests: trial quota reached'), {
+          status: 429,
+        });
+      },
+    } as any);
+
+    const agent = new Agent(
+      'Risk Critic',
+      'nvidia/nemotron-3.5-lightning:free',
+      'openrouter',
+      'sk-or-v1-test',
+      undefined,
+      [
+        { provider: 'gemini', modelName: 'gemini-3.5-flash-lite', apiKey: 'gemini-test' },
+        { provider: 'cohere', modelName: 'command-a-03-2025', apiKey: 'cohere-test' },
+      ],
+      lbStub,
+      'critic'
+    );
+    agent.preserveFallbackOrder = true;
+    const context = new SwarmContext();
+    let caught: any = null;
+    try {
+      await agent.run('Audit R1 for this game only', context, {
+        responseMimeType: 'application/json',
+        bypassCache: true,
+      });
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeTruthy();
+    expect(caught.outcome).toBe('all_providers_exhausted');
+    expect(caught.message).toContain('all_providers_exhausted');
+    expect(caught.message).toContain('openrouter');
+    expect(caught.message).toContain('free-models-per-day');
+    expect(caught.message).toContain('gemini');
+    expect(caught.message).toContain('quota exceeded');
+    expect(caught.message).toContain('cohere');
+    expect(caught.message).toContain('too many requests');
+    expect(called).toEqual(['openrouter', 'gemini', 'cohere']);
+    expect(Array.isArray(caught.providerFailures)).toBe(true);
+    expect(caught.providerFailures).toHaveLength(3);
+    expect(caught.providerFailures.every((failure: any) => failure.status === 429 && failure.kind === 'capacity')).toBe(true);
+    const exhaustedEvent = context.events.find(
+      (event) => event.action === 'Provider Chain Exhausted' && (event as any).output?.outcome === 'all_providers_exhausted',
+    );
+    expect(exhaustedEvent).toBeTruthy();
+    expect((exhaustedEvent as any).output?.providerFailures).toHaveLength(3);
   });
 
   it('does not open a model cooldown after an Ultra timeout fails without a fallback', async () => {

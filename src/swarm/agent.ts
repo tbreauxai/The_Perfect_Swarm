@@ -25,6 +25,8 @@ import {
     isBillingOrAuthError,
     classifyAuthOrBillingFailure,
     classifyProviderError,
+    assessProviderCapacityFailure,
+    ALL_PROVIDERS_EXHAUSTED_OUTCOME,
     isBadOutputError,
     isGeminiProjectWideFailure,
     LimiterSkipError
@@ -1165,6 +1167,31 @@ export class Agent {
         let lastFailedProvider = this.provider;
         let lastFailedModel = this.modelName;
         let geminiTimeoutRetryUsed = false;
+        const seatLabel = String(this.id || this.role);
+        let capacityChainActive = false;
+        let nonCapacityFailureSeen = false;
+        const capacityFailures: Array<{
+            provider: string;
+            model: string;
+            status: number | null;
+            attempt: number;
+            kind: 'capacity' | 'unfit' | 'unavailable';
+            reason: string;
+        }> = [];
+        const recordProviderFailure = (failure: {
+            provider: string;
+            model: string;
+            status: number | null;
+            attempt: number;
+            kind: 'capacity' | 'unfit' | 'unavailable';
+            reason: string;
+        }) => {
+            capacityFailures.push(failure);
+            const outcome = failure.kind === 'unfit'
+                ? 'unfit_skipped'
+                : (failure.kind === 'unavailable' ? 'provider_unavailable' : 'capacity_failure');
+            console.warn(`[ProviderCapacity] seat=${seatLabel} provider=${failure.provider} model=${failure.model || 'default'} status=${failure.status ?? 'none'} attempt=${failure.attempt} outcome=${outcome} reason=${JSON.stringify(redactErrorSnippet(failure.reason, 180))}`);
+        };
 
         for (let targetIdx = 0; targetIdx < targetChain.length; targetIdx++) {
             throwIfAborted(runSignal);
@@ -1328,6 +1355,45 @@ export class Agent {
                 if (!criticPromptFitsProvider(providerName, targetPrompt, targetSystemInstruction, targetModel)) {
                     const originalPromptChars = targetPrompt.length;
                     const originalSystemChars = targetSystemInstruction?.length || 0;
+                    if (capacityChainActive) {
+                        // A capacity failure moved the seat off its primary provider. Keep the
+                        // seat content unchanged (no trim, no shorter prompt, no capability
+                        // downgrade for the backup); skip unfit backups and try the next one.
+                        const fitRecord = {
+                            strategy: 'unfit' as const,
+                            droppedBlocks: [] as string[],
+                            pages: 1,
+                            originalChars: originalPromptChars + originalSystemChars,
+                            sentChars: 0
+                        };
+                        lastFailedProvider = providerName;
+                        lastFailedModel = targetModel;
+                        lastError = new SeatContentFitError(providerName, targetModel, fitRecord, 'critic');
+                        recordProviderFailure({
+                            provider: providerName,
+                            model: targetModel,
+                            status: null,
+                            attempt: 1,
+                            kind: 'unfit',
+                            reason: `seat_content_unfit_for_model: content kept unchanged for backup ${providerName}/${targetModel}`
+                        });
+                        context.addEvent({
+                            agentRole: eventRole,
+                            action: 'Seat Content Unfit for Model',
+                            modelName: `${currentTarget.provider}/${targetModel}`,
+                            prompt: `Critic content does not fit ${currentTarget.provider}/${targetModel} unchanged; skipped backup without trimming or capability downgrade.`,
+                            output: {
+                                provider: currentTarget.provider,
+                                model: targetModel,
+                                fit: fitRecord,
+                                reason: 'critic_content_unfit_for_model',
+                                capacityFallback: true
+                            },
+                            durationMs: 0
+                        });
+                        if (targetIdx < targetChain.length - 1) continue;
+                        break;
+                    }
                     const payloadFit = fitCriticPayloadToProvider(
                         providerName,
                         targetPrompt,
@@ -1444,18 +1510,33 @@ export class Agent {
                                 sentChars: 0
                             }
                         );
+                        const capacityBackupSkip = capacityChainActive;
+                        if (capacityBackupSkip) {
+                            recordProviderFailure({
+                                provider: String(currentTarget.provider),
+                                model: preCheck.targetModel,
+                                status: null,
+                                attempt: 1,
+                                kind: 'unfit',
+                                reason: `seat_content_unfit_for_model: content kept unchanged for backup ${currentTarget.provider}/${preCheck.targetModel}`
+                            });
+                        }
                         context.addEvent({
                             agentRole: eventRole,
                             action: 'Seat Content Unfit for Model',
                             modelName: `${currentTarget.provider}/${preCheck.targetModel}`,
-                            prompt: `Seat content does not fit ${currentTarget.provider}/${preCheck.targetModel}; stopped without provider switch.`,
+                            prompt: capacityBackupSkip
+                                ? `Seat content does not fit ${currentTarget.provider}/${preCheck.targetModel} unchanged; skipped backup without trimming or capability downgrade.`
+                                : `Seat content does not fit ${currentTarget.provider}/${preCheck.targetModel}; stopped without provider switch.`,
                             output: {
                                 provider: currentTarget.provider,
                                 model: preCheck.targetModel,
-                                reason: 'seat_content_unfit_for_model'
+                                reason: 'seat_content_unfit_for_model',
+                                ...(capacityBackupSkip ? { capacityFallback: true } : {})
                             },
                             durationMs: 0
                         });
+                        if (capacityBackupSkip && targetIdx < targetChain.length - 1) continue;
                         break;
                     }
                     if (skipReason.startsWith('skipped_tpm_wait:')) {
@@ -1494,6 +1575,27 @@ export class Agent {
                     lastFailedProvider = String(currentTarget.provider);
                     lastFailedModel = preCheck.targetModel;
                     lastError = new Error(skipReason);
+                    const skipCapacity = assessProviderCapacityFailure(String(currentTarget.provider), skipReason);
+                    if (skipCapacity.capacity) {
+                        capacityChainActive = true;
+                        recordProviderFailure({
+                            provider: String(currentTarget.provider),
+                            model: preCheck.targetModel,
+                            status: skipCapacity.status,
+                            attempt: 1,
+                            kind: 'capacity',
+                            reason: `limiter skip: ${skipReason}`
+                        });
+                    } else if (capacityChainActive) {
+                        recordProviderFailure({
+                            provider: String(currentTarget.provider),
+                            model: preCheck.targetModel,
+                            status: skipCapacity.status,
+                            attempt: 1,
+                            kind: 'unavailable',
+                            reason: `limiter skip: ${skipReason}`
+                        });
+                    }
                     const redactedSkipReason = redactErrorSnippet(skipReason);
                     const resolvedReason = namedSkipReason
                         || (isBillingCooldownSkip
@@ -2025,6 +2127,9 @@ export class Agent {
                     };
                     context.addEvent(eventBase);
                     SwarmTracer.getInstance().logEvent(eventBase);
+                    if (capacityChainActive) {
+                        console.info(`[ProviderCapacity] seat=${seatLabel} provider=${currentTarget.provider} model=${targetModel} status=200 attempt=${attempt} answeredBy=${currentTarget.provider}/${targetModel}`);
+                    }
 
                     return parsedOutput;
                 } catch (err: any) {
@@ -2079,6 +2184,24 @@ export class Agent {
                         || (providerFailureKind === 'daily_cap' && (httpStatus === 429 || /429|quota|daily|rpd/i.test(errMsg))
                             ? 'daily_cap_reached'
                             : (providerFailureKind === 'rate_limit' && httpStatus === 429 ? 'rate_limited' : null));
+                    const capacityAssessment = isBadOutputFailure
+                        ? { capacity: false, status: httpStatus, kind: 'other' as const, reason: null }
+                        : assessProviderCapacityFailure(String(currentTarget.provider), err);
+                    const isCapacityFailure = Boolean(capacityAssessment.capacity);
+                    const isFitFailure = err instanceof SeatContentFitError || errMsg.includes('seat_content_unfit_for_model');
+                    if (isCapacityFailure) {
+                        capacityChainActive = true;
+                        recordProviderFailure({
+                            provider: String(currentTarget.provider),
+                            model: targetModel,
+                            status: capacityAssessment.status ?? httpStatus,
+                            attempt,
+                            kind: 'capacity',
+                            reason: errMsg
+                        });
+                    } else if (isBadOutputFailure || (!isFitFailure && !errMsg.includes('[LIMITER_SKIP]'))) {
+                        nonCapacityFailureSeen = true;
+                    }
                     const attemptDurationMs = Math.max(0, Date.now() - attemptStartTime);
                     const errorEvent = {
                         agentRole: eventRole,
@@ -2113,6 +2236,16 @@ export class Agent {
                         lastFailedProvider = String(currentTarget.provider);
                         lastFailedModel = targetModel;
                         lastError = err instanceof Error ? err : new Error(errMsg);
+                        if (capacityChainActive) {
+                            recordProviderFailure({
+                                provider: String(currentTarget.provider),
+                                model: targetModel,
+                                status: null,
+                                attempt,
+                                kind: 'unfit',
+                                reason: errMsg
+                            });
+                        }
                         break;
                     }
                     const isLimiterSkip = errMsg.includes('[LIMITER_SKIP]');
@@ -2126,7 +2259,7 @@ export class Agent {
                             errMsg.includes('RESOURCE_EXHAUSTED')
                         );
 
-                    const isTransientRateLimitOrSkip = isRateLimit429 || isLimiterSkip;
+                    const isTransientRateLimitOrSkip = isCapacityFailure || isRateLimit429 || isLimiterSkip;
 
                     const effectiveDisableFallback = Boolean(
                         this.disableFallback ||
@@ -2148,6 +2281,7 @@ export class Agent {
                         );
 
                     const isFailoverEligible =
+                        isCapacityFailure ||
                         isTransientRateLimitOrSkip ||
                         isParseFailure ||
                         (httpStatus !== null && httpStatus >= 500) ||
@@ -2291,6 +2425,9 @@ export class Agent {
                     if ((isFatal || isLimiterSkip || isTimeout) && !hasNextProvider) {
                         break; // Fatal error, limiter skip, or timeout: zero retry on same target
                     }
+                    if (isCapacityFailure && !hasNextProvider) {
+                        break; // 429/quota is provider capacity: no in-place retry without a backup
+                    }
 
                     // If eligible for failover and a backup provider is ready, failover immediately without waiting
                     if ((isFailoverEligible || isFatal || isTimeout || isTransientRateLimitOrSkip || attempt === maxRetries) && hasNextProvider) {
@@ -2394,6 +2531,36 @@ export class Agent {
         }
 
         const durationMs = Date.now() - startTime;
+        const allProvidersExhausted =
+            capacityFailures.length > 0 &&
+            capacityFailures.some((failure) => failure.kind === 'capacity') &&
+            !nonCapacityFailureSeen;
+        if (allProvidersExhausted) {
+            const reasonSummary = capacityFailures
+                .map((failure) => `${failure.provider}/${failure.model || 'default'} status=${failure.status ?? 'none'} attempt=${failure.attempt} ${failure.kind}: ${failure.reason}`)
+                .join(' | ');
+            const exhaustedMessage = `${ALL_PROVIDERS_EXHAUSTED_OUTCOME}: seat=${seatLabel} every provider failed or was unavailable: ${reasonSummary}`;
+            const exhaustedError = lastError && typeof lastError === 'object' ? lastError : new Error(exhaustedMessage);
+            exhaustedError.outcome = ALL_PROVIDERS_EXHAUSTED_OUTCOME;
+            exhaustedError.providerFailures = capacityFailures;
+            exhaustedError.message = exhaustedMessage;
+            lastError = exhaustedError;
+            context.addEvent({
+                agentRole: eventRole,
+                action: 'Provider Chain Exhausted',
+                modelName: `${lastFailedProvider} / ${lastFailedModel}`,
+                prompt: exhaustedMessage,
+                output: {
+                    outcome: ALL_PROVIDERS_EXHAUSTED_OUTCOME,
+                    seat: seatLabel,
+                    providerFailures: capacityFailures,
+                    lastFailedProvider,
+                    lastFailedModel
+                },
+                durationMs
+            });
+            console.warn(`[ProviderCapacity] seat=${seatLabel} provider=chain model=multiple status=${capacityFailures.find((f) => f.kind === 'capacity')?.status ?? 'none'} attempt=${capacityFailures[0]?.attempt ?? 1} outcome=${ALL_PROVIDERS_EXHAUSTED_OUTCOME} answeredBy=none reasons=${JSON.stringify(reasonSummary)}`);
+        }
         const removedProviders = Array.from(removedProvidersSeen);
         if (removedProviders.length > 0) {
             context.addEvent({

@@ -15,7 +15,15 @@ import {
 } from '../../src/swarm/engine/constants.ts';
 import { SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './prompts.ts';
 import { ManagerResponseSchema } from '../../src/swarm/schemas.ts';
-import { adaptShadowSnapshot, ShadowSnapshotError } from './adapter.ts';
+import {
+  adaptShadowSnapshot,
+  DEFAULT_SHADOW_AGENTS,
+  DEFAULT_SHADOW_CRITIC_BACKUP_PROVIDERS,
+  ShadowSnapshotError,
+  withDefaultShadowCriticBackups,
+} from './adapter.ts';
+import { resolveSwarmAgents } from '../../src/swarm/engine/agentResolution.ts';
+import { buildLockedPick } from './daily.ts';
 import { runShadowSwarm, writeShadowReport } from './run.ts';
 
 const SECRET = 'SNAPSHOT_SECRET_SHOULD_NOT_LEAK';
@@ -1446,6 +1454,357 @@ describe('shadow swarm run', () => {
     expect(criticSeat.attempts[2]!.provider).toBe('shadow-critic-backup-mock');
     expect(criticSeat.attempts[2]!.criticRequest!.taskRows).toEqual(['R1', 'R5']);
     expect(report.errors.some((error) => /trying next critic seat/.test(error.message))).toBe(true);
+  });
+
+  it('falls through a 429 on the OpenRouter critic to backup providers, logs seat/provider/model/status/attempt and the backup that answered, and returns a valid manager response', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () => {
+      throw Object.assign(
+        new Error('[RATE_LIMIT_429] OpenRouter rate limit / credit exhaustion: free-models-per-day'),
+        { status: 429 },
+      );
+    };
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    const primaryProvider = PROVIDERS.critic;
+    const backup1Provider = 'shadow-critic-capacity-mock-1';
+    const backup2Provider = 'shadow-critic-capacity-mock-2';
+    const backup1Model = 'capacity-mock-model-1';
+    const backup2Model = 'capacity-mock-model-2';
+    let backup1Calls = 0;
+    const backup2Captured: Array<any> = [];
+    ProviderRegistry.register({
+      providerName: backup1Provider,
+      async call() {
+        backup1Calls += 1;
+        throw Object.assign(
+          new Error('[RATE_LIMIT_429] Gemini quota exceeded: daily request quota exhausted'),
+          { status: 429 },
+        );
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: backup2Provider,
+      async call(options: any) {
+        backup2Captured.push({
+          prompt: options.prompt,
+          systemInstruction: options.systemInstruction,
+          config: options.config,
+          modelName: options.modelName,
+        });
+        return JSON.stringify(DOSSIER_CRITIC_CARD);
+      },
+    } as any);
+    const request = makeDossierRequest();
+    const criticConfig = request.settings.agents.find((agent: any) => agent.id === 'critic');
+    criticConfig.fallbackProviders = [
+      { provider: backup1Provider, model: backup1Model },
+      { provider: backup2Provider, model: backup2Model },
+    ];
+    const snapshot = adaptShadowSnapshot(request);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    let report: Awaited<ReturnType<typeof runSwarm>>;
+    let warnLines: string[] = [];
+    let infoLines: string[] = [];
+    try {
+      report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-429-fallback' });
+    } finally {
+      warnLines = warnSpy.mock.calls.map((args) => args.map(String).join(' '));
+      infoLines = infoSpy.mock.calls.map((args) => args.map(String).join(' '));
+      warnSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+
+    expect(calls.critic).toHaveLength(1);
+    expect(backup1Calls).toBe(1);
+    expect(backup2Captured).toHaveLength(1);
+    expect(calls.manager).toHaveLength(1);
+    expect(report.finalStatus).toBe('ok');
+    expect(report.finalManagerResult).toMatchObject({
+      ui_title: 'Shadow dossier card',
+      wageringPass: false,
+      criticApproved: true,
+    });
+    expect(calls.manager[0]!.prompt).toContain('totals variance');
+
+    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+    expect(criticSeat.status).toBe('ok');
+    expect(criticSeat.provider).toBe(backup2Provider);
+    expect(criticSeat.model).toBe(backup2Model);
+    expect(criticSeat.configuredProvider).toBe(primaryProvider);
+    expect(criticSeat.answeredBy).toEqual({
+      seat: 'critic',
+      role: 'Risk Critic',
+      provider: backup2Provider,
+      model: backup2Model,
+      source: 'fallback',
+      fallbackIndex: 2,
+    });
+    expect(criticSeat.triedCriticSeats).toHaveLength(3);
+    expect(criticSeat.triedCriticSeats![0]).toMatchObject({
+      provider: primaryProvider,
+      model: 'mock-critic-model',
+      source: 'primary',
+      status: 'error',
+    });
+    expect(criticSeat.triedCriticSeats![1]).toMatchObject({
+      provider: backup1Provider,
+      model: backup1Model,
+      source: 'fallback',
+      status: 'error',
+    });
+    expect(criticSeat.triedCriticSeats![2]).toMatchObject({
+      provider: backup2Provider,
+      model: backup2Model,
+      source: 'fallback',
+      status: 'ok',
+    });
+    expect(criticSeat.providerFailures).toHaveLength(2);
+    expect(criticSeat.providerFailures![0]).toMatchObject({
+      seat: 'critic',
+      provider: primaryProvider,
+      model: 'mock-critic-model',
+      status: 429,
+      attempt: 1,
+      kind: 'capacity',
+    });
+    expect(criticSeat.providerFailures![1]).toMatchObject({
+      seat: 'critic',
+      provider: backup1Provider,
+      model: backup1Model,
+      status: 429,
+      attempt: 1,
+      kind: 'capacity',
+    });
+
+    // The backup answers with the same seat content/schema: no trimming or capability downgrade.
+    expect(backup2Captured[0]!.modelName).toBe(backup2Model);
+    expect(backup2Captured[0]!.prompt).toBe(calls.critic[0]!.prompt);
+    expect(backup2Captured[0]!.systemInstruction).toBe(calls.critic[0]!.systemInstruction);
+    expect(backup2Captured[0]!.config.responseJsonSchema).toEqual(calls.critic[0]!.config.responseJsonSchema);
+    expect(backup2Captured[0]!.config.strictJsonSchema).toBe(true);
+    expect(backup2Captured[0]!.config.maxTokens).toBe(calls.critic[0]!.config.maxTokens);
+
+    const primaryLog = warnLines.find((line) => line.includes('provider=' + primaryProvider));
+    expect(primaryLog).toBeTruthy();
+    expect(primaryLog).toContain('seat=critic');
+    expect(primaryLog).toContain('model=mock-critic-model');
+    expect(primaryLog).toContain('status=429');
+    expect(primaryLog).toContain('attempt=1');
+    expect(primaryLog).toContain('free-models-per-day');
+    const backup1Log = warnLines.find((line) => line.includes('provider=' + backup1Provider));
+    expect(backup1Log).toContain('seat=critic');
+    expect(backup1Log).toContain('model=' + backup1Model);
+    expect(backup1Log).toContain('status=429');
+    expect(backup1Log).toContain('attempt=1');
+    const answeredLog = infoLines.find((line) => line.includes('answeredBy=' + backup2Provider + '/' + backup2Model));
+    expect(answeredLog).toBeTruthy();
+    expect(answeredLog).toContain('seat=critic');
+    expect(answeredLog).toContain('provider=' + backup2Provider);
+    expect(answeredLog).toContain('model=' + backup2Model);
+    expect(answeredLog).toContain('status=200');
+    expect(answeredLog).toContain('attempt=1');
+  });
+
+  it('reports all_providers_exhausted with every provider reason when every critic backup returns 429', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () => {
+      throw Object.assign(
+        new Error('[RATE_LIMIT_429] OpenRouter rate limit / credit exhaustion: free-models-per-day'),
+        { status: 429 },
+      );
+    };
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    const backupSpecs = [
+      {
+        provider: 'shadow-critic-exhausted-mock-1',
+        model: 'exhausted-mock-model-1',
+        message: '[RATE_LIMIT_429] Gemini quota exceeded: daily request quota exhausted',
+      },
+      {
+        provider: 'shadow-critic-exhausted-mock-2',
+        model: 'exhausted-mock-model-2',
+        message: '[RATE_LIMIT_429] Cohere too many requests: trial quota reached',
+      },
+      {
+        provider: 'shadow-critic-exhausted-mock-3',
+        model: 'exhausted-mock-model-3',
+        message: '[RATE_LIMIT_429] Groq rate limit exceeded: tokens per minute',
+      },
+    ];
+    const backupCalls: Record<string, number> = {};
+    for (const spec of backupSpecs) {
+      backupCalls[spec.provider] = 0;
+      ProviderRegistry.register({
+        providerName: spec.provider,
+        async call() {
+          backupCalls[spec.provider] = (backupCalls[spec.provider] || 0) + 1;
+          throw Object.assign(new Error(spec.message), { status: 429 });
+        },
+      } as any);
+    }
+    const request = makeDossierRequest();
+    const criticConfig = request.settings.agents.find((agent: any) => agent.id === 'critic');
+    criticConfig.fallbackProviders = backupSpecs.map((spec) => ({ provider: spec.provider, model: spec.model }));
+    const snapshot = adaptShadowSnapshot(request);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    let report: Awaited<ReturnType<typeof runSwarm>>;
+    let warnLines: string[] = [];
+    let infoLines: string[] = [];
+    try {
+      report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-all-exhausted' });
+    } finally {
+      warnLines = warnSpy.mock.calls.map((args) => args.map(String).join(' '));
+      infoLines = infoSpy.mock.calls.map((args) => args.map(String).join(' '));
+      warnSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+
+    expect(calls.critic).toHaveLength(1);
+    for (const spec of backupSpecs) {
+      expect(backupCalls[spec.provider]).toBe(1);
+    }
+    expect(calls.manager).toHaveLength(0);
+    expect(report.finalStatus).toBe('failed');
+    expect(report.finalManagerResult).toBeNull();
+
+    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+    expect(criticSeat.status).toBe('error');
+    expect(criticSeat.errorCode).toBe('all_providers_exhausted');
+    expect(criticSeat.error).toContain('all_providers_exhausted');
+    expect(criticSeat.error).toContain('free-models-per-day');
+    expect(criticSeat.error).toContain('quota exceeded');
+    expect(criticSeat.error).toContain('too many requests');
+    expect(criticSeat.error).toContain('rate limit exceeded');
+    expect(criticSeat.providerFailures).toHaveLength(4);
+    for (const failure of criticSeat.providerFailures!) {
+      expect(failure).toMatchObject({ seat: 'critic', status: 429, attempt: 1, kind: 'capacity' });
+    }
+    expect(criticSeat.providerFailures!.map((failure) => failure.provider)).toEqual([
+      PROVIDERS.critic,
+      ...backupSpecs.map((spec) => spec.provider),
+    ]);
+    expect(criticSeat.triedCriticSeats).toHaveLength(4);
+    expect(criticSeat.triedCriticSeats!.every((trial) => trial.status === 'error')).toBe(true);
+
+    const namedError = report.errors.find(
+      (entry) => entry.seat === 'critic' && entry.errorCode === 'all_providers_exhausted',
+    );
+    expect(namedError).toBeDefined();
+    expect(namedError!.message).toContain('all_providers_exhausted');
+    expect(namedError!.providerFailures).toHaveLength(4);
+    expect(namedError!.message).toContain('free-models-per-day');
+    expect(namedError!.message).toContain('quota exceeded');
+    expect(namedError!.message).toContain('too many requests');
+    expect(namedError!.message).toContain('rate limit exceeded');
+
+    for (const provider of [PROVIDERS.critic, ...backupSpecs.map((spec) => spec.provider)]) {
+      const providerLog = warnLines.find((line) => line.includes('provider=' + provider));
+      expect(providerLog, `missing provider=${provider}; warn lines:\n${warnLines.join('\n')}`).toBeTruthy();
+      expect(providerLog).toContain('seat=critic');
+      expect(providerLog).toContain('status=429');
+      expect(providerLog).toContain('attempt=1');
+    }
+    const exhaustedLog = warnLines.find(
+      (line) => line.includes('[ShadowSeatProvider]') && line.includes('outcome=all_providers_exhausted'),
+    );
+    expect(exhaustedLog, `missing exhausted seat log; warn lines:\n${warnLines.join('\n')}`).toBeTruthy();
+    expect(exhaustedLog).toContain('seat=critic');
+    expect(exhaustedLog).toContain('answeredBy=none');
+    expect(exhaustedLog).toContain('free-models-per-day');
+    expect(exhaustedLog).toContain('quota exceeded');
+    expect(exhaustedLog).toContain('too many requests');
+    expect(exhaustedLog).toContain('rate limit exceeded');
+    expect(infoLines.some((line) => line.includes('backup_answered'))).toBe(false);
+
+    const pick = buildLockedPick({
+      report,
+      snapshot,
+      date: RUN_SLATE,
+      lessons: null,
+      now: RUN_NOW,
+    });
+    expect(pick.status).toBe('no_play');
+    expect(pick.noPlayReason).toContain('all_providers_exhausted');
+  });
+
+  it('fails fast on a non-429 hard critic error without trying backup providers', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () => {
+      throw Object.assign(new Error('Mock API Error (400): Bad request'), { status: 400 });
+    };
+    handlers.manager = () => JSON.stringify(DOSSIER_MANAGER_CARD);
+    let backupCalls = 0;
+    const backupProvider = 'shadow-critic-hard-error-backup-mock';
+    ProviderRegistry.register({
+      providerName: backupProvider,
+      async call() {
+        backupCalls += 1;
+        return JSON.stringify(DOSSIER_CRITIC_CARD);
+      },
+    } as any);
+    const request = makeDossierRequest();
+    const criticConfig = request.settings.agents.find((agent: any) => agent.id === 'critic');
+    criticConfig.fallbackProviders = [
+      { provider: backupProvider, model: 'hard-error-backup-model' },
+      { provider: 'shadow-critic-hard-error-backup-mock-2', model: 'hard-error-backup-model-2' },
+    ];
+    const snapshot = adaptShadowSnapshot(request);
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-critic-hard-error' });
+
+    expect(calls.critic).toHaveLength(1);
+    expect(calls.critic[0]!.modelName).toBe('mock-critic-model');
+    expect(backupCalls).toBe(0);
+    expect(calls.manager).toHaveLength(0);
+    expect(report.finalStatus).toBe('failed');
+    expect(report.finalManagerResult).toBeNull();
+    const criticSeat = report.seats.find((seat) => seat.seat === 'critic')!;
+    expect(criticSeat.status).toBe('error');
+    expect(criticSeat.errorCode).toBeUndefined();
+    expect(criticSeat.error).toMatch(/400|Bad request/);
+    expect(criticSeat.providerFailures).toHaveLength(1);
+    expect(criticSeat.providerFailures![0]).toMatchObject({
+      seat: 'critic',
+      provider: PROVIDERS.critic,
+      model: 'mock-critic-model',
+      status: 400,
+      attempt: 1,
+      kind: 'hard_error',
+    });
+    expect(criticSeat.triedCriticSeats).toHaveLength(1);
+    expect(report.errors.some((entry) => /all_providers_exhausted/.test(entry.message))).toBe(false);
+  });
+
+  it('gives the shadow critic seat at least three keyed backup providers in roster order', () => {
+    expect(DEFAULT_SHADOW_CRITIC_BACKUP_PROVIDERS.length).toBeGreaterThanOrEqual(3);
+    expect(DEFAULT_SHADOW_CRITIC_BACKUP_PROVIDERS.map((backup) => backup.provider)).toEqual([
+      'gemini',
+      'groq',
+      'cohere',
+      'cloudflare',
+      'nvidia',
+    ]);
+    const inputAgents = DEFAULT_SHADOW_AGENTS.map((agent) => ({ ...agent }));
+    const settings = { agents: inputAgents };
+    const enriched = withDefaultShadowCriticBackups(settings);
+    const criticConfig = enriched.agents.find((agent: any) => agent.id === 'critic');
+    expect(criticConfig.fallbackProviders.length).toBeGreaterThanOrEqual(3);
+    expect((inputAgents.find((agent) => agent.id === 'critic') as any).fallbackProviders).toBeUndefined();
+
+    vi.stubEnv('GEMINI_API_KEY', 'gemini-test-key');
+    vi.stubEnv('GROQ_API_KEY', 'groq-test-key');
+    vi.stubEnv('OPENROUTER_API_KEY', 'sk-or-v1-test-key');
+    vi.stubEnv('COHERE_API_KEY', 'cohere-test-key');
+    const resolved = resolveSwarmAgents(enriched, undefined);
+    const fallbacks = resolved.dedicatedCriticAgent!.getFallbacks();
+    expect(fallbacks.length).toBeGreaterThanOrEqual(3);
+    const providerOrder = fallbacks.map((fallback) => String(fallback.provider));
+    expect(new Set(providerOrder)).toEqual(new Set(['gemini', 'groq', 'cohere']));
+    expect(providerOrder.indexOf('gemini')).toBeLessThan(providerOrder.indexOf('cohere'));
   });
 
   it('regression (c): records zero overlap, keeps approved picks, and flags a false Manager consensus claim without an error', async () => {
