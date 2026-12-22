@@ -528,4 +528,31 @@ describe('seat model capability fit', () => {
     expect(waitSpy).toHaveBeenCalled();
     expect(capacitySpy).toHaveBeenCalled();
   });
+
+  it('keeps a lesson longer than 300 chars whole across paged Groq proposer pages', () => {
+    const snapshot = adaptShadowSnapshot(makeRequest(14, SIGNALS));
+    const role = 'Market Proposer';
+    const longLesson =
+      'Jarvis Shadow Lessons (version test, hash test)\n' +
+      'Rules (apply validated rules; candidate/one-game rules need caution):\n' +
+      `- [RULE-LONG] (validated; 2G 1-1-0) Condition: fade a stale total only after confirming the closing line move is driven by confirmed injury news and not a single-book outlier; reason: early moves reset; follow-up: re-check the market 20 minutes before tip-off. ${'detail '.repeat(40)}LESSON_TAIL_SENTINEL`;
+    expect(longLesson.length).toBeGreaterThan(300);
+    const raw = buildProposerSeatPrompt(snapshot, 'a2', role, 'groq', longLesson);
+    const fit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a2',
+      role,
+      lessonsBlock: longLesson,
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      raw,
+    });
+    expect(fit.fits).toBe(true);
+    expect(fit.fit?.pages).toBeGreaterThan(1);
+    expect(fit.pages.length).toBeGreaterThan(1);
+    for (const page of fit.pages) {
+      expect(page.prompt).toContain('Condition: fade a stale total');
+      expect(page.prompt).toContain('LESSON_TAIL_SENTINEL');
+    }
+  });
 });

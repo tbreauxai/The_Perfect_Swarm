@@ -16,8 +16,6 @@ export const SEAT_FEEDBACK_NOTE_MAX_LINES = 4;
 export const SEAT_FEEDBACK_NOTE_MAX_CHARS = 360;
 export const SEAT_FEEDBACK_NOTE_MAX_LESSONS = 2;
 const SEAT_FEEDBACK_CACHE_MAX_PER_SEAT = 8;
-const SEAT_FEEDBACK_SNIPPET_CHARS = 140;
-const SEAT_FEEDBACK_RULE_CHARS = 180;
 
 export type SeatFeedbackKind = 'repair' | 'rewrite' | 'reject';
 
@@ -75,6 +73,14 @@ function cleanLine(value: unknown, maxChars: number): string {
 
 function cleanLessonLine(value: unknown, maxChars: number): string {
     return cleanLine(sanitizeStaleRowReferences(String(value ?? '')), maxChars);
+}
+
+/** Stored seat lesson fields keep their full text; only the derived short note is capped. */
+function cleanWholeLessonLine(value: unknown): string {
+    return sanitizeStaleRowReferences(String(value ?? ''))
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
 }
 
 function cacheKey(appId: string, seat: string): string {
@@ -145,17 +151,17 @@ export async function recordSeatFeedback(input: SeatFeedbackInput): Promise<stri
     const workflowId = cleanLine(input.workflowId || (input.context as any)?.id || 'no-workflow', 120) || 'no-workflow';
     const gameId = resolveGameId(input);
     const kind: SeatFeedbackKind = input.kind;
-    const reason = cleanLessonLine(input.reason, 180) || 'rule_or_field_violation';
-    const fix = cleanLessonLine(input.fix, 180) || 'repaired by deterministic guard';
-    const produced = cleanLessonLine(input.produced, SEAT_FEEDBACK_SNIPPET_CHARS) || 'unknown output';
-    const rule = cleanLessonLine(input.rule || `Seat ${seat}: ${reason}; fix: ${fix}`, SEAT_FEEDBACK_RULE_CHARS)
-        || `Seat ${seat}: ${reason}`;
+    const reason = cleanWholeLessonLine(input.reason) || 'rule_or_field_violation';
+    const fix = cleanWholeLessonLine(input.fix) || 'repaired by deterministic guard';
+    const produced = cleanWholeLessonLine(input.produced) || 'unknown output';
+    const rule = cleanWholeLessonLine(input.rule) || `Seat ${seat}: ${reason}; fix: ${fix}`;
     const source = cleanLine(input.source, 80) || 'seat_feedback';
     // Key on sanitized lesson text so the same repair has one stable id across slates.
     const digest = hashString(`${gameId}|${source}|${kind}|${reason}|${fix}|${produced}|${input.attempt ?? ''}`);
     const lessonId = `seat_feedback:${workflowId}:${seat}:${source}:${digest}`;
     const nowIso = new Date().toISOString();
-    const content = sanitizeStaleRowReferences(`Seat ${seat} (${gameId}): produced "${produced}". Wrong: ${reason}. Fixed: ${fix}.`);
+    // Keep the raw seat output in the produced field only; the embedded lesson text carries the full guidance.
+    const content = sanitizeStaleRowReferences(`Seat ${seat} (${gameId}): Wrong: ${reason}. Fixed: ${fix}.`);
 
     let seen = recordedFeedbackByCortex.get(cortex as object);
     if (!seen) {
@@ -239,7 +245,7 @@ export async function recordSeatFeedbackOnChange(
     if (before === after) return null;
     return recordSeatFeedback({
         ...input,
-        ...(input.produced ? {} : { produced: before.slice(0, SEAT_FEEDBACK_SNIPPET_CHARS) })
+        ...(input.produced ? {} : { produced: before })
     });
 }
 

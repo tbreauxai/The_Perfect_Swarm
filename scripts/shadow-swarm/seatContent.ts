@@ -103,10 +103,7 @@ export function fitProposerSeatContent(params: {
       : 'Lead with directional steam and line movement value; confirm with form and roster health.') +
     ` Hard distinct-game rule: NEVER select two legs from the same event_id; cap parlay legs at ${headers.length}.`;
   const rawLessons = String(lessonsBlock || '').trim();
-  const pagedLessons = rawLessons ? rawLessons.slice(0, 300) : '';
-  const lessonsDropped = rawLessons.length > pagedLessons.length;
-  const droppedBlocks = lessonsDropped ? ['lessons'] : [];
-  const lessonsSection = pagedLessons ? `\n\n${pagedLessons}` : '';
+  const lessonsSection = rawLessons ? `\n\n${rawLessons}` : '';
   const composePrompt = (page: {
     headersText: string;
     dossierText: string;
@@ -144,7 +141,6 @@ export function fitProposerSeatContent(params: {
       headerOptionsLimit: 0,
       toolSchemaChars: 2,
       dossierCharReserve: 35,
-      droppedBlocks,
       composePrompt,
     },
   });

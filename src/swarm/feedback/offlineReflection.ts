@@ -340,8 +340,8 @@ Output strictly valid JSON matching this schema:
 
     // 2. Heuristic fallback if LLM was unavailable or output was invalid
     const fallbackRuleBase = input.correctionText?.trim()
-        ? `Enforce caller correction for "${task.slice(0, 80)}": ${sanitizeStaleRowReferences(input.correctionText.trim()).slice(0, 140)}.`
-        : `Preventative Rule: Re-verify unstated assumptions and anomalies for "${task.slice(0, 100)}" before concluding conviction under ${reason.slice(0, 100)}.`;
+        ? `Enforce caller correction for "${task}": ${sanitizeStaleRowReferences(input.correctionText.trim())}.`
+        : `Preventative Rule: Re-verify unstated assumptions and anomalies for "${task}" before concluding conviction under ${reason}.`;
 
     const rule = sanitizeStaleRowReferences((typeof parsed?.rule === 'string' && parsed.rule.trim().length > 0)
         ? parsed.rule.trim()
@@ -353,11 +353,11 @@ Output strictly valid JSON matching this schema:
 
     const triggerCondition = sanitizeStaleRowReferences((typeof parsed?.triggerCondition === 'string' && parsed.triggerCondition.trim().length > 0)
         ? parsed.triggerCondition.trim()
-        : `domain=${domain}; task~${task.slice(0, 60)}`);
+        : `domain=${domain}; task~${task}`);
 
     const verificationCheck = sanitizeStaleRowReferences((typeof parsed?.verificationCheck === 'string' && parsed.verificationCheck.trim().length > 0)
         ? parsed.verificationCheck.trim()
-        : `Cross-check [ROW_#] evidence and deterministic rollups against: ${rule.slice(0, 120)}`);
+        : `Cross-check [ROW_#] evidence and deterministic rollups against: ${rule}`);
 
     const severity: 'high' | 'medium' =
         input.outcome === 'loss' ||

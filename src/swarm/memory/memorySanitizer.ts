@@ -11,9 +11,6 @@ export const LEGACY_CORTEX_COLLECTIONS = new Set<string>([
 
 export const MAX_USER_PROMPT_CHARS = 160;
 export const MAX_RESULT_SUMMARY_CHARS = 240;
-export const MAX_LESSON_FEEDBACK_CHARS = 300;
-export const MAX_MEMORY_SNIPPET_CHARS = 350;
-export const MAX_CORTEX_MEMORY_BLOCK_CHARS = 1200;
 
 /** Text fields that can be recalled into a prompt or lesson return payload. */
 export const STALE_ROW_TEXT_FIELDS = [
@@ -397,35 +394,6 @@ export function isSafeRetrievedBaseline(record: any): boolean {
     return true;
 }
 
-export function truncateMemorySnippet(
-    text: string,
-    maxChars: number = MAX_MEMORY_SNIPPET_CHARS
-): string {
-    if (!text || typeof text !== 'string') return '';
-    const cleaned = stripContractBoilerplate(text);
-    return truncateCleanText(cleaned, maxChars);
-}
-
-export function capCortexMemoryBlock(
-    text: string,
-    maxChars: number = MAX_CORTEX_MEMORY_BLOCK_CHARS
-): string {
-    if (!text || typeof text !== 'string') return '';
-    const trimmed = text.trim();
-    if (trimmed.length <= maxChars) return trimmed;
-
-    const slice = trimmed.slice(0, maxChars - 3);
-    const lastNewline = slice.lastIndexOf('\n');
-    if (lastNewline >= (maxChars - 3) * 0.45) {
-        return `${slice.slice(0, lastNewline).trimEnd()}...`;
-    }
-    const lastSpace = slice.lastIndexOf(' ');
-    if (lastSpace >= (maxChars - 3) * 0.45) {
-        return `${slice.slice(0, lastSpace).trimEnd()}...`;
-    }
-    return `${slice.trimEnd()}...`;
-}
-
 export function sanitizeMemoryWrite(
     content: string,
     metadata: Record<string, any> = {}
@@ -461,7 +429,7 @@ export function sanitizeMemoryWrite(
             : typeof metadata.feedback === 'string'
               ? metadata.feedback
               : '';
-    const cleanLesson = sanitizeStaleRowReferences(stripContractBoilerplate(rawFeedback, MAX_LESSON_FEEDBACK_CHARS));
+    const cleanLesson = sanitizeStaleRowReferences(stripContractBoilerplate(rawFeedback));
 
     const isStructuredVerdict =
         /\bVerdict:\s*LikelyWinner=/i.test(safeContent) && !containsLegacyContractBoilerplate(safeContent);
@@ -502,7 +470,7 @@ export function sanitizeMemoryWrite(
         }
 
         const joined = parts.join('\n').trim();
-        sanitizedContent = truncateCleanText(sanitizeStaleRowReferences(joined || stripContractBoilerplate(safeContent, 420)), 480);
+        sanitizedContent = sanitizeStaleRowReferences(joined || stripContractBoilerplate(safeContent));
     }
 
     const sanitizedMeta: Record<string, any> = sanitizeMemoryRecallFields({

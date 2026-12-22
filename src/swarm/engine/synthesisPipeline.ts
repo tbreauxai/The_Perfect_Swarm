@@ -1726,9 +1726,6 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         }
     }
 
-    if (!managerLongContext && isHierarchicalTreeReduction && TokenEstimator.estimatePayloadTokens(effectiveDynamicPrompt) >= 4000) {
-        effectiveDynamicPrompt = TokenEstimator.truncateToTokens(effectiveDynamicPrompt, 3900);
-    }
     effectiveDynamicPrompt = fitManagerPromptToProviderCeiling(
         effectiveDynamicPrompt,
         managerInstructionWithFeedback,
