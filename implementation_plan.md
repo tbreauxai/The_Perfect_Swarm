@@ -449,3 +449,16 @@ Base: `main` `d634a94`. Branch: `fix/tps-live-pass-regressions`.
 - [x] `npm run lint`: exit 0
 - [x] `npm run build`: exit 0
 - [x] `node scripts/generate-architecture-map.mjs`: exit 0 (no map diff)
+
+---
+
+## Live pass budget + injury reason (`fix/tps-live-pass-budget`, 2026-12-22)
+
+Base: `main` `6e0d925` (PR #412). Branch off current main; not merged.
+
+- **Paging:** `seatFit.ts` and `seatContent.ts` now greedily pack lesson units at lesson/observation boundaries up to the provider limit, using compact lesson-only system instructions and a minimal prompt with blank scorecard JSON. Lesson-only pages no longer repeat slate context. Shadow proposer/manager `maxGamesPerPage` uses `MAX_SLATE_EVENTS`; required-block lesson chunks attach greedily beside the largest fitting game prefix. A 14,358-char lessons block against Groq `a2` 5,600 chars uses the minimum 3 pages.
+- **Time budget:** `run.ts` and `cli.ts` use a default 360,000ms per-seat timeout (`DEFAULT_SEAT_TIMEOUT_MS`; `timeoutMs` remains an alias). Timeout yields a named `seat_timeout (seat)` outcome naming pages needed and got; other seats continue, and the pipeline continues when all missing proposer scorecards are seat timeouts.
+- **TPM pacing:** `limiter.ts` paces calls up front from the provider TPM limit using the last successful same-agent token log entry, folded into `budgetWaitMs`; failed calls do not consume budget. `agent.ts` passes an agent id, bypasses stale header-only `TokenBudgetManager` gates for paced providers, and keeps local usage enforcement (`tokenBudgetManager.ts` records `usage` vs `headers` source).
+- **Injury reason:** `compactInjuryFields` in `fullSlatePaging.ts` keeps readable named reasons such as `Injury status: unknown (feed reported no injuries)`; unavailable fundamentals/market render as `none` to stay within the lean manager token budget.
+- **Checks:** changed-path 16 files / 152 tests; shadow suite 8 files / 107 tests; full `npm test` exit 0 (unit 384 files / 3010 passed / 6 skipped; portable mock, simulation, dist, CLI, server pass); lint, build, portable mock pass, architecture map all exit 0 with no map diff.
+- **PR:** https://github.com/tbreauxai/The_Perfect_Swarm/pull/413 (open, not merged).
