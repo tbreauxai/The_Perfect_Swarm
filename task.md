@@ -399,3 +399,13 @@ Base: `main` `6e0d925` (PR #412). Branch off current main; do not merge.
 - [x] QA: full `npm test` exit 0 (unit 384 files / 3010 passed / 6 skipped; portable mock-provider, simulation, dist, CLI, server pass).
 - [x] Scribe: updated `task.md`, `implementation_plan.md`, `walkthrough.md`.
 - [x] Git Master: commit `2b6dfb4`, push `fix/tps-live-pass-budget`, open PR **#413** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/413); not merged.
+
+---
+
+## **[Shadow Snapshot Optional Fundamentals | 2026-12-22 | `fix/tps-snapshot-optional-fundamentals`]**
+Base: `main` `22dcbd7d`. Fixes Part A from live DuelOdds `dedb04b7` snapshot `5847d991-365d-4113-b660-e1e87db9da42`.
+- [x] Architect: root cause in `scripts/shadow-swarm/snapshotContext.ts`: whole-side `unavailable` check rejected W-L/Net Margin sides with optional SOS/Adj Eff unavailable.
+- [x] Codesmith: core-field segment check keeps dossier/event present; optional unavailable fields recorded as `Home SOS: unknown (provider_error)` etc. in `dataGaps`/`gapNotes`/slate gap block/board; hard rejection kept for no dossier, no core fundamentals, and missing market.
+- [x] QA: regression tests for W-L+Net Margin with unavailable SOS/Adj Eff and truly missing/no-core fundamentals; changed-path 3 files / 72 tests; shadow 8 files / 109 tests; full unit 384 files / 3012 passed / 6 skipped; lint exit 0; architecture map exit 0 (no diff).
+- [x] Scribe: updated `task.md`, `implementation_plan.md`, `walkthrough.md`.
+- [x] Git Master: commit `ead8dd4`, push `fix/tps-snapshot-optional-fundamentals`, open PR **#414** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/414); not merged.
