@@ -18,6 +18,7 @@ import { runShadowSwarm } from './run.ts';
 import { buildLockedPick } from './daily.ts';
 import { buildSnapshotBoardFreshness } from './lineFreshness.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
+import { parseLessonsMarkdown, renderLessonsPromptBlock } from './lessons.ts';
 
 function buildFixture(gameCount: number) {
   const headers: string[] = [];
@@ -93,6 +94,35 @@ function makeRequest(gameCount: number, agents?: any[]): Record<string, any> {
       ...(agents ? { agents } : {}),
       disableFallback: false,
     },
+  };
+}
+
+function buildLessonsBlockOfLength(targetLength: number): {
+  doc: ReturnType<typeof parseLessonsMarkdown>;
+  block: string;
+  lessonLines: string[];
+} {
+  const renderWith = (bodies: string[]) => {
+    const doc = parseLessonsMarkdown([
+      '## Rules',
+      ...Array.from({ length: 6 }, (_, i) => `- [RULE-0${i + 1}] ${bodies[i]}`),
+      '## Observations',
+      ...Array.from({ length: 6 }, (_, i) => `- [2026-12-20] [OBS-0${i + 1}] ${bodies[6 + i]}`),
+    ].join('\n'));
+    return { doc, block: renderLessonsPromptBlock(doc) };
+  };
+  const probe = renderWith(Array.from({ length: 12 }, () => 'x')).block;
+  const extra = targetLength - probe.length;
+  const per = Math.floor(extra / 12);
+  const remainder = extra - per * 12;
+  const bodies = Array.from({ length: 12 }, (_, i) =>
+    'x'.repeat(1 + Math.max(0, per) + (i < remainder ? 1 : 0)),
+  );
+  const { doc, block } = renderWith(bodies);
+  return {
+    doc,
+    block,
+    lessonLines: block.split('\n').filter((line) => /^-\s*\[[A-Z]+-/.test(line)),
   };
 }
 
@@ -528,6 +558,135 @@ describe('seat model capability fit', () => {
     expect(pick.reasoning).toContain('clean leg; injury risk');
     expect(waitSpy).toHaveBeenCalled();
     expect(capacitySpy).toHaveBeenCalled();
+  });
+
+  it('pages the real 14,358-char lesson set whole across a2 Groq pages and reports a fit', async () => {
+    const snapshot = adaptShadowSnapshot(makeRequest(37, SIGNALS));
+    const role = 'Market Proposer';
+    const { doc, block, lessonLines } = buildLessonsBlockOfLength(14_358);
+    expect(block.length).toBe(14_358);
+    expect(lessonLines).toHaveLength(12);
+    const runNow = new Date('2026-12-19T17:00:00.000Z');
+    const boardFreshness = buildSnapshotBoardFreshness(snapshot, { now: runNow });
+
+    const raw = buildProposerSeatPrompt(snapshot, 'a2', role, undefined, block, boardFreshness);
+    const fit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a2',
+      role,
+      lessonsBlock: block,
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      raw,
+      boardFreshness,
+    });
+
+    expect(fit.fits).toBe(true);
+    expect(fit.fit.strategy).toBe('paged');
+    expect(fit.fit.strategy).not.toBe('unfit');
+    expect(fit.fit.droppedBlocks).toEqual([]);
+    expect(fit.fit.sentChars).toBeGreaterThan(0);
+    expect(fit.fit.pages).toBe(fit.pages.length);
+    expect(fit.pages.length).toBeGreaterThan(1);
+
+    const bounds = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst');
+    for (const page of fit.pages) {
+      expect(seatContentFits(page.systemInstruction, page.prompt, bounds)).toBe(true);
+      expect(page.systemInstruction.length + page.prompt.length).toBeLessThanOrEqual(5600);
+    }
+    const joined = fit.pages.map(page => page.prompt).join('\n');
+    for (const line of lessonLines) {
+      expect(joined).toContain(line);
+    }
+    const lessonOnlyPages = fit.pages.filter(page => /Lessons delivery page/i.test(page.prompt));
+    expect(lessonOnlyPages.length).toBeGreaterThan(0);
+    for (const page of lessonOnlyPages) {
+      expect(page.prompt).toContain('"seat":"a2"');
+      expect(page.prompt).toContain('"edge":0');
+      expect(page.prompt).toContain('"status":"no_play"');
+    }
+    expect(joined).toMatch(/Jarvis Shadow Lessons[^\n]*page 1\/\d+/i);
+    expect(joined).toMatch(/continued on next page/i);
+    expect(joined).toMatch(/continued from previous page/i);
+
+    const eventIds = fit.pages.flatMap(page => page.eventIds);
+    expect(eventIds).toHaveLength(37);
+    expect(new Set(eventIds).size).toBe(37);
+
+    let fakeNow = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    quotaClock = { advance: () => { fakeNow += 60_001; } };
+    vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    const report = await runShadowSwarm(snapshot, {
+      timeoutMs: 15000,
+      runId: 'fit-paged-lessons-14358',
+      now: runNow,
+      slateDate: '2026-12-19',
+      lessons: doc,
+    });
+    expect(report.finalStatus).toBe('ok');
+    const a2 = report.seats.find(seat => seat.seat === 'a2')!;
+    expect(a2.status).toBe('ok');
+    expect(a2.fit!.strategy).toBe('paged');
+    expect(a2.fit!.droppedBlocks).toEqual([]);
+    const a2Calls = calls.filter(call => /market/i.test(call.role));
+    expect(a2Calls).toHaveLength(fit.pages.length);
+    for (let i = 0; i < a2Calls.length; i += 1) {
+      expect(a2Calls[i]!.provider).toBe('groq');
+      expect(a2Calls[i]!.prompt).toBe(fit.pages[i]!.prompt);
+      expect(a2Calls[i]!.system).toBe(fit.pages[i]!.systemInstruction);
+      expect(seatContentFits(a2Calls[i]!.system, a2Calls[i]!.prompt, bounds)).toBe(true);
+    }
+  });
+
+  it('fails a2 on a lesson block that cannot fit after paging with a named block and size reason', async () => {
+    const hugeDoc = parseLessonsMarkdown(
+      [
+        '## Observations',
+        `- [2026-12-20] [OBS-HUGE] ${'x'.repeat(7000)}`,
+      ].join('\n'),
+    );
+    const hugeBlock = renderLessonsPromptBlock(hugeDoc);
+    const snapshot = adaptShadowSnapshot(makeRequest(4, SIGNALS));
+    const role = 'Market Proposer';
+    const raw = buildProposerSeatPrompt(snapshot, 'a2', role, undefined, hugeBlock);
+    const fit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a2',
+      role,
+      lessonsBlock: hugeBlock,
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      raw,
+    });
+    expect(fit.fits).toBe(false);
+    expect(fit.fit.strategy).toBe('unfit');
+    expect(fit.fit.droppedBlocks).toEqual([]);
+    expect(fit.fit.sentChars).toBe(0);
+    expect(fit.unfitReason).toContain('block "lessons"');
+    expect(fit.unfitReason).toContain(`size=${hugeBlock.length} chars`);
+    expect(fit.unfitReason).toContain('provider_limit=5600 chars');
+
+    const report = await runShadowSwarm(snapshot, {
+      timeoutMs: 15000,
+      runId: 'fit-unfit-lessons',
+      now: new Date('2026-12-19T17:00:00.000Z'),
+      slateDate: '2026-12-19',
+      lessons: hugeDoc,
+    });
+    const a2 = report.seats.find(seat => seat.seat === 'a2')!;
+    expect(a2.fit!.strategy).toBe('unfit');
+    expect(a2.status).toBe('error');
+    expect(a2.error).toContain('block "lessons"');
+    expect(a2.error).toContain(`size=${hugeBlock.length} chars`);
+    expect(a2.error).toContain('provider_limit=5600 chars');
+    expect(calls.some(call => /market/i.test(call.role))).toBe(false);
+    expect(report.errors.some(entry =>
+      entry.seat === 'a2' &&
+      /block "lessons"/.test(entry.message) &&
+      new RegExp(`size=${hugeBlock.length} chars`).test(entry.message),
+    )).toBe(true);
   });
 
   it('keeps a lesson longer than 300 chars whole across paged Groq proposer pages', () => {

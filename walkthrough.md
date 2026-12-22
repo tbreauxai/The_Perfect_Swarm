@@ -824,3 +824,12 @@ Base: `main` `d02037c`. Branch: `fix/tps-require-lock-win-probability`.
 - [x] Full `npm test`: exit 0 (unit 383 files / 2994 passed / 6 skipped; portable, simulation, dist, CLI, server pass)
 - [x] Mock live pass: `npm run test:portable` (mock providers, exit 0; no real provider keys)
 - [x] PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/411 (open, not merged)
+
+---
+
+## Live pass regressions: lesson paging + injury summary normalization (`fix/tps-live-pass-regressions`, 2026-12-22)
+
+- Regression 1: a 14,358-char lessons block now pages whole at lesson boundaries for Groq `a2` (5,600-char limit) with continuation markers; every page is delivered in order and each page fits. The fit check reports `strategy: paged`, `droppedBlocks: []`, `sentChars > 0` instead of `unfit`. A single lesson unit that cannot fit fails with `block "lessons" size=<n> chars ... provider_limit=5600 chars` in both fit and run errors.
+- Regression 2: `normalizeInjurySummary` turns `Injuries: None reported | Summary: Home (0 OUT, 0 Q) vs Away (0 OUT, 0 Q) | Health Balance: symmetric`, compact `0O0Q vs 0O0Q`, empty, and metadata-only summaries into `Injury status: unknown (reason: ...)`; snapshot prompts no longer show `Health Balance: symmetric`. Genuine reports with injured players remain `available` with the full list.
+- Tests: `scripts/shadow-swarm/seatModelFit.test.ts` adds the real 14,358-char fit/run-order regression and impossible-block named-reason regression; `src/injuryStatePrompt.test.ts` adds exact live `None reported`, zero-out/empty, and genuine full-report regressions; `scripts/shadow-swarm/snapshotContext.test.ts` adds parsed live dossier/prompt normalization regression.
+- Checks: changed-path tests 4 files / 49 tests + `managerFallback.test.ts` 3 tests pass; shadow suite 8 files / 104 tests pass; full `npm test` exit 0 (unit 384 files / 3005 passed / 6 skipped; portable mock, simulation, dist, CLI, server pass); `npm run lint` exit 0; `npm run build` exit 0; `node scripts/generate-architecture-map.mjs` exit 0 (no map diff).

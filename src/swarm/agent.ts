@@ -841,10 +841,24 @@ function fitManagerPromptForFallback(
         prompt,
         trimSteps: [{
             name: 'manager_prompt_trim',
-            apply: (candidate) => trimPromptToLimit(candidate, limitChars, {
-                scope: 'manager_fallback',
-                marker: PROMPT_TRIM_MARKER
-            }).prompt
+            apply: (candidate) => {
+                let limit = limitChars;
+                const trim = (limitValue: number) => trimPromptToLimit(candidate, limitValue, {
+                    scope: 'manager_fallback',
+                    marker: PROMPT_TRIM_MARKER
+                }).prompt;
+                let trimmed = trim(limit);
+                // The token estimate can be stricter than the char budget; keep the
+                // explicit marked trimmer shrinking until the target actually fits.
+                for (let attempt = 0; attempt < 12; attempt += 1) {
+                    if (trimmed === candidate || seatContentFits(systemInstruction || '', trimmed, bounds)) break;
+                    limit = Math.max(400, Math.floor(limit * 0.85));
+                    const next = trim(limit);
+                    if (next === trimmed) break;
+                    trimmed = next;
+                }
+                return trimmed;
+            }
         }]
     });
     if (!fit.fits || managerEvidenceWouldBeLost(prompt, fit.prompt)) {

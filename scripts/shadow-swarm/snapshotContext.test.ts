@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
 import { formatFullBoardCompactText } from '../../src/swarm/engine/fullBoardContext.ts';
+import { formatTightFullSlateDossier } from '../../src/swarm/engine/fullSlatePaging.ts';
 import { adaptShadowSnapshot } from './adapter.ts';
 import { buildSlateSection } from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
@@ -185,5 +186,47 @@ describe('validateShadowSnapshotContext', () => {
       eventIds: EVENT_IDS,
     });
     expect(result).toMatchObject({ ok: false, reason: 'empty_context_sections' });
+  });
+});
+
+describe('live no-injury snapshot dossier normalization', () => {
+  const liveZeroDossier = [
+    '=== COMPACT SLATE ===',
+    'event_id=nba-1 | sport=basketball_nba | LA Clippers @ Charlotte Hornets | rows=R1:SPR CHA -2.5(-110)',
+    '',
+    '=== MATCHUP & ENVIRONMENTAL INTEL ===',
+    'Matchup: LA Clippers @ Charlotte Hornets [basketball_nba, nba-1]',
+    '',
+    '=== CRITICAL INJURIES & SCRATCHES ===',
+    '[nba-1] LA Clippers @ Charlotte Hornets: None reported | Summary: Home (0 OUT, 0 Q) vs Away (0 OUT, 0 Q) | Health Balance: symmetric',
+    '',
+    '=== GAME DOSSIER: nba-1 ===',
+    'Fundamentals: Home (CHA): W-L 7-3 | PF/PA 110.0/104.0 | Net Margin: +6.0 | L5: 4-1',
+    'Injuries: None reported | Summary: Home (0 OUT, 0 Q) vs Away (0 OUT, 0 Q) | Health Balance: symmetric',
+    'Market: ML CHA(-150) | SPR CHA -2.5(-110)',
+  ].join('\n');
+
+  it('marks the parsed live snapshot as unknown and removes the available balance from prompts', () => {
+    const entries = parseSnapshotUnifiedDossier(liveZeroDossier);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      eventId: 'nba-1',
+      injuryStatus: 'unknown',
+      injuryStatusReason: 'feed_reported_no_injuries',
+    });
+    expect(entries[0]!.injuries).toContain('Injury status: unknown');
+    expect(entries[0]!.injuries).not.toContain('Health Balance: symmetric');
+
+    const tight = formatTightFullSlateDossier(entries, 3000);
+    expect(tight?.text).toContain('Injuries: Injury status: unknown');
+    expect(tight?.text).not.toContain('Health Balance: symmetric');
+    expect(tight?.text).not.toContain('Summary: 0O0Q');
+
+    const snapshot = adaptShadowSnapshot({
+      request_body: { task: 'test', data: liveZeroDossier },
+    });
+    const slate = buildSlateSection(snapshot);
+    expect(slate.text).toContain('Injury status: unknown');
+    expect(slate.text).not.toContain('Health Balance: symmetric');
   });
 });

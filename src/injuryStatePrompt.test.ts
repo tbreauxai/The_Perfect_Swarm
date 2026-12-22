@@ -5,6 +5,7 @@ import { ToolRegistry } from './swarm/tools/registry.ts';
 import { getInjuryAndRosterDeltaTool } from './swarm/tools/dueloddsRpcTools.ts';
 import type { SwarmTool } from './swarm/tools/types.ts';
 import { fetchTwoHopSlateDossier, formatUnifiedPerGameDossier } from './swarm/engine/unifiedDossier.ts';
+import { normalizeInjurySummary } from './swarm/injuryState.ts';
 
 const EVENT_ID = 'nba-401910029';
 const SLATE = `event_id=${EVENT_ID} | sport=basketball_nba | Detroit Pistons @ Atlanta Hawks | commence=2026-11-22T23:00:00Z | options: R1 away Detroit Pistons ML (-118), R2 home Atlanta Hawks ML (+100)`;
@@ -48,6 +49,47 @@ async function dossierPromptFor(payload: unknown, status: number): Promise<strin
   });
   return formatUnifiedPerGameDossier(dossier.entries).text;
 }
+
+describe('normalizeInjurySummary no-real-row live snapshot shapes', () => {
+  it('turns the exact live None reported composite into unknown with a named reason', () => {
+    const live =
+      'Injuries: None reported | Summary: Home (0 OUT, 0 Q) vs Away (0 OUT, 0 Q) | Health Balance: symmetric';
+    const normalized = normalizeInjurySummary(live);
+    expect(normalized.state).toBe('unknown');
+    expect(normalized.reason).toBe('feed_reported_no_injuries');
+    expect(normalized.text).toContain('Injury status: unknown');
+    expect(normalized.text).toContain('reason: feed_reported_no_injuries');
+    expect(normalized.text).not.toContain('Health Balance: symmetric');
+    expect(normalized.text).not.toContain('Summary:');
+  });
+
+  it('turns a zero-out summary with no None reported marker into unknown with a named reason', () => {
+    for (const summary of [
+      'Summary: Home (0 OUT, 0 Q) vs Away (0 OUT, 0 Q) | Health Balance: symmetric',
+      'Summary: 0O0Q vs 0O0Q | Health Balance: symmetric',
+      'Health Balance: symmetric',
+      'Summary:',
+    ]) {
+      const normalized = normalizeInjurySummary(summary);
+      expect(normalized.state).toBe('unknown');
+      expect(normalized.reason).toBeTruthy();
+      expect(normalized.text).toContain('Injury status: unknown');
+      expect(normalized.text).toContain(`reason: ${normalized.reason}`);
+      expect(normalized.text).not.toContain('Health Balance: symmetric');
+    }
+  });
+
+  it('keeps a genuine report listing injured players available with the full list', () => {
+    const genuine =
+      'Injuries: Duke: J. Smith (questionable, ankle) | GT: M. Jones (out, knee) | Summary: Duke (0 OUT, 1 Q) vs Georgia Tech (1 OUT, 0 Q) | Health Balance: uncertain_questionable';
+    const normalized = normalizeInjurySummary(genuine);
+    expect(normalized.state).toBe('available');
+    expect(normalized.text).toBe(genuine);
+    expect(normalized.text).toContain('J. Smith (questionable, ankle)');
+    expect(normalized.text).toContain('M. Jones (out, knee)');
+    expect(normalized.text).toContain('Summary: Duke (0 OUT, 1 Q) vs Georgia Tech (1 OUT, 0 Q)');
+  });
+});
 
 describe('injury read state reaches the seat prompt', () => {
   it('feed error: prompt says injury status is unknown with feed_error reason, never healthy', async () => {

@@ -37,6 +37,7 @@ import {
   SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE,
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
+import { normalizeInjurySummary } from '../../src/swarm/injuryState.ts';
 
 export const SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION =
   'You are the Swarm Scorecard Critic. You audit analyst scorecards against the full board and the exact cited row list. ' +
@@ -61,9 +62,39 @@ export interface PromptParts {
   prompt: string;
 }
 
+function normalizeSnapshotInjuryContextLines(data: string): string[] {
+  let section = '';
+  return data.split(/\r?\n/).map((line) => {
+    const header = line.trim().match(/^===\s*(.+?)\s*===$/);
+    if (header) {
+      section = header[1]!.trim().toUpperCase();
+      return line;
+    }
+    const injuryField = line.match(/^(\s*Injuries\s*:\s*)(.*)$/i);
+    if (injuryField) {
+      const normalized = normalizeInjurySummary(
+        injuryField[2],
+        'missing_injury_data: snapshot has no injury read for this game',
+      );
+      if (normalized.state !== 'available') return `${injuryField[1]}${normalized.text}`;
+      return line;
+    }
+    if (/^CRITICAL INJURIES & SCRATCHES$/i.test(section)) {
+      const entry = line.match(/^(\s*\[[^\]]+\]\s*[^:]+:\s*)(.*)$/);
+      if (entry) {
+        const normalized = normalizeInjurySummary(
+          entry[2],
+          'missing_injury_data: snapshot has no injury read for this game',
+        );
+        if (normalized.state !== 'available') return `${entry[1]}${normalized.text}`;
+      }
+    }
+    return line;
+  });
+}
+
 function buildExtraSnapshotContext(data: string): string {
-  return data
-    .split(/\r?\n/)
+  return normalizeSnapshotInjuryContextLines(data)
     .filter((line) => !/^\s*event_id\s*=/.test(line) && !/^\s*===\s*COMPACT SLATE\s*===\s*$/i.test(line))
     .join('\n')
     .trim();

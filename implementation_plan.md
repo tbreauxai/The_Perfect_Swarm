@@ -420,3 +420,32 @@ Base: `main` `d02037c`. Branch: `fix/tps-require-lock-win-probability`.
 - [x] `npm run build`: exit 0
 - [x] `node scripts/generate-architecture-map.mjs`: exit 0 (no map diff)
 - [x] PR: https://github.com/tbreauxai/The_Perfect_Swarm/pull/411 (open, not merged)
+
+---
+
+## Live pass regressions: lesson paging + injury normalization (`fix/tps-live-pass-regressions`, 2026-12-22)
+
+Base: `main` `d634a94`. Branch: `fix/tps-live-pass-regressions`.
+
+## Root cause
+- Regression 1: `fitProposerSeatContent` gave `a2` a 14,358-char lessons block with a 5,600-char Groq limit. `planFullSlatePages` failed, then `fitByTrim` silently dropped `lessons`, `snapshot_context`, `context`, and `slate_tail`, returning `strategy=unfit`, `sentChars=0`.
+- Regression 2: `normalizeInjurySummary` only recognized bare missing-summary strings. A live composite `Injuries: None reported | Summary: Home (0 OUT, 0 Q) vs Away (0 OUT, 0 Q) | Health Balance: symmetric` (and compact `0O0Q vs 0O0Q`) passed through as `available`, and raw snapshot prompts rendered `Injuries: Health Balance: symmetric Summary: 0O0Q vs 0O0Q`.
+
+## Changes
+- `scripts/shadow-swarm/lessons.ts`: new `splitLessonsPromptBlock(block, maxChars)` splits rendered lessons whole at lesson boundaries into numbered pages (`— page i/N`, `(continued from previous page)`, `[Lessons page i/N — continued on next page]` / `end of lessons`); returns null if one lesson unit cannot fit; falls back to plain-text line boundaries when no bullet markers exist.
+- `src/swarm/engine/seatFit.ts`: required-block paging (`SeatFitRequiredBlock`, `fitRequiredBlockPages`) pages lessons in order, attaches game slate pages where they fit or uses lessons-only pages, plans remaining games without lessons, and never drops a block in `fitByTrim` (only explicit `trimSteps` may trim). Unfit results carry `unfitReason` naming block, size, and provider limit.
+- `scripts/shadow-swarm/seatContent.ts`: proposer/manager pass `requiredBlock` lessons, inject per-page lesson chunks, and lessons-only prompter requires a valid blank no-play scorecard (`seat`, `edge`, `status`).
+- `scripts/shadow-swarm/run.ts`: seat/unfit errors include `unfitReason` so run report shows the named block and size.
+- `src/swarm/injuryState.ts`: `normalizeInjurySummary` detects positive injury counts/status tags as available, and turns `None reported`, empty summaries, zero-out counts (`0 OUT, 0 Q` and `0O0Q`), and metadata-only summaries into unknown with named reasons.
+- `scripts/shadow-swarm/prompts.ts`: raw snapshot injury lines and critical-injury context entries normalize to unknown rather than showing available `Health Balance: symmetric`.
+- `src/swarm/agent.ts`: manager fallback explicit marked trimmer shrinks until token/char fit; evidence loss still refuses.
+- Tests and docs: regressions in `seatModelFit.test.ts`, `injuryStatePrompt.test.ts`, `snapshotContext.test.ts`; README updated.
+
+## Checks
+- [x] Changed-path tests: seatModelFit + injuryStatePrompt + snapshotContext + dailyLoop 4 files / 49 tests pass; managerFallback 3 tests pass
+- [x] Shadow suite: 8 files / 104 tests pass
+- [x] Full `npm test`: exit 0 (unit 384 files / 3005 passed / 6 skipped; portable mock-provider, simulation, dist, CLI, server pass)
+- [x] Mock live pass: `npm run test:portable` exit 0 (no real provider keys)
+- [x] `npm run lint`: exit 0
+- [x] `npm run build`: exit 0
+- [x] `node scripts/generate-architecture-map.mjs`: exit 0 (no map diff)
