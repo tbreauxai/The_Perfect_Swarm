@@ -170,7 +170,7 @@ function usage(): string {
     '  --bet-id <id>       Actual swarm bet/recommendation id for post-lock comparison (auto-find if omitted)',
     '  --reason <text>     Required no-play reason for no-play mode',
     '  --skip-compare      Skip automatic post-lock comparison after pick mode locks',
-    '  --timeout-ms <ms>   Overall seat run timeout (default 240000)',
+    '  --timeout-ms <ms>   Per-seat time budget (default 360000)',
     '  --help              Show this help',
   ].join('\n');
 }

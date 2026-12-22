@@ -40,6 +40,10 @@ import {
 } from './lineFreshness.ts';
 import { splitLessonsPromptBlock } from './lessons.ts';
 
+/** Compact system instructions for lesson-only pages (no slate/board context). */
+export const LESSON_ONLY_SCORECARD_SYSTEM_INSTRUCTION = 'Return JSON only for a lesson-only scorecard page.';
+export const LESSON_ONLY_MANAGER_SYSTEM_INSTRUCTION = 'Return JSON only for a lesson-only manager page.';
+
 /** 380 chars reserved on every paged proposer call for a one-shot repair note. */
 export const PROPOSER_REPAIR_RESERVE_CHARS = 380;
 export const PROPOSER_REPAIR_RESERVE_TEXT = (() => {
@@ -113,8 +117,6 @@ export function fitProposerSeatContent(params: {
     total: number;
   }, extras?: SeatFitPagingExtras) => {
     const pageLessons = extras?.requiredBlockText !== undefined ? extras.requiredBlockText : rawLessons;
-    const lessonsSection = pageLessons ? `\n\n${pageLessons}` : '';
-    const base = `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleLine}${lessonsSection}`;
     if (extras?.blockOnly) {
       const blankCard = JSON.stringify({
         seat,
@@ -125,10 +127,12 @@ export function fitProposerSeatContent(params: {
         status: 'no_play',
       });
       return (
-        `${base}\n\nLessons delivery page ${page.index + 1}/${page.total} (no game slate on this page).` +
-        `\n\nThis page delivers lesson guidance only. Return ONLY this valid scorecard JSON with no game picks: ${blankCard}`
+        `${pageLessons}\n\nLessons delivery page ${page.index + 1}/${page.total} (lesson guidance only; no slate context).` +
+        `\n\nReturn ONLY this valid scorecard JSON with no game picks: ${blankCard}`
       );
     }
+    const lessonsSection = pageLessons ? `\n\n${pageLessons}` : '';
+    const base = `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleLine}${lessonsSection}`;
     const pageEventIds = new Set((page.eventIds || []).map((id) => String(id).toLowerCase()));
     const pageRowIds = boardFreshness.rowIds.filter((rowId) =>
       pageEventIds.has((boardFreshness.eventIdByRow.get(rowId) || '').toLowerCase())
@@ -151,10 +155,12 @@ export function fitProposerSeatContent(params: {
       headers,
       entries,
       pagedSystemInstruction: COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION,
+      blockOnlySystemInstruction: LESSON_ONLY_SCORECARD_SYSTEM_INSTRUCTION,
+      blockOnlySuffix: '',
       suffix: renderCompactScorecardInstruction(seat, scorecardV2()),
       repairReserveText: PROPOSER_REPAIR_RESERVE_TEXT,
       maxPages: MAX_SLATE_EVENTS,
-      maxGamesPerPage: 7,
+      maxGamesPerPage: MAX_SLATE_EVENTS,
       headerOptionsLimit: 0,
       toolSchemaChars: 2,
       dossierCharReserve: 35,
@@ -279,8 +285,10 @@ export function fitManagerSeatContent(params: {
       headers,
       entries,
       pagedSystemInstruction: pagedSystem,
+      blockOnlySystemInstruction: LESSON_ONLY_MANAGER_SYSTEM_INSTRUCTION,
+      blockOnlySuffix: '',
       maxPages: MAX_SLATE_EVENTS,
-      maxGamesPerPage: 7,
+      maxGamesPerPage: MAX_SLATE_EVENTS,
       headerOptionsLimit: 0,
       toolSchemaChars: 2,
       dossierCharReserve: 96,

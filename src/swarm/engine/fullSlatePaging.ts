@@ -193,6 +193,27 @@ interface CompactInjuryFields {
   summaryUltra: string;
 }
 
+const INJURY_UNKNOWN_REASON_WORDS: Record<string, string> = {
+  feed_reported_no_injuries: 'feed reported no injuries',
+  feed_reported_zero_injury_counts: 'feed reported zero injury counts',
+  feed_reported_no_injury_report: 'feed reported no injury report',
+  feed_reported_no_injury_rows: 'feed reported no injury rows',
+  missing_injury_data: 'missing injury data',
+  empty_feed: 'empty feed',
+  injury_data_unavailable: 'injury data unavailable',
+};
+
+/** Short readable words for the normalized unknown-injury reason code. */
+function readableInjuryUnknownReason(reason: unknown): string {
+  const raw = compactWhitespace(reason);
+  if (!raw) return '';
+  const primary = raw.split(':')[0]!.trim().toLowerCase();
+  if (INJURY_UNKNOWN_REASON_WORDS[primary]) return INJURY_UNKNOWN_REASON_WORDS[primary]!;
+  const words = primary.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (words) return words;
+  return raw.replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 function compactInjuryFields(entry: UnifiedGameDossierEntry): CompactInjuryFields {
   const normalized = normalizeInjurySummary(
     entry.injuries,
@@ -201,9 +222,13 @@ function compactInjuryFields(entry: UnifiedGameDossierEntry): CompactInjuryField
   const hasPresentInjuryStatus =
     normalized.state === 'available' ||
     /\b(?:OUT|DOUBTFUL|QUESTIONABLE|PROBABLE|IR|INJURED\s+RESERVE|SUSPENDED)\b/i.test(normalized.text);
+  const unknownReason = readableInjuryUnknownReason(normalized.reason || entry.injuryStatusReason);
+  const unknownLine = unknownReason
+    ? `Injury status: unknown (${unknownReason})`
+    : 'Injury status: unknown';
   const compressed = hasPresentInjuryStatus
     ? compactWhitespace(compressDossierPillarSummary('get_injury_and_roster_delta', normalized.text))
-    : 'Injury status: unknown';
+    : unknownLine;
   const healthRaw = compressed.match(/Health\s*Balance:\s*([^|\n]+)/i)?.[1]?.trim() || '';
   const healthShort = compactWhitespace(healthRaw.replace(/\s*\([^)]*\)/g, ' ')) || healthRaw;
   const healthTag = compactWhitespace(healthShort.split(/\s+/)[0] || healthShort);
@@ -610,7 +635,10 @@ export function formatTightFullSlateDossier(
     const lines = [meta.header];
     if (meta.rowsLine) lines.push(meta.rowsLine);
     if (meta.venueLine) lines.push(meta.venueLine);
-    lines.push(`Fundamentals: ${fund}`, `Injuries: ${inj}`, `Market: ${mkt}`);
+    // Keep unavailable placeholders to one word so readable injury reasons stay in budget.
+    const fundText = /^unavailable$/i.test(fund) ? 'none' : fund;
+    const marketText = /^unavailable$/i.test(mkt) ? 'none' : mkt;
+    lines.push(`Fundamentals: ${fundText}`, `Injuries: ${inj}`, `Market: ${marketText}`);
     if (meta.asOfLine) lines.push(meta.asOfLine);
     if (meta.gapLine) lines.push(meta.gapLine);
     return lines.join('\n');

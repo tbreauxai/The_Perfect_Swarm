@@ -70,8 +70,12 @@ export interface SeatFitPagingInput {
   entries: UnifiedGameDossierEntry[];
   /** System instruction used only for the paged delivery (same for every model). */
   pagedSystemInstruction?: string;
+  /** Compact system instruction for required-block-only pages (no slate/board context). */
+  blockOnlySystemInstruction?: string;
   /** Text appended to every paged prompt after planning (included in the fit budget). */
   suffix?: string;
+  /** Suffix for required-block-only pages; defaults to `suffix`, empty omits it. */
+  blockOnlySuffix?: string;
   /** Extra budget held back for a one-shot repair note (not sent initially). */
   repairReserveText?: string;
   maxPages?: number;
@@ -256,6 +260,8 @@ function fitRequiredBlockPages(params: {
   const toolSchemaChars = paging.toolSchemaChars ?? 2;
   const maxGamesPerPage = paging.maxGamesPerPage ?? 7;
   const headerOptionsLimit = paging.headerOptionsLimit ?? 0;
+  const blockOnlySystem = paging.blockOnlySystemInstruction ?? pagedSystem;
+  const blockOnlySuffix = paging.blockOnlySuffix ?? suffix;
   const emptyPage = (index = 0, total = 1) => ({
     headersText: '',
     dossierText: '',
@@ -278,14 +284,16 @@ function fitRequiredBlockPages(params: {
     blockOnly: true,
   });
   const wrapperChars = Math.max(0, probeOneChar.length - probeNoBlock.length - 1);
+  // Lesson-only pages use a compact system instruction and no slate suffix, so the
+  // greedy lesson splitter gets the full provider budget and fills each page.
   const maxBlockCharsBase =
     bounds.maxPromptChars -
-    pagedSystem.length -
+    blockOnlySystem.length -
     toolSchemaChars -
-    reservedSuffix.length -
+    blockOnlySuffix.length -
     probeNoBlock.length -
     wrapperChars -
-    16;
+    8;
   if (maxBlockCharsBase < 1) {
     return { reason: failReason('no page space remains for lesson pages') };
   }
@@ -308,7 +316,7 @@ function fitRequiredBlockPages(params: {
         requiredBlockPage: { index, total: candidate.length },
         blockOnly: true,
       });
-      if (!seatContentFits(pagedSystem, `${probe}${suffix}`, bounds)) {
+      if (!seatContentFits(blockOnlySystem, `${probe}${blockOnlySuffix}`, bounds)) {
         allFit = false;
         break;
       }
@@ -347,7 +355,6 @@ function fitRequiredBlockPages(params: {
     const chunk = chunks[chunkIndex]!;
     let attached: { headersText: string; dossierText: string; eventIds: string[] } | undefined;
     if (cursor < headers.length) {
-      const slice = headers.slice(cursor, Math.min(headers.length, cursor + maxGamesPerPage));
       const localCompose = (page: {
         headersText: string;
         dossierText: string;
@@ -360,24 +367,29 @@ function fitRequiredBlockPages(params: {
           requiredBlockPage: { index: chunkIndex, total: chunks!.length },
           blockOnly: false,
         });
-      const one = planFullSlatePages({
-        headers: slice,
-        entries,
-        systemInstruction: pagedSystem,
-        maxPromptChars: Math.max(1, bounds.maxPromptChars - 16),
-        ...inputTokens,
-        maxPages: 1,
-        maxGamesPerPage,
-        headerOptionsLimit,
-        toolSchemaChars,
-        ...(paging.dossierCharReserve !== undefined ? { dossierCharReserve: paging.dossierCharReserve } : {}),
-        reservedSuffix,
-        composePrompt: localCompose,
-      });
-      if (one && one.pages.length > 0) {
-        const page = one.pages[0]!;
-        attached = { headersText: page.headersText, dossierText: page.dossierText, eventIds: page.eventIds };
-        cursor += page.eventIds.length;
+      // Greedily attach the most games that fit beside this lesson chunk.
+      const maxAttach = Math.min(maxGamesPerPage, headers.length - cursor);
+      for (let count = maxAttach; count >= 1; count -= 1) {
+        const one = planFullSlatePages({
+          headers: headers.slice(cursor, cursor + count),
+          entries,
+          systemInstruction: pagedSystem,
+          maxPromptChars: Math.max(1, bounds.maxPromptChars - 16),
+          ...inputTokens,
+          maxPages: 1,
+          maxGamesPerPage: count,
+          headerOptionsLimit,
+          toolSchemaChars,
+          ...(paging.dossierCharReserve !== undefined ? { dossierCharReserve: paging.dossierCharReserve } : {}),
+          reservedSuffix,
+          composePrompt: localCompose,
+        });
+        if (one && one.pages.length === 1 && one.pages[0]!.eventIds.length === count) {
+          const page = one.pages[0]!;
+          attached = { headersText: page.headersText, dossierText: page.dossierText, eventIds: page.eventIds };
+          cursor += count;
+          break;
+        }
       }
     }
     planned.push({ kind: 'block', chunkIndex, chunk, ...(attached ? { slate: attached } : {}) });
@@ -474,12 +486,13 @@ function fitRequiredBlockPages(params: {
         { requiredBlockText: '', requiredBlockPage: { index: 0, total: 1 }, blockOnly: false },
       );
     }
+    const isBlockOnly = item.kind === 'block' && !item.slate;
     const page: SeatFitPage = {
       index,
       total,
       eventIds,
-      systemInstruction: pagedSystem,
-      prompt: `${prompt}${suffix}`,
+      systemInstruction: isBlockOnly ? blockOnlySystem : pagedSystem,
+      prompt: `${prompt}${isBlockOnly ? blockOnlySuffix : suffix}`,
     };
     if (!seatContentFits(page.systemInstruction, page.prompt, bounds)) {
       return { reason: failReason(`page ${index + 1}/${total} still exceeds the ${bounds.maxPromptChars} char limit`) };

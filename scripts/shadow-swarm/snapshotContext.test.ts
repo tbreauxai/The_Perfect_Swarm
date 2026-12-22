@@ -218,7 +218,7 @@ describe('live no-injury snapshot dossier normalization', () => {
     expect(entries[0]!.injuries).not.toContain('Health Balance: symmetric');
 
     const tight = formatTightFullSlateDossier(entries, 3000);
-    expect(tight?.text).toContain('Injuries: Injury status: unknown');
+    expect(tight?.text).toContain('Injuries: Injury status: unknown (feed reported no injuries)');
     expect(tight?.text).not.toContain('Health Balance: symmetric');
     expect(tight?.text).not.toContain('Summary: 0O0Q');
 
@@ -228,5 +228,27 @@ describe('live no-injury snapshot dossier normalization', () => {
     const slate = buildSlateSection(snapshot);
     expect(slate.text).toContain('Injury status: unknown');
     expect(slate.text).not.toContain('Health Balance: symmetric');
+  });
+
+  it('keeps every named unknown-injury reason in the compact dossier line as short readable words', () => {
+    const baseEntries = parseSnapshotUnifiedDossier(liveZeroDossier);
+    const cases: Array<[string, string]> = [
+      ['feed_reported_no_injuries', 'feed reported no injuries'],
+      ['feed_reported_zero_injury_counts', 'feed reported zero injury counts'],
+      ['feed_reported_no_injury_report', 'feed reported no injury report'],
+      ['feed_reported_no_injury_rows', 'feed reported no injury rows'],
+      ['empty_feed: injury feed returned no rows', 'empty feed'],
+      ['missing_injury_data: no injury read carried for this game', 'missing injury data'],
+    ];
+    for (const [reason, readable] of cases) {
+      const entry = {
+        ...baseEntries[0]!,
+        eventId: `nba-${reason.split(':')[0]}`,
+        injuries: '',
+        injuryStatusReason: reason,
+      };
+      const tight = formatTightFullSlateDossier([entry], 3000);
+      expect(tight?.text).toContain(`Injuries: Injury status: unknown (${readable})`);
+    }
   });
 });

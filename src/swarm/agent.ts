@@ -884,7 +884,8 @@ function checkTargetLimits(
     maxBudgetWait: number,
     groqMode?: 'chat' | 'morning',
     primaryProvider?: string,
-    criticMode?: boolean
+    criticMode?: boolean,
+    agentId?: string
 ): {
     ok: boolean;
     targetModel: string;
@@ -913,8 +914,13 @@ function checkTargetLimits(
             estimatedWaitMs: UNSATISFIABLE_BUDGET_WAIT_MS
         };
     }
-    const limiterWait = globalProviderLimiter.budgetWaitMs(String(target.provider), estimatedTokens, targetModel);
-    const canAlloc = globalTokenBudgetManager.canAllocate(target.provider as any, estimatedTokens, targetModel);
+    const limiterWait = globalProviderLimiter.budgetWaitMs(String(target.provider), estimatedTokens, targetModel, agentId);
+    // A provider/model with its own TPM limit is paced by the limiter up front;
+    // provider response-header remaining counts must not force a ~58s window stall.
+    // Locally recorded usage (recordUsage) is still enforced.
+    const limiterPaces = globalProviderLimiter.hasUpfrontTokenPacing(String(target.provider), targetModel) &&
+        !globalTokenBudgetManager.hasRecordedUsage(String(target.provider), targetModel);
+    const canAlloc = limiterPaces ? true : globalTokenBudgetManager.canAllocate(target.provider as any, estimatedTokens, targetModel);
     const managerWait = canAlloc
         ? 0
         : globalTokenBudgetManager.estimateWaitMs(target.provider as any, estimatedTokens, targetModel);
@@ -933,7 +939,9 @@ function checkTargetLimits(
             estimatedWaitMs
         };
     }
-    const remainingBudget = globalTokenBudgetManager.getRemainingBudget(target.provider as any, targetModel);
+    const remainingBudget = limiterPaces
+        ? Number.MAX_SAFE_INTEGER
+        : globalTokenBudgetManager.getRemainingBudget(target.provider as any, targetModel);
     if (!canAlloc || remainingBudget < estimatedTokens) {
         if (managerWait > maxBudgetWait) {
             return {
@@ -965,7 +973,8 @@ function hasHealthyFastAlternative(
     prompt: string,
     systemInstruction: string | undefined,
     groqMode?: 'chat' | 'morning',
-    criticMode?: boolean
+    criticMode?: boolean,
+    agentId?: string
 ): boolean {
     for (let j = currentIndex + 1; j < targetChain.length; j++) {
         const cand = targetChain[j];
@@ -980,7 +989,8 @@ function hasHealthyFastAlternative(
             FAILOVER_MAX_TPM_WAIT_MS,
             groqMode,
             primaryProvider,
-            criticMode
+            criticMode,
+            agentId
         );
         if (candCheck.ok && candCheck.estimatedWaitMs <= FAILOVER_MAX_TPM_WAIT_MS) {
             return true;
@@ -1400,7 +1410,8 @@ export class Agent {
                 targetPrompt,
                 targetSystemInstruction,
                 config?.groqMode,
-                isCriticRole
+                isCriticRole,
+                this.id || this.role
             );
             const maxBudgetWait = hasFastBackup
                 ? Math.min(baseMaxBudgetWait, FAILOVER_MAX_TPM_WAIT_MS)
@@ -1413,7 +1424,8 @@ export class Agent {
                 maxBudgetWait,
                 config?.groqMode,
                 String(this.provider),
-                isCriticRole
+                isCriticRole,
+                this.id || this.role
             );
             if (!preCheck.ok) {
                 if (!preCheck.needsBudgetWait) {
@@ -1522,7 +1534,7 @@ export class Agent {
                 const rawWaitMs = Math.min(
                     maxBudgetWait,
                     Math.max(
-                        globalProviderLimiter.budgetWaitMs(String(currentTarget.provider), preCheck.estimatedTokens, preCheck.targetModel),
+                        globalProviderLimiter.budgetWaitMs(String(currentTarget.provider), preCheck.estimatedTokens, preCheck.targetModel, this.id || this.role),
                         preCheck.estimatedWaitMs || 0
                     )
                 );
@@ -1532,8 +1544,12 @@ export class Agent {
                 if (Number.isFinite(waitMs) && waitMs > 0) {
                     await new Promise(resolve => setTimeout(resolve, waitMs));
                 }
-                const canAllocateAfterWait = globalTokenBudgetManager.canAllocate(currentTarget.provider, preCheck.estimatedTokens, preCheck.targetModel);
-                const remainingAfterWait = globalTokenBudgetManager.getRemainingBudget(currentTarget.provider, preCheck.targetModel);
+                const limiterPaces = globalProviderLimiter.hasUpfrontTokenPacing(currentTarget.provider, preCheck.targetModel) &&
+                    !globalTokenBudgetManager.hasRecordedUsage(currentTarget.provider, preCheck.targetModel);
+                const canAllocateAfterWait = limiterPaces || globalTokenBudgetManager.canAllocate(currentTarget.provider, preCheck.estimatedTokens, preCheck.targetModel);
+                const remainingAfterWait = limiterPaces
+                    ? Number.MAX_SAFE_INTEGER
+                    : globalTokenBudgetManager.getRemainingBudget(currentTarget.provider, preCheck.targetModel);
                 if (!canAllocateAfterWait || remainingAfterWait < preCheck.estimatedTokens) {
                     const reason = `token budget remaining ${remainingAfterWait} < ${preCheck.estimatedTokens}; shifting seat`;
                     let budgetFallback: ProviderCredential | undefined;
@@ -1723,7 +1739,8 @@ export class Agent {
                                 provider: String(currentTarget.provider),
                                 model: targetModel,
                                 estTokens: estimateTokens(payloadToEstimate),
-                                maxBudgetWaitMs: maxBudgetWait
+                                maxBudgetWaitMs: maxBudgetWait,
+                                agentId: this.id || this.role
                             },
                             () => lb.executeWithTelemetry(
                                 currentTarget.provider,
@@ -2294,12 +2311,13 @@ export class Agent {
                                 targetPrompt,
                                 targetSystemInstruction,
                                 config?.groqMode,
-                                isCriticRole
+                                isCriticRole,
+                                this.id || this.role
                             );
                             const candMaxWait = candHasFastBackup
                                 ? Math.min(baseMaxBudgetWait, FAILOVER_MAX_TPM_WAIT_MS)
                                 : baseMaxBudgetWait;
-                            if (checkTargetLimits(cand, this.modelName, targetPrompt, targetSystemInstruction, candMaxWait, config?.groqMode, String(this.provider), isCriticRole).ok) {
+                            if (checkTargetLimits(cand, this.modelName, targetPrompt, targetSystemInstruction, candMaxWait, config?.groqMode, String(this.provider), isCriticRole, this.id || this.role).ok) {
                                 realFallback = cand;
                                 realFallbackIdx = j;
                                 break;

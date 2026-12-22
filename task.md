@@ -388,3 +388,14 @@ Base: `main` `d634a94` (after PR #411).
 - [x] QA: regressions in `scripts/shadow-swarm/seatModelFit.test.ts` (14,358-char lessons block pages whole for 37-game Groq a2 with every lesson present, fit reports `paged` not `unfit`, all 37 events covered once, all pages delivered in order; impossible lesson block fails with `block "lessons" size=... chars` in fit and run errors), `src/injuryStatePrompt.test.ts` (exact live `None reported` shape, zero-out/empty shapes, genuine full report), `scripts/shadow-swarm/snapshotContext.test.ts` (parsed live dossier `injuryStatus: unknown` with reason and prompts remove available balance).
 - [x] QA: changed-path tests 4 files / 49 tests + `managerFallback.test.ts` 3 tests pass; shadow suite 8 files / 104 tests pass; `npm test` exit 0 (unit 384 files / 3005 passed / 6 skipped; portable mock-provider, simulation, dist, CLI, server pass); `npm run lint` exit 0; `npm run build` exit 0; `node scripts/generate-architecture-map.mjs` exit 0 (no map diff); mock live pass `npm run test:portable` exit 0.
 - [x] Scribe: updated `scripts/shadow-swarm/README.md`, `task.md`, `implementation_plan.md`, `walkthrough.md`.
+
+---
+
+## **[Live Pass Budget + Injury Reason | 2026-12-22 | `fix/tps-live-pass-budget`]**
+Base: `main` `6e0d925` (PR #412). Branch off current main; do not merge.
+- [x] Architect: mapped Groq `a2` 18-page (7 lesson + 11 slate) failure vs 240s global limit, page packing budget, and `compactInjuryFields` reason loss.
+- [x] Codesmith: lesson pages packed greedily at boundaries with compact lesson-only system/prompt (no slate context); removed hard 7-game cap; per-seat 360s budget with named `seat_timeout` outcome and continuation for other seats; up-front TPM pacing per provider/model/seat; compact injury unknown line carries readable reason.
+- [x] QA: changed-path tests 16 files / 152 tests pass; shadow suite 8 files / 107 tests pass; `npm run lint` exit 0; `npm run build` exit 0; `npm run test:portable` exit 0; architecture map exit 0.
+- [x] QA: full `npm test` exit 0 (unit 384 files / 3010 passed / 6 skipped; portable mock-provider, simulation, dist, CLI, server pass).
+- [x] Scribe: updated `task.md`, `implementation_plan.md`, `walkthrough.md`.
+- [x] Git Master: commit `2b6dfb4`, push `fix/tps-live-pass-budget`, open PR **#413** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/413); not merged.

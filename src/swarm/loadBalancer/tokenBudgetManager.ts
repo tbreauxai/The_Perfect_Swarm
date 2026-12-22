@@ -10,6 +10,8 @@ export interface TokenUsageRecord {
     timestamp: number;
     tokens: number;
     agentId?: string;
+    /** `usage` = locally recorded consumption; `headers` = provider response-header estimate. */
+    source?: 'usage' | 'headers';
 }
 
 export interface TokenBudgetMetrics {
@@ -114,10 +116,24 @@ export class TokenBudgetManager {
             list = [];
             this.usageRecords.set(key, list);
         }
-        list.push({ timestamp: now, tokens: safeTokens, agentId });
+        list.push({ timestamp: now, tokens: safeTokens, agentId, source: 'usage' });
 
         const prevCum = this.cumulativeTokens.get(key) || 0;
         this.cumulativeTokens.set(key, prevCum + safeTokens);
+    }
+
+    /** True when the current window holds locally recorded usage (not just provider headers). */
+    hasRecordedUsage(provider: Provider | string, model?: string): boolean {
+        const now = Date.now();
+        const keys = new Set<string>([this.resolveBucketKey(provider, model)]);
+        const prov = String(provider).toLowerCase().trim();
+        if (prov) keys.add(prov);
+        for (const key of keys) {
+            this.cleanOldRecords(key, now);
+            const records = this.usageRecords.get(key) || [];
+            if (records.some(r => r.source !== 'headers')) return true;
+        }
+        return false;
     }
 
     getTokensUsedInWindow(provider: Provider, model?: string): number {
@@ -191,7 +207,7 @@ export class TokenBudgetManager {
                 const limit = this.getTpmLimit(key);
                 const calculatedUsed = Math.max(0, limit - remainingTokens);
                 const now = Date.now();
-                this.usageRecords.set(key, [{ timestamp: now, tokens: calculatedUsed }]);
+                this.usageRecords.set(key, [{ timestamp: now, tokens: calculatedUsed, source: 'headers' }]);
             }
         }
 
