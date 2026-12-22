@@ -19,8 +19,10 @@ import {
   adaptShadowSnapshot,
   DEFAULT_SHADOW_AGENTS,
   DEFAULT_SHADOW_CRITIC_BACKUP_PROVIDERS,
+  DEFAULT_SHADOW_MANAGER_BACKUP_PROVIDERS,
   ShadowSnapshotError,
   withDefaultShadowCriticBackups,
+  withDefaultShadowManagerBackups,
 } from './adapter.ts';
 import { resolveSwarmAgents } from '../../src/swarm/engine/agentResolution.ts';
 import { buildLockedPick } from './daily.ts';
@@ -1805,6 +1807,325 @@ describe('shadow swarm run', () => {
     const providerOrder = fallbacks.map((fallback) => String(fallback.provider));
     expect(new Set(providerOrder)).toEqual(new Set(['gemini', 'groq', 'cohere']));
     expect(providerOrder.indexOf('gemini')).toBeLessThan(providerOrder.indexOf('cohere'));
+  });
+
+  it('gives the shadow manager seat at least three keyed backup providers in roster order', () => {
+    expect(DEFAULT_SHADOW_MANAGER_BACKUP_PROVIDERS.length).toBeGreaterThanOrEqual(3);
+    expect(DEFAULT_SHADOW_MANAGER_BACKUP_PROVIDERS.map((backup) => backup.provider)).toEqual([
+      'groq',
+      'openrouter',
+      'cohere',
+      'cloudflare',
+      'nvidia',
+    ]);
+    const inputAgents = DEFAULT_SHADOW_AGENTS.map((agent) => ({ ...agent }));
+    const settings = { agents: inputAgents };
+    const enriched = withDefaultShadowManagerBackups(settings);
+    const managerConfig = enriched.agents.find((agent: any) => agent.id === 'manager');
+    expect(managerConfig.fallbackProviders.length).toBeGreaterThanOrEqual(3);
+    expect((inputAgents.find((agent) => agent.id === 'manager') as any).fallbackProviders).toBeUndefined();
+
+    vi.stubEnv('GEMINI_API_KEY', 'gemini-test-key');
+    vi.stubEnv('GROQ_API_KEY', 'groq-test-key');
+    vi.stubEnv('OPENROUTER_API_KEY', 'sk-or-v1-test-key');
+    vi.stubEnv('COHERE_API_KEY', 'cohere-test-key');
+    const resolved = resolveSwarmAgents(enriched, undefined);
+    const fallbacks = resolved.managerAgent.getFallbacks();
+    const providerOrder = fallbacks.map((fallback) => String(fallback.provider));
+    expect(new Set(providerOrder).size).toBeGreaterThanOrEqual(3);
+    expect(new Set(providerOrder)).toEqual(new Set(['groq', 'openrouter', 'cohere']));
+    expect(providerOrder.indexOf('groq')).toBeLessThan(providerOrder.indexOf('cohere'));
+  });
+
+  it('falls through a 503 on the manager primary to a backup provider with the same prompt and schema, logs the fields, and answers', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () => JSON.stringify(DOSSIER_CRITIC_CARD);
+    handlers.manager = () => {
+      throw Object.assign(new Error('Mock API Error (503): Service Unavailable'), { status: 503 });
+    };
+    const backupProvider = 'shadow-manager-503-backup-mock';
+    const backupModel = 'manager-503-backup-model';
+    const laterProvider = 'shadow-manager-503-later-mock';
+    let backupCalls = 0;
+    let laterCalls = 0;
+    const backupCaptured: Array<any> = [];
+    ProviderRegistry.register({
+      providerName: backupProvider,
+      async call(options: any) {
+        backupCalls += 1;
+        backupCaptured.push({
+          prompt: options.prompt,
+          systemInstruction: options.systemInstruction,
+          config: options.config,
+          modelName: options.modelName,
+        });
+        return JSON.stringify(DOSSIER_MANAGER_CARD);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: laterProvider,
+      async call() {
+        laterCalls += 1;
+        return JSON.stringify(DOSSIER_MANAGER_CARD);
+      },
+    } as any);
+    const request = makeDossierRequest();
+    const managerConfig = request.settings.agents.find((agent: any) => agent.id === 'manager');
+    managerConfig.fallbackProviders = [
+      { provider: backupProvider, model: backupModel },
+      { provider: laterProvider, model: 'manager-503-later-model' },
+    ];
+    const snapshot = adaptShadowSnapshot(request);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    let report: Awaited<ReturnType<typeof runSwarm>>;
+    let warnLines: string[] = [];
+    let infoLines: string[] = [];
+    try {
+      report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-manager-503-fallback' });
+    } finally {
+      warnLines = warnSpy.mock.calls.map((args) => args.map(String).join(' '));
+      infoLines = infoSpy.mock.calls.map((args) => args.map(String).join(' '));
+      warnSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+
+    expect(calls.manager).toHaveLength(1);
+    expect(backupCalls).toBe(1);
+    expect(laterCalls).toBe(0);
+    expect(report.finalStatus).toBe('ok');
+    expect(report.finalManagerResult).toMatchObject({
+      ui_title: 'Shadow dossier card',
+      wageringPass: false,
+    });
+    const managerSeat = report.seats.find((seat) => seat.seat === 'manager')!;
+    expect(managerSeat.status).toBe('ok');
+    expect(managerSeat.provider).toBe(backupProvider);
+    expect(managerSeat.model).toBe(backupModel);
+    expect(managerSeat.configuredProvider).toBe(PROVIDERS.manager);
+    expect(managerSeat.configuredModel).toBe('mock-manager-model');
+    expect(managerSeat.answeredBy).toEqual({
+      seat: 'manager',
+      role: 'Manager Node',
+      provider: backupProvider,
+      model: backupModel,
+      source: 'fallback',
+      fallbackIndex: 1,
+    });
+    expect(managerSeat.providerFailures).toHaveLength(1);
+    expect(managerSeat.providerFailures![0]).toMatchObject({
+      seat: 'manager',
+      provider: PROVIDERS.manager,
+      model: 'mock-manager-model',
+      status: 503,
+      attempt: 1,
+      kind: 'error',
+    });
+    expect(backupCaptured[0]!.prompt).toBe(calls.manager[0]!.prompt);
+    expect(backupCaptured[0]!.systemInstruction).toBe(calls.manager[0]!.systemInstruction);
+    expect(backupCaptured[0]!.config.zodSchema).toBe(ManagerResponseSchema);
+    expect(backupCaptured[0]!.modelName).toBe(backupModel);
+
+    const primaryLog = warnLines.find((line) => line.includes('provider=' + PROVIDERS.manager));
+    expect(primaryLog).toBeTruthy();
+    expect(primaryLog).toContain('seat=manager');
+    expect(primaryLog).toContain('model=mock-manager-model');
+    expect(primaryLog).toContain('status=503');
+    expect(primaryLog).toContain('attempt=1');
+    const answeredLog = infoLines.find((line) => line.includes('answeredBy=' + backupProvider + '/' + backupModel));
+    expect(answeredLog).toBeTruthy();
+    expect(answeredLog).toContain('seat=manager');
+    expect(answeredLog).toContain('provider=' + backupProvider);
+    expect(answeredLog).toContain('model=' + backupModel);
+    expect(answeredLog).toContain('status=200');
+  });
+
+  it('reports manager all_providers_exhausted with every provider reason when every manager provider returns 429', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () => JSON.stringify(DOSSIER_CRITIC_CARD);
+    handlers.manager = () => {
+      throw Object.assign(new Error('[RATE_LIMIT_429] Gemini quota exceeded: daily request quota exhausted'), { status: 429 });
+    };
+    const backupSpecs = [
+      { provider: 'shadow-manager-exhausted-mock-1', model: 'manager-exhausted-model-1', message: '[RATE_LIMIT_429] Groq rate limit exceeded: tokens per minute' },
+      { provider: 'shadow-manager-exhausted-mock-2', model: 'manager-exhausted-model-2', message: '[RATE_LIMIT_429] Cohere too many requests: trial quota reached' },
+      { provider: 'shadow-manager-exhausted-mock-3', model: 'manager-exhausted-model-3', message: '[RATE_LIMIT_429] OpenRouter free-models-per-day exhausted' },
+    ];
+    const backupCalls: Record<string, number> = {};
+    for (const spec of backupSpecs) {
+      backupCalls[spec.provider] = 0;
+      ProviderRegistry.register({
+        providerName: spec.provider,
+        async call() {
+          backupCalls[spec.provider] = (backupCalls[spec.provider] || 0) + 1;
+          throw Object.assign(new Error(spec.message), { status: 429 });
+        },
+      } as any);
+    }
+    const request = makeDossierRequest();
+    const managerConfig = request.settings.agents.find((agent: any) => agent.id === 'manager');
+    managerConfig.fallbackProviders = backupSpecs.map((spec) => ({ provider: spec.provider, model: spec.model }));
+    const snapshot = adaptShadowSnapshot(request);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    let report: Awaited<ReturnType<typeof runSwarm>>;
+    let warnLines: string[] = [];
+    let infoLines: string[] = [];
+    try {
+      report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-manager-all-exhausted' });
+    } finally {
+      warnLines = warnSpy.mock.calls.map((args) => args.map(String).join(' '));
+      infoLines = infoSpy.mock.calls.map((args) => args.map(String).join(' '));
+      warnSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+
+    expect(calls.manager).toHaveLength(1);
+    for (const spec of backupSpecs) {
+      expect(backupCalls[spec.provider]).toBe(1);
+    }
+    expect(report.finalStatus).toBe('failed');
+    expect(report.finalManagerResult).toBeNull();
+    const managerSeat = report.seats.find((seat) => seat.seat === 'manager')!;
+    expect(managerSeat.status).toBe('error');
+    expect(managerSeat.errorCode).toBe('all_providers_exhausted');
+    expect(managerSeat.error).toContain('all_providers_exhausted');
+    expect(managerSeat.error).toContain('daily request quota exhausted');
+    expect(managerSeat.error).toContain('tokens per minute');
+    expect(managerSeat.error).toContain('too many requests');
+    expect(managerSeat.error).toContain('free-models-per-day');
+    expect(managerSeat.providerFailures).toHaveLength(4);
+    for (const failure of managerSeat.providerFailures!) {
+      expect(failure).toMatchObject({ seat: 'manager', status: 429, attempt: 1, kind: 'capacity' });
+    }
+    expect(managerSeat.providerFailures!.map((failure) => failure.provider)).toEqual([
+      PROVIDERS.manager,
+      ...backupSpecs.map((spec) => spec.provider),
+    ]);
+    const namedError = report.errors.find(
+      (entry) => entry.seat === 'manager' && entry.errorCode === 'all_providers_exhausted',
+    );
+    expect(namedError).toBeDefined();
+    expect(namedError!.providerFailures).toHaveLength(4);
+    for (const provider of [PROVIDERS.manager, ...backupSpecs.map((spec) => spec.provider)]) {
+      const providerLog = warnLines.find((line) => line.includes('provider=' + provider));
+      expect(providerLog, `missing provider=${provider}; warn lines:\n${warnLines.join('\n')}`).toBeTruthy();
+      expect(providerLog).toContain('seat=manager');
+      expect(providerLog).toContain('status=429');
+      expect(providerLog).toContain('attempt=1');
+    }
+    const exhaustedLog = warnLines.find(
+      (line) => line.includes('[ShadowSeatProvider]') && line.includes('seat=manager') && line.includes('outcome=all_providers_exhausted'),
+    );
+    expect(exhaustedLog).toBeTruthy();
+    expect(exhaustedLog).toContain('answeredBy=none');
+    expect(infoLines.some((line) => line.includes('backup_answered'))).toBe(false);
+    const pick = buildLockedPick({
+      report,
+      snapshot,
+      date: RUN_SLATE,
+      lessons: null,
+      now: RUN_NOW,
+    });
+    expect(pick.status).toBe('no_play');
+    expect(pick.noPlayReason).toContain('all_providers_exhausted');
+  });
+
+  it('fails fast on a non-429 hard manager error without trying backup providers', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () => JSON.stringify(DOSSIER_A2_CARD);
+    handlers.critic = () => JSON.stringify(DOSSIER_CRITIC_CARD);
+    handlers.manager = () => {
+      throw Object.assign(new Error('Mock API Error (400): Bad request'), { status: 400 });
+    };
+    let backupCalls = 0;
+    const backupProvider = 'shadow-manager-hard-error-backup-mock';
+    ProviderRegistry.register({
+      providerName: backupProvider,
+      async call() {
+        backupCalls += 1;
+        return JSON.stringify(DOSSIER_MANAGER_CARD);
+      },
+    } as any);
+    const request = makeDossierRequest();
+    const managerConfig = request.settings.agents.find((agent: any) => agent.id === 'manager');
+    managerConfig.fallbackProviders = [
+      { provider: backupProvider, model: 'manager-hard-error-backup-model' },
+      { provider: 'shadow-manager-hard-error-backup-mock-2', model: 'manager-hard-error-backup-model-2' },
+    ];
+    const snapshot = adaptShadowSnapshot(request);
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-manager-hard-error' });
+
+    expect(calls.manager).toHaveLength(1);
+    expect(backupCalls).toBe(0);
+    expect(report.finalStatus).toBe('failed');
+    expect(report.finalManagerResult).toBeNull();
+    const managerSeat = report.seats.find((seat) => seat.seat === 'manager')!;
+    expect(managerSeat.status).toBe('error');
+    expect(managerSeat.errorCode).toBeUndefined();
+    expect(managerSeat.providerFailures).toHaveLength(1);
+    expect(managerSeat.providerFailures![0]).toMatchObject({
+      seat: 'manager',
+      provider: PROVIDERS.manager,
+      model: 'mock-manager-model',
+      status: 400,
+      attempt: 1,
+      kind: 'hard_error',
+    });
+    expect(report.errors.some((entry) => /all_providers_exhausted/.test(entry.message))).toBe(false);
+  });
+
+  it('keeps the manager no_play status and reason word for word in the locked pick', async () => {
+    handlers.a1 = () => JSON.stringify(DOSSIER_A1_CARD);
+    handlers.a2 = () =>
+      JSON.stringify({
+        ...DOSSIER_A2_CARD,
+        picks: [{ row: 'R9', note: 'market steam edge' }],
+        parlay: { rows: ['R9'], targetFit: 'in' },
+      });
+    handlers.critic = () =>
+      JSON.stringify({
+        seat: 'critic',
+        verdicts: [
+          { row: 'R1', verdict: 'veto', note: 'injury risk' },
+          { row: 'R5', verdict: 'risk', note: 'totals variance' },
+          { row: 'R9', verdict: 'veto', note: 'market variance' },
+        ],
+      });
+    handlers.manager = () =>
+      JSON.stringify({
+        ui_title: 'No play',
+        summary: 'No analyst consensus; no Critic-approved rows, so pass.',
+        picks: [],
+        wageringPass: true,
+        criticApproved: false,
+        status: 'no_play',
+        reason: 'No Critic-approved rows are available; NO_PLAY.',
+        scorecards: [],
+        components: [],
+      });
+    const snapshot = adaptShadowSnapshot(makeDossierRequest());
+    const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-manager-no-play-reason' });
+    expect(report.finalStatus).toBe('no_play');
+    expect((report.finalManagerResult as any).status).toBe('no_play');
+    expect((report.finalManagerResult as any).reason).toBe('No Critic-approved rows are available; NO_PLAY.');
+
+    const pick = buildLockedPick({
+      report,
+      snapshot,
+      date: RUN_SLATE,
+      lessons: null,
+      now: RUN_NOW,
+    });
+    expect(pick.status).toBe('no_play');
+    expect(pick.finalStatus).toBe('no_play');
+    expect(pick.noPlayReason).toContain('status=no_play');
+    expect(pick.noPlayReason).toContain('No Critic-approved rows are available; NO_PLAY.');
+    expect(pick.noPlayReason).not.toMatch(/no valid ManagerResponse|seat run ended/);
+    expect(pick.reasoning).toContain('No Critic-approved rows are available; NO_PLAY.');
+    expect(pick.reasoning).toContain('status=no_play');
   });
 
   it('regression (c): records zero overlap, keeps approved picks, and flags a false Manager consensus claim without an error', async () => {

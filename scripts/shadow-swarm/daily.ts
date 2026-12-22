@@ -677,13 +677,40 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
   const reasonSummary = typeof manager?.summary === 'string' && manager.summary.trim()
     ? manager.summary.trim()
     : undefined;
+  const managerSeat = (report.seats || []).find((seat) => seat.seat === 'manager');
+  const managerValid =
+    Boolean(manager && typeof manager === 'object' && !Array.isArray(manager)) &&
+    managerSeat?.status !== 'error' &&
+    managerSeat?.status !== 'invalid' &&
+    managerSeat?.status !== 'skipped' &&
+    managerSeat?.validation?.ok !== false;
+  const managerStatus = typeof manager?.status === 'string' ? manager.status.trim() : '';
+  const managerReason = typeof manager?.reason === 'string' ? manager.reason.trim() : '';
+  const withManagerStatus = (value: string, status: string): string => {
+    const label = status || 'no_play';
+    return value.includes(`status=${label}`) ? value : `${value} (manager status=${label})`;
+  };
   const namedInsufficientReason =
     namedNoPlayReason(report.consensus?.noPlayReason) ||
     namedNoPlayReason(manager?.reason);
   if (namedInsufficientReason) {
-    return makeNoPlay(namedInsufficientReason, reasonSummary);
+    const namedWithStatus = withManagerStatus(namedInsufficientReason, managerStatus);
+    return makeNoPlay(namedWithStatus, reasonSummary);
   }
-  if (report.finalStatus !== 'ok' || !manager) {
+  const managerAnsweredNoPlay =
+    managerValid &&
+    (managerStatus.toLowerCase() === 'no_play' ||
+      manager?.wageringPass === true ||
+      manager?.pass === true ||
+      (Array.isArray(manager?.picks) && manager.picks.length === 0));
+  if (managerAnsweredNoPlay) {
+    const statusLabel = managerStatus || 'no_play';
+    const wordForWord = managerReason
+      ? withManagerStatus(managerReason, statusLabel)
+      : `manager ${statusLabel} (status=${statusLabel})`;
+    return makeNoPlay(wordForWord, wordForWord);
+  }
+  if (report.finalStatus !== 'ok' || !managerValid) {
     const exhaustedSeat = (report.seats || []).find(
       (seat) =>
         seat.errorCode === ALL_PROVIDERS_EXHAUSTED_OUTCOME ||
@@ -700,12 +727,13 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
       typeof manager?.summary === 'string' ? manager.summary : undefined
     );
   }
-  const managerStatus = String(manager.status || '').toLowerCase();
-  if (manager.wageringPass === true || manager.pass === true || managerStatus === 'no_play') {
-    return makeNoPlay(
-      'manager declined to wager (pass/no_play)',
-      reasonSummary
-    );
+  const managerStatusLower = String(manager.status || '').toLowerCase();
+  if (manager.wageringPass === true || manager.pass === true || managerStatusLower === 'no_play') {
+    const statusLabel = managerStatus || 'no_play';
+    const wordForWord = managerReason
+      ? withManagerStatus(managerReason, statusLabel)
+      : `manager ${statusLabel} (status=${statusLabel})`;
+    return makeNoPlay(wordForWord, wordForWord);
   }
   const approvedRowCount = typeof report.consensus?.approvedRowCount === 'number'
     ? report.consensus.approvedRowCount

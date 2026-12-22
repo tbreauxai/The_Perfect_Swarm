@@ -36,7 +36,7 @@ import { filterCriticScorecardBySideSignals } from '../../src/swarm/tools/claimG
 import { extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard } from '../../src/swarm/tools/criticAudit.ts';
 import { extractRowOptions } from '../../src/swarm/tools/marketRowBinding.ts';
 import {
-  withDefaultShadowCriticBackups,
+  withDefaultShadowSeatBackups,
   type ShadowAgentConfig,
   type ShadowSnapshot,
 } from './adapter.ts';
@@ -74,7 +74,7 @@ import {
   seatFreshnessStats,
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
-import type { SeatFitPage, SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
+import { getSeatFitBounds, seatContentFits, type SeatFitPage, type SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
 import {
   fitCriticSeatContent,
   fitManagerSeatContent,
@@ -1571,6 +1571,7 @@ async function executePagedManagerSeat(params: {
         zodSchema: ManagerResponseSchema,
         bypassCache: true,
         groqMode: 'chat',
+        noRetry: true,
         signal: budget.signal,
       } as any);
     } catch (err) {
@@ -1758,6 +1759,7 @@ async function executeManagerSeatInner(params: {
       zodSchema: ManagerResponseSchema,
       bypassCache: true,
       groqMode: 'chat',
+      noRetry: true,
       signal: budget.signal,
     } as any);
   } catch (err) {
@@ -2028,52 +2030,55 @@ function buildShadowConsensusRecord(params: {
   };
 }
 
-const FREE_CRITIC_FALLBACK_MODELS: Record<string, RegExp[]> = {
+const FREE_SEAT_FALLBACK_MODELS: Record<string, RegExp[]> = {
   groq: [/^(?:openai\/gpt-oss-(?:20b|120b)|qwen\/qwen3\.8-27b|llama-3\.3-70b-versatile)$/i],
   cloudflare: [/^@cf\//i],
   nvidia: [/nemotron/i],
   gemini: [/^(?:gemini-3\.5-flash-lite|gemini-3\.1-flash-lite|gemini-3\.8-flash)$/i],
   cohere: [/^command-a-03-2025$/i],
+  openrouter: [/^nvidia\/nemotron-3\.5-lightning:free$/i],
 };
 
-function isFreeCriticFallbackCredential(provider: string, model: string): boolean {
+function isFreeSeatFallbackCredential(provider: string, model: string): boolean {
   const p = String(provider || '').trim().toLowerCase();
   const m = String(model || '').trim();
   if (!p) return false;
   // Test/local mock providers are allowed; production adapters remain real providers only.
   if (p.includes('mock') || p === 'simulated') return true;
-  const patterns = FREE_CRITIC_FALLBACK_MODELS[p];
+  const patterns = FREE_SEAT_FALLBACK_MODELS[p];
   if (!patterns) return false;
   if (!m) return false;
   return patterns.some((pattern) => pattern.test(m));
 }
 
 /**
- * Builds the next critic seat from the existing resolved critic fallback chain.
- * The chain order is preserved (no new roster values) and paid/unknown models are skipped.
+ * Builds the backup provider agents for a seat from the resolved fallback chain.
+ * Chain order is preserved, the primary provider is excluded, and paid/unknown
+ * models are skipped. Backups share the seat role, id, and maxTokens so the
+ * same seat content/schema reaches every provider.
  */
-function buildCriticFallbackAgents(critic: Agent): Agent[] {
-  const rawFallbacks = typeof critic.getFallbacks === 'function' ? critic.getFallbacks() : [];
-  const primaryKey = `${String(critic.provider || '').toLowerCase()}::${String(critic.modelName || '').toLowerCase()}`;
+function buildSeatFallbackAgents(primaryAgent: Agent, seat: ShadowSeatId): Agent[] {
+  const rawFallbacks = typeof primaryAgent.getFallbacks === 'function' ? primaryAgent.getFallbacks() : [];
+  const primaryKey = `${String(primaryAgent.provider || '').toLowerCase()}::${String(primaryAgent.modelName || '').toLowerCase()}`;
   const seen = new Set<string>([primaryKey]);
   const out: Agent[] = [];
   for (const credential of rawFallbacks) {
     if (!credential || !credential.provider) continue;
     const provider = String(credential.provider || '').trim();
     const model = String(credential.modelName || '').trim();
-    if (!isFreeCriticFallbackCredential(provider, model)) continue;
+    if (!isFreeSeatFallbackCredential(provider, model)) continue;
     const key = `${provider.toLowerCase()}::${model.toLowerCase()}`;
     if (seen.has(key)) continue;
     seen.add(key);
     const fallbackAgent = new Agent(
-      critic.role,
+      primaryAgent.role,
       model,
       provider as any,
       credential.apiKey || '',
       credential.aiClient
     );
-    fallbackAgent.id = critic.id || 'critic';
-    fallbackAgent.maxTokens = critic.maxTokens;
+    fallbackAgent.id = primaryAgent.id || seat;
+    fallbackAgent.maxTokens = primaryAgent.maxTokens;
     fallbackAgent.preserveFallbackOrder = true;
     fallbackAgent.disableFallback = true;
     out.push(fallbackAgent);
@@ -2099,7 +2104,7 @@ interface CriticFailureInfo {
  */
 function classifyCriticSeatFailure(
   report: ShadowSeatReport,
-  outcome: ScorecardSeatOutcome,
+  outcome: { errors: ShadowErrorEntry[] },
 ): CriticFailureInfo {
   const provider = String(report.provider || report.configuredProvider || '').trim();
   const model = String(report.model || report.configuredModel || '').trim();
@@ -2140,9 +2145,9 @@ function classifyCriticSeatFailure(
   return { provider, model, status: status ?? null, attempt, kind: 'error', reason: errText || 'provider call failed' };
 }
 
-function toProviderFailure(failure: CriticFailureInfo): ShadowProviderFailure {
+function toProviderFailure(failure: CriticFailureInfo, seat: ShadowSeatId = 'critic'): ShadowProviderFailure {
   return {
-    seat: 'critic',
+    seat,
     provider: failure.provider,
     model: failure.model,
     status: failure.status,
@@ -2236,6 +2241,40 @@ function mergeCriticSeatReport(params: {
   return report;
 }
 
+function mergeManagerSeatReport(params: {
+  base: ShadowSeatReport;
+  primary: ShadowSeatReport;
+  attempts: ShadowAttempt[];
+  answeredBy?: ShadowCriticSeatAnswer;
+  providerFailures?: ShadowProviderFailure[];
+}): ShadowSeatReport {
+  const { base, primary, attempts, answeredBy, providerFailures } = params;
+  const combinedAttempts = attempts.map((attempt, index) => ({
+    ...attempt,
+    attempt: index + 1,
+  }));
+  const lastAttempt = combinedAttempts[combinedAttempts.length - 1];
+  const seatFallbacks = combinedAttempts.flatMap((attempt) => attempt.fallbacks || []);
+  const report: ShadowSeatReport = {
+    ...base,
+    provider: lastAttempt?.provider || base.provider,
+    model: lastAttempt?.model || base.model,
+    configuredProvider: primary.configuredProvider,
+    configuredModel: primary.configuredModel,
+    startedAt: primary.startedAt,
+    durationMs: base.durationMs,
+    attempts: combinedAttempts,
+    fit: base.fit || primary.fit,
+    ...(seatFallbacks.length > 0
+      ? { fallbacks: seatFallbacks, fallback: seatFallbacks[0] }
+      : {}),
+    ...(providerFailures && providerFailures.length > 0 ? { providerFailures } : {}),
+  };
+  if (answeredBy) report.answeredBy = answeredBy;
+  else delete report.answeredBy;
+  return report;
+}
+
 export async function runShadowSwarm(
   snapshot: ShadowSnapshot,
   options: RunShadowSwarmOptions = {}
@@ -2296,7 +2335,7 @@ export async function runShadowSwarm(
         })();
 
   try {
-    const resolved = resolveSwarmAgents(withDefaultShadowCriticBackups(snapshot.settings as any), undefined);
+    const resolved = resolveSwarmAgents(withDefaultShadowSeatBackups(snapshot.settings as any), undefined);
     const proposers = resolved.analysts.filter((agent) => {
       const idRole = `${agent.id || ''} ${agent.role || ''}`;
       return !/critic|risk|manager/i.test(idRole);
@@ -2519,7 +2558,7 @@ export async function runShadowSwarm(
           return { ok: false, error, violations: contract.violations };
         },
       };
-      const criticBackupAgents = buildCriticFallbackAgents(critic);
+      const criticBackupAgents = buildSeatFallbackAgents(critic, 'critic');
       // The critic seat loop owns provider-capacity retries so every backup attempt
       // is logged with seat/provider/model/status/attempt and counted for exhaustion.
       critic.setFallbacks([]);
@@ -2871,8 +2910,7 @@ export async function runShadowSwarm(
           raw: managerPrompt,
         });
         if (managerFit.fit.pages > 1) manager.preserveFallbackOrder = true;
-        const managerOutcome = await executeManagerSeat({
-          agent: manager,
+        const managerSeatParams = {
           prompt: managerFit.prompt,
           systemInstruction: managerFit.systemInstruction,
           fit: managerFit.fit,
@@ -2884,7 +2922,260 @@ export async function runShadowSwarm(
           snapshot,
           agents,
           targetLegs: managerTargetLegs,
-        });
+        };
+        const managerBackupAgents = buildSeatFallbackAgents(manager, 'manager');
+        // The manager seat loop owns provider retries so every provider attempt
+        // is logged with seat/provider/model/status/attempt and counted for exhaustion.
+        manager.setFallbacks([]);
+        const primaryManagerOutcome = await executeManagerSeat({ ...managerSeatParams, agent: manager });
+        const primaryManagerReport = primaryManagerOutcome.report;
+        const managerProviderFailures: ShadowProviderFailure[] = [];
+        const managerCombinedAttempts: ShadowAttempt[] = [...primaryManagerReport.attempts];
+        const managerCombinedErrors: ShadowErrorEntry[] = [...primaryManagerOutcome.errors];
+        const primaryManagerFailure = primaryManagerOutcome.finalManagerResult
+          ? null
+          : classifyCriticSeatFailure(primaryManagerReport, primaryManagerOutcome);
+        if (primaryManagerFailure) {
+          managerProviderFailures.push(toProviderFailure(primaryManagerFailure, 'manager'));
+          logCriticProviderEvent({
+            seat: 'manager',
+            provider: primaryManagerFailure.provider,
+            model: primaryManagerFailure.model,
+            status: primaryManagerFailure.status,
+            attempt: primaryManagerFailure.attempt,
+            outcome: primaryManagerFailure.kind === 'capacity'
+              ? 'capacity_failure'
+              : primaryManagerFailure.kind === 'unfit'
+                ? 'unfit_skipped'
+                : primaryManagerFailure.kind,
+            reason: primaryManagerFailure.reason,
+          });
+        }
+        const canTryManagerBackups = Boolean(
+          primaryManagerFailure &&
+          primaryManagerFailure.kind !== 'unfit' &&
+          primaryManagerFailure.kind !== 'hard_error' &&
+          primaryManagerReport.fit?.strategy !== 'unfit'
+        );
+        let managerOutcome: Awaited<ReturnType<typeof executeManagerSeat>> = primaryManagerOutcome;
+        if (!primaryManagerFailure) {
+          logCriticProviderEvent({
+            seat: 'manager',
+            provider: primaryManagerReport.provider,
+            model: primaryManagerReport.model,
+            status: 200,
+            attempt: Math.max(1, primaryManagerReport.attempts.length),
+            outcome: 'primary_answered',
+            answeredBy: `${primaryManagerReport.provider}/${primaryManagerReport.model}`,
+          });
+          managerOutcome = {
+            ...primaryManagerOutcome,
+            report: {
+              ...primaryManagerReport,
+              answeredBy: {
+                seat: 'manager',
+                role: primaryManagerReport.role,
+                provider: primaryManagerReport.provider,
+                model: primaryManagerReport.model,
+                source: 'primary',
+              },
+            },
+          };
+        } else if (canTryManagerBackups) {
+          managerCombinedErrors.push({
+            seat: 'manager',
+            role: primaryManagerReport.role,
+            attempt: Math.max(1, primaryManagerReport.attempts.length),
+            message: primaryManagerFailure!.kind === 'capacity'
+              ? `manager provider capacity failure on ${primaryManagerFailure!.provider}/${primaryManagerFailure!.model} (status=${primaryManagerFailure!.status ?? 'none'}): ${redactErrorSnippet(primaryManagerFailure!.reason, 200)}; trying next manager provider`
+              : `manager provider error on ${primaryManagerFailure!.provider}/${primaryManagerFailure!.model} (status=${primaryManagerFailure!.status ?? 'none'}): ${redactErrorSnippet(primaryManagerFailure!.reason, 200)}; trying next manager provider`,
+          });
+          let managerFallbackSucceeded = false;
+          let lastManagerFailureReport = primaryManagerReport;
+          for (let index = 0; index < managerBackupAgents.length; index += 1) {
+            const backupAgent = managerBackupAgents[index]!;
+            const backupProvider = String(backupAgent.provider || '');
+            const backupModel = String(backupAgent.modelName || '');
+            const backupBounds = getSeatFitBounds(backupProvider, backupModel, 'manager');
+            const pagesToCheck = managerFit.fit.pages > 1
+              ? managerFit.pages
+              : [{
+                  index: 0,
+                  total: 1,
+                  eventIds: [] as string[],
+                  systemInstruction: managerFit.systemInstruction,
+                  prompt: managerFit.prompt,
+                }];
+            const backupFitsUnchanged = pagesToCheck.every((page) =>
+              seatContentFits(page.systemInstruction, page.prompt, backupBounds)
+            );
+            let backupOutcome: { report: ShadowSeatReport; finalManagerResult: any | null; errors: ShadowErrorEntry[] };
+            if (!backupFitsUnchanged) {
+              const unfit = unfitSeatReport({
+                seat: 'manager',
+                order: 4,
+                snapshot,
+                agents,
+                fit: {
+                  strategy: 'unfit',
+                  droppedBlocks: [],
+                  pages: Math.max(1, pagesToCheck.length),
+                  originalChars: managerFit.fit.originalChars,
+                  sentChars: 0,
+                },
+                reason: `seat_content_unfit_for_model (manager): backup ${backupProvider}/${backupModel || 'default'} cannot take the seat content unchanged`,
+                provider: backupProvider || undefined,
+                model: backupModel || undefined,
+              });
+              backupOutcome = { ...unfit, finalManagerResult: null };
+            } else {
+              const backupFit: SeatFitRecord = {
+                ...managerFit.fit,
+                strategy: pagesToCheck.length > 1 ? 'paged' : 'none',
+                droppedBlocks: [],
+                pages: pagesToCheck.length,
+              };
+              backupOutcome = await executeManagerSeat({
+                ...managerSeatParams,
+                agent: backupAgent,
+                fit: backupFit,
+              });
+            }
+            const fallbackReport = backupOutcome.report;
+            const fallbackFailure = backupOutcome.finalManagerResult
+              ? null
+              : classifyCriticSeatFailure(fallbackReport, backupOutcome);
+            if (fallbackFailure) {
+              managerProviderFailures.push(toProviderFailure(fallbackFailure, 'manager'));
+              logCriticProviderEvent({
+                seat: 'manager',
+                provider: fallbackFailure.provider,
+                model: fallbackFailure.model,
+                status: fallbackFailure.status,
+                attempt: fallbackFailure.attempt,
+                outcome: fallbackFailure.kind === 'capacity'
+                  ? 'capacity_failure'
+                  : fallbackFailure.kind === 'unfit'
+                    ? 'unfit_skipped'
+                    : fallbackFailure.kind,
+                reason: fallbackFailure.reason,
+              });
+            }
+            managerCombinedAttempts.push(...fallbackReport.attempts);
+            managerCombinedErrors.push(...backupOutcome.errors);
+            if (backupOutcome.finalManagerResult) {
+              const answeredBy: ShadowCriticSeatAnswer = {
+                seat: 'manager',
+                role: fallbackReport.role,
+                provider: fallbackReport.provider,
+                model: fallbackReport.model,
+                source: 'fallback',
+                fallbackIndex: index + 1,
+              };
+              logCriticProviderEvent({
+                seat: 'manager',
+                provider: fallbackReport.provider,
+                model: fallbackReport.model,
+                status: 200,
+                attempt: Math.max(1, fallbackReport.attempts.length),
+                outcome: 'backup_answered',
+                answeredBy: `${fallbackReport.provider}/${fallbackReport.model}`,
+              });
+              managerOutcome = {
+                report: mergeManagerSeatReport({
+                  base: fallbackReport,
+                  primary: primaryManagerReport,
+                  attempts: managerCombinedAttempts,
+                  answeredBy,
+                  providerFailures: managerProviderFailures,
+                }),
+                finalManagerResult: backupOutcome.finalManagerResult,
+                errors: managerCombinedErrors,
+              };
+              managerFallbackSucceeded = true;
+              break;
+            }
+            lastManagerFailureReport = fallbackReport;
+            if (fallbackFailure?.kind === 'hard_error') break;
+            const nextBackup = managerBackupAgents[index + 1];
+            if (nextBackup) {
+              managerCombinedErrors.push({
+                seat: 'manager',
+                role: fallbackReport.role,
+                attempt: Math.max(1, fallbackReport.attempts.length),
+                message: fallbackFailure?.kind === 'capacity'
+                  ? `manager provider capacity failure on ${fallbackReport.provider}/${fallbackReport.model} (status=${fallbackFailure?.status ?? 'none'}): ${redactErrorSnippet(fallbackFailure?.reason || '', 200)}; trying next manager provider`
+                  : fallbackFailure?.kind === 'unfit'
+                    ? `manager backup seat content unfit on ${fallbackReport.provider}/${fallbackReport.model}; trying next manager provider`
+                    : `manager provider error on ${fallbackReport.provider}/${fallbackReport.model} (status=${fallbackFailure?.status ?? 'none'}): ${redactErrorSnippet(fallbackFailure?.reason || '', 200)}; trying next manager provider`,
+              });
+            }
+          }
+          if (!managerFallbackSucceeded) {
+            const allExhausted =
+              managerProviderFailures.length > 0 &&
+              managerProviderFailures.every((failure) =>
+                failure.kind === 'capacity' ||
+                failure.kind === 'unfit' ||
+                failure.kind === 'error' ||
+                failure.kind === 'timeout' ||
+                failure.kind === 'invalid_output'
+              );
+            let finalReport = mergeManagerSeatReport({
+              base: lastManagerFailureReport,
+              primary: primaryManagerReport,
+              attempts: managerCombinedAttempts,
+              providerFailures: managerProviderFailures,
+            });
+            if (allExhausted) {
+              const reasonSummary = managerProviderFailures
+                .map((failure) => `${failure.provider}/${failure.model || 'default'} status=${failure.status ?? 'none'} attempt=${failure.attempt} ${failure.kind}: ${failure.reason}`)
+                .join(' | ');
+              const namedError = `${ALL_PROVIDERS_EXHAUSTED_OUTCOME}: seat=manager every provider failed or was unavailable: ${reasonSummary}`;
+              finalReport = {
+                ...finalReport,
+                status: 'error',
+                errorCode: ALL_PROVIDERS_EXHAUSTED_OUTCOME,
+                error: namedError,
+                providerFailures: managerProviderFailures,
+              };
+              managerCombinedErrors.push({
+                seat: 'manager',
+                role: primaryManagerReport.role,
+                message: namedError,
+                errorCode: ALL_PROVIDERS_EXHAUSTED_OUTCOME,
+                providerFailures: managerProviderFailures,
+              });
+              logCriticProviderEvent({
+                seat: 'manager',
+                provider: 'chain',
+                model: 'all_providers',
+                status: managerProviderFailures.find((failure) => failure.status !== null)?.status ?? null,
+                attempt: managerProviderFailures[0]?.attempt ?? 1,
+                outcome: ALL_PROVIDERS_EXHAUSTED_OUTCOME,
+                answeredBy: 'none',
+                reason: reasonSummary,
+                reasonMaxLen: 4000,
+              });
+            }
+            managerOutcome = {
+              report: finalReport,
+              finalManagerResult: null,
+              errors: managerCombinedErrors,
+            };
+          }
+        } else {
+          // Hard non-429 errors and unfit primary fail fast without backup attempts.
+          managerOutcome = {
+            ...primaryManagerOutcome,
+            report: {
+              ...primaryManagerReport,
+              ...(managerProviderFailures.length > 0
+                ? { providerFailures: managerProviderFailures }
+                : {}),
+            },
+          };
+        }
         reports.set('manager', managerOutcome.report);
         errors.push(...managerOutcome.errors);
         if (managerOutcome.finalManagerResult) {

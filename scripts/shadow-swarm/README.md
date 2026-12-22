@@ -109,6 +109,27 @@ every provider is exhausted (429/quota/unfit); it then reports `errorCode: all_p
 `all_providers_exhausted: seat=critic ...` error with every reason. A failed daily pick uses that
 named reason instead of the generic `seat run ended failed...` message.
 
+### Manager provider-capacity fallback
+
+`adapter.ts` also exports `DEFAULT_SHADOW_MANAGER_BACKUP_PROVIDERS` in provider roster order
+(`groq`, `openrouter`, `cohere`, `cloudflare`, `nvidia`, excluding the Gemini primary; OpenRouter
+uses the free `nvidia/nemotron-3.5-lightning:free` model), and `withDefaultShadowManagerBackups`
+appends missing defaults to every manager seat. `withDefaultShadowSeatBackups` injects both critic
+and manager defaults without changing the snapshot summary. `resolveSwarmAgents` keeps only
+entries with a provider key, so the live Render keys yield at least three manager backups: Groq,
+OpenRouter, and Cohere.
+
+The manager seat loop owns provider retries. Every backup gets the same primary-fitted prompt/pages,
+system instruction, `ManagerResponseSchema`, and `maxTokens`; a backup that cannot take the primary
+pages unchanged is skipped as unfit with no trimming, shorter prompt, or data loss. A 503 or other
+non-hard provider failure retries the next backup; a 429/quota failure is a provider capacity
+failure and retries the next backup; non-429 hard 4xx/auth/billing errors fail fast with no backup
+attempts. Logs use `[ShadowSeatProvider] seat=manager provider=... model=... status=...
+attempt=...` and `answeredBy=<provider>/<model>` for the answering provider. When every manager
+provider fails (capacity/error/unfit), the seat reports `errorCode: all_providers_exhausted`,
+`providerFailures[]` with each provider's reason, and a named `all_providers_exhausted: seat=manager
+...` error; the daily pick uses that named reason.
+
 ## Input format
 
 Accepted JSON shapes:
@@ -353,7 +374,12 @@ and no timed 30-minute retry.
 - Manager runs only after both analyst scorecards and the critic scorecard are valid, and receives
   only the blackboard inputs (brief, scorecards, critic scorecard, cited rows, board).
 - If the Manager fails or its response is invalid/unusable, the run ends `failed` with no fallback
-  verdict. Valid runs end `ok` or `no_play` (no picks / `wageringPass` / `pass` / `status: no_play`).
+  verdict. Manager provider failures retry backups in roster order with the same primary-fitted
+  pages/schema/maxTokens; unfit backups are skipped without trimming, and all-exhausted lists each
+  provider reason under `all_providers_exhausted`. Valid runs end `ok` or `no_play` (no picks /
+  `wageringPass` / `pass` / `status: no_play`). A valid manager `no_play` keeps its own `status` and
+  `reason` word for word in the locked pick's `noPlayReason` and `reasoning`; the generic `no valid
+  ManagerResponse` text is used only when the Manager did not answer or its response was invalid.
 - Provider failover for hard failures (provider error, timeout, invalid output after one repair)
   is unchanged, but any fallback is audited on the run report and the seat report: `fallbacks[]`
   and first-trigger `fallback` carry `{ seat, attempt, kind,
@@ -398,7 +424,8 @@ One JSON file per run in `--out`, named
   `responseFormat` plus `responseFormatType`/`responseFormatName`/`responseFormatStrict`,
   `responseSchemaSha256`, `schemaRowEnum`/`schemaVerdictEnum`, `taskPresent`, `taskRows`,
   `verdictOutputFormatPresent`, `legacyScorecardFormatPresent`, `enumeratedSystemInstruction`),
-  `answeredBy`, and `triedCriticSeats[]`; each critic attempt carries `criticRequest` and
+  `answeredBy`, and `triedCriticSeats[]`; manager seats also include `answeredBy` (the provider and
+  model that answered); each critic attempt carries `criticRequest` and
   `coercedFromLegacy`; seats and attempts include `fallbacks[]` and `fallback` when a provider
   fallback fired
 - `fallbacks[]`: `{ seat, attempt, kind, originalProvider, originalModel, fallbackProvider,
@@ -425,7 +452,7 @@ One JSON file per run in `--out`, named
   sampleSize, status, reason? }` for the Manager-selected parlay; `status` is `calibrated` or
   `calibration_unavailable` with a named reason (`missing_win_probability`,
   `win_probability_out_of_range`, `calibration_state_missing`, `calibration_sample_too_small`)
-- `errors[]`: `{ seat?, role?, attempt?, message }`
+- `errors[]`: `{ seat?, role?, attempt?, message, errorCode?, providerFailures? }`
 
 `rawText` is the text available from `Agent.run`: with JSON mode a successful reply is returned as
 a parsed object, so `rawText` is that object serialized as JSON; failed/parse-error attempts retain
