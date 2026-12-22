@@ -6,7 +6,7 @@ import {
   globalSpecialistProfiler,
   globalNodeCapacityManager,
 } from '../../src/swarm/loadBalancer.ts';
-import { getModelCapabilities } from '../../src/swarm/modelCapabilities.ts';
+import { getModelCapabilities, getSeatTimeoutBudget } from '../../src/swarm/modelCapabilities.ts';
 import { getSeatFitBounds, seatContentFits } from '../../src/swarm/engine/seatFit.ts';
 import { COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION } from '../../src/swarm/engine/constants.ts';
 import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
@@ -18,7 +18,7 @@ import { buildCriticRowLineChecks } from './criticLineSource.ts';
 import { scorecardToAnalystReport } from '../../src/swarm/engine/scorecard.ts';
 import { extractRowOptions } from '../../src/swarm/tools/marketRowBinding.ts';
 import { adaptShadowSnapshot } from './adapter.ts';
-import { DEFAULT_SEAT_TIMEOUT_MS, runShadowSwarm } from './run.ts';
+import { DEFAULT_SEAT_TIMEOUT_MS, buildAllUnfitHintLine, runShadowSwarm } from './run.ts';
 import { buildLockedPick } from './daily.ts';
 import { buildSnapshotBoardFreshness } from './lineFreshness.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
@@ -1336,6 +1336,8 @@ describe('seat model capability fit', () => {
       expect(critic.error).toContain(failure.reason);
     }
     expect(critic.providerFailures![0]!.reason).toContain('block=contract');
+    expect(critic.error).toContain('unfit_capacity_hint: seat=critic');
+    expect(critic.error).toContain('keyed providers that can take the seat content unchanged: none');
     expect(critic.providerFailures![0]!.reason).toContain('trimmed=critic_prompt_compaction');
     expect(critic.providerFailures![0]!.reason).toContain('provider_limit=22000 chars');
     expect(critic.providerFailures!.find((failure) => failure.provider === 'groq')!.reason).toContain('provider_limit=5600 chars');
@@ -1473,5 +1475,251 @@ describe('seat model capability fit', () => {
     expect(answeredLog).toContain('status=200');
     expect(answeredLog).toContain('attempt=1');
   }, 30000);
+
+  it('scales the seat call timeout by page count and keeps 1-page calls at the provider base', () => {
+    for (const [provider, model] of [
+      ['gemini', 'gemini-3.5-flash-lite'],
+      ['cohere', 'command-a-03-2025'],
+      ['nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'],
+      ['groq', 'openai/gpt-oss-20b'],
+      ['openrouter', 'nvidia/nemotron-3.5-lightning:free'],
+      ['cloudflare', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'],
+    ] as const) {
+      const caps = getModelCapabilities(provider, model);
+      const onePage = getSeatTimeoutBudget(provider, model, 1);
+      expect(onePage.pageCount).toBe(1);
+      expect(onePage.baseMs).toBe(caps.seatTimeoutBaseMs);
+      expect(onePage.perPageMs).toBe(caps.seatTimeoutPerPageMs);
+      expect(onePage.timeoutMs).toBe(caps.seatTimeoutBaseMs);
+
+      const fourteen = getSeatTimeoutBudget(provider, model, 14);
+      expect(fourteen.pageCount).toBe(14);
+      expect(fourteen.timeoutMs).toBe(Math.max(caps.seatTimeoutBaseMs, caps.seatTimeoutPerPageMs * 14));
+      expect(fourteen.timeoutMs).toBeGreaterThan(caps.seatTimeoutBaseMs);
+      expect(fourteen.timeoutMs).toBe(84_000);
+    }
+  });
+
+  it('gives a 14-page manager call the page-scaled budget and fails over on timeout to a backup that answers with the identical pages', async () => {
+    vi.stubEnv('COHERE_API_KEY', 'test-cohere');
+    let fakeNow = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    quotaClock = { advance: () => { fakeNow += 60_001; } };
+    vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    const lines = ['## Rules'];
+    for (let i = 0; i < 20; i += 1) lines.push(`- [RULE-${i}] ${'x'.repeat(1000)}`);
+    const lessonsDoc = parseLessonsMarkdown(lines.join('\n'));
+    const geminiManagerCaptured: Array<any> = [];
+    const cohereManagerCaptured: Array<any> = [];
+    let geminiManagerCalls = 0;
+    let cohereManagerCalls = 0;
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(options: any) {
+        quotaClock?.advance();
+        const role = String(options.role || '');
+        if (/quant/i.test(role)) return JSON.stringify(A1_CARD);
+        if (/godview|manager|compiler/i.test(role)) {
+          geminiManagerCalls += 1;
+          geminiManagerCaptured.push({
+            prompt: String(options.prompt || ''),
+            system: String(options.systemInstruction || ''),
+            timeoutMs: options.timeoutMs,
+            model: String(options.modelName || ''),
+          });
+          throw new Error(`[TIMEOUT] Gemini request timed out after ${options.timeoutMs}ms.`);
+        }
+        return JSON.stringify(MANAGER_CARD);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(options: any) {
+        quotaClock?.advance();
+        const role = String(options.role || '');
+        if (/market/i.test(role)) return JSON.stringify(A2_CARD);
+        return JSON.stringify(MANAGER_CARD);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'openrouter',
+      async call(options: any) {
+        quotaClock?.advance();
+        const rows = Array.from(String(options.prompt || '').matchAll(/^\s*\d+\.\s*row:\s*(R\d+)\b/gim))
+          .map((match) => String(match[1] || '').toUpperCase());
+        const verdicts = (rows.length > 0 ? rows : ['R1', 'R4']).map((row) => ({ row, verdict: 'approve', note: 'clean leg; injury risk' }));
+        return JSON.stringify({ seat: 'critic', verdicts });
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'cohere',
+      async call(options: any) {
+        quotaClock?.advance();
+        cohereManagerCalls += 1;
+        cohereManagerCaptured.push({
+          prompt: String(options.prompt || ''),
+          system: String(options.systemInstruction || ''),
+          timeoutMs: options.timeoutMs,
+          model: String(options.modelName || ''),
+        });
+        return JSON.stringify(MANAGER_CARD);
+      },
+    } as any);
+    const agents = SIGNALS.map((agent) =>
+      agent.id === 'manager'
+        ? {
+            ...agent,
+            fallbackProviders: [
+              { provider: 'groq', model: 'openai/gpt-oss-20b' },
+              { provider: 'cohere', model: 'command-a-03-2025' },
+            ],
+          }
+        : { ...agent }
+    );
+    const snapshot = adaptShadowSnapshot(makeRequest(14, agents));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    let report: Awaited<ReturnType<typeof runShadowSwarm>>;
+    let warnLines: string[] = [];
+    let infoLines: string[] = [];
+    try {
+      report = await runShadowSwarm(snapshot, {
+        timeoutMs: 30000,
+        runId: 'fit-manager-14-page-timeout',
+        now: new Date('2026-12-19T17:00:00.000Z'),
+        slateDate: '2026-12-19',
+        lessons: lessonsDoc,
+      });
+    } finally {
+      warnLines = warnSpy.mock.calls.map((args) => args.map(String).join(' '));
+      infoLines = infoSpy.mock.calls.map((args) => args.map(String).join(' '));
+      warnSpy.mockRestore();
+      infoSpy.mockRestore();
+    }
+
+    const manager = report.seats.find((seat) => seat.seat === 'manager')!;
+    expect(manager.fit!.strategy).toBe('paged');
+    expect(manager.fit!.pages).toBe(14);
+    const geminiBudget = getSeatTimeoutBudget('gemini', 'gemini-3.5-flash-lite', 14);
+    expect(geminiBudget.timeoutMs).toBe(84_000);
+    expect(geminiBudget.timeoutMs).toBeGreaterThan(getSeatTimeoutBudget('gemini', 'gemini-3.5-flash-lite', 1).timeoutMs);
+    expect(geminiManagerCalls).toBe(1);
+    expect(geminiManagerCaptured[0]!.timeoutMs).toBe(geminiBudget.timeoutMs);
+
+    const cohereBudget = getSeatTimeoutBudget('cohere', 'command-a-03-2025', 14);
+    expect(cohereManagerCalls).toBe(14);
+    for (const call of cohereManagerCaptured) {
+      expect(call.timeoutMs).toBe(cohereBudget.timeoutMs);
+    }
+    expect(cohereManagerCaptured[0]!.prompt).toBe(geminiManagerCaptured[0]!.prompt);
+    expect(cohereManagerCaptured[0]!.system).toBe(geminiManagerCaptured[0]!.system);
+    expect(cohereManagerCaptured[0]!.model).toBe('command-a-03-2025');
+
+    expect(manager.status).toBe('ok');
+    expect(manager.provider).toBe('cohere');
+    expect(manager.answeredBy).toEqual({
+      seat: 'manager',
+      role: 'Manager Node',
+      provider: 'cohere',
+      model: 'command-a-03-2025',
+      source: 'fallback',
+      fallbackIndex: 2,
+    });
+    expect(report.finalManagerResult).not.toBeNull();
+    const timeoutFailure = manager.providerFailures!.find((failure) => failure.kind === 'timeout')!;
+    expect(timeoutFailure).toMatchObject({
+      seat: 'manager',
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+      kind: 'timeout',
+      pages: 14,
+      timeoutBudgetMs: 84_000,
+    });
+    expect(timeoutFailure.reason).toContain('timed out');
+    const timeoutLog = warnLines.find(
+      (line) => line.includes('[ShadowSeatProvider]') && line.includes('seat=manager') && line.includes('provider=gemini'),
+    );
+    expect(timeoutLog).toBeTruthy();
+    expect(timeoutLog).toContain('outcome=timeout');
+    expect(timeoutLog).toContain('pages=14');
+    expect(timeoutLog).toContain('timeout_budget_ms=84000');
+    expect(timeoutLog).toContain('timed out');
+    const answeredLog = infoLines.find((line) => line.includes('answeredBy=cohere/command-a-03-2025'));
+    expect(answeredLog).toBeTruthy();
+    expect(answeredLog).toContain('seat=manager');
+  }, 60000);
+
+  it('keeps a 1-page manager call at the provider base timeout budget', async () => {
+    const managerCaptured: Array<any> = [];
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(options: any) {
+        const role = String(options.role || '');
+        if (/quant/i.test(role)) return JSON.stringify(A1_CARD);
+        if (/godview|manager|compiler/i.test(role)) {
+          managerCaptured.push({ timeoutMs: options.timeoutMs });
+          return JSON.stringify(MANAGER_CARD);
+        }
+        return JSON.stringify(MANAGER_CARD);
+      },
+    } as any);
+    const snapshot = adaptShadowSnapshot(makeRequest(4, SIGNALS));
+    const report = await runShadowSwarm(snapshot, {
+      timeoutMs: 30000,
+      runId: 'fit-manager-1-page-base-timeout',
+      now: new Date('2026-12-19T17:00:00.000Z'),
+      slateDate: '2026-12-19',
+    });
+
+    const manager = report.seats.find((seat) => seat.seat === 'manager')!;
+    expect(manager.fit!.pages).toBe(1);
+    const base = getModelCapabilities('gemini', 'gemini-3.5-flash-lite').seatTimeoutBaseMs;
+    expect(getSeatTimeoutBudget('gemini', 'gemini-3.5-flash-lite', 1).timeoutMs).toBe(base);
+    expect(managerCaptured).toHaveLength(1);
+    expect(managerCaptured[0]!.timeoutMs).toBe(base);
+  });
+
+  it('names the keyed providers that can take the seat content size in the all-unfit hint line', () => {
+    const citedRows = Array.from({ length: 18 }, (_, i) => `R${i + 1}`);
+    const a1Card = {
+      ...A1_CARD,
+      picks: [{ row: 'R1', note: 'home form edge' }],
+      parlay: { rows: citedRows, targetFit: 'in' },
+    };
+    const a2Card = {
+      ...A2_CARD,
+      picks: [{ row: 'R1', note: 'market steam edge' }],
+      parlay: { rows: citedRows, targetFit: 'in' },
+    };
+    const snapshot = adaptShadowSnapshot(makeRequest(8));
+    const expected = buildExpectedCriticFit(
+      snapshot,
+      a1Card,
+      a2Card,
+      'openrouter',
+      'nvidia/nemotron-3.5-lightning:free',
+    );
+    expect(expected.fit.fit.strategy).toBe('unfit');
+    const hint = buildAllUnfitHintLine({
+      seat: 'critic',
+      seatKind: 'critic',
+      pages: expected.fit.pages,
+      systemInstruction: expected.fit.systemInstruction,
+      prompt: expected.fit.prompt,
+      keyedProviders: [
+        { provider: 'cohere', model: 'command-a-03-2025' },
+        { provider: 'openrouter', model: 'nvidia/nemotron-3.5-lightning:free' },
+        { provider: 'groq', model: 'openai/gpt-oss-20b' },
+      ],
+    });
+    expect(hint).toContain('unfit_capacity_hint: seat=critic content_pages=1');
+    expect(hint).toContain(
+      'keyed providers that can take the seat content unchanged: cohere/command-a-03-2025 (provider_limit=28000 chars)',
+    );
+    expect(hint).toContain(
+      'keyed providers that cannot: openrouter/nvidia/nemotron-3.5-lightning:free (provider_limit=22000 chars), groq/openai/gpt-oss-20b (provider_limit=5600 chars)',
+    );
+  });
 
 });

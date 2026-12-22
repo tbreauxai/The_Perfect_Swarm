@@ -209,6 +209,8 @@ export interface AgentRunConfig {
         exclude?: boolean;
     };
     timeoutMs?: number;
+    /** Page-aware seat call timeout budget from the capability profile (authoritative over flat role/provider caps). */
+    seatTimeoutBudgetMs?: number;
     /** Stops this seat's provider call when the run is aborted. */
     signal?: AbortSignal;
     fallbackProviders?: ProviderCredential[];

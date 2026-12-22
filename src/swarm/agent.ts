@@ -1086,8 +1086,15 @@ export class Agent {
             /critic/i.test(String(this.id || '')) ||
             /^You are the Swarm Scorecard Critic\./i.test(String(this.systemInstruction || '').trim());
         const isQuantRole = roleNorm.includes('quant') || this.id === 'a1';
-        const rawTimeoutMs = config?.timeoutMs || (isCriticRole ? 45000 : (isQuantRole ? 30000 : PROVIDER_CALL_TIMEOUT_MS));
-        const timeoutMs = isQuantRole ? Math.min(rawTimeoutMs, 30000) : rawTimeoutMs; // Fresh budget per target in targetChain (NVIDIA a1 further capped to 15s below)
+        // Page-aware seat budget from the capability profile is authoritative for the call timeout.
+        const seatTimeoutBudgetMs =
+            typeof config?.seatTimeoutBudgetMs === 'number' &&
+            Number.isFinite(config.seatTimeoutBudgetMs) &&
+            config.seatTimeoutBudgetMs > 0
+                ? Math.floor(config.seatTimeoutBudgetMs)
+                : undefined;
+        const rawTimeoutMs = seatTimeoutBudgetMs ?? (config?.timeoutMs || (isCriticRole ? 45000 : (isQuantRole ? 30000 : PROVIDER_CALL_TIMEOUT_MS)));
+        const timeoutMs = seatTimeoutBudgetMs ?? (isQuantRole ? Math.min(rawTimeoutMs, 30000) : rawTimeoutMs); // Fresh budget per target in targetChain (NVIDIA a1 further capped to 15s below)
 
         const lb = (config?.loadBalancer as AdaptiveLoadBalancer) || this.loadBalancer || globalLoadBalancer;
         const removedProvidersSeen = new Set<string>();
@@ -1872,13 +1879,13 @@ export class Agent {
                                     const isProposerGeminiTarget =
                                         currentTarget.provider === 'gemini' &&
                                         (this.id === 'a1' || this.id === 'a2' || /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || ''));
-                                    const targetTimeoutMs = isSlowNvidiaTarget
+                                    const targetTimeoutMs = seatTimeoutBudgetMs ?? (isSlowNvidiaTarget
                                         ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), NVIDIA_ULTRA_MAX_TIMEOUT_MS)
                                         : (isA1HydrogenTarget
                                             ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS)
                                             : (isNonGoogleFastTimeoutProvider
                                                 ? Math.min(isQuantNvidiaTarget ? Math.min(timeoutMs, 15000) : timeoutMs, 18000)
-                                                : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs)));
+                                                : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs))));
                                     const effectiveCallConfig = (() => {
                                         if (isNvidiaSuperFallbackTarget) {
                                             return {
