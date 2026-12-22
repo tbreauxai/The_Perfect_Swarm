@@ -354,4 +354,4 @@ Base: `main` `4966e3c`.
 - [x] Codesmith: added regression `rejects one stale-age line at proposal, critic, and lock` in `scripts/shadow-swarm/lineFreshness.test.ts` (stale line past the shared age threshold: dropped at proposal with prompt marker, forced Critic veto, lock `no_play` with `stale_leg_line`). No production code changed.
 - [x] QA: shadow-swarm suite 8 files / 101 tests pass; `npm run test:unit` 383 files / 2993 passed / 6 skipped; `npm run lint` exit 0; `npm run build` exit 0.
 - [x] Scribe: updated `task.md`, `implementation_plan.md`, `walkthrough.md`.
-- [ ] Git Master: commit, push `fix/tps-stale-line-veto`, open PR against `main`; do not merge.
+- [x] Git Master: commit `ef69fb3`, push `fix/tps-stale-line-veto`, open PR **#409** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/409); not merged.
