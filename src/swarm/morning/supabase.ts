@@ -354,6 +354,47 @@ export async function recordRejectedJudgmentV2(
 }
 
 /**
+ * Per-game beta failure persistence: stores the failed outcome on the game's own row before the
+ * loop moves on. Failure detail lives in model_snapshot so only existing columns are used.
+ */
+export async function recordFailedGameJudgment(
+  cfg: SupabaseConfig,
+  game: SlateGame,
+  failure: Record<string, any>,
+  fetchFn: typeof fetch = fetch,
+  signal?: AbortSignal,
+  v2: boolean = false
+): Promise<void> {
+  const inputs = ['swarm_intelligence'];
+  if (game.oddsSnapshot) inputs.push('odds');
+  if (game.weatherSnapshot) inputs.push('weather');
+  const row: Record<string, any> = {
+    game_date: game.gameDate,
+    sport: game.sport,
+    event_id: game.eventId,
+    workflow_id: null,
+    judge_source: 'swarm',
+    home_team: game.homeTeam,
+    away_team: game.awayTeam,
+    commence_time: game.commenceTime,
+    weather_snapshot: game.weatherSnapshot ?? { isIndoor: true },
+    odds_snapshot: game.oddsSnapshot,
+    inputs_present: inputs,
+    status: 'failed',
+    judged_at: new Date().toISOString(),
+    data_as_of: new Date().toISOString(),
+    model_snapshot: {
+      per_game_beta: {
+        status: 'failed',
+        ...failure
+      }
+    }
+  };
+  if (v2) row.schema_version = 2;
+  await postJudgmentRow(cfg, row, fetchFn, signal);
+}
+
+/**
  * Calibration target for P(Home) from a stored game result. `result.outcome` now holds
  * prediction correctness, so derive the home-perspective outcome from scores/margin/home_win
  * and keep `result.outcome` only as a legacy fallback.

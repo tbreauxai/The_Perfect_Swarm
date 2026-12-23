@@ -65,6 +65,45 @@ export interface MorningSkippedGame {
     | 'judge_error';
 }
 
+export interface PerGameBetaSeatReport {
+  seat: 'analyst' | 'critic';
+  provider: string;
+  model: string;
+  tokens: number;
+  durationMs: number;
+}
+
+export interface PerGameBetaGameReport {
+  eventId: string;
+  matchup: string;
+  status: 'finished' | 'failed' | 'skipped';
+  providerUsed: string;
+  providers: string[];
+  tokens: number;
+  durationMs: number;
+  criticAgreed: boolean | null;
+  analyst?: PerGameBetaSeatReport;
+  critic?: PerGameBetaSeatReport;
+  reason?: string;
+  stage?: 'analyst' | 'critic' | 'persist';
+  lastProviderAnswered?: string | null;
+}
+
+export interface PerGameBetaSummary {
+  enabled: true;
+  status: 'ok' | 'blocked';
+  gamesTotal: number;
+  finished: number;
+  failed: number;
+  skipped: number;
+  providersAnswered: string[];
+  paidBoardPulls: number;
+  wallTimeMs: number;
+  blockedProvider?: string;
+  stopReason?: string;
+  games: PerGameBetaGameReport[];
+}
+
 export interface MorningBatchResult {
   /** True only when every priced slate game is judged and nothing errored. */
   ok: boolean;
@@ -96,4 +135,6 @@ export interface MorningBatchResult {
   snapshots: number;
   errors: Array<{ eventId: string; error: string }>;
   settled?: number;
+  /** Per-game beta run report, present only when the beta path ran. */
+  perGameBeta?: PerGameBetaSummary;
 }
