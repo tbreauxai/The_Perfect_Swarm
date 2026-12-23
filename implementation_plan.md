@@ -1,3 +1,31 @@
+# Afternoon Seat Scope — Implementation Plan
+
+## Goal
+Behind default-off flag `AFTERNOON_SEAT_SCOPE`, analysts keep the full board; the afternoon Risk Critic sees only proposed legs (dossier, price, analyst reason) and returns risks only with no veto; the Manager sees both analysts' proposed legs with reasons, critic per-leg risks, requested parlay scope, and constraints (no full board), makes the final call on every leg and parlay, and must state why it accepts any high-risk leg. One second analyst round fills scope gaps only; accepted legs are marked DONE. Before lock every accepted leg is re-checked against the latest price snapshot; moved legs get one quick look or drop, and stale prices are never locked. Flag off leaves the existing afternoon path unchanged.
+
+## Base / Branch
+- Base: `main` `9caca40c`
+- Branch: `feat/seat-scope`
+- Flag: `AFTERNOON_SEAT_SCOPE` (default off; `1`/`true` only)
+
+## Design
+1. `src/swarm/engine/seatScope.ts` — flag gate, scoped leg/dossier types, critic and manager prompt builders, risks-only critic parser, manager decision parser with high-risk acceptance guard, gap-fill prompt/brief, price re-check, and `runSeatScopedSynthesis` orchestrator with one-extra-round cap and call log.
+2. `src/swarm/engine/clusterPipeline.ts` — when `afternoonSeatScope` is on, proposer seats still get the full board; the early full-board critic pass is skipped because the scoped critic runs after proposals exist.
+3. `src/swarm/engine/index.ts` — flag-on scorecard branch extracts proposed legs, runs scoped critic/manager through the existing seat agents (same role/router path), optionally runs one analyst gap-fill round, re-checks prices from the current snapshot, and attaches `seat_scope_metrics`.
+4. `src/swarm/server/routes/analyze.ts` + `types.ts` — pass `afternoonSeatScope` only when the flag is on and the run is not morning_judge or a seed manifest.
+5. `scripts/dry-build-seat-scope.ts` — fixture dry build reporting before/after prompt sizes and call counts; `src/swarm/engine/seatScope.test.ts` covers the required behaviors.
+
+## Required checks
+- Critic prompt only proposed legs.
+- Manager prompt contains no unrelated board games.
+- Critic output risks only, never a veto.
+- Manager states reason for keeping a high-risk leg.
+- Second round at most once, marks accepted legs DONE.
+- Price re-check drops or rechecks moved leg; missing snapshot never locks.
+- Flag defaults off; old path stays when off.
+
+---
+
 # Afternoon Morning-Judgment Base — Implementation Plan
 
 ## Goal

@@ -724,10 +724,13 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                 : (cappedChunk || renderHeaders(parsedChunkHeaders, headerCap));
 
             const isCriticSeat = (a: Agent) => /critic|\brisk\b/i.test(a.role) || /critic|\brisk\b/i.test((a as any).id || '');
+            const seatScopeSkipCritic = Boolean((params as any).afternoonSeatScope);
             const proposerEntries = analysts.map((analyst, idx) => ({ analyst, idx })).filter(e => !isCriticSeat(e.analyst));
-            const criticEntries = analysts.map((analyst, idx) => ({ analyst, idx })).filter(e => isCriticSeat(e.analyst));
+            const criticEntries = seatScopeSkipCritic
+                ? []
+                : analysts.map((analyst, idx) => ({ analyst, idx })).filter(e => isCriticSeat(e.analyst));
 
-            if (proposerEntries.length > 0 && criticEntries.length > 0) {
+            if (proposerEntries.length > 0 && (criticEntries.length > 0 || seatScopeSkipCritic)) {
                 // Stage 1: Execute proposer seats first so they select candidate parlay/bet legs
                 const proposerReports = usePool
                     ? await globalPredictionWorkerPool.submitBatch(
@@ -832,6 +835,15 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                         modelName: 'Local/DeterministicGuard',
                         prompt: 'Both analyst seats (a1, a2) returned zero picks; verdict_v1 guarded short-circuit skipped Critic.',
                         output: { verdictV1: true, analystSeats: ['a1', 'a2'], picks: 0, criticCalled: false },
+                        durationMs: 0
+                    });
+                } else if (seatScopeSkipCritic) {
+                    context.addEvent({
+                        agentRole: 'System Orchestrator',
+                        action: 'Seat Scope — Critic Deferred to Scoped Pass',
+                        modelName: 'Local/DeterministicGuard',
+                        prompt: 'AFTERNOON_SEAT_SCOPE is on: proposers got the full board; the critic runs later with only the proposed legs.',
+                        output: { seatScope: true, criticCalledInCluster: false },
                         durationMs: 0
                     });
                 } else {
