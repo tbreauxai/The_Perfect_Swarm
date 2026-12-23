@@ -13,6 +13,7 @@ import {
     composePagedManagerBoardPrompt,
     dispatchManagerPagesByProvider,
     buildManagerSystemForTarget,
+    planManagerFullBoardPages,
     type ManagerPageBoardSpec,
     type ManagerPageComposeFn
 } from './managerPageDispatch.ts';
@@ -1509,13 +1510,14 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                     digests: ''
                 }
             ];
-            let plannedFullBoard: ReturnType<typeof planFullBoardPages> = null;
+            let plannedFullBoard: NonNullable<ReturnType<typeof planManagerFullBoardPages>>['plan'] | null = null;
             let selectedSharedFrame = '';
             let selectedSystem = '';
             const pagedBoardComposer: ManagerPageComposeFn = page => composePagedManagerBoardPrompt(page);
             const managerTargetLimits = resolveManagerBoardLimits(managerAgent);
             const pagedMaxChars = Math.min(promptCap, managerTargetLimits.maxPromptChars);
             const pagedMaxInputTokens = managerTargetLimits.maxInputTokens ?? targetCeiling;
+            let plannedFramed = false;
             for (const attempt of attempts) {
                 const attemptFrame = buildBettingFrame(
                     attempt.baselines,
@@ -1524,16 +1526,12 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                     attempt.reports,
                     contractSection
                 );
-                const builtSystem = buildManagerSystemForTarget(
-                    { provider: managerAgent.provider, modelName: managerAgent.modelName },
-                    attemptFrame,
-                    managerInstructionWithFeedback
-                );
-                if (!builtSystem) continue;
-                plannedFullBoard = planFullBoardPages({
+                const planned = planManagerFullBoardPages({
+                    target: { provider: managerAgent.provider, modelName: managerAgent.modelName },
                     headers: effectiveHeaders,
                     entries: fullBoardEntriesForManager,
-                    systemInstruction: builtSystem.system,
+                    sharedFrame: attemptFrame,
+                    baseSystemInstruction: managerInstructionWithFeedback,
                     maxPromptChars: pagedMaxChars,
                     maxInputTokens: pagedMaxInputTokens,
                     maxPages: MAX_SLATE_EVENTS,
@@ -1546,45 +1544,58 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                         dossierText: page.dossierText,
                         eventIds: page.eventIds,
                         index: page.index,
-                        total: page.total
+                        total: page.total,
+                        ...(page.frameText !== undefined ? { frameText: page.frameText } : {})
                     })
                 });
-                if (plannedFullBoard && plannedFullBoard.plan.pages.length > 0) {
+                if (planned && planned.plan.pages.length > 0) {
+                    plannedFullBoard = planned.plan;
                     selectedSharedFrame = attemptFrame;
-                    selectedSystem = builtSystem.system;
+                    selectedSystem = planned.system;
+                    plannedFramed = planned.framed;
                     break;
                 }
             }
-            if (!plannedFullBoard || plannedFullBoard.plan.pages.length === 0) {
+            if (!plannedFullBoard || plannedFullBoard.pages.length === 0) {
                 throw new Error('Full-board manager paging required but no valid page plan fit provider budget; refusing truncated manager prompt.');
             }
-            const pagePrompts = plannedFullBoard.plan.pages.map(page => page.prompt);
+            const pagePrompts = plannedFullBoard.pages.map(page => page.prompt);
+            if (selectedSystem) {
+                managerAgent.setSystemInstruction(selectedSystem);
+            }
             if (pagePrompts.length > 1) {
                 fullBoardPromptPages = pagePrompts;
                 fullBoardSharedFrame = selectedSharedFrame;
-                fullBoardPageSpecs = plannedFullBoard.plan.pages.map(page => ({
+                fullBoardPageSpecs = plannedFullBoard.pages.map(page => ({
                     index: page.index,
                     total: page.total,
                     eventIds: page.eventIds,
                     headersText: page.headersText,
-                    dossierText: page.dossierText
+                    dossierText: page.dossierText,
+                    ...(page.frameText !== undefined ? { frameText: page.frameText } : {})
                 }));
                 context.addEvent({
                     agentRole: managerAgent.role,
-                    action: 'Manager Prompt Frame Shared Across Pages',
+                    action: plannedFramed ? 'Manager Frame Split Across Pages' : 'Manager Prompt Frame Shared Across Pages',
                     modelName: `${managerAgent.provider}/${managerAgent.modelName || 'manager'}`,
-                    prompt: `Built fixed manager framing once (${selectedSharedFrame.length} chars, shared system ${selectedSystem.length} chars) and planned ${pagePrompts.length} page(s); page prompts carry only page board data (max ${Math.max(...pagePrompts.map(p => p.length))} chars).`,
+                    prompt: plannedFramed
+                        ? `Split fixed manager framing (${selectedSharedFrame.length} chars) across ${pagePrompts.length} page(s) with shared system ${selectedSystem.length} chars; every game and frame section reaches the manager (max ${Math.max(...pagePrompts.map(p => p.length))} chars per page).`
+                        : `Built fixed manager framing once (${selectedSharedFrame.length} chars, shared system ${selectedSystem.length} chars) and planned ${pagePrompts.length} page(s); page prompts carry only page board data (max ${Math.max(...pagePrompts.map(p => p.length))} chars).`,
                     output: {
                         pages: pagePrompts.length,
                         sharedFrameChars: selectedSharedFrame.length,
                         systemChars: selectedSystem.length,
                         maxPagePromptChars: Math.max(...pagePrompts.map(p => p.length)),
-                        provider: managerTargetLimits.provider
+                        provider: managerTargetLimits.provider,
+                        ...(plannedFramed ? { framePaged: true } : {})
                     },
                     durationMs: 0
                 });
             }
-            candidate = pagePrompts[0] || candidate;
+            const singlePrompt = pagePrompts[0] || candidate;
+            candidate = pagePrompts.length === 1 && selectedSharedFrame && !singlePrompt.includes(selectedSharedFrame)
+                ? `${selectedSharedFrame}\n\n${singlePrompt}`
+                : singlePrompt;
         }
         dynamicPrompt = candidate;
     } else {
@@ -2044,6 +2055,14 @@ export async function executeManagerSynthesis(
     const structuredPages = requestedPageSpecs.length > 1;
     let fittedPromptPages: string[] = [];
     if (!structuredPages && requestedPromptPages.length > 1) {
+        // Legacy page-only path: choose the same full/compact manager system the planner used,
+        // derived from the real prompt budget, so page prompts fit without changing data.
+        const legacyBuiltSystem = buildManagerSystemForTarget(
+            { provider: managerAgent.provider, modelName: managerAgent.modelName },
+            '',
+            managerInstruction
+        );
+        const legacyPagedSystem = legacyBuiltSystem?.system || managerInstruction;
         for (const pagePrompt of requestedPromptPages) {
             let pageText = sanitizePickOutputContractPlaceholders(pagePrompt);
             if (coverageSuffix && !pageText.includes('[Specialist Coverage]')) {
@@ -2051,13 +2070,16 @@ export async function executeManagerSynthesis(
             }
             const pageFitted = fitManagerPromptToProviderCeiling(
                 pageText,
-                managerInstruction,
+                legacyPagedSystem,
                 managerAgent.provider,
                 baseMaxChars,
                 (section) => recordRunDebugDrop((context as any)?.id, 'manager', section),
                 managerAgent.modelName
             );
             fittedPromptPages.push(pageFitted.prompt);
+        }
+        if (fittedPromptPages.length > 1) {
+            managerAgent.setSystemInstruction(legacyPagedSystem);
         }
     }
 

@@ -269,6 +269,7 @@ export function parseStandardResponse(
                 `[PARSE_FAILED:max_tokens] ${providerName}/${modelToRecord} output truncated at finish_reason=${finishReason} completion_tokens=${completionTokens} reasoning_tokens=${reasoningTokens}: ${rawSnippet}`
             );
             truncErr.parseFailed = true;
+            truncErr.truncatedJson = true;
             truncErr.reason = 'max_tokens';
             truncErr.finishReason = String(finishReason);
             truncErr.completionTokens = completionTokens;

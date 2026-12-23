@@ -231,6 +231,7 @@ export async function runScorecardCritic(p: {
           : {}),
         maxPages: MAX_SLATE_EVENTS,
         maxGamesPerPage: 7,
+        preserveFullFields: true,
         headerOptionsLimit: 0,
         toolSchemaChars: 2,
         composePrompt: page => {

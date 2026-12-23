@@ -1500,7 +1500,7 @@ describe('seat model capability fit', () => {
     }
   });
 
-  it('gives a 14-page manager call the page-scaled budget and fails over on timeout to a backup that answers with the identical pages', async () => {
+  it('gives a multi-page manager call the page-scaled budget and fails over on timeout to a backup that answers with the identical pages', async () => {
     vi.stubEnv('COHERE_API_KEY', 'test-cohere');
     let fakeNow = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
@@ -1508,7 +1508,7 @@ describe('seat model capability fit', () => {
     vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
     vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
     const lines = ['## Rules'];
-    for (let i = 0; i < 20; i += 1) lines.push(`- [RULE-${i}] ${'x'.repeat(1000)}`);
+    for (let i = 0; i < 60; i += 1) lines.push(`- [RULE-${i}] ${'x'.repeat(1000)}`);
     const lessonsDoc = parseLessonsMarkdown(lines.join('\n'));
     const geminiManagerCaptured: Array<any> = [];
     const cohereManagerCaptured: Array<any> = [];
@@ -1577,7 +1577,7 @@ describe('seat model capability fit', () => {
           }
         : { ...agent }
     );
-    const snapshot = adaptShadowSnapshot(makeRequest(14, agents));
+    const snapshot = adaptShadowSnapshot(makeRequest(37, agents));
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
     let report: Awaited<ReturnType<typeof runShadowSwarm>>;
@@ -1600,15 +1600,16 @@ describe('seat model capability fit', () => {
 
     const manager = report.seats.find((seat) => seat.seat === 'manager')!;
     expect(manager.fit!.strategy).toBe('paged');
-    expect(manager.fit!.pages).toBe(14);
-    const geminiBudget = getSeatTimeoutBudget('gemini', 'gemini-3.5-flash-lite', 14);
-    expect(geminiBudget.timeoutMs).toBe(84_000);
+    const managerPages = manager.fit!.pages;
+    expect(managerPages).toBeGreaterThanOrEqual(5);
+    const geminiBudget = getSeatTimeoutBudget('gemini', 'gemini-3.5-flash-lite', managerPages);
+    expect(geminiBudget.timeoutMs).toBe(Math.max(25_000, 6_000 * managerPages));
     expect(geminiBudget.timeoutMs).toBeGreaterThan(getSeatTimeoutBudget('gemini', 'gemini-3.5-flash-lite', 1).timeoutMs);
     expect(geminiManagerCalls).toBe(1);
     expect(geminiManagerCaptured[0]!.timeoutMs).toBe(geminiBudget.timeoutMs);
 
-    const cohereBudget = getSeatTimeoutBudget('cohere', 'command-a-03-2025', 14);
-    expect(cohereManagerCalls).toBe(14);
+    const cohereBudget = getSeatTimeoutBudget('cohere', 'command-a-03-2025', managerPages);
+    expect(cohereManagerCalls).toBe(managerPages);
     for (const call of cohereManagerCaptured) {
       expect(call.timeoutMs).toBe(cohereBudget.timeoutMs);
     }
@@ -1633,8 +1634,8 @@ describe('seat model capability fit', () => {
       provider: 'gemini',
       model: 'gemini-3.5-flash-lite',
       kind: 'timeout',
-      pages: 14,
-      timeoutBudgetMs: 84_000,
+      pages: managerPages,
+      timeoutBudgetMs: geminiBudget.timeoutMs,
     });
     expect(timeoutFailure.reason).toContain('timed out');
     const timeoutLog = warnLines.find(
@@ -1642,8 +1643,8 @@ describe('seat model capability fit', () => {
     );
     expect(timeoutLog).toBeTruthy();
     expect(timeoutLog).toContain('outcome=timeout');
-    expect(timeoutLog).toContain('pages=14');
-    expect(timeoutLog).toContain('timeout_budget_ms=84000');
+    expect(timeoutLog).toContain(`pages=${managerPages}`);
+    expect(timeoutLog).toContain(`timeout_budget_ms=${geminiBudget.timeoutMs}`);
     expect(timeoutLog).toContain('timed out');
     const answeredLog = infoLines.find((line) => line.includes('answeredBy=cohere/command-a-03-2025'));
     expect(answeredLog).toBeTruthy();

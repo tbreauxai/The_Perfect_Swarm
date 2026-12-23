@@ -63,6 +63,29 @@ export const GEMINI_PROPOSER_TIMEOUT_MS = 20000;
 /**
  * Extracts a numeric HTTP status code (e.g. 400, 429, 503) from an adapter error object or message.
  */
+/** True when an object/array reply stops before its JSON closes (string open or bracket depth > 0). */
+function looksLikeUnclosedJson(text: unknown): boolean {
+    const raw = String(text || '').trim();
+    if (!raw || (raw[0] !== '{' && raw[0] !== '[')) return false;
+    const last = raw[raw.length - 1];
+    if ((raw[0] === '{' && last === '}') || (raw[0] === '[' && last === ']')) return false;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (const ch of raw) {
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (ch === '\\') escaped = true;
+            else if (ch === '"') inString = false;
+            continue;
+        }
+        if (ch === '"') { inString = true; continue; }
+        if (ch === '{' || ch === '[') depth += 1;
+        else if (ch === '}' || ch === ']') depth = Math.max(0, depth - 1);
+    }
+    return inString || depth > 0;
+}
+
 export function extractHttpStatus(err: unknown): number | null {
     if (!err) return null;
     if (typeof err === 'object') {
@@ -1174,6 +1197,7 @@ export class Agent {
         let lastFailedProvider = this.provider;
         let lastFailedModel = this.modelName;
         let geminiTimeoutRetryUsed = false;
+        let truncatedJsonRetryUsed = false;
         const seatLabel = String(this.id || this.role);
         let capacityChainActive = false;
         let nonCapacityFailureSeen = false;
@@ -2000,6 +2024,7 @@ export class Agent {
                                     );
                                     parseErr.reason = 'unparsed_json';
                                     parseErr.parseFailed = true;
+                                    parseErr.truncatedJson = looksLikeUnclosedJson(textOutput);
                                     parseErr.rawSnippet = rawSnippet;
                                     throw parseErr;
                                 }
@@ -2020,6 +2045,7 @@ export class Agent {
                                     );
                                     parseErr.reason = 'unparsed_json';
                                     parseErr.parseFailed = true;
+                                    parseErr.truncatedJson = looksLikeUnclosedJson(textOutput);
                                     parseErr.rawSnippet = rawSnippet;
                                     throw parseErr;
                                 }
@@ -2063,6 +2089,7 @@ export class Agent {
                                     const parseErr: any = new Error(`[PARSE_FAILED:unparsed_json] ${rawSnippet}`);
                                     parseErr.reason = 'unparsed_json';
                                     parseErr.parseFailed = true;
+                                    parseErr.truncatedJson = hasTruncatedJson || looksLikeUnclosedJson(textOutput);
                                     parseErr.rawSnippet = rawSnippet;
                                     throw parseErr;
                                 }
@@ -2174,6 +2201,33 @@ export class Agent {
                     }
 
                     const isParseFailure = Boolean(err?.parseFailed) || /\[PARSE_FAILED:(?:unparsed_json|max_tokens)\]/i.test(errMsg);
+                    const isTruncatedJsonFailure = isParseFailure && (
+                        Boolean(err?.truncatedJson) ||
+                        err?.reason === 'max_tokens' ||
+                        /\[PARSE_FAILED:max_tokens\]/i.test(errMsg)
+                    );
+                    // One same-provider retry when a reply stopped before the JSON closed,
+                    // before failover, so a tight output cap gets a complete second reply.
+                    if (isTruncatedJsonFailure && !truncatedJsonRetryUsed && !config?.noRetry && attempt < maxRetries) {
+                        truncatedJsonRetryUsed = true;
+                        const correctedPrompt = `${targetPrompt}\n\n[SYSTEM: Your previous reply stopped before the JSON object closed. Reply again with one complete JSON object that ends with a closing brace, and obey every schema maximum length and array maximum size so the output fits the token cap.]`;
+                        prompt = correctedPrompt;
+                        targetPrompt = correctedPrompt;
+                        context.addEvent({
+                            agentRole: eventRole,
+                            action: 'Truncated JSON Retry',
+                            modelName: `${currentTarget.provider} / ${targetModel}`,
+                            prompt: `Retrying once on the same provider after truncated JSON: ${redactErrorSnippet(errMsg, 160)}`,
+                            output: {
+                                provider: String(currentTarget.provider),
+                                model: targetModel,
+                                attempt,
+                                reason: 'truncated_json_retry'
+                            },
+                            durationMs: Math.max(0, Date.now() - attemptStartTime)
+                        });
+                        continue;
+                    }
                     const httpStatus = isBadOutputFailure ? null : extractHttpStatus(err);
                     const errorSnippet = isParseFailure
                         ? redactErrorSnippet(err?.rawSnippet || errMsg.replace(/^\[PARSE_FAILED:[^\]]+\]\s*/i, ''), 120)

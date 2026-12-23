@@ -141,7 +141,7 @@ export function getSeatFitBounds(
   if (kind === 'critic') {
     return {
       maxPromptChars: caps.maxPromptChars,
-      maxInputTokens: caps.maxInputTokens,
+      maxInputTokens: caps.criticInputTokens ?? caps.maxInputTokens,
     };
   }
   return {

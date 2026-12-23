@@ -245,7 +245,7 @@ describe('L39 critic prompt budget and provider fit', () => {
             expect(call.system).toBe(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
             expect(call.system.length + call.prompt.length).toBeLessThanOrEqual(seatBudget(call.provider).maxPromptChars);
             const callTokens = TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`);
-            expect(callTokens).toBeLessThanOrEqual(PROVIDER_LIMITS[call.provider]!.maxInputTokens!);
+            expect(callTokens).toBeLessThanOrEqual(getCriticPromptLimitInfo(call.provider).maxInputTokens!);
             // L26: reasoning stays disabled on critic calls when the provider supports it.
             if (call.config?.reasoning !== undefined) {
                 expect(call.config.reasoning).toEqual({ enabled: false, exclude: true });
@@ -291,7 +291,7 @@ describe('L39 critic prompt budget and provider fit', () => {
         });
         expect(limits.provider).toBe('groq');
         expect(limits.maxPromptChars).toBe(5600);
-        expect(limits.maxInputTokens).toBe(1500);
+        expect(limits.maxInputTokens).toBe(7000);
         expect(limits.tight).toBe(true);
         expect(getCriticPromptLimitInfo('openrouter').maxPromptChars).toBe(22000);
     });
@@ -401,7 +401,7 @@ describe('L39 critic prompt budget and provider fit', () => {
             TokenEstimator.estimatePayloadTokens(
                 `${COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION}\n${fit.prompt}`
             )
-        ).toBeLessThanOrEqual(PROVIDER_LIMITS.groq!.maxInputTokens!);
+        ).toBeLessThanOrEqual(getCriticPromptLimitInfo('groq').maxInputTokens!);
         expect(fit.prompt).toContain('OUTPUT FORMAT (scorecard mode');
         expect(fit.prompt).toContain('R3');
         expect(fit.prompt).toContain('R43');
@@ -499,7 +499,7 @@ describe('L39 critic prompt budget and provider fit', () => {
             ]).toContain(call.system);
             expect(call.system.length + call.prompt.length).toBeLessThanOrEqual(seatBudget(call.provider).maxPromptChars);
             const callTokens = TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`);
-            expect(callTokens).toBeLessThanOrEqual(PROVIDER_LIMITS[call.provider]!.maxInputTokens!);
+            expect(callTokens).toBeLessThanOrEqual(getCriticPromptLimitInfo(call.provider).maxInputTokens!);
         }
         const allPrompts = capturedCalls.map(c => c.prompt).join('\n');
         for (const eventId of fixture.events) {

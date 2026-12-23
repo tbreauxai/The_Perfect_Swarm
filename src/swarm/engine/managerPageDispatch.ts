@@ -6,7 +6,13 @@ import { globalProviderLimiter } from '../providers/limiter.ts';
 import { isModelDead } from '../server/modelsProvider.ts';
 import { isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from '../providers/registry.ts';
 import { COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION } from './constants.ts';
-import { planFullBoardPages, resolveManagerTargetBoardLimits, type FullBoardLimits } from './fullBoardContext.ts';
+import {
+  planFullBoardPages,
+  resolveManagerTargetBoardLimits,
+  type FullBoardLimits,
+  type FullSlatePlanResult,
+} from './fullBoardContext.ts';
+import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
 import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
 
 /** One full-board page handed to the provider-aware manager dispatcher. */
@@ -16,6 +22,8 @@ export interface ManagerPageBoardSpec {
   eventIds: string[];
   headersText: string;
   dossierText: string;
+  /** Page-local manager frame when the fixed frame is split across pages. */
+  frameText?: string;
 }
 
 export interface ManagerPageComposeInput {
@@ -26,6 +34,8 @@ export interface ManagerPageComposeInput {
   total: number;
   chunkIndex?: number;
   chunkTotal?: number;
+  /** Page-local manager frame; prepended to the page prompt so every page is self-contained. */
+  frameText?: string;
 }
 
 export type ManagerPageComposeFn = (page: ManagerPageComposeInput) => string;
@@ -70,7 +80,8 @@ export function composePagedManagerBoardPrompt(page: ManagerPageComposeInput): s
   const dossier = page.dossierText
     ? `\n\nUnified Matchup Dossier:\n${page.dossierText}`
     : '';
-  return `Full Slate Part ${page.index + 1}/${page.total}${chunkLabel}\n\nGame Slate:\n${page.headersText}${dossier}`;
+  const frame = page.frameText ? `${page.frameText}\n\n` : '';
+  return `${frame}Full Slate Part ${page.index + 1}/${page.total}${chunkLabel}\n\nGame Slate:\n${page.headersText}${dossier}`;
 }
 
 function isPlaceholderProvider(provider: string): boolean {
@@ -114,11 +125,12 @@ export function resolveManagerProviderTargets(managerAgent: any): ProviderCreden
   return out;
 }
 
+/** True when the system itself fits the target's real char/token budget (no fixed page reserve). */
 function systemFitsTarget(system: string, limit: FullBoardLimits): boolean {
   if (!system) return true;
-  if (system.length + 600 > limit.maxPromptChars) return false;
+  if (system.length > limit.maxPromptChars) return false;
   if (typeof limit.maxInputTokens === 'number' && limit.maxInputTokens > 0) {
-    if (TokenEstimator.estimatePayloadTokens(system) + 160 > limit.maxInputTokens) return false;
+    if (TokenEstimator.estimatePayloadTokens(system) > limit.maxInputTokens) return false;
   }
   return true;
 }
@@ -135,33 +147,300 @@ function systemBoardRoomTokens(system: string, limit: FullBoardLimits): number {
   return charRoomTokens;
 }
 
+function effectiveManagerLimits(
+  target: { provider: string; modelName?: string },
+  overrides?: { maxPromptChars?: number; maxInputTokens?: number }
+): FullBoardLimits {
+  const base = resolveManagerTargetBoardLimits(target.provider, target.modelName);
+  const maxPromptChars = overrides?.maxPromptChars !== undefined
+    ? Math.min(base.maxPromptChars, overrides.maxPromptChars)
+    : base.maxPromptChars;
+  let maxInputTokens = base.maxInputTokens;
+  if (overrides?.maxInputTokens !== undefined) {
+    maxInputTokens = maxInputTokens !== undefined
+      ? Math.min(maxInputTokens, overrides.maxInputTokens)
+      : overrides.maxInputTokens;
+  }
+  return {
+    ...base,
+    maxPromptChars,
+    ...(maxInputTokens !== undefined ? { maxInputTokens } : {}),
+  };
+}
+
+function managerSystemCandidateOrder(
+  sharedFrame: string,
+  baseSystemInstruction: string,
+  limit: FullBoardLimits
+): string[] {
+  const full = [baseSystemInstruction, sharedFrame].filter(Boolean).join('\n\n');
+  const compact = [COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION, sharedFrame].filter(Boolean).join('\n\n');
+  const candidates = full === compact ? [full] : [full, compact];
+  const fitting = candidates.filter(system => systemFitsTarget(system, limit));
+  if (fitting.length === 2) {
+    const fullRoom = systemBoardRoomTokens(fitting[0]!, limit);
+    const compactRoom = systemBoardRoomTokens(fitting[1]!, limit);
+    if (compactRoom > fullRoom && fullRoom < MIN_PAGED_MANAGER_BOARD_ROOM_TOKENS) {
+      return [fitting[1]!, fitting[0]!];
+    }
+  }
+  return fitting;
+}
+
 /**
  * Shares the fixed manager frame across pages. The full manager system is kept when it
  * fits the target and leaves enough room for page boards; tight providers (or a system
  * that nearly fills the provider cap) get the terse paged manager system plus the same frame.
+ * The fit check uses the real budget (system length/tokens), never fixed page reserves.
  */
 export function buildManagerSystemForTarget(
   target: { provider: string; modelName?: string },
   sharedFrame: string,
-  baseSystemInstruction: string
+  baseSystemInstruction: string,
+  overrides?: { maxPromptChars?: number; maxInputTokens?: number }
 ): { system: string; inlineFrame: boolean } | null {
   if (providerNeedsInlineFrame(target.provider)) {
     return { system: baseSystemInstruction || '', inlineFrame: true };
   }
-  const limit = resolveManagerTargetBoardLimits(target.provider, target.modelName);
-  const full = [baseSystemInstruction, sharedFrame].filter(Boolean).join('\n\n');
-  const compact = [COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION, sharedFrame].filter(Boolean).join('\n\n');
-  const fullFits = systemFitsTarget(full, limit);
-  const compactFits = systemFitsTarget(compact, limit);
-  if (fullFits && compactFits) {
-    const fullRoom = systemBoardRoomTokens(full, limit);
-    const compactRoom = systemBoardRoomTokens(compact, limit);
-    if (compactRoom > fullRoom && fullRoom < MIN_PAGED_MANAGER_BOARD_ROOM_TOKENS) {
-      return { system: compact, inlineFrame: false };
+  const limit = effectiveManagerLimits(target, overrides);
+  const ordered = managerSystemCandidateOrder(sharedFrame, baseSystemInstruction, limit);
+  if (ordered.length === 0) return null;
+  const chosen = ordered[0]!;
+  return { system: chosen, inlineFrame: false };
+}
+
+function splitHeadersIntoGroups(headers: GameHeader[], count: number): GameHeader[][] {
+  const base = Math.floor(headers.length / count);
+  const rem = headers.length % count;
+  const groups: GameHeader[][] = [];
+  let cursor = 0;
+  for (let i = 0; i < count; i++) {
+    const size = base + (i < rem ? 1 : 0);
+    if (size <= 0) return [];
+    groups.push(headers.slice(cursor, cursor + size));
+    cursor += size;
+  }
+  return cursor === headers.length ? groups : [];
+}
+
+/** Splits text into contiguous chunks at natural boundaries; the chunks join back to the original text. */
+function splitTextIntoChunks(text: string, count: number): string[] {
+  if (count <= 1) return [text];
+  if (!text) return Array.from({ length: count }, () => '');
+  const chunks: string[] = [];
+  let cursor = 0;
+  for (let i = 0; i < count; i++) {
+    const remainingChunks = count - i - 1;
+    if (remainingChunks === 0) {
+      chunks.push(text.slice(cursor));
+      break;
+    }
+    const remainingChars = text.length - cursor;
+    const ideal = cursor + Math.max(1, Math.ceil(remainingChars / (remainingChunks + 1)));
+    const window = Math.max(1, Math.floor((remainingChars / (remainingChunks + 1)) * 0.25));
+    let cut = -1;
+    for (let d = 0; d <= window; d++) {
+      for (const candidate of [ideal + d, ideal - d]) {
+        if (candidate <= cursor || candidate >= text.length) continue;
+        if (text.length - candidate < remainingChunks) continue;
+        const ch = text[candidate - 1];
+        if (ch === '\n' || ch === ' ' || ch === '.' || ch === ';') {
+          cut = candidate;
+          break;
+        }
+      }
+      if (cut >= 0) break;
+    }
+    if (cut < 0) cut = ideal;
+    cut = Math.min(Math.max(cursor + 1, cut), text.length - remainingChunks);
+    chunks.push(text.slice(cursor, cut));
+    cursor = cut;
+  }
+  return chunks;
+}
+
+export interface ManagerFullBoardPlanRequest {
+  target: { provider: string; modelName?: string };
+  headers: GameHeader[];
+  entries?: UnifiedGameDossierEntry[];
+  sharedFrame: string;
+  baseSystemInstruction: string;
+  maxPromptChars?: number;
+  maxInputTokens?: number;
+  maxPages?: number;
+  maxGamesPerPage?: number;
+  headerOptionsLimit?: number;
+  toolSchemaChars?: number;
+  dossierCharReserve?: number;
+  composePrompt: ManagerPageComposeFn;
+}
+
+export interface ManagerFullBoardPlanResult {
+  plan: FullSlatePlanResult;
+  system: string;
+  framed: boolean;
+  inlineFrame: boolean;
+}
+
+/**
+ * Plans manager pages for a full board. Tries the full/compact shared system first; if the
+ * fixed frame leaves no room for even one board page, the frame is split at natural
+ * boundaries across the same pages as the board so every game and every frame line still
+ * reaches the manager across the pages (no trim, no drop).
+ */
+export function planManagerFullBoardPages(
+  opts: ManagerFullBoardPlanRequest
+): ManagerFullBoardPlanResult | null {
+  const headers = (opts.headers || []).slice(0, MAX_SLATE_EVENTS);
+  if (headers.length === 0) return null;
+  const limit = effectiveManagerLimits(opts.target, {
+    maxPromptChars: opts.maxPromptChars,
+    maxInputTokens: opts.maxInputTokens,
+  });
+  const maxPages = Math.max(1, Math.min(opts.maxPages ?? MAX_SLATE_EVENTS, MAX_SLATE_EVENTS));
+  const maxGamesPerPage = opts.maxGamesPerPage ?? 7;
+  const planWithSystem = (system: string, framed = false) => planFullBoardPages({
+    headers,
+    entries: opts.entries,
+    systemInstruction: system,
+    maxPromptChars: limit.maxPromptChars,
+    ...(limit.maxInputTokens !== undefined ? { maxInputTokens: limit.maxInputTokens } : {}),
+    maxPages,
+    maxGamesPerPage,
+    preserveFullFields: true,
+    headerOptionsLimit: opts.headerOptionsLimit ?? 0,
+    toolSchemaChars: opts.toolSchemaChars ?? 2,
+    ...(opts.dossierCharReserve !== undefined ? { dossierCharReserve: opts.dossierCharReserve } : {}),
+    composePrompt: page => opts.composePrompt(page),
+  });
+  if (providerNeedsInlineFrame(opts.target.provider)) {
+    const fullSystem = opts.baseSystemInstruction || '';
+    const inlineCandidates = [fullSystem, COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION]
+      .filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
+    for (const system of inlineCandidates) {
+      const single = planFullBoardPages({
+        headers,
+        entries: opts.entries,
+        systemInstruction: system,
+        maxPromptChars: limit.maxPromptChars,
+        ...(limit.maxInputTokens !== undefined ? { maxInputTokens: limit.maxInputTokens } : {}),
+        maxPages: 1,
+        maxGamesPerPage: headers.length,
+        preserveFullFields: true,
+        headerOptionsLimit: opts.headerOptionsLimit ?? 0,
+        toolSchemaChars: opts.toolSchemaChars ?? 2,
+        ...(opts.dossierCharReserve !== undefined ? { dossierCharReserve: opts.dossierCharReserve } : {}),
+        composePrompt: page => opts.composePrompt(page),
+      });
+      if (!single || single.plan.pages.length !== 1) continue;
+      const pagePrompt = single.plan.pages[0]!.prompt;
+      // Placeholder providers carry the frame inline in the prompt, so count it against the real budget.
+      const totalChars = system.length + opts.sharedFrame.length + pagePrompt.length;
+      const totalTokens = TokenEstimator.estimatePayloadTokens([system, opts.sharedFrame, pagePrompt].filter(Boolean).join('\n\n'));
+      if (totalChars > limit.maxPromptChars) continue;
+      if (typeof limit.maxInputTokens === 'number' && limit.maxInputTokens > 0 && totalTokens > limit.maxInputTokens) continue;
+      return { plan: single.plan, system, framed: false, inlineFrame: true };
+    }
+    const planned = planWithSystem(fullSystem);
+    if (!planned || planned.plan.pages.length === 0) return null;
+    return { plan: planned.plan, system: fullSystem, framed: false, inlineFrame: true };
+  }
+  const systemCandidates = managerSystemCandidateOrder(opts.sharedFrame, opts.baseSystemInstruction, limit);
+  // First try a single page with the full/compact shared system: paging should only split
+  // the board when the real prompt size requires it, not just because maxGamesPerPage=7.
+  for (const system of systemCandidates) {
+    const single = planFullBoardPages({
+      headers,
+      entries: opts.entries,
+      systemInstruction: system,
+      maxPromptChars: limit.maxPromptChars,
+      ...(limit.maxInputTokens !== undefined ? { maxInputTokens: limit.maxInputTokens } : {}),
+      maxPages: 1,
+      maxGamesPerPage: headers.length,
+      preserveFullFields: true,
+      headerOptionsLimit: opts.headerOptionsLimit ?? 0,
+      toolSchemaChars: opts.toolSchemaChars ?? 2,
+      ...(opts.dossierCharReserve !== undefined ? { dossierCharReserve: opts.dossierCharReserve } : {}),
+      composePrompt: page => opts.composePrompt(page),
+    });
+    if (single && single.plan.pages.length === 1) {
+      return { plan: single.plan, system, framed: false, inlineFrame: false };
     }
   }
-  if (fullFits) return { system: full, inlineFrame: false };
-  if (compactFits) return { system: compact, inlineFrame: false };
+  for (const system of systemCandidates) {
+    const planned = planWithSystem(system);
+    if (planned && planned.plan.pages.length > 0) {
+      return { plan: planned.plan, system, framed: false, inlineFrame: false };
+    }
+  }
+  // Frame-paging fallback: split the fixed frame across the same pages as the board so
+  // the frame never eats the whole provider budget and no board game is dropped.
+  if (!opts.sharedFrame || headers.length === 0) return null;
+  const framedSystemCandidates = [
+    opts.baseSystemInstruction || '',
+    COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION,
+  ].filter((value, index, all) => Boolean(value) && all.indexOf(value) === index)
+    .filter(system => systemFitsTarget(system, limit));
+  for (const framedSystem of framedSystemCandidates) {
+    const basePlan = planWithSystem(framedSystem, true);
+    if (!basePlan || basePlan.plan.pages.length === 0) continue;
+    const startN = Math.max(1, basePlan.plan.pages.length);
+    const maxN = Math.min(maxPages, headers.length);
+    for (let n = startN; n <= maxN; n++) {
+      const groups = splitHeadersIntoGroups(headers, n);
+      if (groups.length !== n) continue;
+      const chunks = splitTextIntoChunks(opts.sharedFrame, n);
+      if (chunks.length !== n) continue;
+      const pages = [];
+      let allFit = true;
+      for (let i = 0; i < n; i++) {
+        const group = groups[i]!;
+        const chunk = chunks[i]!;
+        const composeForPage: ManagerPageComposeFn = page => opts.composePrompt({
+          headersText: page.headersText,
+          dossierText: page.dossierText,
+          eventIds: page.eventIds,
+          index: i,
+          total: n,
+          frameText: chunk,
+        });
+        const one = planFullBoardPages({
+          headers: group,
+          entries: opts.entries,
+          systemInstruction: framedSystem,
+          maxPromptChars: limit.maxPromptChars,
+          ...(limit.maxInputTokens !== undefined ? { maxInputTokens: limit.maxInputTokens } : {}),
+          maxPages: 1,
+          maxGamesPerPage: group.length,
+          preserveFullFields: true,
+          headerOptionsLimit: opts.headerOptionsLimit ?? 0,
+          toolSchemaChars: opts.toolSchemaChars ?? 2,
+          ...(opts.dossierCharReserve !== undefined ? { dossierCharReserve: opts.dossierCharReserve } : {}),
+          composePrompt: composeForPage,
+        });
+        if (!one || one.plan.pages.length !== 1 || one.plan.pages[0]!.eventIds.length !== group.length) {
+          allFit = false;
+          break;
+        }
+        pages.push({ ...one.plan.pages[0]!, index: i, total: n, frameText: chunk });
+      }
+      if (!allFit) continue;
+      const eventIds = pages.flatMap(page => page.eventIds);
+      const expectedIds = headers.map(header => header.eventId);
+      if (eventIds.length !== expectedIds.length || eventIds.some((id, index) => id !== expectedIds[index])) continue;
+      const plan: FullSlatePlanResult = {
+        pages,
+        fullHeadersText: basePlan.plan.fullHeadersText,
+        allEventIds: expectedIds,
+        coveredEventIds: Array.from(new Set(pages.flatMap(page => page.coveredEventIds))),
+        gapEventIds: Array.from(new Set(pages.flatMap(page => page.gapEventIds))),
+        fundamentalsGapEventIds: Array.from(new Set(pages.flatMap(page => page.fundamentalsGapEventIds))),
+        marketGapEventIds: Array.from(new Set(pages.flatMap(page => page.marketGapEventIds))),
+        dataGaps: pages.flatMap(page => page.dataGaps),
+      };
+      return { plan, system: framedSystem, framed: true, inlineFrame: false };
+    }
+  }
   return null;
 }
 
@@ -267,6 +546,7 @@ export async function dispatchManagerPagesByProvider(
         : {}),
       maxPages: Math.max(1, headers.length),
       maxGamesPerPage: 7,
+      preserveFullFields: true,
       headerOptionsLimit: 0,
       toolSchemaChars: 2,
       dossierCharReserve: 96,
@@ -277,7 +557,8 @@ export async function dispatchManagerPagesByProvider(
         index: page.index,
         total: page.total,
         chunkIndex: 0,
-        chunkTotal: 1
+        chunkTotal: 1,
+        ...(page.frameText !== undefined ? { frameText: page.frameText } : {})
       })
     });
   };
@@ -336,10 +617,28 @@ export async function dispatchManagerPagesByProvider(
           const key = targetKey(target);
           if (excludedTargets.has(key)) continue;
           triedAnyTarget = true;
-          const builtSystem = buildManagerSystemForTarget(target, input.sharedFrame, baseSystem);
-          if (!builtSystem) continue;
+          const pageUsesOwnFrame = page.frameText !== undefined;
+          const systemFrame = pageUsesOwnFrame ? '' : input.sharedFrame;
+          const primaryBuilt = buildManagerSystemForTarget(target, systemFrame, baseSystem);
+          if (!primaryBuilt) continue;
           const limit = resolveManagerTargetBoardLimits(String(target.provider), target.modelName);
-          const planned = planSegment(segment.eventIds, page, builtSystem.system, limit);
+          const systemCandidates = [primaryBuilt];
+          if (!primaryBuilt.inlineFrame) {
+            const compactSystem = [COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION, systemFrame].filter(Boolean).join('\n\n');
+            if (!systemCandidates.some(candidate => candidate.system === compactSystem)) {
+              systemCandidates.push({ system: compactSystem, inlineFrame: false });
+            }
+          }
+          let builtSystem = primaryBuilt;
+          let planned: ReturnType<typeof planSegment> = null;
+          for (const candidateSystem of systemCandidates) {
+            const candidatePlan = planSegment(segment.eventIds, page, candidateSystem.system, limit);
+            if (candidatePlan && candidatePlan.plan.pages && candidatePlan.plan.pages.length > 0) {
+              builtSystem = candidateSystem;
+              planned = candidatePlan;
+              break;
+            }
+          }
           if (!planned || !planned.plan.pages || planned.plan.pages.length === 0) continue;
           let failed = false;
           for (let ci = 0; ci < planned.plan.pages.length; ci++) {
@@ -352,10 +651,12 @@ export async function dispatchManagerPagesByProvider(
               index: page.index,
               total: page.total,
               chunkIndex: ci,
-              chunkTotal
+              chunkTotal,
+              ...(page.frameText !== undefined ? { frameText: page.frameText } : {})
             });
-            const callPrompt = builtSystem.inlineFrame && input.sharedFrame
-              ? `${input.sharedFrame}\n\n${prompt}`
+            const pageFrame = page.frameText !== undefined ? page.frameText : input.sharedFrame;
+            const callPrompt = builtSystem.inlineFrame && pageFrame
+              ? `${pageFrame}\n\n${prompt}`
               : prompt;
             const callSystem = builtSystem.inlineFrame
               ? baseSystem

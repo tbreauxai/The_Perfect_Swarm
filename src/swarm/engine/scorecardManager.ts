@@ -24,7 +24,7 @@ import { extractRowOptions } from "../tools/marketRowBinding.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
 import { renderPromptConsensusBlock } from "./consensusPipeline.ts";
 import { MANAGER_SYSTEM_INSTRUCTION, NO_ROUNDED_PPG_RULE } from "./constants.ts";
-import { buildManagerSystemForTarget, type ManagerPageComposeInput } from "./managerPageDispatch.ts";
+import { buildManagerSystemForTarget, planManagerFullBoardPages, type ManagerPageComposeInput } from "./managerPageDispatch.ts";
 import { MAX_SLATE_EVENTS } from "../contract/wireContract.ts";
 import { TokenEstimator } from "../compression/tokenEstimator.ts";
 import {
@@ -166,7 +166,8 @@ export function renderScorecardManagerBoardPage(
   const chunkLabel = page.chunkTotal && page.chunkTotal > 1
     ? ` (Chunk ${(page.chunkIndex ?? 0) + 1}/${page.chunkTotal})`
     : '';
-  return `Full Slate Part ${page.index + 1}/${page.total}${chunkLabel}
+  const frame = page.frameText ? `${page.frameText}\n\n` : '';
+  return `${frame}Full Slate Part ${page.index + 1}/${page.total}${chunkLabel}
 
 ${managerBoardHeading(options)}
 ${pageBoardText(page.headersText, page.dossierText)}
@@ -286,19 +287,15 @@ export async function executeScorecardSynthesis(p: {
     ? blackboard.boardEntries
     : buildFullBoardEntries(boardHeaders, []);
   let managerPromptPages: string[] | undefined;
-  let managerPageSpecs: Array<{ index: number; total: number; eventIds: string[]; headersText: string; dossierText: string }> | undefined;
+  let managerPageSpecs: Array<{ index: number; total: number; eventIds: string[]; headersText: string; dossierText: string; frameText?: string }> | undefined;
   const managerSharedFrame = renderScorecardManagerSharedFrame(blackboard);
   if (!singleManagerFits && boardHeaders.length > 0) {
-    const builtSystem = buildManagerSystemForTarget(
-      { provider: String(managerAgent.provider || ''), modelName: String(managerAgent.modelName || '') },
-      managerSharedFrame,
-      managerSystemBudget
-    );
-    const pagedSystem = builtSystem?.system || `${managerSystemBudget}\n\n${managerSharedFrame}`;
-    const planned = planFullBoardPages({
+    const planned = planManagerFullBoardPages({
+      target: { provider: String(managerAgent.provider || ''), modelName: String(managerAgent.modelName || '') },
       headers: boardHeaders,
       entries: boardEntries,
-      systemInstruction: pagedSystem,
+      sharedFrame: managerSharedFrame,
+      baseSystemInstruction: managerSystemBudget,
       maxPromptChars: managerLimits.maxPromptChars,
       ...(managerLimits.maxInputTokens !== undefined ? { maxInputTokens: managerLimits.maxInputTokens } : {}),
       maxPages: MAX_SLATE_EVENTS,
@@ -312,7 +309,8 @@ export async function executeScorecardSynthesis(p: {
         dossierText: page.dossierText,
         eventIds: page.eventIds,
         index: page.index,
-        total: page.total
+        total: page.total,
+        ...(page.frameText !== undefined ? { frameText: page.frameText } : {}),
       }),
     });
     if (!planned || planned.plan.pages.length === 0) {
@@ -324,7 +322,8 @@ export async function executeScorecardSynthesis(p: {
       total: page.total,
       eventIds: page.eventIds,
       headersText: page.headersText,
-      dossierText: page.dossierText
+      dossierText: page.dossierText,
+      ...(page.frameText !== undefined ? { frameText: page.frameText } : {}),
     }));
     context.addEvent({
       agentRole: "Scorecard Blackboard",
@@ -335,7 +334,8 @@ export async function executeScorecardSynthesis(p: {
         pages: managerPromptPages.length,
         games: boardHeaders.length,
         sharedFrameChars: managerSharedFrame.length,
-        maxPagePromptChars: Math.max(...managerPromptPages.map(page => page.length))
+        maxPagePromptChars: Math.max(...managerPromptPages.map(page => page.length)),
+        ...(planned.framed ? { framePaged: true, systemChars: planned.system.length } : {}),
       },
       durationMs: 0,
     });

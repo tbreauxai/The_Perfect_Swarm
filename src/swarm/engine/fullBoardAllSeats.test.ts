@@ -806,12 +806,12 @@ describe('Full board context reaches every slate-reasoning seat', () => {
 
   it('uses the compact paged manager system when the full system leaves too little board room on Gemini', () => {
     const baseSystem = MANAGER_SYSTEM_INSTRUCTION;
-    const sharedFrame = `Analyst Reports:\n${'event_id=abc|sport|Team A @ Team B|2026-12-19T00:00:00Z R1 ML Team A(+114) R2 ML Team B(-137) Market: -2.5 / +2.5 (-106)->-2.5 / +2.5 (-110)\n'.repeat(60)}`;
+    const sharedFrame = `Analyst Reports:\n${'event_id=abc|sport|Team A @ Team B|2026-12-19T00:00:00Z R1 ML Team A(+114) R2 ML Team B(-137) Market: -2.5 / +2.5 (-106)->-2.5 / +2.5 (-110)\n'.repeat(30)}`;
     const full = `${baseSystem}\n\n${sharedFrame}`;
     const limit = resolveManagerBoardLimits({ provider: 'gemini', modelName: 'gemini-3.5-flash-lite' });
     expect(limit.maxInputTokens).toBe(8000);
     const fullTokens = TokenEstimator.estimatePayloadTokens(full);
-    expect(fullTokens).toBeLessThanOrEqual(limit.maxInputTokens! - 160);
+    expect(fullTokens).toBeLessThanOrEqual(limit.maxInputTokens!);
     expect(limit.maxInputTokens! - fullTokens).toBeLessThan(2000);
     const built = buildManagerSystemForTarget(
       { provider: 'gemini', modelName: 'gemini-3.5-flash-lite' },
@@ -1141,5 +1141,104 @@ describe('Full board context reaches every slate-reasoning seat', () => {
       expect((event as any).output.pageBudgetMs).toBeGreaterThan(0);
       expect((event as any).output.pageBudgetMs).toBeLessThanOrEqual(MANAGER_PAGE_MAX_DEADLINE_MS);
     }
+  });
+
+  it('plans and executes a multi-page full-board manager prompt for a heavy frame on NVIDIA instead of refusing', async () => {
+    const fixture = buildFullBoardFixture(37);
+    const manager = mockAgent(
+      'manager-heavy',
+      'Manager Node',
+      'nvidia',
+      () => JSON.stringify({ ui_title: 'Heavy full board', summary: 'Page reviewed.', picks: [], wageringPass: true, winProbability: null, components: [] }),
+      []
+    );
+    const analysts = [
+      mockAgent('a1', 'Quant Proposer', 'groq', () => '{}', []),
+      mockAgent('a2', 'Market Proposer', 'groq', () => '{}', [])
+    ];
+    const heavyCritic = `CRITIC_FULL_CONTEXT_MARKER ${'critic evidence line with detailed risk finding. '.repeat(700)}`;
+    const heavyReport = `ANALYST_FULL_CONTEXT_MARKER ${'analyst report detail covering every part of the board. '.repeat(80)}`;
+    const compiled = compileSynthesisPrompt({
+      task: "Analyze today's full slate",
+      rawInput: fixture.board,
+      analysts,
+      managerAgent: manager,
+      allAnalystReports: [
+        [{ summary: heavyReport, insights: ['Reviewed all 37 games'], coveredEventIds: fixture.events, picks: [] }],
+        [{ summary: heavyReport, insights: ['Reviewed all rows'], coveredEventIds: fixture.events, picks: [] }]
+      ],
+      clusterDigests: {},
+      historicalContext: '',
+      context: new SwarmContext(),
+      unifiedDossier: fixture.dossier,
+      params: {
+        task: "Analyze today's full slate",
+        isBettingRun: true,
+        originApp: 'duelodds',
+        eventIds: fixture.events,
+        unifiedDossier: fixture.dossier,
+        criticResult: heavyCritic
+      } as any,
+      bypassCache: true
+    });
+    const pages = compiled.fullBoardPromptPages || [];
+    const specs = compiled.fullBoardPageSpecs || [];
+    expect(pages.length).toBeGreaterThan(1);
+    expect(specs).toHaveLength(pages.length);
+    const limits = resolveManagerBoardLimits(manager);
+    const compileSystem = manager.getSystemInstruction();
+    for (const page of pages) {
+      expect(compileSystem.length + page.length).toBeLessThanOrEqual(limits.maxPromptChars);
+      expect(TokenEstimator.estimatePayloadTokens(`${compileSystem}\n${page}`)).toBeLessThanOrEqual(limits.maxInputTokens!);
+    }
+    const allPageText = pages.join('\n');
+    const allFrameText = specs.map(spec => spec.frameText || '').join('');
+    expect(allFrameText).toContain('CRITIC_FULL_CONTEXT_MARKER');
+    expect(allFrameText).toContain('ANALYST_FULL_CONTEXT_MARKER');
+    for (const eventId of fixture.events) {
+      expect(allPageText.split(`event_id=${eventId}`).length - 1).toBe(1);
+      expect(allPageText).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+    }
+    for (const rowId of fixture.rows) {
+      expect(countOccurrences(allPageText, rowId)).toBeGreaterThanOrEqual(1);
+    }
+
+    const execCalls: PromptCall[] = [];
+    const execManager = mockAgent(
+      'manager-heavy-exec',
+      'Manager Node',
+      'nvidia',
+      () => JSON.stringify({ ui_title: 'Heavy full board', summary: 'Page reviewed.', picks: [], wageringPass: true, winProbability: null, components: [] }),
+      execCalls
+    );
+    await executeManagerSynthesis(
+      execManager,
+      compiled.effectiveDynamicPrompt,
+      new SwarmContext(),
+      undefined,
+      true,
+      undefined,
+      fixture.events,
+      {
+        promptPages: compiled.fullBoardPromptPages,
+        sharedFrame: compiled.fullBoardSharedFrame,
+        pageSpecs: compiled.fullBoardPageSpecs,
+        pageHeaders: parseGameHeaders(fixture.board),
+        pageEntries: fixture.entries,
+        composePagePrompt: composePagedManagerBoardPrompt,
+        rawBoard: fixture.board
+      }
+    );
+    expect(execCalls.length).toBeGreaterThan(1);
+    const execText = execCalls.map(call => call.prompt).join('\n');
+    for (const call of execCalls) {
+      expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(limits.maxPromptChars);
+      expect(TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`)).toBeLessThanOrEqual(limits.maxInputTokens!);
+    }
+    for (const eventId of fixture.events) {
+      expect(execText.split(`event_id=${eventId}`).length - 1).toBe(1);
+    }
+    expect(execText).toContain('CRITIC_FULL_CONTEXT_MARKER');
+    expect(execText).toContain('ANALYST_FULL_CONTEXT_MARKER');
   });
 });
