@@ -13,8 +13,10 @@ export interface ModelCapabilities {
   contextSize: number;
   /** Alias for contextSize. */
   contextTokens: number;
-  /** Effective per-call input-token cap used by the critic/limiter guards. */
+  /** Effective per-call input-token cap used for analyst sizing/limiter guards. */
   maxInputTokens: number;
+  /** Effective per-call input-token cap used by critic prompt guards (real critic prompt sizes). */
+  criticInputTokens?: number;
   /** Effective per-call input-token cap used when fitting analyst page prompts. */
   seatInputTokens: number;
   /** Effective per-call output-token cap. */
@@ -109,8 +111,10 @@ const GROQ_DEFAULTS: CapabilityOverrides = {
   contextSize: 131_072,
   contextTokens: 131_072,
   maxInputTokens: 1_500,
-  // Live analyst paging uses the Groq TPM window (7000) as the per-page guard,
-  // while critic guards keep the stricter 1500-token seat cap.
+  // Live analyst paging uses the Groq TPM window (7000) as the per-page guard.
+  // Real critic prompts total ~1800-2500 tokens, so the critic guard uses that same
+  // window instead of the old 1500-token cap that rejected real critic prompts.
+  criticInputTokens: 7_000,
   seatInputTokens: 7_000,
   maxOutputTokens: 800,
   maxPromptChars: 5_600,

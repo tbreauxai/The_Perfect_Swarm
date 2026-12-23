@@ -839,7 +839,8 @@ async function callScorecardAttempt(params: {
   let raw: unknown;
   let thrown: unknown;
   const capturedRequests: ProviderRequestCapture[] = [];
-  const effectiveSchema = responseJsonSchema || buildScorecardResponseSchema(schema, scorecardV2());
+  const includeLimits = String(agent.provider || '').toLowerCase() === 'groq' && isCritic;
+  const effectiveSchema = responseJsonSchema || buildScorecardResponseSchema(schema, scorecardV2(), { includeLimits });
   try {
     raw = await agent.run(prompt, context, {
       responseMimeType: 'application/json',

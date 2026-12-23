@@ -368,6 +368,7 @@ export class GeminiAdapter implements ProviderAdapter {
                 const rawSnippet = (sanitized || strippedRaw || '[MAX_TOKENS]').replace(/\s+/g, ' ').slice(0, 120);
                 const truncErr: any = new Error(`[PARSE_FAILED:max_tokens] Gemini output truncated at ${finishReason}: ${rawSnippet}`);
                 truncErr.parseFailed = true;
+                truncErr.truncatedJson = true;
                 truncErr.reason = 'max_tokens';
                 truncErr.finishReason = finishReason;
                 truncErr.rawSnippet = rawSnippet;

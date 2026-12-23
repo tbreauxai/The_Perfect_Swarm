@@ -30,6 +30,8 @@ export interface FullSlatePagePlan {
   eventIds: string[];
   headersText: string;
   dossierText: string;
+  /** Page-local manager context frame when the shared frame is split across pages. */
+  frameText?: string;
   prompt: string;
   dossierSectionsIncluded: number;
   dossierFullSectionsIncluded: number;
@@ -58,6 +60,8 @@ export interface FullSlatePlanInput {
   toolSchemaChars?: number;
   /** L77: keep wrapper compaction savings out of the dossier room so field caps stay stable. */
   dossierCharReserve?: number;
+  /** Reject pages that would shrink compact dossier fields; forces smaller pages instead of dropping data. */
+  preserveFullFields?: boolean;
   maxPages?: number;
   /** Cap games per page so every page keeps useful dossier detail instead of one-page stuffing. */
   maxGamesPerPage?: number;
@@ -521,8 +525,9 @@ export interface TightPageDossierResult {
 export function formatTightFullSlateDossier(
   entries: UnifiedGameDossierEntry[],
   maxChars: number,
-  options?: { includeAllPriceSegments?: boolean }
+  options?: { includeAllPriceSegments?: boolean; allowShrink?: boolean }
 ): TightPageDossierResult | null {
+  const allowShrink = options?.allowShrink !== false;
   if (!Array.isArray(entries) || entries.length === 0) return null;
   if (!Number.isFinite(maxChars) || maxChars <= 0) return null;
   const metas = entries.map(entry => {
@@ -558,13 +563,18 @@ export function formatTightFullSlateDossier(
   const injuryFields = metas.map(meta => meta.injury);
   const marketFields = metas.map(meta => meta.market);
   const caps = metas.map((meta, i) => ({
-    fund: Math.min(meta.fundFull.length, 240),
-    inj: Math.max(1, minimumInjuryText(injuryFields[i]!).length),
-    mkt: Math.max(1, minimumMarketText(marketFields[i]!).length)
+    fund: allowShrink ? Math.min(meta.fundFull.length, 240) : meta.fundFull.length,
+    inj: allowShrink
+      ? Math.max(1, minimumInjuryText(injuryFields[i]!).length)
+      : Math.max(1, injuryFields[i]!.summaryUltra?.length ? (`Health Balance: ${injuryFields[i]!.healthShort || injuryFields[i]!.healthCore || ''} Summary: ${injuryFields[i]!.summaryUltra}`).length : minimumInjuryText(injuryFields[i]!).length),
+    mkt: allowShrink
+      ? Math.max(1, minimumMarketText(marketFields[i]!).length)
+      : Math.max(1, [marketFields[i]!.priceUltra || marketFields[i]!.priceShort || marketFields[i]!.priceFull, marketFields[i]!.steamShort || marketFields[i]!.steamUltra || marketFields[i]!.steamFull, marketFields[i]!.divergenceShort || marketFields[i]!.divergenceFull].filter(Boolean).join(' ').length)
   }));
   const totalCaps = () => caps.reduce((sum, cap) => sum + cap.fund + cap.inj + cap.mkt, 0);
   let assigned = totalCaps();
   if (assigned > valueBudget) {
+    if (!allowShrink) return null;
     // Mandatory signals are fixed; shrink fundamentals first so Health Balance, prices,
     // and Divergence survive instead of triggering the matchup-header fallback.
     let excess = assigned - valueBudget;
@@ -759,14 +769,17 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
       const rows = rowsWithBoardPrices(header, entry.rows);
       return rows ? { ...entry, rows: compactRowsText(rows) } : entry;
     });
-    const formatted = formatTightFullSlateDossier(compactEntries, dossierRoom)
-      || formatUnifiedPerGameDossier(compactEntries, dossierRoom, {
+    const formatted = input.preserveFullFields
+      ? formatTightFullSlateDossier(compactEntries, dossierRoom, { allowShrink: false })
+      : (formatTightFullSlateDossier(compactEntries, dossierRoom)
+        || formatUnifiedPerGameDossier(compactEntries, dossierRoom, {
           preserveOrder: true,
           omitIndexHeader: true,
           compactInjuriesOnTightBudget: true,
           keepRowsOnTightBudget: true,
           ...(input.blockedTrapText ? { blockedTrapText: input.blockedTrapText } : {})
-        });
+        }));
+    if (!formatted) return null;
     if (!formatted.text || formatted.truncated || formatted.sectionsIncluded < pageEntries.length) return null;
     const pageCoverage = summarizeDossierCoverage(pageEntries);
     const dossierText = formatted.text;

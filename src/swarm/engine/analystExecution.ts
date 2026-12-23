@@ -2057,7 +2057,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             modelName,
                             credential: { ...item.credential, provider, ...(modelName ? { modelName } : {}) },
                             budget: seatBudget(provider, modelName),
-                            maxInputTokens: caps.maxInputTokens,
+                            maxInputTokens: caps.criticInputTokens ?? caps.maxInputTokens,
                             ...(typeof caps.tokensPerMinute === 'number' ? { tpm: caps.tokensPerMinute } : {})
                         });
                     }
@@ -2070,7 +2070,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             modelName,
                             credential: { ...primaryCredential, provider, ...(modelName ? { modelName } : {}) },
                             budget: seatBudget(provider, modelName),
-                            maxInputTokens: caps.maxInputTokens,
+                            maxInputTokens: caps.criticInputTokens ?? caps.maxInputTokens,
                             ...(typeof caps.tokensPerMinute === 'number' ? { tpm: caps.tokensPerMinute } : {})
                         });
                     }
@@ -2099,6 +2099,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         ...(typeof target.tpm === 'number' && target.tpm > 0 && !relaxTotalTokens ? { maxTotalInputTokens: Math.max(1500, target.tpm - 400) } : {}),
                         toolSchemaChars: 2,
                         headerOptionsLimit: 0,
+                        preserveFullFields: true,
                         maxPages: MAX_SLATE_EVENTS,
                         maxGamesPerPage: 7,
                         reservedSuffix: scorecardMode ? pagedScorecardInstruction : criticFinalInstruction,

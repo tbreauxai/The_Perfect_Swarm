@@ -80,22 +80,32 @@ export function scorecardV2(env: Record<string, string | undefined> | undefined 
  * Uses only keywords Cohere supports (no composition, ranges, maxItems, maxLength,
  * regex anchors, or additionalProperties) and gives every object a required field.
  */
+export interface BuildScorecardResponseSchemaOptions {
+    /** Add maxLength/maxItems limits for providers that enforce strict JSON schema output caps (Groq). */
+    includeLimits?: boolean;
+}
+
 export function buildScorecardResponseSchema(
     schema: { safeParse: (data: unknown) => any } = AnalystScorecardSchema,
-    v2: boolean = scorecardV2()
+    v2: boolean = scorecardV2(),
+    options: BuildScorecardResponseSchemaOptions = {}
 ): Record<string, any> {
+    const includeLimits = Boolean(options.includeLimits);
     const effectiveV2 =
         v2 || schema === AnalystScorecardSchemaV2 || schema === CriticScorecardSchemaV2;
     const isCritic = schema === CriticScorecardSchema || schema === CriticScorecardSchemaV2;
+    const text = (maxLength: number) => (includeLimits ? { type: 'string', maxLength } : { type: 'string' });
+    const arr = (maxItems: number) => (includeLimits ? { maxItems } : {});
     const properties: Record<string, any> = {
-        seat: { type: 'string' },
+        seat: text(80),
         picks: {
             type: 'array',
+            ...arr(8),
             items: {
                 type: 'object',
                 properties: {
-                    row: { type: 'string' },
-                    note: { type: 'string' },
+                    row: text(12),
+                    note: text(60),
                     win_probability: { type: 'number' }
                 },
                 required: ['row']
@@ -104,12 +114,12 @@ export function buildScorecardResponseSchema(
         parlay: {
             type: 'object',
             properties: {
-                rows: { type: 'array', items: { type: 'string' } },
+                rows: { type: 'array', ...arr(8), items: { type: 'string', maxLength: includeLimits ? 12 : undefined } },
                 targetFit: { type: 'string', enum: ['in', 'near', 'none'] }
             },
             required: ['rows', 'targetFit']
         },
-        key_risk: { type: 'string' },
+        key_risk: text(120),
         confidence: { type: 'number' },
         win_probability: { type: 'number' },
         status: { type: 'string', enum: ['ok', 'no_play'] }
@@ -122,11 +132,12 @@ export function buildScorecardResponseSchema(
     if (isCritic) {
         properties.row_risks = {
             type: 'array',
+            ...arr(30),
             items: {
                 type: 'object',
                 properties: {
-                    row: { type: 'string' },
-                    key_risk: { type: 'string' }
+                    row: text(12),
+                    key_risk: text(120)
                 },
                 required: ['row', 'key_risk']
             }
@@ -139,7 +150,7 @@ export function buildScorecardResponseSchema(
 /** L85: repair retry prompt states the nested parlay shape explicitly. */
 export function buildScorecardRepairPrompt(prompt: string, error?: string): string {
     const reason = error || 'schema validation failed';
-    return `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${reason}). Reply again with the corrected scorecard JSON only. If "parlay" is present, include "rows" (an array of row ids like ["R12","R40"]) and "targetFit" ("in", "near", or "none").]`;
+    return `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${reason}). Reply again with the corrected scorecard JSON only. Return one complete JSON object that ends with a closing brace; obey every field max length and array max size. If "parlay" is present, include "rows" (an array of row ids like ["R12","R40"]) and "targetFit" ("in", "near", or "none").]`;
 }
 
 /**
@@ -474,9 +485,10 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
         });
     };
     const schema = opts.schema || AnalystScorecardSchema;
+    const isGroqSeat = String(agent.provider || '').toLowerCase() === 'groq';
     const scorecardRunConfig: AgentRunConfig = {
         ...(runConfig || {}),
-        responseJsonSchema: buildScorecardResponseSchema(schema, scorecardV2())
+        responseJsonSchema: buildScorecardResponseSchema(schema, scorecardV2(), { includeLimits: isGroqSeat })
     };
 
     let seatToolRes: any;

@@ -106,6 +106,7 @@ export interface FullBoardPagePlanOptions {
   reservedSuffix?: string;
   toolSchemaChars?: number;
   dossierCharReserve?: number;
+  preserveFullFields?: boolean;
   composePrompt: (page: {
     headersText: string;
     dossierText: string;
@@ -138,6 +139,7 @@ export function planFullBoardPages(
     toolSchemaChars: opts.toolSchemaChars ?? 2,
     ...(opts.reservedSuffix !== undefined ? { reservedSuffix: opts.reservedSuffix } : {}),
     ...(opts.dossierCharReserve !== undefined ? { dossierCharReserve: opts.dossierCharReserve } : {}),
+    ...(opts.preserveFullFields !== undefined ? { preserveFullFields: opts.preserveFullFields } : {}),
     composePrompt: opts.composePrompt,
   });
   if (!plan || plan.pages.length === 0) return null;

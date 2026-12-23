@@ -1,5 +1,6 @@
-import { AnalystResponseSchema, ManagerResponseSchema } from "../schemas.ts";
+import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
+import { AnalystResponseSchema, ManagerResponseSchema } from "../schemas.ts";
 import { INJURY_ATTRIBUTION_RULE } from "../tools/injuryAttribution.ts";
 import { MARKET_AND_ROW_RULES, SPREAD_SIDE_RULE } from "../tools/marketRowBinding.ts";
 import { GROUNDING_RULE, FORM_GROUNDING_BULLETS, FORM_GROUNDING_RULE, VETO_STICKS_RULE } from "../tools/claimGrounding.ts";
@@ -238,7 +239,7 @@ ${UNCERTAIN_QUESTIONABLE_RULE}
 
 Instead of outputting raw text, you MUST output a Generative UI payload.
 Output strict JSON matching this JSON Schema:
-${JSON.stringify(zodToJsonSchema(ManagerResponseSchema as any), null, 2)}
+${JSON.stringify(z.toJSONSchema(ManagerResponseSchema as any), null, 2)}
 
 TOP-LEVEL "picks" RULE (CRITICAL):
 - When recommending any bet, parlay leg, or play, ALWAYS populate top-level "picks": [{ "row": "<row_id>", "side": "...", "confidence": 0.75, "reasons": ["..."], "reason": "...", "reasonSource": "..." }] and set "wageringPass": false.
