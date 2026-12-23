@@ -610,6 +610,8 @@ export class ProviderLimiter {
   private capHitKeys = new Set<string>();
   /** Run-scoped provider billing eligibility proven by a real preflight call. */
   private billingEligibility = new Map<string, { status: "eligible" | "ineligible"; reason: string }>();
+  /** Run/context object that owns the current billing-eligibility state. */
+  private billingRunScope: object | null = null;
 
   private readonly limits: Record<string, ProviderLimitConfig>;
   private readonly hasCustomLimits: boolean;
@@ -839,6 +841,23 @@ export class ProviderLimiter {
   getBillingEligibilityReason(provider: string): string | null {
     const p = String(provider || "").trim().toLowerCase();
     return this.billingEligibility.get(p)?.reason || null;
+  }
+
+  /** Clears billing/auth eligibility when a new run starts so a 402 never leaks across runs. */
+  beginBillingRunScope(scope: object): void {
+    if (this.billingRunScope === scope) return;
+    this.billingRunScope = scope;
+    this.billingEligibility.clear();
+    for (const s of this.states.values()) {
+      if (s.runCooldownReason && (s.runCooldownReason.includes(AUTH_FAILURE_REASON) || s.runCooldownReason.includes(BILLING_FAILURE_REASON))) {
+        s.runCooldownReason = "";
+      }
+    }
+    for (const [key, cd] of [...this.modelCooldowns.entries()]) {
+      if ((cd.reason.includes(AUTH_FAILURE_REASON) || cd.reason.includes(BILLING_FAILURE_REASON)) && /run/i.test(cd.reason)) {
+        this.modelCooldowns.delete(key);
+      }
+    }
   }
 
   markBillingEligible(provider: string): void {
@@ -1465,6 +1484,7 @@ export class ProviderLimiter {
     this.reportStats.clear();
     this.capHitKeys.clear();
     this.billingEligibility.clear();
+    this.billingRunScope = null;
   }
 }
 
