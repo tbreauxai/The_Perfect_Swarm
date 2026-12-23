@@ -62,6 +62,12 @@ import { createRunMemoryBudget, type RunMemoryBudget } from '../engine/memoryGro
 import type { MemoryCortex } from '../memory.ts';
 import { recordSeatFeedback, snapshotSeatOutput } from '../engine/seatFeedback.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
+import {
+  formatPerGameBetaSummary,
+  isMorningPerGameBetaEnabled,
+  runMorningPerGameBeta,
+  type PerGameBetaDeps
+} from './perGameBeta.ts';
 
 export * from "./types.ts";
 export * from "./espnSlate.ts";
@@ -74,6 +80,7 @@ export * from "./memoryFlag.ts";
 export * from "./judgeOutputVerifier.ts";
 export * from "./criticVetoBinding.ts";
 export * from "./gameBlackboard.ts";
+export * from "./perGameBeta.ts";
 
 export interface MorningAgentConfig {
   id: string;
@@ -155,6 +162,10 @@ export interface MorningSlateOptions {
     enableDeepAnalysis?: boolean;
     settings?: { enableDeepAnalysis?: boolean; [key: string]: any };
   };
+  /** Morning per-game beta job option; also enabled by MORNING_PER_GAME_BETA=1|true. */
+  perGameBeta?: boolean;
+  /** Test seam for the per-game beta two-seat runner. */
+  perGameBetaDeps?: PerGameBetaDeps;
 }
 
 /** Per-run guard for Render Free: a hard game cap and a wall-clock budget, both overridable from env. */
@@ -488,6 +499,61 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   const pricedGames = gamesToProcess.filter(({ game }) => hasPostedPrice(game));
   for (const { game } of gamesToProcess) {
     if (!hasPostedPrice(game)) noteSkip(game, 'no_price');
+  }
+
+  // Per-game beta (default off): one analyst + one critic per game, fresh context, one board pull.
+  if (options.perGameBeta === true || isMorningPerGameBetaEnabled(env)) {
+    try {
+      const beta = await awaitRunStep('per_game_beta', () =>
+        runMorningPerGameBeta({
+          games: pricedGames,
+          cfg,
+          v2,
+          factors,
+          env,
+          fetchFn,
+          signal: runAbort.signal,
+          now,
+          deps: options.perGameBetaDeps
+        })
+      );
+      clearRunDeadline();
+      const betaSkipped = skippedGames.length + beta.skippedGames.length;
+      const betaAllSkipped = [...skippedGames, ...beta.skippedGames];
+      const betaComplete = betaAllSkipped.every((s) => MORNING_ACCOUNTED_SKIP_REASONS.has(s.reason));
+      console.log(formatPerGameBetaSummary(beta.summary));
+      return {
+        ok: beta.errors.length === 0 && betaComplete,
+        complete: betaComplete,
+        gameDate,
+        slateGames: slate.games.length,
+        pricedGames: pricedGames.length,
+        judged: beta.judged,
+        replaced: beta.replaced,
+        skipped: betaSkipped,
+        skippedClaimed: 0,
+        skippedGames: [...skippedGames, ...beta.skippedGames],
+        capped: false,
+        snapshots: 0,
+        errors: [...errors, ...beta.errors],
+        settled: 0,
+        perGameBeta: beta.summary
+      };
+    } catch (err: any) {
+      if (deadlineTimedOut || isMorningRunTimeoutError(err)) {
+        clearRunDeadline();
+        return buildTimedOutMorningResult({
+          gameDate,
+          step: deadlineStep || err?.step || 'per_game_beta',
+          timeoutMs: runDeadlineMs,
+          errors,
+          slateGames: slate.games.length,
+          pricedGames: pricedGames.length
+        });
+      }
+      clearRunDeadline();
+      throw err;
+    }
   }
 
   const markDeadlineSkips = (fromIndex: number) => {
