@@ -8,12 +8,27 @@ export const RUN_LIMIT_RETRY_AFTER_SECONDS = 5;
 export const DEFAULT_RUN_DEADLINE_MS = 240000;
 /** Offline morning/grading seats can run 3 x 210s; async pollers wait up to 720s. */
 export const OFFLINE_RUN_DEADLINE_MS = 750000;
+/** Full-board scorecard runs need analyst time plus a paged manager pass (up to 10 pages at 20s reserve each). */
+export const FULL_BOARD_RUN_DEADLINE_MS = 480000;
+/** Games per manager page in the full-board planner. */
+export const FULL_BOARD_MANAGER_MAX_GAMES_PER_PAGE = 7;
 
 export interface RunDeadlineOptions {
     /** Prefer: respond-async runs continue after the HTTP reply. */
     async?: boolean;
     /** Offline morning_judge runs use longer seat deadlines. */
     morningJudge?: boolean;
+    /** Scorecard run with more games than one manager page can hold. */
+    fullBoard?: boolean;
+}
+
+/** True when a scorecard request can need multi-page full-board manager synthesis. */
+export function isFullBoardPagedRun(
+    params: { eventIds?: string[]; scorecardMode?: boolean; settings?: { scorecardMode?: boolean } } | undefined
+): boolean {
+    const count = Array.isArray(params?.eventIds) ? params.eventIds.length : 0;
+    const scorecard = params?.scorecardMode === true || params?.settings?.scorecardMode === true;
+    return scorecard && count > FULL_BOARD_MANAGER_MAX_GAMES_PER_PAGE;
 }
 
 export class AppRunLimiter {
@@ -70,6 +85,9 @@ export function readRunDeadlineMs(
     const configured = Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_RUN_DEADLINE_MS;
     if (options.async || options.morningJudge) {
         return Math.max(configured, OFFLINE_RUN_DEADLINE_MS);
+    }
+    if (options.fullBoard) {
+        return Math.max(configured, FULL_BOARD_RUN_DEADLINE_MS);
     }
     return configured;
 }

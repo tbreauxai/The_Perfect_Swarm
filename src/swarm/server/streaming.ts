@@ -6,7 +6,7 @@ import { buildCompactRunDiagnostics, buildSeatModelSummary } from '../engine/run
 import { SwarmContext } from '../context.ts';
 import { isDebugCorrelationEnabled, resolveEnvironment } from './routes/helpers.ts';
 import type { SwarmEvent } from '../types.ts';
-import { createRunAbort, readRunDeadlineMs } from './runLimits.ts';
+import { createRunAbort, isFullBoardPagedRun, readRunDeadlineMs } from './runLimits.ts';
 
 /**
  * Parses provider and model strings from SwarmEvent.modelName formats such as
@@ -68,11 +68,12 @@ export async function handleSwarmSse(
         const runStartedAt = Date.now();
         let isClosed = false;
         const morningJudge = (params.settings as any)?.responseSchema === 'morning_judge';
+        const fullBoard = isFullBoardPagedRun(params);
         // One signal for this stream: client disconnect and run deadline stop providers.
         const runAbort = createRunAbort(
             typeof process !== 'undefined' ? process.env : {},
             undefined,
-            { morningJudge }
+            { morningJudge, fullBoard }
         );
         stream.onAbort(() => {
             isClosed = true;
@@ -106,7 +107,7 @@ export async function handleSwarmSse(
 
         const runDeadlineMs = readRunDeadlineMs(
             typeof process !== 'undefined' ? process.env : {},
-            { morningJudge }
+            { morningJudge, fullBoard }
         );
 
         let lastStageSeen: string = 'init';

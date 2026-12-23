@@ -7,6 +7,7 @@ import {
     globalRunLimiter,
     runLimitResponse,
     createRunAbort,
+    isFullBoardPagedRun,
     RUN_LIMIT_RETRY_AFTER_SECONDS
 } from '../runLimits.ts';
 import { isAbortError } from '../../utils/abort.ts';
@@ -973,7 +974,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             const runAbort = createRunAbort(
                 env,
                 asyncMode ? undefined : (c.req as any).raw?.signal,
-                { async: asyncMode, morningJudge: isMorningJudge }
+                { async: asyncMode, morningJudge: isMorningJudge, fullBoard: isFullBoardPagedRun(workflowParams) }
             );
             workflowParams.signal = runAbort.signal;
 
