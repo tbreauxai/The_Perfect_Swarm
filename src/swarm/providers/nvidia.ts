@@ -1,15 +1,15 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
+import { getModelOutputProfile, getSeatOutputCap } from '../seatOutputBudget.ts';
 
-export const QUANT_NVIDIA_TIMEOUT_MS = 15000;
+export const QUANT_NVIDIA_TIMEOUT_MS = 45000;
 export const NVIDIA_ULTRA_TIMEOUT_MS = 75000;
 export const NVIDIA_ULTRA_MIN_TIMEOUT_MS = 60000;
 export const NVIDIA_ULTRA_MAX_TIMEOUT_MS = 90000;
-// L42: Nemotron 3.5 Super is the manager/critic 1M route, but as an analyst
-// fallback it must stay fast and must not burn its output cap on hidden thinking.
-export const NVIDIA_SUPER_FALLBACK_TIMEOUT_MS = 18000;
-export const NVIDIA_SUPER_FALLBACK_MAX_TOKENS = 2048;
+// Analysts keep thinking ON on Nemotron fallbacks; the deadline fits a thinking reply.
+export const NVIDIA_SUPER_FALLBACK_TIMEOUT_MS = 45000;
+export const NVIDIA_SUPER_FALLBACK_MAX_TOKENS = 8192;
 
 export function isNvidiaSuperModel(modelName?: string): boolean {
     return /nemotron-3\.5-super|super-vl/i.test(String(modelName || ''));
@@ -32,21 +32,6 @@ export function isNvidiaManagerOrCriticSeat(role?: string, agentId?: string): bo
     );
 }
 
-function isNvidiaReasoningLengthFailure(err: any, modelName: string, thinkingDisabled: boolean): boolean {
-    if (thinkingDisabled) return false;
-    const finishReason = String(err?.finishReason ?? '');
-    const message = String(err?.message || err || '');
-    const isLength =
-        /^length$/i.test(finishReason) ||
-        /finish_reason=length\b/i.test(message) ||
-        /\[PARSE_FAILED:max_tokens\]/i.test(message);
-    if (!isLength) return false;
-    const reasoningTokens = Number(err?.reasoningTokens);
-    if (Number.isFinite(reasoningTokens) && reasoningTokens > 0) return true;
-    if (message.includes('[EMPTY_COMPLETION]')) return true;
-    return /nemotron|deepseek-r1|qwq/i.test(String(modelName || '')) && message.includes('finish_reason=length');
-}
-
 export class NvidiaAdapter implements ProviderAdapter {
     readonly providerName = 'nvidia';
 
@@ -67,13 +52,10 @@ export class NvidiaAdapter implements ProviderAdapter {
         const isUltraModel = /nemotron.*ultra|550b/i.test(String(options.modelName || ''));
         const isSuperModel = isNvidiaSuperModel(options.modelName);
         const isSuperFallbackSeat = isSuperModel && !isNvidiaManagerOrCriticSeat(options.role, options.agentId);
-        const configDisablesReasoning = options.config?.reasoning?.enabled === false;
-        const thinkingDisabled = isReasoning && (configDisablesReasoning || isSuperFallbackSeat);
         // Ultra/550b and Nemotron 3.5 Super on manager/critic seats get the slow-model budget.
-        // A Nemotron 3.5 Super analyst fallback stays fast so the seat can reach its next backup.
+        // Nemotron 3.5 Super and Lightning analyst fallbacks get the raised 45s thinking deadline.
         const isSlowModel = isUltraModel || (isSuperModel && !isSuperFallbackSeat);
         const isQuant = /quant|\ba1\b/i.test(String(options.role || ''));
-        const isQuantOrUltra = isQuant || isSlowModel;
         const isBillingPreflight = options.role === BILLING_PREFLIGHT_ROLE;
         const requestedTimeout =
             options.timeoutMs ||
@@ -93,65 +75,42 @@ export class NvidiaAdapter implements ProviderAdapter {
                 : (isSuperFallbackSeat
                     ? Math.min(requestedTimeout, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS)
                     : (isQuant ? Math.min(requestedTimeout, QUANT_NVIDIA_TIMEOUT_MS) : requestedTimeout)));
-        const requestedMaxTokens = options.config?.maxTokens || (isReasoning ? 4096 : 2048);
-        // S2: Never cap NVIDIA reasoning models below 4096 tokens so thinking streams cannot truncate JSON output.
-        // L42: When thinking is explicitly disabled (or on a Super fallback seat), honor a low cap instead.
-        const maxTokens = thinkingDisabled
-            ? Math.min(requestedMaxTokens, NVIDIA_SUPER_FALLBACK_MAX_TOKENS)
-            : isReasoning
-                ? Math.max(requestedMaxTokens, 4096)
-                : (isQuantOrUltra ? Math.min(requestedMaxTokens, 1800) : requestedMaxTokens);
+        const computedMaxTokens = getSeatOutputCap('nvidia', options.modelName, options.role, options.agentId).cap;
+        const modelProfile = getModelOutputProfile('nvidia', options.modelName);
+        const requestedMaxTokens = options.config?.maxTokens || (isReasoning ? computedMaxTokens : 2048);
+        // Thinking stays ON for every seat. The cap from the seat/model profile includes the hidden
+        // reasoning reserve, the answer budget, and a margin, bounded by the model's real max output.
+        const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens));
 
-        const buildExtraBody = (forceThinkingOff: boolean) => {
+        const buildExtraBody = () => {
             if (!isReasoning) return undefined;
             if (isBillingPreflight) {
                 return { chat_template_kwargs: { enable_thinking: false } };
             }
-            if (thinkingDisabled || forceThinkingOff) {
-                return (isSuperModel || isJson)
-                    ? { chat_template_kwargs: { enable_thinking: false } }
-                    : undefined;
-            }
-            // Keep thinking enabled where the model supports it, including JSON critic/manager
-            // calls. Ultra/550b JSON calls must not silently disable reasoning.
+            // Keep thinking enabled on every seat, including NVIDIA fallbacks and JSON calls.
             return {
                 reasoning_effort: 'low',
                 ...(isJson ? { chat_template_kwargs: { enable_thinking: true } } : {})
             };
         };
 
-        const runCall = (forceThinkingOff: boolean, maxTokensOverride?: number) =>
-            executeOpenAiCompatibleChat(options, {
-                providerName: this.providerName,
-                providerLabel: 'NVIDIA',
-                endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
-                apiKey: key,
-                modelName: options.modelName,
-                messages,
-                maxTokens: maxTokensOverride ?? maxTokens,
-                temperature: 0.2,
-                isJson,
-                timeoutMs,
-                extraBody: buildExtraBody(forceThinkingOff),
-                // Retry a timeout once for Ultra/manager/slow models (and other non-quant models);
-                // keep quant a1, the fast Super fallback, and billing preflight single-attempt.
-                retryOnTimeout: !isBillingPreflight && (isSlowModel || (!isQuant && !isSuperFallbackSeat)),
-                format429Error: (_status, errorText) => `[RATE_LIMIT_429] NVIDIA rate limit: ${errorText}`,
-                format500Error: (status, errorText) => `[SERVER_ERROR_${status}] NVIDIA: ${errorText}`
-            });
-
-        try {
-            return await runCall(false);
-        } catch (err: any) {
-            if (options.signal?.aborted) throw err;
-            if (isNvidiaReasoningLengthFailure(err, String(options.modelName || ''), thinkingDisabled)) {
-                console.warn(`[NVIDIA] ${options.modelName} spent its cap on reasoning; retrying once with thinking disabled`);
-                const retryMaxTokens = isSuperFallbackSeat
-                    ? NVIDIA_SUPER_FALLBACK_MAX_TOKENS
-                    : Math.max(Math.min(requestedMaxTokens, 4096), NVIDIA_SUPER_FALLBACK_MAX_TOKENS);
-                return await runCall(true, retryMaxTokens);
-            }
-            throw err;
-        }
+        return executeOpenAiCompatibleChat(options, {
+            providerName: this.providerName,
+            providerLabel: 'NVIDIA',
+            endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+            apiKey: key,
+            modelName: options.modelName,
+            messages,
+            maxTokens,
+            temperature: 0.2,
+            isJson,
+            timeoutMs,
+            extraBody: buildExtraBody(),
+            // Retry a timeout once for Ultra/manager/slow models; keep quant a1, the Super fallback,
+            // and billing preflight single-attempt. MAX_TOKENS/EMPTY_COMPLETION fail over, never retry.
+            retryOnTimeout: !isBillingPreflight && (isSlowModel || (!isQuant && !isSuperFallbackSeat)),
+            format429Error: (_status, errorText) => `[RATE_LIMIT_429] NVIDIA rate limit: ${errorText}`,
+            format500Error: (status, errorText) => `[SERVER_ERROR_${status}] NVIDIA: ${errorText}`
+        });
     }
 }

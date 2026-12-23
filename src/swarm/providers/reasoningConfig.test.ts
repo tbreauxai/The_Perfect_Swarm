@@ -39,7 +39,7 @@ describe("provider reasoning configuration", () => {
     expect(bodies[1]).not.toHaveProperty("reasoning");
   });
 
-  it("retries an OpenRouter finish_reason length cap once with reasoning disabled", async () => {
+  it("does not retry an OpenRouter finish_reason length cap on the same model; Agent moves to the next provider", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const bodies: Record<string, any>[] = [];
     vi.stubGlobal(
@@ -47,27 +47,14 @@ describe("provider reasoning configuration", () => {
       vi.fn(async (_url: string, init: RequestInit) => {
         const body = JSON.parse(String(init.body));
         bodies.push(body);
-        if (bodies.length === 1) {
-          return new Response(
-            JSON.stringify({
-              choices: [{ message: { content: "" }, finish_reason: "length" }],
-              usage: {
-                prompt_tokens: 120,
-                completion_tokens: 800,
-                completion_tokens_details: { reasoning_tokens: 800 },
-              },
-            }),
-            { status: 200 },
-          );
-        }
         return new Response(
           JSON.stringify({
-            choices: [
-              {
-                message: { content: '{"seat":"critic","status":"ok","picks":[]}' },
-                finish_reason: "stop",
-              },
-            ],
+            choices: [{ message: { content: "" }, finish_reason: "length" }],
+            usage: {
+              prompt_tokens: 120,
+              completion_tokens: 800,
+              completion_tokens_details: { reasoning_tokens: 800 },
+            },
           }),
           { status: 200 },
         );
@@ -75,26 +62,25 @@ describe("provider reasoning configuration", () => {
     );
 
     try {
-      const result = await new OpenRouterAdapter().call({
-        modelName: "nvidia/nemotron-3.5-lightning:free",
-        prompt: "Audit the slate",
-        apiKey: "sk-or-v1-test",
-        role: "Risk Critic",
-        config: { responseMimeType: "application/json", maxTokens: 800 },
-      });
+      await expect(
+        new OpenRouterAdapter().call({
+          modelName: "nvidia/nemotron-3.5-lightning:free",
+          prompt: "Audit the slate",
+          apiKey: "sk-or-v1-test",
+          role: "Risk Critic",
+          config: { responseMimeType: "application/json", maxTokens: 800 },
+        }),
+      ).rejects.toThrow(/\[EMPTY_COMPLETION\]/);
 
-      expect(result).toBe('{"seat":"critic","status":"ok","picks":[]}');
-      expect(bodies).toHaveLength(2);
+      expect(bodies).toHaveLength(1);
       expect(bodies[0]).not.toHaveProperty("reasoning");
       expect(bodies[0]?.max_tokens).toBe(800);
-      expect(bodies[1]?.reasoning).toEqual({ enabled: false, exclude: true });
-      expect(bodies[1]?.max_tokens).toBe(800);
     } finally {
       warn.mockRestore();
     }
   });
 
-  it("retries a truncated OpenRouter reasoning cap once with reasoning disabled", async () => {
+  it("does not retry a truncated OpenRouter reasoning cap with reasoning disabled", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const bodies: Record<string, any>[] = [];
     vi.stubGlobal(
@@ -102,32 +88,19 @@ describe("provider reasoning configuration", () => {
       vi.fn(async (_url: string, init: RequestInit) => {
         const body = JSON.parse(String(init.body));
         bodies.push(body);
-        if (bodies.length === 1) {
-          return new Response(
-            JSON.stringify({
-              choices: [
-                {
-                  message: { content: '{"seat":"critic","picks":[{"row":"R12"' },
-                  finish_reason: "length",
-                },
-              ],
-              usage: {
-                prompt_tokens: 120,
-                completion_tokens: 800,
-                completion_tokens_details: { reasoning_tokens: 650 },
-              },
-            }),
-            { status: 200 },
-          );
-        }
         return new Response(
           JSON.stringify({
             choices: [
               {
-                message: { content: '{"seat":"critic","status":"ok","picks":[]}' },
-                finish_reason: "stop",
+                message: { content: '{"seat":"critic","picks":[{"row":"R12"' },
+                finish_reason: "length",
               },
             ],
+            usage: {
+              prompt_tokens: 120,
+              completion_tokens: 800,
+              completion_tokens_details: { reasoning_tokens: 650 },
+            },
           }),
           { status: 200 },
         );
@@ -135,17 +108,18 @@ describe("provider reasoning configuration", () => {
     );
 
     try {
-      const result = await new OpenRouterAdapter().call({
-        modelName: "nvidia/nemotron-3.5-lightning:free",
-        prompt: "Audit the slate",
-        apiKey: "sk-or-v1-test",
-        role: "Risk Critic",
-        config: { responseMimeType: "application/json", maxTokens: 800 },
-      });
+      await expect(
+        new OpenRouterAdapter().call({
+          modelName: "nvidia/nemotron-3.5-lightning:free",
+          prompt: "Audit the slate",
+          apiKey: "sk-or-v1-test",
+          role: "Risk Critic",
+          config: { responseMimeType: "application/json", maxTokens: 800 },
+        }),
+      ).rejects.toThrow(/\[PARSE_FAILED:max_tokens\]/);
 
-      expect(result).toBe('{"seat":"critic","status":"ok","picks":[]}');
-      expect(bodies).toHaveLength(2);
-      expect(bodies[1]?.reasoning).toEqual({ enabled: false, exclude: true });
+      expect(bodies).toHaveLength(1);
+      expect(bodies[0]).not.toHaveProperty("reasoning");
     } finally {
       warn.mockRestore();
     }

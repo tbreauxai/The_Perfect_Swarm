@@ -33,6 +33,14 @@ import {
   HARD_GAME_FOLLOWUP_MAX_CALLS
 } from './hardGameFollowup.ts';
 import { combineSignals, getSignalDeadlineAt } from '../utils/abort.ts';
+import {
+  ANALYST_CALL_DEADLINE_MS as SEAT_ANALYST_CALL_DEADLINE_MS,
+  ANALYST_SEAT_DEADLINE_MS as SEAT_ANALYST_DEADLINE_MS,
+  CRITIC_CALL_DEADLINE_MS as SEAT_CRITIC_CALL_DEADLINE_MS,
+  CRITIC_SEAT_DEADLINE_MS as SEAT_CRITIC_DEADLINE_MS,
+  MANAGER_CALL_DEADLINE_MS as SEAT_MANAGER_CALL_DEADLINE_MS,
+  MANAGER_SEAT_DEADLINE_MS as SEAT_MANAGER_DEADLINE_MS
+} from '../seatOutputBudget.ts';
 
 export const PROVIDER_CALL_DEADLINES: Record<string, number> = {
   groq: 20000,
@@ -41,8 +49,14 @@ export const PROVIDER_CALL_DEADLINES: Record<string, number> = {
   others: 30000
 };
 
-export const CRITIC_CALL_DEADLINE_MS = 45000;
-export const SEAT_DEADLINE_MS = 75000;
+export const ANALYST_CALL_DEADLINE_MS = SEAT_ANALYST_CALL_DEADLINE_MS;
+export const ANALYST_SEAT_DEADLINE_MS = SEAT_ANALYST_DEADLINE_MS;
+export const CRITIC_CALL_DEADLINE_MS = SEAT_CRITIC_CALL_DEADLINE_MS;
+export const CRITIC_SEAT_DEADLINE_MS = SEAT_CRITIC_DEADLINE_MS;
+export const MANAGER_CALL_DEADLINE_MS = SEAT_MANAGER_CALL_DEADLINE_MS;
+export const MANAGER_SEAT_DEADLINE_MS = SEAT_MANAGER_DEADLINE_MS;
+// Backward-compatible name: the base betting seat deadline is the analyst seat deadline.
+export const SEAT_DEADLINE_MS = ANALYST_SEAT_DEADLINE_MS;
 // Offline seats (grading and the morning judge) run without a person waiting, so they can wait out
 // a provider token window instead of aborting. The limiter allows a 65s budget wait
 // (DEFAULT_STRICT_BUDGET_WAIT_MS), then Groq caps the request at 18s. One call needs both,
@@ -98,14 +112,28 @@ export function isMorningSchemaRun(runConfig?: any): boolean {
   return runConfig?.groqMode === 'morning' || runConfig?.responseSchema === 'morning_judge';
 }
 
+export function isManagerSeatName(seat?: string, role?: string): boolean {
+  const norm = `${String(seat || '')} ${String(role || '')}`.toLowerCase();
+  return /\bmanager\b|compiler|godview/.test(norm);
+}
+
 export function getSeatCallDeadlineMs(provider: string, seat?: string, role?: string, offline?: boolean): number {
   const base = getProviderCallDeadlineMs(provider);
   if (base < 5000) return base;
   if (offline || isGradingRoleName(role)) {
     return Math.max(base, OFFLINE_CALL_DEADLINE_MS);
   }
-  if (seat && isCriticSeatName(seat)) {
+  if (isCriticSeatName(seat || '') || isCriticSeatName(role || '')) {
     return Math.max(base, CRITIC_CALL_DEADLINE_MS);
+  }
+  if (isManagerSeatName(seat, role)) {
+    return Math.max(base, MANAGER_CALL_DEADLINE_MS);
+  }
+  if (
+    /\b(?:a1|a2|analyst|proposer|quant|market)\b/i.test(String(seat || '')) ||
+    /\b(?:analyst|proposer|quant|market)\b/i.test(String(role || ''))
+  ) {
+    return Math.max(base, ANALYST_CALL_DEADLINE_MS);
   }
   return base;
 }
@@ -279,8 +307,10 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
   const baseSeatDeadlineMs = offlineSeat
     ? Math.max(SEAT_DEADLINE_MS, OFFLINE_SEAT_DEADLINE_MS)
     : isCriticSeatName(seat)
-      ? Math.max(SEAT_DEADLINE_MS, CRITIC_CALL_DEADLINE_MS * Math.max(2, targetCount) + 15000)
-      : SEAT_DEADLINE_MS;
+      ? Math.max(CRITIC_SEAT_DEADLINE_MS, CRITIC_CALL_DEADLINE_MS * Math.max(2, targetCount) + 15000)
+      : isManagerSeatName(seat, agent.role)
+        ? MANAGER_SEAT_DEADLINE_MS
+        : ANALYST_SEAT_DEADLINE_MS;
 
   const seatStartAt = Date.now();
   const runDeadlineAt =

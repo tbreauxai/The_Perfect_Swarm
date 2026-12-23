@@ -2,21 +2,6 @@ import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, ty
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 
-const DISABLED_REASONING = { enabled: false, exclude: true } as const;
-
-function isReasoningLengthFailure(err: any, model: string, reasoning: any): boolean {
-    if (reasoning && reasoning.enabled === false) return false;
-    const finishReason = String(err?.finishReason ?? '');
-    const message = String(err?.message || err || '');
-    const isLength =
-        /^length$/i.test(finishReason) ||
-        /finish_reason=length\b/i.test(message);
-    if (!isLength) return false;
-    const reasoningTokens = Number(err?.reasoningTokens);
-    if (Number.isFinite(reasoningTokens) && reasoningTokens > 0) return true;
-    return /openrouter\/free|nemotron|deepseek-r1|qwq|gpt-oss|reason/i.test(String(model || ''));
-}
-
 export class OpenRouterAdapter implements ProviderAdapter {
     readonly providerName = 'openrouter';
 
@@ -50,6 +35,8 @@ export class OpenRouterAdapter implements ProviderAdapter {
                 modelName: options.modelName,
                 effectiveModel: model,
                 messages,
+                // Thinking stays ON. A MAX_TOKENS or EMPTY_COMPLETION reply fails over to the
+                // next provider in the seat chain; it is never retried with reasoning disabled.
                 maxTokens: callOptions.config?.maxTokens || 8192,
                 isJson,
                 timeoutMs,
@@ -66,32 +53,13 @@ export class OpenRouterAdapter implements ProviderAdapter {
             });
         };
 
-        const callWithReasoningRetry = async (model: string, callOptions: ProviderCallOptions): Promise<string> => {
-            try {
-                return await callWith(model, callOptions);
-            } catch (err: any) {
-                if (isReasoningLengthFailure(err, model, callOptions.config?.reasoning)) {
-                    console.warn(`[OpenRouter] ${model} hit a length cap with reasoning; retrying once with reasoning disabled`);
-                    const retryOptions: ProviderCallOptions = {
-                        ...callOptions,
-                        config: {
-                            ...(callOptions.config || {}),
-                            reasoning: DISABLED_REASONING
-                        }
-                    };
-                    return await callWith(model, retryOptions);
-                }
-                throw err;
-            }
-        };
-
         try {
-            return await callWithReasoningRetry(effectiveModel, options);
+            return await callWith(effectiveModel, options);
         } catch (err: any) {
             const msg = String(err?.message || err || '');
             if (effectiveModel !== 'openrouter/free' && msg.includes('404') && /nvidia/i.test(msg)) {
                 console.warn(`[OpenRouter] ${effectiveModel} returned Nvidia 404; retrying with openrouter/free`);
-                return await callWithReasoningRetry('openrouter/free', options);
+                return await callWith('openrouter/free', options);
             }
             throw err;
         }

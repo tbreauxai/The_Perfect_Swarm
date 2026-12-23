@@ -48,16 +48,18 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     }
   });
 
-  it('gives a grading seat a longer deadline and leaves chat seats at 20s', () => {
+  it('gives grader, analyst, critic, and manager seats their own deadlines', () => {
     expect(getSeatCallDeadlineMs('groq', 'a2', 'Grading Analyst')).toBe(OFFLINE_CALL_DEADLINE_MS);
     expect(getSeatCallDeadlineMs('cloudflare', 'cf-fallback', 'Cloudflare Grading Fallback')).toBe(OFFLINE_CALL_DEADLINE_MS);
-    expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer')).toBe(20000);
-    expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic')).toBe(45000);
+    expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer')).toBe(45000);
+    expect(getSeatCallDeadlineMs('groq', 'a1', 'Quant Proposer')).toBe(45000);
+    expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic')).toBe(60000);
+    expect(getSeatCallDeadlineMs('groq', 'manager', 'Manager Node')).toBe(75000);
   });
 
   it('gives the morning judge Groq seat the same longer deadline', () => {
     expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer', true)).toBe(OFFLINE_CALL_DEADLINE_MS);
-    expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer', false)).toBe(20000);
+    expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer', false)).toBe(45000);
     expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic', true)).toBe(OFFLINE_CALL_DEADLINE_MS);
   });
 

@@ -313,7 +313,6 @@ export async function runScorecardCritic(p: {
             bypassCache,
             groqMode: "chat",
             maxTokens: SCORECARD_CRITIC_MAX_TOKENS,
-            reasoning: { enabled: false, exclude: true },
           },
           schema: CriticScorecardSchema,
         });
@@ -337,7 +336,6 @@ export async function runScorecardCritic(p: {
           bypassCache,
           groqMode: "chat",
           maxTokens: SCORECARD_CRITIC_MAX_TOKENS,
-          reasoning: { enabled: false, exclude: true },
         },
         schema: CriticScorecardSchema,
       });
