@@ -1,3 +1,31 @@
+# Afternoon Seat Scope (Default-Off Flag)
+
+Branch: `feat/seat-scope`; base `main` `9caca40c` (PR #429).
+Flag: `AFTERNOON_SEAT_SCOPE` (default off; exact `1`/`true`).
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Pulled `main` at `9caca40c`, created `feat/seat-scope`.
+- [x] Mapped full-board seat flow: proposers in `clusterPipeline.ts`, scorecard critic/manager in `scorecardCritic.ts` / `scorecardManager.ts`, engine branch in `index.ts`, route flag wiring in `analyze.ts`.
+- [x] Plan: seat-scope module with scoped critic/manager prompts, risks-only parser, manager final-call parser, one second-round gap-fill pass, price re-check before lock, dry-build script, tests.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Added `src/swarm/engine/seatScope.ts`: `AFTERNOON_SEAT_SCOPE` gate; critic prompt from proposed legs only (dossier, price, analyst reason); risks-only critic system/prompt/parser that drops veto/pass/fail fields; manager prompt from proposals + risks + scope + constraints with no full board; manager parser requiring a stated reason to keep a high-risk leg; gap-fill brief marking accepted legs DONE; one-second-round cap; price re-check with one quick look then drop; stale-price guard.
+- [x] Wired route flag into `SwarmWorkflowParams.afternoonSeatScope` (morning_judge and seed manifest excluded); engine flag-on branch runs scoped critic/manager on proposer outputs; cluster skips full-board critic when flag is on; flag off keeps existing path.
+- [x] Added `scripts/dry-build-seat-scope.ts` using the fixed 20-game fixture.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Added `src/swarm/engine/seatScope.test.ts` (15 tests) covering all required behaviors.
+- [x] `npm run lint` passes; changed and affected suites pass (see walkthrough).
+- [x] Dry build: critic 13,426 -> 1,102 chars; manager 12,963 -> 978 chars; 3-leg call count 4 without second round, 8 with second round.
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `task.md`, `implementation_plan.md`, `walkthrough.md`; regenerated architecture map.
+
+## **[Stage 5 | Persona: Git Master]**
+- [ ] Commit, push `feat/seat-scope`, open one PR against `main`.
+
+---
+
 # Afternoon Morning-Judgment Base (Compact Prompt + On-Demand Tools)
 
 Branch: `feat/afternoon-morning-base`; base `main` `a7189c58` (PR #428).

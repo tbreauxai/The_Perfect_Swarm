@@ -58,6 +58,8 @@ export interface SwarmWorkflowParams {
     snapshotRefs?: SnapshotRef[];
     retrievalScope?: TrustedRetrievalScope;
     preloadedGameContext?: GameContextStoreReadResult;
+    /** AFTERNOON_SEAT_SCOPE: analysts get the full board; critic sees only proposed legs; manager gets proposals, risks, scope and constraints. */
+    afternoonSeatScope?: boolean;
     /** AFTERNOON_MORNING_BASE: compact morning-record prompt replaces the full context feed. */
     afternoonMorningBase?: {
         promptCharsBefore: number;

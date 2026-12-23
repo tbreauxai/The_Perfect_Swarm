@@ -1,3 +1,28 @@
+# Afternoon Seat Scope — Walkthrough
+
+## What changed
+- `src/swarm/engine/seatScope.ts` (new): `AFTERNOON_SEAT_SCOPE` flag gate (default off, exact `1`/`true`); `buildCriticPrompt` (proposed legs only, per-leg dossier, price, analyst stated reason); `parseCriticRisks` (risks only; veto/pass/fail fields stripped); `buildManagerPrompt` (proposals + critic risks + requested scope + constraints, no full board); `parseManagerDecision` (accept/decline every leg and parlay; accepted high-risk leg without `riskAcceptanceReason` becomes a decline; parlay drops high-risk leg with no stated reason); `buildSecondRoundBrief` / `buildGapFillPrompt` (accepted legs marked DONE, manager brief attached, full board returned to analysts, gap fillers only); `recheckAcceptedLegPrices` (moved or missing price gets one quick look then drops; stale price never locked); `runSeatScopedSynthesis` (one second round maximum, call log, metrics).
+- `src/swarm/engine/clusterPipeline.ts`: when `afternoonSeatScope` is on, proposer seats run with the full board and the early full-board critic pass is skipped; the scoped critic runs after proposals exist.
+- `src/swarm/engine/index.ts`: flag-on branch builds proposed legs from blackboard scorecards/cited rows, runs the existing critic/manager agents with the scoped prompts, supports one analyst gap-fill round on the full board, re-checks prices from the current request snapshot before lock, and attaches `seat_scope_metrics`.
+- `src/swarm/engine/types.ts`, `src/swarm/server/routes/analyze.ts`: pass `afternoonSeatScope` only when the flag is on (excluded for morning_judge and seed manifests); flag off unchanged.
+- `scripts/dry-build-seat-scope.ts` (new): fixture dry build. `src/swarm/engine/seatScope.test.ts` (new): 15 tests.
+
+## Dry build (20-game fixture, 131 rows, 3 proposed legs)
+- Source: `scripts/live-verify/fixtures.ts` (`main`, 20 games / 131 rows); dry build only, no LLM seats called; seat responses stubbed.
+- Critic prompt chars: **13,426 before -> 1,102 after**.
+- Manager prompt chars: **12,963 before -> 978 after**.
+- Expected call count for a 3-leg run: **4 without second round** (2 analysts + critic + manager) and **8 with second round** (+2 analysts + critic + manager).
+- Actual dry-run orchestrator calls: 2 without second round (analyst reports supplied; critic + manager) and 5 with second round (critic + manager + 2nd-round analyst callback + critic + manager); the 4/8 expected counts include the round-1 analyst calls run by the cluster pipeline.
+
+## Checks
+- `npm run lint` — exit 0.
+- `npx vitest run src/swarm/engine/seatScope.test.ts` — 15 passed.
+- Affected suites: `scorecardCritic.test.ts`, `criticAnalystScope.test.ts`, `criticScopedEvidence.test.ts`, `waveBudgetPacing.test.ts` — 4 files, 21 passed.
+- `node scripts/generate-architecture-map.mjs` — exit 0.
+- No env change and no flag turn-on.
+
+---
+
 # Afternoon Morning-Judgment Base — Walkthrough
 
 ## What changed
