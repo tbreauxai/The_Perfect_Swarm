@@ -32,6 +32,7 @@ import {
     LimiterSkipError
 } from './providers/limiter.ts';
 import { isGemini3Or4Model } from './providers/gemini.ts';
+import { preflightProviderBillingEligibility } from './providers/billingEligibility.ts';
 import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, isNvidiaSuperModel } from './providers/nvidia.ts';
 import { parseRetryAfterMs } from './utils/httpTimeouts.ts';
 import { isModelDead, DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
@@ -1682,7 +1683,82 @@ export class Agent {
                     });
                     continue;
                 }
+            }
 
+            // Billing-eligibility guard: never hand a seat to a provider whose small real
+            // preflight call did not return HTTP 200. HTTP 402/code 2314 is a hard
+            // run-scoped billing_failure with zero retries and blocks the roster for this run.
+            const billingGate = await preflightProviderBillingEligibility({
+                provider: String(currentTarget.provider),
+                model: preCheck.targetModel,
+                apiKey: currentTarget.apiKey,
+                aiClient: currentTarget.aiClient,
+                signal: runSignal,
+            });
+            if (!billingGate.ok) {
+                const skipReason = billingGate.reason || 'billing_preflight_failed';
+                const authBillingSkipMatch = skipReason.match(/\b(auth_failure|billing_failure)\b/);
+                const resolvedReason = billingGate.billingFailure
+                    ? 'billing_failure'
+                    : (authBillingSkipMatch ? authBillingSkipMatch[1] || skipReason : skipReason);
+                let nextHealthyFallback: ProviderCredential | undefined;
+                let nextHealthyFallbackModel = '';
+                for (let j = targetIdx + 1; j < targetChain.length; j++) {
+                    const cand = targetChain[j];
+                    if (cand === undefined) continue;
+                    const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
+                    if (isModelDead(String(cand.provider), candModel)) continue;
+                    if (isCriticRole && !criticPromptFitsProvider(String(cand.provider), targetPrompt, targetSystemInstruction)) continue;
+                    if (!globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) {
+                        nextHealthyFallback = cand;
+                        nextHealthyFallbackModel = candModel;
+                        break;
+                    }
+                }
+                if (nextHealthyFallback) {
+                    recordRunDebugFailover(
+                        (context as any)?.id,
+                        this.role,
+                        String(nextHealthyFallback.provider),
+                        seatBudget(String(nextHealthyFallback.provider)).maxPromptChars
+                    );
+                }
+                lastFailedProvider = String(currentTarget.provider);
+                lastFailedModel = preCheck.targetModel;
+                lastError = new Error(skipReason);
+                const redactedSkipReason = redactErrorSnippet(skipReason);
+                context.addEvent({
+                    agentRole: eventRole,
+                    action: 'Provider Skipped',
+                    modelName: `${currentTarget.provider}/${preCheck.targetModel}`,
+                    prompt: `Skipped provider target: ${skipReason}`,
+                    durationMs: 0,
+                    failover: {
+                        fromProvider: String(currentTarget.provider),
+                        fromModel: preCheck.targetModel,
+                        ...(nextHealthyFallback ? { toProvider: String(nextHealthyFallback.provider), toModel: nextHealthyFallbackModel } : {}),
+                        status: billingGate.status,
+                        reason: resolvedReason,
+                        errorSnippet: redactedSkipReason,
+                        durationMs: 0
+                    },
+                    output: {
+                        provider: currentTarget.provider,
+                        model: preCheck.targetModel,
+                        fromProvider: String(currentTarget.provider),
+                        fromModel: preCheck.targetModel,
+                        ...(nextHealthyFallback ? { toProvider: String(nextHealthyFallback.provider), toModel: nextHealthyFallbackModel } : {}),
+                        status: billingGate.status,
+                        reason: resolvedReason,
+                        errorSnippet: redactedSkipReason,
+                        billingPreflightFailed: true,
+                        durationMs: 0
+                    }
+                });
+                continue;
+            }
+
+            {
                 const rawWaitMs = Math.min(
                     maxBudgetWait,
                     Math.max(

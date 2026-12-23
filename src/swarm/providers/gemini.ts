@@ -1,5 +1,6 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { cleanToken, sanitizeModelOutput, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import { buildBillingPreflightCallOptions, cleanToken, sanitizeModelOutput, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import type { ProviderBillingPreflightResult } from '../types.ts';
 import { globalTelemetryCollector, estimateTokens } from '../telemetry.ts';
 import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
@@ -60,11 +61,12 @@ export function buildGeminiRequestConfig(
     delete reqConfig.noRetry;
     delete reqConfig.toolRegistry;
 
-    const baseMaxOutputTokens = options.role === 'catalog-probe'
+    const isProbeRole = options.role === 'catalog-probe' || options.role === 'billing-preflight';
+    const baseMaxOutputTokens = isProbeRole
         ? Math.max(options.config?.maxTokens || 256, 256)
         : (options.config?.maxTokens || 8192);
     reqConfig.maxOutputTokens =
-        options.role !== 'catalog-probe' && isGemini3Or4Model(effectiveModelName)
+        !isProbeRole && isGemini3Or4Model(effectiveModelName)
             ? Math.max(baseMaxOutputTokens, 4096)
             : baseMaxOutputTokens;
     if (options.systemInstruction) {
@@ -147,6 +149,11 @@ export function buildGeminiRequestConfig(
 
 export class GeminiAdapter implements ProviderAdapter {
     readonly providerName = 'gemini';
+
+    async preflightBilling(options: ProviderCallOptions): Promise<ProviderBillingPreflightResult> {
+        await this.call(buildBillingPreflightCallOptions(options));
+        return { ok: true, status: 200 };
+    }
 
     async call(options: ProviderCallOptions): Promise<string> {
         throwIfAborted(options.signal);
@@ -342,7 +349,7 @@ export class GeminiAdapter implements ProviderAdapter {
         }
 
         const sanitized = sanitizeModelOutput(rawText, isJson);
-        if (isMaxTokens && options.role !== 'catalog-probe') {
+        if (isMaxTokens && options.role !== 'catalog-probe' && options.role !== 'billing-preflight') {
             const strippedRaw = rawText
                 .replace(/<think>[\s\S]*?<\/think>/gi, '')
                 .replace(/<thought>[\s\S]*?<\/thought>/gi, '')

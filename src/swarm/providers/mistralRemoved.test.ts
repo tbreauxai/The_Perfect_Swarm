@@ -94,6 +94,10 @@ describe("Mistral removed from provider roster; Cohere stays morning manager", (
     expect(
       resolveProvider("mistral", { mistralApiKey: "legacy-mistral-key" } as any).key,
     ).toBe("");
+    // Even with MISTRAL_API_KEY set in the environment, a removed provider never resolves.
+    expect(process.env.MISTRAL_API_KEY).toBe("legacy-mistral-key");
+    expect(resolveProvider("mistral", undefined as any).key).toBe("");
+    expect(resolveProvider("MISTRAL", undefined as any).key).toBe("");
 
     expect(() =>
       resolveSwarmAgents(

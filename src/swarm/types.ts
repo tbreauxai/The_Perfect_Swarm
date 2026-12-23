@@ -245,9 +245,17 @@ export interface ProviderCallOptions {
     onRequest?: (capture: ProviderRequestCapture) => void;
 }
 
+export interface ProviderBillingPreflightResult {
+    ok: boolean;
+    status: number | null;
+    message?: string;
+}
+
 export interface ProviderAdapter {
     readonly providerName: string;
     call(options: ProviderCallOptions): Promise<string>;
+    /** Small real call that proves the provider account accepts billable API requests (HTTP 200). */
+    preflightBilling?(options: ProviderCallOptions): Promise<ProviderBillingPreflightResult>;
 }
 
 export interface VerificationResult {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { REMOVED_PROVIDERS } from '../../src/swarm/providers/registry.ts';
 import {
   classifyLiveModelsResponse,
   collectSecrets,
@@ -186,8 +187,10 @@ describe('live-verify provider precheck', () => {
     expect(allFail.overall).toBe('FAIL');
   });
 
-  it('L84: provider precheck includes Mistral and probes it through /models/live', async () => {
-    expect(PRECHECK_PROVIDERS).not.toContain('mistral');
+  it('provider precheck excludes removed Mistral (REMOVED_PROVIDERS) from /models/live', async () => {
+    for (const removed of REMOVED_PROVIDERS) {
+      expect(PRECHECK_PROVIDERS as readonly string[]).not.toContain(removed);
+    }
     expect(PRECHECK_PROVIDERS).toHaveLength(6);
     const fetchFn = vi.fn(async (input: any) => {
       const url = String(input);
@@ -219,9 +222,11 @@ describe('live-verify provider precheck', () => {
       status: 'PASS',
       modelCount: 1,
     });
-    expect(
-      fetchFn.mock.calls.some(([url]) => String(url).includes('provider=mistral'))
-    ).toBe(false);
+    for (const removed of REMOVED_PROVIDERS) {
+      expect(
+        fetchFn.mock.calls.some(([url]) => String(url).includes(`provider=${removed}`))
+      ).toBe(false);
+    }
   });
 
   it('runProviderPrecheck fails closed on auth error', async () => {

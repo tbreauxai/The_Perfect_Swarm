@@ -228,6 +228,22 @@ export function isBillingOrAuthError(errOrMsg: unknown): BillingOrAuthErrorInfo 
     }
   }
 
+  // Billing code 2314 (no API budget/subscription) is account-wide billing
+  // denial even when the adapter did not parse a numeric HTTP 402 status.
+  const hasBillingCode2314 =
+    /"code"\s*:\s*"?2314"?/i.test(msg) ||
+    /\bcode[\s:=]+2314\b/i.test(msg) ||
+    /billing_no_api_budget_configured/i.test(msg) ||
+    /you need a subscription to access this api/i.test(msg);
+  if (hasBillingCode2314) {
+    return {
+      match: true,
+      status: 402,
+      scope: "provider",
+      reason: "billing code 2314 / no API budget configured",
+    };
+  }
+
   if (status === 401 || status === 402) {
     return {
       match: true,
@@ -592,6 +608,8 @@ export class ProviderLimiter {
   private quotaLogs = new Map<string, number[]>();
   private reportStats = new Map<string, ProviderReportStats>();
   private capHitKeys = new Set<string>();
+  /** Run-scoped provider billing eligibility proven by a real preflight call. */
+  private billingEligibility = new Map<string, { status: "eligible" | "ineligible"; reason: string }>();
 
   private readonly limits: Record<string, ProviderLimitConfig>;
   private readonly hasCustomLimits: boolean;
@@ -752,6 +770,10 @@ export class ProviderLimiter {
     if (isRemovedProvider(provider)) {
       return `${NO_REMAINING_PROVIDER_OUTCOME}: provider '${provider}' was removed from the provider roster`;
     }
+    const eligibility = this.billingEligibility.get(String(provider || "").trim().toLowerCase());
+    if (eligibility?.status === "ineligible") {
+      return eligibility.reason || `billing_preflight_failed (provider=${provider}) - route cooled for run`;
+    }
     const t = this.now();
     if (this.isManaged(provider)) {
       const s = this.state(provider);
@@ -807,6 +829,31 @@ export class ProviderLimiter {
     if (s.active >= cfg.concurrency) return true;
     if (estTokens > 0 && this.budgetWaitMs(provider, estTokens, model) > 0) return true;
     return false;
+  }
+
+  getBillingEligibility(provider: string): "pending" | "eligible" | "ineligible" {
+    const p = String(provider || "").trim().toLowerCase();
+    return this.billingEligibility.get(p)?.status || "pending";
+  }
+
+  getBillingEligibilityReason(provider: string): string | null {
+    const p = String(provider || "").trim().toLowerCase();
+    return this.billingEligibility.get(p)?.reason || null;
+  }
+
+  markBillingEligible(provider: string): void {
+    const p = String(provider || "").trim().toLowerCase();
+    if (!p) return;
+    this.billingEligibility.set(p, { status: "eligible", reason: "" });
+  }
+
+  markBillingIneligible(provider: string, reason: string): void {
+    const p = String(provider || "").trim().toLowerCase();
+    if (!p) return;
+    this.billingEligibility.set(p, {
+      status: "ineligible",
+      reason: reason || `billing_preflight_failed (provider=${p}) - route cooled for run`,
+    });
   }
 
   recordSuccess(provider: string, model?: string): void {
@@ -882,6 +929,7 @@ export class ProviderLimiter {
           reason: coolReason,
         });
       }
+      this.billingEligibility.set(p, { status: "ineligible", reason: coolReason });
       st.lastFailureReason = reason;
       return;
     }
@@ -1416,6 +1464,7 @@ export class ProviderLimiter {
     this.quotaLogs.clear();
     this.reportStats.clear();
     this.capHitKeys.clear();
+    this.billingEligibility.clear();
   }
 }
 

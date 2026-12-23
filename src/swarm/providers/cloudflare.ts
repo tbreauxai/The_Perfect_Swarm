@@ -1,4 +1,5 @@
-import { cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 
 export function resolveCloudflareCredentials(key: string | undefined | null): { account: string; token: string } {
@@ -17,6 +18,11 @@ export function resolveCloudflareCredentials(key: string | undefined | null): { 
 
 export class CloudflareAdapter implements ProviderAdapter {
     readonly providerName = 'cloudflare';
+
+    async preflightBilling(options: ProviderCallOptions): Promise<ProviderBillingPreflightResult> {
+        await this.call(buildBillingPreflightCallOptions(options));
+        return { ok: true, status: 200 };
+    }
 
     async call(options: ProviderCallOptions): Promise<string> {
         const { account, token } = resolveCloudflareCredentials(options.apiKey);

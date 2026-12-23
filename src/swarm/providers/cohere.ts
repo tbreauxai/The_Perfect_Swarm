@@ -1,4 +1,5 @@
-import { cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 
 export const COHERE_DEFAULT_MODEL = 'command-a-03-2025';
@@ -60,6 +61,11 @@ export function parseCohereChatModels(data: any): CohereModelInfo[] {
 
 export class CohereAdapter implements ProviderAdapter {
     readonly providerName = 'cohere';
+
+    async preflightBilling(options: ProviderCallOptions): Promise<ProviderBillingPreflightResult> {
+        await this.call(buildBillingPreflightCallOptions(options));
+        return { ok: true, status: 200 };
+    }
 
     async call(options: ProviderCallOptions): Promise<string> {
         const key = cleanToken(options.apiKey);
