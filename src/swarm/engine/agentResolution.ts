@@ -235,6 +235,15 @@ export function resolveSwarmAgents(
         return out;
     };
 
+    const makeServerSafetyCredential = (provider: Provider, model: string): ProviderCredential | null => {
+        if (isModelDead(provider, model)) return null;
+        if (!globalProviderLimiter.isAvailable(provider, model)) return null;
+        const { key, client } = resolveProvider(provider, settings || ({} as SwarmEngineSettings), defaultAi);
+        const apiKey = sanitizeApiKey(key);
+        if (!apiKey) return null;
+        return { provider, modelName: model, apiKey, aiClient: client };
+    };
+
     const seatIndependenceEnabled = isSeatIndependenceEnabled();
     const managerLongContextEnabled = isManagerLongContextRoutingEnabled();
     const isHydrogenModel = (model?: string) => /gemini-4-hydrogen/i.test(String(model || ''));
@@ -454,6 +463,38 @@ export function resolveSwarmAgents(
             const orderedFallbacks = a1GeminiSiblings.length > 0
                 ? appendUniqueFallbacks(roleOrderedFallbacks, a1GeminiSiblings)
                 : roleOrderedFallbacks;
+            // Keep a1 and a2 fallback chains distinct so one provider failure cannot empty both
+            // analyst seats. Without explicit user fallbacks, a1 starts on NVIDIA Lightning/Super
+            // and a2 starts on Cloudflare gpt-oss-120b, then NVIDIA Super. All keep thinking ON.
+            let diversifiedFallbacks = orderedFallbacks;
+            const isMockAnalystSeat = /mock|simulated/i.test(String(ac.provider || ''));
+            if (!isMorningRun && roleKind === 'analyst' && explicitFallbacks.length === 0 && !isMockAnalystSeat) {
+                const seatKey = String(ac.id || ac.role || '').toLowerCase();
+                const analystSeatIndex = analystSeats.filter((seat) => seat.kind === 'analyst').length;
+                const isMarketSeat = seatKey === 'a2' || /market/i.test(seatKey) || /market/i.test(ac.role || '');
+                const isQuantSeat = isQuantA1 || seatKey === 'a1' || /quant/i.test(seatKey) || /quant/i.test(ac.role || '');
+                const useCloudflareFirst = isMarketSeat || (!isQuantSeat && analystSeatIndex % 2 === 1);
+                const preferred: ProviderCredential[] = [];
+                const existingFor = (provider: string) => orderedFallbacks.find((f) => String(f.provider).toLowerCase() === provider) || null;
+                const cloudflareCandidate = makeServerSafetyCredential('cloudflare', 'openai/gpt-oss-120b') || existingFor('cloudflare');
+                const nvidiaLightningCandidate = makeServerSafetyCredential('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b');
+                const nvidiaSuperCandidate = makeServerSafetyCredential('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b')
+                    || orderedFallbacks.find((f) => String(f.provider).toLowerCase() === 'nvidia')
+                    || null;
+                if (useCloudflareFirst) {
+                    if (cloudflareCandidate) preferred.push(cloudflareCandidate);
+                    if (nvidiaSuperCandidate) preferred.push(nvidiaSuperCandidate);
+                    if (nvidiaLightningCandidate) preferred.push(nvidiaLightningCandidate);
+                } else {
+                    if (nvidiaLightningCandidate) preferred.push(nvidiaLightningCandidate);
+                    if (nvidiaSuperCandidate && !preferred.some((f) => `${f.provider}::${f.modelName}` === `${nvidiaSuperCandidate.provider}::${nvidiaSuperCandidate.modelName}`)) {
+                        preferred.push(nvidiaSuperCandidate);
+                    }
+                    if (cloudflareCandidate) preferred.push(cloudflareCandidate);
+                }
+                const preferredNonPrimary = preferred.filter((f) => String(f.provider).toLowerCase() !== String(ac.provider).toLowerCase());
+                diversifiedFallbacks = appendUniqueFallbacks([], [...preferredNonPrimary, ...orderedFallbacks]);
+            }
             analystSeats.push({
                 seat: ac.id || ac.role || `analyst-${analystSeats.length + 1}`,
                 role: ac.role || 'Analyst',
@@ -462,7 +503,7 @@ export function resolveSwarmAgents(
                 modelName: aModel,
                 apiKey: finalAKey,
                 aiClient: aClient,
-                fallbacks: orderedFallbacks,
+                fallbacks: diversifiedFallbacks,
                 config: ac,
                 isQuantA1,
                 peerPrimaryModels: peerPrimaryModels.length > 0 ? peerPrimaryModels : undefined,

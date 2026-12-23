@@ -31,7 +31,6 @@ import {
     isGeminiProjectWideFailure,
     LimiterSkipError
 } from './providers/limiter.ts';
-import { isGemini3Or4Model } from './providers/gemini.ts';
 import { preflightProviderBillingEligibility } from './providers/billingEligibility.ts';
 import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, isNvidiaSuperModel } from './providers/nvidia.ts';
 import { parseRetryAfterMs } from './utils/httpTimeouts.ts';
@@ -48,11 +47,13 @@ import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_CRITIC_SCORECARD_SYS
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
 import { throwIfAborted, isAbortError } from './utils/abort.ts';
+import { boundExplicitOutputCap, getSeatOutputCap, getSeatRuntimeBudget } from './seatOutputBudget.ts';
+import { getSeatModelFailure, isSeatModelFailed, markSeatModelFailed } from './seatModelFailures.ts';
 
 export { DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 
 /** L42: bounded Gemini fallback timeout for proposer seats (was an arbitrary 12s cap). */
-export const GEMINI_PROPOSER_TIMEOUT_MS = 20000;
+export const GEMINI_PROPOSER_TIMEOUT_MS = 45000;
 
 /**
  * Autonomous Swarm Agent decoupled from specific LLM provider implementations.
@@ -1136,8 +1137,9 @@ export class Agent {
             config.seatTimeoutBudgetMs > 0
                 ? Math.floor(config.seatTimeoutBudgetMs)
                 : undefined;
-        const rawTimeoutMs = seatTimeoutBudgetMs ?? (config?.timeoutMs || (isCriticRole ? 45000 : (isQuantRole ? 30000 : PROVIDER_CALL_TIMEOUT_MS)));
-        const timeoutMs = seatTimeoutBudgetMs ?? (isQuantRole ? Math.min(rawTimeoutMs, 30000) : rawTimeoutMs); // Fresh budget per target in targetChain (NVIDIA a1 further capped to 15s below)
+        const seatRuntime = getSeatRuntimeBudget(this.role, this.id);
+        const rawTimeoutMs = seatTimeoutBudgetMs ?? (config?.timeoutMs || seatRuntime.callDeadlineMs || PROVIDER_CALL_TIMEOUT_MS);
+        const timeoutMs = seatTimeoutBudgetMs ?? rawTimeoutMs; // Fresh per-target budget; analysts fit a thinking reply.
 
         const lb = (config?.loadBalancer as AdaptiveLoadBalancer) || this.loadBalancer || globalLoadBalancer;
         const removedProvidersSeen = new Set<string>();
@@ -1300,6 +1302,30 @@ export class Agent {
                         ...(deadFallback ? { toProvider: String(deadFallback.provider), toModel: deadFallbackModel } : {}),
                         reason: 'model marked dead by catalog probe',
                         errorSnippet: 'model marked dead by catalog probe',
+                        durationMs: 0
+                    }
+                });
+                continue;
+            }
+            const failedSeatReason = getSeatModelFailure(context, seatLabel, String(currentTarget.provider), targetModel);
+            if (failedSeatReason) {
+                lastFailedProvider = String(currentTarget.provider);
+                lastFailedModel = targetModel;
+                lastError = new Error(`${NO_REMAINING_PROVIDER_OUTCOME}: model ${currentTarget.provider}/${targetModel} already failed seat ${seatLabel} in this run (${failedSeatReason})`);
+                context.addEvent({
+                    agentRole: eventRole,
+                    action: 'Provider Skipped',
+                    modelName: `${currentTarget.provider}/${targetModel}`,
+                    prompt: `Skipped seat model: already failed this seat in this run (${failedSeatReason})`,
+                    durationMs: 0,
+                    output: {
+                        provider: currentTarget.provider,
+                        model: targetModel,
+                        fromProvider: currentTarget.provider,
+                        fromModel: targetModel,
+                        reason: 'seat_model_failed_in_run',
+                        failureReason: failedSeatReason,
+                        seat: seatLabel,
                         durationMs: 0
                     }
                 });
@@ -1866,38 +1892,15 @@ export class Agent {
                 throwIfAborted(runSignal);
                 const attemptStartTime = Date.now();
                 let attemptCacheFingerprint = '';
+                let attemptEffectiveMaxTokens = 0;
                 try {
                     const adapter = ProviderRegistry.get(currentTarget.provider);
                     
-                    const roleLower = this.role.toLowerCase();
-                    const isNvidiaSuperFallbackTarget =
-                        currentTarget.provider === 'nvidia' &&
-                        isNvidiaSuperModel(targetModel) &&
-                        !isManagerSeatRole(this.role, this.id) &&
-                        !isCriticRole;
-                    const isNvidiaReasoningTarget =
-                        currentTarget.provider === 'nvidia' &&
-                        /nemotron|deepseek-r1|qwq/i.test(targetModel) &&
-                        !isNvidiaSuperFallbackTarget;
-                    const isGeminiThinkingTarget =
-                        currentTarget.provider === 'gemini' &&
-                        isGemini3Or4Model(targetModel) &&
-                        roleLower !== 'catalog-probe';
-                    const isOpenRouterReasoningTarget =
-                        isQuantOpenRouterReasoningEnabled() &&
-                        currentTarget.provider === 'openrouter' &&
-                        /^openrouter\/free$|nemotron|deepseek-r1|qwq|gpt-oss|reason/i.test(targetModel);
-                    const defaultRoleTokens = roleLower.includes('grader') ? 60
-                        : roleLower.includes('prompt generator') ? 300
-                        : roleLower.includes('manager') ? 2000
-                        : (isNvidiaReasoningTarget || isGeminiThinkingTarget || isOpenRouterReasoningTarget) ? 4096
-                        : isQuantRole ? 1800
-                        : 1500;
-
-                    const requestedTokens = config?.maxTokens ?? this.maxTokens ?? defaultRoleTokens;
-                    const effectiveMaxTokens = (isNvidiaReasoningTarget || isGeminiThinkingTarget || isOpenRouterReasoningTarget)
-                        ? Math.max(requestedTokens, 4096)
-                        : (isQuantRole ? Math.min(requestedTokens, 1800) : requestedTokens);
+                    const explicitTokens = config?.maxTokens ?? this.maxTokens;
+                    const effectiveMaxTokens = typeof explicitTokens === 'number' && Number.isFinite(explicitTokens) && explicitTokens > 0
+                        ? boundExplicitOutputCap(String(currentTarget.provider), targetModel, explicitTokens)
+                        : getSeatOutputCap(String(currentTarget.provider), targetModel, this.role, this.id).cap;
+                    attemptEffectiveMaxTokens = effectiveMaxTokens;
                     const effectiveConfig: AgentRunConfig = {
                         ...config,
                         maxTokens: effectiveMaxTokens
@@ -1994,44 +1997,20 @@ export class Agent {
                                 currentTarget.provider,
                                 async () => {
                                     let capturedHeaders: any = null;
-                                    const isNonGoogleFastTimeoutProvider =
-                                        currentTarget.provider === 'nvidia' ||
-                                        currentTarget.provider === 'cloudflare' ||
-                                        currentTarget.provider === 'groq' ||
-                                        currentTarget.provider === 'openrouter';
-                                    const isA1HydrogenTarget =
-                                        isQuantRole &&
-                                        currentTarget.provider === 'gemini' &&
-                                        /gemini-4-hydrogen/i.test(targetModel);
-                                    // Ultra/550b and Nemotron 3.5 Super on manager/critic seats get the
-                                    // intended 60-90s slow-model timeout so JSON reasoning is not cut off.
-                                    // L42: Super on an analyst fallback stays fast so the seat reaches its next backup.
+                                    // Ultra/550b and Nemotron 3.5 Super get the slow-model timeout on manager/critic
+                                    // seats. Analysts keep their raised per-seat call deadline (45s) with thinking ON.
                                     const isSlowNvidiaTarget =
                                         currentTarget.provider === 'nvidia' &&
                                         (/nemotron.*ultra|550b/i.test(targetModel) ||
                                             (isNvidiaSuperModel(targetModel) &&
                                                 (isManagerSeatRole(this.role, this.id) || isCriticRole)));
-                                    const isQuantNvidiaTarget =
-                                        currentTarget.provider === 'nvidia' &&
-                                        isQuantRole &&
-                                        !isSlowNvidiaTarget;
                                     const isProposerGeminiTarget =
                                         currentTarget.provider === 'gemini' &&
                                         (this.id === 'a1' || this.id === 'a2' || /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || ''));
                                     const targetTimeoutMs = seatTimeoutBudgetMs ?? (isSlowNvidiaTarget
                                         ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), NVIDIA_ULTRA_MAX_TIMEOUT_MS)
-                                        : (isA1HydrogenTarget
-                                            ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS)
-                                            : (isNonGoogleFastTimeoutProvider
-                                                ? Math.min(isQuantNvidiaTarget ? Math.min(timeoutMs, 15000) : timeoutMs, 18000)
-                                                : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs))));
+                                        : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs));
                                     const effectiveCallConfig = (() => {
-                                        if (isNvidiaSuperFallbackTarget) {
-                                            return {
-                                                ...effectiveRuntimeConfig,
-                                                reasoning: { enabled: false, exclude: true }
-                                            };
-                                        }
                                         if (currentTarget.provider === 'groq' && isGroqGptOss120b(targetModel) && isManagerSeatRole(this.role, this.id)) {
                                             const cappedEffort = resolveGroqGptOss120bReasoningEffort({
                                                 role: this.role,
@@ -2057,7 +2036,7 @@ export class Agent {
                                         if (isQuantRole && String(targetModel || '').toLowerCase().includes('gemini-3.5-flash-lite')) {
                                             return { ...effectiveRuntimeConfig, thinkingLevel: 'medium' };
                                         }
-                                        if (isProposerGeminiTarget && /gemini-(?:3\.8-flash|4-hydrogen)/i.test(String(targetModel || ''))) {
+                                        if (isProposerGeminiTarget && /gemini-(?:3\.8-flash|4-hydrogen|4-helium)/i.test(String(targetModel || ''))) {
                                             return { ...effectiveRuntimeConfig, thinkingLevel: 'low' };
                                         }
                                         if (roleNorm.includes('manager') || isCriticRole || roleNorm.includes('verifier')) {
@@ -2309,8 +2288,36 @@ export class Agent {
                     }
                     console.warn(`[${this.role}][${currentTarget.provider}] Attempt ${attempt}/${maxRetries} failed:`, errMsg);
 
+                    const isMaxTokensFailure =
+                        err?.reason === 'max_tokens' ||
+                        /\[PARSE_FAILED:max_tokens\]/i.test(errMsg) ||
+                        /\[MAX_TOKENS\]/i.test(errMsg) ||
+                        /^MAX_TOKENS$/i.test(String(err?.finishReason || ''));
+                    const isEmptyCompletionFailure = errMsg.includes('EMPTY_COMPLETION');
+                    const isSeatModelCapFailure = isMaxTokensFailure || isEmptyCompletionFailure;
+                    if (isSeatModelCapFailure) {
+                        const capFailureReason = isMaxTokensFailure ? 'max_tokens' : 'empty_completion';
+                        markSeatModelFailed(context, seatLabel, String(currentTarget.provider), targetModel, capFailureReason);
+                        context.addEvent({
+                            agentRole: eventRole,
+                            action: 'Seat Model Skipped for Run',
+                            modelName: `${currentTarget.provider} / ${targetModel}`,
+                            prompt: `Marked ${currentTarget.provider}/${targetModel} failed for seat ${seatLabel} for the rest of this run (${capFailureReason}); moving to the next provider.`,
+                            error: redactErrorSnippet(err?.rawSnippet || errMsg, 160),
+                            output: {
+                                seat: seatLabel,
+                                provider: String(currentTarget.provider),
+                                model: targetModel,
+                                reason: capFailureReason,
+                                maxTokens: attemptEffectiveMaxTokens,
+                                nextAction: 'next_provider'
+                            },
+                            durationMs: Math.max(0, Date.now() - attemptStartTime)
+                        });
+                    }
+
                     // Auto-correction for schema failures (retry same provider once)
-                    if (errMsg.includes('SCHEMA_VALIDATION_FAILED') && attempt < maxRetries) {
+                    if (!isSeatModelCapFailure && errMsg.includes('SCHEMA_VALIDATION_FAILED') && attempt < maxRetries) {
                         prompt = `${prompt}\n\n[SYSTEM: Your previous response failed schema validation. Please correct the following errors and output STRICT JSON only: ${errMsg}]`;
                         continue;
                     }
@@ -2323,7 +2330,7 @@ export class Agent {
                     );
                     // One same-provider retry when a reply stopped before the JSON closed,
                     // before failover, so a tight output cap gets a complete second reply.
-                    if (isTruncatedJsonFailure && !truncatedJsonRetryUsed && !config?.noRetry && attempt < maxRetries) {
+                    if (!isSeatModelCapFailure && isTruncatedJsonFailure && !truncatedJsonRetryUsed && !config?.noRetry && attempt < maxRetries) {
                         truncatedJsonRetryUsed = true;
                         const correctedPrompt = `${targetPrompt}\n\n[SYSTEM: Your previous reply stopped before the JSON object closed. Reply again with one complete JSON object that ends with a closing brace, and obey every schema maximum length and array maximum size so the output fits the token cap.]`;
                         prompt = correctedPrompt;
@@ -2587,15 +2594,6 @@ export class Agent {
                         );
                     }
 
-                    // L42: if a reasoning NVIDIA fallback burns its cap (empty/compact),
-                    // skip remaining NVIDIA targets and jump to a usable non-NVIDIA backup.
-                    const isNvidiaReasoningBurn =
-                        currentTarget.provider === 'nvidia' &&
-                        /nemotron/i.test(targetModel) &&
-                        (errMsg.includes('EMPTY_COMPLETION') || /\[PARSE_FAILED:max_tokens\]/i.test(errMsg));
-                    const skipNvidiaReasoningTargets =
-                        isNvidiaReasoningBurn && findUsableLaterFallback((cand) => cand.provider !== 'nvidia') >= 0;
-
                     const hasNextProvider = targetIdx < targetChain.length - 1;
 
                     if ((isFatal || isLimiterSkip || isTimeout) && !hasNextProvider) {
@@ -2613,8 +2611,8 @@ export class Agent {
                             const cand = targetChain[j];
                             if (cand === undefined) continue;
                             if (skipGeminiSiblings && cand.provider === 'gemini') continue;
-                            if (skipNvidiaReasoningTargets && cand.provider === 'nvidia') continue;
                             const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
+                            if (isSeatModelFailed(context, seatLabel, String(cand.provider), candModel)) continue;
                             if (isModelDead(String(cand.provider), candModel)) continue;
                             const candHasFastBackup = hasHealthyFastAlternative(
                                 targetChain,
@@ -2692,6 +2690,11 @@ export class Agent {
                             targetIdx = lastSkippedIdx;
                         }
                         break; // Exit retry loop to advance to next target in chain
+                    }
+
+                    // A MAX_TOKENS or EMPTY_COMPLETION model is never retried on the same seat/model.
+                    if (isSeatModelCapFailure) {
+                        break;
                     }
 
                     // Quota exhaustion won't recover in seconds — surface immediately if no fallback

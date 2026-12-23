@@ -445,7 +445,7 @@ export function planManagerFullBoardPages(
 }
 
 /** Cap on one manager page so a hung/failed page cannot consume the whole shared deadline. */
-export const MANAGER_PAGE_MAX_DEADLINE_MS = 45_000;
+export const MANAGER_PAGE_MAX_DEADLINE_MS = 75_000;
 /** Deadline reserved for each manager page after the current one. */
 export const MANAGER_PAGE_DEADLINE_RESERVE_MS = 20_000;
 

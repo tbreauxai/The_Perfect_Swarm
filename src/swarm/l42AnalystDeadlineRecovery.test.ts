@@ -39,7 +39,7 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
     vi.restoreAllMocks();
   });
 
-  it('retries a Gemini timeout once on the same target with a bounded 20s budget', async () => {
+  it('retries a Gemini timeout once on the same target with a bounded 45s thinking budget', async () => {
     const geminiModels: string[] = [];
     const geminiTimeouts: number[] = [];
     let groqCalls = 0;
@@ -83,7 +83,7 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
     });
 
     expect(geminiModels).toEqual(['gemini-4-hydrogen', 'gemini-4-hydrogen']);
-    expect(geminiTimeouts.every((t) => t === 20000)).toBe(true);
+    expect(geminiTimeouts.every((t) => t === 45000)).toBe(true);
     expect(groqCalls).toBe(0);
     expect(result.summary).toBe('gemini-retry-ok');
   });
@@ -152,8 +152,9 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
     expect(geminiModels).toEqual(['gemini-4-hydrogen']);
     expect(nvidiaCalls).toBe(1);
     expect(nvidiaTimeoutMs).toBeLessThanOrEqual(NVIDIA_SUPER_FALLBACK_TIMEOUT_MS);
-    expect(nvidiaConfig?.reasoning).toEqual({ enabled: false, exclude: true });
-    expect(nvidiaConfig?.maxTokens).toBeLessThan(4096);
+    expect(nvidiaTimeoutMs).toBeGreaterThan(18000);
+    expect(nvidiaConfig?.reasoning).toBeUndefined();
+    expect(nvidiaConfig?.maxTokens).toBe(8192);
     expect(groqCalls).toBe(1);
     expect(result.summary).toBe('groq-after-nvidia-empty');
   });

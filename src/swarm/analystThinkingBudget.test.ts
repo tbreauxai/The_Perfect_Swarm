@@ -1,0 +1,289 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { Agent } from './agent.ts';
+import { SwarmContext } from './context.ts';
+import { ProviderRegistry } from './providers/registry.ts';
+import { NvidiaAdapter } from './providers/nvidia.ts';
+import { GeminiAdapter } from './providers/gemini.ts';
+import { GroqAdapter } from './providers/groq.ts';
+import { CloudflareAdapter } from './providers/cloudflare.ts';
+import { globalProviderLimiter } from './providers/limiter.ts';
+import { globalTokenBudgetManager } from './loadBalancer.ts';
+import { resolveSwarmAgents } from './engine/agentResolution.ts';
+import { compileSynthesisPrompt } from './engine/synthesisPipeline.ts';
+import {
+  ANALYST_CALL_DEADLINE_MS,
+  ANALYST_SEAT_DEADLINE_MS,
+  CRITIC_CALL_DEADLINE_MS,
+  CRITIC_SEAT_DEADLINE_MS,
+  MANAGER_CALL_DEADLINE_MS,
+  MANAGER_SEAT_DEADLINE_MS,
+  getSeatOutputCap,
+  getSeatRuntimeBudget,
+} from './seatOutputBudget.ts';
+import {
+  getSeatCallDeadlineMs,
+  ANALYST_CALL_DEADLINE_MS as LOOP_ANALYST_CALL_DEADLINE_MS,
+  CRITIC_CALL_DEADLINE_MS as LOOP_CRITIC_CALL_DEADLINE_MS,
+  MANAGER_CALL_DEADLINE_MS as LOOP_MANAGER_CALL_DEADLINE_MS,
+} from './engine/seatToolLoop.ts';
+import { getSeatModelFailure, isSeatModelFailed } from './seatModelFailures.ts';
+
+const lbStub: any = {
+  calculateScore: () => 0,
+  executeWithTelemetry: (_p: any, fn: () => Promise<any>) => fn(),
+};
+
+const jsonOk = (summary: string) => JSON.stringify({ summary, insights: ['edge'], anomalies: [], picks: [] });
+
+describe('Analyst thinking budget and failover fixes', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    globalProviderLimiter.reset();
+    globalTokenBudgetManager.reset();
+    vi.spyOn(globalProviderLimiter, 'run').mockImplementation(async (_req: any, fn: () => Promise<any>) => fn());
+  });
+
+  afterEach(() => {
+    ProviderRegistry.register(new NvidiaAdapter());
+    ProviderRegistry.register(new GeminiAdapter());
+    ProviderRegistry.register(new GroqAdapter());
+    ProviderRegistry.register(new CloudflareAdapter());
+    vi.unstubAllEnvs();
+    globalProviderLimiter.reset();
+    globalTokenBudgetManager.reset();
+    vi.restoreAllMocks();
+  });
+
+  it('sizes each seat and provider/model cap from thinking reserve + answer + margin, bounded by real max output', () => {
+    const analystHelium = getSeatOutputCap('gemini', 'gemini-4-helium', 'Quant Proposer', 'a1');
+    const criticHelium = getSeatOutputCap('gemini', 'gemini-4-helium', 'Risk Critic', 'critic');
+    const managerNvidia = getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Manager Node', 'manager');
+    const analystCloudflareGptOss = getSeatOutputCap('cloudflare', 'openai/gpt-oss-120b', 'Market Proposer', 'a2');
+    const analystCloudflareLlama = getSeatOutputCap('cloudflare', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'Market Proposer', 'a2');
+    const analystGroq = getSeatOutputCap('groq', 'openai/gpt-oss-120b', 'Market Proposer', 'a2');
+
+    expect(analystHelium.cap).toBe(8192);
+    expect(analystHelium.thinkingTokens).toBeGreaterThan(0);
+    expect(analystHelium.answerTokens).toBeGreaterThan(0);
+    expect(analystHelium.marginTokens).toBeGreaterThan(0);
+    expect(criticHelium.cap).toBeGreaterThan(analystHelium.cap);
+    expect(managerNvidia.cap).toBeGreaterThan(criticHelium.cap - 1);
+    expect(analystCloudflareGptOss.cap).toBeGreaterThan(analystCloudflareLlama.cap);
+    expect(analystCloudflareGptOss.cap).toBe(8192);
+    expect(analystCloudflareLlama.cap).toBeLessThanOrEqual(analystCloudflareLlama.realMaxOutputTokens);
+    // Groq gpt-oss keeps its tighter practical cap.
+    expect(analystGroq.cap).toBe(1500);
+    expect(analystGroq.cap).toBeLessThanOrEqual(analystGroq.practicalMaxOutputTokens);
+  });
+
+  it('gives analyst, critic, and manager seats their own deadlines', () => {
+    expect(ANALYST_CALL_DEADLINE_MS).toBe(45000);
+    expect(CRITIC_CALL_DEADLINE_MS).toBe(60000);
+    expect(MANAGER_CALL_DEADLINE_MS).toBe(75000);
+    expect(ANALYST_SEAT_DEADLINE_MS).toBe(150000);
+    expect(CRITIC_SEAT_DEADLINE_MS).toBe(180000);
+    expect(MANAGER_SEAT_DEADLINE_MS).toBe(150000);
+    expect(getSeatRuntimeBudget('Quant Proposer', 'a1').callDeadlineMs).toBe(ANALYST_CALL_DEADLINE_MS);
+    expect(getSeatRuntimeBudget('Risk Critic', 'critic').callDeadlineMs).toBe(CRITIC_CALL_DEADLINE_MS);
+    expect(getSeatRuntimeBudget('Manager Node', 'manager').callDeadlineMs).toBe(MANAGER_CALL_DEADLINE_MS);
+
+    expect(LOOP_ANALYST_CALL_DEADLINE_MS).toBe(45000);
+    expect(LOOP_CRITIC_CALL_DEADLINE_MS).toBe(60000);
+    expect(LOOP_MANAGER_CALL_DEADLINE_MS).toBe(75000);
+    expect(getSeatCallDeadlineMs('groq', 'a1', 'Quant Proposer')).toBe(45000);
+    expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer')).toBe(45000);
+    expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic')).toBe(60000);
+    expect(getSeatCallDeadlineMs('groq', 'manager', 'Manager Node')).toBe(75000);
+  });
+
+  it('moves a MAX_TOKENS reply to the next provider and never retries the same model', async () => {
+    const calls: Array<{ provider: string; model: string; maxTokens?: number; timeoutMs?: number }> = [];
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(opts: any) {
+        calls.push({ provider: 'gemini', model: opts.modelName, maxTokens: opts.config?.maxTokens, timeoutMs: opts.timeoutMs });
+        const err: any = new Error('[PARSE_FAILED:max_tokens] Gemini output truncated at MAX_TOKENS');
+        err.parseFailed = true;
+        err.reason = 'max_tokens';
+        err.finishReason = 'MAX_TOKENS';
+        throw err;
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call(opts: any) {
+        calls.push({ provider: 'groq', model: opts.modelName, maxTokens: opts.config?.maxTokens, timeoutMs: opts.timeoutMs });
+        return jsonOk('groq-after-max-tokens');
+      },
+    } as any);
+
+    const context = new SwarmContext();
+    const agent = new Agent(
+      'Quant Proposer',
+      'gemini-4-helium',
+      'gemini',
+      'gem-key',
+      undefined,
+      [{ provider: 'groq', modelName: 'openai/gpt-oss-120b', apiKey: 'groq-key' }],
+      lbStub,
+      'a1'
+    );
+    agent.preserveFallbackOrder = true;
+
+    const result: any = await agent.run('Propose picks', context, {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+    });
+
+    expect(result.summary).toBe('groq-after-max-tokens');
+    expect(calls.filter((c) => c.provider === 'gemini')).toHaveLength(1);
+    expect(calls.filter((c) => c.provider === 'groq')).toHaveLength(1);
+    expect(calls[0]?.maxTokens).toBe(8192);
+    expect(calls[0]?.timeoutMs).toBe(ANALYST_CALL_DEADLINE_MS);
+    expect(calls[1]?.maxTokens).toBe(1500);
+    expect(context.events.some((e: any) => e.action === 'Seat Model Skipped for Run' && e.output?.reason === 'max_tokens')).toBe(true);
+    expect(getSeatModelFailure(context, 'a1', 'gemini', 'gemini-4-helium')).toBe('max_tokens');
+  });
+
+  it('skips a model that failed a seat for that seat for the rest of the run, but not for another seat', async () => {
+    let geminiCalls = 0;
+    let groqCalls = 0;
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(opts: any) {
+        geminiCalls += 1;
+        if (opts.agentId === 'a1') {
+          const err: any = new Error('[EMPTY_COMPLETION] gemini/gemini-4-helium finish_reason=length');
+          err.finishReason = 'length';
+          throw err;
+        }
+        return jsonOk('a2-gemini-ok');
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call() {
+        groqCalls += 1;
+        return jsonOk('a1-groq-ok');
+      },
+    } as any);
+
+    const context = new SwarmContext();
+    const a1 = new Agent(
+      'Quant Proposer',
+      'gemini-4-helium',
+      'gemini',
+      'gem-key',
+      undefined,
+      [{ provider: 'groq', modelName: 'openai/gpt-oss-120b', apiKey: 'groq-key' }],
+      lbStub,
+      'a1'
+    );
+    a1.preserveFallbackOrder = true;
+
+    const first: any = await a1.run('Propose picks', context, { responseMimeType: 'application/json', bypassCache: true });
+    expect(first.summary).toBe('a1-groq-ok');
+    expect(geminiCalls).toBe(1);
+    expect(groqCalls).toBe(1);
+    expect(isSeatModelFailed(context, 'a1', 'gemini', 'gemini-4-helium')).toBe(true);
+
+    // Second run of the same seat in the same run skips the failed model.
+    const second: any = await a1.run('Propose picks again', context, { responseMimeType: 'application/json', bypassCache: true });
+    expect(second.summary).toBe('a1-groq-ok');
+    expect(geminiCalls).toBe(1);
+    expect(groqCalls).toBe(2);
+    expect(context.events.some((e: any) => e.action === 'Provider Skipped' && e.output?.reason === 'seat_model_failed_in_run' && e.output?.seat === 'a1')).toBe(true);
+
+    // Another seat can still use the same provider/model.
+    const a2 = new Agent('Market Proposer', 'gemini-4-helium', 'gemini', 'gem-key', undefined, [], lbStub, 'a2');
+    const other: any = await a2.run('Propose market picks', context, { responseMimeType: 'application/json', bypassCache: true });
+    expect(other.summary).toBe('a2-gemini-ok');
+    expect(geminiCalls).toBe(2);
+    expect(isSeatModelFailed(context, 'a2', 'gemini', 'gemini-4-helium')).toBe(false);
+  });
+
+  it('gives a1 and a2 fallback chains that start on different providers', () => {
+    vi.stubEnv('GEMINI_API_KEY', 'gem-key');
+    vi.stubEnv('GROQ_API_KEY', 'gsk_test');
+    vi.stubEnv('NVIDIA_API_KEY', 'nvapi-test');
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'cf-token');
+    vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'cf-acct');
+    vi.stubEnv('COHERE_API_KEY', 'cohere-key');
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    globalProviderLimiter.reset();
+
+    const resolved = resolveSwarmAgents(
+      {
+        agents: [
+          { id: 'manager', role: 'Manager Node', provider: 'ps-ok-mock', model: 'mock-manager', apiKey: 'k' },
+          { id: 'a1', role: 'Quant Proposer', provider: 'gemini', model: 'gemini-4-helium' },
+          { id: 'a2', role: 'Market Proposer', provider: 'gemini', model: 'gemini-4-helium' },
+        ],
+      } as any,
+      undefined
+    );
+    const a1 = resolved.analysts.find((a) => a.id === 'a1')!;
+    const a2 = resolved.analysts.find((a) => a.id === 'a2')!;
+    const a1Chain = a1.getFallbacks().map((f) => `${f.provider}:${f.modelName}`);
+    const a2Chain = a2.getFallbacks().map((f) => `${f.provider}:${f.modelName}`);
+
+    expect(a1Chain.length).toBeGreaterThan(1);
+    expect(a2Chain.length).toBeGreaterThan(1);
+    expect(a1Chain).not.toEqual(a2Chain);
+    expect(a1Chain[0]?.startsWith('nvidia:')).toBe(true);
+    expect(a2Chain[0]?.startsWith('cloudflare:')).toBe(true);
+    expect(a1Chain[0]?.startsWith('nvidia:')).not.toBe(a2Chain[0]?.startsWith('nvidia:'));
+    expect(a2Chain.some((entry) => entry === 'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b')).toBe(true);
+    expect(a1Chain.some((entry) => entry === 'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b' || entry === 'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b')).toBe(true);
+  });
+
+  it('keeps manager evidence when it fits the paged manager window and reports evidenceDropped=false', () => {
+    const board = Array.from({ length: 60 }, (_, i) => {
+      const eventId = `nba-4019${String(10000 + i)}`;
+      const options = Array.from({ length: 10 }, (_, j) =>
+        `R${i * 10 + j + 1} Away Team ${i} +${j + 1}.5 (-110)`
+      ).join(', ');
+      return `event_id=${eventId} | sport=basketball_nba | Away Team ${i} @ Home Team ${i} | commence=2026-12-23T23:00:00Z | options: ${options}`;
+    }).join('\n');
+    const evidence = Array.from({ length: 8 }, (_, i) =>
+      `EVENT nba-4019${String(10000 + i)} Away Team ${i} @ Home Team ${i}\nINJ: Home Team ${i}: Player ${i} OUT\nMKT: spread -${i + 1}.5 | evidence marker ${i}`
+    ).join('\n\n');
+    const mkAgent = (role: string, provider: string, modelName: string): any => ({
+      role,
+      provider,
+      modelName,
+      setSystemInstruction: vi.fn(),
+      run: vi.fn(async () => '{}'),
+    });
+    const context = new SwarmContext();
+    const manager = mkAgent('Manager Node', 'nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+
+    const res = compileSynthesisPrompt({
+      task: 'Evaluate slate',
+      rawInput: board,
+      analysts: [
+        mkAgent('Quant Proposer', 'gemini', 'gemini-4-helium'),
+        mkAgent('Market Proposer', 'gemini', 'gemini-4-helium'),
+      ],
+      managerAgent: manager,
+      allAnalystReports: [
+        [{ summary: 'Quant pass', insights: ['No edge'], anomalies: [], coveredEventIds: ['nba-401910000'], picks: [] }],
+        [{ summary: 'Market pass', insights: ['Lines efficient'], anomalies: [], coveredEventIds: ['nba-401910000'], picks: [] }],
+      ],
+      clusterDigests: {},
+      historicalContext: '',
+      context,
+      params: { task: 'Evaluate slate', callerAppId: 'duelodds' } as any,
+      bypassCache: true,
+      verifierEvidence: evidence,
+    });
+
+    expect(res.fullBoardPromptPages?.length || 0).toBeGreaterThan(1);
+    const telemetry = context.events.find((e: any) => e.action === 'Manager Synthesis Context');
+    expect(telemetry?.output?.evidenceDropped).toBe(false);
+    expect(telemetry?.output?.evidenceChars).toBeGreaterThan(0);
+    const carried = [res.fullBoardSharedFrame || '', ...(res.fullBoardPromptPages || []), res.effectiveDynamicPrompt].join('\n');
+    expect(carried).toContain('evidence marker 0');
+    expect(carried).not.toContain('[tool evidence omitted: over budget]');
+  });
+});

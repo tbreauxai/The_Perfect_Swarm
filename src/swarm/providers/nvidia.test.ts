@@ -412,7 +412,7 @@ describe('NvidiaAdapter', () => {
         expect(result).toBe('{"reasoning_output":"valid"}');
     });
 
-    it('L42: Nemotron 3.5 Super analyst fallback disables thinking, low-caps tokens, and stays single-attempt fast', async () => {
+    it('L42: Nemotron 3.5 Super analyst fallback keeps thinking ON with the raised thinking cap/deadline', async () => {
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
         const capturedTimeouts: number[] = [];
@@ -441,16 +441,18 @@ describe('NvidiaAdapter', () => {
                 timeoutMs: 28000
             })).rejects.toThrow(/\[TIMEOUT\]/);
             expect(attempts).toBe(1);
-            expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: false });
-            expect(capturedBodies[0].reasoning_effort).toBeUndefined();
+            expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
+            expect(capturedBodies[0].reasoning_effort).toBe('low');
             expect(capturedBodies[0].max_tokens).toBeLessThanOrEqual(NVIDIA_SUPER_FALLBACK_MAX_TOKENS);
+            expect(capturedBodies[0].max_tokens).toBe(4096);
             expect(capturedTimeouts[0]).toBeLessThanOrEqual(NVIDIA_SUPER_FALLBACK_TIMEOUT_MS);
+            expect(capturedTimeouts[0]).toBeGreaterThan(18000);
         } finally {
             timeoutSpy.mockRestore();
         }
     });
 
-    it('L42: retries a Nemotron 3.5 Super reasoning-length empty completion once with thinking disabled', async () => {
+    it('L42: Nemotron 3.5 Super reasoning-length empty completion fails once with thinking ON (no same-model retry)', async () => {
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
         globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
@@ -479,19 +481,17 @@ describe('NvidiaAdapter', () => {
             } as any;
         });
 
-        const result = await adapter.call({
+        await expect(adapter.call({
             apiKey: 'nvapi-test-key',
             modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
             prompt: 'Compile final slate',
             role: 'Manager Node',
             config: { responseMimeType: 'application/json', maxTokens: 4096 },
             timeoutMs: 15000
-        });
+        })).rejects.toThrow(/\[EMPTY_COMPLETION\]/);
 
-        expect(capturedBodies).toHaveLength(2);
+        expect(capturedBodies).toHaveLength(1);
         expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
-        expect(capturedBodies[1].chat_template_kwargs).toEqual({ enable_thinking: false });
-        expect(capturedBodies[1].reasoning_effort).toBeUndefined();
-        expect(result).toBe('{"summary":"ok","picks":[]}');
+        expect(capturedBodies[0].reasoning_effort).toBe('low');
     });
 });

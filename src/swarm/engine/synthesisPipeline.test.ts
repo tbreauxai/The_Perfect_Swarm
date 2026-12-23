@@ -861,7 +861,7 @@ describe('L83 manager synthesis deadline and hung-provider failover', () => {
         expect(primaryCalls).toBe(1);
         expect(primaryTimeoutMs).toBeDefined();
         expect(primaryTimeoutMs!).toBeLessThanOrEqual(MANAGER_SYNTHESIS_CALL_TIMEOUT_MS);
-        expect(primaryTimeoutMs!).toBeLessThan(60_000);
+        expect(primaryTimeoutMs!).toBe(75_000);
         expect(backupCalls).toBe(1);
         expect(result.summary).toContain('failover summary');
         expect(

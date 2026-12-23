@@ -1,6 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
+import { getModelOutputProfile, getSeatOutputCap } from '../seatOutputBudget.ts';
 
 export function resolveCloudflareCredentials(key: string | undefined | null): { account: string; token: string } {
     let token = cleanToken(key);
@@ -33,6 +34,13 @@ export class CloudflareAdapter implements ProviderAdapter {
         const isJson = options.config?.responseMimeType === 'application/json';
         const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000;
         const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/v1/chat/completions`;
+        const modelProfile = getModelOutputProfile('cloudflare', options.modelName);
+        const computedMaxTokens = getSeatOutputCap('cloudflare', options.modelName, options.role, options.agentId).cap;
+        const maxTokens = Math.max(1, Math.min(options.config?.maxTokens || computedMaxTokens, modelProfile.realMaxOutputTokens));
+        // Cloudflare gpt-oss keeps reasoning on; reasoning tokens count inside max_tokens.
+        const extraBody = /gpt-oss/i.test(String(options.modelName || ''))
+            ? { reasoning_effort: 'low' }
+            : undefined;
 
         return executeOpenAiCompatibleChat(options, {
             providerName: this.providerName,
@@ -41,9 +49,10 @@ export class CloudflareAdapter implements ProviderAdapter {
             apiKey: token,
             modelName: options.modelName,
             messages,
-            maxTokens: options.config?.maxTokens || 2048,
+            maxTokens,
             isJson,
             timeoutMs,
+            ...(extraBody ? { extraBody } : {}),
             formatTimeoutError: (timeout) => `[TIMEOUT] Cloudflare Workers AI timed out after ${timeout}ms.`,
             format429Error: (_status, errorText) => `[RATE_LIMIT_429] Cloudflare Workers AI rate limit: ${errorText}`,
             format500Error: (status, errorText) => `[SERVER_ERROR_${status}] Cloudflare Workers AI: ${errorText}`

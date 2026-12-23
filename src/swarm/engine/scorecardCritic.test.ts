@@ -8,7 +8,7 @@ import {
 } from "./scorecardCritic.ts";
 
 describe("scorecard critic provider configuration", () => {
-  it("uses 2000 tokens and disables OpenRouter reasoning", async () => {
+  it("uses 2000 tokens and keeps OpenRouter reasoning ON", async () => {
     const configs: any[] = [];
     const critic = {
       role: "Test Critic",
@@ -43,10 +43,8 @@ describe("scorecard critic provider configuration", () => {
     });
 
     expect(SCORECARD_CRITIC_MAX_TOKENS).toBe(2000);
-    expect(configs[0]).toMatchObject({
-      maxTokens: 2000,
-      reasoning: { enabled: false, exclude: true },
-    });
+    expect(configs[0]).toMatchObject({ maxTokens: 2000 });
+    expect(configs[0]?.reasoning).toBeUndefined();
   });
 
   it("supersedes an early unstructured critic entry and clears stale critic degraded marks on a valid scorecard", async () => {

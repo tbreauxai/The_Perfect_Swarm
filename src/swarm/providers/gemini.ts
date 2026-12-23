@@ -6,6 +6,7 @@ import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
+import { getModelOutputProfile } from '../seatOutputBudget.ts';
 
 export function isGemini3Or4Model(modelName: string): boolean {
     const norm = String(modelName || '').replace(/^models\//i, '').trim().toLowerCase();
@@ -63,13 +64,15 @@ export function buildGeminiRequestConfig(
 
     const isBillingPreflightRole = options.role === 'billing-preflight';
     const isProbeRole = options.role === 'catalog-probe' || isBillingPreflightRole;
+    const modelProfile = getModelOutputProfile('gemini', effectiveModelName);
     const baseMaxOutputTokens = isProbeRole
         ? Math.max(options.config?.maxTokens || 256, 256)
         : (options.config?.maxTokens || 8192);
-    reqConfig.maxOutputTokens =
+    const requestedMaxOutputTokens =
         !isProbeRole && isGemini3Or4Model(effectiveModelName)
             ? Math.max(baseMaxOutputTokens, 4096)
             : baseMaxOutputTokens;
+    reqConfig.maxOutputTokens = Math.max(1, Math.min(requestedMaxOutputTokens, modelProfile.realMaxOutputTokens));
     if (options.systemInstruction) {
         reqConfig.systemInstruction = options.systemInstruction;
     }
@@ -379,7 +382,7 @@ export class GeminiAdapter implements ProviderAdapter {
                 /quant|market|proposer|manager|critic|verifier|analyst/i.test(options.role || '');
             if (!sanitized.trim() || (needsCompleteJson && !rawIsCompleteJson)) {
                 const rawSnippet = (sanitized || strippedRaw || '[MAX_TOKENS]').replace(/\s+/g, ' ').slice(0, 120);
-                const truncErr: any = new Error(`[PARSE_FAILED:max_tokens] Gemini output truncated at ${finishReason}: ${rawSnippet}`);
+                const truncErr: any = new Error(`[PARSE_FAILED:max_tokens] Gemini output truncated at ${finishReason} (maxOutputTokens=${reqConfig.maxOutputTokens}): ${rawSnippet}`);
                 truncErr.parseFailed = true;
                 truncErr.truncatedJson = true;
                 truncErr.reason = 'max_tokens';

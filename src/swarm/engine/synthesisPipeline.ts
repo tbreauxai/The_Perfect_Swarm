@@ -96,10 +96,10 @@ import {
 } from './seatFeedback.ts';
 
 export const MANAGER_MAX_PROMPT_CHARS = 32000;
-/** L83: bound each manager synthesis provider call well below the 240s run deadline. */
-export const MANAGER_SYNTHESIS_CALL_TIMEOUT_MS = 25_000;
-/** L83: cap the whole manager failover chain so a hung primary cannot consume the run budget. */
-export const MANAGER_SYNTHESIS_TOTAL_TIMEOUT_MS = 90_000;
+/** Manager thinking reply budget: one page call can fit a 75s thinking answer. */
+export const MANAGER_SYNTHESIS_CALL_TIMEOUT_MS = 75_000;
+/** Cap the whole manager failover chain/run so a hung primary cannot consume the run budget. */
+export const MANAGER_SYNTHESIS_TOTAL_TIMEOUT_MS = 150_000;
 /** L83: leave tail budget for specialist recovery/partial output before the run deadline. */
 export const MANAGER_SYNTHESIS_RUN_RESERVE_MS = 15_000;
 
@@ -221,6 +221,54 @@ const TRIM_MARKER = PROMPT_TRIM_MARKER;
  * AG5: trimming cuts low-value text first, then shrinks memory classes by quota, and only
  * then falls back to the residual tail cut.
  */
+export function getManagerPromptEffectiveMaxChars(
+    provider: string | undefined,
+    modelName: string | undefined,
+    baseMaxChars: number,
+    systemInstruction?: string
+): number {
+    const caps = getModelCapabilities(provider, modelName);
+    const sysLen = systemInstruction?.length || 0;
+    const adapterCharCap = caps.chatPromptChars;
+    const adapterTpmCharCap = caps.chatTpmBudget !== undefined && caps.minOutputTokens !== undefined
+        ? Math.max(1500, (caps.chatTpmBudget - caps.minOutputTokens) * 4 - sysLen - 400)
+        : Number.POSITIVE_INFINITY;
+    return adapterCharCap !== undefined
+        ? Math.min(baseMaxChars, adapterCharCap, adapterTpmCharCap)
+        : baseMaxChars;
+}
+
+function trimToolEvidenceToWholeBlocks(promptText: string, maxChars: number): string | null {
+    const match = /(?:^|\n)Tool evidence:\n([\s\S]*?)(?=\n\n(?:Game Slate:|Unified Matchup Dossier:|Analyst Reports:|Specialist Coverage:)|$)/i.exec(promptText);
+    if (!match) return null;
+    const sectionBody = (match[1] ?? '').trim();
+    if (!sectionBody || /\[tool evidence omitted/.test(sectionBody)) return null;
+    const blocks = sectionBody
+        .split(/\n\n+|\n(?=EVENT\s+)/)
+        .map((b) => b.trim())
+        .filter(Boolean);
+    if (blocks.length === 0) return null;
+    const matchStart = (match.index ?? 0) + (match[0].startsWith('\n') ? 1 : 0);
+    const sectionText = match[0].replace(/^\n/, '');
+    const restLen = promptText.length - sectionText.length;
+    const prefix = 'Tool evidence:\n';
+    const marker = '\n[evidence trimmed]';
+    const available = maxChars - restLen - prefix.length - 2 - marker.length;
+    if (available < 80) return null;
+    const kept: string[] = [];
+    let used = 0;
+    for (const blk of blocks) {
+        const sep = kept.length > 0 ? 2 : 0;
+        if (used + sep + blk.length <= available) {
+            kept.push(blk);
+            used += sep + blk.length;
+        }
+    }
+    if (kept.length === 0) return null;
+    const replacement = `Tool evidence:\n${kept.join('\n\n')}${marker}\n\n`;
+    return `${promptText.slice(0, matchStart)}${replacement}${promptText.slice(matchStart + sectionText.length)}`;
+}
+
 export function fitManagerPromptToProviderCeiling(
     promptText: string,
     systemInstruction: string | undefined,
@@ -230,23 +278,21 @@ export function fitManagerPromptToProviderCeiling(
     modelName?: string
 ): { prompt: string; maxChars: number } {
     const caps = getModelCapabilities(provider, modelName);
-    const sysLen = systemInstruction?.length || 0;
-    const adapterCharCap = caps.chatPromptChars;
-    const adapterTpmCharCap = caps.chatTpmBudget !== undefined && caps.minOutputTokens !== undefined
-        ? Math.max(1500, (caps.chatTpmBudget - caps.minOutputTokens) * 4 - sysLen - 400)
-        : Number.POSITIVE_INFINITY;
-    const effectiveMaxChars = adapterCharCap !== undefined
-        ? Math.min(baseMaxChars, adapterCharCap, adapterTpmCharCap)
-        : baseMaxChars;
+    const effectiveMaxChars = getManagerPromptEffectiveMaxChars(provider, modelName, baseMaxChars, systemInstruction);
     const maxTotalTokens = caps.managerMaxTotalTokens ?? Number.POSITIVE_INFINITY;
 
     let result = promptText;
     if (result.length > effectiveMaxChars) {
-        result = trimPromptToLimit(result, effectiveMaxChars, {
-            scope: 'manager',
-            marker: TRIM_MARKER,
-            onDropSection
-        }).prompt;
+        const blockTrimmed = trimToolEvidenceToWholeBlocks(result, effectiveMaxChars);
+        if (blockTrimmed) {
+            result = blockTrimmed;
+        } else {
+            result = trimPromptToLimit(result, effectiveMaxChars, {
+                scope: 'manager',
+                marker: TRIM_MARKER,
+                onDropSection
+            }).prompt;
+        }
     }
 
     if (Number.isFinite(maxTotalTokens)) {
@@ -256,13 +302,20 @@ export function fitManagerPromptToProviderCeiling(
             const est = estimateTokens(combined);
             if (est <= maxTotalTokens || result.length <= 800) break;
             const targetLen = Math.max(400, Math.floor(result.length * (maxTotalTokens / Math.max(1, est)) * 0.9) - TRIM_MARKER.length);
-            const trimmed = trimPromptToLimit(result, targetLen, {
-                scope: 'manager',
-                marker: TRIM_MARKER,
-                onDropSection
-            }).prompt;
-            if (trimmed === result) break;
-            result = trimmed;
+            const blockTrimmed = trimToolEvidenceToWholeBlocks(result, targetLen);
+            if (!blockTrimmed) {
+                // Do not cut inside the last complete EVENT block; keep it whole when it fits the char cap.
+                if (/(?:^|\n)Tool evidence:\n[\s\S]*?\bEVENT\s+/.test(result) && result.length <= effectiveMaxChars) break;
+                const trimmed = trimPromptToLimit(result, targetLen, {
+                    scope: 'manager',
+                    marker: TRIM_MARKER,
+                    onDropSection
+                }).prompt;
+                if (trimmed === result) break;
+                result = trimmed;
+            } else {
+                result = blockTrimmed;
+            }
         }
     }
 
@@ -1257,7 +1310,9 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
         let baselinesText = !useMorningBoardPrompt && scopedHistoricalContext ? `Historical Baselines:\n${scopedHistoricalContext}\n\n` : '';
         let digestsText = useMorningBoardPrompt ? '' : scopedClusterDigestText;
         let cappedToolEvidence = scopeAndDedupEvidence(rawToolEvidence);
-        let toolEvidenceSection = !useMorningBoardPrompt && cappedToolEvidence ? `Tool evidence:\n${cappedToolEvidence}\n\n` : '';
+        const fullToolEvidenceBody = cappedToolEvidence;
+        const fullToolEvidenceSection = !useMorningBoardPrompt && cappedToolEvidence ? `Tool evidence:\n${cappedToolEvidence}\n\n` : '';
+        let toolEvidenceSection = fullToolEvidenceSection;
         evidenceChars = useMorningBoardPrompt ? 0 : cappedToolEvidence.length;
 
         const callerScorecards = parseCallerScorecardRuleset({
@@ -1496,17 +1551,26 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                 }
                 return `${text.slice(0, Math.max(0, max - 1)).replace(/\s+\S*$/, '')}…`;
             };
+            // Keep the full evidence for page planning first: a single un-paged manager prompt can
+            // overflow on the full-board dossier, while each paged window may fit the evidence.
+            const pageEvidenceSection = fullToolEvidenceSection || toolEvidenceSection;
             const attempts = [
-                { reports: cappedCompiledReports, evidence: toolEvidenceSection, baselines: baselinesText, digests: digestsText },
+                { reports: cappedCompiledReports, evidence: pageEvidenceSection, baselines: baselinesText, digests: digestsText },
                 {
                     reports: trimPlain(cappedCompiledReports, 1200),
-                    evidence: trimPlain(toolEvidenceSection, 1600),
+                    evidence: trimPlain(pageEvidenceSection, 1600),
                     baselines: trimPlain(baselinesText, 600),
                     digests: trimPlain(digestsText, 600)
                 },
                 {
                     reports: trimPlain(cappedCompiledReports, 400),
-                    evidence: trimPlain(toolEvidenceSection, 600),
+                    evidence: trimPlain(pageEvidenceSection, 600),
+                    baselines: '',
+                    digests: ''
+                },
+                {
+                    reports: trimPlain(cappedCompiledReports, 400),
+                    evidence: 'Tool evidence:\n[tool evidence omitted: over budget]\n\n',
                     baselines: '',
                     digests: ''
                 }
@@ -1514,6 +1578,7 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
             let plannedFullBoard: NonNullable<ReturnType<typeof planManagerFullBoardPages>>['plan'] | null = null;
             let selectedSharedFrame = '';
             let selectedSystem = '';
+            let selectedEvidenceSection = toolEvidenceSection;
             const pagedBoardComposer: ManagerPageComposeFn = page => composePagedManagerBoardPrompt(page);
             const managerTargetLimits = resolveManagerBoardLimits(managerAgent);
             const pagedMaxChars = Math.min(promptCap, managerTargetLimits.maxPromptChars);
@@ -1554,11 +1619,23 @@ export function compileSynthesisPrompt(p: SynthesisPipelineParams): SynthesisPip
                     selectedSharedFrame = attemptFrame;
                     selectedSystem = planned.system;
                     plannedFramed = planned.framed;
+                    selectedEvidenceSection = attempt.evidence;
                     break;
                 }
             }
             if (!plannedFullBoard || plannedFullBoard.pages.length === 0) {
                 throw new Error('Full-board manager paging required but no valid page plan fit provider budget; refusing truncated manager prompt.');
+            }
+            // Report evidence from the frame the pages actually use, not from the earlier
+            // single-prompt trim that ran before page planning.
+            if (fullToolEvidenceBody) {
+                const selectedBody = selectedEvidenceSection
+                    .replace(/^Tool evidence:\n/, '')
+                    .replace(/\n\n$/, '')
+                    .trim();
+                const selectedDropped = !selectedBody || selectedEvidenceSection.includes('[tool evidence omitted');
+                evidenceChars = selectedDropped ? 0 : selectedBody.length;
+                evidenceDropped = selectedDropped;
             }
             const pagePrompts = plannedFullBoard.pages.map(page => page.prompt);
             if (selectedSystem) {
