@@ -1,3 +1,33 @@
+# Afternoon Morning-Judgment Base (Compact Prompt + On-Demand Tools)
+
+Branch: `feat/afternoon-morning-base`; base `main` `a7189c58` (PR #428).
+Flag: `AFTERNOON_MORNING_BASE` (default off; exact `1`/`true`).
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Pull latest main (`a7189c58`) and branch `feat/afternoon-morning-base`.
+- [x] Mapped afternoon full-swarm context feed (`memoryGrounding` + `analyze` routes), morning judgment persistence, tools, and prompt builders.
+- [x] Planned fixed-schema morning record in `model_snapshot.morning_record` (no new columns), compact afternoon prompt with `moved` deltas, drill-down metrics, default-off flag, tests, dry prompt-size run.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Added `src/swarm/morning/morningRecord.ts`: fixed-schema morning record (verdict, confidence, reasons, FanDuel price, spread, total, injuries, ratings, form, weather, public money, recordedAt) and legacy-row recovery.
+- [x] Morning writer attaches a fresh `morning_record` on initial judgment and every re-run (default + per-game beta); upsert fallback keeps direct callers covered without new DB columns.
+- [x] Added `src/swarm/morning/afternoonBase.ts`: one line per priced game, `moved` flag + delta blocks only for moved games, existing-tool drill-down guidance, morning-record fetch, and per-seat drill-down metrics/fields reached.
+- [x] Wired `AFTERNOON_MORNING_BASE` in `/api/swarm/analyze` + `/api/swarm/stream`; when on, compact prompt replaces full context feed; when off, old path unchanged.
+- [x] Engine attaches `afternoon_base_metrics` to run result, `finalAnalysis`, diagnostics, and run-log event; memory grounding skips full feed/on-demand pull when compact prompt is active.
+- [x] Drill-down (`get_game_context`, `duelodds_supabase_lookup`, on-demand pull) now selects and returns `model_snapshot.morning_record` and includes it in the summary.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Added `src/swarm/morning/afternoonBase.test.ts` covering fixed schema + re-run timestamp, every priced game line, moved deltas vs unchanged, full-record drill-down, per-seat metrics, route summary, and flag-off old path.
+- [x] Updated the one existing exact snapshot-equality test to normalize the new `morning_record.recordedAt` timestamp; learningLoop select assertions include `book,ml_away`.
+- [x] `npm run lint` and changed/affected suites pass (see walkthrough).
+- [x] Dry build on requested 2026-12-23: fixture fallback (no live Supabase credentials / no live rows) — 5,538 -> 1,290 chars; per-seat drill-down counts all 0 (no seats invoked).
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `task.md`, `implementation_plan.md`, `walkthrough.md`.
+
+## **[Stage 5 | Persona: Git Master]**
+- [ ] Commit, push branch, open one PR against `main`.
+
 # Full Board for Every Slate-Reasoning Seat
 
 Base: `origin/main` `680fd6c`; merged `origin/main` `302bd953` (PR #379 L28/L29 + PR #380 shadow parity).

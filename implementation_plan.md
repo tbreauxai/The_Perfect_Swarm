@@ -1,3 +1,27 @@
+# Afternoon Morning-Judgment Base — Implementation Plan
+
+## Goal
+Behind default-off flag `AFTERNOON_MORNING_BASE`, the afternoon full swarm reads fixed-schema morning records as its base: one compact line per priced game, delta blocks only for moved games, existing tools for on-demand drill-down, and per-run prompt/drill-down metrics in the run log and summary. Flag off keeps the current afternoon path unchanged.
+
+## Base / Branch
+- Base: `main` `a7189c58` (PR #428 merged)
+- Branch: `feat/afternoon-morning-base`
+- Flag: `AFTERNOON_MORNING_BASE` (default off; `1`/`true` only)
+
+## Design
+1. `src/swarm/morning/morningRecord.ts` — fixed-schema `MorningRecord` with schema version, event/game identity, verdict, confidence, short reasons, key numbers (`fanDuelPrice`, spread, total, injuries, ratings, form, weather, publicMoney), and `recordedAt`. Stored beside the judgment in `model_snapshot.morning_record` so no new DB columns/migrations are needed; legacy rows are upgraded on read.
+2. Morning writers (`src/swarm/morning/index.ts`, `perGameBeta.ts`, `supabase.ts`) rebuild the record each time a judgment is written or re-run, using the fresh judgment, pregame line movement, and game snapshots.
+3. `src/swarm/morning/afternoonBase.ts` — builds one line per priced game (teams, start, morning verdict/confidence, key numbers, `moved` flag), detects line/injury/public-money/weather deltas against the morning record, emits delta blocks only for moved games, and adds the tool guidance. No game is dropped for lack of change.
+4. Route integration (`src/swarm/server/routes/analyze.ts`) — when flag on, fetches morning records for the slate date/event IDs, builds the compact prompt from context-store rows, replaces the full feed, and passes prompt-size metrics into the workflow. When off, no behavior change.
+5. Engine (`types.ts`, `memoryGrounding.ts`, `index.ts`, `runDiagnostics.ts`) — skips full context-feed injection and on-demand Supabase pull when compact prompt is active; computes per-seat drill-down counts, games with full detail, and fields reached from tool events; writes `afternoon_base_metrics` to result, `finalAnalysis`, diagnostics, and a run-log event.
+6. Drill-down tools — `fetchOnDemandSupabaseContext` selects `model_snapshot`, `reasons`, and `arguments`; returns the full morning record in judgments and the formatted summary.
+
+## Tests / Dry Build
+- `src/swarm/morning/afternoonBase.test.ts`: fixed schema, re-run timestamp, upsert persistence without new columns, priced slate lines, moved vs unchanged deltas, full-record drill-down via on-demand pull and `get_game_context`, per-seat metrics/fields, route summary, flag-off unchanged path.
+- Dry build (requested date 2026-12-23): live Supabase credentials unavailable and live board had no data; fallback `fixtures/duelodds_read_game_context_v1.json` (2 games, data date 2026-11-06): prompt before 5,538 chars -> after 1,290 chars; per-seat drill-down counts a1=0, a2=0, critic=0, manager=0 (dry prompt build only; no seats invoked).
+
+---
+
 # Full Board for Every Slate-Reasoning Seat — Implementation Plan
 
 ## Goal

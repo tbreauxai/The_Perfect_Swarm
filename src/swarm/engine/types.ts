@@ -58,6 +58,14 @@ export interface SwarmWorkflowParams {
     snapshotRefs?: SnapshotRef[];
     retrievalScope?: TrustedRetrievalScope;
     preloadedGameContext?: GameContextStoreReadResult;
+    /** AFTERNOON_MORNING_BASE: compact morning-record prompt replaces the full context feed. */
+    afternoonMorningBase?: {
+        promptCharsBefore: number;
+        promptCharsAfter: number;
+        slateGames?: number;
+        gamesIncluded: number;
+        movedGames: string[];
+    };
     date?: string;
     sport?: string;
     speculativeParallel?: boolean;
@@ -105,6 +113,8 @@ export interface SwarmWorkflowResult {
     degraded?: string[];
     /** List of tool names executed during Hop 1 triage or workflow */
     tools_called?: string[];
+    /** AFTERNOON_MORNING_BASE: prompt-size + per-seat drill-down metrics for this run. */
+    afternoon_base_metrics?: Record<string, any>;
     events: SwarmEvent[];
     finalAnalysis: any;
     metrics?: SwarmBaselineReport;

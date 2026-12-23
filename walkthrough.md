@@ -1,3 +1,21 @@
+# Afternoon Morning-Judgment Base — Walkthrough
+
+## What changed
+- `src/swarm/morning/morningRecord.ts` (new): fixed-schema morning record + builder + legacy row recovery. Every field is required; `recordedAt` is set on each build.
+- `src/swarm/morning/index.ts` / `perGameBeta.ts` / `supabase.ts`: attach a fresh `model_snapshot.morning_record` whenever a judgment is saved or re-run; on-demand drill-down selects and returns `model_snapshot` so `get_game_context` / `duelodds_supabase_lookup` return the full record.
+- `src/swarm/morning/afternoonBase.ts` (new): compact afternoon prompt builder (one line per priced game, `moved` flag, delta blocks only for moved games, tool guidance), morning-record fetch, and per-seat drill-down metrics including games reached and fields reached.
+- `src/swarm/server/routes/analyze.ts`: `AFTERNOON_MORNING_BASE` wiring for `/api/swarm/analyze` and `/api/swarm/stream`; compact prompt replaces full context feed only when the flag is on and morning records exist, otherwise existing path continues.
+- `src/swarm/engine/types.ts`, `memoryGrounding.ts`, `index.ts`, `runDiagnostics.ts`: compact-prompt mode skips full snapshot/on-demand feed injection; metrics are written into the result, `finalAnalysis`, diagnostics, and a run-log event.
+- `scripts/dry-build-afternoon-prompt.ts`: dry prompt build; tries live Supabase then falls back to the repo fixture with an explicit source label.
+
+## Dry build numbers (2026-12-23 requested)
+- Source: fixture fallback (no live Supabase credentials / no live rows for 2026-12-23; fixture data date 2026-11-06), 2 games, 0 moved.
+- Prompt chars before: 5,538; after: 1,290.
+- Per-seat drill-down counts from this dry build (no seats invoked): a1=0, a2=0, critic=0, manager=0.
+- Games with full detail: none; fields reached: none.
+
+---
+
 # Full Board for Every Slate-Reasoning Seat — Walkthrough
 
 ## Problem

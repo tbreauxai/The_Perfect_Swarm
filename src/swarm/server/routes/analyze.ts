@@ -30,6 +30,11 @@ import {
 import { SwarmContext } from '../../context.ts';
 import { globalAsyncJobs, wantsAsync, newJobId } from '../asyncJobs.ts';
 import { getSupabaseConfig, fetchOnDemandSupabaseContext } from '../../morning/supabase.ts';
+import {
+    isAfternoonMorningBaseEnabled,
+    fetchAfternoonMorningRecords,
+    buildAfternoonPromptFromContext
+} from '../../morning/afternoonBase.ts';
 import { resolveCortexForRequest } from '../tenantCortex.ts';
 import { buildDefaultAgents } from '../../morning/index.ts';
 import { isSlimSwarmRequest, validateSlimSwarmRequest, slimIdsStubData, isSeedManifestRequest, validateSeedManifestRequest, seedManifestStubData, type SeedManifest } from '../slimPayload.ts';
@@ -142,6 +147,63 @@ function finalizeAnalyzeResult(
     }
 
     return { ok: true, result };
+}
+
+
+type AfternoonMorningBaseMetrics = NonNullable<SwarmWorkflowParams['afternoonMorningBase']>;
+
+/**
+ * AFTERNOON_MORNING_BASE: replaces the full context feed in the prompt with the compact
+ * morning-record list (one line per priced game + delta blocks for moved games only).
+ * Returns null when the flag is off or no stored morning records are available, leaving
+ * the existing afternoon path untouched.
+ */
+async function applyAfternoonMorningBase(opts: {
+    env: Record<string, any>;
+    data: unknown;
+    preloadedGameContext?: GameContextStoreReadResult;
+    date?: string;
+    eventIds?: string[];
+    fetchFn?: typeof fetch;
+}): Promise<{ data: string; metrics: AfternoonMorningBaseMetrics } | null> {
+    if (!isAfternoonMorningBaseEnabled(opts.env)) return null;
+    const storeRead = opts.preloadedGameContext;
+    if (!storeRead || storeRead.status !== 'ok' || storeRead.results.length === 0 || typeof opts.data !== 'string') {
+        return null;
+    }
+    const cfg = getSupabaseConfig(opts.env);
+    if (!cfg) return null;
+    try {
+        const date = opts.date || storeRead.results[0]?.game_date;
+        const eventIds = opts.eventIds && opts.eventIds.length > 0
+            ? opts.eventIds
+            : storeRead.results.map((r) => r.event_id);
+        const morningRecords = await fetchAfternoonMorningRecords(cfg, {
+            date,
+            eventIds,
+            fetchFn: opts.fetchFn
+        });
+        if (morningRecords.size === 0) return null;
+        const built = buildAfternoonPromptFromContext({
+            storeRead,
+            morningRecords,
+            asOf: storeRead.asOf
+        });
+        const before = opts.data.length + (storeRead.formattedBlock?.length ?? 0);
+        const after = opts.data.length + built.prompt.length;
+        return {
+            data: `${opts.data}\n\n${built.prompt}`,
+            metrics: {
+                promptCharsBefore: before,
+                promptCharsAfter: after,
+                slateGames: storeRead.results.length,
+                gamesIncluded: built.gamesIncluded,
+                movedGames: built.movedGames
+            }
+        };
+    } catch {
+        return null;
+    }
 }
 
 /** Slim-v1: pull by eventIds before workflow; 422 slim_pull_* for DuelOdds fallback/proxy retry. */
@@ -365,6 +427,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 let data = body.data;
                 let slimMeta: { eventIds?: string[]; date?: string; sport?: string } = {};
                 let preloadedGameContext: GameContextStoreReadResult | undefined;
+                let afternoonMorningBase: AfternoonMorningBaseMetrics | undefined;
                 const isSlimRequest = isSlimSwarmRequest(body) || body?.payload === 'slim-v1';
                 if (isSeedManifest) {
                     task = body.task || `Analyze candidate ${body.candidate_id} for ${body.market_type || 'game'}`;
@@ -507,12 +570,39 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                         }
                     }
                     if (
+                        !isAfternoonMorningBaseEnabled(env) &&
                         storeRead.status === 'ok' &&
                         storeRead.formattedBlock &&
                         typeof data === 'string' &&
                         body.settings?.disableMemoryRetrieval
                     ) {
                         data = `${data}\n\n${storeRead.formattedBlock}`;
+                    }
+                }
+
+                if (
+                    isAfternoonMorningBaseEnabled(env) &&
+                    !isSeedManifest &&
+                    body.metadata?.source !== 'duelodds-morning-judgment' &&
+                    (body.settings as any)?.responseSchema !== 'morning_judge'
+                ) {
+                    const applied = await applyAfternoonMorningBase({
+                        env,
+                        data,
+                        preloadedGameContext,
+                        date: scopeCheck.scope.date ?? slimMeta.date,
+                        eventIds: scopeCheck.scope.eventIds.length > 0 ? scopeCheck.scope.eventIds : slimMeta.eventIds
+                    });
+                    if (applied) {
+                        data = applied.data;
+                        afternoonMorningBase = applied.metrics;
+                    } else if (
+                        preloadedGameContext?.status === 'ok' &&
+                        preloadedGameContext.formattedBlock &&
+                        typeof data === 'string' &&
+                        body.settings?.disableMemoryRetrieval
+                    ) {
+                        data = `${data}\n\n${preloadedGameContext.formattedBlock}`;
                     }
                 }
 
@@ -576,6 +666,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     retrievalScope: scopeCheck.scope,
                     ...(body.callerScorecards ? { callerScorecards: body.callerScorecards } : {}),
                     ...(preloadedGameContext ? { preloadedGameContext } : {}),
+                    ...(afternoonMorningBase ? { afternoonMorningBase } : {}),
                     ...(isSeedManifest
                         ? {
                               seedManifest: body,
@@ -708,6 +799,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             let data = body.data;
             let slimMeta: { eventIds?: string[]; date?: string; sport?: string } = {};
             let preloadedGameContext: GameContextStoreReadResult | undefined;
+            let afternoonMorningBase: AfternoonMorningBaseMetrics | undefined;
             const isSlimRequest = isSlimSwarmRequest(body) || body?.payload === 'slim-v1';
             if (isSeedManifest) {
                 task = body.task || `Analyze candidate ${body.candidate_id} for ${body.market_type || 'game'}`;
@@ -850,6 +942,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     }
                 }
                 if (
+                    !isAfternoonMorningBaseEnabled(env) &&
                     storeRead.status === 'ok' &&
                     storeRead.formattedBlock &&
                     typeof data === 'string' &&
@@ -897,6 +990,26 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             hydrateAppOutcomes(originApp);
 
             const isMorningJudge = (sanitizedSettings as any).responseSchema === 'morning_judge';
+            if (isAfternoonMorningBaseEnabled(env) && !isMorningJudge && !isSeedManifest) {
+                const applied = await applyAfternoonMorningBase({
+                    env,
+                    data,
+                    preloadedGameContext,
+                    date: scopeCheck.scope.date ?? slimMeta.date,
+                    eventIds: scopeCheck.scope.eventIds.length > 0 ? scopeCheck.scope.eventIds : slimMeta.eventIds
+                });
+                if (applied) {
+                    data = applied.data;
+                    afternoonMorningBase = applied.metrics;
+                } else if (
+                    preloadedGameContext?.status === 'ok' &&
+                    preloadedGameContext.formattedBlock &&
+                    typeof data === 'string' &&
+                    body.settings?.disableMemoryRetrieval
+                ) {
+                    data = `${data}\n\n${preloadedGameContext.formattedBlock}`;
+                }
+            }
             const incomingEnableDeepAnalysis = body.enableDeepAnalysis === true || sanitizedSettings.enableDeepAnalysis === true;
             if (isMorningJudge) {
                 if (incomingEnableDeepAnalysis) {
@@ -951,6 +1064,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 retrievalScope: scopeCheck.scope,
                 ...(body.callerScorecards ? { callerScorecards: body.callerScorecards } : {}),
                 ...(preloadedGameContext ? { preloadedGameContext } : {}),
+                ...(afternoonMorningBase ? { afternoonMorningBase } : {}),
                 ...(isSeedManifest
                     ? {
                           seedManifest: body,

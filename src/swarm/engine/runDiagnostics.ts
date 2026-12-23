@@ -27,6 +27,7 @@ export interface CompactRunDiagnostics {
     hop1ToolsMs: number;
     seatTimings: SeatTimingDiagnostic[];
     failovers: FailoverDiagnostic[];
+    afternoonBase?: Record<string, any>;
 }
 
 export interface SeatModelDiagnostic {
