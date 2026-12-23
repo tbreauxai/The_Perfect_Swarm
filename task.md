@@ -439,3 +439,12 @@ Base: `main` `46f30ef386295f2e81731f3e633d00c3081720cd` (PR #416 merged). Fixes 
 - [x] QA: `shadowSwarm.test.ts` new regressions (exact live manager no-play response kept word for word; manager 503 -> backup answer with same prompt/schema + logs/answeredBy; all manager 429 -> `all_providers_exhausted` with every reason; manager hard 400 fail-fast; manager default >=3 keyed backups in roster order); `seatModelFit.test.ts` regression (Gemini manager 503 -> unfit Groq skipped no call -> Cohere answers with identical primary pages/system; providerFailures + logs). Focused 4 files / 92 tests pass; full `npm run test:unit` 385 files / 3028 passed / 6 skipped exit 0; `npm run lint` exit 0; `node scripts/generate-architecture-map.mjs` exit 0 (no diff).
 - [x] Scribe: updated `scripts/shadow-swarm/README.md`, `task.md`, `implementation_plan.md`, `walkthrough.md`.
 - [x] Git Master: commit `1413257`, pushed `fix/tps-manager-no-play-fallback`, opened PR **#417** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/417); not merged; no deploy, no env change.
+
+---
+
+## **[Post-Deploy Live Verification | 2026-12-23 | main `b4f4857`]**
+- [x] Render served the new build (`last-modified` 02:01:15 GMT); `/api/ready` returned ready. Live 64-game / 384-row scorecard full-board run `wf-1797991631169` completed HTTP 200 in 348,944 ms against the 480,000 ms deadline, `partial:false`, degraded `["a2"]`.
+- [x] Manager paged 10 pages; the 10 completed manager prompts covered 64/64 games exactly once (8 Gemini + 2 Cloudflare failover). Zero `refusing truncated manager prompt`, zero `prompt_exceeds_provider_limit`, zero `run_deadline_exceeded`.
+- [x] Groq critic 7,000-token guard did not trip. Groq critic fallback logged 3 `Seat Content Unfit` events on the 5,600-char prompt cap (5,813 / 5,866 / 5,830 chars), then compacted and answered within budget (1,803 est tokens). No output schema truncation; final result was a valid 2-leg parlay (R3 + R339).
+- [x] `/api/debug/runs/wf-1797991631169`, `/api/swarm/metrics`, and `/api/swarm/cortex/diagnostics` showed no server error; the DuelOdds browser notification store in the test profile was empty (the run used Render directly).
+- [x] a2 failed planning because the 4,345-char `Lessons` block repeated on every page; fixed in PR **#422** with a 64-game Groq regression.

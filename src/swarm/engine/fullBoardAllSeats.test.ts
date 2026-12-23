@@ -362,6 +362,63 @@ describe('Full board context reaches every slate-reasoning seat', () => {
     expect(headers).toHaveLength(37);
   }, 20000);
 
+  it('a2 Market Proposer pages a 64-game board on Groq when historical lessons exceed the page budget', async () => {
+    const fixture = buildFullBoardFixture(64);
+    const calls: PromptCall[] = [];
+    const historicalContext =
+      'Retrieved 8 relevant historical baselines from memory:\n' +
+      '[Baseline]: Deterministic verification passed with lesson text. '.repeat(90);
+    const a2 = mockAgent('a2', 'Market Proposer', 'groq', (prompt) => {
+      const row = prompt.match(/\bR\d+\b/)?.[0] || 'R1';
+      return JSON.stringify({
+        seat: 'a2',
+        picks: [{ row, note: 'full board part reviewed' }],
+        parlay: { rows: [row], targetFit: 'near' },
+        edge: 1.2,
+        key_risk: 'line movement risk',
+        confidence: 0.58,
+        status: 'ok',
+        coveredEventIds: []
+      });
+    }, calls);
+    const executeScorecard = createAnalystExecutor({
+      task: "Analyze today's full slate and build the best 2-leg parlay using only the slate rows.",
+      chunks: [fixture.board],
+      profile: {},
+      historicalContext,
+      targetAppId: 'test-app',
+      context: new SwarmContext(),
+      toolRegistry: new ToolRegistry([]),
+      analystClusterMap: new Map(),
+      bypassCache: true,
+      scorecardMode: true,
+      unifiedDossier: fixture.dossier,
+      eventIds: fixture.events,
+      settings: { appId: 'test-app' } as any
+    });
+    const result: any = await executeScorecard(a2, fixture.board, 0);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.length).toBeLessThanOrEqual(FULL_SLATE_PAGE_MAX_CALLS);
+    for (const call of calls) {
+      expect(call.system.length + call.prompt.length + 2).toBeLessThanOrEqual(GROQ_ANALYST_CAP);
+      expect(call.prompt).toContain('Full Slate Part ');
+      expect(call.prompt).toContain('Retrieved 8 relevant historical baselines');
+    }
+    for (const eventId of fixture.events) {
+      const promptsWithGame = calls.filter(c => c.prompt.includes(`event_id=${eventId}`));
+      expect(promptsWithGame, `${eventId} parts`).toHaveLength(1);
+      expect(promptsWithGame[0]!.prompt).toContain(`=== GAME DOSSIER: ${eventId} ===`);
+    }
+    const promptRowIds = new Set(
+      calls.flatMap(c => Array.from(c.prompt.matchAll(/\bR\d+\b/g)).map(m => m[0]))
+    );
+    for (const rowId of fixture.rows) {
+      expect(promptRowIds.has(rowId), `${rowId} reached a2`).toBe(true);
+    }
+    expect(result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
+    expect(result.coveredEventIds).toHaveLength(64);
+  }, 20000);
+
   it('early Risk Critic (classic and scorecard) receives the full board while tool pulls stay empty/scoped', async () => {
     const fixture = buildFullBoardFixture(37);
     const proposedPicks = [
