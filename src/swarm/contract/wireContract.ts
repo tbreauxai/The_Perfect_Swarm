@@ -216,6 +216,8 @@ export interface VerdictV1VetoedLeg {
   reason: string;
 }
 
+export type VerdictOutcome = 'critic_unavailable' | 'critic_veto';
+
 export interface VerdictV1 {
   // v1 stays backward compatible: every new pick field is optional.
   picks: VerdictV1Pick[];
@@ -223,6 +225,10 @@ export interface VerdictV1 {
   criticApproved: boolean;
   wageringPass: boolean;
   contractVersion: typeof CONTRACT_VERSION;
+  /** Explicit fail-closed cause: outage is critic_unavailable, never critic_veto. */
+  outcome?: VerdictOutcome;
+  /** Provider/model and reason when the critic did not answer. */
+  reasons?: string[];
 }
 
 export const WIRE_CONTRACT_V1_DESCRIPTOR = {

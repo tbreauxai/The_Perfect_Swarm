@@ -105,10 +105,14 @@ export async function executeOpenAiCompatibleChat(
         typeof responseJsonSchema === 'object'
     );
     let schemaDowngradedToJsonObject = false;
+    const hasSchemaResponseFormat = config.responseFormat?.type === 'json_schema';
+    const supportsSchemaDowngrade = useStrictJsonSchema || hasSchemaResponseFormat;
     const buildResponseFormat = (useJson: boolean): Record<string, any> | undefined => {
         if (!useJson || resolvedTools.length) return undefined;
+        // Once a provider rejects json_schema, never send the same schema again.
+        if (schemaDowngradedToJsonObject) return { type: 'json_object' };
         if (config.responseFormat) return config.responseFormat;
-        if (useStrictJsonSchema && !schemaDowngradedToJsonObject) {
+        if (useStrictJsonSchema) {
             return {
                 type: 'json_schema',
                 json_schema: {
@@ -213,7 +217,7 @@ export async function executeOpenAiCompatibleChat(
             );
 
             if (isFormatRejection) {
-                if (useStrictJsonSchema && !schemaDowngradedToJsonObject) {
+                if (supportsSchemaDowngrade && !schemaDowngradedToJsonObject) {
                     console.warn(`[${providerLabel}] Model '${options.modelName}' rejected json_schema response_format (${peekError}); retrying with json_object.`);
                     schemaDowngradedToJsonObject = true;
                     response = await attemptFetch(activeJson);

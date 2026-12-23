@@ -18,7 +18,7 @@ import {
   mergeCriticScorecardPages,
   pageBoardText,
   planFullBoardPages,
-  resolveCriticBoardLimits,
+  resolveCriticBoardLimitCandidates,
 } from "./fullBoardContext.ts";
 import { buildFullBoardEntries } from "./fullSlatePaging.ts";
 import { COMPACT_BOTH_SIDES_SIGNAL_RULE, COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION } from "./constants.ts";
@@ -153,14 +153,23 @@ export async function runScorecardCritic(p: {
       if (option.id) rowToEventId.set(option.id.toUpperCase(), header.eventId);
     }
   }
-  const criticLimits = resolveCriticBoardLimits(critic);
+  const criticLimitCandidates = resolveCriticBoardLimitCandidates(critic);
+  let criticLimits = criticLimitCandidates[0]!;
   const singlePrompt = renderCriticPrompt(criticPromptBlackboard, v2);
   const singlePromptTokens = TokenEstimator.estimatePayloadTokens(
     `${SCORECARD_CRITIC_SYSTEM_INSTRUCTION}\n${singlePrompt}`
   );
-  const singlePromptFits =
-    SCORECARD_CRITIC_SYSTEM_INSTRUCTION.length + singlePrompt.length <= criticLimits.maxPromptChars &&
-    (criticLimits.maxInputTokens === undefined || singlePromptTokens <= criticLimits.maxInputTokens);
+  const promptFitsLimits = (limits: typeof criticLimits): boolean =>
+    SCORECARD_CRITIC_SYSTEM_INSTRUCTION.length + singlePrompt.length <= limits.maxPromptChars &&
+    (limits.maxInputTokens === undefined || singlePromptTokens <= limits.maxInputTokens);
+  let singlePromptFits = false;
+  for (const limits of criticLimitCandidates) {
+    if (promptFitsLimits(limits)) {
+      criticLimits = limits;
+      singlePromptFits = true;
+      break;
+    }
+  }
 
   const buildPageBlackboard = (eventIds: string[], pageIndex: number) => {
     const eventSet = new Set(eventIds);
@@ -220,33 +229,38 @@ export async function runScorecardCritic(p: {
       SCORECARD_CRITIC_SYSTEM_INSTRUCTION,
       COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION,
     ].filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
-    for (const systemInstruction of systemCandidates) {
-      const planned = planFullBoardPages({
-        headers: fullBoardHeaders,
-        entries: fullBoardEntries,
-        systemInstruction,
-        maxPromptChars: criticLimits.maxPromptChars,
-        ...(criticLimits.maxInputTokens !== undefined
-          ? { maxInputTokens: criticLimits.maxInputTokens }
-          : {}),
-        maxPages: MAX_SLATE_EVENTS,
-        maxGamesPerPage: 7,
-        preserveFullFields: true,
-        headerOptionsLimit: 0,
-        toolSchemaChars: 2,
-        composePrompt: page => {
-          const pageState = buildPageBlackboard(page.eventIds, page.index);
-          const pageBlackboard: Blackboard = {
-            ...pageState.blackboard,
-            board: pageBoardText(page.headersText, page.dossierText),
-          };
-          return `Full Slate Part ${page.index + 1}/${page.total}\n\n${renderCriticPrompt(pageBlackboard, v2)}`;
-        },
-      });
-      if (planned && planned.plan.pages.length > 0) {
-        pagedCriticPlan = planned;
-        pagedCriticSystem = systemInstruction;
-        break;
+    // Try every usable critic target: a tight fallback (e.g. Groq 5,600 chars) can
+    // fail to fit the fixed frame while a larger free provider (22k-28k) can page it.
+    targetLoop: for (const limits of criticLimitCandidates) {
+      for (const systemInstruction of systemCandidates) {
+        const planned = planFullBoardPages({
+          headers: fullBoardHeaders,
+          entries: fullBoardEntries,
+          systemInstruction,
+          maxPromptChars: limits.maxPromptChars,
+          ...(limits.maxInputTokens !== undefined
+            ? { maxInputTokens: limits.maxInputTokens }
+            : {}),
+          maxPages: MAX_SLATE_EVENTS,
+          maxGamesPerPage: 7,
+          preserveFullFields: true,
+          headerOptionsLimit: 0,
+          toolSchemaChars: 2,
+          composePrompt: page => {
+            const pageState = buildPageBlackboard(page.eventIds, page.index);
+            const pageBlackboard: Blackboard = {
+              ...pageState.blackboard,
+              board: pageBoardText(page.headersText, page.dossierText),
+            };
+            return `Full Slate Part ${page.index + 1}/${page.total}\n\n${renderCriticPrompt(pageBlackboard, v2)}`;
+          },
+        });
+        if (planned && planned.plan.pages.length > 0) {
+          criticLimits = limits;
+          pagedCriticPlan = planned;
+          pagedCriticSystem = systemInstruction;
+          break targetLoop;
+        }
       }
     }
   }
@@ -361,6 +375,9 @@ export async function runScorecardCritic(p: {
         prompt:
           "Critic exhausted all fallbacks; the manager runs without a critic scorecard.",
         error: err?.message || String(err),
+        ...(Array.isArray(err?.providerFailures) && err.providerFailures.length > 0
+          ? { output: { providerFailures: err.providerFailures } }
+          : {}),
         durationMs: 0,
       });
       return undefined;

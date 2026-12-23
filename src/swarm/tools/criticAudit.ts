@@ -1152,13 +1152,25 @@ function buildVerdictV1FromReconciled(
     .filter((v: VerdictV1VetoedLeg) => !isForeignSideMismatchVeto(v.row || null, v.reason));
 
   const hasPicks = picks.length > 0;
+  const criticStatusNorm = String(rep.criticStatus || '').trim().toLowerCase();
+  const outcome: VerdictV1['outcome'] =
+    rep.finalOutcome === 'critic_unavailable' || rep.criticUnavailable === true || criticStatusNorm === 'unavailable'
+      ? 'critic_unavailable'
+      : rep.finalOutcome === 'critic_veto' || rep.criticBlanketVeto === true
+        ? 'critic_veto'
+        : undefined;
+  const reasons = Array.isArray(rep.reasons)
+    ? rep.reasons.map((r: unknown) => String(r ?? '').trim()).filter(Boolean).slice(0, 12)
+    : [];
   return {
     picks,
     vetoedLegs,
     // Fail-closed/veto outcomes never keep an approved envelope with zero picks.
     criticApproved: hasPicks && rep.criticApproved === true && rep.wageringPass !== true,
     wageringPass: hasPicks ? rep.wageringPass === true : true,
-    contractVersion: CONTRACT_VERSION
+    contractVersion: CONTRACT_VERSION,
+    ...(outcome ? { outcome } : {}),
+    ...(outcome && reasons.length > 0 ? { reasons } : {})
   };
 }
 
@@ -2407,7 +2419,16 @@ export interface RecomputeFinalComponentsOptions {
   criticStatus?: string;
   criticBlanketVeto?: boolean;
   criticReason?: string;
+  criticReasons?: string[];
   approvedRowIds?: string[];
+}
+
+function normalizeCriticReasons(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((r) => String(r ?? '').trim())
+    .filter(Boolean)
+    .slice(0, 12);
 }
 
 /**
@@ -2437,6 +2458,9 @@ export function recomputeFinalComponentsAndScorecards<T extends Record<string, a
     rep.status = 'no_play';
     rep.criticStatus = 'unavailable';
     rep.criticUnavailable = true;
+    rep.finalOutcome = 'critic_unavailable';
+    rep.verdictBuiltWithoutCritic = true;
+    rep.repairCause = 'critic_unavailable';
     rep.ui_title = 'NO PLAY — Risk Critic Unavailable';
     const rawDetail = typeof options?.criticReason === 'string' ? options.criticReason.trim() : '';
     const reason = rawDetail
@@ -2444,6 +2468,8 @@ export function recomputeFinalComponentsAndScorecards<T extends Record<string, a
           ? rawDetail
           : `NO PLAY: ${/critic|risk/i.test(rawDetail) ? rawDetail : `Risk Critic unavailable — ${rawDetail}`}`)
       : 'NO PLAY: Risk Critic is unavailable (failed or degraded); no valid critic approval exists, so this run fails closed.';
+    const reasons = normalizeCriticReasons(options?.criticReasons ?? rep.reasons);
+    rep.reasons = reasons.length > 0 ? reasons : [rawDetail || reason];
     rep.reason = reason;
     rep.summary = reason;
     rep.analysis = reason;
@@ -2455,11 +2481,14 @@ export function recomputeFinalComponentsAndScorecards<T extends Record<string, a
     rep.criticApproved = false;
     rep.status = 'no_play';
     rep.criticBlanketVeto = true;
+    rep.finalOutcome = 'critic_veto';
     rep.ui_title = 'NO PLAY';
     const rawDetail = typeof options?.criticReason === 'string' ? options.criticReason.trim() : '';
     const reason = rawDetail
       ? (/\bno\s+play\b/i.test(rawDetail) ? rawDetail : `NO PLAY: ${rawDetail}`)
       : 'NO PLAY: Risk Critic issued a blanket veto with no approved picks and no row-specific exceptions.';
+    const reasons = normalizeCriticReasons(options?.criticReasons ?? rep.reasons);
+    rep.reasons = reasons.length > 0 ? reasons : [rawDetail || reason];
     rep.reason = reason;
     rep.summary = reason;
     rep.analysis = reason;
@@ -2638,6 +2667,12 @@ export function recomputeFinalComponentsAndScorecards<T extends Record<string, a
             next.criticApproved = true;
             next.wageringPass = false;
             if (String(next.status || '').toLowerCase() === 'no_play' || String(next.status || '').toLowerCase() === 'unavailable') delete next.status;
+          } else if (forceUnavailable) {
+            // An outage is not a veto: keep the critic card marked unavailable.
+            next.verdict = 'unavailable';
+            next.status = 'unavailable';
+            next.criticApproved = false;
+            next.wageringPass = true;
           } else {
             next.verdict = 'veto';
             next.criticApproved = false;
@@ -2684,6 +2719,7 @@ export function enforceCriticIntegrityOnFinalAnalysis<T extends Record<string, a
     criticUnavailable?: boolean;
     criticBlanketVeto?: boolean;
     criticReason?: string;
+    criticReasons?: string[];
     approvedRowIds?: string[];
     hadDeterministicVetoes?: boolean;
   }
@@ -2722,7 +2758,8 @@ export function enforceCriticIntegrityOnFinalAnalysis<T extends Record<string, a
     recomputeFinalComponentsAndScorecards(finalAnalysis, {
       hadDeterministicVetoes: true,
       criticUnavailable: true,
-      criticReason: detail
+      criticReason: detail,
+      criticReasons: options.criticReasons
     });
     return finalAnalysis;
   }
@@ -2770,7 +2807,8 @@ export function enforceCriticIntegrityOnFinalAnalysis<T extends Record<string, a
     recomputeFinalComponentsAndScorecards(finalAnalysis, {
       hadDeterministicVetoes: true,
       criticBlanketVeto: true,
-      criticReason: options.criticReason
+      criticReason: options.criticReason,
+      criticReasons: options.criticReasons
     });
     return finalAnalysis;
   }
@@ -2779,7 +2817,8 @@ export function enforceCriticIntegrityOnFinalAnalysis<T extends Record<string, a
     recomputeFinalComponentsAndScorecards(finalAnalysis, {
       hadDeterministicVetoes: true,
       approvedRowIds: Array.from(approvedRowIds),
-      criticReason: options.criticReason
+      criticReason: options.criticReason,
+      criticReasons: options.criticReasons
     });
   }
   if (allowlistTrimmed && Array.isArray(rep.picks) && rep.picks.length === 0) {

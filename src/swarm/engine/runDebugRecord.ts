@@ -80,7 +80,25 @@ export interface RunDebugRecord {
   agreementLevel?: string;
   /** Graded lesson pass: shows whether the loop ran with input. */
   learning?: RunDebugLearningSummary;
+  /** Explicit final verdict outcome; critic_unavailable is an outage, not a veto. */
+  finalOutcome?: string;
+  criticStatus?: string;
+  criticUnavailable?: boolean;
+  verdictBuiltWithoutCritic?: boolean;
+  repaired?: boolean;
+  repairCause?: string;
+  reasons?: string[];
   seats: Record<string, RunDebugSeatRecord>;
+}
+
+export interface RunDebugOutcomeInput {
+  finalOutcome?: string;
+  criticStatus?: string;
+  criticUnavailable?: boolean;
+  verdictBuiltWithoutCritic?: boolean;
+  repaired?: boolean;
+  repairCause?: string;
+  reasons?: string[];
 }
 
 const runDebugRing = new Map<string, RunDebugRecord>();
@@ -330,6 +348,39 @@ export function recordRunDebugToolResults(
   const seat = ensureSeat(ensureRecord(workflowId), seatKey);
   const clean = cleanToolResults([...(seat.toolResults ?? []), ...results]);
   if (clean.length > 0) seat.toolResults = clean;
+}
+
+/** Record the final verdict outcome and whether it was built without a critic. */
+export function recordRunDebugOutcome(
+  workflowId: string | undefined,
+  outcome: RunDebugOutcomeInput | undefined
+): void {
+  if (!isRunDebugEnabled() || !workflowId || !outcome) return;
+  const rec = ensureRecord(workflowId);
+  if (typeof outcome.finalOutcome === 'string' && outcome.finalOutcome.trim()) {
+    rec.finalOutcome = scrubKeyLikeStrings(outcome.finalOutcome.trim());
+  }
+  if (typeof outcome.criticStatus === 'string' && outcome.criticStatus.trim()) {
+    rec.criticStatus = scrubKeyLikeStrings(outcome.criticStatus.trim());
+  }
+  if (typeof outcome.criticUnavailable === 'boolean') {
+    rec.criticUnavailable = outcome.criticUnavailable;
+  }
+  if (typeof outcome.verdictBuiltWithoutCritic === 'boolean') {
+    rec.verdictBuiltWithoutCritic = outcome.verdictBuiltWithoutCritic;
+  }
+  if (typeof outcome.repaired === 'boolean') {
+    rec.repaired = outcome.repaired;
+  }
+  if (typeof outcome.repairCause === 'string' && outcome.repairCause.trim()) {
+    rec.repairCause = scrubKeyLikeStrings(outcome.repairCause.trim().slice(0, 180));
+  }
+  if (Array.isArray(outcome.reasons)) {
+    rec.reasons = outcome.reasons
+      .map((r) => scrubKeyLikeStrings(String(r ?? '').trim()))
+      .filter(Boolean)
+      .slice(0, 12);
+  }
 }
 
 /** Record the owner as early as possible, before any await. */

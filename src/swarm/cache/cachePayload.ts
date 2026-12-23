@@ -111,12 +111,28 @@ export interface CacheCompletedAnalysisParams {
 }
 
 /**
+ * Fail-closed outcomes with no critic answer must never be cached or reused:
+ * a later cache hit would instantly replay an outage instead of retrying the critic.
+ */
+export function isFailedFinalAnalysis(analysis: any): boolean {
+    if (!analysis || typeof analysis !== 'object' || Array.isArray(analysis)) return false;
+    const outcome = String(analysis.finalOutcome || '').trim().toLowerCase();
+    if (outcome === 'critic_unavailable' || outcome === 'analyst_unavailable') return true;
+    if (analysis.criticUnavailable === true || analysis.analystUnavailable === true) return true;
+    if (analysis.verdictBuiltWithoutCritic === true) return true;
+    if (String(analysis.criticStatus || '').trim().toLowerCase() === 'unavailable') return true;
+    const title = String(analysis.ui_title || '').toLowerCase();
+    return /risk critic unavailable|critic unavailable|analyst failure/.test(title);
+}
+
+/**
  * Writes a completed analysis to the payload, semantic and tiered caches with
  * the specialist digests attached, so every cache hit can run the client gate.
  */
 export function cacheCompletedAnalysis(params: CacheCompletedAnalysisParams): any {
     const analysis = attachInterimDigests(params.finalAnalysis, params.digests);
     if (!analysis) return analysis;
+    if (isFailedFinalAnalysis(analysis)) return analysis;
 
     // The payload fingerprint already carries appId (see buildSwarmCacheKey).
     globalPayloadCache.set(params.cacheKey, analysis);

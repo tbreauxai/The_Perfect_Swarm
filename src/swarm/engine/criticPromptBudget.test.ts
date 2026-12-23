@@ -3,6 +3,7 @@ import {
     Agent,
     fitCriticPromptToProvider,
     getCriticPromptLimitInfo,
+    resolveCriticPromptLimitCandidates,
     resolveCriticPromptLimitInfo,
 } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
@@ -294,6 +295,22 @@ describe('L39 critic prompt budget and provider fit', () => {
         expect(limits.maxInputTokens).toBe(7000);
         expect(limits.tight).toBe(true);
         expect(getCriticPromptLimitInfo('openrouter').maxPromptChars).toBe(22000);
+    });
+
+    it('lists every usable critic target so paging can pick a spacious free fallback over a tight one', () => {
+        globalProviderLimiter.openProviderCooldown('openrouter', 60_000, 'daily_cap_reached (test)');
+        const candidates = resolveCriticPromptLimitCandidates({
+            provider: 'openrouter',
+            modelName: 'nvidia/nemotron-3.5-lightning:free',
+            fallbacks: [
+                { provider: 'groq', modelName: 'openai/gpt-oss-20b' },
+                { provider: 'gemini', modelName: 'gemini-3.5-flash-lite' },
+                { provider: 'gemini', modelName: 'gemini-3.5-flash-lite' },
+            ],
+        });
+        expect(candidates.map((c) => c.provider)).toEqual(['groq', 'gemini']);
+        expect(candidates[0]!.maxPromptChars).toBe(5600);
+        expect(candidates[1]!.maxPromptChars).toBe(28000);
     });
 
     it('L39b: single-game scorecard critic gets the scorecard-aligned system and returns an accepted scorecard', async () => {

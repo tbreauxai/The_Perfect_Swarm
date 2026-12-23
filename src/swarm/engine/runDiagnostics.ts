@@ -258,6 +258,29 @@ export function buildCompactRunDiagnostics(params: {
             continue;
         }
 
+        if (action === 'Seat Content Unfit for Model') {
+            const out = ev.output && typeof ev.output === 'object' ? ev.output : {};
+            const provider = String((out as any).provider || '').trim();
+            const model = String((out as any).model || '').trim();
+            const parsed = provider ? { provider, model } : parseProviderAndModel(ev.modelName);
+            const fromEp = formatEndpoint(parsed.provider, parsed.model);
+            const rawErr = String((out as any).reason || ev.prompt || 'seat_content_unfit_for_model');
+            const reasonCode = /seat_content_unfit_for_model|critic_content_unfit_for_model/.test(rawErr)
+                ? 'seat_content_unfit_for_model'
+                : 'content_unfit_for_model';
+            const pendingList = pendingFailuresBySeat.get(seat) || [];
+            pendingList.push({
+                from: fromEp,
+                to: 'none',
+                status: null,
+                reason: reasonCode,
+                error: redactErrorSnippet(rawErr, 160),
+                durationMs: 0
+            });
+            pendingFailuresBySeat.set(seat, pendingList);
+            continue;
+        }
+
         if (action === 'Provider Skipped') {
             const fo = ev.failover || (ev.output && typeof ev.output === 'object' ? ev.output : undefined);
             const rawReason = typeof fo?.reason === 'string' ? fo.reason.trim() : '';

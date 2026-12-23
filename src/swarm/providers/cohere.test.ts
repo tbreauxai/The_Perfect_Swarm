@@ -149,6 +149,48 @@ describe('CohereAdapter', () => {
         expect(bodies[0].response_format.json_schema.schema.properties.parlay.properties.targetFit.enum).toEqual(['in', 'near', 'none']);
     });
 
+    it('downgrades json_schema to json_object and then to no response_format when Cohere rejects each', async () => {
+        const adapter = new CohereAdapter();
+        const bodies: any[] = [];
+        const schema = { type: 'object', properties: { seat: { type: 'string' } }, required: ['seat'] };
+        globalThis.fetch = vi.fn(async (_url: string, opts: any) => {
+            bodies.push(JSON.parse(opts.body));
+            if (bodies.length <= 2) {
+                const detail = bodies.length === 1
+                    ? 'response_format json_schema is not supported'
+                    : 'response_format json_object is not supported';
+                return {
+                    ok: false,
+                    status: 400,
+                    headers: new Headers(),
+                    clone: () => ({ text: async () => detail }),
+                    text: async () => detail
+                };
+            }
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({
+                    choices: [{ message: { content: '{"seat":"critic"}' }, finish_reason: 'stop' }]
+                })
+            };
+        }) as any;
+
+        const result = await adapter.call({
+            apiKey: 'co-key',
+            modelName: 'command-a-03-2025',
+            prompt: 'Return JSON',
+            config: { responseMimeType: 'application/json', responseJsonSchema: schema, strictJsonSchema: true }
+        });
+
+        expect(result).toBe('{"seat":"critic"}');
+        expect(bodies).toHaveLength(3);
+        expect(bodies[0].response_format.type).toBe('json_schema');
+        expect(bodies[1].response_format).toEqual({ type: 'json_object' });
+        expect(bodies[2].response_format).toBeUndefined();
+    });
+
     it('retries without response_format when JSON mode gets a 400 format rejection', async () => {
         const adapter = new CohereAdapter();
         const bodies: any[] = [];

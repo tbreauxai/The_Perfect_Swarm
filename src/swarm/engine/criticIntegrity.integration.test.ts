@@ -7,6 +7,7 @@ import {
   globalNodeCapacityManager,
 } from "../loadBalancer.ts";
 import { globalProviderLimiter } from "../providers/limiter.ts";
+import { clearRunDebugRecords, getRunDebugRecord } from "./runDebugRecord.ts";
 
 const HEADER = "id|event|pick|mkt|line|odds|fairP|modelP|ev";
 const ROWS = Array.from({ length: 20 }, (_, k) => {
@@ -82,6 +83,7 @@ describe("critic integrity engine integration", () => {
     globalSpecialistProfiler.reset();
     globalNodeCapacityManager.reset();
     globalProviderLimiter.reset();
+    clearRunDebugRecords();
     vi.stubEnv("GEMINI_API_KEY", "");
     vi.stubEnv("MISTRAL_API_KEY", "");
     vi.stubEnv("GROQ_API_KEY", "");
@@ -91,6 +93,7 @@ describe("critic integrity engine integration", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     globalProviderLimiter.reset();
+    clearRunDebugRecords();
   });
 
   function registerCommon(providers: Record<string, (options?: any) => Promise<string>>) {
@@ -136,11 +139,76 @@ describe("critic integrity engine integration", () => {
     expect(result.finalAnalysis.verdict_v1.picks).toEqual([]);
     expect(result.finalAnalysis.verdict_v1.criticApproved).toBe(false);
     expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(true);
+    expect(result.finalAnalysis.finalOutcome).toBe("critic_unavailable");
+    expect(result.finalAnalysis.verdictBuiltWithoutCritic).toBe(true);
+    expect(Array.isArray(result.finalAnalysis.reasons)).toBe(true);
+    const outageReasons = (result.finalAnalysis.reasons || []).join(" | ");
+    expect(outageReasons).toContain("ci-critic-mock");
+    expect(outageReasons).toMatch(/critic unavailable|Mock API Error/i);
+    expect(result.finalAnalysis.verdict_v1.outcome).toBe("critic_unavailable");
+    expect(result.finalAnalysis.verdict_v1.reasons).toEqual(result.finalAnalysis.reasons);
 
     const seats = (result.finalAnalysis.scorecards || []).map((sc: any) => String(sc.seat || sc.role || ""));
     expect(seats).toContain("good");
     expect(seats).not.toContain("bad");
     expect(seats.some((s: string) => /critic/i.test(s))).toBe(false);
+  });
+
+  it("reports critic_unavailable with provider and daily_cap_reached when the quota cap is hit before the run", async () => {
+    vi.stubEnv("SWARM_VERDICT_V1", "1");
+    vi.stubEnv("SWARM_RUN_DEBUG", "1");
+    let openrouterCalls = 0;
+    registerCommon({
+      "ci-good-mock": async () => JSON.stringify(GOOD_CARD),
+      "ci-bad-mock": async () => JSON.stringify({ thoughts: "rambling with no schema ".repeat(40) }),
+      "ci-manager-mock": async () => JSON.stringify(managerOutput),
+      openrouter: async () => {
+        openrouterCalls += 1;
+        throw new Error("capped provider must be skipped before a call");
+      },
+    });
+    globalProviderLimiter.openProviderCooldown(
+      "openrouter",
+      60_000,
+      "daily_cap_reached (test quota cap before run)"
+    );
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the board",
+      data: DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      settings: {
+        ...baseSettings({}, true),
+        critic: {
+          id: "critic",
+          role: "Scorecard Critic",
+          provider: "openrouter",
+          model: "nvidia/nemotron-3.5-lightning:free",
+          apiKey: "k",
+        },
+        disableFallback: true,
+      },
+    } as any);
+
+    expect(openrouterCalls).toBe(0);
+    expect(result.finalAnalysis.finalOutcome).toBe("critic_unavailable");
+    expect(result.finalAnalysis.criticStatus).toBe("unavailable");
+    expect(result.finalAnalysis.verdictBuiltWithoutCritic).toBe(true);
+    const reasons = (result.finalAnalysis.reasons || []).join(" | ");
+    expect(reasons).toContain("openrouter");
+    expect(reasons).toContain("daily_cap_reached");
+    expect(result.finalAnalysis.verdict_v1.outcome).toBe("critic_unavailable");
+    expect(result.finalAnalysis.verdict_v1.reasons.join(" | ")).toContain("daily_cap_reached");
+
+    const rec = getRunDebugRecord(result.workflowId);
+    expect(rec?.finalOutcome).toBe("critic_unavailable");
+    expect(rec?.criticStatus).toBe("unavailable");
+    expect(rec?.criticUnavailable).toBe(true);
+    expect(rec?.verdictBuiltWithoutCritic).toBe(true);
+    expect((rec?.reasons || []).join(" | ")).toContain("daily_cap_reached");
   });
 
   it("fails closed as NO PLAY when a structured Risk Critic returns blanket status no_play and picks []", async () => {
@@ -177,6 +245,12 @@ describe("critic integrity engine integration", () => {
     expect(result.finalAnalysis.pass).toBe(true);
     expect(result.finalAnalysis.status).toBe("no_play");
     expect(result.finalAnalysis.criticBlanketVeto).toBe(true);
+    expect(result.finalAnalysis.finalOutcome).toBe("critic_veto");
+    expect(result.finalAnalysis.criticUnavailable).not.toBe(true);
+    expect(result.finalAnalysis.verdictBuiltWithoutCritic).not.toBe(true);
+    expect(result.finalAnalysis.verdict_v1.outcome).toBe("critic_veto");
+    expect(Array.isArray(result.finalAnalysis.reasons)).toBe(true);
+    expect(result.finalAnalysis.reasons.length).toBeGreaterThan(0);
     expect(String(result.finalAnalysis.ui_title)).toMatch(/NO PLAY/i);
     expect(String(result.finalAnalysis.reason)).toMatch(/blanket|NO PLAY/i);
     expect(result.finalAnalysis.downgradedToSingle).toBeUndefined();
