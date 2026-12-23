@@ -193,10 +193,58 @@ import { getHypothesisLayer, globalLearningRateManager } from '../coordination.t
 import { globalTieredCache } from '../tieredCache.ts';
 import { beginLearningRun, applyTunableParameters } from '../feedback/learningLoop.ts';
 import { isRunDebugPersistEnabled, persistRunDebugRecord } from './runDebugPersist.ts';
-import { recordRunDebugAgreement, recordRunDebugLearning, recordRunDebugManifest, recordRunDebugRunToolResults } from './runDebugRecord.ts';
+import { recordRunDebugAgreement, recordRunDebugLearning, recordRunDebugManifest, recordRunDebugOutcome, recordRunDebugRunToolResults } from './runDebugRecord.ts';
 import { runGradedLessonLearning } from '../feedback/gradedLessonLearning.ts';
 import { buildCompactRunDiagnostics, buildSeatModelSummary, type CompactRunDiagnostics } from './runDiagnostics.ts';
 export { buildCompactRunDiagnostics, buildSeatModelSummary, type CompactRunDiagnostics };
+
+function collectCriticFailureReasons(events: any[], degradedLabels: string[]): string[] {
+    const reasons: string[] = [];
+    const push = (value: unknown) => {
+        const clean = String(value ?? '').replace(/\s+/g, ' ').trim();
+        if (!clean) return;
+        const capped = clean.slice(0, 320);
+        if (!reasons.includes(capped)) reasons.push(capped);
+    };
+    const isCriticEvent = (e: any) =>
+        isCriticSeatLabel(e?.agentRole) || isCriticSeatLabel(e?.seat);
+    for (const e of events || []) {
+        if (!e || typeof e !== 'object' || !isCriticEvent(e)) continue;
+        const action = String(e.action || '');
+        const out = e.output && typeof e.output === 'object' ? e.output : {};
+        if (action === 'Provider Chain Exhausted' && Array.isArray(out.providerFailures)) {
+            for (const f of out.providerFailures) {
+                push(`${f?.provider || 'unknown'}/${f?.model || 'default'}: ${f?.reason || f?.kind || 'provider failed'}`);
+            }
+            continue;
+        }
+        if (action === 'Provider Failover Triggered' || action === 'Provider Skipped' || action === 'Seat Content Unfit for Model') {
+            const fo = e.failover || out;
+            const provider = fo?.fromProvider || fo?.provider || '';
+            const model = fo?.fromModel || fo?.model || '';
+            const reason = fo?.reason || fo?.errorSnippet || e.error || e.prompt || action;
+            push(`${provider || 'unknown'}/${model || 'default'}: ${String(reason)}`);
+            continue;
+        }
+        if (
+            action === 'Failed execution' ||
+            action === 'Scorecard Critic Failed (degraded)' ||
+            action === 'Scorecard Unstructured (seat degraded)' ||
+            action === 'Scorecard Invalid (one repair attempt)'
+        ) {
+            const detailRaw = String(e.error || e.prompt || action).split(/\r?\n\s+at\s/)[0] || '';
+            const detail = detailRaw.replace(/^Error:\s*/i, '').replace(/\s+/g, ' ').trim();
+            if (/all_providers_exhausted/i.test(detail) && reasons.length > 0) continue;
+            const fingerprint = detail.slice(0, 80);
+            if (fingerprint && reasons.some((r) => r.includes(fingerprint))) continue;
+            push(`${String(e.modelName || 'critic')}: ${detail}`);
+        }
+    }
+    if (reasons.length === 0 && degradedLabels.length > 0) {
+        push(`degraded seat(s): ${degradedLabels.join(', ')}`);
+    }
+    return reasons.slice(0, 8);
+}
 
 export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise<SwarmWorkflowResult> {
     const workflowStartTime = Date.now();
@@ -2107,10 +2155,17 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         const detail = lastAnalystError ? ` Reason: ${String(lastAnalystError).slice(0, 300)}` : '';
                         return `Analyst seats failed (${failedSeats}); failing closed with NO PLAY.${detail}`;
                     })();
+                    const criticFailureReasons = criticUnavailable
+                        ? collectCriticFailureReasons(context.events, degradedCriticLabels)
+                        : [];
                     let criticReason: string | undefined;
                     if (criticUnavailable) {
                         const labels = degradedCriticLabels.length > 0 ? degradedCriticLabels : ['critic'];
-                        criticReason = `Risk Critic failed or is degraded (${labels.join(', ')}); failing closed with NO PLAY.`;
+                        const detail = criticFailureReasons[0];
+                        const extra = criticFailureReasons.length > 1
+                            ? ` (+${criticFailureReasons.length - 1} more provider failure(s))`
+                            : '';
+                        criticReason = `Risk Critic unavailable (${labels.join(', ')}).${detail ? ` ${detail}${extra}` : ''} Failing closed with NO PLAY.`;
                     } else if (analystUnavailable) {
                         criticReason = undefined;
                     } else if (criticBlanketVeto) {
@@ -2128,9 +2183,10 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         degradedSeats: degraded,
                         criticRequired,
                         criticParsed,
-                        criticUnavailable: stage2CriticAuditFailed || scCriticUnavailable || workflowLifecycleResult?.criticAuditFailed === true,
+                        criticUnavailable,
                         criticBlanketVeto,
                         criticReason,
+                        criticReasons: criticFailureReasons,
                         approvedRowIds: stage2CriticApprovedRows,
                         hadDeterministicVetoes: Boolean(
                             stage2CriticAuditFailed ||
@@ -2148,12 +2204,23 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     if ((finalAnalysis as any).criticStatus === 'unavailable' || (finalAnalysis as any).criticUnavailable === true) {
                         criticIntegrityUnavailable = true;
                         if (status === 'complete') status = 'partial';
+                        (finalAnalysis as any).finalOutcome = 'critic_unavailable';
+                        (finalAnalysis as any).verdictBuiltWithoutCritic = true;
+                        if (!Array.isArray((finalAnalysis as any).reasons) || (finalAnalysis as any).reasons.length === 0) {
+                            (finalAnalysis as any).reasons = criticFailureReasons;
+                        }
                         context.addEvent({
                             agentRole: 'Critic Integrity Guard',
                             action: 'Critic Unavailable — Fail Closed (NO PLAY)',
                             modelName: 'DeterministicGuard',
                             prompt: criticReason || 'Risk Critic unavailable; failing closed with NO PLAY.',
-                            output: { criticStatus: 'unavailable', criticApproved: false, picks: 0 },
+                            output: {
+                                finalOutcome: 'critic_unavailable',
+                                criticStatus: 'unavailable',
+                                criticApproved: false,
+                                picks: 0,
+                                reasons: (finalAnalysis as any).reasons
+                            },
                             durationMs: 0
                         });
                     } else if (analystUnavailable) {
@@ -2195,9 +2262,41 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             action: 'Blanket Critic Veto — Fail Closed (NO PLAY)',
                             modelName: 'DeterministicGuard',
                             prompt: criticReason || 'Blanket critic veto; failing closed with NO PLAY.',
-                            output: { criticApproved: false, picks: 0 },
+                            output: { finalOutcome: 'critic_veto', criticApproved: false, picks: 0 },
                             durationMs: 0
                         });
+                    }
+                    if (
+                        !criticIntegrityUnavailable &&
+                        !analystUnavailable &&
+                        (finalAnalysis as any).finalOutcome !== 'critic_unavailable' &&
+                        (finalAnalysis as any).finalOutcome !== 'critic_veto'
+                    ) {
+                        const vetoReasons = [
+                            ...(Array.isArray((finalAnalysis as any).vetoedLegs)
+                                ? (finalAnalysis as any).vetoedLegs.map((v: any) => {
+                                    const row = v?.row || v?.rowId || 'leg';
+                                    return v?.reason ? `${row}: ${v.reason}` : '';
+                                }).filter(Boolean)
+                                : []),
+                            ...(Array.isArray((finalAnalysis as any).criticVetoes)
+                                ? (finalAnalysis as any).criticVetoes.map((v: any) => String(v ?? '').trim()).filter(Boolean)
+                                : []),
+                            ...stage2CriticVetoes.map((v) => String(v ?? '').trim()).filter(Boolean),
+                        ];
+                        const criticRejected =
+                            (finalAnalysis as any).criticBlanketVeto === true ||
+                            (criticParsed &&
+                                (finalAnalysis as any).criticApproved !== true &&
+                                vetoReasons.length > 0);
+                        if (criticRejected) {
+                            (finalAnalysis as any).finalOutcome = 'critic_veto';
+                            if (!Array.isArray((finalAnalysis as any).reasons) || (finalAnalysis as any).reasons.length === 0) {
+                                (finalAnalysis as any).reasons = vetoReasons.length > 0
+                                    ? Array.from(new Set(vetoReasons)).slice(0, 12)
+                                    : [criticReason || 'Risk Critic rejected the play.'];
+                            }
+                        }
                     }
                 }
             }
@@ -2206,6 +2305,15 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             attachStructuredPassResult(finalAnalysis, clusterResult.latestClusterDigests);
             // L29: final guard after all veto/fail-closed steps; never leave stale verdict_v1 picks.
             syncVerdictV1WithFinalAnalysis(finalAnalysis);
+            recordRunDebugOutcome((context as any).id, {
+                finalOutcome: (finalAnalysis as any)?.finalOutcome,
+                criticStatus: (finalAnalysis as any)?.criticStatus,
+                criticUnavailable: (finalAnalysis as any)?.criticUnavailable === true,
+                verdictBuiltWithoutCritic: (finalAnalysis as any)?.verdictBuiltWithoutCritic === true,
+                repaired: (finalAnalysis as any)?._repaired === true,
+                repairCause: typeof (finalAnalysis as any)?.repairCause === 'string' ? (finalAnalysis as any).repairCause : undefined,
+                reasons: Array.isArray((finalAnalysis as any)?.reasons) ? (finalAnalysis as any).reasons : undefined,
+            });
             const liveFinalAnalysis =
                 finalAnalysis &&
                 typeof finalAnalysis === 'object' &&

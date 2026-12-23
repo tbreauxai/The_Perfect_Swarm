@@ -67,6 +67,36 @@ describe('stability audit: diagnostics retention and top-level seat fields', () 
         expect(new TextEncoder().encode(JSON.stringify(diag)).length).toBeGreaterThan(2048);
     });
 
+    it('uses the real unfit failure reason instead of a synthetic failover error', () => {
+        const events: any[] = [
+            started('Risk Critic', 'groq', 'openai/gpt-oss-20b'),
+            {
+                id: 'unfit-critic',
+                timestamp: new Date().toISOString(),
+                agentRole: 'Risk Critic',
+                action: 'Seat Content Unfit for Model',
+                modelName: 'groq / openai/gpt-oss-20b',
+                prompt: 'Critic content does not fit groq/openai/gpt-oss-20b unchanged; skipped backup.',
+                output: {
+                    provider: 'groq',
+                    model: 'openai/gpt-oss-20b',
+                    reason: 'critic_content_unfit_for_model'
+                },
+                durationMs: 0
+            },
+            completedViaFailover('Risk Critic', 'gemini', 'gemini-3.5-flash-lite')
+        ];
+        const diag = buildCompactRunDiagnostics({ events, totalMs: 3000 });
+        expect(diag.failovers).toHaveLength(1);
+        expect(diag.failovers[0]).toMatchObject({
+            seat: 'critic',
+            from: 'groq/openai/gpt-oss-20b',
+            to: 'gemini/gemini-3.5-flash-lite',
+            reason: 'seat_content_unfit_for_model'
+        });
+        expect(diag.failovers[0]!.error).not.toContain('Failover transition executed without failure event');
+    });
+
     it('records each seat actual provider/model plus substitutions and timeouts', () => {
         const events: any[] = [
             started('Quant Proposer', 'nvidia', 'nvidia/nemotron-3-ultra-550b-a55b'),

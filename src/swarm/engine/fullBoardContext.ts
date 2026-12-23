@@ -1,5 +1,5 @@
 import { renderHeaders, type GameHeader } from '../context/gameHeaders.ts';
-import { resolveCriticPromptLimitInfo } from '../agent.ts';
+import { resolveCriticPromptLimitCandidates } from '../agent.ts';
 import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
 import {
   buildFullBoardEntries,
@@ -25,8 +25,8 @@ export interface FullBoardLimits {
   tokensPerMinute?: number;
 }
 
-/** Provider char + token limits for a critic seat's first usable failover target. */
-export function resolveCriticBoardLimits(critic: any): FullBoardLimits {
+/** Provider char + token limits for every usable critic target in configured order. */
+export function resolveCriticBoardLimitCandidates(critic: any): FullBoardLimits[] {
   const fallbacks = [
     ...(typeof critic?.getFallbacks === 'function'
       ? critic.getFallbacks()
@@ -34,16 +34,20 @@ export function resolveCriticBoardLimits(critic: any): FullBoardLimits {
         ? critic.fallbacks
         : []),
   ] as Array<{ provider: string; modelName?: string }>;
-  const info = resolveCriticPromptLimitInfo({
+  return resolveCriticPromptLimitCandidates({
     provider: String(critic?.provider || ''),
     modelName: String(critic?.modelName || ''),
     fallbacks,
-  });
-  return {
+  }).map((info) => ({
     provider: info.provider,
     maxPromptChars: info.maxPromptChars,
     ...(info.maxInputTokens !== undefined ? { maxInputTokens: info.maxInputTokens } : {}),
-  };
+  }));
+}
+
+/** Provider char + token limits for a critic seat's first usable failover target. */
+export function resolveCriticBoardLimits(critic: any): FullBoardLimits {
+  return resolveCriticBoardLimitCandidates(critic)[0]!;
 }
 
 /** Manager prompt limits derived from the target model capability profile. */

@@ -9,6 +9,7 @@ import { globalMetricsCollector, globalUnifiedProfiler } from '../profiler.ts';
 import { globalFeedbackEngine } from '../feedback.ts';
 import { globalKnowledgeGraph } from '../knowledgeGraph.ts';
 import { getHypothesisLayer, globalLearningRateManager } from '../coordination.ts';
+import { isFailedFinalAnalysis } from '../cache/cachePayload.ts';
 
 export interface SubComputationCheckParams {
     task: string;
@@ -152,7 +153,17 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
             similarityThreshold: settings?.tieredCacheSettings?.l2SimilarityThreshold,
             context
         });
-        if (lookup.found && lookup.value) {
+        if (lookup.found && lookup.value && isFailedFinalAnalysis(lookup.value)) {
+            context.addEvent({
+                agentRole: 'Tiered Cache Engine',
+                action: 'Cache Hit Rejected (Failed Final Verdict)',
+                modelName: 'Local/TieredCache',
+                prompt: `Cached verdict for "${task.slice(0, 80)}" had no critic answer; rerunning instead of replaying the outage.`,
+                output: { tier: lookup.tier, finalOutcome: (lookup.value as any)?.finalOutcome, criticStatus: (lookup.value as any)?.criticStatus },
+                durationMs: 0
+            });
+        }
+        if (lookup.found && lookup.value && !isFailedFinalAnalysis(lookup.value)) {
             params.onStage?.({ stage: 'completed', task });
             const workflowDurationMs = Date.now() - workflowStartTime;
             globalMetricsCollector.recordTaskExecution({
@@ -238,7 +249,18 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
     }
 
     // 0b. Payload Cache
-    const cachedAnalysis = (forceFullSwarm || tieredCacheEnabled || bypassCache) ? null : globalPayloadCache.get(cacheKey);
+    const rawCachedAnalysis = (forceFullSwarm || tieredCacheEnabled || bypassCache) ? null : globalPayloadCache.get(cacheKey);
+    const cachedAnalysis = rawCachedAnalysis && !isFailedFinalAnalysis(rawCachedAnalysis) ? rawCachedAnalysis : null;
+    if (rawCachedAnalysis && !cachedAnalysis) {
+        context.addEvent({
+            agentRole: 'Payload Cache',
+            action: 'Cache Hit Rejected (Failed Final Verdict)',
+            modelName: 'Local/LRU-Cache',
+            prompt: `Cached verdict for fingerprint: ${cacheKey.substring(0, 16)}... had no critic answer; rerunning instead of replaying the outage.`,
+            output: { fingerprint: cacheKey, finalOutcome: (rawCachedAnalysis as any)?.finalOutcome, criticStatus: (rawCachedAnalysis as any)?.criticStatus },
+            durationMs: 0
+        });
+    }
     if (cachedAnalysis) {
         context.addEvent({
             agentRole: 'Payload Cache',
@@ -334,7 +356,17 @@ export async function resolveEarlyCacheHit(p: EarlyCacheResolutionParams): Promi
             similarityThreshold: settings?.cacheSettings?.semanticThreshold
         });
 
-    if (semanticMatch.hit && semanticMatch.entry) {
+    if (semanticMatch.hit && semanticMatch.entry && isFailedFinalAnalysis(semanticMatch.entry.payload)) {
+        context.addEvent({
+            agentRole: 'Semantic Baseline Cache',
+            action: 'Cache Hit Rejected (Failed Final Verdict)',
+            modelName: 'Local/SemanticCache',
+            prompt: `Semantic cache match had no critic answer; rerunning instead of replaying the outage.`,
+            output: { similarity: semanticMatch.similarity, finalOutcome: (semanticMatch.entry.payload as any)?.finalOutcome, criticStatus: (semanticMatch.entry.payload as any)?.criticStatus },
+            durationMs: 0
+        });
+    }
+    if (semanticMatch.hit && semanticMatch.entry && !isFailedFinalAnalysis(semanticMatch.entry.payload)) {
         context.addEvent({
             agentRole: 'Semantic Baseline Cache',
             action: 'Cache Hit (Semantic Zero-Drift Baseline)',

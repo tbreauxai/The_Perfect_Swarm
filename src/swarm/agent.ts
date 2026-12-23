@@ -167,6 +167,38 @@ export function getCriticPromptLimitInfo(provider: string, modelName?: string): 
 }
 
 /**
+ * Resolve every usable critic target in configured order with its prompt limits.
+ * Callers use this to pick a provider budget that can fit the full-board frame,
+ * instead of planning against a tight backup that is later skipped as unfit.
+ */
+export function resolveCriticPromptLimitCandidates(params: {
+    provider: string;
+    modelName?: string;
+    fallbacks?: Array<{ provider: string; modelName?: string }>;
+}): CriticPromptLimitInfo[] {
+    const primaryProvider = String(params.provider || '').toLowerCase().trim();
+    const chain: Array<{ provider: string; modelName?: string }> = [
+        { provider: primaryProvider, modelName: params.modelName },
+        ...(Array.isArray(params.fallbacks) ? params.fallbacks : [])
+    ];
+    const out: CriticPromptLimitInfo[] = [];
+    const seen = new Set<string>();
+    for (const target of chain) {
+        const provider = String(target?.provider || '').toLowerCase().trim();
+        if (!provider) continue;
+        const modelName = target.modelName || (provider === primaryProvider ? params.modelName : '') || DEFAULT_PROVIDER_MODELS[provider] || '';
+        const key = `${provider}::${String(modelName || '').toLowerCase()}`;
+        if (seen.has(key)) continue;
+        if (modelName && isModelDead(provider, modelName)) continue;
+        if (globalProviderLimiter.getSkipReason(provider, modelName || undefined)) continue;
+        seen.add(key);
+        out.push(getCriticPromptLimitInfo(provider, modelName || undefined));
+    }
+    if (out.length === 0) return [getCriticPromptLimitInfo(primaryProvider, params.modelName)];
+    return out;
+}
+
+/**
  * Resolve the critic limits for the first usable target in the configured chain.
  * A circuit-open primary is skipped, so the fallback that will actually be called
  * (for example Groq) supplies the prompt budget and compact verdict instruction.
@@ -176,20 +208,7 @@ export function resolveCriticPromptLimitInfo(params: {
     modelName?: string;
     fallbacks?: Array<{ provider: string; modelName?: string }>;
 }): CriticPromptLimitInfo {
-    const primaryProvider = String(params.provider || '').toLowerCase().trim();
-    const chain: Array<{ provider: string; modelName?: string }> = [
-        { provider: primaryProvider, modelName: params.modelName },
-        ...(Array.isArray(params.fallbacks) ? params.fallbacks : [])
-    ];
-    for (const target of chain) {
-        const provider = String(target?.provider || '').toLowerCase().trim();
-        if (!provider) continue;
-        const modelName = target.modelName || (provider === primaryProvider ? params.modelName : '') || DEFAULT_PROVIDER_MODELS[provider] || '';
-        if (modelName && isModelDead(provider, modelName)) continue;
-        if (globalProviderLimiter.getSkipReason(provider, modelName || undefined)) continue;
-        return getCriticPromptLimitInfo(provider, modelName || undefined);
-    }
-    return getCriticPromptLimitInfo(primaryProvider, params.modelName);
+    return resolveCriticPromptLimitCandidates(params)[0]!;
 }
 
 /**

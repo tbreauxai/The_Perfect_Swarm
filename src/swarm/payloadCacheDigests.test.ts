@@ -333,6 +333,72 @@ describe('payload cache specialist digests', () => {
         expect(result?.finalAnalysis?.interimDigests).toEqual(digests);
     });
 
+    it('never caches a critic_unavailable verdict in payload, semantic or tiered cache', () => {
+        const failed = {
+            analysis: 'NO PLAY: Risk Critic unavailable.',
+            ui_title: 'NO PLAY — Risk Critic Unavailable',
+            picks: [],
+            wageringPass: true,
+            criticApproved: false,
+            criticStatus: 'unavailable',
+            criticUnavailable: true,
+            finalOutcome: 'critic_unavailable',
+            verdictBuiltWithoutCritic: true,
+            reasons: ['openrouter/nvidia/nemotron-3.5-lightning:free: daily_cap_reached'],
+        };
+        cacheCompletedAnalysis({ ...cacheParams, finalAnalysis: { ...failed } });
+
+        expect(globalPayloadCache.get(cacheParams.cacheKey)).toBeNull();
+        expect(
+            globalSemanticCache.findMatch(cacheParams.task, {
+                appId: cacheParams.appId,
+                dataHash: stableDataHash(cacheParams.data),
+                data: cacheParams.data,
+                threshold: 0.8,
+            }).hit
+        ).toBe(false);
+        expect(globalTieredCache.lookup(cacheParams.cacheQuery, { appId: cacheParams.appId }).found).toBe(false);
+    });
+
+    it('rejects an already-cached critic_unavailable verdict on payload, semantic and tiered hits', async () => {
+        const failed = {
+            analysis: 'NO PLAY: Risk Critic unavailable.',
+            uiTitle: 'NO PLAY — Risk Critic Unavailable',
+            ui_title: 'NO PLAY — Risk Critic Unavailable',
+            picks: [],
+            wageringPass: true,
+            criticApproved: false,
+            criticStatus: 'unavailable',
+            criticUnavailable: true,
+            finalOutcome: 'critic_unavailable',
+            verdictBuiltWithoutCritic: true,
+            reasons: ['openrouter/nvidia/nemotron-3.5-lightning:free: daily_cap_reached'],
+        };
+
+        globalPayloadCache.set(cacheParams.cacheKey, failed);
+        const payloadHit = await resolveEarlyCacheHit({ ...cacheHitParams, context: new SwarmContext() });
+        expect(payloadHit).toBeNull();
+
+        globalPayloadCache.clear();
+        globalTieredCache.set(cacheParams.cacheQuery, failed, cacheParams.cacheQuery, { appId: cacheParams.appId });
+        const tieredHit = await resolveEarlyCacheHit({
+            ...cacheHitParams,
+            tieredCacheEnabled: true,
+            context: new SwarmContext(),
+        });
+        expect(tieredHit).toBeNull();
+
+        globalTieredCache.clear();
+        globalSemanticCache.set(cacheParams.task, failed, {
+            appId: cacheParams.appId,
+            dataHash: stableDataHash(cacheParams.data),
+            data: cacheParams.data,
+            configVersion: cacheParams.agentConfigVersion,
+        });
+        const semanticHit = await resolveEarlyCacheHit({ ...cacheHitParams, context: new SwarmContext() });
+        expect(semanticHit).toBeNull();
+    });
+
     it('keeps tiered and payload entries private to the app that wrote them', async () => {
         const task = 'Same question from two apps';
         const data = 'same board';

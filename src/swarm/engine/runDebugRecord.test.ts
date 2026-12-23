@@ -10,6 +10,7 @@ import {
   recordRunDebugOwner,
   recordRunDebugManifest,
   recordRunDebugLearning,
+  recordRunDebugOutcome,
   recordRunDebugRunToolResults,
   recordRunDebugToolResults,
   RUN_DEBUG_SCHEMA_VERSION
@@ -38,6 +39,7 @@ describe('runDebugRecord (S11)', () => {
     recordRunDebugSeat('wf-off', 'manager', { promptChars: 100, limitChars: 5600, provider: 'groq' });
     recordRunDebugDrop('wf-off', 'manager', 'Cluster Digests');
     recordRunDebugEdit('wf-off', 'manager', { check: 'test', reason: 'trimmed' });
+    recordRunDebugOutcome('wf-off', { finalOutcome: 'critic_unavailable', verdictBuiltWithoutCritic: true });
     expect(getRunDebugRecord('wf-off')).toBeUndefined();
     expect(getRunDebugRingIds()).toHaveLength(0);
   });
@@ -94,6 +96,32 @@ describe('runDebugRecord (S11)', () => {
       { tool: 'get_injury_and_roster_delta', success: false, summary: 'TOOL_TIMEOUT' },
       { tool: 'get_market_movement', success: true, summary: 'opened -3, now -3.5' }
     ]);
+  });
+
+  it('records final outcome, critic outage state and reasons without leaking secrets', () => {
+    process.env.SWARM_RUN_DEBUG = '1';
+    recordRunDebugOutcome('wf-outcome', {
+      finalOutcome: 'critic_unavailable',
+      criticStatus: 'unavailable',
+      criticUnavailable: true,
+      verdictBuiltWithoutCritic: true,
+      repaired: true,
+      repairCause: 'critic_unavailable',
+      reasons: [
+        'groq/openai/gpt-oss-20b: daily_cap_reached apiKey=sk-secret1234567890abcdef',
+        'openrouter/nvidia/nemotron-3.5-lightning:free: timeout'
+      ]
+    });
+    const rec = getRunDebugRecord('wf-outcome');
+    expect(rec?.finalOutcome).toBe('critic_unavailable');
+    expect(rec?.criticStatus).toBe('unavailable');
+    expect(rec?.criticUnavailable).toBe(true);
+    expect(rec?.verdictBuiltWithoutCritic).toBe(true);
+    expect(rec?.repaired).toBe(true);
+    expect(rec?.repairCause).toBe('critic_unavailable');
+    expect(rec?.reasons?.[0]).toContain('daily_cap_reached');
+    expect(rec?.reasons?.[1]).toContain('openrouter');
+    expect(JSON.stringify(rec)).not.toContain('sk-secret1234567890abcdef');
   });
 
   it('records seat chars/limit, dropped blocks, edits, failover, scrubs keys, and evicts 1st on 11th run', async () => {
