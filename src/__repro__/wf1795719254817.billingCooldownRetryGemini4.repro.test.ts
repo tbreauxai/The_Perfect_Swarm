@@ -176,7 +176,8 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             const tStart = Date.now();
             await orAgent.run('Prompt 2', context, { responseMimeType: 'application/json', bypassCache: true });
             expect(Date.now() - tStart).toBeLessThan(250);
-            expect(calls429Zero).toBe(1);
+            // Preflight 429 is preflight_unavailable (one probe); the real seat call then fails 429 limit:0.
+            expect(calls429Zero).toBe(2);
             expect(globalProviderLimiter.getSkipReason('openrouter', 'meta-llama/llama-3.3-70b-instruct:free')).toContain('billing_failure');
 
             // Also verify 403 billing directly sets a run-scoped billing cooldown
