@@ -1728,7 +1728,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 // identical to pre-L77 output instead of expanding optional summary prose.
                 const pagedWrapperCharReserve = 35 + 16 + (pagedQuantSeat ? 7 : 15);
                 const pagedTaskSection = `<user_task>\n${effectiveTaskText}\n</user_task>\nSystem rules win`;
-                const composePagePrompt = (page: { headersText: string; dossierText: string; eventIds: string[]; index: number; total: number }) => {
+                const buildComposePagePrompt = (lessonsText: string) => (page: { headersText: string; dossierText: string; eventIds: string[]; index: number; total: number }) => {
                     let text = `${pagedTaskSection}${contractPrompt}${pagedRoleEmphasisLine}`;
                     if (pagedCallerScorecardBlock) text += `\n\n${pagedCallerScorecardBlock}`;
                     text += `\n\nFull Slate Part ${page.index + 1}/${page.total}`;
@@ -1736,8 +1736,16 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     if (page.dossierText) {
                         text += `\n\nUnified Matchup Dossier:\n${page.dossierText}`;
                     }
-                    if (pagedLessonsBlock) text += `\n\nLessons:\n${pagedLessonsBlock}`;
+                    if (lessonsText) text += `\n\nLessons:\n${lessonsText}`;
                     return text;
+                };
+                const pagedLessonsForBudget = (candidateSystem: string): string => {
+                    if (!pagedLessonsBlock) return '';
+                    const available = criticBudget.maxPromptChars - candidateSystem.length - toolSchemaReserve - pagedScorecardInstruction.length;
+                    if (available <= 0) return '';
+                    const cap = Math.floor(available * 0.12);
+                    if (pagedLessonsBlock.length <= cap) return pagedLessonsBlock;
+                    return trimAtCleanBoundary(pagedLessonsBlock, cap);
                 };
 
                 const commonPlanInput = {
@@ -1797,7 +1805,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     const attemptPlan = (
                         candidateSystem: string,
                         relaxTotalTokens = false,
-                        firstPageSystemInstruction?: string
+                        firstPageSystemInstruction?: string,
+                        lessonsText: string = pagedLessonsBlock
                     ): FullSlatePagePlan[] | null => {
                         const planned = planFullSlatePages({
                             ...commonPlanInput,
@@ -1806,7 +1815,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             ...(firstPageSystemInstruction ? { firstPageSystemInstruction } : {}),
                             maxPages: FULL_SLATE_PAGE_MAX_CALLS,
                             reservedSuffix: pagedScorecardInstruction,
-                            composePrompt: composePagePrompt
+                            composePrompt: buildComposePagePrompt(lessonsText)
                         });
                         if (!planned || planned.pages.length === 0) return null;
                         const plannedIds = planned.pages.flatMap(p => p.eventIds);
@@ -1836,6 +1845,21 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             pagedSlatePlans = pages;
                             pagedSystemInstruction = candidate.systemInstruction;
                             pagedFirstPageSystemInstruction = candidate.firstPageSystemInstruction || candidate.systemInstruction;
+                            break;
+                        }
+                    }
+                    // Tight providers (for example Groq) cannot fit the full historical lesson block
+                    // plus board rows in one call. Keep the lesson prefix that fits and page the board.
+                    if (!pagedSlatePlans) {
+                        for (const candidate of candidateInstructions) {
+                            const firstPageSystem = (candidate as { firstPageSystemInstruction?: string }).firstPageSystemInstruction;
+                            const lessonsText = pagedLessonsForBudget(candidate.systemInstruction);
+                            if (!lessonsText || lessonsText === pagedLessonsBlock) continue;
+                            const pages = attemptPlan(candidate.systemInstruction, true, firstPageSystem, lessonsText);
+                            if (!pages) continue;
+                            pagedSlatePlans = pages;
+                            pagedSystemInstruction = candidate.systemInstruction;
+                            pagedFirstPageSystemInstruction = firstPageSystem || candidate.systemInstruction;
                             break;
                         }
                     }
