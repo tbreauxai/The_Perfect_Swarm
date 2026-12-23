@@ -15,6 +15,7 @@ import {
   morningSeatSystemPrompts
 } from './judgePrompt.ts';
 import { isJudgmentSchemaV2 } from './judgment.ts';
+import { buildMorningRecord } from './morningRecord.ts';
 import { isJudgmentFactors } from './factorIds.ts';
 import { isMorningMemoryRetrievalEnabled } from './memoryFlag.ts';
 import {
@@ -1050,6 +1051,11 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
             console.warn('[GameBlackboard] persistence skipped:', bbErr?.message || bbErr);
           }
         }
+        snapshotV2.morning_record = buildMorningRecord({
+          game,
+          judgment: j,
+          pregame: pregameContext
+        });
         if (cfg) {
           await awaitRunStep(`upsert_judgment:${game.eventId}`, () =>
             upsertGameJudgmentV2(
@@ -1099,6 +1105,12 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           console.warn('[GameBlackboard] persistence skipped:', bbErr?.message || bbErr);
         }
       }
+
+      modelSnapshot.morning_record = buildMorningRecord({
+        game,
+        judgment: parsed,
+        pregame: pregameContext
+      });
 
       // 4. Upsert game_judgment row
       if (cfg) {

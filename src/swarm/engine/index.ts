@@ -196,6 +196,7 @@ import { isRunDebugPersistEnabled, persistRunDebugRecord } from './runDebugPersi
 import { recordRunDebugAgreement, recordRunDebugLearning, recordRunDebugManifest, recordRunDebugOutcome, recordRunDebugRunToolResults } from './runDebugRecord.ts';
 import { runGradedLessonLearning } from '../feedback/gradedLessonLearning.ts';
 import { buildCompactRunDiagnostics, buildSeatModelSummary, type CompactRunDiagnostics } from './runDiagnostics.ts';
+import { buildAfternoonDrilldownMetrics } from '../morning/afternoonBase.ts';
 export { buildCompactRunDiagnostics, buildSeatModelSummary, type CompactRunDiagnostics };
 
 function collectCriticFailureReasons(events: any[], degradedLabels: string[]): string[] {
@@ -597,6 +598,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 snapshotRefs: params.snapshotRefs,
                 retrievalScope: params.retrievalScope,
                 preloadedGameContext: params.preloadedGameContext,
+                afternoonMorningBase: Boolean(params.afternoonMorningBase),
                 triageMode: params.triageMode || (isTwoHopSlateRun ? 'two-hop' : undefined),
                 curatedDossierActive: Boolean(params.curatedDossier || params.seedManifest || isTwoHopSlateRun),
                 allowParlay: Boolean(
@@ -1859,10 +1861,25 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 ...(hop1ToolsMs !== undefined ? { hop1ToolsMs } : {})
             });
             const seatModelSummary = buildSeatModelSummary(diagnostics);
+            const afternoonBaseMetrics = params.afternoonMorningBase
+                ? buildAfternoonDrilldownMetrics(context.events as any, params.afternoonMorningBase)
+                : undefined;
+            if (afternoonBaseMetrics) {
+                diagnostics.afternoonBase = afternoonBaseMetrics;
+                context.addEvent({
+                    agentRole: 'System Orchestrator',
+                    action: 'Afternoon Morning Base Metrics',
+                    modelName: 'Local/DeterministicMetrics',
+                    prompt: `Afternoon morning-base prompt ${afternoonBaseMetrics.promptCharsBefore} -> ${afternoonBaseMetrics.promptCharsAfter} chars; ${afternoonBaseMetrics.drilldownCallsTotal} drill-down call(s)`,
+                    output: afternoonBaseMetrics,
+                    durationMs: 0
+                });
+            }
 
             if (finalAnalysis && typeof finalAnalysis === 'object') {
                 finalAnalysis.tools_called = [...toolsCalledList];
                 finalAnalysis.diagnostics = diagnostics;
+                if (afternoonBaseMetrics) finalAnalysis.afternoon_base_metrics = afternoonBaseMetrics;
                 if (evidencePlanList.length > 0) {
                     finalAnalysis.evidencePlans = evidencePlanList;
                     if (evidencePlanList.length === 1) finalAnalysis.evidencePlan = evidencePlanList[0];
@@ -2332,6 +2349,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 degraded,
                 tools_called: toolsCalledList,
                 diagnostics,
+                ...(afternoonBaseMetrics ? { afternoon_base_metrics: afternoonBaseMetrics } : {}),
                 seat_models: seatModelSummary.seat_models,
                 model_substitutions: seatModelSummary.model_substitutions,
                 providerReport: globalProviderLimiter.getProviderReport(),

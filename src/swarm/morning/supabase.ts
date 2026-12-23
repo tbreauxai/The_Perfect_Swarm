@@ -1,5 +1,6 @@
 import type { SlateGame, MorningJudgeOutput } from './types.ts';
 import type { JudgmentV2 } from './judgment.ts';
+import { buildMorningRecord } from './morningRecord.ts';
 import {
   recordProbabilityObservation,
   outcomeToScore
@@ -11,7 +12,7 @@ export interface SupabaseConfig {
 }
 
 const PREGAME_LINE_HISTORY_LIMIT = 2;
-const PREGAME_LINE_HISTORY_SELECT = 'spread,total,ml_home,is_baseline';
+const PREGAME_LINE_HISTORY_SELECT = 'spread,total,ml_home,ml_away,book,is_baseline';
 
 export interface TeamFormHistory {
   sampleCount: number;
@@ -43,6 +44,15 @@ export interface PregameLearningContext {
     totalDelta: number | null;
     openingMlHome: number | null;
     currentMlHome: number | null;
+    currentMlAway: number | null;
+    book: string | null;
+    latestSnapshot: {
+      book: string | null;
+      spread: number | null;
+      total: number | null;
+      mlHome: number | null;
+      mlAway: number | null;
+    } | null;
     steamDirection: 'home_steam' | 'away_steam' | 'neutral';
   } | null;
   /** Team form from actual team performance (scores/margin/win-loss). Never model pick correctness. */
@@ -207,6 +217,13 @@ export async function upsertGameJudgment(
   if (game.oddsSnapshot) inputs.push('odds');
   if (game.weatherSnapshot) inputs.push('weather');
 
+  const snapshotWithMorningRecord = modelSnapshot.morning_record
+    ? modelSnapshot
+    : {
+        ...modelSnapshot,
+        morning_record: buildMorningRecord({ game, judgment })
+      };
+
   const row: Record<string, any> = {
     game_date: game.gameDate,
     sport: game.sport,
@@ -230,7 +247,7 @@ export async function upsertGameJudgment(
     judged_at: new Date().toISOString(),
     data_as_of: judgment.dataAsOf,
     inputs_present: inputs,
-    model_snapshot: modelSnapshot
+    model_snapshot: snapshotWithMorningRecord
   };
 
   await querySupabase(
@@ -304,6 +321,12 @@ export async function upsertGameJudgmentV2(
   signal?: AbortSignal
 ): Promise<void> {
   const likelyWinner = judgment.side === 'home' ? game.homeTeam : judgment.side === 'away' ? game.awayTeam : null;
+  const snapshotWithMorningRecord = modelSnapshot.morning_record
+    ? modelSnapshot
+    : {
+        ...modelSnapshot,
+        morning_record: buildMorningRecord({ game, judgment })
+      };
   await postJudgmentRow(cfg, {
     ...v2BaseRow(game),
     workflow_id: workflowId || null,
@@ -314,7 +337,7 @@ export async function upsertGameJudgmentV2(
     invalidation_conditions: [],
     judged_at: new Date().toISOString(),
     data_as_of: new Date().toISOString(),
-    model_snapshot: modelSnapshot,
+    model_snapshot: snapshotWithMorningRecord,
     proj_margin: judgment.projMargin,
     proj_total: judgment.projTotal,
     side: judgment.side,
@@ -621,6 +644,10 @@ export async function fetchPregameLearningContext(
       const currMlHome = (game.oddsSnapshot?.homeMoneyLine ?? latestRow.ml_home) != null
         ? Number(game.oddsSnapshot?.homeMoneyLine ?? latestRow.ml_home)
         : null;
+      const latestBook = typeof latestRow.book === 'string' && latestRow.book.trim() ? latestRow.book.trim() : null;
+      const latestMlAway = latestRow.ml_away != null && Number.isFinite(Number(latestRow.ml_away))
+        ? Number(latestRow.ml_away)
+        : null;
 
       let steamDirection: 'home_steam' | 'away_steam' | 'neutral' = 'neutral';
       if (spreadDelta != null) {
@@ -642,6 +669,15 @@ export async function fetchPregameLearningContext(
         totalDelta,
         openingMlHome: openMlHome,
         currentMlHome: currMlHome,
+        currentMlAway: latestMlAway,
+        book: latestBook,
+        latestSnapshot: {
+          book: latestBook,
+          spread: latestRow.spread != null && Number.isFinite(Number(latestRow.spread)) ? Number(latestRow.spread) : null,
+          total: latestRow.total != null && Number.isFinite(Number(latestRow.total)) ? Number(latestRow.total) : null,
+          mlHome: latestRow.ml_home != null && Number.isFinite(Number(latestRow.ml_home)) ? Number(latestRow.ml_home) : null,
+          mlAway: latestMlAway
+        },
         steamDirection
       };
     }
@@ -1064,7 +1100,7 @@ export async function fetchOnDemandSupabaseContext(
     const queryPrefix = filters.length > 0 ? `${filters.join('&')}&` : '';
     const judgmentRows = await querySupabase(
       cfg,
-      `game_judgments?${queryPrefix}order=judged_at.desc&limit=${limit}&select=event_id,game_date,sport,home_team,away_team,status,win_prob_home,win_prob_home_code,fair_spread,proj_margin,total_lean,side,confidence,odds_snapshot,judged_at,rejudge_count`,
+      `game_judgments?${queryPrefix}order=judged_at.desc&limit=${limit}&select=event_id,game_date,sport,home_team,away_team,status,win_prob_home,win_prob_home_code,fair_spread,proj_margin,total_lean,side,confidence,reasons,arguments,odds_snapshot,model_snapshot,judged_at,rejudge_count`,
       { method: 'GET', headers: { Prefer: 'return=representation' } },
       fetchFn
     );
@@ -1150,6 +1186,10 @@ export async function fetchOnDemandSupabaseContext(
       lines.push(
         `  • [${j.game_date || 'N/A'} | ${j.sport || 'sport'} | event_id=${j.event_id}] ${j.away_team} @ ${j.home_team} — ${[probStr, spreadVal, statusStr].filter(Boolean).join(', ')}`
       );
+      const morningRecord = j.model_snapshot?.morning_record;
+      if (morningRecord && typeof morningRecord === 'object') {
+        lines.push(`    MorningRecord=${JSON.stringify(morningRecord)}`);
+      }
     }
   }
 

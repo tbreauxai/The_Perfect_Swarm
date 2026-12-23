@@ -238,7 +238,7 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
     const lineHistoryQuery = new URL(lineHistoryUrls[0]!);
     expect(lineHistoryQuery.searchParams.get('order')).toBe('snapshot_at.desc');
     expect(lineHistoryQuery.searchParams.get('limit')).toBe('2');
-    expect(lineHistoryQuery.searchParams.get('select')).toBe('spread,total,ml_home,is_baseline');
+    expect(lineHistoryQuery.searchParams.get('select')).toBe('spread,total,ml_home,ml_away,book,is_baseline');
 
     expect(pregame.lineMovement).not.toBeNull();
     expect(pregame.lineMovement?.snapshotsCount).toBe(2);
@@ -408,11 +408,11 @@ describe('Closed-Loop Learning & Calibration Upgrades (Qdrant + Supabase)', () =
     const newestQuery = new URL(lineHistoryUrls[0]!);
     expect(newestQuery.searchParams.get('order')).toBe('snapshot_at.desc');
     expect(newestQuery.searchParams.get('limit')).toBe('2');
-    expect(newestQuery.searchParams.get('select')).toBe('spread,total,ml_home,is_baseline');
+    expect(newestQuery.searchParams.get('select')).toBe('spread,total,ml_home,ml_away,book,is_baseline');
     const baselineQuery = new URL(lineHistoryUrls[1]!);
     expect(baselineQuery.searchParams.get('is_baseline')).toBe('eq.true');
     expect(baselineQuery.searchParams.get('limit')).toBe('1');
-    expect(baselineQuery.searchParams.get('select')).toBe('spread,total,ml_home,is_baseline');
+    expect(baselineQuery.searchParams.get('select')).toBe('spread,total,ml_home,ml_away,book,is_baseline');
 
     expect(pregame.lineMovement?.snapshotsCount).toBe(2);
     expect(pregame.lineMovement?.openingSpread).toBe(-2.5);

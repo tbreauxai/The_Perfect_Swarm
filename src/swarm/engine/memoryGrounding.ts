@@ -208,6 +208,8 @@ export interface MemoryGroundingParams {
     snapshotRefs?: SnapshotRef[];
     retrievalScope?: TrustedRetrievalScope;
     preloadedGameContext?: GameContextStoreReadResult;
+    /** AFTERNOON_MORNING_BASE: compact prompt already in data; skip full context feed. */
+    afternoonMorningBase?: boolean;
     triageMode?: 'two-hop' | 'legacy';
     curatedDossierActive?: boolean;
     allowParlay?: boolean;
@@ -747,7 +749,7 @@ export async function resolveMemoryGrounding(
 
                 // Inject validated immutable game context snapshot block if available
                 let contextStoreInjected = false;
-                if (gameContextResult?.status === 'ok' && gameContextResult.formattedBlock) {
+                if (!p.afternoonMorningBase && gameContextResult?.status === 'ok' && gameContextResult.formattedBlock) {
                     if (String(p.data || '').includes('[IMMUTABLE GAME CONTEXT SNAPSHOTS')) {
                         contextStoreInjected = true;
                     } else {
@@ -771,7 +773,7 @@ export async function resolveMemoryGrounding(
                 // Only the profile capability allows a DuelOdds Supabase pull.
                 const isSportsOrDuelOdds = appProfile.capabilities.dueloddsContext;
 
-                if (!disableMemoryRetrieval && !alreadyHasSupabaseContext && !isTwoHopOrCurated && isSportsOrDuelOdds) {
+                if (!p.afternoonMorningBase && !disableMemoryRetrieval && !alreadyHasSupabaseContext && !isTwoHopOrCurated && isSportsOrDuelOdds) {
                     if (!supaCfg) {
                         console.warn(
                             '[MemoryGrounding] sports/duelodds task without Supabase config; on-demand pull skipped'
@@ -874,7 +876,7 @@ export async function resolveMemoryGrounding(
                     'Failed to retrieve baselines from memory. Proceeding without historical context.';
             }
         }
-    } else if (gameContextResult?.status === 'ok' && gameContextResult.formattedBlock) {
+    } else if (!p.afternoonMorningBase && gameContextResult?.status === 'ok' && gameContextResult.formattedBlock) {
         historicalContext = gameContextResult.formattedBlock;
     }
 

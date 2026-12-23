@@ -534,7 +534,16 @@ describe('AG7 morning slate wiring', () => {
         });
         expect(resBase.judged).toBe(1);
         expect(capturesBase[0]).not.toHaveProperty('morningGameBlackboard');
-        expect(writesOff[0].model_snapshot).toEqual(writesBase[0].model_snapshot);
+        const normalizeMorningRecordTimestamp = (snapshot: any) => ({
+            ...snapshot,
+            morning_record: snapshot?.morning_record
+                ? { ...snapshot.morning_record, recordedAt: '<timestamp>' }
+                : snapshot?.morning_record
+        });
+        expect(normalizeMorningRecordTimestamp(writesOff[0].model_snapshot)).toEqual(
+            normalizeMorningRecordTimestamp(writesBase[0].model_snapshot)
+        );
+        expect(writesOff[0].model_snapshot.morning_record).toBeDefined();
         expect(writesOff[0].reasons).toEqual(writesBase[0].reasons);
         expect(writesOff[0].side).toBe(writesBase[0].side);
     });

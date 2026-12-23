@@ -20,6 +20,7 @@ import {
   type PregameLearningContext,
   type SupabaseConfig
 } from './supabase.ts';
+import { buildMorningRecord } from './morningRecord.ts';
 import type {
   MorningSkippedGame,
   PerGameBetaGameReport,
@@ -628,6 +629,12 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
       );
       snapshot.per_game_beta = { status: 'finished', ...betaSeatMetadata };
     }
+
+    snapshot.morning_record = buildMorningRecord({
+      game,
+      judgment,
+      pregame: row.pregameContext
+    });
 
     try {
       if (cfg) {
