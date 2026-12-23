@@ -40,6 +40,7 @@ import {
 import { sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
 import { auditReportSideSignalContradictions } from '../tools/claimGrounding/sideSignalGuard.ts';
 import { normalizeFinalPickStakes } from '../tools/pickStakes.ts';
+import { resolveManagerRowLabelPicks } from '../tools/rowLabelEventBinding.ts';
 import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditProposerRowLock, extractRowOptions, checkPickRowSideBinding, type MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { estimateTokens } from '../providers/limiter.ts';
 import { findPromptSection, PROMPT_TRIM_MARKER, replacePromptSectionText, trimPromptToLimit } from './promptTrimmer.ts';
@@ -2318,6 +2319,16 @@ export async function executeManagerSynthesis(
                 output: { picks: Array.isArray(recovered.picks) ? recovered.picks.length : 0 },
                 durationMs: 0
             });
+        }
+    }
+    // Resolve ROW_n manager pick labels back to the real snapshot eventId. A pick whose
+    // row or team does not bind to the snapshot row is dropped with the reason logged.
+    if (finalResult && typeof finalResult === 'object' && Array.isArray(finalResult.picks)) {
+        const rowLabelSnapshot = groundingContext?.rawBoard || effectiveDynamicPrompt;
+        const rowLabelResolution = resolveManagerRowLabelPicks(finalResult.picks, rowLabelSnapshot);
+        finalResult.picks = rowLabelResolution.picks;
+        for (const dropped of rowLabelResolution.dropped) {
+            console.warn(`[Swarm Normalizer] Dropping ungrounded pick ${dropped.reason} row=${dropped.row}: ${JSON.stringify(dropped.pick)}`);
         }
     }
     const managerGameId = (() => {

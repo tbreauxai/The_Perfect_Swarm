@@ -17,6 +17,7 @@ import {
     globalProviderLimiter,
     isBillingOrAuthError,
 } from './limiter.ts';
+import { preflightProviderBillingEligibility } from './billingEligibility.ts';
 
 const BILLING_2314_BODY = JSON.stringify({
     object: 'error',
@@ -93,6 +94,164 @@ describe('provider billing-eligibility guard', () => {
             ),
         ).rejects.toBeInstanceOf(LimiterSkipError);
         expect(calls).toBe(1);
+    });
+
+    it('a preflight timeout is preflight_unavailable and does not block the run', async () => {
+        vi.useFakeTimers();
+        try {
+            let preflightCalls = 0;
+            let seatCalls = 0;
+            ProviderRegistry.register({
+                providerName: 'nvidia',
+                async preflightBilling() {
+                    preflightCalls += 1;
+                    return await new Promise(() => {});
+                },
+                async call() {
+                    seatCalls += 1;
+                    return JSON.stringify({
+                        insights: ['Timed-out preflight did not block the seat.'],
+                        anomalies: [],
+                        summary: 'Timed-out preflight did not block the run.',
+                        picks: [],
+                    });
+                },
+            });
+            const context = new SwarmContext();
+            const agent = new Agent(
+                'Manager Node',
+                'nvidia/nemotron-3.5-lightning-30b-a3b',
+                'nvidia',
+                'nvidia-key',
+            );
+            agent.id = 'manager';
+            const runPromise = agent.run('Synthesize picks', context, {
+                responseMimeType: 'application/json',
+                bypassCache: true,
+            });
+            await vi.advanceTimersByTimeAsync(6500);
+            const result: any = await runPromise;
+
+            expect(result.summary).toBe('Timed-out preflight did not block the run.');
+            expect(preflightCalls).toBe(1);
+            expect(seatCalls).toBe(1);
+            expect(globalProviderLimiter.getSkipReason('nvidia')).toBeNull();
+            const preflightEvent = context.events.find((e: any) => e.action === 'Provider Billing Preflight');
+            expect(preflightEvent?.output).toMatchObject({
+                provider: 'nvidia',
+                decision: 'preflight_unavailable',
+            });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('a 5xx or 429 preflight is preflight_unavailable and never marks billing_failure', async () => {
+        for (const status of [429, 503]) {
+            globalProviderLimiter.reset();
+            ProviderRegistry.register({
+                providerName: 'nvidia',
+                async preflightBilling() {
+                    const err: any = new Error(`NVIDIA API Error (${status}): temporary failure`);
+                    err.status = status;
+                    throw err;
+                },
+                async call() {
+                    return '{}';
+                },
+            });
+            const scope = {};
+            const gate = await preflightProviderBillingEligibility({
+                provider: 'nvidia',
+                model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+                apiKey: 'nvidia-key',
+                runScope: scope,
+            });
+            expect(gate.ok).toBe(true);
+            expect(gate.billingFailure).toBe(false);
+            expect(gate.unavailable).toBe(true);
+            expect(gate.decision).toBe('preflight_unavailable');
+            expect(gate.status).toBe(status);
+            expect(globalProviderLimiter.getSkipReason('nvidia')).toBeNull();
+            expect(globalProviderLimiter.getBillingEligibility('nvidia')).toBe('pending');
+        }
+    });
+
+    it('a provider outside the seat chain is never preflighted and does not affect other seats', async () => {
+        let nvidiaFetches = 0;
+        let groqFetches = 0;
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any, init?: any) => {
+            const url = String(input);
+            const body = JSON.parse(String(init?.body || '{}'));
+            if (url.includes('integrate.api.nvidia.com')) {
+                nvidiaFetches += 1;
+                return new Response(BILLING_2314_BODY, {
+                    status: 402,
+                    headers: { 'content-type': 'application/json' },
+                });
+            }
+            if (url.includes('groq.com')) {
+                groqFetches += 1;
+                const isPreflight = body.messages?.[0]?.content === 'Reply with the single word ok.';
+                const content = isPreflight
+                    ? 'ok'
+                    : JSON.stringify({ insights: ['ok'], anomalies: [], summary: 'Groq seat done.', picks: [] });
+                return completion(content);
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+
+        const context = new SwarmContext();
+        const a1 = new Agent(
+            'Quant Proposer',
+            'openai/gpt-oss-120b',
+            'groq',
+            'groq-test-key',
+            undefined,
+            [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'nvidia-test-key' }],
+        );
+        a1.id = 'a1';
+        const critic = new Agent(
+            'Risk Critic',
+            'openai/gpt-oss-120b',
+            'groq',
+            'groq-test-key',
+            undefined,
+            [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'nvidia-test-key' }],
+        );
+        critic.id = 'critic';
+
+        const first: any = await a1.run('Seat 1 prompt', context, { responseMimeType: 'application/json', bypassCache: true });
+        const second: any = await critic.run('Seat 2 prompt', context, { responseMimeType: 'application/json', bypassCache: true });
+
+        expect(first.summary).toBe('Groq seat done.');
+        expect(second.summary).toBe('Groq seat done.');
+        expect(nvidiaFetches).toBe(0);
+        // Groq preflight once for the run, plus one real call per seat.
+        expect(groqFetches).toBe(3);
+    });
+
+    it('preflight runs once per provider per run across seats', async () => {
+        let preflightCount = 0;
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any, init?: any) => {
+            const url = String(input);
+            const body = JSON.parse(String(init?.body || '{}'));
+            if (!url.includes('groq.com')) throw new Error(`Unexpected fetch URL: ${url}`);
+            const isPreflight = body.messages?.[0]?.content === 'Reply with the single word ok.';
+            if (isPreflight) preflightCount += 1;
+            const content = isPreflight
+                ? 'ok'
+                : JSON.stringify({ insights: ['ok'], anomalies: [], summary: 'Seat done.', picks: [] });
+            return completion(content);
+        });
+
+        const context = new SwarmContext();
+        for (const id of ['a1', 'a2', 'critic']) {
+            const seat = new Agent('Seat', 'openai/gpt-oss-120b', 'groq', 'groq-test-key');
+            seat.id = id;
+            await seat.run(`Prompt ${id}`, context, { responseMimeType: 'application/json', bypassCache: true });
+        }
+        expect(preflightCount).toBe(1);
     });
 
     it('a provider returning 402/code 2314 on preflight never reaches a seat and is blocked for the run', async () => {

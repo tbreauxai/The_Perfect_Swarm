@@ -7,7 +7,7 @@ export type { ProviderAdapter, ProviderCallOptions };
 export const BILLING_PREFLIGHT_ROLE = 'billing-preflight';
 export const BILLING_PREFLIGHT_PROMPT = 'Reply with the single word ok.';
 export const BILLING_PREFLIGHT_MAX_TOKENS = 8;
-export const BILLING_PREFLIGHT_TIMEOUT_MS = 8000;
+export const BILLING_PREFLIGHT_TIMEOUT_MS = 6000;
 
 /** Small real-call options used to prove provider billing eligibility before seat selection. */
 export function buildBillingPreflightCallOptions(options: ProviderCallOptions): ProviderCallOptions {
@@ -23,6 +23,8 @@ export function buildBillingPreflightCallOptions(options: ProviderCallOptions): 
             responseMimeType: 'text/plain',
             groqMode: 'chat',
             reasoning: { enabled: false, exclude: true },
+            reasoning_effort: 'low',
+            reasoningEffort: 'low',
             temperature: 0,
             bypassCache: true,
             tools: undefined,

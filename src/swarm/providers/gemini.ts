@@ -61,7 +61,8 @@ export function buildGeminiRequestConfig(
     delete reqConfig.noRetry;
     delete reqConfig.toolRegistry;
 
-    const isProbeRole = options.role === 'catalog-probe' || options.role === 'billing-preflight';
+    const isBillingPreflightRole = options.role === 'billing-preflight';
+    const isProbeRole = options.role === 'catalog-probe' || isBillingPreflightRole;
     const baseMaxOutputTokens = isProbeRole
         ? Math.max(options.config?.maxTokens || 256, 256)
         : (options.config?.maxTokens || 8192);
@@ -120,7 +121,9 @@ export function buildGeminiRequestConfig(
         }
 
         let resolvedLevel: ThinkingLevel | undefined;
-        if (typeof requestedLevelRaw === 'string' && requestedLevelRaw.trim()) {
+        if (isBillingPreflightRole) {
+            resolvedLevel = isGemini4Model(effectiveModelName) ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
+        } else if (typeof requestedLevelRaw === 'string' && requestedLevelRaw.trim()) {
             const normLevel = requestedLevelRaw.trim().toLowerCase();
             resolvedLevel = VALID_THINKING_LEVELS[normLevel];
             // MINIMAL is not supported on Gemini 4 (returns 400); clamp to LOW
@@ -142,6 +145,9 @@ export function buildGeminiRequestConfig(
         } else {
             delete reqConfig.thinkingConfig;
         }
+    } else if (isBillingPreflightRole) {
+        // Older Gemini models support thinkingBudget; use 0 so the tiny probe returns fast.
+        reqConfig.thinkingConfig = { ...(reqConfig.thinkingConfig || {}), thinkingBudget: 0 };
     }
 
     return reqConfig;

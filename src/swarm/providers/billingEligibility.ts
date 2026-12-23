@@ -1,90 +1,125 @@
 import type { ProviderCallOptions } from './adapter.ts';
+import { BILLING_PREFLIGHT_TIMEOUT_MS } from './adapter.ts';
 import type { GoogleGenAI } from '@google/genai';
 import {
-    BILLING_FAILURE_REASON,
     PROVIDER_ROSTER,
-    classifyAuthOrBillingFailure,
     extractProviderErrorStatus,
     globalProviderLimiter,
-    isBillingOrAuthError,
 } from './limiter.ts';
 import { ProviderRegistry } from './registry.ts';
+import { combineAbortSignals } from '../utils/abort.ts';
+
+export type BillingPreflightDecision =
+    | 'eligible'
+    | 'billing_failure'
+    | 'auth_failure'
+    | 'preflight_unavailable'
+    | 'exempt';
 
 export interface BillingEligibilityResult {
     ok: boolean;
     status: number | null;
     reason: string | null;
     billingFailure: boolean;
+    unavailable?: boolean;
     exempt?: boolean;
     cached?: boolean;
+    decision: BillingPreflightDecision;
+    errorCode: string | null;
+    elapsedMs: number;
 }
 
-function recordPreflightFailure(
-    provider: string,
-    model: string,
+const BILLING_CODE_2314_RE =
+    /"code"\s*:\s*"?2314"?|\\?"code\\?"\s*:\s*\\?"?2314\\?"?|\bcode[\s:=]+2314\b|billing_no_api_budget_configured|you need a subscription to access this api/i;
+
+/** Per-run preflight cache: one result per provider per run, shared by all seats. */
+const runPreflightCache = new WeakMap<object, Map<string, Promise<BillingEligibilityResult>>>();
+/** Fallback scope for direct helper calls that do not supply a run object. */
+const fallbackRunScope: object = {};
+
+export function extractBillingErrorCode(errOrMsg: unknown): string | null {
+    if (!errOrMsg) return null;
+    const obj = typeof errOrMsg === 'object' ? (errOrMsg as Record<string, any>) : null;
+    const directCode = obj?.code ?? obj?.error?.code ?? obj?.response?.data?.code;
+    if (directCode !== undefined && directCode !== null && String(directCode).trim()) {
+        return String(directCode).trim();
+    }
+    const msg = typeof errOrMsg === 'string' ? errOrMsg : String(obj?.message || errOrMsg || '');
+    const codeMatch = msg.match(/"code"\s*:\s*"?([A-Za-z0-9_.-]+)"?/i)
+        || msg.match(/\bcode[\s:=]+([A-Za-z0-9_.-]+)/i);
+    if (codeMatch?.[1]) return codeMatch[1];
+    if (/billing_no_api_budget_configured/i.test(msg)) return '2314';
+    return null;
+}
+
+function classifyPreflightDenial(
+    status: number | null,
+    errorCode: string | null,
     message: string,
-    fallbackStatus: number | null = null,
-): BillingEligibilityResult {
-    const billingInfo = isBillingOrAuthError(message);
-    const authBillingReason = classifyAuthOrBillingFailure(message);
-    const status = fallbackStatus ?? billingInfo.status ?? extractProviderErrorStatus(message);
-    globalProviderLimiter.recordFailure(provider, model, message, true);
-    const reason =
-        globalProviderLimiter.getSkipReason(provider, model) ||
-        `${authBillingReason || 'billing_preflight_failed'} (provider=${provider}) - preflight failed`;
-    globalProviderLimiter.markBillingIneligible(provider, reason);
-    return {
-        ok: false,
-        status,
-        reason,
-        billingFailure: billingInfo.match && authBillingReason === BILLING_FAILURE_REASON,
-    };
+): 'billing' | 'auth' | null {
+    if (status === 402) return 'billing';
+    if (errorCode && /^2314$/i.test(errorCode.trim())) return 'billing';
+    if (BILLING_CODE_2314_RE.test(message || '')) return 'billing';
+    if (status === 401 || status === 403) return 'auth';
+    return null;
 }
 
-/**
- * Run-scoped provider billing-eligibility guard.
- *
- * A real provider may only be selected for a seat after a small real call
- * returns HTTP 200. The result comes from the provider's own response:
- * HTTP 402 or billing code 2314 becomes a hard run-scoped billing_failure
- * with zero retries and blocks the provider for the rest of the run.
- */
-export async function preflightProviderBillingEligibility(input: {
+function logPreflight(
+    provider: string,
+    status: number | null,
+    errorCode: string | null,
+    elapsedMs: number,
+    decision: BillingPreflightDecision,
+    cached: boolean,
+): void {
+    console.info(
+        `[BillingPreflight] provider=${provider} status=${status ?? 'none'} code=${errorCode ?? 'none'} elapsedMs=${elapsedMs} decision=${decision}${cached ? ' cached=true' : ''}`,
+    );
+}
+
+function buildResult(
+    provider: string,
+    partial: Partial<BillingEligibilityResult> & { decision: BillingPreflightDecision },
+    startedAt: number,
+    cached = false,
+): BillingEligibilityResult {
+    const elapsedMs = Math.max(0, Date.now() - startedAt);
+    const result: BillingEligibilityResult = {
+        ok: true,
+        status: 200,
+        reason: null,
+        billingFailure: false,
+        errorCode: null,
+        elapsedMs,
+        ...(cached ? { cached: true } : {}),
+        ...partial,
+    };
+    logPreflight(provider, result.status, result.errorCode, result.elapsedMs, result.decision, Boolean(result.cached));
+    return result;
+}
+
+async function runPreflightOnce(input: {
     provider: string;
     model: string;
     apiKey: string;
     aiClient?: GoogleGenAI;
     signal?: AbortSignal;
+    timeoutMs: number;
 }): Promise<BillingEligibilityResult> {
-    const provider = String(input.provider || '').trim().toLowerCase();
-    if (!(PROVIDER_ROSTER as readonly string[]).includes(provider)) {
-        // Simulated and test-only providers are not billable external accounts.
-        return { ok: true, status: 200, reason: null, billingFailure: false, exempt: true };
-    }
-
-    const cached = globalProviderLimiter.getBillingEligibility(provider);
-    if (cached === 'eligible') {
-        return { ok: true, status: 200, reason: null, billingFailure: false, cached: true };
-    }
-    if (cached === 'ineligible') {
-        const reason = globalProviderLimiter.getBillingEligibilityReason(provider) || `billing_preflight_failed (provider=${provider})`;
-        return {
-            ok: false,
-            status: extractProviderErrorStatus(reason),
-            reason,
-            billingFailure: /billing_failure/i.test(reason),
-        };
-    }
+    const provider = input.provider;
+    const startedAt = Date.now();
+    const timeoutMs = Math.max(1, input.timeoutMs);
 
     let adapter;
     try {
         adapter = ProviderRegistry.get(provider);
     } catch (err: any) {
-        return recordPreflightFailure(provider, input.model, String(err?.message || err));
+        const message = String(err?.message || err || '');
+        return classifyException(provider, input.model, err, message, startedAt);
     }
     if (typeof adapter.preflightBilling !== 'function') {
         // Custom in-memory test adapters have no billable external account.
-        return { ok: true, status: 200, reason: null, billingFailure: false, exempt: true };
+        return buildResult(provider, { decision: 'exempt', exempt: true }, startedAt);
     }
 
     const options: ProviderCallOptions = {
@@ -93,17 +128,223 @@ export async function preflightProviderBillingEligibility(input: {
         apiKey: input.apiKey,
         ...(input.aiClient ? { aiClient: input.aiClient } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
+        timeoutMs,
+    };
+    const preflightOptions: ProviderCallOptions = {
+        ...options,
+        timeoutMs,
+        signal: combineAbortSignals(timeoutMs, input.signal),
     };
 
+    let timer: any;
+    const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+            const err: any = new Error(`[TIMEOUT] ${provider} billing preflight timed out after ${timeoutMs}ms`);
+            err.name = 'TimeoutError';
+            reject(err);
+        }, timeoutMs);
+        if (typeof (timer as any)?.unref === 'function') (timer as any).unref();
+    });
+
     try {
-        const result = await adapter.preflightBilling(options);
+        const result = await Promise.race([adapter.preflightBilling(preflightOptions), timeoutPromise]);
         if (result?.ok === true && result.status === 200) {
             globalProviderLimiter.markBillingEligible(provider);
-            return { ok: true, status: 200, reason: null, billingFailure: false };
+            return buildResult(provider, { decision: 'eligible', status: 200 }, startedAt);
         }
-        const message = result?.message || `${provider} billing preflight returned HTTP ${result?.status ?? 'unknown'}`;
-        return recordPreflightFailure(provider, input.model, message, result?.status ?? null);
+        const status = result?.status ?? null;
+        const message = result?.message || `${provider} billing preflight returned HTTP ${status ?? 'unknown'}`;
+        const errorCode = extractBillingErrorCode(message);
+        const denial = classifyPreflightDenial(status, errorCode, message);
+        if (denial === 'billing') {
+            return recordBillingFailure(provider, input.model, message, status, startedAt, errorCode);
+        }
+        if (denial === 'auth') {
+            return recordAuthFailure(provider, input.model, message, status, startedAt, errorCode);
+        }
+        return buildResult(
+            provider,
+            {
+                decision: 'preflight_unavailable',
+                unavailable: true,
+                status,
+                errorCode: extractBillingErrorCode(message),
+                reason: `preflight_unavailable (provider=${provider}, status=${status ?? 'unknown'}) - preflight unavailable, run continues`,
+            },
+            startedAt,
+        );
     } catch (err: any) {
-        return recordPreflightFailure(provider, input.model, String(err?.message || err), err?.status ?? null);
+        const message = String(err?.message || err || '');
+        return classifyException(provider, input.model, err, message, startedAt);
+    } finally {
+        if (timer) clearTimeout(timer);
     }
+}
+
+function classifyException(
+    provider: string,
+    model: string,
+    err: any,
+    message: string,
+    startedAt: number,
+): BillingEligibilityResult {
+    const status = extractProviderErrorStatus(err) ?? extractProviderErrorStatus(message);
+    const errorCode = extractBillingErrorCode(err) ?? extractBillingErrorCode(message);
+    const denial = classifyPreflightDenial(status, errorCode, message);
+    if (denial === 'billing') {
+        return recordBillingFailure(provider, model, message, status ?? 402, startedAt, errorCode);
+    }
+    if (denial === 'auth') {
+        return recordAuthFailure(provider, model, message, status, startedAt, errorCode);
+    }
+    const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError' || /\[TIMEOUT\]|timed out|timeout/i.test(message);
+    const kind = isTimeout ? 'timeout' : (status ? `HTTP ${status}` : 'error');
+    return buildResult(
+        provider,
+        {
+            decision: 'preflight_unavailable',
+            unavailable: true,
+            status,
+            errorCode,
+            reason: `preflight_unavailable (provider=${provider}) - ${kind}; run continues`,
+        },
+        startedAt,
+    );
+}
+
+function recordAuthFailure(
+    provider: string,
+    model: string,
+    message: string,
+    status: number | null,
+    startedAt: number,
+    errorCode?: string | null,
+): BillingEligibilityResult {
+    // Use a neutral auth message so a 403 body with billing wording never becomes billing_failure.
+    const authMessage = status === 403 ? `HTTP 403 auth_failure (provider=${provider})` : message;
+    globalProviderLimiter.recordFailure(provider, model, authMessage, true);
+    const reason = `auth_failure (provider=${provider}) - route cooled for run`;
+    globalProviderLimiter.markBillingIneligible(provider, reason);
+    return buildResult(
+        provider,
+        {
+            ok: false,
+            billingFailure: false,
+            decision: 'auth_failure',
+            status: status ?? 401,
+            errorCode: errorCode ?? extractBillingErrorCode(message),
+            reason,
+        },
+        startedAt,
+    );
+}
+
+function recordBillingFailure(
+    provider: string,
+    model: string,
+    message: string,
+    status: number | null,
+    startedAt: number,
+    errorCode?: string | null,
+): BillingEligibilityResult {
+    globalProviderLimiter.recordFailure(provider, model, message, true);
+    const reason =
+        globalProviderLimiter.getSkipReason(provider, model) ||
+        `billing_failure (provider=${provider}) - route cooled for run`;
+    globalProviderLimiter.markBillingIneligible(provider, reason);
+    return buildResult(
+        provider,
+        {
+            ok: false,
+            billingFailure: true,
+            decision: 'billing_failure',
+            status: status ?? 402,
+            errorCode: errorCode ?? extractBillingErrorCode(message),
+            reason,
+        },
+        startedAt,
+    );
+}
+
+/**
+ * Run-scoped provider billing-eligibility guard.
+ *
+ * A real provider is probed once per run with the smallest real call and a
+ * short timeout. Only HTTP 402 or billing code 2314 is a hard billing_failure
+ * that blocks the provider for the rest of the run (zero retries). A timeout,
+ * 5xx, 429 or any other non-402 response is preflight_unavailable and never
+ * blocks the run.
+ */
+export async function preflightProviderBillingEligibility(input: {
+    provider: string;
+    model: string;
+    apiKey: string;
+    aiClient?: GoogleGenAI;
+    signal?: AbortSignal;
+    /** Run/context object used to scope the per-run cache and eligibility state. */
+    runScope?: object;
+    /** Test-only override for the preflight timeout. */
+    timeoutMs?: number;
+}): Promise<BillingEligibilityResult> {
+    const provider = String(input.provider || '').trim().toLowerCase();
+    const startedAt = Date.now();
+    if (!(PROVIDER_ROSTER as readonly string[]).includes(provider)) {
+        // Simulated and test-only providers are not billable external accounts.
+        return buildResult(provider, { decision: 'exempt', exempt: true, status: 200 }, startedAt);
+    }
+
+    const runScope = input.runScope ?? fallbackRunScope;
+    globalProviderLimiter.beginBillingRunScope(runScope);
+
+    let cache = runPreflightCache.get(runScope);
+    if (!cache) {
+        cache = new Map();
+        runPreflightCache.set(runScope, cache);
+    }
+    const existing = cache.get(provider);
+    if (existing) {
+        const cachedResult = await existing;
+        const reason = cachedResult.reason;
+        return buildResult(
+            provider,
+            {
+                ...cachedResult,
+                reason,
+                ...(cachedResult.billingFailure
+                    ? { ok: false, billingFailure: true, decision: 'billing_failure' }
+                    : cachedResult.decision === 'auth_failure'
+                        ? { ok: false, billingFailure: false, decision: 'auth_failure' }
+                        : cachedResult.unavailable
+                            ? { ok: true, unavailable: true, decision: 'preflight_unavailable' }
+                            : cachedResult.exempt
+                                ? { ok: true, decision: 'exempt' }
+                                : { ok: true, decision: 'eligible' }),
+            },
+            startedAt,
+            true,
+        );
+    }
+
+    const pending = runPreflightOnce({
+        provider,
+        model: input.model,
+        apiKey: input.apiKey,
+        aiClient: input.aiClient,
+        signal: input.signal,
+        timeoutMs: input.timeoutMs ?? BILLING_PREFLIGHT_TIMEOUT_MS,
+    });
+    cache.set(provider, pending);
+    const result = await pending;
+    // Cache all outcomes for the run. A hard billing failure also clears the
+    // provider from the roster through globalProviderLimiter.
+    return result;
+}
+
+/** Clears the per-run preflight cache (tests). */
+export function resetBillingPreflightCache(runScope?: object): void {
+    if (runScope) {
+        runPreflightCache.delete(runScope);
+        return;
+    }
+    // WeakMap has no clear(); tests pass a new scope or reset the limiter scope.
 }

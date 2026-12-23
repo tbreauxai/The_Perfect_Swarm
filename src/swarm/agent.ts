@@ -1685,15 +1685,32 @@ export class Agent {
                 }
             }
 
-            // Billing-eligibility guard: never hand a seat to a provider whose small real
-            // preflight call did not return HTTP 200. HTTP 402/code 2314 is a hard
-            // run-scoped billing_failure with zero retries and blocks the roster for this run.
+            // Billing-eligibility guard: probe the provider once per run with a small real call.
+            // HTTP 402/code 2314 is a hard run-scoped billing_failure (zero retries, blocks the
+            // roster for this run). Timeouts/5xx/429 are preflight_unavailable and never block.
             const billingGate = await preflightProviderBillingEligibility({
                 provider: String(currentTarget.provider),
                 model: preCheck.targetModel,
                 apiKey: currentTarget.apiKey,
                 aiClient: currentTarget.aiClient,
                 signal: runSignal,
+                runScope: context,
+            });
+            context.addEvent({
+                agentRole: eventRole,
+                action: 'Provider Billing Preflight',
+                modelName: `${currentTarget.provider}/${preCheck.targetModel}`,
+                prompt: `Billing preflight decision=${billingGate.decision} status=${billingGate.status ?? 'none'} code=${billingGate.errorCode ?? 'none'} elapsedMs=${billingGate.elapsedMs}${billingGate.cached ? ' cached=true' : ''}`,
+                durationMs: billingGate.elapsedMs,
+                output: {
+                    provider: String(currentTarget.provider),
+                    model: preCheck.targetModel,
+                    status: billingGate.status,
+                    errorCode: billingGate.errorCode,
+                    elapsedMs: billingGate.elapsedMs,
+                    decision: billingGate.decision,
+                    cached: Boolean(billingGate.cached),
+                },
             });
             if (!billingGate.ok) {
                 const skipReason = billingGate.reason || 'billing_preflight_failed';
@@ -1752,6 +1769,9 @@ export class Agent {
                         reason: resolvedReason,
                         errorSnippet: redactedSkipReason,
                         billingPreflightFailed: true,
+                        preflightDecision: billingGate.decision,
+                        errorCode: billingGate.errorCode,
+                        elapsedMs: billingGate.elapsedMs,
                         durationMs: 0
                     }
                 });
