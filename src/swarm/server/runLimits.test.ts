@@ -5,7 +5,9 @@ import {
     RUN_LIMIT_RETRY_AFTER_SECONDS,
     DEFAULT_RUN_DEADLINE_MS,
     OFFLINE_RUN_DEADLINE_MS,
+    FULL_BOARD_RUN_DEADLINE_MS,
     createRunAbort,
+    isFullBoardPagedRun,
     readRunDeadlineMs
 } from './runLimits.ts';
 import { AsyncJobStore } from './asyncJobs.ts';
@@ -193,6 +195,40 @@ describe('run abort', () => {
             OFFLINE_RUN_DEADLINE_MS
         );
         expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '900000' }, { async: true })).toBe(900000);
+    });
+
+    it('classifies only multi-page scorecard boards as full-board paged runs', () => {
+        const events = (count: number) => Array.from({ length: count }, (_, i) => `game-${i}`);
+        expect(isFullBoardPagedRun({ eventIds: events(64), scorecardMode: true })).toBe(true);
+        expect(isFullBoardPagedRun({ eventIds: events(8), settings: { scorecardMode: true } })).toBe(true);
+        expect(isFullBoardPagedRun({ eventIds: events(7), scorecardMode: true })).toBe(false);
+        expect(isFullBoardPagedRun({ eventIds: events(64), scorecardMode: false })).toBe(false);
+        expect(isFullBoardPagedRun(undefined)).toBe(false);
+    });
+
+    it('gives full-board scorecard runs at least 480s for the paged manager pass', () => {
+        expect(readRunDeadlineMs({}, { fullBoard: true })).toBe(FULL_BOARD_RUN_DEADLINE_MS);
+        expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '240000' }, { fullBoard: true })).toBe(
+            FULL_BOARD_RUN_DEADLINE_MS
+        );
+        expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '900000' }, { fullBoard: true })).toBe(900000);
+    });
+
+    it('does not fire the full-board deadline before 480s', () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(1_000_000);
+            const runAbort = createRunAbort({}, undefined, { fullBoard: true });
+            expect((runAbort.signal as any).deadlineAt).toBe(1_000_000 + FULL_BOARD_RUN_DEADLINE_MS);
+            vi.advanceTimersByTime(DEFAULT_RUN_DEADLINE_MS + 1);
+            expect(runAbort.signal.aborted).toBe(false);
+            vi.advanceTimersByTime(FULL_BOARD_RUN_DEADLINE_MS - DEFAULT_RUN_DEADLINE_MS - 1);
+            expect(runAbort.signal.aborted).toBe(true);
+            expect(runAbort.signal.reason).toBe('run_deadline_exceeded');
+            runAbort.cleanup();
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('does not fire the async run deadline before 750s', () => {
