@@ -283,6 +283,15 @@ export async function executeOpenAiCompatibleChat(
         }
     }
 
+    // Billing preflight must read a literal HTTP 200 from the provider response.
+    if (response.ok && response.status !== 200 && options.role === 'billing-preflight') {
+        const bodyText = await response.text().catch(() => '');
+        throw makeHttpError(
+            `${providerLabel} billing preflight returned HTTP ${response.status} (expected 200): ${bodyText}`,
+            response.status
+        );
+    }
+
     if (!response.ok) {
         const errorText = await response.text();
         if (response.status === 400) {

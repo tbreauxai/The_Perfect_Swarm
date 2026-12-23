@@ -4,6 +4,33 @@ import { isBlockedBuiltinTool } from '../tools/blockedBuiltin.ts';
 
 export type { ProviderAdapter, ProviderCallOptions };
 
+export const BILLING_PREFLIGHT_ROLE = 'billing-preflight';
+export const BILLING_PREFLIGHT_PROMPT = 'Reply with the single word ok.';
+export const BILLING_PREFLIGHT_MAX_TOKENS = 8;
+export const BILLING_PREFLIGHT_TIMEOUT_MS = 8000;
+
+/** Small real-call options used to prove provider billing eligibility before seat selection. */
+export function buildBillingPreflightCallOptions(options: ProviderCallOptions): ProviderCallOptions {
+    return {
+        ...options,
+        prompt: BILLING_PREFLIGHT_PROMPT,
+        role: BILLING_PREFLIGHT_ROLE,
+        timeoutMs: Math.min(options.timeoutMs || BILLING_PREFLIGHT_TIMEOUT_MS, BILLING_PREFLIGHT_TIMEOUT_MS),
+        config: {
+            ...(options.config || {}),
+            maxTokens: BILLING_PREFLIGHT_MAX_TOKENS,
+            maxTokensCap: BILLING_PREFLIGHT_MAX_TOKENS,
+            responseMimeType: 'text/plain',
+            groqMode: 'chat',
+            reasoning: { enabled: false, exclude: true },
+            temperature: 0,
+            bypassCache: true,
+            tools: undefined,
+            toolRegistry: undefined,
+        },
+    };
+}
+
 export function buildStandardMessages(options: ProviderCallOptions): any[] {
     const messages: any[] = [];
     if (options.systemInstruction) {

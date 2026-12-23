@@ -1,4 +1,5 @@
-import { cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 
 const DISABLED_REASONING = { enabled: false, exclude: true } as const;
@@ -18,6 +19,11 @@ function isReasoningLengthFailure(err: any, model: string, reasoning: any): bool
 
 export class OpenRouterAdapter implements ProviderAdapter {
     readonly providerName = 'openrouter';
+
+    async preflightBilling(options: ProviderCallOptions): Promise<ProviderBillingPreflightResult> {
+        await this.call(buildBillingPreflightCallOptions(options));
+        return { ok: true, status: 200 };
+    }
 
     async call(options: ProviderCallOptions): Promise<string> {
         const key = cleanToken(options.apiKey);

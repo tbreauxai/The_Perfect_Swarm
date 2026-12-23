@@ -1,4 +1,5 @@
-import { cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 
 export const QUANT_NVIDIA_TIMEOUT_MS = 15000;
@@ -48,6 +49,11 @@ function isNvidiaReasoningLengthFailure(err: any, modelName: string, thinkingDis
 
 export class NvidiaAdapter implements ProviderAdapter {
     readonly providerName = 'nvidia';
+
+    async preflightBilling(options: ProviderCallOptions): Promise<ProviderBillingPreflightResult> {
+        await this.call(buildBillingPreflightCallOptions(options));
+        return { ok: true, status: 200 };
+    }
 
     async call(options: ProviderCallOptions): Promise<string> {
         const key = cleanToken(options.apiKey);

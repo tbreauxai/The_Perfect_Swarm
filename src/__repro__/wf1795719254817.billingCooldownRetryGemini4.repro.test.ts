@@ -78,7 +78,8 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             const elapsedMs = Date.now() - t0;
 
             expect(cohereFetchCount).toBe(1);
-            expect(groqFetchCount).toBe(1);
+            // Groq preflight (HTTP 200) + seat call.
+            expect(groqFetchCount).toBe(2);
             expect(elapsedMs).toBeLessThan(250);
             expect(typeof firstOut).toBe('object');
 
@@ -106,7 +107,8 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             const secondElapsedMs = Date.now() - t1;
 
             expect(cohereFetchCount).toBe(1);
-            expect(groqFetchCount).toBe(2);
+            // Cached Groq eligibility + second seat call.
+            expect(groqFetchCount).toBe(3);
             expect(secondElapsedMs).toBeLessThan(100);
 
             const diag = buildCompactRunDiagnostics({ events: context.events, totalMs: 100 });
@@ -114,7 +116,7 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             expect(billingSkipEntry).toBeDefined();
             expect(billingSkipEntry?.from.startsWith('cohere/')).toBe(true);
             expect(billingSkipEntry?.durationMs).toBe(0);
-            expect(fetchSpy).toHaveBeenCalledTimes(3);
+            expect(fetchSpy).toHaveBeenCalledTimes(4);
         });
 
         it('places HTTP 401, 403, and 429 limit:0 on run-scoped auth/billing cooldown with zero retries', async () => {
@@ -407,7 +409,7 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             const mockClient: any = {
                 models: {
                     generateContent: vi.fn(async (params: any) => {
-                        capturedConfigs.push(params.config);
+                        capturedConfigs.push({ ...params.config, prompt: params.contents });
                         return {
                             text: JSON.stringify({
                                 insights: ['Valid insight'],
@@ -432,9 +434,10 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
                 bypassCache: true
             });
 
-            expect(capturedConfigs).toHaveLength(1);
-            expect(capturedConfigs[0].maxOutputTokens).toBeGreaterThanOrEqual(4096);
-            expect(capturedConfigs[0].thinkingConfig?.thinkingLevel).toBe('LOW');
+            const seatConfig = capturedConfigs.find((cfg) => cfg.prompt === 'Analyze NFL slate');
+            expect(seatConfig).toBeDefined();
+            expect(seatConfig.maxOutputTokens).toBeGreaterThanOrEqual(4096);
+            expect(seatConfig.thinkingConfig?.thinkingLevel).toBe('LOW');
         });
 
         it('throws [PARSE_FAILED:max_tokens] on Gemini 4 MAX_TOKENS truncated output and triggers failover rather than silently succeeding with picks: []', async () => {
@@ -462,7 +465,7 @@ describe('wf-1795719254817: Instant 402 Cooldown, Non-Poisoning Verification Ret
             ).rejects.toThrow(/\[PARSE_FAILED:max_tokens\]/);
 
             // Agent failover check: a1 (gemini-4-hydrogen MAX_TOKENS) fails over to groq backup cleanly
-            vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+            vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
                 new Response(
                     JSON.stringify({
                         choices: [{
