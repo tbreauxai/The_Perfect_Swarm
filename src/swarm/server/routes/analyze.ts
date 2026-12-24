@@ -648,7 +648,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     maxSpeculativeConcurrency: body.maxSpeculativeConcurrency,
                     complexityOverride: body.complexityOverride,
                     bypassCache: requestBypass,
-                    scorecardMode: body.scorecardMode === true,
+                    ...(typeof body.scorecardMode === 'boolean' ? { scorecardMode: body.scorecardMode } : {}),
                     triageMode: body.triageMode,
                     domains: Array.isArray(body.domains) ? body.domains : undefined,
                     ...(typeof body.allowParlay === 'boolean' || scopeCheck.scope.purpose === 'parlay'
@@ -1047,7 +1047,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 maxSpeculativeConcurrency: body.maxSpeculativeConcurrency,
                 complexityOverride: body.complexityOverride,
                 bypassCache: requestBypass,
-                scorecardMode: body.scorecardMode === true,
+                ...(typeof body.scorecardMode === 'boolean' ? { scorecardMode: body.scorecardMode } : {}),
                 triageMode: body.triageMode,
                 domains: Array.isArray(body.domains) ? body.domains : undefined,
                 ...(typeof body.allowParlay === 'boolean' || scopeCheck.scope.purpose === 'parlay'

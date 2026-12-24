@@ -1480,7 +1480,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 output: { verdictV1: true, analystSeats: ["a1", "a2"], picks: 0, criticCalled: false, managerCalled: false },
                                 durationMs: 0
                             });
-                        } else if (blackboard && params.afternoonSeatScope) {
+                        } else if (blackboard && scorecardMode && params.afternoonSeatScope) {
                             // AFTERNOON_SEAT_SCOPE: analysts already saw the full board in the cluster.
                             // Critic sees only proposed legs; manager sees proposals + risks + scope + constraints.
                             const isCriticAgent = (a: any) => /critic|\brisk\b/i.test(String(a?.role || '')) || /critic|\brisk\b/i.test(String(a?.id || ''));
