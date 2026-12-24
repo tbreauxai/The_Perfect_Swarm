@@ -319,6 +319,7 @@ export function resolveSwarmAgents(
         config?: AgentConfig;
         isQuantA1?: boolean;
         peerPrimaryModels?: string[];
+        peerPrimaryTargets?: Array<{ seat?: string; role?: string; provider: string; model?: string }>;
         preserveFallbackOrder?: boolean;
     }
 
@@ -515,6 +516,18 @@ export function resolveSwarmAgents(
         }
     }
 
+    const analystOnlySeats = analystSeats.filter((seat) => seat.kind === 'analyst');
+    for (const seat of analystOnlySeats) {
+        seat.peerPrimaryTargets = analystOnlySeats
+            .filter((other) => other !== seat)
+            .map((other) => ({
+                seat: other.seat,
+                role: other.role,
+                provider: other.provider,
+                model: other.modelName
+            }));
+    }
+
     let criticSeat: PendingSeat | null = null;
     if (dedicatedCriticConfig && !isRemovedProvider(String(dedicatedCriticConfig.provider))) {
         const { key: cKey, client: cClient } = resolveProvider(dedicatedCriticConfig.provider, settings, defaultAi);
@@ -584,6 +597,9 @@ export function resolveSwarmAgents(
             if (peerModels.length > 0) analyst.peerPrimaryModels = peerModels;
         } else if (desc.peerPrimaryModels && desc.peerPrimaryModels.length > 0) {
             analyst.peerPrimaryModels = desc.peerPrimaryModels;
+        }
+        if (desc.peerPrimaryTargets && desc.peerPrimaryTargets.length > 0) {
+            analyst.peerPrimaryTargets = desc.peerPrimaryTargets;
         }
         analyst.id = ac.id || ac.role;
         analyst.maxTokens = ac.maxTokens;

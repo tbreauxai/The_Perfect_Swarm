@@ -1,3 +1,28 @@
+# Afternoon Live-Run Breaks (Failover Success, Diversity Guard, Dry Build, Failed Row)
+
+Branch: `fix/afternoon-live-breaks`; base `main` `c8b78d59` (PR #430).
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Pulled `main` `c8b78d59`; mapped seat-scope critic guard, analyst fallback chain, afternoon dry build, and failed morning row path.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Seat-scope critic failover: a valid scoped critic answer from any provider now marks critic parsed and healthy; stage-2 audit no longer fails it; fail closed only when every critic provider fails.
+- [x] Analyst diversity guard: fallbacks prefer provider/model not used by the other analyst; colliding fallback answer is kept and records `diversity_degraded` in run events, tracer log, and diagnostics.
+- [x] `scripts/dry-build-afternoon-prompt.ts`: loads `.env`, takes a date, resolves day event ids from `game_context_current`, builds scoped groups (batched to wire limits), and clearly labels fixture fallback.
+- [x] `recordFailedGameJudgment` now writes `status: 'judge_failed'` (allowed by `game_judgments_status_check`); remaining skipped games record `stopReason` after a provider-block stop.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Added `seatScopeCriticFailover.test.ts` and `agent.diversity.test.ts`; updated `perGameBeta.test.ts` for `judge_failed` and stop reason.
+- [x] `npm run lint` passes; affected suites pass; fixture fallback dry run labels `fixtureUsed: true`.
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `task.md`, `implementation_plan.md`, `walkthrough.md`; regenerated architecture map.
+
+## **[Stage 5 | Persona: Git Master]**
+- [ ] Commit, push `fix/afternoon-live-breaks`, open one PR against `main`.
+
+---
+
 # Afternoon Seat Scope (Default-Off Flag)
 
 Branch: `feat/seat-scope`; base `main` `9caca40c` (PR #429).

@@ -572,7 +572,11 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
         stopReason = failureReason;
         for (const rest of gameEntries.slice(index + 1)) {
           skipped += 1;
-          skippedGames.push({ eventId: rest.game.eventId, reason: 'run_budget_exceeded' });
+          skippedGames.push({
+            eventId: rest.game.eventId,
+            reason: 'run_budget_exceeded',
+            ...(stopReason ? { stopReason } : {})
+          });
           reports.push({
             eventId: rest.game.eventId,
             matchup: `${rest.game.awayTeam} @ ${rest.game.homeTeam}`,
@@ -582,7 +586,8 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
             tokens: 0,
             durationMs: 0,
             criticAgreed: null,
-            reason: `provider_cap_blocked: ${blockedProvider}`
+            reason: `provider_cap_blocked: ${blockedProvider}`,
+            ...(stopReason ? { stopReason } : {})
           });
         }
         break;

@@ -1,3 +1,21 @@
+# Afternoon Live-Run Breaks — Implementation Plan
+
+## Base / Branch
+- Base: `main` `c8b78d59`
+- Branch: `fix/afternoon-live-breaks`
+
+## Fixes
+1. `src/swarm/engine/index.ts`: track seat-scope critic success, skip the later scorecard critic audit failure when the scoped critic answered, and fail closed only on a critic chain failure. Regression: `src/swarm/engine/seatScopeCriticFailover.test.ts`.
+2. `src/swarm/agent.ts` + `agentResolution.ts` + `runDiagnostics.ts`: analyst fallback chain reorders around peer active targets; colliding fallback records a `diversity_degraded` event, tracer entry, and diagnostics note while keeping the answer. Regression: `src/swarm/agent.diversity.test.ts`.
+3. `scripts/dry-build-afternoon-prompt.ts`: loads env via `loadEnvFiles`, resolves day groups from `game_context_current`, batches to `retrievalContext` limits, merges reads, and outputs `fixtureUsed` / `fixtureWarning` when using fixture data.
+4. `src/swarm/morning/supabase.ts`, `perGameBeta.ts`, `types.ts`: failed row status changes from invalid `failed` to allowed `judge_failed`; skipped games after a provider-block stop carry `stopReason`. Constraint unchanged in this PR.
+
+## DB report (no migration applied)
+- Database `postgres` in Supabase project `uthqgfryvdyccvhosfpu`.
+- `public.game_judgments` constraint `game_judgments_status_check`: `CHECK ((status = ANY (ARRAY['judged'::text, 'awaiting_lines'::text, 'live'::text, 'final'::text, 'void'::text, 'judge_failed'::text])))`.
+
+---
+
 # Afternoon Seat Scope — Implementation Plan
 
 ## Goal

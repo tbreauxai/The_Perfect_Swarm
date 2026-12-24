@@ -63,6 +63,8 @@ export interface MorningSkippedGame {
     | 'judge_output_rejected'
     | 'judge_output_invalid'
     | 'judge_error';
+  /** Named stop reason for games skipped after a provider block stopped the run. */
+  stopReason?: string;
 }
 
 export interface PerGameBetaSeatReport {
@@ -87,6 +89,8 @@ export interface PerGameBetaGameReport {
   reason?: string;
   stage?: 'analyst' | 'critic' | 'persist';
   lastProviderAnswered?: string | null;
+  /** Named stop reason for games skipped after a provider block stopped the run. */
+  stopReason?: string;
 }
 
 export interface PerGameBetaSummary {

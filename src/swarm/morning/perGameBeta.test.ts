@@ -160,7 +160,7 @@ describe('morning per-game beta', () => {
     expect(result.errors[0]?.eventId).toBe('nfl-g2');
 
     const failedWrite = capture.writes.find((w) => w.body?.event_id === 'nfl-g2');
-    expect(failedWrite?.body?.status).toBe('failed');
+    expect(failedWrite?.body?.status).toBe('judge_failed');
     expect(failedWrite?.body?.model_snapshot?.per_game_beta?.reason).toContain('malformed provider payload');
     expect(failedWrite?.body?.model_snapshot?.per_game_beta?.last_provider_answered).toBe('gemini/gemini-3.5-flash-lite');
 
@@ -242,6 +242,13 @@ describe('morning per-game beta', () => {
     expect(result.perGameBeta?.skipped).toBe(1);
     expect(result.perGameBeta?.finished).toBe(0);
     expect(runSeat).toHaveBeenCalledTimes(1);
+    expect(result.perGameBeta?.stopReason).toContain('daily cap reached');
+    const skippedGame = result.skippedGames?.find((s) => s.eventId === 'nfl-g2');
+    expect(skippedGame?.reason).toBe('run_budget_exceeded');
+    expect(skippedGame?.stopReason).toContain('daily cap reached');
+    const skippedReport = result.perGameBeta?.games.find((g) => g.eventId === 'nfl-g2');
+    expect(skippedReport?.status).toBe('skipped');
+    expect(skippedReport?.stopReason).toContain('daily cap reached');
   });
 
   it('keeps the default morning path and afternoon path unchanged when beta is off', async () => {
