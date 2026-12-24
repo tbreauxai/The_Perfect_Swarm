@@ -1,3 +1,28 @@
+# Cut 3 Merged Live Check + Cut 4 Plan: Prompt Fit and Paging
+
+Branch: `plan/cut-4-prompt-fit-paging` from merged main `20d132b261b86478b5299111b6a49e6a689e9a72` (PR #438). Planning only: no code, flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 3 merged live check)
+- [x] Render serves `20d132b2`: commit time 2026-12-24T23:35:04Z; root `last-modified` 23:35:30 GMT with `x-render-origin-server: Render`; root HTML SHA-256 `7c75d4b0c41ad984ff38d04dabb836c1768ef96d8bea2a96cd5741d44351dc36` matches local build from `20d132b2`; `/api/health` -> 200 `{"status":"ok","edge":true,"profiles":"ready"}`; `/api/ready` -> 200 `{"status":"ready","profiles":"ready","cortex":"ready"}`.
+- [x] Protected GETs all 200 with token not printed: `/api/swarm/config` 265 bytes and `/api/swarm/capabilities` 18,656 bytes exact byte matches to prior live values; six `/api/swarm/models?provider=...` exact matches: gemini 12 fresh, groq 4 fresh, openrouter 3 fresh, cohere 1 stale, cloudflare 3 fresh, nvidia 17 fresh.
+- [x] Minimal free-model, no-odds analyze probe run once: HTTP 200 in 6.04s at 2026-12-24T23:38:36Z–23:38:42Z, workflowId `wf-1798155516726`, `x-swarm-contract: 1`, status complete, partial=false, degraded=[], model_substitutions=[], tools_called=[], picks=[], `ui_title`: `Error Smoke Check Dashboard`. Attempts 1 each, failovers 0 (a1 Groq `openai/gpt-oss-20b` 505ms/141 completion tokens; manager Gemini `gemini-3.5-flash-lite` 2,108ms/347 completion tokens); no timeout; debug GET 200.
+- [x] Probe analyzed without odds pull or game/judgment write (analyze path writes no `game_judgments`; `tools_called: []`, `picks: []`); a `swarm_run_debug` row may persist if `SWARM_RUN_DEBUG_PERSIST=1` (debug endpoint returned 200). Direct DB verification unavailable: Supabase MCP Unauthorized, Postgres MCP DNS failure, and connected Supabase account exposes only personal project `uthqgfryvdyccvhosfpu`, not `uatbvreevshidjossbky`. No flag, env, migration, deploy, or merge changed.
+
+## **[Stage 1 | Persona: Architect]** (cut 4 plan, planning only)
+- [x] Researched prompt fit and paging owners on `20d132b2`; wrote cut 4 plan in `implementation_plan.md`: `src/swarm/promptFitPolicy.ts` API, exact moved/deleted files and call sites, preserved behavior, zero intentional behavior changes for approval, tests, 10-scenario parity dump against `20d132b2`, and rollback.
+- [x] No implementation changes; plan docs only (`implementation_plan.md`, `task.md`, `walkthrough.md`).
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 4 plan)
+- [x] Verify plan doc diff is docs-only and clean (`git diff --check`); no code tests needed for docs-only.
+
+## **[Stage 4 | Persona: Scribe]** (cut 4 plan)
+- [x] Update `walkthrough.md` with cut 3 live check results and cut 4 plan.
+
+## **[Stage 5 | Persona: Git Master]** (cut 4 plan)
+- [x] Commit and push plan branch; open new PR; no merge or deploy.
+
+---
+
 # Cut 2 Merged Live Check + Cut 3 Plan: Seat Chain Policy
 
 Branch: `plan/cut-3-seat-chain-policy` from merged main `118c18d075337b2fe18962b36ab3dacf938d6107`; implementation in PR #438. No flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.
