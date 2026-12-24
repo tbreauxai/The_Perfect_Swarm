@@ -11,13 +11,13 @@ import {
     GEMINI_FREE_TIER_MODELS,
     remapDeprecatedGeminiModel,
 } from './server/modelsProvider.ts';
-import { MANAGER_CHAIN, buildManagerChain } from './engine/managerChain.ts';
+import { MANAGER_CHAIN, buildManagerChain } from './seatChainPolicy.ts';
 import { resolveSwarmAgents } from './engine/agentResolution.ts';
 import {
     applyMorningProviderPolicy,
     MORNING_NO_GROQ_JUDGE_REPLACEMENTS,
     MORNING_NO_GROQ_SEAT_REPLACEMENTS,
-} from './engine/morningProviders.ts';
+} from './seatChainPolicy.ts';
 import { buildDefaultAgents } from './morning/index.ts';
 import { DEFAULT_SWARM_SETTINGS } from '../hooks/useSwarmSettings.ts';
 import { WORKING_MODELS } from '../components/optimization/optimizationCaches.ts';

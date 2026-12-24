@@ -4,6 +4,22 @@ import { SwarmContext } from '../context.ts';
 import { buildCompactRunDiagnostics, buildSeatFallbackSummary, buildTimeoutSummaryLine, type SeatAttemptDiagnostic } from '../engine/runDiagnostics.ts';
 import { RunSeatCallTracker } from '../engine/seatCallTracker.ts';
 import type { Provider, ProviderCredential, SeatCallTracker } from '../types.ts';
+import {
+  PER_GAME_ANALYST_MODEL,
+  PER_GAME_ANALYST_PROVIDER,
+  PER_GAME_CRITIC_FALLBACKS,
+  PER_GAME_CRITIC_FALLBACK_MODEL,
+  PER_GAME_CRITIC_MODEL,
+  PER_GAME_CRITIC_PROVIDER
+} from '../seatChainPolicy.ts';
+export {
+  PER_GAME_ANALYST_MODEL,
+  PER_GAME_ANALYST_PROVIDER,
+  PER_GAME_CRITIC_FALLBACKS,
+  PER_GAME_CRITIC_FALLBACK_MODEL,
+  PER_GAME_CRITIC_MODEL,
+  PER_GAME_CRITIC_PROVIDER
+} from '../seatChainPolicy.ts';
 import { estimateTokens } from '../telemetry.ts';
 import {
   computeModelSnapshot,
@@ -34,11 +50,6 @@ import type {
 } from './types.ts';
 
 export const MORNING_PER_GAME_BETA_ENV = 'MORNING_PER_GAME_BETA';
-export const PER_GAME_ANALYST_PROVIDER: Provider = 'gemini';
-export const PER_GAME_ANALYST_MODEL = 'gemini-3.5-flash-lite';
-export const PER_GAME_CRITIC_PROVIDER: Provider = 'nvidia';
-export const PER_GAME_CRITIC_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
-export const PER_GAME_CRITIC_FALLBACK_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 export const PER_GAME_ANALYST_ROLE = 'Per-Game Analyst';
 export const PER_GAME_CRITIC_ROLE = 'Risk Critic';
 /** One board pull for the whole morning, already done by runMorningSlate before this loop. */
@@ -619,7 +630,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
           role: PER_GAME_CRITIC_ROLE,
           provider: PER_GAME_CRITIC_PROVIDER,
           model: PER_GAME_CRITIC_MODEL,
-          fallbackModels: [{ provider: PER_GAME_CRITIC_PROVIDER, model: PER_GAME_CRITIC_FALLBACK_MODEL }],
+          fallbackModels: PER_GAME_CRITIC_FALLBACKS.map((fb) => ({ provider: fb.provider, model: fb.modelName })),
           prompt: criticPrompt,
           systemInstruction: CRITIC_SYSTEM,
           env,

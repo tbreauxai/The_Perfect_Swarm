@@ -9,7 +9,7 @@ import {
     resolveCriticPromptLimitInfo
 } from '../agent.ts';
 import type { SwarmContext } from '../context.ts';
-import type { Provider, ProviderCredential, SwarmEngineSettings } from '../types.ts';
+import type { ProviderCredential, SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig } from '../experiment.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import { estimateTokens, globalProviderLimiter } from '../providers/limiter.ts';
@@ -128,7 +128,19 @@ import {
     scrubNoPicksToEvaluateText
 } from '../tools/criticAudit.ts';
 import { buildVerifierEvidence } from './verifierEvidence.ts';
-import { resolveManagerProviderTargets } from './managerPageDispatch.ts';
+import { classifyCallFailure } from '../providers/callExecutor.ts';
+import {
+    classifySeatRole,
+    evaluateSeatFailureParking,
+    getSeatChainState,
+    isProjectWideSiblingFailure,
+    isSeatTargetParked,
+    parkSeatTarget,
+    recordSeatTargetFailure,
+    resolveAgentTargets,
+    resolveAnalystJsonRecoveryTargets,
+    selectSeatFailoverTarget
+} from '../seatChainPolicy.ts';
 import { parseCallerScorecardRuleset, type CallerScorecardPayload } from './callerScorecards.ts';
 import type { UniversalDataFrame } from './universalNormalizer.ts';
 import {
@@ -2270,32 +2282,70 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         ? forcedChain
                         : forcedTarget?.provider
                             ? [forcedTarget]
-                            : resolveManagerProviderTargets(analyst);
+                            : resolveAgentTargets(analyst);
                 const targets: Array<SeatFailoverTarget | undefined> = chain.length > 0 ? chain : [undefined];
+                const seatState = getSeatChainState(context, seat);
+                const seatKind = classifySeatRole(analyst.role, seat);
                 let lastError: any;
-                for (let i = 0; i < targets.length; i++) {
+                let i = 0;
+                while (i < targets.length) {
                     const target = targets[i];
+                    const targetProvider = String(target?.provider || analyst.provider);
+                    const targetModel = String(target?.modelName || (analyst as any).modelName || '');
+                    if (target && isSeatTargetParked(context, seat, targetProvider, targetModel)) {
+                        i += 1;
+                        continue;
+                    }
                     const attemptStartedAt = Date.now();
                     try {
                         return await params.run(target);
                     } catch (err: any) {
                         lastError = err;
                         const reason = String(err?.message || err || 'seat_provider_failed');
-                        const nextTarget = targets[i + 1];
+                        const failure = classifyCallFailure(err, { provider: targetProvider });
+                        const failureRecord = recordSeatTargetFailure(seatState, targetProvider, targetModel);
+                        const parking = evaluateSeatFailureParking({
+                            seatKind,
+                            failure,
+                            capOrTpm: failure.capOrTpm,
+                            failures: failureRecord.failures,
+                            maxFailures: seatState?.failureBudget.maxFailures
+                        });
+                        if (parking.parkNow && parking.reason) {
+                            parkSeatTarget(context, seat, targetProvider, targetModel, parking.reason);
+                        }
+                        const selection = selectSeatFailoverTarget({
+                            chain: targets as ProviderCredential[],
+                            currentIndex: i,
+                            provider: targetProvider,
+                            failure,
+                            projectWideSiblingFailure: isProjectWideSiblingFailure(targetProvider, err),
+                            scope: context,
+                            seat,
+                            modelResolver: (cand) => String(cand.modelName || '')
+                        });
+                        let nextIndex = i + 1;
+                        let nextTarget = targets[nextIndex];
+                        if (selection.skipSiblingProviders.length > 0) {
+                            nextIndex = selection.targetIndex !== null
+                                ? selection.targetIndex
+                                : Math.min(targets.length, selection.nextIndex + 1);
+                            nextTarget = (selection.target as SeatFailoverTarget | null) || targets[nextIndex];
+                        }
                         if (!nextTarget) break;
                         context.addEvent({
                             agentRole: analyst.role,
                             action: params.kind === 'scorecard'
                                 ? 'Scorecard Seat Provider Failover'
                                 : 'Seat Page Provider Failover',
-                            modelName: `${target?.provider || analyst.provider} / ${target?.modelName || (analyst as any).modelName || 'default'}`,
-                            prompt: `Seat '${seat}' page ${params.pageNumber}/${params.totalPages} failed on ${target?.provider || analyst.provider}; retrying the same page on ${nextTarget.provider}.`,
+                            modelName: `${targetProvider} / ${targetModel || 'default'}`,
+                            prompt: `Seat '${seat}' page ${params.pageNumber}/${params.totalPages} failed on ${targetProvider}; retrying the same page on ${nextTarget.provider}.`,
                             error: reason.slice(0, 240),
                             output: {
                                 seat,
                                 page: params.pageNumber,
                                 pages: params.totalPages,
-                                fromProvider: target?.provider || analyst.provider,
+                                fromProvider: targetProvider,
                                 toProvider: nextTarget.provider,
                                 retriedSamePage: true,
                                 reason: reason.slice(0, 120),
@@ -2303,6 +2353,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             },
                             durationMs: Date.now() - attemptStartedAt
                         });
+                        i = nextIndex;
                     }
                 }
                 const exhausted = lastError || new Error('seat_provider_chain_exhausted: no_remaining_provider');
@@ -2642,60 +2693,16 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             .filter(Boolean)
                     )
                     : new Set<string>();
-                const fastJsonBackups: Array<{ provider: Provider; modelName: string }> = [
-                    ...(isQuantA1Seat ? [{ provider: 'gemini' as Provider, modelName: 'gemini-4-hydrogen' }] : []),
-                    { provider: 'cloudflare', modelName: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
-                    { provider: 'groq', modelName: 'qwen/qwen3.8-27b' },
-                    { provider: 'groq', modelName: 'openai/gpt-oss-20b' },
-                    { provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
-                    { provider: 'gemini', modelName: 'gemini-3.5-flash-lite' }
-                ];
-                let failoverTarget: { provider: Provider; modelName: string; key: string; client?: any } | null = null;
-                for (const cand of fastJsonBackups) {
-                    if (
-                        String(cand.provider).toLowerCase() === String(analyst.provider).toLowerCase() &&
-                        cand.modelName.toLowerCase() === String(analyst.modelName || '').toLowerCase()
-                    ) {
-                        continue;
-                    }
-                    if (peerPrimarySet.has(cand.modelName.toLowerCase())) continue;
-                    if (isModelDead(cand.provider, cand.modelName)) continue;
-                    if (!globalProviderLimiter.isAvailable(cand.provider, cand.modelName)) continue;
-                    const resolved = resolveProvider(cand.provider, settings || {});
-                    if (resolved.key || resolved.client) {
-                        failoverTarget = {
-                            provider: cand.provider,
-                            modelName: cand.modelName,
-                            key: resolved.key,
-                            client: resolved.client
-                        };
-                        break;
-                    }
-                }
-                if (!failoverTarget && typeof (analyst as any).getFallbacks === 'function') {
-                    for (const fb of (analyst as any).getFallbacks() || []) {
-                        const fbProv = String(fb.provider || '').toLowerCase();
-                        const fbModel = String(fb.modelName || '');
-                        if (
-                            fbProv === String(analyst.provider).toLowerCase() &&
-                            fbModel.toLowerCase() === String(analyst.modelName || '').toLowerCase()
-                        ) {
-                            continue;
-                        }
-                        if (fbModel && peerPrimarySet.has(fbModel.toLowerCase())) continue;
-                        if (fbModel && isModelDead(fbProv, fbModel)) continue;
-                        if (!globalProviderLimiter.isAvailable(fbProv, fbModel || undefined)) continue;
-                        if (fb.apiKey || fb.aiClient) {
-                            failoverTarget = {
-                                provider: fb.provider,
-                                modelName: fbModel,
-                                key: fb.apiKey || '',
-                                client: fb.aiClient
-                            };
-                            break;
-                        }
-                    }
-                }
+                const recoveryPeerModels: string[] = Array.from(peerPrimarySet, (value) => String(value));
+                const recoveryTargets = resolveAnalystJsonRecoveryTargets({
+                    analyst,
+                    settings,
+                    isQuantA1: isQuantA1Seat,
+                    peerPrimaryModels: recoveryPeerModels,
+                    scope: context,
+                    seat
+                });
+                const failoverTarget = recoveryTargets[0] || null;
 
                 let recovered = false;
                 if (failoverTarget) {
@@ -2762,6 +2769,19 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             seatParseFeedbackRecorded = true;
                         }
                     } catch (backupErr: any) {
+                        const backupFailure = classifyCallFailure(backupErr, { provider: String(failoverTarget.provider) });
+                        const backupState = getSeatChainState(context, seat);
+                        const backupRecord = recordSeatTargetFailure(backupState, String(failoverTarget.provider), String(failoverTarget.modelName || ''));
+                        const backupParking = evaluateSeatFailureParking({
+                            seatKind: classifySeatRole(analyst.role, seat),
+                            failure: backupFailure,
+                            capOrTpm: backupFailure.capOrTpm,
+                            failures: backupRecord.failures,
+                            maxFailures: backupState?.failureBudget.maxFailures
+                        });
+                        if (backupParking.parkNow && backupParking.reason) {
+                            parkSeatTarget(context, seat, String(failoverTarget.provider), String(failoverTarget.modelName || ''), backupParking.reason);
+                        }
                         context.addEvent({
                             agentRole: analyst.role,
                             action: 'Failed execution',

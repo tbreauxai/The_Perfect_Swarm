@@ -2,8 +2,8 @@
 
 ## Base / Branch
 - Base: merged main `118c18d075337b2fe18962b36ab3dacf938d6107` (PR #437, cut 2).
-- Plan branch: `plan/cut-3-seat-chain-policy` (planning only in this turn; no code changes).
-- Implementation will be one PR, one branch, with no flags, env, DB migration, deploy, odds pull, or persistent writes.
+- Branch: `plan/cut-3-seat-chain-policy` (plan + implementation in PR #438).
+- Implementation: one PR, one branch, with no flags, env, DB migration, deploy, odds pull, persistent writes, or merge. Approved intentional changes: shared 2-failure budget per seat + `provider::model`; consistent Gemini sibling skip in pages/verifier/JSON recovery with `Agent.run` unchanged.
 
 ## Goal
 One portable module, `src/swarm/seatChainPolicy.ts`, owns seat order, seat attempt/failure budget, run-scoped parking, and sibling skip. Existing chain builders, Agent failover selection, page dispatch, verifier selection, and per-game seats delegate to it. `src/swarm` stays free of Node-only APIs.

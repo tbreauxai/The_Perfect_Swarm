@@ -1,7 +1,7 @@
 import type { GoogleGenAI } from '@google/genai';
 import type { Provider, AgentRunConfig, ProviderCredential } from './types.ts';
 import { SwarmContext } from './context.ts';
-import { ProviderRegistry, isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from './providers/registry.ts';
+import { ProviderRegistry, NO_REMAINING_PROVIDER_OUTCOME } from './providers/registry.ts';
 import { sanitizeModelOutput, extractLargestValidJson } from './providers/adapter.ts';
 import { recordRunDebugFailover } from './engine/runDebugRecord.ts';
 import { getContextSeatCallTracker } from './engine/seatCallTracker.ts';
@@ -37,9 +37,21 @@ import { parseRetryAfterMs } from './utils/httpTimeouts.ts';
 import { isModelDead, DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 import { isGroqGptOss120b, isManagerSeatRole, resolveGroqGptOss120bReasoningEffort } from './providers/groq.ts';
 import {
+    analystTargetsCollide,
+    classifySeatRole,
+    decideCallTransition,
+    evaluateSeatFailureParking,
+    findNextSeatTarget,
+    getSeatChainState,
+    getSeatTargetParkReason,
     isFree1MContextModel,
-    isManagerLongContextRoutingEnabled
-} from './engine/seatIndependence.ts';
+    isManagerLongContextRoutingEnabled,
+    parkSeatTarget,
+    recordSeatTargetFailure,
+    resolveAgentRuntimeChain,
+    resolveSeatAttemptBudget,
+    selectSeatFailoverTarget
+} from './seatChainPolicy.ts';
 import { findPromptSection, PROMPT_TRIM_MARKER, trimPromptToLimit } from './engine/promptTrimmer.ts';
 import { globalPayloadCache, PayloadCache } from './cache.ts';
 import { parseJsonSafe, parseJsonSafeWithStatus, parseStrictJsonObject, guardManagerResponse, guardAnalystResponse, isUsableManagerOutput } from './parser.ts';
@@ -54,8 +66,7 @@ import {
   getSeatRuntimeBudget,
   GEMINI_REQUEST_POLICY
 } from './capabilityRegistry.ts';
-import { getSeatModelFailure, isSeatModelFailed, markSeatModelFailed } from './seatModelFailures.ts';
-import { classifyCallFailure, decideCallTransition } from './providers/callExecutor.ts';
+import { classifyCallFailure } from './providers/callExecutor.ts';
 
 export { DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 
@@ -1098,29 +1109,31 @@ function hasHealthyFastAlternative(
     systemInstruction: string | undefined,
     groqMode?: 'chat' | 'morning',
     criticMode?: boolean,
-    agentId?: string
+    agentId?: string,
+    scope?: object | null,
+    seat?: string
 ): boolean {
-    for (let j = currentIndex + 1; j < targetChain.length; j++) {
-        const cand = targetChain[j];
-        if (cand === undefined) continue;
-        const candModel = resolveTargetModelName(cand, primaryProvider, defaultModelName);
-        if (isModelDead(String(cand.provider), candModel)) continue;
-        const candCheck = checkTargetLimits(
-            cand,
-            defaultModelName,
-            prompt,
-            systemInstruction,
-            FAILOVER_MAX_TPM_WAIT_MS,
-            groqMode,
-            primaryProvider,
-            criticMode,
-            agentId
-        );
-        if (candCheck.ok && candCheck.estimatedWaitMs <= FAILOVER_MAX_TPM_WAIT_MS) {
-            return true;
+    return findNextSeatTarget({
+        chain: targetChain,
+        startIndex: currentIndex + 1,
+        scope,
+        seat,
+        modelResolver: (cand) => resolveTargetModelName(cand, primaryProvider, defaultModelName),
+        predicate: (cand) => {
+            const candCheck = checkTargetLimits(
+                cand,
+                defaultModelName,
+                prompt,
+                systemInstruction,
+                FAILOVER_MAX_TPM_WAIT_MS,
+                groqMode,
+                primaryProvider,
+                criticMode,
+                agentId
+            );
+            return candCheck.ok && candCheck.estimatedWaitMs <= FAILOVER_MAX_TPM_WAIT_MS;
         }
-    }
-    return false;
+    }) !== null;
 }
 
 export function isQuantOpenRouterReasoningEnabled(): boolean {
@@ -1150,22 +1163,6 @@ function getAnalystActiveMap(context: SwarmContext): Map<string, ActiveAnalystTa
         analystActiveTargetsByContext.set(context as object, map);
     }
     return map;
-}
-
-function modelFamilyForDiversity(model?: string): string {
-    return String(model || '').trim().toLowerCase().replace(/^[a-z0-9_-]+\//, '');
-}
-
-function analystTargetsCollide(
-    a: { provider: string; model: string },
-    b: { provider: string; model: string }
-): boolean {
-    const aModel = modelFamilyForDiversity(a.model);
-    const bModel = modelFamilyForDiversity(b.model);
-    if (!aModel || !bModel) return false;
-    if (aModel === bModel) return true;
-    return String(a.provider || '').toLowerCase() === String(b.provider || '').toLowerCase() &&
-        String(a.model || '').toLowerCase() === String(b.model || '').toLowerCase();
 }
 
 export class Agent {
@@ -1265,38 +1262,6 @@ export class Agent {
         const timeoutMs = seatTimeoutBudgetMs ?? rawTimeoutMs; // Fresh per-target budget; analysts fit a thinking reply.
 
         const lb = (config?.loadBalancer as AdaptiveLoadBalancer) || this.loadBalancer || globalLoadBalancer;
-        const removedProvidersSeen = new Set<string>();
-        const rejectRemovedTarget = (cred: ProviderCredential | undefined | null): boolean => {
-            if (!cred || !cred.provider) return false;
-            if (!isRemovedProvider(String(cred.provider))) return false;
-            removedProvidersSeen.add(String(cred.provider).toLowerCase());
-            return true;
-        };
-        const rawCandidateFallbacks =
-            Array.isArray(config?.fallbackProviders) && config.fallbackProviders.length > 0
-                ? config.fallbackProviders
-                : this.fallbacks;
-        const candidateFallbacks = rawCandidateFallbacks.filter((fb) => !rejectRemovedTarget(fb));
-        const sortedFallbacks = candidateFallbacks.length > 1 && !this.preserveFallbackOrder
-            ? [...candidateFallbacks].sort((a, b) => lb.calculateScore(b.provider) - lb.calculateScore(a.provider))
-            : candidateFallbacks;
-
-        const peerPrimarySet = isQuantRole && isQuantOpenRouterReasoningEnabled()
-            ? new Set((this.peerPrimaryModels || []).map((m) => String(m || '').trim().toLowerCase()).filter(Boolean))
-            : new Set<string>();
-        const filteredFallbacks = peerPrimarySet.size > 0
-            ? sortedFallbacks.filter((fb) => {
-                const fbModel = resolveTargetModelName(fb, this.provider, this.modelName).toLowerCase();
-                return !fbModel || !peerPrimarySet.has(fbModel);
-            })
-            : sortedFallbacks;
-
-        const forcedTargetRaw = (config as any)?.forceTarget as ProviderCredential | undefined;
-        const forcedTarget = forcedTargetRaw && !rejectRemovedTarget(forcedTargetRaw) ? forcedTargetRaw : undefined;
-        const forcedTargetChainRaw = (config as any)?.forceTargetChain as ProviderCredential[] | undefined;
-        const forcedTargetChain = Array.isArray(forcedTargetChainRaw)
-            ? forcedTargetChainRaw.filter((target): target is ProviderCredential => Boolean(target && target.provider) && !rejectRemovedTarget(target))
-            : [];
         const primaryCredential: ProviderCredential = {
             provider: this.provider,
             modelName: this.modelName,
@@ -1339,25 +1304,28 @@ export class Agent {
             return Array.from(bySeat.values());
         };
         const peerTargetsAtStart = isAnalystSeat ? currentPeerTargets() : [];
-        const diverseFallbacks = isAnalystSeat && peerTargetsAtStart.length > 0
-            ? (() => {
-                const nonColliding: ProviderCredential[] = [];
-                const colliding: ProviderCredential[] = [];
-                for (const fb of filteredFallbacks) {
-                    const fbModel = resolveTargetModelName(fb, String(this.provider), this.modelName);
-                    const isCollision = peerTargetsAtStart.some((peer) =>
-                        analystTargetsCollide({ provider: String(fb.provider), model: fbModel }, peer)
-                    );
-                    (isCollision ? colliding : nonColliding).push(fb);
-                }
-                return [...nonColliding, ...colliding];
-            })()
-            : filteredFallbacks;
-        const targetChain: ProviderCredential[] = forcedTargetChain.length > 0
-            ? forcedTargetChain
-            : forcedTarget
-                ? [forcedTarget]
-                : [primaryCredential, ...diverseFallbacks].filter((target) => !rejectRemovedTarget(target));
+        const rawCandidateFallbacks =
+            Array.isArray(config?.fallbackProviders) && config.fallbackProviders.length > 0
+                ? config.fallbackProviders
+                : this.fallbacks;
+        const peerPrimarySet = isQuantRole && isQuantOpenRouterReasoningEnabled()
+            ? new Set((this.peerPrimaryModels || []).map((m) => String(m || '').trim().toLowerCase()).filter(Boolean))
+            : new Set<string>();
+        const runtimeChain = resolveAgentRuntimeChain({
+            primary: primaryCredential,
+            fallbackProviders: rawCandidateFallbacks,
+            preserveFallbackOrder: this.preserveFallbackOrder,
+            fallbackScore: (provider) => lb.calculateScore(provider),
+            peerPrimarySet,
+            peerTargetsAtStart,
+            isAnalystSeat,
+            resolveModelName: resolveTargetModelName,
+            forcedTarget: (config as any)?.forceTarget as ProviderCredential | undefined,
+            forcedTargetChain: (config as any)?.forceTargetChain as ProviderCredential[] | undefined
+        });
+        const removedProvidersSeen = new Set<string>(runtimeChain.removedProviders);
+        const forcedTargetChain = runtimeChain.forcedTargetChain;
+        const targetChain: ProviderCredential[] = runtimeChain.targets;
         if (targetChain.length === 0) {
             const removed = Array.from(removedProvidersSeen);
             const message = `${NO_REMAINING_PROVIDER_OUTCOME}: no provider target remains in the chain${removed.length > 0 ? ` (removed: ${removed.join(', ')})` : ''}`;
@@ -1393,6 +1361,7 @@ export class Agent {
         let lastFailedModel = this.modelName;
         let truncatedJsonRetryUsed = false;
         const seatLabel = String(this.id || this.role);
+        const seatState = getSeatChainState(context, seatLabel);
         let capacityChainActive = false;
         let nonCapacityFailureSeen = false;
         const capacityFailures: Array<{
@@ -1430,19 +1399,15 @@ export class Agent {
                 lastFailedProvider = String(currentTarget.provider);
                 lastFailedModel = targetModel;
                 lastError = new Error(`model marked dead by catalog probe`);
-                let deadFallback: ProviderCredential | undefined;
-                let deadFallbackModel = '';
-                for (let j = targetIdx + 1; j < targetChain.length; j++) {
-                    const cand = targetChain[j];
-                    if (cand === undefined) continue;
-                    const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
-                    if (isModelDead(String(cand.provider), candModel)) continue;
-                    if (!globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) {
-                        deadFallback = cand;
-                        deadFallbackModel = candModel;
-                        break;
-                    }
-                }
+                const deadNext = findNextSeatTarget({
+                    chain: targetChain,
+                    startIndex: targetIdx + 1,
+                    scope: context,
+                    seat: seatLabel,
+                    modelResolver: (cand) => resolveTargetModelName(cand, String(this.provider), this.modelName)
+                });
+                const deadFallback = deadNext?.target;
+                const deadFallbackModel = deadNext?.model || '';
                 if (deadFallback) {
                     recordRunDebugFailover(
                         (context as any)?.id,
@@ -1479,7 +1444,7 @@ export class Agent {
                 });
                 continue;
             }
-            const failedSeatReason = getSeatModelFailure(context, seatLabel, String(currentTarget.provider), targetModel);
+            const failedSeatReason = getSeatTargetParkReason(context, seatLabel, String(currentTarget.provider), targetModel);
             if (failedSeatReason) {
                 lastFailedProvider = String(currentTarget.provider);
                 lastFailedModel = targetModel;
@@ -1726,7 +1691,9 @@ export class Agent {
                 targetSystemInstruction,
                 config?.groqMode,
                 isCriticRole,
-                this.id || this.role
+                this.id || this.role,
+                context,
+                seatLabel
             );
             const maxBudgetWait = hasFastBackup
                 ? Math.min(baseMaxBudgetWait, FAILOVER_MAX_TPM_WAIT_MS)
@@ -1799,20 +1766,16 @@ export class Agent {
                             : (skipReason.includes('rate_limited') ? 'rate_limited' : null));
                     const isBillingCooldownSkip = Boolean(authBillingSkipMatch) || skipReason.includes('[BILLING_COOLDOWN_SKIP]');
                     const isCooldownSkip = isBillingCooldownSkip || skipReason.includes('[COOLDOWN_SKIP]') || skipReason.includes('model on cooldown') || Boolean(namedSkipReason);
-                    let nextHealthyFallback: ProviderCredential | undefined;
-                    let nextHealthyFallbackModel = '';
-                    for (let j = targetIdx + 1; j < targetChain.length; j++) {
-                        const cand = targetChain[j];
-                        if (cand === undefined) continue;
-                        const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
-                        if (isModelDead(String(cand.provider), candModel)) continue;
-                        if (isCriticRole && !criticPromptFitsProvider(String(cand.provider), targetPrompt, targetSystemInstruction)) continue;
-                        if (!globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) {
-                            nextHealthyFallback = cand;
-                            nextHealthyFallbackModel = candModel;
-                            break;
-                        }
-                    }
+                    const nextHealthy = findNextSeatTarget({
+                        chain: targetChain,
+                        startIndex: targetIdx + 1,
+                        scope: context,
+                        seat: seatLabel,
+                        modelResolver: (cand) => resolveTargetModelName(cand, String(this.provider), this.modelName),
+                        predicate: (cand) => !isCriticRole || criticPromptFitsProvider(String(cand.provider), targetPrompt, targetSystemInstruction)
+                    });
+                    const nextHealthyFallback = nextHealthy?.target;
+                    const nextHealthyFallbackModel = nextHealthy?.model || '';
                     if (nextHealthyFallback) {
                         recordRunDebugFailover(
                             (context as any)?.id,
@@ -1916,20 +1879,16 @@ export class Agent {
                 const resolvedReason = billingGate.billingFailure
                     ? 'billing_failure'
                     : (authBillingSkipMatch ? authBillingSkipMatch[1] || skipReason : skipReason);
-                let nextHealthyFallback: ProviderCredential | undefined;
-                let nextHealthyFallbackModel = '';
-                for (let j = targetIdx + 1; j < targetChain.length; j++) {
-                    const cand = targetChain[j];
-                    if (cand === undefined) continue;
-                    const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
-                    if (isModelDead(String(cand.provider), candModel)) continue;
-                    if (isCriticRole && !criticPromptFitsProvider(String(cand.provider), targetPrompt, targetSystemInstruction)) continue;
-                    if (!globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) {
-                        nextHealthyFallback = cand;
-                        nextHealthyFallbackModel = candModel;
-                        break;
-                    }
-                }
+                const nextHealthy = findNextSeatTarget({
+                    chain: targetChain,
+                    startIndex: targetIdx + 1,
+                    scope: context,
+                    seat: seatLabel,
+                    modelResolver: (cand) => resolveTargetModelName(cand, String(this.provider), this.modelName),
+                    predicate: (cand) => !isCriticRole || criticPromptFitsProvider(String(cand.provider), targetPrompt, targetSystemInstruction)
+                });
+                const nextHealthyFallback = nextHealthy?.target;
+                const nextHealthyFallbackModel = nextHealthy?.model || '';
                 if (nextHealthyFallback) {
                     recordRunDebugFailover(
                         (context as any)?.id,
@@ -1998,19 +1957,15 @@ export class Agent {
                     : globalTokenBudgetManager.getRemainingBudget(currentTarget.provider, preCheck.targetModel);
                 if (!canAllocateAfterWait || remainingAfterWait < preCheck.estimatedTokens) {
                     const reason = `token budget remaining ${remainingAfterWait} < ${preCheck.estimatedTokens}; shifting seat`;
-                    let budgetFallback: ProviderCredential | undefined;
-                    let budgetFallbackModel = '';
-                    for (let j = targetIdx + 1; j < targetChain.length; j++) {
-                        const cand = targetChain[j];
-                        if (cand === undefined) continue;
-                        const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
-                        if (isModelDead(String(cand.provider), candModel)) continue;
-                        if (!globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) {
-                            budgetFallback = cand;
-                            budgetFallbackModel = candModel;
-                            break;
-                        }
-                    }
+                    const budgetNext = findNextSeatTarget({
+                        chain: targetChain,
+                        startIndex: targetIdx + 1,
+                        scope: context,
+                        seat: seatLabel,
+                        modelResolver: (cand) => resolveTargetModelName(cand, String(this.provider), this.modelName)
+                    });
+                    const budgetFallback = budgetNext?.target;
+                    const budgetFallbackModel = budgetNext?.model || '';
                     if (budgetFallback) {
                         recordRunDebugFailover(
                             (context as any)?.id,
@@ -2058,7 +2013,13 @@ export class Agent {
             // S3.2: a1/Quant on NVIDIA uses a single-attempt 30s timeout so stalls fail over immediately.
             // L42: Gemini gets one bounded retry on timeout when a non-Gemini backup exists.
             // config.noRetry (startup benchmark): one attempt per target, so a 429 is never retried.
-            const maxRetries = (config?.noRetry || (isQuantRole && currentTarget.provider === 'nvidia')) ? 1 : 2;
+            const maxRetries = resolveSeatAttemptBudget({
+                noRetry: Boolean(config?.noRetry),
+                isQuantRole,
+                role: this.role,
+                provider: String(currentTarget.provider),
+                model: targetModel
+            });
 
             for (let attempt = 1; attempt <= maxRetries; attempt++) {
                 throwIfAborted(runSignal);
@@ -2638,7 +2599,8 @@ export class Agent {
                     const isSeatModelCapFailure = isMaxTokensFailure || isEmptyCompletionFailure;
                     if (isSeatModelCapFailure) {
                         const capFailureReason = isMaxTokensFailure ? 'max_tokens' : 'empty_completion';
-                        markSeatModelFailed(context, seatLabel, String(currentTarget.provider), targetModel, capFailureReason);
+                        recordSeatTargetFailure(seatState, String(currentTarget.provider), targetModel);
+                        parkSeatTarget(context, seatLabel, String(currentTarget.provider), targetModel, capFailureReason);
                         context.addEvent({
                             agentRole: eventRole,
                             action: 'Seat Model Skipped for Run',
@@ -2701,6 +2663,19 @@ export class Agent {
                             durationMs: Math.max(0, Date.now() - attemptStartTime)
                         });
                         continue;
+                    }
+                    if (!isSeatModelCapFailure) {
+                        const failureRecord = recordSeatTargetFailure(seatState, String(currentTarget.provider), targetModel);
+                        const parking = evaluateSeatFailureParking({
+                            seatKind: classifySeatRole(this.role, this.id),
+                            failure,
+                            capOrTpm: failure.capOrTpm,
+                            failures: failureRecord.failures,
+                            maxFailures: seatState?.failureBudget.maxFailures
+                        });
+                        if (parking.parkNow && parking.reason) {
+                            parkSeatTarget(context, seatLabel, String(currentTarget.provider), targetModel, parking.reason);
+                        }
                     }
                     const httpStatus = failure.status;
                     const errorSnippet = isParseFailure
@@ -2840,15 +2815,15 @@ export class Agent {
                     }
 
                     const findUsableLaterFallback = (predicate: (cand: ProviderCredential) => boolean): number => {
-                        for (let j = targetIdx + 1; j < targetChain.length; j++) {
-                            const cand = targetChain[j];
-                            if (!cand || !predicate(cand)) continue;
-                            const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
-                            if (isModelDead(String(cand.provider), candModel)) continue;
-                            if (globalProviderLimiter.getSkipReason(String(cand.provider), candModel)) continue;
-                            return j;
-                        }
-                        return -1;
+                        const next = findNextSeatTarget({
+                            chain: targetChain,
+                            startIndex: targetIdx + 1,
+                            scope: context,
+                            seat: seatLabel,
+                            modelResolver: (cand) => resolveTargetModelName(cand, String(this.provider), this.modelName),
+                            predicate: (cand) => predicate(cand)
+                        });
+                        return next ? next.index : -1;
                     };
 
                     const isGeminiTimeout = currentTarget.provider === 'gemini' && isTimeout;
@@ -2888,35 +2863,37 @@ export class Agent {
                     // transport retries, so Agent only advances to the next provider here.
                     if (transition.action === 'failover') {
                         const skipGeminiSiblings = transition.skipGeminiSiblings;
-                        let realFallback: typeof currentTarget | undefined;
-                        let realFallbackIdx = -1;
-                        for (let j = targetIdx + 1; j < targetChain.length; j++) {
-                            const cand = targetChain[j];
-                            if (cand === undefined) continue;
-                            if (skipGeminiSiblings && cand.provider === 'gemini') continue;
-                            const candModel = resolveTargetModelName(cand, String(this.provider), this.modelName);
-                            if (isSeatModelFailed(context, seatLabel, String(cand.provider), candModel)) continue;
-                            if (isModelDead(String(cand.provider), candModel)) continue;
-                            const candHasFastBackup = hasHealthyFastAlternative(
-                                targetChain,
-                                j,
-                                String(this.provider),
-                                this.modelName,
-                                targetPrompt,
-                                targetSystemInstruction,
-                                config?.groqMode,
-                                isCriticRole,
-                                this.id || this.role
-                            );
-                            const candMaxWait = candHasFastBackup
-                                ? Math.min(baseMaxBudgetWait, FAILOVER_MAX_TPM_WAIT_MS)
-                                : baseMaxBudgetWait;
-                            if (checkTargetLimits(cand, this.modelName, targetPrompt, targetSystemInstruction, candMaxWait, config?.groqMode, String(this.provider), isCriticRole, this.id || this.role).ok) {
-                                realFallback = cand;
-                                realFallbackIdx = j;
-                                break;
+                        const selection = selectSeatFailoverTarget({
+                            chain: targetChain,
+                            currentIndex: targetIdx,
+                            provider: String(currentTarget.provider),
+                            failure,
+                            hasNonSiblingFallback: hasNonGeminiFallbackLater,
+                            projectWideSiblingFailure: isProjectWideGeminiFailure,
+                            scope: context,
+                            seat: seatLabel,
+                            modelResolver: (cand) => resolveTargetModelName(cand, String(this.provider), this.modelName),
+                            isUsable: (cand, j) => {
+                                const candHasFastBackup = hasHealthyFastAlternative(
+                                    targetChain,
+                                    j,
+                                    String(this.provider),
+                                    this.modelName,
+                                    targetPrompt,
+                                    targetSystemInstruction,
+                                    config?.groqMode,
+                                    isCriticRole,
+                                    this.id || this.role,
+                                    context,
+                                    seatLabel
+                                );
+                                const candMaxWait = candHasFastBackup
+                                    ? Math.min(baseMaxBudgetWait, FAILOVER_MAX_TPM_WAIT_MS)
+                                    : baseMaxBudgetWait;
+                                return checkTargetLimits(cand, this.modelName, targetPrompt, targetSystemInstruction, candMaxWait, config?.groqMode, String(this.provider), isCriticRole, this.id || this.role).ok;
                             }
-                        }
+                        });
+                        const realFallback = selection.target || undefined;
                         if (realFallback) {
                             const fallbackModel = resolveTargetModelName(realFallback, String(this.provider), this.modelName);
                             recordRunDebugFailover(
@@ -2959,18 +2936,12 @@ export class Agent {
                                 }
                             });
                             // S3.1: Jump directly to the chosen non-Gemini fallback in 1 hop
-                            if (skipGeminiSiblings && realFallbackIdx > targetIdx + 1) {
-                                targetIdx = realFallbackIdx - 1;
+                            if (skipGeminiSiblings) {
+                                targetIdx = selection.nextIndex;
                             }
                         } else if (skipGeminiSiblings) {
                             // No non-Gemini fallback available; skip remaining Gemini siblings so loop exits cleanly
-                            let lastSkippedIdx = targetIdx;
-                            while (lastSkippedIdx + 1 < targetChain.length) {
-                                const nextTarget = targetChain[lastSkippedIdx + 1];
-                                if (nextTarget === undefined || nextTarget.provider !== 'gemini') break;
-                                lastSkippedIdx += 1;
-                            }
-                            targetIdx = lastSkippedIdx;
+                            targetIdx = selection.nextIndex;
                         }
                         break; // Exit attempt loop to advance to the next provider target
                     }

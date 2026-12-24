@@ -9,7 +9,7 @@ import { GeminiAdapter } from '../providers/gemini.ts';
 import { GroqAdapter } from '../providers/groq.ts';
 import { CloudflareAdapter } from '../providers/cloudflare.ts';
 import { CohereAdapter } from '../providers/cohere.ts';
-import { MANAGER_1M_NVIDIA_MODEL } from './seatIndependence.ts';
+import { MANAGER_1M_NVIDIA_MODEL } from '../seatChainPolicy.ts';
 
 const lbStub: any = {
     calculateScore: () => 0,

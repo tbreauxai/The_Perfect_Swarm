@@ -1,4 +1,26 @@
-# Cut 2 Merged Live Check + Cut 3 Plan (Seat Chain Policy)
+# Cut 3 Implementation (Seat Chain Policy) + Cut 2 Merged Live Check
+
+## Cut 3 implementation (PR #438)
+- Added portable `src/swarm/seatChainPolicy.ts` as the single owner of seat order, attempt/failure budget, run-scoped parking, and sibling skip. Moved `MANAGER_CHAIN`, analyst safety fallbacks, morning pool/seat plan, 1M/role ordering/seat-independence, per-game constants, verifier candidates, and JSON recovery candidates; added `resolveSeatTargets`, `resolveAgentRuntimeChain`, `resolveAgentTargets`, `findNextSeatTarget`, `selectSeatFailoverTarget`, `resolveSeatAttemptBudget`, `getSeatChainState`/parking helpers, `evaluateSeatFailureParking`, `shouldSkipSiblingTargets`, `decideCallTransition`, and `createProviderFailureBudget`.
+- Rewired `engine/agentResolution.ts`, `agent.ts`, `engine/managerPageDispatch.ts`, `engine/analystExecution.ts`, `engine/verificationPipeline.ts`, `morning/perGameBeta.ts`, `engine/synthesisPipeline.ts`, and `providers/callExecutor.ts`. Deleted `engine/managerChain.ts`, `engine/morningProviders.ts`, `engine/seatIndependence.ts`, and `seatModelFailures.ts`; updated imports/tests/docs and regenerated the architecture map. `callExecutor.ts` keeps `resolveCallPolicy`, `executeProviderCall`, `classifyCallFailure`, and `MAX_CALL_ATTEMPTS`.
+- Approved intentional changes: one shared 2-failure budget per seat + `provider::model` across repeated seat calls (generic failures park after 2; cap failures immediate; manager cap/TPM immediate preserved), and consistent Gemini sibling skip in manager pages, analyst pages, and verifier/JSON recovery while `Agent.run` behavior stays unchanged.
+- No flags, env, migrations, odds pull, merge, deploy, or persistent writes. Rollback: revert the cut 3 commit(s), push/review rollback, and restart; in-memory seat state resets and no data cleanup is needed.
+
+## Cut 3 tests and checks
+- Changed-path suite (18 files): 15 files / 153 tests pass; 3 files / 4 tests fail. All four failures reproduce as baseline or load-sensitive, not regressions: `seatIndependence.test.ts` 2 timeouts match base `118c18d`; `wf1795734233660...` fails the same `75000 <= 18000` stale assertion on base; `wf1795624413788...` fails only in parallel and passes standalone (8/8) on both branches.
+- `seatChainPolicy.test.ts` 18/18 (chain/data snapshots, transition and budget moved coverage, failure budget/seat isolation, cap/manager parking, sibling-skip matrix, next-target selection, recovery/verifier order, Agent repeated-failure parking, manager page sibling skip, manager cap/TPM immediate park). `callExecutor.test.ts` 16/16 (single-call retry/classification/executor only); `fullBoardAllSeats.test.ts` 17/17 (scorecard a1 timeout test updated for two-failure Gemini parking).
+- `npm run lint` exit 0; `npm run build` exit 0; `npm run test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0.
+
+## Cut 3 parity dump (base `118c18d` worktree vs branch)
+- Local deterministic stubs only (no network, DB, or paid calls): 12 chain-resolution scenarios (default, explicit fallbacks, morning, seat independence, manager 1M, quant peer, limiter cooldown, missing key, morning plan, manager chain, verifier normal, verifier manager 503), 384 transition decisions (16 failure families x 24 inputs), 4 failure-budget sequences (21 steps), 8 Agent runtime scenarios, and 2 manager page scenarios. 4,644 base leaf values vs 4,639 new (excluding metadata); all match except 12 leaf-level differences across 5 fields in two approved intentional scenarios (metadata `branch`/`generatedAt` differs as expected):
+  1. `agentScenarios.genericBudget.calls`: base `[gemini, groq, gemini, groq, gemini, groq]` vs new `[gemini, groq, gemini, groq, groq]` (third run skips parked Gemini).
+  2. `agentScenarios.genericBudget.events`: third-run failover events are replaced by one `Provider Skipped` event (`seat_model_failed_in_run`, `failureReason: seat_failure_budget`).
+  3. `agentScenarios.genericBudget.parking`: base `null` vs new `seat_failure_budget`.
+  4. `managerScenarios.geminiTimeoutSiblingSkip.calls`: base `[gemini-3.5-flash-lite, gemini-3.1-flash-lite]` vs new `[gemini-3.5-flash-lite, cloudflare]`.
+  5. `managerScenarios.geminiTimeoutSiblingSkip.providersUsed`: base `[gemini]` vs new `[cloudflare]`.
+- Exact matches include all chain/order/verifier scenarios, Agent preserve/LB/peer/forced order, Agent Gemini timeout sibling skip, Agent cap parking (`empty_completion`), Quant NVIDIA one-attempt budget, manager two-failure parking, all 384 transitions, and all failure-budget steps. Scratch parity script and base worktree removed before commit.
+
+---
 
 ## Merged build live check
 - Confirmed Render built `118c18d075337b2fe18962b36ab3dacf938d6107`: commit time 2026-12-24T22:49:43Z; root `last-modified` 22:50:01 GMT with `x-render-origin-server: Render`; root HTML SHA-256 `7c75d4b0c41ad984ff38d04dabb836c1768ef96d8bea2a96cd5741d44351dc36` matches recorded build; `/api/health` -> 200 `{"status":"ok","edge":true,"profiles":"ready"}`; `/api/ready` -> 200 `{"status":"ready","profiles":"ready","cortex":"ready"}`.

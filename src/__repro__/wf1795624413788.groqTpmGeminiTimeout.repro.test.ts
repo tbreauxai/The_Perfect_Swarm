@@ -15,7 +15,7 @@ import {
   TokenBudgetManager,
   globalTokenBudgetManager,
 } from '../swarm/loadBalancer/tokenBudgetManager.ts';
-import { MANAGER_CHAIN } from '../swarm/engine/managerChain.ts';
+import { MANAGER_CHAIN } from '../swarm/seatChainPolicy.ts';
 import { selectDecoupledVerifierAgent } from '../swarm/engine/verificationPipeline.ts';
 import { handleSwarmSse } from '../swarm/server/streaming.ts';
 

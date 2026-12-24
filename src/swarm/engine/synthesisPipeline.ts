@@ -44,7 +44,7 @@ import { resolveManagerRowLabelPicks } from '../tools/rowLabelEventBinding.ts';
 import { formatAllowedProposerRowsDirective, sanitizeRowMismatchedPicks, auditProposerRowLock, extractRowOptions, checkPickRowSideBinding, type MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { estimateTokens } from '../providers/limiter.ts';
 import { findPromptSection, PROMPT_TRIM_MARKER, replacePromptSectionText, trimPromptToLimit } from './promptTrimmer.ts';
-import { getManagerContextTokenCeiling, isFree1MContextModel, isManagerLongContextRoutingEnabled } from './seatIndependence.ts';
+import { getManagerContextTokenCeiling, isFree1MContextModel, isManagerLongContextRoutingEnabled } from '../seatChainPolicy.ts';
 export { getManagerContextTokenCeiling };
 import {
     extractVetoedLegTargets,

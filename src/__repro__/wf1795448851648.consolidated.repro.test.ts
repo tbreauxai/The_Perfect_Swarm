@@ -19,7 +19,7 @@ import {
   GEMINI_503_RETRY_MIN_MS,
   GEMINI_503_RETRY_MAX_MS,
 } from '../swarm/providers/limiter.ts';
-import { MANAGER_CHAIN } from '../swarm/engine/managerChain.ts';
+import { MANAGER_CHAIN } from '../swarm/seatChainPolicy.ts';
 import { resolveSwarmAgents } from '../swarm/engine/agentResolution.ts';
 import { ProviderRegistry } from '../swarm/providers/registry.ts';
 import { GeminiAdapter } from '../swarm/providers/gemini.ts';

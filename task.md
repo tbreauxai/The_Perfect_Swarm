@@ -1,6 +1,6 @@
 # Cut 2 Merged Live Check + Cut 3 Plan: Seat Chain Policy
 
-Branch: `plan/cut-3-seat-chain-policy` from merged main `118c18d075337b2fe18962b36ab3dacf938d6107`. Planning only: no code, no flags, deploy, merge, odds pull, or game/judgment row writes.
+Branch: `plan/cut-3-seat-chain-policy` from merged main `118c18d075337b2fe18962b36ab3dacf938d6107`; implementation in PR #438. No flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.
 
 ## **[Stage 3 | Persona: QA Engineer]**
 - [x] Confirmed Render built `118c18d`: commit time 2026-12-24T22:49:43Z; root `last-modified` 22:50:01 GMT with Render origin; root HTML hash matches recorded `7c75d4b0...`; `/api/health` -> 200 `{"status":"ok","edge":true,"profiles":"ready"}`; `/api/ready` -> 200 `{"status":"ready","profiles":"ready","cortex":"ready"}`.
@@ -11,8 +11,18 @@ Branch: `plan/cut-3-seat-chain-policy` from merged main `118c18d075337b2fe18962b
 ## **[Stage 1 | Persona: Architect]**
 - [x] Researched seat order, seat failure budget, parking, and sibling skip owners; wrote exact cut 3 plan at top of `implementation_plan.md`: new `src/swarm/seatChainPolicy.ts` owns data tables, `resolveSeatTargets`, `resolveAgentRuntimeChain`, `resolveAgentTargets`, `findNextSeatTarget`, `selectSeatFailoverTarget`, `resolveSeatAttemptBudget`, failure budget/parking, and sibling skip; merges `managerChain`, `morningProviders`, `seatIndependence`, `seatModelFailures`, manager page dispatch, Agent, analyst page, verifier, and per-game chain paths; planning only, no code changes.
 
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Implemented cut 3 from the approved plan: added portable `src/swarm/seatChainPolicy.ts` with moved tables/builders, `resolveSeatTargets`, `resolveAgentRuntimeChain`, `resolveAgentTargets`, `findNextSeatTarget`, `selectSeatFailoverTarget`, `resolveVerifierSeatTargets`, `resolveAnalystJsonRecoveryTargets`, `resolveSeatAttemptBudget`, shared state/failure budget/parking, sibling skip, and moved transition/budget.
+- [x] Rewired `agentResolution.ts`, `agent.ts`, `managerPageDispatch.ts`, `analystExecution.ts`, `verificationPipeline.ts`, `perGameBeta.ts`, `synthesisPipeline.ts`, and `callExecutor.ts`; deleted `managerChain.ts`, `morningProviders.ts`, `seatIndependence.ts`, and `seatModelFailures.ts`; updated importers/tests/docs/architecture map. No flags, env, migrations, odds pull, merge, or deploy.
+
 ## **[Stage 4 | Persona: Scribe]**
 - [x] Updated `task.md`/`walkthrough.md` and wrote cut 3 plan in `implementation_plan.md`; commit planning docs only, push branch, open one planning PR; no code, merge, or deploy (PR link in final handoff).
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Changed-path suite (18 files): 15 files / 153 tests pass, 3 files / 4 tests fail. All four failures are baseline or load-sensitive, not cut 3 regressions: `seatIndependence.test.ts` 2 timeouts are identical on `118c18d`; `wf1795734233660` fails the same `75000 <= 18000` stale expectation on `118c18d`; `wf1795624413788` fails only under parallel load and passes standalone (8/8) on both branches. `seatChainPolicy.test.ts` 18/18; `callExecutor.test.ts` 16/16; `fullBoardAllSeats.test.ts` 17/17.
+- [x] `npm run lint` exit 0; `npm run build` exit 0; `npm run test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0.
+- [x] Parity dump base `118c18d` worktree vs branch (local stubs; no network/DB/payments): 12 chain-resolution scenarios, 8 Agent runtime scenarios, 2 manager page scenarios, 384 transition decisions (16 failure families x 24 inputs), 4 failure-budget sequences (21 steps). 4,644 base leaf values vs 4,639 new (excluding metadata); all match except 12 leaf-level differences across 5 fields in two approved intentional scenarios: Agent generic two-failure budget parking (`genericBudget`: calls, events, parking) and manager page Gemini timeout sibling skip (`geminiTimeoutSiblingSkip`: calls, providersUsed). Agent timeout sibling skip, cap parking, manager two-failure parking, chain/verifier order, transitions, and budget exact.
+- [x] Updated `task.md`/`walkthrough.md`/plan status; commit and push same branch/PR #438; no merge or deploy.
 
 ---
 

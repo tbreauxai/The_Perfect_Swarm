@@ -3,7 +3,7 @@ import { Agent } from '../swarm/agent.ts';
 import { AnalysisLifecycle } from '../swarm/lifecycle.ts';
 import { SwarmContext } from '../swarm/context.ts';
 import { globalProviderLimiter } from '../swarm/providers/limiter.ts';
-import { MANAGER_CHAIN, buildManagerChain } from '../swarm/engine/managerChain.ts';
+import { MANAGER_CHAIN, buildManagerChain } from '../swarm/seatChainPolicy.ts';
 import {
   auditCriticPremiseContradictions,
   dedupePicksByDistinctEventId
