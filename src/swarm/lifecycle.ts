@@ -10,7 +10,7 @@ import { buildFullBoardEntries } from './engine/fullSlatePaging.ts';
 import type { UnifiedGameDossierEntry } from './engine/unifiedDossier.ts';
 import { MANAGER_SYSTEM_INSTRUCTION } from './engine/constants.ts';
 import { redactForLog, sanitizeCompilerProposalOddsAndSummary } from './parser/responseGuards.ts';
-import { getModelCapabilities } from './modelCapabilities.ts';
+import { getModelCapabilities } from './capabilityRegistry.ts';
 import { getSeatFitBounds } from './engine/seatFit.ts';
 import { estimateTokens } from './providers/limiter.ts';
 import { trimPromptToLimit } from './engine/promptTrimmer.ts';

@@ -5,7 +5,7 @@ import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
 import {
   getModelCapabilities,
   type ModelCapabilities,
-} from '../modelCapabilities.ts';
+} from '../capabilityRegistry.ts';
 
 export type SeatFitStrategy = 'none' | 'paged' | 'trimmed' | 'paged_trimmed' | 'unfit';
 

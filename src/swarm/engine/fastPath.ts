@@ -23,7 +23,7 @@ import { describeAnalystGuardRepair, getSeatFeedbackNote, recordSeatFeedback } f
 import { createSeatMemoryBudget } from './memoryGrounding.ts';
 import { buildCompactRunDiagnostics, buildSeatModelSummary } from './runDiagnostics.ts';
 import { sanitizeMemoryRecallFields, sanitizeStaleRowReferences } from '../memory/memorySanitizer.ts';
-import { getModelCapabilities } from '../modelCapabilities.ts';
+import { getModelCapabilities } from '../capabilityRegistry.ts';
 import { loadControlPlanePromptContext } from './controlPlaneReadPath.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 

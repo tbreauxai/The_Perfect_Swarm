@@ -254,7 +254,7 @@ the named reason, and the deterministic line guard forces `approve`/`risk` to `v
 
 A seat is model agnostic. Seat prompts are built once without provider/model input (the
 proposer prompt builder has no provider argument). One profile per provider/model in
-`src/swarm/modelCapabilities.ts` holds context size, max input/output tokens, tools, JSON
+`src/swarm/capabilityRegistry.ts` holds context size, max input/output tokens, tools, JSON
 schema support, prompt chars, and manager ceilings. `src/swarm/engine/seatFit.ts` fits the same
 seat content to the configured model:
 

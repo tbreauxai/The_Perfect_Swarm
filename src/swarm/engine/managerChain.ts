@@ -7,7 +7,7 @@ import type {
 } from "../types.ts";
 import { resolveProvider } from "./utils.ts";
 import { globalProviderLimiter } from "../providers/limiter.ts";
-import { getModelCapabilities } from "../modelCapabilities.ts";
+import { getModelCapabilities } from "../capabilityRegistry.ts";
 import { DEFAULT_PROVIDER_MODELS } from "../agent.ts";
 
 /**

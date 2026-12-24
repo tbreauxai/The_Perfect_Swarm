@@ -4,7 +4,7 @@ import { resolveProvider } from './utils.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import { isRemovedProvider } from '../providers/registry.ts';
 import { isModelDead } from '../server/modelsProvider.ts';
-import { getModelCapabilities } from '../modelCapabilities.ts';
+import { getModelCapabilities } from '../capabilityRegistry.ts';
 
 /**
  * Stability audit PR #1: off-by-default config for seat independence and manager

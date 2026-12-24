@@ -7,8 +7,6 @@ import { recordRunDebugFailover } from './engine/runDebugRecord.ts';
 import { getContextSeatCallTracker } from './engine/seatCallTracker.ts';
 import { seatBudget } from './context/promptBudget.ts';
 import { normalizeInjurySummary } from './injuryState.ts';
-import { boundExplicitOutputCap, getSeatOutputCap, getSeatRuntimeBudget } from './seatOutputBudget.ts';
-import { GEMINI_REQUEST_POLICY } from './capabilityRegistry.ts';
 import { fitSeatContent, getSeatFitBounds, seatContentFits, SeatContentFitError, type SeatFitRecord } from './engine/seatFit.ts';
 import { SwarmTracer } from './profiler.ts';
 import { globalLoadBalancer, type AdaptiveLoadBalancer } from './loadBalancer.ts';
@@ -49,7 +47,13 @@ import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_CRITIC_SCORECARD_SYS
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
 import { throwIfAborted, isAbortError } from './utils/abort.ts';
-import { getModelCapabilities } from './modelCapabilities.ts';
+import {
+  boundExplicitOutputCap,
+  getModelCapabilities,
+  getSeatOutputCap,
+  getSeatRuntimeBudget,
+  GEMINI_REQUEST_POLICY
+} from './capabilityRegistry.ts';
 import { getSeatModelFailure, isSeatModelFailed, markSeatModelFailed } from './seatModelFailures.ts';
 import { classifyCallFailure, decideCallTransition } from './providers/callExecutor.ts';
 

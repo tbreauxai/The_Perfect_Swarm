@@ -11,7 +11,7 @@ import {
 import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
 import type { AnalystScorecard, CriticScorecard } from '../types.ts';
 import type { ScorecardSeatResult } from './scorecard.ts';
-import { getModelCapabilities } from '../modelCapabilities.ts';
+import { getModelCapabilities } from '../capabilityRegistry.ts';
 
 const GROQ_MANAGER_CAPS = getModelCapabilities('groq', 'openai/gpt-oss-120b');
 export const MANAGER_FULL_BOARD_MAX_PROMPT_CHARS = 32000;
