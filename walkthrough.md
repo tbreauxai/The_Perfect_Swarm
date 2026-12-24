@@ -1,3 +1,19 @@
+# PR #432 Follow-up — Walkthrough
+
+## What changed
+- Game-filtered retry: `POST /api/swarm/morning` accepts `{"date":"YYYY-MM-DD","resume":true,"eventIds":["nba-401910177"]}`; `runMorningSlate({ dateInput, resume: true, eventIds })` and client `morning({ date, resume, eventIds })` / `morningAsync(...)` accept the same filter.
+- Filtered resume reads only saved `game_board_v2` rows and saved morning context, with zero ESPN board pulls and zero odds pulls. A requested id that is missing from the saved board, already has a finished judgment, or has no posted price is skipped and listed in summary `notRetried` and `skippedGames` as `not_retried` with the reason.
+- Timeout diagnosis: every timed-out attempt now logs and stores provider, model, elapsed ms at cutoff, error type, HTTP status, error message/body when returned, token counts when returned, whether the same provider/model answered another game earlier in the run and that call elapsed ms, and in-flight seat call count at failure.
+- Per-run timeout summary line: `[Timeout Summary] <provider>/<model> waitedMs=<max> (timeouts=<n>); ...` appears in diagnostics (`timeoutSummary`), engine result (`timeout_summary`), engine run log, and morning per-game summary (`timeoutSummary`) and log.
+
+## Checks
+- `npm run lint` - exit 0.
+- Changed suites: `agent.attemptDiagnostics`, `perGameBeta`, `runDiagnostics.seatModels`, `agent.criticFailover`, `seatToolLoop`, `toolCallingCriticTimeout.repro` - 56 passed; broader morning/route suites - 201 passed.
+- `node scripts/generate-architecture-map.mjs` - wrote `docs/ARCHITECTURE_MAP.md` (377 lines).
+- Live provider retry not run (no paid calls).
+
+---
+
 # Morning Resilience — Walkthrough
 
 ## What changed

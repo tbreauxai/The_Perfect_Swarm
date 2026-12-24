@@ -1,3 +1,27 @@
+# PR #432 Follow-up: Event-Filtered Retry + Timeout Diagnosis
+
+Branch: `fix/morning-resilience-critic-timeouts` (PR #432). No new board pull, no odds credits, no env/flag/DB changes.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Mapped saved-board resume selection, morning route/client options, seat attempt events/diagnostics, and per-game beta/engine summaries.
+- [x] Plan: optional `eventIds` filter reads only `game_board_v2` + saved morning context; skip non-board/finished targets as `not_retried` with reason. Enrich timeout attempts with HTTP status/body, tokens, earlier same provider/model answer, in-flight seat calls; add per-run timeout summary line.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Add `eventIds` to resume selection, `MorningSlateOptions`, route, client, and morning summaries; zero ESPN/odds pulls.
+- [x] Add run-scoped seat call tracker and timeout diagnostic fields in agent events/diagnostics; add timeout summary in diagnostics, engine results, and morning summary log.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Add regression tests: filtered retry touches only one game/row with no board or odds pull; missing/finished eventIds listed as `not_retried` with reason; timeout attempt writes all diagnosis fields and summary.
+- [x] Run changed-path tests, typecheck, regenerate architecture map.
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Update task/plan/walkthrough and architecture map.
+
+## **[Stage 5 | Persona: Git Master]**
+- [x] Commit and push onto PR #432 branch.
+
+---
+
 # Morning Resilience: Per-Game Continue, Provider-Block Not-Run/Resume, Critic 150s/330s, Fallback Diagnostics
 
 Branch: `fix/morning-resilience-critic-timeouts`; base `main` `802fa005` (PR #431). No database change; `game_judgments_status_check` already allows `judge_failed`.

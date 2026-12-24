@@ -202,6 +202,8 @@ export interface SwarmWorkflowResult {
     model_substitutions?: ModelSubstitutionDiagnostic[];
     /** Per-seat attempt and fallback counts with reasons for this run. */
     fallback_summary?: Record<string, SeatFallbackSummary>;
+    /** Per-run timeout summary line naming slow providers/models and waited ms. */
+    timeout_summary?: string;
     /** Per-provider call counts, cap hits, cooldowns and named route status. */
     providerReport?: ProviderLimiterReport;
 }

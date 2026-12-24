@@ -1,10 +1,11 @@
 import { querySupabase, type SupabaseConfig } from './supabase.ts';
-import type { SlateGame } from './types.ts';
+import type { MorningNotRetriedGame, SlateGame } from './types.ts';
 
 export interface SavedBoardResumeResult {
   boardGames: SlateGame[];
   resumeEntries: Array<{ game: SlateGame; isReplace: boolean }>;
   excludedGames: Array<{ game: SlateGame; reason: 'already_judged_today' | 'no_price' }>;
+  notRetried: MorningNotRetriedGame[];
 }
 
 function hasPostedPrice(game: SlateGame): boolean {
@@ -91,15 +92,40 @@ function isResumableRow(row: any): boolean {
   return betaStatus === 'not_run' || betaStatus === 'failed';
 }
 
+/** True when the saved row already carries a finished judgment (not a failed/not-run placeholder). */
+function isFinishedJudgmentRow(row: any): boolean {
+  if (!row) return false;
+  const betaStatus = row.model_snapshot?.per_game_beta?.status;
+  if (betaStatus === 'finished') return true;
+  if (betaStatus === 'not_run' || betaStatus === 'failed') return false;
+  return row.status === 'judged' || row.status === 'final' || row.status === 'finished';
+}
+
+function normalizeEventIds(eventIds: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of eventIds) {
+    const id = String(raw || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
 /**
- * Resume mode reads the saved board for the date and selects only priced games whose saved
- * judgment row is not-run or failed. No ESPN board pull happens here.
+ * Resume mode reads the saved board for the date.
+ * - No eventIds: selects priced games whose saved judgment row is not-run or failed.
+ * - With eventIds: selects only those saved-board games unless missing, unpriced, or already finished;
+ *   skipped targets are returned in notRetried with a reason.
+ * No ESPN board pull and no odds pull happens here.
  */
 export async function loadSavedBoardResumeGames(
   cfg: SupabaseConfig,
   gameDate: string,
   fetchFn: typeof fetch = fetch,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  eventIds?: string[]
 ): Promise<SavedBoardResumeResult> {
   const boardRows = await querySupabase(
     cfg,
@@ -121,12 +147,40 @@ export async function loadSavedBoardResumeGames(
   }
 
   const boardGames: SlateGame[] = [];
-  const resumeEntries: Array<{ game: SlateGame; isReplace: boolean }> = [];
-  const excludedGames: Array<{ game: SlateGame; reason: 'already_judged_today' | 'no_price' }> = [];
+  const gamesByEvent = new Map<string, SlateGame>();
   for (const rawBoardRow of Array.isArray(boardRows) ? boardRows : []) {
     const game = mapSavedBoardRowToSlateGame(rawBoardRow);
     if (!game) continue;
     boardGames.push(game);
+    gamesByEvent.set(game.eventId, game);
+  }
+
+  const resumeEntries: Array<{ game: SlateGame; isReplace: boolean }> = [];
+  const excludedGames: Array<{ game: SlateGame; reason: 'already_judged_today' | 'no_price' }> = [];
+  const notRetried: MorningNotRetriedGame[] = [];
+
+  if (Array.isArray(eventIds)) {
+    for (const eventId of normalizeEventIds(eventIds)) {
+      const game = gamesByEvent.get(eventId);
+      if (!game) {
+        notRetried.push({ eventId, reason: 'not_on_saved_board' });
+        continue;
+      }
+      const existing = rowsByEvent.get(eventId);
+      if (isFinishedJudgmentRow(existing)) {
+        notRetried.push({ eventId, reason: 'already_finished' });
+        continue;
+      }
+      if (!hasPostedPrice(game)) {
+        notRetried.push({ eventId, reason: 'no_price' });
+        continue;
+      }
+      resumeEntries.push({ game, isReplace: Boolean(existing) });
+    }
+    return { boardGames, resumeEntries, excludedGames, notRetried };
+  }
+
+  for (const game of boardGames) {
     if (!hasPostedPrice(game)) {
       excludedGames.push({ game, reason: 'no_price' });
       continue;
@@ -138,5 +192,5 @@ export async function loadSavedBoardResumeGames(
     }
     resumeEntries.push({ game, isReplace: true });
   }
-  return { boardGames, resumeEntries, excludedGames };
+  return { boardGames, resumeEntries, excludedGames, notRetried };
 }

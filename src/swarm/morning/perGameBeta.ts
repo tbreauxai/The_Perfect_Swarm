@@ -1,8 +1,9 @@
 import { Agent } from '../agent.ts';
 import { ALL_PROVIDERS_EXHAUSTED_OUTCOME } from '../providers/limiter.ts';
 import { SwarmContext } from '../context.ts';
-import { buildCompactRunDiagnostics, buildSeatFallbackSummary, type SeatAttemptDiagnostic } from '../engine/runDiagnostics.ts';
-import type { Provider, ProviderCredential } from '../types.ts';
+import { buildCompactRunDiagnostics, buildSeatFallbackSummary, buildTimeoutSummaryLine, type SeatAttemptDiagnostic } from '../engine/runDiagnostics.ts';
+import { RunSeatCallTracker } from '../engine/seatCallTracker.ts';
+import type { Provider, ProviderCredential, SeatCallTracker } from '../types.ts';
 import { estimateTokens } from '../telemetry.ts';
 import {
   computeModelSnapshot,
@@ -24,6 +25,7 @@ import {
 } from './supabase.ts';
 import { buildMorningRecord } from './morningRecord.ts';
 import type {
+  MorningNotRetriedGame,
   MorningSkippedGame,
   PerGameBetaGameReport,
   PerGameBetaSeatReport,
@@ -65,6 +67,10 @@ export interface PerGameSeatRequest {
   env: Record<string, string | undefined>;
   context: SwarmContext;
   signal?: AbortSignal;
+  /** Event id for the game in this request, used by timeout diagnostics. */
+  gameId?: string;
+  /** Run-scoped seat call tracker shared across games. */
+  seatCallTracker?: SeatCallTracker;
 }
 
 export interface PerGameSeatResult {
@@ -283,7 +289,9 @@ async function defaultRunSeat(request: PerGameSeatRequest): Promise<PerGameSeatR
     const raw = await agent.run(request.prompt, request.context, {
       responseMimeType: 'application/json',
       signal: request.signal,
-      bypassCache: true
+      bypassCache: true,
+      ...(request.gameId ? { attemptGameId: request.gameId } : {}),
+      ...(request.seatCallTracker ? { seatCallTracker: request.seatCallTracker } : {})
     });
     const used = lastCompletedSeat(request.context, target.provider, target.model);
     const durationMs = Date.now() - startedAt;
@@ -376,6 +384,7 @@ export interface RunPerGameBetaParams {
   /** 0 for resume mode from the saved board; 1 for a normal morning run. */
   paidBoardPulls?: number;
   resume?: boolean;
+  notRetried?: MorningNotRetriedGame[];
 }
 
 export interface RunPerGameBetaOutcome {
@@ -396,6 +405,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
   const reports: PerGameBetaGameReport[] = [];
   const providersAnswered = new Set<string>();
   const seatAttempts: SeatAttemptDiagnostic[] = [];
+  const seatCallTracker = new RunSeatCallTracker();
 
   const collectSeatAttempts = (
     context: SwarmContext,
@@ -528,7 +538,9 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
         systemInstruction: ANALYST_SYSTEM,
         env,
         context: analystContext,
-        signal
+        signal,
+        gameId: game.eventId,
+        seatCallTracker
       });
       const analystProvider = analyst.provider || PER_GAME_ANALYST_PROVIDER;
       const analystModel = analyst.model || PER_GAME_ANALYST_MODEL;
@@ -595,7 +607,9 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
           systemInstruction: CRITIC_SYSTEM,
           env,
           context: criticContext,
-          signal
+          signal,
+          gameId: game.eventId,
+          seatCallTracker
         });
         const criticProvider = critic.provider || PER_GAME_CRITIC_PROVIDER;
         const criticModel = critic.model || PER_GAME_CRITIC_MODEL;
@@ -811,6 +825,8 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
     paidBoardPulls: params.paidBoardPulls ?? PER_GAME_PAID_BOARD_PULLS,
     wallTimeMs: Math.max(0, now() - runStartedAt),
     ...(params.resume ? { resume: true } : {}),
+    ...(params.notRetried ? { notRetried: params.notRetried } : {}),
+    timeoutSummary: buildTimeoutSummaryLine(seatAttempts),
     fallbackSummary: buildSeatFallbackSummary({ seatAttempts }),
     ...(blockedProvider ? { blockedProvider } : {}),
     ...(stopReason ? { stopReason } : {}),
@@ -827,5 +843,6 @@ export function formatPerGameBetaSummary(summary: PerGameBetaSummary): string {
       return `${s.seat}:${s.failovers}/${s.attempts}${reasons ? `(${reasons})` : ''}`;
     })
     .join(';') || 'none';
-  return `[Morning Per-Game Beta] total=${summary.gamesTotal} finished=${summary.finished} failed=${summary.failed} skipped=${summary.skipped} notRun=${summary.notRun}${summary.resume ? ' resume=true' : ''} providers=${summary.providersAnswered.join(',') || 'none'} fallbacks=${fallbackText} paidBoardPulls=${summary.paidBoardPulls} wallTimeMs=${summary.wallTimeMs} status=${summary.status}${summary.blockedProvider ? ` blockedProvider=${summary.blockedProvider}` : ''}`;
+  const baseLine = `[Morning Per-Game Beta] total=${summary.gamesTotal} finished=${summary.finished} failed=${summary.failed} skipped=${summary.skipped} notRun=${summary.notRun}${summary.resume ? ' resume=true' : ''} providers=${summary.providersAnswered.join(',') || 'none'} fallbacks=${fallbackText} paidBoardPulls=${summary.paidBoardPulls} wallTimeMs=${summary.wallTimeMs} status=${summary.status}${summary.blockedProvider ? ` blockedProvider=${summary.blockedProvider}` : ''}`;
+  return summary.timeoutSummary ? `${baseLine}\n${summary.timeoutSummary}` : baseLine;
 }

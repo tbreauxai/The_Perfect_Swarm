@@ -43,6 +43,9 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                 const body = await c.req.json().catch(() => ({}));
                 const env = resolveEnvironment(c);
                 const { originApp } = resolveAppIds(c, ctx.defaultSettings);
+                const resumeEventIds = Array.isArray(body?.eventIds)
+                    ? body.eventIds.map((id: unknown) => String(id).trim()).filter(Boolean)
+                    : undefined;
                 workflowId = newJobId('morning', Date.now());
                 const started = globalAsyncJobs.start(workflowId, originApp, async () => {
                     try {
@@ -54,6 +57,7 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                             ...(body?.enableDeepAnalysis !== undefined ? { enableDeepAnalysis: Boolean(body.enableDeepAnalysis) } : {}),
                             ...(body?.perGameBeta !== undefined ? { perGameBeta: Boolean(body.perGameBeta) } : {}),
                             ...(body?.resume === true ? { resume: true } : {}),
+                            ...(resumeEventIds !== undefined ? { eventIds: resumeEventIds } : {}),
                             ...(body?.settings && typeof body.settings === 'object' ? { settings: body.settings } : {})
                         });
                     } finally {
@@ -85,6 +89,9 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
         try {
             const body = await c.req.json().catch(() => ({}));
             const env = resolveEnvironment(c);
+            const resumeEventIds = Array.isArray(body?.eventIds)
+                ? body.eventIds.map((id: unknown) => String(id).trim()).filter(Boolean)
+                : undefined;
             const result = await runMorningSlate({
                 dateInput: body?.date,
                 env,
@@ -93,6 +100,7 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                 ...(body?.enableDeepAnalysis !== undefined ? { enableDeepAnalysis: Boolean(body.enableDeepAnalysis) } : {}),
                 ...(body?.perGameBeta !== undefined ? { perGameBeta: Boolean(body.perGameBeta) } : {}),
                 ...(body?.resume === true ? { resume: true } : {}),
+                ...(resumeEventIds !== undefined ? { eventIds: resumeEventIds } : {}),
                 ...(body?.settings && typeof body.settings === 'object' ? { settings: body.settings } : {})
             });
             if (isDebugCorrelationEnabled(env)) {

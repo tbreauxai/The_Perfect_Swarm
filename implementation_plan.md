@@ -1,3 +1,19 @@
+# PR #432 Follow-up — Implementation Plan
+
+## Base / Branch
+- Branch: `fix/morning-resilience-critic-timeouts` (PR #432)
+- No new board pull, no odds pulls, no env/flag/DB changes.
+
+## Changes
+1. Game-filtered retry: `MorningSlateOptions.eventIds`, route `POST /api/swarm/morning` body `eventIds`, client `morning({ date, resume, eventIds })` / `morningAsync(...)`. `loadSavedBoardResumeGames` filters from `game_board_v2` only, uses saved morning context (no ESPN or odds request), and returns `notRetried` (`not_on_saved_board`, `already_finished`, `no_price`) for skipped targets. Summary exposes `notRetried` and `skippedGames` entries with reason `not_retried` + `detail`.
+2. Timeout diagnosis: `RunSeatCallTracker` records in-flight seat calls and earlier successful answers per run; `Seat Attempt` error events and `SeatAttemptDiagnostic` include `httpStatus`, `errorMessage`, `errorBody`, token counts, `earlierProviderOrModelAnswered`, `earlierProviderOrModelAnswer` (provider/model/elapsedMs/gameId), and `inFlightSeatCalls`. `buildTimeoutSummaryLine` adds a per-run timeout summary to diagnostics, engine result `timeout_summary`, engine log event, and morning per-game summary/log.
+
+## Tests
+- `perGameBeta.test.ts`: filtered resume runs one eventId only with no ESPN/odds pull and no other row write; missing/finished/unpriced targets listed as `not_retried` with reasons.
+- `agent.attemptDiagnostics.test.ts`: timed-out attempt writes all diagnosis fields to event + diagnostics and emits timeout summary naming provider/model and waited ms.
+
+---
+
 # Morning Resilience — Implementation Plan
 
 ## Base / Branch

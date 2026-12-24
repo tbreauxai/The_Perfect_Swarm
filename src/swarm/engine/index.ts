@@ -441,6 +441,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     seat_models: emptySeatSummary.seat_models,
                     model_substitutions: emptySeatSummary.model_substitutions,
                     fallback_summary: emptySeatSummary.fallback_summary,
+                    timeout_summary: emptyDiagnostics.timeoutSummary,
                     hop1Plan: emptyHop1Plan,
                     curatedDossier: emptyDossier,
                     events: context.events,
@@ -2000,6 +2001,17 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 ...(hop1ToolsMs !== undefined ? { hop1ToolsMs } : {})
             });
             const seatModelSummary = buildSeatModelSummary(diagnostics);
+            if (diagnostics.timeoutSummary && diagnostics.timeoutSummary !== '[Timeout Summary] none') {
+                console.warn(diagnostics.timeoutSummary);
+                context.addEvent({
+                    agentRole: 'System Orchestrator',
+                    action: 'Run Timeout Summary',
+                    modelName: 'Local/DeterministicMetrics',
+                    prompt: diagnostics.timeoutSummary,
+                    output: { timeoutSummary: diagnostics.timeoutSummary },
+                    durationMs: 0
+                });
+            }
             const afternoonBaseMetrics = params.afternoonMorningBase
                 ? buildAfternoonDrilldownMetrics(context.events as any, params.afternoonMorningBase)
                 : undefined;
@@ -2492,6 +2504,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 seat_models: seatModelSummary.seat_models,
                 model_substitutions: seatModelSummary.model_substitutions,
                 fallback_summary: seatModelSummary.fallback_summary,
+                timeout_summary: diagnostics.timeoutSummary,
                 providerReport: globalProviderLimiter.getProviderReport(),
                 ...(hop1Plan ? { hop1Plan } : {}),
                 ...(curatedDossier ? { curatedDossier } : {}),

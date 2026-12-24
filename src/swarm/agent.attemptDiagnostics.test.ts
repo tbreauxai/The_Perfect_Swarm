@@ -7,6 +7,7 @@ import { GeminiAdapter } from './providers/gemini.ts';
 import { GroqAdapter } from './providers/groq.ts';
 import { CloudflareAdapter } from './providers/cloudflare.ts';
 import { buildCompactRunDiagnostics, buildSeatModelSummary } from './engine/runDiagnostics.ts';
+import { RunSeatCallTracker } from './engine/seatCallTracker.ts';
 
 const lbStub: any = {
     calculateScore: () => 0,
@@ -115,6 +116,105 @@ describe('seat attempt diagnostics', () => {
             failovers: 1,
             reasons: { timeout: 1 },
         });
+    });
+
+    it('writes complete timeout diagnosis fields and a per-run timeout summary line', async () => {
+        const model = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+        let callCount = 0;
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            async call(opts: any) {
+                callCount += 1;
+                if (callCount === 1) {
+                    await new Promise((resolve) => setTimeout(resolve, 15));
+                    opts.onTokenUsage?.({ promptTokens: 20, completionTokens: 10, totalTokens: 30 });
+                    return jsonOk();
+                }
+                opts.onTokenUsage?.({ promptTokens: 12, completionTokens: 0, totalTokens: 12 });
+                await new Promise((resolve) => setTimeout(resolve, 5));
+                throw Object.assign(new Error('NVIDIA timed out after 150000ms [TIMEOUT]'), {
+                    status: 504,
+                    responseBody: '{"error":"upstream timeout detail"}',
+                });
+            },
+        } as any);
+
+        const tracker = new RunSeatCallTracker();
+        const firstContext = new SwarmContext();
+        const firstAgent = new Agent('Risk Critic', model, 'nvidia', 'nvidia-test', undefined, [], lbStub, 'critic');
+        firstAgent.preserveFallbackOrder = true;
+        await firstAgent.run('Audit game 1', firstContext, {
+            responseMimeType: 'application/json',
+            bypassCache: true,
+            noRetry: true,
+            seatCallTracker: tracker,
+            attemptGameId: 'game-1',
+        });
+
+        const otherCallTicket = tracker.beginSeatCall({ seat: 'a1', provider: 'gemini', model: 'gemini-3.5-flash-lite' });
+        const secondContext = new SwarmContext();
+        const secondAgent = new Agent('Risk Critic', model, 'nvidia', 'nvidia-test', undefined, [], lbStub, 'critic');
+        secondAgent.preserveFallbackOrder = true;
+        await expect(secondAgent.run('Audit game 2', secondContext, {
+            responseMimeType: 'application/json',
+            bypassCache: true,
+            noRetry: true,
+            seatCallTracker: tracker,
+            attemptGameId: 'game-2',
+        })).rejects.toThrow(/timed out|timeout/i);
+        tracker.endSeatCall(otherCallTicket);
+
+        const attempts = secondContext.events.filter((e) => e.action === 'Seat Attempt');
+        expect(attempts).toHaveLength(1);
+        expect(attempts[0]?.output).toMatchObject({
+            provider: 'nvidia',
+            model,
+            outcome: 'error',
+            errorType: 'timeout',
+            httpStatus: 504,
+            errorMessage: expect.stringContaining('timed out'),
+            errorBody: expect.stringContaining('upstream timeout detail'),
+            promptTokens: 12,
+            completionTokens: 0,
+            totalTokens: 12,
+            earlierProviderOrModelAnswered: true,
+            earlierProviderOrModelAnswer: {
+                provider: 'nvidia',
+                model,
+                gameId: 'game-1',
+                elapsedMs: expect.any(Number),
+            },
+            inFlightSeatCalls: 2,
+        });
+        expect(attempts[0]?.output?.elapsedMs).toBeGreaterThanOrEqual(5);
+        expect(attempts[0]?.output?.earlierProviderOrModelAnswer?.elapsedMs).toBeGreaterThanOrEqual(10);
+
+        const diagnostics = buildCompactRunDiagnostics({ events: secondContext.events, totalMs: 50 });
+        expect(diagnostics.seatAttempts).toHaveLength(1);
+        expect(diagnostics.seatAttempts[0]).toMatchObject({
+            provider: 'nvidia',
+            model,
+            outcome: 'error',
+            errorType: 'timeout',
+            httpStatus: 504,
+            errorMessage: expect.stringContaining('timed out'),
+            errorBody: expect.stringContaining('upstream timeout detail'),
+            promptTokens: 12,
+            completionTokens: 0,
+            totalTokens: 12,
+            earlierProviderOrModelAnswered: true,
+            earlierProviderOrModelAnswer: {
+                provider: 'nvidia',
+                model,
+                gameId: 'game-1',
+                elapsedMs: expect.any(Number),
+            },
+            inFlightSeatCalls: 2,
+        });
+        expect(diagnostics.timeoutSummary).toContain('nvidia');
+        expect(diagnostics.timeoutSummary).toContain('nemotron-3.5-super-vl-120b-a12b');
+        expect(diagnostics.timeoutSummary).toContain('waitedMs=');
+        expect(diagnostics.timeoutSummary).toContain('timeouts=1');
     });
 
     it('classifies empty completion and 429 attempts, and counts fallbacks per run', async () => {

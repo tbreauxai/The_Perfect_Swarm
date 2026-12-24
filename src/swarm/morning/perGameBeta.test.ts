@@ -104,6 +104,72 @@ function successfulRunSeat(options: {
   });
 }
 
+function savedBoardResumeHarness() {
+  const savedRow = (id: string, withOdds = true) => ({
+    event_id: id,
+    game_date: '2026-12-23',
+    sport: 'basketball_nba',
+    home_team: `Home ${id}`,
+    away_team: `Away ${id}`,
+    commence_time: '2026-12-23T18:00:00Z',
+    sections: {
+      game: { items: [{ event_id: id, home_team: `Home ${id}`, away_team: `Away ${id}`, sport: 'basketball_nba' }] },
+      odds: {
+        items: withOdds
+          ? [
+              { market: 'h2h', selection: 'home', american_price: -150, current_quote: { american_price: -150 } },
+              { market: 'h2h', selection: 'away', american_price: 130, current_quote: { american_price: 130 } },
+              { market: 'spreads', selection: 'home', line: -3, american_price: -110, current_quote: { line: -3, american_price: -110 } },
+              { market: 'totals', selection: 'over', line: 220, american_price: -110, current_quote: { line: 220, american_price: -110 } }
+            ]
+          : []
+      },
+      weather: { items: [] }
+    }
+  });
+  const boardRows = [
+    savedRow('nba-g1'),
+    savedRow('nba-g2'),
+    savedRow('nba-g3'),
+    savedRow('nba-g4'),
+    savedRow('nba-g5', false)
+  ];
+  const judgmentRows = [
+    { event_id: 'nba-g1', status: 'judged', judge_source: 'swarm', model_snapshot: { per_game_beta: { status: 'finished' } } },
+    { event_id: 'nba-g2', status: 'judge_failed', judge_source: 'swarm', model_snapshot: { per_game_beta: { status: 'failed' } } },
+    { event_id: 'nba-g3', status: 'judge_failed', judge_source: 'swarm', model_snapshot: { per_game_beta: { status: 'not_run', stop_reason: 'daily cap reached' } } },
+    { event_id: 'nba-g4', status: 'judged', judge_source: 'direct', model_snapshot: null }
+  ];
+  const espnUrls: string[] = [];
+  const oddsUrls: string[] = [];
+  const writes: Array<{ url: string; body: any }> = [];
+  const fetchFn = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+    const u = String(url);
+    const method = String(init?.method || 'GET').toUpperCase();
+    if (u.includes('site.api.espn.com')) {
+      espnUrls.push(u);
+      return new Response(JSON.stringify({ events: [] }), { status: 200 });
+    }
+    if (/the-odds-api|odds-api|api\.the-odds/i.test(u)) {
+      oddsUrls.push(u);
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (method === 'POST') {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+      writes.push({ url: u, body });
+      return new Response(null, { status: 201 });
+    }
+    if (u.includes('game_board_v2?')) {
+      return new Response(JSON.stringify(boardRows), { status: 200 });
+    }
+    if (u.includes('game_judgments?')) {
+      return new Response(JSON.stringify(judgmentRows), { status: 200 });
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  }) as any;
+  return { fetchFn, espnUrls, oddsUrls, writes };
+}
+
 describe('morning per-game beta', () => {
   it('is enabled by flag only for 1 or true', () => {
     expect(isMorningPerGameBetaEnabled({})).toBe(false);
@@ -398,6 +464,65 @@ describe('morning per-game beta', () => {
     expect(attempted).toEqual(['nba-g2', 'nba-g3']);
     expect(writes.some((w) => w.body?.event_id === 'nba-g1')).toBe(false);
     expect(writes.some((w) => w.body?.event_id === 'nba-g4')).toBe(false);
+  });
+
+  it('filtered resume with one eventId runs only that game, touches no other row, and pulls no board or odds', async () => {
+    const { fetchFn, espnUrls, oddsUrls, writes } = savedBoardResumeHarness();
+    const requests: PerGameSeatRequest[] = [];
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: BASE_ENV,
+      fetchFn,
+      resume: true,
+      eventIds: ['nba-g2'],
+      perGameBetaDeps: { runSeat: successfulRunSeat({ requests }) }
+    });
+
+    expect(espnUrls).toHaveLength(0);
+    expect(oddsUrls).toHaveLength(0);
+    expect(result.resume).toBe(true);
+    expect(result.notRetried).toEqual([]);
+    expect(result.perGameBeta?.notRetried).toEqual([]);
+    expect(result.perGameBeta?.gamesTotal).toBe(1);
+    expect(result.perGameBeta?.finished).toBe(1);
+    expect(result.perGameBeta?.paidBoardPulls).toBe(0);
+    expect(result.perGameBeta?.games.map((g) => g.eventId)).toEqual(['nba-g2']);
+    expect(Array.from(new Set(requests.map((r) => eventIdFromPrompt(r.prompt))))).toEqual(['nba-g2']);
+    expect(writes.map((w) => w.body?.event_id)).toEqual(['nba-g2']);
+    expect(writes).toHaveLength(1);
+    expect(result.skippedGames).toEqual([]);
+  });
+
+  it('filtered resume lists missing, finished, and unpriced eventIds as not_retried with reasons', async () => {
+    const { fetchFn, espnUrls, oddsUrls, writes } = savedBoardResumeHarness();
+    const requests: PerGameSeatRequest[] = [];
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: BASE_ENV,
+      fetchFn,
+      resume: true,
+      eventIds: ['nba-g1', 'nba-g2', 'nba-missing', 'nba-g5'],
+      perGameBetaDeps: { runSeat: successfulRunSeat({ requests }) }
+    });
+
+    const expectedNotRetried = [
+      { eventId: 'nba-g1', reason: 'already_finished' },
+      { eventId: 'nba-missing', reason: 'not_on_saved_board' },
+      { eventId: 'nba-g5', reason: 'no_price' }
+    ];
+    expect(espnUrls).toHaveLength(0);
+    expect(oddsUrls).toHaveLength(0);
+    expect(result.notRetried).toEqual(expectedNotRetried);
+    expect(result.perGameBeta?.notRetried).toEqual(expectedNotRetried);
+    expect(result.skippedGames).toEqual([
+      { eventId: 'nba-g1', reason: 'not_retried', detail: 'already_finished' },
+      { eventId: 'nba-missing', reason: 'not_retried', detail: 'not_on_saved_board' },
+      { eventId: 'nba-g5', reason: 'not_retried', detail: 'no_price' }
+    ]);
+    expect(result.perGameBeta?.games.map((g) => g.eventId)).toEqual(['nba-g2']);
+    expect(Array.from(new Set(requests.map((r) => eventIdFromPrompt(r.prompt))))).toEqual(['nba-g2']);
+    expect(writes.map((w) => w.body?.event_id)).toEqual(['nba-g2']);
+    expect(result.complete).toBe(true);
   });
 
   it('keeps the default morning path and afternoon path unchanged when beta is off', async () => {

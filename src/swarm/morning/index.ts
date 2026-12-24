@@ -49,7 +49,7 @@ import {
   type SupabaseConfig
 } from './supabase.ts';
 import { gradeAndRecordFinalGames } from './feedback.ts';
-import type { MorningBatchResult, MorningSkippedGame, SlateGame } from './types.ts';
+import type { MorningBatchResult, MorningNotRetriedGame, MorningSkippedGame, SlateGame } from './types.ts';
 import { morningClaimKey, type MorningClaimStore } from "./singleFlight.ts";
 import { executeSwarmWorkflow } from '../engine/index.ts';
 import {
@@ -168,6 +168,8 @@ export interface MorningSlateOptions {
   perGameBeta?: boolean;
   /** Resume mode: run only not-run and failed games for the date from the saved board, with no new board pull. */
   resume?: boolean;
+  /** Optional retry filter: with resume, run only these saved-board event ids (no board or odds pull). */
+  eventIds?: string[];
   /** Test seam for the per-game beta two-seat runner. */
   perGameBetaDeps?: PerGameBetaDeps;
 }
@@ -233,7 +235,8 @@ export function hasPostedPrice(game: SlateGame): boolean {
 export const MORNING_ACCOUNTED_SKIP_REASONS: ReadonlySet<string> = new Set([
   'already_judged_today',
   'validation_failed',
-  'no_price'
+  'no_price',
+  'not_retried'
 ]);
 
 class MorningRunTimeoutError extends Error {
@@ -412,6 +415,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   // AG3: each proposer seat gets its own role brief as its system instruction.
   const morningSeatPrompts = morningSeatSystemPrompts({ v2, factors });
   const isResume = options.resume === true;
+  const resumeEventIds = isResume && Array.isArray(options.eventIds) ? options.eventIds : undefined;
+  let resumeNotRetried: MorningNotRetriedGame[] = [];
   let slate: { games: SlateGame[] };
   let partitionResult: Awaited<ReturnType<typeof partitionSlateGames>> = {
     gamesToJudge: [],
@@ -441,8 +446,9 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         if (deadlineTimedOut || isMorningRunTimeoutError(err)) throw err;
       }
       const saved = await awaitRunStep('load_saved_board', () =>
-        loadSavedBoardResumeGames(cfg, gameDate, fetchFn, runAbort.signal)
+        loadSavedBoardResumeGames(cfg, gameDate, fetchFn, runAbort.signal, resumeEventIds)
       );
+      resumeNotRetried = saved.notRetried;
       slate = { games: saved.boardGames };
       partitionResult = {
         gamesToJudge: saved.resumeEntries.filter((entry) => !entry.isReplace).map((entry) => entry.game),
@@ -536,20 +542,26 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
 
   // Every game left out of the loop stays explainable: an existing swarm row, or no posted price.
   const skippedGames: MorningSkippedGame[] = [];
-  const noteSkip = (game: SlateGame, reason: MorningSkippedGame['reason']) => {
-    skippedGames.push({ eventId: game.eventId, reason });
+  const noteSkip = (game: SlateGame, reason: MorningSkippedGame['reason'], detail?: string) => {
+    skippedGames.push({ eventId: game.eventId, reason, ...(detail ? { detail } : {}) });
   };
 
   const selectedIds = new Set(gamesToProcess.map(({ game }) => game.eventId));
-  for (const game of slate.games) {
-    if (selectedIds.has(game.eventId)) continue;
-    const existing = existingJudgments?.get(game.eventId);
-    noteSkip(
-      game,
-      !hasPostedPrice(game)
-        ? 'no_price'
-        : (existing?.validation_flag === 'validation_failed' ? 'validation_failed' : 'already_judged_today')
-    );
+  if (resumeEventIds !== undefined) {
+    for (const skipped of resumeNotRetried) {
+      skippedGames.push({ eventId: skipped.eventId, reason: 'not_retried', detail: skipped.reason });
+    }
+  } else {
+    for (const game of slate.games) {
+      if (selectedIds.has(game.eventId)) continue;
+      const existing = existingJudgments?.get(game.eventId);
+      noteSkip(
+        game,
+        !hasPostedPrice(game)
+          ? 'no_price'
+          : (existing?.validation_flag === 'validation_failed' ? 'validation_failed' : 'already_judged_today')
+      );
+    }
   }
 
   // A game with no posted price cannot be judged: the judge would have to invent a line. Skip it and say why.
@@ -574,7 +586,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           now,
           deps: options.perGameBetaDeps,
           paidBoardPulls: isResume ? 0 : 1,
-          ...(isResume ? { resume: true } : {})
+          ...(isResume ? { resume: true } : {}),
+          ...(resumeEventIds !== undefined ? { notRetried: resumeNotRetried } : {})
         })
       );
       clearRunDeadline();
@@ -587,6 +600,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         complete: betaComplete,
         gameDate,
         ...(isResume ? { resume: true } : {}),
+        ...(resumeEventIds !== undefined ? { notRetried: resumeNotRetried } : {}),
+        timeoutSummary: beta.summary.timeoutSummary,
         slateGames: slate.games.length,
         pricedGames: pricedGames.length,
         judged: beta.judged,
