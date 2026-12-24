@@ -1,5 +1,5 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { buildBillingPreflightCallOptions, cleanToken, sanitizeModelOutput, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import { buildBillingPreflightCallOptions, cleanToken, reportAdapterTimeoutAttempt, sanitizeModelOutput, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { globalTelemetryCollector, estimateTokens } from '../telemetry.ts';
 import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
@@ -186,7 +186,9 @@ export class GeminiAdapter implements ProviderAdapter {
         const isJson = reqConfig.responseMimeType === 'application/json';
         const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000; // 30s default: fail fast on free-tier stalls instead of hanging for 2 minutes
 
+        let generationStartedAt = 0;
         const executeGeneration = async (cfg: any): Promise<any> => {
+            generationStartedAt = Date.now();
             throwIfAborted(options.signal);
             (options.onRequest || options.config?.onProviderRequest)?.({
                 source: 'provider',
@@ -271,15 +273,37 @@ export class GeminiAdapter implements ProviderAdapter {
             if (isTimeoutFailure) {
                 // L42: retry one Gemini timeout once before leaving the provider. The retry
                 // still uses the bounded per-call timeout so a seat does not burn its deadline.
+                const timeoutReported = reportAdapterTimeoutAttempt(options, {
+                    provider: this.providerName,
+                    model: effectiveModelName,
+                    elapsedMs: Date.now() - generationStartedAt,
+                    error,
+                    ...(errStatus !== undefined ? { status: errStatus } : {})
+                });
                 console.warn(`[Gemini] Model '${options.modelName}' ${errStr}; retrying once.`);
                 try {
                     response = await executeGeneration(activeConfig);
                 } catch (retryErr: any) {
                     const retryStr = String(retryErr?.message || retryErr || '');
+                    const retryTimedOut =
+                        !options.signal?.aborted &&
+                        (retryErr?.name === 'TimeoutError' ||
+                            retryErr?.name === 'AbortError' ||
+                            /\[TIMEOUT\]|timed out|timeout/i.test(retryStr));
+                    const retryReported = retryTimedOut
+                        ? reportAdapterTimeoutAttempt(options, {
+                            provider: this.providerName,
+                            model: effectiveModelName,
+                            elapsedMs: Date.now() - generationStartedAt,
+                            error: retryErr,
+                            ...(typeof retryErr?.status === 'number' ? { status: retryErr.status } : (errStatus !== undefined ? { status: errStatus } : {}))
+                        })
+                        : false;
                     const wrapped: any = retryErr instanceof Error ? retryErr : new Error(retryStr);
                     wrapped.retryAttempted = true;
                     wrapped.reason = 'timeout';
                     if (wrapped.status === undefined && errStatus !== undefined) wrapped.status = errStatus;
+                    if (timeoutReported || retryReported) wrapped.adapterTimeoutReported = true;
                     throw wrapped;
                 }
             } else {

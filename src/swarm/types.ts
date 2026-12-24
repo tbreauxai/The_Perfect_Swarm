@@ -204,14 +204,29 @@ export interface EarlierSeatAnswer {
     model: string;
     elapsedMs: number;
     gameId?: string;
+    /** Truncated text of the earlier answer from this provider/model. */
+    answerSnippet?: string;
 }
 
 export interface SeatCallTracker {
     beginSeatCall(info: { seat: string; provider: string; model: string }): number;
     endSeatCall(ticket: number): void;
-    inFlightCount(): number;
-    recordAnswer(info: { provider: string; model: string; elapsedMs: number; gameId?: string }): void;
+    inFlightCount(provider?: string): number;
+    recordAnswer(info: { provider: string; model: string; elapsedMs: number; gameId?: string; answerSnippet?: string }): void;
     findEarlierAnswer(info: { provider: string; model: string; excludeGameId?: string }): EarlierSeatAnswer | null;
+}
+
+export interface AdapterTimeoutAttemptDiagnostic {
+    provider: string;
+    model: string;
+    elapsedMs: number;
+    errorType: 'timeout';
+    httpStatus: number | null;
+    errorMessage?: string;
+    errorBody?: string;
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
 }
 
 export interface AgentRunConfig {
@@ -264,6 +279,8 @@ export interface ProviderCallOptions {
     onRequest?: (capture: ProviderRequestCapture) => void;
     /** Reports provider-returned token usage for this single call, when available. */
     onTokenUsage?: (usage: { promptTokens: number; completionTokens: number; totalTokens: number }) => void;
+    /** Reports one timed-out provider attempt at the adapter boundary, including internal retries. */
+    onTimeoutAttempt?: (attempt: AdapterTimeoutAttemptDiagnostic) => void;
 }
 
 export interface ProviderBillingPreflightResult {

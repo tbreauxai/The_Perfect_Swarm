@@ -325,6 +325,42 @@ describe('morning per-game beta', () => {
     expect(capture.writes.some((w) => w.body?.event_id === 'nfl-g3')).toBe(true);
   });
 
+  it('writes judge_failed without retrying when a seat hard-fails', async () => {
+    const { fetchFn, capture } = mockMorningFetch(['nfl-g1', 'nfl-g2']);
+    const baseRunSeat = successfulRunSeat();
+    let g2AnalystCalls = 0;
+    let g2CriticCalls = 0;
+    const runSeat = vi.fn().mockImplementation(async (req: PerGameSeatRequest): Promise<PerGameSeatResult> => {
+      const eventId = eventIdFromPrompt(req.prompt);
+      if (eventId === 'nfl-g2' && req.seat === 'analyst') {
+        g2AnalystCalls += 1;
+        const err: any = new Error('[TIMEOUT] NVIDIA request timed out after 25000ms.');
+        err.reason = 'timeout';
+        err.providerUsed = 'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b';
+        throw err;
+      }
+      if (eventId === 'nfl-g2' && req.seat === 'critic') g2CriticCalls += 1;
+      return baseRunSeat(req);
+    });
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: BASE_ENV,
+      fetchFn,
+      perGameBeta: true,
+      perGameBetaDeps: { runSeat }
+    });
+
+    expect(g2AnalystCalls).toBe(1);
+    expect(g2CriticCalls).toBe(0);
+    expect(result.perGameBeta?.finished).toBe(1);
+    expect(result.perGameBeta?.failed).toBe(1);
+    const failedWrite = capture.writes.find((w) => w.body?.event_id === 'nfl-g2');
+    expect(failedWrite?.body?.status).toBe('judge_failed');
+    expect(failedWrite?.body?.model_snapshot?.per_game_beta?.status).toBe('failed');
+    expect(failedWrite?.body?.model_snapshot?.per_game_beta?.reason).toContain('timed out');
+    expect(result.perGameBeta?.games.find((g) => g.eventId === 'nfl-g1')?.status).toBe('finished');
+  });
+
   it('stops on a provider-wide block and records every remaining priced game as not-run with the stop reason', async () => {
     const { fetchFn, capture } = mockMorningFetch(['nfl-g1', 'nfl-g2', 'nfl-g3']);
     const runSeat = vi.fn().mockRejectedValue(Object.assign(new Error('provider_cap_blocked: gemini daily cap reached'), {

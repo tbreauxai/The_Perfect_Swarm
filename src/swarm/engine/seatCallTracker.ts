@@ -16,16 +16,22 @@ export class RunSeatCallTracker implements SeatCallTracker {
     this.active.delete(ticket);
   }
 
-  inFlightCount(): number {
-    return this.active.size;
+  inFlightCount(provider?: string): number {
+    if (!provider) return this.active.size;
+    let count = 0;
+    for (const call of this.active.values()) {
+      if (call.provider === provider) count += 1;
+    }
+    return count;
   }
 
-  recordAnswer(info: { provider: string; model: string; elapsedMs: number; gameId?: string }): void {
+  recordAnswer(info: { provider: string; model: string; elapsedMs: number; gameId?: string; answerSnippet?: string }): void {
     this.answers.push({
       provider: info.provider,
       model: info.model,
       elapsedMs: Math.max(0, Math.round(info.elapsedMs)),
-      ...(info.gameId ? { gameId: info.gameId } : {})
+      ...(info.gameId ? { gameId: info.gameId } : {}),
+      ...(info.answerSnippet ? { answerSnippet: info.answerSnippet.slice(0, 160) } : {})
     });
   }
 

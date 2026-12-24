@@ -1,4 +1,4 @@
-import { parseStandardResponse, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import { parseStandardResponse, reportAdapterTimeoutAttempt, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import { parseRetryAfterHeader, parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { isBlockedBuiltinTool } from '../tools/blockedBuiltin.ts';
 import { isBillingOrAuthError } from './limiter.ts';
@@ -172,24 +172,42 @@ export async function executeOpenAiCompatibleChat(
         });
     };
 
+    const isTimeoutAbort = (err: any): boolean => err?.name === 'TimeoutError' || err?.name === 'AbortError';
+    const formatTimeoutMessage = (): string => config.formatTimeoutError
+        ? config.formatTimeoutError(config.timeoutMs, providerLabel)
+        : `[TIMEOUT] ${providerLabel} request timed out after ${config.timeoutMs}ms.`;
+    const reportTimeout = (error: unknown, elapsedMs: number): boolean => reportAdapterTimeoutAttempt(options, {
+        provider: config.providerName,
+        model: effectiveModel,
+        elapsedMs,
+        error
+    });
+
     const attemptFetch = async (useJson: boolean): Promise<Response> => {
+        const attemptStartedAt = Date.now();
         try {
             return await makeRequest(useJson);
         } catch (err: any) {
             if (options.signal?.aborted) throw createAbortError('Run aborted');
-            if (config.retryOnTimeout && (err?.name === 'TimeoutError' || err?.name === 'AbortError')) {
-                console.warn(`[${providerLabel}] Request timed out after ${config.timeoutMs}ms for '${options.modelName}'; retrying once.`);
-                try {
-                    return await makeRequest(useJson);
-                } catch (retryErr: any) {
-                    if (retryErr?.name === 'TimeoutError' || retryErr?.name === 'AbortError') {
-                        const msg = config.formatTimeoutError
-                            ? config.formatTimeoutError(config.timeoutMs, providerLabel)
-                            : `[TIMEOUT] ${providerLabel} request timed out after ${config.timeoutMs}ms.`;
-                        throw new Error(msg);
+            if (isTimeoutAbort(err)) {
+                const attemptReported = reportTimeout(err, Date.now() - attemptStartedAt);
+                if (config.retryOnTimeout) {
+                    console.warn(`[${providerLabel}] Request timed out after ${config.timeoutMs}ms for '${options.modelName}'; retrying once.`);
+                    const retryStartedAt = Date.now();
+                    try {
+                        return await makeRequest(useJson);
+                    } catch (retryErr: any) {
+                        if (isTimeoutAbort(retryErr)) {
+                            const retryReported = reportTimeout(retryErr, Date.now() - retryStartedAt);
+                            const timeoutError: any = new Error(formatTimeoutMessage());
+                            timeoutError.reason = 'timeout';
+                            if (attemptReported || retryReported) timeoutError.adapterTimeoutReported = true;
+                            throw timeoutError;
+                        }
+                        throw retryErr;
                     }
-                    throw retryErr;
                 }
+                if (attemptReported) (err as any).adapterTimeoutReported = true;
             }
             throw err;
         }
@@ -246,11 +264,11 @@ export async function executeOpenAiCompatibleChat(
         }
     } catch (err: any) {
         if (options.signal?.aborted) throw createAbortError('Run aborted');
-        if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-            const msg = config.formatTimeoutError
-                ? config.formatTimeoutError(config.timeoutMs, providerLabel)
-                : `[TIMEOUT] ${providerLabel} request timed out after ${config.timeoutMs}ms.`;
-            throw new Error(msg);
+        if (isTimeoutAbort(err)) {
+            const timeoutError: any = new Error(formatTimeoutMessage());
+            timeoutError.reason = 'timeout';
+            if (err?.adapterTimeoutReported) timeoutError.adapterTimeoutReported = true;
+            throw timeoutError;
         }
         throw err;
     }

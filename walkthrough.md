@@ -1,3 +1,17 @@
+# Adapter-Boundary Timeout Diagnostics — Walkthrough
+
+## What changed
+- Adapter-internal timeout retries now report every timed-out attempt at the shared fetch/adapter boundary through `ProviderCallOptions.onTimeoutAttempt` (`providers/adapter.ts` helper, used by OpenAI-compatible `baseOpenAi.ts` and `gemini.ts`).
+- Agent writes a `Seat Attempt` error event for each reported timeout with provider, model, elapsed ms, `errorType: 'timeout'`, `httpStatus`, `errorMessage`, `errorBody` when present, token counts when present, `earlierProviderOrModelAnswered`, truncated `earlierProviderOrModelAnswer.answerSnippet`, total `inFlightSeatCalls`, and provider-specific `inFlightProviderCalls`.
+- `runDiagnostics.ts` preserves the new fields and timeout summary counts adapter-internal timeouts. Hard-fail timeouts already reported by the adapter skip the duplicate Agent attempt event; no-retry failures still write `judge_failed` in morning per-game beta.
+
+## Checks
+- Changed-path suites: 7 files, 73 tests passed (`agent.attemptDiagnostics`, `morning/perGameBeta`, `providers/nvidia`, `providers/gemini`, `providers/groq`, `providers/cohere`, `providers/cloudflare`).
+- `npm run lint` - exit 0.
+- No network or paid provider calls; all tests use stubbed fetch.
+
+---
+
 # PR #432 Follow-up — Walkthrough
 
 ## What changed
