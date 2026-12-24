@@ -2,11 +2,10 @@
  * Prompt & output token budgets, derived from the model capability profile.
  * maxPromptChars counts system instruction + tool schemas + prompt text.
  */
-import { getModelCapabilities } from '../modelCapabilities.ts';
+import { getModelCapabilities } from '../capabilityRegistry.ts';
 
 export interface SeatBudget {
   maxPromptChars: number;
-  maxOutTokens: number;
   maxToolResultChars: number;
   maxToolCalls: number;
 }
@@ -24,7 +23,6 @@ export function seatBudget(provider?: string, model?: string): SeatBudget {
   const caps = getModelCapabilities(provider, model);
   return {
     maxPromptChars: caps.maxPromptChars,
-    maxOutTokens: caps.maxOutputTokens,
     maxToolResultChars: caps.maxToolResultChars,
     maxToolCalls: caps.maxToolCalls
   };

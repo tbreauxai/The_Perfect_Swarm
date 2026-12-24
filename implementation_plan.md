@@ -1,3 +1,25 @@
+# Complexity Cut 1 — Capability Registry Implementation Plan
+
+## Base / Branch
+- Base: `main` `e2a96a8` (PR #435 merged)
+- Branch: `refactor/cut-1-capability-registry`
+- No flags, deploy, merge, DB migration, env var, or persistent writes.
+
+## Scope
+1. `src/swarm/capabilityRegistry.ts` owns provider capability defaults, model overrides, ordered output profiles, daily reset boundaries, seat runtime budgets/deadlines, adapter request policies (default timeout/max output, Gemini proposer/probe/floor, Groq legacy clamp, NVIDIA timeouts/fallbacks), `PROVIDER_CALL_DEADLINES` (mutable for tests), `DEFAULT_PROVIDER_CALL_TIMEOUT_MS`, offline deadlines, and run reserves.
+2. `src/swarm/modelCapabilities.ts` and `src/swarm/seatOutputBudget.ts` become re-export shims (old import paths stay for cut 2).
+3. Adapters (`gemini`, `groq`, `nvidia`, `cloudflare`, `cohere`, `openrouter`, `github`), `limiter.ts`, `agent.ts`, `promptBudget.ts`, and `seatToolLoop.ts` read numeric policies from the registry. Provider-metadata lists and seat role predicates are unchanged.
+4. Removed: `SeatTimeoutBudget`/`getSeatTimeoutBudget` and `SeatBudget.maxOutTokens`. Shadow callers compute page-aware timeout from `seatTimeoutBaseMs`/`seatTimeoutPerPageMs` with the same math.
+
+## Parity Tests
+- `src/swarm/capabilityRegistry.test.ts`: provider limits/order, capability defaults and overrides, inert nvidia provider-prefixed override, normalization/fallback, limiter maps, output profile order, seat budgets/classes/caps, request policies, provider/offline/run deadlines, mutable deadline map, daily reset math, shim identity, removed exports.
+- Updated `context/promptBudget.test.ts` and `engine/toolJsonTimeoutQdrant.test.ts`; shadow `run.ts` and `seatModelFit.test.ts` timeout helper keeps the same math.
+
+## Rollback
+- Single PR; no migrations, flags, env vars, or persistent writes. Revert the PR commit and restart the process so in-memory limiter/registry caches reset; no data cleanup is needed.
+
+---
+
 # PR #432 Follow-up — Implementation Plan
 
 ## Base / Branch

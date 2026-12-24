@@ -2,7 +2,7 @@ import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, ty
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { LimiterSkipError } from './limiter.ts';
-import { getModelCapabilities } from '../modelCapabilities.ts';
+import { GROQ_REQUEST_POLICY, getModelCapabilities } from '../capabilityRegistry.ts';
 
 const GROQ_CAPABILITIES = getModelCapabilities('groq', 'openai/gpt-oss-120b');
 
@@ -72,7 +72,7 @@ export function computeGroqScorecardMaxTokens(
     return Math.min(Math.floor(cap), remainder);
 }
 
-export function capGroqPrompt(prompt: string, maxChars: number = 6000): string {
+export function capGroqPrompt(prompt: string, maxChars: number = GROQ_MORNING_PROMPT_CHARS): string {
     if (!prompt || prompt.length <= maxChars) return prompt;
 
     // 1. Cut alternate markets, old news, and non-essential commentary first
@@ -96,12 +96,14 @@ export function computeGroqMaxTokens(options: ProviderCallOptions, estimatedProm
     );
 
     // Default: 1024 for analyst/critic calls, 2048 for manager
-    const defaultMaxTokens = isManager ? 2048 : 1024;
+    const defaultMaxTokens = isManager
+        ? GROQ_REQUEST_POLICY.legacyManagerOutputTokens
+        : GROQ_REQUEST_POLICY.legacyDefaultOutputTokens;
     let maxTokens = options.config?.maxTokens || defaultMaxTokens;
 
-    // If caller passes higher maxTokens or if prompt is large, clamp so estimatedPromptTokens + maxTokens stays under 6000
-    if (estimatedPromptTokens + maxTokens > 6000) {
-        maxTokens = Math.max(256, 6000 - estimatedPromptTokens);
+    // If caller passes higher maxTokens or if prompt is large, clamp so estimatedPromptTokens + maxTokens stays under the legacy total
+    if (estimatedPromptTokens + maxTokens > GROQ_REQUEST_POLICY.legacyTokenClamp) {
+        maxTokens = Math.max(GROQ_REQUEST_POLICY.legacyMinOutputTokens, GROQ_REQUEST_POLICY.legacyTokenClamp - estimatedPromptTokens);
     }
 
     return maxTokens;

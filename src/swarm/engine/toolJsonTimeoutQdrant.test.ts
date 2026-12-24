@@ -167,7 +167,7 @@ describe('Deadlines & Hanging LLM Call / SSE Run Timeout (Clause b)', () => {
           systemInstruction: 'You are an analyst.',
           prompt: 'event_id=123 | away @ home | options: R1 Over',
           registry,
-          budget: { maxPromptChars: 5600, maxOutTokens: 800, maxToolResultChars: 2000, maxToolCalls: 4 },
+          budget: { maxPromptChars: 5600, maxToolResultChars: 2000, maxToolCalls: 4 },
           finalInstruction: 'answer now'
         })
       ).rejects.toThrow();

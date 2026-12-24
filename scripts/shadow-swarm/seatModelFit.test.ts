@@ -6,7 +6,7 @@ import {
   globalSpecialistProfiler,
   globalNodeCapacityManager,
 } from '../../src/swarm/loadBalancer.ts';
-import { getModelCapabilities, getSeatTimeoutBudget } from '../../src/swarm/modelCapabilities.ts';
+import { getModelCapabilities } from '../../src/swarm/capabilityRegistry.ts';
 import { getSeatFitBounds, seatContentFits } from '../../src/swarm/engine/seatFit.ts';
 import { COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION } from '../../src/swarm/engine/constants.ts';
 import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
@@ -23,6 +23,20 @@ import { buildLockedPick } from './daily.ts';
 import { buildSnapshotBoardFreshness } from './lineFreshness.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import { parseLessonsMarkdown, renderLessonsPromptBlock } from './lessons.ts';
+
+function getSeatTimeoutBudget(provider?: string, model?: string, pageCount?: number): {
+  baseMs: number;
+  perPageMs: number;
+  pageCount: number;
+  timeoutMs: number;
+} {
+  const caps = getModelCapabilities(provider, model);
+  const rawPages = Number(pageCount);
+  const pages = Number.isFinite(rawPages) && rawPages >= 1 ? Math.ceil(rawPages) : 1;
+  const baseMs = caps.seatTimeoutBaseMs;
+  const perPageMs = caps.seatTimeoutPerPageMs;
+  return { baseMs, perPageMs, pageCount: pages, timeoutMs: Math.max(baseMs, perPageMs * pages) };
+}
 
 function buildFixture(gameCount: number) {
   const headers: string[] = [];

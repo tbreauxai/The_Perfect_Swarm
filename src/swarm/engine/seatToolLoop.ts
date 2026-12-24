@@ -13,7 +13,6 @@
 import type { Agent } from '../agent.ts';
 import type { ToolRegistry } from '../tools/registry.ts';
 import { seatBudget, assertPromptFits, type SeatBudget } from '../context/promptBudget.ts';
-import { getModelCapabilities } from '../modelCapabilities.ts';
 import { executeToolWithCacheAndTimeout } from './triageExecutor.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { SwarmContext } from '../context.ts';
@@ -41,12 +40,23 @@ import {
   MANAGER_CALL_DEADLINE_MS as SEAT_MANAGER_CALL_DEADLINE_MS,
   MANAGER_SEAT_DEADLINE_MS as SEAT_MANAGER_DEADLINE_MS
 } from '../seatOutputBudget.ts';
+import {
+  OFFLINE_CALL_DEADLINE_MS,
+  OFFLINE_SEAT_DEADLINE_MS,
+  PROVIDER_CALL_DEADLINES,
+  RUN_CRITIC_STAGE_RESERVE_MS,
+  RUN_AGGREGATION_RESERVE_MS,
+  getModelCapabilities,
+  getProviderCallDeadlineMs,
+} from '../capabilityRegistry.ts';
 
-export const PROVIDER_CALL_DEADLINES: Record<string, number> = {
-  groq: 20000,
-  gemini: 20000,
-  nvidia: 30000,
-  others: 30000
+export {
+  OFFLINE_CALL_DEADLINE_MS,
+  OFFLINE_SEAT_DEADLINE_MS,
+  PROVIDER_CALL_DEADLINES,
+  RUN_CRITIC_STAGE_RESERVE_MS,
+  RUN_AGGREGATION_RESERVE_MS,
+  getProviderCallDeadlineMs,
 };
 
 export const ANALYST_CALL_DEADLINE_MS = SEAT_ANALYST_CALL_DEADLINE_MS;
@@ -61,12 +71,8 @@ export const SEAT_DEADLINE_MS = ANALYST_SEAT_DEADLINE_MS;
 // a provider token window instead of aborting. The limiter allows a 65s budget wait
 // (DEFAULT_STRICT_BUDGET_WAIT_MS), then Groq caps the request at 18s. One call needs both,
 // and two rounds at the worst case.
-export const OFFLINE_CALL_DEADLINE_MS = 90000;
-export const OFFLINE_SEAT_DEADLINE_MS = 210000;
 // L42: when a run signal carries an absolute deadline, cap each seat so the
 // critic stage and cluster aggregation/synthesis always keep tail budget.
-export const RUN_CRITIC_STAGE_RESERVE_MS = 60000;
-export const RUN_AGGREGATION_RESERVE_MS = 60000;
 
 export function resolveRunAwareSeatDeadlineMs(params: {
   baseDeadlineMs: number;
@@ -88,10 +94,6 @@ export function resolveRunAwareSeatDeadlineMs(params: {
 export function isCriticSeatName(seat: string): boolean {
   const norm = String(seat || '').toLowerCase().trim();
   return norm === 'critic' || norm === 'risk' || norm === 'risk_critic' || norm.includes('critic') || norm.includes('risk');
-}
-
-export function getProviderCallDeadlineMs(provider: string): number {
-  return PROVIDER_CALL_DEADLINES[provider] ?? PROVIDER_CALL_DEADLINES.others ?? 30000;
 }
 
 export function isGradingRoleName(role?: string): boolean {
