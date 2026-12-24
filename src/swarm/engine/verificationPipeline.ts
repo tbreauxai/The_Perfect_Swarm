@@ -5,8 +5,7 @@ import { guardManagerResponse, sanitizeCompilerProposalOddsAndSummary, splitSent
 import { globalSpecialistProfiler } from '../loadBalancer.ts';
 import { globalTokenBudgetManager } from '../loadBalancer/tokenBudgetManager.ts';
 import { globalProviderLimiter, FAILOVER_MAX_TPM_WAIT_MS } from '../providers/limiter.ts';
-import { isModelDead } from '../server/modelsProvider.ts';
-import { resolveProvider } from './utils.ts';
+import { resolveVerifierSeatTargets } from '../seatChainPolicy.ts';
 import { buildManagerRecoveryFromSpecialists, getManagerContextTokenCeiling } from './synthesisPipeline.ts';
 import { formatFullBoardCompactText } from './fullBoardContext.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat } from './runDebugRecord.ts';
@@ -62,7 +61,7 @@ import {
     type CallerScorecardPayload
 } from './callerScorecards.ts';
 
-import type { Provider, ProviderCredential, SwarmEngineSettings } from '../types.ts';
+import type { Provider, SwarmEngineSettings } from '../types.ts';
 import {
     guardCallerMemoryBudget,
     type RunMemoryBudget,
@@ -194,77 +193,20 @@ export function selectDecoupledVerifierAgent(params: {
         return baseCriticAgent;
     }
 
-    // S2.2 (wf-1795638625511): Route Verifier directly to gemini-3.5-flash-lite -> cloudflare -> groq/openai/gpt-oss-20b.
-    // Never try gemini-3.1-flash-lite ahead of gemini-3.5-flash-lite or cloudflare (and skip Gemini first-try when
-    // Manager already saw a 503 on Gemini so Verification goes straight to Cloudflare).
-    const orderedCandidates: Array<{ provider: Provider; model: string }> = [
-        ...(!managerSawGemini503
-            ? [{ provider: 'gemini' as Provider, model: 'gemini-3.5-flash-lite' }]
-            : []),
-        { provider: 'cloudflare' as Provider, model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
-        { provider: 'groq' as Provider, model: 'openai/gpt-oss-20b' },
-        { provider: 'groq' as Provider, model: 'llama-3.3-70b-versatile' }
-    ];
-
-    const readyZeroWait: Array<{ cred: ProviderCredential; waitMs: number }> = [];
-    const readyFastWait: Array<{ cred: ProviderCredential; waitMs: number }> = [];
-    const baseApiKey = String((baseCriticAgent as any).apiKey || '').trim();
-
-    for (const cand of orderedCandidates) {
-        const candProv = String(cand.provider).toLowerCase();
-        const candModelLower = cand.model.toLowerCase();
-        if (candProv === pass1Provider && candModelLower === pass1ModelLower) continue;
-        if (baseProvider === 'groq' && candProv === 'groq' && candModelLower === baseModelLower) continue;
-        if (isModelDead(candProv, cand.model)) continue;
-        if (!globalProviderLimiter.isAvailable(candProv, cand.model)) continue;
-
-        const resolved = resolveProvider(cand.provider, (settings || {}) as SwarmEngineSettings);
-        const key = resolved.key || (candProv === baseProvider ? baseApiKey : '');
-        if (!key) continue;
-
-        const cLimiterWait = globalProviderLimiter.budgetWaitMs(candProv, estTokens, cand.model);
-        const cManagerWait = globalTokenBudgetManager.canAllocate(cand.provider, estTokens, cand.model)
-            ? 0
-            : globalTokenBudgetManager.estimateWaitMs(cand.provider, estTokens, cand.model);
-        const cWait = Math.max(cLimiterWait, cManagerWait);
-        if (!Number.isFinite(cWait) || cWait > FAILOVER_MAX_TPM_WAIT_MS) continue;
-
-        const cred: ProviderCredential = {
-            provider: cand.provider,
-            modelName: cand.model,
-            apiKey: key,
-            ...(resolved.client ? { aiClient: resolved.client } : {})
-        };
-        if (cWait === 0) {
-            readyZeroWait.push({ cred, waitMs: cWait });
-        } else {
-            readyFastWait.push({ cred, waitMs: cWait });
-        }
-    }
-
-    const readyPool = [...readyZeroWait, ...readyFastWait].map(r => r.cred);
-    const [primary, ...rest] = readyPool;
-    if (primary === undefined) {
+    // S2.2: verifier targets resolved by seatChainPolicy (same candidate order,
+    // wait sorting, base fallback dedupe, and deferred 3.1-flash-lite rule).
+    const verifierTargets = resolveVerifierSeatTargets({
+        baseCriticAgent,
+        managerSawGemini503,
+        pass1Provider,
+        pass1ModelLower,
+        settings,
+        estimatedTokens: estTokens
+    });
+    if (!verifierTargets) {
         return baseCriticAgent;
     }
-
-    const seen = new Set<string>([`${primary.provider}::${primary.modelName}`]);
-    const fallbacks: ProviderCredential[] = [];
-    const deferred31Fallbacks: ProviderCredential[] = [];
-    const baseFallbacks = typeof baseCriticAgent.getFallbacks === 'function' ? baseCriticAgent.getFallbacks() : [];
-    for (const fb of [...rest, ...baseFallbacks]) {
-        const fbProv = String(fb.provider).toLowerCase();
-        const fbModelLower = String(fb.modelName || '').toLowerCase();
-        const k = `${fb.provider}::${fb.modelName || ''}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        if (fbProv === 'gemini' && fbModelLower === 'gemini-3.1-flash-lite') {
-            if (!managerSawGemini503) deferred31Fallbacks.push(fb);
-            continue;
-        }
-        fallbacks.push(fb);
-    }
-    fallbacks.push(...deferred31Fallbacks);
+    const { primary, fallbacks } = verifierTargets;
 
     const decoupled = new Agent(
         baseCriticAgent.role,

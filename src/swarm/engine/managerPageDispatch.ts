@@ -1,10 +1,7 @@
 import type { SwarmContext } from '../context.ts';
 import type { GameHeader } from '../context/gameHeaders.ts';
-import type { ProviderCredential } from '../types.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
-import { globalProviderLimiter } from '../providers/limiter.ts';
-import { isModelDead } from '../server/modelsProvider.ts';
-import { isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from '../providers/registry.ts';
+import { NO_REMAINING_PROVIDER_OUTCOME } from '../providers/registry.ts';
 import { COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION } from './constants.ts';
 import {
   planFullBoardPages,
@@ -14,7 +11,17 @@ import {
 } from './fullBoardContext.ts';
 import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
 import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
-import { classifyCallFailure, createProviderFailureBudget } from '../providers/callExecutor.ts';
+import { classifyCallFailure } from '../providers/callExecutor.ts';
+import {
+  evaluateSeatFailureParking,
+  getSeatChainState,
+  isProjectWideSiblingFailure,
+  isSeatTargetParked,
+  parkSeatTarget,
+  recordSeatTargetFailure,
+  resolveAgentTargets,
+  selectSeatFailoverTarget
+} from '../seatChainPolicy.ts';
 
 /** One full-board page handed to the provider-aware manager dispatcher. */
 export interface ManagerPageBoardSpec {
@@ -91,37 +98,6 @@ function isPlaceholderProvider(provider: string): boolean {
 /** Providers without a reliable system channel get the shared frame inlined; real providers get it as system. */
 function providerNeedsInlineFrame(provider: string): boolean {
   return isPlaceholderProvider(provider);
-}
-
-/** Builds the provider target chain: primary + fallbacks, skipping dead/skipped targets. */
-export function resolveManagerProviderTargets(managerAgent: any): ProviderCredential[] {
-  const out: ProviderCredential[] = [];
-  const seen = new Set<string>();
-  const push = (cred: ProviderCredential | undefined | null) => {
-    if (!cred || !cred.provider) return;
-    const provider = String(cred.provider).toLowerCase().trim();
-    if (isRemovedProvider(provider)) return;
-    const modelName = String(cred.modelName || '').trim();
-    const key = `${provider}::${modelName}`;
-    if (seen.has(key)) return;
-    if (isModelDead(provider, modelName)) return;
-    if (globalProviderLimiter.getSkipReason(provider, modelName)) return;
-    seen.add(key);
-    out.push({ ...cred, provider, ...(modelName ? { modelName } : {}) });
-  };
-  const primary = typeof managerAgent?.getPrimaryCredential === 'function'
-    ? managerAgent.getPrimaryCredential()
-    : {
-        provider: managerAgent?.provider,
-        modelName: managerAgent?.modelName,
-        apiKey: 'mock'
-      };
-  push(primary as ProviderCredential);
-  const fallbacks = typeof managerAgent?.getFallbacks === 'function'
-    ? managerAgent.getFallbacks()
-    : (Array.isArray(managerAgent?.fallbacks) ? managerAgent.fallbacks : []);
-  for (const fb of fallbacks || []) push(fb as ProviderCredential);
-  return out;
 }
 
 /** True when the system itself fits the target's real char/token budget (no fixed page reserve). */
@@ -487,7 +463,7 @@ export async function dispatchManagerPagesByProvider(
 ): Promise<ManagerPageDispatchResult> {
   const pages = Array.isArray(input.pages) ? input.pages.filter(p => p && p.eventIds.length > 0) : [];
   if (pages.length === 0) return { responses: [], pagesCompleted: 0, providersUsed: [] };
-  const targets = resolveManagerProviderTargets(input.managerAgent);
+  const targets = resolveAgentTargets(input.managerAgent);
   if (targets.length === 0) {
     input.context.addEvent({
       agentRole: input.managerAgent?.role || 'Manager Node',
@@ -509,16 +485,15 @@ export async function dispatchManagerPagesByProvider(
   const sharedDeadline = Date.now() + (input.totalTimeBudgetMs ?? Math.max(90_000, pages.length * 25_000));
   const headerById = new Map((input.allHeaders || []).map(h => [h.eventId, h]));
   const entryById = new Map((input.allEntries || []).map(e => [e.eventId, e]));
-  // Shared across pages: a provider that fails twice in this manager pass is skipped
-  // for the remaining pages so one bad page cannot burn the retry budget for all pages.
-  const failureBudget = createProviderFailureBudget({ maxFailures: 2 });
+  // Shared across pages and the manager seat: a provider/model that reaches the
+  // seat failure budget is skipped for the rest of this run's manager seat.
+  const managerSeatLabel = String(input.managerAgent?.id || input.managerAgent?.role || 'manager');
+  const seatState = getSeatChainState(input.context, managerSeatLabel)!;
+  const failureBudget = seatState.failureBudget;
   const responses: any[] = [];
   const providersUsed = new Set<string>();
   let lastError: unknown = null;
   let pagesCompleted = 0;
-
-  const targetKey = (t: { provider: string; modelName?: string }): string =>
-    `${String(t.provider || '').toLowerCase()}::${String(t.modelName || '')}`;
 
   const planSegment = (
     eventIds: string[],
@@ -611,8 +586,7 @@ export async function dispatchManagerPagesByProvider(
         let triedAnyTarget = false;
         for (let ti = segment.targetStart; ti < targets.length; ti++) {
           const target = targets[ti]!;
-          const key = targetKey(target);
-          if (failureBudget.isParked(key)) continue;
+          if (isSeatTargetParked(input.context, managerSeatLabel, target.provider, target.modelName)) continue;
           triedAnyTarget = true;
           const pageUsesOwnFrame = page.frameText !== undefined;
           const systemFrame = pageUsesOwnFrame ? '' : input.sharedFrame;
@@ -728,10 +702,18 @@ export async function dispatchManagerPagesByProvider(
                 break;
               }
               const capOrTpm = failure.capOrTpm;
-              if (capOrTpm) failureBudget.park(key);
-              const failureRecord = failureBudget.recordFailure(key);
+              const failureRecord = recordSeatTargetFailure(seatState, target.provider, target.modelName);
               const failures = failureRecord.failures;
-              if (failureRecord.exhausted) failureBudget.park(key);
+              const parking = evaluateSeatFailureParking({
+                seatKind: 'manager',
+                failure,
+                capOrTpm,
+                failures,
+                maxFailures: failureBudget.maxFailures
+              });
+              if (parking.parkNow && parking.reason) {
+                parkSeatTarget(input.context, managerSeatLabel, target.provider, target.modelName, parking.reason);
+              }
               input.context.addEvent({
                 agentRole: input.managerAgent?.role || 'Manager Node',
                 action: capOrTpm ? 'Manager Page Re-chunk for Next Provider' : 'Manager Page Provider Failover',
@@ -763,7 +745,22 @@ export async function dispatchManagerPagesByProvider(
                 );
               }
               if (remainingIds.length > 0) {
-                segments.unshift({ eventIds: remainingIds, targetStart: ti + 1 });
+                const selection = selectSeatFailoverTarget({
+                  chain: targets,
+                  currentIndex: ti,
+                  provider: String(target.provider),
+                  failure,
+                  projectWideSiblingFailure: isProjectWideSiblingFailure(String(target.provider), err),
+                  scope: input.context,
+                  seat: managerSeatLabel,
+                  modelResolver: (cand) => String(cand.modelName || '')
+                });
+                const nextTargetStart = selection.skipSiblingProviders.length > 0
+                  ? (selection.targetIndex !== null
+                      ? selection.targetIndex
+                      : Math.min(targets.length, selection.nextIndex + 1))
+                  : ti + 1;
+                segments.unshift({ eventIds: remainingIds, targetStart: nextTargetStart });
               }
               break;
             }

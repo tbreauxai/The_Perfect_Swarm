@@ -1184,8 +1184,9 @@ describe('Full board context reaches every slate-reasoning seat', () => {
     PROVIDER_CALL_DEADLINES.gemini = 200;
     try {
       const result: any = await executeScorecard(a1, fixture.board, 0);
-      expect(geminiCalls.length).toBeGreaterThanOrEqual(5);
-      expect(nvidiaCalls.length).toBe(geminiCalls.length);
+      // Cut 3 shared seat failure budget: two generic page failures park Gemini for seat a1.
+      expect(geminiCalls.length).toBe(2);
+      expect(nvidiaCalls.length).toBeGreaterThan(geminiCalls.length);
       expect(nvidiaCalls.length).toBeLessThan(fixture.events.length);
       expect(nvidiaCalls.every(call => (call.prompt.match(/event_id=/g) || []).length >= 2)).toBe(true);
       assertFullBoardAcrossCalls('a1 scorecard failover', nvidiaCalls, fixture, {
@@ -1194,7 +1195,7 @@ describe('Full board context reaches every slate-reasoning seat', () => {
       expect(result.coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
       expect(result.coveredEventIds).toHaveLength(37);
       const failovers = context.events.filter(e => e.action === 'Scorecard Seat Provider Failover');
-      expect(failovers.length).toBe(nvidiaCalls.length);
+      expect(failovers.length).toBe(geminiCalls.length);
       expect(failovers.every(e => (e as any).output?.fromProvider === 'gemini' && (e as any).output?.toProvider === 'nvidia' && (e as any).output?.retriedSamePage === true)).toBe(true);
     } finally {
       PROVIDER_CALL_DEADLINES.gemini = originalGeminiDeadline;

@@ -11,7 +11,7 @@ import {
   MANAGER_CHAIN,
   buildManagerChain,
   buildAnalystPool,
-} from "../engine/managerChain.ts";
+} from "../seatChainPolicy.ts";
 import { resolveSwarmAgents } from "../engine/agentResolution.ts";
 import { buildDefaultAgents } from "../morning/index.ts";
 import {
@@ -19,7 +19,7 @@ import {
   MORNING_POOL_PROVIDERS,
   MORNING_NO_GROQ_SEAT_REPLACEMENTS,
   MORNING_NO_GROQ_JUDGE_REPLACEMENTS,
-} from "../engine/morningProviders.ts";
+} from "../seatChainPolicy.ts";
 import { triggerOfflineFailureReflection } from "../feedback/offlineReflection.ts";
 import { globalProviderLimiter } from "./limiter.ts";
 

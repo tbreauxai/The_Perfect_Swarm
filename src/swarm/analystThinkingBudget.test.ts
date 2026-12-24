@@ -26,7 +26,7 @@ import {
   CRITIC_CALL_DEADLINE_MS as LOOP_CRITIC_CALL_DEADLINE_MS,
   MANAGER_CALL_DEADLINE_MS as LOOP_MANAGER_CALL_DEADLINE_MS,
 } from './engine/seatToolLoop.ts';
-import { getSeatModelFailure, isSeatModelFailed } from './seatModelFailures.ts';
+import { getSeatTargetParkReason as getSeatModelFailure, isSeatTargetParked as isSeatModelFailed } from './seatChainPolicy.ts';
 
 const lbStub: any = {
   calculateScore: () => 0,

@@ -1,7 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 import { Agent, isQuantOpenRouterReasoningEnabled } from '../agent.ts';
-import { DEFAULT_PROVIDER_MODELS, remapDeprecatedGeminiModel, isModelDead } from '../server/modelsProvider.ts';
-import { globalProviderLimiter } from '../providers/limiter.ts';
+import { DEFAULT_PROVIDER_MODELS, remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from '../providers/registry.ts';
 import type { ProviderCredential, Provider, AgentConfig } from '../types.ts';
 import type { SwarmEngineSettings } from '../types.ts';
@@ -9,21 +8,17 @@ import type { AgentVariantConfig, AgentExperiment } from '../experiment.ts';
 import { globalAgentExperimentManager } from '../experiment.ts';
 import { SwarmContext } from '../context.ts';
 import { sanitizeApiKey, validateProviderKey, resolveProvider } from './utils.ts';
-import { buildManagerChain, buildAnalystPool, mergeFallbacks } from './managerChain.ts';
-import { applyMorningProviderPolicy, getMorningPoolProviders } from './morningProviders.ts';
 import {
+    applyMorningProviderPolicy,
     applySeatIndependenceGuard,
     classifySeatRole,
     isManagerLongContextRoutingEnabled,
     isSeatIndependenceEnabled,
-    orderFallbacksForRole,
-    resolveAvailable1MCandidates
-} from './seatIndependence.ts';
+    resolveAvailable1MCandidates,
+    resolveSeatTargets
+} from '../seatChainPolicy.ts';
 
 const safeEnv = typeof process !== "undefined" ? process.env : {} as Record<string, string | undefined>;
-// 'github' removed: GitHub Models was retired on 2026-07-30, so it can never be a fallback or a pool provider.
-const ALL_PROVIDERS: Provider[] = ['gemini', 'openrouter', 'groq', 'cohere', 'nvidia', 'cloudflare'];
-
 export interface ExperimentResolutionResult {
     activeExperiment?: AgentExperiment;
     activeVariant?: AgentVariantConfig;
@@ -150,7 +145,7 @@ export function resolveSwarmAgents(
     const requestedAgents = (activeVariant?.agents && activeVariant.agents.length > 0)
         ? activeVariant.agents
         : (settings?.agents || []);
-    // Morning runs (morning_judge): non-Groq primary with Groq last-resort fallback (see morningProviders.ts). Other runs unchanged.
+    // Morning runs (morning_judge): non-Groq primary with Groq last-resort fallback (see seatChainPolicy.ts). Other runs unchanged.
     const isMorningRun = (settings as any)?.responseSchema === 'morning_judge';
     const rawAgents = isMorningRun ? applyMorningProviderPolicy(requestedAgents, settings) : requestedAgents;
     let managerConfig = rawAgents.find((a: AgentConfig) => a.id === 'manager' || a.role === 'Manager Node' || a.role === 'GodView Compiler');
@@ -167,145 +162,13 @@ export function resolveSwarmAgents(
             model: ''
         };
     }
-    // PS3: global analyst fallback pool. Any keyed, healthy provider can cover a failed seat,
-    // not only providers that already have a seat in this run.
-    // Morning runs (morning_judge) do NOT borrow from the global pool: seat-model providers only (pre-PS3 behavior),
-    // routing Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Gemini ahead of Groq last-resort fallback.
-    const fallbackPoolProviders = isMorningRun ? getMorningPoolProviders() : ALL_PROVIDERS;
-    // Manager/critic chains keep their existing pool; analyst seats get the L43
-    // server-keyed NVIDIA Super + Cloudflare safety fallbacks appended.
-    const availableFallbacks: ProviderCredential[] = buildAnalystPool(
-        fallbackPoolProviders,
-        settings,
-        rawAgents,
-        defaultAi,
-        { seatModelsOnly: isMorningRun, includeSafetyFallbacks: false }
-    );
-    const analystAvailableFallbacks: ProviderCredential[] = isMorningRun
-        ? availableFallbacks
-        : buildAnalystPool(
-              fallbackPoolProviders,
-              settings,
-              rawAgents,
-              defaultAi,
-              { seatModelsOnly: false, includeSafetyFallbacks: true }
-          );
-
     const normalizeModelForProvider = (provider: string, rawModel?: string): string => {
         const chosen = (rawModel || DEFAULT_PROVIDER_MODELS[provider] || '').trim();
         return provider === 'gemini' ? remapDeprecatedGeminiModel(chosen) : chosen;
     };
 
-    const normalizeFallbackList = (rawFallbacks: any[] | undefined): ProviderCredential[] => {
-        if (!Array.isArray(rawFallbacks)) return [];
-        const out: ProviderCredential[] = [];
-        for (const fb of rawFallbacks) {
-            if (!fb || !fb.provider) continue;
-            if (isRemovedProvider(String(fb.provider))) continue;
-            const prov = fb.provider as Provider;
-            const { key, client } = resolveProvider(prov, settings || ({} as SwarmEngineSettings), defaultAi);
-            const fbKey = fb.apiKey ? sanitizeApiKey(fb.apiKey) : key;
-            const fbModel = normalizeModelForProvider(prov, fb.modelName || fb.model);
-            const isFbMock = prov === 'simulated' || prov === 'mock' || String(prov).includes('mock') || String(prov).includes('simulated');
-            if (!fbKey && !isFbMock) continue;
-            out.push({
-                provider: prov,
-                modelName: fbModel,
-                apiKey: fbKey,
-                aiClient: fb.aiClient || client
-            });
-        }
-        return out;
-    };
-
-    const appendUniqueFallbacks = (
-        base: ProviderCredential[],
-        additions: ProviderCredential[]
-    ): ProviderCredential[] => {
-        const out = [...base];
-        const seen = new Set(base.map((f) => `${f.provider}::${String(f.modelName || '')}`));
-        for (const fb of additions) {
-            if (!fb || !fb.modelName) continue;
-            const key = `${fb.provider}::${fb.modelName}`;
-            if (seen.has(key)) continue;
-            if (!globalProviderLimiter.isAvailable(String(fb.provider), fb.modelName)) continue;
-            seen.add(key);
-            out.push(fb);
-        }
-        return out;
-    };
-
-    const makeServerSafetyCredential = (provider: Provider, model: string): ProviderCredential | null => {
-        if (isModelDead(provider, model)) return null;
-        if (!globalProviderLimiter.isAvailable(provider, model)) return null;
-        const { key, client } = resolveProvider(provider, settings || ({} as SwarmEngineSettings), defaultAi);
-        const apiKey = sanitizeApiKey(key);
-        if (!apiKey) return null;
-        return { provider, modelName: model, apiKey, aiClient: client };
-    };
-
     const seatIndependenceEnabled = isSeatIndependenceEnabled();
     const managerLongContextEnabled = isManagerLongContextRoutingEnabled();
-    const isHydrogenModel = (model?: string) => /gemini-4-hydrogen/i.test(String(model || ''));
-    const isGroqGptOss120bModel = (model?: string) =>
-        /^(?:groq\/)?openai\/gpt-oss-120b$/i.test(String(model || '').trim());
-    const rosterGroq120bConfig = rawAgents.find(
-        (a: AgentConfig) =>
-            String(a.provider || '').toLowerCase() === 'groq' &&
-            isGroqGptOss120bModel(normalizeModelForProvider('groq', a.model || (a as any).modelName))
-    );
-    const rosterGroq120bFallback: ProviderCredential | null = (() => {
-        if (!rosterGroq120bConfig) return null;
-        const existing = availableFallbacks.find(
-            (f) =>
-                String(f.provider || '').toLowerCase() === 'groq' &&
-                isGroqGptOss120bModel(f.modelName)
-        );
-        if (existing) return existing;
-        if (!globalProviderLimiter.isAvailable('groq', 'openai/gpt-oss-120b') || isModelDead('groq', 'openai/gpt-oss-120b')) {
-            return null;
-        }
-        const { key, client } = resolveProvider('groq', settings || ({} as SwarmEngineSettings), defaultAi);
-        const apiKey = rosterGroq120bConfig.apiKey ? sanitizeApiKey(rosterGroq120bConfig.apiKey) : key;
-        if (!apiKey) return null;
-        return {
-            provider: 'groq',
-            modelName: 'openai/gpt-oss-120b',
-            apiKey,
-            aiClient: client
-        };
-    })();
-    // L39b: the critic roster prefers Groq gpt-oss-120b over the hardcoded qwen
-    // manager-chain fallback when a Groq seat/fallback is present. Manager behavior
-    // and the default roster stay unchanged.
-    const preferRosterGroqCriticFallback = (
-        fallbacks: ProviderCredential[],
-        primaryProvider: string
-    ): ProviderCredential[] => {
-        if (!rosterGroq120bFallback) return fallbacks;
-        if (String(primaryProvider || '').toLowerCase() === 'groq') return fallbacks;
-        const existingIdx = fallbacks.findIndex(
-            (f) =>
-                String(f.provider || '').toLowerCase() === 'groq' &&
-                isGroqGptOss120bModel(f.modelName)
-        );
-        if (existingIdx >= 0) {
-            const firstGroq = fallbacks.findIndex((f) => String(f.provider || '').toLowerCase() === 'groq');
-            if (firstGroq < 0 || existingIdx <= firstGroq) return fallbacks;
-            const reordered = [...fallbacks];
-            const [preferred] = reordered.splice(existingIdx, 1);
-            if (!preferred) return fallbacks;
-            reordered.splice(firstGroq, 0, preferred);
-            return reordered;
-        }
-        const firstGroq = fallbacks.findIndex((f) => String(f.provider || '').toLowerCase() === 'groq');
-        if (firstGroq >= 0) {
-            const withPreferred = [...fallbacks];
-            withPreferred.splice(firstGroq, 0, rosterGroq120bFallback);
-            return withPreferred;
-        }
-        return [...fallbacks, rosterGroq120bFallback];
-    };
 
     interface PendingSeat {
         seat: string;
@@ -361,21 +224,25 @@ export function resolveSwarmAgents(
         : (managerConfig.apiKey ? sanitizeApiKey(managerConfig.apiKey) : mKey);
     const finalMClient = managerLongCandidate?.aiClient || mClient;
     validateProviderKey(effectiveManagerProvider, finalMKey, managerConfig.role || 'Manager Node');
-    const explicitManagerFallbacks = normalizeFallbackList((managerConfig as any).fallbackProviders || (managerConfig as any).fallbacks);
-    const managerLongContextFallbacks = managerLongContextEnabled
-        ? longContextCandidates.filter(
-            (c) => !(c.provider === effectiveManagerProvider && c.modelName === managerModel)
-        )
-        : [];
-    const rawManagerFallbacks = mergeFallbacks(
-        explicitManagerFallbacks,
-        managerLongContextFallbacks,
-        buildManagerChain(defaultAi, { provider: effectiveManagerProvider, model: managerModel }),
-        availableFallbacks
-    ).filter(f =>
-        !isHydrogenModel(f.modelName) &&
-        !(f.provider === effectiveManagerProvider && (f.modelName || '') === managerModel)
-    );
+    const resolvedManager = resolveSeatTargets({
+        seat: managerConfig.id || managerConfig.role || 'manager',
+        role: 'Manager Node',
+        seatKind: 'manager',
+        primary: {
+            provider: effectiveManagerProvider,
+            modelName: managerModel,
+            apiKey: finalMKey,
+            aiClient: finalMClient
+        },
+        rawConfigFallbacks: (managerConfig as any).fallbackProviders || (managerConfig as any).fallbacks,
+        rawAgents,
+        settings,
+        defaultAi,
+        isMorningRun,
+        seatIndependenceEnabled,
+        managerLongContextEnabled,
+        managerLongContextCandidates: longContextCandidates
+    });
     const managerSeat: PendingSeat = {
         seat: managerConfig.id || managerConfig.role || 'manager',
         role: 'Manager Node',
@@ -384,9 +251,7 @@ export function resolveSwarmAgents(
         modelName: managerModel,
         apiKey: finalMKey,
         aiClient: finalMClient,
-        fallbacks: managerLongContextEnabled || seatIndependenceEnabled
-            ? orderFallbacksForRole('manager', rawManagerFallbacks)
-            : rawManagerFallbacks,
+        fallbacks: resolvedManager.fallbacks,
         config: managerConfig
     };
 
@@ -403,20 +268,7 @@ export function resolveSwarmAgents(
         const isMock = ac.provider === 'simulated' || ac.provider === 'mock' || ac.provider === 'custom-mock' || ac.provider.includes('mock') || ac.provider.includes('simulated');
         if (finalAKey || isMock) {
             const aModel = normalizeModelForProvider(ac.provider, ac.model || (ac as any).modelName);
-            const explicitFallbacks = normalizeFallbackList((ac as any).fallbackProviders || (ac as any).fallbacks);
             const isQuantA1 = ac.id === 'a1' || /\bquant\b/i.test(ac.role || '');
-            const a1GeminiSiblings: ProviderCredential[] =
-                isQuantA1 && ac.provider === 'gemini'
-                    ? (['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const)
-                        .filter((m) => m !== aModel && globalProviderLimiter.isAvailable('gemini', m) && !isModelDead('gemini', m))
-                        .map((m) => ({
-                            provider: 'gemini' as Provider,
-                            modelName: m,
-                            apiKey: finalAKey,
-                            aiClient: aClient
-                        }))
-                    : [];
-            const nonSameProviderFallbacks = mergeFallbacks(explicitFallbacks, analystAvailableFallbacks).filter(f => f.provider !== ac.provider);
             const peerPrimaryModels = isQuantA1 && isQuantOpenRouterReasoningEnabled()
                 ? analystConfigs
                     .filter((other) => other !== ac)
@@ -424,78 +276,28 @@ export function resolveSwarmAgents(
                     .map((m) => String(m || '').trim())
                     .filter(Boolean)
                 : [];
-            const peerPrimarySet = new Set(peerPrimaryModels.map((m) => m.toLowerCase()));
-            // L43b: explicit user Gemini fallbacks keep priority. Automatic a1
-            // Gemini siblings are appended after non-Gemini safety fallbacks below
-            // so slow Gemini 503/timeout loops cannot consume the 75s seat budget
-            // before Groq, NVIDIA Super, or Cloudflare are tried.
-            const rawFallbacks = a1GeminiSiblings.length > 0
-                ? mergeFallbacks(explicitFallbacks.filter(f => f.provider === 'gemini'), nonSameProviderFallbacks)
-                : nonSameProviderFallbacks;
-            const aFallbacks = peerPrimarySet.size > 0
-                ? rawFallbacks.filter((f) => !f.modelName || !peerPrimarySet.has(f.modelName.toLowerCase()))
-                : rawFallbacks;
             const roleKind = classifySeatRole(ac.role, ac.id);
-            const criticFallbacks = roleKind === 'critic'
-                ? preferRosterGroqCriticFallback(aFallbacks, String(ac.provider || ''))
-                : aFallbacks;
-            // L42: if a reasoning NVIDIA Super fallback is the tail of an analyst
-            // chain, append usable server-keyed fast backups (Cloudflare/Groq/etc.)
-            // so one empty reasoning completion is never the end of the seat.
-            const nsvIdx = criticFallbacks.findIndex(
-                (f) => f.provider === 'nvidia' && /nemotron-3\.5-super|super-vl/i.test(String(f.modelName || ''))
-            );
-            const hasNonNvidiaAfterNsv =
-                nsvIdx >= 0 && criticFallbacks.slice(nsvIdx + 1).some((f) => f.provider !== 'nvidia');
-            const postNvidiaChain = nsvIdx >= 0 && !hasNonNvidiaAfterNsv
-                ? buildManagerChain(defaultAi, { provider: ac.provider, model: aModel })
-                      .filter((f) => f.provider !== 'nvidia')
-                : [];
-            const postNvidiaSafety = [
-                ...postNvidiaChain.filter((f) => f.provider !== 'gemini'),
-                ...postNvidiaChain.filter((f) => f.provider === 'gemini')
-            ];
-            const withPostNvidiaSafety = postNvidiaSafety.length > 0
-                ? appendUniqueFallbacks(criticFallbacks, postNvidiaSafety)
-                : criticFallbacks;
-            const roleOrderedFallbacks = seatIndependenceEnabled
-                ? orderFallbacksForRole(roleKind, withPostNvidiaSafety)
-                : withPostNvidiaSafety;
-            const orderedFallbacks = a1GeminiSiblings.length > 0
-                ? appendUniqueFallbacks(roleOrderedFallbacks, a1GeminiSiblings)
-                : roleOrderedFallbacks;
-            // Keep a1 and a2 fallback chains distinct so one provider failure cannot empty both
-            // analyst seats. Without explicit user fallbacks, a1 starts on NVIDIA Lightning/Super
-            // and a2 starts on Cloudflare gpt-oss-120b, then NVIDIA Super. All keep thinking ON.
-            let diversifiedFallbacks = orderedFallbacks;
-            const isMockAnalystSeat = /mock|simulated/i.test(String(ac.provider || ''));
-            if (!isMorningRun && roleKind === 'analyst' && explicitFallbacks.length === 0 && !isMockAnalystSeat) {
-                const seatKey = String(ac.id || ac.role || '').toLowerCase();
-                const analystSeatIndex = analystSeats.filter((seat) => seat.kind === 'analyst').length;
-                const isMarketSeat = seatKey === 'a2' || /market/i.test(seatKey) || /market/i.test(ac.role || '');
-                const isQuantSeat = isQuantA1 || seatKey === 'a1' || /quant/i.test(seatKey) || /quant/i.test(ac.role || '');
-                const useCloudflareFirst = isMarketSeat || (!isQuantSeat && analystSeatIndex % 2 === 1);
-                const preferred: ProviderCredential[] = [];
-                const existingFor = (provider: string) => orderedFallbacks.find((f) => String(f.provider).toLowerCase() === provider) || null;
-                const cloudflareCandidate = makeServerSafetyCredential('cloudflare', 'openai/gpt-oss-120b') || existingFor('cloudflare');
-                const nvidiaLightningCandidate = makeServerSafetyCredential('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b');
-                const nvidiaSuperCandidate = makeServerSafetyCredential('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b')
-                    || orderedFallbacks.find((f) => String(f.provider).toLowerCase() === 'nvidia')
-                    || null;
-                if (useCloudflareFirst) {
-                    if (cloudflareCandidate) preferred.push(cloudflareCandidate);
-                    if (nvidiaSuperCandidate) preferred.push(nvidiaSuperCandidate);
-                    if (nvidiaLightningCandidate) preferred.push(nvidiaLightningCandidate);
-                } else {
-                    if (nvidiaLightningCandidate) preferred.push(nvidiaLightningCandidate);
-                    if (nvidiaSuperCandidate && !preferred.some((f) => `${f.provider}::${f.modelName}` === `${nvidiaSuperCandidate.provider}::${nvidiaSuperCandidate.modelName}`)) {
-                        preferred.push(nvidiaSuperCandidate);
-                    }
-                    if (cloudflareCandidate) preferred.push(cloudflareCandidate);
-                }
-                const preferredNonPrimary = preferred.filter((f) => String(f.provider).toLowerCase() !== String(ac.provider).toLowerCase());
-                diversifiedFallbacks = appendUniqueFallbacks([], [...preferredNonPrimary, ...orderedFallbacks]);
-            }
+            const resolvedAnalyst = resolveSeatTargets({
+                seat: String(ac.id || ac.role || ''),
+                role: ac.role || 'Analyst',
+                seatKind: roleKind === 'critic' ? 'critic' : 'analyst',
+                primary: {
+                    provider: ac.provider as Provider,
+                    modelName: aModel,
+                    apiKey: finalAKey,
+                    aiClient: aClient
+                },
+                rawConfigFallbacks: (ac as any).fallbackProviders || (ac as any).fallbacks,
+                rawAgents,
+                settings,
+                defaultAi,
+                isMorningRun,
+                seatIndependenceEnabled,
+                managerLongContextEnabled,
+                isQuantA1,
+                peerPrimaryModels,
+                analystSeatOrdinal: analystSeats.filter((seat) => seat.kind === 'analyst').length
+            });
             analystSeats.push({
                 seat: ac.id || ac.role || `analyst-${analystSeats.length + 1}`,
                 role: ac.role || 'Analyst',
@@ -504,12 +306,11 @@ export function resolveSwarmAgents(
                 modelName: aModel,
                 apiKey: finalAKey,
                 aiClient: aClient,
-                fallbacks: diversifiedFallbacks,
+                fallbacks: resolvedAnalyst.fallbacks,
                 config: ac,
                 isQuantA1,
                 peerPrimaryModels: peerPrimaryModels.length > 0 ? peerPrimaryModels : undefined,
-                preserveFallbackOrder:
-                    explicitFallbacks.length > 0 || a1GeminiSiblings.length > 0 || seatIndependenceEnabled
+                preserveFallbackOrder: resolvedAnalyst.preserveFallbackOrder
             });
         } else {
             console.warn(`Skipping ${ac.role}: missing API key for ${ac.provider}`);
@@ -535,15 +336,25 @@ export function resolveSwarmAgents(
         const isCriticMock = dedicatedCriticConfig.provider === 'simulated' || dedicatedCriticConfig.provider === 'mock' || dedicatedCriticConfig.provider === 'custom-mock' || dedicatedCriticConfig.provider.includes('mock') || dedicatedCriticConfig.provider.includes('simulated');
         if (finalCKey || isCriticMock) {
             const cModel = normalizeModelForProvider(dedicatedCriticConfig.provider, dedicatedCriticConfig.model || (dedicatedCriticConfig as any).modelName);
-            const explicitCriticFallbacks = normalizeFallbackList((dedicatedCriticConfig as any).fallbackProviders || (dedicatedCriticConfig as any).fallbacks);
-            const cFallbacks = preferRosterGroqCriticFallback(
-                mergeFallbacks(
-                    explicitCriticFallbacks,
-                    buildManagerChain(defaultAi, { provider: dedicatedCriticConfig.provider, model: cModel }),
-                    availableFallbacks
-                ).filter(f => f.provider !== dedicatedCriticConfig.provider && !isHydrogenModel(f.modelName)),
-                String(dedicatedCriticConfig.provider || '')
-            );
+            const resolvedCritic = resolveSeatTargets({
+                seat: dedicatedCriticConfig.id || dedicatedCriticConfig.role || 'critic',
+                role: dedicatedCriticConfig.role || 'Verification Critic',
+                seatKind: 'critic',
+                dedicatedCritic: true,
+                primary: {
+                    provider: dedicatedCriticConfig.provider as Provider,
+                    modelName: cModel,
+                    apiKey: finalCKey,
+                    aiClient: cClient
+                },
+                rawConfigFallbacks: (dedicatedCriticConfig as any).fallbackProviders || (dedicatedCriticConfig as any).fallbacks,
+                rawAgents,
+                settings,
+                defaultAi,
+                isMorningRun,
+                seatIndependenceEnabled,
+                managerLongContextEnabled
+            });
             criticSeat = {
                 seat: dedicatedCriticConfig.id || dedicatedCriticConfig.role || 'critic',
                 role: dedicatedCriticConfig.role || 'Verification Critic',
@@ -552,9 +363,7 @@ export function resolveSwarmAgents(
                 modelName: cModel,
                 apiKey: finalCKey,
                 aiClient: cClient,
-                fallbacks: seatIndependenceEnabled
-                    ? orderFallbacksForRole('critic', cFallbacks)
-                    : cFallbacks,
+                fallbacks: resolvedCritic.fallbacks,
                 config: dedicatedCriticConfig
             };
         }

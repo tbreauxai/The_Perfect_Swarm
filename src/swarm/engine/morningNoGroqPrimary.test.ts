@@ -4,7 +4,7 @@ import {
   getMorningPoolProviders,
   MORNING_GROQ_JUDGE_MODEL,
   MORNING_POOL_PROVIDERS
-} from './morningProviders.ts';
+} from '../seatChainPolicy.ts';
 import { resolveSwarmAgents } from './agentResolution.ts';
 import { buildDefaultAgents } from '../morning/index.ts';
 import { parseJudgmentV2 } from '../morning/judgment.ts';

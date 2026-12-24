@@ -4,7 +4,7 @@ import {
   buildAnalystPool,
   mergeFallbacks,
   MANAGER_CHAIN,
-} from "./managerChain.ts";
+} from "../seatChainPolicy.ts";
 import { globalProviderLimiter } from "../providers/limiter.ts";
 import { DEFAULT_PROVIDER_MODELS } from "../agent.ts";
 import { resolveSwarmAgents } from "./agentResolution.ts";

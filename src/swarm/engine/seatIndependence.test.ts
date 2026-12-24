@@ -11,7 +11,7 @@ import {
     MANAGER_1M_CONTEXT_TOKENS,
     MANAGER_1M_NVIDIA_MODEL,
     orderFallbacksForRole
-} from './seatIndependence.ts';
+} from '../seatChainPolicy.ts';
 import { compileSynthesisPrompt, executeManagerSynthesis } from './synthesisPipeline.ts';
 
 const seatKeys = (seat: { provider: string; modelName: string; fallbacks: Array<{ provider: string; modelName?: string }> }) => {

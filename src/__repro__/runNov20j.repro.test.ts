@@ -5,7 +5,7 @@ import {
   recordRunDebugFailover,
   recordRunDebugSeat
 } from '../swarm/engine/runDebugRecord.ts';
-import { MANAGER_CHAIN } from '../swarm/engine/managerChain.ts';
+import { MANAGER_CHAIN } from '../swarm/seatChainPolicy.ts';
 
 describe('runNov20j repros (wf-1795237523010)', () => {
   const origDebug = process.env.SWARM_RUN_DEBUG;

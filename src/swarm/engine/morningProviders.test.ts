@@ -7,7 +7,7 @@ import {
   MORNING_NO_GROQ_SEAT_REPLACEMENTS,
   MORNING_NVIDIA_MODEL,
   MORNING_POOL_PROVIDERS,
-} from "./morningProviders.ts";
+} from "../seatChainPolicy.ts";
 import { buildDefaultAgents, runMorningSlate } from "../morning/index.ts";
 import { executeSwarmWorkflow } from "./index.ts";
 import { ProviderRegistry } from "../providers/registry.ts";
