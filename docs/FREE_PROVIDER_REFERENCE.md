@@ -123,7 +123,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 | Item | Value |
 |---|---|
 | Free quota | **10 RPM, 100 RPD, 8,000 TPM, 200,000 TPD per model** on the Free plan for `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, and `qwen/qwen3.8-27b`. Each model has its own bucket. |
-| Scope | Per organization, per model. Repo `modelCapabilities.ts` still lists 30 RPM / 1,000 RPD and model override 100 RPD for gpt-oss; **the 30/1,000 value is stale versus today’s docs**. |
+| Scope | Per organization, per model. Repo `capabilityRegistry.ts` still lists 30 RPM / 1,000 RPD and model override 100 RPD for gpt-oss; **the 30/1,000 value is stale versus today’s docs**. |
 | At the limit | HTTP 429 with `retry-after`; RPM/TPM/RPD/TPD can each trigger. Repo logs show 429/TPM waits and RPD 100/100. Daily reset timing is **not published**; third-party observation says gradual refill (~1 request per 14m24s), so do not hard-code UTC midnight without confirming. |
 | Card needed | No. |
 | Concurrency | Not published. 10 RPM effectively limits in-flight calls; repo budget is 7,000 TPM, below the 8,000 doc ceiling. |
@@ -500,7 +500,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 # What I Read
 
 **Repo files and logs (read-only):**
-- Provider adapters and config: `src/swarm/providers/{gemini,groq,nvidia,cohere,openrouter,cloudflare,github,baseOpenAi,adapter,registry,limiter}.ts`, `src/swarm/modelCapabilities.ts`.
+- Provider adapters and config: `src/swarm/providers/{gemini,groq,nvidia,cohere,openrouter,cloudflare,github,baseOpenAi,adapter,registry,limiter}.ts`, `src/swarm/capabilityRegistry.ts`.
 - Routing and seat fit: `src/swarm/engine/{managerChain,morningProviders,fullBoardContext}.ts`, `src/swarm/server/modelsProvider.ts`, `scripts/shadow-swarm/adapter.ts`.
 - Tests and docs: `src/swarm/providers/cohere.test.ts`, `plans/fix-queues.md` (L39/L42/L43/L43b/L44/L48/L85), `task.md` (provider failure notes; live verification 2026-12-19; quota accounting 2026-12-21; Mistral PR #405; post-deploy 2026-12-23), `walkthrough.md`.
 - Mistral record: `task.md` “Remove Mistral from Provider Roster” and PR **#405**; the “Swarm fixes queue” audit chat itself was not accessible.

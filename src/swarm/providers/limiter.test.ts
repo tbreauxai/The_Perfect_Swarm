@@ -159,42 +159,41 @@ describe("ProviderLimiter (PS2)", () => {
     expect(limiter.isAvailable("nvidia")).toBe(true);
   });
 
-  it("retries a 503 exactly once after a backoff, and never retries a 429", async () => {
+  it("executes transient 503 once and never retries in the limiter (retry moved to executor)", async () => {
     const clock = makeClock(Date.UTC(2026, 9, 16, 12, 0, 0));
     const limiter = new ProviderLimiter(undefined, clock.now, clock.sleep);
 
     let calls503 = 0;
-    const out = await limiter.run(
-      { provider: "gemini", model: "g", estTokens: 1 },
-      async () => {
-        calls503++;
-        if (calls503 === 1)
-          throw new Error("[SERVER_ERROR_503] service unavailable");
-        return "recovered";
-      },
-    );
-    expect(out).toBe("recovered");
-    expect(calls503).toBe(2);
-    expect(clock.sleeps.some((ms) => ms >= 1200 && ms <= 2000)).toBe(true);
-
-    let nvidiaCalls = 0;
-    const nvidiaOut = await limiter.run(
-      { provider: "nvidia", model: "m", estTokens: 1 },
-      async () => {
-        nvidiaCalls++;
-        if (nvidiaCalls === 1)
-          throw new Error("[SERVER_ERROR_503] service unavailable");
-        return "ok";
-      },
-    );
-    expect(nvidiaOut).toBe("ok");
-    expect(nvidiaCalls).toBe(2);
-    expect(clock.sleeps).toContain(RETRY_503_BACKOFF_MS);
-
-    let calls429 = 0;
     await expect(
       limiter.run(
         { provider: "gemini", model: "g", estTokens: 1 },
+        async () => {
+          calls503++;
+          throw new Error("[SERVER_ERROR_503] service unavailable");
+        },
+      ),
+    ).rejects.toThrow(/503/);
+    expect(calls503).toBe(1);
+    expect(clock.sleeps.some((ms) => ms >= 1200 && ms <= 2000)).toBe(false);
+
+    let nvidiaCalls = 0;
+    await expect(
+      limiter.run(
+        { provider: "nvidia", model: "m", estTokens: 1 },
+        async () => {
+          nvidiaCalls++;
+          throw new Error("[SERVER_ERROR_503] service unavailable");
+        },
+      ),
+    ).rejects.toThrow(/503/);
+    expect(nvidiaCalls).toBe(1);
+    expect(clock.sleeps).not.toContain(RETRY_503_BACKOFF_MS);
+
+    const limiter429 = new ProviderLimiter(undefined, clock.now, clock.sleep);
+    let calls429 = 0;
+    await expect(
+      limiter429.run(
+        { provider: "gemini", model: "g429", estTokens: 1 },
         async () => {
           calls429++;
           throw new Error("[RATE_LIMIT_429] quota");

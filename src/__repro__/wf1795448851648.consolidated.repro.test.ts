@@ -278,8 +278,8 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       });
     });
 
-    it('Gemini 503: retries once (1200-2000ms) and succeeds; if 503 twice, fails over to the spread manager chain (cloudflare, then nvidia between groq hops) before later groq/gemini entries', async () => {
-      // Part A: Limiter 1x jittered retry (1200–2000ms) on single 503 -> succeeds
+    it('Gemini 503: limiter executes once (retry moved to call executor) and fails over to the spread manager chain (cloudflare, then nvidia between groq hops) before later groq/gemini entries', async () => {
+      // Part A: Limiter makes one call; 503 retry now lives in the adapter call executor.
       const clock = makeClock(Date.UTC(2026, 10, 23, 12, 0, 0));
       const limiter = new ProviderLimiter(
         { gemini: { concurrency: 2, minSpacingMs: 0, maxInputTokens: 8000 } },
@@ -288,19 +288,18 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       );
 
       let attempts = 0;
-      const singleRetryResult = await limiter.run(
+      await expect(limiter.run(
         { provider: 'gemini', model: 'gemini-3.5-flash-lite', estTokens: 500 },
         async () => {
           attempts++;
-          if (attempts === 1) throw new Error('[SERVER_ERROR_503] 503 model overloaded due to high demand');
-          return 'recovered-on-retry';
+          throw new Error('[SERVER_ERROR_503] 503 model overloaded due to high demand');
         },
-      );
-      expect(singleRetryResult).toBe('recovered-on-retry');
-      expect(attempts).toBe(2);
-      expect(clock.sleeps).toHaveLength(1);
-      expect(clock.sleeps[0]).toBeGreaterThanOrEqual(GEMINI_503_RETRY_MIN_MS);
-      expect(clock.sleeps[0]).toBeLessThanOrEqual(GEMINI_503_RETRY_MAX_MS);
+      )).rejects.toThrow(/503/);
+      expect(attempts).toBe(1);
+      expect(clock.sleeps).toHaveLength(0);
+      // Re-exported jitter constants stay bounded for adapter executors.
+      expect(GEMINI_503_RETRY_MIN_MS).toBeGreaterThanOrEqual(1200);
+      expect(GEMINI_503_RETRY_MAX_MS).toBeLessThanOrEqual(2000);
 
       // Part B: Full Manager chain order & sibling failover before leaving Gemini
       vi.stubEnv('GEMINI_API_KEY', 'gem-key');
@@ -341,7 +340,7 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
         'groq:qwen/qwen3.8-27b',
       ]);
 
-      // Simulate 503 on gemini-3.5-flash-lite (fails twice) -> falls over to Cloudflare BEFORE touching Groq!
+      // Simulate 503 on gemini-3.5-flash-lite -> Agent falls over to Cloudflare BEFORE touching Groq!
       const calledModels: string[] = [];
       const groqSpy = vi.fn(async () => '{"summary":"should-not-be-called"}');
       ProviderRegistry.register({
@@ -370,8 +369,7 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
         const out = await managerAgent.run('Compile JSON', ctx, { responseMimeType: 'application/json' });
         expect(out.summary).toBe('Compiled on Cloudflare');
         expect(calledModels).toEqual([
-          'gemini-3.5-flash-lite',
-          'gemini-3.5-flash-lite', // 1x retry
+          'gemini-3.5-flash-lite', // limiter no longer retries mock adapters; one target call
         ]);
         expect(groqSpy).not.toHaveBeenCalled();
       } finally {

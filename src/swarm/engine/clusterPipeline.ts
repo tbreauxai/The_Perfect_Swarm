@@ -45,7 +45,7 @@ import { setupClusterTopology } from './clusterTopology.ts';
 import { createAnalystExecutor, getProviderChunkLimits } from './analystExecution.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
-import { getModelCapabilities } from '../modelCapabilities.ts';
+import { getModelCapabilities } from '../capabilityRegistry.ts';
 import { isScorecardMode } from './scorecard.ts';
 import { evaluateEarlyExit } from './earlyExit.ts';
 import { isGuardedZeroPickShortCircuit } from './guardedZeroPickShortCircuit.ts';

@@ -1,7 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import * as capabilityRegistry from './capabilityRegistry.ts';
-import * as modelCapabilitiesShim from './modelCapabilities.ts';
-import * as seatOutputBudgetShim from './seatOutputBudget.ts';
 import {
   DEFAULT_PROVIDER_CALL_TIMEOUT_MS,
   DEFAULT_REQUEST_POLICY,
@@ -341,17 +339,10 @@ describe('Capability registry parity (cut 1)', () => {
     });
   });
 
-  describe('compatibility shims', () => {
-    it('re-exports the old import paths from the registry and drops removed exports', () => {
-      expect(modelCapabilitiesShim.getModelCapabilities).toBe(getModelCapabilities);
-      expect(modelCapabilitiesShim.buildProviderLimits).toBe(buildProviderLimits);
-      expect(seatOutputBudgetShim.getSeatOutputCap).toBe(getSeatOutputCap);
-      expect(seatOutputBudgetShim.getModelOutputProfile).toBe(getModelOutputProfile);
-      expect(seatOutputBudgetShim.SEAT_RUNTIME_BUDGETS).toBe(SEAT_RUNTIME_BUDGETS);
-
+  describe('removed cut 1 exports', () => {
+    it('drops surface-specific timeout budget exports from the registry', () => {
       expect('getSeatTimeoutBudget' in capabilityRegistry).toBe(false);
-      expect('getSeatTimeoutBudget' in modelCapabilitiesShim).toBe(false);
-      expect('getSeatTimeoutBudget' in seatOutputBudgetShim).toBe(false);
+      expect('SeatTimeoutBudget' in capabilityRegistry).toBe(false);
     });
   });
 });

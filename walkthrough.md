@@ -1,3 +1,56 @@
+# Cut 1 Live Check (read-only) + Cut 2 Plan
+
+## Live check evidence
+- Main commit `b985284f5e480a60d5a587aa2daac3a1a2c59797` committed 2026-12-24T21:18:53Z.
+- Render root `/` `last-modified` Thu, 24 Dec 2026 21:19:12 GMT, `x-render-origin-server: Render`; live root HTML SHA-256 `7c75d4b0c41ad984ff38d04dabb836c1768ef96d8bea2a96cd5741d44351dc36` equals local `dist/index.html` built from `b985284`; asset refs `/assets/index-7ooX1QWJ.js`, `/assets/index-KrpUpbEk.css`.
+- 2026-12-24T21:34:06Z: `GET /api/health` -> 200 `{"status":"ok","edge":true,"profiles":"ready"}`; `GET /api/ready` -> 200 `{"status":"ready","profiles":"ready","cortex":"ready"}`.
+- Deploy of exact SHA is inferred (merge time + fresh last-modified + matching build hash); GitHub deployment/check status is empty, no Render API key, and `/server.mjs` returns 404.
+
+## Live read-only parity (after token supplied)
+- Supplied bearer token used only for this check; never printed or committed. All protected GETs returned HTTP 200: `/api/swarm/config` (265 bytes), `/api/swarm/capabilities` (18,656 bytes), and `/api/swarm/models?provider=...` for gemini, groq, openrouter, cohere, cloudflare, nvidia.
+- Compared with local `e2a96a8` baseline build (approved): `/config` and `/capabilities` are exact JSON matches. Capabilities contractVersion 1; 13 features true; 6 configured providers; 13 endpoints; 8 invariants; 24 tools.
+- `/models` route/provider code is unchanged (`git diff e2a96a8..b985284 -- src/swarm/server` empty); baseline `capabilityScore` matches live 40/40 models. Offline baseline differs only in live probe status/list and `· cNN` display suffixes. Live fresh counts: gemini 12, groq 4, openrouter 3, cohere 1 stale, cloudflare 3, nvidia 17.
+
+## Approved minimal analyze probe
+- One free-model, no-odds analyze probe approved and run; no rerun. HTTP 200, workflowId `wf-1798149176883`, `x-swarm-contract: 1`, status complete.
+- `fastPathEligible=false` (calibration prepend; 131 tokens / 426 bytes); Groq `openai/gpt-oss-20b` analyst 461ms / 102 completion tokens, then Gemini `gemini-3.5-flash-lite` manager 4,183ms / 397 completion tokens; total cost ledger `$0.000463`; `tools_called: []`, no odds tools/pulls, no fallback; ui_title `Error Smoke Check Dashboard` (learning store skipped); feedback/profiling/tiered cache disabled. `/api/swarm/metrics`: totalRequests 8, activeRuns 0. No game/judgment row observed.
+- **Caveat/risk:** `GET /api/debug/runs/wf-1798149176883` returned 200 in-memory debug record, proving `SWARM_RUN_DEBUG=1`; async persistence may have inserted a `swarm_run_debug` row if `SWARM_RUN_DEBUG_PERSIST=1`. Could not verify: Postgres MCP returned `ENOTFOUND`, Supabase MCP returned `Unauthorized`. The full swarm also did read-only Qdrant retrieval despite `disableMemoryRetrieval:true`.
+
+## Cut 2 implementation (single call executor)
+- New `src/swarm/providers/callExecutor.ts` owns max 2 HTTP attempts per logical call, retry/backoff policy, failure classification, and provider transition/failure-budget decisions: `resolveCallPolicy`, `executeProviderCall`, `classifyCallFailure`, `decideCallTransition`, `createProviderFailureBudget`.
+- `baseOpenAi.ts`, `gemini.ts`, `openrouter.ts`, `limiter.ts`, `agent.ts`, and `managerPageDispatch.ts` now delegate retry/classification/transition logic to it. Limiter executes `fn()` once and holds its slot across adapter retries; Agent keeps validation retries but no longer retries transport failures or sleeps 2s/4s on the same target.
+- Second commit deletes cut 1 shims `src/swarm/modelCapabilities.ts` and `src/swarm/seatOutputBudget.ts`, rewrites imports to `capabilityRegistry.ts`, updates tests/docs, and regenerates the gitignored architecture map. No flags, env, DB migration, deploy, merge, or odds pull.
+
+## Parity dump (base `b985284` worktree vs current)
+- 102 scenarios: 86 adapter scenarios across six providers + 16 Agent transition scenarios. 84 match exactly on request bodies/headers/directives, attempt counts, delays, timeout hooks, results/errors, and transitions.
+- 18 intentional diffs (14 adapter, 4 Agent), all in planned single-executor categories:
+  - `format-format-success` (cloudflare, cohere, groq, nvidia, openrouter): base 3 attempts/success vs new 2 attempts/400 error.
+  - `429-then-timeout` (all six providers): base surfaces original 429 vs new surfaces second timeout; NVIDIA base 3 attempts vs new 2.
+  - `billing-preflight-timeout::gemini`: base 2 attempts vs new 1.
+  - `noRetry-timeout::gemini` and `::nvidia`: base 2 attempts vs new 1.
+  - Agent `timeout-failover-no-adapter-marker`: base retried Gemini once (3 calls) vs new immediate failover (2 calls).
+  - Agent `503-failover`: base limiter retried mock adapter 503 (groq twice, success) vs new limiter no retry + failover cloudflare.
+  - Agent `503-no-fallback`: base limiter+Agent retries (3 calls, 2,000ms delay) vs new 1 call/error.
+  - Agent `parse-failure-no-fallback`: base 2 calls + 2,000ms delay vs new 1 call.
+
+## Checks
+- Focused changed-path suites: callExecutor 21 tests; limiter, gemini/nvidia/openrouter/groq/cloudflare/cohere, agent fallback/attempt diagnostics/critic failover, l42 deadline recovery, fullBoardAllSeats, manager fallback/chain/schema, seatScopeCriticFailover, toolJsonTimeoutQdrant, providerBillingEligibility, providerQuotaDeadRoutes, capabilityRegistry, analystThinkingBudget - all passed.
+- `npm run lint` (`tsc --noEmit`): exit 0.
+- `npm run build`: exit 0.
+- Non-unit suites `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server`: all exit 0.
+- `npm run test:unit`: 383 passed files, 14 failed files (19 tests; 3,144 passed, 6 skipped) vs clean `e2a96a8` baseline 382 passed files / 13 failed files (18 tests). 17 failures are unchanged baseline failures; `agent.fallbackOrder` now passes after its limiter test was updated; the 2 extra failures are timing-sensitive under full parallel load and pass standalone: `wf1795624413788` fast-skip (8/8 in 148ms; full-run elapsed 94ms vs <50ms) and `marketFullSlate` L40b (4/4 standalone passes, ~3.9-4.3s vs 5,000ms timeout). `wf1795448851648` updated for limiter no-retry (10/10 pass).
+- Architecture map regenerated with `node scripts/generate-architecture-map.mjs` (gitignored; shim rows removed, `callExecutor.ts` listed).
+
+## Rollback
+- One PR, no migrations, flags, env vars, or persistent writes. Revert the two PR commits and restart the process so in-memory limiter/cooldown/breaker state resets; re-deploying `b985284` restores prior behavior. No data cleanup needed.
+
+## Remaining needs
+- Verify whether the probe inserted a `swarm_run_debug` row (DB access unavailable; check `SWARM_RUN_DEBUG_PERSIST`).
+- Optional: Render API key to confirm the deployed commit SHA.
+- Review/merge the PR.
+
+---
+
 # Complexity Cut 1: Capability Registry — Walkthrough
 
 ## What changed

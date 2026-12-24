@@ -3,7 +3,7 @@ import { SpecialistCapabilityProfiler, globalSpecialistProfiler } from './specia
 import { NodeCapacityManager, globalNodeCapacityManager } from './nodeCapacityManager.ts';
 import { AdaptiveLoadBalancer, globalLoadBalancer } from './adaptiveLoadBalancer.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
-import { getModelCapabilities } from '../modelCapabilities.ts';
+import { getModelCapabilities } from '../capabilityRegistry.ts';
 export interface SpecialistDomainRule {
     domain: string;
     roleKeywords: string[];

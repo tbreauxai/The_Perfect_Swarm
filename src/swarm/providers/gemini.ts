@@ -7,6 +7,7 @@ import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
 import { GEMINI_REQUEST_POLICY, getModelOutputProfile } from '../capabilityRegistry.ts';
+import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 
 export function isGemini3Or4Model(modelName: string): boolean {
     const norm = String(modelName || '').replace(/^models\//i, '').trim().toLowerCase();
@@ -185,10 +186,13 @@ export class GeminiAdapter implements ProviderAdapter {
 
         const isJson = reqConfig.responseMimeType === 'application/json';
         const timeoutMs = options.timeoutMs || options.config?.timeoutMs || GEMINI_REQUEST_POLICY.defaultTimeoutMs; // 30s default: fail fast on free-tier stalls instead of hanging for 2 minutes
+        const policy = resolveCallPolicy({
+            provider: this.providerName,
+            role: options.role,
+            noRetry: Boolean(options.config?.noRetry)
+        });
 
-        let generationStartedAt = 0;
         const executeGeneration = async (cfg: any): Promise<any> => {
-            generationStartedAt = Date.now();
             throwIfAborted(options.signal);
             (options.onRequest || options.config?.onProviderRequest)?.({
                 source: 'provider',
@@ -233,16 +237,26 @@ export class GeminiAdapter implements ProviderAdapter {
             }
         };
 
-        let response: any;
-        const startTime = Date.now();
-        let activeConfig = { ...reqConfig };
-        try {
+        const runAttempt = async (directive: { removeFormat: boolean }): Promise<string> => {
+            const activeConfig = { ...reqConfig };
+            if (directive.removeFormat) {
+                delete activeConfig.responseMimeType;
+                delete activeConfig.responseSchema;
+            }
+            const generationStartedAt = Date.now();
+            let response: any;
             try {
                 response = await executeGeneration(activeConfig);
-            } catch (firstErr: any) {
-                const errStr = String(firstErr?.message || firstErr || '');
-                const isFormatRejection = isJson && (
-                    firstErr?.status === 400 ||
+            } catch (error: any) {
+                if (options.signal?.aborted) throw createAbortError('Run aborted');
+                const errStr = String(error?.message || error || '');
+                const errStatus = typeof error?.status === 'number' ? error.status : undefined;
+                const billingInfo = isBillingOrAuthError(error);
+                const isBillingOrZeroLimit = billingInfo.match || isFreeTierZeroLimitError(errStr);
+
+                const isFormatRejection = isJson && !directive.removeFormat && (
+                    error?.formatRejection === true ||
+                    errStatus === 400 ||
                     errStr.includes('400') ||
                     errStr.includes('INVALID_ARGUMENT') ||
                     errStr.toLowerCase().includes('responsemimetype') ||
@@ -251,63 +265,34 @@ export class GeminiAdapter implements ProviderAdapter {
                     errStr.toLowerCase().includes('json')
                 );
                 if (isFormatRejection) {
-                    console.warn(`[Gemini] Model '${options.modelName}' rejected responseMimeType (${errStr}); retrying without format flag.`);
-                    const fallbackConfig = { ...activeConfig };
-                    delete fallbackConfig.responseMimeType;
-                    delete fallbackConfig.responseSchema;
-                    response = await executeGeneration(fallbackConfig);
-                } else {
-                    throw firstErr;
-                }
-            }
-        } catch (error: any) {
-            const errStr = String(error?.message || error || '');
-            const errStatus = typeof error?.status === 'number' ? error.status : undefined;
-            const isBillingOrZeroLimit = isBillingOrAuthError(error).match || isFreeTierZeroLimitError(errStr);
-            const isTimeoutFailure =
-                !options.signal?.aborted &&
-                !(error as any)?.retryAttempted &&
-                (errStr.includes('[TIMEOUT]') ||
-                    /timed out|timeout/i.test(errStr) ||
-                    error?.name === 'TimeoutError');
-            if (isTimeoutFailure) {
-                // L42: retry one Gemini timeout once before leaving the provider. The retry
-                // still uses the bounded per-call timeout so a seat does not burn its deadline.
-                const timeoutReported = reportAdapterTimeoutAttempt(options, {
-                    provider: this.providerName,
-                    model: effectiveModelName,
-                    elapsedMs: Date.now() - generationStartedAt,
-                    error,
-                    ...(errStatus !== undefined ? { status: errStatus } : {})
-                });
-                console.warn(`[Gemini] Model '${options.modelName}' ${errStr}; retrying once.`);
-                try {
-                    response = await executeGeneration(activeConfig);
-                } catch (retryErr: any) {
-                    const retryStr = String(retryErr?.message || retryErr || '');
-                    const retryTimedOut =
-                        !options.signal?.aborted &&
-                        (retryErr?.name === 'TimeoutError' ||
-                            retryErr?.name === 'AbortError' ||
-                            /\[TIMEOUT\]|timed out|timeout/i.test(retryStr));
-                    const retryReported = retryTimedOut
-                        ? reportAdapterTimeoutAttempt(options, {
-                            provider: this.providerName,
-                            model: effectiveModelName,
-                            elapsedMs: Date.now() - generationStartedAt,
-                            error: retryErr,
-                            ...(typeof retryErr?.status === 'number' ? { status: retryErr.status } : (errStatus !== undefined ? { status: errStatus } : {}))
-                        })
-                        : false;
-                    const wrapped: any = retryErr instanceof Error ? retryErr : new Error(retryStr);
-                    wrapped.retryAttempted = true;
-                    wrapped.reason = 'timeout';
+                    const wrapped: any = error instanceof Error ? error : new Error(errStr);
+                    wrapped.formatRejection = true;
                     if (wrapped.status === undefined && errStatus !== undefined) wrapped.status = errStatus;
-                    if (timeoutReported || retryReported) wrapped.adapterTimeoutReported = true;
                     throw wrapped;
                 }
-            } else {
-                if (isBillingOrZeroLimit && (errStatus === 401 || errStatus === 402 || errStatus === 403 || isBillingOrAuthError(error).status === 401 || isBillingOrAuthError(error).status === 402 || isBillingOrAuthError(error).status === 403)) {
+
+                const isTimeoutFailure =
+                    error?.name === 'TimeoutError' ||
+                    error?.timeoutAbort === true ||
+                    error?.reason === 'timeout' ||
+                    errStr.includes('[TIMEOUT]') ||
+                    /timed out|timeout/i.test(errStr);
+                if (isTimeoutFailure) {
+                    const timeoutReported = reportAdapterTimeoutAttempt(options, {
+                        provider: this.providerName,
+                        model: effectiveModelName,
+                        elapsedMs: Date.now() - generationStartedAt,
+                        error,
+                        ...(errStatus !== undefined ? { status: errStatus } : {})
+                    });
+                    const wrapped: any = error instanceof Error ? error : new Error(errStr);
+                    wrapped.timeoutAbort = true;
+                    wrapped.reason = 'timeout';
+                    if (timeoutReported) wrapped.adapterTimeoutReported = true;
+                    throw wrapped;
+                }
+
+                if (isBillingOrZeroLimit && (errStatus === 401 || errStatus === 402 || errStatus === 403 || billingInfo.status === 401 || billingInfo.status === 402 || billingInfo.status === 403)) {
                     if (errStatus && !(error instanceof Error)) {
                         const wrapped: any = new Error(`Gemini API Error (${errStatus}): ${errStr}`);
                         wrapped.status = errStatus;
@@ -322,103 +307,110 @@ export class GeminiAdapter implements ProviderAdapter {
                     errStr.includes('quota')
                 ) {
                     const retryMs = isBillingOrZeroLimit ? 0 : parseRetryAfterMs(error, 0, 100, 30000);
-                    if (!isBillingOrZeroLimit && retryMs > 0 && retryMs <= 8000) {
-                        const jitterMs = Math.floor(Math.random() * 600) + 200;
-                        await new Promise(r => setTimeout(r, retryMs + jitterMs));
-                        try {
-                            response = await executeGeneration(activeConfig);
-                        } catch (retryErr: any) {
-                            const retryErrStr = String(retryErr?.message || retryErr || '');
-                            const wrapped: any = new Error(`[RATE_LIMIT_429] Gemini quota/rate limit exceeded: ${retryErrStr}`);
-                            wrapped.status = 429;
-                            throw wrapped;
-                        }
-                    } else if (!errStr.startsWith('[RATE_LIMIT_429]')) {
-                        const wrapped: any = new Error(`[RATE_LIMIT_429] Gemini quota/rate limit exceeded: ${errStr}`);
-                        wrapped.status = 429;
-                        throw wrapped;
-                    } else {
-                        throw error;
+                    const wrapped: any = errStr.startsWith('[RATE_LIMIT_429]')
+                        ? (error instanceof Error ? error : new Error(errStr))
+                        : new Error(`[RATE_LIMIT_429] Gemini quota/rate limit exceeded: ${errStr}`);
+                    wrapped.status = 429;
+                    if (!isBillingOrZeroLimit && retryMs > 0) wrapped.retryAfterMs = retryMs;
+                    throw wrapped;
+                }
+                if (errStatus && !(error instanceof Error)) {
+                    const wrapped: any = new Error(`Gemini API Error (${errStatus}): ${errStr}`);
+                    wrapped.status = errStatus;
+                    throw wrapped;
+                }
+                throw error;
+            }
+
+            const durationMs = Date.now() - startTime;
+            globalTelemetryCollector.recordModelLatency(durationMs);
+
+            const rawText = typeof response?.text === 'string'
+                ? response.text
+                : (Array.isArray(response?.candidates?.[0]?.content?.parts)
+                    ? response.candidates[0].content.parts.map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join('')
+                    : '');
+            const finishReason = String(response?.candidates?.[0]?.finishReason ?? response?.finishReason ?? '');
+            const isMaxTokens = /MAX_TOKENS/i.test(finishReason);
+
+            // Record token usage
+            if (response.usageMetadata) {
+                const promptTokens = response.usageMetadata.promptTokenCount || 0;
+                const completionTokens = response.usageMetadata.candidatesTokenCount || 0;
+                globalTelemetryCollector.recordTokenUsage({
+                    promptTokens,
+                    completionTokens,
+                    provider: this.providerName,
+                    model: effectiveModelName
+                });
+                options.onTokenUsage?.({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens });
+            } else {
+                const promptTokens = estimateTokens(options.prompt + (options.systemInstruction || ''));
+                const completionTokens = estimateTokens(rawText);
+                globalTelemetryCollector.recordTokenUsage({
+                    promptTokens,
+                    completionTokens,
+                    provider: this.providerName,
+                    model: effectiveModelName
+                });
+            }
+
+            const sanitized = sanitizeModelOutput(rawText, isJson);
+            if (isMaxTokens && options.role !== 'catalog-probe' && options.role !== 'billing-preflight') {
+                const strippedRaw = rawText
+                    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+                    .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+                    .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
+                    .replace(/\[THOUGHT\][\s\S]*?\[\/THOUGHT\]/gi, '')
+                    .replace(/```(?:json|javascript|js|jsonc)?/gi, '')
+                    .trim();
+                let rawIsCompleteJson = false;
+                if (strippedRaw) {
+                    try {
+                        JSON.parse(strippedRaw);
+                        rawIsCompleteJson = true;
+                    } catch {
+                        rawIsCompleteJson = false;
                     }
-                } else {
-                    if (errStatus && !(error instanceof Error)) {
-                        const wrapped: any = new Error(`Gemini API Error (${errStatus}): ${errStr}`);
-                        wrapped.status = errStatus;
-                        throw wrapped;
-                    }
-                    throw error;
+                }
+                const needsCompleteJson =
+                    isJson ||
+                    strippedRaw.startsWith('{') ||
+                    strippedRaw.startsWith('[') ||
+                    /quant|market|proposer|manager|critic|verifier|analyst/i.test(options.role || '');
+                if (!sanitized.trim() || (needsCompleteJson && !rawIsCompleteJson)) {
+                    const rawSnippet = (sanitized || strippedRaw || '[MAX_TOKENS]').replace(/\s+/g, ' ').slice(0, 120);
+                    const truncErr: any = new Error(`[PARSE_FAILED:max_tokens] Gemini output truncated at ${finishReason} (maxOutputTokens=${reqConfig.maxOutputTokens}): ${rawSnippet}`);
+                    truncErr.parseFailed = true;
+                    truncErr.truncatedJson = true;
+                    truncErr.reason = 'max_tokens';
+                    truncErr.finishReason = finishReason;
+                    truncErr.rawSnippet = rawSnippet;
+                    throw truncErr;
                 }
             }
-        }
 
-        const durationMs = Date.now() - startTime;
-        globalTelemetryCollector.recordModelLatency(durationMs);
+            return sanitized;
+        };
 
-        const rawText = typeof response?.text === 'string'
-            ? response.text
-            : (Array.isArray(response?.candidates?.[0]?.content?.parts)
-                ? response.candidates[0].content.parts.map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join('')
-                : '');
-        const finishReason = String(response?.candidates?.[0]?.finishReason ?? response?.finishReason ?? '');
-        const isMaxTokens = /MAX_TOKENS/i.test(finishReason);
-
-        // Record token usage
-        if (response.usageMetadata) {
-            const promptTokens = response.usageMetadata.promptTokenCount || 0;
-            const completionTokens = response.usageMetadata.candidatesTokenCount || 0;
-            globalTelemetryCollector.recordTokenUsage({
-                promptTokens,
-                completionTokens,
-                provider: this.providerName,
-                model: effectiveModelName
-            });
-            options.onTokenUsage?.({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens });
-        } else {
-            const promptTokens = estimateTokens(options.prompt + (options.systemInstruction || ''));
-            const completionTokens = estimateTokens(rawText);
-            globalTelemetryCollector.recordTokenUsage({
-                promptTokens,
-                completionTokens,
-                provider: this.providerName,
-                model: effectiveModelName
-            });
-        }
-
-        const sanitized = sanitizeModelOutput(rawText, isJson);
-        if (isMaxTokens && options.role !== 'catalog-probe' && options.role !== 'billing-preflight') {
-            const strippedRaw = rawText
-                .replace(/<think>[\s\S]*?<\/think>/gi, '')
-                .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
-                .replace(/<reasoning>[\s\S]*?<\/reasoning>/gi, '')
-                .replace(/\[THOUGHT\][\s\S]*?\[\/THOUGHT\]/gi, '')
-                .replace(/```(?:json|javascript|js|jsonc)?/gi, '')
-                .trim();
-            let rawIsCompleteJson = false;
-            if (strippedRaw) {
-                try {
-                    JSON.parse(strippedRaw);
-                    rawIsCompleteJson = true;
-                } catch {
-                    rawIsCompleteJson = false;
+        const startTime = Date.now();
+        return executeProviderCall({
+            options,
+            policy,
+            initialDirective: { removeFormat: false },
+            attempt: (directive) => runAttempt(directive),
+            advanceDirective: (directive, retryKind) => {
+                if (retryKind === 'format') return { ...directive, removeFormat: true };
+                return directive;
+            },
+            onRetry: (info) => {
+                const errStr = String((info.error as any)?.message || info.error || '');
+                if (info.kind === 'format') {
+                    console.warn(`[Gemini] Model '${options.modelName}' rejected responseMimeType (${errStr}); retrying without format flag.`);
+                } else if (info.kind === 'timeout') {
+                    console.warn(`[Gemini] Model '${options.modelName}' ${errStr}; retrying once.`);
                 }
             }
-            const needsCompleteJson =
-                isJson ||
-                strippedRaw.startsWith('{') ||
-                strippedRaw.startsWith('[') ||
-                /quant|market|proposer|manager|critic|verifier|analyst/i.test(options.role || '');
-            if (!sanitized.trim() || (needsCompleteJson && !rawIsCompleteJson)) {
-                const rawSnippet = (sanitized || strippedRaw || '[MAX_TOKENS]').replace(/\s+/g, ' ').slice(0, 120);
-                const truncErr: any = new Error(`[PARSE_FAILED:max_tokens] Gemini output truncated at ${finishReason} (maxOutputTokens=${reqConfig.maxOutputTokens}): ${rawSnippet}`);
-                truncErr.parseFailed = true;
-                truncErr.truncatedJson = true;
-                truncErr.reason = 'max_tokens';
-                truncErr.finishReason = finishReason;
-                truncErr.rawSnippet = rawSnippet;
-                throw truncErr;
-            }
-        }
-
-        return sanitized;
+        });
     }
 }

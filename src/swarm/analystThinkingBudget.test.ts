@@ -19,7 +19,7 @@ import {
   MANAGER_SEAT_DEADLINE_MS,
   getSeatOutputCap,
   getSeatRuntimeBudget,
-} from './seatOutputBudget.ts';
+} from './capabilityRegistry.ts';
 import {
   getSeatCallDeadlineMs,
   ANALYST_CALL_DEADLINE_MS as LOOP_ANALYST_CALL_DEADLINE_MS,
