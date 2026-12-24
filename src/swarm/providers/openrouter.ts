@@ -26,43 +26,31 @@ export class OpenRouterAdapter implements ProviderAdapter {
         const timeoutMs = options.timeoutMs || options.config?.timeoutMs || DEFAULT_REQUEST_POLICY.defaultTimeoutMs;
         const effectiveModel = options.modelName;
 
-        const callWith = (model: string, callOptions: ProviderCallOptions = options) => {
-            const reasoning = callOptions.config?.reasoning;
-            return executeOpenAiCompatibleChat(callOptions, {
-                providerName: this.providerName,
-                providerLabel: 'OpenRouter',
-                endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-                apiKey: key,
-                modelName: options.modelName,
-                effectiveModel: model,
-                messages,
-                // Thinking stays ON. A MAX_TOKENS or EMPTY_COMPLETION reply fails over to the
-                // next provider in the seat chain; it is never retried with reasoning disabled.
-                maxTokens: callOptions.config?.maxTokens || DEFAULT_REQUEST_POLICY.defaultMaxOutputTokens,
-                isJson,
-                timeoutMs,
-                extraBody: reasoning !== undefined ? { reasoning } : undefined,
-                headers: {
-                    'HTTP-Referer': 'http://localhost:3000',
-                    'X-Title': 'The Perfect Swarm'
-                },
-                format429Error: (_status, errorText, retryAfter) => {
-                    const retrySuffix = retryAfter ? ` (retry-after: ${retryAfter}s)` : '';
-                    return `[RATE_LIMIT_429] OpenRouter rate limit / credit exhaustion: ${errorText}${retrySuffix}`;
-                },
-                format500Error: (status, errorText) => `[SERVER_ERROR_${status}] OpenRouter service error: ${errorText}`
-            });
-        };
-
-        try {
-            return await callWith(effectiveModel, options);
-        } catch (err: any) {
-            const msg = String(err?.message || err || '');
-            if (effectiveModel !== 'openrouter/free' && msg.includes('404') && /nvidia/i.test(msg)) {
-                console.warn(`[OpenRouter] ${effectiveModel} returned Nvidia 404; retrying with openrouter/free`);
-                return await callWith('openrouter/free', options);
-            }
-            throw err;
-        }
+        const reasoning = options.config?.reasoning;
+        return executeOpenAiCompatibleChat(options, {
+            providerName: this.providerName,
+            providerLabel: 'OpenRouter',
+            endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+            apiKey: key,
+            modelName: options.modelName,
+            effectiveModel,
+            messages,
+            // Thinking stays ON. A MAX_TOKENS or EMPTY_COMPLETION reply fails over to the
+            // next provider in the seat chain; it is never retried with reasoning disabled.
+            maxTokens: options.config?.maxTokens || DEFAULT_REQUEST_POLICY.defaultMaxOutputTokens,
+            isJson,
+            timeoutMs,
+            extraBody: reasoning !== undefined ? { reasoning } : undefined,
+            headers: {
+                'HTTP-Referer': 'http://localhost:3000',
+                'X-Title': 'The Perfect Swarm'
+            },
+            ...(effectiveModel !== 'openrouter/free' ? { aliasFallbackModel: 'openrouter/free' } : {}),
+            format429Error: (_status, errorText, retryAfter) => {
+                const retrySuffix = retryAfter ? ` (retry-after: ${retryAfter}s)` : '';
+                return `[RATE_LIMIT_429] OpenRouter rate limit / credit exhaustion: ${errorText}${retrySuffix}`;
+            },
+            format500Error: (status, errorText) => `[SERVER_ERROR_${status}] OpenRouter service error: ${errorText}`
+        });
     }
 }

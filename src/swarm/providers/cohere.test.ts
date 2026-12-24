@@ -149,7 +149,7 @@ describe('CohereAdapter', () => {
         expect(bodies[0].response_format.json_schema.schema.properties.parlay.properties.targetFit.enum).toEqual(['in', 'near', 'none']);
     });
 
-    it('downgrades json_schema to json_object and then to no response_format when Cohere rejects each', async () => {
+    it('downgrades json_schema to json_object in one retry and stops on the second 400', async () => {
         const adapter = new CohereAdapter();
         const bodies: any[] = [];
         const schema = { type: 'object', properties: { seat: { type: 'string' } }, required: ['seat'] };
@@ -177,18 +177,16 @@ describe('CohereAdapter', () => {
             };
         }) as any;
 
-        const result = await adapter.call({
+        await expect(adapter.call({
             apiKey: 'co-key',
             modelName: 'command-a-03-2025',
             prompt: 'Return JSON',
             config: { responseMimeType: 'application/json', responseJsonSchema: schema, strictJsonSchema: true }
-        });
+        })).rejects.toThrow(/Cohere API Error \(400\): response_format json_object is not supported/);
 
-        expect(result).toBe('{"seat":"critic"}');
-        expect(bodies).toHaveLength(3);
+        expect(bodies).toHaveLength(2);
         expect(bodies[0].response_format.type).toBe('json_schema');
         expect(bodies[1].response_format).toEqual({ type: 'json_object' });
-        expect(bodies[2].response_format).toBeUndefined();
     });
 
     it('retries without response_format when JSON mode gets a 400 format rejection', async () => {

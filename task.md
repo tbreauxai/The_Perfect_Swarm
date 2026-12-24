@@ -1,3 +1,33 @@
+# Cut 1 Live Check (read-only) + Cut 2 Plan: Single Call Executor
+
+Branch: `plan/cut-2-single-call-executor` at `b985284f5e480a60d5a587aa2daac3a1a2c59797`. No flags, deploy, merge, odds pull, or row writes.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Live protected GETs succeeded with supplied token: config, capabilities, models for gemini, groq, openrouter, cohere, cloudflare, nvidia (all HTTP 200; token not printed or committed).
+- [x] Compared live values with local `e2a96a8` baseline build: `/config` (265 bytes) and `/capabilities` (18,656 bytes; contractVersion 1; 13 features true; 6 providers; 13 endpoints; 8 invariants; 24 tools) are exact JSON matches. `/models` route/provider code is unchanged (`git diff e2a96a8..b985284 -- src/swarm/server` empty); baseline `capabilityScore` matches live values 40/40 models; offline baseline differs from live only in live probe status/list and `· cNN` display suffixes. Live fresh counts: gemini 12, groq 4, openrouter 3, cohere 1 stale, cloudflare 3, nvidia 17.
+- [x] One minimal free-model, no-odds analyze probe run with approval: HTTP 200, workflowId `wf-1798149176883`, `x-swarm-contract: 1`, status complete; fastPathEligible=false (calibration prepend; 131 tokens / 426 bytes); Groq `openai/gpt-oss-20b` analyst 461ms / 102 completion tokens then Gemini `gemini-3.5-flash-lite` manager 4,183ms / 397 completion tokens; cost ledger `$0.000463`; `tools_called: []`, no odds tools/pulls, no fallback; ui_title `Error Smoke Check Dashboard` (learning store skipped); feedback/profiling/tiered cache disabled; `/api/swarm/metrics` totalRequests 8, activeRuns 0. **Risk/caveat:** `GET /api/debug/runs/wf-1798149176883` returned 200 in-memory debug record proving `SWARM_RUN_DEBUG=1`; async persistence may have inserted a `swarm_run_debug` row if `SWARM_RUN_DEBUG_PERSIST=1` (could not verify: Postgres MCP `ENOTFOUND`, Supabase MCP `Unauthorized`). Full swarm did read-only Qdrant retrieval despite `disableMemoryRetrieval:true`. No game/judgment row observed.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Implemented cut 2 call executor plan: `callExecutor.ts` owns max 2 HTTP attempts, retry/backoff/failure classification/transition decisions; `baseOpenAi`, `gemini`, `openrouter`, `limiter`, `agent`, and `managerPageDispatch` delegate.
+- [x] Deleted cut 1 shims `modelCapabilities.ts` and `seatOutputBudget.ts` and rewrote imports (second commit).
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Tests, parity dump, lint, build, non-unit suites: parity dump 102 scenarios (86 adapter + 16 Agent), 84 exact and 18 intentional diffs; `npm run lint` exit 0; `npm run build` exit 0; `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0; full unit 383 passed files / 14 failed (17 unchanged baseline failures + 2 load-sensitive tests that pass standalone; `agent.fallbackOrder` fixed).
+- [x] Open one PR; do not merge or deploy (PR link in final handoff).
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Render deploy evidence for `b985284`: main commit `2026-12-24T21:18:53Z`; root `/` `last-modified` `Thu, 24 Dec 2026 21:19:12 GMT` with Render origin; live root HTML SHA-256 `7c75d4b0c41ad984ff38d04dabb836c1768ef96d8bea2a96cd5741d44351dc36` matches local `dist/index.html` from `b985284`; asset refs `/assets/index-7ooX1QWJ.js`, `/assets/index-KrpUpbEk.css` match. Exact SHA is inferred (no Render API key and no GitHub deployment status); `/server.mjs` is not served.
+- [x] `GET /api/health` -> 200 `{"status":"ok","edge":true,"profiles":"ready"}`; `GET /api/ready` -> 200 `{"status":"ready","profiles":"ready","cortex":"ready"}` (checked 2026-12-24T21:34:06Z).
+- [x] Protected parity GETs previously blocked resolved after token was supplied: live `/config`, `/capabilities`, and all six `/models?provider=...` GETs returned HTTP 200; results in top section. No pre-cut-1 live responses existed; comparison used approved local `e2a96a8` baseline build.
+- [x] Real call path timeout/output cap check previously blocked resolved after approval: one minimal free-model, no-odds analyze probe ran; results and debug-persist caveat in top section. `scripts/live-verify` was not used (it runs refresh prechecks and POST runs).
+- Remaining needs from Tyler: verify whether the live probe inserted a `swarm_run_debug` row (DB access unavailable; check `SWARM_RUN_DEBUG_PERSIST`); optionally a Render API key for exact SHA confirmation; review/merge PR.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Pulled main `b985284` and created `plan/cut-2-single-call-executor`; working tree otherwise clean.
+- [x] Cut 2 plan recorded in `implementation_plan.md`: one `src/swarm/providers/callExecutor.ts` owns max attempt count (2), timeout/429/503/format/alias retries, backoff, and failure/failover/park decisions; adapters, limiter, Agent, and manager page dispatch delegate to it.
+
+---
+
 # Complexity Cut 1: Capability Registry
 
 Branch: `refactor/cut-1-capability-registry`; base `main` `e2a96a8`. No flags, deploy, merge, DB, env, or provider-metadata changes.

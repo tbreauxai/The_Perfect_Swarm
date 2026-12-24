@@ -982,6 +982,66 @@ describe('Full board context reaches every slate-reasoning seat', () => {
     expect(result.providersUsed).toEqual(['nvidia']);
   });
 
+  it('fails over and parks a manager provider after two page failures', async () => {
+    globalProviderLimiter.reset();
+    const fixture = buildFullBoardFixture(37);
+    const headers = parseGameHeaders(fixture.board);
+    const pageEventIds = fixture.events.slice(0, 3);
+    const recorded: string[] = [];
+    const context = new SwarmContext();
+    const manager: any = {
+      id: 'manager-budget',
+      role: 'Manager Node',
+      provider: 'gemini',
+      modelName: 'gemini-3.5-flash-lite',
+      _system: 'Manager system instruction.',
+      setSystemInstruction(value: string) { this._system = value; },
+      getSystemInstruction() { return this._system; },
+      getPrimaryCredential() { return { provider: 'gemini', modelName: 'gemini-3.5-flash-lite', apiKey: 'k-gemini' }; },
+      getFallbacks() { return [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'k-nvidia' }]; }
+    };
+    const pages = pageEventIds.map((eventId, index) => ({
+      index,
+      total: pageEventIds.length,
+      eventIds: [eventId],
+      headersText: '',
+      dossierText: ''
+    }));
+    const result = await dispatchManagerPagesByProvider({
+      managerAgent: manager,
+      context,
+      runConfig: {},
+      sharedFrame: 'Shared fixed manager frame.',
+      baseSystemInstruction: 'Manager system instruction.',
+      pages,
+      allHeaders: headers,
+      allEntries: fixture.entries,
+      composePrompt: composePagedManagerBoardPrompt,
+      runCall: async (_agent: any, _prompt: string, _context: any, cfg: any) => {
+        const provider = String(cfg?.forceTarget?.provider || '');
+        recorded.push(provider);
+        if (provider === 'gemini') {
+          throw new Error('Gemini API Error (503): high demand');
+        }
+        return JSON.stringify({ summary: 'provider 2 ok', picks: [], components: [] });
+      },
+      label: 'test-manager-failure-budget'
+    });
+    expect(recorded).toEqual(['gemini', 'nvidia', 'gemini', 'nvidia', 'nvidia']);
+    expect(result.pagesCompleted).toBe(3);
+    expect(result.providersUsed).toEqual(['nvidia']);
+    const failovers = context.events.filter(e =>
+      e.action === 'Manager Page Provider Failover' &&
+      (e as any).output?.provider === 'gemini'
+    );
+    expect(failovers).toHaveLength(2);
+    expect(failovers.map(e => (e as any).output?.sharedProviderFailures)).toEqual([1, 2]);
+    expect(failovers.map(e => (e as any).output?.sharedRetryBudget)).toEqual([
+      '1/2 for gemini',
+      '2/2 for gemini'
+    ]);
+  });
+
   it('keeps manager pages near the board-derived count on a 37-game board with the compact system selected', async () => {
     globalProviderLimiter.reset();
     const fixture = buildFullBoardFixture(37);

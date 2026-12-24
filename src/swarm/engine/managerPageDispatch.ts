@@ -14,6 +14,7 @@ import {
 } from './fullBoardContext.ts';
 import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
 import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
+import { classifyCallFailure, createProviderFailureBudget } from '../providers/callExecutor.ts';
 
 /** One full-board page handed to the provider-aware manager dispatcher. */
 export interface ManagerPageBoardSpec {
@@ -42,14 +43,12 @@ export type ManagerPageComposeFn = (page: ManagerPageComposeInput) => string;
 
 /** Classifies a failure that must trigger page re-chunking for the next provider. */
 export function isProviderCapOrTpmFailure(err: unknown): boolean {
-  const msg = typeof err === 'string' ? err : String((err as any)?.message || err || '');
-  return /prompt_exceeds_provider_limit|manager_fallback_evidence_loss|groq_short_prompt_only|skipped_tpm_wait|token budget remaining|exceeds.*(?:limit|budget|capacity)|context.*(?:length|limit)|too many tokens/i.test(msg);
+  return classifyCallFailure(err).capOrTpm;
 }
 
 /** True when the call failed because the prompt did not fit the target model. */
 export function isPromptSizeFailure(err: unknown): boolean {
-  const msg = typeof err === 'string' ? err : String((err as any)?.message || err || '');
-  return /prompt_exceeds_provider_limit|too many tokens|context.*(?:length|limit)/i.test(msg);
+  return classifyCallFailure(err).promptSize;
 }
 
 export class ManagerPageBudgetError extends Error {
@@ -510,11 +509,9 @@ export async function dispatchManagerPagesByProvider(
   const sharedDeadline = Date.now() + (input.totalTimeBudgetMs ?? Math.max(90_000, pages.length * 25_000));
   const headerById = new Map((input.allHeaders || []).map(h => [h.eventId, h]));
   const entryById = new Map((input.allEntries || []).map(e => [e.eventId, e]));
-  const excludedTargets = new Set<string>();
-  const providerFailures = new Map<string, number>();
   // Shared across pages: a provider that fails twice in this manager pass is skipped
   // for the remaining pages so one bad page cannot burn the retry budget for all pages.
-  const maxFailuresPerProvider = 2;
+  const failureBudget = createProviderFailureBudget({ maxFailures: 2 });
   const responses: any[] = [];
   const providersUsed = new Set<string>();
   let lastError: unknown = null;
@@ -615,7 +612,7 @@ export async function dispatchManagerPagesByProvider(
         for (let ti = segment.targetStart; ti < targets.length; ti++) {
           const target = targets[ti]!;
           const key = targetKey(target);
-          if (excludedTargets.has(key)) continue;
+          if (failureBudget.isParked(key)) continue;
           triedAnyTarget = true;
           const pageUsesOwnFrame = page.frameText !== undefined;
           const systemFrame = pageUsesOwnFrame ? '' : input.sharedFrame;
@@ -696,7 +693,8 @@ export async function dispatchManagerPagesByProvider(
               lastError = err;
               failed = true;
               const reason = String((err as any)?.message || err || 'provider_failed');
-              const promptSizeFailure = isPromptSizeFailure(err);
+              const failure = classifyCallFailure(err, { provider: String(target.provider) });
+              const promptSizeFailure = failure.promptSize;
               const remainingIds = planned.plan.pages.slice(ci).flatMap(p => p.eventIds);
               if (promptSizeFailure) {
                 // Prompt size is a fit failure, never a provider switch. Re-chunk the
@@ -729,11 +727,11 @@ export async function dispatchManagerPagesByProvider(
                 segments.unshift({ eventIds: remainingIds.slice(0, mid), targetStart: ti });
                 break;
               }
-              const capOrTpm = isProviderCapOrTpmFailure(err);
-              if (capOrTpm) excludedTargets.add(key);
-              const failures = (providerFailures.get(key) || 0) + 1;
-              providerFailures.set(key, failures);
-              if (failures >= maxFailuresPerProvider) excludedTargets.add(key);
+              const capOrTpm = failure.capOrTpm;
+              if (capOrTpm) failureBudget.park(key);
+              const failureRecord = failureBudget.recordFailure(key);
+              const failures = failureRecord.failures;
+              if (failureRecord.exhausted) failureBudget.park(key);
               input.context.addEvent({
                 agentRole: input.managerAgent?.role || 'Manager Node',
                 action: capOrTpm ? 'Manager Page Re-chunk for Next Provider' : 'Manager Page Provider Failover',
@@ -749,7 +747,7 @@ export async function dispatchManagerPagesByProvider(
                   chunks: chunkTotal,
                   reason: capOrTpm ? 'prompt_cap_or_tpm' : 'provider_failure',
                   sharedProviderFailures: failures,
-                  sharedRetryBudget: `${failures}/${maxFailuresPerProvider} for ${target.provider}`,
+                  sharedRetryBudget: `${failures}/${failureBudget.maxFailures} for ${target.provider}`,
                   remainingDeadlineMs: Math.max(0, sharedDeadline - Date.now()),
                   pageRemainingMs: Math.max(0, pageDeadlineAt - Date.now()),
                   pageBudgetMs,

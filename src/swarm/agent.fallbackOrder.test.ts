@@ -146,7 +146,7 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
     )).toBe(false);
   });
 
-  it("retries a single empty target, fails with EMPTY_COMPLETION, and does not cache it", async () => {
+  it("does not retry an empty target, fails with EMPTY_COMPLETION, and does not cache it", async () => {
     const provider = "empty-single-mock";
     const model = "empty-single-model";
     const prompt = "empty completion is not cached";
@@ -164,7 +164,7 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
       responseMimeType: "application/json",
     })).rejects.toThrow("EMPTY_COMPLETION");
 
-    expect(calls).toEqual([provider, provider]);
+    expect(calls).toEqual([provider]);
     expect(globalPayloadCache.get(fingerprint)).toBeNull();
     expect(context.events.at(-1)?.action).toBe("Failed execution");
     expect(context.events.at(-1)?.error).toContain("EMPTY_COMPLETION");
@@ -323,7 +323,7 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
     skipSpy.mockRestore();
   });
 
-  it("skips in-place Gemini 503 retry sleep when skip503Retry is true", async () => {
+  it("executes a transient 503 once in the limiter (retry moved to the call executor)", async () => {
     globalProviderLimiter.reset();
     const sleepSpy = vi.spyOn(globalProviderLimiter as any, "sleep").mockResolvedValue(undefined);
     let attempts = 0;
@@ -333,7 +333,6 @@ describe("Agent fallback order (PS3 preserveFallbackOrder)", () => {
           provider: "gemini",
           model: "gemini-4-hydrogen",
           estTokens: 100,
-          skip503Retry: true,
         },
         async () => {
           attempts++;

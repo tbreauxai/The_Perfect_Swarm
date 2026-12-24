@@ -39,24 +39,15 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
     vi.restoreAllMocks();
   });
 
-  it('retries a Gemini timeout once on the same target with a bounded 45s thinking budget', async () => {
-    const geminiModels: string[] = [];
-    const geminiTimeouts: number[] = [];
+  it('retries a Gemini timeout once through the real adapter and executor with a bounded 45s budget', async () => {
     let groqCalls = 0;
+    const generateContent = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('[TIMEOUT] Gemini request timed out after 20000ms.'), { name: 'TimeoutError' }))
+      .mockResolvedValueOnce({ text: jsonOk('gemini-retry-ok') });
+    const aiClient = { models: { generateContent } };
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
 
-    ProviderRegistry.register({
-      providerName: 'gemini',
-      async call(opts: any) {
-        geminiModels.push(opts.modelName);
-        geminiTimeouts.push(opts.timeoutMs);
-        if (geminiModels.length === 1) {
-          const err: any = new Error('[TIMEOUT] Gemini request timed out after 20000ms.');
-          err.name = 'TimeoutError';
-          throw err;
-        }
-        return jsonOk('gemini-retry-ok');
-      },
-    } as any);
+    ProviderRegistry.register(new GeminiAdapter());
     ProviderRegistry.register({
       providerName: 'groq',
       async call() {
@@ -70,7 +61,7 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
       'gemini-4-hydrogen',
       'gemini',
       'gemini-key',
-      undefined,
+      aiClient as any,
       [{ provider: 'groq', modelName: 'llama-3.3-70b-versatile', apiKey: 'groq-key' }],
       lbStub,
       'a1'
@@ -82,8 +73,9 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
       bypassCache: true,
     });
 
-    expect(geminiModels).toEqual(['gemini-4-hydrogen', 'gemini-4-hydrogen']);
-    expect(geminiTimeouts.every((t) => t === 45000)).toBe(true);
+    expect(generateContent).toHaveBeenCalledTimes(2);
+    expect(generateContent.mock.calls.every((call: any[]) => call[0]?.model === 'gemini-4-hydrogen')).toBe(true);
+    expect(timeoutSpy.mock.calls.some((call: any[]) => call[1] === 45000)).toBe(true);
     expect(groqCalls).toBe(0);
     expect(result.summary).toBe('gemini-retry-ok');
   });

@@ -397,6 +397,45 @@ describe('seat attempt diagnostics', () => {
         }
     });
 
+    it('caps a transport failure path at two HTTP attempts with no nested Agent retry', async () => {
+        const model = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+        let fetchCalls = 0;
+        const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((async (_url: any, init?: any) => {
+            const bodyText = typeof init?.body === 'string' ? init.body : '';
+            if (!bodyText.includes('Audit this slate')) {
+                return {
+                    ok: true,
+                    status: 200,
+                    headers: new Headers(),
+                    json: async () => ({
+                        choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }],
+                        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+                    })
+                } as any;
+            }
+            fetchCalls += 1;
+            const err: any = new Error('Request timed out after 60000ms');
+            err.name = 'TimeoutError';
+            throw err;
+        }) as any);
+        try {
+            const context = new SwarmContext();
+            const agent = new Agent('Risk Critic', model, 'nvidia', 'nvidia-test', undefined, [], lbStub, 'critic');
+            agent.preserveFallbackOrder = true;
+            await expect(agent.run('Audit this slate', context, {
+                responseMimeType: 'application/json',
+                bypassCache: true
+            })).rejects.toThrow(/TIMEOUT|timed out/i);
+            expect(fetchCalls).toBe(2);
+            const attempts = context.events.filter((e) => e.action === 'Seat Attempt');
+            expect(attempts).toHaveLength(2);
+            expect(attempts.every((e) => e.output?.outcome === 'error' && e.output?.errorType === 'timeout')).toBe(true);
+            expect(context.events.filter((e) => e.action === 'Provider Failover Triggered' && (e as any).output?.toProvider)).toHaveLength(0);
+        } finally {
+            fetchSpy.mockRestore();
+        }
+    });
+
     it('classifies empty completion and 429 attempts, and counts fallbacks per run', async () => {
         ProviderRegistry.register({
             providerName: 'groq',

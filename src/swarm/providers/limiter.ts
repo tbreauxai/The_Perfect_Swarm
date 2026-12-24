@@ -595,7 +595,6 @@ export interface LimiterRunRequest {
   model: string;
   estTokens: number;
   maxBudgetWaitMs?: number;
-  skip503Retry?: boolean;
   /** Seat/agent key for per-seat pacing; omitted callers pace against the latest provider call. */
   agentId?: string;
 }
@@ -1366,7 +1365,7 @@ export class ProviderLimiter {
   }
 
   async run<T>(req: LimiterRunRequest, fn: () => Promise<T>): Promise<T> {
-    const { provider, model, estTokens, skip503Retry, agentId } = req;
+    const { provider, model, estTokens, agentId } = req;
     if (isRemovedProvider(provider)) {
       throw new LimiterSkipError(provider, model, `${NO_REMAINING_PROVIDER_OUTCOME}: provider '${provider}' was removed from the provider roster`);
     }
@@ -1415,52 +1414,31 @@ export class ProviderLimiter {
         await this.sleep(wait);
         s.activeExpectedFreeAt = 0;
       }
-      let retried503 = false;
-      let loggedTokens = false;
-      while (true) {
-        const callSkip = this.getSkipReason(provider, model);
-        if (callSkip) throw new LimiterSkipError(provider, model, callSkip);
-        // Pre-call quota counters (provider and model) increment before the provider call.
-        this.recordQuotaRequest(provider, model, this.now());
-        this.stats(provider).calls += 1;
-        try {
-          const out = await fn();
+      const callSkip = this.getSkipReason(provider, model);
+      if (callSkip) throw new LimiterSkipError(provider, model, callSkip);
+      // Pre-call quota counters (provider and model) increment before the provider call.
+      this.recordQuotaRequest(provider, model, this.now());
+      this.stats(provider).calls += 1;
+      try {
+        const out = await fn();
+        this.recordSuccess(provider, model);
+        if (this.getTokenLimit(provider, model) !== undefined) {
+          this.getTokenLog(provider, model).push({
+            at: this.now(),
+            tokens: estTokens,
+            ...(agentId !== undefined ? { agentId } : {}),
+          });
+        }
+        return out;
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        if (isBadOutputError(err)) {
+          // Bad model output does not hurt provider health and must not be retried here.
           this.recordSuccess(provider, model);
-          if (!loggedTokens && this.getTokenLimit(provider, model) !== undefined) {
-            this.getTokenLog(provider, model).push({
-              at: this.now(),
-              tokens: estTokens,
-              ...(agentId !== undefined ? { agentId } : {}),
-            });
-            loggedTokens = true;
-          }
-          return out;
-        } catch (err: any) {
-          const msg = err?.message || String(err);
-          if (isBadOutputError(err)) {
-            // Bad model output does not hurt provider health and must not be retried as a transport error.
-            this.recordSuccess(provider, model);
-            throw err;
-          }
-          const isNonRetryableBilling =
-            isBillingOrAuthError(err).match || isBillingOrAuthError(msg).match;
-          const canRetry =
-            !isNonRetryableBilling &&
-            !retried503 &&
-            !skip503Retry &&
-            (provider === "gemini" ? isTransientGeminiRetryable(msg) : is503(msg));
-          if (canRetry) {
-            retried503 = true; // exactly one fast retry on transient 503/500/overloaded
-            const backoffMs =
-              provider === "gemini"
-                ? computeGemini503JitterMs()
-                : RETRY_503_BACKOFF_MS;
-            await this.sleep(backoffMs);
-            continue;
-          }
-          this.recordFailure(provider, model, msg, true, estTokens);
           throw err;
         }
+        this.recordFailure(provider, model, msg, true, estTokens);
+        throw err;
       }
     } finally {
       this.releaseSlot(provider);

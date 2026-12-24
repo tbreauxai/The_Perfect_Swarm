@@ -7,7 +7,8 @@ import { recordRunDebugFailover } from './engine/runDebugRecord.ts';
 import { getContextSeatCallTracker } from './engine/seatCallTracker.ts';
 import { seatBudget } from './context/promptBudget.ts';
 import { normalizeInjurySummary } from './injuryState.ts';
-import { getModelCapabilities } from './modelCapabilities.ts';
+import { boundExplicitOutputCap, getSeatOutputCap, getSeatRuntimeBudget } from './seatOutputBudget.ts';
+import { GEMINI_REQUEST_POLICY } from './capabilityRegistry.ts';
 import { fitSeatContent, getSeatFitBounds, seatContentFits, SeatContentFitError, type SeatFitRecord } from './engine/seatFit.ts';
 import { SwarmTracer } from './profiler.ts';
 import { globalLoadBalancer, type AdaptiveLoadBalancer } from './loadBalancer.ts';
@@ -48,9 +49,9 @@ import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_CRITIC_SCORECARD_SYS
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
 import { throwIfAborted, isAbortError } from './utils/abort.ts';
-import { boundExplicitOutputCap, getSeatOutputCap, getSeatRuntimeBudget } from './seatOutputBudget.ts';
-import { GEMINI_REQUEST_POLICY } from './capabilityRegistry.ts';
+import { getModelCapabilities } from './modelCapabilities.ts';
 import { getSeatModelFailure, isSeatModelFailed, markSeatModelFailed } from './seatModelFailures.ts';
+import { classifyCallFailure, decideCallTransition } from './providers/callExecutor.ts';
 
 export { DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 
@@ -1386,7 +1387,6 @@ export class Agent {
         let lastError: any = null;
         let lastFailedProvider = this.provider;
         let lastFailedModel = this.modelName;
-        let geminiTimeoutRetryUsed = false;
         let truncatedJsonRetryUsed = false;
         const seatLabel = String(this.id || this.role);
         let capacityChainActive = false;
@@ -2611,19 +2611,26 @@ export class Agent {
                     lastFailedModel = currentTarget.modelName || this.modelName;
                     const errMsg = err?.message || String(err);
                     const errLower = errMsg.toLowerCase();
-                    const isBadOutputFailure = isBadOutputError(err);
+                    const failure = classifyCallFailure(err, {
+                        provider: String(currentTarget.provider),
+                        role: this.role,
+                        signal: runSignal,
+                        isJson: config?.responseMimeType === 'application/json'
+                    });
+                    const isBadOutputFailure = failure.badOutput;
+                    const effectiveDisableFallback = Boolean(
+                        this.disableFallback ||
+                        config?.disableFallback ||
+                        (config as any)?.disableFallback
+                    );
                     // L44: invalidate any cached malformed manager/JSON output before retry or failover.
                     if (attemptCacheFingerprint && (err?.parseFailed || errMsg.includes('SCHEMA_VALIDATION_FAILED'))) {
                         globalPayloadCache.invalidate(attemptCacheFingerprint);
                     }
                     console.warn(`[${this.role}][${currentTarget.provider}] Attempt ${attempt}/${maxRetries} failed:`, errMsg);
 
-                    const isMaxTokensFailure =
-                        err?.reason === 'max_tokens' ||
-                        /\[PARSE_FAILED:max_tokens\]/i.test(errMsg) ||
-                        /\[MAX_TOKENS\]/i.test(errMsg) ||
-                        /^MAX_TOKENS$/i.test(String(err?.finishReason || ''));
-                    const isEmptyCompletionFailure = errMsg.includes('EMPTY_COMPLETION');
+                    const isMaxTokensFailure = failure.maxTokens;
+                    const isEmptyCompletionFailure = failure.emptyCompletion;
                     const isSeatModelCapFailure = isMaxTokensFailure || isEmptyCompletionFailure;
                     if (isSeatModelCapFailure) {
                         const capFailureReason = isMaxTokensFailure ? 'max_tokens' : 'empty_completion';
@@ -2646,21 +2653,32 @@ export class Agent {
                         });
                     }
 
+                    const validationBase = {
+                        failure,
+                        attempt,
+                        maxAttempts: maxRetries,
+                        hasNextProvider: targetIdx < targetChain.length - 1,
+                        disableFallback: effectiveDisableFallback,
+                        noRetry: Boolean(config?.noRetry),
+                        provider: String(currentTarget.provider)
+                    };
                     // Auto-correction for schema failures (retry same provider once)
-                    if (!isSeatModelCapFailure && errMsg.includes('SCHEMA_VALIDATION_FAILED') && attempt < maxRetries) {
+                    const schemaRetryDecision = !isSeatModelCapFailure && errMsg.includes('SCHEMA_VALIDATION_FAILED')
+                        ? decideCallTransition({ ...validationBase, validationRetryKind: 'schema' })
+                        : null;
+                    if (schemaRetryDecision?.action === 'retry') {
                         prompt = `${prompt}\n\n[SYSTEM: Your previous response failed schema validation. Please correct the following errors and output STRICT JSON only: ${errMsg}]`;
                         continue;
                     }
 
-                    const isParseFailure = Boolean(err?.parseFailed) || /\[PARSE_FAILED:(?:unparsed_json|max_tokens)\]/i.test(errMsg);
-                    const isTruncatedJsonFailure = isParseFailure && (
-                        Boolean(err?.truncatedJson) ||
-                        err?.reason === 'max_tokens' ||
-                        /\[PARSE_FAILED:max_tokens\]/i.test(errMsg)
-                    );
+                    const isParseFailure = failure.parseFailure;
+                    const isTruncatedJsonFailure = failure.truncatedJson;
                     // One same-provider retry when a reply stopped before the JSON closed,
                     // before failover, so a tight output cap gets a complete second reply.
-                    if (!isSeatModelCapFailure && isTruncatedJsonFailure && !truncatedJsonRetryUsed && !config?.noRetry && attempt < maxRetries) {
+                    const truncatedRetryDecision = !isSeatModelCapFailure && isTruncatedJsonFailure && !truncatedJsonRetryUsed
+                        ? decideCallTransition({ ...validationBase, validationRetryKind: 'truncated_json' })
+                        : null;
+                    if (truncatedRetryDecision?.action === 'retry') {
                         truncatedJsonRetryUsed = true;
                         const correctedPrompt = `${targetPrompt}\n\n[SYSTEM: Your previous reply stopped before the JSON object closed. Reply again with one complete JSON object that ends with a closing brace, and obey every schema maximum length and array maximum size so the output fits the token cap.]`;
                         prompt = correctedPrompt;
@@ -2680,7 +2698,7 @@ export class Agent {
                         });
                         continue;
                     }
-                    const httpStatus = isBadOutputFailure ? null : extractHttpStatus(err);
+                    const httpStatus = failure.status;
                     const errorSnippet = isParseFailure
                         ? redactErrorSnippet(err?.rawSnippet || errMsg.replace(/^\[PARSE_FAILED:[^\]]+\]\s*/i, ''), 120)
                         : redactErrorSnippet(err, 160);
@@ -2697,22 +2715,19 @@ export class Agent {
                         || (providerFailureKind === 'daily_cap' && (httpStatus === 429 || /429|quota|daily|rpd/i.test(errMsg))
                             ? 'daily_cap_reached'
                             : (providerFailureKind === 'rate_limit' && httpStatus === 429 ? 'rate_limited' : null));
-                    const capacityAssessment = isBadOutputFailure
-                        ? { capacity: false, status: httpStatus, kind: 'other' as const, reason: null }
-                        : assessProviderCapacityFailure(String(currentTarget.provider), err);
-                    const isCapacityFailure = Boolean(capacityAssessment.capacity);
-                    const isFitFailure = err instanceof SeatContentFitError || errMsg.includes('seat_content_unfit_for_model');
+                    const isCapacityFailure = failure.capacity;
+                    const isFitFailure = failure.fit;
                     if (isCapacityFailure) {
                         capacityChainActive = true;
                         recordProviderFailure({
                             provider: String(currentTarget.provider),
                             model: targetModel,
-                            status: capacityAssessment.status ?? httpStatus,
+                            status: failure.status,
                             attempt,
                             kind: 'capacity',
                             reason: errMsg
                         });
-                    } else if (isBadOutputFailure || (!isFitFailure && !errMsg.includes('[LIMITER_SKIP]'))) {
+                    } else if (isBadOutputFailure || (!isFitFailure && !failure.limiterSkip)) {
                         nonCapacityFailureSeen = true;
                     }
                     const attemptDurationMs = Math.max(0, Date.now() - attemptStartTime);
@@ -2785,7 +2800,7 @@ export class Agent {
                         SwarmTracer.getInstance().logEvent(failedAttemptEvent);
                     }
 
-                    if (err instanceof SeatContentFitError || errMsg.includes('seat_content_unfit_for_model')) {
+                    if (failure.fit) {
                         lastFailedProvider = String(currentTarget.provider);
                         lastFailedModel = targetModel;
                         lastError = err instanceof Error ? err : new Error(errMsg);
@@ -2793,7 +2808,7 @@ export class Agent {
                             recordProviderFailure({
                                 provider: String(currentTarget.provider),
                                 model: targetModel,
-                                status: null,
+                                status: failure.status,
                                 attempt,
                                 kind: 'unfit',
                                 reason: errMsg
@@ -2801,101 +2816,17 @@ export class Agent {
                         }
                         break;
                     }
-                    const isLimiterSkip = errMsg.includes('[LIMITER_SKIP]');
-                    const isRateLimit429 =
-                        !isBadOutputFailure && (
-                            httpStatus === 429 ||
-                            errMsg.includes('429') ||
-                            errMsg.includes('RATE_LIMIT') ||
-                            errLower.includes('rate limit') ||
-                            errLower.includes('quota') ||
-                            errMsg.includes('RESOURCE_EXHAUSTED')
-                        );
-
+                    const isLimiterSkip = failure.limiterSkip;
+                    const isRateLimit429 = failure.rateLimit429;
                     const isTransientRateLimitOrSkip = isCapacityFailure || isRateLimit429 || isLimiterSkip;
-
-                    const effectiveDisableFallback = Boolean(
-                        this.disableFallback ||
-                        config?.disableFallback ||
-                        (config as any)?.disableFallback
-                    );
-
-                    // Never disable provider fallbacks on transient rate limits (429) or limiter skips even if disableFallback is toggled
-                    if (effectiveDisableFallback && !isTransientRateLimitOrSkip) {
-                        targetIdx = targetChain.length;
-                        break;
-                    }
-
-                    const isQuotaExhausted =
-                        !isBadOutputFailure && (
-                            errMsg.includes('RESOURCE_EXHAUSTED') ||
-                            errLower.includes('quota') ||
-                            ((httpStatus === 429 || errMsg.includes('429')) && errLower.includes('quota'))
-                        );
-
-                    const isFailoverEligible =
-                        isCapacityFailure ||
-                        isTransientRateLimitOrSkip ||
-                        isParseFailure ||
-                        (httpStatus !== null && httpStatus >= 500) ||
-                        errMsg.includes('EMPTY_COMPLETION') ||
-                        errMsg.includes('503') ||
-                        errMsg.includes('502') ||
-                        errMsg.includes('504') ||
-                        errMsg.includes('500') ||
-                        errMsg.includes('SERVER_ERROR') ||
-                        errMsg.includes('401') ||
-                        errMsg.includes('402') ||
-                        errMsg.includes('403') ||
-                        errMsg.includes('model_decommissioned') ||
-                        errLower.includes('timeout') ||
-                        errLower.includes('timed out') || // provider adapters emit "[TIMEOUT] ... timed out after Nms"
-                        errLower.includes('tool choice') ||
-                        errLower.includes('tool_use_failed') ||
-                        errLower.includes('high traffic') ||
-                        errLower.includes('overloaded') ||
-                        errLower.includes('unavailable') ||
-                        errLower.includes('capacity') ||
-                        errLower.includes('econnreset') ||
-                        errLower.includes('fetch failed');
-
-                    const billingErrorInfo = isBadOutputFailure
-                        ? { match: false, status: null, scope: null, reason: '' }
-                        : isBillingOrAuthError(err);
-                    const isTimeout =
-                        !isBadOutputFailure && (
-                            errLower.includes('timeout') ||
-                            errLower.includes('timed out') ||
-                            err?.name === 'AbortError'
-                        );
+                    const isTimeout = failure.timeout;
                     // Timeouts never open a 10-minute model cooldown. Retry/failover handles them;
                     // cooldowns stay scoped to rate-limit/overload/billing failures.
                     if (isTimeout) {
                         console.warn(`[${this.role}][${currentTarget.provider}] ${targetModel} timed out after ${attemptDurationMs}ms; failing over without model cooldown`);
                     }
-                    const isFatal =
-                        !isBadOutputFailure && (
-                            billingErrorInfo.match ||
-                            httpStatus === 400 ||
-                        httpStatus === 401 ||
-                        httpStatus === 402 ||
-                        httpStatus === 403 ||
-                        httpStatus === 404 ||
-                        errMsg.includes('404') ||
-                        errMsg.includes('NOT_FOUND') ||
-                        errMsg.includes('400') ||
-                        errMsg.includes('401') ||
-                        errMsg.includes('402') ||
-                        errMsg.includes('403') ||
-                        errMsg.includes('model_decommissioned') ||
-                        errLower.includes('api key not valid') ||
-                        errLower.includes('invalid api key') ||
-                        errLower.includes('not found') ||
-                            errLower.includes('does not exist') ||
-                            errLower.includes('unsupported model')
-                        );
 
-                    if (billingErrorInfo.match && !(currentTarget.provider === 'gemini' && /free_tier/i.test(errMsg) && /\blimit\s*:\s*0\b/i.test(errMsg))) {
+                    if (failure.billingOrAuth && !(currentTarget.provider === 'gemini' && /free_tier/i.test(errMsg) && /\blimit\s*:\s*0\b/i.test(errMsg))) {
                         globalProviderLimiter.recordFailure(
                             String(currentTarget.provider),
                             targetModel,
@@ -2916,45 +2847,10 @@ export class Agent {
                         return -1;
                     };
 
-                    // L42: one bounded Gemini timeout retry before leaving the provider
-                    // (the real adapter marks its own timeout retry to avoid a double retry).
                     const isGeminiTimeout = currentTarget.provider === 'gemini' && isTimeout;
                     const hasNonGeminiFallbackLater = isGeminiTimeout && findUsableLaterFallback((cand) => cand.provider !== 'gemini') >= 0;
-                    const geminiTimeoutRetriedByAdapter = Boolean((err as any)?.retryAttempted);
-                    const canRetryGeminiTimeout =
-                        isGeminiTimeout &&
-                        !geminiTimeoutRetriedByAdapter &&
-                        !geminiTimeoutRetryUsed &&
-                        !config?.noRetry &&
-                        !effectiveDisableFallback &&
-                        attempt < maxRetries &&
-                        hasNonGeminiFallbackLater;
-                    if (canRetryGeminiTimeout) {
-                        geminiTimeoutRetryUsed = true;
-                        console.warn(`[${this.role}][gemini] ${targetModel} timed out; retrying once before failover`);
-                        context.addEvent({
-                            agentRole: eventRole,
-                            action: 'Provider Timeout Retry',
-                            modelName: `${currentTarget.provider} / ${targetModel}`,
-                            prompt: `Retrying Gemini once after timeout: ${errorSnippet}`,
-                            durationMs: attemptDurationMs,
-                            output: {
-                                provider: String(currentTarget.provider),
-                                model: targetModel,
-                                attempt,
-                                reason: 'timeout_retry'
-                            }
-                        });
-                        continue;
-                    }
-
                     const isProjectWideGeminiFailure =
                         !isBadOutputFailure && currentTarget.provider === 'gemini' && isGeminiProjectWideFailure(err);
-                    const skipGeminiAfterTimeout =
-                        isGeminiTimeout &&
-                        hasNonGeminiFallbackLater &&
-                        (geminiTimeoutRetriedByAdapter || geminiTimeoutRetryUsed);
-                    const skipGeminiSiblings = isProjectWideGeminiFailure || skipGeminiAfterTimeout;
                     if (isProjectWideGeminiFailure && httpStatus !== 401 && httpStatus !== 402 && httpStatus !== 403) {
                         // Auth/billing already set a run-scoped cooldown via recordFailure; never add a timed retry path.
                         globalProviderLimiter.openProviderCooldown(
@@ -2965,16 +2861,29 @@ export class Agent {
                     }
 
                     const hasNextProvider = targetIdx < targetChain.length - 1;
-
-                    if ((isFatal || isLimiterSkip || isTimeout) && !hasNextProvider) {
-                        break; // Fatal error, limiter skip, or timeout: zero retry on same target
+                    const transition = decideCallTransition({
+                        failure,
+                        attempt,
+                        maxAttempts: maxRetries,
+                        hasNextProvider,
+                        backupReady: hasNextProvider,
+                        disableFallback: effectiveDisableFallback,
+                        transientRateLimitOrSkip: isTransientRateLimitOrSkip,
+                        noRetry: Boolean(config?.noRetry),
+                        provider: String(currentTarget.provider),
+                        hasNonGeminiFallback: hasNonGeminiFallbackLater,
+                        projectWideGeminiFailure: isProjectWideGeminiFailure
+                    });
+                    if (transition.action === 'stop') {
+                        if (effectiveDisableFallback && !isTransientRateLimitOrSkip) {
+                            targetIdx = targetChain.length;
+                        }
+                        break;
                     }
-                    if (isCapacityFailure && !hasNextProvider) {
-                        break; // 429/quota is provider capacity: no in-place retry without a backup
-                    }
-
-                    // If eligible for failover and a backup provider is ready, failover immediately without waiting
-                    if ((isFailoverEligible || isFatal || isTimeout || isTransientRateLimitOrSkip || attempt === maxRetries) && hasNextProvider) {
+                    // Transport failures never retry on the same target; the adapter executor owns
+                    // transport retries, so Agent only advances to the next provider here.
+                    if (transition.action === 'failover') {
+                        const skipGeminiSiblings = transition.skipGeminiSiblings;
                         let realFallback: typeof currentTarget | undefined;
                         let realFallbackIdx = -1;
                         for (let j = targetIdx + 1; j < targetChain.length; j++) {
@@ -3059,22 +2968,9 @@ export class Agent {
                             }
                             targetIdx = lastSkippedIdx;
                         }
-                        break; // Exit retry loop to advance to next target in chain
+                        break; // Exit attempt loop to advance to the next provider target
                     }
-
-                    // A MAX_TOKENS or EMPTY_COMPLETION model is never retried on the same seat/model.
-                    if (isSeatModelCapFailure) {
-                        break;
-                    }
-
-                    // Quota exhaustion won't recover in seconds — surface immediately if no fallback
-                    if (isQuotaExhausted && !hasNextProvider) {
-                        break;
-                    }
-
-                    if (attempt < maxRetries) {
-                        await new Promise(resolve => setTimeout(resolve, 2000 * Math.pow(2, attempt - 1)));
-                    }
+                    break;
                 }
             }
         }

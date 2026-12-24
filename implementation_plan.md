@@ -1,3 +1,69 @@
+# Complexity Cut 2 — Single Call Executor Implementation Plan
+
+## Base / Branch
+- Base: `main` `b985284f5e480a60d5a587aa2daac3a1a2c59797` (PR #436 merged).
+- Plan branch: `plan/cut-2-single-call-executor` (this plan only).
+- Implementation: one PR, one branch, no flags, deploy, DB migration, env var, odds pull, or persistent writes.
+
+## Scope
+1. New `src/swarm/providers/callExecutor.ts` is the single owner of per-call attempt policy, retry loop, failure classification, and provider transition decisions.
+   - `resolveCallPolicy(input)`: returns one policy per call — `maxAttempts` (2; 1 for `noRetry` or billing preflight), timeout-retry flag (Gemini on; NVIDIA from existing `retryOnTimeout`; other OpenAI-compatible off), format-downgrade mode, 429 short retry (`retry-after` > 0 and <= 8000ms + 200–800ms jitter), transient 503/500 retry (1000ms fixed; Gemini `computeGemini503JitterMs()` 1200–2000ms), OpenRouter Nvidia-404 alias (`openrouter/free`), and backoff values.
+   - `executeProviderCall<T>({ options, policy, attempt })`: runs at most two HTTP attempts total for one logical call; calls `attempt(directive)` for each attempt, catches the final-shape error, classifies it, decides one retry/backoff/directive, and throws the final error unchanged when exhausted. Timeout reporting uses the existing `reportAdapterTimeoutAttempt` boundary once per timed-out attempt; `onHeaders` still runs per response; abort stops immediately.
+   - `classifyCallFailure(error, context)`: one shared failure classifier for retry, timeout, 429/capacity/quota, 503/5xx transient, format rejection, alias eligible, bad output, MAX_TOKENS/EMPTY_COMPLETION, billing/auth, fatal, abort, fit.
+   - `decideCallTransition({ failure, attempt, hasNextProvider, backupReady, disableFallback, ... })`: one policy decision for retry same target (validation only), failover to next provider, skip Gemini siblings after timeout, stop, and parking/cooldown eligibility. Agent still emits the existing events/diagnostics and selects the actual fallback target.
+   - `createProviderFailureBudget({ maxFailures = 2 })`: shared parked-target budget for manager page dispatch.
+2. `src/swarm/providers/baseOpenAi.ts`: keep `executeOpenAiCompatibleChat` public signature. Split the current body into a single-attempt `runOpenAiCompatibleAttempt` and wrap it with `executeProviderCall`. Remove timeout retry from `attemptFetch`, the 400 schema/format downgrade retry branches, and the 429 short retry block; return/throw typed retry hints (`response_format` next mode, alias swap, retry-after metadata) instead. Keep request bodies, headers, tool salvage, empty/MAX_TOKENS parsing, error messages, status fields, telemetry, and `onRequest`/`onHeaders`/`onTimeoutAttempt` hooks unchanged.
+3. `src/swarm/providers/gemini.ts`: keep `GeminiAdapter.call` signature. Extract a single-attempt `runGeminiAttempt` (request config, `generateContent` timeout/abort race, MAX_TOKENS parsing) and wrap it with `executeProviderCall`. Remove format rejection retry, timeout retry, and 429 retry blocks; keep Gemini config shaping and error wrapping unchanged. `retryAttempted`/`reason='timeout'`/`adapterTimeoutReported` markers are set by the executor when applicable.
+4. `src/swarm/providers/openrouter.ts`: remove the Nvidia-404 try/catch alias retry and `callWith` retry loop; pass `aliasFallbackModel: 'openrouter/free'` and the same 404 + `/nvidia/i` matcher in the call policy. `OpenRouterAdapter.call` keeps key validation and request config.
+5. `src/swarm/providers/limiter.ts`: remove the 503/500/Gemini-transient retry loop (`retried503`, `while`, backoff/sleep, `skip503Retry` decision) from `ProviderLimiter.run`. Keep slot acquisition, TPM wait, quota reservation, success/failure/cooldown/breaker recording, and token log. `run` executes `fn()` once; official adapters retry inside `executeProviderCall`. Pure classification helpers/constants stay importable for compatibility.
+6. `src/swarm/agent.ts`: keep validation retries (one schema-validation retry, one truncated-JSON retry, up to two logical attempts) but remove transport retry ownership: drop `canRetryGeminiTimeout`/`geminiTimeoutRetryUsed`, drop same-target transport retry/backoff (`2000 * 2^(attempt-1)`), and send every transport failure through `classifyCallFailure` + `decideCallTransition`. Keep failover target selection, timeout no-cooldown rule, Gemini sibling skip, model park events, capacity accounting, Seat Attempt diagnostics, and cache behavior. `noRetry` now limits the whole call to one HTTP attempt.
+7. `src/swarm/engine/managerPageDispatch.ts`: replace local `maxFailuresPerProvider = 2` and cap/TPM exclusion classification with `createProviderFailureBudget` + `classifyCallFailure`; keep page planning, per-target re-chunking, `runCall`, and deadline guards. `runManagerSynthesisCall` in `synthesisPipeline.ts` and lifecycle callers stay unchanged.
+8. Billing preflight (`providers/billingEligibility.ts`) needs no code change: `adapter.preflightBilling` still calls `adapter.call`, which now routes through `executeProviderCall`; policy sees `role === 'billing-preflight'` and makes one HTTP attempt with no transport retries.
+
+## Call sites merged into one executor
+- `baseOpenAi.executeOpenAiCompatibleChat`: timeout retry (`attemptFetch`), 400 schema/format downgrade retries, 429 retry.
+- `gemini.GeminiAdapter.call`: format retry, timeout retry, 429 retry.
+- `openrouter.OpenRouterAdapter.call`: Nvidia-404 alias retry.
+- `limiter.ProviderLimiter.run`: 503/500/Gemini-transient retry loop and backoff.
+- `agent.Agent.run`: same-target transport retry loop, Gemini timeout retry branch, timeout/transport backoff, and scattered failover/park/stop conditions.
+- `engine/managerPageDispatch.dispatchManagerPagesByProvider`: per-provider failure budget (`maxFailuresPerProvider = 2`).
+
+## Behavior that stays the same
+- Capability/timeout/output-cap values from cut 1 `capabilityRegistry.ts` and all provider capability profiles are unchanged.
+- Request construction, headers, model IDs, `response_format` initial shapes, Gemini config shaping, tool filtering, tool_use_failed salvage, response sanitization/parsing, token telemetry, and error message/status shapes stay the same for unchanged paths.
+- Retry eligibility and timing stay the same where a retry exists: NVIDIA `retryOnTimeout` matrix (Ultra/manager/slow or non-quant non-Super-fallback; quant a1, Super fallback, and billing preflight single attempt), Gemini timeout once with same bounded timeout, 429 `retry-after` <= 8000ms + 200–800ms jitter, Gemini 503 jitter 1200–2000ms, non-Gemini 503 backoff 1000ms, format downgrades strict schema -> `json_object` / `json_object` -> none / Gemini without `responseMimeType`+`responseSchema`, OpenRouter Nvidia-404 -> `openrouter/free`.
+- Never retried: bad output/parse failures, MAX_TOKENS/EMPTY_COMPLETION cap failures, billing/auth 401/402/403 and zero-limit 429, aborted runs, fit/limiter skips.
+- Limiter slot stays held while the adapter executor retries; breaker/cooldown records after the final outcome; circuit opens after final failure; token log records once on success.
+- Seat timeout budgets, page deadlines, timeout diagnostics (`onTimeoutAttempt`, `adapterTimeoutReported`, timeout summary), failover events, Gemini sibling skip after timeout, no model cooldown on timeout, model parking on MAX_TOKENS/EMPTY_COMPLETION, manager failure budget 2, and target ordering stay the same.
+- Public adapter signatures, `ProviderAdapter` interface, and `ProviderRegistry` test mocks stay compatible.
+
+## Intentional behavior changes (single retry owner)
+- One logical call gets at most two HTTP attempts total. The first retry-eligible failure consumes the only retry; combined failures (for example format rejection then timeout, 503 then timeout, 429 then 503) stop after attempt 2 instead of 3–4. Strict schema -> `json_object` still works in 2 attempts; if both schema and `json_object` are rejected, the second 400 is final instead of a third no-format request.
+- Agent no longer retries transport failures or sleeps `2s/4s` on the same target after timeout/429/503/5xx; failover is immediate or the target stops. Schema-validation and truncated-JSON validation retries remain (up to two logical calls).
+- 503/500/Gemini-transient retry moves from limiter to the adapter executor. Limiter quota/stats count one logical call per target instead of double-counting the 503 retry (non-503 retries were already inside the adapter); custom/mock adapters bypassing real adapters no longer get limiter 503 retry.
+- `noRetry` and billing preflight produce one HTTP attempt for every adapter (previously NVIDIA preflight was single but Gemini timeout/format retries could still run; `noRetry` did not suppress adapter-internal retries).
+- When an internal retry itself fails with a different error, the second error is surfaced unchanged rather than falling through to the first response; error messages/fields still match the adapter format.
+- Retire `skip503Retry` from limiter's production path (only one test used it; no production caller); transient retry is controlled by the executor policy instead.
+
+## Included mechanical cleanup (second commit in same PR)
+- Remove cut 1 re-export shims `src/swarm/modelCapabilities.ts` and `src/swarm/seatOutputBudget.ts`; rewrite imports in `agent.ts`, `engine/{analystExecution,clusterPipeline,fastPath,fullBoardContext,managerChain,seatFit,seatIndependence,seatToolLoop,synthesisPipeline}.ts`, `lifecycle.ts`, `loadBalancer/specialistAffinityRouter.ts`, `profiler/columnarSketcher.ts`, and tests `analystThinkingBudget.test.ts`, `capabilityRegistry.test.ts`, `providerQuotaDeadRoutes.test.ts` to `capabilityRegistry.ts`; drop the two shim-identity assertions and update `scripts/shadow-swarm/README.md` path.
+- Out of scope for this PR: credential-resolution switches (`engine/utils.ts:resolveProvider`, `modelsProvider.keyFor`, `liveModels` env reads). Keep that cleanup separate.
+
+## Tests
+- New `src/swarm/providers/callExecutor.test.ts`: max two HTTP attempts per logical call; combined failure sequences; timeout eligibility matrix; 429 short/long/billing/zero-limit; 503/500/Gemini delay and no-retry cases; format downgrade paths and final second 400; OpenRouter alias once; timeout hook once per timed-out attempt; abort; `decideCallTransition` failover/park/skip/stop; failure budget 2.
+- Update existing suites: `providers/limiter.test.ts` (503 retry moves out of limiter; accounting/circuit), `agent.fallbackOrder.test.ts` (`skip503Retry` limiter test), `l42AnalystDeadlineRecovery.test.ts` (Gemini retry test drives real adapter/executor; remove Agent-only timeout retry expectations; keep failover/sibling-skip/deadline tests), `agent.attemptDiagnostics.test.ts` (2 fetch attempts and 2 Seat Attempt events stay), `providers/gemini.test.ts`, `providers/nvidia.test.ts`, `providers/openrouter.alias.test.ts`, `providers/groq.resilience.test.ts`, `providers/providerBillingEligibility.test.ts` (preflight single attempt/no transient retry), `providers/providerQuotaDeadRoutes.test.ts`, `agent.criticFailover.test.ts`, `engine/seatScopeCriticFailover.test.ts`, `engine/fullBoardAllSeats.test.ts` (manager failure budget/failover), `engine/managerFallback.test.ts`, `engine/toolJsonTimeoutQdrant.test.ts`.
+- Add regression that one provider target gets at most two HTTP attempts on a transport failure path (no nested Agent+adapter retry), and a manager page test that a provider is failed over after two page failures.
+
+## Parity Check
+- Local pre/post dump against base `b985284` with stubbed fetch/Google SDK (no network, no DB, no paid calls): compare per-attempt request bodies/headers/directives, attempt counts and backoff delays, final error message/status/fields, timeout hook payloads, and transition outputs across all six providers and the failure matrix above. Only the intentional behavior changes above may differ.
+- Focused changed-path suites, `npm run lint` (`tsc --noEmit`), `npm run build`, and non-unit suites (`portable`, `simulation`, `dist`, `cli`, `server`); compare `npm run test:unit` against the known 13 baseline files if needed.
+- Live read-only parity after deploy (when `SWARM_APP_TOKEN` is available): `GET /api/health`, `/api/ready`, `/api/swarm/config`, `/api/swarm/capabilities`, `/api/swarm/models?provider=...` for gemini, groq, openrouter, cohere, cloudflare, nvidia; compare with cut 1 live values/baseline; no POST, no row writes.
+
+## Rollback
+- One PR, no migrations, flags, env vars, or persistent writes. Revert the PR commit(s) (executor + shim cleanup) and restart the process so in-memory limiter/cooldown/breaker state resets; no data cleanup is needed. Re-deploying `b985284` restores the previous behavior.
+
+---
+
 # Complexity Cut 1 — Capability Registry Implementation Plan
 
 ## Base / Branch
