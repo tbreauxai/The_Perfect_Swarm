@@ -1,3 +1,28 @@
+# Complexity Cut 1: Capability Registry
+
+Branch: `refactor/cut-1-capability-registry`; base `main` `e2a96a8`. No flags, deploy, merge, DB, env, or provider-metadata changes.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Pulled `main` `e2a96a8`; scoped cut 1 to capability and timeout tables, kept old adapter seat predicates and `modelCapabilities.ts` shim paths, and left provider-metadata lists for a later cut.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Added `src/swarm/capabilityRegistry.ts`: provider capability defaults/model overrides, ordered output profiles, daily resets, seat classes/budgets/deadlines, adapter request timeout/output policies, provider call deadlines, offline deadlines, and run reserves.
+- [x] Converted `modelCapabilities.ts` and `seatOutputBudget.ts` to re-export shims; moved adapter numeric defaults and `GEMINI_PROPOSER_TIMEOUT_MS` onto registry policies; removed `getSeatTimeoutBudget`/`SeatTimeoutBudget` and `SeatBudget.maxOutTokens`.
+- [x] Left provider-metadata lists, Groq/NVIDIA seat predicates, and seatToolLoop role predicates unchanged.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Added `src/swarm/capabilityRegistry.test.ts` golden parity tests; updated promptBudget/toolJson expectations and shadow timeout math callers.
+- [x] Changed-path tests, `npm run lint`, `npm run test:unit`, `npm run build`, non-unit suites, architecture map.
+- [x] `npm run test:unit`: 382 files pass; 13 files (18 tests) fail identically on clean `e2a96a8` (stale timeout/repro expectations and known `agent.fallbackOrder`/`seatIndependence` failures).
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated task/plan/walkthrough with checks and rollback note; regenerated architecture map.
+
+## **[Stage 5 | Persona: Git Master]**
+- [x] Commit, push `refactor/cut-1-capability-registry`, open one PR against `main`.
+
+---
+
 # Adapter-Boundary Timeout Diagnostics
 
 Branch: `fix/adapter-timeout-diagnostics`; base `main` `f969226`. No env/flag/DB/deploy/Qdrant/paid-provider change.

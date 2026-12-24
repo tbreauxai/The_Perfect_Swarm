@@ -1,6 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
+import { DEFAULT_REQUEST_POLICY } from '../capabilityRegistry.ts';
 
 export class OpenRouterAdapter implements ProviderAdapter {
     readonly providerName = 'openrouter';
@@ -22,7 +23,7 @@ export class OpenRouterAdapter implements ProviderAdapter {
 
         const messages = buildStandardMessages(options);
         const isJson = options.config?.responseMimeType === 'application/json';
-        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000;
+        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || DEFAULT_REQUEST_POLICY.defaultTimeoutMs;
         const effectiveModel = options.modelName;
 
         const callWith = (model: string, callOptions: ProviderCallOptions = options) => {
@@ -37,7 +38,7 @@ export class OpenRouterAdapter implements ProviderAdapter {
                 messages,
                 // Thinking stays ON. A MAX_TOKENS or EMPTY_COMPLETION reply fails over to the
                 // next provider in the seat chain; it is never retried with reasoning disabled.
-                maxTokens: callOptions.config?.maxTokens || 8192,
+                maxTokens: callOptions.config?.maxTokens || DEFAULT_REQUEST_POLICY.defaultMaxOutputTokens,
                 isJson,
                 timeoutMs,
                 extraBody: reasoning !== undefined ? { reasoning } : undefined,

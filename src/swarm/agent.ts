@@ -49,12 +49,13 @@ import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
 import { throwIfAborted, isAbortError } from './utils/abort.ts';
 import { boundExplicitOutputCap, getSeatOutputCap, getSeatRuntimeBudget } from './seatOutputBudget.ts';
+import { GEMINI_REQUEST_POLICY } from './capabilityRegistry.ts';
 import { getSeatModelFailure, isSeatModelFailed, markSeatModelFailed } from './seatModelFailures.ts';
 
 export { DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 
 /** L42: bounded Gemini fallback timeout for proposer seats (was an arbitrary 12s cap). */
-export const GEMINI_PROPOSER_TIMEOUT_MS = 45000;
+export const GEMINI_PROPOSER_TIMEOUT_MS = GEMINI_REQUEST_POLICY.proposerTimeoutCapMs;
 
 /**
  * Autonomous Swarm Agent decoupled from specific LLM provider implementations.

@@ -1,17 +1,17 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { getModelOutputProfile, getSeatOutputCap } from '../seatOutputBudget.ts';
+import { NVIDIA_REQUEST_POLICY, getModelOutputProfile, getSeatOutputCap } from '../capabilityRegistry.ts';
 
-export const QUANT_NVIDIA_TIMEOUT_MS = 45000;
-export const NVIDIA_ULTRA_TIMEOUT_MS = 75000;
-export const NVIDIA_ULTRA_MIN_TIMEOUT_MS = 60000;
-export const NVIDIA_ULTRA_MAX_TIMEOUT_MS = 90000;
+export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
+export const NVIDIA_ULTRA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraTimeoutMs;
+export const NVIDIA_ULTRA_MIN_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraMinTimeoutMs;
+export const NVIDIA_ULTRA_MAX_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraMaxTimeoutMs;
 // Critic calls get 150s per attempt so the 330s critic stage fits a timeout + fallback answer.
-export const NVIDIA_CRITIC_MAX_TIMEOUT_MS = 150000;
+export const NVIDIA_CRITIC_MAX_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.criticMaxTimeoutMs;
 // Analysts keep thinking ON on Nemotron fallbacks; the deadline fits a thinking reply.
-export const NVIDIA_SUPER_FALLBACK_TIMEOUT_MS = 45000;
-export const NVIDIA_SUPER_FALLBACK_MAX_TOKENS = 8192;
+export const NVIDIA_SUPER_FALLBACK_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.superFallbackTimeoutMs;
+export const NVIDIA_SUPER_FALLBACK_MAX_TOKENS = NVIDIA_REQUEST_POLICY.superFallbackMaxOutputTokens;
 
 export function isNvidiaSuperModel(modelName?: string): boolean {
     return /nemotron-3\.5-super|super-vl/i.test(String(modelName || ''));
@@ -72,7 +72,7 @@ export class NvidiaAdapter implements ProviderAdapter {
                 ? NVIDIA_ULTRA_TIMEOUT_MS
                 : (isSuperFallbackSeat
                     ? NVIDIA_SUPER_FALLBACK_TIMEOUT_MS
-                    : (isQuant ? QUANT_NVIDIA_TIMEOUT_MS : 25000)));
+                    : (isQuant ? QUANT_NVIDIA_TIMEOUT_MS : NVIDIA_REQUEST_POLICY.defaultNonSlowTimeoutMs)));
         // Slow models (Ultra/550b, Manager/Critic Nemotron 3.5 Super) get 60-90s (default 75s).
         // Quant a1 on non-slow NVIDIA stays fast-failover at 15s; Super analyst fallback is capped at 18s.
         // Billing preflight always gets the small bounded probe timeout, never the slow-model budget.
@@ -88,7 +88,7 @@ export class NvidiaAdapter implements ProviderAdapter {
                     : (isQuant ? Math.min(requestedTimeout, QUANT_NVIDIA_TIMEOUT_MS) : requestedTimeout)));
         const computedMaxTokens = getSeatOutputCap('nvidia', options.modelName, options.role, options.agentId).cap;
         const modelProfile = getModelOutputProfile('nvidia', options.modelName);
-        const requestedMaxTokens = options.config?.maxTokens || (isReasoning ? computedMaxTokens : 2048);
+        const requestedMaxTokens = options.config?.maxTokens || (isReasoning ? computedMaxTokens : NVIDIA_REQUEST_POLICY.nonReasoningDefaultOutputTokens);
         // Thinking stays ON for every seat. The cap from the seat/model profile includes the hidden
         // reasoning reserve, the answer budget, and a margin, bounded by the model's real max output.
         const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens));

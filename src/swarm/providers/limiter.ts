@@ -27,7 +27,8 @@ import {
   getProviderDailyResetName,
   nextProviderDailyReset,
   providerDayStart,
-} from "../modelCapabilities.ts";
+  DEFAULT_PROVIDER_CALL_TIMEOUT_MS,
+} from "../capabilityRegistry.ts";
 
 // Provider limiter configs come from the model capability profiles.
 export const PROVIDER_LIMITS: Record<string, ProviderLimitConfig> = buildProviderLimits();
@@ -50,7 +51,7 @@ export const FAILOVER_MAX_TPM_WAIT_MS = 5_000;
 export const GROQ_MODEL_TPM_LIMITS: Record<string, number> = getGroqModelTpmLimits();
 export const UNSATISFIABLE_BUDGET_WAIT_MS = DEFAULT_STRICT_BUDGET_WAIT_MS + 1;
 export const PROMPT_EXCEEDS_LIMIT_REASON = "prompt_exceeds_provider_limit";
-export const PROVIDER_CALL_TIMEOUT_MS = 25_000;
+export const PROVIDER_CALL_TIMEOUT_MS = DEFAULT_PROVIDER_CALL_TIMEOUT_MS;
 export const RETRY_503_BACKOFF_MS = 1_000;
 export const GEMINI_503_RETRY_MIN_MS = 1_200;
 export const GEMINI_503_RETRY_MAX_MS = 2_000;

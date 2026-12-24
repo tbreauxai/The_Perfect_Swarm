@@ -6,7 +6,7 @@ import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
-import { getModelOutputProfile } from '../seatOutputBudget.ts';
+import { GEMINI_REQUEST_POLICY, getModelOutputProfile } from '../capabilityRegistry.ts';
 
 export function isGemini3Or4Model(modelName: string): boolean {
     const norm = String(modelName || '').replace(/^models\//i, '').trim().toLowerCase();
@@ -66,11 +66,11 @@ export function buildGeminiRequestConfig(
     const isProbeRole = options.role === 'catalog-probe' || isBillingPreflightRole;
     const modelProfile = getModelOutputProfile('gemini', effectiveModelName);
     const baseMaxOutputTokens = isProbeRole
-        ? Math.max(options.config?.maxTokens || 256, 256)
-        : (options.config?.maxTokens || 8192);
+        ? Math.max(options.config?.maxTokens || GEMINI_REQUEST_POLICY.probeMinOutputTokens, GEMINI_REQUEST_POLICY.probeMinOutputTokens)
+        : (options.config?.maxTokens || GEMINI_REQUEST_POLICY.defaultMaxOutputTokens);
     const requestedMaxOutputTokens =
         !isProbeRole && isGemini3Or4Model(effectiveModelName)
-            ? Math.max(baseMaxOutputTokens, 4096)
+            ? Math.max(baseMaxOutputTokens, GEMINI_REQUEST_POLICY.gemini3Or4MinOutputTokens)
             : baseMaxOutputTokens;
     reqConfig.maxOutputTokens = Math.max(1, Math.min(requestedMaxOutputTokens, modelProfile.realMaxOutputTokens));
     if (options.systemInstruction) {
@@ -184,7 +184,7 @@ export class GeminiAdapter implements ProviderAdapter {
         const reqConfig = buildGeminiRequestConfig(effectiveModelName, options);
 
         const isJson = reqConfig.responseMimeType === 'application/json';
-        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000; // 30s default: fail fast on free-tier stalls instead of hanging for 2 minutes
+        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || GEMINI_REQUEST_POLICY.defaultTimeoutMs; // 30s default: fail fast on free-tier stalls instead of hanging for 2 minutes
 
         let generationStartedAt = 0;
         const executeGeneration = async (cfg: any): Promise<any> => {

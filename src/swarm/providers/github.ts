@@ -1,5 +1,6 @@
 import { cleanToken, buildStandardMessages, parseStandardResponse, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import { sanitizeOpenAiTools } from './baseOpenAi.ts';
+import { DEFAULT_REQUEST_POLICY } from '../capabilityRegistry.ts';
 
 /** GitHub Models was retired on 2026-07-30 (inference API, catalog and BYOK removed for everyone). */
 export let GITHUB_MODELS_RETIRED = true;
@@ -26,7 +27,7 @@ export class GitHubAdapter implements ProviderAdapter {
         const messages = buildStandardMessages(options);
 
         const isJson = options.config?.responseMimeType === 'application/json';
-        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000; // 30s default: fail fast on free-tier stalls instead of hanging for 2 minutes
+        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || DEFAULT_REQUEST_POLICY.defaultTimeoutMs; // 30s default: fail fast on free-tier stalls instead of hanging for 2 minutes
         const resolvedTools = sanitizeOpenAiTools(options.config?.tools ?? []);
         const rawToolChoice = options.config?.toolChoice;
         const resolvedToolChoice = !rawToolChoice || String(rawToolChoice).toLowerCase().trim() === 'none' ? 'auto' : rawToolChoice;
@@ -35,7 +36,7 @@ export class GitHubAdapter implements ProviderAdapter {
             model: options.modelName,
             messages,
             temperature: options.config?.temperature || 0.7,
-            max_tokens: options.config?.maxTokens || 8192
+            max_tokens: options.config?.maxTokens || DEFAULT_REQUEST_POLICY.defaultMaxOutputTokens
         };
         if (isJson && !resolvedTools.length) {
             bodyParams.response_format = { type: 'json_object' };

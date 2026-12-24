@@ -1,3 +1,30 @@
+# Complexity Cut 1: Capability Registry — Walkthrough
+
+## What changed
+- `src/swarm/capabilityRegistry.ts` (new) is the single home for capability, output-profile, seat-budget/deadline, daily-reset, and adapter timeout/output policy tables.
+- `src/swarm/modelCapabilities.ts` and `src/swarm/seatOutputBudget.ts` are now re-export shims; old imports keep working.
+- Adapters (`gemini`, `groq`, `nvidia`, `cloudflare`, `cohere`, `openrouter`, `github`), `limiter.ts`, `agent.ts` (`GEMINI_PROPOSER_TIMEOUT_MS`), `context/promptBudget.ts`, and `engine/seatToolLoop.ts` read those values from the registry. Provider metadata lists and seat role predicates are unchanged.
+- Removed `getSeatTimeoutBudget`/`SeatTimeoutBudget` and `SeatBudget.maxOutTokens`; `scripts/shadow-swarm/run.ts` and `scripts/shadow-swarm/seatModelFit.test.ts` compute the same page-aware timeout from `seatTimeoutBaseMs`/`seatTimeoutPerPageMs`.
+
+## Parity evidence
+- Pre/post behavior dump (`tsx`, 10 providers x 15 models): capabilities, output profiles, seat caps, limiter limits/maps, daily resets/day math, known-profile checks and explicit-cap bounds matched exactly (PARITY_OK).
+- Golden tests: `src/swarm/capabilityRegistry.test.ts`.
+
+## Rollback
+- Single PR, no migrations/flags/env/persistent writes. Revert the PR commit and restart the process to clear in-memory limiter/registry state; no data cleanup is needed.
+
+## Checks
+- Changed-path suites (`capabilityRegistry`, `promptBudget`, `analystThinkingBudget`, provider adapter/quota/limiter suites, `seatToolLoop`, `fullBoardAllSeats`, `toolJsonTimeoutQdrant`, `agent.criticFailover`, `l42AnalystDeadlineRecovery`, `agent.attemptDiagnostics`, shadow `seatModelFit`): 24 files / 225 tests passed.
+- Pre/post behavior dump parity: PARITY_OK (10 providers x 15 models; caps, output profiles, seat caps, limits, resets, day math, known-profile checks, explicit-cap bounds).
+- `npm run lint` (`tsc --noEmit`): exit 0.
+- `npm run test:unit`: 382 passed files, 13 failed files (18 tests). All 13 files fail identically on clean `e2a96a8` (verified in a throwaway archive): stale timeout/repro expectations and known `agent.fallbackOrder` / `seatIndependence` failures; none touch the changed files.
+- `npm run test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server`: all exit 0.
+- `npm run build`: exit 0.
+- `node scripts/generate-architecture-map.mjs`: exit 0 (wrote `docs/ARCHITECTURE_MAP.md`, 378 lines, gitignored).
+- Live read-only parity checks against DuelOdds were not run (no authenticated endpoint/token used).
+
+---
+
 # Adapter-Boundary Timeout Diagnostics — Walkthrough
 
 ## What changed

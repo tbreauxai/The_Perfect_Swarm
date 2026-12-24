@@ -1,6 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
+import { DEFAULT_REQUEST_POLICY } from '../capabilityRegistry.ts';
 
 export const COHERE_DEFAULT_MODEL = 'command-a-03-2025';
 export const COHERE_CHAT_ENDPOINT = 'https://api.cohere.ai/compatibility/v1/chat/completions';
@@ -73,7 +74,7 @@ export class CohereAdapter implements ProviderAdapter {
             throw new Error('Missing Cohere API Key.');
         }
 
-        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000;
+        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || DEFAULT_REQUEST_POLICY.defaultTimeoutMs;
         const messages = buildStandardMessages(options);
         const isJson = options.config?.responseMimeType === 'application/json';
         const responseJsonSchema = options.config?.responseJsonSchema;
@@ -88,7 +89,7 @@ export class CohereAdapter implements ProviderAdapter {
             apiKey: key,
             modelName: options.modelName,
             messages,
-            maxTokens: options.config?.maxTokens || 8192,
+            maxTokens: options.config?.maxTokens || DEFAULT_REQUEST_POLICY.defaultMaxOutputTokens,
             isJson,
             ...(responseFormat ? { responseFormat } : {}),
             timeoutMs,
