@@ -179,6 +179,31 @@ describe("parseAndValidateJudgeOutputV2", () => {
     );
     expect((r as any).reason).toBe("margin_vs_market");
   });
+  it("home underdog spread +6.5: projMargin -4.5 (home minus away) passes", () => {
+    const underdog: any = {
+      eventId: "nfl-401873140", sport: "americanfootball_nfl", homeTeam: "Philadelphia Eagles", awayTeam: "Houston Texans", commenceTime: "t",
+      oddsSnapshot: { spread: 6.5, overUnder: 45 },
+    };
+    const r = parseAndValidateJudgeOutputV2(
+      JSON.stringify({ side: "home", projMargin: -4.5, projTotal: 46, totalLean: "over", confidence: 0.6, reasons: ["r"] }),
+      underdog,
+    );
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.judgment.projMargin).toBe(-4.5);
+  });
+  it("home underdog spread +6.5: projMargin +4.5 rejects as margin_vs_market", () => {
+    const underdog: any = {
+      eventId: "nfl-401873140", sport: "americanfootball_nfl", homeTeam: "Philadelphia Eagles", awayTeam: "Houston Texans", commenceTime: "t",
+      oddsSnapshot: { spread: 6.5, overUnder: 45 },
+    };
+    const r = parseAndValidateJudgeOutputV2(
+      JSON.stringify({ side: "home", projMargin: 4.5, projTotal: 46, totalLean: "over", confidence: 0.6, reasons: ["r"] }),
+      underdog,
+    );
+    expect(r.ok).toBe(false);
+    expect((r as any).reason).toBe("margin_vs_market");
+    expect((r as any).detail).toContain("|projMargin 4.5 - market margin -6.5| > 10");
+  });
 });
 
 import { computeModelSnapshot, computeModelSnapshotV2 } from "../morning/judgePrompt.ts";

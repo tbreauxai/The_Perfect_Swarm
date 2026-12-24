@@ -573,10 +573,16 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   // Per-game beta (default off): one analyst + one critic per game, fresh context, one board pull.
   // Resume mode always uses the per-game path over the saved board with zero new board pulls.
   if (isResume || options.perGameBeta === true || isMorningPerGameBetaEnabled(env)) {
+    // A replacement that fails must not overwrite an existing judgment row; failed placeholders may still update.
+    const betaGames = pricedGames.map((entry) => {
+      const existing = existingJudgments?.get(entry.game.eventId);
+      const preserveOnFailure = !isResume && entry.isReplace && existing?.status !== 'judge_failed';
+      return preserveOnFailure ? { ...entry, preserveOnFailure: true } : entry;
+    });
     try {
       const beta = await awaitRunStep('per_game_beta', () =>
         runMorningPerGameBeta({
-          games: pricedGames,
+          games: betaGames,
           cfg,
           v2,
           factors,

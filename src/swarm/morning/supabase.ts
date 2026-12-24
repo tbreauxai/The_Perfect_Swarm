@@ -1,5 +1,5 @@
 import type { SlateGame, MorningJudgeOutput } from './types.ts';
-import type { JudgmentV2 } from './judgment.ts';
+import { deriveJudgmentV2RowFields, type JudgmentV2 } from './judgment.ts';
 import { buildMorningRecord } from './morningRecord.ts';
 import {
   recordProbabilityObservation,
@@ -227,6 +227,7 @@ export async function upsertGameJudgment(
         morning_record: buildMorningRecord({ game, judgment })
       };
 
+  const spreadHome = game.oddsSnapshot?.spread;
   const row: Record<string, any> = {
     game_date: game.gameDate,
     sport: game.sport,
@@ -240,6 +241,7 @@ export async function upsertGameJudgment(
     win_prob_home: judgment.winProbHome,
     win_prob_away: judgment.winProbAway,
     fair_spread: judgment.fairSpread,
+    market_spread: typeof spreadHome === 'number' && Number.isFinite(spreadHome) ? spreadHome : null,
     fair_total: judgment.fairTotal,
     total_lean: judgment.totalLean,
     arguments: judgment.arguments,
@@ -310,8 +312,10 @@ async function postJudgmentRow(
 }
 
 /**
- * JUDGMENT_SCHEMA_V2 upsert: the judge's projections only. Writes no win_prob_* / fair_* (DuelOdds code derives
- * win_prob_home_code, fair_*_code, devig_home and ev_* and stamps math_version). rejudge_count is left as is.
+ * JUDGMENT_SCHEMA_V2 upsert: the judge's projections only. Writes no win_prob_* / fair_* unless includeMarketFields
+ * is set (per-game beta stamps derived fair_spread = -projMargin and market_spread = spreadHome to avoid stale
+ * merge-duplicates columns). DuelOdds code derives win_prob_home_code, fair_*_code, devig_home and ev_* and stamps
+ * math_version. rejudge_count is left as is.
  */
 export async function upsertGameJudgmentV2(
   cfg: SupabaseConfig,
@@ -321,9 +325,12 @@ export async function upsertGameJudgmentV2(
   workflowId: string | null | undefined,
   fetchFn: typeof fetch = fetch,
   toolsCalled?: string[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  opts?: { includeMarketFields?: boolean }
 ): Promise<void> {
-  const likelyWinner = judgment.side === 'home' ? game.homeTeam : judgment.side === 'away' ? game.awayTeam : null;
+  const market = { spread: game.oddsSnapshot?.spread ?? null, total: game.oddsSnapshot?.overUnder ?? null };
+  const fields = deriveJudgmentV2RowFields(judgment, market);
+  const likelyWinner = fields.side === 'home' ? game.homeTeam : fields.side === 'away' ? game.awayTeam : null;
   const snapshotWithMorningRecord = modelSnapshot.morning_record
     ? modelSnapshot
     : {
@@ -343,7 +350,10 @@ export async function upsertGameJudgmentV2(
     model_snapshot: snapshotWithMorningRecord,
     proj_margin: judgment.projMargin,
     proj_total: judgment.projTotal,
-    side: judgment.side,
+    side: fields.side,
+    ...(opts?.includeMarketFields
+      ? { fair_spread: fields.fairSpread, market_spread: fields.marketSpread }
+      : {}),
     confidence: judgment.confidence,
     reasons: judgment.reasons,
     validation_flag: null,
