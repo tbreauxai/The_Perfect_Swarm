@@ -1049,6 +1049,47 @@ export function isQuantOpenRouterReasoningEnabled(): boolean {
     return typeof process !== 'undefined' && process.env?.SWARM_QUANT_OPENROUTER_REASONING === 'true';
 }
 
+export interface AnalystPeerTarget {
+    seat?: string;
+    role?: string;
+    provider: string;
+    model?: string;
+}
+
+interface ActiveAnalystTarget {
+    seat: string;
+    role?: string;
+    provider: string;
+    model: string;
+}
+
+const analystActiveTargetsByContext = new WeakMap<object, Map<string, ActiveAnalystTarget>>();
+
+function getAnalystActiveMap(context: SwarmContext): Map<string, ActiveAnalystTarget> {
+    let map = analystActiveTargetsByContext.get(context as object);
+    if (!map) {
+        map = new Map<string, ActiveAnalystTarget>();
+        analystActiveTargetsByContext.set(context as object, map);
+    }
+    return map;
+}
+
+function modelFamilyForDiversity(model?: string): string {
+    return String(model || '').trim().toLowerCase().replace(/^[a-z0-9_-]+\//, '');
+}
+
+function analystTargetsCollide(
+    a: { provider: string; model: string },
+    b: { provider: string; model: string }
+): boolean {
+    const aModel = modelFamilyForDiversity(a.model);
+    const bModel = modelFamilyForDiversity(b.model);
+    if (!aModel || !bModel) return false;
+    if (aModel === bModel) return true;
+    return String(a.provider || '').toLowerCase() === String(b.provider || '').toLowerCase() &&
+        String(a.model || '').toLowerCase() === String(b.model || '').toLowerCase();
+}
+
 export class Agent {
     public role: string;
     public modelName: string;
@@ -1064,6 +1105,7 @@ export class Agent {
     public preserveFallbackOrder = false;
     public disableFallback = false;
     public peerPrimaryModels?: string[];
+    public peerPrimaryTargets?: AnalystPeerTarget[];
 
     constructor(
         role: string,
@@ -1180,11 +1222,61 @@ export class Agent {
             apiKey: this.apiKey,
             aiClient: this.aiClient
         };
+        const selfSeatKey = String(this.id || this.role);
+        const isAnalystSeat =
+            !isCriticRole &&
+            !/manager|compiler|grader|verifier/i.test(roleNorm) &&
+            !/manager|critic|grader|verifier/i.test(String(this.id || ''));
+        const activeAnalystTargets = isAnalystSeat ? getAnalystActiveMap(context) : null;
+        const primaryResolvedModel = resolveTargetModelName(primaryCredential, String(this.provider), this.modelName);
+        if (activeAnalystTargets) {
+            activeAnalystTargets.set(selfSeatKey, {
+                seat: selfSeatKey,
+                role: this.role,
+                provider: String(this.provider),
+                model: primaryResolvedModel
+            });
+        }
+        const currentPeerTargets = (): ActiveAnalystTarget[] => {
+            if (!isAnalystSeat) return [];
+            const bySeat = new Map<string, ActiveAnalystTarget>();
+            if (activeAnalystTargets) {
+                for (const [key, target] of activeAnalystTargets) {
+                    if (key !== selfSeatKey) bySeat.set(key, target);
+                }
+            }
+            for (const peer of this.peerPrimaryTargets || []) {
+                const key = String(peer.seat || peer.role || '').trim();
+                if (!key || key === selfSeatKey || bySeat.has(key)) continue;
+                bySeat.set(key, {
+                    seat: key,
+                    ...(peer.role ? { role: peer.role } : {}),
+                    provider: String(peer.provider || ''),
+                    model: String(peer.model || '')
+                });
+            }
+            return Array.from(bySeat.values());
+        };
+        const peerTargetsAtStart = isAnalystSeat ? currentPeerTargets() : [];
+        const diverseFallbacks = isAnalystSeat && peerTargetsAtStart.length > 0
+            ? (() => {
+                const nonColliding: ProviderCredential[] = [];
+                const colliding: ProviderCredential[] = [];
+                for (const fb of filteredFallbacks) {
+                    const fbModel = resolveTargetModelName(fb, String(this.provider), this.modelName);
+                    const isCollision = peerTargetsAtStart.some((peer) =>
+                        analystTargetsCollide({ provider: String(fb.provider), model: fbModel }, peer)
+                    );
+                    (isCollision ? colliding : nonColliding).push(fb);
+                }
+                return [...nonColliding, ...colliding];
+            })()
+            : filteredFallbacks;
         const targetChain: ProviderCredential[] = forcedTargetChain.length > 0
             ? forcedTargetChain
             : forcedTarget
                 ? [forcedTarget]
-                : [primaryCredential, ...filteredFallbacks].filter((target) => !rejectRemovedTarget(target));
+                : [primaryCredential, ...diverseFallbacks].filter((target) => !rejectRemovedTarget(target));
         if (targetChain.length === 0) {
             const removed = Array.from(removedProvidersSeen);
             const message = `${NO_REMAINING_PROVIDER_OUTCOME}: no provider target remains in the chain${removed.length > 0 ? ` (removed: ${removed.join(', ')})` : ''}`;
@@ -2245,6 +2337,42 @@ export class Agent {
                         globalPayloadCache.set(cacheFingerprint, textOutput);
                     }
 
+                    if (isAnalystSeat) {
+                        const resolvedSelf = {
+                            seat: selfSeatKey,
+                            role: this.role,
+                            provider: String(currentTarget.provider),
+                            model: targetModel
+                        };
+                        if (isFallback) {
+                            const collided = currentPeerTargets().filter((peer) => analystTargetsCollide(resolvedSelf, peer));
+                            if (collided.length > 0) {
+                                const peerSummary = collided.map((p) => `${p.seat}(${p.provider}/${p.model})`).join(', ');
+                                const note = `diversity_degraded: ${selfSeatKey} fell back to ${resolvedSelf.provider}/${resolvedSelf.model}, already used by ${peerSummary}`;
+                                const diversityEventBase = {
+                                    agentRole: eventRole,
+                                    action: 'diversity_degraded',
+                                    modelName: `${currentTarget.provider} / ${targetModel}`,
+                                    prompt: note,
+                                    output: {
+                                        note: 'diversity_degraded',
+                                        seat: selfSeatKey,
+                                        provider: resolvedSelf.provider,
+                                        model: resolvedSelf.model,
+                                        peerSeats: collided.map((p) => p.seat),
+                                        peerTargets: collided.map((p) => ({ seat: p.seat, provider: p.provider, model: p.model })),
+                                        detail: note
+                                    },
+                                    durationMs
+                                };
+                                context.addEvent(diversityEventBase);
+                                SwarmTracer.getInstance().logEvent(diversityEventBase);
+                                console.warn(`[DiversityGuard] ${note}`);
+                            }
+                        }
+                        activeAnalystTargets?.set(selfSeatKey, resolvedSelf);
+                    }
+
                     const eventBase = {
                         agentRole: eventRole,
                         action: isFallback ? `Completed execution via failover (${currentTarget.provider})` : 'Completed execution',
@@ -2776,6 +2904,7 @@ export class Agent {
             }
         }
 
+        if (activeAnalystTargets) activeAnalystTargets.delete(selfSeatKey);
         throw lastError || new Error(`${NO_REMAINING_PROVIDER_OUTCOME}: provider chain exhausted`);
     }
 }

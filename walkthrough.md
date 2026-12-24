@@ -1,3 +1,24 @@
+# Afternoon Live-Run Breaks — Walkthrough
+
+## What changed
+- `src/swarm/engine/index.ts`: seat-scope critic success from a failover answer is accepted; later stage-2 critic audit no longer marks it failed; only a fully exhausted critic chain fails closed as `Risk Critic Unavailable`.
+- `src/swarm/agent.ts`, `src/swarm/engine/agentResolution.ts`, `src/swarm/engine/runDiagnostics.ts`: fallback targets prefer a provider/model not active on another analyst; if a fallback still collides, the answer is kept and `diversity_degraded` is written to events, tracer, and diagnostics (`diversityDegraded`, `diversityDegradedNotes`).
+- `scripts/dry-build-afternoon-prompt.ts`: loads `.env` files, validates/takes the requested date, reads `game_context_current` for that date, creates scoped groups, batches by wire limits, merges context-store reads, and states clearly when fixture data is used.
+- `src/swarm/morning/supabase.ts`: failed game row writes `status: 'judge_failed'` instead of disallowed `'failed'`. `perGameBeta.ts`: remaining games skipped after a provider-block stop carry the stop reason on `skippedGames` and per-game reports.
+
+## DB / constraint details (not changed here)
+- Database: `postgres`; Supabase project: `uthqgfryvdyccvhosfpu` (host `db.uthqgfryvdyccvhosfpu.supabase.co`, Postgres 17.6).
+- `game_judgments_status_check`: `CHECK ((status = ANY (ARRAY['judged'::text, 'awaiting_lines'::text, 'live'::text, 'final'::text, 'void'::text, 'judge_failed'::text])))`.
+- Live run skip reason: 12 skipped games were skipped by design after the per-game beta run stopped on the NVIDIA timeout (`provider_cap_blocked`); they were not individually attempted/failed. They now record `stopReason`.
+
+## Checks
+- `npm run lint` — exit 0.
+- New/affected suites: `agent.diversity`, `seatScopeCriticFailover`, `perGameBeta`, `seatScope`, `agent.criticFailover`, `criticIntegrity.integration`, `runDiagnostics.seatModels`, `afternoonBase`, `gameContext` — passed.
+- Dry build `2026-12-23` without local env — fixture path clearly marked `fixtureUsed: true`; live path could not be run here (no env/no paid calls).
+- Note: `agent.fallbackOrder` single-empty-retry and two `seatIndependence` long manager trim tests fail/timeout on the base code and are unrelated to these changes.
+
+---
+
 # Afternoon Seat Scope — Walkthrough
 
 ## What changed

@@ -898,6 +898,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             const stage2CriticApprovedRows: string[] = [];
             const stageSpecialistPicks: any[] = [];
             const stageSeatScorecards: any[] = [];
+            let seatScopeCriticSuccess = false;
 
             // R2-S3: blackboard = { brief, scorecards, degraded, citedRows } (scorecardMode only).
             const blackboard = scorecardMode
@@ -1521,7 +1522,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     seat_scope_metrics: seatScopeMetrics
                                 };
                             } else {
+                                let seatScopeLastSeat: 'critic' | 'manager' | null = null;
                                 const runSeat = async (args: { seat: 'critic' | 'manager'; systemInstruction: string; prompt: string; round: number }) => {
+                                    seatScopeLastSeat = args.seat;
                                     const agent = args.seat === 'critic' ? criticAgent : managerAgent;
                                     agent.setSystemInstruction(args.systemInstruction);
                                     return agent.run(args.prompt, context, {
@@ -1530,54 +1533,79 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                         temperature: 0
                                     });
                                 };
-                                const result = await runSeatScopedSynthesis({
-                                    targetLegs,
-                                    constraints,
-                                    round1Legs,
-                                    criticAgentId: (criticAgent as any).id || criticAgent.role,
-                                    managerAgentId: (managerAgent as any).id || managerAgent.role,
-                                    runSeat,
-                                    fullBoardText: blackboard.board || data || '',
-                                    latestPriceForRow: (row: string) => priceFromSnapshotData(data || '', row),
-                                    baselineCriticPromptChars: criticBaselinePrompt.length,
-                                    baselineManagerPromptChars: managerBaselinePrompt.length,
-                                    runAnalystRound2: async (gapPrompt: string) => {
-                                        const gapLegs: any[] = [];
-                                        for (const analyst of proposerAgents) {
-                                            const raw = await analyst.run(gapPrompt, context, {
-                                                bypassCache,
-                                                responseMimeType: 'application/json'
-                                            });
-                                            const parsed = parseJsonObjectFromText(raw);
-                                            if (!parsed) continue;
-                                            const sc = {
-                                                ...parsed,
-                                                seat: (analyst as any).id || analyst.role,
-                                                role: analyst.role
-                                            };
-                                            const found = collectProposedLegs({
-                                                scorecards: [sc],
-                                                citedRows: blackboard.citedRows || [],
-                                                data: data || ''
-                                            });
-                                            for (const leg of found) {
-                                                gapLegs.push({ ...leg, round: 2 });
+                                let result: Awaited<ReturnType<typeof runSeatScopedSynthesis>> | null = null;
+                                try {
+                                    result = await runSeatScopedSynthesis({
+                                        targetLegs,
+                                        constraints,
+                                        round1Legs,
+                                        criticAgentId: (criticAgent as any).id || criticAgent.role,
+                                        managerAgentId: (managerAgent as any).id || managerAgent.role,
+                                        runSeat,
+                                        fullBoardText: blackboard.board || data || '',
+                                        latestPriceForRow: (row: string) => priceFromSnapshotData(data || '', row),
+                                        baselineCriticPromptChars: criticBaselinePrompt.length,
+                                        baselineManagerPromptChars: managerBaselinePrompt.length,
+                                        runAnalystRound2: async (gapPrompt: string) => {
+                                            const gapLegs: any[] = [];
+                                            for (const analyst of proposerAgents) {
+                                                const raw = await analyst.run(gapPrompt, context, {
+                                                    bypassCache,
+                                                    responseMimeType: 'application/json'
+                                                });
+                                                const parsed = parseJsonObjectFromText(raw);
+                                                if (!parsed) continue;
+                                                const sc = {
+                                                    ...parsed,
+                                                    seat: (analyst as any).id || analyst.role,
+                                                    role: analyst.role
+                                                };
+                                                const found = collectProposedLegs({
+                                                    scorecards: [sc],
+                                                    citedRows: blackboard.citedRows || [],
+                                                    data: data || ''
+                                                });
+                                                for (const leg of found) {
+                                                    gapLegs.push({ ...leg, round: 2 });
+                                                }
                                             }
+                                            return gapLegs;
                                         }
-                                        return gapLegs;
-                                    }
-                                });
-                                seatScopeMetrics = result.metrics;
-                                finalAnalysis = result.finalAnalysis;
-                                finalAnalysis.seat_scope_metrics = seatScopeMetrics;
-                                context.addEvent({
-                                    agentRole: 'System Orchestrator',
-                                    action: 'Seat Scope Synthesis',
-                                    modelName: 'Local/SeatScope',
-                                    prompt: `Seat scope: critic prompt ${seatScopeMetrics.criticPromptCharsBefore} -> ${seatScopeMetrics.criticPromptCharsAfter} chars; manager prompt ${seatScopeMetrics.managerPromptCharsBefore} -> ${seatScopeMetrics.managerPromptCharsAfter} chars; second round: ${seatScopeMetrics.secondRoundUsed ? 'yes' : 'no'}`,
-                                    output: seatScopeMetrics,
-                                    durationMs: 0
-                                });
+                                    });
+                                } catch (err: any) {
+                                    if (seatScopeLastSeat !== 'critic') throw err;
+                                    // Fail closed only when every provider in the critic chain failed.
+                                    const errMsg = String(err?.message || err || 'all providers failed');
+                                    finalAnalysis = {
+                                        ui_title: 'NO PLAY — Risk Critic Unavailable',
+                                        picks: [],
+                                        legs: [],
+                                        reason: `NO PLAY: Risk Critic unavailable — every provider in the chain failed. ${errMsg}`,
+                                        summary: 'NO PLAY: Risk Critic unavailable.',
+                                        analysis: 'NO PLAY: Risk Critic unavailable.',
+                                        pass: true,
+                                        status: 'no_play',
+                                        wageringPass: true,
+                                        criticApproved: false,
+                                        criticStatus: 'unavailable',
+                                        criticUnavailable: true,
+                                        finalOutcome: 'critic_unavailable'
+                                    };
+                                }
+                                if (result) {
+                                    seatScopeMetrics = result.metrics;
+                                    finalAnalysis = result.finalAnalysis;
+                                    finalAnalysis.seat_scope_metrics = seatScopeMetrics;
+                                    seatScopeCriticSuccess = result.criticRisks !== null;
+                                    context.addEvent({
+                                        agentRole: 'System Orchestrator',
+                                        action: 'Seat Scope Synthesis',
+                                        modelName: 'Local/SeatScope',
+                                        prompt: `Seat scope: critic prompt ${seatScopeMetrics.criticPromptCharsBefore} -> ${seatScopeMetrics.criticPromptCharsAfter} chars; manager prompt ${seatScopeMetrics.managerPromptCharsBefore} -> ${seatScopeMetrics.managerPromptCharsAfter} chars; second round: ${seatScopeMetrics.secondRoundUsed ? 'yes' : 'no'}`,
+                                        output: seatScopeMetrics,
+                                        durationMs: 0
+                                    });
+                                }
                             }
                         } else if (blackboard) {
                             // R2-S4/S5: critic + manager see the brief, the scorecards and citedRows only (never the full data).
@@ -1843,7 +1871,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             ? { notes: scCritic.key_risk.trim() }
                             : (scCritic.unstructured && scCritic.text ? { notes: String(scCritic.text).trim() } : {}))
                     });
-                } else if (deepAnalysisRequested && !guardedZeroPickShortCircuit) {
+                } else if (deepAnalysisRequested && !guardedZeroPickShortCircuit && !(params.afternoonSeatScope && seatScopeCriticSuccess)) {
                     // L87: a critic seat can run inside the analyst cluster and land in blackboard.scorecards
                     // without setting blackboard.critic (e.g. both proposer seats failed). Treat that parsed
                     // critic scorecard as a healthy critic instead of an audit failure.
@@ -2211,9 +2239,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     const parsedCriticReports = finalCriticReports.filter((r: any) =>
                         r._placeholder !== true && r.unstructured !== true && !r.scorecard?.unstructured
                     );
-                    const criticParsed = scorecardMode
+                    const criticParsed = seatScopeCriticSuccess || (scorecardMode
                         ? (scCriticStructured || parsedCriticReports.length > 0)
-                        : (parsedCriticReports.length > 0 || Boolean(finalCriticRes));
+                        : (parsedCriticReports.length > 0 || Boolean(finalCriticRes)));
                     const hasCriticAnalyst = analysts.some((a) =>
                         isCriticSeatLabel(a.role) || isCriticSeatLabel((a as any).id)
                     );
@@ -2235,12 +2263,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         stage2CriticAuditFailed ||
                         scCriticUnavailable ||
                         workflowLifecycleResult?.criticAuditFailed === true ||
-                        degradedCriticLabels.length > 0 ||
+                        (!seatScopeCriticSuccess && degradedCriticLabels.length > 0) ||
                         (criticRequired && !criticParsed);
                     const criticSeatOk =
                         criticParsed &&
                         !scCriticUnavailable &&
-                        degradedCriticLabels.length === 0 &&
+                        (seatScopeCriticSuccess || degradedCriticLabels.length === 0) &&
                         workflowLifecycleResult?.criticAuditFailed !== true &&
                         !stage2CriticAuditFailed;
                     const analystsFailed =

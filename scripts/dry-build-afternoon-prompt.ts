@@ -18,53 +18,231 @@ import {
   type AfternoonSlateGame
 } from '../src/swarm/morning/afternoonBase.ts';
 import { buildMorningRecord } from '../src/swarm/morning/morningRecord.ts';
-import { readGameContextFromStore, getSupabaseReadOnlyConfig } from '../src/swarm/morning/gameContext.ts';
+import {
+  readGameContextFromStore,
+  getSupabaseReadOnlyConfig,
+  type GameContextStoreReadResult,
+  type SupabaseReadOnlyConfig,
+  type ValidatedEventContextRow
+} from '../src/swarm/morning/gameContext.ts';
 import { getSupabaseConfig } from '../src/swarm/morning/supabase.ts';
-import { resolveTrustedRetrievalScope } from '../src/swarm/engine/historyScope.ts';
+import {
+  resolveTrustedRetrievalScope,
+  isValidCalendarDate,
+  MAX_RETRIEVAL_GROUPS,
+  MAX_UNIQUE_EVENTS,
+  type RetrievalContextGroup
+} from '../src/swarm/engine/historyScope.ts';
+import { loadEnvFiles } from './live-verify/providers.ts';
 import type { JudgmentV2 } from '../src/swarm/morning/judgment.ts';
 import type { SlateGame } from '../src/swarm/morning/types.ts';
 
+const env = loadEnvFiles(process.cwd());
 const requestedDate = process.argv[2] || new Date().toISOString().slice(0, 10);
-const requestedSport = process.argv[3];
+const requestedSport = process.argv[3]?.trim() || undefined;
+
+if (!isValidCalendarDate(requestedDate)) {
+  console.error(`[dry-build] invalid date '${requestedDate}' (expected YYYY-MM-DD)`);
+  process.exit(1);
+}
 
 function zeroSeatCounts(): Record<string, number> {
   return { a1: 0, a2: 0, critic: 0, manager: 0 };
 }
 
-async function tryLive() {
-  const env = process.env;
-  const cfg = getSupabaseConfig(env);
-  const readCfg = getSupabaseReadOnlyConfig(env);
-  if (!cfg || !readCfg) return null;
-  const scopeResult = resolveTrustedRetrievalScope({
-    callerAppId: 'duelodds',
-    defaultAppId: 'duelodds',
-    body: {
-      ...(requestedSport ? { sport: requestedSport } : {}),
-      date: requestedDate
+type LiveResult = {
+  source: string;
+  dataDate: string;
+  games: number;
+  movedGames: string[];
+  promptCharsBefore: number;
+  promptCharsAfter: number;
+  promptPreview: string;
+  fixtureUsed: false;
+  resolvedGroups: Array<{ sport: string; eventIds: string[] }>;
+  eventIdsResolved: number;
+};
+
+type FixtureResult = {
+  source: string;
+  dataDate: string;
+  games: number;
+  movedGames: string[];
+  promptCharsBefore: number;
+  promptCharsAfter: number;
+  promptPreview: string;
+  fixtureUsed: true;
+  fixtureWarning: string;
+};
+
+async function fetchDayGroups(
+  readCfg: SupabaseReadOnlyConfig,
+  date: string,
+  sport: string | undefined
+): Promise<RetrievalContextGroup[]> {
+  const params = new URLSearchParams();
+  params.set('game_date', `eq.${date}`);
+  if (sport) params.set('sport', `eq.${sport}`);
+  params.set('select', 'event_id,sport');
+  params.set('order', 'sport.asc,event_id.asc');
+  const url = `${readCfg.supabaseUrl}/rest/v1/game_context_current?${params.toString()}`;
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: {
+      apikey: readCfg.supabasePublishableKey,
+      Authorization: `Bearer ${readCfg.supabasePublishableKey}`,
+      Accept: 'application/json'
     }
   });
-  if (!scopeResult.ok) return null;
-  const storeRead = await readGameContextFromStore(readCfg, scopeResult.scope);
-  if (storeRead.status !== 'ok' || storeRead.results.length === 0) return null;
+  if (!res.ok) {
+    const detail = await res.text().catch(() => '');
+    throw new Error(`game_context_current query failed [${res.status}]: ${detail.slice(0, 200)}`);
+  }
+  const raw = await res.json();
+  if (!Array.isArray(raw)) return [];
+  const bySport = new Map<string, string[]>();
+  const seen = new Set<string>();
+  for (const row of raw) {
+    const eventId = String((row as any)?.event_id ?? '').trim();
+    const rowSport = String((row as any)?.sport ?? '').trim();
+    if (!eventId || !rowSport || seen.has(eventId)) continue;
+    seen.add(eventId);
+    const list = bySport.get(rowSport) || [];
+    list.push(eventId);
+    bySport.set(rowSport, list);
+  }
+  return Array.from(bySport.entries()).map(([groupSport, eventIds]) => ({
+    sport: groupSport,
+    date,
+    eventIds
+  }));
+}
+
+function batchGroups(groups: RetrievalContextGroup[]): RetrievalContextGroup[][] {
+  const batches: RetrievalContextGroup[][] = [];
+  let current: RetrievalContextGroup[] = [];
+  let currentEvents = 0;
+  const flush = () => {
+    if (current.length > 0) {
+      batches.push(current);
+      current = [];
+      currentEvents = 0;
+    }
+  };
+  for (const group of groups) {
+    for (let i = 0; i < group.eventIds.length; i += MAX_UNIQUE_EVENTS) {
+      const chunk: RetrievalContextGroup = {
+        sport: group.sport,
+        date: group.date,
+        eventIds: group.eventIds.slice(i, i + MAX_UNIQUE_EVENTS)
+      };
+      if (
+        current.length >= MAX_RETRIEVAL_GROUPS ||
+        currentEvents + chunk.eventIds.length > MAX_UNIQUE_EVENTS
+      ) {
+        flush();
+      }
+      current.push(chunk);
+      currentEvents += chunk.eventIds.length;
+    }
+  }
+  flush();
+  return batches;
+}
+
+function mergeStoreReads(reads: Array<Extract<GameContextStoreReadResult, { status: 'ok' }>>): Extract<GameContextStoreReadResult, { status: 'ok' }> {
+  const results: ValidatedEventContextRow[] = [];
+  const byEventId = new Map<string, ValidatedEventContextRow>();
+  const missingRequiredSectionsByEvent: Record<string, any[]> = {};
+  let allReadyForSlim = true;
+  const blocks: string[] = [];
+  for (const read of reads) {
+    for (const row of read.results) {
+      if (byEventId.has(row.event_id)) continue;
+      results.push(row);
+      byEventId.set(row.event_id, row);
+    }
+    allReadyForSlim = allReadyForSlim && read.allReadyForSlim;
+    Object.assign(missingRequiredSectionsByEvent, read.missingRequiredSectionsByEvent);
+    if (read.formattedBlock) blocks.push(read.formattedBlock);
+  }
+  return {
+    status: 'ok',
+    asOf: reads[0]?.asOf ?? new Date().toISOString(),
+    results,
+    byEventId,
+    allReadyForSlim,
+    missingRequiredSectionsByEvent,
+    formattedBlock: blocks.join('\n\n')
+  };
+}
+
+async function tryLive(): Promise<{ result: LiveResult | null; reason: string }> {
+  const cfg = getSupabaseConfig(env);
+  const readCfg = getSupabaseReadOnlyConfig(env);
+  if (!cfg || !readCfg) {
+    return { result: null, reason: 'Supabase env is missing (need SUPABASE_URL, read-only publishable key, and service key for morning records)' };
+  }
+  const groups = await fetchDayGroups(readCfg, requestedDate, requestedSport);
+  if (groups.length === 0) {
+    return {
+      result: null,
+      reason: `game_context_current has no events for ${requestedDate}${requestedSport ? ` in sport ${requestedSport}` : ''}`
+    };
+  }
+  const reads: Array<Extract<GameContextStoreReadResult, { status: 'ok' }>> = [];
+  for (const batch of batchGroups(groups)) {
+    const scopeResult = resolveTrustedRetrievalScope({
+      callerAppId: 'duelodds',
+      defaultAppId: 'duelodds',
+      body: {
+        date: requestedDate,
+        retrievalContext: {
+          version: 1,
+          purpose: 'morning',
+          groups: batch
+        }
+      }
+    });
+    if (!scopeResult.ok) {
+      throw new Error(`scope rejected for ${requestedDate}: ${scopeResult.error} (${scopeResult.reason})`);
+    }
+    const storeRead = await readGameContextFromStore(readCfg, scopeResult.scope);
+    if (storeRead.status !== 'ok') {
+      return { result: null, reason: `context store read failed (${storeRead.status}): ${(storeRead as any).detail || (storeRead as any).error || 'unknown'}` };
+    }
+    if (storeRead.results.length > 0) reads.push(storeRead);
+  }
+  if (reads.length === 0) {
+    return { result: null, reason: `live context store returned 0 rows for ${requestedDate}` };
+  }
+  const storeRead = mergeStoreReads(reads);
   const morningRecords = await fetchAfternoonMorningRecords(cfg, {
     date: requestedDate,
     eventIds: storeRead.results.map((r) => r.event_id)
   });
-  if (morningRecords.size === 0) return null;
+  if (morningRecords.size === 0) {
+    return { result: null, reason: `live context store returned ${storeRead.results.length} game(s), but game_judgments has no morning records for ${requestedDate}` };
+  }
   const built = buildAfternoonPromptFromContext({ storeRead, morningRecords, asOf: storeRead.asOf });
   return {
-    source: 'live:supabase context store + morning records',
-    dataDate: requestedDate,
-    games: built.gamesIncluded,
-    movedGames: built.movedGames,
-    promptCharsBefore: storeRead.formattedBlock.length,
-    promptCharsAfter: built.promptChars,
-    promptPreview: built.prompt.slice(0, 500)
+    result: {
+      source: `live:supabase game_context_current (${storeRead.results.length} games in ${groups.length} sport group(s)) + morning records`,
+      dataDate: requestedDate,
+      games: built.gamesIncluded,
+      movedGames: built.movedGames,
+      promptCharsBefore: storeRead.formattedBlock.length,
+      promptCharsAfter: built.promptChars,
+      promptPreview: built.prompt.slice(0, 500),
+      fixtureUsed: false,
+      resolvedGroups: groups.map((g) => ({ sport: g.sport, eventIds: g.eventIds })),
+      eventIdsResolved: storeRead.results.length
+    },
+    reason: ''
   };
 }
 
-function fixtureFallback() {
+function fixtureFallback(liveReason: string): FixtureResult {
   const fixture = JSON.parse(readFileSync(new URL('../fixtures/duelodds_read_game_context_v1.json', import.meta.url), 'utf8'));
   const rows = Array.isArray(fixture?.ready?.results) ? fixture.ready.results : [];
   const games: AfternoonSlateGame[] = [];
@@ -187,25 +365,35 @@ function fixtureFallback() {
   }
   const built = buildAfternoonPrompt({ asOf: fixture?.ready?.as_of, games });
   const before = JSON.stringify(rows).length;
+  const fixtureDate = rows[0]?.game_date ?? 'unknown';
   return {
-    source: `fixture:fixtures/duelodds_read_game_context_v1.json (live Supabase unavailable/no rows for ${requestedDate})`,
-    dataDate: rows[0]?.game_date ?? 'unknown',
+    source: `fixture:fixtures/duelodds_read_game_context_v1.json (FIXTURE DATA; requested ${requestedDate}; ${liveReason})`,
+    dataDate: fixtureDate,
     games: built.gamesIncluded,
     movedGames: built.movedGames,
     promptCharsBefore: before,
     promptCharsAfter: built.promptChars,
-    promptPreview: built.prompt.slice(0, 500)
+    promptPreview: built.prompt.slice(0, 500),
+    fixtureUsed: true,
+    fixtureWarning: `FIXTURE DATA used for requested date ${requestedDate}: ${liveReason}. Results come from fixtures/duelodds_read_game_context_v1.json (${rows.length} fixture rows, dataDate=${fixtureDate}), not live games.`
   };
 }
 
 async function main() {
-  let result = null;
+  let result: LiveResult | FixtureResult | null = null;
+  let liveReason = '';
   try {
-    result = await tryLive();
+    const live = await tryLive();
+    result = live.result;
+    liveReason = live.reason;
   } catch (err: any) {
+    liveReason = `live path failed: ${err?.message || err}`;
     console.error(`[dry-build] live path failed: ${err?.message || err}`);
   }
-  if (!result) result = fixtureFallback();
+  if (!result) {
+    result = fixtureFallback(liveReason || 'live Supabase unavailable/no rows');
+    console.error(`[dry-build] ${result.fixtureWarning}`);
+  }
   const metrics = buildAfternoonDrilldownMetrics([], {
     promptCharsBefore: result.promptCharsBefore,
     promptCharsAfter: result.promptCharsAfter,
@@ -216,6 +404,7 @@ async function main() {
   metrics.drilldownCallsBySeat = { ...zeroSeatCounts(), ...metrics.drilldownCallsBySeat };
   console.log(JSON.stringify({
     requestedDate,
+    ...(requestedSport ? { requestedSport } : {}),
     ...result,
     perSeatDrilldownCounts: metrics.drilldownCallsBySeat,
     gamesWithFullDetail: metrics.gamesWithFullDetail,

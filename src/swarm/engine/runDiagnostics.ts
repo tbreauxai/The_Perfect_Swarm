@@ -27,6 +27,8 @@ export interface CompactRunDiagnostics {
     hop1ToolsMs: number;
     seatTimings: SeatTimingDiagnostic[];
     failovers: FailoverDiagnostic[];
+    diversityDegraded?: boolean;
+    diversityDegradedNotes?: string[];
     afternoonBase?: Record<string, any>;
 }
 
@@ -132,6 +134,7 @@ export function buildCompactRunDiagnostics(params: {
     let inferredHop1Ms = 0;
     const seatTimings: SeatTimingDiagnostic[] = [];
     const failovers: FailoverDiagnostic[] = [];
+    const diversityDegradedNotes: string[] = [];
 
     interface PendingSeatFailure {
         from: string;
@@ -154,6 +157,18 @@ export function buildCompactRunDiagnostics(params: {
         const action = String(ev.action || '');
         const role = String(ev.agentRole || '').trim();
         const seat = canonicalizeSeatId(role);
+
+        if (action === 'diversity_degraded') {
+            const out = ev.output && typeof ev.output === 'object' ? ev.output : {};
+            const note = typeof (out as any).detail === 'string'
+                ? (out as any).detail
+                : (typeof ev.prompt === 'string' ? ev.prompt : 'diversity_degraded');
+            const cleanNote = redactErrorSnippet(note, 240);
+            if (cleanNote && !diversityDegradedNotes.includes(cleanNote)) {
+                diversityDegradedNotes.push(cleanNote);
+            }
+            continue;
+        }
 
         if (action === 'Started execution') {
             const { provider, model } = parseProviderAndModel(ev.modelName);
@@ -496,7 +511,10 @@ export function buildCompactRunDiagnostics(params: {
         totalMs,
         hop1ToolsMs,
         seatTimings,
-        failovers
+        failovers,
+        ...(diversityDegradedNotes.length > 0
+            ? { diversityDegraded: true, diversityDegradedNotes }
+            : {})
     };
 }
 

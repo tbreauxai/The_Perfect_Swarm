@@ -403,7 +403,7 @@ export async function recordFailedGameJudgment(
     weather_snapshot: game.weatherSnapshot ?? { isIndoor: true },
     odds_snapshot: game.oddsSnapshot,
     inputs_present: inputs,
-    status: 'failed',
+    status: 'judge_failed',
     judged_at: new Date().toISOString(),
     data_as_of: new Date().toISOString(),
     model_snapshot: {
