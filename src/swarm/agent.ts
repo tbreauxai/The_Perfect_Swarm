@@ -2062,6 +2062,7 @@ export class Agent {
                 let attemptEffectiveMaxTokens = 0;
                 let attemptTokenUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
                 let attemptInFlightSeatCalls: number | undefined;
+                let attemptInFlightProviderCalls: number | undefined;
                 let attemptProviderElapsedMs: number | undefined;
                 try {
                     const adapter = ProviderRegistry.get(currentTarget.provider);
@@ -2264,6 +2265,46 @@ export class Agent {
                                             onHeaders: (headers) => {
                                                 capturedHeaders = headers;
                                                 globalTokenBudgetManager.applyProviderHeaders(currentTarget.provider, headers, targetModel);
+                                            },
+                                            onTimeoutAttempt: (timeout) => {
+                                                const timeoutProvider = String(timeout.provider || currentTarget.provider);
+                                                const timeoutModel = String(timeout.model || targetModel);
+                                                const timeoutEarlierAnswer = seatCallTracker.findEarlierAnswer({
+                                                    provider: timeoutProvider,
+                                                    model: timeoutModel,
+                                                    ...(attemptGameId ? { excludeGameId: attemptGameId } : {})
+                                                });
+                                                const timeoutElapsedMs = Math.max(0, Math.round(
+                                                    typeof timeout.elapsedMs === 'number' && Number.isFinite(timeout.elapsedMs) ? timeout.elapsedMs : 0
+                                                ));
+                                                const timeoutAttemptEvent = {
+                                                    agentRole: eventRole,
+                                                    action: 'Seat Attempt',
+                                                    modelName: `${timeoutProvider} / ${timeoutModel}`,
+                                                    prompt: `Seat attempt ${attempt} timed out inside ${timeoutProvider}/${timeoutModel}; adapter retried.`,
+                                                    error: timeout.errorMessage || 'Request timed out',
+                                                    output: {
+                                                        seat: seatLabel,
+                                                        provider: timeoutProvider,
+                                                        model: timeoutModel,
+                                                        attempt,
+                                                        outcome: 'error',
+                                                        elapsedMs: timeoutElapsedMs,
+                                                        errorType: 'timeout',
+                                                        failover: isFallback,
+                                                        httpStatus: timeout.httpStatus ?? null,
+                                                        ...(timeout.errorMessage ? { errorMessage: timeout.errorMessage } : {}),
+                                                        ...(timeout.errorBody ? { errorBody: timeout.errorBody } : {}),
+                                                        earlierProviderOrModelAnswered: Boolean(timeoutEarlierAnswer),
+                                                        earlierProviderOrModelAnswer: timeoutEarlierAnswer,
+                                                        inFlightSeatCalls: seatCallTracker.inFlightCount(),
+                                                        inFlightProviderCalls: seatCallTracker.inFlightCount(timeoutProvider),
+                                                        ...(extractAttemptTokenFields(timeout) || {})
+                                                    },
+                                                    durationMs: timeoutElapsedMs
+                                                };
+                                                context.addEvent(timeoutAttemptEvent);
+                                                SwarmTracer.getInstance().logEvent(timeoutAttemptEvent);
                                             }
                                         });
                                         if (capturedHeaders) {
@@ -2273,6 +2314,7 @@ export class Agent {
                                     } finally {
                                         attemptProviderElapsedMs = Math.max(0, Date.now() - callStartedAt);
                                         attemptInFlightSeatCalls = seatCallTracker.inFlightCount();
+                                        attemptInFlightProviderCalls = seatCallTracker.inFlightCount(String(currentTarget.provider));
                                         seatCallTracker.endSeatCall(seatCallTicket);
                                     }
                                 }
@@ -2482,7 +2524,8 @@ export class Agent {
                             provider: String(currentTarget.provider),
                             model: targetModel,
                             elapsedMs: attemptProviderElapsedMs,
-                            ...(attemptGameId ? { gameId: attemptGameId } : {})
+                            ...(attemptGameId ? { gameId: attemptGameId } : {}),
+                            answerSnippet: redactErrorSnippet(textOutput, 160)
                         });
                     }
                     const attemptTokenFields = extractAttemptTokenFields(null, attemptTokenUsage);
@@ -2542,6 +2585,7 @@ export class Agent {
                                 earlierProviderOrModelAnswered: Boolean(abortEarlierAnswer),
                                 earlierProviderOrModelAnswer: abortEarlierAnswer,
                                 inFlightSeatCalls: attemptInFlightSeatCalls ?? seatCallTracker.inFlightCount(),
+                                inFlightProviderCalls: attemptInFlightProviderCalls ?? seatCallTracker.inFlightCount(String(currentTarget.provider)),
                                 ...(extractAttemptTokenFields(err, attemptTokenUsage) || {})
                             },
                             durationMs: abortDurationMs
@@ -2730,12 +2774,15 @@ export class Agent {
                             earlierProviderOrModelAnswered: Boolean(earlierProviderOrModelAnswer),
                             earlierProviderOrModelAnswer,
                             inFlightSeatCalls: attemptInFlightAtFailure,
+                            inFlightProviderCalls: attemptInFlightProviderCalls ?? seatCallTracker.inFlightCount(String(currentTarget.provider)),
                             ...(extractAttemptTokenFields(err, attemptTokenUsage) || {})
                         },
                         durationMs: attemptDurationMs
                     };
-                    context.addEvent(failedAttemptEvent);
-                    SwarmTracer.getInstance().logEvent(failedAttemptEvent);
+                    if (!err?.adapterTimeoutReported) {
+                        context.addEvent(failedAttemptEvent);
+                        SwarmTracer.getInstance().logEvent(failedAttemptEvent);
+                    }
 
                     if (err instanceof SeatContentFitError || errMsg.includes('seat_content_unfit_for_model')) {
                         lastFailedProvider = String(currentTarget.provider);

@@ -48,6 +48,8 @@ export interface SeatAttemptDiagnostic {
     earlierProviderOrModelAnswer?: EarlierSeatAnswer | null;
     /** Number of seat calls in flight at the moment the attempt failed. */
     inFlightSeatCalls?: number;
+    /** Number of in-flight seat calls for this attempt's provider at failure. */
+    inFlightProviderCalls?: number;
 }
 
 export interface SeatFallbackSummary {
@@ -306,11 +308,15 @@ export function buildCompactRunDiagnostics(params: {
                         const earlierGameId = typeof (rawEarlierAnswer as any).gameId === 'string' && (rawEarlierAnswer as any).gameId.trim()
                             ? (rawEarlierAnswer as any).gameId.trim()
                             : undefined;
+                        const earlierAnswerSnippet = typeof (rawEarlierAnswer as any).answerSnippet === 'string' && (rawEarlierAnswer as any).answerSnippet.trim()
+                            ? redactErrorSnippet((rawEarlierAnswer as any).answerSnippet, 160)
+                            : undefined;
                         earlierProviderOrModelAnswer = {
                             provider: earlierProvider,
                             model: earlierModel,
                             elapsedMs: Math.max(0, Math.round(earlierElapsedRaw)),
-                            ...(earlierGameId ? { gameId: earlierGameId } : {})
+                            ...(earlierGameId ? { gameId: earlierGameId } : {}),
+                            ...(earlierAnswerSnippet ? { answerSnippet: earlierAnswerSnippet } : {})
                         };
                     } else {
                         earlierProviderOrModelAnswer = null;
@@ -322,6 +328,10 @@ export function buildCompactRunDiagnostics(params: {
             const rawInFlight = (out as any).inFlightSeatCalls;
             const inFlightSeatCalls = typeof rawInFlight === 'number' && Number.isFinite(rawInFlight)
                 ? Math.max(0, Math.round(rawInFlight))
+                : undefined;
+            const rawInFlightProvider = (out as any).inFlightProviderCalls;
+            const inFlightProviderCalls = typeof rawInFlightProvider === 'number' && Number.isFinite(rawInFlightProvider)
+                ? Math.max(0, Math.round(rawInFlightProvider))
                 : undefined;
             seatAttempts.push({
                 seat,
@@ -342,7 +352,8 @@ export function buildCompactRunDiagnostics(params: {
                 ...(errorBody ? { errorBody } : {}),
                 ...(earlierProviderOrModelAnswered !== undefined ? { earlierProviderOrModelAnswered } : {}),
                 ...(earlierProviderOrModelAnswer !== undefined ? { earlierProviderOrModelAnswer } : {}),
-                ...(inFlightSeatCalls !== undefined ? { inFlightSeatCalls } : {})
+                ...(inFlightSeatCalls !== undefined ? { inFlightSeatCalls } : {}),
+                ...(inFlightProviderCalls !== undefined ? { inFlightProviderCalls } : {})
             });
             continue;
         }

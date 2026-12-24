@@ -1,3 +1,27 @@
+# Adapter-Boundary Timeout Diagnostics
+
+Branch: `fix/adapter-timeout-diagnostics`; base `main` `f969226`. No env/flag/DB/deploy/Qdrant/paid-provider change.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Pulled `main` `f969226`; mapped adapter-internal retry paths (OpenAI-compatible base, Gemini) and existing Agent timeout diagnostics/timeout summary.
+- [x] Plan: report each timed-out attempt at the shared adapter boundary through `ProviderCallOptions.onTimeoutAttempt`; Agent records a full `Seat Attempt` error event and tracker records truncated earlier answer snippets.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Added shared `reportAdapterTimeoutAttempt` in `providers/adapter.ts`; `baseOpenAi.ts` and `gemini.ts` report every timed-out attempt and mark reported hard-fail errors so Agent does not emit a duplicate attempt.
+- [x] Agent handles adapter timeout evidence with earlier-answer snippet, provider/total in-flight counts, and existing tracker/diagnostics fields; `runDiagnostics.ts` preserves new fields.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Added regression tests: hanging fetch + one retry + success records timeout diagnostics and `[Timeout Summary] ... timeouts=1`; status/body/token metadata test; no-retry hard-fail still writes `judge_failed`.
+- [x] Changed-path tests 73 passed; `npm run lint` exit 0.
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `task.md` and `walkthrough.md`; ran architecture map generator.
+
+## **[Stage 5 | Persona: Git Master]**
+- [ ] Commit, push `fix/adapter-timeout-diagnostics`, open one PR against `main`.
+
+---
+
 # PR #432 Follow-up: Event-Filtered Retry + Timeout Diagnosis
 
 Branch: `fix/morning-resilience-critic-timeouts` (PR #432). No new board pull, no odds credits, no env/flag/DB changes.

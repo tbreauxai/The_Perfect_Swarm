@@ -1,4 +1,4 @@
-import type { ProviderAdapter, ProviderCallOptions } from '../types.ts';
+import type { AdapterTimeoutAttemptDiagnostic, ProviderAdapter, ProviderCallOptions } from '../types.ts';
 import { globalTelemetryCollector, extractTokenUsage, estimateTokens } from '../telemetry.ts';
 import { isBlockedBuiltinTool } from '../tools/blockedBuiltin.ts';
 
@@ -31,6 +31,124 @@ export function buildBillingPreflightCallOptions(options: ProviderCallOptions): 
             toolRegistry: undefined,
         },
     };
+}
+
+function timeoutStatusOf(value: unknown): number | null {
+    const num = typeof value === 'string' && /^\d{3}$/.test(value.trim()) ? Number(value.trim()) : value;
+    return typeof num === 'number' && Number.isFinite(num) && num >= 100 && num <= 599 ? Math.round(num) : null;
+}
+
+function extractTimeoutStatus(err: any): number | null {
+    if (err && typeof err === 'object') {
+        const direct = timeoutStatusOf(err.status ?? err.statusCode ?? err.code ?? err.response?.status);
+        if (direct !== null) return direct;
+    }
+    const msg = typeof err === 'string' ? err : String(err?.message || err || '');
+    const tagged = msg.match(/(?:RATE_LIMIT_|SERVER_ERROR_|HTTP\s+|status[=:\s]+|API Error\s*\()([1-5]\d{2})\b/i);
+    if (tagged) return Number(tagged[1]);
+    const generic = msg.match(/\b(408|500|502|503|504)\b/);
+    return generic ? Number(generic[1]) : null;
+}
+
+function redactTimeoutText(value: unknown, maxLen: number): string | undefined {
+    if (value === undefined || value === null) return undefined;
+    let raw: string;
+    if (typeof value === 'string') {
+        raw = value;
+    } else {
+        try {
+            raw = JSON.stringify(value);
+        } catch {
+            raw = String(value);
+        }
+    }
+    const redacted = raw
+        .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
+        .replace(/([?&](?:key|api_key|apikey|token|access_token|secret)=)[^&\s'"]+/gi, '$1[REDACTED]')
+        .replace(/\b(?:AIza[0-9A-Za-z_-]{8,}|gsk_[0-9A-Za-z_-]{8,}|sk-(?:or-v1-)?[0-9A-Za-z_-]{8,}|ghp_[0-9A-Za-z_-]{8,}|nvapi-[0-9A-Za-z_-]{8,})\b/g, '[REDACTED]')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!redacted) return undefined;
+    return redacted.length <= maxLen ? redacted : `${redacted.slice(0, Math.max(0, maxLen - 3))}...`;
+}
+
+function extractTimeoutBody(err: any): string | undefined {
+    const candidates = [
+        err?.responseBody,
+        err?.body,
+        err?.responseText,
+        err?.errorBody,
+        err?.rawBody,
+        err?.details,
+        err?.data,
+        err?.response?.body,
+        err?.response?.data,
+        err?.cause?.responseBody,
+        err?.cause?.body
+    ];
+    for (const candidate of candidates) {
+        const text = redactTimeoutText(candidate, 240);
+        if (text) return text;
+    }
+    return undefined;
+}
+
+function timeoutTokenNumber(raw: unknown): number | undefined {
+    return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : undefined;
+}
+
+/** Records one timed-out attempt (including an adapter-internal retry) for run diagnostics. */
+export function reportAdapterTimeoutAttempt(
+    options: ProviderCallOptions,
+    params: {
+        provider: string;
+        model?: string;
+        elapsedMs: number;
+        error?: unknown;
+        status?: number | null;
+        body?: string;
+        tokenUsage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number };
+    }
+): boolean {
+    const err: any = params.error;
+    const provider = String(params.provider || '').trim() || 'unknown';
+    const model = String(params.model || options.modelName || '').trim() || 'unknown';
+    const elapsedRaw = Number(params.elapsedMs);
+    const elapsedMs = Number.isFinite(elapsedRaw) ? Math.max(0, Math.round(elapsedRaw)) : 0;
+    const httpStatus = timeoutStatusOf(params.status) ?? extractTimeoutStatus(err);
+    const errorMessage = redactTimeoutText(err?.message ?? (typeof err === 'string' ? err : undefined), 400);
+    const errorBody = redactTimeoutText(params.body, 240) ?? extractTimeoutBody(err);
+    const tokenSource = params.tokenUsage ?? err?.tokenUsage ?? err?.usage ?? err?.usageMetadata;
+    const promptTokens = timeoutTokenNumber(
+        tokenSource?.promptTokens ?? tokenSource?.prompt_tokens ?? tokenSource?.promptTokenCount ?? err?.promptTokens
+    );
+    const completionTokens = timeoutTokenNumber(
+        tokenSource?.completionTokens ?? tokenSource?.completion_tokens ?? tokenSource?.candidatesTokenCount ?? err?.completionTokens
+    );
+    const totalTokens = timeoutTokenNumber(tokenSource?.totalTokens ?? tokenSource?.total_tokens ?? err?.totalTokens)
+        ?? (promptTokens !== undefined || completionTokens !== undefined
+            ? (promptTokens ?? 0) + (completionTokens ?? 0)
+            : undefined);
+    const diagnostic: AdapterTimeoutAttemptDiagnostic = {
+        provider,
+        model,
+        elapsedMs,
+        errorType: 'timeout',
+        httpStatus,
+        ...(errorMessage ? { errorMessage } : {}),
+        ...(errorBody ? { errorBody } : {}),
+        ...(promptTokens !== undefined ? { promptTokens } : {}),
+        ...(completionTokens !== undefined ? { completionTokens } : {}),
+        ...(totalTokens !== undefined ? { totalTokens } : {})
+    };
+    const callback = options.onTimeoutAttempt;
+    if (!callback) return false;
+    try {
+        callback(diagnostic);
+    } catch {
+        // Diagnostics must never break a provider call.
+    }
+    return true;
 }
 
 export function buildStandardMessages(options: ProviderCallOptions): any[] {
