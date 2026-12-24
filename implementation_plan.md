@@ -1,3 +1,95 @@
+# Complexity Cut 3 — Seat Chain Policy Implementation Plan
+
+## Base / Branch
+- Base: merged main `118c18d075337b2fe18962b36ab3dacf938d6107` (PR #437, cut 2).
+- Plan branch: `plan/cut-3-seat-chain-policy` (planning only in this turn; no code changes).
+- Implementation will be one PR, one branch, with no flags, env, DB migration, deploy, odds pull, or persistent writes.
+
+## Goal
+One portable module, `src/swarm/seatChainPolicy.ts`, owns seat order, seat attempt/failure budget, run-scoped parking, and sibling skip. Existing chain builders, Agent failover selection, page dispatch, verifier selection, and per-game seats delegate to it. `src/swarm` stays free of Node-only APIs.
+
+## New file and exact functions
+
+### `src/swarm/seatChainPolicy.ts` (new; single owner)
+**Policy data (moved, values unchanged)**
+- From `engine/managerChain.ts`: `MANAGER_CHAIN`, `DEFAULT_ANALYST_SAFETY_FALLBACKS`.
+- From `engine/morningProviders.ts`: `MORNING_POOL_PROVIDERS`, `MORNING_GROQ_JUDGE_MODEL`, `MORNING_NVIDIA_MODEL`, `MORNING_NO_GROQ_SEAT_REPLACEMENTS`, `MORNING_NO_GROQ_JUDGE_REPLACEMENTS`.
+- From `engine/seatIndependence.ts`: `SEAT_INDEPENDENCE_ENV`, `MANAGER_1M_CONTEXT_ENV`, `MANAGER_1M_CONTEXT_TOKENS`, `MANAGER_1M_NVIDIA_MODEL`, `MANAGER_1M_FREE_CANDIDATES`, `ROLE_FALLBACK_PROVIDER_PRIORITY`.
+- From `morning/perGameBeta.ts`: `PER_GAME_ANALYST_PROVIDER`, `PER_GAME_ANALYST_MODEL`, `PER_GAME_CRITIC_PROVIDER`, `PER_GAME_CRITIC_MODEL`, `PER_GAME_CRITIC_FALLBACK_MODEL`.
+- From `engine/analystExecution.ts`: fast JSON recovery backup list (`ANALYST_JSON_BACKUP_CANDIDATES`, including the a1-only Gemini Hydrogen entry rule).
+- From `engine/verificationPipeline.ts`: verifier candidate list and deferred `gemini-3.1-flash-lite` rule (`VERIFIER_SEAT_CANDIDATES`).
+- New policy constants: `SEAT_CHAIN_FAILURE_BUDGET = 2`, `SEAT_ATTEMPT_BUDGET_DEFAULT = 2`, `SEAT_ATTEMPT_BUDGET_SINGLE = 1`, `SEAT_SIBLING_SKIP_PROVIDERS = ['gemini']` (data, not provider `if` branches).
+
+**Seat order and resolution**
+- `spreadContendedFallbacks(list)` (moved).
+- `mergeFallbacks(...lists)` (moved).
+- `buildManagerChain(defaultAi?, exclude?)` (moved; reads `DEFAULT_PROVIDER_MODELS` from `server/modelsProvider.ts`, never from `agent.ts` to avoid a cycle).
+- `buildAnalystPool(providers, settings, rawAgents, defaultAi?, options?)` (moved).
+- `getMorningPoolProviders()`, `buildMorningSeatPlan(agents, settings)`, `applyMorningProviderPolicy(agents, settings)` (moved).
+- `normalizeProviderModelKey`, `isSeatIndependenceEnabled`, `isManagerLongContextRoutingEnabled`, `isFree1MContextModel`, `getManagerContextTokenCeiling`, `resolveAvailable1MCandidates(settings, defaultAi?, exclude?)`, `classifySeatRole(role?, id?)`, `orderFallbacksForRole(roleKind, fallbacks)`, `applySeatIndependenceGuard(seats)` (moved).
+- `resolveSeatTargets(input)`: single entry for `agentResolution.ts`. Inputs include seat/role/kind, primary, explicit/config fallbacks, settings, defaultAi, morning flag, a1/peer flags, flags for 1M and seat independence. It applies morning policy, pool selection, manager/analyst/critic chain assembly, a1 Gemini sibling append order, L42 post-NVIDIA safety, L39b critic Groq 120b preference, peer-model collision filter, a1/a2 diversification, role ordering, seat independence guard, removed/dead/limiter filtering, and returns `{ primary, fallbacks, preserveFallbackOrder, peerPrimaryTargets }`.
+- `resolveAgentRuntimeChain(input)`: Agent runtime chain builder. Applies `forceTarget`/`forceTargetChain`, removed-provider tracking, load-balancer score sort when `preserveFallbackOrder` is false, peer-target diversity reorder, and returns `{ targets, removedProviders }` with the same primary-plus-fallbacks shape.
+- `resolveAgentTargets(agent, options?)`: primary-plus-fallbacks usable target list for page/seat loops. Replaces local `resolveManagerProviderTargets`; preserves stored order and filters removed/dead/limiter-skipped targets. Used by `managerPageDispatch.ts` and `analystExecution.ts`.
+- `resolveAnalystJsonRecoveryTargets(analyst, options)`: ordered JSON-recovery targets using `ANALYST_JSON_BACKUP_CANDIDATES` plus `getFallbacks()`, preserving current peer/dead/limiter/key filters.
+- `resolveVerifierSeatTargets(input)`: ordered decoupled-verifier targets using `VERIFIER_SEAT_CANDIDATES`, current pass-1 exclusion, manager-Gemini-503 skip, wait sorting (`zero-wait` then `fast-wait`), base fallback dedupe, and deferred `gemini-3.1-flash-lite` rule.
+- `findNextSeatTarget(input)`: scans from an index and returns `{ index, target, model } | null`; checks removed provider, dead model, limiter skip, run-scoped seat parking, optional fit predicate, and optional fast-wait predicate. Replaces the repeated `for (let j = ...)` fallback scans in `agent.ts`, `managerPageDispatch.ts`, and `analystExecution.ts`.
+- `selectSeatFailoverTarget(input)`: uses `findNextSeatTarget` plus sibling skip; returns `{ nextIndex, target, model, skipSiblingProviders, skippedCount }`. Agent and page loops use it instead of inline Gemini sibling scans.
+
+**Failure budget, parking, sibling skip, and transition**
+- `resolveSeatAttemptBudget({ noRetry, seatKind, role, provider, model })`: returns `1` for `noRetry` or Quant seats on NVIDIA and `2` otherwise (preserves Agent `maxRetries`).
+- `createProviderFailureBudget(options?)` (moved from `providers/callExecutor.ts`; default `maxFailures = 2`).
+- `getSeatChainState(scope, seat)`, `clearSeatChainState(scope)`: run-scoped WeakMap state per scope and seat; holds the shared failure budget and parked-target map.
+- `recordSeatTargetFailure(state, provider, model)`, `parkSeatTarget(scope, seat, provider, model, reason)`, `getSeatTargetParkReason(scope, seat, provider, model)`, `isSeatTargetParked(scope, seat, provider, model)`, `clearSeatTargetParks(scope)`: replaces `seatModelFailures.ts` and manager-page local parking. Keys normalize as `provider::model`.
+- `evaluateSeatFailureParking({ seatKind, failure, capOrTpm, failures, maxFailures })`: returns `{ parkNow, reason }`; parks `max_tokens`/`empty_completion` immediately for every seat, `capOrTpm` immediately for manager pages, and other failures when `failures >= maxFailures` (default 2).
+- `shouldSkipSiblingTargets({ provider, failure, hasNonSiblingFallback, projectWideSiblingFailure })`: uses `SEAT_SIBLING_SKIP_PROVIDERS`; returns true for Gemini timeout with a usable non-Gemini fallback or project-wide Gemini failure; false for model-specific 503/500/404/per-model 429.
+- `decideCallTransition(input)` (moved from `providers/callExecutor.ts` with the same `CallTransitionDecision`/`CallTransitionReason` shape): delegates sibling skip to `shouldSkipSiblingTargets` and park eligibility to the policy; `callExecutor.ts` keeps `resolveCallPolicy`, `executeProviderCall`, `classifyCallFailure`, retry/backoff, and `MAX_CALL_ATTEMPTS`.
+
+## Call sites merged into the policy
+- `src/swarm/engine/agentResolution.ts`: `resolveSwarmAgents` and local helpers `normalizeFallbackList`, `appendUniqueFallbacks`, `makeServerSafetyCredential`, `preferRosterGroqCriticFallback`; replace all chain blocks with `resolveSeatTargets`. Keep key validation, Agent construction, experiment routing, and morning switch.
+- `src/swarm/engine/managerChain.ts`, `src/swarm/engine/morningProviders.ts`, `src/swarm/engine/seatIndependence.ts`: move definitions, rewrite imports, delete files in the same PR; no compatibility shim.
+- `src/swarm/seatModelFailures.ts`: delete after `agent.ts` and `analystThinkingBudget.test.ts` import parking helpers from `seatChainPolicy.ts`.
+- `src/swarm/agent.ts`: replace target-chain assembly (removed filter, fallback score sort, peer filter, diversity reorder, forced chain), `hasHealthyFastAlternative` scan, dead-model/precheck/billing/budget/failover next-target loops, skip-Gemini loops, `getSeatModelFailure`/`isSeatModelFailed`/`markSeatModelFailed`, `maxRetries` calculation, and `decideCallTransition` import. Keep the per-call attempt loop, prompt fit, cache, limiter calls/cooldowns, timeout/seat diagnostics, events, and capacity exhaustion reporting.
+- `src/swarm/engine/managerPageDispatch.ts`: remove local `resolveManagerProviderTargets`, local `failureBudget`, and manual `capOrTpm` park/record logic; use `resolveAgentTargets`, `getSeatChainState`, `recordSeatTargetFailure`, `evaluateSeatFailureParking`/`parkSeatTarget`, and `findNextSeatTarget`/`selectSeatFailoverTarget`. Keep page planning, per-target re-chunking, shared/page deadlines, event names/outputs, `ManagerPageBudgetError`, and `ManagerChainExhaustedError`.
+- `src/swarm/engine/analystExecution.ts`: `callSeatPageWithFailover` uses `resolveAgentTargets`; inline `fastJsonBackups` list uses `resolveAnalystJsonRecoveryTargets`; fallback candidate loops use `findNextSeatTarget`. Keep page loops, scorecard/classic paths, prompt fit, and response parsing.
+- `src/swarm/engine/verificationPipeline.ts`: `selectDecoupledVerifierAgent` uses `resolveVerifierSeatTargets`; keep wait checks, pass-1 detection, agent construction, and `Verifier Bucket Decoupled` event.
+- `src/swarm/morning/perGameBeta.ts`: import per-game constants/fallback list from policy; `defaultRunSeat` builds the critic fallback chain from policy; keep missing-key, `providerWideBlockFromError`, and per-game report behavior.
+- `src/swarm/engine/synthesisPipeline.ts`: import `getManagerContextTokenCeiling`, `isFree1MContextModel`, `isManagerLongContextRoutingEnabled` from `seatChainPolicy.ts`.
+- `src/swarm/providers/callExecutor.ts`: remove transition, failure-budget, parking, and sibling-skip exports; keep single-call executor and classifier. Update `agent.ts` and tests to import `decideCallTransition`, `createProviderFailureBudget`, and `CallFailure` types from the policy module as appropriate.
+- Update all direct importers/tests: `engine/managerChain.test.ts`, `engine/managerFallback.test.ts`, `engine/morningProviders.test.ts`, `engine/morningNoGroqPrimary.test.ts`, `engine/seatIndependence.test.ts`, `engine/fullBoardAllSeats.test.ts`, `agent.fallbackOrder.test.ts`, `agent.diversity.test.ts`, `l42AnalystDeadlineRecovery.test.ts`, `l88RouterDefaults.test.ts`, `providers/mistralRemoved.test.ts`, `scripts/shadow-swarm/README.md` if referenced, `docs/FREE_PROVIDER_REFERENCE.md`, and the four `src/__repro__` files that import `MANAGER_CHAIN`/`buildManagerChain`.
+
+## Behavior that must stay the same
+- Exact tables and order: `MANAGER_CHAIN` order (Cloudflare Llama, Groq 120b, Groq 20b, NVIDIA Lightning, Gemini 3.5 Flash-Lite, Cohere, Groq Qwen), chat analyst pool and safety fallbacks, a1 Gemini sibling append order, a2 Cloudflare-first diversification, L42 post-NVIDIA safety chain, L39b critic Groq 120b preference, morning pool/replacement order (Cloudflare -> NVIDIA -> OpenRouter -> Cohere -> Gemini -> Groq), 1M manager candidates, role priorities, per-game analyst/critic models, JSON recovery and verifier candidate order.
+- Existing filters: removed providers, dead models, limiter cooldowns/skip reasons, `seat_content_unfit_for_model` stop, manager fallback evidence-loss refusal, prompt fit, explicit fallback priority, `forceTarget`/`forceTargetChain`, peer-model filtering, `preserveFallbackOrder`, load-balancer scoring when not preserved, and `disableFallback`.
+- Events and errors unchanged: `Provider Skipped`, `Provider Failover Triggered`, `Seat Attempt`, `Seat Model Skipped for Run`, `Provider Chain Exhausted`, `Failed execution`, `diversity_degraded`, manager page `Manager Page Re-chunk for Next Provider` / `Manager Page Provider Failover` / deadline guard, `no_remaining_provider`, `all_providers_exhausted`, provider failure arrays, and error message shapes.
+- Call/retry behavior from cut 2 unchanged: max two HTTP attempts per call in `callExecutor`, validation retries, timeout/429/503/format/alias policy, no model cooldown on timeout, project-wide Gemini cooldown, billing/auth behavior, and seat deadlines/timeouts.
+- Per-seat attempt budgets: default 2 logical attempts; 1 for `noRetry` or Quant on NVIDIA; cap failures (`MAX_TOKENS`/`EMPTY_COMPLETION`) park immediately; manager cap/TPM failures still park immediately; manager page shared budget stays 2 per target key.
+- Sibling skip rules for existing Agent paths stay identical: Gemini timeout with a usable non-Gemini fallback skips all Gemini siblings in one hop; project-wide Gemini failure skips siblings; model-specific 503/500/404/per-model 429 still tries Gemini siblings; non-Gemini chains unaffected.
+
+## Intentional behavior changes
+1. **Shared seat failure budget:** the run-scoped budget (2 failures per seat + `provider::model`) moves into the policy and is shared across repeated seat calls (Agent run, analyst/critic pages, verifier/JSON recovery pages, manager pages). Previously only manager page dispatch shared this budget; Agent only parked `MAX_TOKENS`/`EMPTY_COMPLETION`. A generic target failing twice on the same seat now parks for the rest of that seat run instead of being retried on a later page.
+2. **Consistent sibling skip:** every seat-chain caller uses `shouldSkipSiblingTargets`/`selectSeatFailoverTarget`. Manager page dispatch, analyst page failover, and verifier/JSON recovery now skip remaining Gemini siblings after a Gemini timeout (when a usable non-Gemini fallback exists) or project-wide Gemini failure. `Agent.run` behavior is unchanged.
+3. **One module/old files removed:** `managerChain.ts`, `morningProviders.ts`, `seatIndependence.ts`, and `seatModelFailures.ts` are deleted after import rewrites; no compatibility shims. Function/constant names are exported from `seatChainPolicy.ts`.
+4. **No intended seat-order changes:** every target-order difference in the parity dump is a defect to fix before merge. Expected parity diffs are limited to category 1/2 scenarios (repeated seat failure parking and new sibling-skip call sites).
+
+## Tests
+- New `src/swarm/seatChainPolicy.test.ts`: move `decideCallTransition` and `createProviderFailureBudget` coverage from `providers/callExecutor.test.ts`; add exact chain snapshots for manager, chat a1/a2, critic, morning, verifier, JSON recovery, per-game seats, 1M routing, and seat independence; failure budget 2 and per-seat isolation; parking (cap immediate, generic after 2, manager cap/TPM immediate, reset); sibling-skip matrix (Gemini timeout/project-wide vs model-specific 503/500/404/429); `findNextSeatTarget` / `selectSeatFailoverTarget`; attempt budget 2/1 for `noRetry`/Quant NVIDIA.
+- Update `src/swarm/providers/callExecutor.test.ts` to keep only single-call retry/classification/executor tests; update imports in all direct chain/parking tests.
+- Add regressions: repeated seat call parks target after 2 failures and does not retry a third time; other seat still uses target; sibling skip lands directly on first non-Gemini target; manager page timeout skips Gemini sibling and parks target after 2 page failures; manager page cap/TPM immediate park remains; Agent still makes at most 2 logical attempts per target and 2 HTTP attempts; `noRetry`/Quant NVIDIA remain 1.
+- Update affected suites: `engine/managerChain.test.ts`, `engine/managerFallback.test.ts`, `engine/morningProviders.test.ts`, `engine/morningNoGroqPrimary.test.ts`, `engine/seatIndependence.test.ts`, `engine/fullBoardAllSeats.test.ts`, `engine/seatScopeCriticFailover.test.ts`, `agent.fallbackOrder.test.ts`, `agent.diversity.test.ts`, `agent.criticFailover.test.ts`, `l42AnalystDeadlineRecovery.test.ts`, `analystThinkingBudget.test.ts`, `l88RouterDefaults.test.ts`, `providers/mistralRemoved.test.ts`, `providers/providerQuotaDeadRoutes.test.ts`, `morning/perGameBeta.test.ts`, `server/morningScope.test.ts`, and `src/__repro__` files that import chain constants.
+- Checks: focused changed-path suites, `npm run test:unit` compared with the `118c18d` baseline, `npm run lint`, `npm run build`, non-unit suites (`test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server`), and `node scripts/generate-architecture-map.mjs` after file deletes/renames.
+
+## Parity Check
+- Local pre/post dump in a throwaway worktree at `118c18d` vs the cut 3 branch (stubbed providers/limiter/model catalog; no network, DB, or paid calls):
+  1. Chain-resolution matrix for manager/critic/a1/a2, morning, per-game analyst/critic, verifier, JSON recovery, explicit fallbacks, forced targets, peer targets, seat-independence flag on/off, 1M flag on/off, missing keys, dead models, removed providers, and limiter skips/cooldowns. Compare primary, fallback order, preserve flag, and peer targets.
+  2. Runtime transition matrix for 429, 503, timeout, project-wide Gemini failure, model-specific Gemini error, fit, MAX_TOKENS, EMPTY_COMPLETION, parse failure, auth/billing, abort, and two-failure sequences across Gemini sibling + non-Gemini chains. Compare chosen next index/target, skip/park decisions, failure counts, events, and final error.
+- Exact match required for all order/output/event fields except the two intentional changes above. Record counts and the exact diff list in `walkthrough.md`; remove the scratch script and worktree before commit.
+- Live read-only check after implementation (separate turn, when deployed): `/api/health`, `/api/ready`, `/api/swarm/config`, `/api/swarm/capabilities`, six `/api/swarm/models?provider=...`; no POST or row writes.
+
+## Rollback
+- One PR, no migrations, flags, env vars, or persistent writes. Revert the cut 3 commit(s) and restart the process so in-memory limiter/seat-chain state resets; no data cleanup needed. Re-deploying `118c18d` restores prior behavior.
+
+---
+
 # Complexity Cut 2 — Single Call Executor Implementation Plan
 
 ## Base / Branch

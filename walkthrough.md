@@ -1,3 +1,19 @@
+# Cut 2 Merged Live Check + Cut 3 Plan (Seat Chain Policy)
+
+## Merged build live check
+- Confirmed Render built `118c18d075337b2fe18962b36ab3dacf938d6107`: commit time 2026-12-24T22:49:43Z; root `last-modified` 22:50:01 GMT with `x-render-origin-server: Render`; root HTML SHA-256 `7c75d4b0c41ad984ff38d04dabb836c1768ef96d8bea2a96cd5741d44351dc36` matches recorded build; `/api/health` -> 200 `{"status":"ok","edge":true,"profiles":"ready"}`; `/api/ready` -> 200 `{"status":"ready","profiles":"ready","cortex":"ready"}`.
+- Protected GETs all 200 with same token (not printed/committed): `/api/swarm/config` 265 bytes, `/api/swarm/capabilities` 18,656 bytes, both exact byte matches to recorded values; six `/api/swarm/models?provider=...` responses exact byte matches: gemini 12 fresh, groq 4 fresh, openrouter 3 fresh, cohere 1 stale, cloudflare 3 fresh, nvidia 17 fresh. One first cloudflare read warmed stale; repeat matched.
+- Approved minimal free-model, no-odds analyze probe #2: HTTP 200, workflowId `wf-1798152733689`, `x-swarm-contract: 1`, complete, partial=false; attempts 1 each, failovers 0, `tools_called: []`, no model substitutions; Groq `openai/gpt-oss-20b` analyst 713ms / 77 completion tokens, Gemini `gemini-3.5-flash-lite` manager 1,283ms / 339 completion tokens; learning store skipped; feedback/profiling/tiered cache disabled. No game or judgment row observed. `GET /api/debug/runs/wf-1798152733689` returned 200 in-memory debug record proving `SWARM_RUN_DEBUG=1`; debug trace persistence row may exist if `SWARM_RUN_DEBUG_PERSIST=1` (same caveat as probe #1).
+- Second-failure retry cap evidence: local stub `callExecutor.test.ts` 21/21 pass (at most two attempts; second error surfaced; combined failure sequences stop after two); `parity.new.json` shows max 2 attempts for `format-format-success`, `429-then-timeout`, `transient-503-success`.
+
+## Cut 3 plan (planning only)
+- New `src/swarm/seatChainPolicy.ts` is the single portable owner of seat order, seat attempt/failure budget, run-scoped parking, and sibling skip. It receives moved data tables and builders from `engine/managerChain.ts`, `engine/morningProviders.ts`, `engine/seatIndependence.ts`, `seatModelFailures.ts`, per-game seats, verifier selection, and JSON recovery.
+- Call sites merge into it: `engine/agentResolution.ts` (`resolveSeatTargets`), `agent.ts` (`resolveAgentRuntimeChain`, `findNextSeatTarget`, `selectSeatFailoverTarget`, `resolveSeatAttemptBudget`), `engine/managerPageDispatch.ts` (`resolveAgentTargets`, shared seat chain state, parking), `engine/analystExecution.ts`, `engine/verificationPipeline.ts`, `morning/perGameBeta.ts`, and `engine/synthesisPipeline.ts`; `providers/callExecutor.ts` retains only single-call retry/classification/executor, with `decideCallTransition` and `createProviderFailureBudget` moved to policy.
+- Behavior kept: all existing target orders, filters, events/errors, cut 2 retry rules, budgets, cooldowns, and Agent sibling skip. Intentional changes: one shared 2-failure budget per seat+`provider::model` across repeated seat calls (generic failures park after 2; cap failures immediate; manager cap/TPM immediate preserved), and consistent Gemini sibling skip in manager pages, analyst pages, and verifier/JSON recovery (Agent unchanged).
+- Tests: new `seatChainPolicy.test.ts` (chain snapshots, failure budget/parking, sibling skip, next-target selection, attempt budget), move transition/budget tests from `callExecutor.test.ts`, update direct importers/repro tests, add repeated-call parking and page sibling-skip regressions. Parity dump against `118c18d` covers chain-resolution matrix and runtime transition/failure matrix; expected diffs limited to the two intentional changes. Rollback: revert PR and restart process; no migrations/data cleanup.
+
+---
+
 # Cut 1 Live Check (read-only) + Cut 2 Plan
 
 ## Live check evidence

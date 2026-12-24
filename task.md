@@ -1,3 +1,21 @@
+# Cut 2 Merged Live Check + Cut 3 Plan: Seat Chain Policy
+
+Branch: `plan/cut-3-seat-chain-policy` from merged main `118c18d075337b2fe18962b36ab3dacf938d6107`. Planning only: no code, no flags, deploy, merge, odds pull, or game/judgment row writes.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Confirmed Render built `118c18d`: commit time 2026-12-24T22:49:43Z; root `last-modified` 22:50:01 GMT with Render origin; root HTML hash matches recorded `7c75d4b0...`; `/api/health` -> 200 `{"status":"ok","edge":true,"profiles":"ready"}`; `/api/ready` -> 200 `{"status":"ready","profiles":"ready","cortex":"ready"}`.
+- [x] Live protected GETs all HTTP 200 with same token (not printed/committed): config 265 bytes, capabilities 18,656 bytes exact matches; models exact matches: gemini 12 fresh, groq 4 fresh, openrouter 3 fresh, cohere 1 stale, cloudflare 3 fresh (one warm-up read showed stale, repeat matched), nvidia 17 fresh.
+- [x] Approved minimal free-model, no-odds analyze probe #2: HTTP 200, workflowId `wf-1798152733689`, `x-swarm-contract: 1`, complete, partial=false; attempts 1 each, failovers 0, tools_called [], no model substitutions; Groq `openai/gpt-oss-20b` analyst 713ms / 77 completion tokens, Gemini `gemini-3.5-flash-lite` manager 1,283ms / 339 completion tokens; learning store skipped, feedback/profiling/tiered cache disabled. No game or judgment row observed. Debug trace row may persist again if `SWARM_RUN_DEBUG_PERSIST=1` (same caveat as probe #1).
+- [x] Second-failure retry cap evidence: local stub tests `callExecutor.test.ts` 21/21 pass (max two attempts, second error surfaced, combined failure sequences stop after 2); parity dump `parity.new.json` shows max 2 attempts for format-format-success, 429-then-timeout, transient-503-success.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Researched seat order, seat failure budget, parking, and sibling skip owners; wrote exact cut 3 plan at top of `implementation_plan.md`: new `src/swarm/seatChainPolicy.ts` owns data tables, `resolveSeatTargets`, `resolveAgentRuntimeChain`, `resolveAgentTargets`, `findNextSeatTarget`, `selectSeatFailoverTarget`, `resolveSeatAttemptBudget`, failure budget/parking, and sibling skip; merges `managerChain`, `morningProviders`, `seatIndependence`, `seatModelFailures`, manager page dispatch, Agent, analyst page, verifier, and per-game chain paths; planning only, no code changes.
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `task.md`/`walkthrough.md` and wrote cut 3 plan in `implementation_plan.md`; commit planning docs only, push branch, open one planning PR; no code, merge, or deploy (PR link in final handoff).
+
+---
+
 # Cut 1 Live Check (read-only) + Cut 2 Plan: Single Call Executor
 
 Branch: `plan/cut-2-single-call-executor` at `b985284f5e480a60d5a587aa2daac3a1a2c59797`. No flags, deploy, merge, odds pull, or row writes.
