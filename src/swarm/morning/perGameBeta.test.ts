@@ -2,7 +2,10 @@ import { describe, it, expect, vi } from 'vitest';
 import { runMorningSlate } from './index.ts';
 import {
   MORNING_PER_GAME_BETA_ENV,
+  buildPerGameAnalystPrompt,
+  buildPerGameDossier,
   isMorningPerGameBetaEnabled,
+  type PerGameContextRow,
   type PerGameSeatRequest,
   type PerGameSeatResult
 } from './perGameBeta.ts';
@@ -559,6 +562,115 @@ describe('morning per-game beta', () => {
     expect(Array.from(new Set(requests.map((r) => eventIdFromPrompt(r.prompt))))).toEqual(['nba-g2']);
     expect(writes.map((w) => w.body?.event_id)).toEqual(['nba-g2']);
     expect(result.complete).toBe(true);
+  });
+
+  it('dossier and analyst prompt state the home-minus-away sign and -spreadHome market margin', () => {
+    const game = {
+      eventId: 'nfl-401873140',
+      sport: 'americanfootball_nfl',
+      league: 'nfl',
+      homeTeam: 'Philadelphia Eagles',
+      awayTeam: 'Houston Texans',
+      commenceTime: '2026-12-25T21:30:00Z',
+      gameDate: '2026-12-25',
+      weatherSnapshot: null,
+      oddsSnapshot: { details: 'HOU -6.5', spread: 6.5, overUnder: 45, homeMoneyLine: 250, awayMoneyLine: -310 }
+    };
+    const pregame = { lineMovement: null, teamHistory: null, pickCorrectness: null, formattedBlock: '' };
+    const dossier = buildPerGameDossier(game, pregame);
+    expect(dossier).toContain('HOME: Philadelphia Eagles');
+    expect(dossier).toContain('AWAY: Houston Texans');
+    expect(dossier).toContain('home_spread=6.5');
+    expect(dossier).toContain('market_margin=-6.5');
+    const row: PerGameContextRow = { eventId: game.eventId, game, pregameContext: pregame, dossier };
+    const prompt = buildPerGameAnalystPrompt(row, { v2: true, factors: false });
+    expect(prompt).toContain('projMargin = home score minus away score');
+    expect(prompt).toContain('market margin (home minus away) is -6.5');
+    expect(prompt).toContain('fairSpread = -projMargin');
+  });
+
+  it('failed beta replacement leaves the existing judgment row untouched and still writes fair_spread/market_spread on success', async () => {
+    const v2Raw = (m: number) => ({
+      side: 'home',
+      projMargin: m,
+      projTotal: 48,
+      totalLean: 'pass',
+      confidence: 0.6,
+      reasons: ['r']
+    });
+    const runSeat = vi.fn().mockImplementation(async (req: PerGameSeatRequest): Promise<PerGameSeatResult> => {
+      if (req.seat === 'analyst') {
+        return { raw: v2Raw(4.5), provider: 'gemini', model: 'gemini-3.5-flash-lite', tokens: 10, durationMs: 1 };
+      }
+      return { raw: { agreed: true, reason: 'ok' }, provider: 'nvidia', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b', tokens: 5, durationMs: 1 };
+    });
+    const makeFetch = (existingRows: any[]) => {
+      const writes: Array<{ body: any }> = [];
+      const fetchFn = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+        const u = String(url);
+        const method = String(init?.method || 'GET').toUpperCase();
+        if (u.includes('site.api.espn.com')) {
+          if (u.includes('/football/nfl/')) {
+            return new Response(JSON.stringify({
+              events: [{
+                id: 'nfl-g1',
+                date: '2026-12-23T18:00:00Z',
+                competitions: [{
+                  competitors: [
+                    { homeAway: 'home', team: { displayName: 'Home nfl-g1' } },
+                    { homeAway: 'away', team: { displayName: 'Away nfl-g1' } }
+                  ],
+                  odds: [{ details: 'AWAY -6.5', spread: 6.5, overUnder: 48 }]
+                }]
+              }]
+            }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ events: [] }), { status: 200 });
+        }
+        if (method === 'POST') {
+          const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+          writes.push({ body });
+          return new Response(null, { status: 201 });
+        }
+        if (u.includes('game_judgments?game_date=')) {
+          return new Response(JSON.stringify(existingRows), { status: 200 });
+        }
+        return new Response(JSON.stringify([]), { status: 200 });
+      }) as any;
+      return { fetchFn, writes };
+    };
+
+    const rejected = makeFetch([{ event_id: 'nfl-g1', judge_source: 'direct', status: 'judged', schema_version: 1 }]);
+    const rejectedResult = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: { ...BASE_ENV, JUDGMENT_SCHEMA_V2: 'true' },
+      fetchFn: rejected.fetchFn,
+      perGameBeta: true,
+      perGameBetaDeps: { runSeat }
+    });
+    expect(rejectedResult.perGameBeta?.failed).toBe(1);
+    expect(rejected.writes.filter((w) => w.body?.event_id === 'nfl-g1')).toEqual([]);
+
+    const accepted = makeFetch([{ event_id: 'nfl-g1', judge_source: 'direct', status: 'judged', schema_version: 1 }]);
+    const okSeat = vi.fn().mockImplementation(async (req: PerGameSeatRequest): Promise<PerGameSeatResult> => {
+      if (req.seat === 'analyst') {
+        return { raw: v2Raw(-4.5), provider: 'gemini', model: 'gemini-3.5-flash-lite', tokens: 10, durationMs: 1 };
+      }
+      return { raw: { agreed: true, reason: 'ok' }, provider: 'nvidia', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b', tokens: 5, durationMs: 1 };
+    });
+    const okResult = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: { ...BASE_ENV, JUDGMENT_SCHEMA_V2: 'true' },
+      fetchFn: accepted.fetchFn,
+      perGameBeta: true,
+      perGameBetaDeps: { runSeat: okSeat }
+    });
+    expect(okResult.perGameBeta?.finished).toBe(1);
+    const write = accepted.writes.find((w) => w.body?.event_id === 'nfl-g1')?.body;
+    expect(write?.proj_margin).toBe(-4.5);
+    expect(write?.market_spread).toBe(6.5);
+    expect(write?.fair_spread).toBe(4.5);
+    expect(write?.side).toBe('home');
   });
 
   it('keeps the default morning path and afternoon path unchanged when beta is off', async () => {

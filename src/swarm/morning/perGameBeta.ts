@@ -96,10 +96,13 @@ export function buildPerGameDossier(game: SlateGame, pregame: PregameLearningCon
     ? `${game.weatherSnapshot.temperature ?? ''}F ${game.weatherSnapshot.displayValue}`
     : 'Indoor/Dome/N/A';
   const o = game.oddsSnapshot;
+  const spreadHome = o?.spread != null && Number.isFinite(Number(o.spread)) ? Number(o.spread) : null;
+  const marketMargin = spreadHome !== null ? -spreadHome : null;
   const odds = o
     ? [
         `details=${o.details ?? 'N/A'}`,
-        `spread=${o.spread ?? 'null'}`,
+        `home_spread=${spreadHome ?? 'null'}`,
+        `market_margin=${marketMargin ?? 'null'}`,
         `total=${o.overUnder ?? 'null'}`,
         `home_ml=${o.homeMoneyLine ?? 'null'}`,
         `away_ml=${o.awayMoneyLine ?? 'null'}`
@@ -108,6 +111,8 @@ export function buildPerGameDossier(game: SlateGame, pregame: PregameLearningCon
   const lines = [
     `[PER-GAME DOSSIER event=${game.eventId}]`,
     `MATCHUP: ${game.awayTeam} @ ${game.homeTeam}`,
+    `HOME: ${game.homeTeam}`,
+    `AWAY: ${game.awayTeam}`,
     `SPORT: ${game.sport} (${game.league})`,
     `COMMENCE: ${game.commenceTime}`,
     `WEATHER: ${weather}`,
@@ -159,11 +164,17 @@ export function buildPerGameAnalystPrompt(row: PerGameContextRow, opts: { v2: bo
   const contract = opts.v2
     ? (opts.factors ? JUDGE_MANAGER_INSTRUCTION_V2_FACTORS : JUDGE_MANAGER_INSTRUCTION_V2)
     : JUDGE_MANAGER_INSTRUCTION;
+  const spreadHome = row.game.oddsSnapshot?.spread;
+  const hasSpread = spreadHome != null && Number.isFinite(Number(spreadHome));
+  const marketMargin = hasSpread ? -Number(spreadHome) : null;
   return [
     `You are the single per-game analyst for this one game only: ${row.game.awayTeam} @ ${row.game.homeTeam}.`,
     'Use only the dossier below. Do not assume or request any other slate game.',
     '',
     row.dossier,
+    '',
+    `SIGN CONVENTION: home team is ${row.game.homeTeam}; away team is ${row.game.awayTeam}. projMargin = home score minus away score (positive = home wins; negative = away wins).`,
+    `Posted home spread is ${hasSpread ? spreadHome : 'null'}; market margin (home minus away) is ${marketMargin ?? 'null'}. fairSpread is home perspective: negative = home favored, and fairSpread = -projMargin.`,
     '',
     'JUDGMENT CONTRACT:',
     contract
@@ -372,7 +383,8 @@ function blockedProviderFromError(err: any, fallbackProvider: string): string {
 }
 
 export interface RunPerGameBetaParams {
-  games: Array<{ game: SlateGame; isReplace: boolean }>;
+  /** preserveOnFailure: a failed replacement must leave the existing judgment row untouched. */
+  games: Array<{ game: SlateGame; isReplace: boolean; preserveOnFailure?: boolean }>;
   cfg: SupabaseConfig | null;
   v2: boolean;
   factors: boolean;
@@ -458,8 +470,13 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
     game: SlateGame,
     failure: Record<string, any>,
     durationMs: number,
-    startedAt: number
+    startedAt: number,
+    preserveExisting: boolean = false
   ) => {
+    if (preserveExisting) {
+      console.warn(`[Morning Per-Game Beta] kept existing judgment row event=${game.eventId}; replacement failed`);
+      return;
+    }
     if (!cfg) return;
     try {
       await recordFailedGameJudgment(cfg, game, failure, fetchFn, signal, v2);
@@ -489,7 +506,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
       break;
     }
 
-    const { game, isReplace } = gameEntries[index]!;
+    const { game, isReplace, preserveOnFailure } = gameEntries[index]!;
     const row = contextByEvent.get(game.eventId);
     if (!row) {
       failed += 1;
@@ -648,7 +665,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
         tokens: (analyst?.tokens ?? 0) + (critic?.tokens ?? 0),
         duration_ms: durationMs
       };
-      await persistFailure(game, failureRecord, durationMs, gameStartedAt);
+      await persistFailure(game, failureRecord, durationMs, gameStartedAt, preserveOnFailure === true);
       reports.push({
         eventId: game.eventId,
         matchup: `${game.awayTeam} @ ${game.homeTeam}`,
@@ -686,7 +703,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
             tokens: 0,
             duration_ms: 0,
             ...(stopReason ? { stop_reason: stopReason } : {})
-          }, 0, now());
+          }, 0, now(), rest.preserveOnFailure === true);
           skippedGames.push({
             eventId: rest.game.eventId,
             reason: 'not_run',
@@ -759,7 +776,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
     try {
       if (cfg) {
         if (v2) {
-          await upsertGameJudgmentV2(cfg, game, judgment, snapshot, null, fetchFn, [], signal);
+          await upsertGameJudgmentV2(cfg, game, judgment, snapshot, null, fetchFn, [], signal, { includeMarketFields: true });
         } else {
           await upsertGameJudgment(cfg, game, judgment, snapshot, fetchFn, signal);
         }
@@ -794,7 +811,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
         provider_used: providerUsed,
         tokens,
         duration_ms: durationMs
-      }, durationMs, gameStartedAt);
+      }, durationMs, gameStartedAt, preserveOnFailure === true);
       reports.push({
         eventId: game.eventId,
         matchup: `${game.awayTeam} @ ${game.homeTeam}`,

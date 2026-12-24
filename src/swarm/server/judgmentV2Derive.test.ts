@@ -2,8 +2,10 @@ import { describe, it, expect } from "vitest";
 import {
   parseDeriveAndValidateJudgmentV2,
   parseAndValidateJudgmentV2,
+  deriveJudgmentV2RowFields,
   judgmentLeanBand,
   JUDGMENT_DEAD_BAND,
+  type JudgmentV2,
 } from "../morning/judgment.ts";
 
 /** Swarm-only tests: the shared judgment.v2.fixtures.json (canonical DuelOdds rules) is unchanged. */
@@ -139,4 +141,38 @@ describe("v2 derive path still rejects bad numbers", () => {
       total: JUDGMENT_DEAD_BAND,
     });
   });
+});
+
+describe("row market fields: projMargin home-away, marketMargin -spreadHome, fair_spread -projMargin", () => {
+  const judgment = (o: Partial<JudgmentV2>): JudgmentV2 => ({
+    schemaVersion: 2,
+    eventId: "evt-1",
+    sport: "americanfootball_nfl",
+    side: "home",
+    projMargin: 0,
+    projTotal: 45,
+    totalLean: "over",
+    confidence: 0.6,
+    reasons: ["r"],
+    ...o,
+  });
+  const fixtures = [
+    {
+      name: "NFL home underdog +6.5, Texans by 4.5 (projMargin -4.5)",
+      judgment: judgment({ projMargin: -4.5 }),
+      market: { spread: 6.5, total: 45 },
+      expected: { side: "home", fairSpread: 4.5, marketSpread: 6.5, marketMargin: -6.5 },
+    },
+    {
+      name: "NCAAF home favorite -3.5, home by 4.5 inside the 1.5 band",
+      judgment: judgment({ sport: "americanfootball_ncaaf", projMargin: 4.5 }),
+      market: { spread: -3.5, total: 55 },
+      expected: { side: "pass", fairSpread: -4.5, marketSpread: -3.5, marketMargin: 3.5 },
+    },
+  ];
+  for (const f of fixtures) {
+    it(f.name, () => {
+      expect(deriveJudgmentV2RowFields(f.judgment, f.market)).toEqual(f.expected);
+    });
+  }
 });

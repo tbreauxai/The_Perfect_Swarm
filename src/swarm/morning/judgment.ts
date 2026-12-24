@@ -394,6 +394,37 @@ export function parseDeriveAndValidateJudgmentV2(
   return v.ok ? { ...v, corrections: d.corrections, sideBasis: d.sideBasis } : v;
 }
 
+/** Row market fields derived from one judgment and the posted home spread. */
+export interface JudgmentV2RowMarketFields {
+  side: JudgmentV2["side"];
+  /** Home perspective, negative = home favored: -projMargin. */
+  fairSpread: number;
+  /** Posted home spread as-is (positive = home underdog). */
+  marketSpread: number | null;
+  /** Market margin in home-minus-away convention: -marketSpread. */
+  marketMargin: number | null;
+}
+
+/**
+ * Derives the game_judgments row fields in DuelOdds' convention:
+ * projMargin = home minus away, market margin = -spreadHome, fair_spread = -projMargin,
+ * market_spread = spreadHome, and side = ATS cover (projMargin - market margin vs the sport band).
+ */
+export function deriveJudgmentV2RowFields(
+  j: JudgmentV2,
+  market?: JudgmentMarket,
+): JudgmentV2RowMarketFields {
+  const derived = deriveJudgmentV2Picks(j, market);
+  const ms = market?.spread;
+  const spread = typeof ms === "number" && Number.isFinite(ms) ? ms : null;
+  return {
+    side: derived.judgment.side,
+    fairSpread: -j.projMargin,
+    marketSpread: spread,
+    marketMargin: spread === null ? null : -spread,
+  };
+}
+
 export type EvColumn = "ev_home" | "ev_away" | "ev_over" | "ev_under";
 
 /** S7: the picked side's code-derived EV column on game_judgments. 'pass' or anything else has none. */
