@@ -49,7 +49,7 @@ import {
   type SupabaseConfig
 } from './supabase.ts';
 import { gradeAndRecordFinalGames } from './feedback.ts';
-import type { MorningBatchResult, MorningSkippedGame, SlateGame } from './types.ts';
+import type { MorningBatchResult, MorningNotRetriedGame, MorningSkippedGame, SlateGame } from './types.ts';
 import { morningClaimKey, type MorningClaimStore } from "./singleFlight.ts";
 import { executeSwarmWorkflow } from '../engine/index.ts';
 import {
@@ -69,6 +69,7 @@ import {
   runMorningPerGameBeta,
   type PerGameBetaDeps
 } from './perGameBeta.ts';
+import { loadSavedBoardResumeGames } from './resume.ts';
 
 export * from "./types.ts";
 export * from "./espnSlate.ts";
@@ -165,6 +166,10 @@ export interface MorningSlateOptions {
   };
   /** Morning per-game beta job option; also enabled by MORNING_PER_GAME_BETA=1|true. */
   perGameBeta?: boolean;
+  /** Resume mode: run only not-run and failed games for the date from the saved board, with no new board pull. */
+  resume?: boolean;
+  /** Optional retry filter: with resume, run only these saved-board event ids (no board or odds pull). */
+  eventIds?: string[];
   /** Test seam for the per-game beta two-seat runner. */
   perGameBetaDeps?: PerGameBetaDeps;
 }
@@ -230,7 +235,8 @@ export function hasPostedPrice(game: SlateGame): boolean {
 export const MORNING_ACCOUNTED_SKIP_REASONS: ReadonlySet<string> = new Set([
   'already_judged_today',
   'validation_failed',
-  'no_price'
+  'no_price',
+  'not_retried'
 ]);
 
 class MorningRunTimeoutError extends Error {
@@ -399,38 +405,7 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
     }
   };
 
-  // 1. Fetch ESPN slate
-  let slate: Awaited<ReturnType<typeof fetchDaySlate>>;
-  try {
-    slate = await awaitRunStep('fetch_slate', () => fetchDaySlate(dateInput, fetchFn, { signal: runAbort.signal }));
-  } catch (err: any) {
-    if (deadlineTimedOut || isMorningRunTimeoutError(err)) {
-      clearRunDeadline();
-      return buildTimedOutMorningResult({
-        gameDate,
-        step: deadlineStep || err?.step || 'fetch_slate',
-        timeoutMs: runDeadlineMs,
-        errors
-      });
-    }
-    clearRunDeadline();
-    throw err;
-  }
-
-  if (!slate.games || slate.games.length === 0) {
-    clearRunDeadline();
-    return {
-      ok: true,
-      gameDate,
-      judged: 0,
-      replaced: 0,
-      skipped: 0,
-      snapshots: 0,
-      errors: []
-    };
-  }
-
-  // 2. Query Supabase and partition slate games
+  // Query Supabase config before slate load so resume mode can skip the ESPN board pull.
   const cfg: SupabaseConfig | null = getSupabaseConfig(env);
   // JUDGMENT_SCHEMA_V2 (default off): off = v1 prompts, parse, columns and selects exactly as before.
   // Do not set it until the DuelOdds game_judgments v2 migration and backfill are applied.
@@ -439,37 +414,119 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   const factors = v2 && isJudgmentFactors(env);
   // AG3: each proposer seat gets its own role brief as its system instruction.
   const morningSeatPrompts = morningSeatSystemPrompts({ v2, factors });
+  const isResume = options.resume === true;
+  const resumeEventIds = isResume && Array.isArray(options.eventIds) ? options.eventIds : undefined;
+  let resumeNotRetried: MorningNotRetriedGame[] = [];
+  let slate: { games: SlateGame[] };
   let partitionResult: Awaited<ReturnType<typeof partitionSlateGames>> = {
     gamesToJudge: [],
     gamesToReplace: [],
     skippedCount: 0,
     existingJudgments: new Map()
   };
-  try {
-    if (cfg) {
+
+  if (isResume) {
+    if (!cfg) {
+      clearRunDeadline();
+      return {
+        ok: false,
+        resume: true,
+        gameDate,
+        judged: 0,
+        replaced: 0,
+        skipped: 0,
+        snapshots: 0,
+        errors: [{ eventId: 'slate', error: 'resume_requires_supabase' }]
+      };
+    }
+    try {
       try {
         await awaitRunStep('hydrate_calibration', () => hydrateCalibrationFromSupabase(cfg, fetchFn, v2, runAbort.signal));
       } catch (err) {
         if (deadlineTimedOut || isMorningRunTimeoutError(err)) throw err;
       }
-    }
-    partitionResult = await awaitRunStep('partition_slate', () =>
-      partitionSlateGames(cfg, slate.games, gameDate, fetchFn, v2, runAbort.signal)
-    );
-  } catch (err: any) {
-    if (deadlineTimedOut || isMorningRunTimeoutError(err)) {
+      const saved = await awaitRunStep('load_saved_board', () =>
+        loadSavedBoardResumeGames(cfg, gameDate, fetchFn, runAbort.signal, resumeEventIds)
+      );
+      resumeNotRetried = saved.notRetried;
+      slate = { games: saved.boardGames };
+      partitionResult = {
+        gamesToJudge: saved.resumeEntries.filter((entry) => !entry.isReplace).map((entry) => entry.game),
+        gamesToReplace: saved.resumeEntries.filter((entry) => entry.isReplace).map((entry) => entry.game),
+        skippedCount: saved.excludedGames.length,
+        existingJudgments: new Map()
+      };
+    } catch (err: any) {
+      if (deadlineTimedOut || isMorningRunTimeoutError(err)) {
+        clearRunDeadline();
+        return buildTimedOutMorningResult({
+          gameDate,
+          step: deadlineStep || err?.step || 'load_saved_board',
+          timeoutMs: runDeadlineMs,
+          errors
+        });
+      }
       clearRunDeadline();
-      return buildTimedOutMorningResult({
-        gameDate,
-        step: deadlineStep || err?.step || 'partition_slate',
-        timeoutMs: runDeadlineMs,
-        errors,
-        slateGames: slate.games.length,
-        pricedGames: 0
-      });
+      throw err;
     }
-    clearRunDeadline();
-    throw err;
+  } else {
+    // 1. Fetch ESPN slate
+    try {
+      slate = await awaitRunStep('fetch_slate', () => fetchDaySlate(dateInput, fetchFn, { signal: runAbort.signal }));
+    } catch (err: any) {
+      if (deadlineTimedOut || isMorningRunTimeoutError(err)) {
+        clearRunDeadline();
+        return buildTimedOutMorningResult({
+          gameDate,
+          step: deadlineStep || err?.step || 'fetch_slate',
+          timeoutMs: runDeadlineMs,
+          errors
+        });
+      }
+      clearRunDeadline();
+      throw err;
+    }
+
+    if (!slate.games || slate.games.length === 0) {
+      clearRunDeadline();
+      return {
+        ok: true,
+        gameDate,
+        judged: 0,
+        replaced: 0,
+        skipped: 0,
+        snapshots: 0,
+        errors: []
+      };
+    }
+
+    // 2. Query Supabase and partition slate games
+    try {
+      if (cfg) {
+        try {
+          await awaitRunStep('hydrate_calibration', () => hydrateCalibrationFromSupabase(cfg, fetchFn, v2, runAbort.signal));
+        } catch (err) {
+          if (deadlineTimedOut || isMorningRunTimeoutError(err)) throw err;
+        }
+      }
+      partitionResult = await awaitRunStep('partition_slate', () =>
+        partitionSlateGames(cfg, slate.games, gameDate, fetchFn, v2, runAbort.signal)
+      );
+    } catch (err: any) {
+      if (deadlineTimedOut || isMorningRunTimeoutError(err)) {
+        clearRunDeadline();
+        return buildTimedOutMorningResult({
+          gameDate,
+          step: deadlineStep || err?.step || 'partition_slate',
+          timeoutMs: runDeadlineMs,
+          errors,
+          slateGames: slate.games.length,
+          pricedGames: 0
+        });
+      }
+      clearRunDeadline();
+      throw err;
+    }
   }
   const {
     gamesToJudge,
@@ -485,15 +542,26 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
 
   // Every game left out of the loop stays explainable: an existing swarm row, or no posted price.
   const skippedGames: MorningSkippedGame[] = [];
-  const noteSkip = (game: SlateGame, reason: MorningSkippedGame['reason']) => {
-    skippedGames.push({ eventId: game.eventId, reason });
+  const noteSkip = (game: SlateGame, reason: MorningSkippedGame['reason'], detail?: string) => {
+    skippedGames.push({ eventId: game.eventId, reason, ...(detail ? { detail } : {}) });
   };
 
   const selectedIds = new Set(gamesToProcess.map(({ game }) => game.eventId));
-  for (const game of slate.games) {
-    if (selectedIds.has(game.eventId)) continue;
-    const existing = existingJudgments?.get(game.eventId);
-    noteSkip(game, existing?.validation_flag === 'validation_failed' ? 'validation_failed' : 'already_judged_today');
+  if (resumeEventIds !== undefined) {
+    for (const skipped of resumeNotRetried) {
+      skippedGames.push({ eventId: skipped.eventId, reason: 'not_retried', detail: skipped.reason });
+    }
+  } else {
+    for (const game of slate.games) {
+      if (selectedIds.has(game.eventId)) continue;
+      const existing = existingJudgments?.get(game.eventId);
+      noteSkip(
+        game,
+        !hasPostedPrice(game)
+          ? 'no_price'
+          : (existing?.validation_flag === 'validation_failed' ? 'validation_failed' : 'already_judged_today')
+      );
+    }
   }
 
   // A game with no posted price cannot be judged: the judge would have to invent a line. Skip it and say why.
@@ -503,7 +571,8 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
   }
 
   // Per-game beta (default off): one analyst + one critic per game, fresh context, one board pull.
-  if (options.perGameBeta === true || isMorningPerGameBetaEnabled(env)) {
+  // Resume mode always uses the per-game path over the saved board with zero new board pulls.
+  if (isResume || options.perGameBeta === true || isMorningPerGameBetaEnabled(env)) {
     try {
       const beta = await awaitRunStep('per_game_beta', () =>
         runMorningPerGameBeta({
@@ -515,7 +584,10 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
           fetchFn,
           signal: runAbort.signal,
           now,
-          deps: options.perGameBetaDeps
+          deps: options.perGameBetaDeps,
+          paidBoardPulls: isResume ? 0 : 1,
+          ...(isResume ? { resume: true } : {}),
+          ...(resumeEventIds !== undefined ? { notRetried: resumeNotRetried } : {})
         })
       );
       clearRunDeadline();
@@ -527,6 +599,9 @@ export async function runMorningSlate(options: MorningSlateOptions = {}): Promis
         ok: beta.errors.length === 0 && betaComplete,
         complete: betaComplete,
         gameDate,
+        ...(isResume ? { resume: true } : {}),
+        ...(resumeEventIds !== undefined ? { notRetried: resumeNotRetried } : {}),
+        timeoutSummary: beta.summary.timeoutSummary,
         slateGames: slate.games.length,
         pricedGames: pricedGames.length,
         judged: beta.judged,

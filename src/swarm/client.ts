@@ -130,6 +130,10 @@ export interface PollJobOptions {
 
 export interface MorningRunRequest {
     date?: string;
+    /** Resume mode: run only not-run and failed games for the date from the saved board. */
+    resume?: boolean;
+    /** Optional retry filter: with resume, run only these saved-board event ids. */
+    eventIds?: string[];
 }
 
 export interface FeedbackRequest {
@@ -572,7 +576,11 @@ export class SwarmClient {
             const res = await fetch(`${this.serverUrl}/api/swarm/morning`, {
                 method: 'POST',
                 headers: this.buildAuthHeaders({ 'Content-Type': 'application/json' }),
-                body: JSON.stringify({ ...(request.date ? { date: request.date } : {}) })
+                body: JSON.stringify({
+                    ...(request.date ? { date: request.date } : {}),
+                    ...(request.resume === true ? { resume: true } : {}),
+                    ...(Array.isArray(request.eventIds) ? { eventIds: request.eventIds } : {})
+                })
             });
             if (!res.ok) {
                 const errText = await res.text();
@@ -583,6 +591,8 @@ export class SwarmClient {
 
         return runMorningSlate({
             dateInput: request.date,
+            ...(request.resume === true ? { resume: true } : {}),
+            ...(Array.isArray(request.eventIds) ? { eventIds: request.eventIds } : {}),
             env: typeof process !== 'undefined' ? (process.env as Record<string, string | undefined>) : {}
         });
     }
@@ -598,7 +608,11 @@ export class SwarmClient {
                     'Content-Type': 'application/json',
                     Prefer: 'respond-async'
                 }),
-                body: JSON.stringify({ ...(request.date ? { date: request.date } : {}) })
+                body: JSON.stringify({
+                    ...(request.date ? { date: request.date } : {}),
+                    ...(request.resume === true ? { resume: true } : {}),
+                    ...(Array.isArray(request.eventIds) ? { eventIds: request.eventIds } : {})
+                })
             });
             if (!res.ok) {
                 const errText = await res.text();

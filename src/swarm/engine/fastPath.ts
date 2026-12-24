@@ -396,6 +396,17 @@ export async function executeFastPath(
             totalMs: workflowDurationMs
         });
         const fastSeatSummary = buildSeatModelSummary(fastDiagnostics);
+        if (fastDiagnostics.timeoutSummary && fastDiagnostics.timeoutSummary !== '[Timeout Summary] none') {
+            console.warn(fastDiagnostics.timeoutSummary);
+            context.addEvent({
+                agentRole: 'System Orchestrator',
+                action: 'Run Timeout Summary',
+                modelName: 'Local/DeterministicMetrics',
+                prompt: fastDiagnostics.timeoutSummary,
+                output: { timeoutSummary: fastDiagnostics.timeoutSummary },
+                durationMs: 0
+            });
+        }
         return {
             workflowId: (context as any).id,
             events: context.events,
@@ -404,6 +415,8 @@ export async function executeFastPath(
             diagnostics: fastDiagnostics,
             seat_models: fastSeatSummary.seat_models,
             model_substitutions: fastSeatSummary.model_substitutions,
+            fallback_summary: fastSeatSummary.fallback_summary,
+            timeout_summary: fastDiagnostics.timeoutSummary,
             providerReport: globalProviderLimiter.getProviderReport(),
             experiment: activeExperiment && activeVariant ? {
                 experimentId: activeExperiment.id,

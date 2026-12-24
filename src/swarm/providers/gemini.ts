@@ -340,12 +340,15 @@ export class GeminiAdapter implements ProviderAdapter {
 
         // Record token usage
         if (response.usageMetadata) {
+            const promptTokens = response.usageMetadata.promptTokenCount || 0;
+            const completionTokens = response.usageMetadata.candidatesTokenCount || 0;
             globalTelemetryCollector.recordTokenUsage({
-                promptTokens: response.usageMetadata.promptTokenCount || 0,
-                completionTokens: response.usageMetadata.candidatesTokenCount || 0,
+                promptTokens,
+                completionTokens,
                 provider: this.providerName,
                 model: effectiveModelName
             });
+            options.onTokenUsage?.({ promptTokens, completionTokens, totalTokens: promptTokens + completionTokens });
         } else {
             const promptTokens = estimateTokens(options.prompt + (options.systemInstruction || ''));
             const completionTokens = estimateTokens(rawText);

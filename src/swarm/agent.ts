@@ -4,6 +4,7 @@ import { SwarmContext } from './context.ts';
 import { ProviderRegistry, isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from './providers/registry.ts';
 import { sanitizeModelOutput, extractLargestValidJson } from './providers/adapter.ts';
 import { recordRunDebugFailover } from './engine/runDebugRecord.ts';
+import { getContextSeatCallTracker } from './engine/seatCallTracker.ts';
 import { seatBudget } from './context/promptBudget.ts';
 import { normalizeInjurySummary } from './injuryState.ts';
 import { getModelCapabilities } from './modelCapabilities.ts';
@@ -32,7 +33,7 @@ import {
     LimiterSkipError
 } from './providers/limiter.ts';
 import { preflightProviderBillingEligibility } from './providers/billingEligibility.ts';
-import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, isNvidiaSuperModel } from './providers/nvidia.ts';
+import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, NVIDIA_CRITIC_MAX_TIMEOUT_MS, isNvidiaSuperModel } from './providers/nvidia.ts';
 import { parseRetryAfterMs } from './utils/httpTimeouts.ts';
 import { isModelDead, DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 import { isGroqGptOss120b, isManagerSeatRole, resolveGroqGptOss120bReasoningEffort } from './providers/groq.ts';
@@ -122,6 +123,77 @@ export function redactErrorSnippet(err: unknown, maxLen: number = 160): string {
         .trim();
     if (redacted.length <= maxLen) return redacted;
     return `${redacted.slice(0, Math.max(0, maxLen - 3))}...`;
+}
+
+export type SeatAttemptErrorType = 'timeout' | 'empty_completion' | '429' | 'other';
+
+function classifyAttemptErrorType(err: any, message: string, status: number | null): SeatAttemptErrorType {
+    const text = `${message || ''} ${String(err?.code || '')} ${String(err?.name || '')}`;
+    if (err?.name === 'TimeoutError' || status === 408 || /timed out|timeout|\[TIMEOUT\]|AbortError/i.test(text)) {
+        return 'timeout';
+    }
+    if (/EMPTY_COMPLETION|empty completion/i.test(text)) {
+        return 'empty_completion';
+    }
+    if (status === 429 || err?.status === 429 || err?.statusCode === 429 || /\b429\b|RATE_LIMIT_429/i.test(text)) {
+        return '429';
+    }
+    return 'other';
+}
+
+function extractAttemptTokenFields(
+    err: any,
+    captured?: { promptTokens?: number; completionTokens?: number; totalTokens?: number }
+): { promptTokens?: number; completionTokens?: number; totalTokens?: number } | undefined {
+    const source = captured || err?.tokenUsage || err?.usage || err?.usageMetadata;
+    const promptRaw = source?.promptTokens ?? source?.prompt_tokens ?? source?.promptTokenCount ?? err?.promptTokens;
+    const completionRaw = source?.completionTokens ?? source?.completion_tokens ?? source?.candidatesTokenCount ?? err?.completionTokens;
+    const totalRaw = source?.totalTokens ?? source?.total_tokens ?? err?.totalTokens;
+    const promptTokens = typeof promptRaw === 'number' && Number.isFinite(promptRaw) ? Math.max(0, Math.round(promptRaw)) : undefined;
+    const completionTokens = typeof completionRaw === 'number' && Number.isFinite(completionRaw) ? Math.max(0, Math.round(completionRaw)) : undefined;
+    const computedTotal = promptTokens !== undefined || completionTokens !== undefined
+        ? (promptTokens ?? 0) + (completionTokens ?? 0)
+        : undefined;
+    const totalTokens = typeof totalRaw === 'number' && Number.isFinite(totalRaw) ? Math.max(0, Math.round(totalRaw)) : computedTotal;
+    if (promptTokens === undefined && completionTokens === undefined && totalTokens === undefined) return undefined;
+    return {
+        ...(promptTokens !== undefined ? { promptTokens } : {}),
+        ...(completionTokens !== undefined ? { completionTokens } : {}),
+        ...(totalTokens !== undefined ? { totalTokens } : {})
+    };
+}
+
+function extractAttemptErrorBody(err: any): string | undefined {
+    const candidates = [
+        err?.responseBody,
+        err?.body,
+        err?.responseText,
+        err?.errorBody,
+        err?.rawBody,
+        err?.details,
+        err?.data,
+        err?.response?.body,
+        err?.response?.data,
+        err?.cause?.responseBody,
+        err?.cause?.body,
+        err?.rawSnippet
+    ];
+    for (const candidate of candidates) {
+        if (candidate === undefined || candidate === null) continue;
+        let text: string;
+        if (typeof candidate === 'string') {
+            text = candidate;
+        } else {
+            try {
+                text = JSON.stringify(candidate);
+            } catch {
+                text = String(candidate);
+            }
+        }
+        if (!text || !text.trim()) continue;
+        return redactErrorSnippet(text, 400);
+    }
+    return undefined;
 }
 
 function normalizeExplicitModelName(modelName?: string): string {
@@ -1165,6 +1237,9 @@ export class Agent {
         const runSignal = config?.signal || ((context as any)?.abortSignal as AbortSignal | undefined);
         throwIfAborted(runSignal);
         const eventRole = config?.agentRoleOverride || this.role;
+        const seatCallTracker = config?.seatCallTracker ?? getContextSeatCallTracker(context);
+        const promptGameIdMatch = /\[PER-GAME DOSSIER event=([^\]\s]+)\]/.exec(prompt);
+        const attemptGameId = config?.attemptGameId || (promptGameIdMatch ? promptGameIdMatch[1] : undefined);
         const roleNorm = this.role.toLowerCase();
         const isCriticRole =
             roleNorm.includes('critic') ||
@@ -1985,6 +2060,9 @@ export class Agent {
                 const attemptStartTime = Date.now();
                 let attemptCacheFingerprint = '';
                 let attemptEffectiveMaxTokens = 0;
+                let attemptTokenUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
+                let attemptInFlightSeatCalls: number | undefined;
+                let attemptProviderElapsedMs: number | undefined;
                 try {
                     const adapter = ProviderRegistry.get(currentTarget.provider);
                     
@@ -2099,8 +2177,9 @@ export class Agent {
                                     const isProposerGeminiTarget =
                                         currentTarget.provider === 'gemini' &&
                                         (this.id === 'a1' || this.id === 'a2' || /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || ''));
+                                    const slowNvidiaMaxMs = isCriticRole ? NVIDIA_CRITIC_MAX_TIMEOUT_MS : NVIDIA_ULTRA_MAX_TIMEOUT_MS;
                                     const targetTimeoutMs = seatTimeoutBudgetMs ?? (isSlowNvidiaTarget
-                                        ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), NVIDIA_ULTRA_MAX_TIMEOUT_MS)
+                                        ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), slowNvidiaMaxMs)
                                         : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs));
                                     const effectiveCallConfig = (() => {
                                         if (currentTarget.provider === 'groq' && isGroqGptOss120b(targetModel) && isManagerSeatRole(this.role, this.id)) {
@@ -2160,27 +2239,42 @@ export class Agent {
                                             responseJsonSchema: (effectiveCallConfig as any).responseJsonSchema
                                         });
                                     }
-                                    const out = await adapter.call({
-                                        modelName: targetModel,
-                                        prompt: targetPrompt,
-                                        systemInstruction: targetSystemInstruction,
-                                        apiKey: currentTarget.apiKey,
-                                        aiClient: currentTarget.aiClient || this.aiClient,
-                                        config: effectiveCallConfig,
-                                        timeoutMs: targetTimeoutMs,
-                                        role: this.role,
-                                        agentId: this.id,
-                                        signal: runSignal,
-                                        onRequest: providerRequestHook,
-                                        onHeaders: (headers) => {
-                                            capturedHeaders = headers;
-                                            globalTokenBudgetManager.applyProviderHeaders(currentTarget.provider, headers, targetModel);
-                                        }
+                                    const callStartedAt = Date.now();
+                                    const seatCallTicket = seatCallTracker.beginSeatCall({
+                                        seat: seatLabel,
+                                        provider: String(currentTarget.provider),
+                                        model: targetModel
                                     });
-                                    if (capturedHeaders) {
-                                        globalTokenBudgetManager.applyProviderHeaders(currentTarget.provider, capturedHeaders, targetModel);
+                                    try {
+                                        const out = await adapter.call({
+                                            modelName: targetModel,
+                                            prompt: targetPrompt,
+                                            systemInstruction: targetSystemInstruction,
+                                            apiKey: currentTarget.apiKey,
+                                            aiClient: currentTarget.aiClient || this.aiClient,
+                                            config: effectiveCallConfig,
+                                            timeoutMs: targetTimeoutMs,
+                                            role: this.role,
+                                            agentId: this.id,
+                                            signal: runSignal,
+                                            onRequest: providerRequestHook,
+                                            onTokenUsage: (usage) => {
+                                                attemptTokenUsage = usage;
+                                            },
+                                            onHeaders: (headers) => {
+                                                capturedHeaders = headers;
+                                                globalTokenBudgetManager.applyProviderHeaders(currentTarget.provider, headers, targetModel);
+                                            }
+                                        });
+                                        if (capturedHeaders) {
+                                            globalTokenBudgetManager.applyProviderHeaders(currentTarget.provider, capturedHeaders, targetModel);
+                                        }
+                                        return out;
+                                    } finally {
+                                        attemptProviderElapsedMs = Math.max(0, Date.now() - callStartedAt);
+                                        attemptInFlightSeatCalls = seatCallTracker.inFlightCount();
+                                        seatCallTracker.endSeatCall(seatCallTicket);
                                     }
-                                    return out;
                                 }
                             )
                         );
@@ -2383,6 +2477,34 @@ export class Agent {
                     };
                     context.addEvent(eventBase);
                     SwarmTracer.getInstance().logEvent(eventBase);
+                    if (attemptProviderElapsedMs !== undefined) {
+                        seatCallTracker.recordAnswer({
+                            provider: String(currentTarget.provider),
+                            model: targetModel,
+                            elapsedMs: attemptProviderElapsedMs,
+                            ...(attemptGameId ? { gameId: attemptGameId } : {})
+                        });
+                    }
+                    const attemptTokenFields = extractAttemptTokenFields(null, attemptTokenUsage);
+                    const attemptEvent = {
+                        agentRole: eventRole,
+                        action: 'Seat Attempt',
+                        modelName: `${currentTarget.provider} / ${targetModel}`,
+                        prompt: `Seat attempt ${attempt} served by ${currentTarget.provider}/${targetModel}`,
+                        output: {
+                            seat: seatLabel,
+                            provider: String(currentTarget.provider),
+                            model: targetModel,
+                            attempt,
+                            outcome: 'success',
+                            elapsedMs: Math.max(0, Date.now() - attemptStartTime),
+                            failover: isFallback,
+                            ...(attemptTokenFields || {})
+                        },
+                        durationMs: Math.max(0, Date.now() - attemptStartTime)
+                    };
+                    context.addEvent(attemptEvent);
+                    SwarmTracer.getInstance().logEvent(attemptEvent);
                     if (capacityChainActive) {
                         console.info(`[ProviderCapacity] seat=${seatLabel} provider=${currentTarget.provider} model=${targetModel} status=200 attempt=${attempt} answeredBy=${currentTarget.provider}/${targetModel}`);
                     }
@@ -2391,13 +2513,48 @@ export class Agent {
                 } catch (err: any) {
                     // An aborted run never retries or fails over.
                     if (runSignal?.aborted || isAbortError(err)) {
+                        const abortDurationMs = Math.max(0, Date.now() - attemptStartTime);
+                        const abortMessage = err?.message || String(err || 'Run aborted');
+                        const abortHttpStatus = extractHttpStatus(err);
+                        const abortErrorBody = extractAttemptErrorBody(err);
+                        const abortEarlierAnswer = seatCallTracker.findEarlierAnswer({
+                            provider: String(currentTarget.provider),
+                            model: targetModel,
+                            ...(attemptGameId ? { excludeGameId: attemptGameId } : {})
+                        });
+                        const abortAttemptEvent = {
+                            agentRole: eventRole,
+                            action: 'Seat Attempt',
+                            modelName: `${currentTarget.provider} / ${targetModel}`,
+                            prompt: `Seat attempt ${attempt} aborted on ${currentTarget.provider}/${targetModel}`,
+                            output: {
+                                seat: seatLabel,
+                                provider: String(currentTarget.provider),
+                                model: targetModel,
+                                attempt,
+                                outcome: 'error',
+                                elapsedMs: abortDurationMs,
+                                errorType: classifyAttemptErrorType(err, abortMessage, abortHttpStatus),
+                                failover: isFallback,
+                                httpStatus: abortHttpStatus,
+                                errorMessage: redactErrorSnippet(abortMessage, 400),
+                                ...(abortErrorBody ? { errorBody: abortErrorBody } : {}),
+                                earlierProviderOrModelAnswered: Boolean(abortEarlierAnswer),
+                                earlierProviderOrModelAnswer: abortEarlierAnswer,
+                                inFlightSeatCalls: attemptInFlightSeatCalls ?? seatCallTracker.inFlightCount(),
+                                ...(extractAttemptTokenFields(err, attemptTokenUsage) || {})
+                            },
+                            durationMs: abortDurationMs
+                        };
+                        context.addEvent(abortAttemptEvent);
+                        SwarmTracer.getInstance().logEvent(abortAttemptEvent);
                         const abortEvent = {
                             agentRole: eventRole,
                             action: 'Failed execution',
                             modelName: `${currentTarget.provider} / ${currentTarget.modelName || this.modelName}`,
                             prompt,
-                            error: err?.message || String(err || 'Run aborted'),
-                            durationMs: Math.max(0, Date.now() - attemptStartTime)
+                            error: abortMessage,
+                            durationMs: abortDurationMs
                         };
                         context.addEvent(abortEvent);
                         SwarmTracer.getInstance().logEvent(abortEvent);
@@ -2514,6 +2671,15 @@ export class Agent {
                         nonCapacityFailureSeen = true;
                     }
                     const attemptDurationMs = Math.max(0, Date.now() - attemptStartTime);
+                    const attemptErrorType = classifyAttemptErrorType(err, errMsg, httpStatus);
+                    const attemptErrorMessage = redactErrorSnippet(errMsg, 400);
+                    const attemptErrorBody = extractAttemptErrorBody(err);
+                    const earlierProviderOrModelAnswer = seatCallTracker.findEarlierAnswer({
+                        provider: String(currentTarget.provider),
+                        model: targetModel,
+                        ...(attemptGameId ? { excludeGameId: attemptGameId } : {})
+                    });
+                    const attemptInFlightAtFailure = attemptInFlightSeatCalls ?? seatCallTracker.inFlightCount();
                     const errorEvent = {
                         agentRole: eventRole,
                         action: `Provider Failover Triggered`,
@@ -2542,6 +2708,34 @@ export class Agent {
                     };
                     context.addEvent(errorEvent);
                     SwarmTracer.getInstance().logEvent(errorEvent);
+                    const failedAttemptEvent = {
+                        agentRole: eventRole,
+                        action: 'Seat Attempt',
+                        modelName: `${currentTarget.provider} / ${targetModel}`,
+                        prompt: `Seat attempt ${attempt} failed on ${currentTarget.provider}/${targetModel}`,
+                        error: redactErrorSnippet(errMsg, 240),
+                        output: {
+                            seat: seatLabel,
+                            provider: String(currentTarget.provider),
+                            model: targetModel,
+                            attempt,
+                            outcome: 'error',
+                            elapsedMs: attemptDurationMs,
+                            errorType: attemptErrorType,
+                            failover: isFallback,
+                            reason: failoverReason,
+                            httpStatus,
+                            errorMessage: attemptErrorMessage,
+                            ...(attemptErrorBody ? { errorBody: attemptErrorBody } : {}),
+                            earlierProviderOrModelAnswered: Boolean(earlierProviderOrModelAnswer),
+                            earlierProviderOrModelAnswer,
+                            inFlightSeatCalls: attemptInFlightAtFailure,
+                            ...(extractAttemptTokenFields(err, attemptTokenUsage) || {})
+                        },
+                        durationMs: attemptDurationMs
+                    };
+                    context.addEvent(failedAttemptEvent);
+                    SwarmTracer.getInstance().logEvent(failedAttemptEvent);
 
                     if (err instanceof SeatContentFitError || errMsg.includes('seat_content_unfit_for_model')) {
                         lastFailedProvider = String(currentTarget.provider);

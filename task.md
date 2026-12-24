@@ -1,3 +1,53 @@
+# PR #432 Follow-up: Event-Filtered Retry + Timeout Diagnosis
+
+Branch: `fix/morning-resilience-critic-timeouts` (PR #432). No new board pull, no odds credits, no env/flag/DB changes.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Mapped saved-board resume selection, morning route/client options, seat attempt events/diagnostics, and per-game beta/engine summaries.
+- [x] Plan: optional `eventIds` filter reads only `game_board_v2` + saved morning context; skip non-board/finished targets as `not_retried` with reason. Enrich timeout attempts with HTTP status/body, tokens, earlier same provider/model answer, in-flight seat calls; add per-run timeout summary line.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Add `eventIds` to resume selection, `MorningSlateOptions`, route, client, and morning summaries; zero ESPN/odds pulls.
+- [x] Add run-scoped seat call tracker and timeout diagnostic fields in agent events/diagnostics; add timeout summary in diagnostics, engine results, and morning summary log.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Add regression tests: filtered retry touches only one game/row with no board or odds pull; missing/finished eventIds listed as `not_retried` with reason; timeout attempt writes all diagnosis fields and summary.
+- [x] Run changed-path tests, typecheck, regenerate architecture map.
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Update task/plan/walkthrough and architecture map.
+
+## **[Stage 5 | Persona: Git Master]**
+- [x] Commit and push onto PR #432 branch.
+
+---
+
+# Morning Resilience: Per-Game Continue, Provider-Block Not-Run/Resume, Critic 150s/330s, Fallback Diagnostics
+
+Branch: `fix/morning-resilience-critic-timeouts`; base `main` `802fa005` (PR #431). No database change; `game_judgments_status_check` already allows `judge_failed`.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Pulled `main` `802fa005`; mapped per-game beta loop, saved board source `game_board_v2`, critic timeout budgets, and run diagnostics/failover events.
+- [x] Planned: continue after any per-game failure; stop only on provider-wide block; persist not-run rows; saved-board resume mode; critic 150s per call / 330s stage; per-attempt logs and per-seat fallback summary.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] `perGameBeta.ts` / `resume.ts` / `index.ts` / `types.ts` / `supabase.ts`: timeouts and single-game failures record the game and move on; provider-wide block (all-chain quota cap or auth/key) records every remaining priced game as `not_run` with stop reason (`judge_failed` row + `model_snapshot.per_game_beta.status='not_run'`); resume mode loads `game_board_v2` and selects only not-run/failed rows with zero ESPN board pulls; failed/not-run placeholders retry on normal runs.
+- [x] `seatOutputBudget.ts` / `nvidia.ts` / `agent.ts`: critic per-call deadline 60s -> 150s and seat stage 180s -> 330s (fits 2 attempts); other seats keep their timeouts; critic provider fallback on timeout stays.
+- [x] `agent.ts` / `adapter.ts` / `gemini.ts` / `runDiagnostics.ts` / `engine/*`: every seat attempt emits `Seat Attempt` with provider, model, elapsed ms, error type (timeout/empty completion/429/other) and provider-returned tokens; diagnostics exposes `seatAttempts` and `fallbackSummary`; run summary exposes `fallback_summary` per seat; morning beta summary also includes `fallbackSummary`.
+- [x] Route/client: `POST /api/swarm/morning` accepts `{"resume": true}` (sync and async); client `morning({ resume: true })` / `morningAsync({ resume: true })`.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Added/updated tests: critic timeout continues; provider block records every remaining priced game as not-run with stop reason; resume runs only not-run/failed from saved board with no board pull; plain 429 continues; critic 150s/330s constants and two-attempt fit; attempt diagnostics and per-seat fallback counts.
+- [x] `npm run lint` passes; affected suites pass (see walkthrough).
+
+## **[Stage 4 | Persona: Scribe]**
+- [x] Updated `task.md`, `implementation_plan.md`, `walkthrough.md`; regenerated architecture map.
+
+## **[Stage 5 | Persona: Git Master]**
+- [ ] Commit, push `fix/morning-resilience-critic-timeouts`, open one PR against `main`.
+
+---
+
 # Afternoon Live-Run Breaks (Failover Success, Diversity Guard, Dry Build, Failed Row)
 
 Branch: `fix/afternoon-live-breaks`; base `main` `c8b78d59` (PR #430).

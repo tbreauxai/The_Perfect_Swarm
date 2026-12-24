@@ -15,7 +15,7 @@ import type { Blackboard } from "./blackboard.ts";
 import type { RetrievalContextEnvelope, SnapshotRef, TrustedRetrievalScope } from "./historyScope.ts";
 import type { SeedManifest, SeedManifestPricing, SeedManifestFlags } from "../server/slimPayload.ts";
 import type { GameContextStoreReadResult } from "../morning/gameContext.ts";
-import type { CompactRunDiagnostics, ModelSubstitutionDiagnostic, SeatModelDiagnostic } from "./runDiagnostics.ts";
+import type { CompactRunDiagnostics, ModelSubstitutionDiagnostic, SeatFallbackSummary, SeatModelDiagnostic } from "./runDiagnostics.ts";
 import type { CallerScorecardPayload } from "./callerScorecards.ts";
 import type { RunMemoryBudget } from "./memoryGrounding.ts";
 import type { GameEvidencePlan } from "./evidencePlanner.ts";
@@ -200,6 +200,10 @@ export interface SwarmWorkflowResult {
     seat_models?: Record<string, SeatModelDiagnostic>;
     /** Top-level model substitutions and timeouts in execution order. */
     model_substitutions?: ModelSubstitutionDiagnostic[];
+    /** Per-seat attempt and fallback counts with reasons for this run. */
+    fallback_summary?: Record<string, SeatFallbackSummary>;
+    /** Per-run timeout summary line naming slow providers/models and waited ms. */
+    timeout_summary?: string;
     /** Per-provider call counts, cap hits, cooldowns and named route status. */
     providerReport?: ProviderLimiterReport;
 }

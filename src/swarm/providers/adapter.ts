@@ -247,6 +247,11 @@ export function parseStandardResponse(
             provider: providerName,
             model: modelToRecord
         });
+        options.onTokenUsage?.({
+            promptTokens: tokens.promptTokens,
+            completionTokens: tokens.completionTokens,
+            totalTokens: tokens.promptTokens + tokens.completionTokens
+        });
     } else {
         const promptTokens = estimateTokens(options.prompt + (options.systemInstruction || ''));
         const completionTokens = estimateTokens(outputText);

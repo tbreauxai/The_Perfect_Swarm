@@ -1,3 +1,41 @@
+# PR #432 Follow-up — Walkthrough
+
+## What changed
+- Game-filtered retry: `POST /api/swarm/morning` accepts `{"date":"YYYY-MM-DD","resume":true,"eventIds":["nba-401910177"]}`; `runMorningSlate({ dateInput, resume: true, eventIds })` and client `morning({ date, resume, eventIds })` / `morningAsync(...)` accept the same filter.
+- Filtered resume reads only saved `game_board_v2` rows and saved morning context, with zero ESPN board pulls and zero odds pulls. A requested id that is missing from the saved board, already has a finished judgment, or has no posted price is skipped and listed in summary `notRetried` and `skippedGames` as `not_retried` with the reason.
+- Timeout diagnosis: every timed-out attempt now logs and stores provider, model, elapsed ms at cutoff, error type, HTTP status, error message/body when returned, token counts when returned, whether the same provider/model answered another game earlier in the run and that call elapsed ms, and in-flight seat call count at failure.
+- Per-run timeout summary line: `[Timeout Summary] <provider>/<model> waitedMs=<max> (timeouts=<n>); ...` appears in diagnostics (`timeoutSummary`), engine result (`timeout_summary`), engine run log, and morning per-game summary (`timeoutSummary`) and log.
+
+## Checks
+- `npm run lint` - exit 0.
+- Changed suites: `agent.attemptDiagnostics`, `perGameBeta`, `runDiagnostics.seatModels`, `agent.criticFailover`, `seatToolLoop`, `toolCallingCriticTimeout.repro` - 56 passed; broader morning/route suites - 201 passed.
+- `node scripts/generate-architecture-map.mjs` - wrote `docs/ARCHITECTURE_MAP.md` (377 lines).
+- Live provider retry not run (no paid calls).
+
+---
+
+# Morning Resilience — Walkthrough
+
+## What changed
+- Morning per-game beta no longer stops on a timeout or single-game 429. It records the failed game, moves on, and stops only on a provider-wide block (quota cap on every provider in the chain or auth/key failure).
+- On a provider-wide block, every remaining priced game gets a saved row: column `status='judge_failed'` (allowed by the unchanged constraint), `model_snapshot.per_game_beta.status='not_run'`, and `stop_reason`; the run report uses `status='not_run'` and carries `stopReason`.
+- Resume mode reads the saved board from `game_board_v2`, selects only priced rows whose saved judgment is `not_run` or `failed`, runs the per-game path, reports `paidBoardPulls=0`, and makes no ESPN board request.
+- Critic deadlines: per-call **60s -> 150s**; critic stage **180s -> 330s** (two attempts fit: 2 x 150s <= 330s). Other seats keep their timeouts; timeout failover is unchanged. NVIDIA critic slow-model clamp now allows the 150s per-call timeout; manager stays 60-90s.
+- Every seat attempt emits `Seat Attempt` into context events/tracer with provider, model, elapsed ms, error type (`timeout`, `empty_completion`, `429`, `other`) and provider token counts when returned. Diagnostics exposes `seatAttempts` and `fallbackSummary`; run result exposes `fallback_summary`; morning beta summary exposes `fallbackSummary`.
+
+## How to start resume mode
+`POST /api/swarm/morning` with body `{"date":"YYYY-MM-DD","resume":true}` (sync or `Prefer: respond-async`), or call `runMorningSlate({ dateInput: 'YYYY-MM-DD', resume: true })` / client `morning({ date, resume: true })`.
+
+## DB
+No migration. `game_judgments_status_check` already allows `judge_failed`. Not-run state lives in existing `model_snapshot.per_game_beta`.
+
+## Checks
+- `npm run lint` - exit 0.
+- Affected suites: `perGameBeta`, `agent.attemptDiagnostics`, `analystThinkingBudget`, `seatToolLoop`, `runDiagnostics.seatModels`, `agent.criticFailover`, `toolCallingCriticTimeout.repro`, `slateCoverage`, `judgeValidationRetry`, `slateMemoryFlag`, `criticVetoBinding`, `afternoonBase`, `evidencePlan`, `seatBriefs` - passed.
+- Live morning/afternoon provider runs not executed here (no env keys / no paid calls).
+
+---
+
 # Afternoon Live-Run Breaks — Walkthrough
 
 ## What changed

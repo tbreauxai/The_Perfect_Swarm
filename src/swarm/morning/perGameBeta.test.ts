@@ -80,7 +80,7 @@ function successfulRunSeat(options: {
           winProbHome: 0.6,
           winProbAway: 0.4,
           fairSpread: -3,
-          fairTotal: 48,
+          fairTotal: req.prompt.includes('SPORT: basketball_nba') ? 220 : 48,
           totalLean: 'none',
           arguments: [{ claim: 'form edge', advocate: 'quant', weight: 'medium' }],
           invalidationConditions: ['key scratch'],
@@ -102,6 +102,72 @@ function successfulRunSeat(options: {
       durationMs: 8
     };
   });
+}
+
+function savedBoardResumeHarness() {
+  const savedRow = (id: string, withOdds = true) => ({
+    event_id: id,
+    game_date: '2026-12-23',
+    sport: 'basketball_nba',
+    home_team: `Home ${id}`,
+    away_team: `Away ${id}`,
+    commence_time: '2026-12-23T18:00:00Z',
+    sections: {
+      game: { items: [{ event_id: id, home_team: `Home ${id}`, away_team: `Away ${id}`, sport: 'basketball_nba' }] },
+      odds: {
+        items: withOdds
+          ? [
+              { market: 'h2h', selection: 'home', american_price: -150, current_quote: { american_price: -150 } },
+              { market: 'h2h', selection: 'away', american_price: 130, current_quote: { american_price: 130 } },
+              { market: 'spreads', selection: 'home', line: -3, american_price: -110, current_quote: { line: -3, american_price: -110 } },
+              { market: 'totals', selection: 'over', line: 220, american_price: -110, current_quote: { line: 220, american_price: -110 } }
+            ]
+          : []
+      },
+      weather: { items: [] }
+    }
+  });
+  const boardRows = [
+    savedRow('nba-g1'),
+    savedRow('nba-g2'),
+    savedRow('nba-g3'),
+    savedRow('nba-g4'),
+    savedRow('nba-g5', false)
+  ];
+  const judgmentRows = [
+    { event_id: 'nba-g1', status: 'judged', judge_source: 'swarm', model_snapshot: { per_game_beta: { status: 'finished' } } },
+    { event_id: 'nba-g2', status: 'judge_failed', judge_source: 'swarm', model_snapshot: { per_game_beta: { status: 'failed' } } },
+    { event_id: 'nba-g3', status: 'judge_failed', judge_source: 'swarm', model_snapshot: { per_game_beta: { status: 'not_run', stop_reason: 'daily cap reached' } } },
+    { event_id: 'nba-g4', status: 'judged', judge_source: 'direct', model_snapshot: null }
+  ];
+  const espnUrls: string[] = [];
+  const oddsUrls: string[] = [];
+  const writes: Array<{ url: string; body: any }> = [];
+  const fetchFn = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+    const u = String(url);
+    const method = String(init?.method || 'GET').toUpperCase();
+    if (u.includes('site.api.espn.com')) {
+      espnUrls.push(u);
+      return new Response(JSON.stringify({ events: [] }), { status: 200 });
+    }
+    if (/the-odds-api|odds-api|api\.the-odds/i.test(u)) {
+      oddsUrls.push(u);
+      return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (method === 'POST') {
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+      writes.push({ url: u, body });
+      return new Response(null, { status: 201 });
+    }
+    if (u.includes('game_board_v2?')) {
+      return new Response(JSON.stringify(boardRows), { status: 200 });
+    }
+    if (u.includes('game_judgments?')) {
+      return new Response(JSON.stringify(judgmentRows), { status: 200 });
+    }
+    return new Response(JSON.stringify([]), { status: 200 });
+  }) as any;
+  return { fetchFn, espnUrls, oddsUrls, writes };
 }
 
 describe('morning per-game beta', () => {
@@ -190,6 +256,8 @@ describe('morning per-game beta', () => {
     expect(summary.providersAnswered.sort()).toEqual(['gemini', 'nvidia']);
     expect(summary.paidBoardPulls).toBe(1);
     expect(summary.status).toBe('ok');
+    expect(summary.fallbackSummary?.analyst).toMatchObject({ attempts: 2, failovers: 0 });
+    expect(summary.fallbackSummary?.critic).toMatchObject({ attempts: 2, failovers: 0 });
     const finished = summary.games.find((g) => g.eventId === 'nfl-g1')!;
     expect(finished.status).toBe('finished');
     expect(finished.providerUsed).toContain('gemini/gemini-3.5-flash-lite');
@@ -223,8 +291,42 @@ describe('morning per-game beta', () => {
     expect(result.perGameBeta?.paidBoardPulls).toBe(1);
   });
 
-  it('stops and names the provider when a provider cap blocks the run', async () => {
-    const { fetchFn } = mockMorningFetch(['nfl-g1', 'nfl-g2']);
+  it('a critic timeout on one game records that game and later games still run and finish', async () => {
+    const { fetchFn, capture } = mockMorningFetch(['nfl-g1', 'nfl-g2', 'nfl-g3']);
+    const baseRunSeat = successfulRunSeat();
+    const runSeat = vi.fn().mockImplementation(async (req: PerGameSeatRequest): Promise<PerGameSeatResult> => {
+      if (req.seat === 'critic' && eventIdFromPrompt(req.prompt) === 'nfl-g2') {
+        const err: any = new Error('NVIDIA timed out after 60000ms [TIMEOUT]');
+        err.providerUsed = 'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b';
+        throw err;
+      }
+      return baseRunSeat(req);
+    });
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: BASE_ENV,
+      fetchFn,
+      perGameBeta: true,
+      perGameBetaDeps: { runSeat }
+    });
+
+    expect(result.perGameBeta?.status).toBe('ok');
+    expect(result.perGameBeta?.finished).toBe(2);
+    expect(result.perGameBeta?.failed).toBe(1);
+    expect(result.perGameBeta?.notRun).toBe(0);
+    expect(runSeat).toHaveBeenCalledTimes(6);
+    const g3Analyst = runSeat.mock.calls.find(([req]) => req.seat === 'analyst' && eventIdFromPrompt(req.prompt) === 'nfl-g3');
+    const g3Critic = runSeat.mock.calls.find(([req]) => req.seat === 'critic' && eventIdFromPrompt(req.prompt) === 'nfl-g3');
+    expect(g3Analyst).toBeDefined();
+    expect(g3Critic).toBeDefined();
+    const failedWrite = capture.writes.find((w) => w.body?.event_id === 'nfl-g2');
+    expect(failedWrite?.body?.status).toBe('judge_failed');
+    expect(failedWrite?.body?.model_snapshot?.per_game_beta?.status).toBe('failed');
+    expect(capture.writes.some((w) => w.body?.event_id === 'nfl-g3')).toBe(true);
+  });
+
+  it('stops on a provider-wide block and records every remaining priced game as not-run with the stop reason', async () => {
+    const { fetchFn, capture } = mockMorningFetch(['nfl-g1', 'nfl-g2', 'nfl-g3']);
     const runSeat = vi.fn().mockRejectedValue(Object.assign(new Error('provider_cap_blocked: gemini daily cap reached'), {
       blockedProvider: 'gemini',
       providerUsed: 'gemini/gemini-3.5-flash-lite'
@@ -239,16 +341,188 @@ describe('morning per-game beta', () => {
     expect(result.perGameBeta?.status).toBe('blocked');
     expect(result.perGameBeta?.blockedProvider).toBe('gemini');
     expect(result.perGameBeta?.failed).toBe(1);
-    expect(result.perGameBeta?.skipped).toBe(1);
+    expect(result.perGameBeta?.skipped).toBe(2);
+    expect(result.perGameBeta?.notRun).toBe(2);
     expect(result.perGameBeta?.finished).toBe(0);
     expect(runSeat).toHaveBeenCalledTimes(1);
     expect(result.perGameBeta?.stopReason).toContain('daily cap reached');
-    const skippedGame = result.skippedGames?.find((s) => s.eventId === 'nfl-g2');
-    expect(skippedGame?.reason).toBe('run_budget_exceeded');
-    expect(skippedGame?.stopReason).toContain('daily cap reached');
-    const skippedReport = result.perGameBeta?.games.find((g) => g.eventId === 'nfl-g2');
-    expect(skippedReport?.status).toBe('skipped');
-    expect(skippedReport?.stopReason).toContain('daily cap reached');
+    for (const eventId of ['nfl-g2', 'nfl-g3']) {
+      const skippedGame = result.skippedGames?.find((s) => s.eventId === eventId);
+      expect(skippedGame?.reason).toBe('not_run');
+      expect(skippedGame?.stopReason).toContain('daily cap reached');
+      const skippedReport = result.perGameBeta?.games.find((g) => g.eventId === eventId);
+      expect(skippedReport?.status).toBe('not_run');
+      expect(skippedReport?.stopReason).toContain('daily cap reached');
+      const notRunWrite = capture.writes.find((w) => w.body?.event_id === eventId);
+      expect(notRunWrite?.body?.status).toBe('judge_failed');
+      expect(notRunWrite?.body?.model_snapshot?.per_game_beta?.status).toBe('not_run');
+      expect(notRunWrite?.body?.model_snapshot?.per_game_beta?.stop_reason).toContain('daily cap reached');
+    }
+  });
+
+  it('does not stop the run on one game\'s plain 429 rate limit', async () => {
+    const { fetchFn } = mockMorningFetch(['nfl-g1', 'nfl-g2', 'nfl-g3']);
+    const baseRunSeat = successfulRunSeat();
+    const runSeat = vi.fn().mockImplementation(async (req: PerGameSeatRequest): Promise<PerGameSeatResult> => {
+      if (req.seat === 'analyst' && eventIdFromPrompt(req.prompt) === 'nfl-g2') {
+        const err: any = new Error('[RATE_LIMIT_429] too many requests this minute');
+        err.status = 429;
+        err.providerUsed = 'gemini/gemini-3.5-flash-lite';
+        throw err;
+      }
+      return baseRunSeat(req);
+    });
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: BASE_ENV,
+      fetchFn,
+      perGameBeta: true,
+      perGameBetaDeps: { runSeat }
+    });
+    expect(result.perGameBeta?.status).toBe('ok');
+    expect(result.perGameBeta?.finished).toBe(2);
+    expect(result.perGameBeta?.failed).toBe(1);
+    expect(result.perGameBeta?.notRun).toBe(0);
+  });
+
+  it('resume mode runs only not-run and failed games from the saved board with no new board pull', async () => {
+    const savedRow = (id: string, withOdds = true) => ({
+      event_id: id,
+      game_date: '2026-12-23',
+      sport: 'basketball_nba',
+      home_team: `Home ${id}`,
+      away_team: `Away ${id}`,
+      commence_time: '2026-12-23T18:00:00Z',
+      sections: {
+        game: { items: [{ event_id: id, home_team: `Home ${id}`, away_team: `Away ${id}`, sport: 'basketball_nba' }] },
+        odds: {
+          items: withOdds
+            ? [
+                { market: 'h2h', selection: 'home', american_price: -150, current_quote: { american_price: -150 } },
+                { market: 'h2h', selection: 'away', american_price: 130, current_quote: { american_price: 130 } },
+                { market: 'spreads', selection: 'home', line: -3, american_price: -110, current_quote: { line: -3, american_price: -110 } },
+                { market: 'totals', selection: 'over', line: 220, american_price: -110, current_quote: { line: 220, american_price: -110 } }
+              ]
+            : []
+        },
+        weather: { items: [] }
+      }
+    });
+    const boardRows = [
+      savedRow('nba-g1'),
+      savedRow('nba-g2'),
+      savedRow('nba-g3'),
+      savedRow('nba-g4'),
+      savedRow('nba-g5', false)
+    ];
+    const judgmentRows = [
+      { event_id: 'nba-g1', status: 'judged', judge_source: 'swarm', model_snapshot: { per_game_beta: { status: 'finished' } } },
+      { event_id: 'nba-g2', status: 'judge_failed', judge_source: 'swarm', model_snapshot: { per_game_beta: { status: 'failed' } } },
+      { event_id: 'nba-g3', status: 'judge_failed', judge_source: 'swarm', model_snapshot: { per_game_beta: { status: 'not_run', stop_reason: 'daily cap reached' } } },
+      { event_id: 'nba-g4', status: 'judged', judge_source: 'direct', model_snapshot: null }
+    ];
+    const espnUrls: string[] = [];
+    const writes: Array<{ url: string; body: any }> = [];
+    const fetchFn = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      const method = String(init?.method || 'GET').toUpperCase();
+      if (u.includes('site.api.espn.com')) {
+        espnUrls.push(u);
+        return new Response(JSON.stringify({ events: [] }), { status: 200 });
+      }
+      if (method === 'POST') {
+        const body = typeof init?.body === 'string' ? JSON.parse(init.body) : init?.body;
+        writes.push({ url: u, body });
+        return new Response(null, { status: 201 });
+      }
+      if (u.includes('game_board_v2?')) {
+        return new Response(JSON.stringify(boardRows), { status: 200 });
+      }
+      if (u.includes('game_judgments?')) {
+        return new Response(JSON.stringify(judgmentRows), { status: 200 });
+      }
+      return new Response(JSON.stringify([]), { status: 200 });
+    }) as any;
+    const requests: PerGameSeatRequest[] = [];
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: BASE_ENV,
+      fetchFn,
+      resume: true,
+      perGameBetaDeps: { runSeat: successfulRunSeat({ requests }) }
+    });
+
+    expect(espnUrls).toHaveLength(0);
+    expect(result.resume).toBe(true);
+    expect(result.errors).toEqual([]);
+    expect(result.perGameBeta?.resume).toBe(true);
+    expect(result.perGameBeta?.paidBoardPulls).toBe(0);
+    expect(result.perGameBeta?.finished).toBe(2);
+    expect(result.perGameBeta?.gamesTotal).toBe(2);
+    expect(result.perGameBeta?.games.map((g) => g.eventId).sort()).toEqual(['nba-g2', 'nba-g3']);
+    const attempted = Array.from(new Set(requests.map((r) => eventIdFromPrompt(r.prompt)))).sort();
+    expect(attempted).toEqual(['nba-g2', 'nba-g3']);
+    expect(writes.some((w) => w.body?.event_id === 'nba-g1')).toBe(false);
+    expect(writes.some((w) => w.body?.event_id === 'nba-g4')).toBe(false);
+  });
+
+  it('filtered resume with one eventId runs only that game, touches no other row, and pulls no board or odds', async () => {
+    const { fetchFn, espnUrls, oddsUrls, writes } = savedBoardResumeHarness();
+    const requests: PerGameSeatRequest[] = [];
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: BASE_ENV,
+      fetchFn,
+      resume: true,
+      eventIds: ['nba-g2'],
+      perGameBetaDeps: { runSeat: successfulRunSeat({ requests }) }
+    });
+
+    expect(espnUrls).toHaveLength(0);
+    expect(oddsUrls).toHaveLength(0);
+    expect(result.resume).toBe(true);
+    expect(result.notRetried).toEqual([]);
+    expect(result.perGameBeta?.notRetried).toEqual([]);
+    expect(result.perGameBeta?.gamesTotal).toBe(1);
+    expect(result.perGameBeta?.finished).toBe(1);
+    expect(result.perGameBeta?.paidBoardPulls).toBe(0);
+    expect(result.perGameBeta?.games.map((g) => g.eventId)).toEqual(['nba-g2']);
+    expect(Array.from(new Set(requests.map((r) => eventIdFromPrompt(r.prompt))))).toEqual(['nba-g2']);
+    expect(writes.map((w) => w.body?.event_id)).toEqual(['nba-g2']);
+    expect(writes).toHaveLength(1);
+    expect(result.skippedGames).toEqual([]);
+  });
+
+  it('filtered resume lists missing, finished, and unpriced eventIds as not_retried with reasons', async () => {
+    const { fetchFn, espnUrls, oddsUrls, writes } = savedBoardResumeHarness();
+    const requests: PerGameSeatRequest[] = [];
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: BASE_ENV,
+      fetchFn,
+      resume: true,
+      eventIds: ['nba-g1', 'nba-g2', 'nba-missing', 'nba-g5'],
+      perGameBetaDeps: { runSeat: successfulRunSeat({ requests }) }
+    });
+
+    const expectedNotRetried = [
+      { eventId: 'nba-g1', reason: 'already_finished' },
+      { eventId: 'nba-missing', reason: 'not_on_saved_board' },
+      { eventId: 'nba-g5', reason: 'no_price' }
+    ];
+    expect(espnUrls).toHaveLength(0);
+    expect(oddsUrls).toHaveLength(0);
+    expect(result.notRetried).toEqual(expectedNotRetried);
+    expect(result.perGameBeta?.notRetried).toEqual(expectedNotRetried);
+    expect(result.skippedGames).toEqual([
+      { eventId: 'nba-g1', reason: 'not_retried', detail: 'already_finished' },
+      { eventId: 'nba-missing', reason: 'not_retried', detail: 'not_on_saved_board' },
+      { eventId: 'nba-g5', reason: 'not_retried', detail: 'no_price' }
+    ]);
+    expect(result.perGameBeta?.games.map((g) => g.eventId)).toEqual(['nba-g2']);
+    expect(Array.from(new Set(requests.map((r) => eventIdFromPrompt(r.prompt))))).toEqual(['nba-g2']);
+    expect(writes.map((w) => w.body?.event_id)).toEqual(['nba-g2']);
+    expect(result.complete).toBe(true);
   });
 
   it('keeps the default morning path and afternoon path unchanged when beta is off', async () => {

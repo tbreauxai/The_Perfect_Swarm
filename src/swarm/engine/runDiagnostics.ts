@@ -1,4 +1,4 @@
-import type { SwarmEvent } from '../types.ts';
+import type { EarlierSeatAnswer, SwarmEvent } from '../types.ts';
 import { estimateTokens } from '../providers/limiter.ts';
 import { redactErrorSnippet, extractHttpStatus } from '../agent.ts';
 
@@ -22,11 +22,53 @@ export interface FailoverDiagnostic {
     durationMs: number;
 }
 
+export interface SeatAttemptDiagnostic {
+    seat: string;
+    role: string;
+    provider: string;
+    model: string;
+    attempt: number;
+    outcome: 'success' | 'error';
+    elapsedMs: number;
+    errorType?: 'timeout' | 'empty_completion' | '429' | 'other';
+    failover: boolean;
+    reason?: string;
+    promptTokens?: number;
+    completionTokens?: number;
+    totalTokens?: number;
+    /** HTTP status returned by the provider for a failed attempt. */
+    httpStatus?: number | null;
+    /** Redacted provider error message for a failed attempt. */
+    errorMessage?: string;
+    /** Redacted provider response body when the provider returned one. */
+    errorBody?: string;
+    /** True when the same provider or model answered another game earlier in this run. */
+    earlierProviderOrModelAnswered?: boolean;
+    /** Details of that earlier answer, or null when none matched. */
+    earlierProviderOrModelAnswer?: EarlierSeatAnswer | null;
+    /** Number of seat calls in flight at the moment the attempt failed. */
+    inFlightSeatCalls?: number;
+}
+
+export interface SeatFallbackSummary {
+    seat: string;
+    /** Total attempts that served this seat. */
+    attempts: number;
+    /** Attempts served by a failover provider/model. */
+    failovers: number;
+    /** Why attempts failed or failed over, counted by error type/reason. */
+    reasons: Record<string, number>;
+}
+
 export interface CompactRunDiagnostics {
     totalMs: number;
     hop1ToolsMs: number;
     seatTimings: SeatTimingDiagnostic[];
     failovers: FailoverDiagnostic[];
+    seatAttempts: SeatAttemptDiagnostic[];
+    fallbackSummary: Record<string, SeatFallbackSummary>;
+    /** Per-run timeout summary line naming slow providers/models and waited ms. */
+    timeoutSummary: string;
     diversityDegraded?: boolean;
     diversityDegradedNotes?: string[];
     afternoonBase?: Record<string, any>;
@@ -114,6 +156,31 @@ function formatEndpoint(provider?: string | null, model?: string | null): string
 }
 
 /**
+ * Builds one per-run timeout summary line. Names each provider/model that timed out
+ * and the longest wait (ms) seen for that endpoint.
+ */
+export function buildTimeoutSummaryLine(attempts: SeatAttemptDiagnostic[]): string {
+    const timedOut = (Array.isArray(attempts) ? attempts : []).filter(
+        (attempt) => attempt.outcome === 'error' && attempt.errorType === 'timeout'
+    );
+    if (timedOut.length === 0) return '[Timeout Summary] none';
+    const groups = new Map<string, { endpoint: string; count: number; maxElapsedMs: number }>();
+    for (const attempt of timedOut) {
+        const endpoint = formatEndpoint(attempt.provider, attempt.model);
+        const existing = groups.get(endpoint);
+        if (!existing) {
+            groups.set(endpoint, { endpoint, count: 1, maxElapsedMs: attempt.elapsedMs });
+        } else {
+            existing.count += 1;
+            existing.maxElapsedMs = Math.max(existing.maxElapsedMs, attempt.elapsedMs);
+        }
+    }
+    return `[Timeout Summary] ${Array.from(groups.values())
+        .map((group) => `${group.endpoint} waitedMs=${group.maxElapsedMs} (timeouts=${group.count})`)
+        .join('; ')}`;
+}
+
+/**
  * S4: Builds a diagnostics object from SwarmContext events for inline emission on
  * `rawFinalAnalysisPayload` (`finalAnalysis.diagnostics`) and `run_timeout` error payloads.
  * Redacts keys/tokens and caps each error string to <= 160 chars. Failover and seat timing
@@ -134,6 +201,8 @@ export function buildCompactRunDiagnostics(params: {
     let inferredHop1Ms = 0;
     const seatTimings: SeatTimingDiagnostic[] = [];
     const failovers: FailoverDiagnostic[] = [];
+    const seatAttempts: SeatAttemptDiagnostic[] = [];
+    const attemptCountBySeat = new Map<string, number>();
     const diversityDegradedNotes: string[] = [];
 
     interface PendingSeatFailure {
@@ -178,6 +247,103 @@ export function buildCompactRunDiagnostics(params: {
             }
             episodeStartFailoverIdxBySeat.set(seat, failovers.length);
             pendingFailuresBySeat.set(seat, []);
+            continue;
+        }
+
+        if (action === 'Seat Attempt') {
+            const out = ev.output && typeof ev.output === 'object' ? ev.output : {};
+            const parsed = parseProviderAndModel(ev.modelName);
+            const provider = String((out as any).provider || parsed.provider || 'unknown').trim() || 'unknown';
+            const model = String((out as any).model || parsed.model || 'unknown').trim() || 'unknown';
+            const outcome = (out as any).outcome === 'error' ? 'error' : 'success';
+            const elapsedRaw = (out as any).elapsedMs ?? ev.durationMs;
+            const elapsedMs = typeof elapsedRaw === 'number' && Number.isFinite(elapsedRaw)
+                ? Math.max(0, Math.round(elapsedRaw))
+                : 0;
+            const errorTypeRaw = String((out as any).errorType || '');
+            const errorType = errorTypeRaw === 'timeout' || errorTypeRaw === 'empty_completion' || errorTypeRaw === '429' || errorTypeRaw === 'other'
+                ? errorTypeRaw as SeatAttemptDiagnostic['errorType']
+                : (outcome === 'error' ? 'other' : undefined);
+            const attemptNumber = typeof (out as any).attempt === 'number' && Number.isFinite((out as any).attempt)
+                ? Math.max(1, Math.round((out as any).attempt))
+                : (attemptCountBySeat.get(seat) || 0) + 1;
+            attemptCountBySeat.set(seat, Math.max(attemptNumber, attemptCountBySeat.get(seat) || 0));
+            const numberField = (key: string): number | undefined => {
+                const raw = (out as any)[key];
+                return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : undefined;
+            };
+            const promptTokens = numberField('promptTokens');
+            const completionTokens = numberField('completionTokens');
+            const totalTokens = numberField('totalTokens');
+            const reason = typeof (out as any).reason === 'string' && (out as any).reason.trim()
+                ? (out as any).reason.trim()
+                : undefined;
+            const hasOwn = (key: string) => Object.prototype.hasOwnProperty.call(out, key);
+            const rawHttpStatus = (out as any).httpStatus;
+            const httpStatus = typeof rawHttpStatus === 'number' && Number.isFinite(rawHttpStatus)
+                ? Math.round(rawHttpStatus)
+                : null;
+            const rawErrorMessage = (out as any).errorMessage;
+            const errorMessage = typeof rawErrorMessage === 'string' && rawErrorMessage.trim()
+                ? rawErrorMessage.trim()
+                : undefined;
+            const rawErrorBody = (out as any).errorBody;
+            const errorBody = typeof rawErrorBody === 'string' && rawErrorBody.trim()
+                ? rawErrorBody.trim()
+                : undefined;
+            const rawEarlierAnswered = (out as any).earlierProviderOrModelAnswered;
+            const earlierProviderOrModelAnswered = typeof rawEarlierAnswered === 'boolean'
+                ? rawEarlierAnswered
+                : undefined;
+            const rawEarlierAnswer = (out as any).earlierProviderOrModelAnswer;
+            let earlierProviderOrModelAnswer: EarlierSeatAnswer | null | undefined;
+            if (hasOwn('earlierProviderOrModelAnswer')) {
+                if (rawEarlierAnswer && typeof rawEarlierAnswer === 'object') {
+                    const earlierProvider = String((rawEarlierAnswer as any).provider || '').trim();
+                    const earlierModel = String((rawEarlierAnswer as any).model || '').trim();
+                    const earlierElapsedRaw = (rawEarlierAnswer as any).elapsedMs;
+                    if (earlierProvider && earlierModel && typeof earlierElapsedRaw === 'number' && Number.isFinite(earlierElapsedRaw)) {
+                        const earlierGameId = typeof (rawEarlierAnswer as any).gameId === 'string' && (rawEarlierAnswer as any).gameId.trim()
+                            ? (rawEarlierAnswer as any).gameId.trim()
+                            : undefined;
+                        earlierProviderOrModelAnswer = {
+                            provider: earlierProvider,
+                            model: earlierModel,
+                            elapsedMs: Math.max(0, Math.round(earlierElapsedRaw)),
+                            ...(earlierGameId ? { gameId: earlierGameId } : {})
+                        };
+                    } else {
+                        earlierProviderOrModelAnswer = null;
+                    }
+                } else {
+                    earlierProviderOrModelAnswer = null;
+                }
+            }
+            const rawInFlight = (out as any).inFlightSeatCalls;
+            const inFlightSeatCalls = typeof rawInFlight === 'number' && Number.isFinite(rawInFlight)
+                ? Math.max(0, Math.round(rawInFlight))
+                : undefined;
+            seatAttempts.push({
+                seat,
+                role: role || seat,
+                provider,
+                model,
+                attempt: attemptNumber,
+                outcome,
+                elapsedMs,
+                ...(errorType ? { errorType } : {}),
+                failover: (out as any).failover === true,
+                ...(reason ? { reason } : {}),
+                ...(promptTokens !== undefined ? { promptTokens } : {}),
+                ...(completionTokens !== undefined ? { completionTokens } : {}),
+                ...(totalTokens !== undefined ? { totalTokens } : {}),
+                ...(hasOwn('httpStatus') ? { httpStatus } : {}),
+                ...(errorMessage ? { errorMessage } : {}),
+                ...(errorBody ? { errorBody } : {}),
+                ...(earlierProviderOrModelAnswered !== undefined ? { earlierProviderOrModelAnswered } : {}),
+                ...(earlierProviderOrModelAnswer !== undefined ? { earlierProviderOrModelAnswer } : {}),
+                ...(inFlightSeatCalls !== undefined ? { inFlightSeatCalls } : {})
+            });
             continue;
         }
 
@@ -507,11 +673,17 @@ export function buildCompactRunDiagnostics(params: {
         ? Math.max(0, Math.round(params.hop1ToolsMs))
         : inferredHop1Ms;
 
+    const fallbackSummary = buildSeatFallbackSummary({ seatAttempts, failovers, seatTimings });
+    const timeoutSummary = buildTimeoutSummaryLine(seatAttempts);
+
     return {
         totalMs,
         hop1ToolsMs,
         seatTimings,
         failovers,
+        seatAttempts,
+        fallbackSummary,
+        timeoutSummary,
         ...(diversityDegradedNotes.length > 0
             ? { diversityDegraded: true, diversityDegradedNotes }
             : {})
@@ -536,9 +708,64 @@ function isTimeoutFailover(failover: FailoverDiagnostic | ModelSubstitutionDiagn
  * the full run diagnostics: each seat's actual provider/model, substitution count,
  * timeout count, and every substitution/timeout transition in execution order.
  */
+/**
+ * Counts seat attempts, failover-served attempts, and failure reasons per seat.
+ * Falls back to seat timings/failover records when an older event stream has no Seat Attempt entries.
+ */
+export function buildSeatFallbackSummary(params: {
+    seatAttempts?: SeatAttemptDiagnostic[];
+    failovers?: FailoverDiagnostic[];
+    seatTimings?: SeatTimingDiagnostic[];
+}): Record<string, SeatFallbackSummary> {
+    const summaries = new Map<string, SeatFallbackSummary>();
+    const ensure = (seat: string): SeatFallbackSummary => {
+        let entry = summaries.get(seat);
+        if (!entry) {
+            entry = { seat, attempts: 0, failovers: 0, reasons: {} };
+            summaries.set(seat, entry);
+        }
+        return entry;
+    };
+    const countReason = (entry: SeatFallbackSummary, reason: string) => {
+        const key = reason || 'other';
+        entry.reasons[key] = (entry.reasons[key] || 0) + 1;
+    };
+    const attempts = Array.isArray(params.seatAttempts) ? params.seatAttempts : [];
+    if (attempts.length > 0) {
+        for (const attempt of attempts) {
+            const entry = ensure(attempt.seat);
+            entry.attempts += 1;
+            if (attempt.failover) entry.failovers += 1;
+            if (attempt.outcome === 'error') {
+                countReason(entry, attempt.errorType || attempt.reason || 'other');
+            }
+        }
+        return Object.fromEntries(summaries.entries());
+    }
+    for (const failover of params.failovers || []) {
+        const entry = ensure(failover.seat);
+        entry.attempts += 1;
+        entry.failovers += failover.to && failover.to !== 'none' && failover.to !== failover.from ? 1 : 0;
+        countReason(entry, failover.reason || failover.error || 'other');
+    }
+    for (const timing of params.seatTimings || []) {
+        const entry = ensure(timing.seat);
+        if (!(params.failovers || []).some((f) => f.seat === timing.seat)) {
+            entry.attempts += 1;
+        }
+        if (timing.status === 'failover' && !(params.failovers || []).some((f) => f.seat === timing.seat)) {
+            entry.failovers += 1;
+        }
+        if (timing.status === 'timeout') countReason(entry, 'timeout');
+        else if (timing.status === 'error' || timing.status === 'parse_failed') countReason(entry, timing.status);
+    }
+    return Object.fromEntries(summaries.entries());
+}
+
 export function buildSeatModelSummary(diagnostics: CompactRunDiagnostics): {
     seat_models: Record<string, SeatModelDiagnostic>;
     model_substitutions: ModelSubstitutionDiagnostic[];
+    fallback_summary: Record<string, SeatFallbackSummary>;
 } {
     const seatModels: Record<string, SeatModelDiagnostic> = {};
     for (const st of diagnostics.seatTimings || []) {
@@ -614,6 +841,11 @@ export function buildSeatModelSummary(diagnostics: CompactRunDiagnostics): {
 
     return {
         seat_models: seatModels,
-        model_substitutions: modelSubstitutions
+        model_substitutions: modelSubstitutions,
+        fallback_summary: diagnostics.fallbackSummary || buildSeatFallbackSummary({
+            seatAttempts: diagnostics.seatAttempts,
+            failovers: diagnostics.failovers,
+            seatTimings: diagnostics.seatTimings
+        })
     };
 }

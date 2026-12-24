@@ -169,6 +169,9 @@ export async function partitionSlateGames(
     } else if (v2 && existing.validation_flag === 'validation_failed') {
       // v2: failed validation on 2 runs; stored as 'pass', never re-judged.
       skippedCount++;
+    } else if (existing.status === 'judge_failed') {
+      // Failed or not-run placeholders are retried on the next run (or by resume mode).
+      gamesToReplace.push(game);
     } else if (
       v2 &&
       Number(existing.schema_version) === 2 &&
@@ -377,8 +380,9 @@ export async function recordRejectedJudgmentV2(
 }
 
 /**
- * Per-game beta failure persistence: stores the failed outcome on the game's own row before the
- * loop moves on. Failure detail lives in model_snapshot so only existing columns are used.
+ * Per-game beta failure/not-run persistence: stores the outcome on the game's own row before the
+ * loop moves on. The row status uses the allowed 'judge_failed' value; model_snapshot.per_game_beta.status
+ * carries either 'failed' or 'not_run' plus the stop reason. Only existing columns are used.
  */
 export async function recordFailedGameJudgment(
   cfg: SupabaseConfig,

@@ -151,10 +151,10 @@ describe('Tool calling regression + Critic 45s deadline & failover citations', (
     expect(capturedBodies[1].tools).toBeUndefined();
   });
 
-  it('(2) Critic has 60s thinking deadline and fresh failover timeout budget (Groq reject/timeout -> Cloudflare succeeds with citations)', async () => {
-    expect(CRITIC_CALL_DEADLINE_MS).toBe(60000);
-    expect(getSeatCallDeadlineMs('groq', 'Risk Critic')).toBe(60000);
-    expect(getSeatCallDeadlineMs('groq', 'critic')).toBe(60000);
+  it('(2) Critic has 150s thinking deadline and fresh failover timeout budget (Groq reject/timeout -> Cloudflare succeeds with citations)', async () => {
+    expect(CRITIC_CALL_DEADLINE_MS).toBe(150000);
+    expect(getSeatCallDeadlineMs('groq', 'Risk Critic')).toBe(150000);
+    expect(getSeatCallDeadlineMs('groq', 'critic')).toBe(150000);
 
     const providerCalls: Array<{ provider: string; timeoutMs: number; tools?: any[]; toolChoice?: any }> = [];
     const mockGroq = {
@@ -239,18 +239,18 @@ describe('Tool calling regression + Critic 45s deadline & failover citations', (
 
     getSpy.mockRestore();
 
-    // Round 1 sent canonical _v1 tools with toolChoice: 'auto' to Groq, then failed over to Cloudflare with SAME fresh 43s timeout!
+    // Round 1 sent canonical _v1 tools with toolChoice: 'auto' to Groq, then failed over to Cloudflare with SAME fresh timeout budget.
     expect(providerCalls[0]?.provider).toBe('groq');
     expect(providerCalls[0]?.toolChoice).toBe('auto');
     expect(providerCalls[0]?.tools?.map((t: any) => t.function.name)).toEqual([
       'get_injury_and_roster_delta_v1',
       'get_market_movement_v1'
     ]);
-    expect(providerCalls[0]?.timeoutMs).toBe(58000);
+    expect(providerCalls[0]?.timeoutMs).toBe(148000);
 
     expect(providerCalls[1]?.provider).toBe('cloudflare');
     expect(providerCalls[1]?.toolChoice).toBe('auto');
-    expect(providerCalls[1]?.timeoutMs).toBe(58000);
+    expect(providerCalls[1]?.timeoutMs).toBe(148000);
 
     // Round 2 on Cloudflare (after Groq 400 failover) omitted tools & tool_choice
     expect(providerCalls[2]?.provider).toBe('groq');

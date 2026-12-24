@@ -199,6 +199,21 @@ export interface ProviderRequestCapture {
     body?: Record<string, any>;
 }
 
+export interface EarlierSeatAnswer {
+    provider: string;
+    model: string;
+    elapsedMs: number;
+    gameId?: string;
+}
+
+export interface SeatCallTracker {
+    beginSeatCall(info: { seat: string; provider: string; model: string }): number;
+    endSeatCall(ticket: number): void;
+    inFlightCount(): number;
+    recordAnswer(info: { provider: string; model: string; elapsedMs: number; gameId?: string }): void;
+    findEarlierAnswer(info: { provider: string; model: string; excludeGameId?: string }): EarlierSeatAnswer | null;
+}
+
 export interface AgentRunConfig {
     responseMimeType?: string;
     temperature?: number;
@@ -213,6 +228,10 @@ export interface AgentRunConfig {
     seatTimeoutBudgetMs?: number;
     /** Stops this seat's provider call when the run is aborted. */
     signal?: AbortSignal;
+    /** Run-scoped seat call tracker shared across games for timeout diagnostics. */
+    seatCallTracker?: SeatCallTracker;
+    /** Current game id used to distinguish earlier answers from another game. */
+    attemptGameId?: string;
     fallbackProviders?: ProviderCredential[];
     zodSchema?: any;
     /** L85: optional JSON schema for providers that enforce structured output (Cohere response_format.json_schema). */
@@ -243,6 +262,8 @@ export interface ProviderCallOptions {
     signal?: AbortSignal;
     onHeaders?: (headers: any) => void;
     onRequest?: (capture: ProviderRequestCapture) => void;
+    /** Reports provider-returned token usage for this single call, when available. */
+    onTokenUsage?: (usage: { promptTokens: number; completionTokens: number; totalTokens: number }) => void;
 }
 
 export interface ProviderBillingPreflightResult {
