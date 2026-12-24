@@ -7,12 +7,20 @@ export const QUANT_NVIDIA_TIMEOUT_MS = 45000;
 export const NVIDIA_ULTRA_TIMEOUT_MS = 75000;
 export const NVIDIA_ULTRA_MIN_TIMEOUT_MS = 60000;
 export const NVIDIA_ULTRA_MAX_TIMEOUT_MS = 90000;
+// Critic calls get 150s per attempt so the 330s critic stage fits a timeout + fallback answer.
+export const NVIDIA_CRITIC_MAX_TIMEOUT_MS = 150000;
 // Analysts keep thinking ON on Nemotron fallbacks; the deadline fits a thinking reply.
 export const NVIDIA_SUPER_FALLBACK_TIMEOUT_MS = 45000;
 export const NVIDIA_SUPER_FALLBACK_MAX_TOKENS = 8192;
 
 export function isNvidiaSuperModel(modelName?: string): boolean {
     return /nemotron-3\.5-super|super-vl/i.test(String(modelName || ''));
+}
+
+export function isNvidiaCriticSeat(role?: string, agentId?: string): boolean {
+    const r = String(role || '').toLowerCase();
+    const id = String(agentId || '').toLowerCase();
+    return r.includes('critic') || r.includes('risk') || id === 'critic' || id.includes('critic');
 }
 
 export function isNvidiaManagerOrCriticSeat(role?: string, agentId?: string): boolean {
@@ -68,10 +76,13 @@ export class NvidiaAdapter implements ProviderAdapter {
         // Slow models (Ultra/550b, Manager/Critic Nemotron 3.5 Super) get 60-90s (default 75s).
         // Quant a1 on non-slow NVIDIA stays fast-failover at 15s; Super analyst fallback is capped at 18s.
         // Billing preflight always gets the small bounded probe timeout, never the slow-model budget.
+        const slowModelMaxTimeoutMs = isNvidiaCriticSeat(options.role, options.agentId)
+            ? NVIDIA_CRITIC_MAX_TIMEOUT_MS
+            : NVIDIA_ULTRA_MAX_TIMEOUT_MS;
         const timeoutMs = isBillingPreflight
             ? Math.min(requestedTimeout, BILLING_PREFLIGHT_TIMEOUT_MS)
             : (isSlowModel
-                ? Math.min(Math.max(requestedTimeout, NVIDIA_ULTRA_MIN_TIMEOUT_MS), NVIDIA_ULTRA_MAX_TIMEOUT_MS)
+                ? Math.min(Math.max(requestedTimeout, NVIDIA_ULTRA_MIN_TIMEOUT_MS), slowModelMaxTimeoutMs)
                 : (isSuperFallbackSeat
                     ? Math.min(requestedTimeout, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS)
                     : (isQuant ? Math.min(requestedTimeout, QUANT_NVIDIA_TIMEOUT_MS) : requestedTimeout)));

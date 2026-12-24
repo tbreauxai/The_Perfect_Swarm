@@ -30,8 +30,8 @@ export interface SeatRuntimeBudget {
 
 export const ANALYST_CALL_DEADLINE_MS = 45_000;
 export const ANALYST_SEAT_DEADLINE_MS = 150_000;
-export const CRITIC_CALL_DEADLINE_MS = 60_000;
-export const CRITIC_SEAT_DEADLINE_MS = 180_000;
+export const CRITIC_CALL_DEADLINE_MS = 150_000;
+export const CRITIC_SEAT_DEADLINE_MS = 330_000;
 export const MANAGER_CALL_DEADLINE_MS = 75_000;
 export const MANAGER_SEAT_DEADLINE_MS = 150_000;
 

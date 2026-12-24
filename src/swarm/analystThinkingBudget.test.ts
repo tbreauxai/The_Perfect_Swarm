@@ -78,21 +78,24 @@ describe('Analyst thinking budget and failover fixes', () => {
 
   it('gives analyst, critic, and manager seats their own deadlines', () => {
     expect(ANALYST_CALL_DEADLINE_MS).toBe(45000);
-    expect(CRITIC_CALL_DEADLINE_MS).toBe(60000);
+    expect(CRITIC_CALL_DEADLINE_MS).toBe(150000);
     expect(MANAGER_CALL_DEADLINE_MS).toBe(75000);
     expect(ANALYST_SEAT_DEADLINE_MS).toBe(150000);
-    expect(CRITIC_SEAT_DEADLINE_MS).toBe(180000);
+    expect(CRITIC_SEAT_DEADLINE_MS).toBe(330000);
     expect(MANAGER_SEAT_DEADLINE_MS).toBe(150000);
+    // The critic stage cap fits two attempts: one timeout, then the next provider answering.
+    expect(CRITIC_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(CRITIC_CALL_DEADLINE_MS * 2);
     expect(getSeatRuntimeBudget('Quant Proposer', 'a1').callDeadlineMs).toBe(ANALYST_CALL_DEADLINE_MS);
     expect(getSeatRuntimeBudget('Risk Critic', 'critic').callDeadlineMs).toBe(CRITIC_CALL_DEADLINE_MS);
+    expect(getSeatRuntimeBudget('Risk Critic', 'critic').seatDeadlineMs).toBe(CRITIC_SEAT_DEADLINE_MS);
     expect(getSeatRuntimeBudget('Manager Node', 'manager').callDeadlineMs).toBe(MANAGER_CALL_DEADLINE_MS);
 
     expect(LOOP_ANALYST_CALL_DEADLINE_MS).toBe(45000);
-    expect(LOOP_CRITIC_CALL_DEADLINE_MS).toBe(60000);
+    expect(LOOP_CRITIC_CALL_DEADLINE_MS).toBe(150000);
     expect(LOOP_MANAGER_CALL_DEADLINE_MS).toBe(75000);
     expect(getSeatCallDeadlineMs('groq', 'a1', 'Quant Proposer')).toBe(45000);
     expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer')).toBe(45000);
-    expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic')).toBe(60000);
+    expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic')).toBe(150000);
     expect(getSeatCallDeadlineMs('groq', 'manager', 'Manager Node')).toBe(75000);
   });
 

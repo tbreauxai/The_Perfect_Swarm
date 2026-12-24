@@ -62,7 +62,8 @@ export interface MorningSkippedGame {
     | 'run_deadline_exceeded'
     | 'judge_output_rejected'
     | 'judge_output_invalid'
-    | 'judge_error';
+    | 'judge_error'
+    | 'not_run';
   /** Named stop reason for games skipped after a provider block stopped the run. */
   stopReason?: string;
 }
@@ -78,7 +79,7 @@ export interface PerGameBetaSeatReport {
 export interface PerGameBetaGameReport {
   eventId: string;
   matchup: string;
-  status: 'finished' | 'failed' | 'skipped';
+  status: 'finished' | 'failed' | 'skipped' | 'not_run';
   providerUsed: string;
   providers: string[];
   tokens: number;
@@ -100,9 +101,15 @@ export interface PerGameBetaSummary {
   finished: number;
   failed: number;
   skipped: number;
+  /** Remaining priced games recorded as not-run when a provider-wide block stopped the run. */
+  notRun: number;
   providersAnswered: string[];
   paidBoardPulls: number;
   wallTimeMs: number;
+  /** Present when this run was started in resume mode from the saved board. */
+  resume?: boolean;
+  /** Per-seat attempt/fallback counts with reasons for this run. */
+  fallbackSummary?: Record<string, { seat: string; attempts: number; failovers: number; reasons: Record<string, number> }>;
   blockedProvider?: string;
   stopReason?: string;
   games: PerGameBetaGameReport[];
@@ -139,6 +146,8 @@ export interface MorningBatchResult {
   snapshots: number;
   errors: Array<{ eventId: string; error: string }>;
   settled?: number;
+  /** True when resume mode selected only not-run/failed games from the saved board. */
+  resume?: boolean;
   /** Per-game beta run report, present only when the beta path ran. */
   perGameBeta?: PerGameBetaSummary;
 }

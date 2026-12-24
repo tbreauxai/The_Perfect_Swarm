@@ -1,3 +1,23 @@
+# Morning Resilience — Implementation Plan
+
+## Base / Branch
+- Base: `main` `802fa005` (PR #431)
+- Branch: `fix/morning-resilience-critic-timeouts`
+- No database migration: `game_judgments_status_check` already allows `judge_failed`.
+
+## Changes
+1. Per-game continuation and provider-wide block (`src/swarm/morning/perGameBeta.ts`, `types.ts`, `supabase.ts`): any single game failure (timeout included) records `judge_failed` and the loop continues. Only a quota cap on every provider in the seat chain or an auth/key failure marks `status='blocked'`; every remaining priced game writes a row (`status='judge_failed'`, `model_snapshot.per_game_beta.status='not_run'`, `stop_reason`) and a report with `status='not_run'` + `stopReason`. Failed/not-run placeholders are retryable by `partitionSlateGames`.
+2. Saved-board resume (`src/swarm/morning/resume.ts`, `index.ts`, `server/routes/morning.ts`, `client.ts`): `resume: true` reads `game_board_v2` for the date, selects only priced rows whose saved judgment is not-run/failed, forces the per-game path, sets `paidBoardPulls=0`, and never calls `fetchDaySlate`. Start with `POST /api/swarm/morning` body `{"date":"YYYY-MM-DD","resume":true}` or `runMorningSlate({ dateInput, resume: true })`.
+3. Critic time (`src/swarm/seatOutputBudget.ts`, `providers/nvidia.ts`, `agent.ts`): `CRITIC_CALL_DEADLINE_MS` 60_000 -> 150_000; `CRITIC_SEAT_DEADLINE_MS` 180_000 -> 330_000; critic slow-model clamp raised to 150s while manager/other seat limits stay unchanged; fallback on timeout remains.
+4. Fallback diagnostics (`agent.ts`, `providers/adapter.ts`, `providers/gemini.ts`, `types.ts`, `engine/runDiagnostics.ts`, `engine/types.ts`, `engine/index.ts`, `engine/fastPath.ts`): every provider attempt emits a `Seat Attempt` event with provider, model, elapsed ms, error type and provider-returned prompt/completion/total tokens; diagnostics stores `seatAttempts` and `fallbackSummary`; run result exposes `fallback_summary` per seat; morning beta summary exposes `fallbackSummary`.
+
+## Tests
+- `perGameBeta.test.ts`: critic timeout continues, provider block records every remaining priced game, plain 429 continues, resume only not-run/failed with zero board pulls, fallback summary counts.
+- `analystThinkingBudget.test.ts`, `seatToolLoop.test.ts`, `toolCallingCriticTimeout.repro.test.ts`: critic 150s/330s values and 2-attempt stage fit.
+- `agent.attemptDiagnostics.test.ts`, `runDiagnostics.seatModels.test.ts`, `agent.criticFailover.test.ts`: per-attempt event/diagnostic fields, error type mapping, token counts, per-seat fallback summary.
+
+---
+
 # Afternoon Live-Run Breaks — Implementation Plan
 
 ## Base / Branch

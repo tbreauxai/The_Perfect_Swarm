@@ -404,6 +404,7 @@ export async function executeFastPath(
             diagnostics: fastDiagnostics,
             seat_models: fastSeatSummary.seat_models,
             model_substitutions: fastSeatSummary.model_substitutions,
+            fallback_summary: fastSeatSummary.fallback_summary,
             providerReport: globalProviderLimiter.getProviderReport(),
             experiment: activeExperiment && activeVariant ? {
                 experimentId: activeExperiment.id,

@@ -243,6 +243,8 @@ export interface ProviderCallOptions {
     signal?: AbortSignal;
     onHeaders?: (headers: any) => void;
     onRequest?: (capture: ProviderRequestCapture) => void;
+    /** Reports provider-returned token usage for this single call, when available. */
+    onTokenUsage?: (usage: { promptTokens: number; completionTokens: number; totalTokens: number }) => void;
 }
 
 export interface ProviderBillingPreflightResult {

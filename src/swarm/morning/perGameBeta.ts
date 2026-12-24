@@ -1,5 +1,7 @@
 import { Agent } from '../agent.ts';
+import { ALL_PROVIDERS_EXHAUSTED_OUTCOME } from '../providers/limiter.ts';
 import { SwarmContext } from '../context.ts';
+import { buildCompactRunDiagnostics, buildSeatFallbackSummary, type SeatAttemptDiagnostic } from '../engine/runDiagnostics.ts';
 import type { Provider, ProviderCredential } from '../types.ts';
 import { estimateTokens } from '../telemetry.ts';
 import {
@@ -297,12 +299,59 @@ async function defaultRunSeat(request: PerGameSeatRequest): Promise<PerGameSeatR
   }
 }
 
-function failureIsProviderBlock(err: any): boolean {
-  const msg = String(err?.message || err || '');
-  return Boolean(
-    err?.blockedProvider ||
-    /provider_cap_blocked|missing_provider_key|ALL_PROVIDERS_EXHAUSTED|daily_cap|quota|RATE_LIMIT_429|429|rate limit|timed out|\[TIMEOUT\]/i.test(msg)
-  );
+const QUOTA_CAP_PATTERN = /daily[_ ]cap|daily cap|quota|RESOURCE_EXHAUSTED|free[-_ ]models?[-_ ]per[-_ ]day|billing|credit|insufficient/i;
+const AUTH_KEY_PATTERN = /missing_provider_key|provider_cap_blocked|invalid api key|api key not valid|api key.*(?:missing|invalid)|missing.*api key|unauthori[sz]ed|authentication|\b401\b|\b403\b/i;
+const TIMEOUT_PATTERN = /timed out|timeout|\[TIMEOUT\]|AbortError/i;
+
+export interface ProviderWideBlockInfo {
+  blocked: boolean;
+  provider: string;
+  reason: string;
+}
+
+/**
+ * A run stops only on a provider-wide block: a quota cap reached on every provider in the seat's
+ * chain, or an auth/key failure. A timeout, a single-game 429, or malformed output is not a block.
+ */
+export function providerWideBlockFromError(
+  err: any,
+  failure: { reason?: string; providerUsed?: string; stage?: string } = {}
+): ProviderWideBlockInfo | null {
+  const errMsg = String(err?.message || failure.reason || err || '');
+  const providerUsed = String(err?.providerUsed || failure.providerUsed || '');
+  const fallbackProvider = providerUsed.split('/')[0] || 'unknown';
+  if (err?.blockedProvider || /provider_cap_blocked|missing_provider_key/i.test(errMsg)) {
+    const provider = err?.blockedProvider
+      ? String(err.blockedProvider)
+      : blockedProviderFromError(err, fallbackProvider);
+    return { blocked: true, provider, reason: errMsg };
+  }
+  if (AUTH_KEY_PATTERN.test(errMsg) && !TIMEOUT_PATTERN.test(errMsg)) {
+    return { blocked: true, provider: blockedProviderFromError(err, fallbackProvider), reason: errMsg };
+  }
+  const exhausted =
+    err?.outcome === ALL_PROVIDERS_EXHAUSTED_OUTCOME ||
+    /all_providers_exhausted|ALL_PROVIDERS_EXHAUSTED|provider chain exhausted/i.test(errMsg);
+  if (exhausted) {
+    const failures = Array.isArray(err?.providerFailures) ? err.providerFailures : [];
+    const reasons: string[] = failures.length > 0
+      ? failures.map((f: any) => String(f?.reason || f?.message || ''))
+      : [errMsg];
+    const everyProviderQuotaOrAuth =
+      reasons.length > 0 &&
+      reasons.every((r) => !TIMEOUT_PATTERN.test(r) && (QUOTA_CAP_PATTERN.test(r) || AUTH_KEY_PATTERN.test(r)));
+    if (everyProviderQuotaOrAuth) {
+      return { blocked: true, provider: blockedProviderFromError(err, fallbackProvider), reason: errMsg };
+    }
+  }
+  if (
+    QUOTA_CAP_PATTERN.test(errMsg) &&
+    /all providers|every provider|provider chain|chain exhausted|all_providers_exhausted/i.test(errMsg) &&
+    !TIMEOUT_PATTERN.test(errMsg)
+  ) {
+    return { blocked: true, provider: blockedProviderFromError(err, fallbackProvider), reason: errMsg };
+  }
+  return null;
 }
 
 function blockedProviderFromError(err: any, fallbackProvider: string): string {
@@ -324,6 +373,9 @@ export interface RunPerGameBetaParams {
   signal?: AbortSignal;
   now?: () => number;
   deps?: PerGameBetaDeps;
+  /** 0 for resume mode from the saved board; 1 for a normal morning run. */
+  paidBoardPulls?: number;
+  resume?: boolean;
 }
 
 export interface RunPerGameBetaOutcome {
@@ -343,6 +395,35 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
   const errors: Array<{ eventId: string; error: string }> = [];
   const reports: PerGameBetaGameReport[] = [];
   const providersAnswered = new Set<string>();
+  const seatAttempts: SeatAttemptDiagnostic[] = [];
+
+  const collectSeatAttempts = (
+    context: SwarmContext,
+    seat: 'analyst' | 'critic',
+    role: string,
+    report?: PerGameBetaSeatReport,
+    configuredCriticModel?: string
+  ) => {
+    const events = Array.isArray(context.events) ? context.events : [];
+    if (events.some((e) => e.action === 'Seat Attempt')) {
+      seatAttempts.push(...buildCompactRunDiagnostics({ events, totalMs: 0 }).seatAttempts);
+      return;
+    }
+    if (!report) return;
+    const fallback = seat === 'critic' && Boolean(configuredCriticModel) && report.model !== configuredCriticModel;
+    seatAttempts.push({
+      seat,
+      role,
+      provider: report.provider,
+      model: report.model,
+      attempt: 1,
+      outcome: 'success',
+      elapsedMs: report.durationMs,
+      failover: fallback,
+      ...(fallback ? { reason: 'fallback_model' } : {}),
+      totalTokens: report.tokens
+    });
+  };
 
   // Build every game's dossier row once, before the loop. No board pull here.
   const contextByEvent = await buildPerGameSlateContext({
@@ -355,6 +436,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
 
   let finished = 0;
   let failed = 0;
+  let notRun = 0;
   let judged = 0;
   let replaced = 0;
   let skipped = 0;
@@ -430,6 +512,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
     let failureStage: PerGameBetaGameReport['stage'] | undefined;
     let failureReason = '';
     let failureProvider = '';
+    let failureError: any = null;
 
     // Fresh context for every game. Analyst and critic share only this game's row.
     const analystContext = new SwarmContext();
@@ -462,8 +545,10 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
       failureStage = 'analyst';
       failureReason = String(err?.message || err || 'analyst failed');
       failureProvider = String(err?.providerUsed || providerLabel(PER_GAME_ANALYST_PROVIDER, PER_GAME_ANALYST_MODEL));
+      failureError = err;
       lastProviderAnswered = lastProviderAnswered ?? failureProvider;
     }
+    collectSeatAttempts(analystContext, 'analyst', PER_GAME_ANALYST_ROLE, analystReport);
 
     let judgment: any = null;
     if (!failureStage) {
@@ -529,7 +614,9 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
         failureStage = 'critic';
         failureReason = String(err?.message || err || 'critic failed');
         failureProvider = String(err?.providerUsed || providerLabel(PER_GAME_CRITIC_PROVIDER, PER_GAME_CRITIC_MODEL));
+        failureError = err;
       }
+      collectSeatAttempts(criticContext, 'critic', PER_GAME_CRITIC_ROLE, criticReport, PER_GAME_CRITIC_MODEL);
     }
 
     const durationMs = Math.max(0, now() - gameStartedAt);
@@ -563,30 +650,44 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
         stage: failureStage,
         lastProviderAnswered
       });
-      if (failureIsProviderBlock({ message: failureReason, providerUsed, blockedProvider: /provider_cap_blocked/i.test(failureReason) ? blockedProviderFromError(new Error(failureReason), failureProvider.split('/')[0] || 'unknown') : undefined })) {
+      const blockInfo = providerWideBlockFromError(failureError, {
+        reason: failureReason,
+        providerUsed,
+        stage: failureStage
+      });
+      if (blockInfo?.blocked) {
         status = 'blocked';
-        blockedProvider = blockedProviderFromError(
-          { message: failureReason, providerUsed, blockedProvider: /provider_cap_blocked/i.test(failureReason) ? blockedProviderFromError(new Error(failureReason), failureProvider.split('/')[0] || 'unknown') : undefined },
-          failureProvider.split('/')[0] || 'unknown'
-        );
+        blockedProvider = blockInfo.provider || failureProvider.split('/')[0] || 'unknown';
         stopReason = failureReason;
         for (const rest of gameEntries.slice(index + 1)) {
           skipped += 1;
+          notRun += 1;
+          const notRunReason = `provider_cap_blocked: ${blockedProvider}`;
+          await persistFailure(rest.game, {
+            status: 'not_run',
+            reason: notRunReason,
+            stage: failureStage,
+            last_provider_answered: lastProviderAnswered,
+            provider_used: 'none',
+            tokens: 0,
+            duration_ms: 0,
+            ...(stopReason ? { stop_reason: stopReason } : {})
+          }, 0, now());
           skippedGames.push({
             eventId: rest.game.eventId,
-            reason: 'run_budget_exceeded',
+            reason: 'not_run',
             ...(stopReason ? { stopReason } : {})
           });
           reports.push({
             eventId: rest.game.eventId,
             matchup: `${rest.game.awayTeam} @ ${rest.game.homeTeam}`,
-            status: 'skipped',
+            status: 'not_run',
             providerUsed: 'none',
             providers: [],
             tokens: 0,
             durationMs: 0,
             criticAgreed: null,
-            reason: `provider_cap_blocked: ${blockedProvider}`,
+            reason: notRunReason,
             ...(stopReason ? { stopReason } : {})
           });
         }
@@ -705,9 +806,12 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
     finished,
     failed,
     skipped,
+    notRun,
     providersAnswered: Array.from(providersAnswered),
-    paidBoardPulls: PER_GAME_PAID_BOARD_PULLS,
+    paidBoardPulls: params.paidBoardPulls ?? PER_GAME_PAID_BOARD_PULLS,
     wallTimeMs: Math.max(0, now() - runStartedAt),
+    ...(params.resume ? { resume: true } : {}),
+    fallbackSummary: buildSeatFallbackSummary({ seatAttempts }),
     ...(blockedProvider ? { blockedProvider } : {}),
     ...(stopReason ? { stopReason } : {}),
     games: reports
@@ -717,5 +821,11 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
 }
 
 export function formatPerGameBetaSummary(summary: PerGameBetaSummary): string {
-  return `[Morning Per-Game Beta] total=${summary.gamesTotal} finished=${summary.finished} failed=${summary.failed} skipped=${summary.skipped} providers=${summary.providersAnswered.join(',') || 'none'} paidBoardPulls=${summary.paidBoardPulls} wallTimeMs=${summary.wallTimeMs} status=${summary.status}${summary.blockedProvider ? ` blockedProvider=${summary.blockedProvider}` : ''}`;
+  const fallbackText = Object.values(summary.fallbackSummary || {})
+    .map((s) => {
+      const reasons = Object.entries(s.reasons).map(([reason, count]) => `${reason}:${count}`).join(',');
+      return `${s.seat}:${s.failovers}/${s.attempts}${reasons ? `(${reasons})` : ''}`;
+    })
+    .join(';') || 'none';
+  return `[Morning Per-Game Beta] total=${summary.gamesTotal} finished=${summary.finished} failed=${summary.failed} skipped=${summary.skipped} notRun=${summary.notRun}${summary.resume ? ' resume=true' : ''} providers=${summary.providersAnswered.join(',') || 'none'} fallbacks=${fallbackText} paidBoardPulls=${summary.paidBoardPulls} wallTimeMs=${summary.wallTimeMs} status=${summary.status}${summary.blockedProvider ? ` blockedProvider=${summary.blockedProvider}` : ''}`;
 }

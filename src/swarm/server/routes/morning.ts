@@ -53,6 +53,7 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                             ...(ctx.cortexForApp ? { memoryCortex: ctx.cortexForApp(dueloddsAppId) } : {}),
                             ...(body?.enableDeepAnalysis !== undefined ? { enableDeepAnalysis: Boolean(body.enableDeepAnalysis) } : {}),
                             ...(body?.perGameBeta !== undefined ? { perGameBeta: Boolean(body.perGameBeta) } : {}),
+                            ...(body?.resume === true ? { resume: true } : {}),
                             ...(body?.settings && typeof body.settings === 'object' ? { settings: body.settings } : {})
                         });
                     } finally {
@@ -91,6 +92,7 @@ export function registerMorningRoutes(app: Hono, ctx: ServerRouteContext): void 
                 ...(ctx.cortexForApp ? { memoryCortex: ctx.cortexForApp(dueloddsAppId) } : {}),
                 ...(body?.enableDeepAnalysis !== undefined ? { enableDeepAnalysis: Boolean(body.enableDeepAnalysis) } : {}),
                 ...(body?.perGameBeta !== undefined ? { perGameBeta: Boolean(body.perGameBeta) } : {}),
+                ...(body?.resume === true ? { resume: true } : {}),
                 ...(body?.settings && typeof body.settings === 'object' ? { settings: body.settings } : {})
             });
             if (isDebugCorrelationEnabled(env)) {

@@ -32,7 +32,7 @@ import {
     LimiterSkipError
 } from './providers/limiter.ts';
 import { preflightProviderBillingEligibility } from './providers/billingEligibility.ts';
-import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, isNvidiaSuperModel } from './providers/nvidia.ts';
+import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, NVIDIA_CRITIC_MAX_TIMEOUT_MS, isNvidiaSuperModel } from './providers/nvidia.ts';
 import { parseRetryAfterMs } from './utils/httpTimeouts.ts';
 import { isModelDead, DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 import { isGroqGptOss120b, isManagerSeatRole, resolveGroqGptOss120bReasoningEffort } from './providers/groq.ts';
@@ -122,6 +122,44 @@ export function redactErrorSnippet(err: unknown, maxLen: number = 160): string {
         .trim();
     if (redacted.length <= maxLen) return redacted;
     return `${redacted.slice(0, Math.max(0, maxLen - 3))}...`;
+}
+
+export type SeatAttemptErrorType = 'timeout' | 'empty_completion' | '429' | 'other';
+
+function classifyAttemptErrorType(err: any, message: string, status: number | null): SeatAttemptErrorType {
+    const text = `${message || ''} ${String(err?.code || '')} ${String(err?.name || '')}`;
+    if (err?.name === 'TimeoutError' || status === 408 || /timed out|timeout|\[TIMEOUT\]|AbortError/i.test(text)) {
+        return 'timeout';
+    }
+    if (/EMPTY_COMPLETION|empty completion/i.test(text)) {
+        return 'empty_completion';
+    }
+    if (status === 429 || err?.status === 429 || err?.statusCode === 429 || /\b429\b|RATE_LIMIT_429/i.test(text)) {
+        return '429';
+    }
+    return 'other';
+}
+
+function extractAttemptTokenFields(
+    err: any,
+    captured?: { promptTokens?: number; completionTokens?: number; totalTokens?: number }
+): { promptTokens?: number; completionTokens?: number; totalTokens?: number } | undefined {
+    const source = captured || err?.tokenUsage || err?.usage || err?.usageMetadata;
+    const promptRaw = source?.promptTokens ?? source?.prompt_tokens ?? source?.promptTokenCount ?? err?.promptTokens;
+    const completionRaw = source?.completionTokens ?? source?.completion_tokens ?? source?.candidatesTokenCount ?? err?.completionTokens;
+    const totalRaw = source?.totalTokens ?? source?.total_tokens ?? err?.totalTokens;
+    const promptTokens = typeof promptRaw === 'number' && Number.isFinite(promptRaw) ? Math.max(0, Math.round(promptRaw)) : undefined;
+    const completionTokens = typeof completionRaw === 'number' && Number.isFinite(completionRaw) ? Math.max(0, Math.round(completionRaw)) : undefined;
+    const computedTotal = promptTokens !== undefined || completionTokens !== undefined
+        ? (promptTokens ?? 0) + (completionTokens ?? 0)
+        : undefined;
+    const totalTokens = typeof totalRaw === 'number' && Number.isFinite(totalRaw) ? Math.max(0, Math.round(totalRaw)) : computedTotal;
+    if (promptTokens === undefined && completionTokens === undefined && totalTokens === undefined) return undefined;
+    return {
+        ...(promptTokens !== undefined ? { promptTokens } : {}),
+        ...(completionTokens !== undefined ? { completionTokens } : {}),
+        ...(totalTokens !== undefined ? { totalTokens } : {})
+    };
 }
 
 function normalizeExplicitModelName(modelName?: string): string {
@@ -1985,6 +2023,7 @@ export class Agent {
                 const attemptStartTime = Date.now();
                 let attemptCacheFingerprint = '';
                 let attemptEffectiveMaxTokens = 0;
+                let attemptTokenUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
                 try {
                     const adapter = ProviderRegistry.get(currentTarget.provider);
                     
@@ -2099,8 +2138,9 @@ export class Agent {
                                     const isProposerGeminiTarget =
                                         currentTarget.provider === 'gemini' &&
                                         (this.id === 'a1' || this.id === 'a2' || /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || ''));
+                                    const slowNvidiaMaxMs = isCriticRole ? NVIDIA_CRITIC_MAX_TIMEOUT_MS : NVIDIA_ULTRA_MAX_TIMEOUT_MS;
                                     const targetTimeoutMs = seatTimeoutBudgetMs ?? (isSlowNvidiaTarget
-                                        ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), NVIDIA_ULTRA_MAX_TIMEOUT_MS)
+                                        ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), slowNvidiaMaxMs)
                                         : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs));
                                     const effectiveCallConfig = (() => {
                                         if (currentTarget.provider === 'groq' && isGroqGptOss120b(targetModel) && isManagerSeatRole(this.role, this.id)) {
@@ -2172,6 +2212,9 @@ export class Agent {
                                         agentId: this.id,
                                         signal: runSignal,
                                         onRequest: providerRequestHook,
+                                        onTokenUsage: (usage) => {
+                                            attemptTokenUsage = usage;
+                                        },
                                         onHeaders: (headers) => {
                                             capturedHeaders = headers;
                                             globalTokenBudgetManager.applyProviderHeaders(currentTarget.provider, headers, targetModel);
@@ -2383,6 +2426,26 @@ export class Agent {
                     };
                     context.addEvent(eventBase);
                     SwarmTracer.getInstance().logEvent(eventBase);
+                    const attemptTokenFields = extractAttemptTokenFields(null, attemptTokenUsage);
+                    const attemptEvent = {
+                        agentRole: eventRole,
+                        action: 'Seat Attempt',
+                        modelName: `${currentTarget.provider} / ${targetModel}`,
+                        prompt: `Seat attempt ${attempt} served by ${currentTarget.provider}/${targetModel}`,
+                        output: {
+                            seat: seatLabel,
+                            provider: String(currentTarget.provider),
+                            model: targetModel,
+                            attempt,
+                            outcome: 'success',
+                            elapsedMs: Math.max(0, Date.now() - attemptStartTime),
+                            failover: isFallback,
+                            ...(attemptTokenFields || {})
+                        },
+                        durationMs: Math.max(0, Date.now() - attemptStartTime)
+                    };
+                    context.addEvent(attemptEvent);
+                    SwarmTracer.getInstance().logEvent(attemptEvent);
                     if (capacityChainActive) {
                         console.info(`[ProviderCapacity] seat=${seatLabel} provider=${currentTarget.provider} model=${targetModel} status=200 attempt=${attempt} answeredBy=${currentTarget.provider}/${targetModel}`);
                     }
@@ -2391,13 +2454,35 @@ export class Agent {
                 } catch (err: any) {
                     // An aborted run never retries or fails over.
                     if (runSignal?.aborted || isAbortError(err)) {
+                        const abortDurationMs = Math.max(0, Date.now() - attemptStartTime);
+                        const abortMessage = err?.message || String(err || 'Run aborted');
+                        const abortAttemptEvent = {
+                            agentRole: eventRole,
+                            action: 'Seat Attempt',
+                            modelName: `${currentTarget.provider} / ${targetModel}`,
+                            prompt: `Seat attempt ${attempt} aborted on ${currentTarget.provider}/${targetModel}`,
+                            output: {
+                                seat: seatLabel,
+                                provider: String(currentTarget.provider),
+                                model: targetModel,
+                                attempt,
+                                outcome: 'error',
+                                elapsedMs: abortDurationMs,
+                                errorType: classifyAttemptErrorType(err, abortMessage, null),
+                                failover: isFallback,
+                                ...(extractAttemptTokenFields(err, attemptTokenUsage) || {})
+                            },
+                            durationMs: abortDurationMs
+                        };
+                        context.addEvent(abortAttemptEvent);
+                        SwarmTracer.getInstance().logEvent(abortAttemptEvent);
                         const abortEvent = {
                             agentRole: eventRole,
                             action: 'Failed execution',
                             modelName: `${currentTarget.provider} / ${currentTarget.modelName || this.modelName}`,
                             prompt,
-                            error: err?.message || String(err || 'Run aborted'),
-                            durationMs: Math.max(0, Date.now() - attemptStartTime)
+                            error: abortMessage,
+                            durationMs: abortDurationMs
                         };
                         context.addEvent(abortEvent);
                         SwarmTracer.getInstance().logEvent(abortEvent);
@@ -2542,6 +2627,28 @@ export class Agent {
                     };
                     context.addEvent(errorEvent);
                     SwarmTracer.getInstance().logEvent(errorEvent);
+                    const failedAttemptEvent = {
+                        agentRole: eventRole,
+                        action: 'Seat Attempt',
+                        modelName: `${currentTarget.provider} / ${targetModel}`,
+                        prompt: `Seat attempt ${attempt} failed on ${currentTarget.provider}/${targetModel}`,
+                        error: redactErrorSnippet(errMsg, 240),
+                        output: {
+                            seat: seatLabel,
+                            provider: String(currentTarget.provider),
+                            model: targetModel,
+                            attempt,
+                            outcome: 'error',
+                            elapsedMs: attemptDurationMs,
+                            errorType: classifyAttemptErrorType(err, errMsg, httpStatus),
+                            failover: isFallback,
+                            reason: failoverReason,
+                            ...(extractAttemptTokenFields(err, attemptTokenUsage) || {})
+                        },
+                        durationMs: attemptDurationMs
+                    };
+                    context.addEvent(failedAttemptEvent);
+                    SwarmTracer.getInstance().logEvent(failedAttemptEvent);
 
                     if (err instanceof SeatContentFitError || errMsg.includes('seat_content_unfit_for_model')) {
                         lastFailedProvider = String(currentTarget.provider);
