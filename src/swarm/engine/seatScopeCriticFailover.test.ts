@@ -184,4 +184,60 @@ describe("afternoon seat scope critic failover", () => {
     expect(result.finalAnalysis.picks?.map((p: any) => p.row)).toEqual(["R3", "R7"]);
     expect(result.status).not.toBe("partial");
   });
+
+  it("with afternoon seat scope on and no scorecardMode, runs the critic normally instead of skipping it", async () => {
+    ProviderRegistry.register({
+      providerName: "ci-ss-a1-mock",
+      async call(o: any) {
+        if (String(o?.prompt || "").includes("OUTPUT FORMAT (scorecard mode")) {
+          return JSON.stringify(scorecard("a1", "R3"));
+        }
+        return JSON.stringify({ insights: ["value on R3"], anomalies: [], summary: "R3 lean" });
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: "ci-ss-a2-mock",
+      async call(o: any) {
+        if (String(o?.prompt || "").includes("OUTPUT FORMAT (scorecard mode")) {
+          return JSON.stringify(scorecard("a2", "R7"));
+        }
+        return JSON.stringify({ insights: ["value on R7"], anomalies: [], summary: "R7 lean" });
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: "ci-ss-critic-fallback-mock",
+      async call() {
+        fallbackCriticCalls += 1;
+        return JSON.stringify({
+          verdict: "approve",
+          pass: true,
+          summary: "legs look sound",
+          vetoedLegs: [],
+          vetoedClaims: [],
+        });
+      },
+    } as any);
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the board",
+      data: DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: false,
+      afternoonSeatScope: true,
+      settings: {
+        appId: `seat-scope-no-scorecard-${Date.now()}-${Math.random()}`,
+        agents: [managerConfig, a1Config, a2Config, criticConfig],
+      },
+    } as any);
+
+    expect(primaryCriticCalls).toBeGreaterThanOrEqual(1);
+    expect(fallbackCriticCalls).toBeGreaterThanOrEqual(1);
+    const deferred = (result.events || []).find(
+      (ev: any) =>
+        ev.action === "Seat Scope — Critic Deferred to Scoped Pass" ||
+        /critic runs later/i.test(String(ev.prompt || ""))
+    );
+    expect(deferred).toBeUndefined();
+  });
 });

@@ -153,4 +153,25 @@ describe("R2-S3 server: /analyze and /stream in scorecard mode", () => {
     const data = await res.json();
     expect(data.blackboard).toBeUndefined();
   });
+
+  it("without scorecardMode in the request, anomaly tasks still resolve to scorecard mode", async () => {
+    const res = await app.fetch(
+      new Request("http://localhost/api/swarm/analyze", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          task: "Routine batch anomaly detection health check",
+          data: DATA,
+          bypassCache: true,
+          forceFullSwarm: true,
+          enableDeepAnalysis: false,
+          agents,
+          settings: { appId: "r2-srv-anomaly", disableFallback: true },
+        }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.blackboard).toBeTruthy();
+  });
 });

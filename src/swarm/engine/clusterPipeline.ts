@@ -724,7 +724,10 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                 : (cappedChunk || renderHeaders(parsedChunkHeaders, headerCap));
 
             const isCriticSeat = (a: Agent) => /critic|\brisk\b/i.test(a.role) || /critic|\brisk\b/i.test((a as any).id || '');
-            const seatScopeSkipCritic = Boolean((params as any).afternoonSeatScope);
+            // Only defer the critic when the engine will really run the scoped pass.
+            // The scoped pass needs the scorecard blackboard, which is built only in scorecard mode.
+            const seatScopeSkipCritic =
+                Boolean((params as any).afternoonSeatScope) && isScorecardMode(params, settings);
             const proposerEntries = analysts.map((analyst, idx) => ({ analyst, idx })).filter(e => !isCriticSeat(e.analyst));
             const criticEntries = seatScopeSkipCritic
                 ? []
