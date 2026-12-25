@@ -1813,11 +1813,12 @@ describe('audit and lessons updates', () => {
     handlers.manager = () =>
       JSON.stringify({
         ...DAILY_MANAGER_CARD,
-        picks: ['R1', 'R4', 'R7', 'R2', 'R5', 'R8', 'R3', 'R6', 'R9'].map((row, index) => ({
+        // ManagerResponseSchema caps picks at 8; the contract still trims the 8 picks from 9 approved rows to 3 legs.
+        picks: ['R1', 'R4', 'R7', 'R2', 'R5', 'R8', 'R3', 'R6'].map((row, index) => ({
           row,
           reason: `leg reason ${index + 1}`,
         })),
-        summary: 'Nine candidate legs; final three legs.',
+        summary: 'Eight candidate legs; final three legs.',
       });
     const nineReport = await runDailySwarm(snapshot, { runId: 'run-legs-9' });
     expect(nineReport.finalStatus).toBe('ok');
