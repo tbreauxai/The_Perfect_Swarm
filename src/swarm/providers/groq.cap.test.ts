@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { GroqAdapter, computeGroqScorecardMaxTokens } from "./groq.ts";
-import { globalProviderLimiter, LimiterSkipError } from "./limiter.ts";
+import { globalProviderLimiter } from "./limiter.ts";
 
-describe("Groq scorecard cap (R2-S1): min(cap, 7000 - ceil(promptChars/4)), skip below 800", () => {
+describe("Groq cap path: min(cap, real max, 7000 - ceil(promptChars/4)); real TPM limit only", () => {
   const originalFetch = globalThis.fetch;
   let bodies: any[] = [];
 
@@ -45,30 +45,30 @@ describe("Groq scorecard cap (R2-S1): min(cap, 7000 - ceil(promptChars/4)), skip
     expect(computeGroqScorecardMaxTokens(800, 24_801)).toBe(799); // ceil(24801/4) = 6201
   });
 
-  it("chat, default cap 800 with room: max_tokens is 800", async () => {
+  it("chat, explicit 800 cap adds only the reasoning reserve: 1824", async () => {
     await call({ groqMode: "chat", maxTokens: 800, maxTokensCap: 800 });
-    expect(bodies[0].max_tokens).toBe(800);
+    expect(bodies[0].max_tokens).toBe(1824);
   });
 
-  it("chat, override above the 2000 chat ceiling is honored while the budget allows (min(3000, 6000))", async () => {
+  it("chat, explicit cap 3000 is not clamped by an invented 2000 ceiling: 4024 with reserve", async () => {
     await call({ groqMode: "chat", maxTokensCap: 3000 });
-    expect(bodies[0].max_tokens).toBe(3000);
+    expect(bodies[0].max_tokens).toBe(4024);
   });
 
-  it("chat, the remainder wins when it is below the cap (cap 1500, 24,000 chars => 1000)", async () => {
+  it("chat, the real TPM remainder wins when it is below the cap (cap 1500, 24,000 chars => 1000)", async () => {
     await call({ groqMode: "chat", maxTokensCap: 1500 }, 18_000, 6_000);
     expect(bodies[0].max_tokens).toBe(1000);
   });
 
-  it("chat, remainder under 800 (25,000 chars => 750): Groq is skipped with LimiterSkipError, no request sent", async () => {
-    await expect(
-      call({ groqMode: "chat", maxTokensCap: 800 }, 18_000, 7_000),
-    ).rejects.toBeInstanceOf(LimiterSkipError);
-    expect(bodies).toHaveLength(0);
+  it("chat, remainder under 800 (25,000 chars => 750) still sends with the real TPM remainder", async () => {
+    await call({ groqMode: "chat" }, 18_000, 7_000);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].max_tokens).toBe(750);
   });
 
-  it("chat without a cap is unchanged (budget formula, up to 2000)", async () => {
-    await call({ groqMode: "chat", maxTokens: 1500 });
-    expect(bodies[0].max_tokens).toBe(2000);
+  it("chat without a cap uses the real model max and the 7,000 TPM remainder", async () => {
+    await call({ groqMode: "chat" });
+    expect(bodies[0].max_tokens).toBe(6000);
+    expect(bodies[0].max_completion_tokens).toBe(6000);
   });
 });

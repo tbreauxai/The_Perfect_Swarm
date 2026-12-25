@@ -1,3 +1,46 @@
+# Remove Invented Completion-Token Caps
+
+Branch `freebuff/remove-invented-token-caps` from main `f2f2febec69a6b2c314ed767ae4b487536e565de` (rebased over PRs #442–#446; original base `dce07e6`). One PR; no merge, deploy, flag, env, migration, or odds pull.
+
+## Audit table (main lines)
+
+| Cap / limit | File:line (main) | Value | Limits | Enforced by | What breaks today / action |
+|---|---|---|---|---|---|
+| `SCORECARD_ANALYST_MAX_TOKENS` | `src/swarm/engine/scorecard.ts:23,68-70` | 800 | Analyst scorecard completion | Swarm-invented | Reasoning spends >800 on hidden thinking, visible JSON truncates or is empty and the seat fails over. Removed; default is no cap, explicit setting kept. |
+| `SCORECARD_CRITIC_MAX_TOKENS` | `src/swarm/engine/scorecardCritic.ts:33,323,346`; `scripts/shadow-swarm/run.ts:3039` | 2,000 | Critic scorecard completion | Swarm-invented | Long critic verdicts truncate. Removed; shadow caps optional. |
+| Seat output budgets / `getSeatOutputCap` | `src/swarm/capabilityRegistry.ts:95-153,894-925`; `src/swarm/agent.ts:1273-1280` | Analyst 1,536+512; critic/manager 3,584+512; grader 60+128; prompt_generator 300+256; default 1,500+512 | Default completion cap per seat | Swarm-invented | Every uncapped call gets a low cap (plus reserve) and reasoning models truncate. Removed; Agent defaults to provider real max. |
+| Reasoning reserve | `capabilityRegistry.ts:163,527-661,912`; adapters | Groq 1,024; Gemini 2,048-6,144; NVIDIA/OpenRouter/Cloudflare 4,096-6,144; 0 non-reasoning | Hidden thinking inside completion budget | Swarm-invented, kept conditionally | Only added when an explicit caller cap binds below real max; clamped to real max; no-op at provider max. |
+| Capability `maxOutputTokens` / `chatMaxOutputTokens` / `minOutputTokens` / `maxCompletionTokens` | `capabilityRegistry.ts:26,57,59,60,302,331,352,354,368,395,421,447,473,505,520` | 1,500 (800 Groq); chat 2,000; min 800; maxCompletion 1,500 | Provider default/chat/min completion | Swarm-invented | Low defaults and skip thresholds truncate seats. Removed; adapters use real max. |
+| `practicalMaxOutputTokens` | `capabilityRegistry.ts:165,171,527-661` | 1,500-16,384 | Working output ceiling | Swarm-invented | Caps below provider max (e.g. Gemini 16,384 vs 65,536 real; Groq 1,500 vs 65,536). Removed. |
+| Request-policy output defaults | `capabilityRegistry.ts:218,227,233-236,248-249`; `cohere.ts:92`; `openrouter.ts:31`; `github.ts:39`; `groq.ts:75-81`; `nvidia.ts:91` | Default 8,192; Gemini floor 4,096; Groq legacy 6,000/1,024/2,048/256; NVIDIA 2,048/8,192 | Adapter defaults / legacy clamp | Swarm-invented | Caps lower than provider max; floor overrides small caps. Removed; Groq uses 7,000 TPM remainder. |
+| `GROQ_CHAT_MAX_TOKENS` / `GROQ_CHAT_MIN_TOKENS` and skip | `src/swarm/providers/groq.ts:20,22,26,51,154-166` | 2,000 / 800 | Groq chat completion and skip | Swarm-invented | Chat capped at 2,000 despite TPM room; remainder <800 skipped the seat. Removed; positive remainder sent (history pruned when scorecard cap exceeds it). |
+| `GROQ_GPT_OSS_120B_MAX_COMPLETION_TOKENS` | `groq.ts:87,190` | 1,500 | `max_completion_tokens` clamp | Swarm-invented | Forced 1,500 output even when TPM budget was higher. Removed; equals max_tokens. |
+| `NVIDIA_SUPER_FALLBACK_MAX_TOKENS` | `nvidia.ts:14`; `capabilityRegistry.ts:249` | 8,192 | NVIDIA Super fallback | Swarm-invented | Lower than 131,072 real max. Removed. |
+| Emergency synthesis cap | `src/swarm/engine/partialResult.ts:399` | 200 | Emergency summary | Swarm-invented | Truncated fallback summary. Removed. |
+| Offline reflection cap | `src/swarm/feedback/offlineReflection.ts:333` | 450 | Reflection call | Swarm-invented | Truncated reflection. Removed. |
+| Lesson-overflow failure | `analystExecution.ts:2427-2435`; `promptFitPolicy.ts:1514-1560` | fail seat | Prompt fit | Swarm-invented failure | Huge lessons failed the seat. Now trims lessons first, then low-priority blocks; records `droppedBlocks` and `Prompt Trimmed for Provider Budget`. |
+| Manager TPM ceiling subtraction | `promptFitPolicy.ts:4540-4541,4911-4912` | subtract `minOutputTokens` (800) | Manager prompt ceiling | Swarm-invented | Reserved an invented output floor. Removed subtraction; keeps real 7,000 TPM char ceiling. |
+| Groq 5,600-char prompt cap (plus 18k chat / 6k morning) | `capabilityRegistry.ts:332,350-351`; `promptFitPolicy.ts:4853-4855` | 5,600 chars | Seat prompt chars | Real TPM-derived guard (kept) | Not a published char limit but protects the 8,000 TPM free window; calls over it risk 413/429. Kept per instruction; pages/trims prompts. |
+| Gemini window | `capabilityRegistry.ts:363-365,549-558` | 1,000,000 -> 1,048,576 | Context/input tokens | Real provider limit (kept) | Corrected to real 1,048,576; calls beyond window fail with provider 400. Input caps (8k/6k) kept. |
+| Manager / critic page limits | `wireContract.ts:46`; `promptFitPolicy.ts:1162,1461-1462,1615`; `scorecardCritic.ts:252`; `scorecardManager.ts:304`; `managerPageDispatch.ts:57,59` | 64 games; 10 analyst pages; 7 games/page; 64 manager/critic pages; 75,000ms page cap/20,000ms reserve | Pages, board size, per-page deadline | Swarm-invented | Boards >64 games lose tail; analyst paging capped at 10; manager page refused when shared deadline leaves <20s reserve. Kept unchanged (not completion caps). |
+| Seat timeout budgets | `capabilityRegistry.ts:104-164,217-250,681`; `managerPageDispatch.ts:57,59` | Analyst 45s call/150s seat; critic 150s/330s; manager 75s/150s; grader 90s/210s; prompt_generator 30s/90s; default 30s/90s; provider 20-30s; Gemini proposer 45s; NVIDIA 45s/75s/45s/150s | Wall-clock call/seat deadlines | Swarm-invented (client) | Slow free reasoning calls time out and fail over. Kept unchanged (not completion caps). |
+| Probe caps | `capabilityRegistry.ts:226`; `providers/adapter.ts` billing preflight 8; `server/modelsProvider.ts` 64; `server/liveModels.ts` maxOutputTokens 1 | 256/8/64/1 | Probe-only output | Probe-specific (kept) | Kept; not seat completion caps. |
+
+## What changed
+- Default seat completion budget is the provider real model maximum (`getProviderMaxOutputTokens`): Gemini 65,536; NVIDIA Super 131,072; NVIDIA/OpenRouter/Cloudflare/Cohere command-a-plus/Groq gpt-oss 65,536; Cohere command-a 8,192; Cloudflare gpt-oss 32,768; Groq qwen 16,384. Explicit caps are bounded only by real max; reasoning reserve is added only when an explicit cap still binds (clamped to real max; no-op at provider max).
+- Groq keeps the 7,000 TPM remainder: no invented 2,000/1,500 cap, no <800 skip; sends any >=1 remainder, prunes input history when a scorecard cap exceeds the remainder.
+- Removed all invented constants/functions listed above. Real limits kept: Groq prompt chars, Gemini 1,048,576 window, input caps, paging, timeouts, probes.
+- Lesson trimming uses main's `fitLessonSectionToBudget` (lesson-first order, `Retrieved N of M` header) as the base in `analystExecution` and `promptFitPolicy`; zero-lesson overflow trims low-priority blocks and dropped blocks are recorded in run debug and events. No duplicate helper.
+- Regression tests: new `src/swarm/providers/inventedTokenCaps.test.ts` (5 tests), prompt trim tests in `promptFitPolicy.test.ts`, no-cap capture in `offlineReflection.test.ts`; updated changed-path tests and two repro tests that pinned the removed Groq 1,500 and OpenRouter 1,800 caps.
+
+## Checks
+- Changed-path tests: 21 files passed; new regression file 5/5.
+- `npm run lint` exit 0; `npm run build` exit 0; architecture map regenerated; `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0.
+- Pre-rebase full unit: 390 passed / 10 failed files; 3,194 passed / 11 failed / 6 skipped tests. All 10 failed files reproduce on clean `dce07e6` in focused runs.
+- Post-rebase (`f2f2febe`): changed-path plus main lesson/market suites 23 files / 262 tests pass; `npm run lint` exit 0; `npm run build` exit 0; architecture map regenerated; `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0. Main lesson-trim (`lessonWholeText`) and market-line (`seatScope`) suites pass with main's parser unchanged.
+
+---
+
 # Cut 5 Gate 3 Implementation (Afternoon Seat Scope Gate Helper)
 
 Branch: `plan/cut-5-gate-fixes` (PR #442, base `dce07e6` merged main with #441). Gate 3 only; Gate 1 and Gate 2 untouched pending Tyler approval.

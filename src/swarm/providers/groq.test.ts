@@ -42,14 +42,14 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
     });
 
     describe('computeGroqMaxTokens', () => {
-        it('defaults to 1024 for analyst and critic calls', () => {
+        it('uses the real 7,000 TPM remainder for analyst, critic, and manager calls', () => {
             const analystOptions = {
                 modelName: 'openai/gpt-oss-120b',
                 prompt: 'Analyze odds',
                 apiKey: 'test-key',
                 role: 'Market Proposer'
             };
-            expect(computeGroqMaxTokens(analystOptions, 500)).toBe(1024);
+            expect(computeGroqMaxTokens(analystOptions, 500)).toBe(6500);
 
             const criticOptions = {
                 modelName: 'openai/gpt-oss-120b',
@@ -57,21 +57,18 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
                 apiKey: 'test-key',
                 role: 'Risk Critic'
             };
-            expect(computeGroqMaxTokens(criticOptions, 500)).toBe(1024);
-        });
+            expect(computeGroqMaxTokens(criticOptions, 500)).toBe(6500);
 
-        it('defaults to 2048 for manager / compiler / judge calls', () => {
             const managerOptions = {
                 modelName: 'openai/gpt-oss-120b',
                 prompt: 'Synthesize analysis',
                 apiKey: 'test-key',
                 role: 'GodView Compiler'
             };
-            expect(computeGroqMaxTokens(managerOptions, 500)).toBe(2048);
+            expect(computeGroqMaxTokens(managerOptions, 500)).toBe(6500);
         });
 
-        it('clamps maxTokens so estimatedPromptTokens + maxTokens stays under 6000', () => {
-            // When prompt is 4,500 tokens, manager 2048 would exceed 6000 (4500 + 2048 = 6548)
+        it('bounds output by the real 7,000 TPM remainder with no low legacy clamp', () => {
             const managerOptions = {
                 modelName: 'openai/gpt-oss-120b',
                 prompt: 'Synthesize analysis',
@@ -79,11 +76,11 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
                 role: 'GodView Compiler'
             };
             const clamped = computeGroqMaxTokens(managerOptions, 4500);
-            expect(clamped).toBe(1500);
-            expect(4500 + clamped).toBeLessThanOrEqual(6000);
+            expect(clamped).toBe(2500);
+            expect(4500 + clamped).toBeLessThanOrEqual(7000);
         });
 
-        it('clamps caller-provided high maxTokens (e.g. 8192 or 5000) under 6000 budget', () => {
+        it('bounds caller-provided 8192 maxTokens by the real 7,000 TPM remainder, not a 6000 clamp', () => {
             const options = {
                 modelName: 'openai/gpt-oss-120b',
                 prompt: 'Analyze odds',
@@ -92,14 +89,14 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
                 role: 'Market Proposer'
             };
             const clamped = computeGroqMaxTokens(options, 2000);
-            expect(clamped).toBe(4000);
-            expect(2000 + clamped).toBeLessThanOrEqual(6000);
+            expect(clamped).toBe(5000);
+            expect(2000 + clamped).toBeLessThanOrEqual(7000);
             expect(clamped).not.toBe(8192);
         });
     });
 
     describe('GroqAdapter.call integration', () => {
-        it('never sends max_tokens: 8192 in request body and sends 1024 for analysts', async () => {
+        it('never sends max_tokens: 8192 and uses the real TPM remainder for analysts', async () => {
             let capturedBody: any = null;
             globalThis.fetch = vi.fn().mockImplementation(async (_url: string, init: any) => {
                 capturedBody = JSON.parse(init.body);
@@ -122,11 +119,11 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
             });
 
             expect(capturedBody).not.toBeNull();
-            expect(capturedBody.max_tokens).toBe(1024);
+            expect(capturedBody.max_tokens).toBe(6995);
             expect(capturedBody.max_tokens).not.toBe(8192);
         });
 
-        it('sends 2048 for manager calls', async () => {
+        it('uses the real TPM remainder for manager calls too', async () => {
             let capturedBody: any = null;
             globalThis.fetch = vi.fn().mockImplementation(async (_url: string, init: any) => {
                 capturedBody = JSON.parse(init.body);
@@ -149,7 +146,7 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
             });
 
             expect(capturedBody).not.toBeNull();
-            expect(capturedBody.max_tokens).toBe(2048);
+            expect(capturedBody.max_tokens).toBe(6995);
         });
 
         it('caps prompt in messages array to 6,000 characters', async () => {

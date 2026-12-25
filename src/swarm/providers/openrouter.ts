@@ -1,7 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { DEFAULT_REQUEST_POLICY, applyReasoningOutputReserve } from '../capabilityRegistry.ts';
+import { DEFAULT_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile } from '../capabilityRegistry.ts';
 
 export class OpenRouterAdapter implements ProviderAdapter {
     readonly providerName = 'openrouter';
@@ -28,12 +28,12 @@ export class OpenRouterAdapter implements ProviderAdapter {
 
         const reasoning = options.config?.reasoning;
         const reasoningDisabled = Boolean(reasoning && typeof reasoning === 'object' && (reasoning as any).enabled === false);
-        const baseMaxTokens = options.config?.maxTokens || DEFAULT_REQUEST_POLICY.defaultMaxOutputTokens;
-        // Scorecard calls carry a tight maxTokensCap (default 800 visible tokens). Add the
-        // model's hidden-reasoning reserve so thinking does not consume the whole answer budget.
-        const maxTokens = options.role !== 'billing-preflight' && (options.config?.maxTokensCap || baseMaxTokens <= 1024)
+        const modelProfile = getModelOutputProfile('openrouter', effectiveModel);
+        const baseMaxTokens = options.config?.maxTokens || modelProfile.realMaxOutputTokens;
+        const requestedMaxTokens = options.role !== 'billing-preflight'
             ? applyReasoningOutputReserve('openrouter', effectiveModel, baseMaxTokens, { reasoningDisabled })
             : baseMaxTokens;
+        const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens));
         return executeOpenAiCompatibleChat(options, {
             providerName: this.providerName,
             providerLabel: 'OpenRouter',

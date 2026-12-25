@@ -178,6 +178,46 @@ describe('promptFitPolicy fitSeatContent direct coverage', () => {
     expect(result.pages.map((page) => page.prompt).join('')).toContain('lesson-unit-299 keep this rule');
   });
 
+  it('trims a required lesson block first and records lessons plus low-priority drops', () => {
+    const lessonText = `Jarvis Shadow Lessons:\n${'L'.repeat(7000)}`;
+    const fixtureBase = {
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      kind: 'analyst' as const,
+      systemInstruction: 'rules',
+      paging: {
+        headers: [],
+        entries: [],
+        pagedSystemInstruction: 'rules',
+        blockOnlySystemInstruction: 'lesson only',
+        blockOnlySuffix: '',
+        requiredBlock: {
+          name: 'lessons',
+          text: lessonText,
+          split: () => null,
+        },
+        composePrompt: (page: any, extras: any) => `Block ${extras?.requiredBlockPage?.index ?? 0}/${extras?.requiredBlockPage?.total ?? 1}\n${extras?.requiredBlockText ?? ''}`,
+      },
+    };
+    const lessonsOnly = fitSeatContent({
+      ...fixtureBase,
+      prompt: `Task: analyze\n\n${lessonText}`,
+    });
+    expect(lessonsOnly.fits).toBe(true);
+    expect(lessonsOnly.fit.strategy).toBe('trimmed');
+    expect(lessonsOnly.fit.droppedBlocks).toContain('lessons');
+    expect(lessonsOnly.prompt).not.toContain('LLLL');
+
+    const withLowPriority = fitSeatContent({
+      ...fixtureBase,
+      prompt: `Task: analyze\n\n${lessonText}\n\nSlate: ${'S'.repeat(7000)}`,
+    });
+    expect(withLowPriority.fits).toBe(true);
+    expect(withLowPriority.fit.strategy).toBe('trimmed');
+    expect(withLowPriority.fit.droppedBlocks).toEqual(expect.arrayContaining(['lessons', 'low_priority_blocks']));
+    expect(withLowPriority.prompt).not.toContain('LLLL');
+  });
+
   it('returns unfit when no strategy fits', () => {
     const result = fitSeatContent({
       provider: 'groq',

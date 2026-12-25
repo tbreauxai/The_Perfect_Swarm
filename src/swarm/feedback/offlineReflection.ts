@@ -329,8 +329,7 @@ Output strictly valid JSON matching this schema:
     if (reflectionAgent && typeof reflectionAgent.run === 'function') {
         try {
             const raw = await reflectionAgent.run(reflectionPrompt, new SwarmContext(), {
-                responseMimeType: 'application/json',
-                maxTokens: 450
+                responseMimeType: 'application/json'
             });
             parsed = parseJsonSafe(raw);
         } catch {

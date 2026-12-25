@@ -22,8 +22,6 @@ export interface ModelCapabilities {
   criticInputTokens?: number;
   /** Effective per-call input-token cap used when fitting analyst page prompts. */
   seatInputTokens: number;
-  /** Effective per-call output-token cap. */
-  maxOutputTokens: number;
   /** Effective per-call total prompt character cap (system + prompt + schemas). */
   maxPromptChars: number;
   maxToolResultChars: number;
@@ -54,10 +52,7 @@ export interface ModelCapabilities {
   /** Adapter chat-mode caps (used by providers with a strict adapter prompt cap). */
   chatPromptChars?: number;
   morningPromptChars?: number;
-  chatMaxOutputTokens?: number;
   chatTpmBudget?: number;
-  minOutputTokens?: number;
-  maxCompletionTokens?: number;
   /** Manager total system+prompt token cap when the model has a tight TPM floor. */
   managerMaxTotalTokens?: number;
   /** Base provider call timeout for a one-page seat call (single page, unchanged). */
@@ -91,10 +86,6 @@ export type SeatOutputClass =
 
 export interface SeatRuntimeBudget {
   seatClass: SeatOutputClass;
-  /** Visible answer tokens expected from this seat's job. */
-  answerTokens: number;
-  /** Extra safety margin so a complete JSON object finishes. */
-  marginTokens: number;
   /** Per provider-target call deadline for this seat. */
   callDeadlineMs: number;
   /** Total deadline for the whole seat across targets/pages. */
@@ -109,66 +100,48 @@ export const MANAGER_CALL_DEADLINE_MS = 75_000;
 export const MANAGER_SEAT_DEADLINE_MS = 150_000;
 
 export const SEAT_RUNTIME_BUDGETS: Record<SeatOutputClass, SeatRuntimeBudget> = {
-  // Analysts write one small JSON object with a few picks.
   analyst: {
     seatClass: 'analyst',
-    answerTokens: 1_536,
-    marginTokens: 512,
     callDeadlineMs: ANALYST_CALL_DEADLINE_MS,
     seatDeadlineMs: ANALYST_SEAT_DEADLINE_MS,
   },
-  // The critic writes long reasons and row-level risk notes.
   critic: {
     seatClass: 'critic',
-    answerTokens: 3_584,
-    marginTokens: 512,
     callDeadlineMs: CRITIC_CALL_DEADLINE_MS,
     seatDeadlineMs: CRITIC_SEAT_DEADLINE_MS,
   },
-  // The manager writes the parley and page picks.
   manager: {
     seatClass: 'manager',
-    answerTokens: 3_584,
-    marginTokens: 512,
     callDeadlineMs: MANAGER_CALL_DEADLINE_MS,
     seatDeadlineMs: MANAGER_SEAT_DEADLINE_MS,
   },
   grader: {
     seatClass: 'grader',
-    answerTokens: 60,
-    marginTokens: 128,
     callDeadlineMs: 90_000,
     seatDeadlineMs: 210_000,
   },
   prompt_generator: {
     seatClass: 'prompt_generator',
-    answerTokens: 300,
-    marginTokens: 256,
     callDeadlineMs: 30_000,
     seatDeadlineMs: 90_000,
   },
   default: {
     seatClass: 'default',
-    answerTokens: 1_500,
-    marginTokens: 512,
     callDeadlineMs: 30_000,
     seatDeadlineMs: 90_000,
   },
 };
 
 export interface ModelOutputProfile {
-  /** Real model maximum output tokens. */
+  /** Real model maximum output tokens enforced by the provider. */
   realMaxOutputTokens: number;
-  /** Hidden-thinking tokens reserved per call for this provider/model. */
+  /** Hidden-thinking reserve used only when a caller cap still binds. */
   reasoningReserveTokens: number;
-  /** Practical per-call maximum when the provider has a tighter working limit. */
-  practicalMaxOutputTokens: number;
 }
 
 const DEFAULT_MODEL_OUTPUT_PROFILE: ModelOutputProfile = {
   realMaxOutputTokens: 16_384,
   reasoningReserveTokens: 0,
-  practicalMaxOutputTokens: 8_192,
 };
 
 interface OutputProfileRule {
@@ -178,22 +151,15 @@ interface OutputProfileRule {
 
 export interface BaseProviderRequestPolicy {
   defaultTimeoutMs: number;
-  defaultMaxOutputTokens: number;
   toolLoopCallDeadlineMs: number;
 }
 
 export interface GeminiProviderRequestPolicy extends BaseProviderRequestPolicy {
   proposerTimeoutCapMs: number;
   probeMinOutputTokens: number;
-  gemini3Or4MinOutputTokens: number;
 }
 
-export interface GroqProviderRequestPolicy extends BaseProviderRequestPolicy {
-  legacyTokenClamp: number;
-  legacyDefaultOutputTokens: number;
-  legacyManagerOutputTokens: number;
-  legacyMinOutputTokens: number;
-}
+export type GroqProviderRequestPolicy = BaseProviderRequestPolicy;
 
 export interface NvidiaProviderRequestPolicy extends BaseProviderRequestPolicy {
   quantTimeoutMs: number;
@@ -203,8 +169,6 @@ export interface NvidiaProviderRequestPolicy extends BaseProviderRequestPolicy {
   criticMaxTimeoutMs: number;
   superFallbackTimeoutMs: number;
   defaultNonSlowTimeoutMs: number;
-  nonReasoningDefaultOutputTokens: number;
-  superFallbackMaxOutputTokens: number;
 }
 
 export type ProviderRequestPolicy =
@@ -215,7 +179,6 @@ export type ProviderRequestPolicy =
 
 export const DEFAULT_REQUEST_POLICY: BaseProviderRequestPolicy = Object.freeze({
   defaultTimeoutMs: 30_000,
-  defaultMaxOutputTokens: 8_192,
   toolLoopCallDeadlineMs: 30_000,
 });
 
@@ -224,16 +187,11 @@ export const GEMINI_REQUEST_POLICY: GeminiProviderRequestPolicy = Object.freeze(
   toolLoopCallDeadlineMs: 20_000,
   proposerTimeoutCapMs: 45_000,
   probeMinOutputTokens: 256,
-  gemini3Or4MinOutputTokens: 4_096,
 });
 
 export const GROQ_REQUEST_POLICY: GroqProviderRequestPolicy = Object.freeze({
   ...DEFAULT_REQUEST_POLICY,
   toolLoopCallDeadlineMs: 20_000,
-  legacyTokenClamp: 6_000,
-  legacyDefaultOutputTokens: 1_024,
-  legacyManagerOutputTokens: 2_048,
-  legacyMinOutputTokens: 256,
 });
 
 export const NVIDIA_REQUEST_POLICY: NvidiaProviderRequestPolicy = Object.freeze({
@@ -245,8 +203,6 @@ export const NVIDIA_REQUEST_POLICY: NvidiaProviderRequestPolicy = Object.freeze(
   criticMaxTimeoutMs: 150_000,
   superFallbackTimeoutMs: 45_000,
   defaultNonSlowTimeoutMs: 25_000,
-  nonReasoningDefaultOutputTokens: 2_048,
-  superFallbackMaxOutputTokens: 8_192,
 });
 
 /** Global provider call timeout used by the limiter. */
@@ -299,7 +255,6 @@ const DEFAULT_CAPABILITIES: ModelCapabilities = {
   contextTokens: 128_000,
   maxInputTokens: 8_000,
   seatInputTokens: 8_000,
-  maxOutputTokens: 1_500,
   maxPromptChars: 28_000,
   maxToolResultChars: 16_000,
   maxToolCalls: 20,
@@ -328,7 +283,6 @@ const GROQ_DEFAULTS: CapabilityOverrides = {
   // window instead of the old 1500-token cap that rejected real critic prompts.
   criticInputTokens: 7_000,
   seatInputTokens: 7_000,
-  maxOutputTokens: 800,
   maxPromptChars: 5_600,
   maxToolResultChars: 2_000,
   maxToolCalls: 6,
@@ -349,9 +303,7 @@ const GROQ_DEFAULTS: CapabilityOverrides = {
   managerInputTokens: 5_800,
   chatPromptChars: 18_000,
   morningPromptChars: 6_000,
-  chatMaxOutputTokens: 2_000,
   chatTpmBudget: 7_000,
-  minOutputTokens: 800,
   managerMaxTotalTokens: 5_800,
   seatTimeoutBaseMs: 18_000,
   seatTimeoutPerPageMs: 6_000,
@@ -361,11 +313,10 @@ const GROQ_DEFAULTS: CapabilityOverrides = {
 };
 
 const GEMINI_DEFAULTS: CapabilityOverrides = {
-  contextSize: 1_000_000,
-  contextTokens: 1_000_000,
+  contextSize: 1_048_576,
+  contextTokens: 1_048_576,
   maxInputTokens: 8_000,
   seatInputTokens: 8_000,
-  maxOutputTokens: 1_500,
   maxPromptChars: 28_000,
   maxToolResultChars: 16_000,
   maxToolCalls: 20,
@@ -392,7 +343,6 @@ const COHERE_DEFAULTS: CapabilityOverrides = {
   contextTokens: 256_000,
   maxInputTokens: 8_000,
   seatInputTokens: 8_000,
-  maxOutputTokens: 1_500,
   maxPromptChars: 28_000,
   maxToolResultChars: 16_000,
   maxToolCalls: 20,
@@ -418,7 +368,6 @@ const OPENROUTER_DEFAULTS: CapabilityOverrides = {
   contextTokens: 200_000,
   maxInputTokens: 6_000,
   seatInputTokens: 6_000,
-  maxOutputTokens: 1_500,
   maxPromptChars: 22_000,
   maxToolResultChars: 12_000,
   maxToolCalls: 20,
@@ -444,7 +393,6 @@ const NVIDIA_DEFAULTS: CapabilityOverrides = {
   contextTokens: 131_072,
   maxInputTokens: 8_000,
   seatInputTokens: 8_000,
-  maxOutputTokens: 1_500,
   maxPromptChars: 28_000,
   maxToolResultChars: 16_000,
   maxToolCalls: 20,
@@ -470,7 +418,6 @@ const CLOUDFLARE_DEFAULTS: CapabilityOverrides = {
   contextTokens: 131_072,
   maxInputTokens: 6_000,
   seatInputTokens: 6_000,
-  maxOutputTokens: 1_500,
   maxPromptChars: 22_000,
   maxToolResultChars: 12_000,
   maxToolCalls: 20,
@@ -502,7 +449,6 @@ const PROVIDER_CAPABILITY_REGISTRATIONS: Record<string, ProviderCapabilityRegist
     capabilities: GROQ_DEFAULTS,
     overrides: {
       'openai/gpt-oss-120b': {
-        maxCompletionTokens: 1_500,
         // Published free-tier limit is 8K TPM; the limiter keeps a 7K floor.
         publishedTokensPerMinute: 8_000,
         // Observed key cap is 100 RPD; keep the pre-call model counter below the 429.
@@ -516,27 +462,23 @@ const PROVIDER_CAPABILITY_REGISTRATIONS: Record<string, ProviderCapabilityRegist
         tokensPerMinute: 12_000,
         publishedTokensPerMinute: 12_000,
       },
-      'qwen/qwen3.8-27b': {
-        maxCompletionTokens: 1_500,
-      },
     },
     outputProfiles: [
-      // Groq gpt-oss is TPM-bound; the existing chat/scorecard practical cap stays 1,500.
       {
         test: /gpt-oss-120b/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 1_024, practicalMaxOutputTokens: 1_500 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 1_024 },
       },
       {
         test: /gpt-oss-20b/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 1_024, practicalMaxOutputTokens: 2_000 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 1_024 },
       },
       {
         test: /qwen3\.8-27b/,
-        profile: { realMaxOutputTokens: 16_384, reasoningReserveTokens: 1_024, practicalMaxOutputTokens: 1_500 },
+        profile: { realMaxOutputTokens: 16_384, reasoningReserveTokens: 1_024 },
       },
       {
         test: /.*/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 0, practicalMaxOutputTokens: 2_000 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 },
       },
     ],
     requestPolicy: GROQ_REQUEST_POLICY,
@@ -546,39 +488,43 @@ const PROVIDER_CAPABILITY_REGISTRATIONS: Record<string, ProviderCapabilityRegist
     capabilities: GEMINI_DEFAULTS,
     overrides: {
       'gemini-3.5-flash-lite': {
-        contextSize: 1_000_000,
-        contextTokens: 1_000_000,
+        contextSize: 1_048_576,
+        contextTokens: 1_048_576,
       },
       'gemini-3.8-flash': {
-        contextSize: 1_000_000,
-        contextTokens: 1_000_000,
+        contextSize: 1_048_576,
+        contextTokens: 1_048_576,
       },
       'gemini-3.1-flash-lite': {
-        contextSize: 1_000_000,
-        contextTokens: 1_000_000,
+        contextSize: 1_048_576,
+        contextTokens: 1_048_576,
       },
     },
     outputProfiles: [
-      // Gemini 4 always thinks; hidden thinking counts against maxOutputTokens.
+      // Gemini 4 always thinks; hidden thinking counts against output tokens.
       {
         test: /gemini-4-helium/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144, practicalMaxOutputTokens: 16_384 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144 },
       },
       {
         test: /gemini-4-hydrogen/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144, practicalMaxOutputTokens: 16_384 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144 },
       },
       {
         test: /gemini-3\.[68]-flash/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 16_384 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 },
       },
       {
         test: /gemini-3\.[15]-flash-lite/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 2_048, practicalMaxOutputTokens: 8_192 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 2_048 },
       },
       {
         test: /gemini-(?:3|4)(?:[-.]|$)/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 16_384 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 },
+      },
+      {
+        test: /.*/,
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 },
       },
     ],
     requestPolicy: GEMINI_REQUEST_POLICY,
@@ -588,8 +534,16 @@ const PROVIDER_CAPABILITY_REGISTRATIONS: Record<string, ProviderCapabilityRegist
     capabilities: COHERE_DEFAULTS,
     outputProfiles: [
       {
+        test: /command-a-plus/,
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 },
+      },
+      {
+        test: /command-a-reasoning/,
+        profile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 4_096 },
+      },
+      {
         test: /.*/,
-        profile: { realMaxOutputTokens: 8_192, reasoningReserveTokens: 0, practicalMaxOutputTokens: 8_192 },
+        profile: { realMaxOutputTokens: 8_192, reasoningReserveTokens: 0 },
       },
     ],
     requestPolicy: DEFAULT_REQUEST_POLICY,
@@ -605,12 +559,16 @@ const PROVIDER_CAPABILITY_REGISTRATIONS: Record<string, ProviderCapabilityRegist
     },
     outputProfiles: [
       {
+        test: /super-vl|nemotron-3\.5-super/,
+        profile: { realMaxOutputTokens: 131_072, reasoningReserveTokens: 6_144 },
+      },
+      {
         test: /nemotron|openrouter\/free|gpt-oss|deepseek|qwq|reason/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 8_192 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 },
       },
       {
         test: /.*/,
-        profile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 0, practicalMaxOutputTokens: 8_192 },
+        profile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 0 },
       },
     ],
     requestPolicy: DEFAULT_REQUEST_POLICY,
@@ -629,23 +587,23 @@ const PROVIDER_CAPABILITY_REGISTRATIONS: Record<string, ProviderCapabilityRegist
     outputProfiles: [
       {
         test: /super-vl|nemotron-3\.5-super/,
-        profile: { realMaxOutputTokens: 131_072, reasoningReserveTokens: 6_144, practicalMaxOutputTokens: 16_384 },
+        profile: { realMaxOutputTokens: 131_072, reasoningReserveTokens: 6_144 },
       },
       {
         test: /ultra|550b/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144, practicalMaxOutputTokens: 16_384 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144 },
       },
       {
         test: /lightning/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 8_192 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 },
       },
       {
         test: /nemotron|deepseek-r1|qwq/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 8_192 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 },
       },
       {
         test: /.*/,
-        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 0, practicalMaxOutputTokens: 8_192 },
+        profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 },
       },
     ],
     requestPolicy: NVIDIA_REQUEST_POLICY,
@@ -654,19 +612,18 @@ const PROVIDER_CAPABILITY_REGISTRATIONS: Record<string, ProviderCapabilityRegist
   cloudflare: {
     capabilities: CLOUDFLARE_DEFAULTS,
     outputProfiles: [
-      // Cloudflare gpt-oss hides reasoning inside completion tokens; it needs a larger
-      // completion cap than a non-reasoning Llama call on the same provider.
+      // Cloudflare gpt-oss hides reasoning inside completion tokens.
       {
         test: /gpt-oss-120b/,
-        profile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 6_144, practicalMaxOutputTokens: 16_384 },
+        profile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 6_144 },
       },
       {
         test: /gpt-oss/,
-        profile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 8_192 },
+        profile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 4_096 },
       },
       {
         test: /.*/,
-        profile: { realMaxOutputTokens: 16_384, reasoningReserveTokens: 0, practicalMaxOutputTokens: 8_192 },
+        profile: { realMaxOutputTokens: 16_384, reasoningReserveTokens: 0 },
       },
     ],
     requestPolicy: DEFAULT_REQUEST_POLICY,
@@ -891,50 +848,26 @@ export function getModelOutputProfile(provider?: string, model?: string): ModelO
   return match ? { ...match.profile } : { ...DEFAULT_MODEL_OUTPUT_PROFILE };
 }
 
-export interface SeatOutputCap {
-  seatClass: SeatOutputClass;
-  thinkingTokens: number;
-  answerTokens: number;
-  marginTokens: number;
-  cap: number;
-  realMaxOutputTokens: number;
-  practicalMaxOutputTokens: number;
-}
-
 export function getSeatRuntimeBudget(role?: string, id?: string): SeatRuntimeBudget {
   return { ...SEAT_RUNTIME_BUDGETS[classifySeatOutputClass(role, id)] };
 }
 
-export function getSeatOutputCap(provider?: string, model?: string, role?: string, id?: string): SeatOutputCap {
-  const seatClass = classifySeatOutputClass(role, id);
-  const seat = SEAT_RUNTIME_BUDGETS[seatClass];
-  const modelProfile = getModelOutputProfile(provider, model);
-  const raw = modelProfile.reasoningReserveTokens + seat.answerTokens + seat.marginTokens;
-  const boundedByReal = Math.min(raw, modelProfile.realMaxOutputTokens);
-  const bounded = Math.min(boundedByReal, modelProfile.practicalMaxOutputTokens);
-  return {
-    seatClass,
-    thinkingTokens: modelProfile.reasoningReserveTokens,
-    answerTokens: seat.answerTokens,
-    marginTokens: seat.marginTokens,
-    cap: Math.max(1, Math.floor(bounded)),
-    realMaxOutputTokens: modelProfile.realMaxOutputTokens,
-    practicalMaxOutputTokens: modelProfile.practicalMaxOutputTokens,
-  };
+/** Real provider maximum output tokens for the model (no seat-invented cap). */
+export function getProviderMaxOutputTokens(provider?: string, model?: string): number {
+  return getModelOutputProfile(provider, model).realMaxOutputTokens;
 }
 
-/** Bounds an explicit caller cap by the same real model maximum. */
+/** Bounds an explicit caller cap only by the real model maximum. */
 export function boundExplicitOutputCap(provider: string | undefined, model: string | undefined, requested: number): number {
   const profile = getModelOutputProfile(provider, model);
-  const finite = Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : profile.practicalMaxOutputTokens;
-  return Math.max(1, Math.min(finite, profile.realMaxOutputTokens, profile.practicalMaxOutputTokens));
+  const finite = Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : profile.realMaxOutputTokens;
+  return Math.max(1, Math.min(finite, profile.realMaxOutputTokens));
 }
 
 /**
- * Adds the model's hidden-reasoning reserve on top of the caller's visible answer
- * budget. A reasoning model can otherwise spend every completion token on hidden
- * thinking and return finish_reason=length with zero visible content.
- * Non-reasoning models keep the requested cap unchanged.
+ * Adds the model's hidden-reasoning reserve only when a caller cap still binds
+ * below the provider's real maximum. At the provider max, clamping to the real
+ * maximum leaves the budget unchanged. Non-reasoning models keep the cap.
  */
 export function applyReasoningOutputReserve(
   provider: string | undefined,
@@ -945,7 +878,7 @@ export function applyReasoningOutputReserve(
   const finite = Number.isFinite(requestedMaxTokens) && requestedMaxTokens > 0 ? Math.floor(requestedMaxTokens) : 0;
   if (finite <= 0) return requestedMaxTokens;
   const profile = getModelOutputProfile(provider, model);
-  if (options.reasoningDisabled || profile.reasoningReserveTokens <= 0) return finite;
+  if (options.reasoningDisabled || profile.reasoningReserveTokens <= 0) return Math.min(finite, profile.realMaxOutputTokens);
   const withReserve = finite + profile.reasoningReserveTokens;
-  return Math.max(1, Math.min(withReserve, profile.realMaxOutputTokens, profile.practicalMaxOutputTokens));
+  return Math.max(1, Math.min(withReserve, profile.realMaxOutputTokens));
 }

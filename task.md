@@ -1,3 +1,32 @@
+# Remove Invented Completion-Token Caps
+
+Branch: `freebuff/remove-invented-token-caps` from main `f2f2febec69a6b2c314ed767ae4b487536e565de` (rebased over PRs #442–#446; original base `dce07e6`). No merge, deploy, flag, env, migration, or odds pull.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Audited every completion-token cap, prompt/input guard, page limit, and timeout in the swarm path against `docs/FREE_PROVIDER_REFERENCE.md`; audit table in `walkthrough.md`.
+- [x] Split limits: remove invented completion caps; keep real provider limits (Groq TPM/prompt chars, Gemini window, per-provider input caps); keep reasoning reserve only on caps that still bind.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Removed `SCORECARD_ANALYST_MAX_TOKENS` (800), `SCORECARD_CRITIC_MAX_TOKENS` (2000), `getSeatOutputCap` answer/margin budgets, capability `maxOutputTokens`/`minOutputTokens`/`chatMaxOutputTokens`/`maxCompletionTokens`, `practicalMaxOutputTokens`, request-policy output defaults, Groq chat/min/gpt-oss caps and skip, NVIDIA super fallback cap, Gemini 3/4 min floor, emergency 200, offline reflection 450, and shadow scorecard caps.
+- [x] Default completion budget is now the provider real model maximum; explicit caller caps stay bounded only by that maximum; reasoning reserve applies only when an explicit cap binds below it (clamped to real max). Groq uses the real 7,000-token TPM remainder and sends any positive remainder instead of skipping.
+- [x] Replaced lesson-overflow seat failures (`analystExecution`, `promptFitPolicy`) with trimming: lessons first, then low-priority blocks, recording dropped blocks and a `Prompt Trimmed for Provider Budget` event. Kept Groq prompt chars, Gemini window (corrected to 1,048,576), input caps, paging, timeouts, and probe caps unchanged.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Added `src/swarm/providers/inventedTokenCaps.test.ts` covering removed 800/2000 constants, provider real-max defaults across all adapters, reasoning reserve only on binding caps, Groq remainder/no-skip/1,500-clamp removal, and a reasoning model needing >800 visible tokens; added promptFitPolicy lesson/low-priority drop coverage and offlineReflection no-cap assertion.
+- [x] Changed-path tests 21/21 files pass; `npm run lint`, `npm run build`, `node scripts/generate-architecture-map.mjs`, `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0. Full unit results recorded in `walkthrough.md`.
+- [x] Post-rebase onto `bc9a2df9`: changed-path 21 files / 240 tests pass; `npm run lint`, `npm run build`, architecture map, `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0.
+- [x] Post-rebase onto `f2f2febe`: changed-path + main lesson/market suites 23 files / 262 tests pass; `npm run lint`, `npm run build`, architecture map, `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0.
+
+## **[Stage 4 | Persona: Scribe]** (rebases)
+- [x] Rebased onto `bc9a2df9`; kept main's `fitLessonSectionToBudget` lesson-first order and `Retrieved N of M` header as the base, kept low-priority trim fallback with drop records, kept provider real-max defaults and Groq TPM remainder; no invented cap restored and no duplicate lesson helper.
+- [x] Rebased onto `f2f2febe`; kept main's market-movement key-numbers parser and its regression test unchanged, kept all main changes from #442–#446, and dropped nothing.
+
+## **[Stage 5 | Persona: Git Master]**
+- [x] Commit, push branch, open one PR against `main`; no merge or deploy.
+- [x] Pushed PR #445 updated heads; no PR merge or deploy.
+
+---
+
 ## **[Scoped Market Key-Numbers Fix | 2026-12-25 | `fix/seat-scope-market-key-numbers`]**
 Base: `main` `bc9a2df9`. Fixes scoped prompt key-numbers line leaking `spread]` and dropping Delta (`- Key numbers: spread] | Open: ... -> Current: ...`).
 - [x] Architect: `extractMarketKeyNumbers` split the raw summary on pipes/newlines and sliced the first two matching segments, which leaked the header fragment and dropped Delta/Divergence.

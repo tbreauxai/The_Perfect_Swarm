@@ -39,9 +39,11 @@ describe('Meta-Learning Failure Reflection (offline)', () => {
 
     it('executes reflection prompt with agent, parses rule, and upserts graded lesson', async () => {
         let capturedPrompt = '';
+        let capturedConfig: any;
         const mockAgent = {
-            async run(prompt: string) {
+            async run(prompt: string, _context: any, config: any) {
                 capturedPrompt = prompt;
+                capturedConfig = config;
                 return JSON.stringify({
                     rule: 'Do not extrapolate momentum across liquidity regime shifts.',
                     reason: 'Unstated assumption that trading volume would remain above $1M failed.',
@@ -66,6 +68,8 @@ describe('Meta-Learning Failure Reflection (offline)', () => {
             agent: mockAgent as any
         });
 
+        expect(capturedConfig?.maxTokens).toBeUndefined();
+        expect(capturedConfig?.maxTokensCap).toBeUndefined();
         expect(capturedPrompt).toContain('What unstated assumption or missed anomaly caused this prediction to fail?');
         expect(capturedPrompt).toContain('Formulate 1 concise, preventative, actionable rule');
         expect(result.rule).toBe('Do not extrapolate momentum across liquidity regime shifts.');

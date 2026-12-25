@@ -41,7 +41,7 @@ describe("Groq mode budget (PS2)", () => {
     globalProviderLimiter.reset();
   });
 
-  it("chat: an 18k-char prompt is capped at 18,000 chars and gets max_tokens <= 2000", async () => {
+  it("chat: an 18k-char prompt is capped at 18,000 chars and uses the real 7,000 TPM remainder", async () => {
     await new GroqAdapter().call({
       modelName: "openai/gpt-oss-120b",
       prompt: "x".repeat(25_000),
@@ -51,23 +51,22 @@ describe("Groq mode budget (PS2)", () => {
     });
     const userMsg = bodies[0].messages.find((m: any) => m.role === "user");
     expect(userMsg.content.length).toBe(GROQ_CHAT_PROMPT_CHARS);
-    expect(bodies[0].max_tokens).toBeLessThanOrEqual(2000);
-    expect(bodies[0].max_tokens).toBe(computeGroqChatMaxTokens(18_000)); // min(2000, 7000 - 4500) = 2000
+    expect(bodies[0].max_tokens).toBe(computeGroqChatMaxTokens(18_000, "openai/gpt-oss-120b")); // min(65536, 7000 - 4500) = 2500
+    expect(bodies[0].max_tokens).toBe(2500);
     expect(computeGroqChatMaxTokens(24_000)).toBe(1000); // 7000 - 6000
   });
 
-  it("chat: a prompt that leaves < 800 max_tokens skips Groq without calling the API", async () => {
-    await expect(
-      new GroqAdapter().call({
-        modelName: "openai/gpt-oss-120b",
-        prompt: "x".repeat(18_000),
-        systemInstruction: "S".repeat(8_000), // 26,000 chars -> 6,500 tokens -> 500 < 800
-        apiKey: "gsk-test",
-        role: "Data Analyst",
-        config: { groqMode: "chat" },
-      }),
-    ).rejects.toBeInstanceOf(LimiterSkipError);
-    expect(globalThis.fetch).not.toHaveBeenCalled();
+  it("chat: a prompt that leaves under 800 max_tokens still sends with the real TPM remainder", async () => {
+    await new GroqAdapter().call({
+      modelName: "openai/gpt-oss-120b",
+      prompt: "x".repeat(18_000),
+      systemInstruction: "S".repeat(7_000), // 25,000 chars -> 6,250 tokens -> 750 < 800
+      apiKey: "gsk-test",
+      role: "Data Analyst",
+      config: { groqMode: "chat" },
+    });
+    expect(globalThis.fetch).toHaveBeenCalled();
+    expect(bodies[0].max_tokens).toBe(750);
   });
 
   it("chat: Agent.run stops with a named fit result instead of switching provider when Groq content is oversized", async () => {
@@ -105,7 +104,7 @@ describe("Groq mode budget (PS2)", () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
-  it("morning (and no mode): unchanged legacy 6k cap and computeGroqMaxTokens values", async () => {
+  it("morning (and no mode): 6k prompt cap and real TPM remainder, no low legacy token clamp", async () => {
     const managerOpts = {
       modelName: "openai/gpt-oss-120b",
       prompt: "x".repeat(30_000),
@@ -121,7 +120,7 @@ describe("Groq mode budget (PS2)", () => {
     for (const body of bodies) {
       const userMsg = body.messages.find((m: any) => m.role === "user");
       expect(userMsg.content.length).toBe(6000);
-      expect(body.max_tokens).toBe(4500); // 6000 - ceil(6000/4)
+      expect(body.max_tokens).toBe(5500); // 7000 - ceil(6000/4)
       expect(body.max_tokens).toBe(
         computeGroqMaxTokens(managerOpts as any, 1500),
       );
@@ -134,6 +133,6 @@ describe("Groq mode budget (PS2)", () => {
       role: "Market Proposer",
       config: { groqMode: "morning" },
     });
-    expect(bodies[2].max_tokens).toBe(1024);
+    expect(bodies[2].max_tokens).toBe(6995);
   });
 });
