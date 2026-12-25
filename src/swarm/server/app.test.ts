@@ -422,5 +422,7 @@ describe('Contract Tests', () => {
         const res = await contractApp.fetch(req, testEnv);
         // Should not reject with 413 Payload Too Large
         expect(res.status).not.toBe(413);
+        // Cancel the SSE stream so the background workflow stops before worker teardown.
+        await res.body?.cancel();
     });
 });
