@@ -3,6 +3,7 @@ import type { MorningRecord } from './morningRecord.ts';
 import { morningRecordFromJudgmentRow } from './morningRecord.ts';
 import type { SupabaseConfig } from './supabase.ts';
 import { querySupabase } from './supabase.ts';
+import { parseGameHeaders } from '../context/gameHeaders.ts';
 
 export const AFTERNOON_MORNING_BASE_FLAG = 'AFTERNOON_MORNING_BASE';
 
@@ -38,8 +39,47 @@ export interface AfternoonSlateGame {
   homeTeam: string;
   awayTeam: string;
   commenceTime?: string;
+  /** Board row mappings (R1, R2, ...) for this game, kept so picks tie back to their row. */
+  rows?: string;
   morningRecord: MorningRecord | null;
   current?: AfternoonCurrentSnapshot | null;
+}
+
+/** Board row mappings by event id from the compact board lines (rows=R1:..., R2:...). */
+export function rowsFromBoardData(data: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const header of parseGameHeaders(data)) {
+    const rows = (header.options || [])
+      .filter((option) => option.id && /^R\d+$/i.test(option.id))
+      .map((option) => `${option.id.toUpperCase()}:${String(option.text || '').trim()}`)
+      .filter((entry) => !entry.endsWith(':'))
+      .join(', ');
+    if (rows) out.set(header.eventId, rows);
+  }
+  return out;
+}
+
+function hasFanDuelLine(row: ValidatedEventContextRow): boolean {
+  const odds = Array.isArray(row.sections?.odds) ? row.sections!.odds : [];
+  return odds.some((entry: any) => {
+    if (String(entry?.book || '').toLowerCase() !== 'fanduel') return false;
+    const hasNumber = (v: unknown) => v !== null && v !== undefined && v !== '';
+    return (
+      hasNumber(entry.spread_home) ||
+      hasNumber(entry.spread_away) ||
+      hasNumber(entry.total) ||
+      hasNumber(entry.ml_home) ||
+      hasNumber(entry.ml_away) ||
+      (Boolean(entry.market) && (hasNumber(entry.line) || hasNumber(entry.american_price)))
+    );
+  });
+}
+
+/** Seat-scope coverage filter: only games with a FanDuel line and a fresh snapshot. */
+export function isAfternoonScopeEligible(row: ValidatedEventContextRow): boolean {
+  if (row.status === 'unavailable' || !row.sections) return false;
+  if ((row.freshness_violations || []).some((v) => String(v).toLowerCase() === 'odds')) return false;
+  return hasFanDuelLine(row);
 }
 
 export interface AfternoonGameDelta {
@@ -204,8 +244,9 @@ function formatMorningLine(game: AfternoonSlateGame, delta: AfternoonGameDelta |
   const record = game.morningRecord;
   const teams = `${game.awayTeam} @ ${game.homeTeam}`;
   const start = game.commenceTime || record?.commenceTime || 'TBD';
+  const rowsPart = game.rows ? ` | rows=${game.rows}` : '';
   if (!record) {
-    return `GAME ${game.eventId} | ${teams} | start=${start} | morning: unavailable | key: unavailable | moved=${delta ? 'true' : 'false'}`;
+    return `GAME ${game.eventId} | ${teams} | start=${start}${rowsPart} | morning: unavailable | key: unavailable | moved=${delta ? 'true' : 'false'}`;
   }
   const verdictLabel = record.verdict.side === 'pass'
     ? 'PASS'
@@ -218,7 +259,7 @@ function formatMorningLine(game: AfternoonSlateGame, delta: AfternoonGameDelta |
       : record.critic_reason
         ? ` | critic: unavailable (${record.critic_reason})`
         : '';
-  return `GAME ${record.eventId} | ${teams} | start=${start} | morning: ${verdictLabel} conf=${fmtPercent(record.confidence)} | ${formatKeyNumbers(record)} | moved=${moved ? 'true' : 'false'}${criticNote}`;
+  return `GAME ${record.eventId} | ${teams} | start=${start}${rowsPart} | morning: ${verdictLabel} conf=${fmtPercent(record.confidence)} | ${formatKeyNumbers(record)} | moved=${moved ? 'true' : 'false'}${criticNote}`;
 }
 
 export function buildAfternoonPrompt(input: {
@@ -316,30 +357,38 @@ function currentSnapshotFromContextRow(row: ValidatedEventContextRow): Afternoon
 
 /**
  * Builds the afternoon prompt from the priced slate rows plus the stored morning records.
- * Every priced row stays in the list; delta blocks are only emitted for moved games.
+ * Only games with a FanDuel line and a fresh snapshot stay in the seat scope; delta blocks
+ * are only emitted for moved games.
  */
 export function buildAfternoonPromptFromContext(input: {
   storeRead: Extract<GameContextStoreReadResult, { status: 'ok' }>;
   morningRecords: Map<string, MorningRecord> | Record<string, MorningRecord>;
   asOf?: string;
+  /** Live board lines; supplies the R# row mappings the compact prompt must keep. */
+  boardData?: string;
 }): AfternoonPromptBuildResult {
   const records = input.morningRecords instanceof Map
     ? input.morningRecords
     : new Map(Object.entries(input.morningRecords));
-  const games: AfternoonSlateGame[] = input.storeRead.results.map((row) => {
-    const record = records.get(row.event_id) ?? null;
-    const sections = row.sections;
-    return {
-      eventId: row.event_id,
-      gameDate: sections?.game.game_date ?? row.game_date,
-      sport: sections?.game.sport ?? row.sport,
-      homeTeam: sections?.game.home_team ?? record?.homeTeam ?? '',
-      awayTeam: sections?.game.away_team ?? record?.awayTeam ?? '',
-      commenceTime: sections?.game.scheduled_start ?? record?.commenceTime ?? '',
-      morningRecord: record,
-      current: currentSnapshotFromContextRow(row)
-    };
-  });
+  const rowsByEvent = input.boardData ? rowsFromBoardData(input.boardData) : new Map<string, string>();
+  const games: AfternoonSlateGame[] = input.storeRead.results
+    .filter(isAfternoonScopeEligible)
+    .map((row) => {
+      const record = records.get(row.event_id) ?? null;
+      const sections = row.sections;
+      const rows = rowsByEvent.get(row.event_id);
+      return {
+        eventId: row.event_id,
+        gameDate: sections?.game.game_date ?? row.game_date,
+        sport: sections?.game.sport ?? row.sport,
+        homeTeam: sections?.game.home_team ?? record?.homeTeam ?? '',
+        awayTeam: sections?.game.away_team ?? record?.awayTeam ?? '',
+        commenceTime: sections?.game.scheduled_start ?? record?.commenceTime ?? '',
+        ...(rows ? { rows } : {}),
+        morningRecord: record,
+        current: currentSnapshotFromContextRow(row)
+      };
+    });
   const built = buildAfternoonPrompt({ asOf: input.asOf ?? input.storeRead.asOf, games });
   return {
     ...built,

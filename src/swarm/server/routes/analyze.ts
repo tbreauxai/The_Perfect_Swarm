@@ -189,7 +189,7 @@ async function applyAfternoonMorningBase(opts: {
     date?: string;
     eventIds?: string[];
     fetchFn?: typeof fetch;
-}): Promise<{ data: string; metrics: AfternoonMorningBaseMetrics } | null> {
+}): Promise<{ data: string; metrics: AfternoonMorningBaseMetrics; liveBoardData: string } | null> {
     if (!isAfternoonMorningBaseEnabled(opts.env)) return null;
     const storeRead = opts.preloadedGameContext;
     if (!storeRead || storeRead.status !== 'ok' || storeRead.results.length === 0 || typeof opts.data !== 'string') {
@@ -211,11 +211,13 @@ async function applyAfternoonMorningBase(opts: {
         const built = buildAfternoonPromptFromContext({
             storeRead,
             morningRecords,
-            asOf: storeRead.asOf
+            asOf: storeRead.asOf,
+            boardData: opts.data
         });
         const merged = mergeAfternoonMorningBaseData(opts.data, storeRead.formattedBlock, built.prompt);
         return {
             data: merged.data,
+            liveBoardData: opts.data,
             metrics: {
                 promptCharsBefore: merged.promptCharsBefore,
                 promptCharsAfter: merged.promptCharsAfter,
@@ -451,6 +453,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 let slimMeta: { eventIds?: string[]; date?: string; sport?: string } = {};
                 let preloadedGameContext: GameContextStoreReadResult | undefined;
                 let afternoonMorningBase: AfternoonMorningBaseMetrics | undefined;
+                let afternoonLiveBoardData: string | undefined;
                 const isSlimRequest = isSlimSwarmRequest(body) || body?.payload === 'slim-v1';
                 if (isSeedManifest) {
                     task = body.task || `Analyze candidate ${body.candidate_id} for ${body.market_type || 'game'}`;
@@ -619,6 +622,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     if (applied) {
                         data = applied.data;
                         afternoonMorningBase = applied.metrics;
+                        afternoonLiveBoardData = applied.liveBoardData;
                     } else if (
                         preloadedGameContext?.status === 'ok' &&
                         preloadedGameContext.formattedBlock &&
@@ -689,6 +693,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     retrievalScope: scopeCheck.scope,
                     ...(body.callerScorecards ? { callerScorecards: body.callerScorecards } : {}),
                     ...(preloadedGameContext ? { preloadedGameContext } : {}),
+                    ...(afternoonLiveBoardData ? { afternoonLiveBoardData } : {}),
                     ...(afternoonMorningBase ? { afternoonMorningBase } : {}),
                     ...(isAfternoonSeatScopeEnabled(env) && (body.settings as any)?.responseSchema !== 'morning_judge' && !isSeedManifest ? { afternoonSeatScope: true } : {}),
                     ...(isAfternoonCriticLegScopeEnabled(env) && (body.settings as any)?.responseSchema !== 'morning_judge' && !isSeedManifest ? { afternoonCriticLegScope: true } : {}),
@@ -825,6 +830,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
             let slimMeta: { eventIds?: string[]; date?: string; sport?: string } = {};
             let preloadedGameContext: GameContextStoreReadResult | undefined;
             let afternoonMorningBase: AfternoonMorningBaseMetrics | undefined;
+            let afternoonLiveBoardData: string | undefined;
             const isSlimRequest = isSlimSwarmRequest(body) || body?.payload === 'slim-v1';
             if (isSeedManifest) {
                 task = body.task || `Analyze candidate ${body.candidate_id} for ${body.market_type || 'game'}`;
@@ -1026,6 +1032,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 if (applied) {
                     data = applied.data;
                     afternoonMorningBase = applied.metrics;
+                    afternoonLiveBoardData = applied.liveBoardData;
                 } else if (
                     preloadedGameContext?.status === 'ok' &&
                     preloadedGameContext.formattedBlock &&
@@ -1089,6 +1096,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 retrievalScope: scopeCheck.scope,
                 ...(body.callerScorecards ? { callerScorecards: body.callerScorecards } : {}),
                 ...(preloadedGameContext ? { preloadedGameContext } : {}),
+                ...(afternoonLiveBoardData ? { afternoonLiveBoardData } : {}),
                 ...(afternoonMorningBase ? { afternoonMorningBase } : {}),
                 ...(isAfternoonSeatScopeEnabled(env) && !isMorningJudge && !isSeedManifest ? { afternoonSeatScope: true } : {}),
                 ...(isAfternoonCriticLegScopeEnabled(env) && !isMorningJudge && !isSeedManifest ? { afternoonCriticLegScope: true } : {}),

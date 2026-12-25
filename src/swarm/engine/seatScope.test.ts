@@ -10,6 +10,7 @@ import {
     isAfternoonSeatScopeEnabled,
     parseCriticRisks,
     parseManagerDecision,
+    priceFromLiveLines,
     priceMovedPastAccepted,
     recheckAcceptedLegPrices,
     runSeatScopedSynthesis,
@@ -379,6 +380,22 @@ describe('scoped prompts trim lessons to fit provider budget', () => {
 });
 
 describe('price re-check before lock', () => {
+    it('reads the live board line, not the morning compact snapshot, before lock', async () => {
+        const morningPayload = 'GAME evt-1 | BOS @ LAL | rows=R1:SPR BOS -2.5(-110) | morning: HOME conf=60% | FanDuel(fanduel): spread -2.5/2.5, total 221.5, ML -140/120';
+        const liveBoard = 'event_id=evt-1 | sport=basketball_nba | BOS @ LAL | rows=R1:SPR BOS -2.5(-125),R2:SPR LAL +2.5(-110)';
+        expect(priceFromLiveLines({ liveBoardData: liveBoard, data: morningPayload }, 'R1')).toBe('-125');
+        expect(priceFromLiveLines({ data: morningPayload }, 'R1')).toBe('-110');
+
+        const accepted = [{ legId: 'L1', row: 'R1', decision: 'accept' as const, reason: 'ok', severity: 'low' as const }];
+        const res = await recheckAcceptedLegPrices({
+            accepted,
+            legsById: new Map([['L1', LEGS[0]!]]),
+            latestPriceForRow: (row) => priceFromLiveLines({ liveBoardData: liveBoard, data: morningPayload }, row)
+        });
+        expect(res.accepted).toHaveLength(0);
+        expect(res.dropped[0]!.reason).toContain('-110 to -125');
+    });
+
     it('detects a moved price and drops a leg that a quick look does not clear', async () => {
         expect(priceMovedPastAccepted('-110', '-110')).toBe(false);
         expect(priceMovedPastAccepted('-110', '-125')).toBe(true);

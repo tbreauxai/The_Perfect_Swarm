@@ -204,7 +204,7 @@ import {
     collectProposedLegs,
     isAfternoonSeatScopeActive,
     parseJsonObjectFromText,
-    priceFromSnapshotData,
+    priceFromLiveLines,
     runSeatScopedSynthesis
 } from './seatScope.ts';
 import { seatBudget } from '../promptFitPolicy.ts';
@@ -1581,7 +1581,14 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                         managerAgentId: (managerAgent as any).id || managerAgent.role,
                                         runSeat,
                                         fullBoardText: blackboard.board || data || '',
-                                        latestPriceForRow: (row: string) => priceFromSnapshotData(data || '', row),
+                                        latestPriceForRow: (row: string) =>
+                                            priceFromLiveLines(
+                                                {
+                                                    liveBoardData: params.afternoonLiveBoardData,
+                                                    data: data || ''
+                                                },
+                                                row
+                                            ),
                                         baselineCriticPromptChars: criticBaselinePrompt.length,
                                         baselineManagerPromptChars: managerBaselinePrompt.length,
                                         historicalContext: rawHistoricalContext || historicalContext,
