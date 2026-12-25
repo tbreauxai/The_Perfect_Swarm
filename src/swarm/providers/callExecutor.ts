@@ -1,6 +1,46 @@
 import { isBillingOrAuthError, isBadOutputError, isFreeTierZeroLimitError, assessProviderCapacityFailure, extractProviderErrorStatus, is503, isTransientGeminiRetryable, computeGemini503JitterMs, RETRY_503_BACKOFF_MS } from './limiter.ts';
 import type { ProviderCallOptions } from './adapter.ts';
-import { createAbortError, throwIfAborted } from '../utils/abort.ts';
+import { createAbortError, getSignalDeadlineAt, throwIfAborted } from '../utils/abort.ts';
+import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS } from '../capabilityRegistry.ts';
+
+/** Tail budget kept for the critic stage and manager/aggregation before any timeout retry. */
+export const TIMEOUT_RETRY_RESERVE_MS = RUN_CRITIC_STAGE_RESERVE_MS + RUN_AGGREGATION_RESERVE_MS;
+
+export interface TimeoutRetryBudgetDecision {
+  allowed: boolean;
+  remainingMs: number;
+  neededMs: number;
+  reserveMs: number;
+  seat: string;
+  runId: string;
+}
+
+/**
+ * Checks whether one more timeout attempt fits inside the remaining run budget
+ * while still leaving the critic and manager/aggregation reserves.
+ */
+export function resolveTimeoutRetryBudget(input: {
+  signal?: AbortSignal;
+  retryTimeoutMs?: number;
+  now?: number;
+  seat?: string;
+  runId?: string;
+}): TimeoutRetryBudgetDecision | null {
+  const runDeadlineAt = getSignalDeadlineAt(input.signal);
+  const retryTimeoutMs = Number(input.retryTimeoutMs);
+  if (runDeadlineAt === undefined || !Number.isFinite(retryTimeoutMs) || retryTimeoutMs <= 0) return null;
+  const now = input.now ?? Date.now();
+  const remainingMs = Math.max(0, Math.floor(runDeadlineAt - now));
+  const neededMs = Math.ceil(retryTimeoutMs) + TIMEOUT_RETRY_RESERVE_MS;
+  return {
+    allowed: remainingMs >= neededMs,
+    remainingMs,
+    neededMs,
+    reserveMs: TIMEOUT_RETRY_RESERVE_MS,
+    seat: String(input.seat || 'unknown'),
+    runId: String(input.runId || 'unknown')
+  };
+}
 
 export const MAX_CALL_ATTEMPTS = 2;
 export const RETRY_429_MAX_WAIT_MS = 8_000;
@@ -245,6 +285,8 @@ export interface CallRetryDecision {
 export interface ExecuteProviderCallArgs<T, D = any> {
   options?: ProviderCallOptions;
   policy: CallPolicy;
+  /** Request timeout of one retry attempt, used to check the remaining run budget. */
+  retryTimeoutMs?: number;
   initialDirective: D;
   attempt: (directive: D, attempt: number) => Promise<T>;
   advanceDirective?: (directive: D, retryKind: CallRetryKind, policy: CallPolicy) => D;
@@ -345,6 +387,24 @@ export async function executeProviderCall<T, D = any>(args: ExecuteProviderCallA
       if (failure.abort) throw error;
 
       const retry = chooseRetry(failure, policy, attemptNumber, random);
+      if (retry?.kind === 'timeout') {
+        const budget = resolveTimeoutRetryBudget({
+          signal,
+          retryTimeoutMs: args.retryTimeoutMs,
+          seat: String((args.options?.config as any)?.seatName || args.options?.agentId || args.options?.role || ''),
+          runId: args.options?.runId
+        });
+        if (budget && !budget.allowed) {
+          if (error && typeof error === 'object') {
+            (error as any).timeoutRetrySkippedForBudget = true;
+            (error as any).reason = (error as any).reason || 'timeout';
+          }
+          console.warn(
+            `[retry-budget] seat=${budget.seat} retry skipped remainingMs=${budget.remainingMs} neededMs=${budget.neededMs} runId=${budget.runId}`
+          );
+          throw error;
+        }
+      }
       if (!retry) {
         if (failure.kind === 'timeout' && timeoutRetried && error && typeof error === 'object') {
           if (policy.provider === 'gemini') (error as any).retryAttempted = true;

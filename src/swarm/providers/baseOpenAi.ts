@@ -313,6 +313,7 @@ export async function executeOpenAiCompatibleChat(
     return executeProviderCall({
         options,
         policy,
+        retryTimeoutMs: config.timeoutMs,
         initialDirective,
         attempt: runAttempt,
         advanceDirective: (directive, retryKind) => {

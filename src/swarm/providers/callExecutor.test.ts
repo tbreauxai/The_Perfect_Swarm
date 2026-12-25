@@ -4,7 +4,9 @@ import {
   RETRY_429_MAX_WAIT_MS,
   classifyCallFailure,
   executeProviderCall,
-  resolveCallPolicy
+  resolveCallPolicy,
+  resolveTimeoutRetryBudget,
+  TIMEOUT_RETRY_RESERVE_MS
 } from './callExecutor.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { GeminiAdapter } from './gemini.ts';
@@ -599,5 +601,114 @@ describe('adapter retry integration', () => {
     }))).rejects.toThrow(/404/);
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
     expect(failingBodies.map((b) => b.model)).toEqual(['nvidia/nemotron-3.5-lightning:free', 'openrouter/free']);
+  });
+
+  it('computes timeout retry budget against critic and manager reserves', () => {
+    const controller = new AbortController();
+    const now = 1_000_000;
+    Object.defineProperty(controller.signal, 'deadlineAt', { value: now + 200_000, configurable: true });
+
+    const skipped = resolveTimeoutRetryBudget({
+      signal: controller.signal,
+      retryTimeoutMs: 152_000,
+      now,
+      seat: 'a2',
+      runId: 'wf-budget'
+    });
+    expect(TIMEOUT_RETRY_RESERVE_MS).toBe(120_000);
+    expect(skipped).toMatchObject({
+      allowed: false,
+      remainingMs: 200_000,
+      neededMs: 272_000,
+      reserveMs: 120_000,
+      seat: 'a2',
+      runId: 'wf-budget'
+    });
+
+    Object.defineProperty(controller.signal, 'deadlineAt', { value: now + 272_000, configurable: true });
+    expect(resolveTimeoutRetryBudget({
+      signal: controller.signal,
+      retryTimeoutMs: 152_000,
+      now,
+      seat: 'a2',
+      runId: 'wf-budget'
+    })?.allowed).toBe(true);
+  });
+
+  it('skips the a2 NVIDIA timeout retry when the remaining run budget cannot hold it plus reserves', async () => {
+    const adapter = new NvidiaAdapter();
+    let attempts = 0;
+    globalThis.fetch = vi.fn().mockImplementation(async () => {
+      attempts++;
+      const err = new Error('Request timed out');
+      err.name = 'TimeoutError';
+      throw err;
+    }) as any;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const controller = new AbortController();
+    Object.defineProperty(controller.signal, 'deadlineAt', { value: Date.now() + 200_000, configurable: true });
+    let caught: any;
+    try {
+      try {
+        await adapter.call(makeOptions({
+          modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+          prompt: 'Propose market picks',
+          role: 'Market Proposer',
+          agentId: 'a2',
+          runId: 'wf-budget-a2',
+          timeoutMs: 150_000,
+          signal: controller.signal,
+          config: { responseMimeType: 'application/json', maxTokens: 4096, seatName: 'a2' }
+        }));
+      } catch (err) {
+        caught = err;
+      }
+      expect(attempts).toBe(1);
+      expect(caught?.timeoutRetrySkippedForBudget).toBe(true);
+      const lines = warnSpy.mock.calls.map((args) => args.join(' '));
+      const skipLine = lines.find((line) => line.includes('retry skipped'));
+      expect(skipLine).toBeDefined();
+      expect(skipLine).toContain('seat=a2');
+      expect(skipLine).toContain('retry skipped');
+      expect(skipLine).toContain('remainingMs=');
+      expect(skipLine).toContain('neededMs=270000');
+      expect(skipLine).toContain('runId=wf-budget-a2');
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('still retries a timed-out call when the retry plus reserves fit the run budget', async () => {
+    const adapter = new NvidiaAdapter();
+    let attempts = 0;
+    globalThis.fetch = vi.fn().mockImplementation(async () => {
+      attempts++;
+      if (attempts === 1) {
+        const err = new Error('Request timed out');
+        err.name = 'TimeoutError';
+        throw err;
+      }
+      return openAiSuccess('{"seat":"a2"}');
+    }) as any;
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const controller = new AbortController();
+    Object.defineProperty(controller.signal, 'deadlineAt', { value: Date.now() + 400_000, configurable: true });
+    try {
+      const result = await adapter.call(makeOptions({
+        modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+        prompt: 'Propose market picks',
+        role: 'Market Proposer',
+        agentId: 'a2',
+        runId: 'wf-budget-fits',
+        timeoutMs: 150_000,
+        signal: controller.signal,
+        config: { responseMimeType: 'application/json', maxTokens: 4096, seatName: 'a2' }
+      }));
+      expect(result).toContain('a2');
+      expect(attempts).toBe(2);
+      expect(warnSpy.mock.calls.map((args) => args.join(' ')).some((line) => line.includes('retry skipped'))).toBe(false);
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
