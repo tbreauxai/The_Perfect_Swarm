@@ -272,15 +272,35 @@ export async function callSupabaseRpc<T = any>(
 
   const first = await callSupabaseRpcOnce<T>(rpcName, params, cfg, fetchFn, 1, timeoutMs);
   if (first.result.ok || !first.statementTimeout) {
-    return { ...first.result, attempts: 1 };
+    return withAttempts(first.result, 1);
   }
 
   const second = await callSupabaseRpcOnce<T>(rpcName, params, cfg, fetchFn, 2, retryTimeoutMs);
   const attempts = 2;
-  if (second.result.ok) return { ...second.result, attempts };
+  if (second.result.ok) return withAttempts(second.result, attempts);
   return {
-    ...second.result,
+    ok: false,
+    error: second.result.error,
+    status: second.result.status,
+    endpoint: second.result.endpoint,
+    reason: second.result.reason,
     attempts,
     message: `${second.result.message} (after ${attempts} attempts including one 57014 statement-timeout retry)`
+  };
+}
+
+/** Copies a result and tags it with the attempt count, keeping the union shape exact. */
+function withAttempts<T>(result: SupabaseRpcCallResult<T>, attempts: number): SupabaseRpcCallResult<T> {
+  if (result.ok) {
+    return { ok: true, data: result.data, endpoint: result.endpoint, attempts };
+  }
+  return {
+    ok: false,
+    error: result.error,
+    message: result.message,
+    status: result.status,
+    endpoint: result.endpoint,
+    reason: result.reason,
+    attempts
   };
 }
