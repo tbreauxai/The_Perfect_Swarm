@@ -58,7 +58,14 @@ export interface ShadowLessonsSummary {
   observationCount: number;
   rulesApplied: ShadowLessonApplied[];
   observationsApplied: ShadowLessonApplied[];
+  rulesOmitted: ShadowLessonApplied[];
+  observationsOmitted: ShadowLessonApplied[];
   promptSeats: string[];
+}
+
+export interface RenderedLessonIds {
+  ruleIds: string[];
+  observationIds: string[];
 }
 
 export interface RuleLedgerEntry {
@@ -415,7 +422,10 @@ export function renderLessonsPromptBlock(doc: LessonsDocument): string {
   if (ranked.length === 0) return '';
   const rendered = ranked.slice(0, MAX_PROMPT_LESSONS);
   const omittedCount = ranked.length - rendered.length;
-  const lines: string[] = [`Jarvis Shadow Lessons (version ${doc.version}, hash ${doc.hash})`];
+  const lines: string[] = [
+    `Jarvis Shadow Lessons (version ${doc.version}, hash ${doc.hash})`,
+    `Lessons: ${rendered.length} applied, ${omittedCount} omitted (cap ${MAX_PROMPT_LESSONS}, newest first).`,
+  ];
   const renderedRules: LessonRule[] = [];
   const renderedObservations: LessonObservation[] = [];
   for (const entry of rendered) {
@@ -606,9 +616,39 @@ export function splitLessonsPromptBlock(block: string, maxChars: number): string
   return rendered;
 }
 
+export function extractRenderedLessonIdsFromText(text: string): RenderedLessonIds {
+  const ruleIds: string[] = [];
+  const observationIds: string[] = [];
+  const seenRules = new Set<string>();
+  const seenObservations = new Set<string>();
+  for (const match of String(text || '').matchAll(/\[(RULE-[A-Za-z0-9][A-Za-z0-9_-]*)\]/g)) {
+    const id = match[1]!;
+    if (!seenRules.has(id)) {
+      seenRules.add(id);
+      ruleIds.push(id);
+    }
+  }
+  for (const match of String(text || '').matchAll(/\[(OBS-[A-Za-z0-9][A-Za-z0-9_-]*)\]/g)) {
+    const id = match[1]!;
+    if (!seenObservations.has(id)) {
+      seenObservations.add(id);
+      observationIds.push(id);
+    }
+  }
+  return { ruleIds, observationIds };
+}
+
+export function collectRenderedLessonIds(
+  pages: Array<{ prompt?: string }>
+): RenderedLessonIds {
+  const text = (pages || []).map((page) => String(page?.prompt || '')).join('\n');
+  return extractRenderedLessonIdsFromText(text);
+}
+
 export function summarizeLessons(
   doc: LessonsDocument | null | undefined,
-  promptSeats: string[]
+  promptSeats: string[],
+  rendered?: RenderedLessonIds
 ): ShadowLessonsSummary {
   if (!doc) {
     return {
@@ -620,9 +660,31 @@ export function summarizeLessons(
       observationCount: 0,
       rulesApplied: [],
       observationsApplied: [],
+      rulesOmitted: [],
+      observationsOmitted: [],
       promptSeats: [],
     };
   }
+  const appliedRuleIds = rendered ? new Set(rendered.ruleIds) : null;
+  const appliedObservationIds = rendered ? new Set(rendered.observationIds) : null;
+  const rules = doc.rules.map((rule) => ({
+    id: rule.id,
+    kind: 'rule' as const,
+    title: rule.title,
+    text: rule.text,
+    status: rule.status,
+    games: rule.games,
+    wins: rule.wins,
+    losses: rule.losses,
+    pushes: rule.pushes,
+    applied: [...rule.applied],
+  }));
+  const observations = doc.observations.map((obs) => ({
+    id: obs.id,
+    kind: 'observation' as const,
+    text: obs.text,
+    ...(obs.date ? { date: obs.date } : {}),
+  }));
   return {
     path: doc.path || null,
     provided: true,
@@ -630,24 +692,14 @@ export function summarizeLessons(
     version: doc.version,
     ruleCount: doc.rules.length,
     observationCount: doc.observations.length,
-    rulesApplied: doc.rules.map((rule) => ({
-      id: rule.id,
-      kind: 'rule',
-      title: rule.title,
-      text: rule.text,
-      status: rule.status,
-      games: rule.games,
-      wins: rule.wins,
-      losses: rule.losses,
-      pushes: rule.pushes,
-      applied: [...rule.applied],
-    })),
-    observationsApplied: doc.observations.map((obs) => ({
-      id: obs.id,
-      kind: 'observation',
-      text: obs.text,
-      ...(obs.date ? { date: obs.date } : {}),
-    })),
+    rulesApplied: appliedRuleIds ? rules.filter((rule) => appliedRuleIds.has(rule.id)) : rules,
+    observationsApplied: appliedObservationIds
+      ? observations.filter((obs) => appliedObservationIds.has(obs.id))
+      : observations,
+    rulesOmitted: appliedRuleIds ? rules.filter((rule) => !appliedRuleIds.has(rule.id)) : [],
+    observationsOmitted: appliedObservationIds
+      ? observations.filter((obs) => !appliedObservationIds.has(obs.id))
+      : [],
     promptSeats: promptSeats.length > 0 ? [...promptSeats] : [],
   };
 }

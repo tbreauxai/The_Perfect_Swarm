@@ -56,9 +56,11 @@ import {
 } from './contracts.ts';
 import { assertShadowSnapshotContextComplete } from './snapshotContext.ts';
 import {
+  collectRenderedLessonIds,
   renderLessonsPromptBlock,
   summarizeLessons,
   type LessonsDocument,
+  type RenderedLessonIds,
 } from './lessons.ts';
 import { buildCriticSeatPrompt, buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
@@ -2811,6 +2813,7 @@ export async function runShadowSwarm(
   });
   const a1ProposalDroppedRowIds: string[] = [];
   const a2ProposalDroppedRowIds: string[] = [];
+  const renderedLessonsBySeat = new Map<string, RenderedLessonIds>();
 
   const reports = new Map<ShadowSeatId, ShadowSeatReport>();
   const errors: ShadowErrorEntry[] = [];
@@ -2888,6 +2891,8 @@ export async function runShadowSwarm(
       raw: a2RawPrompt,
       boardFreshness,
     });
+    renderedLessonsBySeat.set('a1', collectRenderedLessonIds(a1Fit.pages));
+    renderedLessonsBySeat.set('a2', collectRenderedLessonIds(a2Fit.pages));
     if (a1Fit.fit.pages > 1) a1.preserveFallbackOrder = true;
     if (a2Fit.fit.pages > 1) a2.preserveFallbackOrder = true;
 
@@ -3419,6 +3424,7 @@ export async function runShadowSwarm(
           approvedRowIds: criticApprovedRowIds,
           raw: managerPrompt,
         });
+        renderedLessonsBySeat.set('manager', collectRenderedLessonIds(managerFit.pages));
         if (managerFit.fit.pages > 1) manager.preserveFallbackOrder = true;
         const managerSeatParams = {
           prompt: managerFit.prompt,
@@ -3776,10 +3782,20 @@ export async function runShadowSwarm(
         managerConsensusClaim,
       })
     : undefined;
-  const lessonsPromptBlock = options.lessons ? renderLessonsPromptBlock(options.lessons) : '';
+  const appliedLessonRuleIds = new Set<string>();
+  const appliedLessonObservationIds = new Set<string>();
+  const lessonsPromptSeats: string[] = [];
+  for (const seat of ['a1', 'a2', 'manager']) {
+    const ids = renderedLessonsBySeat.get(seat);
+    if (!ids) continue;
+    if (ids.ruleIds.length > 0 || ids.observationIds.length > 0) lessonsPromptSeats.push(seat);
+    for (const id of ids.ruleIds) appliedLessonRuleIds.add(id);
+    for (const id of ids.observationIds) appliedLessonObservationIds.add(id);
+  }
   const lessonsSummary = summarizeLessons(
     options.lessons,
-    lessonsPromptBlock ? ['a1', 'a2', 'manager'] : []
+    lessonsPromptSeats,
+    { ruleIds: [...appliedLessonRuleIds], observationIds: [...appliedLessonObservationIds] }
   );
 
   return {

@@ -28,7 +28,11 @@ import {
   type SeatTrimStep,
 } from '../../src/swarm/promptFitPolicy.ts';
 import type { ShadowSnapshot } from './adapter.ts';
-import type { PromptParts } from './prompts.ts';
+import {
+  buildPagedSnapshotContextMap,
+  pagedSnapshotContextForEvents,
+  type PromptParts,
+} from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import { buildManagerTargetLegInstruction, MANAGER_WIN_PROBABILITY_INSTRUCTION } from './contracts.ts';
 import {
@@ -107,6 +111,7 @@ export function fitProposerSeatContent(params: {
       : 'Lead with directional steam and line movement value; confirm with form and roster health.') +
     ` Hard distinct-game rule: NEVER select two legs from the same event_id; cap parlay legs at ${headers.length}.`;
   const rawLessons = String(lessonsBlock || '').trim();
+  const pagedContextMap = buildPagedSnapshotContextMap(snapshot);
   const composePrompt = (page: {
     headersText: string;
     dossierText: string;
@@ -136,9 +141,20 @@ export function fitProposerSeatContent(params: {
       pageEventIds.has((boardFreshness.eventIdByRow.get(rowId) || '').toLowerCase())
     );
     const freshnessSection = formatBoardFreshnessPrompt(boardFreshness, { rowIds: pageRowIds });
+    const pageContext = pagedSnapshotContextForEvents(pagedContextMap, page.eventIds);
+    const contextParts = [
+      pageContext.extra,
+      pageContext.gapLines.length > 0
+        ? `Snapshot Data Gaps:\n${pageContext.gapLines.join('\n')}`
+        : '',
+    ].filter(Boolean);
+    const snapshotContextSection = contextParts.length > 0
+      ? `\n\nSnapshot Context:\n${contextParts.join('\n\n')}`
+      : '';
     return (
       `${base}\n\nFull Slate Part ${page.index + 1}/${page.total}\n\nGame Slate:\n${page.headersText}` +
       `${page.dossierText ? `\n\nUnified Matchup Dossier:\n${page.dossierText}` : ''}` +
+      snapshotContextSection +
       freshnessSection
     );
   };
