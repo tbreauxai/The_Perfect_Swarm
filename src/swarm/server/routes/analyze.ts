@@ -1274,6 +1274,9 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     gameSettings.agents = item.agents.map(sanitizeAgent);
                 }
 
+                // Pass scorecardMode only when the caller sent a boolean so the
+                // engine can still resolve settings/task defaults when it is omitted.
+                const scorecardMode = item.scorecardMode ?? body.scorecardMode;
                 try {
                     const runResult = await engine.execute({
                         task,
@@ -1291,7 +1294,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                         maxSpeculativeConcurrency: item.maxSpeculativeConcurrency ?? body.maxSpeculativeConcurrency,
                         complexityOverride: item.complexityOverride ?? body.complexityOverride,
                         bypassCache: item.bypassCache ?? body.bypassCache ?? true,
-                        scorecardMode: (item.scorecardMode ?? body.scorecardMode) === true
+                        ...(typeof scorecardMode === 'boolean' ? { scorecardMode } : {})
                     });
 
                     const closingLine = item.closingLine ?? item.closing_line;

@@ -4,11 +4,13 @@
  * route answers 429 with Retry-After instead of queueing an unbounded run.
  */
 
+import { isScorecardMode } from '../engine/scorecard.ts';
+
 export const RUN_LIMIT_RETRY_AFTER_SECONDS = 5;
 export const DEFAULT_RUN_DEADLINE_MS = 240000;
 /** Offline morning/grading seats can run 3 x 210s; async pollers wait up to 720s. */
 export const OFFLINE_RUN_DEADLINE_MS = 750000;
-/** Full-board scorecard runs need analyst time plus a paged manager pass (up to 10 pages at 20s reserve each). */
+/** Full-board scorecard runs need 480s: analyst time plus a paged manager pass (up to 10 pages at 20s reserve each). Classic runs stay at 240s. */
 export const FULL_BOARD_RUN_DEADLINE_MS = 480000;
 /** Games per manager page in the full-board planner. */
 export const FULL_BOARD_MANAGER_MAX_GAMES_PER_PAGE = 7;
@@ -24,10 +26,20 @@ export interface RunDeadlineOptions {
 
 /** True when a scorecard request can need multi-page full-board manager synthesis. */
 export function isFullBoardPagedRun(
-    params: { eventIds?: string[]; scorecardMode?: boolean; settings?: { scorecardMode?: boolean } } | undefined
+    params: {
+        eventIds?: string[];
+        scorecardMode?: boolean;
+        task?: string;
+        workflow?: string;
+        anomalyDetection?: boolean;
+        settings?: { scorecardMode?: boolean; responseSchema?: string; workflow?: string };
+    } | undefined
 ): boolean {
     const count = Array.isArray(params?.eventIds) ? params.eventIds.length : 0;
-    const scorecard = params?.scorecardMode === true || params?.settings?.scorecardMode === true;
+    // Use the same resolved scorecard gate as the engine so inferred scorecard
+    // runs get the 480s full-board budget. Explicit false and morning_judge runs
+    // resolve to classic and stay at the 240s default.
+    const scorecard = isScorecardMode(params, params?.settings as any);
     return scorecard && count > FULL_BOARD_MANAGER_MAX_GAMES_PER_PAGE;
 }
 
