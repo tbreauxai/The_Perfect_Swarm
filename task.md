@@ -965,3 +965,12 @@ Base: `main` `4de88a61`. Group D audit findings 6 and 8.
 - [x] Codesmith: `contracts.ts` tracks app-generated calibration markers with a WeakSet and recomputes calibration for manager-supplied markers; `daily.ts` uses only the app report calibration marker and never takes a win probability from a marker; `probabilityCalibration.ts` rejects unknown statuses and always names a reason for `calibration_unavailable`.
 - [x] QA: new regression in `dailyLoop.test.ts` covers marker-only missing probability and forged calibrated marker. Changed-path tests 2 files / 35 tests pass; full shadow-swarm suite 8 files / 131 tests pass; `npm run lint` exit 0; `npm run build` exit 0.
 - [ ] Not done: deploy, Render env changes, Qdrant writes, editing `pick.json`.
+
+---
+
+## **[Shadow Steam Opening Timestamp | 2026-12-25 | `fix/dossier-steam-opening-time`]**
+Base: `main` `6c240978`. Group E audit finding 9.
+- [x] Verified Finding 9 still present: `lineMovement.ts` fell back to `freshness.ageMinutes` (`current_line_age`) when the opening timestamp was absent, so a move with no opening time could read as steam.
+- [x] Codesmith: steam now requires a usable opening timestamp and a later current timestamp; missing, unusable, or stale opening timestamps set a named `steamUnavailableReason` (`steam_unavailable_missing_opening_time`, `steam_unavailable_unusable_opening_time`, `steam_unavailable_stale_opening_time`; missing current time also named). Report `steam` and `freshness` summaries carry `steamUnavailableCount`/`steamUnavailableReasons`; freshness prompt and movement fields show the named reason. Removed the `current_line_age` window fallback.
+- [x] QA: new regressions in `lineMovement.test.ts` cover missing opening timestamp, stale opening timestamp, and real steam still detected; existing real-steam fixtures now include an opening timestamp. Changed-path tests 3 files / 58 tests pass; full shadow-swarm suite 8 files / 132 tests pass; `npm run lint` exit 0; `npm run build` exit 0.
+- [ ] Not done: deploy, Render env changes, Qdrant writes, editing `pick.json`.

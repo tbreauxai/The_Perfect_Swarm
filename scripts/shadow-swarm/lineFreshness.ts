@@ -355,7 +355,8 @@ export function formatBoardFreshnessPrompt(
     return (
       `[opening=${fmt(movement.opening.value)} current=${fmt(movement.current.value)} ` +
       `delta=${fmt(movement.delta)} direction=${movement.direction} steam=${movement.steam}` +
-      `${movement.steam ? (movement.steamAgainstLeg ? ' steam_against_leg' : movement.steamForLeg ? ' steam_for_leg' : '') : ''}]`
+      `${movement.steam ? (movement.steamAgainstLeg ? ' steam_against_leg' : movement.steamForLeg ? ' steam_for_leg' : '') : ''}` +
+      `${movement.steamUnavailableReason ? ` steamUnavailableReason=${movement.steamUnavailableReason}` : ''}]`
     );
   };
   const lines = Array.from(groups.values()).map((group) => {
@@ -442,12 +443,22 @@ export function seatFreshnessStats(
   };
 }
 
+function steamUnavailableReasons(
+  boardFreshness: ShadowBoardFreshness
+): Array<{ rowId: string; reason: string }> {
+  return boardFreshness.rowIds.flatMap((rowId) => {
+    const reason = boardFreshness.movements.get(rowId)?.steamUnavailableReason;
+    return reason ? [{ rowId, reason }] : [];
+  });
+}
+
 export function runFreshnessSummary(boardFreshness: ShadowBoardFreshness): ShadowRunFreshnessSummary {
   const staleReasons = boardFreshness.staleRowIds.flatMap((rowId) => {
     const freshness = boardFreshness.rows.get(rowId);
     if (!freshness) return [];
     return [{ rowId, ageStatus: freshness.ageStatus, reason: freshness.reason }];
   });
+  const unavailableSteam = steamUnavailableReasons(boardFreshness);
   return {
     thresholdMinutes: boardFreshness.thresholdMinutes,
     referenceTime: boardFreshness.referenceTime,
@@ -462,11 +473,14 @@ export function runFreshnessSummary(boardFreshness: ShadowBoardFreshness): Shado
     newestEligibleLineAgeMinutes: boardFreshness.newestEligibleLineAgeMinutes,
     ageUnavailableRows: boardFreshness.ageUnavailableRowIds.length,
     steamCount: boardFreshness.steamRowIds.length,
+    steamUnavailableCount: unavailableSteam.length,
+    steamUnavailableReasons: unavailableSteam,
     missingOpeningLineCount: boardFreshness.openingMissingRowIds.length,
   };
 }
 
 export function runSteamSummary(boardFreshness: ShadowBoardFreshness): ShadowSteamSummary {
+  const unavailableSteam = steamUnavailableReasons(boardFreshness);
   return {
     thresholdPoints: SHADOW_STEAM_MOVE_THRESHOLD_POINTS,
     thresholdMoneyline: SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE,
@@ -478,6 +492,9 @@ export function runSteamSummary(boardFreshness: ShadowBoardFreshness): ShadowSte
     steamForLegRowIds: [...boardFreshness.steamForLegRowIds],
     steamAgainstLegCount: boardFreshness.steamAgainstLegRowIds.length,
     steamAgainstLegRowIds: [...boardFreshness.steamAgainstLegRowIds],
+    steamUnavailableCount: unavailableSteam.length,
+    steamUnavailableRowIds: unavailableSteam.map((entry) => entry.rowId),
+    steamUnavailableReasons: unavailableSteam,
     missingOpeningLineCount: boardFreshness.openingMissingRowIds.length,
     missingOpeningLineRowIds: [...boardFreshness.openingMissingRowIds],
   };

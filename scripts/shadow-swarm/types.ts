@@ -117,6 +117,8 @@ export interface ShadowRunFreshnessSummary {
   newestEligibleLineAgeMinutes: number | null;
   ageUnavailableRows: number;
   steamCount: number;
+  steamUnavailableCount: number;
+  steamUnavailableReasons: Array<{ rowId: string; reason: string }>;
   missingOpeningLineCount: number;
 }
 
@@ -131,6 +133,9 @@ export interface ShadowSteamSummary {
   steamForLegRowIds: string[];
   steamAgainstLegCount: number;
   steamAgainstLegRowIds: string[];
+  steamUnavailableCount: number;
+  steamUnavailableRowIds: string[];
+  steamUnavailableReasons: Array<{ rowId: string; reason: string }>;
   missingOpeningLineCount: number;
   missingOpeningLineRowIds: string[];
 }
