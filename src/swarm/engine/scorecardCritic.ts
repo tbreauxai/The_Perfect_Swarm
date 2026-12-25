@@ -26,6 +26,12 @@ import {
 import { COMPACT_BOTH_SIDES_SIGNAL_RULE, COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION } from "./constants.ts";
 import { filterCriticScorecardBySideSignals } from "../tools/claimGrounding/sideSignalGuard.ts";
 import { TokenEstimator } from "../compression/tokenEstimator.ts";
+import {
+  buildCriticLegScope,
+  renderCriticLegScopeSection,
+  scopeCriticScorecard,
+  type CriticLegScopeData,
+} from "./criticLegScope.ts";
 
 /** The critic's seat id on the blackboard and in degraded[] (also when an analyst is borrowed as critic). */
 export const CRITIC_SEAT = "critic";
@@ -52,21 +58,31 @@ export function selectScorecardCritic(
 }
 
 /** The critic sees the full board (all games, prices, lines, form, injuries, movement) plus scorecards and cited rows. */
-export function renderCriticPrompt(bb: Blackboard, v2: boolean = scorecardV2()): string {
+export function renderCriticPrompt(
+  bb: Blackboard,
+  v2: boolean = scorecardV2(),
+  opts?: { legScope?: CriticLegScopeData }
+): string {
+  const scope = opts?.legScope;
   const { userTask, contractBlock } = partitionTaskAndContract(bb.brief);
   const contractNote = contractBlock ? `\n\nOutput & Slate Contract:\n${contractBlock}` : "";
   const controlPlaneBlock = String(bb.controlPlanePromptBlock || '').trim();
   const controlPlaneSection = controlPlaneBlock ? `\n\n${controlPlaneBlock}` : "";
-  const boardSection = bb.board
-    ? `\n\nFull Board (all games; rows, prices, lines, form, injuries, and market movement):\n${bb.board}`
-    : '';
+  const boardSection = scope
+    ? `\n\n${renderCriticLegScopeSection(scope)}`
+    : (bb.board
+      ? `\n\nFull Board (all games; rows, prices, lines, form, injuries, and market movement):\n${bb.board}`
+      : '');
+  const scorecardsForPrompt = scope ? scope.scorecards : bb.scorecards;
+  const citedRowsForPrompt = scope ? scope.citedRows : bb.citedRows;
+  const headerForPrompt = scope ? scope.header : bb.header;
   return `${formatUserTaskSection(userTask)}${contractNote}${controlPlaneSection}${boardSection}
 
 Analyst scorecards (one JSON per seat, rows are table row ids):
-${renderScorecardLines(bb.scorecards)}
+${renderScorecardLines(scorecardsForPrompt)}
 
 Cited rows (analyst shortlist; the full board above is authoritative):
-${renderCitedRows(bb)}
+${renderCitedRows({ citedRows: citedRowsForPrompt, ...(headerForPrompt ? { header: headerForPrompt } : {}) })}
 
 Audit the analysts' picks against these rows and the full board above. Give your own scorecard plus one key_risk (max 120 chars) per cited row. Prefer "status":"ok" and cite the clean playable legs; use "status":"no_play" with "picks":[] only when no cited leg is playable (never a blanket no_play when a cited leg is clean). Compare every pick with the same-game signal: the side the line moved toward and the healthier team; record both sides' form, injuries, and line movement in the pick note and row key_risk. Reject a pick against the line move or injury report unless that reasoning states a concrete counter-reason; never approve a bare exception.
 
@@ -107,6 +123,8 @@ export async function runScorecardCritic(p: {
   onStage?: (stagePayload: SwarmStagePayload) => void;
   /** Analyst roster, used to recognize an early critic seat that may have been marked degraded. */
   analysts?: Agent[];
+  /** AFTERNOON_CRITIC_LEG_SCOPE: send only the proposed legs to the critic. */
+  criticPromptScope?: 'full_board' | 'proposed_legs';
 }): Promise<CriticBlackboardEntry | undefined> {
   const { critic, blackboard, context, bypassCache, onStage } = p;
   critic.setSystemInstruction(SCORECARD_CRITIC_SYSTEM_INSTRUCTION);
@@ -154,7 +172,27 @@ export async function runScorecardCritic(p: {
   }
   const criticLimitCandidates = resolveCriticBoardLimitCandidates(critic);
   let criticLimits = criticLimitCandidates[0]!;
-  const singlePrompt = renderCriticPrompt(criticPromptBlackboard, v2);
+  const legScope = p.criticPromptScope === 'proposed_legs'
+    ? buildCriticLegScope(criticPromptBlackboard, fullBoardHeaders, fullBoardEntries)
+    : null;
+  const singlePrompt = renderCriticPrompt(criticPromptBlackboard, v2, legScope ? { legScope } : undefined);
+  if (legScope) {
+    const baselineChars = renderCriticPrompt(criticPromptBlackboard, v2).length;
+    context.addEvent({
+      agentRole: critic.role,
+      action: "Critic Prompt Scoped to Proposed Legs",
+      modelName: `${critic.provider} / ${critic.modelName}`,
+      prompt: `Critic prompt ${baselineChars} -> ${singlePrompt.length} chars; ${legScope.legs.length} proposed leg(s) from ${fullBoardHeaders.length} board game(s); no full board sent.`,
+      output: {
+        promptCharsBefore: baselineChars,
+        promptCharsAfter: singlePrompt.length,
+        proposedLegs: legScope.legs.length,
+        proposedRows: legScope.rowIds,
+        boardGames: fullBoardHeaders.length,
+      },
+      durationMs: 0,
+    });
+  }
   const promptFitsLimits = (limits: typeof criticLimits): boolean =>
     promptFitsBounds({
       systemInstruction: SCORECARD_CRITIC_SYSTEM_INSTRUCTION,
@@ -224,9 +262,18 @@ export async function runScorecardCritic(p: {
     return { blackboard: pageBlackboard, hasCitedRows };
   };
 
+  const scopeEventIds = legScope
+    ? new Set(legScope.legs.map((leg) => leg.eventId).filter((id): id is string => Boolean(id)))
+    : null;
+  const pagingHeaders = scopeEventIds
+    ? fullBoardHeaders.filter((header) => scopeEventIds.has(header.eventId))
+    : fullBoardHeaders;
+  const pagingEntries = scopeEventIds
+    ? fullBoardEntries.filter((entry) => scopeEventIds.has(entry.eventId))
+    : fullBoardEntries;
   let pagedCriticPlan: ReturnType<typeof planFullBoardPages> = null;
   let pagedCriticSystem = SCORECARD_CRITIC_SYSTEM_INSTRUCTION;
-  if (fullBoardHeaders.length > 0 && !singlePromptFits) {
+  if (pagingHeaders.length > 0 && !singlePromptFits) {
     const systemCandidates = [
       SCORECARD_CRITIC_SYSTEM_INSTRUCTION,
       COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION,
@@ -239,8 +286,8 @@ export async function runScorecardCritic(p: {
       relaxFlags: [false],
       attempt: (limits, systemInstruction) => {
         const planned = planFullBoardPages({
-          headers: fullBoardHeaders,
-          entries: fullBoardEntries,
+          headers: pagingHeaders,
+          entries: pagingEntries,
           systemInstruction,
           maxPromptChars: limits.maxPromptChars,
           ...(limits.maxInputTokens !== undefined
@@ -257,6 +304,15 @@ export async function runScorecardCritic(p: {
               ...pageState.blackboard,
               board: pageBoardText(page.headersText, page.dossierText),
             };
+            if (legScope) {
+              const pageEventIds = new Set(page.eventIds);
+              const pageScope = buildCriticLegScope(
+                pageBlackboard,
+                pagingHeaders.filter((header) => pageEventIds.has(header.eventId)),
+                pagingEntries.filter((entry) => pageEventIds.has(entry.eventId))
+              );
+              return `Full Slate Part ${page.index + 1}/${page.total}\n\n${renderCriticPrompt(pageBlackboard, v2, { legScope: pageScope })}`;
+            }
             return `Full Slate Part ${page.index + 1}/${page.total}\n\n${renderCriticPrompt(pageBlackboard, v2)}`;
           },
         });
@@ -383,6 +439,9 @@ export async function runScorecardCritic(p: {
       });
       return undefined;
     }
+  }
+  if (legScope && entry && !(entry as any).unstructured) {
+    entry = scopeCriticScorecard(entry as any, legScope) as CriticBlackboardEntry;
   }
   if (entry && !(entry as any).unstructured && Array.isArray((entry as any).picks)) {
     const boardText = blackboard.board || blackboard.brief || "";

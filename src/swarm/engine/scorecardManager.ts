@@ -248,6 +248,8 @@ export async function executeScorecardSynthesis(p: {
   bypassCache: boolean;
   settings?: SwarmEngineSettings;
   onStage?: (stagePayload: SwarmStagePayload) => void;
+  /** AFTERNOON_CRITIC_LEG_SCOPE: send only proposed legs to the critic; manager still gets the full board. */
+  criticPromptScope?: 'full_board' | 'proposed_legs';
 }): Promise<any> {
   const { blackboard, managerAgent, context, bypassCache, settings, onStage } =
     p;
@@ -266,6 +268,7 @@ export async function executeScorecardSynthesis(p: {
         settings,
         onStage,
         analysts: p.analysts,
+        ...(p.criticPromptScope ? { criticPromptScope: p.criticPromptScope } : {}),
       });
       if (entry) blackboard.critic = entry;
     }

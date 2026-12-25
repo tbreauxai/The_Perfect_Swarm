@@ -197,6 +197,9 @@ import { runGradedLessonLearning } from '../feedback/gradedLessonLearning.ts';
 import { buildCompactRunDiagnostics, buildSeatModelSummary, type CompactRunDiagnostics } from './runDiagnostics.ts';
 import { buildAfternoonDrilldownMetrics } from '../morning/afternoonBase.ts';
 import {
+    isAfternoonCriticLegScopeActive,
+} from "./criticLegScope.ts";
+import {
     buildSeatScopeEventContext,
     collectProposedLegs,
     isAfternoonSeatScopeActive,
@@ -270,6 +273,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
     // R2: opt-in scorecard + blackboard flow (request or settings); never for morning_judge.
     const scorecardMode = isScorecardMode(params, settings);
     const afternoonSeatScopeActive = isAfternoonSeatScopeActive(params, scorecardMode);
+    const afternoonCriticLegScopeActive = isAfternoonCriticLegScopeActive(params, scorecardMode);
 
     try {
         // A client disconnect or run deadline stops the run before any provider call.
@@ -1663,7 +1667,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 activeVariant,
                                 bypassCache,
                                 settings,
-                                onStage: params.onStage
+                                onStage: params.onStage,
+                                ...(afternoonCriticLegScopeActive ? { criticPromptScope: 'proposed_legs' as const } : {})
                             });
                         } else if (deepAnalysisRequested && (analysts.length > 0 || dedicatedCriticAgent)) {
                             const activeIdsForVerification = hop1Plan?.active_event_ids ?? params.eventIds;
