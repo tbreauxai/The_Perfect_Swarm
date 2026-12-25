@@ -2182,7 +2182,11 @@ export function formatTightFullSlateDossier(
     const venueLine = venueText ? `Venue: ${venueText}` : '';
     const asOfText = compactWhitespace(entry.asOf || '');
     const asOfLine = asOfText ? `As of: ${asOfText}` : '';
-    const gapLine = formatDossierGapLine(getDossierEntryGaps(entry), entry.gapNotes);
+    const gapLine = formatDossierGapLine(
+      getDossierEntryGaps(entry),
+      entry.gapNotes,
+      entry.fundamentalsUnavailableReason
+    );
     const fixedLen = header.length
       + (rowsLine ? 1 + rowsLine.length : 0)
       + (venueLine ? 1 + venueLine.length : 0)

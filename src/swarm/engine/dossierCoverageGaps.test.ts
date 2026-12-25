@@ -7,6 +7,7 @@ import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { PROVIDER_LIMITS } from '../providers/limiter.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import type { SwarmTool } from '../tools/types.ts';
+import { getMatchupFundamentalsTool } from '../tools/duelodds/matchupFundamentals.ts';
 import { createAnalystExecutor } from './analystExecution.ts';
 import { runSeatWithTools } from './seatToolLoop.ts';
 import {
@@ -447,6 +448,69 @@ describe('L28 dossier-backed coverage accounting and gap surfacing', () => {
 
     expect(res.coveredEventIds).toContain('nfl-456');
     expect(res.coveredEventIds).not.toContain('nfl-123');
+  });
+});
+
+describe('Hop-1 RPC statement-timeout gap reason', () => {
+  it('retries 57014 once, then marks fundamentals unavailable with the reason in the dossier section', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const fetchFn = vi.fn(async (url: string) => {
+      if (String(url).includes('get_matchup_fundamentals_v1')) {
+        return new Response(
+          JSON.stringify({ code: '57014', message: 'canceling statement due to statement timeout' }),
+          { status: 500 }
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+    const tool = (name: string, execute: SwarmTool['execute']): SwarmTool => ({
+      name,
+      description: name,
+      parameters: { game_id: { type: 'string', description: 'Event ID', required: true } },
+      execute
+    });
+    const registry = new ToolRegistry([
+      getMatchupFundamentalsTool,
+      tool('get_injury_and_roster_delta', async () => ({
+        success: true,
+        summary: '[INJURY & ROSTER DELTA: nfl-401873078]\nSummary: Home (0 OUT, 0 Q) vs Away (0 OUT, 0 Q) | Health Balance: symmetric'
+      })),
+      tool('get_market_movement', async () => ({
+        success: true,
+        summary: '[MARKET MOVEMENT: nfl-401873078 | all]\nSpread: Open -3.0 -> Latest -3.5\nSteam: NEUTRAL | Divergence: single_book'
+      }))
+    ]);
+    const headers = [
+      { eventId: 'nfl-401873078', sport: 'americanfootball_nfl', away: 'Away Team', home: 'Home Team', options: [] }
+    ] as any;
+
+    const dossier = await fetchTwoHopSlateDossier(
+      headers,
+      registry,
+      new GameQueryCache(),
+      undefined,
+      {
+        env: { SUPABASE_URL: 'https://mock.supabase.co', SUPABASE_ANON_KEY: 'mock-anon-key' },
+        fetchFn: fetchFn as any
+      }
+    );
+
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    const entry = dossier.entries[0]!;
+    expect(entry.fundamentals).toBe('Unavailable');
+    expect(entry.fundamentalsUnavailableReason).toContain('57014');
+    expect(entry.fundamentalsUnavailableReason).toContain('statement timeout');
+    expect(entry.dataGaps).toContain('fundamentals');
+
+    const formatted = formatUnifiedPerGameDossier(dossier.entries, undefined, { preserveOrder: true });
+    expect(formatted.text).toContain('Fundamentals: Unavailable');
+    expect(formatted.text).toMatch(/Gaps: fundamentals; fundamentals unavailable: .*57014/);
+
+    const rpcLines = log.mock.calls.flat().map(String).filter((line) => line.includes('[RPC]'));
+    expect(rpcLines).toHaveLength(2);
+    expect(rpcLines[0]).toContain('attempt=1');
+    expect(rpcLines[1]).toContain('attempt=2');
+    log.mockRestore();
   });
 });
 

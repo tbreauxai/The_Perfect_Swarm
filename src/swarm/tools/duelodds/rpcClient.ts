@@ -76,6 +76,11 @@ export function isRpcEmptyResult(d: unknown): boolean {
   return false;
 }
 
+/** Longer Hop-1 RPC attempt budget: 4s was too short under load. */
+export const HOP1_RPC_TIMEOUT_MS = 15_000;
+/** One 57014 retry gets a longer budget than the first attempt. */
+export const HOP1_RPC_RETRY_TIMEOUT_MS = 30_000;
+
 export type SupabaseRpcCallResult<T = any> =
   | {
       ok: true;
@@ -84,6 +89,7 @@ export type SupabaseRpcCallResult<T = any> =
       /** Always absent on success; declared here so a caller can read it without narrowing. */
       status?: number;
       reason?: string;
+      attempts?: number;
       error?: undefined;
       message?: undefined;
     }
@@ -97,6 +103,7 @@ export type SupabaseRpcCallResult<T = any> =
       endpoint?: string;
       /** Short, printable reason (response body or network message). */
       reason?: string;
+      attempts?: number;
       data?: undefined;
     };
 
@@ -106,8 +113,137 @@ function printableReason(text: string, fallback: string): string {
   return (clean || fallback).slice(0, 200);
 }
 
+/** True only for Postgres statement timeout (SQLSTATE 57014). */
+function isStatementTimeoutFailure(bodyText: string, reason: string): boolean {
+  try {
+    const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+    if (String(parsed?.code ?? '').trim() === '57014') return true;
+    if (/canceling statement due to statement timeout/i.test(String(parsed?.message ?? ''))) return true;
+  } catch {
+    // Non-JSON error body: fall through to text matching.
+  }
+  return /\b57014\b|canceling statement due to statement timeout/i.test(`${bodyText} ${reason}`);
+}
+
+function logRpcAttempt(fields: {
+  rpcName: string;
+  attempt: number;
+  elapsedMs: number;
+  status: number | string;
+  endpoint: string;
+  empty?: boolean;
+  reason?: string;
+}): void {
+  const parts = [
+    '[RPC]',
+    `fn=${fields.rpcName}`,
+    `attempt=${fields.attempt}`,
+    `elapsedMs=${fields.elapsedMs}`,
+    `status=${fields.status}`,
+    `endpoint=${fields.endpoint}`
+  ];
+  if (fields.empty !== undefined) parts.push(`empty=${fields.empty}`);
+  if (fields.reason) parts.push(`reason=${fields.reason}`);
+  console.log(parts.join(' '));
+}
+
+async function callSupabaseRpcOnce<T>(
+  rpcName: string,
+  params: Record<string, unknown>,
+  cfg: SupabaseRpcConfig,
+  fetchFn: typeof fetch,
+  attempt: number,
+  timeoutMs: number
+): Promise<{ result: SupabaseRpcCallResult<T>; statementTimeout: boolean }> {
+  const endpoint = `${cfg.supabaseUrl}/rest/v1/rpc/${rpcName}`;
+  const startMs = Date.now();
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  try {
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        const error = new Error(`RPC ${rpcName} timed out after ${timeoutMs}ms`);
+        error.name = 'AbortError';
+        reject(error);
+      }, timeoutMs);
+    });
+
+    const res = await Promise.race([
+      fetchFn(endpoint, {
+        method: 'POST',
+        headers: {
+          apikey: cfg.key,
+          Authorization: `Bearer ${cfg.key}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify(params),
+        signal: controller.signal
+      }),
+      timeoutPromise
+    ]);
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const elapsedMs = Date.now() - startMs;
+      const reason = printableReason(errText, `http_${res.status}`);
+      const statementTimeout = isStatementTimeoutFailure(errText, reason);
+      logRpcAttempt({ rpcName, attempt, elapsedMs, status: res.status, endpoint, empty: true, reason });
+      return {
+        statementTimeout,
+        result: {
+          ok: false,
+          error: `rpc_failed_${res.status}`,
+          message: `Supabase RPC ${rpcName} failed [${res.status}]: ${errText}`,
+          status: res.status,
+          endpoint,
+          reason
+        }
+      };
+    }
+
+    const data = (await res.json().catch((): null => null)) as T;
+    const elapsedMs = Date.now() - startMs;
+    const empty = isRpcEmptyResult(data);
+    logRpcAttempt({ rpcName, attempt, elapsedMs, status: res.status, endpoint, empty });
+    return { statementTimeout: false, result: { ok: true, data, endpoint } };
+  } catch (err: any) {
+    const elapsedMs = Date.now() - startMs;
+    const timedOut = controller.signal.aborted || err?.name === 'AbortError';
+    const reason = printableReason(
+      String(err?.message || err),
+      timedOut ? `timeout_${timeoutMs}ms` : 'network_error'
+    );
+    logRpcAttempt({
+      rpcName,
+      attempt,
+      elapsedMs,
+      status: timedOut ? 'timeout' : 'network',
+      endpoint,
+      empty: true,
+      reason
+    });
+    return {
+      statementTimeout: false,
+      result: {
+        ok: false,
+        error: timedOut ? 'rpc_timeout' : 'rpc_network_error',
+        message: `Supabase RPC ${rpcName} ${timedOut ? 'timeout' : 'network error'}: ${err?.message || err}`,
+        status: 0,
+        endpoint,
+        reason
+      }
+    };
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
 /**
  * Executes a Supabase RPC function via PostgREST POST /rest/v1/rpc/<rpcName>.
+ * A 57014 statement timeout gets exactly one retry with the longer retry budget.
  */
 export async function callSupabaseRpc<T = any>(
   rpcName: string,
@@ -115,6 +251,8 @@ export async function callSupabaseRpc<T = any>(
   options: {
     fetchFn?: typeof fetch;
     env?: Record<string, string | undefined>;
+    timeoutMs?: number;
+    retryTimeoutMs?: number;
   } = {}
 ): Promise<SupabaseRpcCallResult<T>> {
   const env = options.env || (typeof process !== 'undefined' ? process.env : {});
@@ -129,50 +267,20 @@ export async function callSupabaseRpc<T = any>(
     };
   }
 
-  const startMs = Date.now();
-  const endpoint = `${cfg.supabaseUrl}/rest/v1/rpc/${rpcName}`;
-  try {
-    const res = await fetchFn(endpoint, {
-      method: 'POST',
-      headers: {
-        apikey: cfg.key,
-        Authorization: `Bearer ${cfg.key}`,
-        'Content-Type': 'application/json',
-        Accept: 'application/json'
-      },
-      body: JSON.stringify(params)
-    });
+  const timeoutMs = options.timeoutMs ?? HOP1_RPC_TIMEOUT_MS;
+  const retryTimeoutMs = Math.max(options.retryTimeoutMs ?? HOP1_RPC_RETRY_TIMEOUT_MS, timeoutMs);
 
-    const ms = Date.now() - startMs;
-    if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      const reason = printableReason(errText, `http_${res.status}`);
-      console.log(`[RPC] endpoint=${endpoint} fn=${rpcName} status=${res.status} empty=true reason=${reason} ms=${ms}`);
-      return {
-        ok: false,
-        error: `rpc_failed_${res.status}`,
-        message: `Supabase RPC ${rpcName} failed [${res.status}]: ${errText}`,
-        status: res.status,
-        endpoint,
-        reason
-      };
-    }
-
-    const data = (await res.json().catch((): null => null)) as T;
-    const empty = isRpcEmptyResult(data);
-    console.log(`[RPC] endpoint=${endpoint} fn=${rpcName} status=${res.status} empty=${empty} ms=${ms}`);
-    return { ok: true, data, endpoint };
-  } catch (err: any) {
-    const ms = Date.now() - startMs;
-    const reason = printableReason(String(err?.message || err), 'network_error');
-    console.log(`[RPC] endpoint=${cfg.supabaseUrl}/rest/v1/rpc/${rpcName} fn=${rpcName} status=network empty=true reason=${reason} ms=${ms}`);
-    return {
-      ok: false,
-      error: 'rpc_network_error',
-      message: `Supabase RPC ${rpcName} network error: ${err?.message || err}`,
-      status: 0,
-      endpoint: `${cfg.supabaseUrl}/rest/v1/rpc/${rpcName}`,
-      reason
-    };
+  const first = await callSupabaseRpcOnce<T>(rpcName, params, cfg, fetchFn, 1, timeoutMs);
+  if (first.result.ok || !first.statementTimeout) {
+    return { ...first.result, attempts: 1 };
   }
+
+  const second = await callSupabaseRpcOnce<T>(rpcName, params, cfg, fetchFn, 2, retryTimeoutMs);
+  const attempts = 2;
+  if (second.result.ok) return { ...second.result, attempts };
+  return {
+    ...second.result,
+    attempts,
+    message: `${second.result.message} (after ${attempts} attempts including one 57014 statement-timeout retry)`
+  };
 }

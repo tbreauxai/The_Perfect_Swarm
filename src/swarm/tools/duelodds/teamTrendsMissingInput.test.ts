@@ -169,4 +169,71 @@ describe('callSupabaseRpc failure report', () => {
     expect(res.endpoint).toBe(RPC_URL);
     expect(res.reason).toContain('ENOTFOUND');
   });
+
+  it('retries a 57014 statement timeout once with the longer budget and succeeds', async () => {
+    let calls = 0;
+    const fetchFn = vi.fn(async () => {
+      calls++;
+      if (calls === 1) {
+        return new Response(
+          JSON.stringify({ code: '57014', message: 'canceling statement due to statement timeout' }),
+          { status: 500 }
+        );
+      }
+      // Longer than the 20ms first-attempt budget; only the longer retry budget lets this finish.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return new Response(JSON.stringify({ source: 'team_games', home: { team: 'KC' } }), { status: 200 });
+    });
+
+    const res = await callSupabaseRpc(
+      'get_matchup_fundamentals_v1',
+      { p_game_id: 'mlb-401234567' },
+      { fetchFn: fetchFn as any, env: ENV, timeoutMs: 20, retryTimeoutMs: 250 }
+    );
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error('expected success');
+    expect(res.attempts).toBe(2);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+
+    const rpcLines = log.mock.calls.flat().map(String).filter((line: string) => line.includes('[RPC]'));
+    expect(rpcLines).toHaveLength(2);
+    expect(rpcLines[0]).toMatch(/fn=get_matchup_fundamentals_v1\b/);
+    expect(rpcLines[0]).toContain('attempt=1');
+    expect(rpcLines[0]).toMatch(/elapsedMs=\d+/);
+    expect(rpcLines[0]).toContain('status=500');
+    expect(rpcLines[1]).toContain('attempt=2');
+    expect(rpcLines[1]).toMatch(/elapsedMs=\d+/);
+    expect(rpcLines[1]).toContain('status=200');
+  });
+
+  it('retries a persistent 57014 statement timeout exactly once, then reports failure', async () => {
+    const fetchFn = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ code: '57014', message: 'canceling statement due to statement timeout' }),
+        { status: 500 }
+      )
+    );
+
+    const res = await callSupabaseRpc(
+      'get_matchup_fundamentals_v1',
+      { p_game_id: 'mlb-401234567' },
+      { fetchFn: fetchFn as any, env: ENV }
+    );
+
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(res.ok).toBe(false);
+    if (res.ok) throw new Error('expected failure');
+    expect(res.status).toBe(500);
+    expect(res.attempts).toBe(2);
+    expect(res.reason).toContain('57014');
+    expect(res.message).toContain('one 57014 statement-timeout retry');
+
+    const rpcLines = log.mock.calls.flat().map(String).filter((line: string) => line.includes('[RPC]'));
+    expect(rpcLines).toHaveLength(2);
+    expect(rpcLines[0]).toContain('attempt=1');
+    expect(rpcLines[0]).toContain('status=500');
+    expect(rpcLines[1]).toContain('attempt=2');
+    expect(rpcLines[1]).toContain('status=500');
+  });
 });

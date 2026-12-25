@@ -1047,7 +1047,11 @@ function mergeLegDossier(primary: LegDossier | undefined, fallback: LegDossier |
 export function buildLegDossierFromUnifiedEntry(entry: UnifiedGameDossierEntry | null | undefined): LegDossier {
     if (!entry) return { dataGaps: 'no dossier entry for this event' };
     const gapParts: string[] = [];
-    const gapLine = formatDossierGapLine(getDossierEntryGaps(entry), entry.gapNotes);
+    const gapLine = formatDossierGapLine(
+      getDossierEntryGaps(entry),
+      entry.gapNotes,
+      entry.fundamentalsUnavailableReason
+    );
     if (gapLine) gapParts.push(gapLine);
     if (entry.injuryStatus && entry.injuryStatus !== 'available') {
         gapParts.push(clampText(entry.injuryStatusReason || 'injury data unknown', 100));

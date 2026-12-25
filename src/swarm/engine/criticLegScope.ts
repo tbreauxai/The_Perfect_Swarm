@@ -229,7 +229,11 @@ function renderLegDossier(entry: UnifiedGameDossierEntry | undefined): string[] 
     add('Injuries', entry.injuries);
     add('Line move / Market', entry.market);
     add('Weather', entry.weather);
-    const gapLine = formatDossierGapLine(getDossierEntryGaps(entry), entry.gapNotes);
+    const gapLine = formatDossierGapLine(
+      getDossierEntryGaps(entry),
+      entry.gapNotes,
+      entry.fundamentalsUnavailableReason
+    );
     if (gapLine) lines.push(`- ${gapLine}`);
     if (lines.length === 0) return ['- Key numbers: not provided'];
     return lines;
