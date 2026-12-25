@@ -801,6 +801,8 @@ function findManagerProbability(result: any): ManagerProbabilityLookup {
   return invalid ? { kind: 'invalid', ...invalid } : { kind: 'missing' };
 }
 
+const appCalibratedMarkers = new WeakSet<object>();
+
 function calibrateManagerProbability(
   result: any,
   fit: CalibrationFit | null | undefined,
@@ -808,8 +810,11 @@ function calibrateManagerProbability(
 ): ProbabilityCalibrationResult | null {
   if (!result || typeof result !== 'object') return null;
   const meta = result.metadata && typeof result.metadata === 'object' ? result.metadata : null;
-  const existing = readProbabilityCalibrationMarker(meta?.probabilityCalibration ?? result.probabilityCalibration);
-  if (existing) return existing;
+  const existingRaw = meta?.probabilityCalibration ?? result.probabilityCalibration;
+  if (existingRaw && typeof existingRaw === 'object' && appCalibratedMarkers.has(existingRaw)) {
+    const existing = readProbabilityCalibrationMarker(existingRaw);
+    if (existing) return existing;
+  }
   const candidate = findManagerProbability(result);
   let calibrated: ProbabilityCalibrationResult;
   if (candidate.kind === 'valid') {
@@ -823,6 +828,7 @@ function calibrateManagerProbability(
   }
   if (!result.metadata || typeof result.metadata !== 'object') result.metadata = {};
   result.metadata.probabilityCalibration = calibrated;
+  appCalibratedMarkers.add(calibrated);
   return calibrated;
 }
 

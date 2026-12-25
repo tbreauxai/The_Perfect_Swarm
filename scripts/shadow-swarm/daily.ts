@@ -388,21 +388,17 @@ function extractWinProbability(
   source: string | null;
   probabilityCalibration: ProbabilityCalibrationResult;
 } | null {
+  const marker = readProbabilityCalibrationMarker(reportCalibration);
   if (!manager || typeof manager !== 'object') {
     if (!reportCalibration) return null;
     return {
-      winProbability:
-        reportCalibration.status === 'calibrated'
-          ? reportCalibration.calibratedProbability
-          : reportCalibration.rawProbability,
+      winProbability: null,
       source: null,
-      probabilityCalibration: reportCalibration,
+      probabilityCalibration:
+        marker ?? unavailableProbabilityCalibration(null, 0, 'calibration_state_missing'),
     };
   }
   const meta = manager.metadata && typeof manager.metadata === 'object' ? manager.metadata : {};
-  const marker = readProbabilityCalibrationMarker(
-    meta.probabilityCalibration ?? manager.probabilityCalibration ?? reportCalibration
-  );
   const candidates: Array<[unknown, string]> = [
     [manager.winProbability, 'manager.winProbability'],
     [manager.win_probability, 'manager.win_probability'],
@@ -441,12 +437,8 @@ function extractWinProbability(
       0,
       sawInvalid ? 'win_probability_out_of_range' : 'missing_win_probability'
     );
-  const markerValue =
-    probabilityCalibration.status === 'calibrated'
-      ? probabilityCalibration.calibratedProbability
-      : probabilityCalibration.rawProbability;
   return {
-    winProbability: markerValue ?? null,
+    winProbability: null,
     source: null,
     probabilityCalibration,
   };
