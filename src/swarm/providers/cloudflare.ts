@@ -3,6 +3,17 @@ import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { DEFAULT_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile } from '../capabilityRegistry.ts';
 
+/**
+ * Workers AI model IDs always start with `@cf/`. A bare `author/model` ID on
+ * the account AI endpoint is routed as a third-party AI Gateway model and
+ * fails with 402 payment error when no prepaid credits are configured.
+ */
+export function normalizeCloudflareModelId(modelName?: string | null): string {
+    const model = String(modelName || '').trim();
+    if (!model) return model;
+    return model.startsWith('@cf/') ? model : `@cf/${model}`;
+}
+
 export function resolveCloudflareCredentials(key: string | undefined | null): { account: string; token: string } {
     let token = cleanToken(key);
     let account = '';
@@ -34,14 +45,15 @@ export class CloudflareAdapter implements ProviderAdapter {
         const isJson = options.config?.responseMimeType === 'application/json';
         const timeoutMs = options.timeoutMs || options.config?.timeoutMs || DEFAULT_REQUEST_POLICY.defaultTimeoutMs;
         const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/v1/chat/completions`;
-        const modelProfile = getModelOutputProfile('cloudflare', options.modelName);
+        const modelName = normalizeCloudflareModelId(options.modelName);
+        const modelProfile = getModelOutputProfile('cloudflare', modelName);
         const baseMaxTokens = options.config?.maxTokens || modelProfile.realMaxOutputTokens;
         const requestedMaxTokens = options.role !== 'billing-preflight'
-            ? applyReasoningOutputReserve('cloudflare', options.modelName, baseMaxTokens)
+            ? applyReasoningOutputReserve('cloudflare', modelName, baseMaxTokens)
             : baseMaxTokens;
         const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens));
         // Cloudflare gpt-oss keeps reasoning on; reasoning tokens count inside max_tokens.
-        const extraBody = /gpt-oss/i.test(String(options.modelName || ''))
+        const extraBody = /gpt-oss/i.test(modelName)
             ? { reasoning_effort: 'low' }
             : undefined;
 
@@ -50,7 +62,8 @@ export class CloudflareAdapter implements ProviderAdapter {
             providerLabel: 'Cloudflare Workers AI',
             endpoint: url,
             apiKey: token,
-            modelName: options.modelName,
+            modelName,
+            effectiveModel: modelName,
             messages,
             maxTokens,
             isJson,

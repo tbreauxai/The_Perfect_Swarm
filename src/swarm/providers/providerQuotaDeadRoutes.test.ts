@@ -113,6 +113,38 @@ describe("provider quota accounting and dead routes", () => {
     expect(entry?.dailyCapHits).toBe(1);
   });
 
+  it("classifies Cloudflare daily free-allocation 429 as daily_cap_reached, not billing", async () => {
+    const start = Date.UTC(2026, 11, 25, 12, 0, 0);
+    const clock = makeClock(start);
+    const limiter = new ProviderLimiter(undefined, clock.now, clock.sleep);
+    const body3036 = '[RATE_LIMIT_429] Cloudflare Workers AI rate limit: {"errors":[{"code":3036,"message":"you have used up your daily free allocation of 10,000 neurons, please upgrade to Cloudflare\'s Workers Paid plan if you would like to continue usage."}],"success":false}';
+    const body4006 = '{"name":"AiError","internalCode":4006,"httpCode":429,"message":"AiError: you have used up your daily free allocation of 10,000 neurons, please upgrade to Cloudflare\'s Workers Paid plan if you would like to continue usage."}';
+
+    expect(classifyProviderError("cloudflare", body3036)).toBe("daily_cap");
+    expect(classifyProviderError("cloudflare", body4006)).toBe("daily_cap");
+    expect(classifyAuthOrBillingFailure(body3036)).toBeNull();
+    expect(classifyAuthOrBillingFailure(body4006)).toBeNull();
+
+    await expect(
+      limiter.run(
+        { provider: "cloudflare", model: "@cf/openai/gpt-oss-120b", estTokens: 10 },
+        async () => {
+          throw new Error(body4006);
+        },
+      ),
+    ).rejects.toThrow(/4006/);
+
+    const skip = limiter.getSkipReason("cloudflare", "@cf/openai/gpt-oss-120b");
+    expect(skip).toContain(DAILY_CAP_REASON);
+    expect(skip).not.toContain(BILLING_FAILURE_REASON);
+    const entry = limiter.getProviderReport().providers.find((p) => p.provider === "cloudflare");
+    expect(entry?.dailyCapHits).toBe(1);
+    expect(entry?.lastFailureReason).toBe(DAILY_CAP_REASON);
+    expect(limiter.isAvailable("cloudflare", "@cf/openai/gpt-oss-120b")).toBe(false);
+    clock.advance(nextProviderDailyReset("cloudflare", start) - clock.now() + 1);
+    expect(limiter.isAvailable("cloudflare", "@cf/openai/gpt-oss-120b")).toBe(true);
+  });
+
   it("classifies daily cap 429 as daily_cap_reached without opening the 5-minute breaker", async () => {
     const start = Date.UTC(2026, 11, 21, 18, 30, 0);
     const clock = makeClock(start);

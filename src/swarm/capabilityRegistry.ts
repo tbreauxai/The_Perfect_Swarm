@@ -426,8 +426,10 @@ const CLOUDFLARE_DEFAULTS: CapabilityOverrides = {
   supportsTools: true,
   supportsJsonSchema: true,
   supportsStrictJsonSchema: true,
-  requestsPerMinute: 30,
-  requestsPerDay: 10_000,
+  // Workers AI free quota is 10,000 Neurons/day (unit-based), not 10,000 requests.
+  // There is no per-day request cap; exhausted Neurons arrive as HTTP 429 code
+  // 3036/4006 and are recorded as daily_cap_reached until the UTC reset.
+  requestsPerMinute: 300,
   concurrency: 2,
   minSpacingMs: 0,
   managed: true,

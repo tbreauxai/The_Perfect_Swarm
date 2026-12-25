@@ -865,3 +865,12 @@ Base: `main` `46f30ef386295f2e81731f3e633d00c3081720cd` (PR #416 merged). Fixes 
 - [x] Groq critic 7,000-token guard did not trip. Groq critic fallback logged 3 `Seat Content Unfit` events on the 5,600-char prompt cap (5,813 / 5,866 / 5,830 chars), then compacted and answered within budget (1,803 est tokens). No output schema truncation; final result was a valid 2-leg parlay (R3 + R339).
 - [x] `/api/debug/runs/wf-1797991631169`, `/api/swarm/metrics`, and `/api/swarm/cortex/diagnostics` showed no server error; the DuelOdds browser notification store in the test profile was empty (the run used Render directly).
 - [x] a2 failed planning because the 4,345-char `Lessons` block repeated on every page; fixed in PR **#422** with a 64-game Groq regression.
+
+---
+
+## **[Cloudflare 402 Root Cause & Quota Accounting | 2026-12-25 | `fix/cloudflare-neurons-quota`]**
+Base: `main` `1e493ba065159cb4e378f9b36190bdf20f5bf4cf` (PR #447 merged). Live probe `wf-1798165909678` showed a1 failovers: NVIDIA timeout after 43,000ms on `nvidia/nemotron-3.5-lightning-30b-a3b`, then Cloudflare 402 `billing_failure` on `cloudflare/openai/gpt-oss-120b` (route cooled for run, duration 0).
+- [x] Architect: no Cloudflare/NVIDIA credentials in this workspace, so the direct provider call/raw body and NVIDIA completion timing could not be measured. Docs + code evidence: `/accounts/{id}/ai/v1/chat/completions` treats bare `openai/gpt-oss-120b` as a third-party AI Gateway model, which returns HTTP 402 payment error (code 2021) without prepaid credits; Workers AI model ID is `@cf/openai/gpt-oss-120b`. Neurons exhaustion is HTTP 429 code 3036/4006, not 402. NVIDIA 43,000ms = analyst per-target deadline 45,000ms minus 2,000ms cleanup reserve in `seatToolLoop`; `QUANT_NVIDIA_TIMEOUT_MS` is still 45,000ms.
+- [x] Codesmith: `cloudflare.ts` adds `normalizeCloudflareModelId` and sends the normalized model; `seatChainPolicy.ts` uses `@cf/openai/gpt-oss-120b` and normalizes Cloudflare IDs; `agentResolution.ts` normalizes Cloudflare IDs; `limiter.ts` classifies Cloudflare 3036/4006 daily free-allocation 429 as `daily_cap`; `capabilityRegistry.ts` removes the bogus 10,000 RPD cap and sets 300 RPM.
+- [x] QA: targeted 6 files / 62 tests pass (including new Cloudflare model-ID, quota-classification, and capability regressions); `npm run lint` exit 0; `npm run build` exit 0.
+- [ ] Not done: direct Cloudflare raw 402 call, NVIDIA live completion timing, merge, deploy, env/flag change, odds pull.

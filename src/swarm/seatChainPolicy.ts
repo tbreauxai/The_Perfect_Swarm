@@ -19,6 +19,7 @@ import {
   remapDeprecatedGeminiModel,
 } from './server/modelsProvider.ts';
 import { isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from './providers/registry.ts';
+import { normalizeCloudflareModelId } from './providers/cloudflare.ts';
 import type { CallFailure } from './providers/callExecutor.ts';
 
 // ---------------------------------------------------------------------------
@@ -631,7 +632,9 @@ export function applyMorningProviderPolicy(
 
 function normalizeModelForProvider(provider: string, rawModel?: string): string {
   const chosen = (rawModel || DEFAULT_PROVIDER_MODELS[provider] || '').trim();
-  return provider === 'gemini' ? remapDeprecatedGeminiModel(chosen) : chosen;
+  if (provider === 'gemini') return remapDeprecatedGeminiModel(chosen);
+  if (provider === 'cloudflare') return normalizeCloudflareModelId(chosen);
+  return chosen;
 }
 
 function normalizeFallbackList(
@@ -905,7 +908,7 @@ export function resolveSeatTargets(input: ResolveSeatTargetsInput): ResolveSeatT
     const existingFor = (provider: string) =>
       orderedFallbacks.find((f) => String(f.provider).toLowerCase() === provider) || null;
     const cloudflareCandidate =
-      makeServerSafetyCredential('cloudflare', 'openai/gpt-oss-120b', settings, defaultAi) || existingFor('cloudflare');
+      makeServerSafetyCredential('cloudflare', '@cf/openai/gpt-oss-120b', settings, defaultAi) || existingFor('cloudflare');
     const nvidiaLightningCandidate = makeServerSafetyCredential('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b', settings, defaultAi);
     const nvidiaSuperCandidate =
       makeServerSafetyCredential('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', settings, defaultAi) ||
@@ -948,7 +951,7 @@ function rejectRemovedProvider(provider?: string): boolean {
 }
 
 export function modelFamilyForDiversity(model?: string): string {
-  return String(model || '').trim().toLowerCase().replace(/^[a-z0-9_-]+\//, '');
+  return String(model || '').trim().toLowerCase().replace(/^(?:@cf\/)?[a-z0-9_-]+\//, '');
 }
 
 export function analystTargetsCollide(

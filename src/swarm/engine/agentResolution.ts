@@ -2,6 +2,7 @@ import { GoogleGenAI } from '@google/genai';
 import { Agent, isQuantOpenRouterReasoningEnabled } from '../agent.ts';
 import { DEFAULT_PROVIDER_MODELS, remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isRemovedProvider, NO_REMAINING_PROVIDER_OUTCOME } from '../providers/registry.ts';
+import { normalizeCloudflareModelId } from '../providers/cloudflare.ts';
 import type { ProviderCredential, Provider, AgentConfig } from '../types.ts';
 import type { SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig, AgentExperiment } from '../experiment.ts';
@@ -164,7 +165,9 @@ export function resolveSwarmAgents(
     }
     const normalizeModelForProvider = (provider: string, rawModel?: string): string => {
         const chosen = (rawModel || DEFAULT_PROVIDER_MODELS[provider] || '').trim();
-        return provider === 'gemini' ? remapDeprecatedGeminiModel(chosen) : chosen;
+        if (provider === 'gemini') return remapDeprecatedGeminiModel(chosen);
+        if (provider === 'cloudflare') return normalizeCloudflareModelId(chosen);
+        return chosen;
     };
 
     const seatIndependenceEnabled = isSeatIndependenceEnabled();

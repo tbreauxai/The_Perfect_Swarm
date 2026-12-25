@@ -44,6 +44,7 @@ import {
   resolveAgentTargets,
   resolveAnalystJsonRecoveryTargets,
   resolveSeatAttemptBudget,
+  resolveSeatTargets,
   resolveVerifierSeatTargets,
   selectSeatFailoverTarget,
   shouldSkipSiblingTargets
@@ -406,6 +407,32 @@ describe('resolveAgentTargets and recovery target order', () => {
       'gemini:gemini-3.5-flash-lite',
       'groq:openai/gpt-oss-20b'
     ]);
+  });
+
+  it('keeps every a1 Cloudflare fallback on a Workers AI @cf/ model ID', () => {
+    globalProviderLimiter.reset();
+    const resolved = resolveSeatTargets({
+      seat: 'a1',
+      role: 'Quant Proposer',
+      seatKind: 'analyst',
+      primary: { provider: 'gemini', modelName: 'gemini-4-hydrogen', apiKey: 'gem-key' },
+      rawAgents: [
+        { id: 'a1', role: 'Quant Proposer', provider: 'gemini', model: 'gemini-4-hydrogen' },
+        { id: 'a2', role: 'Market Proposer', provider: 'cloudflare', model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' }
+      ] as any,
+      settings: { cloudflareApiToken: 'cf-token', cloudflareAccountId: 'cf-account' } as any,
+      isMorningRun: false,
+      seatIndependenceEnabled: false,
+      managerLongContextEnabled: false,
+      isQuantA1: true
+    });
+    const cloudflareModels = resolved.fallbacks
+      .filter((f) => f.provider === 'cloudflare')
+      .map((f) => String(f.modelName));
+    expect(cloudflareModels.length).toBeGreaterThan(0);
+    expect(cloudflareModels.every((m) => m.startsWith('@cf/'))).toBe(true);
+    expect(cloudflareModels[0]).toBe('@cf/openai/gpt-oss-120b');
+    globalProviderLimiter.reset();
   });
 
   it('uses a1-only Gemini Hydrogen recovery candidate and honors peer filtering', () => {

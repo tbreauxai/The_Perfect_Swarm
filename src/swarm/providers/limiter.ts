@@ -113,7 +113,7 @@ export type ProviderFailureKind =
   | "other";
 
 export function isExplicitDailyRpdError(message: string): boolean {
-  return /free-models-per-day|per[\s_-]*day|daily\s+(?:limit|quota|cap)|requests?\s+per\s+day|\brpd\b/i.test(
+  return /free-models-per-day|per[\s_-]*day|daily\s+(?:limit|quota|cap|free\s+allocation)|requests?\s+per\s+day|\brpd\b|["']?(?:internalCode|code)["']?\s*[:=]\s*["']?(?:3036|4006)\b/i.test(
     message || "",
   );
 }
