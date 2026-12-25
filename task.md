@@ -1,3 +1,12 @@
+## **[No-Legs No-Play Label Fix | 2026-12-25 | `fix/no-legs-no-play-label`]**
+Base: `main` `e2d35ee2`. Fixes scoped no-legs skip being relabeled `NO PLAY — Risk Critic Unavailable`.
+- [x] Architect: seat scope skip for `no_proposed_legs` flows into critic integrity guard, which marks critic required/unavailable even though critic never ran.
+- [x] Codesmith: track `seatScopeSkippedNoLegs`; set explicit `NO PLAY — No Proposed Legs` title/reason; exclude no-legs skip from `criticRequired`/`criticUnavailable`; keep critic-unavailable wording for real critic failures.
+- [x] QA: added engine regression for no proposed legs (critic and manager not called, no critic-unavailable wording); changed-path 3 files / 36 tests pass; `npm run lint` exit 0; `npm run build` exit 0.
+- [x] Git Master: pending commit/push/PR; no merge, deploy, flag/env change, or odds pull.
+
+---
+
 # Cut 4 Accepted + Cut 5 Plan: Gate Fixes
 
 Branch: `plan/cut-5-gate-fixes` from merged main; cut 4 accepted on `e2de9efdcba2f3c23c078dc9183b1a1d5e1ad5b1`. Main advanced during planning to `dce07e617ffe953f462a09254662dd899bea83e2` (#441 seat-scope key numbers, reasoning reserve, afternoon base merge); branch merged `dce07e6` and refreshed gate line references. No flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.

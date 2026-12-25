@@ -272,4 +272,73 @@ describe("afternoon seat scope critic failover", () => {
     );
     expect(deferred).toBeUndefined();
   });
+
+  it("skips critic and manager with a no-proposed-legs reason when no analyst proposed a leg", async () => {
+    vi.stubEnv("SWARM_VERDICT_V1", "0");
+    let managerCalls = 0;
+    let criticCalls = 0;
+    const noPickScorecard = (seat: string) => ({
+      seat,
+      picks: [],
+      parlay: { rows: [], targetFit: "in" },
+      edge: 0,
+      key_risk: "none",
+      confidence: 0.5,
+      status: "ok",
+    });
+    ProviderRegistry.register({
+      providerName: "ci-ss-a1-mock",
+      async call() {
+        return JSON.stringify(noPickScorecard("a1"));
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: "ci-ss-a2-mock",
+      async call() {
+        return JSON.stringify(noPickScorecard("a2"));
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: "ci-ss-critic-primary-mock",
+      async call() {
+        criticCalls += 1;
+        return JSON.stringify(CRITIC_RISKS);
+      },
+    } as any);
+    ProviderRegistry.register({
+      providerName: "ci-ss-manager-mock",
+      async call() {
+        managerCalls += 1;
+        return JSON.stringify(MANAGER_DECISION);
+      },
+    } as any);
+
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the board",
+      data: DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      scorecardMode: true,
+      afternoonSeatScope: true,
+      settings: {
+        appId: `seat-scope-no-legs-${Date.now()}-${Math.random()}`,
+        agents: [managerConfig, a1Config, a2Config],
+        critic: criticConfig,
+      },
+    } as any);
+
+    expect(result.finalAnalysis.seat_scope_metrics?.skipped).toBe("no_proposed_legs");
+    expect(result.finalAnalysis.ui_title).toMatch(/no play/i);
+    expect(result.finalAnalysis.ui_title).not.toMatch(/critic unavailable|risk critic unavailable/i);
+    expect(result.finalAnalysis.reason).toMatch(/no leg was proposed/i);
+    expect(result.finalAnalysis.reason).not.toMatch(/critic unavailable|risk critic unavailable/i);
+    expect(result.finalAnalysis.summary).not.toMatch(/critic unavailable|risk critic unavailable/i);
+    expect(result.finalAnalysis.analysis).not.toMatch(/critic unavailable|risk critic unavailable/i);
+    expect(result.finalAnalysis.criticUnavailable).not.toBe(true);
+    expect(result.finalAnalysis.finalOutcome).not.toBe("critic_unavailable");
+    expect(criticCalls).toBe(0);
+    expect(managerCalls).toBe(0);
+    expect((result.events || []).some((ev: any) => /critic unavailable/i.test(String(ev.action || "")))).toBe(false);
+  });
 });
