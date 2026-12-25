@@ -36,6 +36,7 @@ import {
     buildAfternoonPromptFromContext
 } from '../../morning/afternoonBase.ts';
 import { isAfternoonSeatScopeEnabled } from '../../engine/seatScope.ts';
+import { isAfternoonCriticLegScopeEnabled } from '../../engine/criticLegScope.ts';
 import { resolveCortexForRequest } from '../tenantCortex.ts';
 import { buildDefaultAgents } from '../../morning/index.ts';
 import { isSlimSwarmRequest, validateSlimSwarmRequest, slimIdsStubData, isSeedManifestRequest, validateSeedManifestRequest, seedManifestStubData, type SeedManifest } from '../slimPayload.ts';
@@ -690,6 +691,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                     ...(preloadedGameContext ? { preloadedGameContext } : {}),
                     ...(afternoonMorningBase ? { afternoonMorningBase } : {}),
                     ...(isAfternoonSeatScopeEnabled(env) && (body.settings as any)?.responseSchema !== 'morning_judge' && !isSeedManifest ? { afternoonSeatScope: true } : {}),
+                    ...(isAfternoonCriticLegScopeEnabled(env) && (body.settings as any)?.responseSchema !== 'morning_judge' && !isSeedManifest ? { afternoonCriticLegScope: true } : {}),
                     ...(isSeedManifest
                         ? {
                               seedManifest: body,
@@ -1089,6 +1091,7 @@ export function registerAnalyzeRoutes(app: Hono, ctx: ServerRouteContext): void 
                 ...(preloadedGameContext ? { preloadedGameContext } : {}),
                 ...(afternoonMorningBase ? { afternoonMorningBase } : {}),
                 ...(isAfternoonSeatScopeEnabled(env) && !isMorningJudge && !isSeedManifest ? { afternoonSeatScope: true } : {}),
+                ...(isAfternoonCriticLegScopeEnabled(env) && !isMorningJudge && !isSeedManifest ? { afternoonCriticLegScope: true } : {}),
                 ...(isSeedManifest
                     ? {
                           seedManifest: body,
