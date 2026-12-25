@@ -108,7 +108,7 @@ export const MANAGER_1M_FREE_CANDIDATES: ReadonlyArray<ManagerLongContextCandida
 export const ROLE_FALLBACK_PROVIDER_PRIORITY: Record<SeatRoleKind, readonly string[]> = {
   manager: ['nvidia', 'gemini', 'cloudflare', 'openrouter', 'cohere', 'groq'],
   critic: ['cloudflare', 'nvidia', 'gemini', 'openrouter', 'cohere', 'groq'],
-  analyst: ['gemini', 'nvidia', 'cloudflare', 'openrouter', 'cohere', 'groq'],
+  analyst: ['nvidia', 'cloudflare', 'gemini', 'openrouter', 'cohere', 'groq'],
 };
 
 export const PER_GAME_ANALYST_PROVIDER: Provider = 'nvidia';
@@ -130,10 +130,10 @@ export const ANALYST_JSON_BACKUP_CANDIDATES: ReadonlyArray<{
   quantA1Only?: boolean;
 }> = [
   { provider: 'gemini', modelName: 'gemini-4-hydrogen', quantA1Only: true },
+  { provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
   { provider: 'cloudflare', modelName: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
   { provider: 'groq', modelName: 'qwen/qwen3.8-27b' },
   { provider: 'groq', modelName: 'openai/gpt-oss-20b' },
-  { provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
   { provider: 'gemini', modelName: 'gemini-3.5-flash-lite' },
 ];
 
@@ -903,7 +903,8 @@ export function resolveSeatTargets(input: ResolveSeatTargetsInput): ResolveSeatT
     const analystSeatIndex = input.analystSeatOrdinal ?? 0;
     const isMarketSeat = seatKey === 'a2' || /market/i.test(seatKey) || /market/i.test(input.role || '');
     const isQuantSeat = isQuantA1 || seatKey === 'a1' || /quant/i.test(seatKey) || /quant/i.test(input.role || '');
-    const useCloudflareFirst = isMarketSeat || (!isQuantSeat && analystSeatIndex % 2 === 1);
+    // Alternate the NVIDIA model order for market/odd seats; Cloudflare stays behind NVIDIA.
+    const preferSuperFirst = isMarketSeat || (!isQuantSeat && analystSeatIndex % 2 === 1);
     const preferred: ProviderCredential[] = [];
     const existingFor = (provider: string) =>
       orderedFallbacks.find((f) => String(f.provider).toLowerCase() === provider) || null;
@@ -914,10 +915,10 @@ export function resolveSeatTargets(input: ResolveSeatTargetsInput): ResolveSeatT
       makeServerSafetyCredential('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', settings, defaultAi) ||
       orderedFallbacks.find((f) => String(f.provider).toLowerCase() === 'nvidia') ||
       null;
-    if (useCloudflareFirst) {
-      if (cloudflareCandidate) preferred.push(cloudflareCandidate);
+    if (preferSuperFirst) {
       if (nvidiaSuperCandidate) preferred.push(nvidiaSuperCandidate);
       if (nvidiaLightningCandidate) preferred.push(nvidiaLightningCandidate);
+      if (cloudflareCandidate) preferred.push(cloudflareCandidate);
     } else {
       if (nvidiaLightningCandidate) preferred.push(nvidiaLightningCandidate);
       if (

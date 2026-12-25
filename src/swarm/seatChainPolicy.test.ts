@@ -13,6 +13,7 @@ import { composePagedManagerBoardPrompt } from './promptFitPolicy.ts';
 import { dispatchManagerPagesByProvider } from './engine/managerPageDispatch.ts';
 import {
   ANALYST_JSON_BACKUP_CANDIDATES,
+  DEFAULT_ANALYST_SAFETY_FALLBACKS,
   MANAGER_CHAIN,
   MORNING_GROQ_JUDGE_MODEL,
   MORNING_NVIDIA_MODEL,
@@ -23,6 +24,7 @@ import {
   PER_GAME_CRITIC_FALLBACK_MODEL,
   PER_GAME_CRITIC_MODEL,
   PER_GAME_CRITIC_PROVIDER,
+  ROLE_FALLBACK_PROVIDER_PRIORITY,
   SEAT_ATTEMPT_BUDGET_DEFAULT,
   SEAT_ATTEMPT_BUDGET_SINGLE,
   SEAT_CHAIN_FAILURE_BUDGET,
@@ -39,6 +41,7 @@ import {
   getSeatChainState,
   getSeatTargetParkReason,
   isSeatTargetParked,
+  orderFallbacksForRole,
   parkSeatTarget,
   recordSeatTargetFailure,
   resolveAgentTargets,
@@ -82,10 +85,10 @@ describe('seatChainPolicy data snapshots', () => {
     expect(VERIFIER_DEFERRED_FALLBACK_MODEL).toBe('gemini-3.1-flash-lite');
     expect(ANALYST_JSON_BACKUP_CANDIDATES.map((entry) => `${entry.provider}:${entry.modelName}`)).toEqual([
       'gemini:gemini-4-hydrogen',
+      'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
       'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
       'groq:qwen/qwen3.8-27b',
       'groq:openai/gpt-oss-20b',
-      'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
       'gemini:gemini-3.5-flash-lite'
     ]);
     expect(SEAT_CHAIN_FAILURE_BUDGET).toBe(2);
@@ -96,6 +99,50 @@ describe('seatChainPolicy data snapshots', () => {
     expect(classifySeatRole('Quant Proposer', 'a1')).toBe('analyst');
     expect(classifySeatRole('Risk Critic', 'critic')).toBe('critic');
     expect(classifySeatRole('Manager Node', 'manager')).toBe('manager');
+  });
+
+  it('pins the analyst fallback priority with NVIDIA ahead of Cloudflare and leaves manager/critic alone', () => {
+    expect(ROLE_FALLBACK_PROVIDER_PRIORITY.analyst).toEqual([
+      'nvidia',
+      'cloudflare',
+      'gemini',
+      'openrouter',
+      'cohere',
+      'groq'
+    ]);
+    expect(ROLE_FALLBACK_PROVIDER_PRIORITY.manager).toEqual([
+      'nvidia',
+      'gemini',
+      'cloudflare',
+      'openrouter',
+      'cohere',
+      'groq'
+    ]);
+    expect(ROLE_FALLBACK_PROVIDER_PRIORITY.critic).toEqual([
+      'cloudflare',
+      'nvidia',
+      'gemini',
+      'openrouter',
+      'cohere',
+      'groq'
+    ]);
+
+    const safetyNvidiaIdx = DEFAULT_ANALYST_SAFETY_FALLBACKS.findIndex((f) => f.provider === 'nvidia');
+    const safetyCloudflareIdx = DEFAULT_ANALYST_SAFETY_FALLBACKS.findIndex((f) => f.provider === 'cloudflare');
+    expect(safetyNvidiaIdx).toBeGreaterThanOrEqual(0);
+    expect(safetyCloudflareIdx).toBeGreaterThan(safetyNvidiaIdx);
+
+    const jsonNvidiaIdx = ANALYST_JSON_BACKUP_CANDIDATES.findIndex((f) => f.provider === 'nvidia');
+    const jsonCloudflareIdx = ANALYST_JSON_BACKUP_CANDIDATES.findIndex((f) => f.provider === 'cloudflare');
+    expect(jsonNvidiaIdx).toBeGreaterThanOrEqual(0);
+    expect(jsonCloudflareIdx).toBeGreaterThan(jsonNvidiaIdx);
+
+    const ordered = orderFallbacksForRole('analyst', [
+      { provider: 'cloudflare', modelName: 'cf-model', apiKey: 'k' },
+      { provider: 'nvidia', modelName: 'nv-model', apiKey: 'k' },
+      { provider: 'gemini', modelName: 'gem-model', apiKey: 'k' }
+    ] as any).map((f) => f.provider);
+    expect(ordered).toEqual(['nvidia', 'cloudflare', 'gemini']);
   });
 
   it('does not expose the removed provider in manager chains', () => {

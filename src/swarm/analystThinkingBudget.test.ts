@@ -194,7 +194,7 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(isSeatModelFailed(context, 'a2', 'gemini', 'gemini-4-helium')).toBe(false);
   });
 
-  it('gives a1 and a2 fallback chains that start on different providers', () => {
+  it('gives a1 and a2 fallback chains with NVIDIA before Cloudflare', () => {
     vi.stubEnv('GEMINI_API_KEY', 'gem-key');
     vi.stubEnv('GROQ_API_KEY', 'gsk_test');
     vi.stubEnv('NVIDIA_API_KEY', 'nvapi-test');
@@ -223,10 +223,15 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(a2Chain.length).toBeGreaterThan(1);
     expect(a1Chain).not.toEqual(a2Chain);
     expect(a1Chain[0]?.startsWith('nvidia:')).toBe(true);
-    expect(a2Chain[0]?.startsWith('cloudflare:')).toBe(true);
-    expect(a1Chain[0]?.startsWith('nvidia:')).not.toBe(a2Chain[0]?.startsWith('nvidia:'));
+    expect(a2Chain[0]?.startsWith('nvidia:')).toBe(true);
     expect(a2Chain.some((entry) => entry === 'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b')).toBe(true);
     expect(a1Chain.some((entry) => entry === 'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b' || entry === 'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b')).toBe(true);
+    for (const chain of [a1Chain, a2Chain]) {
+      const nvidiaIdx = chain.findIndex((entry) => entry.startsWith('nvidia:'));
+      const cloudflareIdx = chain.findIndex((entry) => entry.startsWith('cloudflare:'));
+      expect(nvidiaIdx).toBeGreaterThanOrEqual(0);
+      expect(cloudflareIdx).toBeGreaterThan(nvidiaIdx);
+    }
   });
 
   it('keeps manager evidence when it fits the paged manager window and reports evidenceDropped=false', () => {
