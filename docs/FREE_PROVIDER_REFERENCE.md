@@ -324,7 +324,9 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 | Cheap parse | `@cf/openai/gpt-oss-20b` | 128,000 | Verify page | 20B / ~3.6B active | $0.20 / $0.30 | Tools, reasoning. |
 | Analyst short pages only | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` | **24,000** | Verify page | 70B | $0.293 / $2.253 | **Short context**; JSON mode, function calling; no reasoning. |
 
-**Neuron math (approx.):** 10,000 neurons ≈ $0.11/day. For gpt-oss-120b, that is roughly 314k input tokens **or** 147k output tokens per day (mixed less). A 6-call seat at ~6k input + 1.5k output per call uses ~1.8k neurons, so **~5–6 gpt-oss-120b seat-runs/day** or ~2–4 llama-70B seat-runs. A full run with Cloudflare on all seats can burn the whole day. **Repo counter uses RPD = 10,000, which is a unit mismatch — it counts calls as Neurons.**
+**Neuron math (approx.):** 10,000 neurons ≈ $0.11/day. For gpt-oss-120b, that is roughly 314k input tokens **or** 147k output tokens per day (mixed less). A 6-call seat at ~6k input + 1.5k output per call uses ~1.8k neurons, so **~5–6 gpt-oss-120b seat-runs/day** or ~2–4 llama-70B seat-runs. A full run with Cloudflare on all seats can burn the whole day. Repo capability row no longer invents a 10,000 request/day cap; quota is enforced when Cloudflare returns HTTP 429 code 3036/4006, mapped to `daily_cap_reached` until 00:00 UTC.
+
+**Model ID rule:** Use `@cf/openai/gpt-oss-120b`, never bare `openai/gpt-oss-120b`. On `/accounts/{id}/ai/v1/chat/completions`, a bare `author/model` is an AI Gateway third-party model and returns HTTP 402 payment error without prepaid credits.
 
 ### Known issues and fixes
 | Error / symptom | Why | Exact fix |

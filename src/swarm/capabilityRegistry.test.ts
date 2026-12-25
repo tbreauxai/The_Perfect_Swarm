@@ -47,8 +47,15 @@ describe('Capability registry parity (cut 1)', () => {
         cohere: { concurrency: 1, minSpacingMs: 3000, requestsPerMinute: 20, requestsPerDay: 1000, maxInputTokens: 8000 },
         openrouter: { concurrency: 1, minSpacingMs: 0, requestsPerMinute: 20, requestsPerDay: 50, maxInputTokens: 6000 },
         nvidia: { concurrency: 2, minSpacingMs: 0, requestsPerMinute: 40, requestsPerDay: 1000, maxInputTokens: 8000 },
-        cloudflare: { concurrency: 2, minSpacingMs: 0, requestsPerMinute: 30, requestsPerDay: 10000, maxInputTokens: 6000 },
+        cloudflare: { concurrency: 2, minSpacingMs: 0, requestsPerMinute: 300, maxInputTokens: 6000 },
       });
+    });
+
+    it('models Cloudflare quota in Neurons, not a 10,000 request/day cap', () => {
+      const cloudflare = getModelCapabilities('cloudflare', '@cf/openai/gpt-oss-120b');
+      expect(cloudflare.requestsPerDay).toBeUndefined();
+      expect(cloudflare.requestsPerMinute).toBe(300);
+      expect(buildProviderLimits().cloudflare?.requestsPerDay).toBeUndefined();
     });
 
     it('keeps groq and gemini seat profile defaults', () => {

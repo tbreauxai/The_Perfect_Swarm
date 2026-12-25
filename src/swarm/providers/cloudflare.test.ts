@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { CloudflareAdapter, resolveCloudflareCredentials } from './cloudflare.ts';
+import { CloudflareAdapter, normalizeCloudflareModelId, resolveCloudflareCredentials } from './cloudflare.ts';
 import { ProviderRegistry } from './registry.ts';
 
 describe('CloudflareAdapter', () => {
@@ -28,6 +28,32 @@ describe('CloudflareAdapter', () => {
         const creds = resolveCloudflareCredentials('my-cf-account:my-cf-token');
         expect(creds.account).toBe('my-cf-account');
         expect(creds.token).toBe('my-cf-token');
+    });
+
+    it('normalizes bare Workers AI model IDs to @cf/ and sends the @cf/ model', async () => {
+        expect(normalizeCloudflareModelId('openai/gpt-oss-120b')).toBe('@cf/openai/gpt-oss-120b');
+        expect(normalizeCloudflareModelId('@cf/openai/gpt-oss-120b')).toBe('@cf/openai/gpt-oss-120b');
+
+        const adapter = new CloudflareAdapter();
+        let capturedBody: any = null;
+        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
+            capturedBody = JSON.parse(opts.body);
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({ choices: [{ message: { content: 'ok' } }] })
+            } as any;
+        });
+
+        const result = await adapter.call({
+            apiKey: 'my-acc-id:my-token',
+            modelName: 'openai/gpt-oss-120b',
+            prompt: 'Say hello'
+        });
+
+        expect(capturedBody.model).toBe('@cf/openai/gpt-oss-120b');
+        expect(result).toBe('ok');
     });
 
     it('resolves account ID from process.env.CLOUDFLARE_ACCOUNT_ID', () => {

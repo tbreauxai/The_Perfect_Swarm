@@ -58,7 +58,7 @@ describe('Analyst thinking budget and failover fixes', () => {
   it('uses each provider real max output and bounds explicit caps only by the real max', () => {
     expect(getProviderMaxOutputTokens('gemini', 'gemini-4-helium')).toBe(65_536);
     expect(getProviderMaxOutputTokens('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b')).toBe(131_072);
-    expect(getProviderMaxOutputTokens('cloudflare', 'openai/gpt-oss-120b')).toBe(32_768);
+    expect(getProviderMaxOutputTokens('cloudflare', '@cf/openai/gpt-oss-120b')).toBe(32_768);
     expect(getProviderMaxOutputTokens('cloudflare', '@cf/meta/llama-3.3-70b-instruct-fp8-fast')).toBe(16_384);
     expect(getProviderMaxOutputTokens('groq', 'openai/gpt-oss-120b')).toBe(65_536);
     expect(boundExplicitOutputCap('groq', 'openai/gpt-oss-120b', 5_000)).toBe(5_000);
