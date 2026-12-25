@@ -6,6 +6,7 @@ import {
     buildManagerPrompt,
     buildSeatScopeEventContext,
     collectProposedLegs,
+    isAfternoonSeatScopeActive,
     isAfternoonSeatScopeEnabled,
     parseCriticRisks,
     parseManagerDecision,
@@ -93,6 +94,16 @@ describe('AFTERNOON_SEAT_SCOPE flag', () => {
         expect(seatScopeSelected).toBe(false);
         // The flag gate is the only switch: with it off the old scorecard path stays in place.
         expect(isAfternoonSeatScopeEnabled({})).toBe(false);
+    });
+});
+
+describe('effective AFTERNOON_SEAT_SCOPE gate', () => {
+    it('requires both the request flag and resolved scorecard mode', () => {
+        expect(isAfternoonSeatScopeActive(undefined, true)).toBe(false);
+        expect(isAfternoonSeatScopeActive({}, true)).toBe(false);
+        expect(isAfternoonSeatScopeActive({ afternoonSeatScope: false }, true)).toBe(false);
+        expect(isAfternoonSeatScopeActive({ afternoonSeatScope: true }, false)).toBe(false);
+        expect(isAfternoonSeatScopeActive({ afternoonSeatScope: true }, true)).toBe(true);
     });
 });
 

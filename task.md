@@ -1,3 +1,46 @@
+# Cut 4 Accepted + Cut 5 Plan: Gate Fixes
+
+Branch: `plan/cut-5-gate-fixes` from merged main; cut 4 accepted on `e2de9efdcba2f3c23c078dc9183b1a1d5e1ad5b1`. Main advanced during planning to `dce07e617ffe953f462a09254662dd899bea83e2` (#441 seat-scope key numbers, reasoning reserve, afternoon base merge); branch merged `dce07e6` and refreshed gate line references. No flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.
+
+## **[Stage 1 | Persona: Architect]** (cut 5 Gate 3 implementation)
+- [x] Gate 3 approved and scoped: one `isAfternoonSeatScopeActive` helper, wired in cluster and engine; Gate 1 and Gate 2 held untouched pending Tyler approval.
+- [x] Confirmed no behavior change allowed: keep parity against `e2de9ef` with #441 isolated.
+
+## **[Stage 2 | Persona: Codesmith]** (cut 5 Gate 3 implementation)
+- [x] Added `isAfternoonSeatScopeActive(params, scorecardMode)` in `src/swarm/engine/seatScope.ts`.
+- [x] Wired helper in `clusterPipeline.ts` and `engine/index.ts`; route env checks unchanged; Gate 1 and Gate 2 untouched.
+- [x] Added helper truth-table regression and settings-derived scoped-pass regression.
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 5 Gate 3 implementation)
+- [x] Changed-path tests first: 6 files / 73 tests passed; `npm run lint` exit 0; `npm run build` exit 0; `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0; architecture map generated with no diff.
+- [x] Parity dump against `e2de9ef` with #441 isolated: 648 truth-table cases identical SHA-256 `521b0073...` (0 mismatches); 48 engine scenarios gate projection vs `e2de9ef` identical SHA-256 `474bcd13...` (0 diffs); full engine outputs vs `dce07e6` parent identical normalized SHA-256 `93ccff28...` (0 diffs); harness removed.
+- [x] Confirmed Gate 1 and Gate 2 untouched (no diff in `runLimits.ts`, `routes/analyze.ts`, `streaming.ts`, or their tests).
+
+## **[Stage 4 | Persona: Scribe]** (cut 5 Gate 3 implementation)
+- [x] Updated `walkthrough.md` and `task.md` with Gate 3 implementation, tests, and parity.
+
+## **[Stage 5 | Persona: Git Master]** (cut 5 Gate 3 implementation)
+- [x] Commit and push Gate 3 on `plan/cut-5-gate-fixes`; update PR #442; no merge or deploy.
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 4 accepted)
+- [x] Cut 4 accepted on `e2de9ef`: 485 tests pass; live check clean; morning per-game seats still pick the strong analyst with fallbacks and the advisory Gemini critic after the merge.
+
+## **[Stage 1 | Persona: Architect]** (cut 5 plan, planning only)
+- [x] Read audit Section 3 and cut-plan history; identified open gate items: `isFullBoardPagedRun` raw scorecard gate, `/api/swarm/backtest` forced boolean, remaining `AFTERNOON_SEAT_SCOPE` dead/duplicate branches; marked dropped items (`anomalyDetection`/`workflow` HTTP params, retired GitHub enumeration, classic seat-scope expansion).
+- [x] Wrote cut 5 plan in `implementation_plan.md`: exact file/function/current behavior/problem, live-impact order, smallest fixes, approval flags for Gate 1 (budget) and Gate 2 (backtest mode), tests, parity plan vs `e2de9ef`, rollback.
+- [x] No implementation changes; plan docs only (`implementation_plan.md`, `task.md`, `walkthrough.md`).
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 5 plan)
+- [x] Verified plan doc diff is docs-only and clean (`git diff --check` exit 0; 3 docs files); no code tests needed for docs-only.
+
+## **[Stage 4 | Persona: Scribe]** (cut 5 plan)
+- [x] Updated `walkthrough.md` with cut 5 plan summary and cut 4 acceptance evidence.
+
+## **[Stage 5 | Persona: Git Master]** (cut 5 plan)
+- [x] Commit plan branch (6edfed7), open PR #442 against `main`, merge newer main `dce07e6` (#441), refresh gate line references, and push update; no merge or deploy.
+
+---
+
 # Cut 4 Implementation: Prompt Fit and Paging
 
 Branch: `plan/cut-4-prompt-fit-paging` (PR #439, from merged main `20d132b261b86478b5299111b6a49e6a689e9a72`). Approved: zero intentional behavior changes. Scope is `src/swarm/promptFitPolicy.ts`, call sites, scripts, and tests named in the plan. No merge, deploy, flag, env, migration, or odds pull.
