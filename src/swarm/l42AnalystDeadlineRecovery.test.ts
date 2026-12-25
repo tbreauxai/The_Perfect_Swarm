@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Agent } from './agent.ts';
 import { SwarmContext } from './context.ts';
 import { ProviderRegistry } from './providers/registry.ts';
-import { NvidiaAdapter, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS } from './providers/nvidia.ts';
+import { NvidiaAdapter, QUANT_NVIDIA_TIMEOUT_MS } from './providers/nvidia.ts';
 import { GeminiAdapter } from './providers/gemini.ts';
 import { GroqAdapter } from './providers/groq.ts';
 import { CloudflareAdapter } from './providers/cloudflare.ts';
@@ -80,7 +80,7 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
     expect(result.summary).toBe('gemini-retry-ok');
   });
 
-  it('skips a Gemini sibling after an adapter-retried timeout and fails over past an empty NVIDIA Super fallback', async () => {
+  it('skips a Gemini sibling after an adapter-retried timeout and fails over past an empty NVIDIA Super fallback with the quant 100s timeout', async () => {
     const geminiModels: string[] = [];
     let nvidiaCalls = 0;
     let nvidiaTimeoutMs = 0;
@@ -143,8 +143,8 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
 
     expect(geminiModels).toEqual(['gemini-4-hydrogen']);
     expect(nvidiaCalls).toBe(1);
-    expect(nvidiaTimeoutMs).toBeLessThanOrEqual(NVIDIA_SUPER_FALLBACK_TIMEOUT_MS);
-    expect(nvidiaTimeoutMs).toBeGreaterThan(18000);
+    expect(nvidiaTimeoutMs).toBe(QUANT_NVIDIA_TIMEOUT_MS);
+    expect(nvidiaTimeoutMs).toBeGreaterThanOrEqual(100_000);
     expect(nvidiaConfig?.reasoning).toBeUndefined();
     expect(nvidiaConfig?.maxTokens).toBe(131_072);
     expect(groqCalls).toBe(1);

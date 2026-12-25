@@ -652,6 +652,15 @@ export function getProviderCallDeadlineMs(provider: string): number {
   return PROVIDER_CALL_DEADLINES[provider] ?? PROVIDER_CALL_DEADLINES.others ?? DEFAULT_REQUEST_POLICY.toolLoopCallDeadlineMs;
 }
 
+/** True when the seat is quant a1 and the provider called on this attempt is NVIDIA. */
+export function isNvidiaQuantSeat(provider: string, seat?: string, role?: string): boolean {
+  const providerKey = String(provider || '').trim().toLowerCase();
+  if (providerKey !== 'nvidia') return false;
+  const seatText = String(seat || '');
+  const roleText = String(role || '');
+  return /\ba1\b/i.test(seatText) || /\bquant\b/i.test(seatText) || /\b(?:quant|a1)\b/i.test(roleText);
+}
+
 export function getProviderRequestPolicy(provider?: string): ProviderRequestPolicy {
   const p = normalizeCapabilityProvider(provider);
   return (p && PROVIDER_CAPABILITY_REGISTRATIONS[p]?.requestPolicy) || DEFAULT_REQUEST_POLICY;

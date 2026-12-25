@@ -21,8 +21,10 @@ import {
   getProviderMaxOutputTokens,
   getSeatRuntimeBudget,
 } from './capabilityRegistry.ts';
+import { ToolRegistry } from './tools/registry.ts';
 import {
   getSeatCallDeadlineMs,
+  runSeatWithTools,
   ANALYST_CALL_DEADLINE_MS as LOOP_ANALYST_CALL_DEADLINE_MS,
   CRITIC_CALL_DEADLINE_MS as LOOP_CRITIC_CALL_DEADLINE_MS,
   MANAGER_CALL_DEADLINE_MS as LOOP_MANAGER_CALL_DEADLINE_MS,
@@ -282,5 +284,89 @@ describe('Analyst thinking budget and failover fixes', () => {
     const carried = [res.fullBoardSharedFrame || '', ...(res.fullBoardPromptPages || []), res.effectiveDynamicPrompt].join('\n');
     expect(carried).toContain('evidence marker 0');
     expect(carried).not.toContain('[tool evidence omitted: over budget]');
+  });
+
+  it('gives a Gemini-primary a1 seat the 102s NVIDIA call deadline and 100s request timeout on its NVIDIA fallback', async () => {
+    vi.useFakeTimers();
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      vi.setSystemTime(0);
+      const seen: Array<{ provider: string; timeoutMs?: number }> = [];
+      ProviderRegistry.register({
+        providerName: 'gemini',
+        async call(opts: any) {
+          seen.push({ provider: 'gemini', timeoutMs: opts.timeoutMs });
+          const err: any = new Error('503 Service Unavailable: high traffic');
+          err.status = 503;
+          throw err;
+        }
+      } as any);
+      ProviderRegistry.register({
+        providerName: 'nvidia',
+        async call(opts: any) {
+          seen.push({ provider: 'nvidia', timeoutMs: opts.timeoutMs });
+          await new Promise((resolve) => setTimeout(resolve, 98_000));
+          return jsonOk('nvidia-fallback-after-98s');
+        }
+      } as any);
+      const a1 = new Agent(
+        'Quant Proposer',
+        'gemini-3.5-flash-lite',
+        'gemini',
+        'gem-key',
+        undefined,
+        [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'nv-key' }],
+        lbStub,
+        'a1'
+      );
+      a1.preserveFallbackOrder = true;
+      const pending = runSeatWithTools({
+        agent: a1,
+        seat: 'a1',
+        prompt: 'Propose quant picks',
+        registry: new ToolRegistry([]),
+        runConfig: { responseMimeType: 'application/json', bypassCache: true }
+      });
+      await vi.advanceTimersByTimeAsync(99_000);
+      const res = await pending;
+      expect(JSON.stringify(res.report)).toContain('nvidia-fallback-after-98s');
+      expect(getSeatCallDeadlineMs('nvidia', 'a1', 'Quant Proposer')).toBe(102_000);
+      expect(seen.find((c) => c.provider === 'gemini')?.timeoutMs).toBe(43_000);
+      expect(seen.find((c) => c.provider === 'nvidia')?.timeoutMs).toBe(100_000);
+    } finally {
+      warnSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the 102s NVIDIA call deadline and 100s request timeout when a1 primary is NVIDIA', async () => {
+    const seen: Array<{ provider: string; timeoutMs?: number }> = [];
+    ProviderRegistry.register({
+      providerName: 'nvidia',
+      async call(opts: any) {
+        seen.push({ provider: 'nvidia', timeoutMs: opts.timeoutMs });
+        return jsonOk('nvidia-primary-ok');
+      }
+    } as any);
+    const a1 = new Agent(
+      'Quant Proposer',
+      'nvidia/nemotron-3.5-lightning-30b-a3b',
+      'nvidia',
+      'nv-key',
+      undefined,
+      [],
+      lbStub,
+      'a1'
+    );
+    a1.preserveFallbackOrder = true;
+    const res = await runSeatWithTools({
+      agent: a1,
+      seat: 'a1',
+      prompt: 'Propose quant picks',
+      registry: new ToolRegistry([]),
+      runConfig: { responseMimeType: 'application/json', bypassCache: true }
+    });
+    expect(JSON.stringify(res.report)).toContain('nvidia-primary-ok');
+    expect(seen[0]?.timeoutMs).toBe(100_000);
   });
 });
