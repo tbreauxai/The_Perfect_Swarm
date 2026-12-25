@@ -41,6 +41,28 @@ Branch: `plan/cut-5-gate-fixes` from merged main; cut 4 accepted on `e2de9efdcba
 
 ---
 
+## **[Lesson-Budget Trimming for Seat-Scoped and Analyst Prompts | 2026-12-25 | `fix/seat-scope-lesson-trim`]**
+Base: `main` `69066e9757` (rebased onto PR #442). Fixes full lesson text pushing scoped critic/manager and analyst prompts past provider caps (`Seat a1 prompt exceeds provider char budget (5600) with full lesson text; refusing to truncate lessons.`).
+- [x] Architect: `promptFitPolicy.ts` gains ranked `fitLessonSectionToBudget`: keeps leading `[Baseline N]` or generic lesson units that fit, drops tail, updates baseline header to `Retrieved N of M`, returns kept/dropped ids and chars.
+- [x] Codesmith: analystExecution fits lessons after non-lesson blocks (task, slate rows, proposed legs, key numbers, dossier untouched); paged lessons use ranked fit; hard refusal only when zero-lesson prompt is over cap and names the oversized part. seatScope appends fitted lessons to scoped critic/manager prompts and records `criticLessons`/`managerLessons` metrics; index passes historical context and provider caps and logs `critic ran with N of M lessons`.
+- [x] QA: `seatScope.test.ts` scoped critic long lesson block fits 5,600 cap, keeps Baseline 1, drops Baseline 40, critic call runs, manager prompt fits, hard-refusal names oversized part; `lessonWholeText.test.ts` long analyst lesson block fits Groq 5,600 and keeps top baseline. Focused 6 files / 51 tests pass; `npm run lint` exit 0; `npm run build` exit 0; `npm run test:portable` exit 0.
+- [x] Git Master: pending commit/push/PR.
+
+---
+
+# PR #441 Verification (main `dce07e61`)
+
+Read-only verification; no merge, deploy, flag, env, odds pull, or code edits.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Render serves `dce07e61`: merge commit `2026-12-25T00:52:15Z`; root `last-modified` `2026-12-25T00:52:34Z` with `x-render-origin-server: Render`; root HTML SHA-256 `7c75d4b0...` matches local build; client bundle `index-7ooX1QWJ.js` SHA-256 `7bde9ea1...` matches local dist byte for byte; `/api/health` 200, `/api/ready` 200.
+- [ ] Protected Render GETs (`/api/swarm/config`, `/api/swarm/capabilities`, `/api/swarm/models?provider=...`) and the live free-model analyze probe: blocked by 401 because no `SWARM_APP_TOKEN`/project secret is available in this workspace.
+- [x] Local fixture prompts (event `nfl-401873140`, R2 ML HOU -310): critic prompt 1,059 chars, manager prompt 1,257 chars; both contain form/net margin, health balance + OUT counts, line/steam, weather, data gaps; no other game/board content; system+prompt well under 5,600 seat limit.
+- [x] Reasoning reserve: OpenRouter lightning 800 cap sent as 4,896 max_tokens; empty `finish_reason=length` threw `[EMPTY_REASONING]` reason `reasoning_exhausted`, provider call attempted once, parking `{parkNow:true, reason:'reasoning_exhausted'}`, transition `park_model`. Focused suites 6 files / 80 tests pass.
+- [ ] Open issue: `Key numbers` includes `spread]` fragment from `[MARKET MOVEMENT: ... | spread]` header; cosmetic.
+
+---
+
 # Cut 4 Implementation: Prompt Fit and Paging
 
 Branch: `plan/cut-4-prompt-fit-paging` (PR #439, from merged main `20d132b261b86478b5299111b6a49e6a689e9a72`). Approved: zero intentional behavior changes. Scope is `src/swarm/promptFitPolicy.ts`, call sites, scripts, and tests named in the plan. No merge, deploy, flag, env, migration, or odds pull.

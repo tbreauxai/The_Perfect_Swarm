@@ -176,4 +176,42 @@ describe('lesson whole text', () => {
         expect(capturedPrompt).toContain('Lessons:');
         expect(capturedPrompt).toContain(LONG_LESSON);
     });
+
+    it('trims a long analyst lesson block to fit the 5,600 Groq cap and still runs the analyst', async () => {
+        const longLessons = 'Retrieved 30 relevant historical baselines from memory:\n' +
+            Array.from({ length: 30 }, (_, i) => `[Baseline ${i + 1}]: Lesson ${i + 1} ${'detail '.repeat(80)}`).join('\n');
+        let capturedPrompt = '';
+        let capturedSystem = '';
+        const analyst: any = {
+            id: 'a1',
+            role: 'Quant Proposer',
+            provider: 'groq',
+            modelName: 'openai/gpt-oss-120b',
+            setSystemInstruction: vi.fn((system: string) => { capturedSystem = system; }),
+            getSystemInstruction: vi.fn(() => capturedSystem),
+            run: vi.fn(async (prompt: string) => {
+                capturedPrompt = prompt;
+                return JSON.stringify({ summary: 'ok', analysis: 'ok', picks: [], insights: [], anomalies: [] });
+            })
+        };
+        const executeAnalyst = createAnalystExecutor({
+            task: 'NFL spread value on KC at BUF',
+            chunks: [GAME_DATA],
+            profile: {},
+            historicalContext: longLessons,
+            targetAppId: 'test-app',
+            context: new SwarmContext(),
+            toolRegistry: new ToolRegistry([]),
+            analystClusterMap: new Map(),
+            bypassCache: true,
+            eventIds: ['nfl-1'],
+            disableMemoryRetrieval: true
+        });
+        await executeAnalyst(analyst, GAME_DATA, 0);
+        expect(capturedSystem.length + capturedPrompt.length).toBeLessThanOrEqual(5600);
+        expect(capturedPrompt).toContain('Lessons:');
+        expect(capturedPrompt).toContain('[Baseline 1]:');
+        expect(capturedPrompt).not.toContain('[Baseline 30]:');
+        expect(capturedPrompt).toContain('R1');
+    });
 });

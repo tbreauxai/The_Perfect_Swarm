@@ -204,6 +204,7 @@ import {
     priceFromSnapshotData,
     runSeatScopedSynthesis
 } from './seatScope.ts';
+import { seatBudget } from '../promptFitPolicy.ts';
 import { renderCriticPrompt } from './scorecardCritic.ts';
 import { renderScorecardManagerPrompt } from './scorecardManager.ts';
 export { buildCompactRunDiagnostics, buildSeatModelSummary, type CompactRunDiagnostics };
@@ -1488,6 +1489,20 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             const isCriticAgent = (a: any) => /critic|\brisk\b/i.test(String(a?.role || '')) || /critic|\brisk\b/i.test(String(a?.id || ''));
                             const proposerAgents = analysts.filter((a) => !isCriticAgent(a));
                             const criticAgent = dedicatedCriticAgent || analysts.find((a) => isCriticAgent(a)) || null;
+                            const scopedPromptCap = (agent: any): number | undefined => {
+                                if (!agent) return undefined;
+                                const targets: Array<{ provider?: string; modelName?: string }> = [
+                                    { provider: agent.provider, modelName: agent.modelName }
+                                ];
+                                const fallbacks = typeof agent.getFallbacks === 'function'
+                                    ? agent.getFallbacks()
+                                    : (Array.isArray(agent.fallbacks) ? agent.fallbacks : []);
+                                if (Array.isArray(fallbacks)) targets.push(...fallbacks);
+                                const caps = targets
+                                    .map(t => seatBudget(t.provider, t.modelName).maxPromptChars)
+                                    .filter((n): n is number => typeof n === 'number' && n > 0);
+                                return caps.length > 0 ? Math.min(...caps) : undefined;
+                            };
                             const seatScopeEventContext = buildSeatScopeEventContext(
                                 (unifiedSlateDossier as any)?.entries || []
                             );
@@ -1555,6 +1570,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                         latestPriceForRow: (row: string) => priceFromSnapshotData(data || '', row),
                                         baselineCriticPromptChars: criticBaselinePrompt.length,
                                         baselineManagerPromptChars: managerBaselinePrompt.length,
+                                        historicalContext: rawHistoricalContext || historicalContext,
+                                        criticPromptMaxChars: scopedPromptCap(criticAgent),
+                                        managerPromptMaxChars: scopedPromptCap(managerAgent),
                                         runAnalystRound2: async (gapPrompt: string) => {
                                             const gapLegs: any[] = [];
                                             for (const analyst of proposerAgents) {
@@ -1608,11 +1626,15 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     finalAnalysis = result.finalAnalysis;
                                     finalAnalysis.seat_scope_metrics = seatScopeMetrics;
                                     seatScopeCriticSuccess = result.criticRisks !== null;
+                                    const criticLessons = seatScopeMetrics.criticLessons;
+                                    const criticLessonNote = criticLessons
+                                        ? `; critic ran with ${criticLessons.keptLessons} of ${criticLessons.totalLessons} lessons${criticLessons.droppedLessons > 0 ? ` (dropped: ${criticLessons.droppedLessonIds.join(', ') || criticLessons.droppedLessons})` : ''}`
+                                        : '';
                                     context.addEvent({
                                         agentRole: 'System Orchestrator',
                                         action: 'Seat Scope Synthesis',
                                         modelName: 'Local/SeatScope',
-                                        prompt: `Seat scope: critic prompt ${seatScopeMetrics.criticPromptCharsBefore} -> ${seatScopeMetrics.criticPromptCharsAfter} chars; manager prompt ${seatScopeMetrics.managerPromptCharsBefore} -> ${seatScopeMetrics.managerPromptCharsAfter} chars; second round: ${seatScopeMetrics.secondRoundUsed ? 'yes' : 'no'}`,
+                                        prompt: `Seat scope: critic prompt ${seatScopeMetrics.criticPromptCharsBefore} -> ${seatScopeMetrics.criticPromptCharsAfter} chars; manager prompt ${seatScopeMetrics.managerPromptCharsBefore} -> ${seatScopeMetrics.managerPromptCharsAfter} chars; second round: ${seatScopeMetrics.secondRoundUsed ? 'yes' : 'no'}${criticLessonNote}`,
                                         output: seatScopeMetrics,
                                         durationMs: 0
                                     });
