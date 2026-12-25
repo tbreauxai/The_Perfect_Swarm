@@ -928,3 +928,12 @@ Base: `main` `20a5b12abd60533e06506997614946537cee0dbf` (PR #453 merged). Live r
 - [x] Codesmith: `nvidia.ts` enables `retryOnTimeout` for quant a1 non-Super NVIDIA calls while Super analyst fallback and billing preflight stay single-attempt; `types.ts` and `adapter.ts` add `promptChars`/`estimatedPromptTokens` to timeout diagnostics; `agent.ts` adds prompt size/estimate to success, timeout, abort and failed Seat Attempt events plus console warnings; `runDiagnostics.ts` parses the new fields.
 - [x] QA: `nvidia.test.ts` covers quant a1 timeout retry once then success at 43,000ms with prompt-size diagnostic, and stop after one retry when both attempts time out; `agent.attemptDiagnostics.test.ts` asserts prompt size/estimate on timeout event and diagnostics. Focused 5 files / 53 tests pass (`nvidia`, `agent.attemptDiagnostics`, `callExecutor`, `runDiagnostics.seatModels`, `failover-timeout`). `npm run lint` exit 0; `npm run build` exit 0.
 - [ ] Not done: merge, deploy, env/flag change, odds pull.
+
+---
+
+## **[NVIDIA a1 55s Timeout Window | 2026-12-25 | `fix/nvidia-a1-55s-deadline`]**
+Base: `main` `a49c7941d1dfbfe4c034861b1becf4e900601208` (PR #454 merged).
+- [x] Architect: raise `NVIDIA_REQUEST_POLICY.quantTimeoutMs` from `45_000` to `55_000` and add `QUANT_NVIDIA_CALL_DEADLINE_MS = 57_000` in `getSeatCallDeadlineMs`; the existing 2,000ms cleanup reserve leaves a 55,000ms request timeout. Scope it to provider `nvidia` with a1/quant. `ANALYST_CALL_DEADLINE_MS` stays 45,000, `ANALYST_SEAT_DEADLINE_MS` stays 150,000, and other analyst seats keep their old timeouts. Keep the single timeout retry.
+- [x] Codesmith: edited `src/swarm/capabilityRegistry.ts`, `src/swarm/engine/seatToolLoop.ts`, and the quant timeout comments in `src/swarm/providers/nvidia.ts`; updated timeout tests in `nvidia.test.ts`, `seatToolLoop.test.ts`, `capabilityRegistry.test.ts`, and `wf1795638625511.contraSteamLatencyInjury.repro.test.ts`.
+- [x] QA: changed-path tests 6 files / 78 tests passed (`seatToolLoop`, `nvidia`, `capabilityRegistry`, `analystThinkingBudget`, `l42AnalystDeadlineRecovery`, `wf1795638625511`); `npm run lint` exit 0; `npm run build` exit 0. No other deadline, cap, prompt, or roster changed.
+- [ ] Not done: merge, deploy, env/flag change, odds pull.

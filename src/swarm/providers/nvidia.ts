@@ -60,7 +60,7 @@ export class NvidiaAdapter implements ProviderAdapter {
         const isSuperModel = isNvidiaSuperModel(options.modelName);
         const isSuperFallbackSeat = isSuperModel && !isNvidiaManagerOrCriticSeat(options.role, options.agentId);
         // Ultra/550b and Nemotron 3.5 Super on manager/critic seats get the slow-model budget.
-        // Nemotron 3.5 Super and Lightning analyst fallbacks get the raised 45s thinking deadline.
+        // Nemotron 3.5 Super analyst fallbacks get the 45s thinking deadline.
         const isSlowModel = isUltraModel || (isSuperModel && !isSuperFallbackSeat);
         const isQuant = /quant|\ba1\b/i.test(String(options.role || ''));
         const isBillingPreflight = options.role === BILLING_PREFLIGHT_ROLE;
@@ -73,7 +73,7 @@ export class NvidiaAdapter implements ProviderAdapter {
                     ? NVIDIA_SUPER_FALLBACK_TIMEOUT_MS
                     : (isQuant ? QUANT_NVIDIA_TIMEOUT_MS : NVIDIA_REQUEST_POLICY.defaultNonSlowTimeoutMs)));
         // Slow models (Ultra/550b, Manager/Critic Nemotron 3.5 Super) get 60-90s (default 75s).
-        // Quant a1 on non-slow NVIDIA uses the analyst call deadline; Super analyst fallback is capped at 45s.
+        // Quant a1 on non-slow NVIDIA uses the 57s quant call deadline (55s request after reserve); Super analyst fallback is capped at 45s.
         // Billing preflight always gets the small bounded probe timeout, never the slow-model budget.
         const slowModelMaxTimeoutMs = isNvidiaCriticSeat(options.role, options.agentId)
             ? NVIDIA_CRITIC_MAX_TIMEOUT_MS

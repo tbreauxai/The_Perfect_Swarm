@@ -350,7 +350,7 @@ describe('NvidiaAdapter', () => {
         }
     });
 
-    it('retries quant a1 NVIDIA timeout once with the same call deadline and logs prompt size', async () => {
+    it('uses the 55s request timeout for quant a1 NVIDIA by default and retries once at the same 55s with prompt size', async () => {
         const adapter = new NvidiaAdapter();
         const capturedTimeouts: number[] = [];
         const timeoutAttempts: any[] = [];
@@ -382,12 +382,13 @@ describe('NvidiaAdapter', () => {
                 prompt: 'Quant prompt',
                 systemInstruction: 'System prompt',
                 role: 'Quant Proposer',
-                timeoutMs: 43000,
                 onTimeoutAttempt: (attempt) => timeoutAttempts.push(attempt)
             });
             expect(result).toBe('{"seat":"a1"}');
             expect(attempts).toBe(2);
-            expect(capturedTimeouts).toEqual([43000, 43000]);
+            expect(capturedTimeouts).toEqual([55_000, 55_000]);
+            expect(capturedTimeouts).toEqual([QUANT_NVIDIA_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS]);
+            expect(QUANT_NVIDIA_TIMEOUT_MS).toBe(55_000);
             expect(timeoutAttempts).toHaveLength(1);
             expect(timeoutAttempts[0]).toMatchObject({
                 provider: 'nvidia',
@@ -423,11 +424,10 @@ describe('NvidiaAdapter', () => {
                 apiKey: 'nvapi-test-key',
                 modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b',
                 prompt: 'Quant prompt',
-                role: 'Quant Proposer',
-                timeoutMs: 43000
+                role: 'Quant Proposer'
             })).rejects.toThrow(/\[TIMEOUT\]/);
             expect(attempts).toBe(2);
-            expect(capturedTimeouts).toEqual([43000, 43000]);
+            expect(capturedTimeouts).toEqual([55_000, 55_000]);
             expect(capturedTimeouts[0]).toBeLessThanOrEqual(QUANT_NVIDIA_TIMEOUT_MS);
         } finally {
             timeoutSpy.mockRestore();
