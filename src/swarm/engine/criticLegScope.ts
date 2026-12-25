@@ -141,8 +141,14 @@ export function buildCriticLegScope(
         }
     }
     const entryByEvent = new Map<string, UnifiedGameDossierEntry>();
+    const entryByRow = new Map<string, UnifiedGameDossierEntry>();
     for (const entry of scopeEntries) {
         if (entry?.eventId && !entryByEvent.has(entry.eventId)) entryByEvent.set(entry.eventId, entry);
+        // Synthetic headers (sp/ml/tot) can carry row ids only in the enriched entry rows.
+        for (const match of String(entry?.rows || '').matchAll(/\bR\d+\b/gi)) {
+            const row = match[0].toUpperCase();
+            if (!entryByRow.has(row)) entryByRow.set(row, entry);
+        }
     }
     const citedByRow = new Map<string, CitedRow>();
     for (const cited of bb.citedRows || []) {
@@ -154,14 +160,16 @@ export function buildCriticLegScope(
         const headerInfo = headerByRow.get(row);
         const header = headerInfo?.header;
         const cited = citedByRow.get(row);
-        const entry = header?.eventId ? entryByEvent.get(header.eventId) : undefined;
+        const entryRow = entryByRow.get(row);
+        const eventId = header?.eventId ?? entryRow?.eventId;
+        const entry = eventId ? entryByEvent.get(eventId) : entryRow;
         const line = compact(cited?.line || headerInfo?.optionText || '');
         const entryRowSegment = compact(entry?.rows || '')
             .split('|')
             .map((part) => part.trim())
             .find((part) => new RegExp(`^${row}(?:\\b|\\s|[:|])`, 'i').test(part));
         const price = priceFromText(line) ?? priceFromText(entryRowSegment) ?? priceFromText(entry?.rows);
-        const game = header ? `${header.away} @ ${header.home}` : gameFromLine(line);
+        const game = header ? `${header.away} @ ${header.home}` : (entry?.matchup || gameFromLine(line));
         const analystReasons: CriticLegAnalystReason[] = [];
         const seenReasons = new Set<string>();
         for (const sc of scorecards) {
@@ -187,7 +195,7 @@ export function buildCriticLegScope(
         return {
             legId: `L${index + 1}`,
             row,
-            ...(header?.eventId ? { eventId: header.eventId } : {}),
+            ...(eventId ? { eventId } : {}),
             ...(game ? { game } : {}),
             selection: line || row,
             ...(price ? { price } : {}),

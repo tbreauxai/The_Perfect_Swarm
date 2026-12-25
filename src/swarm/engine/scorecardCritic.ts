@@ -28,6 +28,7 @@ import { filterCriticScorecardBySideSignals } from "../tools/claimGrounding/side
 import { TokenEstimator } from "../compression/tokenEstimator.ts";
 import {
   buildCriticLegScope,
+  filterScorecardsToProposedRows,
   renderCriticLegScopeSection,
   scopeCriticScorecard,
   type CriticLegScopeData,
@@ -271,6 +272,30 @@ export async function runScorecardCritic(p: {
   const pagingEntries = scopeEventIds
     ? fullBoardEntries.filter((entry) => scopeEventIds.has(entry.eventId))
     : fullBoardEntries;
+  const pagingEventIds = new Set(pagingHeaders.map((header) => header.eventId));
+  // Every proposed leg must reach the critic on some page. A leg whose event is missing
+  // from the paging headers (or has no mapped event) rides on page 1 instead of vanishing.
+  const pageLegScope = (pageEventIds: string[], pageIndex: number): CriticLegScopeData | undefined => {
+    if (!legScope) return undefined;
+    const eventSet = new Set(pageEventIds);
+    const legs = legScope.legs.filter((leg) => {
+      if (leg.eventId && eventSet.has(leg.eventId)) return true;
+      if (pageIndex !== 0) return false;
+      return !leg.eventId || !pagingEventIds.has(leg.eventId);
+    });
+    const rowIds = legs.map((leg) => leg.row);
+    const rowSet = new Set(rowIds);
+    const citedRows = legScope.citedRows.filter((cited) =>
+      rowSet.has(String(cited?.row || '').trim().toUpperCase())
+    );
+    return {
+      rowIds,
+      legs,
+      scorecards: filterScorecardsToProposedRows(legScope.scorecards, rowIds),
+      citedRows,
+      ...(citedRows.length > 0 && legScope.header ? { header: legScope.header } : {}),
+    };
+  };
   let pagedCriticPlan: ReturnType<typeof planFullBoardPages> = null;
   let pagedCriticSystem = SCORECARD_CRITIC_SYSTEM_INSTRUCTION;
   if (pagingHeaders.length > 0 && !singlePromptFits) {
@@ -305,12 +330,7 @@ export async function runScorecardCritic(p: {
               board: pageBoardText(page.headersText, page.dossierText),
             };
             if (legScope) {
-              const pageEventIds = new Set(page.eventIds);
-              const pageScope = buildCriticLegScope(
-                pageBlackboard,
-                pagingHeaders.filter((header) => pageEventIds.has(header.eventId)),
-                pagingEntries.filter((entry) => pageEventIds.has(entry.eventId))
-              );
+              const pageScope = pageLegScope(page.eventIds, page.index) || legScope;
               return `Full Slate Part ${page.index + 1}/${page.total}\n\n${renderCriticPrompt(pageBlackboard, v2, { legScope: pageScope })}`;
             }
             return `Full Slate Part ${page.index + 1}/${page.total}\n\n${renderCriticPrompt(pageBlackboard, v2)}`;

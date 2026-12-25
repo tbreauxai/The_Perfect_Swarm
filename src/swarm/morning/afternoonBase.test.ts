@@ -41,6 +41,90 @@ const judgmentV2: JudgmentV2 = {
   reasons: ['Home pass rush', 'Buffalo secondary injuries']
 };
 
+function contextRow(
+  eventId = 'nfl-1',
+  opts: { freshness_violations?: ValidatedEventContextRow['freshness_violations']; sectionsOverride?: Record<string, any> } = {}
+): ValidatedEventContextRow {
+  const base: ValidatedEventContextRow = {
+    event_id: eventId,
+    game_date: '2025-11-06',
+    sport: 'americanfootball_nfl',
+    status: 'ready',
+    unavailable_reason: null,
+    snapshot_id: `snapshot-${eventId}`,
+    content_hash: 'h',
+    version: '1',
+    schema_ver: 1,
+    created_at: '2025-11-06T17:50:00.000Z',
+    observed_at: '2025-11-06T17:52:00.000Z',
+    decision_as_of: '2025-11-06T17:55:00.000Z',
+    sections: {
+      game: {
+        event_id: eventId,
+        sport: 'americanfootball_nfl',
+        league: 'NFL',
+        season: '2025',
+        game_date: '2025-11-06',
+        scheduled_start: '2025-11-06T20:15:00.000Z',
+        status_at_capture: 'scheduled',
+        home_team_id: 'KC',
+        home_team: 'Kansas City Chiefs',
+        away_team_id: 'BUF',
+        away_team: 'Buffalo Bills',
+        neutral_site: false
+      },
+      venue: null,
+      form: [],
+      h2h: [],
+      injuries: [],
+      weather: { condition: 'clear', temp_c: 12, wind_kph: 14, wind_dir: null, precip_prob: 0.05, humidity_pct: null, dome_closed: false },
+      odds: [
+        {
+          book: 'fanduel',
+          captured_at: '2025-11-06T17:50:00.000Z',
+          is_opening: false,
+          spread_home: -2.5,
+          spread_away: 2.5,
+          spread_price_home: -110,
+          spread_price_away: -110,
+          total: 48.5,
+          over_price: -110,
+          under_price: -110,
+          ml_home: -140,
+          ml_away: 120,
+          draw_price: null
+        }
+      ],
+      ...(opts.sectionsOverride ?? {})
+    },
+    source_status: {
+      game: { status: 'ok', observed_at: '2025-11-06T17:50:00.000Z', source_ref: 'odds_api' },
+      venue: { status: 'ok', observed_at: '2025-11-06T17:00:00.000Z', source_ref: 'espn' },
+      form: { status: 'ok', observed_at: '2025-11-06T12:00:00.000Z', source_ref: 'espn' },
+      h2h: { status: 'ok', observed_at: '2025-11-06T12:00:00.000Z', source_ref: 'espn' },
+      injuries: { status: 'ok', observed_at: '2025-11-06T15:00:00.000Z', source_ref: 'nfl_inj' },
+      weather: { status: 'ok', observed_at: '2025-11-06T17:00:00.000Z', source_ref: 'meteo' },
+      odds: { status: 'ok', observed_at: '2025-11-06T17:50:00.000Z', source_ref: 'odds_api' }
+    },
+    integrity_source: 'none',
+    freshness_violations: opts.freshness_violations ?? [],
+    available_sections: ['game', 'odds', 'form', 'h2h', 'injuries', 'weather']
+  };
+  return base;
+}
+
+function storeWithRows(rows: ValidatedEventContextRow[]): Extract<GameContextStoreReadResult, { status: 'ok' }> {
+  return {
+    status: 'ok',
+    asOf: '2025-11-06T18:00:00.000Z',
+    results: rows,
+    byEventId: new Map(rows.map((r) => [r.event_id, r])),
+    allReadyForSlim: false,
+    missingRequiredSectionsByEvent: {},
+    formattedBlock: '[IMMUTABLE GAME CONTEXT SNAPSHOTS] full unfiltered feed'
+  };
+}
+
 function buildRecord(overrides: Record<string, any> = {}, now = new Date('2025-11-06T10:00:00.000Z')) {
   return buildMorningRecord({
     game: { ...game, ...(overrides.game ?? {}) },
@@ -311,7 +395,23 @@ describe('afternoon morning-base prompt', () => {
         h2h: [],
         injuries: [],
         weather: { condition: 'clear', temp_c: 12, wind_kph: 14, wind_dir: null, precip_prob: 0.05, humidity_pct: null, dome_closed: false },
-        odds: []
+        odds: [
+          {
+            book: 'fanduel',
+            captured_at: '2025-11-06T17:50:00.000Z',
+            is_opening: false,
+            spread_home: -2.5,
+            spread_away: 2.5,
+            spread_price_home: -110,
+            spread_price_away: -110,
+            total: 48.5,
+            over_price: -110,
+            under_price: -110,
+            ml_home: -140,
+            ml_away: 120,
+            draw_price: null
+          }
+        ]
       },
       source_status: {
         game: { status: 'ok', observed_at: '2025-11-06T17:50:00.000Z', source_ref: 'odds_api' },
@@ -338,6 +438,54 @@ describe('afternoon morning-base prompt', () => {
     const built = buildAfternoonPromptFromContext({ storeRead, morningRecords: new Map([['nfl-1', record]]) });
     expect(built.gamesIncluded).toBe(1);
     expect(built.prompt).toContain('GAME nfl-1 | Buffalo Bills @ Kansas City Chiefs');
+  });
+
+  it('keeps every game row id (R1, R2, ...) in the slim afternoon payload', () => {
+    const record = buildRecord();
+    const row = contextRow();
+    const storeRead = storeWithRows([row]);
+    const boardData = [
+      'event_id=nfl-1 | sport=americanfootball_nfl | Buffalo Bills @ Kansas City Chiefs | rows=R1:SPR BUF +2.5(-110),R2:SPR KC -2.5(-110),R3:TOT O 48.5(-110)'
+    ].join('\n');
+    const built = buildAfternoonPromptFromContext({
+      storeRead,
+      morningRecords: new Map([['nfl-1', record]]),
+      boardData
+    });
+    expect(built.gamesIncluded).toBe(1);
+    expect(built.prompt).toContain('rows=R1:SPR BUF +2.5(-110), R2:SPR KC -2.5(-110), R3:TOT O 48.5(-110)');
+  });
+
+  it('coverage filter keeps only games with a FanDuel line and a fresh snapshot', () => {
+    const ok = contextRow('nfl-1');
+    const stale = contextRow('nfl-2', { freshness_violations: ['odds'] });
+    const noFanDuel = contextRow('nfl-3', {
+      sectionsOverride: {
+        odds: [
+          {
+            book: 'draftkings',
+            captured_at: '2025-11-06T17:50:00.000Z',
+            is_opening: false,
+            spread_home: -1.5,
+            spread_away: 1.5,
+            spread_price_home: -110,
+            spread_price_away: -110,
+            total: 47.5,
+            over_price: -110,
+            under_price: -110,
+            ml_home: -120,
+            ml_away: 100,
+            draw_price: null
+          }
+        ]
+      }
+    });
+    const storeRead = storeWithRows([ok, stale, noFanDuel]);
+    const built = buildAfternoonPromptFromContext({ storeRead, morningRecords: {} });
+    expect(built.gamesIncluded).toBe(1);
+    expect(built.prompt).toContain('GAME nfl-1');
+    expect(built.prompt).not.toContain('GAME nfl-2');
+    expect(built.prompt).not.toContain('GAME nfl-3');
   });
 
   it('flag is default off and reads only the exact flag values', () => {

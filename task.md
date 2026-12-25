@@ -937,3 +937,12 @@ Base: `main` `a49c7941d1dfbfe4c034861b1becf4e900601208` (PR #454 merged).
 - [x] Codesmith: edited `src/swarm/capabilityRegistry.ts`, `src/swarm/engine/seatToolLoop.ts`, and the quant timeout comments in `src/swarm/providers/nvidia.ts`; updated timeout tests in `nvidia.test.ts`, `seatToolLoop.test.ts`, `capabilityRegistry.test.ts`, and `wf1795638625511.contraSteamLatencyInjury.repro.test.ts`.
 - [x] QA: changed-path tests 6 files / 78 tests passed (`seatToolLoop`, `nvidia`, `capabilityRegistry`, `analystThinkingBudget`, `l42AnalystDeadlineRecovery`, `wf1795638625511`); `npm run lint` exit 0; `npm run build` exit 0. No other deadline, cap, prompt, or roster changed.
 - [ ] Not done: merge, deploy, env/flag change, odds pull.
+
+---
+
+## **[Afternoon Seam P1-5 | 2026-12-25 | `fix/afternoon-seam-p1-5`]**
+Base: `main` `aad3c90b0ccf53421fd2f34a48270b7e49728c34` (PR #455 merged). Paid Gemini audit (2026-12-24) afternoon seam findings; all fixes stay behind the existing default-off afternoon flags.
+- [x] Architect: `AFTERNOON_MORNING_BASE` compact payload now carries `rows=R1:..., R2:...` per game from the live board lines so seats and the output normalizer tie picks to rows; the route keeps the live board text in `afternoonLiveBoardData` and the seat-scope price re-check reads it first via `priceFromLiveLines` (fallback to `data`, unchanged when the flag is off); `buildAfternoonPromptFromContext` filters the seat scope to games with a FanDuel line and no odds freshness violation; `AFTERNOON_CRITIC_LEG_SCOPE` round-2 critic paging builds each page scope from the full proposed-leg scope, maps rows from entry rows when headers are synthetic, and carries legs with missing/unpaged events on page 1 so no proposed leg is dropped at page boundaries.
+- [x] Codesmith: edited `src/swarm/morning/afternoonBase.ts`, `src/swarm/engine/seatScope.ts`, `src/swarm/engine/index.ts`, `src/swarm/engine/types.ts`, `src/swarm/server/routes/analyze.ts`, `src/swarm/engine/criticLegScope.ts`, and `src/swarm/engine/scorecardCritic.ts`.
+- [x] QA: regression tests added for row ids in the compact payload and coverage filter (`afternoonBase.test.ts`), live-line price re-check before lock (`seatScope.test.ts`), and round-2 paging across pages with a synthetic-header leg (`criticLegScope.test.ts`). Changed-path tests: 3 files / 48 tests passed. `npm run lint` exit 0; `npm run build` exit 0.
+- [ ] Not done: merge, deploy, env/flag change, odds pull, roster change.

@@ -1211,6 +1211,22 @@ function extractGameFromLine(line: string): string | undefined {
     return m?.[1]?.trim();
 }
 
+/**
+ * AFTERNOON_MORNING_BASE price re-check: read the live board lines first, then fall back
+ * to the request data (same source as the default path when no live board is retained).
+ */
+export function priceFromLiveLines(
+    input: { liveBoardData?: string; data?: string },
+    row: string
+): string | undefined {
+    const live = String(input.liveBoardData || '').trim();
+    if (live) {
+        const livePrice = priceFromSnapshotData(live, row);
+        if (livePrice !== undefined) return livePrice;
+    }
+    return priceFromSnapshotData(input.data || '', row);
+}
+
 /** Price of a row in the latest request snapshot. */
 export function priceFromSnapshotData(data: string, row: string): string | undefined {
     const lines = String(data || '').split(/\r?\n/);

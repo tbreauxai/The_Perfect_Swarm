@@ -204,6 +204,91 @@ describe('scoped critic prompt (flag on)', () => {
         expect(JSON.stringify(entry)).not.toContain('OTHER GAME RISK');
     });
 
+    it('round-2 paging carries every proposed leg across pages (no truncation at boundaries)', async () => {
+        const headers: string[] = [];
+        const entries: any[] = [];
+        const picks: any[] = [];
+        const proposedRows: string[] = [];
+        for (let i = 0; i < 10; i++) {
+            const eventId = `evt-page-${i + 1}`;
+            const rowA = `R${i * 2 + 1}`;
+            const rowB = `R${i * 2 + 2}`;
+            // The last header is synthetic (no R ids); its row ids live only in the entry rows.
+            headers.push(
+                i === 9
+                    ? `event_id=${eventId} | sport=basketball_nba | Away Team ${i} @ Home Team ${i} | sp -2.5 | ml -120/+100 | tot 220.5`
+                    : `event_id=${eventId} | sport=basketball_nba | Away Team ${i} @ Home Team ${i} | sp -2.5 | ml -120/+100 | tot 220.5 | rows=${rowA}:SPR Home Team ${i} -2.5(-110),${rowB}:ML Away Team ${i}(+120)`
+            );
+            entries.push({
+                eventId,
+                matchup: `Away Team ${i} @ Home Team ${i}`,
+                sport: 'basketball_nba',
+                rows: `${rowA}:SPR Home Team ${i} -2.5(-110) | ${rowB}:ML Away Team ${i}(+120)`,
+                fundamentals: `Ratings: Home Team ${i} top 5. Form: 7-3 L10. ${'detail '.repeat(80)}`,
+                injuries: `Health Balance: home_advantage ${'injury detail '.repeat(20)}`,
+                market: `Steam: neutral | Line move: flat ${'market detail '.repeat(30)}`,
+                weather: 'dome',
+                hasDirectionalSteam: false,
+                outCountDiff: 0,
+                netMarginGap: 2.1,
+            });
+            picks.push({ row: rowA, ...(i === 9 ? {} : { event_id: eventId }), note: `edge ${i}` });
+            proposedRows.push(rowA);
+        }
+        const card = {
+            seat: 'a1',
+            role: 'Quant Proposer',
+            picks,
+            parlay: { rows: proposedRows, targetFit: 'in' },
+            edge: 2,
+            key_risk: 'late injury',
+            confidence: 0.6,
+            status: 'ok',
+        };
+        const bb = buildBlackboard({
+            brief: 'Audit the proposed afternoon parlay',
+            data: headers.join('\n'),
+            analysts: [{ id: 'a1', role: 'Quant Proposer' }] as any,
+            allAnalystReports: [[{ scorecard: card, seat: 'a1', role: 'Quant Proposer' }]] as any,
+            degraded: [],
+            unifiedDossier: entries as any,
+        });
+        const prompts: string[] = [];
+        const critic = {
+            id: 'critic',
+            role: 'Scorecard Critic',
+            provider: 'groq',
+            modelName: 'openai/gpt-oss-120b',
+            setSystemInstruction: vi.fn(),
+            async run(prompt: string) {
+                prompts.push(prompt);
+                const rows = [...new Set([...prompt.matchAll(/Row (R\d+)/g)].map((m) => m[1]!))];
+                return JSON.stringify({
+                    seat: 'critic',
+                    picks: rows.slice(0, 3).map((row) => ({ row, note: 'ok' })),
+                    edge: 1,
+                    key_risk: 'risk',
+                    confidence: 0.5,
+                    status: 'ok',
+                    row_risks: rows.map((row) => ({ row, key_risk: 'risk' })),
+                });
+            },
+        };
+        const entry: any = await runScorecardCritic({
+            critic: critic as any,
+            blackboard: bb,
+            context: new SwarmContext(),
+            bypassCache: false,
+            criticPromptScope: 'proposed_legs',
+        });
+        expect(prompts.length).toBeGreaterThan(1);
+        const joined = prompts.join('\n');
+        for (const row of proposedRows) {
+            expect(joined).toContain(`Row ${row}`);
+        }
+        expect(entry).toBeTruthy();
+    });
+
     it('manager still gets the full board plus the critic risks', async () => {
         const bb = makeBlackboard();
         const critic = {
