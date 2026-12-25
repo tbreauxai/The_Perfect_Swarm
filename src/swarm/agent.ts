@@ -1121,12 +1121,28 @@ export class Agent {
                     cached: Boolean(billingGate.cached),
                 },
             });
-            if (!billingGate.ok) {
-                const skipReason = billingGate.reason || 'billing_preflight_failed';
-                const authBillingSkipMatch = skipReason.match(/\b(auth_failure|billing_failure)\b/);
-                const resolvedReason = billingGate.billingFailure
-                    ? 'billing_failure'
-                    : (authBillingSkipMatch ? authBillingSkipMatch[1] || skipReason : skipReason);
+            const currentProviderKey = String(currentTarget.provider).trim().toLowerCase();
+            const preflightSkipGemini =
+                currentProviderKey === 'gemini' &&
+                billingGate.decision === 'preflight_unavailable' &&
+                billingGate.cached === true;
+            if (!billingGate.ok || preflightSkipGemini) {
+                const skipReason = preflightSkipGemini
+                    ? 'preflight_unavailable (provider=gemini) - skipped Gemini for this run by cached BillingPreflight'
+                    : (billingGate.reason || 'billing_preflight_failed');
+                const authBillingSkipMatch = preflightSkipGemini ? null : skipReason.match(/\b(auth_failure|billing_failure)\b/);
+                const resolvedReason = preflightSkipGemini
+                    ? 'preflight_unavailable'
+                    : (billingGate.billingFailure
+                        ? 'billing_failure'
+                        : (authBillingSkipMatch ? authBillingSkipMatch[1] || skipReason : skipReason));
+                if (preflightSkipGemini) {
+                    console.warn(`[BillingPreflight] Skipped gemini for runId=${(context as any)?.id || 'unknown'}: cached preflight decision=preflight_unavailable; moving to fallback chain`);
+                    globalProviderLimiter.markProviderUnavailableForRun(
+                        'gemini',
+                        'preflight_unavailable (provider=gemini) - skipped for run by cached BillingPreflight'
+                    );
+                }
                 const nextHealthy = findNextSeatTarget({
                     chain: targetChain,
                     startIndex: targetIdx + 1,
@@ -1175,6 +1191,7 @@ export class Agent {
                         errorSnippet: redactedSkipReason,
                         billingPreflightFailed: true,
                         preflightDecision: billingGate.decision,
+                        ...(preflightSkipGemini ? { preflightSkipped: true, cached: true } : {}),
                         errorCode: billingGate.errorCode,
                         elapsedMs: billingGate.elapsedMs,
                         durationMs: 0

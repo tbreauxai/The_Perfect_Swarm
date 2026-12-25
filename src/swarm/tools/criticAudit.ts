@@ -1704,7 +1704,15 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     rep.verified === false ||
     rep.verification?.success === false;
   // Never override an approved pass or a failed verification with a survivor.
-  const canRestore = !criticUnavailable && !approved && !verificationFailed && !managerContradictsCriticVeto;
+  // An explicit Manager pass (picks [], pass/wageringPass true) also stays a pass.
+  const managerExplicitPass =
+    currentPicksCount === 0 && (rep.pass === true || rep.wageringPass === true);
+  const canRestore =
+    !criticUnavailable &&
+    !approved &&
+    !verificationFailed &&
+    !managerContradictsCriticVeto &&
+    !managerExplicitPass;
   if (canRestore && currentPicksCount === 0 && survivorPool.length > 0) {
     const best = pickBestProposedSurvivor(survivorPool);
     if (best) {

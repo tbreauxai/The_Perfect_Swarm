@@ -59,7 +59,7 @@ describe('compact slate survivor flow', () => {
     expect(noExplicitApproval.picks).toEqual([]);
     expect(noExplicitApproval.wageringPass).toBe(true);
 
-    const first = reconcileFinalVerdictAndPicks(passReport(), {
+    const first = reconcileFinalVerdictAndPicks(passReport({ pass: false, wageringPass: false, status: 'ok' }), {
       criticPass1Approved: false,
       criticVerdictApproved: false,
       approvedRowIds: ['R20'],
@@ -133,7 +133,7 @@ describe('compact slate survivor flow', () => {
       { row: 'R10', side: 'ML Tennessee Volunteers(-110)', eventId: 'evt-ten' },
       { row: 'R15', side: 'ML Tennessee St Tigers(-650)', eventId: 'evt-tns' },
     ];
-    const out = reconcileFinalVerdictAndPicks(passReport(), {
+    const out = reconcileFinalVerdictAndPicks(passReport({ pass: false, wageringPass: false, status: 'ok' }), {
       criticPass1Approved: false,
       criticVerdictApproved: false,
       vetoTexts: ['Tennessee Volunteers -110 is too taxed.'],
@@ -157,7 +157,7 @@ describe('compact slate survivor flow', () => {
       { row: 'R10', side: 'ML Tennessee Volunteers(-110)', eventId: 'evt-ten' },
       { row: 'R15', side: 'ML Tennessee St Tigers(-650)', eventId: 'evt-tns' },
     ];
-    const out = reconcileFinalVerdictAndPicks(passReport(), {
+    const out = reconcileFinalVerdictAndPicks(passReport({ pass: false, wageringPass: false, status: 'ok' }), {
       criticPass1Approved: false,
       criticVerdictApproved: false,
       vetoTexts: ['Tennessee St Tigers -650 is too juiced.'],
@@ -180,7 +180,7 @@ describe('compact slate survivor flow', () => {
       { row: 'R40', side: 'ML Villanova Wildcats(-110)', eventId: 'evt-nova' },
       { row: 'R41', side: 'ML Tennessee Volunteers(-110)', eventId: 'evt-ten' },
     ];
-    const out = reconcileFinalVerdictAndPicks(passReport(), {
+    const out = reconcileFinalVerdictAndPicks(passReport({ pass: false, wageringPass: false, status: 'ok' }), {
       criticPass1Approved: false,
       criticVerdictApproved: false,
       vetoTexts: ['Villanova -110 lacks edge.'],
@@ -203,7 +203,7 @@ describe('compact slate survivor flow', () => {
       { row: 'R30', side: 'ML Army Black Knights(+150)', eventId: 'evt-army' },
       { row: 'R31', side: 'ML Duke Blue Devils(-200)', eventId: 'evt-duke' },
     ];
-    const out = reconcileFinalVerdictAndPicks(passReport(), {
+    const out = reconcileFinalVerdictAndPicks(passReport({ pass: false, wageringPass: false, status: 'ok' }), {
       criticPass1Approved: false,
       criticVerdictApproved: false,
       vetoTexts: ['Army has no edge tonight.'],

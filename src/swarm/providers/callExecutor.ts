@@ -95,7 +95,8 @@ export function resolveCallPolicy(input: ResolveCallPolicyInput): CallPolicy {
     maxAttempts,
     timeoutRetry,
     formatDowngrade: !singleAttempt && input.formatDowngrade !== false,
-    retry429: !singleAttempt && input.retry429 !== false,
+    // A Gemini 429 is a run-level park signal, never a same-provider retry.
+    retry429: !singleAttempt && provider !== 'gemini' && input.retry429 !== false,
     retry429MaxWaitMs: RETRY_429_MAX_WAIT_MS,
     transientRetry: !singleAttempt && input.transientRetry !== false,
     transientBackoffMs: RETRY_503_BACKOFF_MS,

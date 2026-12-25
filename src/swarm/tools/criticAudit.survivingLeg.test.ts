@@ -124,8 +124,15 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
     expect(out.criticApproved).toBe(false);
   });
 
-  it('restores a survivor when the critic explicitly approved that row', () => {
-    const report = { ...passReport(), downgradedToSingle: true, picks: [] as any[] };
+  it('restores a survivor when the critic explicitly approved that row and the Manager did not pass', () => {
+    const report = {
+      ...passReport(),
+      downgradedToSingle: true,
+      picks: [] as any[],
+      pass: false,
+      wageringPass: false,
+      status: 'ok'
+    };
     const out: any = reconcileFinalVerdictAndPicks(report, {
       criticPass1Approved: false,
       criticVerdictApproved: false,
@@ -138,6 +145,21 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
     expect(out.wageringPass).toBe(false);
     expect(out.criticApproved).toBe(true);
     expect(String(out.summary)).toContain('explicitly approved');
+  });
+
+  it('keeps an explicit Manager pass as a pass even when the critic approved a row', () => {
+    const out: any = reconcileFinalVerdictAndPicks(passReport(), {
+      criticPass1Approved: false,
+      criticVerdictApproved: false,
+      approvedRowIds: ['R20'],
+      proposedPicks: proposals
+    });
+
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.pass).toBe(true);
+    expect(out.criticApproved).toBe(false);
+    expect(out.status).toBe('no_play');
   });
 
   it('fails closed to NO PLAY for a blanket critic scorecard with status no_play and picks []', () => {
