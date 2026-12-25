@@ -73,7 +73,7 @@ export class NvidiaAdapter implements ProviderAdapter {
                     ? NVIDIA_SUPER_FALLBACK_TIMEOUT_MS
                     : (isQuant ? QUANT_NVIDIA_TIMEOUT_MS : NVIDIA_REQUEST_POLICY.defaultNonSlowTimeoutMs)));
         // Slow models (Ultra/550b, Manager/Critic Nemotron 3.5 Super) get 60-90s (default 75s).
-        // Quant a1 on non-slow NVIDIA stays fast-failover at 15s; Super analyst fallback is capped at 18s.
+        // Quant a1 on non-slow NVIDIA uses the analyst call deadline; Super analyst fallback is capped at 45s.
         // Billing preflight always gets the small bounded probe timeout, never the slow-model budget.
         const slowModelMaxTimeoutMs = isNvidiaCriticSeat(options.role, options.agentId)
             ? NVIDIA_CRITIC_MAX_TIMEOUT_MS
@@ -118,9 +118,11 @@ export class NvidiaAdapter implements ProviderAdapter {
             isJson,
             timeoutMs,
             extraBody: buildExtraBody(),
-            // Retry a timeout once for Ultra/manager/slow models; keep quant a1, the Super fallback,
-            // and billing preflight single-attempt. MAX_TOKENS/EMPTY_COMPLETION fail over, never retry.
-            retryOnTimeout: !isBillingPreflight && (isSlowModel || (!isQuant && !isSuperFallbackSeat)),
+            // Retry a timeout once for quant/non-quant NVIDIA calls and slow models; keep the Super
+            // analyst fallback and billing preflight single-attempt. A stalled healthy model gets
+            // one bounded retry with the same timeout instead of an immediate failover.
+            // MAX_TOKENS/EMPTY_COMPLETION fail over, never retry.
+            retryOnTimeout: !isBillingPreflight && !isSuperFallbackSeat,
             format429Error: (_status, errorText) => `[RATE_LIMIT_429] NVIDIA rate limit: ${errorText}`,
             format500Error: (status, errorText) => `[SERVER_ERROR_${status}] NVIDIA: ${errorText}`
         });

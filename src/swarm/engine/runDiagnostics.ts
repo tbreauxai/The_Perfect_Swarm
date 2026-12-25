@@ -33,6 +33,10 @@ export interface SeatAttemptDiagnostic {
     errorType?: 'timeout' | 'empty_completion' | '429' | 'other';
     failover: boolean;
     reason?: string;
+    /** Character count of system instruction + user prompt sent for this attempt. */
+    promptChars?: number;
+    /** Prompt token estimate when provider usage is not returned on a failed attempt. */
+    estimatedPromptTokens?: number;
     promptTokens?: number;
     completionTokens?: number;
     totalTokens?: number;
@@ -274,6 +278,8 @@ export function buildCompactRunDiagnostics(params: {
                 const raw = (out as any)[key];
                 return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : undefined;
             };
+            const promptChars = numberField('promptChars');
+            const estimatedPromptTokens = numberField('estimatedPromptTokens');
             const promptTokens = numberField('promptTokens');
             const completionTokens = numberField('completionTokens');
             const totalTokens = numberField('totalTokens');
@@ -344,6 +350,8 @@ export function buildCompactRunDiagnostics(params: {
                 ...(errorType ? { errorType } : {}),
                 failover: (out as any).failover === true,
                 ...(reason ? { reason } : {}),
+                ...(promptChars !== undefined ? { promptChars } : {}),
+                ...(estimatedPromptTokens !== undefined ? { estimatedPromptTokens } : {}),
                 ...(promptTokens !== undefined ? { promptTokens } : {}),
                 ...(completionTokens !== undefined ? { completionTokens } : {}),
                 ...(totalTokens !== undefined ? { totalTokens } : {}),
