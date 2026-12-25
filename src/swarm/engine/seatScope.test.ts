@@ -514,7 +514,8 @@ describe('seat-scope game key numbers from the unified dossier', () => {
             expect(prompt).toContain('pFinal: 0.58');
             expect(prompt).toContain('Edge hurdle: edge >= 3%');
             expect(prompt).toContain('Data gaps: none reported');
-            expect(prompt).toContain('Key numbers:');
+            expect(prompt).toContain('- Market: open home Baltimore Ravens -2.5 (-110) -> current home Baltimore Ravens -3.0 (-110) (move -0.5)');
+            expect(prompt).not.toContain('spread]');
             // Only the proposed leg's event is present; no other game or full board.
             expect(prompt).not.toContain('Kansas City Chiefs');
             expect(prompt).not.toContain('Buffalo Bills');
@@ -523,6 +524,39 @@ describe('seat-scope game key numbers from the unified dossier', () => {
         }
         expect(criticPrompt).toContain('Use the supplied game key numbers');
         expect(managerPrompt).toContain('Use the supplied game key numbers');
+    });
+
+    it('parses the real NFL market summary without bracket fragments and keeps open, current, and delta', () => {
+        const nflMarket = '[MARKET MOVEMENT: nfl-401873140 | spread]\n' +
+            'Open: away Houston Texans -5.5 (-110) -> Current: away Houston Texans -6.5 (-110) | Delta: -1\n' +
+            'Steam: TOWARD away Houston Texans (-5.5 -> -6.5, 1.0 pts) | AGAINST home Philadelphia Eagles (+5.5 -> +6.5) | Divergence: none';
+        const { gameByRow, dossierByEvent } = buildSeatScopeEventContext([
+            { ...entry, matchup: 'Houston Texans @ Philadelphia Eagles', market: nflMarket }
+        ]);
+        const dossier = dossierByEvent['nfl-401873140']!;
+        expect(dossier.keyNumbers).toBe('Market: open away Houston Texans -5.5 (-110) -> current away Houston Texans -6.5 (-110) (move -1)');
+        expect(dossier.keyNumbers).not.toContain(']');
+        expect(dossier.keyNumbers).not.toContain('spread]');
+        expect(dossier.keyNumbers).toContain('-5.5');
+        expect(dossier.keyNumbers).toContain('-6.5');
+        expect(dossier.keyNumbers).toContain('move -1');
+        expect(dossier.keyNumbers).not.toContain('Divergence: none');
+
+        const legs = collectProposedLegs({
+            scorecards: [{ seat: 'a1', role: 'Quant Proposer', picks: [{ row: 'R1', line: 'SPR HOU -6.5', price: '-110', reason: 'Houston form edge.' }] }],
+            citedRows: [],
+            data: '',
+            gameByRow,
+            dossierByEvent
+        });
+        const criticPrompt = buildCriticPrompt({ legs });
+        expect(criticPrompt).toContain('- Market: open away Houston Texans -5.5 (-110) -> current away Houston Texans -6.5 (-110) (move -1)');
+        expect(criticPrompt).not.toContain('spread]');
+
+        const withDivergence = buildSeatScopeEventContext([
+            { ...entry, market: nflMarket.replace('Divergence: none', 'Divergence: single_book') }
+        ]);
+        expect(withDivergence.dossierByEvent['nfl-401873140']!.keyNumbers).toContain('Divergence: single_book');
     });
 });
 
