@@ -1,6 +1,26 @@
 # Cut 4 Accepted + Cut 5 Plan: Gate Fixes
 
-Branch: `plan/cut-5-gate-fixes` from merged main; cut 4 accepted on `e2de9efdcba2f3c23c078dc9183b1a1d5e1ad5b1`. Main advanced during planning to `dce07e617ffe953f462a09254662dd899bea83e2` (#441 seat-scope key numbers, reasoning reserve, afternoon base merge); branch merged `dce07e6` and refreshed gate line references. Planning only: no code, flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.
+Branch: `plan/cut-5-gate-fixes` from merged main; cut 4 accepted on `e2de9efdcba2f3c23c078dc9183b1a1d5e1ad5b1`. Main advanced during planning to `dce07e617ffe953f462a09254662dd899bea83e2` (#441 seat-scope key numbers, reasoning reserve, afternoon base merge); branch merged `dce07e6` and refreshed gate line references. No flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.
+
+## **[Stage 1 | Persona: Architect]** (cut 5 Gate 3 implementation)
+- [x] Gate 3 approved and scoped: one `isAfternoonSeatScopeActive` helper, wired in cluster and engine; Gate 1 and Gate 2 held untouched pending Tyler approval.
+- [x] Confirmed no behavior change allowed: keep parity against `e2de9ef` with #441 isolated.
+
+## **[Stage 2 | Persona: Codesmith]** (cut 5 Gate 3 implementation)
+- [x] Added `isAfternoonSeatScopeActive(params, scorecardMode)` in `src/swarm/engine/seatScope.ts`.
+- [x] Wired helper in `clusterPipeline.ts` and `engine/index.ts`; route env checks unchanged; Gate 1 and Gate 2 untouched.
+- [x] Added helper truth-table regression and settings-derived scoped-pass regression.
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 5 Gate 3 implementation)
+- [x] Changed-path tests first: 6 files / 73 tests passed; `npm run lint` exit 0; `npm run build` exit 0; `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0; architecture map generated with no diff.
+- [x] Parity dump against `e2de9ef` with #441 isolated: 648 truth-table cases identical SHA-256 `521b0073...` (0 mismatches); 48 engine scenarios gate projection vs `e2de9ef` identical SHA-256 `474bcd13...` (0 diffs); full engine outputs vs `dce07e6` parent identical normalized SHA-256 `93ccff28...` (0 diffs); harness removed.
+- [x] Confirmed Gate 1 and Gate 2 untouched (no diff in `runLimits.ts`, `routes/analyze.ts`, `streaming.ts`, or their tests).
+
+## **[Stage 4 | Persona: Scribe]** (cut 5 Gate 3 implementation)
+- [x] Updated `walkthrough.md` and `task.md` with Gate 3 implementation, tests, and parity.
+
+## **[Stage 5 | Persona: Git Master]** (cut 5 Gate 3 implementation)
+- [x] Commit and push Gate 3 on `plan/cut-5-gate-fixes`; update PR #442; no merge or deploy.
 
 ## **[Stage 3 | Persona: QA Engineer]** (cut 4 accepted)
 - [x] Cut 4 accepted on `e2de9ef`: 485 tests pass; live check clean; morning per-game seats still pick the strong analyst with fallbacks and the advisory Gemini critic after the merge.

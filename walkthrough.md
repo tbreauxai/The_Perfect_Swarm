@@ -1,3 +1,26 @@
+# Cut 5 Gate 3 Implementation (Afternoon Seat Scope Gate Helper)
+
+Branch: `plan/cut-5-gate-fixes` (PR #442, base `dce07e6` merged main with #441). Gate 3 only; Gate 1 and Gate 2 untouched pending Tyler approval.
+
+## Gate 3 changes
+- `src/swarm/engine/seatScope.ts`: added `isAfternoonSeatScopeActive(params, scorecardMode)` returning `Boolean(params?.afternoonSeatScope) && scorecardMode`.
+- `src/swarm/engine/clusterPipeline.ts`: `seatScopeSkipCritic` uses the helper with `isScorecardMode(params, settings)`; route env checks unchanged.
+- `src/swarm/engine/index.ts`: computed `afternoonSeatScopeActive` after `scorecardMode`; scoped synthesis branch and deep-analysis guard use it. No prompt, seat order, budget, contract, event, or debug change.
+- Tests: `seatScope.test.ts` helper truth table; `seatScopeCriticFailover.test.ts` settings-derived scoped-pass regression with `scorecardMode` omitted.
+
+## Gate 3 verification
+- Changed-path tests first: 6 files / 73 tests passed (`seatScope.test.ts`, `seatScopeCriticFailover.test.ts`, `scorecardMode.server.test.ts`, `scorecard.test.ts`, `runLimits.test.ts`, `backtest.test.ts`).
+- `npm run lint` exit 0; `npm run build` exit 0; `npm run test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0; architecture map generated with no diff.
+- Parity dump against `e2de9ef` with #441 isolated:
+  - Gate truth table: 648 cases (flag off/unset/on x explicit scorecard unset/true/false x settings scorecard unset/true/false x 3 tasks x workflow unset/anomaly x responseSchema unset/morning_judge x anomalyDetection unset/true): base old effective gate and new helper identical SHA-256 `521b00734cd72c3ac51d6b19d50a60d72c138d8a51a6b40620a71f97078fb1d9`; 59 active; 0 old-formula mismatches.
+  - Engine gate projection vs `e2de9ef`: 48 scenarios (flag off/on x explicit scorecard unset/true/false x settings scorecard unset/true x classic/anomaly task x responseSchema unset/morning_judge), local mock providers only: identical SHA-256 `474bcd1363720e0bdbd426222a21fc42b7bbb2356cc8797dde0c39e851197ea2`; 0 diffs; 0 errors.
+  - Full engine outputs vs direct parent `dce07e6` (#441 isolated): 48 scenarios; provider call order and prompt hashes, event role/action/model sequence, and normalized finalAnalysis (dynamic ids/timing counters excluded) identical SHA-256 `93ccff28679f20b27c9dd32ebb17aec163e4ea756316ae82e8a39e1db9e57da7`; 0 diffs. `git diff e2de9ef..dce07e6` has no gate-condition changes.
+  - Temporary harness and extracted base trees removed before commit.
+- Gate 1 and Gate 2 untouched: no diff in `runLimits.ts`, `routes/analyze.ts`, `streaming.ts`, or their tests.
+- Rollback: revert this Gate 3 commit; no flags, env, migrations, deploy, odds pull, or persistent writes.
+
+---
+
 # Cut 4 Accepted + Cut 5 Plan (Gate Fixes)
 
 ## Cut 4 accepted on merged main `e2de9ef`

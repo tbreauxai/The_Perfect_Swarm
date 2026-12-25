@@ -199,6 +199,7 @@ import { buildAfternoonDrilldownMetrics } from '../morning/afternoonBase.ts';
 import {
     buildSeatScopeEventContext,
     collectProposedLegs,
+    isAfternoonSeatScopeActive,
     parseJsonObjectFromText,
     priceFromSnapshotData,
     runSeatScopedSynthesis
@@ -267,6 +268,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
     const unsubscribe = onEvent ? context.subscribe(onEvent) : undefined;
     // R2: opt-in scorecard + blackboard flow (request or settings); never for morning_judge.
     const scorecardMode = isScorecardMode(params, settings);
+    const afternoonSeatScopeActive = isAfternoonSeatScopeActive(params, scorecardMode);
 
     try {
         // A client disconnect or run deadline stops the run before any provider call.
@@ -1480,7 +1482,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 output: { verdictV1: true, analystSeats: ["a1", "a2"], picks: 0, criticCalled: false, managerCalled: false },
                                 durationMs: 0
                             });
-                        } else if (blackboard && scorecardMode && params.afternoonSeatScope) {
+                        } else if (blackboard && afternoonSeatScopeActive) {
                             // AFTERNOON_SEAT_SCOPE: analysts already saw the full board in the cluster.
                             // Critic sees only proposed legs; manager sees proposals + risks + scope + constraints.
                             const isCriticAgent = (a: any) => /critic|\brisk\b/i.test(String(a?.role || '')) || /critic|\brisk\b/i.test(String(a?.id || ''));
@@ -1880,7 +1882,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             ? { notes: scCritic.key_risk.trim() }
                             : (scCritic.unstructured && scCritic.text ? { notes: String(scCritic.text).trim() } : {}))
                     });
-                } else if (deepAnalysisRequested && !guardedZeroPickShortCircuit && !(params.afternoonSeatScope && seatScopeCriticSuccess)) {
+                } else if (deepAnalysisRequested && !guardedZeroPickShortCircuit && !(afternoonSeatScopeActive && seatScopeCriticSuccess)) {
                     // L87: a critic seat can run inside the analyst cluster and land in blackboard.scorecards
                     // without setting blackboard.critic (e.g. both proposer seats failed). Treat that parsed
                     // critic scorecard as a healthy critic instead of an audit failure.

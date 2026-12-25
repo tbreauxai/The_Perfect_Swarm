@@ -15,6 +15,14 @@ export function isAfternoonSeatScopeEnabled(
     return raw === '1' || raw === 'true';
 }
 
+/** Effective seat-scope gate: request intent plus resolved scorecard mode. */
+export function isAfternoonSeatScopeActive(
+    params: { afternoonSeatScope?: boolean } | undefined,
+    scorecardMode: boolean
+): boolean {
+    return Boolean(params?.afternoonSeatScope) && scorecardMode;
+}
+
 export type RiskSeverity = 'low' | 'medium' | 'high';
 
 export interface LegDossier {

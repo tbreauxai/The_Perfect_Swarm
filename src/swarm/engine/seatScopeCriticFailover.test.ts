@@ -185,6 +185,38 @@ describe("afternoon seat scope critic failover", () => {
     expect(result.status).not.toBe("partial");
   });
 
+  it("with afternoon seat scope on and settings.scorecardMode, runs the scoped pass when scorecardMode is omitted", async () => {
+    vi.stubEnv("SWARM_VERDICT_V1", "1");
+    const result: any = await executeSwarmWorkflow({
+      task: "Build a 2-leg parlay from the board",
+      data: DATA,
+      forceFullSwarm: true,
+      bypassCache: true,
+      enableDeepAnalysis: true,
+      afternoonSeatScope: true,
+      settings: {
+        appId: `seat-scope-settings-scorecard-${Date.now()}-${Math.random()}`,
+        agents: [managerConfig, a1Config, a2Config],
+        critic: criticConfig,
+        scorecardMode: true,
+      },
+    } as any);
+
+    const deferred = (result.events || []).find(
+      (ev: any) => ev.action === "Seat Scope — Critic Deferred to Scoped Pass"
+    );
+    expect(deferred).toBeTruthy();
+    expect(primaryCriticCalls).toBeGreaterThanOrEqual(1);
+    expect(fallbackCriticCalls).toBeGreaterThanOrEqual(1);
+    const criticFailover = (result.events || []).find(
+      (ev: any) =>
+        /critic/i.test(String(ev.agentRole || "")) &&
+        String(ev.action || "").startsWith("Completed execution via failover")
+    );
+    expect(criticFailover).toBeTruthy();
+    expect(result.finalAnalysis.criticRisks?.legs?.length).toBe(2);
+  });
+
   it("with afternoon seat scope on and no scorecardMode, runs the critic normally instead of skipping it", async () => {
     ProviderRegistry.register({
       providerName: "ci-ss-a1-mock",
