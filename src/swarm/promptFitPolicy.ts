@@ -1542,6 +1542,60 @@ export function fitSeatContent(input: FitSeatContentInput): FitSeatContentResult
           pages,
         };
       }
+      // A required block that cannot fit after paging is trimmed (lessons first, then
+      // low-priority blocks) instead of failing the seat; dropped blocks are recorded.
+      const promptWithoutLessons = requestPrompt.split(requiredBlock.text).join('').trim();
+      const dropped: string[] = ['lessons'];
+      if (seatContentFits(requestSystemInstruction, promptWithoutLessons, bounds)) {
+        return {
+          ...base,
+          fits: true,
+          fit: {
+            strategy: 'trimmed',
+            droppedBlocks: dropped,
+            pages: 1,
+            originalChars,
+            sentChars: requestSystemInstruction.length + promptWithoutLessons.length,
+          },
+          systemInstruction: requestSystemInstruction,
+          prompt: promptWithoutLessons,
+          pages: singlePage(requestSystemInstruction, promptWithoutLessons, pagingHeaders.map(h => h.eventId)),
+        };
+      }
+      const fallback = fitByTrim({
+        systemInstruction: requestSystemInstruction,
+        prompt: promptWithoutLessons,
+        bounds,
+        trimSteps: [
+          ...(input.trimSteps || []),
+          {
+            name: 'low_priority_blocks',
+            apply: (prompt) => trimPromptToLimit(prompt, Math.max(0, bounds.maxPromptChars - requestSystemInstruction.length), {
+              scope: 'seat',
+              marker: '\n[context trimmed]',
+            }).prompt,
+          },
+        ],
+      });
+      if (fallback.fits) {
+        for (const name of fallback.droppedBlocks) {
+          if (!dropped.includes(name)) dropped.push(name);
+        }
+        return {
+          ...base,
+          fits: true,
+          fit: {
+            strategy: 'trimmed',
+            droppedBlocks: dropped,
+            pages: 1,
+            originalChars,
+            sentChars: requestSystemInstruction.length + fallback.prompt.length,
+          },
+          systemInstruction: requestSystemInstruction,
+          prompt: fallback.prompt,
+          pages: singlePage(requestSystemInstruction, fallback.prompt, pagingHeaders.map(h => h.eventId)),
+        };
+      }
       const reason = requiredFit.reason ||
         `block "${requiredBlock.name}" size=${requiredBlock.text.length} chars cannot fit provider limit ${bounds.maxPromptChars} chars after paging`;
       return {
@@ -1549,14 +1603,14 @@ export function fitSeatContent(input: FitSeatContentInput): FitSeatContentResult
         fits: false,
         fit: {
           strategy: 'unfit',
-          droppedBlocks: [],
+          droppedBlocks: dropped,
           pages: 1,
           originalChars,
           sentChars: 0,
         },
         systemInstruction: pagedSystem,
-        prompt: requestPrompt,
-        pages: singlePage(pagedSystem, requestPrompt, pagingHeaders.map(h => h.eventId)),
+        prompt: fallback.prompt,
+        pages: singlePage(pagedSystem, fallback.prompt, pagingHeaders.map(h => h.eventId)),
         unfitReason: `content_unfit_for_model:${capabilities.provider}/${capabilities.model || 'default'} (${reason}; provider_limit=${bounds.maxPromptChars} chars)`,
       };
     }
@@ -4537,8 +4591,8 @@ export function resolveManagerPromptCeiling(
     const caps = getModelCapabilities(provider, modelName);
     const sysLen = systemInstruction?.length || 0;
     const adapterCharCap = caps.chatPromptChars;
-    const adapterTpmCharCap = caps.chatTpmBudget !== undefined && caps.minOutputTokens !== undefined
-        ? Math.max(1500, (caps.chatTpmBudget - caps.minOutputTokens) * 4 - sysLen - 400)
+    const adapterTpmCharCap = caps.chatTpmBudget !== undefined
+        ? Math.max(1500, caps.chatTpmBudget * 4 - sysLen - 400)
         : Number.POSITIVE_INFINITY;
     return adapterCharCap !== undefined
         ? Math.min(baseMaxChars, adapterCharCap, adapterTpmCharCap)
@@ -4908,8 +4962,8 @@ export function fitManagerLifecyclePrompt(input: ManagerLifecyclePromptFitInput)
   const proposerBounds = getSeatFitBounds(input.provider, input.modelName, 'manager');
   const sysPrefix = input.systemInstruction || '';
   const sysLen = sysPrefix.length;
-  const adapterTpmCharCap = proposerCaps.chatTpmBudget !== undefined && proposerCaps.minOutputTokens !== undefined
-    ? Math.max(1500, (proposerCaps.chatTpmBudget - proposerCaps.minOutputTokens) * 4 - sysLen - 400)
+  const adapterTpmCharCap = proposerCaps.chatTpmBudget !== undefined
+    ? Math.max(1500, proposerCaps.chatTpmBudget * 4 - sysLen - 400)
     : Number.POSITIVE_INFINITY;
   const safeCharCeiling = Math.min(proposerCaps.chatPromptChars, proposerBounds.maxPromptChars, adapterTpmCharCap);
   const trimToBudget = (text: string, targetPromptLen: number): string => {

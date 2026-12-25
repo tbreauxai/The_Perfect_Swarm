@@ -22,8 +22,8 @@ import {
   getProviderCallDeadlineMs,
   getProviderDailyResetBoundary,
   getProviderDailyResetName,
+  getProviderMaxOutputTokens,
   getProviderRequestPolicy,
-  getSeatOutputCap,
   getSeatRuntimeBudget,
   hasKnownCapabilityProfile,
   nextProviderDailyReset,
@@ -61,7 +61,6 @@ describe('Capability registry parity (cut 1)', () => {
         maxInputTokens: 1_500,
         criticInputTokens: 7_000,
         seatInputTokens: 7_000,
-        maxOutputTokens: 800,
         maxPromptChars: 5_600,
         maxToolResultChars: 2_000,
         maxToolCalls: 6,
@@ -75,10 +74,7 @@ describe('Capability registry parity (cut 1)', () => {
         managerInputTokens: 5_800,
         chatPromptChars: 18_000,
         morningPromptChars: 6_000,
-        chatMaxOutputTokens: 2_000,
         chatTpmBudget: 7_000,
-        minOutputTokens: 800,
-        maxCompletionTokens: 1_500,
         managerMaxTotalTokens: 5_800,
         seatTimeoutBaseMs: 18_000,
         seatTimeoutPerPageMs: 6_000,
@@ -93,9 +89,8 @@ describe('Capability registry parity (cut 1)', () => {
       expect(gemini).toMatchObject({
         provider: 'gemini',
         model: 'gemini-4-helium',
-        contextSize: 1_000_000,
-        contextTokens: 1_000_000,
-        maxOutputTokens: 1_500,
+        contextSize: 1_048_576,
+        contextTokens: 1_048_576,
         maxPromptChars: 28_000,
         maxToolResultChars: 16_000,
         maxToolCalls: 20,
@@ -120,7 +115,7 @@ describe('Capability registry parity (cut 1)', () => {
       });
       expect((getModelCapabilities('groq', 'openai/gpt-oss-20b') as any).publishedTokensPerMinute).toBe(8_000);
       expect(getModelCapabilities('groq', 'llama-3.3-70b-versatile').tokensPerMinute).toBe(12_000);
-      expect(getModelCapabilities('groq', 'qwen/qwen3.8-27b').maxCompletionTokens).toBe(1_500);
+      expect('maxCompletionTokens' in getModelCapabilities('groq', 'qwen/qwen3.8-27b')).toBe(false);
 
       expect(getModelCapabilities('openrouter', 'nvidia/nemotron-3.5-lightning:free')).toMatchObject({
         provider: 'openrouter',
@@ -138,14 +133,12 @@ describe('Capability registry parity (cut 1)', () => {
       expect(getModelCapabilities(' Groq ', 'Groq/OpenAI/GPT-OSS-120B')).toMatchObject({
         provider: 'groq',
         model: 'openai/gpt-oss-120b',
-        maxCompletionTokens: 1_500,
       });
       const unknown = getModelCapabilities('Simulated', 'Mock/Model');
       expect(unknown).toMatchObject({
         provider: 'simulated',
         model: 'mock/model',
         contextSize: 128_000,
-        maxOutputTokens: 1_500,
         maxPromptChars: 28_000,
         tools: true,
         jsonSchema: true,
@@ -178,43 +171,45 @@ describe('Capability registry parity (cut 1)', () => {
 
   describe('output profiles and seat caps', () => {
     it('resolves ordered provider/model output profiles', () => {
-      expect(getModelOutputProfile('gemini', 'gemini-4-helium')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144, practicalMaxOutputTokens: 16_384 });
-      expect(getModelOutputProfile('gemini', 'gemini-4-hydrogen')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144, practicalMaxOutputTokens: 16_384 });
-      expect(getModelOutputProfile('gemini', 'gemini-3.6-flash')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 16_384 });
-      expect(getModelOutputProfile('gemini', 'gemini-3.5-flash-lite')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 2_048, practicalMaxOutputTokens: 8_192 });
-      expect(getModelOutputProfile('gemini', 'gemini-3.1-pro')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 16_384 });
-      expect(getModelOutputProfile('gemini', 'gemini-2.5-pro')).toEqual({ realMaxOutputTokens: 16_384, reasoningReserveTokens: 0, practicalMaxOutputTokens: 8_192 });
+      expect(getModelOutputProfile('gemini', 'gemini-4-helium')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144 });
+      expect(getModelOutputProfile('gemini', 'gemini-4-hydrogen')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144 });
+      expect(getModelOutputProfile('gemini', 'gemini-3.6-flash')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 });
+      expect(getModelOutputProfile('gemini', 'gemini-3.5-flash-lite')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 2_048 });
+      expect(getModelOutputProfile('gemini', 'gemini-3.1-pro')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 });
+      expect(getModelOutputProfile('gemini', 'gemini-2.5-pro')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 });
 
-      expect(getModelOutputProfile('groq', 'openai/gpt-oss-120b')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 1_024, practicalMaxOutputTokens: 1_500 });
-      expect(getModelOutputProfile('groq', 'openai/gpt-oss-20b')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 1_024, practicalMaxOutputTokens: 2_000 });
-      expect(getModelOutputProfile('groq', 'qwen/qwen3.8-27b')).toEqual({ realMaxOutputTokens: 16_384, reasoningReserveTokens: 1_024, practicalMaxOutputTokens: 1_500 });
-      expect(getModelOutputProfile('groq', 'llama-3.3-70b-versatile')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 0, practicalMaxOutputTokens: 2_000 });
+      expect(getModelOutputProfile('groq', 'openai/gpt-oss-120b')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 1_024 });
+      expect(getModelOutputProfile('groq', 'openai/gpt-oss-20b')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 1_024 });
+      expect(getModelOutputProfile('groq', 'qwen/qwen3.8-27b')).toEqual({ realMaxOutputTokens: 16_384, reasoningReserveTokens: 1_024 });
+      expect(getModelOutputProfile('groq', 'llama-3.3-70b-versatile')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 });
 
-      expect(getModelOutputProfile('cloudflare', '@cf/openai/gpt-oss-120b')).toEqual({ realMaxOutputTokens: 32_768, reasoningReserveTokens: 6_144, practicalMaxOutputTokens: 16_384 });
-      expect(getModelOutputProfile('cloudflare', '@cf/openai/gpt-oss-20b')).toEqual({ realMaxOutputTokens: 32_768, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 8_192 });
-      expect(getModelOutputProfile('cloudflare', '@cf/meta/llama-4')).toEqual({ realMaxOutputTokens: 16_384, reasoningReserveTokens: 0, practicalMaxOutputTokens: 8_192 });
+      expect(getModelOutputProfile('cloudflare', '@cf/openai/gpt-oss-120b')).toEqual({ realMaxOutputTokens: 32_768, reasoningReserveTokens: 6_144 });
+      expect(getModelOutputProfile('cloudflare', '@cf/openai/gpt-oss-20b')).toEqual({ realMaxOutputTokens: 32_768, reasoningReserveTokens: 4_096 });
+      expect(getModelOutputProfile('cloudflare', '@cf/meta/llama-4')).toEqual({ realMaxOutputTokens: 16_384, reasoningReserveTokens: 0 });
 
-      expect(getModelOutputProfile('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b')).toEqual({ realMaxOutputTokens: 131_072, reasoningReserveTokens: 6_144, practicalMaxOutputTokens: 16_384 });
-      expect(getModelOutputProfile('nvidia', 'nvidia/llama-3.1-nemotron-ultra-253b')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144, practicalMaxOutputTokens: 16_384 });
-      expect(getModelOutputProfile('nvidia', 'nvidia/nemotron-3.5-lightning')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 8_192 });
-      expect(getModelOutputProfile('nvidia', 'deepseek-r1')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 8_192 });
-      expect(getModelOutputProfile('nvidia', 'meta/llama-3')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 0, practicalMaxOutputTokens: 8_192 });
+      expect(getModelOutputProfile('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b')).toEqual({ realMaxOutputTokens: 131_072, reasoningReserveTokens: 6_144 });
+      expect(getModelOutputProfile('nvidia', 'nvidia/llama-3.1-nemotron-ultra-253b')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 6_144 });
+      expect(getModelOutputProfile('nvidia', 'nvidia/nemotron-3.5-lightning')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 });
+      expect(getModelOutputProfile('nvidia', 'deepseek-r1')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 });
+      expect(getModelOutputProfile('nvidia', 'meta/llama-3')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 });
 
-      expect(getModelOutputProfile('openrouter', 'nemotron-3.5')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096, practicalMaxOutputTokens: 8_192 });
-      expect(getModelOutputProfile('openrouter', 'meta/llama-3')).toEqual({ realMaxOutputTokens: 32_768, reasoningReserveTokens: 0, practicalMaxOutputTokens: 8_192 });
-      expect(getModelOutputProfile('cohere', 'command-a')).toEqual({ realMaxOutputTokens: 8_192, reasoningReserveTokens: 0, practicalMaxOutputTokens: 8_192 });
-      expect(getModelOutputProfile('unknown', 'model')).toEqual({ realMaxOutputTokens: 16_384, reasoningReserveTokens: 0, practicalMaxOutputTokens: 8_192 });
-      expect(getModelOutputProfile()).toEqual({ realMaxOutputTokens: 16_384, reasoningReserveTokens: 0, practicalMaxOutputTokens: 8_192 });
+      expect(getModelOutputProfile('openrouter', 'nemotron-3.5')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 });
+      expect(getModelOutputProfile('openrouter', 'nvidia/nemotron-3.5-super-vl-120b-a12b:free')).toEqual({ realMaxOutputTokens: 131_072, reasoningReserveTokens: 6_144 });
+      expect(getModelOutputProfile('openrouter', 'meta/llama-3')).toEqual({ realMaxOutputTokens: 32_768, reasoningReserveTokens: 0 });
+      expect(getModelOutputProfile('cohere', 'command-a')).toEqual({ realMaxOutputTokens: 8_192, reasoningReserveTokens: 0 });
+      expect(getModelOutputProfile('cohere', 'command-a-plus-05-2026')).toEqual({ realMaxOutputTokens: 65_536, reasoningReserveTokens: 0 });
+      expect(getModelOutputProfile('unknown', 'model')).toEqual({ realMaxOutputTokens: 16_384, reasoningReserveTokens: 0 });
+      expect(getModelOutputProfile()).toEqual({ realMaxOutputTokens: 16_384, reasoningReserveTokens: 0 });
     });
 
     it('pins seat deadlines, runtime budgets, and output caps', () => {
       expect(SEAT_RUNTIME_BUDGETS).toEqual({
-        analyst: { seatClass: 'analyst', answerTokens: 1_536, marginTokens: 512, callDeadlineMs: 45_000, seatDeadlineMs: 150_000 },
-        critic: { seatClass: 'critic', answerTokens: 3_584, marginTokens: 512, callDeadlineMs: 150_000, seatDeadlineMs: 330_000 },
-        manager: { seatClass: 'manager', answerTokens: 3_584, marginTokens: 512, callDeadlineMs: 75_000, seatDeadlineMs: 150_000 },
-        grader: { seatClass: 'grader', answerTokens: 60, marginTokens: 128, callDeadlineMs: 90_000, seatDeadlineMs: 210_000 },
-        prompt_generator: { seatClass: 'prompt_generator', answerTokens: 300, marginTokens: 256, callDeadlineMs: 30_000, seatDeadlineMs: 90_000 },
-        default: { seatClass: 'default', answerTokens: 1_500, marginTokens: 512, callDeadlineMs: 30_000, seatDeadlineMs: 90_000 },
+        analyst: { seatClass: 'analyst', callDeadlineMs: 45_000, seatDeadlineMs: 150_000 },
+        critic: { seatClass: 'critic', callDeadlineMs: 150_000, seatDeadlineMs: 330_000 },
+        manager: { seatClass: 'manager', callDeadlineMs: 75_000, seatDeadlineMs: 150_000 },
+        grader: { seatClass: 'grader', callDeadlineMs: 90_000, seatDeadlineMs: 210_000 },
+        prompt_generator: { seatClass: 'prompt_generator', callDeadlineMs: 30_000, seatDeadlineMs: 90_000 },
+        default: { seatClass: 'default', callDeadlineMs: 30_000, seatDeadlineMs: 90_000 },
       });
       expect(getSeatRuntimeBudget('critic', 'critic')).toEqual(SEAT_RUNTIME_BUDGETS.critic);
       expect(classifySeatOutputClass('', '')).toBe('default');
@@ -225,53 +220,36 @@ describe('Capability registry parity (cut 1)', () => {
       expect(classifySeatOutputClass('grading', 'x')).toBe('grader');
       expect(classifySeatOutputClass('prompt generator', 'x')).toBe('prompt_generator');
 
-      expect(getSeatOutputCap('gemini', 'gemini-4-helium', 'analyst', 'a1')).toEqual({
-        seatClass: 'analyst',
-        thinkingTokens: 6_144,
-        answerTokens: 1_536,
-        marginTokens: 512,
-        cap: 8_192,
-        realMaxOutputTokens: 65_536,
-        practicalMaxOutputTokens: 16_384,
-      });
-      expect(getSeatOutputCap('groq', 'openai/gpt-oss-120b', 'analyst', 'a1').cap).toBe(1_500);
-      expect(getSeatOutputCap('groq', 'openai/gpt-oss-120b', 'critic', 'critic').cap).toBe(1_500);
-      expect(getSeatOutputCap('cloudflare', '@cf/openai/gpt-oss-120b', 'manager', 'manager')).toMatchObject({
-        thinkingTokens: 6_144,
-        cap: 10_240,
-        practicalMaxOutputTokens: 16_384,
-      });
+      expect(getProviderMaxOutputTokens('gemini', 'gemini-4-helium')).toBe(65_536);
+      expect(getProviderMaxOutputTokens('groq', 'openai/gpt-oss-120b')).toBe(65_536);
+      expect(getProviderMaxOutputTokens('groq', 'qwen/qwen3.8-27b')).toBe(16_384);
+      expect(getProviderMaxOutputTokens('cloudflare', '@cf/openai/gpt-oss-120b')).toBe(32_768);
+      expect(getProviderMaxOutputTokens('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b')).toBe(131_072);
+      expect(getProviderMaxOutputTokens('cohere', 'command-a-03-2025')).toBe(8_192);
+      expect('getSeatOutputCap' in capabilityRegistry).toBe(false);
 
-      expect(boundExplicitOutputCap(undefined, undefined, 100_000)).toBe(8_192);
-      expect(boundExplicitOutputCap('gemini', 'gemini-4-helium', 100_000)).toBe(16_384);
-      expect(boundExplicitOutputCap('groq', 'openai/gpt-oss-120b', 5_000)).toBe(1_500);
+      expect(boundExplicitOutputCap(undefined, undefined, 100_000)).toBe(16_384);
+      expect(boundExplicitOutputCap('gemini', 'gemini-4-helium', 100_000)).toBe(65_536);
+      expect(boundExplicitOutputCap('groq', 'openai/gpt-oss-120b', 5_000)).toBe(5_000);
       expect(boundExplicitOutputCap('cohere', 'command-a', 0)).toBe(8_192);
     });
   });
 
   describe('request policies, deadlines, and daily resets', () => {
     it('pins provider request policies and adapter defaults', () => {
-      expect(DEFAULT_REQUEST_POLICY).toEqual({ defaultTimeoutMs: 30_000, defaultMaxOutputTokens: 8_192, toolLoopCallDeadlineMs: 30_000 });
+      expect(DEFAULT_REQUEST_POLICY).toEqual({ defaultTimeoutMs: 30_000, toolLoopCallDeadlineMs: 30_000 });
       expect(GEMINI_REQUEST_POLICY).toEqual({
         defaultTimeoutMs: 30_000,
-        defaultMaxOutputTokens: 8_192,
         toolLoopCallDeadlineMs: 20_000,
         proposerTimeoutCapMs: 45_000,
         probeMinOutputTokens: 256,
-        gemini3Or4MinOutputTokens: 4_096,
       });
       expect(GROQ_REQUEST_POLICY).toEqual({
         defaultTimeoutMs: 30_000,
-        defaultMaxOutputTokens: 8_192,
         toolLoopCallDeadlineMs: 20_000,
-        legacyTokenClamp: 6_000,
-        legacyDefaultOutputTokens: 1_024,
-        legacyManagerOutputTokens: 2_048,
-        legacyMinOutputTokens: 256,
       });
       expect(NVIDIA_REQUEST_POLICY).toEqual({
         defaultTimeoutMs: 30_000,
-        defaultMaxOutputTokens: 8_192,
         toolLoopCallDeadlineMs: 30_000,
         quantTimeoutMs: 45_000,
         ultraTimeoutMs: 75_000,
@@ -280,8 +258,6 @@ describe('Capability registry parity (cut 1)', () => {
         criticMaxTimeoutMs: 150_000,
         superFallbackTimeoutMs: 45_000,
         defaultNonSlowTimeoutMs: 25_000,
-        nonReasoningDefaultOutputTokens: 2_048,
-        superFallbackMaxOutputTokens: 8_192,
       });
       expect(getProviderRequestPolicy('gemini')).toBe(GEMINI_REQUEST_POLICY);
       expect(getProviderRequestPolicy('groq')).toBe(GROQ_REQUEST_POLICY);
@@ -343,6 +319,8 @@ describe('Capability registry parity (cut 1)', () => {
     it('drops surface-specific timeout budget exports from the registry', () => {
       expect('getSeatTimeoutBudget' in capabilityRegistry).toBe(false);
       expect('SeatTimeoutBudget' in capabilityRegistry).toBe(false);
+      expect('getSeatOutputCap' in capabilityRegistry).toBe(false);
+      expect('SeatOutputCap' in capabilityRegistry).toBe(false);
     });
   });
 });

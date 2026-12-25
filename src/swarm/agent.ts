@@ -73,7 +73,7 @@ import { throwIfAborted, isAbortError } from './utils/abort.ts';
 import {
   boundExplicitOutputCap,
   getModelCapabilities,
-  getSeatOutputCap,
+  getProviderMaxOutputTokens,
   getSeatRuntimeBudget,
   GEMINI_REQUEST_POLICY
 } from './capabilityRegistry.ts';
@@ -1273,7 +1273,7 @@ export class Agent {
                     const explicitTokens = config?.maxTokens ?? this.maxTokens;
                     const effectiveMaxTokens = typeof explicitTokens === 'number' && Number.isFinite(explicitTokens) && explicitTokens > 0
                         ? boundExplicitOutputCap(String(currentTarget.provider), targetModel, explicitTokens)
-                        : getSeatOutputCap(String(currentTarget.provider), targetModel, this.role, this.id).cap;
+                        : getProviderMaxOutputTokens(String(currentTarget.provider), targetModel);
                     attemptEffectiveMaxTokens = effectiveMaxTokens;
                     const effectiveConfig: AgentRunConfig = {
                         ...config,

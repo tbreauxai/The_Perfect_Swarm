@@ -1,7 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { DEFAULT_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getSeatOutputCap } from '../capabilityRegistry.ts';
+import { DEFAULT_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile } from '../capabilityRegistry.ts';
 
 export function resolveCloudflareCredentials(key: string | undefined | null): { account: string; token: string } {
     let token = cleanToken(key);
@@ -35,11 +35,8 @@ export class CloudflareAdapter implements ProviderAdapter {
         const timeoutMs = options.timeoutMs || options.config?.timeoutMs || DEFAULT_REQUEST_POLICY.defaultTimeoutMs;
         const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/v1/chat/completions`;
         const modelProfile = getModelOutputProfile('cloudflare', options.modelName);
-        const computedMaxTokens = getSeatOutputCap('cloudflare', options.modelName, options.role, options.agentId).cap;
-        const baseMaxTokens = options.config?.maxTokens || computedMaxTokens;
-        // Scorecard calls carry a tight maxTokensCap (default 800 visible tokens). Add the
-        // model's hidden-reasoning reserve so thinking does not consume the whole answer budget.
-        const requestedMaxTokens = options.role !== 'billing-preflight' && (options.config?.maxTokensCap || baseMaxTokens <= 1024)
+        const baseMaxTokens = options.config?.maxTokens || modelProfile.realMaxOutputTokens;
+        const requestedMaxTokens = options.role !== 'billing-preflight'
             ? applyReasoningOutputReserve('cloudflare', options.modelName, baseMaxTokens)
             : baseMaxTokens;
         const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens));

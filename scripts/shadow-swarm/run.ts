@@ -20,7 +20,6 @@ import {
   validateScorecard,
 } from '../../src/swarm/engine/scorecard.ts';
 import {
-  SCORECARD_CRITIC_MAX_TOKENS,
   selectScorecardCritic,
 } from '../../src/swarm/engine/scorecardCritic.ts';
 import { parseJsonSafe, guardManagerResponse } from '../../src/swarm/parser.ts';
@@ -287,7 +286,7 @@ interface CapturedCriticRequest {
   responseJsonSchema?: Record<string, any>;
   provider: string;
   model: string;
-  maxTokens: number;
+  maxTokens?: number;
 }
 
 /**
@@ -341,7 +340,7 @@ function buildCriticRequestDigest(params: CapturedCriticRequest): ShadowCriticRe
     : JSON.stringify({
         provider: capture?.provider || params.provider,
         model: capture?.model || params.model,
-        max_tokens: capture?.maxTokens ?? params.maxTokens,
+        max_tokens: capture?.maxTokens ?? params.maxTokens ?? null,
         system: systemPrompt,
         user: userPrompt,
         response_format: responseFormat,
@@ -356,7 +355,7 @@ function buildCriticRequestDigest(params: CapturedCriticRequest): ShadowCriticRe
     source: body ? 'provider' : (capture?.source === 'agent' ? 'agent' : 'planned'),
     provider: capture?.provider || params.provider,
     model: capture?.model || params.model,
-    maxTokens: capture?.maxTokens ?? params.maxTokens,
+    maxTokens: capture?.maxTokens ?? params.maxTokens ?? null,
     bodySha256: sha256Hex(bodyText),
     shortDigest: sha256Hex(bodyText).slice(0, 16),
     bodyBytes: Buffer.byteLength(bodyText, 'utf8'),
@@ -835,7 +834,7 @@ async function callScorecardAttempt(params: {
   systemInstruction: string;
   schema: { safeParse: (data: unknown) => any };
   responseJsonSchema?: Record<string, any>;
-  maxTokens: number;
+  maxTokens?: number;
   maxTokensCap?: number;
   isCritic: boolean;
   citedRows?: string[];
@@ -863,7 +862,7 @@ async function callScorecardAttempt(params: {
       ...(isCritic ? { strictJsonSchema: true } : {}),
       bypassCache: true,
       groqMode: 'chat',
-      maxTokens,
+      ...(maxTokens ? { maxTokens } : {}),
       ...(maxTokensCap ? { maxTokensCap } : {}),
       ...(timeoutMs ? { seatTimeoutBudgetMs: timeoutMs } : {}),
       ...(isCritic ? { reasoning: { enabled: false, exclude: true } } : {}),
@@ -889,7 +888,7 @@ async function callScorecardAttempt(params: {
         responseJsonSchema: effectiveSchema,
         provider: used.provider || String(agent.provider || ''),
         model: used.model || String(agent.modelName || ''),
-        maxTokens,
+        ...(maxTokens ? { maxTokens } : {}),
       })
     : undefined;
   const fallbacks = extractFallbackRecords({
@@ -1030,7 +1029,7 @@ async function executePagedScorecardSeat(params: {
   fit: SeatFitRecord;
   schema: { safeParse: (data: unknown) => any };
   responseJsonSchema?: Record<string, any>;
-  maxTokens: number;
+  maxTokens?: number;
   maxTokensCap?: number;
   isCritic: boolean;
   runId: string;
@@ -1246,7 +1245,7 @@ async function executeScorecardSeatInner(params: {
   pages?: SeatFitPage[];
   schema: { safeParse: (data: unknown) => any };
   responseJsonSchema?: Record<string, any>;
-  maxTokens: number;
+  maxTokens?: number;
   maxTokensCap?: number;
   isCritic: boolean;
   runId: string;
@@ -1462,7 +1461,7 @@ async function executeScorecardSeat(params: {
   pages?: SeatFitPage[];
   schema: { safeParse: (data: unknown) => any };
   responseJsonSchema?: Record<string, any>;
-  maxTokens: number;
+  maxTokens?: number;
   maxTokensCap?: number;
   isCritic: boolean;
   runId: string;
@@ -2556,7 +2555,7 @@ async function executeAnalystSeatWithUnfitFailover(params: {
   order: number;
   fitResult: FitSeatContentResult;
   schema: { safeParse: (data: unknown) => any };
-  maxTokens: number;
+  maxTokens?: number;
   maxTokensCap?: number;
   runId: string;
   signal: AbortSignal;
@@ -2899,8 +2898,7 @@ export async function runShadowSwarm(
         order: 1,
         fitResult: a1Fit,
         schema: AnalystScorecardSchema,
-        maxTokens: analystMaxTokens,
-        maxTokensCap: analystMaxTokens,
+        ...(analystMaxTokens ? { maxTokens: analystMaxTokens, maxTokensCap: analystMaxTokens } : {}),
         runId,
         signal: controller.signal,
         seatTimeoutMs,
@@ -2914,8 +2912,7 @@ export async function runShadowSwarm(
         order: 2,
         fitResult: a2Fit,
         schema: AnalystScorecardSchema,
-        maxTokens: analystMaxTokens,
-        maxTokensCap: analystMaxTokens,
+        ...(analystMaxTokens ? { maxTokens: analystMaxTokens, maxTokensCap: analystMaxTokens } : {}),
         runId,
         signal: controller.signal,
         seatTimeoutMs,
@@ -3036,7 +3033,6 @@ export async function runShadowSwarm(
         pages: primaryCriticFit.pages,
         schema: CriticVerdictScorecardSchema,
         responseJsonSchema: criticResponseSchema,
-        maxTokens: SCORECARD_CRITIC_MAX_TOKENS,
         isCritic: true,
         runId,
         signal: controller.signal,

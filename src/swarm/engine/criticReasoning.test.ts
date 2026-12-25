@@ -29,7 +29,7 @@ function makeExecutor(scorecardMode: boolean) {
 }
 
 describe("early Risk Critic reasoning configuration", () => {
-  it("disables reasoning in scorecard mode while keeping the 800-token scorecard cap", async () => {
+  it("disables reasoning in scorecard mode with no invented 800-token scorecard cap", async () => {
     const configs: any[] = [];
     const critic: any = {
       id: "critic",
@@ -54,8 +54,8 @@ describe("early Risk Critic reasoning configuration", () => {
 
     expect(configs.length).toBeGreaterThan(0);
     expect(configs[0].reasoning).toEqual({ enabled: false, exclude: true });
-    expect(configs[0].maxTokens).toBe(800);
-    expect(configs[0].maxTokensCap).toBe(800);
+    expect(configs[0].maxTokens).toBeUndefined();
+    expect(configs[0].maxTokensCap).toBeUndefined();
   });
 
   it("disables reasoning in classic early-critic mode too", async () => {
@@ -131,7 +131,8 @@ describe("early Risk Critic reasoning configuration", () => {
     await makeExecutor(true)(critic, SLATE, 0);
 
     expect(adapterOptions?.config?.reasoning).toEqual({ enabled: false, exclude: true });
-    expect(adapterOptions?.config?.maxTokens).toBe(800);
+    expect(adapterOptions?.config?.maxTokens).toBe(16_384);
+    expect(adapterOptions?.config?.maxTokensCap).toBeUndefined();
     expect(fallbackCalls).toBe(0);
   });
 

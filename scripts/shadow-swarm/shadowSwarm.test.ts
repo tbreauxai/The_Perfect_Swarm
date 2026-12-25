@@ -493,8 +493,8 @@ describe('shadow swarm run', () => {
     expect(a1Call.systemInstruction).toContain(ANALYST_SYSTEM_INSTRUCTION.split('\n')[0]!);
     expect(a1Call.config.responseMimeType).toBe('application/json');
     expect(a1Call.config.groqMode).toBe('chat');
-    expect(a1Call.config.maxTokens).toBe(800);
-    expect(a1Call.config.maxTokensCap).toBe(800);
+    expect(a1Call.config.maxTokens).toBe(16_384);
+    expect(a1Call.config.maxTokensCap).toBeUndefined();
 
     expect(a2Call.prompt).toContain('"seat":"a2"');
     expect(a2Call.prompt).toContain('Lead with directional steam and line movement value');
@@ -520,7 +520,8 @@ describe('shadow swarm run', () => {
       'risk',
     ]);
     expect(criticCall.prompt).not.toContain('CRITICAL INJURIES & SCRATCHES');
-    expect(criticCall.config.maxTokens).toBe(2000);
+    expect(criticCall.config.maxTokens).toBe(16_384);
+    expect(criticCall.config.maxTokensCap).toBeUndefined();
     expect(criticCall.config.reasoning).toEqual({ enabled: false, exclude: true });
 
     expect(managerCall.systemInstruction).toContain(MANAGER_SYSTEM_INSTRUCTION.split('\n')[0]!);

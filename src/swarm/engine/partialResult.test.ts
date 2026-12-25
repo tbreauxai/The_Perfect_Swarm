@@ -170,7 +170,7 @@ describe("PS1 partial / degraded semantics", () => {
     expect(result.partial).toBe(true);
     expect(result.finalAnalysis.partial).toBe(true);
   });
-  it("executeEmergencySynthesis succeeds with 200-token cap and attaches emergencyFallback flag", async () => {
+  it("executeEmergencySynthesis succeeds without an invented 200-token cap and attaches emergencyFallback flag", async () => {
     let capturedConfig: any;
     const mockAgent = {
       role: "Emergency Analyst",
@@ -193,7 +193,8 @@ describe("PS1 partial / degraded semantics", () => {
       context: { addEvent: () => {} } as any
     });
 
-    expect(capturedConfig?.maxTokens).toBe(200);
+    expect(capturedConfig?.maxTokens).toBeUndefined();
+    expect(capturedConfig?.maxTokensCap).toBeUndefined();
     expect(res.emergencyFallback).toBe(true);
     expect(res.partial).toBe(true);
     expect(res.summary).toContain("Emergency summary synthesized");

@@ -22,7 +22,7 @@ describe('Adaptive Token Capping & Fallback Chain (groq.ts & agentResolution.ts)
 
             // Passing prompt text allows pruning to fit under budget
             const tokens = computeGroqScorecardMaxTokens(800, 25_000, prompt);
-            expect(tokens).toBe(800); // Successfully pruned, returns full 800 cap instead of being rejected!
+            expect(tokens).toBe(800); // Prunes trimmable history so the caller cap fits the real TPM limit
         });
 
         it('GroqAdapter.call prunes input history to fit under 7,000 TPM limit instead of throwing LimiterSkipError', async () => {
@@ -56,7 +56,8 @@ describe('Adaptive Token Capping & Fallback Chain (groq.ts & agentResolution.ts)
 
                 expect(res).toBeDefined();
                 expect(capturedBody).toBeDefined();
-                expect(capturedBody.max_tokens).toBe(800);
+                expect(capturedBody.max_tokens).toBeGreaterThan(800);
+                expect(capturedBody.max_tokens).toBeLessThanOrEqual(1824);
             } finally {
                 globalThis.fetch = originalFetch;
             }

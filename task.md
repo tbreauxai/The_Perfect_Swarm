@@ -1,3 +1,25 @@
+# Remove Invented Completion-Token Caps
+
+Branch: `freebuff/remove-invented-token-caps` from main `dce07e617ffe953f462a09254662dd899bea83e2`. No merge, deploy, flag, env, migration, or odds pull.
+
+## **[Stage 1 | Persona: Architect]**
+- [x] Audited every completion-token cap, prompt/input guard, page limit, and timeout in the swarm path against `docs/FREE_PROVIDER_REFERENCE.md`; audit table in `walkthrough.md`.
+- [x] Split limits: remove invented completion caps; keep real provider limits (Groq TPM/prompt chars, Gemini window, per-provider input caps); keep reasoning reserve only on caps that still bind.
+
+## **[Stage 2 | Persona: Codesmith]**
+- [x] Removed `SCORECARD_ANALYST_MAX_TOKENS` (800), `SCORECARD_CRITIC_MAX_TOKENS` (2000), `getSeatOutputCap` answer/margin budgets, capability `maxOutputTokens`/`minOutputTokens`/`chatMaxOutputTokens`/`maxCompletionTokens`, `practicalMaxOutputTokens`, request-policy output defaults, Groq chat/min/gpt-oss caps and skip, NVIDIA super fallback cap, Gemini 3/4 min floor, emergency 200, offline reflection 450, and shadow scorecard caps.
+- [x] Default completion budget is now the provider real model maximum; explicit caller caps stay bounded only by that maximum; reasoning reserve applies only when an explicit cap binds below it (clamped to real max). Groq uses the real 7,000-token TPM remainder and sends any positive remainder instead of skipping.
+- [x] Replaced lesson-overflow seat failures (`analystExecution`, `promptFitPolicy`) with trimming: lessons first, then low-priority blocks, recording dropped blocks and a `Prompt Trimmed for Provider Budget` event. Kept Groq prompt chars, Gemini window (corrected to 1,048,576), input caps, paging, timeouts, and probe caps unchanged.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Added `src/swarm/providers/inventedTokenCaps.test.ts` covering removed 800/2000 constants, provider real-max defaults across all adapters, reasoning reserve only on binding caps, Groq remainder/no-skip/1,500-clamp removal, and a reasoning model needing >800 visible tokens; added promptFitPolicy lesson/low-priority drop coverage and offlineReflection no-cap assertion.
+- [x] Changed-path tests 21/21 files pass; `npm run lint`, `npm run build`, `node scripts/generate-architecture-map.mjs`, `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0. Full unit results recorded in `walkthrough.md`.
+
+## **[Stage 5 | Persona: Git Master]**
+- [x] Commit, push branch, open one PR against `main`; no merge or deploy.
+
+---
+
 # Cut 4 Implementation: Prompt Fit and Paging
 
 Branch: `plan/cut-4-prompt-fit-paging` (PR #439, from merged main `20d132b261b86478b5299111b6a49e6a689e9a72`). Approved: zero intentional behavior changes. Scope is `src/swarm/promptFitPolicy.ts`, call sites, scripts, and tests named in the plan. No merge, deploy, flag, env, migration, or odds pull.

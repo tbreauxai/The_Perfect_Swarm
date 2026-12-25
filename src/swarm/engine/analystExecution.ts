@@ -90,7 +90,7 @@ import {
     type RunMemoryBudget,
     type SeatMemoryBudget
 } from './memoryGrounding.ts';
-import { formatRunDebugOutputDigest, recordRunDebugSeat, recordRunDebugEdit } from './runDebugRecord.ts';
+import { formatRunDebugOutputDigest, recordRunDebugDrop, recordRunDebugSeat, recordRunDebugEdit } from './runDebugRecord.ts';
 import { auditInjuryAttribution, sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
 import { formatInjuryUnknown, normalizeInjurySummary } from '../injuryState.ts';
 import {
@@ -1061,8 +1061,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 bypassCache,
                 groqMode: (settings as any)?.responseSchema === 'morning_judge' ? 'morning' : 'chat',
                 ...activeVariant?.parameters,
-                // Thinking stays ON for every seat. Caps include the hidden-reasoning reserve;
-                // MAX_TOKENS/EMPTY_COMPLETION fails over to the next provider in the seat chain.
+                // Early Risk Critic uses strict JSON. Reasoning models can spend the whole
+                // completion budget on hidden thinking; keep reasoning OFF like stage-2.
+                ...(isCritic ? { reasoning: { enabled: false, exclude: true } } : {})
             };
 
             const rawGameIds = parsedHeaders.map(h => h.eventId).filter(Boolean);
@@ -2251,8 +2252,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             const pageBaseRunConfig: any = {
                                 ...analystRunConfig,
                                 systemInstruction: pageSystem,
-                                maxTokens: scorecardMaxTokens,
-                                maxTokensCap: scorecardMaxTokens,
+                                ...(scorecardMaxTokens ? { maxTokens: scorecardMaxTokens, maxTokensCap: scorecardMaxTokens } : {}),
                                 ...(isCritic && criticForcedTargetChain ? { forceTargetChain: criticForcedTargetChain } : {})
                             };
                             const runScorecardPage = (pageRunConfig: any) => runScorecardSeat({
@@ -2425,18 +2425,55 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             singlePromptRoom = criticBudget.maxPromptChars - singleSystemInstruction.length - scorecardInstruction.length - singleFixedReserve;
                         }
                         if (singlePrompt.length > Math.max(0, singlePromptRoom) && lessonsSection) {
-                            // Keep lesson text whole; trim only the non-lesson head when needed.
+                            // Real provider limit hit: trim lessons first, then low-priority blocks.
                             const room = Math.max(0, singlePromptRoom);
-                            if (room >= lessonsSection.length) {
-                                const head = singlePrompt.slice(0, singlePrompt.length - lessonsSection.length);
-                                singlePrompt = `${trimAtCleanBoundary(head, room - lessonsSection.length)}${lessonsSection}`;
+                            const head = singlePrompt.slice(0, singlePrompt.length - lessonsSection.length);
+                            const droppedBlocks: string[] = [];
+                            if (head.length > room) {
+                                // No room left for lessons after the required head; drop lessons,
+                                // then trim the remaining low-priority blocks to fit.
+                                singlePrompt = trimAtCleanBoundary(head, room);
+                                droppedBlocks.push('lessons', 'low_priority_blocks');
                             } else {
-                                throw new Error(
-                                    `Seat ${seat} prompt exceeds provider char budget (${criticBudget.maxPromptChars}) with full lesson text; refusing to truncate lessons.`
-                                );
+                                const lessonRoom = room - head.length;
+                                singlePrompt = lessonRoom > 0
+                                    ? `${head}${trimAtCleanBoundary(lessonsSection, lessonRoom)}`
+                                    : head;
+                                droppedBlocks.push('lessons');
                             }
+                            for (const block of droppedBlocks) {
+                                recordRunDebugDrop((context as any)?.id, seat, block);
+                            }
+                            context.addEvent({
+                                agentRole: analyst.role,
+                                action: 'Prompt Trimmed for Provider Budget',
+                                modelName: `${analyst.provider} / ${analyst.modelName || 'default'}`,
+                                prompt: `Seat '${seat}' prompt exceeded provider limit ${criticBudget.maxPromptChars} chars; trimmed ${droppedBlocks.join(', ')} instead of failing the seat.`,
+                                output: {
+                                    seat,
+                                    providerLimitChars: criticBudget.maxPromptChars,
+                                    promptChars: singlePrompt.length + scorecardInstruction.length,
+                                    droppedBlocks,
+                                },
+                                durationMs: 0,
+                            });
                         } else if (singlePrompt.length > Math.max(0, singlePromptRoom)) {
+                            const droppedBlocks = ['low_priority_blocks'];
                             singlePrompt = singlePromptRoom > 0 ? trimAtCleanBoundary(singlePrompt, singlePromptRoom) : '';
+                            recordRunDebugDrop((context as any)?.id, seat, 'low_priority_blocks');
+                            context.addEvent({
+                                agentRole: analyst.role,
+                                action: 'Prompt Trimmed for Provider Budget',
+                                modelName: `${analyst.provider} / ${analyst.modelName || 'default'}`,
+                                prompt: `Seat '${seat}' prompt exceeded provider limit ${criticBudget.maxPromptChars} chars; trimmed low-priority blocks instead of failing the seat.`,
+                                output: {
+                                    seat,
+                                    providerLimitChars: criticBudget.maxPromptChars,
+                                    promptChars: singlePrompt.length + scorecardInstruction.length,
+                                    droppedBlocks,
+                                },
+                                durationMs: 0,
+                            });
                         }
                         scorecardPrompt = singlePrompt + scorecardInstruction;
                     }
@@ -2448,8 +2485,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         runConfig: {
                             ...analystRunConfig,
                             systemInstruction: singleSystemInstruction,
-                            maxTokens: scorecardMaxTokens,
-                            maxTokensCap: scorecardMaxTokens
+                            ...(scorecardMaxTokens ? { maxTokens: scorecardMaxTokens, maxTokensCap: scorecardMaxTokens } : {})
                         },
                         schema: isCritic ? CriticScorecardSchema : AnalystScorecardSchema,
                         registry: seatActiveRegistry,

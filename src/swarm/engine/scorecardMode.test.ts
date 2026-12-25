@@ -159,14 +159,14 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
     globalProviderLimiter.reset();
   });
 
-  it('analysts end with the schema + "JSON only" at maxTokens 800; the blackboard comes back with citedRows', async () => {
+  it('analysts end with the schema + "JSON only" with no invented 800-token cap; the blackboard comes back with citedRows', async () => {
     const stages: any[] = [];
     const result: any = await run("r2-e2e-basic", {}, true, stages);
 
     const goodPrompt = calls.good?.prompts[0];
     expect(goodPrompt?.trimEnd().endsWith("JSON only.")).toBe(true);
-    expect(calls.good?.configs[0].maxTokens).toBe(800);
-    expect(calls.good?.configs[0].maxTokensCap).toBe(800);
+    expect(calls.good?.configs[0].maxTokens).toBe(16_384);
+    expect(calls.good?.configs[0].maxTokensCap).toBeUndefined();
 
     const bb = result.blackboard;
     expect(bb).toBeTruthy();

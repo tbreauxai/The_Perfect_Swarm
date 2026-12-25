@@ -17,7 +17,8 @@ import {
   CRITIC_SEAT_DEADLINE_MS,
   MANAGER_CALL_DEADLINE_MS,
   MANAGER_SEAT_DEADLINE_MS,
-  getSeatOutputCap,
+  boundExplicitOutputCap,
+  getProviderMaxOutputTokens,
   getSeatRuntimeBudget,
 } from './capabilityRegistry.ts';
 import {
@@ -54,26 +55,14 @@ describe('Analyst thinking budget and failover fixes', () => {
     vi.restoreAllMocks();
   });
 
-  it('sizes each seat and provider/model cap from thinking reserve + answer + margin, bounded by real max output', () => {
-    const analystHelium = getSeatOutputCap('gemini', 'gemini-4-helium', 'Quant Proposer', 'a1');
-    const criticHelium = getSeatOutputCap('gemini', 'gemini-4-helium', 'Risk Critic', 'critic');
-    const managerNvidia = getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Manager Node', 'manager');
-    const analystCloudflareGptOss = getSeatOutputCap('cloudflare', 'openai/gpt-oss-120b', 'Market Proposer', 'a2');
-    const analystCloudflareLlama = getSeatOutputCap('cloudflare', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'Market Proposer', 'a2');
-    const analystGroq = getSeatOutputCap('groq', 'openai/gpt-oss-120b', 'Market Proposer', 'a2');
-
-    expect(analystHelium.cap).toBe(8192);
-    expect(analystHelium.thinkingTokens).toBeGreaterThan(0);
-    expect(analystHelium.answerTokens).toBeGreaterThan(0);
-    expect(analystHelium.marginTokens).toBeGreaterThan(0);
-    expect(criticHelium.cap).toBeGreaterThan(analystHelium.cap);
-    expect(managerNvidia.cap).toBeGreaterThan(criticHelium.cap - 1);
-    expect(analystCloudflareGptOss.cap).toBeGreaterThan(analystCloudflareLlama.cap);
-    expect(analystCloudflareGptOss.cap).toBe(8192);
-    expect(analystCloudflareLlama.cap).toBeLessThanOrEqual(analystCloudflareLlama.realMaxOutputTokens);
-    // Groq gpt-oss keeps its tighter practical cap.
-    expect(analystGroq.cap).toBe(1500);
-    expect(analystGroq.cap).toBeLessThanOrEqual(analystGroq.practicalMaxOutputTokens);
+  it('uses each provider real max output and bounds explicit caps only by the real max', () => {
+    expect(getProviderMaxOutputTokens('gemini', 'gemini-4-helium')).toBe(65_536);
+    expect(getProviderMaxOutputTokens('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b')).toBe(131_072);
+    expect(getProviderMaxOutputTokens('cloudflare', 'openai/gpt-oss-120b')).toBe(32_768);
+    expect(getProviderMaxOutputTokens('cloudflare', '@cf/meta/llama-3.3-70b-instruct-fp8-fast')).toBe(16_384);
+    expect(getProviderMaxOutputTokens('groq', 'openai/gpt-oss-120b')).toBe(65_536);
+    expect(boundExplicitOutputCap('groq', 'openai/gpt-oss-120b', 5_000)).toBe(5_000);
+    expect(boundExplicitOutputCap('gemini', 'gemini-4-helium', 100_000)).toBe(65_536);
   });
 
   it('gives analyst, critic, and manager seats their own deadlines', () => {
@@ -141,9 +130,9 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(result.summary).toBe('groq-after-max-tokens');
     expect(calls.filter((c) => c.provider === 'gemini')).toHaveLength(1);
     expect(calls.filter((c) => c.provider === 'groq')).toHaveLength(1);
-    expect(calls[0]?.maxTokens).toBe(8192);
+    expect(calls[0]?.maxTokens).toBe(65_536);
     expect(calls[0]?.timeoutMs).toBe(ANALYST_CALL_DEADLINE_MS);
-    expect(calls[1]?.maxTokens).toBe(1500);
+    expect(calls[1]?.maxTokens).toBe(65_536);
     expect(context.events.some((e: any) => e.action === 'Seat Model Skipped for Run' && e.output?.reason === 'max_tokens')).toBe(true);
     expect(getSeatModelFailure(context, 'a1', 'gemini', 'gemini-4-helium')).toBe('max_tokens');
   });

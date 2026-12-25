@@ -1,7 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { DEFAULT_REQUEST_POLICY } from '../capabilityRegistry.ts';
+import { DEFAULT_REQUEST_POLICY, getModelOutputProfile } from '../capabilityRegistry.ts';
 
 export const COHERE_DEFAULT_MODEL = 'command-a-03-2025';
 export const COHERE_CHAT_ENDPOINT = 'https://api.cohere.ai/compatibility/v1/chat/completions';
@@ -89,7 +89,7 @@ export class CohereAdapter implements ProviderAdapter {
             apiKey: key,
             modelName: options.modelName,
             messages,
-            maxTokens: options.config?.maxTokens || DEFAULT_REQUEST_POLICY.defaultMaxOutputTokens,
+            maxTokens: options.config?.maxTokens || getModelOutputProfile('cohere', options.modelName).realMaxOutputTokens,
             isJson,
             ...(responseFormat ? { responseFormat } : {}),
             timeoutMs,
