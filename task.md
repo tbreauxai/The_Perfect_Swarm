@@ -883,3 +883,12 @@ Base: `main` `4ebcc06eb6c4065b677346d8755eeaf53a19afd0` (PR #448 merged). Fixes 
 - [x] Codesmith: test mocks the clock with a note, asserts `fakeNow === 0`, `sleepSpy` not called, Cloudflare completes, and `Provider Skipped` output matches `reason: 'skipped_tpm_wait: 45000ms'`, `skipped_tpm_wait: 45000`, `toProvider: 'cloudflare'`.
 - [x] QA: wf file 8/8 pass; standalone unrelated files that timed out in full runs (`marketFullSlate.test.ts`, `seatModelFit.test.ts`) 35/35 pass. Full unit 3 runs: 3215 pass / 1 fail (L40b 5s test timeout), 3215 pass / 1 fail (L40b 5s timeout + 1 worker teardown error), 3214 pass / 2 fail (L40b + seatModelFit 5s test timeouts). wf file passed all 3 runs; unrelated 5s timeouts occurred under shared-VM load (load avg 3.2, 4 CPUs). `npm run lint` exit 0; `npm run build` exit 0.
 - [ ] Not done: merge, deploy, env/flag change, odds pull.
+
+---
+
+## **[Stable Full Unit Suite Timeouts | 2026-12-25 | `fix/stable-full-unit-timeouts`]**
+Base: `main` `e80188d176227da0fd75db15f6f8a9c8fb5d8b66` (PR #449 merged). Fixes random Vitest 5,000ms timeouts in `marketFullSlate.test.ts` L40b and `seatModelFit.test.ts` under load.
+- [x] Architect: measured alone: L40b 3,936ms, seatModelFit lesson test 2,300ms. Full suite at load 0.83: L40b 4,933ms, seatModelFit 3,005ms; at load 3.2 both exceeded 5,000ms (5,085–5,485ms). Both do real CPU work (20-game/131-row paging and 37-game slate plus 14,358-char lessons), not waits; shrinking would remove the live-shape coverage. Plan: per-test 15s timeouts with comments, no global limit change. Also found a random worker teardown error from the unconsumed `/api/swarm/stream` 5MB test in `app.test.ts`.
+- [x] Codesmith: added explicit `15000`ms timeouts with real-CPU-work comments to L40b in `src/swarm/engine/marketFullSlate.test.ts` and the 14,358-char lesson test in `scripts/shadow-swarm/seatModelFit.test.ts`; `src/swarm/server/app.test.ts` now cancels the large-payload SSE response body so its background workflow stops before worker teardown.
+- [x] QA: targeted both files 35/35 pass; full unit 3 runs with matching counts: 3,216 passed / 6 skipped / 400 files / exit 0 each (L40b 5,119 / 4,035 / 4,066ms; seatModelFit 5,351 / 3,487 / 3,077ms). `npm run lint` exit 0; `npm run build` exit 0.
+- [ ] Not done: merge, deploy, env/flag change, odds pull.

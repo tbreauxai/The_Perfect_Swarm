@@ -1006,6 +1006,7 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
     expect(visibility[0].coveredEventIds).toEqual(expect.arrayContaining(fixture.events));
   });
 
+  // Real CPU work paging a 20-game slate (not a wait); 15s leaves headroom under loaded full-suite runs.
   it('L40b: pages instead of sending an oversized or truncated dossier-free 11-row single prompt', async () => {
     const fixture = buildLiveShapeFixture();
     const task = [
@@ -1049,7 +1050,7 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
     expect(visibility[0].fullSlateGames).toBe(20);
     expect(visibility[0].dossierSectionsIncluded).toBe(20);
     expect(visibility[0].dossierTruncated).toBe(false);
-  });
+  }, 15000);
 
   it('L41: single-game a2 on Groq keeps the GAME DOSSIER with Health Balance and market signals within limits', async () => {
     const fixture = buildSingleGameLiveFixture();

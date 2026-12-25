@@ -646,6 +646,7 @@ describe('seat model capability fit', () => {
     expect(capacitySpy).toHaveBeenCalled();
   });
 
+  // Real CPU work paging a 37-game slate plus 14,358-char lessons (not a wait); 15s leaves headroom under loaded full-suite runs.
   it('pages the real 14,358-char lesson set whole across a2 Groq pages and reports a fit', async () => {
     const snapshot = adaptShadowSnapshot(makeRequest(37, SIGNALS));
     const role = 'Market Proposer';
@@ -729,7 +730,7 @@ describe('seat model capability fit', () => {
       expect(a2Calls[i]!.system).toBe(fit.pages[i]!.systemInstruction);
       expect(seatContentFits(a2Calls[i]!.system, a2Calls[i]!.prompt, bounds)).toBe(true);
     }
-  });
+  }, 15000);
 
   it('sends a2 pages in fewer round trips where the provider budget allows (no hard 7-game cap)', () => {
     const snapshot = adaptShadowSnapshot(makeRequest(37, SIGNALS));
