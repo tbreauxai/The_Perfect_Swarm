@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest';
-import { enforceCriticIntegrityOnFinalAnalysis, reconcileFinalVerdictAndPicks } from './criticAudit.ts';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { enforceCriticIntegrityOnFinalAnalysis, reconcileFinalVerdictAndPicks, warnManagerReconcileMismatch } from './criticAudit.ts';
 
 function passReport() {
   return {
@@ -304,6 +304,140 @@ describe('reconcileFinalVerdictAndPicks - proposals survive foreign vetoes', () 
 
     expect(out.picks).toEqual([]);
     expect(out.wageringPass).toBe(true);
+  });
+});
+
+describe('Manager-vs-critic-veto contradiction', () => {
+  const managerWagerReport = () => ({
+    ui_title: '2-Leg Parlay',
+    summary: '2-leg parlay: R20 + R10.',
+    analysis: '2-leg parlay: R20 + R10.',
+    picks: [{ row: 'R20' }, { row: 'R10' }],
+    wageringPass: false,
+    pass: false,
+    criticApproved: true,
+    scorecards: [{ seat: 'Risk Critic', verdict: 'approve', criticApproved: true, wageringPass: false }],
+    components: [
+      { type: 'MetricCard', props: { title: 'Parlay Legs', value: '2' } },
+      { type: 'DataTable', props: { title: 'Selected Wagers', rows: [{ row: 'R20' }, { row: 'R10' }] } }
+    ]
+  });
+
+  const vetoOptions = {
+    criticPass1Approved: false,
+    criticVerdictApproved: false,
+    verificationSuccess: true,
+    verificationApproved: false,
+    vetoTexts: ['R20 lacks a health edge.'],
+    vetoedLegs: [{ rowId: 'R20', teamAliases: [], reason: 'injury risk' }],
+    proposedPicks: proposals,
+    rowMap
+  };
+
+  it('forces a clear pass with empty picks and never keeps a surviving pick', () => {
+    const out: any = reconcileFinalVerdictAndPicks(managerWagerReport(), vetoOptions);
+
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.pass).toBe(true);
+    expect(out.criticApproved).toBe(false);
+    expect(out.status).toBe('no_play');
+  });
+
+  it('forces a pass when the critic blanket-vetoes a Manager wager', () => {
+    const out: any = reconcileFinalVerdictAndPicks(managerWagerReport(), {
+      criticPass1Approved: true,
+      criticVerdictApproved: true,
+      criticBlanketVeto: true,
+      vetoTexts: ['Risk Critic issued a blanket NO PLAY veto with no approved picks.'],
+      proposedPicks: proposals,
+      rowMap
+    });
+
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.pass).toBe(true);
+    expect(out.criticApproved).toBe(false);
+    expect(out.status).toBe('no_play');
+  });
+});
+
+describe('Manager mismatch warn line', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('logs original and expected values with the run id before the rewrite', () => {
+    const report: any = {
+      ui_title: '2-Leg Parlay',
+      summary: '2-leg parlay: R20 + R10.',
+      analysis: '2-leg parlay: R20 + R10.',
+      picks: [{ row: 'R20' }, { row: 'R10' }],
+      wageringPass: false,
+      pass: false,
+      criticApproved: true,
+      scorecards: [{ seat: 'Risk Critic', verdict: 'approve', criticApproved: true, wageringPass: false }]
+    };
+    const warnings: string[] = [];
+    vi.spyOn(console, 'warn').mockImplementation((...args: any[]) => {
+      warnings.push(args.map(String).join(' '));
+    });
+
+    const line = warnManagerReconcileMismatch(
+      report,
+      {
+        criticPass1Approved: false,
+        criticVerdictApproved: false,
+        verificationSuccess: true,
+        verificationApproved: false,
+        vetoedLegs: [{ rowId: 'R20', teamAliases: [], reason: 'injury risk' }],
+        proposedPicks: proposals,
+        rowMap
+      },
+      { runId: 'wf-1798234999999', gameId: 'nba-401909099' }
+    );
+
+    expect(line).toBeTruthy();
+    expect(warnings).toHaveLength(1);
+    expect(line).toContain('runId=wf-1798234999999');
+    expect(line).toContain('game=nba-401909099');
+    expect(line).toContain('managerVerdict=wager');
+    expect(line).toContain('managerPickRows=["R20","R10"]');
+    expect(line).toContain('managerCriticApproved=true');
+    expect(line).toContain('managerWageringPass=false');
+    expect(line).toContain('expectedVerdict=pass');
+    expect(line).toContain('expectedPickRows=[]');
+    expect(line).toContain('expectedCriticApproved=false');
+    expect(line).toContain('expectedWageringPass=true');
+    expect(line).toContain('verificationSuccess=true');
+    expect(line).toContain('verificationApproved=false');
+    expect(line).toContain('criticPass1Approved=false');
+    expect(line).toContain('criticVerdictApproved=false');
+    expect(line).toContain('vetoedLegs=1');
+    expect(report.picks).toHaveLength(2);
+  });
+
+  it('stays quiet when the Manager output already matches', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const options = {
+      criticPass1Approved: true,
+      criticVerdictApproved: true,
+      proposedPicks: proposals
+    };
+    const report: any = reconcileFinalVerdictAndPicks(
+      {
+        ...passReport(),
+        picks: [{ row: 'R20' }],
+        wageringPass: false,
+        pass: false,
+        criticApproved: true,
+        scorecards: [{ seat: 'Risk Critic', verdict: 'approve', criticApproved: true, wageringPass: false }]
+      },
+      options
+    );
+
+    const line = warnManagerReconcileMismatch(report, options);
+
+    expect(line).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
   });
 });
 

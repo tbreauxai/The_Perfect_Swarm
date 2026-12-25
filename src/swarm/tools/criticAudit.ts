@@ -1268,6 +1268,93 @@ export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
   return consistent;
 }
 
+export interface ManagerReconcileWarnMeta {
+  runId?: string;
+  gameId?: string;
+}
+
+function reconcilePickRowsForLog(analysis: any): string {
+  const picks = Array.isArray(analysis?.picks) ? analysis.picks : [];
+  const rows = picks.map((pk: any) => {
+    if (typeof pk === 'string') return pk;
+    return String(pk?.row ?? pk?.rowId ?? pk?.id ?? '').trim().toUpperCase() || '(no-row)';
+  });
+  return JSON.stringify(rows);
+}
+
+function reconcileVerdictForLog(analysis: any): string {
+  if (!analysis || typeof analysis !== 'object') return 'unknown';
+  const explicit = analysis.verdict ?? analysis.verdict_v1?.outcome ?? analysis.finalOutcome;
+  const picksCount = Array.isArray(analysis.picks) ? analysis.picks.length : 0;
+  if (analysis.pass === true || analysis.wageringPass === true) {
+    return explicit !== undefined ? `pass(${String(explicit)})` : 'pass';
+  }
+  if (picksCount > 0 || analysis.wageringPass === false) {
+    return explicit !== undefined ? `wager(${String(explicit)})` : 'wager';
+  }
+  return explicit !== undefined ? String(explicit) : 'unknown';
+}
+
+function reconcileBoolForLog(value: unknown): string {
+  return typeof value === 'boolean' ? String(value) : 'undefined';
+}
+
+/**
+ * Log the Manager's original verdict, picks and criticApproved next to the
+ * verification/veto/critic state, as a warn line, before the engine rewrites it.
+ * The expected values come from a clone so the live Manager object is untouched.
+ */
+export function warnManagerReconcileMismatch<T extends Record<string, any>>(
+  finalAnalysis: T,
+  options?: ReconcileFinalVerdictOptions,
+  meta: ManagerReconcileWarnMeta = {}
+): string | null {
+  if (!finalAnalysis || typeof finalAnalysis !== 'object' || Array.isArray(finalAnalysis)) return null;
+  let preview: Record<string, any>;
+  try {
+    const cloneFn = (globalThis as any).structuredClone;
+    preview = typeof cloneFn === 'function'
+      ? cloneFn(finalAnalysis)
+      : JSON.parse(JSON.stringify(finalAnalysis));
+  } catch {
+    try {
+      preview = JSON.parse(JSON.stringify(finalAnalysis));
+    } catch {
+      return null;
+    }
+  }
+  const expected = reconcileFinalVerdictAndPicks(preview, options);
+  if (JSON.stringify(expected) === JSON.stringify(finalAnalysis)) return null;
+  const manager = finalAnalysis as Record<string, any>;
+  const exp = expected as Record<string, any>;
+  const line = [
+    '[ManagerReconcile] WARN manager disagreement before rewrite',
+    `runId=${meta.runId || 'unknown'}`,
+    `game=${meta.gameId || 'unknown'}`,
+    `managerVerdict=${reconcileVerdictForLog(manager)}`,
+    `managerPickRows=${reconcilePickRowsForLog(manager)}`,
+    `managerCriticApproved=${reconcileBoolForLog(manager.criticApproved)}`,
+    `managerWageringPass=${reconcileBoolForLog(manager.wageringPass)}`,
+    `managerPass=${reconcileBoolForLog(manager.pass)}`,
+    `expectedVerdict=${reconcileVerdictForLog(exp)}`,
+    `expectedPickRows=${reconcilePickRowsForLog(exp)}`,
+    `expectedCriticApproved=${reconcileBoolForLog(exp.criticApproved)}`,
+    `expectedWageringPass=${reconcileBoolForLog(exp.wageringPass)}`,
+    `expectedPass=${reconcileBoolForLog(exp.pass)}`,
+    `verificationSuccess=${reconcileBoolForLog(options?.verificationSuccess)}`,
+    `verificationApproved=${reconcileBoolForLog(options?.verificationApproved)}`,
+    `criticPass1Approved=${reconcileBoolForLog(options?.criticPass1Approved)}`,
+    `criticVerdictApproved=${reconcileBoolForLog(options?.criticVerdictApproved)}`,
+    `criticBlanketVeto=${reconcileBoolForLog(options?.criticBlanketVeto === true)}`,
+    `criticAuditFailed=${reconcileBoolForLog(options?.criticAuditFailed === true)}`,
+    `deterministicVetoes=${Array.isArray(options?.deterministicVetoes) ? options!.deterministicVetoes!.length : 0}`,
+    `vetoedLegs=${Array.isArray(options?.vetoedLegs) ? options!.vetoedLegs!.length : 0}`,
+    `vetoTexts=${Array.isArray(options?.vetoTexts) ? options.vetoTexts!.length : 0}`
+  ].join(' ');
+  console.warn(line);
+  return line;
+}
+
 function proposedPickRank(pk: any): number {
   for (const val of [pk?.evPercentage, pk?.edgePct, pk?.evPct]) {
     if (typeof val === 'number' && Number.isFinite(val)) return val;
@@ -1474,6 +1561,24 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     options?.criticBlanketVeto !== true &&
     options?.criticAuditFailed !== true &&
     !hardFailureSignals;
+  // Manager-vs-veto contradiction: when the critic veto stands and the Manager
+  // still names picks the critic did not explicitly approve, the final result
+  // must be a clean pass with picks []. Never keep or rewrite survivors.
+  const criticVetoStands = Boolean(
+    options?.criticBlanketVeto === true ||
+      options?.criticAuditFailed === true ||
+      (pass1Approved === false && options?.verificationApproved !== true)
+  );
+  const managerHadOriginalPicks = Array.isArray(rep.picks) && rep.picks.length > 0;
+  const managerPicksAllCriticApproved =
+    managerHadOriginalPicks &&
+    Array.isArray(rep.picks) &&
+    rep.picks.every((pk: any) => {
+      const rowId = proposedRowId(pk);
+      return Boolean(rowId && criticAllowlist.has(rowId));
+    });
+  const managerContradictsCriticVeto =
+    criticVetoStands && managerHadOriginalPicks && !managerPicksAllCriticApproved;
   let allowlistRemovedAllPicks = false;
   if (criticAllowlistActive && Array.isArray(rep.picks) && rep.picks.length > 0) {
     const beforeCount = rep.picks.length;
@@ -1487,7 +1592,12 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
 
   // A compiled ticket may keep a leg the critic vetoed. Remove only the vetoed legs.
   let compiledSurvivorsKept = false;
-  if (Array.isArray(rep.picks) && rep.picks.length > 0 && (relevantVetoedLegs.length > 0 || textVetoedRows.size > 0)) {
+  if (
+    Array.isArray(rep.picks) &&
+    rep.picks.length > 0 &&
+    (relevantVetoedLegs.length > 0 || textVetoedRows.size > 0) &&
+    !managerContradictsCriticVeto
+  ) {
     const compiled = rep.picks as any[];
     const kept = compiled.filter((pk) => !isLegVetoed(pk));
     if (kept.length !== compiled.length) {
@@ -1521,7 +1631,8 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     pass1Approved === true &&
     !hadDeterministicVetoes &&
     options?.hadFullVeto !== true &&
-    currentPicksCount > 0;
+    currentPicksCount > 0 &&
+    !managerContradictsCriticVeto;
 
   if (authoritativelyApproved) {
     rep.criticApproved = true;
@@ -1593,7 +1704,7 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     rep.verified === false ||
     rep.verification?.success === false;
   // Never override an approved pass or a failed verification with a survivor.
-  const canRestore = !criticUnavailable && !approved && !verificationFailed;
+  const canRestore = !criticUnavailable && !approved && !verificationFailed && !managerContradictsCriticVeto;
   if (canRestore && currentPicksCount === 0 && survivorPool.length > 0) {
     const best = pickBestProposedSurvivor(survivorPool);
     if (best) {
@@ -1676,7 +1787,7 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
       });
     };
 
-    if (options?.preserveCleanSubsetPicks === true && currentPicksCount > 0) {
+    if (options?.preserveCleanSubsetPicks === true && currentPicksCount > 0 && !managerContradictsCriticVeto) {
       rep.criticApproved = false;
       rep.wageringPass = true;
       syncRejectedScorecards();
