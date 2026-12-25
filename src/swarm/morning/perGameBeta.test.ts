@@ -91,16 +91,16 @@ function successfulRunSeat(options: {
           homeTeam: home,
           awayTeam: away
         },
-        provider: 'gemini',
-        model: 'gemini-3.5-flash-lite',
+        provider: 'nvidia',
+        model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
         tokens: 100,
         durationMs: 12
       };
     }
     return {
       raw: { agreed: true, reason: 'analyst matches dossier' },
-      provider: 'nvidia',
-      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
       tokens: 40,
       durationMs: 8
     };
@@ -208,7 +208,12 @@ describe('morning per-game beta', () => {
     const criticG1 = requests.find((r) => r.seat === 'critic' && eventIdFromPrompt(r.prompt) === 'nfl-g1')!;
     expect(criticG1.prompt).toContain('Home nfl-g1');
     expect(criticG1.prompt).not.toContain('Home nfl-g2');
-    expect(criticG1.model).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
+    // Strong model judges; Gemini advises; the analyst seat has a non-empty fallback chain.
+    expect(analystG1.provider).toBe('nvidia');
+    expect(analystG1.model).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
+    expect(analystG1.fallbackModels.length).toBeGreaterThan(0);
+    expect(criticG1.provider).toBe('gemini');
+    expect(criticG1.model).toBe('gemini-3.5-flash-lite');
   });
 
   it('records a failed game and continues with clean context for the next game', async () => {
@@ -294,13 +299,13 @@ describe('morning per-game beta', () => {
     expect(result.perGameBeta?.paidBoardPulls).toBe(1);
   });
 
-  it('a critic timeout on one game records that game and later games still run and finish', async () => {
+  it('a critic timeout keeps the valid analyst judgment and never writes judge_failed', async () => {
     const { fetchFn, capture } = mockMorningFetch(['nfl-g1', 'nfl-g2', 'nfl-g3']);
     const baseRunSeat = successfulRunSeat();
     const runSeat = vi.fn().mockImplementation(async (req: PerGameSeatRequest): Promise<PerGameSeatResult> => {
       if (req.seat === 'critic' && eventIdFromPrompt(req.prompt) === 'nfl-g2') {
-        const err: any = new Error('NVIDIA timed out after 60000ms [TIMEOUT]');
-        err.providerUsed = 'nvidia/nvidia/nemotron-3.5-super-vl-120b-a12b';
+        const err: any = new Error('GPU timed out after 60000ms [TIMEOUT]');
+        err.providerUsed = 'gemini/gemini-3.5-flash-lite';
         throw err;
       }
       return baseRunSeat(req);
@@ -314,18 +319,134 @@ describe('morning per-game beta', () => {
     });
 
     expect(result.perGameBeta?.status).toBe('ok');
-    expect(result.perGameBeta?.finished).toBe(2);
-    expect(result.perGameBeta?.failed).toBe(1);
+    expect(result.perGameBeta?.finished).toBe(3);
+    expect(result.perGameBeta?.failed).toBe(0);
     expect(result.perGameBeta?.notRun).toBe(0);
+    expect(result.errors).toEqual([]);
     expect(runSeat).toHaveBeenCalledTimes(6);
     const g3Analyst = runSeat.mock.calls.find(([req]) => req.seat === 'analyst' && eventIdFromPrompt(req.prompt) === 'nfl-g3');
     const g3Critic = runSeat.mock.calls.find(([req]) => req.seat === 'critic' && eventIdFromPrompt(req.prompt) === 'nfl-g3');
     expect(g3Analyst).toBeDefined();
     expect(g3Critic).toBeDefined();
-    const failedWrite = capture.writes.find((w) => w.body?.event_id === 'nfl-g2');
-    expect(failedWrite?.body?.status).toBe('judge_failed');
-    expect(failedWrite?.body?.model_snapshot?.per_game_beta?.status).toBe('failed');
+    const g2Write = capture.writes.find((w) => w.body?.event_id === 'nfl-g2');
+    expect(g2Write?.body?.status).not.toBe('judge_failed');
+    expect(g2Write?.body?.model_snapshot?.per_game_beta?.status).toBe('finished');
+    expect(g2Write?.body?.model_snapshot?.per_game_beta?.critic_agreed).toBeNull();
+    expect(g2Write?.body?.model_snapshot?.per_game_beta?.critic_reason).toContain('timed out');
+    expect(g2Write?.body?.model_snapshot?.morning_record?.critic_agreed).toBeNull();
+    expect(g2Write?.body?.model_snapshot?.morning_record?.critic_reason).toContain('timed out');
     expect(capture.writes.some((w) => w.body?.event_id === 'nfl-g3')).toBe(true);
+  });
+
+  it('saves critic dissent and reason in morning_record and passes it to the afternoon line', async () => {
+    const { fetchFn, capture } = mockMorningFetch(['nfl-g1']);
+    const baseRunSeat = successfulRunSeat();
+    const runSeat = vi.fn().mockImplementation(async (req: PerGameSeatRequest): Promise<PerGameSeatResult> => {
+      if (req.seat === 'critic') {
+        return { raw: { agreed: false, reason: 'line moved 2 points against home' }, provider: 'gemini', model: 'gemini-3.5-flash-lite', tokens: 20, durationMs: 5 };
+      }
+      return baseRunSeat(req);
+    });
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: BASE_ENV,
+      fetchFn,
+      perGameBeta: true,
+      perGameBetaDeps: { runSeat }
+    });
+    expect(result.perGameBeta?.finished).toBe(1);
+    const write = capture.writes.find((w) => w.body?.event_id === 'nfl-g1')?.body;
+    expect(write?.model_snapshot?.per_game_beta?.critic_agreed).toBe(false);
+    expect(write?.model_snapshot?.per_game_beta?.critic_reason).toBe('line moved 2 points against home');
+    expect(write?.model_snapshot?.morning_record?.critic_agreed).toBe(false);
+    expect(write?.model_snapshot?.morning_record?.critic_reason).toBe('line moved 2 points against home');
+  });
+
+  it('reads game_context_current into the dossier and morning_record injuries and ratings', async () => {
+    const writes: Array<{ body: any }> = [];
+    const contextRow = {
+      event_id: 'nfl-g1',
+      game_date: '2026-12-23',
+      sport: 'americanfootball_nfl',
+      status: 'ready',
+      snapshot_id: 'snap-1',
+      content_hash: 'a'.repeat(64),
+      version: '1',
+      schema_ver: 1,
+      created_at: '2026-12-23T10:00:00Z',
+      observed_at: '2026-12-23T10:00:00Z',
+      decision_as_of: '2026-12-23T10:00:00Z',
+      sections: {
+        game: {
+          status: 'ready',
+          items: [{
+            event_id: 'nfl-g1', sport: 'americanfootball_nfl', game_date: '2026-12-23',
+            scheduled_start: '2026-12-23T18:00:00Z', home_team_id: 'h1', home_team: 'Home nfl-g1',
+            away_team_id: 'a1', away_team: 'Away nfl-g1', neutral_site: false
+          }]
+        },
+        venue: { status: 'empty', items: [] },
+        form: { status: 'empty', items: [] },
+        h2h: { status: 'empty', items: [] },
+        injuries: {
+          status: 'ready', observed_at: '2026-12-23T10:00:00Z', source: 'covers',
+          items: [
+            { team_id: 'h1', player_name: 'QB One', status: 'out', reason: 'ankle' },
+            { team_id: 'a1', player_name: 'RB Two', status: 'questionable' }
+          ]
+        },
+        weather: { status: 'empty', items: [] },
+        odds: { status: 'empty', items: [] },
+        ratings: { home: 12.4, away: 3.1 }
+      },
+      source_status: {
+        game: { status: 'ok', observed_at: '2026-12-23T10:00:00Z', source_ref: 'espn' },
+        venue: { status: 'empty', observed_at: null, source_ref: null },
+        form: { status: 'empty', observed_at: null, source_ref: null },
+        h2h: { status: 'empty', observed_at: null, source_ref: null },
+        injuries: { status: 'ok', observed_at: '2026-12-23T10:00:00Z', source_ref: 'covers' },
+        weather: { status: 'empty', observed_at: null, source_ref: null },
+        odds: { status: 'empty', observed_at: null, source_ref: null }
+      }
+    };
+    const fetchFn = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      const u = String(url);
+      const method = String(init?.method || 'GET').toUpperCase();
+      if (u.includes('site.api.espn.com')) {
+        if (u.includes('/football/nfl/')) return new Response(JSON.stringify({ events: [espnEvent('nfl-g1')] }), { status: 200 });
+        return new Response(JSON.stringify({ events: [] }), { status: 200 });
+      }
+      if (method === 'POST') {
+        writes.push({ body: JSON.parse(String(init?.body)) });
+        return new Response(null, { status: 201 });
+      }
+      if (u.includes('game_context_current?')) return new Response(JSON.stringify([contextRow]), { status: 200 });
+      return new Response(JSON.stringify([]), { status: 200 });
+    }) as any;
+    const requests: PerGameSeatRequest[] = [];
+    const result = await runMorningSlate({
+      dateInput: '2026-12-23',
+      env: BASE_ENV,
+      fetchFn,
+      perGameBeta: true,
+      perGameBetaDeps: { runSeat: successfulRunSeat({ requests }) }
+    });
+    expect(result.perGameBeta?.finished).toBe(1);
+    const analyst = requests.find((r) => r.seat === 'analyst')!;
+    expect(analyst.prompt).toContain('CONTEXT SNAPSHOT (game_context_current)');
+    expect(analyst.prompt).toContain('QB One (out: ankle)');
+    expect(analyst.prompt).toContain('CONTEXT RATINGS: home=12.4 away=3.1');
+    const write = writes.find((w) => w.body?.event_id === 'nfl-g1')?.body;
+    expect(write?.model_snapshot?.morning_record?.keyNumbers?.injuries).toMatchObject({
+      source: 'snapshot',
+      home: ['QB One (out: ankle)'],
+      away: ['RB Two (questionable)']
+    });
+    expect(write?.model_snapshot?.morning_record?.keyNumbers?.ratings).toMatchObject({
+      source: 'raw_event',
+      home: 12.4,
+      away: 3.1
+    });
   });
 
   it('writes judge_failed without retrying when a seat hard-fails', async () => {
