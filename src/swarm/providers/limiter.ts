@@ -849,7 +849,7 @@ export class ProviderLimiter {
     this.billingRunScope = scope;
     this.billingEligibility.clear();
     for (const s of this.states.values()) {
-      if (s.runCooldownReason && (s.runCooldownReason.includes(AUTH_FAILURE_REASON) || s.runCooldownReason.includes(BILLING_FAILURE_REASON))) {
+      if (s.runCooldownReason) {
         s.runCooldownReason = "";
       }
     }
@@ -873,6 +873,15 @@ export class ProviderLimiter {
       status: "ineligible",
       reason: reason || `billing_preflight_failed (provider=${p}) - route cooled for run`,
     });
+  }
+
+  /** Marks a provider unavailable for the rest of the current run (e.g. Gemini 429 or preflight skip). */
+  markProviderUnavailableForRun(provider: string, reason: string): void {
+    const p = String(provider || "").trim().toLowerCase();
+    if (!p || !this.isManaged(p)) return;
+    const s = this.state(p);
+    s.runCooldownReason = reason || `${RATE_LIMIT_REASON} (provider=${p}) - route cooled for run`;
+    s.consecutiveFailures = 0;
   }
 
   recordSuccess(provider: string, model?: string): void {
@@ -920,6 +929,18 @@ export class ProviderLimiter {
     const t = this.now();
     const msg = String(message || "");
     const st = this.stats(p);
+    // Any Gemini 429 (including a per-model quota error) parks Gemini for the
+    // rest of this run: no second Gemini attempt in the same run.
+    const gemini429Signal =
+      p === "gemini" &&
+      (extractProviderErrorStatus(msg) === 429 ||
+        /RATE_LIMIT_429|RESOURCE_EXHAUSTED|\b429\b|quota\/?rate limit|rate[_ ]?limit exceeded|quota[_ ]?exceeded/i.test(msg));
+    if (gemini429Signal) {
+      this.markProviderUnavailableForRun(
+        "gemini",
+        `${RATE_LIMIT_REASON} (provider=gemini) - route cooled for run after HTTP 429`
+      );
+    }
     // Timeouts never open a model cooldown: failover/retry owns them. Cooldowns stay
     // scoped to rate-limit, overload/5xx, auth/billing, daily cap, and dead-model failures below.
     const billing = isBillingOrAuthError(msg);

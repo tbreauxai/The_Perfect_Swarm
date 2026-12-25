@@ -501,4 +501,130 @@ describe('provider billing-eligibility guard', () => {
         expect(cached.cached).toBe(true);
         expect(preflightCalls).toBe(1);
     });
+
+    it('cached preflight_unavailable for Gemini skips Gemini and goes straight to the fallback', async () => {
+        let geminiPreflights = 0;
+        let geminiCalls = 0;
+        let nvidiaCalls = 0;
+        ProviderRegistry.register({
+            providerName: 'gemini',
+            async preflightBilling() {
+                geminiPreflights += 1;
+                return { ok: false, status: 400, message: 'Gemini API Error (400): preflight unavailable' };
+            },
+            async call() {
+                geminiCalls += 1;
+                return JSON.stringify({ insights: ['Gemini should not run'], anomalies: [], summary: 'Gemini served.', picks: [] });
+            },
+        });
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            async call() {
+                nvidiaCalls += 1;
+                return JSON.stringify({ insights: ['Recovered on NVIDIA'], anomalies: [], summary: 'NVIDIA fallback served.', picks: [] });
+            },
+        });
+
+        const context = new SwarmContext();
+        (context as any).id = 'wf-gemini-preflight-skip';
+        const probe = await preflightProviderBillingEligibility({
+            provider: 'gemini',
+            model: 'gemini-3.8-flash',
+            apiKey: 'gemini-key',
+            runScope: context,
+        });
+        expect(probe.decision).toBe('preflight_unavailable');
+
+        const warningLines: string[] = [];
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation((...args: any[]) => {
+            warningLines.push(args.map(String).join(' '));
+        });
+        const agent = new Agent(
+            'Quant Proposer',
+            'gemini-3.8-flash',
+            'gemini',
+            'gemini-key',
+            undefined,
+            [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'nvidia-key' }],
+        );
+        agent.id = 'a1';
+        const result: any = await agent.run('Propose picks', context, {
+            responseMimeType: 'application/json',
+            bypassCache: true,
+        });
+
+        expect(result.summary).toBe('NVIDIA fallback served.');
+        expect(geminiCalls).toBe(0);
+        expect(nvidiaCalls).toBe(1);
+        expect(geminiPreflights).toBe(1);
+        expect(globalProviderLimiter.getSkipReason('gemini')).toContain('preflight_unavailable');
+        const skipLine = warningLines.find((line) => line.includes('runId=wf-gemini-preflight-skip'));
+        expect(skipLine).toContain('Skipped gemini');
+        expect(skipLine).toContain('preflight_unavailable');
+        warnSpy.mockRestore();
+    });
+
+    it('parks Gemini for the rest of the run on 429 and continues on NVIDIA fallback', async () => {
+        let geminiCalls = 0;
+        let nvidiaCalls = 0;
+        ProviderRegistry.register({
+            providerName: 'gemini',
+            async preflightBilling() {
+                return { ok: true, status: 200 };
+            },
+            async call() {
+                geminiCalls += 1;
+                const err: any = new Error('[RATE_LIMIT_429] Gemini quota/rate limit exceeded: RESOURCE_EXHAUSTED: quota exceeded');
+                err.status = 429;
+                err.retryAfterMs = 1000;
+                throw err;
+            },
+        });
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            async call() {
+                nvidiaCalls += 1;
+                return JSON.stringify({ insights: ['Recovered on NVIDIA'], anomalies: [], summary: 'NVIDIA fallback served.', picks: [] });
+            },
+        });
+
+        const context = new SwarmContext();
+        const agent = new Agent(
+            'Quant Proposer',
+            'gemini-3.8-flash',
+            'gemini',
+            'gemini-key',
+            undefined,
+            [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'nvidia-key' }],
+        );
+        agent.id = 'a1';
+        const result: any = await agent.run('Propose picks', context, {
+            responseMimeType: 'application/json',
+            bypassCache: true,
+        });
+
+        expect(result.summary).toBe('NVIDIA fallback served.');
+        expect(geminiCalls).toBe(1);
+        expect(nvidiaCalls).toBe(1);
+        expect(globalProviderLimiter.getSkipReason('gemini', 'gemini-3.8-flash')).toContain('rate_limited');
+        expect(globalProviderLimiter.getSkipReason('gemini', 'gemini-3.5-flash-lite')).toContain('rate_limited');
+
+        const secondAgent = new Agent(
+            'Market Proposer',
+            'gemini-3.8-flash',
+            'gemini',
+            'gemini-key',
+            undefined,
+            [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'nvidia-key' }],
+        );
+        secondAgent.id = 'a2';
+        const second: any = await secondAgent.run('Propose picks again', context, {
+            responseMimeType: 'application/json',
+            bypassCache: true,
+        });
+
+        expect(second.summary).toBe('NVIDIA fallback served.');
+        expect(geminiCalls).toBe(1);
+        expect(nvidiaCalls).toBe(2);
+    });
 });

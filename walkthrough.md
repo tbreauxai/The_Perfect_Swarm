@@ -1299,3 +1299,14 @@ Base: current `main` `46f30ef386295f2e81731f3e633d00c3081720cd` (PR #416 merged)
 ## PR
 
 https://github.com/tbreauxai/The_Perfect_Swarm/pull/417 (open, not merged). Commit `1413257`. No deploy, no env change.
+
+---
+
+## Gemini Preflight Park Fix (2026-12-25, `fix/gemini-preflight-park`, base `0a24c065`)
+
+- **Problem:** live run `wf-1798235105251` (nba-401909099) logged cached `[BillingPreflight] provider=gemini ... decision=preflight_unavailable cached=true`, yet a1 still called Gemini and burned 120s; a later Gemini 429 only cooled one model for 60s and could retry in the adapter.
+- **Preflight skip:** `src/swarm/agent.ts` now treats a cached `preflight_unavailable` for Gemini as a skip before the attempt loop, logs one line with the run id (`[BillingPreflight] Skipped gemini for runId=...`), marks Gemini unavailable for the run, and moves to the fallback chain.
+- **Gemini 429 park:** `src/swarm/providers/limiter.ts` marks the Gemini provider unavailable for the rest of the run on any 429 (`rate_limited (provider=gemini) - route cooled for run after HTTP 429`); `beginBillingRunScope` clears all run-scoped cooldowns on a new run. `src/swarm/providers/callExecutor.ts` disables 429 retry for Gemini, so the adapter makes no second Gemini attempt.
+- **Manager pass check:** a Manager pass with `picks=[]`, `wageringPass=true`, `pass=true` and a critic veto is only normalized (`status=no_play`, `criticApproved=false`, maybe title/reason/scorecards) and stays a pass with empty picks. The old `canRestore` path could turn an explicit Manager pass into a wager when the critic approved a row; `src/swarm/tools/criticAudit.ts` now blocks restore when the Manager explicitly passed. Regression added.
+- **Tests:** `providerBillingEligibility.test.ts` (cached preflight skip and Gemini 429 park + NVIDIA fallback), `callExecutor.test.ts` (no Gemini 429 retry), `limiter.test.ts`, `__repro__/wf1795652004895.repro.test.ts`, `__repro__/wf1795448851648.consolidated.repro.test.ts`, `criticAudit.survivingLeg.test.ts`, `scorecardSurvivor.integration.test.ts`, `memoryBudgetCallers.test.ts`. Changed-path and adjacent suites 138 tests pass; `npx tsc --noEmit` exit 0; `npm run lint` exit 0.
+- **Scope:** no deploy, env, flag, model, roster or thinking change.

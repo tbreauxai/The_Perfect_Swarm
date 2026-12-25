@@ -173,24 +173,30 @@ describe('wf-1795652004895: Per-Pick Grounding Isolation, Gemini 4/3.8 Hygiene &
     }
   });
 
-  it('S2.3: 429 free_tier limit: 0 skips retries and jumps to next Gemini sibling in < 50ms', async () => {
+  it('S2.3: Gemini 429 free_tier limit: 0 parks Gemini for the run and continues on NVIDIA fallback in < 50ms', async () => {
     const origGemini = ProviderRegistry.get('gemini');
-    const calledModels: string[] = [];
+    const origNvidia = ProviderRegistry.get('nvidia');
+    const calledProviders: string[] = [];
     try {
       ProviderRegistry.register({
         providerName: 'gemini',
         async call(opts) {
-          calledModels.push(opts.modelName);
-          if (opts.modelName === 'gemini-4-argon') {
-            throw new Error(
-              '429 RESOURCE_EXHAUSTED: Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0'
-            );
-          }
-          return JSON.stringify({ summary: 'Recovered on sibling', insights: ['ok'], picks: [] });
+          calledProviders.push(`gemini:${opts.modelName}`);
+          throw new Error(
+            '429 RESOURCE_EXHAUSTED: Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0'
+          );
+        }
+      });
+      ProviderRegistry.register({
+        providerName: 'nvidia',
+        async call() {
+          calledProviders.push('nvidia');
+          return JSON.stringify({ summary: 'Recovered on NVIDIA', insights: ['ok'], picks: [] });
         }
       });
 
       const a1 = new Agent('Quant Proposer', 'gemini-4-argon', 'gemini', 'k', undefined, [
+        { provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'k' },
         { provider: 'gemini', modelName: 'gemini-3.8-flash', apiKey: 'k' }
       ]);
       a1.id = 'a1';
@@ -199,12 +205,14 @@ describe('wf-1795652004895: Per-Pick Grounding Isolation, Gemini 4/3.8 Hygiene &
       const elapsed = Date.now() - t0;
 
       expect(elapsed).toBeLessThan(50);
-      expect(calledModels).toEqual(['gemini-4-argon', 'gemini-3.8-flash']);
-      expect(out).toContain('Recovered on sibling');
+      expect(calledProviders).toEqual(['gemini:gemini-4-argon', 'nvidia']);
+      expect(out).toContain('Recovered on NVIDIA');
       expect(globalProviderLimiter.isAvailable('gemini', 'gemini-4-argon')).toBe(false);
-      expect(globalProviderLimiter.isAvailable('gemini', 'gemini-3.8-flash')).toBe(true);
+      expect(globalProviderLimiter.isAvailable('gemini', 'gemini-3.8-flash')).toBe(false);
+      expect(globalProviderLimiter.getSkipReason('gemini', 'gemini-3.8-flash')).toContain('rate_limited');
     } finally {
       if (origGemini) ProviderRegistry.register(origGemini);
+      if (origNvidia) ProviderRegistry.register(origNvidia);
     }
   });
 

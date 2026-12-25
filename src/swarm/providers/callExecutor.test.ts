@@ -66,7 +66,7 @@ describe('callExecutor policy and failure classification', () => {
     expect(gemini.timeoutRetry).toBe(true);
     expect(gemini.transientBackoffKind).toBe('gemini_jitter');
     expect(gemini.formatDowngrade).toBe(true);
-    expect(gemini.retry429).toBe(true);
+    expect(gemini.retry429).toBe(false);
 
     const groq = resolveCallPolicy({ provider: 'groq' });
     expect(groq.timeoutRetry).toBe(false);
@@ -256,14 +256,14 @@ describe('executeProviderCall single retry owner', () => {
     expect(groqSleep).toHaveBeenCalledWith(1000);
   });
 
-  it('retries a short 429 only with retry-after within 8000ms and no billing/zero-limit signal', async () => {
+  it('retries a short 429 for non-Gemini providers only with retry-after within 8000ms and no billing/zero-limit signal', async () => {
     const shortAttempt = vi.fn().mockRejectedValue(Object.assign(
       new Error('[RATE_LIMIT_429] slow down'),
       { status: 429, retryAfterMs: 1500 }
     ));
     const shortSleep = vi.fn(async () => {});
     await expect(executeProviderCall({
-      policy: resolveCallPolicy({ provider: 'gemini', timeoutRetry: false }),
+      policy: resolveCallPolicy({ provider: 'groq' }),
       initialDirective: null,
       attempt: shortAttempt,
       sleep: shortSleep,
@@ -278,7 +278,7 @@ describe('executeProviderCall single retry owner', () => {
     ));
     const edgeSleep = vi.fn(async () => {});
     await expect(executeProviderCall({
-      policy: resolveCallPolicy({ provider: 'gemini', timeoutRetry: false }),
+      policy: resolveCallPolicy({ provider: 'groq' }),
       initialDirective: null,
       attempt: edgeAttempt,
       sleep: edgeSleep,
@@ -296,7 +296,7 @@ describe('executeProviderCall single retry owner', () => {
       const attempt = vi.fn().mockRejectedValue(error);
       const sleep = vi.fn(async () => {});
       await expect(executeProviderCall({
-        policy: resolveCallPolicy({ provider: 'gemini', timeoutRetry: false }),
+        policy: resolveCallPolicy({ provider: 'groq' }),
         initialDirective: null,
         attempt,
         sleep,
@@ -305,6 +305,24 @@ describe('executeProviderCall single retry owner', () => {
       expect(attempt).toHaveBeenCalledTimes(1);
       expect(sleep).not.toHaveBeenCalled();
     }
+  });
+
+  it('does not retry a 429 from Gemini even with a short retry-after', async () => {
+    const error = Object.assign(
+      new Error('[RATE_LIMIT_429] Gemini quota/rate limit exceeded'),
+      { status: 429, retryAfterMs: 1000 }
+    );
+    const attempt = vi.fn().mockRejectedValue(error);
+    const sleep = vi.fn(async () => {});
+    await expect(executeProviderCall({
+      policy: resolveCallPolicy({ provider: 'gemini', timeoutRetry: false }),
+      initialDirective: null,
+      attempt,
+      sleep,
+      random: () => 0
+    })).rejects.toBe(error);
+    expect(attempt).toHaveBeenCalledTimes(1);
+    expect(sleep).not.toHaveBeenCalled();
   });
 
   it('does not retry 429 when retry429 is disabled', async () => {

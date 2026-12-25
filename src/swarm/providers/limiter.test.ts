@@ -285,8 +285,9 @@ describe("ProviderLimiter (PS2)", () => {
     }
 
     limiter.recordFailure("gemini", "gemini-3.5-flash-lite", "429 rate limit exceeded", true, 1000);
-    expect(limiter.getSkipReason("gemini", "gemini-3.5-flash-lite")).toContain("model on cooldown");
     expect(limiter.getSkipReason("gemini", "gemini-3.5-flash-lite")).toContain("rate_limited");
+    expect(limiter.getSkipReason("gemini", "gemini-3.5-flash-lite")).toContain("route cooled for run");
+    expect(limiter.getSkipReason("gemini", "gemini-3.8-flash")).toContain("route cooled for run");
 
     limiter.recordFailure("groq", "openai/gpt-oss-120b", "503 overloaded", true, 1000);
     limiter.recordFailure("groq", "openai/gpt-oss-120b", "503 overloaded", true, 1000);
