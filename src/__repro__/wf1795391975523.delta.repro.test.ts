@@ -13,6 +13,10 @@ import {
   HOP1_TOOL_EXECUTION_TIMEOUT_MS
 } from '../swarm/engine/unifiedDossier.ts';
 import {
+  HOP1_RPC_TIMEOUT_MS,
+  HOP1_RPC_RETRY_TIMEOUT_MS
+} from '../swarm/tools/duelodds/rpcClient.ts';
+import {
   stripApproximateOdds,
   sanitizeMoneylinePriceMoves,
   guardAnalystResponse
@@ -376,11 +380,14 @@ describe('wf-1795391975523 Delta Fix Spec (P0-1 through P1-2)', () => {
   });
 
   // -------------------------------------------------------------------------
-  // P0-5: Hop-1 4000ms Timeout, Concurrency Pool <= 8, Single Retry on Timeout
+  // P0-5: Hop-1 Timeout Budget, Concurrency Pool <= 8, Single Retry on Timeout
   // -------------------------------------------------------------------------
-  describe('P0-5: Hop-1 Timeout (4000ms), Concurrency <= 8, and Single Retry on Timeout', () => {
-    it('exports 4000ms default timeout, caps concurrency <= 8, and retries a single transient timeout once', async () => {
-      expect(HOP1_TOOL_EXECUTION_TIMEOUT_MS).toBe(4000);
+  describe('P0-5: Hop-1 Tool Timeout Budget, Concurrency <= 8, and Single Retry on Timeout', () => {
+    it('covers one Hop-1 RPC attempt plus its longer 57014 retry, caps concurrency <= 8, and retries a single transient timeout once', async () => {
+      expect(HOP1_TOOL_EXECUTION_TIMEOUT_MS).toBe(
+        HOP1_RPC_TIMEOUT_MS + HOP1_RPC_RETRY_TIMEOUT_MS
+      );
+      expect(HOP1_RPC_RETRY_TIMEOUT_MS).toBeGreaterThanOrEqual(HOP1_RPC_TIMEOUT_MS);
 
       let inFlight = 0;
       let peakInFlight = 0;
