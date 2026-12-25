@@ -105,6 +105,138 @@ function buildExtraSnapshotContext(data: string): string {
  * renderer the live analyst prompt uses. Extra context sections already present in
  * the snapshot data (intel, injuries, guardrails) are kept as Snapshot Context.
  */
+export function buildSnapshotExtraContextParts(snapshot: ShadowSnapshot): {
+  extra: string;
+  gapLines: string[];
+} {
+  const extra = buildExtraSnapshotContext(snapshot.data);
+  const snapshotCheck = validateShadowSnapshotContext(snapshot);
+  const gapLines = snapshotCheck.dataGaps.flatMap((entry) =>
+    entry.gaps.map((gap) => `[${entry.eventId}] ${gap}`),
+  );
+  return { extra, gapLines };
+}
+
+export interface PagedSnapshotContextMap {
+  eventIds: string[];
+  extraByEvent: Map<string, string[]>;
+  gapsByEvent: Map<string, string[]>;
+}
+
+function escapeContextRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Maps snapshot extra context and gap lines to their event so a paged proposer
+ * gets the same substantive context as the unpaged prompt on the page that
+ * carries that event. Lines with no event id are spread round-robin over the
+ * slate events, so every line reaches exactly one page and nothing is dropped.
+ */
+export function buildPagedSnapshotContextMap(
+  snapshot: ShadowSnapshot,
+): PagedSnapshotContextMap {
+  const headers = parseGameHeaders(snapshot.data, undefined);
+  const eventIds = Array.from(
+    new Set(
+      [...headers.map((header) => header.eventId), ...(snapshot.eventIds || [])]
+        .map((id) => String(id || '').trim())
+        .filter(Boolean),
+    ),
+  );
+  const extraByEvent = new Map<string, string[]>();
+  const gapsByEvent = new Map<string, string[]>();
+  for (const id of eventIds) {
+    extraByEvent.set(id.toLowerCase(), []);
+    gapsByEvent.set(id.toLowerCase(), []);
+  }
+  if (eventIds.length === 0) return { eventIds, extraByEvent, gapsByEvent };
+  const patterns = eventIds
+    .map((id) => ({
+      id,
+      rx: new RegExp(`(^|[^A-Za-z0-9_-])${escapeContextRegex(id)}(?=$|[^A-Za-z0-9_-])`, 'i'),
+    }))
+    .sort((a, b) => b.id.length - a.id.length);
+  const findEventId = (text: string): string | null => {
+    for (const { id, rx } of patterns) {
+      if (rx.test(text)) return id;
+    }
+    return null;
+  };
+  const extraLines = buildExtraSnapshotContext(snapshot.data).split(/\r?\n/);
+  const units: Array<{ lines: string[] }> = [];
+  let section = '';
+  let pendingHeader: string | null = null;
+  let buffer: string[] = [];
+  let bufferHasEvent = false;
+  const flush = () => {
+    if (buffer.length > 0) {
+      units.push({ lines: buffer });
+      buffer = [];
+      bufferHasEvent = false;
+    }
+  };
+  for (const line of extraLines) {
+    const trimmed = line.trim();
+    const headerMatch = trimmed.match(/^===\s*(.+?)\s*===$/);
+    if (headerMatch) {
+      flush();
+      section = headerMatch[1]!.trim();
+      pendingHeader = trimmed;
+      continue;
+    }
+    if (!trimmed) {
+      flush();
+      continue;
+    }
+    if (/^GAME DOSSIER:/i.test(section)) continue;
+    const lineEvent = findEventId(line);
+    const isIntelSection = /^MATCHUP & ENVIRONMENTAL INTEL/i.test(section);
+    if (!isIntelSection) {
+      units.push({ lines: pendingHeader ? [pendingHeader, line] : [line] });
+      pendingHeader = null;
+      continue;
+    }
+    if (lineEvent && bufferHasEvent) flush();
+    if (pendingHeader) {
+      buffer.push(pendingHeader);
+      pendingHeader = null;
+    }
+    if (lineEvent) bufferHasEvent = true;
+    buffer.push(line);
+  }
+  flush();
+  let globalCursor = 0;
+  for (const unit of units) {
+    const matched = findEventId(unit.lines.join('\n'));
+    const target = matched || eventIds[globalCursor++ % eventIds.length]!;
+    extraByEvent.get(target.toLowerCase())!.push(...unit.lines);
+  }
+  const snapshotCheck = validateShadowSnapshotContext(snapshot);
+  for (const entry of snapshotCheck.dataGaps) {
+    const bucket = gapsByEvent.get(String(entry.eventId || '').toLowerCase());
+    if (!bucket) continue;
+    for (const gap of entry.gaps) bucket.push(`[${entry.eventId}] ${gap}`);
+  }
+  return { eventIds, extraByEvent, gapsByEvent };
+}
+
+export function pagedSnapshotContextForEvents(
+  contextMap: PagedSnapshotContextMap,
+  pageEventIds: string[],
+): { extra: string; gapLines: string[] } {
+  const extraLines: string[] = [];
+  const gapLines: string[] = [];
+  for (const raw of pageEventIds || []) {
+    const key = String(raw || '').trim().toLowerCase();
+    const extra = contextMap.extraByEvent.get(key);
+    if (extra && extra.length > 0) extraLines.push(...extra);
+    const gaps = contextMap.gapsByEvent.get(key);
+    if (gaps && gaps.length > 0) gapLines.push(...gaps);
+  }
+  return { extra: extraLines.join('\n').trim(), gapLines };
+}
+
 export function buildSlateSection(snapshot: ShadowSnapshot): { text: string; gameCount: number } {
   const headers = parseGameHeaders(snapshot.data, undefined);
   if (headers.length === 0) {
@@ -112,11 +244,7 @@ export function buildSlateSection(snapshot: ShadowSnapshot): { text: string; gam
   }
   const maxOptions = Math.max(1, ...headers.map((header) => (header.options || []).length));
   const rendered = renderHeaders(headers, Number.MAX_SAFE_INTEGER, maxOptions);
-  const extra = buildExtraSnapshotContext(snapshot.data);
-  const snapshotCheck = validateShadowSnapshotContext(snapshot);
-  const gapLines = snapshotCheck.dataGaps.flatMap((entry) =>
-    entry.gaps.map((gap) => `[${entry.eventId}] ${gap}`),
-  );
+  const { extra, gapLines } = buildSnapshotExtraContextParts(snapshot);
   const gapBlock = gapLines.length > 0 ? `Snapshot Data Gaps:\n${gapLines.join('\n')}` : '';
   const contextParts = [extra, gapBlock].filter(Boolean);
   const contextBlock = contextParts.length > 0

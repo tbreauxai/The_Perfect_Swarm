@@ -946,3 +946,12 @@ Base: `main` `aad3c90b0ccf53421fd2f34a48270b7e49728c34` (PR #455 merged). Paid G
 - [x] Codesmith: edited `src/swarm/morning/afternoonBase.ts`, `src/swarm/engine/seatScope.ts`, `src/swarm/engine/index.ts`, `src/swarm/engine/types.ts`, `src/swarm/server/routes/analyze.ts`, `src/swarm/engine/criticLegScope.ts`, and `src/swarm/engine/scorecardCritic.ts`.
 - [x] QA: regression tests added for row ids in the compact payload and coverage filter (`afternoonBase.test.ts`), live-line price re-check before lock (`seatScope.test.ts`), and round-2 paging across pages with a synthetic-header leg (`criticLegScope.test.ts`). Changed-path tests: 3 files / 48 tests passed. `npm run lint` exit 0; `npm run build` exit 0.
 - [ ] Not done: merge, deploy, env/flag change, odds pull, roster change.
+
+---
+
+## **[Paged Proposer Context | 2026-12-25 | `fix/paged-proposer-context`]**
+Base: `main` `4b2437aa`.
+- [x] Architect: re-read current main. Whole-lesson paging from #412/#413 already fixed the 300-char lesson slice; remaining Part 1 gap was the report claiming all lessons applied and no counted block. Part 2 gap confirmed: paged proposer composer dropped Snapshot Context (public history, pass-2 delta, calibration, portfolio, per-event intel/injuries) and Snapshot Data Gaps.
+- [x] Codesmith: `lessons.ts` adds counted line `Lessons: N applied, M omitted`, exports rendered-id extraction, and `summarizeLessons` derives `rulesApplied`/`observationsApplied` from rendered ids with `rulesOmitted`/`observationsOmitted`; `run.ts` collects rendered ids from a1/a2/manager fit pages and derives `promptSeats` and report lessons from them. `prompts.ts` adds `buildPagedSnapshotContextMap` and `pagedSnapshotContextForEvents`; `seatContent.ts` paged proposer composer injects per-event Snapshot Context and gap lines (global lines spread round-robin across events, nothing dropped) inside page budget.
+- [x] QA: added regressions in `scripts/shadow-swarm/seatModelFit.test.ts` for 37-game paged applied rule ids + omitted count, report `lessonsApplied` from rendered ids + omitted rules, unrenderable lesson dropped/omitted, and paged snapshot context/gaps across pages; updated page-count assertions in existing paging tests for context. Changed-path tests: seatModelFit, dailyLoop, snapshotContext, shadowSwarm 4 files / 103 tests pass. 37-game Groq a2 page metrics before context: 13 pages, max 4818, avg 4648, total 60423; after: 19 pages, max 5212, avg 5046, total 95874, all pages <= 5600.
+- [x] Scribe: updated `scripts/shadow-swarm/README.md`, `task.md`.

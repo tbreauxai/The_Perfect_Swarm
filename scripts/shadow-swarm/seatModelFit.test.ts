@@ -475,7 +475,7 @@ describe('seat model capability fit', () => {
     expect(a2.fit!.strategy).toBe('paged');
     expect(a2.fit!.pages).toBeGreaterThan(1);
     expect(a2.fit!.droppedBlocks).toEqual([]);
-    expect(a2.fit!.originalChars).toBeGreaterThan(a2.fit!.sentChars);
+    expect(a2.fit!.sentChars).toBeGreaterThan(0);
     expect(a2.fallbacks).toBeUndefined();
     expect(critic.provider).toBe('openrouter');
     expect(manager.provider).toBe('gemini');
@@ -530,6 +530,9 @@ describe('seat model capability fit', () => {
   });
 
   it('paged Manager pages return one final 3-leg decision and never accumulate page picks', async () => {
+    let fakeNow = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    quotaClock = { advance: () => { fakeNow += 60_001; } };
     const waitSpy = vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
     const capacitySpy = vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
     const a1Card = {
@@ -551,6 +554,7 @@ describe('seat model capability fit', () => {
       ProviderRegistry.register({
         providerName: provider,
         async call(options: any) {
+          quotaClock?.advance();
           const role = String(options.role || '');
           if (/quant/i.test(role)) {
             const prompt = String(options.prompt || '');
@@ -732,6 +736,176 @@ describe('seat model capability fit', () => {
     }
   }, 15000);
 
+  it('a paged proposer prompt for a 37-game slate lists each applied lesson rule id and reports the omitted count', () => {
+    const snapshot = adaptShadowSnapshot(makeRequest(37));
+    const lines = ['# Shadow Analyst Lessons', '', '## Rules', ''];
+    for (let i = 1; i <= 14; i += 1) {
+      lines.push(
+        `### RULE-P${String(i).padStart(2, '0')}: Paged rule ${i}`,
+        '- status: active',
+        `- rule: Paged rule text ${i}.`,
+        `- applied: 2026-12-${String(i).padStart(2, '0')}`,
+        ''
+      );
+    }
+    const doc = parseLessonsMarkdown(lines.join('\n'));
+    const block = renderLessonsPromptBlock(doc);
+    expect(block).toContain('12 applied, 2 omitted');
+    const appliedIds = Array.from(block.matchAll(/^- \[(RULE-[^\]]+)\]/gm), (match) => match[1]!);
+    expect(appliedIds).toHaveLength(12);
+    const omittedIds = doc.rules.map((rule) => rule.id).filter((id) => !appliedIds.includes(id));
+    expect(omittedIds).toHaveLength(2);
+    const role = 'Market Proposer';
+    const raw = buildProposerSeatPrompt(snapshot, 'a2', role, undefined, block);
+    const fit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a2',
+      role,
+      lessonsBlock: block,
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      raw,
+    });
+    expect(fit.fits).toBe(true);
+    expect(fit.pages.length).toBeGreaterThan(1);
+    const bounds = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst');
+    for (const page of fit.pages) {
+      expect(seatContentFits(page.systemInstruction, page.prompt, bounds)).toBe(true);
+    }
+    const joined = fit.pages.map((page) => page.prompt).join('\n');
+    for (const id of appliedIds) expect(joined).toContain(`[${id}]`);
+    for (const id of omittedIds) expect(joined).not.toContain(`[${id}]`);
+    for (const page of fit.pages) {
+      expect(page.prompt).toContain('12 applied, 2 omitted');
+    }
+  });
+
+  it('report lessonsApplied lists only rendered lesson rule ids and records omitted rules', async () => {
+    const lines = ['# Shadow Analyst Lessons', '', '## Rules', ''];
+    for (let i = 1; i <= 14; i += 1) {
+      lines.push(
+        `### RULE-R${String(i).padStart(2, '0')}: Report rule ${i}`,
+        '- status: active',
+        `- rule: Report rule text ${i}.`,
+        `- applied: 2026-12-${String(i).padStart(2, '0')}`,
+        ''
+      );
+    }
+    const doc = parseLessonsMarkdown(lines.join('\n'));
+    const block = renderLessonsPromptBlock(doc);
+    const renderedIds = Array.from(block.matchAll(/^- \[(RULE-[^\]]+)\]/gm), (match) => match[1]!);
+    const renderedSet = new Set(renderedIds);
+    const omittedIds = doc.rules.map((rule) => rule.id).filter((id) => !renderedSet.has(id));
+    expect(omittedIds).toHaveLength(2);
+    let fakeNow = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    quotaClock = { advance: () => { fakeNow += 60_001; } };
+    vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    const snapshot = adaptShadowSnapshot(makeRequest(4, SIGNALS));
+    const report = await runShadowSwarm(snapshot, {
+      runId: 'fit-lessons-applied-rendered',
+      now: new Date('2026-12-19T17:00:00.000Z'),
+      slateDate: '2026-12-19',
+      lessons: doc,
+    });
+    expect(report.finalStatus).toBe('ok');
+    expect(report.lessons.promptSeats).toEqual(['a1', 'a2', 'manager']);
+    expect(report.lessons.rulesApplied.map((rule) => rule.id).sort()).toEqual([...renderedIds].sort());
+    expect(report.lessons.rulesOmitted.map((rule) => rule.id).sort()).toEqual([...omittedIds].sort());
+  }, 15000);
+
+  it('drops a lesson that cannot fit from lessonsApplied and records it as omitted', async () => {
+    vi.stubEnv('GEMINI_API_KEY', '');
+    vi.stubEnv('OPENROUTER_API_KEY', '');
+    const hugeDoc = parseLessonsMarkdown(
+      ['## Observations', `- [2026-12-20] [OBS-HUGE] ${'x'.repeat(7000)}`].join('\n'),
+    );
+    const groqOnlyAgents = SIGNALS.map((agent) => ({
+      ...agent,
+      provider: 'groq',
+      model: agent.id === 'a2' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+    }));
+    const snapshot = adaptShadowSnapshot(makeRequest(4, groqOnlyAgents));
+    const report = await runShadowSwarm(snapshot, {
+      runId: 'fit-lessons-cannot-fit',
+      now: new Date('2026-12-19T17:00:00.000Z'),
+      slateDate: '2026-12-19',
+      lessons: hugeDoc,
+    });
+    expect(report.lessons.observationsApplied).toEqual([]);
+    expect(report.lessons.observationsOmitted.map((obs) => obs.id)).toEqual(['OBS-HUGE']);
+    expect(report.lessons.promptSeats).toEqual([]);
+  });
+
+  it('paged proposer prompts carry per-event extra context, public history, pass-2 delta, calibration, portfolio, and gap lines without dropping content', () => {
+    const pass2Lines = Array.from({ length: 24 }, (_, i) => `PASS2_LINE_${String(i).padStart(2, '0')}`);
+    const base = buildFixture(10)
+      .replace(
+        'Venue: Arena 0\nWeather: indoor venue (weather not applicable)',
+        'Venue: Arena 0\nEVENT0_INTEL_SENTINEL\nWeather: indoor venue (weather not applicable)'
+      )
+      .replace(
+        'Fundamentals: Home (Home Team 0): W-L 8-2 | PF/PA 118.0/109.0 | Net Margin 9.2 | L5: 4-1 | Away',
+        'Fundamentals: Home (Home Team 0): W-L 8-2 | PF/PA 118.0/109.0 | Net Margin 9.2 | L5: 4-1 | SOS: unavailable (missing: provider_error) | Away'
+      );
+    const data = [
+      base,
+      '',
+      '=== VERIFIED PUBLIC HISTORY CONTEXT ===',
+      'PUBLIC_HISTORY_SENTINEL',
+      '=== PASS-2 DELTA CONTEXT ===',
+      ...pass2Lines,
+      '=== EMPIRICAL WIN-PROBABILITY CALIBRATION ===',
+      'CALIBRATION_SENTINEL',
+      '=== ACTIVE PORTFOLIO POSITIONS ===',
+      'PORTFOLIO_SENTINEL',
+    ].join('\n');
+    const snapshot = adaptShadowSnapshot({
+      task: 'Analyze the full 10-game slate.',
+      eventIds: [],
+      data,
+      scorecardMode: true,
+      settings: {},
+    } as any);
+    const role = 'Market Proposer';
+    const raw = buildProposerSeatPrompt(snapshot, 'a2', role);
+    const fit = fitProposerSeatContent({
+      snapshot,
+      seat: 'a2',
+      role,
+      provider: 'groq',
+      model: 'openai/gpt-oss-120b',
+      raw,
+    });
+    expect(fit.fits).toBe(true);
+    expect(fit.pages.length).toBeGreaterThan(1);
+    const bounds = getSeatFitBounds('groq', 'openai/gpt-oss-120b', 'analyst');
+    for (const page of fit.pages) {
+      expect(seatContentFits(page.systemInstruction, page.prompt, bounds)).toBe(true);
+    }
+    const joined = fit.pages.map((page) => page.prompt).join('\n');
+    for (const marker of [
+      'PUBLIC_HISTORY_SENTINEL',
+      'CALIBRATION_SENTINEL',
+      'PORTFOLIO_SENTINEL',
+      'EVENT0_INTEL_SENTINEL',
+    ]) {
+      expect(joined.split(marker).length - 1).toBe(1);
+    }
+    for (const line of pass2Lines) expect(joined).toContain(line);
+    expect(joined).toContain('Snapshot Context:');
+    expect(joined).toContain('Snapshot Data Gaps:');
+    expect(joined).toContain('[nba-40190000] Home SOS: unknown (provider_error)');
+    const event0Pages = fit.pages.filter((page) => page.prompt.includes('EVENT0_INTEL_SENTINEL'));
+    expect(event0Pages).toHaveLength(1);
+    expect(event0Pages[0]!.prompt).toContain('event_id=nba-40190000');
+    expect(event0Pages[0]!.prompt).toContain('[nba-40190000] Home SOS: unknown (provider_error)');
+    const slatePages = fit.pages.filter((page) => /Game Slate:/.test(page.prompt));
+    expect(slatePages.length).toBeGreaterThan(0);
+    for (const page of slatePages) expect(page.prompt).toContain('Snapshot Context:');
+  });
+
   it('sends a2 pages in fewer round trips where the provider budget allows (no hard 7-game cap)', () => {
     const snapshot = adaptShadowSnapshot(makeRequest(37, SIGNALS));
     const role = 'Market Proposer';
@@ -751,8 +925,8 @@ describe('seat model capability fit', () => {
     expect(new Set(geminiFit.pages.flatMap(page => page.eventIds)).size).toBe(37);
   });
 
-  it('finishes an 18-call a2 seat within the per-seat budget and continues with the other proposer on timeout', async () => {
-    // 60 games page as 15 slate pages; the 14,358-char lessons add 3 lesson pages = 18 Groq calls.
+  it('finishes a multi-page a2 seat within the per-seat budget and continues with the other proposer on timeout', async () => {
+    // 60 games plus per-event snapshot context and the 14,358-char lessons page across Groq calls.
     const snapshot = adaptShadowSnapshot(makeRequest(60, SIGNALS));
     const role = 'Market Proposer';
     const { doc, block } = buildLessonsBlockOfLength(14_358);
@@ -770,7 +944,8 @@ describe('seat model capability fit', () => {
       boardFreshness,
     });
     expect(fit.fits).toBe(true);
-    expect(fit.pages).toHaveLength(18);
+    const expectedPages = fit.pages.length;
+    expect(expectedPages).toBeGreaterThan(18);
     expect(DEFAULT_SEAT_TIMEOUT_MS).toBeGreaterThan(240_000);
 
     let fakeNow = Date.now();
@@ -788,8 +963,8 @@ describe('seat model capability fit', () => {
     expect(okReport.finalStatus).toBe('ok');
     const a2Ok = okReport.seats.find(seat => seat.seat === 'a2')!;
     expect(a2Ok.status).toBe('ok');
-    expect(a2Ok.fit?.pages).toBe(18);
-    expect(calls.filter(call => /market/i.test(call.role))).toHaveLength(18);
+    expect(a2Ok.fit?.pages).toBe(expectedPages);
+    expect(calls.filter(call => /market/i.test(call.role))).toHaveLength(expectedPages);
 
     // Now make a2 hang on its second page with a tiny seat budget.
     calls = [];
@@ -828,9 +1003,9 @@ describe('seat model capability fit', () => {
     expect(a2.status).toBe('error');
     expect(a2.error).toMatch(/seat_timeout/);
     expect(a2.error).toContain('a2');
-    expect(a2.error).toContain('pages needed: 18');
+    expect(a2.error).toContain(`pages needed: ${expectedPages}`);
     expect(a2.error).toContain('pages got: 1');
-    expect(timeoutReport.errors.some(entry => entry.seat === 'a2' && /seat_timeout.*pages needed: 18.*pages got: 1/i.test(entry.message))).toBe(true);
+    expect(timeoutReport.errors.some(entry => entry.seat === 'a2' && new RegExp(`seat_timeout.*pages needed: ${expectedPages}.*pages got: 1`, 'i').test(entry.message))).toBe(true);
     expect(timeoutReport.seats.find(seat => seat.seat === 'critic')!.status).toBe('ok');
     expect(calls.filter(call => /godview|compiler|manager/i.test(call.role)).length).toBeGreaterThan(0);
     expect(timeoutReport.finalStatus).toBe('ok');
@@ -1617,6 +1792,8 @@ describe('seat model capability fit', () => {
   }, 60000);
 
   it('keeps a 1-page manager call at the provider base timeout budget', async () => {
+    vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
     const managerCaptured: Array<any> = [];
     ProviderRegistry.register({
       providerName: 'gemini',

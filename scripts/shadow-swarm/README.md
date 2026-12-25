@@ -447,7 +447,7 @@ One JSON file per run in `--out`, named
   `missingOpeningLineCount`, plus `thresholdMinutes`, `referenceTime`, `rowsInBoard`,
   `droppedForFreshness`, `staleRowIds`, `ageUnavailableRowIds`, `staleReasons[]` (`{ rowId, ageStatus,
   reason }`), and age range fields
-- `lessons`: `{ path, provided, hash, version, ruleCount, observationCount, rulesApplied[], observationsApplied[], promptSeats[] }` when `--lessons` was used (otherwise `provided: false`)
+- `lessons`: `{ path, provided, hash, version, ruleCount, observationCount, rulesApplied[], observationsApplied[], rulesOmitted[], observationsOmitted[], promptSeats[] }` when `--lessons` was used (otherwise `provided: false`); `rulesApplied`/`observationsApplied` list only ids actually rendered in seat prompts, and omitted rules/observations are recorded in `rulesOmitted`/`observationsOmitted`
 - `probabilityCalibration`: `{ rawProbability, calibratedProbability, calibrationVersion,
   sampleSize, status, reason? }` for the Manager-selected parlay; `status` is `calibrated` or
   `calibration_unavailable` with a named reason (`missing_win_probability`,
@@ -483,16 +483,25 @@ Supported markdown shapes (mixed together is fine):
 The prompt block includes only active rules (`status: active`, `validated`, or `candidate`);
 `inactive`, `killed`, `demo`, and unknown-status rules are excluded. Active rules and observations
 are ordered by newest applied/updated date first, then id, and at most 12 lessons are rendered in
-total; when more are available, a final line notes the omitted count. Prompt lines keep the
+total; the header carries a counted line (`Lessons: N applied, M omitted`) and when more are
+available a final line also notes the omitted count. Prompt lines keep the
 `[RULE-...]` / `[OBS-...]` format used by citation parsing. When the rendered block does not fit
 the seat provider budget, the fit layer splits it whole at lesson boundaries into numbered pages
 with continuation markers and gives every page to the seat in order; lesson pages never cut or
 drop a lesson. A block that still cannot fit fails the seat with a named reason that includes the
-block name and size (for example `block "lessons" size=... chars`).
+block name and size (for example `block "lessons" size=... chars`); a seat whose lesson block is
+trimmed or cannot fit has those ids left out of `rulesApplied`/`observationsApplied` and recorded
+in `rulesOmitted`/`observationsOmitted`.
+
+Paged proposer pages carry the same substantive snapshot context as the unpaged prompt: per-event
+MATCHUP/INJURIES context and `Snapshot Data Gaps` lines go on the page with that event, and global
+sections (verified public history, pass-2 delta, calibration, active portfolio) are spread across
+the slate events so each line reaches one page and nothing is dropped. Page size stays inside the
+provider limit by splitting games across more pages.
 
 The lesson set has a SHA-256 `hash` (`sha256:...`) and a 12-char `version`. `run` stores the
-full summary in report `lessons` (`rulesApplied`, `observationsApplied`, `promptSeats`, hash,
-version). `pick` stores `lessonsHash`, `lessonsVersion`, `lessonsApplied` (ids the manager
+full summary in report `lessons` (`rulesApplied`, `observationsApplied`, `rulesOmitted`,
+`observationsOmitted`, `promptSeats`, hash, version). `pick` stores `lessonsHash`, `lessonsVersion`, `lessonsApplied` (ids the manager
 actually cited in its response, or the full prompt context when a report has no manager
 citation evidence), and `lessonCitations` (structured citations extracted from the manager output).
 
