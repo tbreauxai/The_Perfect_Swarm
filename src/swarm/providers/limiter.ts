@@ -301,9 +301,9 @@ export function isBadOutputError(errOrMsg: unknown): boolean {
   const obj = typeof errOrMsg === "object" ? (errOrMsg as Record<string, any>) : null;
   if (obj?.parseFailed === true) return true;
   const reason = typeof obj?.reason === "string" ? obj.reason.trim().toLowerCase() : "";
-  if (reason === "unparsed_json" || reason === "max_tokens") return true;
+  if (reason === "unparsed_json" || reason === "max_tokens" || reason === "reasoning_exhausted") return true;
   const msg = typeof errOrMsg === "string" ? errOrMsg : String(obj?.message || errOrMsg || "");
-  return /\[PARSE_FAILED:[^\]]*\]|\[EMPTY_COMPLETION\]|SCHEMA_VALIDATION_FAILED/i.test(msg);
+  return /\[PARSE_FAILED:[^\]]*\]|\[EMPTY_COMPLETION\]|\[EMPTY_REASONING\]|SCHEMA_VALIDATION_FAILED/i.test(msg);
 }
 
 export type AuthOrBillingFailureReason = "auth_failure" | "billing_failure";

@@ -1,7 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { DEFAULT_REQUEST_POLICY, getModelOutputProfile, getSeatOutputCap } from '../capabilityRegistry.ts';
+import { DEFAULT_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getSeatOutputCap } from '../capabilityRegistry.ts';
 
 export function resolveCloudflareCredentials(key: string | undefined | null): { account: string; token: string } {
     let token = cleanToken(key);
@@ -36,7 +36,13 @@ export class CloudflareAdapter implements ProviderAdapter {
         const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/v1/chat/completions`;
         const modelProfile = getModelOutputProfile('cloudflare', options.modelName);
         const computedMaxTokens = getSeatOutputCap('cloudflare', options.modelName, options.role, options.agentId).cap;
-        const maxTokens = Math.max(1, Math.min(options.config?.maxTokens || computedMaxTokens, modelProfile.realMaxOutputTokens));
+        const baseMaxTokens = options.config?.maxTokens || computedMaxTokens;
+        // Scorecard calls carry a tight maxTokensCap (default 800 visible tokens). Add the
+        // model's hidden-reasoning reserve so thinking does not consume the whole answer budget.
+        const requestedMaxTokens = options.role !== 'billing-preflight' && (options.config?.maxTokensCap || baseMaxTokens <= 1024)
+            ? applyReasoningOutputReserve('cloudflare', options.modelName, baseMaxTokens)
+            : baseMaxTokens;
+        const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens));
         // Cloudflare gpt-oss keeps reasoning on; reasoning tokens count inside max_tokens.
         const extraBody = /gpt-oss/i.test(String(options.modelName || ''))
             ? { reasoning_effort: 'low' }

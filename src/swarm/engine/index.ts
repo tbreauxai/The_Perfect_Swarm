@@ -197,6 +197,7 @@ import { runGradedLessonLearning } from '../feedback/gradedLessonLearning.ts';
 import { buildCompactRunDiagnostics, buildSeatModelSummary, type CompactRunDiagnostics } from './runDiagnostics.ts';
 import { buildAfternoonDrilldownMetrics } from '../morning/afternoonBase.ts';
 import {
+    buildSeatScopeEventContext,
     collectProposedLegs,
     parseJsonObjectFromText,
     priceFromSnapshotData,
@@ -1485,10 +1486,15 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             const isCriticAgent = (a: any) => /critic|\brisk\b/i.test(String(a?.role || '')) || /critic|\brisk\b/i.test(String(a?.id || ''));
                             const proposerAgents = analysts.filter((a) => !isCriticAgent(a));
                             const criticAgent = dedicatedCriticAgent || analysts.find((a) => isCriticAgent(a)) || null;
+                            const seatScopeEventContext = buildSeatScopeEventContext(
+                                (unifiedSlateDossier as any)?.entries || []
+                            );
                             const round1Legs = collectProposedLegs({
                                 scorecards: (blackboard.scorecards as any[]) || [],
                                 citedRows: blackboard.citedRows || [],
-                                data: data || ''
+                                data: data || '',
+                                gameByRow: seatScopeEventContext.gameByRow,
+                                dossierByEvent: seatScopeEventContext.dossierByEvent
                             });
                             const taskText = String(task || '');
                             const scopeMatch = taskText.match(/\b(\d+)\s*[- ]?leg\b/i);
@@ -1564,7 +1570,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                                 const found = collectProposedLegs({
                                                     scorecards: [sc],
                                                     citedRows: blackboard.citedRows || [],
-                                                    data: data || ''
+                                                    data: data || '',
+                                                    gameByRow: seatScopeEventContext.gameByRow,
+                                                    dossierByEvent: seatScopeEventContext.dossierByEvent
                                                 });
                                                 for (const leg of found) {
                                                     gapLegs.push({ ...leg, round: 2 });

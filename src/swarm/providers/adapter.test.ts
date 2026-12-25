@@ -133,7 +133,7 @@ describe('Provider Adapter Output Sanitization', () => {
                 'test-provider',
                 { modelName: 'test-model', prompt: 'prompt', apiKey: 'key' },
                 true
-            )).toThrow(/\[EMPTY_COMPLETION\].*finish_reason=length completion_tokens=10 reasoning_tokens=10/);
+            )).toThrow(/\[EMPTY_REASONING\].*finish_reason=length completion_tokens=10 reasoning_tokens=10/);
             expect(recordTokenUsage).toHaveBeenCalled();
         } finally {
             recordTokenUsage.mockRestore();

@@ -1,7 +1,7 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { NVIDIA_REQUEST_POLICY, getModelOutputProfile, getSeatOutputCap } from '../capabilityRegistry.ts';
+import { NVIDIA_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getSeatOutputCap } from '../capabilityRegistry.ts';
 
 export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
 export const NVIDIA_ULTRA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraTimeoutMs;
@@ -88,7 +88,12 @@ export class NvidiaAdapter implements ProviderAdapter {
                     : (isQuant ? Math.min(requestedTimeout, QUANT_NVIDIA_TIMEOUT_MS) : requestedTimeout)));
         const computedMaxTokens = getSeatOutputCap('nvidia', options.modelName, options.role, options.agentId).cap;
         const modelProfile = getModelOutputProfile('nvidia', options.modelName);
-        const requestedMaxTokens = options.config?.maxTokens || (isReasoning ? computedMaxTokens : NVIDIA_REQUEST_POLICY.nonReasoningDefaultOutputTokens);
+        const baseRequestedMaxTokens = options.config?.maxTokens || (isReasoning ? computedMaxTokens : NVIDIA_REQUEST_POLICY.nonReasoningDefaultOutputTokens);
+        // Scorecard calls arrive with a tight maxTokensCap (default 800 visible tokens). Add the
+        // model's hidden-reasoning reserve so thinking does not consume the whole answer budget.
+        const requestedMaxTokens = !isBillingPreflight && (options.config?.maxTokensCap || baseRequestedMaxTokens <= 1024)
+            ? applyReasoningOutputReserve('nvidia', options.modelName, baseRequestedMaxTokens)
+            : baseRequestedMaxTokens;
         // Thinking stays ON for every seat. The cap from the seat/model profile includes the hidden
         // reasoning reserve, the answer budget, and a margin, bounded by the model's real max output.
         const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens));

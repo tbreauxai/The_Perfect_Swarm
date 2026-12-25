@@ -4,6 +4,8 @@ import {
     buildCriticPrompt,
     buildGapFillPrompt,
     buildManagerPrompt,
+    buildSeatScopeEventContext,
+    collectProposedLegs,
     isAfternoonSeatScopeEnabled,
     parseCriticRisks,
     parseManagerDecision,
@@ -385,6 +387,80 @@ describe('price re-check before lock', () => {
         expect(result.finalAnalysis.seatScope.acceptedLegIds).not.toContain('L3');
         expect(result.priceRecheck.dropped.map((d) => d.legId)).toEqual(['L3']);
         expect(result.finalAnalysis.wageringPass).toBe(false);
+    });
+});
+
+describe('seat-scope game key numbers from the unified dossier', () => {
+    const entry = {
+        eventId: 'nfl-401873140',
+        matchup: 'Houston Texans @ Baltimore Ravens',
+        sport: 'americanfootball_nfl',
+        rows: 'R1:ML Houston Texans (-135) | R2:SPR Houston Texans +2.5',
+        fundamentals: '[MATCHUP FUNDAMENTALS: nfl-401873140]\nHome (Baltimore Ravens): W-L 9-4 | PF/PA 25.0 / 19.0 | Net Margin 6.0 | L5: 4-1 WWWLW\nAway (Houston Texans): W-L 8-5 | PF/PA 23.0 / 21.0 | Net Margin 2.0 | L5: 3-2 WLWLW',
+        injuries: '[INJURY & ROSTER DELTA: nfl-401873140]\nSummary: Houston Texans (1 OUT, 0 Q) vs Baltimore Ravens (0 OUT, 1 Q) | Health Balance: home_advantage | Away key OUTs: WR1',
+        market: '[MARKET MOVEMENT: nfl-401873140 | spread] Open: home Baltimore Ravens -2.5 (-110) -> Current: home Baltimore Ravens -3.0 (-110) | Delta: -0.5\nSteam: TOWARD home Baltimore Ravens (-2.5 -> -3.0, 0.5 pts) | AGAINST away Houston Texans | Divergence: none',
+        weather: 'Conditions: Clear | Temp: 44°F | Wind: 6 mph | Precip: 5%',
+        pFinal: 0.58,
+        edgeHurdle: 'edge >= 3%',
+        hasDirectionalSteam: true,
+        outCountDiff: -1,
+        netMarginGap: 4.0,
+        injuryStatus: 'available',
+    } as any;
+
+    it('feeds both critic and manager compact key numbers for the proposed leg event only', () => {
+        const { gameByRow, dossierByEvent } = buildSeatScopeEventContext([entry]);
+        expect(gameByRow.R2).toMatchObject({ eventId: 'nfl-401873140', game: 'Houston Texans @ Baltimore Ravens' });
+        const legs = collectProposedLegs({
+            scorecards: [
+                {
+                    seat: 'a1',
+                    role: 'Quant Proposer',
+                    picks: [{ row: 'R2', line: 'SPR Houston Texans +2.5 (-110)', price: '-110', reason: 'Houston run defense edge.' }],
+                },
+            ],
+            citedRows: [],
+            data: '',
+            gameByRow,
+            dossierByEvent,
+        });
+        expect(legs).toHaveLength(1);
+        expect(legs[0]!.eventId).toBe('nfl-401873140');
+        expect(legs[0]!.game).toBe('Houston Texans @ Baltimore Ravens');
+        expect(legs[0]!.dossier?.form).toContain('Houston Texans: 8-5 net 2.0 L5 3-2');
+        expect(legs[0]!.dossier?.injuries).toContain('Health Balance: home_advantage');
+        expect(legs[0]!.dossier?.injuries).toContain('OUT count 1 vs 0');
+        expect(legs[0]!.dossier?.lineMove).toContain('Steam: TOWARD home Baltimore Ravens');
+        expect(legs[0]!.dossier?.pFinal).toBe('0.58');
+        expect(legs[0]!.dossier?.edgeHurdle).toBe('edge >= 3%');
+        expect(legs[0]!.dossier?.dataGaps).toBe('none reported');
+
+        const criticPrompt = buildCriticPrompt({ legs });
+        const managerPrompt = buildManagerPrompt({
+            legs,
+            critic: { seat: 'critic', legs: [{ legId: 'L1', row: 'R2', severity: 'low', risks: [] }] },
+            targetLegs: 1,
+            constraints: [],
+        });
+        for (const prompt of [criticPrompt, managerPrompt]) {
+            expect(prompt).toContain('Game: Houston Texans @ Baltimore Ravens | event_id=nfl-401873140');
+            expect(prompt).toContain('Houston Texans: 8-5 net 2.0 L5 3-2');
+            expect(prompt).toContain('Baltimore Ravens: 9-4 net 6.0 L5 4-1');
+            expect(prompt).toContain('Injuries: Health Balance: home_advantage');
+            expect(prompt).toContain('OUT count 1 vs 0');
+            expect(prompt).toContain('Line move: Steam: TOWARD home Baltimore Ravens');
+            expect(prompt).toContain('pFinal: 0.58');
+            expect(prompt).toContain('Edge hurdle: edge >= 3%');
+            expect(prompt).toContain('Data gaps: none reported');
+            expect(prompt).toContain('Key numbers:');
+            // Only the proposed leg's event is present; no other game or full board.
+            expect(prompt).not.toContain('Kansas City Chiefs');
+            expect(prompt).not.toContain('Buffalo Bills');
+            expect(prompt).not.toContain('PHI @ DAL');
+            expect(prompt).not.toContain('FULL BOARD');
+        }
+        expect(criticPrompt).toContain('Use the supplied game key numbers');
+        expect(managerPrompt).toContain('Use the supplied game key numbers');
     });
 });
 

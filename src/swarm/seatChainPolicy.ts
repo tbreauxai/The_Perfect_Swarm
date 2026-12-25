@@ -1520,7 +1520,7 @@ export function clearSeatTargetParks(scope: object | undefined | null): void {
 
 export interface SeatFailureParkingInput {
   seatKind: SeatRoleKind;
-  failure: Pick<CallFailure, 'maxTokens' | 'emptyCompletion'>;
+  failure: Pick<CallFailure, 'maxTokens' | 'emptyCompletion' | 'reasoningExhausted'>;
   capOrTpm?: boolean;
   failures: number;
   maxFailures?: number;
@@ -1534,6 +1534,7 @@ export interface SeatFailureParkingDecision {
 export function evaluateSeatFailureParking(input: SeatFailureParkingInput): SeatFailureParkingDecision {
   const maxFailures = Math.max(1, Math.trunc(input.maxFailures ?? SEAT_CHAIN_FAILURE_BUDGET));
   if (input.failure.maxTokens) return { parkNow: true, reason: 'max_tokens' };
+  if (input.failure.reasoningExhausted) return { parkNow: true, reason: 'reasoning_exhausted' };
   if (input.failure.emptyCompletion) return { parkNow: true, reason: 'empty_completion' };
   if (input.seatKind === 'manager' && input.capOrTpm) return { parkNow: true, reason: 'cap_or_tpm' };
   if (input.failures >= maxFailures) return { parkNow: true, reason: 'seat_failure_budget' };
@@ -1609,7 +1610,7 @@ export function decideCallTransition(input: DecideCallTransitionInput): CallTran
     input.transientRateLimitOrSkip ??
     (failure.capacity || failure.rateLimit429 || failure.limiterSkip),
   );
-  const parkModel = Boolean(failure.maxTokens || failure.emptyCompletion);
+  const parkModel = Boolean(failure.maxTokens || failure.emptyCompletion || failure.reasoningExhausted);
   const hasNonGeminiFallback = input.hasNonGeminiFallback === undefined
     ? hasNextProvider
     : Boolean(input.hasNonGeminiFallback);
@@ -1625,6 +1626,7 @@ export function decideCallTransition(input: DecideCallTransitionInput): CallTran
     !failure.badOutput &&
     !failure.maxTokens &&
     !failure.emptyCompletion &&
+    !failure.reasoningExhausted &&
     !failure.fit &&
     !failure.promptSize &&
     failure.kind !== 'limiter_skip',

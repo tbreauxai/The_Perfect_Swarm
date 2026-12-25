@@ -138,7 +138,13 @@ describe('callExecutor policy and failure classification', () => {
       kind: 'max_tokens', badOutput: true, maxTokens: true, parseFailure: true, truncatedJson: true
     });
     expect(classifyCallFailure(new Error('[EMPTY_COMPLETION] blank'), { provider: 'nvidia' })).toMatchObject({
-      kind: 'empty_completion', badOutput: true, emptyCompletion: true
+      kind: 'empty_completion', badOutput: true, emptyCompletion: true, reasoningExhausted: false
+    });
+    expect(classifyCallFailure(
+      Object.assign(new Error('[EMPTY_REASONING] nvidia/model finish_reason=length'), { reason: 'reasoning_exhausted' }),
+      { provider: 'nvidia' }
+    )).toMatchObject({
+      kind: 'reasoning_exhausted', badOutput: true, reasoningExhausted: true, emptyCompletion: false
     });
     expect(classifyCallFailure(new Error('SCHEMA_VALIDATION_FAILED: bad field'), { provider: 'gemini' })).toMatchObject({
       kind: 'bad_output', badOutput: true, parseFailure: false
@@ -378,6 +384,7 @@ describe('executeProviderCall single retry owner', () => {
 
     for (const error of [
       new Error('[EMPTY_COMPLETION] blank'),
+      new Error('[EMPTY_REASONING] nvidia/model finish_reason=length'),
       new Error('[PARSE_FAILED:max_tokens] truncated'),
       new Error('seat_content_unfit_for_model'),
       new Error('[LIMITER_SKIP] model on cooldown')
