@@ -46,7 +46,7 @@ Base: `main` `69066e9757` (rebased onto PR #442). Fixes full lesson text pushing
 - [x] Architect: `promptFitPolicy.ts` gains ranked `fitLessonSectionToBudget`: keeps leading `[Baseline N]` or generic lesson units that fit, drops tail, updates baseline header to `Retrieved N of M`, returns kept/dropped ids and chars.
 - [x] Codesmith: analystExecution fits lessons after non-lesson blocks (task, slate rows, proposed legs, key numbers, dossier untouched); paged lessons use ranked fit; hard refusal only when zero-lesson prompt is over cap and names the oversized part. seatScope appends fitted lessons to scoped critic/manager prompts and records `criticLessons`/`managerLessons` metrics; index passes historical context and provider caps and logs `critic ran with N of M lessons`.
 - [x] QA: `seatScope.test.ts` scoped critic long lesson block fits 5,600 cap, keeps Baseline 1, drops Baseline 40, critic call runs, manager prompt fits, hard-refusal names oversized part; `lessonWholeText.test.ts` long analyst lesson block fits Groq 5,600 and keeps top baseline. Focused 6 files / 51 tests pass; `npm run lint` exit 0; `npm run build` exit 0; `npm run test:portable` exit 0.
-- [x] Git Master: pending commit/push/PR.
+- [x] Git Master: commit `effd99f`, pushed `fix/seat-scope-lesson-trim`, opened PR **#443** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/443); not merged; no deploy, flag/env change, or odds pull.
 
 ---
 
