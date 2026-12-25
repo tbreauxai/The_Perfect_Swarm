@@ -68,17 +68,13 @@ export function buildGeminiRequestConfig(
     const modelProfile = getModelOutputProfile('gemini', effectiveModelName);
     const baseMaxOutputTokens = isProbeRole
         ? Math.max(options.config?.maxTokens || GEMINI_REQUEST_POLICY.probeMinOutputTokens, GEMINI_REQUEST_POLICY.probeMinOutputTokens)
-        : (options.config?.maxTokens || GEMINI_REQUEST_POLICY.defaultMaxOutputTokens);
-    // Scorecard calls carry a tight maxTokensCap (default 800 visible tokens). Add the
-    // model's hidden-reasoning reserve so thinking does not consume the whole answer budget.
-    const reservedMaxOutputTokens = !isProbeRole && (options.config?.maxTokensCap || baseMaxOutputTokens <= 1024)
+        : (options.config?.maxTokens || modelProfile.realMaxOutputTokens);
+    // The reasoning reserve only changes a caller cap that binds below the real model
+    // maximum; at the provider max the clamp keeps the full provider budget.
+    const reservedMaxOutputTokens = !isProbeRole
         ? applyReasoningOutputReserve('gemini', effectiveModelName, baseMaxOutputTokens)
         : baseMaxOutputTokens;
-    const requestedMaxOutputTokens =
-        !isProbeRole && isGemini3Or4Model(effectiveModelName)
-            ? Math.max(reservedMaxOutputTokens, GEMINI_REQUEST_POLICY.gemini3Or4MinOutputTokens)
-            : reservedMaxOutputTokens;
-    reqConfig.maxOutputTokens = Math.max(1, Math.min(requestedMaxOutputTokens, modelProfile.realMaxOutputTokens));
+    reqConfig.maxOutputTokens = Math.max(1, Math.min(reservedMaxOutputTokens, modelProfile.realMaxOutputTokens));
     if (options.systemInstruction) {
         reqConfig.systemInstruction = options.systemInstruction;
     }

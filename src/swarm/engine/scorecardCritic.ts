@@ -29,9 +29,6 @@ import { TokenEstimator } from "../compression/tokenEstimator.ts";
 
 /** The critic's seat id on the blackboard and in degraded[] (also when an analyst is borrowed as critic). */
 export const CRITIC_SEAT = "critic";
-/** A critic scorecard carries one key_risk per cited row (<= 30 rows), so it gets more room than an analyst. */
-export const SCORECARD_CRITIC_MAX_TOKENS = 2000;
-
 export const SCORECARD_CRITIC_SYSTEM_INSTRUCTION =
   "You are the Swarm Scorecard Critic. You audit analyst scorecards against the full board and the cited row shortlist. " +
   "Name the single biggest risk for every cited row. Never invent rows or numbers. " +
@@ -320,7 +317,6 @@ export async function runScorecardCritic(p: {
             responseMimeType: "application/json",
             bypassCache,
             groqMode: "chat",
-            maxTokens: SCORECARD_CRITIC_MAX_TOKENS,
           },
           schema: CriticScorecardSchema,
         });
@@ -343,7 +339,6 @@ export async function runScorecardCritic(p: {
           responseMimeType: "application/json",
           bypassCache,
           groqMode: "chat",
-          maxTokens: SCORECARD_CRITIC_MAX_TOKENS,
         },
         schema: CriticScorecardSchema,
       });

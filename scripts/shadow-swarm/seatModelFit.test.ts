@@ -310,7 +310,7 @@ describe('seat model capability fit', () => {
     const groq = getModelCapabilities('groq', 'openai/gpt-oss-120b');
     expect(groq.contextSize).toBeGreaterThan(0);
     expect(groq.maxInputTokens).toBe(1500);
-    expect(groq.maxOutputTokens).toBe(800);
+    expect('maxOutputTokens' in groq).toBe(false);
     expect(groq.tools).toBe(true);
     expect(groq.jsonSchema).toBe(true);
     expect(groq.maxPromptChars).toBe(5600);
@@ -837,7 +837,7 @@ describe('seat model capability fit', () => {
     expect((timeoutReport.finalManagerResult as any).picks?.length).toBeGreaterThan(0);
   }, 30000);
 
-  it('fails a2 on a lesson block that cannot fit after paging with a named block and size reason', async () => {
+  it('trims a huge lesson block first and records the drop instead of failing a2', async () => {
     vi.stubEnv('GEMINI_API_KEY', '');
     vi.stubEnv('OPENROUTER_API_KEY', '');
     const hugeDoc = parseLessonsMarkdown(
@@ -864,35 +864,23 @@ describe('seat model capability fit', () => {
       model: 'openai/gpt-oss-120b',
       raw,
     });
-    expect(fit.fits).toBe(false);
-    expect(fit.fit.strategy).toBe('unfit');
-    expect(fit.fit.droppedBlocks).toEqual([]);
-    expect(fit.fit.sentChars).toBe(0);
-    expect(fit.unfitReason).toContain('block "lessons"');
-    expect(fit.unfitReason).toContain(`size=${hugeBlock.length} chars`);
-    expect(fit.unfitReason).toContain('provider_limit=5600 chars');
+    expect(fit.fits).toBe(true);
+    expect(fit.fit.strategy).toBe('trimmed');
+    expect(fit.fit.droppedBlocks).toContain('lessons');
+    expect(fit.prompt).not.toContain('OBS-HUGE');
 
     const report = await runShadowSwarm(snapshot, {
       timeoutMs: 15000,
-      runId: 'fit-unfit-lessons',
+      runId: 'fit-trim-lessons',
       now: new Date('2026-12-19T17:00:00.000Z'),
       slateDate: '2026-12-19',
       lessons: hugeDoc,
     });
     const a2 = report.seats.find(seat => seat.seat === 'a2')!;
-    expect(a2.fit!.strategy).toBe('unfit');
-    expect(a2.status).toBe('error');
-    expect(a2.errorCode).toBe('all_providers_exhausted');
-    expect(a2.error).toContain('provider_unfit_for_model:groq/openai/gpt-oss-120b');
-    expect(a2.error).toContain('block "lessons"');
-    expect(a2.error).toContain(`size=${hugeBlock.length} chars`);
-    expect(a2.error).toContain('provider_limit=5600 chars');
-    expect(calls.some(call => /market/i.test(call.role))).toBe(false);
-    expect(report.errors.some(entry =>
-      entry.seat === 'a2' &&
-      /block "lessons"/.test(entry.message) &&
-      new RegExp(`size=${hugeBlock.length} chars`).test(entry.message),
-    )).toBe(true);
+    expect(a2.fit!.strategy).toBe('trimmed');
+    expect(a2.fit!.droppedBlocks).toContain('lessons');
+    expect(a2.status).toBe('ok');
+    expect(calls.some(call => /market/i.test(call.role))).toBe(true);
   });
 
   it('keeps a lesson longer than 300 chars whole across paged Groq proposer pages', () => {
@@ -1378,7 +1366,7 @@ describe('seat model capability fit', () => {
     expect(pick.reasoning).toBe(pick.noPlayReason);
   }, 30000);
 
-  it('a2 unfit primary falls through to a keyed backup with identical content and records answeredBy', async () => {
+  it('a2 trims huge lessons on the primary instead of unfit failing through to a keyed backup', async () => {
     const hugeDoc = parseLessonsMarkdown(
       [
         '## Observations',
@@ -1427,67 +1415,29 @@ describe('seat model capability fit', () => {
       model: SIGNALS.find((agent) => agent.id === 'a2')!.model,
       raw,
     });
-    expect(expected.fit.strategy).toBe('unfit');
+    expect(expected.fit.strategy).toBe('trimmed');
+    expect(expected.fit.droppedBlocks).toContain('lessons');
 
-    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
-    let report: Awaited<ReturnType<typeof runShadowSwarm>>;
-    let infoLines: string[] = [];
-    try {
-      report = await runShadowSwarm(snapshot, {
-        timeoutMs: 30000,
-        runId: 'fit-a2-unfit-fallback',
-        now: new Date('2026-12-19T17:00:00.000Z'),
-        slateDate: '2026-12-19',
-        lessons: hugeDoc,
-      });
-      infoLines = infoSpy.mock.calls.map((args) => args.map(String).join(' '));
-    } finally {
-      infoSpy.mockRestore();
-    }
+    const report = await runShadowSwarm(snapshot, {
+      timeoutMs: 30000,
+      runId: 'fit-a2-trim-lessons',
+      now: new Date('2026-12-19T17:00:00.000Z'),
+      slateDate: '2026-12-19',
+      lessons: hugeDoc,
+    });
 
-    expect(calls.filter((call) => call.provider === 'groq' && /market/i.test(call.role))).toHaveLength(0);
-    expect(backupCaptured).toHaveLength(expected.pages.length);
-    const sentChars = backupCaptured.reduce(
-      (sum, call) => sum + call.prompt.length + call.system.length,
-      0,
-    );
-    expect(sentChars).toBe(expected.systemInstruction.length + expected.prompt.length);
-    for (let index = 0; index < expected.pages.length; index += 1) {
-      expect(backupCaptured[index]!.prompt).toBe(expected.pages[index]!.prompt);
-      expect(backupCaptured[index]!.system).toBe(expected.pages[index]!.systemInstruction);
-    }
+    expect(calls.filter((call) => call.provider === 'groq' && /market/i.test(call.role))).toHaveLength(1);
+    expect(backupCaptured).toHaveLength(0);
     expect(report.finalStatus).toBe('ok');
     expect(report.finalManagerResult).not.toBeNull();
     const a2 = report.seats.find((seat) => seat.seat === 'a2')!;
     expect(a2.status).toBe('ok');
-    expect(a2.provider).toBe('shadow-a2-backup-mock');
-    expect(a2.model).toBe('analyst-backup-model');
-    expect(a2.configuredProvider).toBe('groq');
-    expect(a2.answeredBy).toEqual({
-      seat: 'a2',
-      role: 'Market Proposer',
-      provider: 'shadow-a2-backup-mock',
-      model: 'analyst-backup-model',
-      source: 'fallback',
-      fallbackIndex: 1,
-    });
-    expect(a2.providerFailures).toHaveLength(1);
-    expect(a2.providerFailures![0]).toMatchObject({
-      seat: 'a2',
-      provider: 'groq',
-      model: SIGNALS.find((agent) => agent.id === 'a2')!.model,
-      status: null,
-      attempt: 1,
-      kind: 'unfit',
-    });
-    expect(a2.providerFailures![0]!.reason).toContain('provider_unfit_for_model:groq/');
-    expect(a2.providerFailures![0]!.reason).toContain('block "lessons"');
-    expect(a2.providerFailures![0]!.reason).toContain('provider_limit=5600 chars');
-    const answeredLog = infoLines.find((line) => line.includes('answeredBy=shadow-a2-backup-mock/analyst-backup-model'));
-    expect(answeredLog).toBeTruthy();
-    expect(answeredLog).toContain('seat=a2');
-    expect(answeredLog).toContain('status=200');
-    expect(answeredLog).toContain('attempt=1');
+    expect(a2.provider).toBe('groq');
+    expect(a2.model).toBe(SIGNALS.find((agent) => agent.id === 'a2')!.model);
+    expect(a2.fit!.strategy).toBe('trimmed');
+    expect(a2.fit!.droppedBlocks).toContain('lessons');
+    expect(a2.answeredBy).toBeUndefined();
+    expect(a2.providerFailures).toBeUndefined();
   }, 30000);
 
   it('scales the seat call timeout by page count and keeps 1-page calls at the provider base', () => {

@@ -368,7 +368,7 @@ export interface EmergencySynthesisParams {
 
 /**
  * Context-Aware Emergency Synthesis Fallback.
- * Dispatches a stripped emergency prompt to an available fast model with a strict 200-token cap.
+ * Dispatches a stripped emergency prompt to an available model without an invented token cap.
  * If this fails or throws, gracefully falls back to pickBestAnalystOutput.
  */
 export async function executeEmergencySynthesis(params: EmergencySynthesisParams): Promise<any> {
@@ -396,8 +396,6 @@ export async function executeEmergencySynthesis(params: EmergencySynthesisParams
       const emergencyPrompt = `EMERGENCY: Swarm manager synthesis failed. Given the following top analyst insights, generate a bare-bones 2-sentence executive summary and list key findings.\n\nTop Analyst Insights:\n${topInsights.map((ins, i) => `${i + 1}. ${ins}`).join('\n')}\n\nRespond with strict JSON matching: {"ui_title": "Emergency Executive Synthesis", "summary": "...", "components": []}`;
 
       const raw = await candidateAgent.run(emergencyPrompt, context, {
-        maxTokens: 200,
-        maxTokensCap: 200,
         responseMimeType: "application/json"
       });
 
@@ -407,7 +405,7 @@ export async function executeEmergencySynthesis(params: EmergencySynthesisParams
           agentRole: 'Emergency Synthesis Fallback',
           action: 'Emergency Synthesis Completed',
           modelName: 'Local/EmergencySynthesis',
-          prompt: 'Manager synthesis failed; emergency 200-token synthesis succeeded.',
+          prompt: 'Manager synthesis failed; emergency synthesis succeeded.',
           output: { summary: guarded.summary }
         });
         return {

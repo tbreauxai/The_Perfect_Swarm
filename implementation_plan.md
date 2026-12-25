@@ -1,3 +1,15 @@
+# Remove Invented Completion-Token Caps
+
+Branch: `freebuff/remove-invented-token-caps` from main `f2f2febec69a6b2c314ed767ae4b487536e565de` (rebased over PRs #442–#446; original base `dce07e6`). Scope: remove swarm-invented completion-token caps; keep real provider limits (Groq prompt chars/TPM, Gemini window, input caps); keep reasoning reserve only where a cap binds; trim lessons then low-priority blocks on real-limit overflow instead of failing seats; add regressions. No merge, deploy, flag, env, migration, or odds pull.
+
+Plan: default completion budget = provider real model max (`getProviderMaxOutputTokens`); explicit caps bounded only by real max; reserve added only when explicit cap binds below real max (clamped); remove `SCORECARD_ANALYST_MAX_TOKENS`, `SCORECARD_CRITIC_MAX_TOKENS`, `getSeatOutputCap` answer/margin budgets, capability `maxOutputTokens`/min/chat/maxCompletion fields, `practicalMaxOutputTokens`, request-policy output defaults/floors, Groq chat/min/gpt-oss caps and <800 skip, NVIDIA super fallback cap, emergency 200, offline reflection 450, shadow scorecard caps. Groq uses real 7,000 TPM remainder. Keep main's `fitLessonSectionToBudget` lesson-first order (`Retrieved N of M`) and replace remaining zero-lesson refusals with low-priority trimming + dropped-block records; no duplicate helper. Audit table and checks in `walkthrough.md` / `task.md`.
+
+## Status
+- [x] Audited and implemented on branch; audit table in `walkthrough.md`.
+- [x] Regression tests added; lint, build, portable suites pass; full unit has only pre-existing baseline failures.
+
+---
+
 # Complexity Cut 5 — Gate Fixes Implementation Plan
 
 ## Base / Branch / Status

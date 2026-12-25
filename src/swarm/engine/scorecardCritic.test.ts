@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import { SwarmContext } from "../context.ts";
 import { getDegraded, recordDegraded } from "./partialResult.ts";
+import * as scorecardCriticModule from "./scorecardCritic.ts";
 import {
   runScorecardCritic,
-  SCORECARD_CRITIC_MAX_TOKENS,
   SCORECARD_CRITIC_SYSTEM_INSTRUCTION,
 } from "./scorecardCritic.ts";
 
 describe("scorecard critic provider configuration", () => {
-  it("uses 2000 tokens and keeps OpenRouter reasoning ON", async () => {
+  it("sends no invented 2000-token cap and keeps OpenRouter reasoning ON", async () => {
     const configs: any[] = [];
     const critic = {
       role: "Test Critic",
@@ -42,8 +42,9 @@ describe("scorecard critic provider configuration", () => {
       bypassCache: false,
     });
 
-    expect(SCORECARD_CRITIC_MAX_TOKENS).toBe(2000);
-    expect(configs[0]).toMatchObject({ maxTokens: 2000 });
+    expect('SCORECARD_CRITIC_MAX_TOKENS' in scorecardCriticModule).toBe(false);
+    expect(configs[0]?.maxTokens).toBeUndefined();
+    expect(configs[0]?.maxTokensCap).toBeUndefined();
     expect(configs[0]?.reasoning).toBeUndefined();
   });
 

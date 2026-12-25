@@ -2,40 +2,40 @@ import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, ty
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { LimiterSkipError } from './limiter.ts';
-import { GROQ_REQUEST_POLICY, getModelCapabilities } from '../capabilityRegistry.ts';
+import { applyReasoningOutputReserve, getModelCapabilities, getModelOutputProfile } from '../capabilityRegistry.ts';
 import { capGroqPrompt, groqPromptCharCap, pruneInputHistory } from '../promptFitPolicy.ts';
 
 const GROQ_CAPABILITIES = getModelCapabilities('groq', 'openai/gpt-oss-120b');
 
 /**
  * PS2 Groq budget modes (passed explicitly by callers via config.groqMode):
- * - 'chat':    prompt capped at 18,000 chars; max_tokens = min(2000, 7000 - ceil(promptChars/4)); < 800 => skip Groq (next fallback).
- * - scorecard (chat + config.maxTokensCap, R2): max_tokens = min(cap, 7000 - ceil(promptChars/4)); the same < 800 => skip rule applies first.
- * - 'morning': unchanged legacy behavior (6,000-char cap + computeGroqMaxTokens 6k-total clamp).
- * A call with no groqMode (critic, verification, other callers) keeps the legacy/morning behavior.
+ * - 'chat':    prompt capped at 18,000 chars; max_tokens = min(real model max, 7000 - ceil(promptChars/4)).
+ * - scorecard (chat + config.maxTokensCap): max_tokens = min(caller cap + reasoning reserve, real max, 7000 - prompt tokens).
+ * - 'morning': prompt capped at 6,000 chars + the same 7,000 TPM remainder bound.
+ * The 7,000-token TPM remainder is a real provider limit, never an invented low cap.
  */
 export type GroqMode = 'chat' | 'morning';
 export const GROQ_CHAT_PROMPT_CHARS = GROQ_CAPABILITIES.chatPromptChars ?? 18_000;
 export const GROQ_MORNING_PROMPT_CHARS = GROQ_CAPABILITIES.morningPromptChars ?? 6_000;
-export const GROQ_CHAT_MAX_TOKENS = GROQ_CAPABILITIES.chatMaxOutputTokens ?? 2_000;
 export const GROQ_CHAT_TPM_BUDGET = GROQ_CAPABILITIES.chatTpmBudget ?? 7_000;
-export const GROQ_CHAT_MIN_TOKENS = GROQ_CAPABILITIES.minOutputTokens ?? 800;
 
-/** Chat mode: min(2000, 7000 - ceil(promptChars/4)). promptChars = system instruction + capped prompt. */
-export function computeGroqChatMaxTokens(promptChars: number): number {
-    return Math.min(GROQ_CHAT_MAX_TOKENS, GROQ_CHAT_TPM_BUDGET - Math.ceil(Math.max(0, promptChars) / 4));
+/** Chat mode: min(real model max, 7000 - ceil(promptChars/4)). promptChars = system instruction + capped prompt. */
+export function computeGroqChatMaxTokens(promptChars: number, modelName?: string): number {
+    const realMax = getModelOutputProfile('groq', modelName || 'openai/gpt-oss-120b').realMaxOutputTokens;
+    const remainder = GROQ_CHAT_TPM_BUDGET - Math.ceil(Math.max(0, promptChars) / 4);
+    return Math.max(0, Math.min(realMax, remainder));
 }
 
 /**
- * R2-S1 scorecard analysts (chat mode + config.maxTokensCap): min(cap, 7000 - ceil(promptChars/4)).
- * Same ceil(chars/4) estimate and 7000 TPM budget as computeGroqChatMaxTokens; the cap (default 800, or
- * settings.scorecardAnalystMaxTokens) takes the place of the 2000 chat ceiling.
- * Prunes input history before rejecting requests under the 7,000 TPM limit.
+ * Explicit scorecard cap path (only when a caller still sets a cap):
+ * min(cap, real model max, 7000 - ceil(promptChars/4)).
+ * Prunes input history only when the 7,000 TPM remainder is already exhausted.
  */
 export function computeGroqScorecardMaxTokens(
     cap: number,
     promptCharsOrText: number | string,
-    promptText?: string
+    promptText?: string,
+    modelName?: string
 ): number {
     let promptChars: number;
     const textToPrune = typeof promptCharsOrText === 'string' ? promptCharsOrText : promptText;
@@ -48,7 +48,7 @@ export function computeGroqScorecardMaxTokens(
 
     let remainder = GROQ_CHAT_TPM_BUDGET - Math.ceil(Math.max(0, promptChars) / 4);
 
-    if (remainder < GROQ_CHAT_MIN_TOKENS && textToPrune) {
+    if (remainder < Math.floor(cap) && textToPrune) {
         const pruned = pruneInputHistory(textToPrune);
         if (pruned.length < textToPrune.length) {
             promptChars = typeof promptCharsOrText === 'number'
@@ -58,33 +58,19 @@ export function computeGroqScorecardMaxTokens(
         }
     }
 
-    return Math.min(Math.floor(cap), remainder);
+    const realMax = getModelOutputProfile('groq', modelName || 'openai/gpt-oss-120b').realMaxOutputTokens;
+    return Math.max(0, Math.min(Math.floor(cap), realMax, remainder));
 }
 
 export function computeGroqMaxTokens(options: ProviderCallOptions, estimatedPromptTokens: number): number {
-    const isManager = Boolean(
-        options.role?.toLowerCase().includes('manager') ||
-        options.role?.toLowerCase().includes('compiler') ||
-        options.role?.toLowerCase().includes('judge') ||
-        options.systemInstruction?.toLowerCase().includes('manager') ||
-        options.systemInstruction?.toLowerCase().includes('godview compiler')
-    );
-
-    // Default: 1024 for analyst/critic calls, 2048 for manager
-    const defaultMaxTokens = isManager
-        ? GROQ_REQUEST_POLICY.legacyManagerOutputTokens
-        : GROQ_REQUEST_POLICY.legacyDefaultOutputTokens;
-    let maxTokens = options.config?.maxTokens || defaultMaxTokens;
-
-    // If caller passes higher maxTokens or if prompt is large, clamp so estimatedPromptTokens + maxTokens stays under the legacy total
-    if (estimatedPromptTokens + maxTokens > GROQ_REQUEST_POLICY.legacyTokenClamp) {
-        maxTokens = Math.max(GROQ_REQUEST_POLICY.legacyMinOutputTokens, GROQ_REQUEST_POLICY.legacyTokenClamp - estimatedPromptTokens);
-    }
-
-    return maxTokens;
+    const realMax = getModelOutputProfile('groq', options.modelName).realMaxOutputTokens;
+    const remainder = GROQ_CHAT_TPM_BUDGET - Math.max(0, estimatedPromptTokens);
+    const requested = options.config?.maxTokens;
+    const desired = requested && Number.isFinite(requested) && requested > 0
+        ? applyReasoningOutputReserve('groq', options.modelName, requested)
+        : realMax;
+    return Math.max(0, Math.min(desired, realMax, remainder));
 }
-
-export const GROQ_GPT_OSS_120B_MAX_COMPLETION_TOKENS = GROQ_CAPABILITIES.maxCompletionTokens ?? 1_500;
 
 export function isGroqGptOss120b(modelName?: string): boolean {
     return String(modelName || '').trim().toLowerCase().replace(/^groq\//, '') === 'openai/gpt-oss-120b';
@@ -145,40 +131,45 @@ export class GroqAdapter implements ProviderAdapter {
         // Estimate prompt tokens (~4 chars per token)
         let totalPromptLength = (options.systemInstruction?.length || 0) + promptText.length;
         const estimatedPromptTokens = Math.ceil(totalPromptLength / 4);
-        // R2-S1: scorecard analysts send config.maxTokensCap (default 800, or settings.scorecardAnalystMaxTokens).
         const rawCap = Number(options.config?.maxTokensCap);
         const maxTokensCap = Number.isFinite(rawCap) && rawCap > 0 ? Math.floor(rawCap) : 0;
+        const rawRequested = Number(options.config?.maxTokens);
+        const requestedMaxTokens = Number.isFinite(rawRequested) && rawRequested > 0 ? Math.floor(rawRequested) : 0;
         let maxTokens: number;
         if (mode === 'chat') {
-            maxTokens = computeGroqChatMaxTokens(totalPromptLength);
-            if (maxTokens < GROQ_CHAT_MIN_TOKENS) {
-                // Prune input history before rejecting requests under the 7,000 TPM limit
+            maxTokens = computeGroqChatMaxTokens(totalPromptLength, options.modelName);
+            if (maxTokens < 1) {
+                // Free TPM only when the real 7,000-token remainder is exhausted.
                 const pruned = pruneInputHistory(promptText);
                 if (pruned.length < promptText.length) {
                     promptText = pruned;
                     totalPromptLength = (options.systemInstruction?.length || 0) + promptText.length;
-                    maxTokens = computeGroqChatMaxTokens(totalPromptLength);
+                    maxTokens = computeGroqChatMaxTokens(totalPromptLength, options.modelName);
                 }
             }
-            if (maxTokens < GROQ_CHAT_MIN_TOKENS) {
-                // No harder truncation: skip Groq so Agent.run moves to the next fallback immediately.
-                // Scorecard calls hit the same rule: if 7000 - prompt tokens < 800, Groq is skipped (never a smaller cap).
-                throw new LimiterSkipError('groq', options.modelName, `chat max_tokens budget ${maxTokens} < ${GROQ_CHAT_MIN_TOKENS}; skipping Groq`);
-            }
             if (maxTokensCap) {
-                // R2-S1 scorecard: min(cap, 7000 - prompt tokens). The remainder is >= 800 here.
-                maxTokens = computeGroqScorecardMaxTokens(maxTokensCap, totalPromptLength, promptText);
+                const reservedCap = applyReasoningOutputReserve('groq', options.modelName, maxTokensCap);
+                maxTokens = computeGroqScorecardMaxTokens(reservedCap, totalPromptLength, promptText, options.modelName);
+            } else if (requestedMaxTokens) {
+                const reserved = applyReasoningOutputReserve('groq', options.modelName, requestedMaxTokens);
+                maxTokens = Math.min(maxTokens, reserved);
+            }
+            if (maxTokens < 1) {
+                throw new LimiterSkipError('groq', options.modelName, 'chat TPM remainder is exhausted; skipping Groq');
             }
         } else {
-            maxTokens = computeGroqMaxTokens(options, estimatedPromptTokens);
-            // Morning/legacy mode never runs scorecards; a cap there only lowers max_tokens.
-            if (maxTokensCap) maxTokens = Math.min(maxTokens, maxTokensCap);
+            maxTokens = computeGroqMaxTokens({ ...options, prompt: promptText }, estimatedPromptTokens);
+            if (maxTokensCap) {
+                const reservedCap = applyReasoningOutputReserve('groq', options.modelName, maxTokensCap);
+                maxTokens = Math.min(maxTokens, reservedCap);
+            }
+            if (maxTokens < 1) {
+                throw new LimiterSkipError('groq', options.modelName, 'TPM remainder is exhausted; skipping Groq');
+            }
         }
 
         const isJson = options.config?.responseMimeType === 'application/json';
         const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000;
-        const roleLower = String(options.role || '').toLowerCase();
-        const isCriticOrVerifier = roleLower.includes('critic') || roleLower.includes('verif') || roleLower.includes('risk');
 
         let extraBody: Record<string, any> | undefined;
         if (isGroqGptOss120b(options.modelName)) {
@@ -187,13 +178,9 @@ export class GroqAdapter implements ProviderAdapter {
                 agentId: options.agentId,
                 config: options.config as Record<string, any> | undefined
             });
-            const cappedCompletionTokens = Math.min(maxTokens, GROQ_GPT_OSS_120B_MAX_COMPLETION_TOKENS);
-            if (isJson || isCriticOrVerifier) {
-                maxTokens = cappedCompletionTokens;
-            }
             extraBody = {
                 reasoning_effort: reasoningEffort,
-                max_completion_tokens: cappedCompletionTokens
+                max_completion_tokens: maxTokens
             };
         }
 

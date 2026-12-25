@@ -124,7 +124,7 @@ describe("R2-S1 AnalystScorecard schema", () => {
     ).toBe(false);
   });
 
-  it("scorecardMode is opt-in and never applies to morning_judge; analyst maxTokens defaults to 800", () => {
+  it("scorecardMode is opt-in and never applies to morning_judge; analyst maxTokens has no invented default", () => {
     expect(isScorecardMode({}, {})).toBe(false);
     expect(isScorecardMode({ scorecardMode: true }, {})).toBe(true);
     expect(isScorecardMode({}, { scorecardMode: true } as any)).toBe(true);
@@ -133,7 +133,7 @@ describe("R2-S1 AnalystScorecard schema", () => {
         responseSchema: "morning_judge",
       } as any),
     ).toBe(false);
-    expect(scorecardAnalystMaxTokens(undefined)).toBe(800);
+    expect(scorecardAnalystMaxTokens(undefined)).toBeUndefined();
     expect(
       scorecardAnalystMaxTokens({ scorecardAnalystMaxTokens: 450 } as any),
     ).toBe(450);

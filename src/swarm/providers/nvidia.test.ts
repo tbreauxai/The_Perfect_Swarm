@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_MAX_TOKENS } from './nvidia.ts';
+import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS } from './nvidia.ts';
 import { ProviderRegistry } from './registry.ts';
 
 describe('NvidiaAdapter', () => {
@@ -443,8 +443,7 @@ describe('NvidiaAdapter', () => {
             expect(attempts).toBe(1);
             expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
             expect(capturedBodies[0].reasoning_effort).toBe('low');
-            expect(capturedBodies[0].max_tokens).toBeLessThanOrEqual(NVIDIA_SUPER_FALLBACK_MAX_TOKENS);
-            expect(capturedBodies[0].max_tokens).toBe(4096);
+            expect(capturedBodies[0].max_tokens).toBe(10240);
             expect(capturedTimeouts[0]).toBeLessThanOrEqual(NVIDIA_SUPER_FALLBACK_TIMEOUT_MS);
             expect(capturedTimeouts[0]).toBeGreaterThan(18000);
         } finally {

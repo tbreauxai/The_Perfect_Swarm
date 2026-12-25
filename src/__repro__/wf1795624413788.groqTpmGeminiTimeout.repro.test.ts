@@ -247,7 +247,7 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
       expect(decoupledGroq20b.modelName).toBe('openai/gpt-oss-20b');
     });
 
-    it('Groq request to openai/gpt-oss-120b includes reasoning_effort: "low" and max_completion_tokens <= 1500', async () => {
+    it('Groq request to openai/gpt-oss-120b includes reasoning_effort: "low" and keeps the explicit maxTokens plus reasoning reserve', async () => {
       let capturedBody: any = null;
       globalThis.fetch = vi.fn().mockImplementation(async (_url: string, init: any) => {
         capturedBody = JSON.parse(init.body);
@@ -274,9 +274,9 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
 
       expect(capturedBody).not.toBeNull();
       expect(capturedBody.reasoning_effort).toBe('low');
-      expect(capturedBody.max_completion_tokens).toBeLessThanOrEqual(1500);
-      expect(capturedBody.max_completion_tokens).toBeGreaterThan(0);
-      expect(capturedBody.max_tokens).toBeLessThanOrEqual(1500);
+      expect(capturedBody.max_completion_tokens).toBe(4024);
+      expect(capturedBody.max_completion_tokens).toBeGreaterThan(1500);
+      expect(capturedBody.max_tokens).toBe(4024);
     });
   });
 

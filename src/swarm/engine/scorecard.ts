@@ -19,8 +19,6 @@ import { recordSeatFeedback } from "./seatFeedback.ts";
 import { isModelDead } from "../server/modelsProvider.ts";
 import { globalProviderLimiter } from "../providers/limiter.ts";
 
-/** R2-S1: analyst max output tokens in scorecard mode (a scorecard is ~150 tokens). */
-export const SCORECARD_ANALYST_MAX_TOKENS = 800;
 /** R2-S2: free text kept when a seat never produces a valid scorecard. */
 export const SCORECARD_UNSTRUCTURED_MAX_CHARS = 600;
 
@@ -65,9 +63,12 @@ export function isScorecardMode(
     return false;
 }
 
-export function scorecardAnalystMaxTokens(settings?: SwarmEngineSettings): number {
-    const n = Number(settings?.scorecardAnalystMaxTokens);
-    return Number.isFinite(n) && n > 0 ? Math.floor(n) : SCORECARD_ANALYST_MAX_TOKENS;
+/** Optional caller override only; no default scorecard completion cap. */
+export function scorecardAnalystMaxTokens(settings?: SwarmEngineSettings): number | undefined {
+    const raw = settings?.scorecardAnalystMaxTokens;
+    if (raw === undefined || raw === null) return undefined;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 }
 
 /** JUDGMENT_SCHEMA_V2 for the engine (read at call time; default off). */
