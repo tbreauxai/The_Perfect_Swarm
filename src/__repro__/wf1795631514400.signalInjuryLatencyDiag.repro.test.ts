@@ -20,7 +20,7 @@ import { GroqAdapter } from '../swarm/providers/groq.ts';
 import { CloudflareAdapter } from '../swarm/providers/cloudflare.ts';
 import { CohereAdapter } from '../swarm/providers/cohere.ts';
 import { globalProviderLimiter, isGeminiProjectWideFailure } from '../swarm/providers/limiter.ts';
-import { NvidiaAdapter } from '../swarm/providers/nvidia.ts';
+import { NvidiaAdapter, NVIDIA_REASONING_SEAT_TIMEOUT_MS } from '../swarm/providers/nvidia.ts';
 import { buildCompactRunDiagnostics } from '../swarm/engine/runDiagnostics.ts';
 import { handleSwarmSse } from '../swarm/server/streaming.ts';
 
@@ -468,7 +468,7 @@ describe('wf-1795631514400: S1 model_signal guard + scorecards, S2 injury parity
       expect(calledModels.some((m) => m.startsWith('cloudflare/'))).toBe(false);
     });
 
-    it('a1 (Quant Proposer / NVIDIA 550B) keeps max_tokens >= 4096, keeps thinking on for JSON, uses 60-90s Ultra timeout with one timeout retry, and fails over cleanly on timeout', async () => {
+    it('a1 (Quant Proposer / NVIDIA 550B) keeps max_tokens >= 4096, keeps thinking on for JSON, uses the a1 reasoning-seat timeout with one timeout retry, and fails over cleanly on timeout', async () => {
       const capturedBodies: any[] = [];
       let nvidiaFetchCount = 0;
 
@@ -556,8 +556,7 @@ describe('wf-1795631514400: S1 model_signal guard + scorecards, S2 injury parity
       expect(res.analysis).toBe('Fast Groq fallback succeeded');
       expect(nvidiaAgentCalls).toBe(1);
       expect(groqCalls).toBe(1);
-      expect(capturedTimeoutMs).toBeGreaterThanOrEqual(60000);
-      expect(capturedTimeoutMs).toBeLessThanOrEqual(90000);
+      expect(capturedTimeoutMs).toBe(NVIDIA_REASONING_SEAT_TIMEOUT_MS);
       expect(capturedMaxTokens).toBeGreaterThanOrEqual(4096);
     });
   });
