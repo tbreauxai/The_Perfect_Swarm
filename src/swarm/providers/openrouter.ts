@@ -1,7 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { DEFAULT_REQUEST_POLICY } from '../capabilityRegistry.ts';
+import { DEFAULT_REQUEST_POLICY, applyReasoningOutputReserve } from '../capabilityRegistry.ts';
 
 export class OpenRouterAdapter implements ProviderAdapter {
     readonly providerName = 'openrouter';
@@ -27,6 +27,13 @@ export class OpenRouterAdapter implements ProviderAdapter {
         const effectiveModel = options.modelName;
 
         const reasoning = options.config?.reasoning;
+        const reasoningDisabled = Boolean(reasoning && typeof reasoning === 'object' && (reasoning as any).enabled === false);
+        const baseMaxTokens = options.config?.maxTokens || DEFAULT_REQUEST_POLICY.defaultMaxOutputTokens;
+        // Scorecard calls carry a tight maxTokensCap (default 800 visible tokens). Add the
+        // model's hidden-reasoning reserve so thinking does not consume the whole answer budget.
+        const maxTokens = options.role !== 'billing-preflight' && (options.config?.maxTokensCap || baseMaxTokens <= 1024)
+            ? applyReasoningOutputReserve('openrouter', effectiveModel, baseMaxTokens, { reasoningDisabled })
+            : baseMaxTokens;
         return executeOpenAiCompatibleChat(options, {
             providerName: this.providerName,
             providerLabel: 'OpenRouter',
@@ -37,7 +44,7 @@ export class OpenRouterAdapter implements ProviderAdapter {
             messages,
             // Thinking stays ON. A MAX_TOKENS or EMPTY_COMPLETION reply fails over to the
             // next provider in the seat chain; it is never retried with reasoning disabled.
-            maxTokens: options.config?.maxTokens || DEFAULT_REQUEST_POLICY.defaultMaxOutputTokens,
+            maxTokens,
             isJson,
             timeoutMs,
             extraBody: reasoning !== undefined ? { reasoning } : undefined,

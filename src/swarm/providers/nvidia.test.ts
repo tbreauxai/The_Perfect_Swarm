@@ -488,10 +488,38 @@ describe('NvidiaAdapter', () => {
             role: 'Manager Node',
             config: { responseMimeType: 'application/json', maxTokens: 4096 },
             timeoutMs: 15000
-        })).rejects.toThrow(/\[EMPTY_COMPLETION\]/);
+        })).rejects.toThrow(/\[EMPTY_REASONING\]/);
 
         expect(capturedBodies).toHaveLength(1);
         expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
         expect(capturedBodies[0].reasoning_effort).toBe('low');
+    });
+
+    it('adds hidden-reasoning room to a tight scorecard cap instead of capping 800 total', async () => {
+        const adapter = new NvidiaAdapter();
+        let capturedBody: any = null;
+        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
+            capturedBody = JSON.parse(opts.body);
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({
+                    choices: [{ message: { content: '{"seat":"critic","legs":[]}' }, finish_reason: 'stop' }]
+                })
+            } as any;
+        });
+
+        await adapter.call({
+            apiKey: 'nvapi-test-key',
+            modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+            prompt: 'Review proposed legs',
+            role: 'Risk Critic',
+            agentId: 'critic',
+            config: { responseMimeType: 'application/json', maxTokens: 800, maxTokensCap: 800 }
+        });
+
+        expect(capturedBody.max_tokens).toBe(6944);
+        expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
     });
 });

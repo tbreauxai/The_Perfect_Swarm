@@ -153,12 +153,15 @@ export function redactErrorSnippet(err: unknown, maxLen: number = 160): string {
     return `${redacted.slice(0, Math.max(0, maxLen - 3))}...`;
 }
 
-export type SeatAttemptErrorType = 'timeout' | 'empty_completion' | '429' | 'other';
+export type SeatAttemptErrorType = 'timeout' | 'empty_completion' | 'reasoning_exhausted' | '429' | 'other';
 
 function classifyAttemptErrorType(err: any, message: string, status: number | null): SeatAttemptErrorType {
     const text = `${message || ''} ${String(err?.code || '')} ${String(err?.name || '')}`;
     if (err?.name === 'TimeoutError' || status === 408 || /timed out|timeout|\[TIMEOUT\]|AbortError/i.test(text)) {
         return 'timeout';
+    }
+    if (/EMPTY_REASONING|reasoning_exhausted|empty at length/i.test(text)) {
+        return 'reasoning_exhausted';
     }
     if (/EMPTY_COMPLETION|empty completion/i.test(text)) {
         return 'empty_completion';
@@ -1829,10 +1832,15 @@ export class Agent {
                     console.warn(`[${this.role}][${currentTarget.provider}] Attempt ${attempt}/${maxRetries} failed:`, errMsg);
 
                     const isMaxTokensFailure = failure.maxTokens;
+                    const isReasoningExhaustedFailure = failure.reasoningExhausted;
                     const isEmptyCompletionFailure = failure.emptyCompletion;
-                    const isSeatModelCapFailure = isMaxTokensFailure || isEmptyCompletionFailure;
+                    const isSeatModelCapFailure = isMaxTokensFailure || isReasoningExhaustedFailure || isEmptyCompletionFailure;
                     if (isSeatModelCapFailure) {
-                        const capFailureReason = isMaxTokensFailure ? 'max_tokens' : 'empty_completion';
+                        const capFailureReason = isMaxTokensFailure
+                            ? 'max_tokens'
+                            : isReasoningExhaustedFailure
+                              ? 'reasoning_exhausted'
+                              : 'empty_completion';
                         recordSeatTargetFailure(seatState, String(currentTarget.provider), targetModel);
                         parkSeatTarget(context, seatLabel, String(currentTarget.provider), targetModel, capFailureReason);
                         context.addEvent({

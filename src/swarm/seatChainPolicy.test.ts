@@ -175,7 +175,11 @@ describe('decideCallTransition', () => {
       provider: 'gemini'
     })).toMatchObject({ action: 'stop', reason: 'no_backup', cooldownEligible: false });
 
-    for (const error of [new Error('[EMPTY_COMPLETION] blank'), new Error('[PARSE_FAILED:max_tokens] truncated')]) {
+    for (const error of [
+      new Error('[EMPTY_COMPLETION] blank'),
+      new Error('[EMPTY_REASONING] nvidia/model finish_reason=length'),
+      new Error('[PARSE_FAILED:max_tokens] truncated')
+    ]) {
       const failure = failureFor(error, 'nvidia');
       expect(decideCallTransition({
         failure,
@@ -316,10 +320,12 @@ describe('seat failure budget and parking', () => {
   it('parks cap failures immediately, manager cap/TPM immediately, and generic failures after two', () => {
     const maxTokens = failureFor(new Error('[PARSE_FAILED:max_tokens]'), 'gemini');
     const empty = failureFor(new Error('[EMPTY_COMPLETION]'), 'gemini');
+    const reasoning = failureFor(new Error('[EMPTY_REASONING] finish_reason=length'), 'nvidia');
     const cap = failureFor(new Error('context length cap'), 'gemini');
     const generic = failureFor(new Error('[SERVER_ERROR_503] down'), 'gemini');
     expect(evaluateSeatFailureParking({ seatKind: 'analyst', failure: maxTokens, failures: 1 })).toEqual({ parkNow: true, reason: 'max_tokens' });
     expect(evaluateSeatFailureParking({ seatKind: 'critic', failure: empty, failures: 1 })).toEqual({ parkNow: true, reason: 'empty_completion' });
+    expect(evaluateSeatFailureParking({ seatKind: 'analyst', failure: reasoning, failures: 1 })).toEqual({ parkNow: true, reason: 'reasoning_exhausted' });
     expect(evaluateSeatFailureParking({ seatKind: 'analyst', failure: cap, capOrTpm: true, failures: 1 })).toEqual({ parkNow: false, reason: null });
     expect(evaluateSeatFailureParking({ seatKind: 'manager', failure: cap, capOrTpm: true, failures: 1 })).toEqual({ parkNow: true, reason: 'cap_or_tpm' });
     expect(evaluateSeatFailureParking({ seatKind: 'analyst', failure: generic, failures: 1 })).toEqual({ parkNow: false, reason: null });

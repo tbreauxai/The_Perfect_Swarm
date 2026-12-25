@@ -3,6 +3,9 @@
  * makes every final call. Default off; when off the existing afternoon path runs.
  */
 
+import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
+import { formatDossierGapLine, getDossierEntryGaps } from './unifiedDossier.ts';
+
 export const AFTERNOON_SEAT_SCOPE_FLAG = 'AFTERNOON_SEAT_SCOPE';
 
 export function isAfternoonSeatScopeEnabled(
@@ -21,6 +24,9 @@ export interface LegDossier {
     form?: string;
     weather?: string;
     lineMove?: string;
+    pFinal?: string;
+    edgeHurdle?: string;
+    dataGaps?: string;
 }
 
 export interface ProposedLeg {
@@ -97,12 +103,14 @@ export interface PriceRecheckResult {
 export const SEAT_SCOPE_CRITIC_SYSTEM_INSTRUCTION = `You are the Risk Critic. Review only the proposed legs supplied below. Do not review any other game or row.
 You do not pass or fail a leg. You do not approve or veto a leg or a parlay. You do not issue a verdict or status.
 For each proposed leg, answer with risks only: what can go wrong, how serious it is (low, medium, or high), and why the leg may not succeed.
+Each leg includes a compact game key-numbers block for its event. Use it. Never call the game unknown or say data is missing when the block supplies it; treat only the fields listed under Data gaps as missing.
 Map your output leg by leg to the supplied leg ids and rows. Return one JSON object and nothing else:
 {"seat":"critic","legs":[{"legId":"L1","row":"R12","severity":"low|medium|high","risks":[{"risk":"what can go wrong","severity":"low|medium|high","whyLegMayFail":"why it may not succeed"}]}]}
 Rules: use only supplied leg ids and rows; no pass, fail, veto, approve, or verdict fields; JSON only.`;
 
 export const SEAT_SCOPE_MANAGER_SYSTEM_INSTRUCTION = `You are the Manager (GodView Compiler). You make the final call on every proposed leg and on the parlay.
-You receive only both analysts' proposed legs with their stated reasons, the Risk Critic's per-leg risks, the requested parlay scope, and the parlay constraints. You do not receive the full board.
+You receive only both analysts' proposed legs with their stated reasons, a compact game key-numbers block for each leg's event, the Risk Critic's per-leg risks, the requested parlay scope, and the parlay constraints. You do not receive the full board.
+Each leg includes the compact game key-numbers block. Use it. Do not decline a leg for missing data that the block supplies; only true Data gaps are missing.
 Accept or decline every proposed leg. When you keep a leg the critic rates high risk, you must state why you accept the risk in riskAcceptanceReason. If you cannot fill the requested scope, set needsSecondRound true and, for each declined leg, give your reason and what would make a leg acceptable there (a different market, a safer spread or total, another start time, a game you trust more).
 Return one JSON object and nothing else:
 {"seat":"manager","targetLegs":3,"decisions":[{"legId":"L1","row":"R12","decision":"accept|decline","reason":"...","riskAcceptanceReason":"required for accepted high-risk legs"}],"parlay":{"legIds":["L1"],"reason":"...","riskAcceptanceReason":"required if any kept leg is high risk"},"needsSecondRound":false,"managerBrief":"..."}
@@ -139,15 +147,23 @@ export function parseJsonObjectFromText(text: unknown): Record<string, any> | nu
 }
 
 function renderDossier(dossier: LegDossier | undefined): string[] {
-    if (!dossier) return ['- Key numbers: not provided', '- Injuries: not provided', '- Ratings: not provided', '- Form: not provided', '- Weather: not provided', '- Line move: not provided'];
-    return [
-        `- Key numbers: ${clampText(dossier.keyNumbers || 'not provided', 320)}`,
-        `- Injuries: ${clampText(dossier.injuries || 'not provided', 320)}`,
-        `- Ratings: ${clampText(dossier.ratings || 'not provided', 240)}`,
-        `- Form: ${clampText(dossier.form || 'not provided', 240)}`,
-        `- Weather: ${clampText(dossier.weather || 'not provided', 200)}`,
-        `- Line move: ${clampText(dossier.lineMove || 'not provided', 260)}`
-    ];
+    if (!dossier) return ['- Key numbers: not provided', '- Data gaps: no dossier entry for this event'];
+    const lines: string[] = [];
+    const add = (label: string, value: string | undefined, max: number) => {
+        const text = clampText(value, max);
+        if (text) lines.push(`- ${label}: ${text}`);
+    };
+    add('Key numbers', dossier.keyNumbers, 200);
+    add('Form', dossier.form, 180);
+    add('Injuries', dossier.injuries, 180);
+    add('Ratings', dossier.ratings, 140);
+    add('Line move', dossier.lineMove, 180);
+    add('Weather', dossier.weather, 130);
+    add('pFinal', dossier.pFinal, 100);
+    add('Edge hurdle', dossier.edgeHurdle, 100);
+    add('Data gaps', dossier.dataGaps || 'none reported', 150);
+    if (lines.length === 0) return ['- Key numbers: not provided', '- Data gaps: no dossier entry for this event'];
+    return lines;
 }
 
 /** Critic prompt: only the proposed legs, each with dossier, price, and the analyst's stated reason. */
@@ -170,7 +186,7 @@ export function buildCriticPrompt(input: { legs: ProposedLeg[]; round?: number }
             ''
         );
     }
-    lines.push('Return risks only. Do not pass, fail, approve, or veto any leg.');
+    lines.push('Return risks only. Do not pass, fail, approve, or veto any leg. Use the supplied game key numbers; never claim data is missing when it is present.');
     return lines.join('\n');
 }
 
@@ -208,6 +224,8 @@ export function buildManagerPrompt(input: {
             `Price: ${clampText(leg.price ?? 'not provided', 60)}`,
             `Proposed by: ${clampText(leg.analystSeat, 60)}${leg.analystRole ? ` (${clampText(leg.analystRole, 80)})` : ''}`,
             `Analyst stated reason: ${clampText(leg.reason || 'not provided', 420)}`,
+            'Game key numbers:',
+            ...renderDossier(leg.dossier),
             `Critic risks: ${criticText}`,
             ''
         );
@@ -215,7 +233,7 @@ export function buildManagerPrompt(input: {
     if (input.managerBrief) {
         lines.push('Manager brief from the prior round:', clampText(input.managerBrief, 1400), '');
     }
-    lines.push('Decide every leg and the parlay. If you keep a high-risk leg, state why you accept the risk.');
+    lines.push('Decide every leg and the parlay. Use the supplied game key numbers; decline only for true Data gaps. If you keep a high-risk leg, state why you accept the risk.');
     return lines.join('\n');
 }
 
@@ -752,6 +770,124 @@ export async function runSeatScopedSynthesis(input: {
     return { finalAnalysis, decision, criticRisks, priceRecheck, metrics };
 }
 
+function extractSideFormAndMargin(fundamentals: string): string | undefined {
+    const text = String(fundamentals || '').trim();
+    if (!text || /^Unavailable$/i.test(text)) return undefined;
+    const parts: string[] = [];
+    for (const side of ['Home', 'Away'] as const) {
+        const sideMatch = text.match(new RegExp(`${side}\\s*(?:\\(([^)]+)\\))?\\s*:([\\s\\S]*?)(?=\\b(?:Home|Away)\\s*(?:\\([^)]+\\))?\\s*:|$)`, 'i'));
+        if (!sideMatch) continue;
+        const label = (sideMatch[1] || side).trim();
+        const body = sideMatch[2] || '';
+        const wl = body.match(/(?:W-L\s*)?(\d+-\d+)/)?.[1];
+        const net = body.match(/(?:Net\s*Margin|Net|Diff)\s*:?\s*([+-]?\d+(?:\.\d+)?)/i)?.[1];
+        const l5 = body.match(/\bL5:\s*(\d+-\d+)/i)?.[1];
+        const bits = [wl, net !== undefined ? `net ${net}` : '', l5 ? `L5 ${l5}` : ''].filter(Boolean);
+        if (bits.length > 0) parts.push(`${label}: ${bits.join(' ')}`);
+    }
+    return parts.length > 0 ? parts.join(' | ') : clampText(text, 200);
+}
+
+function extractHealthAndOuts(injuries: string): string | undefined {
+    const text = String(injuries || '').trim();
+    if (!text || /^Unavailable$/i.test(text)) return undefined;
+    const health = text.match(/Health\s*Balance:\s*([^|\n]+)/i)?.[1]?.trim();
+    const summary = text.match(/Summary:\s*([^|\n]+)/i)?.[1]?.trim();
+    if (!health && !summary && /injury[^|\n]*(?:unavailable|unknown|not available)|no injury (?:data|rows)/i.test(text)) {
+        return clampText(text, 180);
+    }
+    const outCounts = [...text.matchAll(/(\d+)\s+OUT\b/gi)]
+        .map((m) => Number(m[1]))
+        .filter((n) => Number.isFinite(n));
+    const outText = outCounts.length > 0
+        ? `OUT count ${outCounts.join(' vs ')}`
+        : `${(text.match(/\bOUT\b/gi) || []).length} OUT listed`;
+    const parts = [
+        health ? `Health Balance: ${health}` : '',
+        outText,
+        summary ? `Summary: ${summary}` : ''
+    ].filter(Boolean);
+    return parts.length > 0 ? parts.join(' | ') : clampText(text, 180);
+}
+
+function marketSegments(market: string): string[] {
+    return String(market || '').split(/[|\n]/).map((s) => s.trim()).filter(Boolean);
+}
+
+function extractMarketKeyNumbers(market: string, rows?: string): string | undefined {
+    const segs = marketSegments(market).filter((s) => /^(?:Open|Current|Spread|Line|Total|Delta)\b/i.test(s) || /(?:open|current)\s*:/i.test(s));
+    if (segs.length > 0) return clampText(segs.slice(0, 2).join(' | '), 190);
+    const rowText = String(rows || '').trim();
+    if (rowText) return clampText(rowText, 190);
+    const text = String(market || '').trim();
+    return text && !/^Unavailable$/i.test(text) ? clampText(text, 160) : undefined;
+}
+
+function extractMarketLineMove(market: string): string | undefined {
+    const text = String(market || '').trim();
+    if (!text || /^Unavailable$/i.test(text)) return undefined;
+    const segs = marketSegments(text).filter((s) => /steam|divergence|line move|against|toward|moved/i.test(s));
+    return segs.length > 0 ? clampText(segs.join(' | '), 190) : clampText(text, 160);
+}
+
+function mergeLegDossier(primary: LegDossier | undefined, fallback: LegDossier | undefined): LegDossier | undefined {
+    if (!primary) return fallback;
+    if (!fallback) return primary;
+    const out: LegDossier = { ...fallback };
+    for (const key of Object.keys(primary) as Array<keyof LegDossier>) {
+        const value = primary[key];
+        if (value !== undefined && value !== null && String(value).trim() !== '' && !/^not provided$/i.test(String(value).trim())) {
+            (out as any)[key] = value;
+        }
+    }
+    if (primary.dataGaps) out.dataGaps = primary.dataGaps;
+    return out;
+}
+
+/** Compact per-event key numbers for seat-scope prompts from the Hop-1 unified dossier entry. */
+export function buildLegDossierFromUnifiedEntry(entry: UnifiedGameDossierEntry | null | undefined): LegDossier {
+    if (!entry) return { dataGaps: 'no dossier entry for this event' };
+    const gapParts: string[] = [];
+    const gapLine = formatDossierGapLine(getDossierEntryGaps(entry), entry.gapNotes);
+    if (gapLine) gapParts.push(gapLine);
+    if (entry.injuryStatus && entry.injuryStatus !== 'available') {
+        gapParts.push(clampText(entry.injuryStatusReason || 'injury data unknown', 100));
+    }
+    const dataGaps = gapParts.join('; ') || 'none reported';
+    const market = String(entry.market || '');
+    const pFinal = (entry as any).pFinal ?? (entry as any).p_final;
+    const edgeHurdle = (entry as any).edgeHurdle ?? (entry as any).edge_hurdle;
+    return {
+        keyNumbers: extractMarketKeyNumbers(market, entry.rows),
+        injuries: extractHealthAndOuts(String(entry.injuries || '')),
+        form: extractSideFormAndMargin(String(entry.fundamentals || '')),
+        weather: entry.weather && !/^Unavailable$/i.test(entry.weather) ? clampText(entry.weather, 130) : undefined,
+        lineMove: extractMarketLineMove(market),
+        ...(pFinal !== undefined && pFinal !== null ? { pFinal: clampText(pFinal, 100) } : {}),
+        ...(edgeHurdle !== undefined && edgeHurdle !== null ? { edgeHurdle: clampText(edgeHurdle, 100) } : {}),
+        dataGaps
+    };
+}
+
+/** Row -> event/game map and per-event dossiers from the unified dossier (Hop-1 output). */
+export function buildSeatScopeEventContext(entries: UnifiedGameDossierEntry[] | null | undefined): {
+    gameByRow: Record<string, { eventId?: string; game?: string; line?: string }>;
+    dossierByEvent: Record<string, LegDossier>;
+} {
+    const gameByRow: Record<string, { eventId?: string; game?: string; line?: string }> = {};
+    const dossierByEvent: Record<string, LegDossier> = {};
+    for (const entry of entries || []) {
+        if (!entry || !entry.eventId) continue;
+        dossierByEvent[entry.eventId] = buildLegDossierFromUnifiedEntry(entry);
+        for (const m of String(entry.rows || '').matchAll(/\b(R\d+)\s*:\s*([^|]*)/gi)) {
+            const row = String(m[1] || '').toUpperCase();
+            if (!row || gameByRow[row]) continue;
+            gameByRow[row] = { eventId: entry.eventId, game: entry.matchup, line: `${row}:${String(m[2] || '').trim()}` };
+        }
+    }
+    return { gameByRow, dossierByEvent };
+}
+
 /** Build per-game dossier from request data for one proposed leg. Only that game's lines are included. */
 export function buildLegDossierFromData(data: string, input: { eventId?: string; game?: string; row?: string }): LegDossier {
     const lines = String(data || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -784,7 +920,9 @@ export function buildLegDossierFromData(data: string, input: { eventId?: string;
         ratings: pick(/\b(rating|rank|power|net rating|elo)\b/i),
         form: pick(/\b(L10|L5|form|record|streak|last \d+)\b/i),
         weather: pick(/\b(weather|wind|temp|precip|dome|rain|snow)\b/i),
-        lineMove: pick(/\b(steam|divergence|line move|moved|open|close|line_move)\b/i)
+        lineMove: pick(/\b(steam|divergence|line move|moved|open|close|line_move)\b/i),
+        pFinal: pick(/\b(?:pFinal|p_final|final probability)\b/i, 120),
+        edgeHurdle: pick(/\b(?:edge hurdle|edgeHurdle|edge_hurdle)\b/i, 120)
     };
 }
 
@@ -794,7 +932,15 @@ export function collectProposedLegs(input: {
     citedRows: Array<{ row: string; line: string }>;
     data: string;
     gameByRow?: Record<string, { eventId?: string; game?: string; line?: string }>;
+    dossierByEvent?: Record<string, LegDossier> | Map<string, LegDossier>;
 }): ProposedLeg[] {
+    const dossierFor = (eventId: string | undefined, game: string | undefined, row: string): LegDossier => {
+        const fromData = buildLegDossierFromData(input.data, { eventId, game, row });
+        const fromEvent = eventId
+            ? (input.dossierByEvent instanceof Map ? input.dossierByEvent.get(eventId) : input.dossierByEvent?.[eventId])
+            : undefined;
+        return mergeLegDossier(fromEvent, fromData) || fromData;
+    };
     const citedByRow = new Map(input.citedRows.map((r) => [String(r.row).toUpperCase(), r.line]));
     const legs: ProposedLeg[] = [];
     const seen = new Set<string>();
@@ -812,7 +958,7 @@ export function collectProposedLegs(input: {
             const reason = String(pk?.reason ?? pk?.note ?? sc.key_risk ?? sc.summary ?? '').trim();
             const eventId = String(pk?.event_id ?? pk?.eventId ?? gameInfo.eventId ?? extractEventIdFromLine(line, input.data) ?? '').trim() || undefined;
             const price = pk?.price ?? extractPriceFromLine(line);
-            const dossier = buildLegDossierFromData(input.data, { eventId, game: gameInfo.game, row });
+            const dossier = dossierFor(eventId, gameInfo.game, row);
             legs.push({
                 legId: `L${legs.length + 1}`,
                 row,
@@ -847,7 +993,7 @@ export function collectProposedLegs(input: {
                 analystRole: role || undefined,
                 reason: String(sc.key_risk || 'Proposed parlay leg.').trim(),
                 round: 1,
-                dossier: buildLegDossierFromData(input.data, { eventId, game: gameInfo.game, row })
+                dossier: dossierFor(eventId, gameInfo.game, row)
             });
         }
     }
