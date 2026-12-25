@@ -124,11 +124,11 @@ export class SwarmKnowledgeRepository {
         let list: AnalysisOutcomeRecord[];
 
         const filterAppId = filter?.appId;
-        if (filterAppId && this.appIndices.has(filterAppId)) {
+        if (filterAppId) {
             const ids = this.appIndices.get(filterAppId) ?? [];
             list = ids.flatMap(id => {
                 const outcome = this.outcomes.get(id);
-                return outcome ? [outcome] : [];
+                return outcome && outcome.appId === filterAppId ? [outcome] : [];
             });
         } else {
             list = Array.from(this.outcomes.values());

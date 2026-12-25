@@ -974,3 +974,12 @@ Base: `main` `6c240978`. Group E audit finding 9.
 - [x] Codesmith: steam now requires a usable opening timestamp and a later current timestamp; missing, unusable, or stale opening timestamps set a named `steamUnavailableReason` (`steam_unavailable_missing_opening_time`, `steam_unavailable_unusable_opening_time`, `steam_unavailable_stale_opening_time`; missing current time also named). Report `steam` and `freshness` summaries carry `steamUnavailableCount`/`steamUnavailableReasons`; freshness prompt and movement fields show the named reason. Removed the `current_line_age` window fallback.
 - [x] QA: new regressions in `lineMovement.test.ts` cover missing opening timestamp, stale opening timestamp, and real steam still detected; existing real-steam fixtures now include an opening timestamp. Changed-path tests 3 files / 58 tests pass; full shadow-swarm suite 8 files / 132 tests pass; `npm run lint` exit 0; `npm run build` exit 0.
 - [ ] Not done: deploy, Render env changes, Qdrant writes, editing `pick.json`.
+
+---
+
+## **[Shadow Outcome App Scope & Grade Learning Path | 2026-12-25 | `fix/dossier-outcome-app-scope`]**
+Base: `main` `1ecde347`. Group F audit findings 10 and 11.
+- [x] Verified Finding 10 still present: `SwarmKnowledgeRepository.queryOutcomes({ appId })` fell back to all outcomes when the app index was absent. Fixed to always scope by `appId` (empty list when no index) and filter by record `appId` at the query.
+- [x] Verified Finding 11 still present: `gradeDailyPick` wrote only `grade.json`; no outcome record reached the learning store. Fixed: settled grades now write an outcome record (`kind: outcome`, `workflowId: shadow-swarm:<pickId>`, `feedbackProcessed`, `predictedProbability`, `metrics.accuracyScore`, `outcome`/`probabilityOutcome`) through `SwarmKnowledgeRepository.recordOutcome` to Qdrant `swarm_learning` (appId `SHADOW_CALIBRATION_APP_ID` default `duelodds`). Calibration reads it on the next run through `restoreLearningState` -> `queryOutcomes` -> `hydrateFromOutcomeRecords`; learning reads the same outcome records.
+- [x] QA: new regressions in `src/swarm/feedback.test.ts` (cross-app outcome isolation) and `scripts/shadow-swarm/dailyLoop.test.ts` (settled grade writes Qdrant outcome and feeds calibration observations). Changed-path tests 2 files / 54 tests pass; full shadow-swarm suite 8 files / 133 tests pass; `npm run lint` exit 0; `npm run build` exit 0.
+- [ ] Not done: deploy, Render env changes, live Qdrant writes, editing `pick.json`, Supabase migrations.

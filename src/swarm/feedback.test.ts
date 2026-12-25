@@ -426,6 +426,26 @@ describe('SwarmKnowledgeRepository', () => {
         expect(insights.totalTokensSaved).toBe(250);
         expect(insights.bestParameters.cacheL1MaxEntries).toBe(DEFAULT_TUNABLE_PARAMETERS.cacheL1MaxEntries);
     });
+
+    it('scopes an appId outcome query to that app and never leaks another app rows', async () => {
+        const base = {
+            workflowId: 'wf-beta',
+            task: 'Beta task',
+            appId: 'app-beta',
+            finalInsightSnippet: 'Beta',
+            metrics: { qualityScore: 0.8, accuracyScore: 1, durationMs: 1, tokenSavings: 0 },
+            reward: { compositeReward: 0.8 },
+            parametersUsed: { ...DEFAULT_TUNABLE_PARAMETERS },
+            driftAlerts: [],
+            timestamp: 1000
+        } as any;
+        await repo.recordOutcome({ ...base, id: 'out-beta-1' });
+
+        expect(repo.queryOutcomes({ appId: 'app-alpha' })).toEqual([]);
+        expect(repo.queryOutcomes({ appId: 'app-missing' })).toEqual([]);
+        expect(repo.queryOutcomes({ appId: 'app-alpha', minReward: 0.5 })).toEqual([]);
+        expect(repo.queryOutcomes({ appId: 'app-beta' }).map((row) => row.id)).toEqual(['out-beta-1']);
+    });
 });
 
 describe('ContinuousFeedbackEngine (Unified Feedback Loop)', () => {

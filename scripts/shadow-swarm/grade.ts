@@ -6,6 +6,10 @@ import {
   type ShadowPickLeg,
 } from './daily.ts';
 import { clvPct } from './gradingMath.ts';
+import { DEFAULT_TUNABLE_PARAMETERS, type AnalysisOutcomeRecord } from '../../src/swarm/feedback/types.ts';
+import { globalFeedbackEngine } from '../../src/swarm/feedback.ts';
+import { getDefaultLearningStore, type QdrantLearningStore } from '../../src/swarm/learning-persistence.ts';
+import type { SwarmKnowledgeRepository } from '../../src/swarm/feedback/knowledgeRepository.ts';
 
 export type ShadowLegResult = 'win' | 'loss' | 'push' | 'void' | 'pending';
 export type ShadowParlayResult = 'win' | 'loss' | 'push' | 'pending' | 'no_play';
@@ -97,6 +101,12 @@ export interface ShadowGrade {
   pendingEventIds: string[];
   stakeUnits: number;
   confidence: number;
+}
+
+export interface ShadowOutcomeFeedbackOptions {
+  appId?: string;
+  repository?: SwarmKnowledgeRepository;
+  learningStore?: QdrantLearningStore | null;
 }
 
 export class ShadowOutcomeError extends Error {
@@ -542,13 +552,107 @@ export async function readOutcomesFile(outcomesPath: string): Promise<ShadowOutc
   return parsed as ShadowOutcomesContract;
 }
 
+export async function recordShadowGradeOutcome(params: {
+  pick: ShadowLockedPick;
+  grade: ShadowGrade;
+  appId?: string;
+  repository?: SwarmKnowledgeRepository;
+  learningStore?: QdrantLearningStore | null;
+}): Promise<AnalysisOutcomeRecord | null> {
+  const { pick, grade } = params;
+  if (pick.status !== 'locked') return null;
+  if (grade.parlayResult !== 'win' && grade.parlayResult !== 'loss' && grade.parlayResult !== 'push') {
+    return null;
+  }
+  const outcome = grade.parlayResult;
+  const appId = params.appId?.trim() || process.env.SHADOW_CALIBRATION_APP_ID?.trim() || 'duelodds';
+  const accuracyScore = outcome === 'win' ? 1 : outcome === 'loss' ? 0 : 0.5;
+  const rawProbability = Number(pick.winProbability);
+  const predictedProbability =
+    Number.isFinite(rawProbability) && rawProbability > 0 && rawProbability < 1
+      ? rawProbability
+      : undefined;
+  const timestamp = Date.parse(grade.gradedAt) || Date.now();
+  const workflowId = `shadow-swarm:${pick.pickId}`;
+  const legsText = pick.legs.map((leg) => `${leg.rowId} ${leg.optionText}`).join(' + ');
+  const task = `Shadow Swarm daily parlay ${pick.date}: ${legsText}`;
+  const record = {
+    id: `shadow-outcome:${appId}:${pick.pickId}`,
+    workflowId,
+    task,
+    appId,
+    finalInsightSnippet: `SHADOW ${outcome.toUpperCase()}: ${legsText}`,
+    source: 'shadow-swarm',
+    pickId: pick.pickId,
+    date: pick.date,
+    snapshotId: pick.snapshotId,
+    runId: pick.runId,
+    outcome,
+    probabilityOutcome: outcome,
+    ...(outcome === 'push' ? {} : { predictionCorrect: outcome === 'win' }),
+    ...(predictedProbability !== undefined ? { predictedProbability } : {}),
+    gradedAt: timestamp,
+    feedbackProcessed: true,
+    legs: grade.legs.map((leg) => ({
+      rowId: leg.rowId,
+      eventId: leg.eventId,
+      optionText: leg.optionText,
+      result: leg.result,
+      clvPercent: leg.clvPercent,
+    })),
+    agentRoles: ['Shadow Quant Proposer', 'Shadow Market Proposer', 'Shadow Risk Critic', 'Shadow Manager'],
+    metrics: {
+      workflowId,
+      task,
+      appId,
+      durationMs: 0,
+      targetTier: 'complex' as const,
+      tokenSavings: 0,
+      tokensConsumed: 0,
+      qualityScore: accuracyScore,
+      accuracyScore,
+      errorCount: 0,
+      hardErrorCount: 0,
+      failoverCount: 0,
+      anomalyCount: 0,
+      timestamp,
+      metadata: { source: 'shadow-swarm', pickId: pick.pickId, date: pick.date, parlayResult: outcome },
+    },
+    reward: {
+      compositeReward: accuracyScore,
+      components: {
+        qualityReward: 0,
+        accuracyReward: accuracyScore,
+        latencyPenalty: 0,
+        costPenalty: 0,
+        savingsReward: 0,
+      },
+      weights: { quality: 0.35, accuracy: 0.35, latency: 0.15, cost: 0.05, tokenSavings: 0.10 },
+      timestamp,
+    },
+    parametersUsed: { ...DEFAULT_TUNABLE_PARAMETERS },
+    driftAlerts: [],
+    timestamp,
+  } as unknown as AnalysisOutcomeRecord;
+  const repository = params.repository ?? globalFeedbackEngine.getKnowledgeRepository();
+  if (params.learningStore !== undefined) {
+    repository.setLearningStore(params.learningStore);
+  } else if (!params.repository) {
+    repository.setLearningStore(getDefaultLearningStore());
+  }
+  await repository.recordOutcome(record);
+  await repository.flush();
+  return record;
+}
+
 export async function gradeDailyPick(params: {
   pickPath: string;
   outcomesPath: string;
   outPath?: string;
   retryPending?: boolean;
   now?: Date;
-}): Promise<{ grade: ShadowGrade; gradePath: string }> {
+  feedback?: ShadowOutcomeFeedbackOptions;
+}): Promise<{ grade: ShadowGrade; gradePath: string; outcomeRecord: AnalysisOutcomeRecord | null }> {
   const pick = await readLockedPickFile(params.pickPath);
   const outcomes = await readOutcomesFile(params.outcomesPath);
   const gradePath = params.outPath ? path.resolve(params.outPath) : gradePathFor(params.pickPath);
@@ -571,5 +675,12 @@ export async function gradeDailyPick(params: {
   if (params.retryPending) grade.retryPending = true;
   await mkdir(path.dirname(gradePath), { recursive: true });
   await writeFile(gradePath, `${JSON.stringify(grade, null, 2)}\n`, 'utf8');
-  return { grade, gradePath };
+  const outcomeRecord = await recordShadowGradeOutcome({
+    pick,
+    grade,
+    appId: params.feedback?.appId,
+    repository: params.feedback?.repository,
+    learningStore: params.feedback?.learningStore,
+  });
+  return { grade, gradePath, outcomeRecord };
 }
