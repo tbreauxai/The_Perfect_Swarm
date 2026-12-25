@@ -1335,3 +1335,31 @@ Run `wf-1798235668452` (2026-12-25 21:54 UTC): a1 returned in 10.4s; a2 NVIDIA t
 - `npx vitest run src/swarm/providers/callExecutor.test.ts src/swarm/providers/nvidia.test.ts src/swarm/providers/gemini.test.ts src/swarm/failover-timeout.test.ts src/swarm/engine/retryRunBudget.test.ts src/swarm/engine/partialResult.test.ts src/swarm/engine/waveBudgetPacing.test.ts src/swarm/engine/seatScopeCriticFailover.test.ts src/swarm/engine/seatToolLoop.test.ts src/swarm/capabilityRegistry.test.ts`: 10 files / 118 tests passed.
 - `npx tsc --noEmit`: exit 0.
 - `npm run lint`: exit 0.
+
+---
+
+# Hop-1 RPC Timeout + 57014 Retry (`fix/hop1-rpc-timeout`)
+
+Base: `main` `fda5c557` (#470). PR only; no deploy, env, flag, model, roster, thinking, migration, or DuelOdds change.
+
+## Problem
+
+Live run `wf-1798235668452` (2026-12-25 21:54 UTC) logged HTTP 500/57014 `canceling statement due to statement timeout` for `get_injury_and_roster_delta_v1` and `get_matchup_fundamentals_v1`; the 4000ms `HOP1_TOOL_EXECUTION_TIMEOUT_MS` fired and the curated dossier ended with fundamentals gaps for 3 of 4 games.
+
+## Changes
+
+- `src/swarm/tools/duelodds/rpcClient.ts`: added `HOP1_RPC_TIMEOUT_MS = 15000` and `HOP1_RPC_RETRY_TIMEOUT_MS = 30000`; each attempt has an AbortController budget. A SQLSTATE 57014 failure gets exactly one retry with the longer budget; any other failure gets none. Every attempt logs one line: `[RPC] fn=... attempt=... elapsedMs=... status=... endpoint=...` plus `empty=`/`reason=` when present.
+- `src/swarm/engine/unifiedDossier.ts`: `HOP1_TOOL_EXECUTION_TIMEOUT_MS` is now 45000 (first 15s attempt plus one 30s retry; independent of seat deadlines). When fundamentals are still unusable after the retry, `fundamentalsUnavailableReason` is stored and the dossier gap line shows `Gaps: fundamentals; fundamentals unavailable: statement_timeout_57014: ...`.
+- `src/swarm/promptFitPolicy.ts`, `src/swarm/engine/seatScope.ts`, `src/swarm/engine/criticLegScope.ts`: pass `entry.fundamentalsUnavailableReason` into `formatDossierGapLine` so seats and critic prompts show the same reason.
+- Tests: `teamTrendsMissingInput.test.ts` (57014 retry succeeds with a longer budget than the first attempt; persistent 57014 makes exactly two attempts; per-attempt logs), `dossierCoverageGaps.test.ts` (persistent gap is `Unavailable` with the 57014 reason in dossier text), `unifiedDossier.totalPillars.test.ts` (constants: tool timeout >= 15000ms, retry budget longer than first attempt).
+
+## Timing note
+
+This workspace has no DuelOdds Supabase env, so no live RPC elapsed timing could be measured after the change. The live Render log window for the failing run is ~3s (21:54:37-21:54:40 UTC) and both RPCs already returned 57014 before the old 4s tool timeout; if retry logs still show 57014 near ~3s, the server-side statement timeout/query cost is the limit and the DuelOdds RPC query needs indexing (no migration in this repo).
+
+## Checks
+
+- `npx vitest run src/swarm/tools/duelodds/teamTrendsMissingInput.test.ts src/swarm/engine/dossierCoverageGaps.test.ts src/swarm/engine/unifiedDossier.totalPillars.test.ts src/swarm/engine/triagePipeline.test.ts`: 4 files / 51 tests passed.
+- `npx vitest run src/swarm/promptFitPolicy.test.ts src/swarm/engine/seatScope.test.ts src/swarm/engine/criticLegScope.test.ts`: 3 files / 46 tests passed.
+- `npx tsc --noEmit`: exit 0.
+- `npm run lint`: exit 0.

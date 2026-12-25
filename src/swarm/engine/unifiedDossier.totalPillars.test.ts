@@ -3,8 +3,10 @@ import {
   evaluateQualitativePillars,
   fetchTwoHopSlateDossier,
   formatUnifiedPerGameDossier,
+  HOP1_TOOL_EXECUTION_TIMEOUT_MS,
   weatherTotalVote,
 } from './unifiedDossier.ts';
+import { HOP1_RPC_RETRY_TIMEOUT_MS, HOP1_RPC_TIMEOUT_MS } from '../tools/duelodds/rpcClient.ts';
 import { getRoleToolNames } from './seatToolLoop.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { ToolRegistry } from '../tools/registry.ts';
@@ -93,6 +95,17 @@ describe('total-side dossier pillars (P7)', () => {
       entry({ eventId: 'nfl-401873078', weather: SEVERE_OUTDOOR_WEATHER }),
     ]);
     expect(formatted.text).toContain('Weather: Conditions: Rain');
+  });
+});
+
+describe('Hop-1 RPC timeout budgets', () => {
+  it('keeps the Hop-1 tool timeout at least 15000ms and the 57014 retry budget longer', () => {
+    expect(HOP1_TOOL_EXECUTION_TIMEOUT_MS).toBeGreaterThanOrEqual(15000);
+    expect(HOP1_RPC_TIMEOUT_MS).toBeGreaterThanOrEqual(15000);
+    expect(HOP1_RPC_RETRY_TIMEOUT_MS).toBeGreaterThan(HOP1_RPC_TIMEOUT_MS);
+    expect(HOP1_TOOL_EXECUTION_TIMEOUT_MS).toBeGreaterThanOrEqual(
+      HOP1_RPC_TIMEOUT_MS + HOP1_RPC_RETRY_TIMEOUT_MS
+    );
   });
 });
 

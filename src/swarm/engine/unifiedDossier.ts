@@ -7,6 +7,7 @@ import type { ToolEvidenceItem } from './seatToolLoop.ts';
 import type { MarketToolRecord } from '../tools/marketRowBinding.ts';
 import { isEmptyToolSummary, type ToolCallTraceEntry } from '../tools/pullBeforePass.ts';
 import { isIndoorLeagueGame } from '../tools/duelodds/environmentWeather.ts';
+import { HOP1_RPC_RETRY_TIMEOUT_MS, HOP1_RPC_TIMEOUT_MS } from '../tools/duelodds/rpcClient.ts';
 import { americanOddsToImpliedPct } from '../math/probabilityMath.ts';
 import {
   extractInjuryUnknownReason,
@@ -65,6 +66,8 @@ export interface UnifiedGameDossierEntry {
   rows?: string;
   modelSignal?: string;
   fundamentals?: string;
+  /** Why fundamentals stayed unavailable after the tool/RPC retry. */
+  fundamentalsUnavailableReason?: string;
   injuries?: string;
   /** Named state of the injury read; unknown/unavailable when missing or failed. */
   injuryStatus?: InjuryDataState;
@@ -157,13 +160,19 @@ export function getDossierEntryGaps(entry?: UnifiedGameDossierEntry | null): Dos
 }
 
 /** Formats core pillar gaps plus optional per-side snapshot gap notes as one line. */
-export function formatDossierGapLine(gaps: string[], gapNotes?: string[]): string {
+export function formatDossierGapLine(
+  gaps: string[],
+  gapNotes?: string[],
+  fundamentalsUnavailableReason?: string,
+): string {
   const notes = (gapNotes || [])
     .map((note) => String(note || '').replace(/\s+/g, ' ').trim())
     .filter(Boolean);
   if (gaps.length === 0 && notes.length === 0) return '';
+  const reason = String(fundamentalsUnavailableReason || '').replace(/\s+/g, ' ').trim();
   const parts: string[] = [];
   if (gaps.length > 0) parts.push(gaps.join(', '));
+  if (reason && gaps.includes('fundamentals')) parts.push(`fundamentals unavailable: ${reason}`);
   if (notes.length > 0) parts.push(notes.join('; '));
   return `Gaps: ${parts.join('; ')}`;
 }
@@ -910,12 +919,36 @@ async function runWithConcurrencyLimit<T, R>(
   return results;
 }
 
-export const HOP1_TOOL_EXECUTION_TIMEOUT_MS = 4000;
+/** Covers one 15s RPC attempt plus one longer 30s 57014 retry; seat deadlines stay separate. */
+export const HOP1_TOOL_EXECUTION_TIMEOUT_MS = HOP1_RPC_TIMEOUT_MS + HOP1_RPC_RETRY_TIMEOUT_MS;
 export const HOP1_MAX_CONCURRENCY = 6;
 const HOP1_HARD_MAX_CONCURRENCY = 8;
 
 function isHop1TimeoutError(error?: string): boolean {
   return /\b(?:timeout|timed\s+out|exceeded\s+\d+ms|AbortError)\b/i.test(String(error || ''));
+}
+
+function buildFundamentalsUnavailableReason(
+  res: { success?: boolean; error?: string; empty?: boolean; summary?: string; data?: any },
+  rawSummary: string,
+): string {
+  const missing = res?.data?.missingInput;
+  const missingReason = typeof missing?.reason === 'string'
+    ? missing.reason.replace(/\s+/g, ' ').trim()
+    : '';
+  const errorMessage = String(res?.data?.message || '').replace(/\s+/g, ' ').trim();
+  const haystack = [missingReason, errorMessage, res?.error, rawSummary].filter(Boolean).join(' ');
+  if (/\b57014\b|canceling statement due to statement timeout|statement timeout/i.test(haystack)) {
+    const detail = missingReason || errorMessage || rawSummary;
+    return `statement_timeout_57014${detail ? `: ${detail}` : ''}`.slice(0, 240);
+  }
+  if (!res.success) {
+    const base = res.error || errorMessage || 'fundamentals_unavailable';
+    return `tool_error: ${base}${missingReason ? `: ${missingReason}` : ''}`.slice(0, 240);
+  }
+  if (res.empty === true) return 'empty_fundamentals: fundamentals tool returned an empty result';
+  if (rawSummary) return `unusable_fundamentals_summary: ${rawSummary}`.slice(0, 240);
+  return 'empty_tool_summary: fundamentals tool returned no summary';
 }
 
 /**
@@ -1165,7 +1198,13 @@ export async function fetchTwoHopSlateDossier(
         ? compressDossierPillarSummary(call.tool, rawSummary)
         : undefined;
       if (call.tool === 'get_matchup_fundamentals') {
-        entry.fundamentals = compact && isUsableDossierPillarText(compact) ? compact : 'Unavailable';
+        const usable = Boolean(compact && isUsableDossierPillarText(compact));
+        entry.fundamentals = usable ? compact : 'Unavailable';
+        if (usable) {
+          delete entry.fundamentalsUnavailableReason;
+        } else {
+          entry.fundamentalsUnavailableReason = buildFundamentalsUnavailableReason(res, rawSummary);
+        }
         const margins = extractNumericMargins(entry.fundamentals);
         if (margins.length >= 2) {
           entry.netMarginGap = Math.abs((margins[0] ?? 0) - (margins[1] ?? 0));
@@ -1433,7 +1472,11 @@ function formatSingleGameEntry(
   if (entry.asOf && entry.asOf.trim()) {
     lines.push(`As of: ${entry.asOf.trim()}`);
   }
-  const gapLine = formatDossierGapLine(getDossierEntryGaps(entry), entry.gapNotes);
+  const gapLine = formatDossierGapLine(
+    getDossierEntryGaps(entry),
+    entry.gapNotes,
+    entry.fundamentalsUnavailableReason,
+  );
   if (gapLine) {
     lines.push(gapLine);
   }
@@ -1491,7 +1534,11 @@ function formatCompactOneLineEntry(
   const steamText = steamMatch?.[1];
   const steamPart = steamText !== undefined ? `Steam: ${steamText.trim()}` : 'Steam: NEUTRAL';
   const tagsPart = evalInfo.tags.length > 0 ? evalInfo.tags.join(', ') : `MarginGap ${evalInfo.netMarginGap.toFixed(1)}`;
-  const gapLine = formatDossierGapLine(getDossierEntryGaps(entry), entry.gapNotes);
+  const gapLine = formatDossierGapLine(
+    getDossierEntryGaps(entry),
+    entry.gapNotes,
+    entry.fundamentalsUnavailableReason,
+  );
   const gapPart = gapLine ? `${gapLine} | ` : '';
   const raw = `- ${entry.eventId} (${entry.matchup}): ${gapPart}${tagsPart} | ${healthPart} | ${steamPart}`;
   if (raw.length <= maxLineChars) return raw;
@@ -1774,7 +1821,11 @@ export function formatUnifiedPerGameDossier(
       const asOfLen = item.entry.asOf && item.entry.asOf.trim()
         ? 1 + `As of: ${item.entry.asOf.trim()}`.length
         : 0;
-      const gapLine = formatDossierGapLine(getDossierEntryGaps(item.entry), item.entry.gapNotes);
+      const gapLine = formatDossierGapLine(
+        getDossierEntryGaps(item.entry),
+        item.entry.gapNotes,
+        item.entry.fundamentalsUnavailableReason,
+      );
       const gapLen = gapLine ? 1 + gapLine.length : 0;
       // \nFundamentals: \nInjuries: \nMarket:  => 37 chars
       return sum + hdrLen + rowsLen + venueLen + asOfLen + gapLen + 37;
