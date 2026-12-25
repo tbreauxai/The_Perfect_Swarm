@@ -47,6 +47,8 @@ import { getProviderChunkLimits } from '../promptFitPolicy.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import { getModelCapabilities } from '../capabilityRegistry.ts';
+import { getSignalDeadlineAt } from '../utils/abort.ts';
+import { DEFAULT_RUN_DEADLINE_MS } from '../server/runLimits.ts';
 import { isScorecardMode } from './scorecard.ts';
 import { isAfternoonSeatScopeActive } from './seatScope.ts';
 import { evaluateEarlyExit } from './earlyExit.ts';
@@ -129,6 +131,20 @@ export interface ClusterPipelineResult {
 }
 
 /**
+ * Explicit analyst pool task timeout sized from the remaining run budget.
+ * Falls back to the full default run deadline when no run deadline is attached.
+ */
+export function resolveAnalystPoolTimeoutMs(
+    runDeadlineAt: number | undefined,
+    now: number = Date.now()
+): number {
+    if (runDeadlineAt !== undefined && Number.isFinite(runDeadlineAt) && runDeadlineAt > 0) {
+        return Math.max(1, Math.floor(runDeadlineAt - now));
+    }
+    return DEFAULT_RUN_DEADLINE_MS;
+}
+
+/**
  * Splits or partitions payload segments based on assigned provider token capacity:
  * targetChunkTokens = Math.min(providerMaxInputTokens * 0.75, 6000).
  * Guarantees no chunk exceeds the assigned model's input budget.
@@ -188,6 +204,12 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
     let workflowHierarchyMetrics: HierarchyMetrics | undefined;
     const coordinationSettings = settings?.coordinationSettings;
     const optSettings = settings?.optimizationSettings;
+    const runDeadlineAt = getSignalDeadlineAt((context as any)?.abortSignal as AbortSignal | undefined);
+    // Every pool batch gets an explicit timeout from the run budget, never the pool default.
+    const analystPoolOptions = () => ({
+        timeoutMs: resolveAnalystPoolTimeoutMs(runDeadlineAt),
+        ...(runDeadlineAt !== undefined ? { runDeadlineAt } : {})
+    });
 
     const allAnalystReports: any[][] = analysts.map((): any[] => []);
     const seatVisibilityList: NonNullable<ClusterPipelineResult['seatVisibility']> = [];
@@ -738,7 +760,8 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                 // Stage 1: Execute proposer seats first so they select candidate parlay/bet legs
                 const proposerReports = usePool
                     ? await globalPredictionWorkerPool.submitBatch(
-                        proposerEntries.map(({ analyst }) => () => executeAnalyst(analyst, headersPayload, 0))
+                        proposerEntries.map(({ analyst }) => () => executeAnalyst(analyst, headersPayload, 0)),
+                        analystPoolOptions()
                     )
                     : await Promise.all(
                         proposerEntries.map(({ analyst }) => executeAnalyst(analyst, headersPayload, 0))
@@ -854,7 +877,8 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                     // Stage 2: Execute Risk Critic seat(s) with Stage 1 proposed picks context
                     const criticReports = usePool
                         ? await globalPredictionWorkerPool.submitBatch(
-                            criticEntries.map(({ analyst }) => () => executeAnalyst(analyst, headersPayload, 0, proposedAuditContext))
+                            criticEntries.map(({ analyst }) => () => executeAnalyst(analyst, headersPayload, 0, proposedAuditContext)),
+                            analystPoolOptions()
                         )
                         : await Promise.all(
                             criticEntries.map(({ analyst }) => executeAnalyst(analyst, headersPayload, 0, proposedAuditContext))
@@ -871,7 +895,8 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             } else {
                 const chunkReports = usePool
                     ? await globalPredictionWorkerPool.submitBatch(
-                        analysts.map((analyst) => () => executeAnalyst(analyst, headersPayload, 0))
+                        analysts.map((analyst) => () => executeAnalyst(analyst, headersPayload, 0)),
+                        analystPoolOptions()
                     )
                     : await Promise.all(
                         analysts.map((analyst) => executeAnalyst(analyst, headersPayload, 0))

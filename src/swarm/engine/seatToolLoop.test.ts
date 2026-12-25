@@ -11,6 +11,7 @@ import {
 import { ToolRegistry } from '../tools/registry.ts';
 import type { SwarmTool } from '../tools/types.ts';
 import { DEFAULT_RUN_DEADLINE_MS } from '../server/runLimits.ts';
+import { MARKET_NVIDIA_SEAT_DEADLINE_MS } from '../capabilityRegistry.ts';
 
 function createMockTool(name: string, summary: string = `[${name} summary]`): SwarmTool {
   return {
@@ -550,12 +551,15 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     expect(res.report).toContain('picks');
   });
 
-  it('keeps two parallel NVIDIA proposer seats alive past the 150s request timeout in the 420s run window', async () => {
+  it('keeps two parallel NVIDIA proposer seats alive past the 150s request timeout in the 480s run window', async () => {
     vi.useFakeTimers();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       vi.setSystemTime(0);
-      expect(DEFAULT_RUN_DEADLINE_MS).toBe(420000);
+      expect(DEFAULT_RUN_DEADLINE_MS).toBe(480000);
+      const analystWindowMs = DEFAULT_RUN_DEADLINE_MS - RUN_CRITIC_STAGE_RESERVE_MS - RUN_AGGREGATION_RESERVE_MS;
+      expect(analystWindowMs).toBe(360000);
+      expect(analystWindowMs).toBeGreaterThanOrEqual(MARKET_NVIDIA_SEAT_DEADLINE_MS);
       const registry = new ToolRegistry([]);
       const seen: Record<string, number | undefined> = {};
       const a2Agent: any = {
