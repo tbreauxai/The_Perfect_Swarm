@@ -487,6 +487,8 @@ describe('shadow line freshness contract', () => {
       newestEligibleLineAgeMinutes: 0,
       ageUnavailableRows: 0,
       steamCount: 0,
+      steamUnavailableCount: 0,
+      steamUnavailableReasons: [],
       missingOpeningLineCount: 0,
     };
     const pick = buildLockedPick({

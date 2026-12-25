@@ -21,6 +21,10 @@ export const SHADOW_STEAM_THRESHOLD_MONEYLINE = SHADOW_STEAM_MOVE_THRESHOLD_MONE
 
 export const SHADOW_OPENING_LINE_MISSING = 'opening_missing' as const;
 export const SHADOW_OPENING_AS_OF_MISSING = 'opening_as_of_missing' as const;
+export const SHADOW_STEAM_UNAVAILABLE_MISSING_OPENING_TIME = 'steam_unavailable_missing_opening_time' as const;
+export const SHADOW_STEAM_UNAVAILABLE_UNUSABLE_OPENING_TIME = 'steam_unavailable_unusable_opening_time' as const;
+export const SHADOW_STEAM_UNAVAILABLE_STALE_OPENING_TIME = 'steam_unavailable_stale_opening_time' as const;
+export const SHADOW_STEAM_UNAVAILABLE_MISSING_CURRENT_TIME = 'steam_unavailable_missing_current_time' as const;
 
 const ISO_RX = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})/i;
 
@@ -585,19 +589,25 @@ export function buildRowLineMovement(params: {
   let windowBasis: RowLineMovement['windowBasis'] = 'unavailable';
   let withinSteamWindow = false;
   let windowAvailable = false;
-  if (!openingMissing && openingMs !== null && currentMs !== null) {
-    const diff = Math.max(0, Math.round((currentMs - openingMs) / 60000));
-    windowMinutes = diff;
-    windowBasis = 'open_to_current_asof';
-    withinSteamWindow = diff <= SHADOW_STEAM_WINDOW_MINUTES;
-    windowAvailable = true;
-  } else if (!openingMissing && freshness.ageMinutes !== null) {
-    // Freshness is the single source of current-line age; use it when the
-    // opening quote has no separate timestamp.
-    windowMinutes = freshness.ageMinutes;
-    windowBasis = 'current_line_age';
-    withinSteamWindow = freshness.ageMinutes <= SHADOW_STEAM_WINDOW_MINUTES;
-    windowAvailable = true;
+  let steamUnavailableReason: string | null = null;
+  if (!openingMissing && openingQuote.value !== null && currentValue !== null && delta !== null) {
+    if (openingMs === null) {
+      steamUnavailableReason = SHADOW_STEAM_UNAVAILABLE_MISSING_OPENING_TIME;
+    } else if (currentMs === null) {
+      steamUnavailableReason = SHADOW_STEAM_UNAVAILABLE_MISSING_CURRENT_TIME;
+    } else if (currentMs < openingMs) {
+      steamUnavailableReason = SHADOW_STEAM_UNAVAILABLE_UNUSABLE_OPENING_TIME;
+    } else {
+      const diff = Math.round((currentMs - openingMs) / 60000);
+      windowMinutes = diff;
+      windowBasis = 'open_to_current_asof';
+      if (diff > freshness.thresholdMinutes) {
+        steamUnavailableReason = SHADOW_STEAM_UNAVAILABLE_STALE_OPENING_TIME;
+      } else {
+        withinSteamWindow = diff <= SHADOW_STEAM_WINDOW_MINUTES;
+        windowAvailable = true;
+      }
+    }
   }
   const threshold = steamThresholdForKind(identity.marketKind);
   let steam = false;
@@ -609,6 +619,17 @@ export function buildRowLineMovement(params: {
   } else if (currentValue === null || openingQuote.value === null || delta === null) {
     steamStatus = 'window_unavailable';
     steamReason = 'current line is missing; steam cannot be computed';
+  } else if (steamUnavailableReason) {
+    steamStatus = 'window_unavailable';
+    if (steamUnavailableReason === SHADOW_STEAM_UNAVAILABLE_MISSING_OPENING_TIME) {
+      steamReason = `${steamUnavailableReason}: opening quote has no usable as-of timestamp; steam cannot be computed`;
+    } else if (steamUnavailableReason === SHADOW_STEAM_UNAVAILABLE_MISSING_CURRENT_TIME) {
+      steamReason = `${steamUnavailableReason}: current quote has no usable as-of timestamp; steam cannot be computed`;
+    } else if (steamUnavailableReason === SHADOW_STEAM_UNAVAILABLE_UNUSABLE_OPENING_TIME) {
+      steamReason = `${steamUnavailableReason}: opening as-of is after current line as-of; steam cannot be computed`;
+    } else {
+      steamReason = `${steamUnavailableReason}: opening timestamp is ${windowMinutes}m old and exceeds the ${freshness.thresholdMinutes}m freshness limit; steam cannot be computed`;
+    }
   } else if (!windowAvailable) {
     steamStatus = 'window_unavailable';
     steamReason = `steam window unavailable (opening asOf status ${openingQuote.asOfStatus}; current age ${freshness.ageStatus})`;
@@ -646,6 +667,7 @@ export function buildRowLineMovement(params: {
     steam,
     steamStatus,
     steamReason,
+    steamUnavailableReason,
     steamThreshold: threshold,
     windowMinutes,
     windowBasis,
@@ -675,7 +697,8 @@ export function formatMovementFields(movement: RowLineMovement): string {
     `delta=${formatSignedNumber(movement.delta)} direction=${movement.direction} ` +
     `currentAgeMinutes=${movement.currentAgeMinutes !== null ? movement.currentAgeMinutes : 'age_unavailable'} ` +
     `steam=${movement.steam}` +
-    `${movement.steam ? ` steamDirection=${movement.steamAgainstLeg ? 'steam_against_leg' : movement.steamForLeg ? 'steam_for_leg' : 'steam_side_unknown'}` : ''}`
+    `${movement.steam ? ` steamDirection=${movement.steamAgainstLeg ? 'steam_against_leg' : movement.steamForLeg ? 'steam_for_leg' : 'steam_side_unknown'}` : ''}` +
+    `${movement.steamUnavailableReason ? ` steamUnavailableReason=${movement.steamUnavailableReason}` : ''}`
   );
 }
 
@@ -687,6 +710,7 @@ export function formatMovementPromptCompact(movement: RowLineMovement): string {
     `open=${formatSignedNumber(movement.opening.value)} cur=${formatSignedNumber(movement.current.value)} ` +
     `delta=${formatSignedNumber(movement.delta)} ${movement.direction} ` +
     `steam=${movement.steam ? (movement.steamAgainstLeg ? 'STEAM_AGAINST_LEG' : 'STEAM') : 'false'}` +
-    `${movement.steam ? ` window=${movement.windowMinutes}m` : ''}`
+    `${movement.steam ? ` window=${movement.windowMinutes}m` : ''}` +
+    `${movement.steamUnavailableReason ? ` ${movement.steamUnavailableReason}` : ''}`
   );
 }

@@ -1003,7 +1003,7 @@ describe('shadow swarm run', () => {
     const request = makeDossierRequest();
     request.data = String(request.data).replace(
       'Market: ML Duke(-330) / Georgia Tech(+260) | SPR Duke -7.5(-110) / Georgia Tech +7.5(-110) | TOT O 148.5(-110) / U 148.5(-110) | Line history: 1 snapshot, no movement data | Steam: neutral (0 pts) | Divergence: none | as of 2026-12-19T17:00:00.000Z',
-      'Market: ML Duke(-330) / Georgia Tech(+260) | SPR Duke -7.5(-110) / Georgia Tech +7.5(-110) | TOT O 148.5(-110) / U 148.5(-110) | Open: SPR Duke -5.5(-110) / Georgia Tech +5.5(-110) -> Current: SPR Duke -7.5(-110) / Georgia Tech +7.5(-110) | Steam: TOWARD home Duke (-5.5 -> -7.5, 2.0 pts) | Divergence: none | as of 2026-12-19T17:00:00.000Z'
+      'Market: ML Duke(-330) / Georgia Tech(+260) | SPR Duke -7.5(-110) / Georgia Tech +7.5(-110) | TOT O 148.5(-110) / U 148.5(-110) | Open: SPR Duke -5.5(-110) / Georgia Tech +5.5(-110) (as of 2026-12-19T16:50:00.000Z) -> Current: SPR Duke -7.5(-110) / Georgia Tech +7.5(-110) | Steam: TOWARD home Duke (-5.5 -> -7.5, 2.0 pts) | Divergence: none | as of 2026-12-19T17:00:00.000Z'
     );
     const snapshot = adaptShadowSnapshot(request);
     const report = await runSwarm(snapshot, { timeoutMs: 5000, runId: 'run-steam-against-leg' });
@@ -1060,6 +1060,9 @@ describe('shadow swarm run', () => {
       steamForLegRowIds: ['R2'],
       steamAgainstLegCount: 1,
       steamAgainstLegRowIds: ['R1'],
+      steamUnavailableCount: 0,
+      steamUnavailableRowIds: [],
+      steamUnavailableReasons: [],
       missingOpeningLineCount: 10,
       missingOpeningLineRowIds: ['R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12'],
     });

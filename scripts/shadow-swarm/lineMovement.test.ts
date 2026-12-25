@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { buildRowLineFreshness, buildSnapshotBoardFreshness, formatBoardFreshnessPrompt } from './lineFreshness.ts';
+import { buildRowLineFreshness, buildSnapshotBoardFreshness, formatBoardFreshnessPrompt, runSteamSummary } from './lineFreshness.ts';
 import {
   buildMovementRuleText,
   buildRowLineMovement,
   SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE,
   SHADOW_STEAM_MOVE_THRESHOLD_POINTS,
+  SHADOW_STEAM_UNAVAILABLE_MISSING_OPENING_TIME,
+  SHADOW_STEAM_UNAVAILABLE_STALE_OPENING_TIME,
   SHADOW_STEAM_WINDOW_MINUTES,
 } from './lineMovement.ts';
 import {
@@ -85,7 +87,7 @@ function makePromptSnapshot(marketText: string, awayLabel: string, homeLabel: st
 describe('shadow opening/current line movement and steam contract', () => {
   it('unmoved row is not steam and carries opening/current quotes with own as-of and source', () => {
     const marketText = market(
-      'Open: SPR Home A -2.5(-110) / Away A +2.5(-110) | as of 2026-12-19T16:50:00.000Z -> Current: SPR Home A -2.5(-110) / Away A +2.5(-110)'
+      'Open: SPR Home A -2.5(-110) / Away A +2.5(-110) | (as of 2026-12-19T16:50:00.000Z) -> Current: SPR Home A -2.5(-110) / Away A +2.5(-110)'
     );
     const { movement, freshness } = movementFor({
       label: 'SPR Home A -2.5(-110)',
@@ -127,7 +129,7 @@ describe('shadow opening/current line movement and steam contract', () => {
   it('moved row is steam and Critic names steam_against_leg instead of silently approving', () => {
     // Away side opened +2.5, moved to +4.5: delta +2 is steam TOWARD home, AGAINST the away leg.
     const marketText = market(
-      'Open: SPR Home A -2.5(-110) / Away A +2.5(-110) -> Current: SPR Home A -4.5(-110) / Away A +4.5(-110)',
+      'Open: SPR Home A -2.5(-110) / Away A +2.5(-110) (as of 2026-12-19T16:50:00.000Z) -> Current: SPR Home A -4.5(-110) / Away A +4.5(-110)',
       'Steam: TOWARD home Home A (-2.5 -> -4.5, 2.0 pts)'
     );
     const { movement } = movementFor({
@@ -145,6 +147,7 @@ describe('shadow opening/current line movement and steam contract', () => {
     expect(movement.steamStatus).toBe('steam');
     expect(movement.steamAgainstLeg).toBe(true);
     expect(movement.steamForLeg).toBe(false);
+    expect(movement.steamUnavailableReason).toBeNull();
     expect(movement.steamThreshold).toBe(SHADOW_STEAM_MOVE_THRESHOLD_POINTS);
     expect(movement.windowMinutes).toBeLessThanOrEqual(SHADOW_STEAM_WINDOW_MINUTES);
 
@@ -296,7 +299,7 @@ describe('shadow opening/current line movement and steam contract', () => {
     expect(proposer.prompt).not.toContain('opening=0');
 
     const openingOnlyAsOfMarket =
-      'SPR Home A -2.5(-110) / Away A +2.5(-110) | Open: SPR Home A -2.5(-110) / Away A +2.5(-110) | as of 2026-12-19T16:50:00.000Z -> Current: SPR Home A -2.5(-110) / Away A +2.5(-110)';
+      'SPR Home A -2.5(-110) / Away A +2.5(-110) | Open: SPR Home A -2.5(-110) / Away A +2.5(-110) | (as of 2026-12-19T16:50:00.000Z) -> Current: SPR Home A -2.5(-110) / Away A +2.5(-110)';
     const openingOnlyFreshness = buildRowLineFreshness({
       placedLine: 'SPR Home A -2.5(-110)',
       market: openingOnlyAsOfMarket,
@@ -318,9 +321,107 @@ describe('shadow opening/current line movement and steam contract', () => {
     expect(openingOnlyMovement.steamStatus).toBe('window_unavailable');
   });
 
+  it('requires a real opening timestamp for steam and names unavailable reasons', () => {
+    const missingOpeningTimeMarket = market(
+      'Open: SPR Home A -2.5(-110) / Away A +2.5(-110) -> Current: SPR Home A -4.5(-110) / Away A +4.5(-110)'
+    );
+    const missing = movementFor({
+      label: 'SPR Away A +4.5(-110)',
+      market: missingOpeningTimeMarket,
+      side: 'Away A',
+      header: HEADER,
+    }).movement;
+    expect(missing.opening.status).toBe('present');
+    expect(missing.opening.asOf).toBeNull();
+    expect(missing.opening.asOfStatus).toBe('opening_as_of_missing');
+    expect(missing.delta).toBe(2);
+    expect(missing.steam).toBe(false);
+    expect(missing.steamStatus).toBe('window_unavailable');
+    expect(missing.steamUnavailableReason).toBe(SHADOW_STEAM_UNAVAILABLE_MISSING_OPENING_TIME);
+    expect(missing.steamReason).toContain(SHADOW_STEAM_UNAVAILABLE_MISSING_OPENING_TIME);
+    expect(missing.windowMinutes).toBeNull();
+    expect(missing.windowBasis).toBe('unavailable');
+    expect(missing.withinSteamWindow).toBe(false);
+    const missingBoard = buildSnapshotBoardFreshness(
+      makePromptSnapshot(missingOpeningTimeMarket, 'Away A +4.5(-110)', 'Home A -4.5(-110)'),
+      { now: new Date(AS_OF) }
+    );
+    expect(formatBoardFreshnessPrompt(missingBoard)).toContain(SHADOW_STEAM_UNAVAILABLE_MISSING_OPENING_TIME);
+    expect(runSteamSummary(missingBoard)).toMatchObject({
+      steamCount: 0,
+      steamUnavailableCount: 2,
+      steamUnavailableRowIds: ['R1', 'R2'],
+      steamUnavailableReasons: [
+        { rowId: 'R1', reason: SHADOW_STEAM_UNAVAILABLE_MISSING_OPENING_TIME },
+        { rowId: 'R2', reason: SHADOW_STEAM_UNAVAILABLE_MISSING_OPENING_TIME },
+      ],
+    });
+
+    const staleOpeningMarket = market(
+      'Open: SPR Home A -2.5(-110) / Away A +2.5(-110) (as of 2026-12-19T12:00:00.000Z) -> Current: SPR Home A -4.5(-110) / Away A +4.5(-110)'
+    );
+    const stale = movementFor({
+      label: 'SPR Away A +4.5(-110)',
+      market: staleOpeningMarket,
+      side: 'Away A',
+      header: HEADER,
+    }).movement;
+    expect(stale.opening.status).toBe('present');
+    expect(stale.opening.asOf).toBe('2026-12-19T12:00:00.000Z');
+    expect(stale.delta).toBe(2);
+    expect(stale.steam).toBe(false);
+    expect(stale.steamStatus).toBe('window_unavailable');
+    expect(stale.steamUnavailableReason).toBe(SHADOW_STEAM_UNAVAILABLE_STALE_OPENING_TIME);
+    expect(stale.steamReason).toContain(SHADOW_STEAM_UNAVAILABLE_STALE_OPENING_TIME);
+    expect(stale.windowMinutes).toBe(300);
+    expect(stale.windowBasis).toBe('open_to_current_asof');
+    expect(stale.withinSteamWindow).toBe(false);
+    const staleBoard = buildSnapshotBoardFreshness(
+      makePromptSnapshot(staleOpeningMarket, 'Away A +4.5(-110)', 'Home A -4.5(-110)'),
+      { now: new Date(AS_OF) }
+    );
+    expect(formatBoardFreshnessPrompt(staleBoard)).toContain(SHADOW_STEAM_UNAVAILABLE_STALE_OPENING_TIME);
+    expect(runSteamSummary(staleBoard)).toMatchObject({
+      steamCount: 0,
+      steamUnavailableCount: 2,
+      steamUnavailableRowIds: ['R1', 'R2'],
+    });
+
+    const realSteamMarket = market(
+      'Open: SPR Home A -2.5(-110) / Away A +2.5(-110) (as of 2026-12-19T16:50:00.000Z) -> Current: SPR Home A -4.5(-110) / Away A +4.5(-110)'
+    );
+    const realSteam = movementFor({
+      label: 'SPR Away A +4.5(-110)',
+      market: realSteamMarket,
+      side: 'Away A',
+      header: HEADER,
+    }).movement;
+    expect(realSteam.steam).toBe(true);
+    expect(realSteam.steamStatus).toBe('steam');
+    expect(realSteam.steamUnavailableReason).toBeNull();
+    expect(realSteam.delta).toBe(2);
+    expect(realSteam.direction).toBe('up');
+    expect(realSteam.windowMinutes).toBe(10);
+    expect(realSteam.windowBasis).toBe('open_to_current_asof');
+    expect(realSteam.withinSteamWindow).toBe(true);
+    expect(realSteam.steamAgainstLeg).toBe(true);
+    expect(realSteam.steamForLeg).toBe(false);
+    const realSteamBoard = buildSnapshotBoardFreshness(
+      makePromptSnapshot(realSteamMarket, 'Away A +4.5(-110)', 'Home A -4.5(-110)'),
+      { now: new Date(AS_OF) }
+    );
+    expect(runSteamSummary(realSteamBoard)).toMatchObject({
+      steamCount: 2,
+      steamRowIds: ['R1', 'R2'],
+      steamUnavailableCount: 0,
+      steamUnavailableRowIds: [],
+      steamUnavailableReasons: [],
+    });
+  });
+
   it('proposer and Critic read the same steam constants and threshold boundary', () => {
     const oneSidedMarket =
-      'SPR Home A -4.5(-110) / Away A +4.5(-110) | Open: -2.5 -> Current: -4.5 | Steam: TOWARD home Home A (-2.5 -> -4.5, 2.0 pts) | as of 2026-12-19T17:00:00.000Z';
+      'SPR Home A -4.5(-110) / Away A +4.5(-110) | Open: -2.5 (as of 2026-12-19T16:50:00.000Z) -> Current: -4.5 | Steam: TOWARD home Home A (-2.5 -> -4.5, 2.0 pts) | as of 2026-12-19T17:00:00.000Z';
     const oneSidedAway = movementFor({
       label: 'SPR Away A +4.5(-110)',
       market: oneSidedMarket,
@@ -338,7 +439,7 @@ describe('shadow opening/current line movement and steam contract', () => {
     expect(CRITIC_WINDOW_MINUTES).toBe(SHADOW_STEAM_WINDOW_MINUTES);
 
     const atThresholdMarket = market(
-      `Open: SPR Home A -2.5(-110) / Away A +2.5(-110) -> Current: SPR Home A -${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS}(-110) / Away A +${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS}(-110)`
+      `Open: SPR Home A -2.5(-110) / Away A +2.5(-110) (as of 2026-12-19T16:50:00.000Z) -> Current: SPR Home A -${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS}(-110) / Away A +${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS}(-110)`
     );
     const atThreshold = movementFor({
       label: `SPR Home A -${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS}(-110)`,
@@ -351,7 +452,7 @@ describe('shadow opening/current line movement and steam contract', () => {
     expect(atThreshold.steam).toBe(false);
 
     const aboveThresholdMarket = market(
-      `Open: SPR Home A -2.5(-110) / Away A +2.5(-110) -> Current: SPR Home A -${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS + 0.5}(-110) / Away A +${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS + 0.5}(-110)`
+      `Open: SPR Home A -2.5(-110) / Away A +2.5(-110) (as of 2026-12-19T16:50:00.000Z) -> Current: SPR Home A -${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS + 0.5}(-110) / Away A +${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS + 0.5}(-110)`
     );
     const aboveThreshold = movementFor({
       label: `SPR Home A -${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS + 0.5}(-110)`,

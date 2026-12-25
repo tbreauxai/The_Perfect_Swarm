@@ -234,8 +234,13 @@ never zero and never the current line. Opening/current quotes keep their own as-
 One module `scripts/shadow-swarm/lineMovement.ts` owns the named constants
 `SHADOW_STEAM_MOVE_THRESHOLD_POINTS = 1.0`, `SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE = 20`,
 `SHADOW_STEAM_WINDOW_MINUTES = 30`, and `steamThresholdForKind`. A row is steam only when
-`|delta| > threshold` (strict) within the shared window; the window uses opening/current as-of when
-both exist, otherwise the freshness current-line age. `steamForLeg` and `steamAgainstLeg` mark the
+`|delta| > threshold` (strict) within the shared window, and the move needs a real, usable opening
+timestamp plus a later current line timestamp. If the opening timestamp is missing, unusable, or
+older than the freshness limit, the row is not steam and records a named `steamUnavailableReason`
+(`steam_unavailable_missing_opening_time`, `steam_unavailable_unusable_opening_time`,
+`steam_unavailable_stale_opening_time`, or `steam_unavailable_missing_current_time`) in the
+movement, freshness prompt, and report summaries (`steamUnavailableCount`, `steamUnavailableRowIds`,
+`steamUnavailableReasons`). `steamForLeg` and `steamAgainstLeg` mark the
 side relative to the row: positive spread/moneyline delta moves against the row, negative moves for
 it; totals use over=up/under=down.
 
@@ -247,8 +252,10 @@ the named reason, and the deterministic line guard forces `approve`/`risk` to `v
 (`vetoed_steam_against_leg`) instead of silent approval. The report records a `steam` summary
 (`thresholdPoints`, `thresholdMoneyline`, `windowMinutes`, `steamCount`/`steamRowIds`,
 `steamForLegCount`/`steamForLegRowIds`, `steamAgainstLegCount`/`steamAgainstLegRowIds`,
+`steamUnavailableCount`/`steamUnavailableRowIds`/`steamUnavailableReasons`,
 `missingOpeningLineCount`/`missingOpeningLineRowIds`); freshness summaries also include
-`steamCount` and `missingOpeningLineCount`, and daily catalog rows/locked legs carry `lineMovement`.
+`steamCount`, `steamUnavailableCount`/`steamUnavailableReasons`, and `missingOpeningLineCount`, and
+daily catalog rows/locked legs carry `lineMovement`.
 
 ## Model capability fit
 
@@ -443,8 +450,9 @@ One JSON file per run in `--out`, named
 - `finalStatus` (`ok`/`no_play`/`failed`), `finalManagerResult` (guarded ManagerResponse or null)
 - `steam`: `{ thresholdPoints, thresholdMoneyline, windowMinutes, rowsInBoard, steamCount, steamRowIds,
   steamForLegCount, steamForLegRowIds, steamAgainstLegCount, steamAgainstLegRowIds,
-  missingOpeningLineCount, missingOpeningLineRowIds }`; `freshness` also carries `steamCount` and
-  `missingOpeningLineCount`, plus `thresholdMinutes`, `referenceTime`, `rowsInBoard`,
+  steamUnavailableCount, steamUnavailableRowIds, steamUnavailableReasons,
+  missingOpeningLineCount, missingOpeningLineRowIds }`; `freshness` also carries `steamCount`,
+  `steamUnavailableCount`/`steamUnavailableReasons`, and `missingOpeningLineCount`, plus `thresholdMinutes`, `referenceTime`, `rowsInBoard`,
   `droppedForFreshness`, `staleRowIds`, `ageUnavailableRowIds`, `staleReasons[]` (`{ rowId, ageStatus,
   reason }`), and age range fields
 - `lessons`: `{ path, provided, hash, version, ruleCount, observationCount, rulesApplied[], observationsApplied[], rulesOmitted[], observationsOmitted[], promptSeats[] }` when `--lessons` was used (otherwise `provided: false`); `rulesApplied`/`observationsApplied` list only ids actually rendered in seat prompts, and omitted rules/observations are recorded in `rulesOmitted`/`observationsOmitted`

@@ -65,9 +65,11 @@ export interface RowLineMovement {
   steam: boolean;
   steamStatus: 'steam' | 'not_steam' | 'opening_missing' | 'window_unavailable';
   steamReason: string;
+  /** Named reason code when a move cannot be evaluated as steam. */
+  steamUnavailableReason: string | null;
   steamThreshold: number;
   windowMinutes: number | null;
-  windowBasis: 'open_to_current_asof' | 'current_line_age' | 'unavailable';
+  windowBasis: 'open_to_current_asof' | 'unavailable';
   withinSteamWindow: boolean;
   steamForLeg: boolean | null;
   steamAgainstLeg: boolean;
