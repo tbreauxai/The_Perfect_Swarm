@@ -4761,6 +4761,211 @@ export function trimAtCleanBoundary(text: string, maxChars: number): string {
     return trimmed.slice(0, maxChars).trimEnd();
 }
 
+export const LESSONS_SECTION_PREFIX = '\n\nLessons:\n';
+
+export interface LessonFitStats {
+    totalLessons: number;
+    keptLessons: number;
+    droppedLessons: number;
+    droppedLessonIds: string[];
+    originalChars: number;
+    sentChars: number;
+    trimmed: boolean;
+}
+
+export interface FittedLessonSection extends LessonFitStats {
+    section: string;
+    text: string;
+}
+
+interface ParsedLessonUnit {
+    id: string;
+    text: string;
+    isLesson: boolean;
+}
+
+function emptyFittedLessonSection(originalChars = 0, totalLessons = 0): FittedLessonSection {
+    return {
+        section: '',
+        text: '',
+        totalLessons,
+        keptLessons: 0,
+        droppedLessons: totalLessons,
+        droppedLessonIds: [],
+        originalChars,
+        sentChars: 0,
+        trimmed: totalLessons > 0
+    };
+}
+
+/**
+ * Fits historical lesson text into a char budget by keeping the highest-ranked
+ * complete lessons and dropping the tail. Non-lesson prompt blocks are never
+ * touched here; callers pass only the budget available for the lessons section.
+ * The returned `section` includes the leading "\n\nLessons:\n" prefix.
+ */
+export function fitLessonSectionToBudget(historicalContext: string, maxSectionChars: number): FittedLessonSection {
+    const raw = String(historicalContext || '').trim();
+    if (!raw) return emptyFittedLessonSection(0, 0);
+    const prefixLen = LESSONS_SECTION_PREFIX.length;
+    const fullSectionLen = prefixLen + raw.length;
+    const budget = Number.isFinite(maxSectionChars) ? Math.max(0, Math.floor(maxSectionChars)) : Number.MAX_SAFE_INTEGER;
+
+    const lines = raw.split(/\r?\n/);
+    const baselineRe = /^\[Baseline\s+(\d+)\]:\s*/i;
+    const baselineHeaderRe = /^Retrieved\s+(\d+)\s+relevant historical baselines from memory:\s*$/i;
+    const baselineLines = lines.filter(line => baselineRe.test(line));
+
+    if (baselineLines.length > 0) {
+        const headerIndex = lines.findIndex(line => baselineHeaderRe.test(line));
+        const originalHeader = headerIndex >= 0
+            ? lines[headerIndex]!
+            : `Retrieved ${baselineLines.length} relevant historical baselines from memory:`;
+        const units: ParsedLessonUnit[] = [];
+        let extraIndex = 0;
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i]!;
+            if (i === headerIndex || !line.trim()) continue;
+            const match = line.match(baselineRe);
+            if (match) {
+                units.push({ id: `Baseline ${match[1]}`, text: line, isLesson: true });
+            } else {
+                units.push({ id: `extra-${++extraIndex}`, text: line, isLesson: false });
+            }
+        }
+        const totalLessons = units.filter(unit => unit.isLesson).length;
+        if (budget >= fullSectionLen) {
+            return {
+                section: `${LESSONS_SECTION_PREFIX}${raw}`,
+                text: raw,
+                totalLessons,
+                keptLessons: totalLessons,
+                droppedLessons: 0,
+                droppedLessonIds: [],
+                originalChars: raw.length,
+                sentChars: fullSectionLen,
+                trimmed: false
+            };
+        }
+        const buildText = (kept: ParsedLessonUnit[]): string => {
+            const keptLessonCount = kept.filter(unit => unit.isLesson).length;
+            const header = keptLessonCount === totalLessons
+                ? originalHeader
+                : `Retrieved ${keptLessonCount} of ${totalLessons} relevant historical baselines from memory:`;
+            const body = kept.map(unit => unit.text).join('\n');
+            return body ? `${header}\n${body}` : header;
+        };
+        const kept: ParsedLessonUnit[] = [];
+        for (const unit of units) {
+            const candidate = buildText([...kept, unit]);
+            if (prefixLen + candidate.length <= budget) {
+                kept.push(unit);
+            } else if (unit.isLesson) {
+                break;
+            } else {
+                break;
+            }
+        }
+        const keptLessons = kept.filter(unit => unit.isLesson).length;
+        if (keptLessons === 0) {
+            return {
+                ...emptyFittedLessonSection(raw.length, totalLessons),
+                droppedLessonIds: units.filter(unit => unit.isLesson).map(unit => unit.id)
+            };
+        }
+        const text = buildText(kept);
+        const section = `${LESSONS_SECTION_PREFIX}${text}`;
+        if (section.length > budget) {
+            return {
+                ...emptyFittedLessonSection(raw.length, totalLessons),
+                droppedLessonIds: units.filter(unit => unit.isLesson).map(unit => unit.id)
+            };
+        }
+        const keptIds = new Set(kept.map(unit => unit.id));
+        const droppedIds = units.filter(unit => unit.isLesson && !keptIds.has(unit.id)).map(unit => unit.id);
+        return {
+            section,
+            text,
+            totalLessons,
+            keptLessons,
+            droppedLessons: totalLessons - keptLessons,
+            droppedLessonIds: droppedIds,
+            originalChars: raw.length,
+            sentChars: section.length,
+            trimmed: true
+        };
+    }
+
+    // Generic lesson text (no [Baseline N] markers): keep leading paragraphs or lines whole.
+    const genericHeaderMatch = raw.match(/^(Retrieved\s+\d+\s+lessons?[^\n]*|Lessons?):?[ \t]*(?:\r?\n|$)/i);
+    const header = genericHeaderMatch ? genericHeaderMatch[0].trim() : '';
+    const bodyText = genericHeaderMatch ? raw.slice(genericHeaderMatch[0].length).trim() : raw;
+    const paragraphs = bodyText.split(/\r?\n[ \t]*\r?\n+/).map(part => part.trim()).filter(Boolean);
+    const rawUnits = paragraphs.length > 1 ? paragraphs : bodyText.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const units: ParsedLessonUnit[] = rawUnits.map((text, idx) => ({
+        id: `lesson-${idx + 1}`,
+        text,
+        isLesson: true
+    }));
+    const totalLessons = units.length;
+    if (budget >= fullSectionLen) {
+        return {
+            section: `${LESSONS_SECTION_PREFIX}${raw}`,
+            text: raw,
+            totalLessons,
+            keptLessons: totalLessons,
+            droppedLessons: 0,
+            droppedLessonIds: [],
+            originalChars: raw.length,
+            sentChars: fullSectionLen,
+            trimmed: false
+        };
+    }
+    const separator = paragraphs.length > 1 ? '\n\n' : '\n';
+    const render = (keptUnits: ParsedLessonUnit[], keptCount: number): string => {
+        const renderedHeader = header
+            ? (/^Retrieved\s+\d+/i.test(header) ? `Retrieved ${keptCount} of ${totalLessons} lessons:` : header)
+            : '';
+        const body = keptUnits.map(unit => unit.text).join(separator);
+        return renderedHeader ? (body ? `${renderedHeader}\n${body}` : renderedHeader) : body;
+    };
+    const kept: ParsedLessonUnit[] = [];
+    for (const unit of units) {
+        const candidate = render([...kept, unit], kept.length + 1);
+        if (prefixLen + candidate.length <= budget) {
+            kept.push(unit);
+        } else {
+            break;
+        }
+    }
+    if (kept.length === 0) {
+        return {
+            ...emptyFittedLessonSection(raw.length, totalLessons),
+            droppedLessonIds: units.map(unit => unit.id)
+        };
+    }
+    const text = render(kept, kept.length);
+    const section = `${LESSONS_SECTION_PREFIX}${text}`;
+    if (section.length > budget) {
+        return {
+            ...emptyFittedLessonSection(raw.length, totalLessons),
+            droppedLessonIds: units.map(unit => unit.id)
+        };
+    }
+    const droppedIds = units.slice(kept.length).map(unit => unit.id);
+    return {
+        section,
+        text,
+        totalLessons,
+        keptLessons: kept.length,
+        droppedLessons: totalLessons - kept.length,
+        droppedLessonIds: droppedIds,
+        originalChars: raw.length,
+        sentChars: section.length,
+        trimmed: true
+    };
+}
+
 // ============================================================================
 // Shared critic page selector
 // ============================================================================
