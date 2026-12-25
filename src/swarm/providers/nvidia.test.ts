@@ -463,6 +463,46 @@ describe('NvidiaAdapter', () => {
         }
     });
 
+    it('gives quant a1 the 100s timeout and one retry on a Super fallback target', async () => {
+        const adapter = new NvidiaAdapter();
+        const capturedTimeouts: number[] = [];
+        const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+        const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(((ms: number) => {
+            capturedTimeouts.push(ms);
+            return originalTimeout(ms);
+        }) as any);
+        let attempts = 0;
+        globalThis.fetch = vi.fn().mockImplementation(async () => {
+            attempts++;
+            if (attempts === 1) {
+                const err = new Error('Request timed out');
+                err.name = 'TimeoutError';
+                throw err;
+            }
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({ choices: [{ message: { content: '{"seat":"a1"}' } }] })
+            } as any;
+        });
+
+        try {
+            const result = await adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+                prompt: 'Quant fallback prompt',
+                role: 'Proposer',
+                agentId: 'a1'
+            });
+            expect(result).toBe('{"seat":"a1"}');
+            expect(attempts).toBe(2);
+            expect(capturedTimeouts).toEqual([100_000, 100_000]);
+        } finally {
+            timeoutSpy.mockRestore();
+        }
+    });
+
     it('sends reasoning_effort and keeps response_format for reasoning models when responseMimeType is json', async () => {
         const adapter = new NvidiaAdapter();
         let capturedBody: any = null;

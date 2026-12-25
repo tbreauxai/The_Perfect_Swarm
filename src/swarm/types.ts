@@ -245,6 +245,8 @@ export interface AgentRunConfig {
     timeoutMs?: number;
     /** Page-aware seat call timeout budget from the capability profile (authoritative over flat role/provider caps). */
     seatTimeoutBudgetMs?: number;
+    /** Seat name passed by the seat loop so a fallback target can apply seat-specific deadlines. */
+    seatName?: string;
     /** Stops this seat's provider call when the run is aborted. */
     signal?: AbortSignal;
     /** Run-scoped seat call tracker shared across games for timeout diagnostics. */

@@ -75,7 +75,9 @@ import {
   getModelCapabilities,
   getProviderMaxOutputTokens,
   getSeatRuntimeBudget,
-  GEMINI_REQUEST_POLICY
+  GEMINI_REQUEST_POLICY,
+  QUANT_NVIDIA_CALL_DEADLINE_MS,
+  isNvidiaQuantSeat
 } from './capabilityRegistry.ts';
 import { classifyCallFailure } from './providers/callExecutor.ts';
 
@@ -481,12 +483,13 @@ export class Agent {
         const promptGameIdMatch = /\[PER-GAME DOSSIER event=([^\]\s]+)\]/.exec(prompt);
         const attemptGameId = config?.attemptGameId || (promptGameIdMatch ? promptGameIdMatch[1] : undefined);
         const roleNorm = this.role.toLowerCase();
+        const seatHint = String((config as any)?.seatName || this.id || this.role || '');
         const isCriticRole =
             roleNorm.includes('critic') ||
             roleNorm.includes('risk') ||
             /critic/i.test(String(this.id || '')) ||
             /^You are the Swarm Scorecard Critic\./i.test(String(this.systemInstruction || '').trim());
-        const isQuantRole = roleNorm.includes('quant') || this.id === 'a1';
+        const isQuantRole = roleNorm.includes('quant') || this.id === 'a1' || /\ba1\b|\bquant\b/i.test(seatHint);
         // Page-aware seat budget from the capability profile is authoritative for the call timeout.
         const seatTimeoutBudgetMs =
             typeof config?.seatTimeoutBudgetMs === 'number' &&
@@ -1389,9 +1392,18 @@ export class Agent {
                                         currentTarget.provider === 'gemini' &&
                                         (this.id === 'a1' || this.id === 'a2' || /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || ''));
                                     const slowNvidiaMaxMs = isCriticRole ? NVIDIA_CRITIC_MAX_TIMEOUT_MS : NVIDIA_ULTRA_MAX_TIMEOUT_MS;
-                                    const targetTimeoutMs = seatTimeoutBudgetMs ?? (isSlowNvidiaTarget
-                                        ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), slowNvidiaMaxMs)
-                                        : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs));
+                                    // The quant a1 NVIDIA deadline follows the provider called on this attempt,
+                                    // so a Gemini-primary a1 seat gets 100s on its NVIDIA fallback.
+                                    // An explicit timeout from a direct caller (not the seat loop) stays authoritative.
+                                    const isQuantNvidiaTarget = isNvidiaQuantSeat(String(currentTarget.provider), seatHint, this.role);
+                                    const fromSeatLoop = Boolean((config as any)?.seatName);
+                                    const explicitCallTimeout = !fromSeatLoop && (seatTimeoutBudgetMs !== undefined || config?.timeoutMs !== undefined);
+                                    const quantNvidiaRequestTimeoutMs = QUANT_NVIDIA_CALL_DEADLINE_MS - 2_000;
+                                    const targetTimeoutMs = isQuantNvidiaTarget && !explicitCallTimeout
+                                        ? Math.max(seatTimeoutBudgetMs ?? 0, quantNvidiaRequestTimeoutMs)
+                                        : seatTimeoutBudgetMs ?? (isSlowNvidiaTarget
+                                            ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), slowNvidiaMaxMs)
+                                            : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs));
                                     const effectiveCallConfig = (() => {
                                         if (currentTarget.provider === 'groq' && isGroqGptOss120b(targetModel) && isManagerSeatRole(this.role, this.id)) {
                                             const cappedEffort = resolveGroqGptOss120bReasoningEffort({
@@ -1466,7 +1478,7 @@ export class Agent {
                                             config: effectiveCallConfig,
                                             timeoutMs: targetTimeoutMs,
                                             role: this.role,
-                                            agentId: this.id,
+                                            agentId: this.id ?? (config as any)?.seatName,
                                             signal: runSignal,
                                             onRequest: providerRequestHook,
                                             onTokenUsage: (usage) => {

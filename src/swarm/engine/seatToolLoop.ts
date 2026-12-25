@@ -48,6 +48,7 @@ import {
   RUN_AGGREGATION_RESERVE_MS,
   getModelCapabilities,
   getProviderCallDeadlineMs,
+  isNvidiaQuantSeat,
 } from '../capabilityRegistry.ts';
 
 export {
@@ -57,6 +58,7 @@ export {
   RUN_CRITIC_STAGE_RESERVE_MS,
   RUN_AGGREGATION_RESERVE_MS,
   getProviderCallDeadlineMs,
+  isNvidiaQuantSeat,
 };
 
 export const ANALYST_CALL_DEADLINE_MS = SEAT_ANALYST_CALL_DEADLINE_MS;
@@ -117,14 +119,6 @@ export function isMorningSchemaRun(runConfig?: any): boolean {
 export function isManagerSeatName(seat?: string, role?: string): boolean {
   const norm = `${String(seat || '')} ${String(role || '')}`.toLowerCase();
   return /\bmanager\b|compiler|godview/.test(norm);
-}
-
-export function isNvidiaQuantSeat(provider: string, seat?: string, role?: string): boolean {
-  const providerKey = String(provider || '').trim().toLowerCase();
-  return (
-    providerKey === 'nvidia' &&
-    (/\ba1\b/i.test(String(seat || '')) || /\b(?:quant|a1)\b/i.test(String(role || '')))
-  );
 }
 
 export function getSeatCallDeadlineMs(provider: string, seat?: string, role?: string, offline?: boolean): number {
@@ -316,6 +310,20 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
   const targetCount = forcedTargetCount > 0
     ? forcedTargetCount
     : 1 + (Array.isArray(fallbackList) ? fallbackList.length : 0);
+  // One Agent call may visit every target in the chain, so deadlines look at each
+  // target provider, not only the seat's primary provider.
+  const forcedChainTargets = Array.isArray(forcedChainRaw)
+    ? forcedChainRaw.filter((t: any) => Boolean(t && t.provider))
+    : [];
+  const targetProviders: string[] = forcedTargetCount > 0
+    ? (forcedChainTargets.length > 0
+        ? forcedChainTargets.map((t: any) => String(t.provider))
+        : [String(params.runConfig?.forceTarget?.provider || '')])
+    : [
+        String(agent.provider || ''),
+        ...(Array.isArray(fallbackList) ? fallbackList : []).map((t: any) => String(t?.provider || ''))
+      ];
+  const hasNvidiaQuantTarget = targetProviders.some((provider) => isNvidiaQuantSeat(provider, seat, agent.role));
   const offlineSeat = isOfflineSeatRun(agent.role, params.runConfig);
   const baseSeatDeadlineMs = offlineSeat
     ? Math.max(SEAT_DEADLINE_MS, OFFLINE_SEAT_DEADLINE_MS)
@@ -323,7 +331,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       ? Math.max(CRITIC_SEAT_DEADLINE_MS, CRITIC_CALL_DEADLINE_MS * Math.max(2, targetCount) + 15000)
       : isManagerSeatName(seat, agent.role)
         ? MANAGER_SEAT_DEADLINE_MS
-        : isNvidiaQuantSeat(agent.provider, seat, agent.role)
+        : hasNvidiaQuantTarget
           ? Math.max(ANALYST_SEAT_DEADLINE_MS, QUANT_NVIDIA_SEAT_DEADLINE_MS)
           : ANALYST_SEAT_DEADLINE_MS;
 
@@ -381,23 +389,30 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       throw err;
     }
 
-    const perTargetDeadlineMs = getSeatCallDeadlineMs(agent.provider, seat, agent.role, offlineSeat);
+    const primaryDeadlineMs = getSeatCallDeadlineMs(agent.provider, seat, agent.role, offlineSeat);
+    // Use the widest target deadline so an NVIDIA a1 fallback is not cut to the
+    // primary provider's deadline.
+    const perTargetDeadlineMs = targetProviders.reduce(
+      (widest, provider) => Math.max(widest, getSeatCallDeadlineMs(provider, seat, agent.role, offlineSeat)),
+      primaryDeadlineMs
+    );
     // NVIDIA quant a1 retries one timeout, so the seat call window fits two attempts.
-    const attemptSlots = isNvidiaQuantSeat(agent.provider, seat, agent.role)
+    const attemptSlots = hasNvidiaQuantTarget
       ? Math.max(targetCount, 2)
       : targetCount;
     const callTimeoutMs = perTargetDeadlineMs >= 5000 && attemptSlots > 1
       ? Math.min(perTargetDeadlineMs * attemptSlots + 2000, remainingSeatMs)
       : Math.min(perTargetDeadlineMs, remainingSeatMs);
-    const requestTimeoutMs = perTargetDeadlineMs < 5000
-      ? perTargetDeadlineMs
-      : Math.max(1000, perTargetDeadlineMs - 2000);
+    const requestTimeoutMs = primaryDeadlineMs < 5000
+      ? primaryDeadlineMs
+      : Math.max(1000, primaryDeadlineMs - 2000);
     const controller = new AbortController();
     const callSignal = combineSignals(parentSignal, controller.signal) ?? controller.signal;
     const configWithSignal = {
       ...cfg,
       signal: callSignal,
-      timeoutMs: requestTimeoutMs
+      timeoutMs: requestTimeoutMs,
+      seatName: seat
     };
 
     let timer: any;

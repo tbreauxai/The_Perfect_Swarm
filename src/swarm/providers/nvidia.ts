@@ -1,7 +1,7 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { NVIDIA_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile } from '../capabilityRegistry.ts';
+import { NVIDIA_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
 
 export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
 export const NVIDIA_ULTRA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraTimeoutMs;
@@ -62,29 +62,35 @@ export class NvidiaAdapter implements ProviderAdapter {
         // Ultra/550b and Nemotron 3.5 Super on manager/critic seats get the slow-model budget.
         // Nemotron 3.5 Super analyst fallbacks get the 45s thinking deadline.
         const isSlowModel = isUltraModel || (isSuperModel && !isSuperFallbackSeat);
-        const isQuant = /quant|\ba1\b/i.test(String(options.role || ''));
+        // Quant a1 is matched by seat id or role, not only by the seat's primary provider.
+        const isQuant = isNvidiaQuantSeat('nvidia', options.agentId, options.role);
         const isBillingPreflight = options.role === BILLING_PREFLIGHT_ROLE;
         const requestedTimeout =
             options.timeoutMs ||
             options.config?.timeoutMs ||
-            (isSlowModel
-                ? NVIDIA_ULTRA_TIMEOUT_MS
-                : (isSuperFallbackSeat
-                    ? NVIDIA_SUPER_FALLBACK_TIMEOUT_MS
-                    : (isQuant ? QUANT_NVIDIA_TIMEOUT_MS : NVIDIA_REQUEST_POLICY.defaultNonSlowTimeoutMs)));
+            (isQuant
+                ? QUANT_NVIDIA_TIMEOUT_MS
+                : (isSlowModel
+                    ? NVIDIA_ULTRA_TIMEOUT_MS
+                    : (isSuperFallbackSeat
+                        ? NVIDIA_SUPER_FALLBACK_TIMEOUT_MS
+                        : NVIDIA_REQUEST_POLICY.defaultNonSlowTimeoutMs)));
         // Slow models (Ultra/550b, Manager/Critic Nemotron 3.5 Super) get 60-90s (default 75s).
-        // Quant a1 on non-slow NVIDIA uses the 102s quant call deadline (100s request after reserve); Super analyst fallback is capped at 45s.
+        // Quant a1 on any NVIDIA target uses the 102s quant call deadline (100s request after reserve),
+        // including a Super fallback; other Super analyst fallbacks stay capped at 45s.
         // Billing preflight always gets the small bounded probe timeout, never the slow-model budget.
         const slowModelMaxTimeoutMs = isNvidiaCriticSeat(options.role, options.agentId)
             ? NVIDIA_CRITIC_MAX_TIMEOUT_MS
             : NVIDIA_ULTRA_MAX_TIMEOUT_MS;
         const timeoutMs = isBillingPreflight
             ? Math.min(requestedTimeout, BILLING_PREFLIGHT_TIMEOUT_MS)
-            : (isSlowModel
-                ? Math.min(Math.max(requestedTimeout, NVIDIA_ULTRA_MIN_TIMEOUT_MS), slowModelMaxTimeoutMs)
-                : (isSuperFallbackSeat
-                    ? Math.min(requestedTimeout, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS)
-                    : (isQuant ? Math.min(requestedTimeout, QUANT_NVIDIA_TIMEOUT_MS) : requestedTimeout)));
+            : (isQuant
+                ? Math.min(requestedTimeout, QUANT_NVIDIA_TIMEOUT_MS)
+                : (isSlowModel
+                    ? Math.min(Math.max(requestedTimeout, NVIDIA_ULTRA_MIN_TIMEOUT_MS), slowModelMaxTimeoutMs)
+                    : (isSuperFallbackSeat
+                        ? Math.min(requestedTimeout, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS)
+                        : requestedTimeout)));
         const modelProfile = getModelOutputProfile('nvidia', options.modelName);
         const baseRequestedMaxTokens = options.config?.maxTokens || modelProfile.realMaxOutputTokens;
         // Thinking stays ON for every seat. The reasoning reserve only lifts a caller
@@ -119,10 +125,11 @@ export class NvidiaAdapter implements ProviderAdapter {
             timeoutMs,
             extraBody: buildExtraBody(),
             // Retry a timeout once for quant/non-quant NVIDIA calls and slow models; keep the Super
-            // analyst fallback and billing preflight single-attempt. A stalled healthy model gets
-            // one bounded retry with the same timeout instead of an immediate failover.
+            // analyst fallback and billing preflight single-attempt, except quant a1 keeps its
+            // bounded retry on a Super fallback too. A stalled healthy model gets one bounded
+            // retry with the same timeout instead of an immediate failover.
             // MAX_TOKENS/EMPTY_COMPLETION fail over, never retry.
-            retryOnTimeout: !isBillingPreflight && !isSuperFallbackSeat,
+            retryOnTimeout: !isBillingPreflight && (!isSuperFallbackSeat || isQuant),
             format429Error: (_status, errorText) => `[RATE_LIMIT_429] NVIDIA rate limit: ${errorText}`,
             format500Error: (status, errorText) => `[SERVER_ERROR_${status}] NVIDIA: ${errorText}`
         });
