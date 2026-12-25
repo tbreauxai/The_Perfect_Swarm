@@ -230,6 +230,7 @@ export interface AdapterTimeoutAttemptDiagnostic {
     estimatedPromptTokens?: number;
     promptTokens?: number;
     completionTokens?: number;
+    reasoningTokens?: number;
     totalTokens?: number;
 }
 
@@ -286,7 +287,7 @@ export interface ProviderCallOptions {
     onHeaders?: (headers: any) => void;
     onRequest?: (capture: ProviderRequestCapture) => void;
     /** Reports provider-returned token usage for this single call, when available. */
-    onTokenUsage?: (usage: { promptTokens: number; completionTokens: number; totalTokens: number }) => void;
+    onTokenUsage?: (usage: { promptTokens: number; completionTokens: number; reasoningTokens?: number; totalTokens: number }) => void;
     /** Reports one timed-out provider attempt at the adapter boundary, including internal retries. */
     onTimeoutAttempt?: (attempt: AdapterTimeoutAttemptDiagnostic) => void;
 }

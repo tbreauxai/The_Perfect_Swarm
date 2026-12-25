@@ -185,7 +185,8 @@ describe('run abort', () => {
         expect(fetchSpy).not.toHaveBeenCalled();
     });
 
-    it('keeps the 240s default for ordinary synchronous runs', () => {
+    it('keeps the 420s default (300s analyst window) for ordinary synchronous runs', () => {
+        expect(DEFAULT_RUN_DEADLINE_MS).toBe(420000);
         expect(readRunDeadlineMs({})).toBe(DEFAULT_RUN_DEADLINE_MS);
         expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '300000' })).toBe(300000);
     });
@@ -232,13 +233,13 @@ describe('run abort', () => {
         );
     });
 
-    it('Gate 1 deadline: explicit scorecard false gets 240s even when settings say true', () => {
+    it('Gate 1 deadline: explicit scorecard false gets the default 420s even when settings say true', () => {
         const params = { eventIds: events(8), scorecardMode: false, settings: { scorecardMode: true } };
         expect(isFullBoardPagedRun(params)).toBe(false);
         expect(readRunDeadlineMs({}, { fullBoard: isFullBoardPagedRun(params) })).toBe(DEFAULT_RUN_DEADLINE_MS);
     });
 
-    it('Gate 1 deadline: morning judging gets 240s even when settings say scorecard true', () => {
+    it('Gate 1 deadline: morning judging stays at the default even when settings say scorecard true', () => {
         const params = {
             eventIds: events(8),
             settings: { scorecardMode: true, responseSchema: 'morning_judge' }

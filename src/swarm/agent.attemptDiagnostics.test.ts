@@ -118,6 +118,40 @@ describe('seat attempt diagnostics', () => {
         });
     });
 
+    it('logs elapsed ms, error type, completion tokens, and reasoning tokens on a seat attempt', async () => {
+        const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            ProviderRegistry.register({
+                providerName: 'nvidia',
+                async call(opts: any) {
+                    opts.onTokenUsage?.({ promptTokens: 100, completionTokens: 1500, reasoningTokens: 1200, totalTokens: 1600 });
+                    return jsonOk();
+                },
+            } as any);
+            const context = new SwarmContext();
+            const agent = new Agent('Market Proposer', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'nvidia', 'nvidia-test', undefined, [], lbStub, 'a2');
+            agent.preserveFallbackOrder = true;
+            await agent.run('Propose market picks', context, { responseMimeType: 'application/json', bypassCache: true, noRetry: true });
+            const attempts = context.events.filter((e) => e.action === 'Seat Attempt');
+            expect(attempts[0]?.output).toMatchObject({
+                outcome: 'success',
+                elapsedMs: expect.any(Number),
+                completionTokens: 1500,
+                reasoningTokens: 1200,
+            });
+            const line = infoSpy.mock.calls.map((call) => call.join(' ')).find((text) => text.includes('Attempt 1/1 served'));
+            expect(line).toBeDefined();
+            expect(line).toContain('elapsedMs=');
+            expect(line).toContain('errorType=none');
+            expect(line).toContain('completionTokens=1500');
+            expect(line).toContain('reasoningTokens=1200');
+        } finally {
+            infoSpy.mockRestore();
+            warnSpy.mockRestore();
+        }
+    });
+
     it('writes complete timeout diagnosis fields and a per-run timeout summary line', async () => {
         const model = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
         let callCount = 0;

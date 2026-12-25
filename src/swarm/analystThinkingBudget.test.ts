@@ -370,12 +370,12 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(seen[0]?.timeoutMs).toBe(100_000);
   });
 
-  it('gives a2 Market Proposer on its NVIDIA super-vl primary the 102s call deadline and 100s request timeout', async () => {
-    const seen: Array<{ provider: string; model?: string; timeoutMs?: number }> = [];
+  it('gives a2 Market Proposer on its NVIDIA super-vl primary the 152s call deadline, 150s request timeout, and at least 12000 output tokens', async () => {
+    const seen: Array<{ provider: string; model?: string; timeoutMs?: number; maxTokens?: number }> = [];
     ProviderRegistry.register({
       providerName: 'nvidia',
       async call(opts: any) {
-        seen.push({ provider: 'nvidia', model: opts.modelName, timeoutMs: opts.timeoutMs });
+        seen.push({ provider: 'nvidia', model: opts.modelName, timeoutMs: opts.timeoutMs, maxTokens: opts.config?.maxTokens });
         return jsonOk('a2-nvidia-primary-ok');
       }
     } as any);
@@ -395,11 +395,12 @@ describe('Analyst thinking budget and failover fixes', () => {
       seat: 'a2',
       prompt: 'Propose market picks',
       registry: new ToolRegistry([]),
-      runConfig: { responseMimeType: 'application/json', bypassCache: true }
+      runConfig: { responseMimeType: 'application/json', bypassCache: true, maxTokens: 3_000 }
     });
     expect(JSON.stringify(res.report)).toContain('a2-nvidia-primary-ok');
-    expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(102_000);
+    expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(152_000);
     expect(seen[0]?.model).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
-    expect(seen[0]?.timeoutMs).toBe(100_000);
+    expect(seen[0]?.timeoutMs).toBe(150_000);
+    expect(seen[0]?.maxTokens).toBeGreaterThanOrEqual(12_000);
   });
 });
