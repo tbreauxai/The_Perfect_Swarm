@@ -258,7 +258,7 @@ describe('Capability registry parity (cut 1)', () => {
       expect(NVIDIA_REQUEST_POLICY).toEqual({
         defaultTimeoutMs: 30_000,
         toolLoopCallDeadlineMs: 30_000,
-        quantTimeoutMs: 45_000,
+        quantTimeoutMs: 55_000,
         ultraTimeoutMs: 75_000,
         ultraMinTimeoutMs: 60_000,
         ultraMaxTimeoutMs: 90_000,

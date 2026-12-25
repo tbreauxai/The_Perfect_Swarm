@@ -35,6 +35,7 @@ import { combineSignals, getSignalDeadlineAt } from '../utils/abort.ts';
 import {
   ANALYST_CALL_DEADLINE_MS as SEAT_ANALYST_CALL_DEADLINE_MS,
   ANALYST_SEAT_DEADLINE_MS as SEAT_ANALYST_DEADLINE_MS,
+  QUANT_NVIDIA_CALL_DEADLINE_MS,
   CRITIC_CALL_DEADLINE_MS as SEAT_CRITIC_CALL_DEADLINE_MS,
   CRITIC_SEAT_DEADLINE_MS as SEAT_CRITIC_DEADLINE_MS,
   MANAGER_CALL_DEADLINE_MS as SEAT_MANAGER_CALL_DEADLINE_MS,
@@ -128,6 +129,13 @@ export function getSeatCallDeadlineMs(provider: string, seat?: string, role?: st
   }
   if (isManagerSeatName(seat, role)) {
     return Math.max(base, MANAGER_CALL_DEADLINE_MS);
+  }
+  const providerKey = String(provider || '').trim().toLowerCase();
+  if (
+    providerKey === 'nvidia' &&
+    (/\ba1\b/i.test(String(seat || '')) || /\b(?:quant|a1)\b/i.test(String(role || '')))
+  ) {
+    return Math.max(base, QUANT_NVIDIA_CALL_DEADLINE_MS);
   }
   if (
     /\b(?:a1|a2|analyst|proposer|quant|market)\b/i.test(String(seat || '')) ||

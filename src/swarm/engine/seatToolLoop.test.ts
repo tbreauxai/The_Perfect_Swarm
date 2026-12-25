@@ -53,8 +53,33 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     expect(getSeatCallDeadlineMs('cloudflare', 'cf-fallback', 'Cloudflare Grading Fallback')).toBe(OFFLINE_CALL_DEADLINE_MS);
     expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer')).toBe(45000);
     expect(getSeatCallDeadlineMs('groq', 'a1', 'Quant Proposer')).toBe(45000);
+    expect(getSeatCallDeadlineMs('nvidia', 'a1', 'Quant Proposer')).toBe(57000);
+    expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(45000);
+    expect(getSeatCallDeadlineMs('cloudflare', 'a1', 'Quant Proposer')).toBe(45000);
     expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic')).toBe(150000);
     expect(getSeatCallDeadlineMs('groq', 'manager', 'Manager Node')).toBe(75000);
+  });
+
+  it('passes NVIDIA a1 a 55s request timeout and keeps other analyst seats at 43s', async () => {
+    const registry = new ToolRegistry([createMockTool('get_market_movement')]);
+    const runCase = async (provider: string, seat: string, role: string) => {
+      let seenTimeoutMs: number | undefined;
+      const mockAgent: any = {
+        provider,
+        role,
+        run: vi.fn(async (_p: string, _ctx: any, cfg: any) => {
+          seenTimeoutMs = cfg?.timeoutMs;
+          return 'Final report.';
+        })
+      };
+      await runSeatWithTools({ agent: mockAgent, seat, prompt: 'Analyze', registry });
+      return seenTimeoutMs;
+    };
+
+    expect(await runCase('nvidia', 'a1', 'Quant Proposer')).toBe(55000);
+    expect(await runCase('nvidia', 'a2', 'Market Proposer')).toBe(43000);
+    expect(await runCase('groq', 'a1', 'Quant Proposer')).toBe(43000);
+    expect(await runCase('cloudflare', 'a1', 'Quant Proposer')).toBe(43000);
   });
 
   it('gives the morning judge Groq seat the same longer deadline', () => {
