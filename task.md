@@ -43,10 +43,11 @@ Branch: `plan/cut-5-gate-fixes` from merged main; cut 4 accepted on `e2de9efdcba
 
 ## **[Lesson-Budget Trimming for Seat-Scoped and Analyst Prompts | 2026-12-25 | `fix/seat-scope-lesson-trim`]**
 Base: `main` `69066e9757` (rebased onto PR #442). Fixes full lesson text pushing scoped critic/manager and analyst prompts past provider caps (`Seat a1 prompt exceeds provider char budget (5600) with full lesson text; refusing to truncate lessons.`).
+- [x] Rebase: kept PR #442 cut 5 gate 3 plan/checklists and re-applied lesson-trim notes on top; no gate 3 changes dropped.
 - [x] Architect: `promptFitPolicy.ts` gains ranked `fitLessonSectionToBudget`: keeps leading `[Baseline N]` or generic lesson units that fit, drops tail, updates baseline header to `Retrieved N of M`, returns kept/dropped ids and chars.
 - [x] Codesmith: analystExecution fits lessons after non-lesson blocks (task, slate rows, proposed legs, key numbers, dossier untouched); paged lessons use ranked fit; hard refusal only when zero-lesson prompt is over cap and names the oversized part. seatScope appends fitted lessons to scoped critic/manager prompts and records `criticLessons`/`managerLessons` metrics; index passes historical context and provider caps and logs `critic ran with N of M lessons`.
-- [x] QA: `seatScope.test.ts` scoped critic long lesson block fits 5,600 cap, keeps Baseline 1, drops Baseline 40, critic call runs, manager prompt fits, hard-refusal names oversized part; `lessonWholeText.test.ts` long analyst lesson block fits Groq 5,600 and keeps top baseline. Focused 6 files / 51 tests pass; `npm run lint` exit 0; `npm run build` exit 0; `npm run test:portable` exit 0.
-- [x] Git Master: commit `effd99f`, pushed `fix/seat-scope-lesson-trim`, opened PR **#443** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/443); not merged; no deploy, flag/env change, or odds pull.
+- [x] QA: `seatScope.test.ts` scoped critic long lesson block fits 5,600 cap, keeps Baseline 1, drops Baseline 40, critic call runs, manager prompt fits, hard-refusal names oversized part; `lessonWholeText.test.ts` long analyst lesson block fits Groq 5,600 and keeps top baseline. Post-rebase focused 6 files / 53 tests pass; `npm run lint` exit 0; `npm run build` exit 0; `npm run test:portable` exit 0.
+- [x] Git Master: rebased `fix/seat-scope-lesson-trim` onto `69066e9757` (#442), resolved `task.md` conflict keeping #442 plan/checklists plus lesson-trim notes, force-pushed updated PR **#443** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/443); not merged; no deploy, flag/env change, or odds pull.
 
 ---
 
