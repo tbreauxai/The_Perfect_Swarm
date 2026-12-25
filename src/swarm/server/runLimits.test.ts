@@ -17,6 +17,8 @@ import { isAbortError } from '../utils/abort.ts';
 import { executeSwarmWorkflow } from '../engine/index.ts';
 import { GeminiAdapter } from '../providers/gemini.ts';
 
+const events = (count: number) => Array.from({ length: count }, (_, i) => `game-${i}`);
+
 afterEach(() => {
     globalRunLimiter.reset();
     vi.unstubAllEnvs();
@@ -202,7 +204,9 @@ describe('run abort', () => {
         expect(isFullBoardPagedRun({ eventIds: events(64), scorecardMode: true })).toBe(true);
         expect(isFullBoardPagedRun({ eventIds: events(8), settings: { scorecardMode: true } })).toBe(true);
         expect(isFullBoardPagedRun({ eventIds: events(7), scorecardMode: true })).toBe(false);
+        expect(isFullBoardPagedRun({ eventIds: events(7), task: 'anomaly detection' })).toBe(false);
         expect(isFullBoardPagedRun({ eventIds: events(64), scorecardMode: false })).toBe(false);
+        expect(isFullBoardPagedRun({ eventIds: events(8), settings: { workflow: 'anomaly' } })).toBe(true);
         expect(isFullBoardPagedRun(undefined)).toBe(false);
     });
 
@@ -212,6 +216,49 @@ describe('run abort', () => {
             FULL_BOARD_RUN_DEADLINE_MS
         );
         expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '900000' }, { fullBoard: true })).toBe(900000);
+    });
+
+    it('Gate 1 deadline: inferred scorecard on a full board gets 480s', () => {
+        const anomalyTask = { eventIds: events(8), task: 'Routine batch anomaly detection health check' };
+        expect(isFullBoardPagedRun(anomalyTask)).toBe(true);
+        expect(readRunDeadlineMs({}, { fullBoard: isFullBoardPagedRun(anomalyTask) })).toBe(
+            FULL_BOARD_RUN_DEADLINE_MS
+        );
+
+        const workflowDefault = { eventIds: events(8), settings: { workflow: 'anomaly' } };
+        expect(isFullBoardPagedRun(workflowDefault)).toBe(true);
+        expect(readRunDeadlineMs({}, { fullBoard: isFullBoardPagedRun(workflowDefault) })).toBe(
+            FULL_BOARD_RUN_DEADLINE_MS
+        );
+    });
+
+    it('Gate 1 deadline: explicit scorecard false gets 240s even when settings say true', () => {
+        const params = { eventIds: events(8), scorecardMode: false, settings: { scorecardMode: true } };
+        expect(isFullBoardPagedRun(params)).toBe(false);
+        expect(readRunDeadlineMs({}, { fullBoard: isFullBoardPagedRun(params) })).toBe(DEFAULT_RUN_DEADLINE_MS);
+    });
+
+    it('Gate 1 deadline: morning judging gets 240s even when settings say scorecard true', () => {
+        const params = {
+            eventIds: events(8),
+            settings: { scorecardMode: true, responseSchema: 'morning_judge' }
+        };
+        expect(isFullBoardPagedRun(params)).toBe(false);
+        expect(readRunDeadlineMs({}, { fullBoard: isFullBoardPagedRun(params) })).toBe(DEFAULT_RUN_DEADLINE_MS);
+    });
+
+    it('Gate 1 deadline: explicit scorecard true keeps 480s', () => {
+        const byParam = { eventIds: events(8), scorecardMode: true };
+        expect(isFullBoardPagedRun(byParam)).toBe(true);
+        expect(readRunDeadlineMs({}, { fullBoard: isFullBoardPagedRun(byParam) })).toBe(
+            FULL_BOARD_RUN_DEADLINE_MS
+        );
+
+        const bySettings = { eventIds: events(8), settings: { scorecardMode: true } };
+        expect(isFullBoardPagedRun(bySettings)).toBe(true);
+        expect(readRunDeadlineMs({}, { fullBoard: isFullBoardPagedRun(bySettings) })).toBe(
+            FULL_BOARD_RUN_DEADLINE_MS
+        );
     });
 
     it('does not fire the full-board deadline before 480s', () => {

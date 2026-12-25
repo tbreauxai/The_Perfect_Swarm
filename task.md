@@ -910,3 +910,12 @@ Base: `main` `0fd09b2cec3a9d17240fe552c6cf7d8528b04531` (PR #451 merged). Puts N
 - [x] Codesmith: reordered `ANALYST_JSON_BACKUP_CANDIDATES` (NVIDIA before Cloudflare); market/alternate analyst seat branch now orders NVIDIA models before Cloudflare.
 - [x] QA: added/pinned analyst priority and no-Cloudflare-before-NVIDIA tests; updated old `analystThinkingBudget` order assertion. Changed-path tests: 6 files passed (seatChainPolicy, analystThinkingBudget, managerChain, seatIndependence, l42AnalystDeadlineRecovery, l88RouterDefaults). `npm run lint` exit 0; `npm run build` exit 0.
 - [ ] Not done: merge, deploy, env/flag change, odds pull, roster change.
+
+---
+
+## **[Run-Limit Gates | 2026-12-25 | `fix/run-limit-gates`]**
+Base: `main` `39dd88ed34a14fc260f387194504c5fca8ffcb8e` (PR #452 merged). Approved Gate 1 deadline budgets and Gate 2 backtest scorecard forwarding in one PR.
+- [x] Architect: Gate 1 `isFullBoardPagedRun` now resolves scorecard mode with `isScorecardMode` (same gate as the engine): full board (>7 games) with explicit true or inferred scorecard (task/workflow/anomaly) gets 480s; explicit false (even over settings true) and `morning_judge` get the 240s default; explicit true keeps 480s. Offline 750s floor for async/morning_judge unchanged. Gate 2 `/api/swarm/backtest` passes `scorecardMode` only when the item/body value is a boolean, so omitted flags resolve from settings/task defaults instead of being forced false.
+- [x] Codesmith: edited `src/swarm/server/runLimits.ts` (single comment + condition) and `src/swarm/server/routes/analyze.ts` (backtest per-item gate). No other route changes.
+- [x] QA: added Gate 1 deadline tests (inferred full board 480s, explicit false 240s, morning judging 240s, explicit true 480s) in `runLimits.test.ts`; added Gate 2 backtest tests (caller true, caller false, omitted default/inferred, item override) in `backtest.test.ts`. Changed-path tests: 4 files passed, 62 tests passed (`runLimits`, `backtest`, `scorecardMode.server`, `engine/scorecard`). `npm run lint` exit 0; `npm run build` exit 0.
+- [ ] Not done: merge, deploy, env/flag change, odds pull.
