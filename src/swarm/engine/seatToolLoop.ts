@@ -49,6 +49,7 @@ import {
   getModelCapabilities,
   getProviderCallDeadlineMs,
   isNvidiaQuantSeat,
+  isNvidiaLongThinkingProposerSeat,
 } from '../capabilityRegistry.ts';
 
 export {
@@ -133,7 +134,7 @@ export function getSeatCallDeadlineMs(provider: string, seat?: string, role?: st
   if (isManagerSeatName(seat, role)) {
     return Math.max(base, MANAGER_CALL_DEADLINE_MS);
   }
-  if (isNvidiaQuantSeat(provider, seat, role)) {
+  if (isNvidiaLongThinkingProposerSeat(provider, seat, role)) {
     return Math.max(base, QUANT_NVIDIA_CALL_DEADLINE_MS);
   }
   if (
@@ -323,7 +324,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
         String(agent.provider || ''),
         ...(Array.isArray(fallbackList) ? fallbackList : []).map((t: any) => String(t?.provider || ''))
       ];
-  const hasNvidiaQuantTarget = targetProviders.some((provider) => isNvidiaQuantSeat(provider, seat, agent.role));
+  const hasNvidiaQuantTarget = targetProviders.some((provider) => isNvidiaLongThinkingProposerSeat(provider, seat, agent.role));
   const offlineSeat = isOfflineSeatRun(agent.role, params.runConfig);
   const baseSeatDeadlineMs = offlineSeat
     ? Math.max(SEAT_DEADLINE_MS, OFFLINE_SEAT_DEADLINE_MS)
@@ -396,23 +397,35 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       (widest, provider) => Math.max(widest, getSeatCallDeadlineMs(provider, seat, agent.role, offlineSeat)),
       primaryDeadlineMs
     );
-    // NVIDIA quant a1 retries one timeout, so the seat call window fits two attempts.
+    // NVIDIA a1/a2 proposer seats retry one timeout, so the seat call window fits two attempts.
     const attemptSlots = hasNvidiaQuantTarget
       ? Math.max(targetCount, 2)
       : targetCount;
     const callTimeoutMs = perTargetDeadlineMs >= 5000 && attemptSlots > 1
       ? Math.min(perTargetDeadlineMs * attemptSlots + 2000, remainingSeatMs)
       : Math.min(perTargetDeadlineMs, remainingSeatMs);
-    const requestTimeoutMs = primaryDeadlineMs < 5000
-      ? primaryDeadlineMs
-      : Math.max(1000, primaryDeadlineMs - 2000);
+    // Pass the widest target deadline, not only the primary seat deadline, so an NVIDIA
+    // fallback keeps its ~100s request timeout while the primary target keeps its own budget.
+    const requestTimeoutMs = perTargetDeadlineMs < 5000
+      ? perTargetDeadlineMs
+      : Math.max(1000, perTargetDeadlineMs - 2000);
+    const seatTargetTimeoutsMs: Record<string, number> = {};
+    for (const provider of targetProviders) {
+      const providerKey = String(provider || '').trim().toLowerCase();
+      if (!providerKey) continue;
+      const deadlineMs = getSeatCallDeadlineMs(provider, seat, agent.role, offlineSeat);
+      seatTargetTimeoutsMs[providerKey] = deadlineMs < 5000
+        ? deadlineMs
+        : Math.max(1000, deadlineMs - 2000);
+    }
     const controller = new AbortController();
     const callSignal = combineSignals(parentSignal, controller.signal) ?? controller.signal;
     const configWithSignal = {
       ...cfg,
       signal: callSignal,
       timeoutMs: requestTimeoutMs,
-      seatName: seat
+      seatName: seat,
+      seatTargetTimeoutsMs
     };
 
     let timer: any;

@@ -247,6 +247,8 @@ export interface AgentRunConfig {
     seatTimeoutBudgetMs?: number;
     /** Seat name passed by the seat loop so a fallback target can apply seat-specific deadlines. */
     seatName?: string;
+    /** Per-provider request timeouts from the seat loop, keyed by lowercase provider name. */
+    seatTargetTimeoutsMs?: Record<string, number>;
     /** Stops this seat's provider call when the run is aborted. */
     signal?: AbortSignal;
     /** Run-scoped seat call tracker shared across games for timeout diagnostics. */

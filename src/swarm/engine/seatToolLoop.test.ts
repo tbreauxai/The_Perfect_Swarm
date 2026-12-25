@@ -54,19 +54,20 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer')).toBe(45000);
     expect(getSeatCallDeadlineMs('groq', 'a1', 'Quant Proposer')).toBe(45000);
     expect(getSeatCallDeadlineMs('nvidia', 'a1', 'Quant Proposer')).toBe(102000);
-    expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(45000);
+    expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(102000);
     expect(getSeatCallDeadlineMs('cloudflare', 'a1', 'Quant Proposer')).toBe(45000);
     expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic')).toBe(150000);
     expect(getSeatCallDeadlineMs('groq', 'manager', 'Manager Node')).toBe(75000);
   });
 
-  it('passes NVIDIA a1 a 100s request timeout and keeps other analyst seats at 43s', async () => {
+  it('passes NVIDIA a1/a2 proposer seats a 100s request timeout and keeps other analyst seats at 43s', async () => {
     const registry = new ToolRegistry([createMockTool('get_market_movement')]);
-    const runCase = async (provider: string, seat: string, role: string) => {
+    const runCase = async (provider: string, seat: string, role: string, fallbacks: any[] = []) => {
       let seenTimeoutMs: number | undefined;
       const mockAgent: any = {
         provider,
         role,
+        fallbacks,
         run: vi.fn(async (_p: string, _ctx: any, cfg: any) => {
           seenTimeoutMs = cfg?.timeoutMs;
           return 'Final report.';
@@ -77,7 +78,8 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     };
 
     expect(await runCase('nvidia', 'a1', 'Quant Proposer')).toBe(100000);
-    expect(await runCase('nvidia', 'a2', 'Market Proposer')).toBe(43000);
+    expect(await runCase('nvidia', 'a2', 'Market Proposer')).toBe(100000);
+    expect(await runCase('gemini', 'a1', 'Quant Proposer', [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b' }])).toBe(100000);
     expect(await runCase('groq', 'a1', 'Quant Proposer')).toBe(43000);
     expect(await runCase('cloudflare', 'a1', 'Quant Proposer')).toBe(43000);
   });

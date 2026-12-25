@@ -77,7 +77,8 @@ import {
   getSeatRuntimeBudget,
   GEMINI_REQUEST_POLICY,
   QUANT_NVIDIA_CALL_DEADLINE_MS,
-  isNvidiaQuantSeat
+  isNvidiaQuantSeat,
+  isNvidiaLongThinkingProposerSeat
 } from './capabilityRegistry.ts';
 import { classifyCallFailure } from './providers/callExecutor.ts';
 
@@ -1392,18 +1393,24 @@ export class Agent {
                                         currentTarget.provider === 'gemini' &&
                                         (this.id === 'a1' || this.id === 'a2' || /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || ''));
                                     const slowNvidiaMaxMs = isCriticRole ? NVIDIA_CRITIC_MAX_TIMEOUT_MS : NVIDIA_ULTRA_MAX_TIMEOUT_MS;
-                                    // The quant a1 NVIDIA deadline follows the provider called on this attempt,
+                                    // The a1/a2 NVIDIA deadline follows the provider called on this attempt,
                                     // so a Gemini-primary a1 seat gets 100s on its NVIDIA fallback.
                                     // An explicit timeout from a direct caller (not the seat loop) stays authoritative.
-                                    const isQuantNvidiaTarget = isNvidiaQuantSeat(String(currentTarget.provider), seatHint, this.role);
+                                    const isLongThinkingNvidiaTarget = isNvidiaLongThinkingProposerSeat(String(currentTarget.provider), seatHint, this.role);
                                     const fromSeatLoop = Boolean((config as any)?.seatName);
                                     const explicitCallTimeout = !fromSeatLoop && (seatTimeoutBudgetMs !== undefined || config?.timeoutMs !== undefined);
                                     const quantNvidiaRequestTimeoutMs = QUANT_NVIDIA_CALL_DEADLINE_MS - 2_000;
-                                    const targetTimeoutMs = isQuantNvidiaTarget && !explicitCallTimeout
+                                    const seatTargetTimeoutsMs = (config as any)?.seatTargetTimeoutsMs as Record<string, number> | undefined;
+                                    const loopTargetTimeoutMs = fromSeatLoop
+                                        ? seatTargetTimeoutsMs?.[String(currentTarget.provider || '').trim().toLowerCase()]
+                                        : undefined;
+                                    const targetTimeoutMs = isLongThinkingNvidiaTarget && !explicitCallTimeout
                                         ? Math.max(seatTimeoutBudgetMs ?? 0, quantNvidiaRequestTimeoutMs)
-                                        : seatTimeoutBudgetMs ?? (isSlowNvidiaTarget
-                                            ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), slowNvidiaMaxMs)
-                                            : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs));
+                                        : (loopTargetTimeoutMs !== undefined && !explicitCallTimeout
+                                            ? loopTargetTimeoutMs
+                                            : seatTimeoutBudgetMs ?? (isSlowNvidiaTarget
+                                                ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), slowNvidiaMaxMs)
+                                                : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs)));
                                     const effectiveCallConfig = (() => {
                                         if (currentTarget.provider === 'groq' && isGroqGptOss120b(targetModel) && isManagerSeatRole(this.role, this.id)) {
                                             const cappedEffort = resolveGroqGptOss120bReasoningEffort({

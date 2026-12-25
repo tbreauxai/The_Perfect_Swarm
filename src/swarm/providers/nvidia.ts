@@ -1,7 +1,7 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { NVIDIA_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
+import { NVIDIA_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, isNvidiaLongThinkingProposerSeat } from '../capabilityRegistry.ts';
 
 export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
 export const NVIDIA_ULTRA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraTimeoutMs;
@@ -62,8 +62,9 @@ export class NvidiaAdapter implements ProviderAdapter {
         // Ultra/550b and Nemotron 3.5 Super on manager/critic seats get the slow-model budget.
         // Nemotron 3.5 Super analyst fallbacks get the 45s thinking deadline.
         const isSlowModel = isUltraModel || (isSuperModel && !isSuperFallbackSeat);
-        // Quant a1 is matched by seat id or role, not only by the seat's primary provider.
-        const isQuant = isNvidiaQuantSeat('nvidia', options.agentId, options.role);
+        // Quant a1 and Market a2 proposer seats are matched by seat id or role,
+        // not only by the seat's primary provider.
+        const isQuant = isNvidiaLongThinkingProposerSeat('nvidia', options.agentId, options.role);
         const isBillingPreflight = options.role === BILLING_PREFLIGHT_ROLE;
         const requestedTimeout =
             options.timeoutMs ||
@@ -76,7 +77,7 @@ export class NvidiaAdapter implements ProviderAdapter {
                         ? NVIDIA_SUPER_FALLBACK_TIMEOUT_MS
                         : NVIDIA_REQUEST_POLICY.defaultNonSlowTimeoutMs)));
         // Slow models (Ultra/550b, Manager/Critic Nemotron 3.5 Super) get 60-90s (default 75s).
-        // Quant a1 on any NVIDIA target uses the 102s quant call deadline (100s request after reserve),
+        // Quant a1 and Market a2 on any NVIDIA target use the 102s call deadline (100s request after reserve),
         // including a Super fallback; other Super analyst fallbacks stay capped at 45s.
         // Billing preflight always gets the small bounded probe timeout, never the slow-model budget.
         const slowModelMaxTimeoutMs = isNvidiaCriticSeat(options.role, options.agentId)

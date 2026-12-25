@@ -661,6 +661,20 @@ export function isNvidiaQuantSeat(provider: string, seat?: string, role?: string
   return /\ba1\b/i.test(seatText) || /\bquant\b/i.test(seatText) || /\b(?:quant|a1)\b/i.test(roleText);
 }
 
+/** True when the seat is the a2 Market Proposer and the provider called on this attempt is NVIDIA. */
+export function isNvidiaMarketProposerSeat(provider: string, seat?: string, role?: string): boolean {
+  const providerKey = String(provider || '').trim().toLowerCase();
+  if (providerKey !== 'nvidia') return false;
+  const seatText = String(seat || '');
+  const roleText = String(role || '');
+  return /\ba2\b/i.test(seatText) || /\bmarket\b/i.test(seatText) || /\bmarket\b/i.test(roleText);
+}
+
+/** True when an NVIDIA proposer seat (a1 Quant, a2 Market) needs the 100s request timeout and 102s call deadline. */
+export function isNvidiaLongThinkingProposerSeat(provider: string, seat?: string, role?: string): boolean {
+  return isNvidiaQuantSeat(provider, seat, role) || isNvidiaMarketProposerSeat(provider, seat, role);
+}
+
 export function getProviderRequestPolicy(provider?: string): ProviderRequestPolicy {
   const p = normalizeCapabilityProvider(provider);
   return (p && PROVIDER_CAPABILITY_REGISTRATIONS[p]?.requestPolicy) || DEFAULT_REQUEST_POLICY;
