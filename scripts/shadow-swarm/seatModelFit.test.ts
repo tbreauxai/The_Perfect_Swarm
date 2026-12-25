@@ -7,7 +7,7 @@ import {
   globalNodeCapacityManager,
 } from '../../src/swarm/loadBalancer.ts';
 import { getModelCapabilities } from '../../src/swarm/capabilityRegistry.ts';
-import { getSeatFitBounds, seatContentFits } from '../../src/swarm/engine/seatFit.ts';
+import { getSeatFitBounds, seatContentFits } from '../../src/swarm/promptFitPolicy.ts';
 import { COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION } from '../../src/swarm/engine/constants.ts';
 import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
 import { buildBlackboard } from '../../src/swarm/engine/blackboard.ts';

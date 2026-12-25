@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { compileSynthesisPrompt, MANAGER_MAX_PROMPT_CHARS } from '../swarm/engine/synthesisPipeline.ts';
+import { compileSynthesisPrompt } from '../swarm/engine/synthesisPipeline.ts';
+import { resolveManagerTargetBoardLimits } from '../swarm/promptFitPolicy.ts';
 import { Agent } from '../swarm/agent.ts';
 import { SwarmContext } from '../swarm/context.ts';
 import {
@@ -154,8 +155,9 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       });
 
       const allPages = [res.effectiveDynamicPrompt, ...(res.fullBoardPromptPages || [])];
+      const managerLimit = resolveManagerTargetBoardLimits('gemini', 'gemini-3.5-flash-lite').maxPromptChars;
       for (const page of allPages) {
-        expect(page.length).toBeLessThanOrEqual(MANAGER_MAX_PROMPT_CHARS);
+        expect(page.length).toBeLessThanOrEqual(managerLimit);
       }
       const allManagerText = allPages.join('\n');
       // Full board: every game's slate row and dossier must reach the manager.

@@ -501,7 +501,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 
 **Repo files and logs (read-only):**
 - Provider adapters and config: `src/swarm/providers/{gemini,groq,nvidia,cohere,openrouter,cloudflare,github,baseOpenAi,adapter,registry,limiter}.ts`, `src/swarm/capabilityRegistry.ts`.
-- Routing and seat fit: `src/swarm/seatChainPolicy.ts`, `src/swarm/engine/fullBoardContext.ts`, `src/swarm/server/modelsProvider.ts`, `scripts/shadow-swarm/adapter.ts`.
+- Routing and seat fit: `src/swarm/seatChainPolicy.ts`, `src/swarm/promptFitPolicy.ts`, `src/swarm/server/modelsProvider.ts`, `scripts/shadow-swarm/adapter.ts`.
 - Tests and docs: `src/swarm/providers/cohere.test.ts`, `plans/fix-queues.md` (L39/L42/L43/L43b/L44/L48/L85), `task.md` (provider failure notes; live verification 2026-12-19; quota accounting 2026-12-21; Mistral PR #405; post-deploy 2026-12-23), `walkthrough.md`.
 - Mistral record: `task.md` “Remove Mistral from Provider Roster” and PR **#405**; the “Swarm fixes queue” audit chat itself was not accessible.
 

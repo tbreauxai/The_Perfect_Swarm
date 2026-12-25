@@ -4,8 +4,7 @@ import type { AnalystConsensusDigest } from './consensusPipeline.ts';
 import type { GameHeader } from '../context/gameHeaders.ts';
 import type { UnifiedGameDossierEntry, UnifiedSlateDossier } from './unifiedDossier.ts';
 import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
-import { buildFullBoardEntries } from './fullSlatePaging.ts';
-import { formatFullBoardCompactText } from './fullBoardContext.ts';
+import { buildFullBoardEntries, formatFullBoardCompactText } from '../promptFitPolicy.ts';
 
 /** One blackboard entry per analyst report: a valid scorecard, or <= 600 chars of unstructured text. */
 export type BlackboardScorecard =

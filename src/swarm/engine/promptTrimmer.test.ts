@@ -3,9 +3,10 @@ import {
     findPromptSection,
     MIN_CLUSTER_DIGESTS_KEPT,
     MIN_HISTORICAL_BASELINES_KEPT,
-    trimPromptToLimit
-} from './promptTrimmer.ts';
-import { compileSynthesisPrompt, fitManagerPromptToProviderCeiling } from './synthesisPipeline.ts';
+    trimPromptToLimit,
+    fitManagerPromptToProviderCeiling
+} from '../promptFitPolicy.ts';
+import { compileSynthesisPrompt } from './synthesisPipeline.ts';
 import { MANAGER_SYSTEM_INSTRUCTION } from './constants.ts';
 import { estimateTokens } from '../providers/limiter.ts';
 import { Agent } from '../agent.ts';

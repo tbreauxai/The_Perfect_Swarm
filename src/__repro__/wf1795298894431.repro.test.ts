@@ -5,7 +5,7 @@ import {
   CRITIC_VERDICT_SYSTEM_INSTRUCTION,
   ANALYST_SYSTEM_INSTRUCTION,
 } from '../swarm/engine/constants.ts';
-import { seatBudget, assemblePrompt } from '../swarm/context/promptBudget.ts';
+import { seatBudget, assemblePrompt } from '../swarm/promptFitPolicy.ts';
 import { parseGameHeaders, renderHeaders } from '../swarm/context/gameHeaders.ts';
 import { executeSwarmWorkflow } from '../swarm/engine/index.ts';
 import { ToolRegistry } from '../swarm/tools/registry.ts';

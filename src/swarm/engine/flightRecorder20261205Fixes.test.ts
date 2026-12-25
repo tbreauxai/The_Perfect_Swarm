@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { extractCompactCallerScorecards } from './analystExecution.ts';
+import { extractCompactCallerScorecards } from '../promptFitPolicy.ts';
 import { auditClaimGrounding } from '../tools/claimGrounding.ts';
 import { hydratePickFromBoundRow, type RowOptionEntry } from '../tools/marketRowBinding.ts';
 import { syncCompilerProseWithFinalPicks } from '../tools/compilerProseSync.ts';

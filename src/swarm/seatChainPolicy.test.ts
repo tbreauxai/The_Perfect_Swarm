@@ -9,10 +9,8 @@ import { GeminiAdapter } from './providers/gemini.ts';
 import { GroqAdapter } from './providers/groq.ts';
 import { CloudflareAdapter } from './providers/cloudflare.ts';
 import { parseGameHeaders } from './context/gameHeaders.ts';
-import {
-  composePagedManagerBoardPrompt,
-  dispatchManagerPagesByProvider
-} from './engine/managerPageDispatch.ts';
+import { composePagedManagerBoardPrompt } from './promptFitPolicy.ts';
+import { dispatchManagerPagesByProvider } from './engine/managerPageDispatch.ts';
 import {
   ANALYST_JSON_BACKUP_CANDIDATES,
   MANAGER_CHAIN,

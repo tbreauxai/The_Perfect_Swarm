@@ -9,8 +9,7 @@ import {
   COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION,
   COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION,
 } from '../../src/swarm/engine/constants.ts';
-import { buildFullBoardEntries } from '../../src/swarm/engine/fullSlatePaging.ts';
-import { buildManagerSystemForTarget } from '../../src/swarm/engine/managerPageDispatch.ts';
+import { buildFullBoardEntries, buildManagerSystemForTarget, fitCriticPromptToProvider } from '../../src/swarm/promptFitPolicy.ts';
 import {
   renderCompactScorecardInstruction,
   scorecardV2,
@@ -19,7 +18,6 @@ import {
   renderScorecardManagerBoardPage,
   renderScorecardManagerSharedFrame,
 } from '../../src/swarm/engine/scorecardManager.ts';
-import { fitCriticPromptToProvider } from '../../src/swarm/agent.ts';
 import { isQuantSeatName } from '../../src/swarm/engine/seatToolLoop.ts';
 import {
   fitSeatContent,
@@ -28,7 +26,7 @@ import {
   type FitSeatContentResult,
   type SeatFitPagingExtras,
   type SeatTrimStep,
-} from '../../src/swarm/engine/seatFit.ts';
+} from '../../src/swarm/promptFitPolicy.ts';
 import type { ShadowSnapshot } from './adapter.ts';
 import type { PromptParts } from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';

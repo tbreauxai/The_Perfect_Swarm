@@ -145,8 +145,7 @@ import {
 import { runClusterPipeline } from "./clusterPipeline.ts";
 import { buildGuardedZeroPickFinalAnalysis, isGuardedZeroPickShortCircuit } from "./guardedZeroPickShortCircuit.ts";
 import { compileSynthesisPrompt, executeManagerSynthesis } from "./synthesisPipeline.ts";
-import { composePagedManagerBoardPrompt } from "./managerPageDispatch.ts";
-import { buildFullBoardEntries } from "./fullSlatePaging.ts";
+import { composePagedManagerBoardPrompt, buildFullBoardEntries } from "../promptFitPolicy.ts";
 import {
     recordDegraded,
     getDegraded,

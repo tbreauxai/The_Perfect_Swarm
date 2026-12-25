@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { auditClaimGrounding, sanitizeUngroundedClaims } from '../swarm/tools/claimGrounding.ts';
 import { auditMarketCoverageAndRowBinding, sanitizeRowMismatchedPicks } from '../swarm/tools/marketRowBinding.ts';
-import { fitManagerPromptToProviderCeiling } from '../swarm/engine/synthesisPipeline.ts';
+import { fitManagerPromptToProviderCeiling } from '../swarm/promptFitPolicy.ts';
 import { ANALYST_SYSTEM_INSTRUCTION, MANAGER_SYSTEM_INSTRUCTION } from '../swarm/engine/constants.ts';
 import { estimateTokens } from '../swarm/providers/limiter.ts';
 

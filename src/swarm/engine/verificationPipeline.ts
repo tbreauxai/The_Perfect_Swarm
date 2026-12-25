@@ -7,7 +7,7 @@ import { globalTokenBudgetManager } from '../loadBalancer/tokenBudgetManager.ts'
 import { globalProviderLimiter, FAILOVER_MAX_TPM_WAIT_MS } from '../providers/limiter.ts';
 import { resolveVerifierSeatTargets } from '../seatChainPolicy.ts';
 import { buildManagerRecoveryFromSpecialists, getManagerContextTokenCeiling } from './synthesisPipeline.ts';
-import { formatFullBoardCompactText } from './fullBoardContext.ts';
+import { formatFullBoardCompactText } from '../promptFitPolicy.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat } from './runDebugRecord.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage, type GameHeader } from '../context/gameHeaders.ts';
 import { INJURY_ATTRIBUTION_RULE, auditInjuryAttribution, sanitizeMisattributedPicksAndText } from '../tools/injuryAttribution.ts';
@@ -243,7 +243,7 @@ export interface VerificationPipelineParams {
     fullBoardPromptPages?: string[];
     /** Fixed manager framing + structured page boards for provider-aware re-chunking. */
     fullBoardSharedFrame?: string;
-    fullBoardPageSpecs?: import('./managerPageDispatch.ts').ManagerPageBoardSpec[];
+    fullBoardPageSpecs?: import('../promptFitPolicy.ts').ManagerPageBoardSpec[];
     fullBoardEntries?: import('./unifiedDossier.ts').UnifiedGameDossierEntry[];
     unifiedDossier?: import('./unifiedDossier.ts').UnifiedSlateDossier;
     effectiveCompiledReports: string;

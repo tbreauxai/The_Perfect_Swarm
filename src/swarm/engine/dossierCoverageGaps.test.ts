@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SwarmContext } from '../context.ts';
 import { parseGameHeaders } from '../context/gameHeaders.ts';
-import { seatBudget } from '../context/promptBudget.ts';
+import { seatBudget } from '../promptFitPolicy.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { PROVIDER_LIMITS } from '../providers/limiter.ts';

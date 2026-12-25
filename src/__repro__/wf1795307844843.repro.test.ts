@@ -20,7 +20,7 @@ import {
 } from '../swarm/engine/unifiedDossier.ts';
 import { GameQueryCache } from '../swarm/cache/gameQueryCache.ts';
 import { parseGameHeaders, renderHeaders } from '../swarm/context/gameHeaders.ts';
-import { seatBudget } from '../swarm/context/promptBudget.ts';
+import { seatBudget } from '../swarm/promptFitPolicy.ts';
 import {
   getMatchupFundamentalsTool,
   getInjuryAndRosterDeltaTool,

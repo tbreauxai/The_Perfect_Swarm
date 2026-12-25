@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { proposerHeaderBudget } from './analystExecution.ts';
-import { seatBudget } from '../context/promptBudget.ts';
+import { seatBudget } from '../promptFitPolicy.ts';
 
 describe('proposerHeaderBudget (S2)', () => {
   it('returns 1680 for groq, 6600 for openrouter/cloudflare, and 8400 for nvidia/gemini/cohere', () => {

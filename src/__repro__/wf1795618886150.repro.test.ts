@@ -20,7 +20,7 @@ import {
   evaluateQualitativePillars,
   type UnifiedGameDossierEntry,
 } from '../swarm/engine/unifiedDossier.ts';
-import { seatBudget } from '../swarm/context/promptBudget.ts';
+import { seatBudget } from '../swarm/promptFitPolicy.ts';
 import { TokenEstimator } from '../swarm/compression/tokenEstimator.ts';
 import {
   getMatchupFundamentalsTool,

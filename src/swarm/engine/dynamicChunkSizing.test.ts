@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getProviderChunkLimits, fitChunkToProvider } from './analystExecution.ts';
+import { getProviderChunkLimits, fitChunkToProvider } from '../promptFitPolicy.ts';
 import { partitionChunkForProvider } from './clusterPipeline.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 

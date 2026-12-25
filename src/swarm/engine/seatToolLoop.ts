@@ -12,7 +12,7 @@
 
 import type { Agent } from '../agent.ts';
 import type { ToolRegistry } from '../tools/registry.ts';
-import { seatBudget, assertPromptFits, type SeatBudget } from '../context/promptBudget.ts';
+import { seatBudget, assertPromptFits, type SeatBudget } from '../promptFitPolicy.ts';
 import { executeToolWithCacheAndTimeout } from './triageExecutor.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { SwarmContext } from '../context.ts';

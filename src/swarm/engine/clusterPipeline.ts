@@ -42,7 +42,8 @@ import {
 import { publishInteragentCoordination } from './coordinationPipeline.ts';
 import type { MemoryCortex } from '../memory.ts';
 import { setupClusterTopology } from './clusterTopology.ts';
-import { createAnalystExecutor, getProviderChunkLimits } from './analystExecution.ts';
+import { createAnalystExecutor } from './analystExecution.ts';
+import { getProviderChunkLimits } from '../promptFitPolicy.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import { getModelCapabilities } from '../capabilityRegistry.ts';

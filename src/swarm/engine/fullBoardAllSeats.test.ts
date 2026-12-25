@@ -2,25 +2,24 @@ import { describe, expect, it, vi } from 'vitest';
 import { SwarmContext } from '../context.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import { parseGameHeaders } from '../context/gameHeaders.ts';
-import { seatBudget } from '../context/promptBudget.ts';
+import { seatBudget } from '../promptFitPolicy.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { createAnalystExecutor } from './analystExecution.ts';
 import {
   FULL_SLATE_PAGE_MAX_CALLS,
   countDistinctRowIds,
   planFullSlatePages
-} from './fullSlatePaging.ts';
+} from '../promptFitPolicy.ts';
 import {
   formatFullBoardCompactText,
-  MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS,
-  MANAGER_FULL_BOARD_GROQ_INPUT_TOKENS,
   planFullBoardPages,
   resolveCriticBoardLimits,
-  resolveManagerBoardLimits
-} from './fullBoardContext.ts';
-import {
+  resolveManagerBoardLimits,
+  resolveManagerTargetBoardLimits,
   buildManagerSystemForTarget,
-  composePagedManagerBoardPrompt,
+  composePagedManagerBoardPrompt
+} from '../promptFitPolicy.ts';
+import {
   dispatchManagerPagesByProvider,
   MANAGER_PAGE_DEADLINE_RESERVE_MS,
   MANAGER_PAGE_MAX_DEADLINE_MS
@@ -856,9 +855,10 @@ describe('Full board context reaches every slate-reasoning seat', () => {
     const system = manager.getSystemInstruction();
     expect(lastSpec.eventIds).toHaveLength(2);
     expect(countDistinctRowIds(lastSpec.headersText + '\n' + lastSpec.dossierText)).toBe(12);
-    expect(lastPrompt.length).toBeLessThanOrEqual(MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS);
-    expect(system.length + lastPrompt.length).toBeLessThanOrEqual(MANAGER_FULL_BOARD_GROQ_PROMPT_CHARS);
-    expect(TokenEstimator.estimatePayloadTokens(`${system}\n${lastPrompt}`)).toBeLessThanOrEqual(MANAGER_FULL_BOARD_GROQ_INPUT_TOKENS);
+    const groqManagerLimits = resolveManagerTargetBoardLimits('groq', 'openai/gpt-oss-120b');
+    expect(lastPrompt.length).toBeLessThanOrEqual(groqManagerLimits.maxPromptChars);
+    expect(system.length + lastPrompt.length).toBeLessThanOrEqual(groqManagerLimits.maxPromptChars);
+    expect(TokenEstimator.estimatePayloadTokens(`${system}\n${lastPrompt}`)).toBeLessThanOrEqual(groqManagerLimits.maxInputTokens!);
   });
 
   it('uses the compact paged manager system when the full system leaves too little board room on Gemini', () => {

@@ -13,7 +13,7 @@ import {
   detectUncitedBlanketCriticVeto,
   reconcileFinalVerdictAndPicks,
 } from '../swarm/tools/criticAudit.ts';
-import { assemblePrompt, seatBudget } from '../swarm/context/promptBudget.ts';
+import { assemblePrompt, seatBudget } from '../swarm/promptFitPolicy.ts';
 import { getRoleToolNames } from '../swarm/engine/seatToolLoop.ts';
 import { MemoryCortex } from '../swarm/memory/cortex.ts';
 import { DeterministicLocalEmbeddingProvider } from '../swarm/memory/embeddings.ts';

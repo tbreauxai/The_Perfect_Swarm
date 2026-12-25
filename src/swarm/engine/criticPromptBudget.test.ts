@@ -1,11 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import {
-    Agent,
-    fitCriticPromptToProvider,
-    getCriticPromptLimitInfo,
-    resolveCriticPromptLimitCandidates,
-    resolveCriticPromptLimitInfo,
-} from '../agent.ts';
+import { Agent } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
@@ -16,7 +10,13 @@ import {
     PROMPT_EXCEEDS_LIMIT_REASON,
     globalProviderLimiter,
 } from '../providers/limiter.ts';
-import { seatBudget } from '../context/promptBudget.ts';
+import {
+    seatBudget,
+    fitCriticPromptToProvider,
+    getCriticPromptLimitInfo,
+    resolveCriticPromptLimitCandidates,
+    resolveCriticPromptLimitInfo,
+} from '../promptFitPolicy.ts';
 import { ProviderRegistry } from '../providers/registry.ts';
 import { GroqAdapter } from '../providers/groq.ts';
 import { CloudflareAdapter } from '../providers/cloudflare.ts';

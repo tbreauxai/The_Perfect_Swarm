@@ -921,8 +921,8 @@ describe('live-verify check specs', () => {
   it('maps changed paths to quick-mode checks conservatively', () => {
     expect(checksForPaths(['src/swarm/engine/memoryGrounding.ts'])).toEqual(['L31']);
     expect(checksForPaths(['src/swarm/engine/memoryGrounding.ts', 'src/swarm/engine/memoryGrounding.test.ts'])).toEqual(['L31']);
-    const paging = checksForPaths(['src/swarm/engine/fullSlatePaging.ts']);
-    expect(paging).toEqual(['L41', 'L27d', 'L40b', 'L27c', 'L40', 'L78']);
+    const paging = checksForPaths(['src/swarm/promptFitPolicy.ts']);
+    expect(paging).toEqual(['L42', 'L41', 'L27d', 'L40b', 'L27c', 'L40', 'L78']);
     expect(checksForPaths(['src/swarm/engine/synthesisPipeline.ts'])).toEqual(['L44']);
     expect(checksForPaths(['src/swarm/parser/managerGuards.ts'])).toEqual(['L44']);
     expect(checksForPaths(['docs/README.md', 'README.md'])).toEqual([]);

@@ -1,3 +1,31 @@
+# Cut 4 Implementation: Prompt Fit and Paging
+
+Branch: `plan/cut-4-prompt-fit-paging` (PR #439, from merged main `20d132b261b86478b5299111b6a49e6a689e9a72`). Approved: zero intentional behavior changes. Scope is `src/swarm/promptFitPolicy.ts`, call sites, scripts, and tests named in the plan. No merge, deploy, flag, env, migration, or odds pull.
+
+## **[Stage 1 | Persona: Architect]** (cut 4 implementation)
+- [x] Plan approved; implemented in same branch and PR #439.
+- [x] Added `src/swarm/promptFitPolicy.ts`; deleted five old fit/paging modules (`context/promptBudget.ts`, `engine/promptTrimmer.ts`, `engine/seatFit.ts`, `engine/fullSlatePaging.ts`, `engine/fullBoardContext.ts`); kept `engine/managerPageDispatch.ts` as dispatch owner.
+- [x] Rewired production call sites, scripts, tests, and live-verify path rules.
+
+## **[Stage 2 | Persona: Codesmith]** (cut 4 implementation)
+- [x] Implemented policy APIs and manager/critic/analyst/lifecycle/Groq call-site rewires with zero behavior change. Kept excluded items out: token-aware `assertPromptFits`, scorecard `+2` reserve removal, model in `fitChunkToProvider`, and 1M cap above 32k.
+- [x] Added direct policy tests (`src/swarm/promptFitPolicy.test.ts`), updated moved-import tests, and built the 10-scenario parity dump harness (removed before commit).
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 4 implementation)
+- [x] Changed-path tests first: new `promptFitPolicy.test.ts` 15/15; moved suites (`promptBudget`, `promptTrimmer`, `criticPromptBudget`, `dynamicChunkSizing`, `l87FullSlatePaging`, `marketFullSlate`, `fullBoardAllSeats`, `scorecardCritic`, `scorecardManager.proposedPicks`, `managerFallback`, `managerGuardAndSchemaRegression`, `flightRecorder` 20261204/20261205, `seatChainPolicy`, `agent.criticFailover`, `leanContext`, `dossierCoverageGaps`, `proposerHeaderBudget`, `seatToolLoop`) pass; Groq provider tests 19/19; shadow suite 7/8 files 125 tests pass, `dailyLoop` 1 failure is identical on clean `20d132b2`; changed repro tests 8/8 files 44 tests pass; `live-verify/checks.test.ts` 24/24 pass.
+- [x] Parity dump against `20d132b2`: 10 scenario groups, 523 cases; base and new canonical JSON SHA-256 `7344f7782604cb96ddeb1f164678aa7f78164709795c367f1dd789e40ae985dc`; `cmp` 0, 0 diffs; saved `/tmp/cut4_parity_base.json` and `/tmp/cut4_parity_new.json`; temporary harness and base worktree removed.
+- [x] `npm run lint` exit 0; `npm run build` exit 0; `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
+- [x] Full unit: 399 files, 387 passed / 12 failed files; 3,173 passed / 18 failed / 6 skipped tests. All 17 failures reproduced on clean `20d132b2` focused run; the extra `wf1795652004895` S2.3 elapsed check passes standalone (load-sensitive under parallel full run). No changed-path regression.
+
+## **[Stage 4 | Persona: Scribe]** (cut 4 implementation)
+- [x] Updated `walkthrough.md` and `task.md`; regenerated architecture map and updated live-verify path rules, shadow README, and provider reference.
+
+## **[Stage 5 | Persona: Git Master]** (cut 4 implementation)
+- [x] Fetched `origin/main` at `20d132b2`; morning per-game PR is not merged into `origin/main` (`fix/per-game-margin-sign` local commits only), so no rebase was needed and no shared files were changed by both branches.
+- [x] Commit, push, update PR #439; no merge or deploy.
+
+---
+
 # Cut 3 Merged Live Check + Cut 4 Plan: Prompt Fit and Paging
 
 Branch: `plan/cut-4-prompt-fit-paging` from merged main `20d132b261b86478b5299111b6a49e6a689e9a72` (PR #438). Planning only: no code, flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.

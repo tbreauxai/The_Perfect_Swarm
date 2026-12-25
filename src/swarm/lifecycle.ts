@@ -4,17 +4,20 @@ import { parseJsonSafe, guardVerificationResult } from './parser.ts';
 import type { MemoryCortex } from './memory.ts';
 import { recordSeatFeedback, snapshotSeatOutput } from './engine/seatFeedback.ts';
 import { runManagerSynthesisCall } from './engine/synthesisPipeline.ts';
-import { mergeManagerResponses } from './engine/fullBoardContext.ts';
-import { composePagedManagerBoardPrompt, dispatchManagerPagesByProvider, type ManagerPageBoardSpec } from './engine/managerPageDispatch.ts';
-import { buildFullBoardEntries } from './engine/fullSlatePaging.ts';
+import { dispatchManagerPagesByProvider } from './engine/managerPageDispatch.ts';
+import {
+    mergeManagerResponses,
+    composePagedManagerBoardPrompt,
+    buildFullBoardEntries,
+    fitManagerLifecyclePrompt,
+    seatBudget,
+    type ManagerPageBoardSpec
+} from './promptFitPolicy.ts';
 import type { UnifiedGameDossierEntry } from './engine/unifiedDossier.ts';
 import { MANAGER_SYSTEM_INSTRUCTION } from './engine/constants.ts';
 import { redactForLog, sanitizeCompilerProposalOddsAndSummary } from './parser/responseGuards.ts';
 import { getModelCapabilities } from './capabilityRegistry.ts';
-import { getSeatFitBounds } from './engine/seatFit.ts';
 import { estimateTokens } from './providers/limiter.ts';
-import { trimPromptToLimit } from './engine/promptTrimmer.ts';
-import { seatBudget } from './context/promptBudget.ts';
 import { planDeterministicLegRepair } from './engine/legRepair.ts';
 import { formatRunDebugOutputDigest, recordRunDebugSeat, recordRunDebugDrop, recordRunDebugEdit } from './engine/runDebugRecord.ts';
 import { parseGameHeaders, renderHeaders, filterPicksByCoverage, type GameHeader } from './context/gameHeaders.ts';
@@ -484,85 +487,20 @@ export class AnalysisLifecycle {
                 executePrompt = proposerPrompt;
             }
 
-            const proposerCaps = getModelCapabilities((this.proposer as any).provider, this.proposer.modelName);
-            const proposerBounds = getSeatFitBounds((this.proposer as any).provider, this.proposer.modelName, 'manager');
-            if (proposerCaps.chatPromptChars !== undefined) {
-                const sysPrefix = typeof this.proposer.getSystemInstruction === 'function'
+            const lifecycleFit = fitManagerLifecyclePrompt({
+                prompt: executePrompt,
+                pagePrompts: executePagePrompts,
+                systemInstruction: typeof this.proposer.getSystemInstruction === 'function'
                     ? (this.proposer.getSystemInstruction() || '')
-                    : '';
-                const sysLen = sysPrefix.length;
-                const adapterTpmCharCap = proposerCaps.chatTpmBudget !== undefined && proposerCaps.minOutputTokens !== undefined
-                    ? Math.max(1500, (proposerCaps.chatTpmBudget - proposerCaps.minOutputTokens) * 4 - sysLen - 400)
-                    : Number.POSITIVE_INFINITY;
-                const safeCharCeiling = Math.min(proposerCaps.chatPromptChars, proposerBounds.maxPromptChars, adapterTpmCharCap);
-                const trimToBudget = (text: string, targetPromptLen: number): string => {
-                    if (text.length <= targetPromptLen) return text;
-                    return trimPromptToLimit(text, targetPromptLen, {
-                        scope: 'manager_lifecycle',
-                        marker: '\n[context trimmed]',
-                        onDropSection: (section) => recordRunDebugDrop((context as any)?.id, 'manager', section),
-                        residualTrim: (pruned, limit) => {
-                            const critiqueIdx = pruned.indexOf('\n\n[Previous Verification Critique');
-                            if (critiqueIdx > 400) {
-                                const suffix = pruned.slice(critiqueIdx);
-                                const baseBudget = Math.max(300, limit - suffix.length - 30);
-                                if (baseBudget >= 300) {
-                                    return `${pruned.slice(0, baseBudget)}\n[context trimmed]${suffix}`;
-                                }
-                            }
-                            const allowedIdx = pruned.indexOf('\n\nALLOWED_PROPOSER_ROWS:');
-                            if (allowedIdx > 200) {
-                                const allowedEnd = pruned.indexOf('\n\n', allowedIdx + 2);
-                                const allowedBlock = allowedEnd >= 0 ? pruned.slice(allowedIdx, allowedEnd) : pruned.slice(allowedIdx);
-                                if (allowedBlock.length < limit - 250) {
-                                    const headBudget = Math.max(200, limit - allowedBlock.length - 30);
-                                    return `${pruned.slice(0, headBudget)}\n[context trimmed]${allowedBlock}`;
-                                }
-                            }
-                            return `${pruned.slice(0, Math.max(200, limit - 20))}\n[context trimmed]`;
-                        }
-                    }).prompt;
-                };
-                const baseMaxCombinedTokens = proposerCaps.managerMaxTotalTokens;
-                const maxCombinedTokens = baseMaxCombinedTokens === undefined
-                    ? Number.POSITIVE_INFINITY
-                    : Math.min(baseMaxCombinedTokens, feedback ? 3800 : Number.POSITIVE_INFINITY);
-                const targetCombinedTokens = baseMaxCombinedTokens === undefined
-                    ? Number.POSITIVE_INFINITY
-                    : Math.min(maxCombinedTokens, feedback ? 3600 : Math.max(0, baseMaxCombinedTokens - 200));
-                if (executePrompt.length > safeCharCeiling) {
-                    executePrompt = trimToBudget(executePrompt, safeCharCeiling);
-                    recordRunDebugDrop((context as any)?.id, 'manager', 'manager lifecycle prompt char ceiling');
-                }
-                let guard = 0;
-                while (guard++ < 5) {
-                    const combined = sysPrefix ? `${sysPrefix}\n${executePrompt}` : executePrompt;
-                    const est = estimateTokens(combined);
-                    if (est <= maxCombinedTokens || executePrompt.length <= 1000) break;
-                    const targetChars = Math.max(800, Math.floor(executePrompt.length * (targetCombinedTokens / Math.max(1, est)) * 0.92));
-                    executePrompt = trimToBudget(executePrompt, targetChars);
-                    recordRunDebugDrop((context as any)?.id, 'manager', 'manager lifecycle token ceiling');
-                }
-                if (executePagePrompts && !structuredPageDispatch) {
-                    executePagePrompts = executePagePrompts.map(pagePrompt => {
-                        let fittedPage = pagePrompt;
-                        if (fittedPage.length > safeCharCeiling) {
-                            fittedPage = trimToBudget(fittedPage, safeCharCeiling);
-                            recordRunDebugDrop((context as any)?.id, 'manager', 'manager lifecycle prompt char ceiling');
-                        }
-                        let pageGuard = 0;
-                        while (pageGuard++ < 5) {
-                            const combined = sysPrefix ? `${sysPrefix}\n${fittedPage}` : fittedPage;
-                            const est = estimateTokens(combined);
-                            if (est <= maxCombinedTokens || fittedPage.length <= 1000) break;
-                            const targetChars = Math.max(800, Math.floor(fittedPage.length * (targetCombinedTokens / Math.max(1, est)) * 0.92));
-                            fittedPage = trimToBudget(fittedPage, targetChars);
-                            recordRunDebugDrop((context as any)?.id, 'manager', 'manager lifecycle token ceiling');
-                        }
-                        return fittedPage;
-                    });
-                }
-            }
+                    : '',
+                provider: String((this.proposer as any).provider || ''),
+                modelName: this.proposer.modelName,
+                feedback: Boolean(feedback),
+                structuredPageDispatch,
+                onDrop: (message) => recordRunDebugDrop((context as any)?.id, 'manager', message)
+            });
+            executePrompt = lifecycleFit.prompt;
+            if (executePagePrompts) executePagePrompts = lifecycleFit.pagePrompts;
 
             const promptForLog = executePagePrompts ? executePagePrompts[0]! : executePrompt;
             context.addEvent({

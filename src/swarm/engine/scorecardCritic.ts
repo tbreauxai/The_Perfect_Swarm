@@ -19,8 +19,10 @@ import {
   pageBoardText,
   planFullBoardPages,
   resolveCriticBoardLimitCandidates,
-} from "./fullBoardContext.ts";
-import { buildFullBoardEntries } from "./fullSlatePaging.ts";
+  buildFullBoardEntries,
+  promptFitsBounds,
+  selectCriticPagePlan,
+} from "../promptFitPolicy.ts";
 import { COMPACT_BOTH_SIDES_SIGNAL_RULE, COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION } from "./constants.ts";
 import { filterCriticScorecardBySideSignals } from "../tools/claimGrounding/sideSignalGuard.ts";
 import { TokenEstimator } from "../compression/tokenEstimator.ts";
@@ -156,12 +158,15 @@ export async function runScorecardCritic(p: {
   const criticLimitCandidates = resolveCriticBoardLimitCandidates(critic);
   let criticLimits = criticLimitCandidates[0]!;
   const singlePrompt = renderCriticPrompt(criticPromptBlackboard, v2);
-  const singlePromptTokens = TokenEstimator.estimatePayloadTokens(
-    `${SCORECARD_CRITIC_SYSTEM_INSTRUCTION}\n${singlePrompt}`
-  );
   const promptFitsLimits = (limits: typeof criticLimits): boolean =>
-    SCORECARD_CRITIC_SYSTEM_INSTRUCTION.length + singlePrompt.length <= limits.maxPromptChars &&
-    (limits.maxInputTokens === undefined || singlePromptTokens <= limits.maxInputTokens);
+    promptFitsBounds({
+      systemInstruction: SCORECARD_CRITIC_SYSTEM_INSTRUCTION,
+      prompt: singlePrompt,
+      bounds: {
+        maxPromptChars: limits.maxPromptChars,
+        ...(limits.maxInputTokens !== undefined ? { maxInputTokens: limits.maxInputTokens } : {}),
+      },
+    });
   let singlePromptFits = false;
   for (const limits of criticLimitCandidates) {
     if (promptFitsLimits(limits)) {
@@ -231,8 +236,11 @@ export async function runScorecardCritic(p: {
     ].filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
     // Try every usable critic target: a tight fallback (e.g. Groq 5,600 chars) can
     // fail to fit the fixed frame while a larger free provider (22k-28k) can page it.
-    targetLoop: for (const limits of criticLimitCandidates) {
-      for (const systemInstruction of systemCandidates) {
+    const selected = selectCriticPagePlan({
+      candidates: criticLimitCandidates,
+      systemCandidates: () => systemCandidates,
+      relaxFlags: [false],
+      attempt: (limits, systemInstruction) => {
         const planned = planFullBoardPages({
           headers: fullBoardHeaders,
           entries: fullBoardEntries,
@@ -255,13 +263,13 @@ export async function runScorecardCritic(p: {
             return `Full Slate Part ${page.index + 1}/${page.total}\n\n${renderCriticPrompt(pageBlackboard, v2)}`;
           },
         });
-        if (planned && planned.plan.pages.length > 0) {
-          criticLimits = limits;
-          pagedCriticPlan = planned;
-          pagedCriticSystem = systemInstruction;
-          break targetLoop;
-        }
-      }
+        return planned && planned.plan.pages.length > 0 ? planned : null;
+      },
+    });
+    if (selected) {
+      criticLimits = selected.candidate;
+      pagedCriticPlan = selected.plan;
+      pagedCriticSystem = selected.systemInstruction;
     }
   }
 

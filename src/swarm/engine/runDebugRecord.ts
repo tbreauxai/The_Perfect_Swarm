@@ -1,5 +1,5 @@
 import type { SeedManifest } from '../server/slimPayload.ts';
-import type { SeatFitRecord } from './seatFit.ts';
+import type { SeatFitRecord } from '../promptFitPolicy.ts';
 
 const MAX_RUN_DEBUG_RECORDS = 10;
 const MAX_TOOL_RESULTS = 32;

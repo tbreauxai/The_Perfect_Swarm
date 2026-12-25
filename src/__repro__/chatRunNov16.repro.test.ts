@@ -12,7 +12,7 @@ import { guardAnalystResponse } from '../swarm/parser/responseGuards.ts';
 import { parseGameHeaders, renderHeaders } from '../swarm/context/gameHeaders.ts';
 import { SwarmContext } from '../swarm/context.ts';
 import { AnalysisLifecycle } from '../swarm/lifecycle.ts';
-import { seatBudget } from '../swarm/context/promptBudget.ts';
+import { seatBudget } from '../swarm/promptFitPolicy.ts';
 
 describe('chatRunNov16 repro (inverted post-fix S1-S5)', () => {
   afterEach(() => {

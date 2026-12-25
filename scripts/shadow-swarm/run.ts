@@ -64,8 +64,8 @@ import {
 import { buildCriticSeatPrompt, buildManagerSeatPrompt, buildProposerSeatPrompt } from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import { buildCriticRowLineChecks } from './criticLineSource.ts';
-import { mergeScorecardSeatPages } from '../../src/swarm/engine/fullSlatePaging.ts';
-import { mergeManagerResponses } from '../../src/swarm/engine/fullBoardContext.ts';
+import { mergeScorecardSeatPages } from '../../src/swarm/promptFitPolicy.ts';
+import { mergeManagerResponses } from '../../src/swarm/promptFitPolicy.ts';
 import {
   buildSnapshotBoardFreshness,
   filterScorecardForFreshness,
@@ -74,7 +74,7 @@ import {
   seatFreshnessStats,
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
-import { getSeatFitBounds, seatContentFits, type FitSeatContentResult, type SeatFitPage, type SeatFitRecord } from '../../src/swarm/engine/seatFit.ts';
+import { getSeatFitBounds, seatContentFits, type FitSeatContentResult, type SeatFitPage, type SeatFitRecord } from '../../src/swarm/promptFitPolicy.ts';
 import { getModelCapabilities } from '../../src/swarm/capabilityRegistry.ts';
 
 /** Page-aware seat call timeout from capability fields. */

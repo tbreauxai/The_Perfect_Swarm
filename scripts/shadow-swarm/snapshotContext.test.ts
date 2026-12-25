@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
-import { formatFullBoardCompactText } from '../../src/swarm/engine/fullBoardContext.ts';
-import { formatTightFullSlateDossier } from '../../src/swarm/engine/fullSlatePaging.ts';
+import { formatFullBoardCompactText } from '../../src/swarm/promptFitPolicy.ts';
+import { formatTightFullSlateDossier } from '../../src/swarm/promptFitPolicy.ts';
 import { adaptShadowSnapshot } from './adapter.ts';
 import { buildSlateSection } from './prompts.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';

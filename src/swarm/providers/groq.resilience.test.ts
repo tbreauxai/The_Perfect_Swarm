@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { GroqAdapter, computeGroqScorecardMaxTokens, pruneInputHistory } from './groq.ts';
+import { GroqAdapter, computeGroqScorecardMaxTokens } from './groq.ts';
+import { pruneInputHistory } from '../promptFitPolicy.ts';
 import { Agent } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
 import { ProviderRegistry } from './registry.ts';

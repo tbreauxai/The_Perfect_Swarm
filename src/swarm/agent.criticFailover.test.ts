@@ -10,7 +10,7 @@ import { OpenRouterAdapter } from './providers/openrouter.ts';
 import { CohereAdapter } from './providers/cohere.ts';
 import { globalProviderLimiter, PROMPT_EXCEEDS_LIMIT_REASON, PROVIDER_LIMITS } from './providers/limiter.ts';
 import { globalTokenBudgetManager } from './loadBalancer.ts';
-import { seatBudget } from './context/promptBudget.ts';
+import { seatBudget } from './promptFitPolicy.ts';
 import { TokenEstimator } from './compression/tokenEstimator.ts';
 import {
   COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION,
