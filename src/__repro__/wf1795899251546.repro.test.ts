@@ -73,7 +73,7 @@ describe('wf-1795899251546: R118 ML vs +1.5 spread rebinding, scorecard alignmen
     expect(compilerCard.wageringPass).toBe(true);
   });
 
-  it('3. a1 on gemini/gemini-3.8-flash uses thinkingLevel="low" and 20000ms timeout', async () => {
+  it('3. a1 on gemini/gemini-3.8-flash uses thinkingLevel="low" and 45000ms timeout', async () => {
     const spyAdapter = {
       providerName: 'gemini',
       call: vi.fn(async () => JSON.stringify({ insights: [], anomalies: [], summary: 'ok' }))
@@ -89,7 +89,7 @@ describe('wf-1795899251546: R118 ML vs +1.5 spread rebinding, scorecard alignmen
       await a1.run('Analyze slate', new SwarmContext(), { bypassCache: true });
       expect(spyAdapter.call).toHaveBeenCalledTimes(1);
       const callArgs = (spyAdapter.call as any).mock.calls[0][0];
-      expect(callArgs.timeoutMs).toBe(20000);
+      expect(callArgs.timeoutMs).toBe(45000);
       expect(callArgs.config?.thinkingLevel).toBe('low');
     } finally {
       getSpy.mockRestore();

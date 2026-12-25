@@ -4,6 +4,7 @@ import { AnalysisLifecycle } from '../swarm/lifecycle.ts';
 import { SwarmContext } from '../swarm/context.ts';
 import { globalProviderLimiter } from '../swarm/providers/limiter.ts';
 import { MANAGER_CHAIN, buildManagerChain } from '../swarm/seatChainPolicy.ts';
+import { MANAGER_CALL_DEADLINE_MS } from '../swarm/capabilityRegistry.ts';
 import {
   auditCriticPremiseContradictions,
   dedupePicksByDistinctEventId
@@ -11,7 +12,7 @@ import {
 import { runDeepAnalysisVerification } from '../swarm/engine/verificationPipeline.ts';
 import { discoverLiveModels, clearLiveModelsCache } from '../swarm/server/liveModels.ts';
 
-describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non-Google Failover, Partial-Veto Survival & /models/live Hygiene', () => {
+describe('wf-1795734233660: Deterministic Verifier, Zero-Retry Timeouts, Non-Google Failover, Partial-Veto Survival & /models/live Hygiene', () => {
   beforeEach(() => {
     globalProviderLimiter.reset();
     clearLiveModelsCache();
@@ -125,7 +126,7 @@ describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non
     ]);
     primaryAgent.preserveFallbackOrder = true;
 
-    const nvidiaTimeoutErr = new Error('[TIMEOUT] NVIDIA request timed out after 18000ms');
+    const nvidiaTimeoutErr = new Error(`[TIMEOUT] NVIDIA request timed out after ${MANAGER_CALL_DEADLINE_MS}ms`);
     const { ProviderRegistry } = await import('../swarm/providers/registry.ts');
     const origGet = ProviderRegistry.get.bind(ProviderRegistry);
     let nvidiaCalls = 0;
@@ -147,7 +148,7 @@ describe('wf-1795734233660: Deterministic Verifier, 18s Zero-Retry Timeouts, Non
     const out = await primaryAgent.run('Test prompt', ctx, { bypassCache: true });
     expect(out).toBeTruthy();
     expect(nvidiaCalls).toBe(1);
-    expect(observedTimeoutMs).toBeLessThanOrEqual(18000);
+    expect(observedTimeoutMs).toBe(MANAGER_CALL_DEADLINE_MS);
     expect(globalProviderLimiter.isAvailable('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b')).toBe(true);
   });
 

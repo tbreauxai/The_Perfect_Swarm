@@ -226,9 +226,9 @@ describe('wf-1795638625511 S1 — Contra-Steam & Split-Seat Guard', () => {
   });
 });
 
-describe('wf-1795638625511 S2 — 15s a1 NVIDIA Timeout & Verifier Routing', () => {
-  it('S2.1: caps a1 non-Ultra NVIDIA timeout at 15,000ms and fails over immediately to gemini-3.5-flash-lite', async () => {
-    expect(QUANT_NVIDIA_TIMEOUT_MS).toBe(15000);
+describe('wf-1795638625511 S2 — a1 NVIDIA Timeout & Verifier Routing', () => {
+  it('S2.1: uses the 45,000ms NVIDIA quant timeout default and honors a 28,000ms call timeout, failing over immediately to gemini-3.5-flash-lite', async () => {
+    expect(QUANT_NVIDIA_TIMEOUT_MS).toBe(45000);
 
     const prevNvidia = ProviderRegistry.get('nvidia');
     const prevGemini = ProviderRegistry.get('gemini');
@@ -240,7 +240,7 @@ describe('wf-1795638625511 S2 — 15s a1 NVIDIA Timeout & Verifier Routing', () 
         providerName: 'nvidia',
         async call(opts: any) {
           capturedTimeoutMs = opts.timeoutMs;
-          throw new Error('NVIDIA API timed out after 15000ms (single attempt)');
+          throw new Error('NVIDIA API timed out after 28000ms (single attempt)');
         }
       } as any);
       ProviderRegistry.register({
@@ -268,7 +268,7 @@ describe('wf-1795638625511 S2 — 15s a1 NVIDIA Timeout & Verifier Routing', () 
         bypassCache: true
       });
 
-      expect(capturedTimeoutMs).toBe(15000);
+      expect(capturedTimeoutMs).toBe(28000);
       expect(geminiModelCalled).toBe('gemini-3.5-flash-lite');
       expect(output.summary).toContain('gemini-3.5-flash-lite');
     } finally {

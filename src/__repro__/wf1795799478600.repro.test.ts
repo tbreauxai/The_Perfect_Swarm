@@ -180,6 +180,7 @@ describe('wf-1795799478600: Manager Groq primary routing + Proposer Row Lock + R
         verifierEvidence: TEST_EVIDENCE,
       });
 
+      let settled = false;
       const synthPromise = executeManagerSynthesis(
         managerAgent,
         synth.effectiveDynamicPrompt,
@@ -194,9 +195,12 @@ describe('wf-1795799478600: Manager Groq primary routing + Proposer Row Lock + R
           specialistPicks: UNVETOED_SPECIALIST_PICKS.slice(0, 2),
           criticVerdictApproved: true,
         }
-      );
+      ).finally(() => { settled = true; });
 
-      await vi.advanceTimersByTimeAsync(8_000);
+      // The TPM wait timer is scheduled after async setup, so advance fake time until the call settles.
+      for (let step = 0; step < 20 && !settled; step++) {
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
       const result = await synthPromise;
 
       expect(callSequence.length).toBeGreaterThanOrEqual(1);

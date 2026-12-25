@@ -349,7 +349,8 @@ function parseStructuredLogs(lines: string[]): Record<string, unknown>[] | null 
     }
 
     // 2. Timestamped / key=value telemetry logs
-    const KV_PAIR_RE = /([a-zA-Z0-9_.-]+)=("[^"]*"|'[^']*'|[^\s|,;]+)/g;
+    // Bound the key length so long unbroken lines cannot trigger quadratic regex backtracking.
+    const KV_PAIR_RE = /([a-zA-Z0-9_.-]{1,64})=("[^"]*"|'[^']*'|[^\s|,;]+)/g;
     const LOG_LINE_RE = /^(?:\[?(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\]?\s+)?(?:\[?(DEBUG|INFO|WARN|WARNING|ERROR|FATAL|CRITICAL)\]?\s+)?(.*)$/i;
 
     const parsedLogs: Record<string, unknown>[] = [];
@@ -364,13 +365,15 @@ function parseStructuredLogs(lines: string[]): Record<string, unknown>[] | null 
         const body = (m?.[3] || line).trim();
 
         const kvPairs: Array<[string, string]> = [];
-        let kvMatch: RegExpExecArray | null;
-        KV_PAIR_RE.lastIndex = 0;
-        while ((kvMatch = KV_PAIR_RE.exec(body)) !== null) {
-            const rawKey = kvMatch[1];
-            const rawValue = kvMatch[2];
-            if (!rawKey || rawValue === undefined) continue;
-            kvPairs.push([rawKey.trim(), rawValue.replace(/^['"]|['"]$/g, '').trim()]);
+        if (body.includes('=')) {
+            let kvMatch: RegExpExecArray | null;
+            KV_PAIR_RE.lastIndex = 0;
+            while ((kvMatch = KV_PAIR_RE.exec(body)) !== null) {
+                const rawKey = kvMatch[1];
+                const rawValue = kvMatch[2];
+                if (!rawKey || rawValue === undefined) continue;
+                kvPairs.push([rawKey.trim(), rawValue.replace(/^['"]|['"]$/g, '').trim()]);
+            }
         }
 
         if (kvPairs.length >= 2 || (ts && level) || (ts && kvPairs.length >= 1)) {

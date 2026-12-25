@@ -364,7 +364,8 @@ describe('Phase 1: Failover, Timeout Guards, and Stream Error Handling', () => {
                 bypassCache: true
             });
 
-            expect(primaryCalls).toBe(1);
+            // Null-shell and quoted JSON fail over at once; truncated JSON retries once on the same provider first (#420).
+            expect(primaryCalls).toBe(i === 2 ? 2 : 1);
             expect(backupCalls).toBe(1);
             expect(result.picks).toHaveLength(2);
             expect(result.picks.map((p: any) => p.row)).toEqual(['R11', 'R24']);

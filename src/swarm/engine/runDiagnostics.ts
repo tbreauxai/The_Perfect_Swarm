@@ -565,12 +565,22 @@ export function buildCompactRunDiagnostics(params: {
             const toProvider = String(fo?.toProvider || fo?.fallbackProvider || '').trim();
             const toModel = String(fo?.toModel || fo?.fallbackModel || '').trim();
 
-            // Agent.run emits a raw error event followed immediately by a cascade event with toProvider/toModel.
-            // Deduplicate by skipping the raw event when the next event is the matching cascade for the same seat/from.
+            // Agent.run emits a raw error event followed by a seat-attempt record and then a cascade event
+            // with toProvider/toModel. Deduplicate by skipping the raw event when the matching cascade for
+            // the same seat/from follows it in the same attempt.
             if (!toProvider) {
-                const next = events[i + 1];
-                if (next && next.action === 'Provider Failover Triggered' && next.agentRole === ev.agentRole) {
-                    const nextFo = next.failover || (next.output && typeof next.output === 'object' ? next.output : undefined);
+                let cascade: any = null;
+                for (let j = i + 1; j < events.length && j <= i + 4; j++) {
+                    const next = events[j];
+                    if (!next) break;
+                    if (next.action === 'Seat Attempt') continue;
+                    if (next.action === 'Provider Failover Triggered' && next.agentRole === ev.agentRole) {
+                        cascade = next;
+                    }
+                    break;
+                }
+                if (cascade) {
+                    const nextFo = cascade.failover || (cascade.output && typeof cascade.output === 'object' ? cascade.output : undefined);
                     if (
                         nextFo?.toProvider &&
                         String(nextFo.fromProvider || '').trim() === fromProvider &&

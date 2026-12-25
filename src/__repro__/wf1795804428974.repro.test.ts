@@ -316,7 +316,9 @@ describe('wf-1795804428974 Manager / Verifier fixes', () => {
       disableFallback: true,
       bypassCache: true,
     });
-    expect(capturedBodies).toHaveLength(2);
-    expect(capturedBodies[1].reasoning_effort).toBe('low');
+    // Agent.run adds a billing-preflight fetch before the completion call; check the completion bodies.
+    const completionBodies = capturedBodies.filter((body) => JSON.stringify(body.messages || []).includes('Compile board'));
+    expect(completionBodies).toHaveLength(2);
+    expect(completionBodies.every((body) => body.reasoning_effort === 'low')).toBe(true);
   });
 });
