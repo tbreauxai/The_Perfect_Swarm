@@ -185,8 +185,8 @@ describe('run abort', () => {
         expect(fetchSpy).not.toHaveBeenCalled();
     });
 
-    it('keeps the 420s default (300s analyst window) for ordinary synchronous runs', () => {
-        expect(DEFAULT_RUN_DEADLINE_MS).toBe(420000);
+    it('keeps the 480s default (360s analyst window) for ordinary synchronous runs', () => {
+        expect(DEFAULT_RUN_DEADLINE_MS).toBe(480000);
         expect(readRunDeadlineMs({})).toBe(DEFAULT_RUN_DEADLINE_MS);
         expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '300000' })).toBe(300000);
     });
@@ -211,7 +211,7 @@ describe('run abort', () => {
         expect(isFullBoardPagedRun(undefined)).toBe(false);
     });
 
-    it('gives full-board scorecard runs at least 480s for the paged manager pass', () => {
+    it('gives full-board scorecard runs at least 540s for the paged manager pass', () => {
         expect(readRunDeadlineMs({}, { fullBoard: true })).toBe(FULL_BOARD_RUN_DEADLINE_MS);
         expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '240000' }, { fullBoard: true })).toBe(
             FULL_BOARD_RUN_DEADLINE_MS

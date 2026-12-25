@@ -4,6 +4,13 @@ import type {
     WorkerPoolMetrics,
     PredictionWorkerPoolConfig
 } from './types.ts';
+import { DEFAULT_RUN_DEADLINE_MS } from '../server/runLimits.ts';
+
+export interface PoolSubmitOptions {
+    priority?: PredictionTaskPriority;
+    timeoutMs?: number;
+    runDeadlineAt?: number;
+}
 
 /**
  * Prediction Worker Pool: Parallelizes independent prediction tasks across concurrent lanes.
@@ -22,12 +29,13 @@ export class PredictionWorkerPool {
 
     constructor(config: PredictionWorkerPoolConfig = {}) {
         this.maxConcurrency = config.maxConcurrency ?? 4;
-        this.defaultTaskTimeoutMs = config.defaultTaskTimeoutMs ?? 180000;
+        // Default covers one whole run, not a fixed 180s slice that cuts long analyst seats.
+        this.defaultTaskTimeoutMs = config.defaultTaskTimeoutMs ?? DEFAULT_RUN_DEADLINE_MS;
     }
 
     public submit<T = any>(
         taskFn: () => Promise<T>,
-        options: { id?: string; priority?: PredictionTaskPriority; timeoutMs?: number } = {}
+        options: PoolSubmitOptions & { id?: string } = {}
     ): Promise<T> {
         if (this.isShutdown) {
             return Promise.reject(new Error('PredictionWorkerPool is shut down'));
@@ -41,6 +49,7 @@ export class PredictionWorkerPool {
                 resolve,
                 reject,
                 timeoutMs: options.timeoutMs ?? this.defaultTaskTimeoutMs,
+                ...(options.runDeadlineAt !== undefined ? { runDeadlineAt: options.runDeadlineAt } : {}),
                 submittedAt: Date.now()
             };
 
@@ -84,7 +93,7 @@ export class PredictionWorkerPool {
 
     public async submitBatch<T = any>(
         taskFns: Array<() => Promise<T>>,
-        options: { priority?: PredictionTaskPriority; timeoutMs?: number } = {}
+        options: PoolSubmitOptions = {}
     ): Promise<T[]> {
         return Promise.all(taskFns.map((fn, idx) => this.submit(fn, { ...options, id: `batch-${idx}-${Date.now()}` })));
     }
@@ -111,7 +120,9 @@ export class PredictionWorkerPool {
         const timeoutPromise = new Promise((_, reject) => {
             if (task.timeoutMs && task.timeoutMs > 0) {
                 timer = setTimeout(() => {
-                    reject(new Error(`[TIMEOUT] PredictionWorkerPool task '${task.id}' timed out after ${task.timeoutMs}ms`));
+                    const message = `[TIMEOUT] PredictionWorkerPool task '${task.id}' timed out after ${task.timeoutMs}ms (timeoutMs=${task.timeoutMs}, runDeadlineAt=${task.runDeadlineAt ?? 'none'})`;
+                    console.warn(message);
+                    reject(new Error(message));
                 }, task.timeoutMs);
             }
         });

@@ -114,6 +114,8 @@ export interface PoolTask<T = any> {
     resolve: (value: T) => void;
     reject: (reason?: any) => void;
     timeoutMs?: number;
+    /** Absolute run deadline for timeout diagnostics, when known. */
+    runDeadlineAt?: number;
     submittedAt: number;
 }
 

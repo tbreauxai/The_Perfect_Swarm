@@ -7,12 +7,12 @@
 import { isScorecardMode } from '../engine/scorecard.ts';
 
 export const RUN_LIMIT_RETRY_AFTER_SECONDS = 5;
-/** 300s analyst window plus two 60s tail reserves (critic stage and aggregation) for scorecard and analyze runs. */
-export const DEFAULT_RUN_DEADLINE_MS = 420000;
+/** 360s analyst window plus two 60s tail reserves (critic stage and aggregation) for scorecard and analyze runs. */
+export const DEFAULT_RUN_DEADLINE_MS = 480000;
 /** Offline morning/grading seats can run 3 x 210s; async pollers wait up to 720s. */
 export const OFFLINE_RUN_DEADLINE_MS = 750000;
-/** Full-board scorecard runs need 480s: analyst time plus a paged manager pass (up to 10 pages at 20s reserve each). */
-export const FULL_BOARD_RUN_DEADLINE_MS = 480000;
+/** Full-board scorecard runs need 540s: 360s analyst window plus extra time for the paged manager pass. */
+export const FULL_BOARD_RUN_DEADLINE_MS = 540000;
 /** Games per manager page in the full-board planner. */
 export const FULL_BOARD_MANAGER_MAX_GAMES_PER_PAGE = 7;
 

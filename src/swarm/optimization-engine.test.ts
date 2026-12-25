@@ -10,6 +10,7 @@ import {
 } from './optimization.ts';
 import { executeSwarmWorkflow } from './engine/index.ts';
 import { ProviderRegistry } from './providers/registry.ts';
+import { DEFAULT_RUN_DEADLINE_MS } from './server/runLimits.ts';
 
 describe('Goal 2: Worker Pool Parallelization, Tiered Inference & Streaming Integration', () => {
     beforeEach(() => {
@@ -79,6 +80,50 @@ describe('Goal 2: Worker Pool Parallelization, Tiered Inference & Streaming Inte
 
             await expect(pool.submit(hangingTask, { timeoutMs: 30 })).rejects.toThrow(/timed out after 30ms/);
             expect(pool.getStats().failedTasks).toBe(1);
+        });
+
+        it('defaults the task timeout to the full run deadline and never cuts a task at 180s', async () => {
+            vi.useFakeTimers();
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                vi.setSystemTime(0);
+                const pool = new PredictionWorkerPool();
+                const settled = vi.fn();
+                const task = pool.submit(() => new Promise(r => setTimeout(() => r('ok'), 200_000)));
+                task.then(settled, settled);
+                await vi.advanceTimersByTimeAsync(180_001);
+                expect(settled).not.toHaveBeenCalled();
+                expect(pool.getStats().failedTasks).toBe(0);
+                await vi.advanceTimersByTimeAsync(20_000);
+                expect(await task).toBe('ok');
+                expect(DEFAULT_RUN_DEADLINE_MS).toBeGreaterThan(180_000);
+            } finally {
+                warnSpy.mockRestore();
+                vi.useRealTimers();
+            }
+        });
+
+        it('logs the task timeoutMs next to the run deadline when a pool task times out', async () => {
+            vi.useFakeTimers();
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            try {
+                vi.setSystemTime(0);
+                const pool = new PredictionWorkerPool();
+                const runDeadlineAt = 480_000;
+                const pending = pool.submit(() => new Promise(() => {}), {
+                    timeoutMs: runDeadlineAt,
+                    runDeadlineAt
+                });
+                const assertion = expect(pending).rejects.toThrow(
+                    /timed out after 480000ms \(timeoutMs=480000, runDeadlineAt=480000\)/
+                );
+                await vi.advanceTimersByTimeAsync(480_000);
+                await assertion;
+                expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('runDeadlineAt=480000'));
+            } finally {
+                warnSpy.mockRestore();
+                vi.useRealTimers();
+            }
         });
     });
 
