@@ -156,7 +156,7 @@ import {
 } from "./partialResult.ts";
 import { pickMatchesVetoedTarget, runDeepAnalysisVerification } from "./verificationPipeline.ts";
 import { runLearningPipeline } from "./learningPipeline.ts";
-import { detectUncitedBlanketCriticVeto, enforceCriticIntegrityOnFinalAnalysis, extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard, isCriticSeatLabel, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass, syncVerdictV1WithFinalAnalysis } from "../tools/criticAudit.ts";
+import { detectUncitedBlanketCriticVeto, enforceCriticIntegrityOnFinalAnalysis, extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard, isCriticSeatLabel, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass, syncVerdictV1WithFinalAnalysis, warnManagerReconcileMismatch } from "../tools/criticAudit.ts";
 import { filterCriticScorecardBySideSignals } from "../tools/claimGrounding/sideSignalGuard.ts";
 import { isScorecardMode } from "./scorecard.ts";
 import { buildBlackboard } from "./blackboard.ts";
@@ -2213,8 +2213,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         eventCount: headersForReconcile.length
                     });
                     const reconcileTwins = reconcileMemoryGuard.spentResult ? undefined : contrastiveTwinCounts;
-                    const beforeIndexReconcile = snapshotSeatOutput(finalAnalysis);
-                    reconcileFinalVerdictAndPicks(finalAnalysis, {
+                    const reconcileOptions = {
                         criticPass1Approved: stage2CriticApproved,
                         criticVerdictApproved: stage2CriticApproved,
                         deterministicVetoes: repairedCleanPass ? [] : combinedDetVetoes,
@@ -2241,7 +2240,16 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         ...(reconcileTwins
                             ? { lossTwins: reconcileTwins.losses, winTwins: reconcileTwins.wins }
                             : {})
+                    };
+                    const reconcileGameId =
+                        headersForReconcile?.[0]?.eventId ||
+                        (Array.isArray(params.eventIds) ? params.eventIds[0] : undefined);
+                    const beforeIndexReconcile = snapshotSeatOutput(finalAnalysis);
+                    warnManagerReconcileMismatch(finalAnalysis, reconcileOptions, {
+                        runId: (context as any)?.id,
+                        gameId: reconcileGameId
                     });
+                    reconcileFinalVerdictAndPicks(finalAnalysis, reconcileOptions);
                     await recordSeatFeedbackOnChange({
                         cortex: memoryCortex,
                         context,
@@ -2249,7 +2257,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         workflowId: (context as any)?.id,
                         seat: (managerAgent as any).id || managerAgent.role,
                         role: managerAgent.role,
-                        gameId: headersForReconcile?.[0]?.eventId || (Array.isArray(params.eventIds) ? params.eventIds[0] : undefined),
+                        gameId: reconcileGameId,
                         domain: (settings as any)?.domain,
                         kind: 'rewrite',
                         source: 'engine_reconcile_final',
