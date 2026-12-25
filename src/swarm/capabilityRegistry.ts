@@ -93,8 +93,10 @@ export interface SeatRuntimeBudget {
 }
 
 export const ANALYST_CALL_DEADLINE_MS = 45_000;
-/** NVIDIA quant a1 per-target call deadline; 2s cleanup reserve leaves a 55s request timeout. */
-export const QUANT_NVIDIA_CALL_DEADLINE_MS = 57_000;
+/** NVIDIA quant a1 per-target call deadline; 2s cleanup reserve leaves a 100s request timeout. */
+export const QUANT_NVIDIA_CALL_DEADLINE_MS = 102_000;
+/** NVIDIA quant a1 seat deadline; fits two full 102s attempts for the timeout retry. */
+export const QUANT_NVIDIA_SEAT_DEADLINE_MS = 210_000;
 export const ANALYST_SEAT_DEADLINE_MS = 150_000;
 export const CRITIC_CALL_DEADLINE_MS = 150_000;
 export const CRITIC_SEAT_DEADLINE_MS = 330_000;
@@ -198,7 +200,7 @@ export const GROQ_REQUEST_POLICY: GroqProviderRequestPolicy = Object.freeze({
 
 export const NVIDIA_REQUEST_POLICY: NvidiaProviderRequestPolicy = Object.freeze({
   ...DEFAULT_REQUEST_POLICY,
-  quantTimeoutMs: 55_000,
+  quantTimeoutMs: 100_000,
   ultraTimeoutMs: 75_000,
   ultraMinTimeoutMs: 60_000,
   ultraMaxTimeoutMs: 90_000,
