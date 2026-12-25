@@ -34,7 +34,7 @@ Base: `main` `7d172227`. Triages the 11 failing unit tests on clean main.
 - [x] Codesmith test updates: `dailyLoop` manager mock within 8-pick schema; L44 truncated case expects one same-provider retry; `wf1795638625511`, `wf1795652004895`, `wf1795734233660`, `wf1795899251546` updated to `#427` timeouts/fallback chain; `wf1795799478600` advances fake timers until settled; `wf1795804428974` filters billing-preflight fetch body.
 - [x] QA: focused changed-path 11 files / 93 tests pass; `npm run lint` exit 0; `npm run build` exit 0.
 - [x] QA: full `npm run test:unit`: 3,211 passed / 1 failed / 6 skipped (1,132 files). The 11 audited failures are fixed. The remaining failure is the pre-existing load-sensitive `wf1795624413788` `< 50ms` fast-skip (passes standalone, 8/8 in 45ms); not one of the 11.
-- [ ] Git Master: commit, push, open PR against `main`; no merge, deploy, flag/env change, or odds pull.
+- [x] Git Master: commit `d32a064`, pushed `fix/stale-unit-expectations`, opened PR **#447** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/447); no merge, deploy, flag/env change, or odds pull.
 
 ---
 
