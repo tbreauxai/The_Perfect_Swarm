@@ -955,3 +955,13 @@ Base: `main` `4b2437aa`.
 - [x] Codesmith: `lessons.ts` adds counted line `Lessons: N applied, M omitted`, exports rendered-id extraction, and `summarizeLessons` derives `rulesApplied`/`observationsApplied` from rendered ids with `rulesOmitted`/`observationsOmitted`; `run.ts` collects rendered ids from a1/a2/manager fit pages and derives `promptSeats` and report lessons from them. `prompts.ts` adds `buildPagedSnapshotContextMap` and `pagedSnapshotContextForEvents`; `seatContent.ts` paged proposer composer injects per-event Snapshot Context and gap lines (global lines spread round-robin across events, nothing dropped) inside page budget.
 - [x] QA: added regressions in `scripts/shadow-swarm/seatModelFit.test.ts` for 37-game paged applied rule ids + omitted count, report `lessonsApplied` from rendered ids + omitted rules, unrenderable lesson dropped/omitted, and paged snapshot context/gaps across pages; updated page-count assertions in existing paging tests for context. Changed-path tests: seatModelFit, dailyLoop, snapshotContext, shadowSwarm 4 files / 103 tests pass. 37-game Groq a2 page metrics before context: 13 pages, max 4818, avg 4648, total 60423; after: 19 pages, max 5212, avg 5046, total 95874, all pages <= 5600.
 - [x] Scribe: updated `scripts/shadow-swarm/README.md`, `task.md`.
+
+---
+
+## **[Shadow Lock Probability & Calibration Marker | 2026-12-25 | `fix/dossier-lock-probability`]**
+Base: `main` `4de88a61`. Group D audit findings 6 and 8.
+- [x] Verified Finding 6 already fixed: PR #411 (`d634a94`) requires a stated Manager win probability at lock and fails `no_play` with `win_probability_missing` or `win_probability_out_of_range`; no code change.
+- [x] Verified Finding 8 still present: a Manager-supplied calibration marker was trusted (`contracts.ts`), could supply `rawProbability` as the win probability when the Manager omitted `winProbability`, and could claim `calibrated`; unavailable markers without a reason were accepted.
+- [x] Codesmith: `contracts.ts` tracks app-generated calibration markers with a WeakSet and recomputes calibration for manager-supplied markers; `daily.ts` uses only the app report calibration marker and never takes a win probability from a marker; `probabilityCalibration.ts` rejects unknown statuses and always names a reason for `calibration_unavailable`.
+- [x] QA: new regression in `dailyLoop.test.ts` covers marker-only missing probability and forged calibrated marker. Changed-path tests 2 files / 35 tests pass; full shadow-swarm suite 8 files / 131 tests pass; `npm run lint` exit 0; `npm run build` exit 0.
+- [ ] Not done: deploy, Render env changes, Qdrant writes, editing `pick.json`.

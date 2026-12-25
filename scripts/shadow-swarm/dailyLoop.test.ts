@@ -896,6 +896,78 @@ describe('daily pick lock', () => {
     expect(pick.legs.map((leg) => leg.rowId)).toEqual(['R1', 'R4', 'R7']);
   });
 
+  it('does not let a manager-supplied calibration marker supply a win probability or bypass calibration', async () => {
+    const snapshot = adaptShadowSnapshot(makeRawRequest());
+    const withoutProbability = managerCardWithoutWinProbability();
+    handlers.manager = () =>
+      JSON.stringify({
+        ...withoutProbability,
+        metadata: {
+          ...withoutProbability.metadata,
+          probabilityCalibration: {
+            rawProbability: 0.71,
+            calibratedProbability: 0.71,
+            calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
+            sampleSize: 0,
+            status: 'calibration_unavailable',
+          },
+        },
+      });
+    const markerOnlyReport = await runDailySwarm(snapshot, {
+      lessons: null,
+      runId: 'run-cal-marker-only',
+      calibrationFit: null,
+    });
+    const markerOnlyPick = lockDailyPickForTest({ report: markerOnlyReport, snapshot, date: DATE, lessons: null });
+    expect(markerOnlyReport.probabilityCalibration).toMatchObject({
+      rawProbability: null,
+      calibratedProbability: null,
+      status: 'calibration_unavailable',
+      reason: 'missing_win_probability',
+    });
+    expect(markerOnlyPick.status).toBe('no_play');
+    expect(markerOnlyPick.noPlayReason).toMatch(/^win_probability_missing\b/);
+    expect(markerOnlyPick.winProbability).toBeNull();
+    expect(markerOnlyPick.winProbabilitySource).toBeNull();
+    expect(markerOnlyPick.probabilityCalibration).toEqual(markerOnlyReport.probabilityCalibration);
+    expect(markerOnlyPick.legs).toEqual([]);
+
+    handlers.manager = () =>
+      JSON.stringify({
+        ...DAILY_MANAGER_CARD,
+        winProbability: 0.71,
+        metadata: {
+          ...DAILY_MANAGER_CARD.metadata,
+          probabilityCalibration: {
+            rawProbability: 0.71,
+            calibratedProbability: 0.95,
+            calibrationVersion: PROBABILITY_CALIBRATION_VERSION,
+            sampleSize: 99,
+            status: 'calibrated',
+          },
+        },
+      });
+    const forgedReport = await runDailySwarm(snapshot, {
+      lessons: null,
+      runId: 'run-cal-forged-marker',
+      calibrationFit: null,
+    });
+    const forgedPick = lockDailyPickForTest({ report: forgedReport, snapshot, date: DATE, lessons: null });
+    expect(forgedReport.probabilityCalibration).toMatchObject({
+      rawProbability: 0.71,
+      calibratedProbability: 0.71,
+      sampleSize: 0,
+      status: 'calibration_unavailable',
+      reason: 'calibration_state_missing',
+    });
+    expect(forgedPick.status).toBe('locked');
+    expect(forgedPick.winProbability).toBe(0.71);
+    expect(forgedPick.probabilityCalibration).toMatchObject({
+      status: 'calibration_unavailable',
+      reason: 'calibration_state_missing',
+    });
+  });
+
   it('treats a second Manager contract calibration call as a no-op', () => {
     const fit = fitCalibration(
       Array.from({ length: 20 }, (_, index) => ({

@@ -523,8 +523,8 @@ npm run shadow:swarm -- pick --snapshot <snapshot.json> --date 2026-12-17 \
   TPS app-level logit calibration once to that parlay probability and records
   `probabilityCalibration` (`rawProbability`, `calibratedProbability`, `calibrationVersion`,
   `sampleSize`, `status`, and `reason` when unavailable) in both the run report and the pick;
-  a second application is a no-op. When calibration state is missing or has fewer than 8 samples,
-  the raw number is kept with `status: "calibration_unavailable"` and the sample size. When the
+  a second application is a no-op. A Manager-supplied `probabilityCalibration` marker is not trusted: it cannot supply the win probability or bypass app calibration. When calibration state is missing or has fewer than 8 samples,
+  the raw number is kept with `status: "calibration_unavailable"`, the sample size, and a named `reason` (`calibration_state_missing` or `calibration_sample_too_small`). When the
   Manager omits the probability or returns a value outside 0..1, the contract does not invent one:
   it records `status: "calibration_unavailable"` with reason `missing_win_probability` or
   `win_probability_out_of_range`, and the lock fails as `no_play` with named `noPlayReason`

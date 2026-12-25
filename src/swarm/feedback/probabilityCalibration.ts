@@ -151,13 +151,15 @@ export function readProbabilityCalibrationMarker(value: unknown): ProbabilityCal
   const calibrated = parseProbability(candidate.calibratedProbability);
   if (raw === undefined || calibrated === undefined) return null;
   const sampleSize = Math.max(0, Math.floor(Number(candidate.sampleSize) || 0));
-  const status: ProbabilityCalibrationStatus =
-    candidate.status === 'calibration_unavailable' ? 'calibration_unavailable' : 'calibrated';
+  if (candidate.status !== 'calibrated' && candidate.status !== 'calibration_unavailable') return null;
+  const status: ProbabilityCalibrationStatus = candidate.status;
   if (status === 'calibrated' && (raw === null || calibrated === null)) return null;
   if (status === 'calibration_unavailable' && (raw === null) !== (calibrated === null)) return null;
   const reason = typeof candidate.reason === 'string' && candidate.reason.trim()
     ? candidate.reason.trim()
-    : undefined;
+    : status === 'calibration_unavailable'
+      ? 'calibration_state_missing'
+      : undefined;
   return {
     rawProbability: raw,
     calibratedProbability: calibrated,
