@@ -1,3 +1,26 @@
+# Cut 4 Accepted + Cut 5 Plan: Gate Fixes
+
+Branch: `plan/cut-5-gate-fixes` from merged main `e2de9efdcba2f3c23c078dc9183b1a1d5e1ad5b1` (cut 4 PR #439 + morning per-game PR #440). Planning only: no code, flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 4 accepted)
+- [x] Cut 4 accepted on `e2de9ef`: 485 tests pass; live check clean; morning per-game seats still pick the strong analyst with fallbacks and the advisory Gemini critic after the merge.
+
+## **[Stage 1 | Persona: Architect]** (cut 5 plan, planning only)
+- [x] Read audit Section 3 and cut-plan history; identified open gate items: `isFullBoardPagedRun` raw scorecard gate, `/api/swarm/backtest` forced boolean, remaining `AFTERNOON_SEAT_SCOPE` dead/duplicate branches; marked dropped items (`anomalyDetection`/`workflow` HTTP params, retired GitHub enumeration, classic seat-scope expansion).
+- [x] Wrote cut 5 plan in `implementation_plan.md`: exact file/function/current behavior/problem, live-impact order, smallest fixes, approval flags for Gate 1 (budget) and Gate 2 (backtest mode), tests, parity plan vs `e2de9ef`, rollback.
+- [x] No implementation changes; plan docs only (`implementation_plan.md`, `task.md`, `walkthrough.md`).
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 5 plan)
+- [x] Verified plan doc diff is docs-only and clean (`git diff --check` exit 0; 3 docs files); no code tests needed for docs-only.
+
+## **[Stage 4 | Persona: Scribe]** (cut 5 plan)
+- [x] Updated `walkthrough.md` with cut 5 plan summary and cut 4 acceptance evidence.
+
+## **[Stage 5 | Persona: Git Master]** (cut 5 plan)
+- [x] Commit and push plan branch; open new PR against `main`; no merge or deploy.
+
+---
+
 # Cut 4 Implementation: Prompt Fit and Paging
 
 Branch: `plan/cut-4-prompt-fit-paging` (PR #439, from merged main `20d132b261b86478b5299111b6a49e6a689e9a72`). Approved: zero intentional behavior changes. Scope is `src/swarm/promptFitPolicy.ts`, call sites, scripts, and tests named in the plan. No merge, deploy, flag, env, migration, or odds pull.
