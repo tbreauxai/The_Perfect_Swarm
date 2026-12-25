@@ -5,14 +5,21 @@
  */
 
 import { isScorecardMode } from '../engine/scorecard.ts';
+import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS } from '../capabilityRegistry.ts';
 
 export const RUN_LIMIT_RETRY_AFTER_SECONDS = 5;
-/** 360s analyst window plus two 60s tail reserves (critic stage and aggregation) for scorecard and analyze runs. */
-export const DEFAULT_RUN_DEADLINE_MS = 480000;
+/**
+ * 380s analyst window holds one full 260s NVIDIA reasoning-seat attempt plus the 120s tail
+ * reserves (critic stage and aggregation). A second attempt cannot fit, so the retry-budget
+ * guard skips it inside DEFAULT_RUN_DEADLINE_MS.
+ */
+export const ANALYST_WINDOW_MS = 380000;
+export const DEFAULT_RUN_DEADLINE_MS =
+    ANALYST_WINDOW_MS + RUN_CRITIC_STAGE_RESERVE_MS + RUN_AGGREGATION_RESERVE_MS;
 /** Offline morning/grading seats can run 3 x 210s; async pollers wait up to 720s. */
 export const OFFLINE_RUN_DEADLINE_MS = 750000;
-/** Full-board scorecard runs need 540s: 360s analyst window plus extra time for the paged manager pass. */
-export const FULL_BOARD_RUN_DEADLINE_MS = 540000;
+/** Full-board scorecard runs need 560s: 380s analyst window plus 60s extra for the paged manager pass. */
+export const FULL_BOARD_RUN_DEADLINE_MS = DEFAULT_RUN_DEADLINE_MS + 60_000;
 /** Games per manager page in the full-board planner. */
 export const FULL_BOARD_MANAGER_MAX_GAMES_PER_PAGE = 7;
 

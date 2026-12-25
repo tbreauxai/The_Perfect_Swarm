@@ -48,7 +48,7 @@ describe('Module 4: Pre-Flight Wave Budget Pacing', () => {
         const manager = new Agent('Manager', 'test-model', 'gemini' as any, 'mock-key');
 
         const analystWindowMs = DEFAULT_RUN_DEADLINE_MS - RUN_CRITIC_STAGE_RESERVE_MS - RUN_AGGREGATION_RESERVE_MS;
-        expect(analystWindowMs).toBe(360000);
+        expect(analystWindowMs).toBe(380000);
 
         const context = new SwarmContext();
         const controller = new AbortController();

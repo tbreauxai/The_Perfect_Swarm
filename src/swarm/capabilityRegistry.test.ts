@@ -1,3 +1,4 @@
+import { ANALYST_WINDOW_MS, DEFAULT_RUN_DEADLINE_MS } from './server/runLimits.ts';
 import { describe, it, expect } from 'vitest';
 import * as capabilityRegistry from './capabilityRegistry.ts';
 import {
@@ -12,6 +13,7 @@ import {
   GEMINI_PROPOSER_CALL_DEADLINE_MS,
   GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS,
   MARKET_NVIDIA_CALL_DEADLINE_MS,
+  NVIDIA_REASONING_SEAT_TIMEOUT_MS,
   MARKET_NVIDIA_SEAT_DEADLINE_MS,
   QUANT_NVIDIA_CALL_DEADLINE_MS,
   QUANT_NVIDIA_SEAT_DEADLINE_MS,
@@ -266,8 +268,8 @@ describe('Capability registry parity (cut 1)', () => {
       expect(NVIDIA_REQUEST_POLICY).toEqual({
         defaultTimeoutMs: 30_000,
         toolLoopCallDeadlineMs: 30_000,
-        quantTimeoutMs: 100_000,
-        marketTimeoutMs: 150_000,
+        quantTimeoutMs: 240_000,
+        marketTimeoutMs: 240_000,
         ultraTimeoutMs: 75_000,
         ultraMinTimeoutMs: 60_000,
         ultraMaxTimeoutMs: 90_000,
@@ -282,15 +284,18 @@ describe('Capability registry parity (cut 1)', () => {
       expect(getProviderRequestPolicy('unknown')).toBe(DEFAULT_REQUEST_POLICY);
     });
 
-    it('raises the NVIDIA quant a1 timeout, call deadline, and seat deadline to fit a full retry', () => {
-      expect(NVIDIA_REQUEST_POLICY.quantTimeoutMs).toBeGreaterThanOrEqual(100_000);
+    it('raises the NVIDIA reasoning-seat timeout, call deadline, and seat deadline to fit one full attempt', () => {
+      expect(NVIDIA_REASONING_SEAT_TIMEOUT_MS).toBe(240_000);
+      expect(NVIDIA_REQUEST_POLICY.quantTimeoutMs).toBeGreaterThanOrEqual(240_000);
+      expect(NVIDIA_REQUEST_POLICY.marketTimeoutMs).toBeGreaterThanOrEqual(240_000);
       expect(QUANT_NVIDIA_CALL_DEADLINE_MS).toBe(NVIDIA_REQUEST_POLICY.quantTimeoutMs + 2_000);
-      expect(QUANT_NVIDIA_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(QUANT_NVIDIA_CALL_DEADLINE_MS * 2);
-      expect(QUANT_NVIDIA_SEAT_DEADLINE_MS).toBeLessThanOrEqual(QUANT_NVIDIA_CALL_DEADLINE_MS * 2 + 10_000);
-      expect(NVIDIA_REQUEST_POLICY.marketTimeoutMs).toBeGreaterThanOrEqual(150_000);
       expect(MARKET_NVIDIA_CALL_DEADLINE_MS).toBe(NVIDIA_REQUEST_POLICY.marketTimeoutMs + 2_000);
-      expect(MARKET_NVIDIA_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(MARKET_NVIDIA_CALL_DEADLINE_MS * 2);
-      expect(MARKET_NVIDIA_SEAT_DEADLINE_MS).toBeLessThanOrEqual(MARKET_NVIDIA_CALL_DEADLINE_MS * 2 + 10_000);
+      expect(QUANT_NVIDIA_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(QUANT_NVIDIA_CALL_DEADLINE_MS);
+      expect(MARKET_NVIDIA_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(MARKET_NVIDIA_CALL_DEADLINE_MS);
+      const reserves = RUN_CRITIC_STAGE_RESERVE_MS + RUN_AGGREGATION_RESERVE_MS;
+      expect(ANALYST_WINDOW_MS).toBe(DEFAULT_RUN_DEADLINE_MS - reserves);
+      expect(ANALYST_WINDOW_MS).toBeGreaterThanOrEqual(MARKET_NVIDIA_SEAT_DEADLINE_MS);
+      expect(MARKET_NVIDIA_SEAT_DEADLINE_MS + reserves).toBeLessThanOrEqual(DEFAULT_RUN_DEADLINE_MS);
     });
 
     it('gives Gemini 3.8 Flash proposer seats a 120s call deadline, 12k output floor, and single-attempt timeout', () => {

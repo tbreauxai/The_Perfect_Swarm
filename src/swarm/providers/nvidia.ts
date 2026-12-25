@@ -1,8 +1,9 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { NVIDIA_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
+import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
 
+export { NVIDIA_REASONING_SEAT_TIMEOUT_MS };
 export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
 export const MARKET_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.marketTimeoutMs;
 export const NVIDIA_ULTRA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraTimeoutMs;
@@ -120,6 +121,12 @@ export class NvidiaAdapter implements ProviderAdapter {
         if (isQuantLightningFallback && !isBillingPreflight) {
             console.warn(
                 `[NVIDIA] a1 lightning fallback shortened to a single attempt at ${timeoutMs}ms (no timeout retry; 100s x2 could not answer a reasoning prompt).`
+            );
+        }
+        if (!isBillingPreflight && timeoutMs < NVIDIA_REASONING_SEAT_TIMEOUT_MS) {
+            const promptChars = String(options.systemInstruction || '').length + String(options.prompt || '').length;
+            console.warn(
+                `[seat-budget] seat=${options.agentId || options.role || 'unknown'} timeoutMs=${timeoutMs} promptChars=${promptChars}`
             );
         }
 
