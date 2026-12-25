@@ -11,7 +11,14 @@ import {
 import { ToolRegistry } from '../tools/registry.ts';
 import type { SwarmTool } from '../tools/types.ts';
 import { DEFAULT_RUN_DEADLINE_MS } from '../server/runLimits.ts';
-import { MARKET_NVIDIA_SEAT_DEADLINE_MS } from '../capabilityRegistry.ts';
+import {
+  MARKET_NVIDIA_SEAT_DEADLINE_MS,
+  QUANT_NVIDIA_SEAT_DEADLINE_MS,
+  MARKET_NVIDIA_CALL_DEADLINE_MS,
+  QUANT_NVIDIA_CALL_DEADLINE_MS,
+  NVIDIA_REASONING_SEAT_TIMEOUT_MS,
+} from '../capabilityRegistry.ts';
+import { ANALYST_WINDOW_MS } from '../server/runLimits.ts';
 
 function createMockTool(name: string, summary: string = `[${name} summary]`): SwarmTool {
   return {
@@ -55,8 +62,8 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     expect(getSeatCallDeadlineMs('cloudflare', 'cf-fallback', 'Cloudflare Grading Fallback')).toBe(OFFLINE_CALL_DEADLINE_MS);
     expect(getSeatCallDeadlineMs('groq', 'a2', 'Market Proposer')).toBe(45000);
     expect(getSeatCallDeadlineMs('groq', 'a1', 'Quant Proposer')).toBe(45000);
-    expect(getSeatCallDeadlineMs('nvidia', 'a1', 'Quant Proposer')).toBe(102000);
-    expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(152000);
+    expect(getSeatCallDeadlineMs('nvidia', 'a1', 'Quant Proposer')).toBe(242000);
+    expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(242000);
     expect(getSeatCallDeadlineMs('gemini', 'a1', 'Quant Proposer')).toBe(122000);
     expect(getSeatCallDeadlineMs('gemini', 'a2', 'Market Proposer')).toBe(122000);
     expect(getSeatCallDeadlineMs('cloudflare', 'a1', 'Quant Proposer')).toBe(45000);
@@ -64,7 +71,7 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     expect(getSeatCallDeadlineMs('groq', 'manager', 'Manager Node')).toBe(75000);
   });
 
-  it('passes NVIDIA a1 a 100s and a2 a 150s request timeout, Gemini a1 a 120s timeout, and keeps other analyst seats at 43s', async () => {
+  it('passes NVIDIA a1 and a2 a 240s request timeout, Gemini a1 a 120s timeout, and keeps other analyst seats at 43s', async () => {
     const registry = new ToolRegistry([createMockTool('get_market_movement')]);
     const runCase = async (provider: string, seat: string, role: string, fallbacks: any[] = []) => {
       let seenTimeoutMs: number | undefined;
@@ -81,10 +88,10 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
       return seenTimeoutMs;
     };
 
-    expect(await runCase('nvidia', 'a1', 'Quant Proposer')).toBe(100000);
-    expect(await runCase('nvidia', 'a2', 'Market Proposer')).toBe(150000);
+    expect(await runCase('nvidia', 'a1', 'Quant Proposer')).toBe(240000);
+    expect(await runCase('nvidia', 'a2', 'Market Proposer')).toBe(240000);
     expect(await runCase('gemini', 'a1', 'Quant Proposer')).toBe(120000);
-    expect(await runCase('gemini', 'a1', 'Quant Proposer', [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b' }])).toBe(120000);
+    expect(await runCase('gemini', 'a1', 'Quant Proposer', [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b' }])).toBe(240000);
     expect(await runCase('groq', 'a1', 'Quant Proposer')).toBe(43000);
     expect(await runCase('cloudflare', 'a1', 'Quant Proposer')).toBe(43000);
   });
@@ -554,14 +561,27 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     expect(res.report).toContain('picks');
   });
 
-  it('keeps two parallel NVIDIA proposer seats alive past the 150s request timeout in the 480s run window', async () => {
+  it('lifts NVIDIA reasoning-seat constants and fits one full attempt plus reserves in the run window', () => {
+    expect(NVIDIA_REASONING_SEAT_TIMEOUT_MS).toBe(240000);
+    expect(QUANT_NVIDIA_CALL_DEADLINE_MS).toBe(NVIDIA_REASONING_SEAT_TIMEOUT_MS + 2000);
+    expect(MARKET_NVIDIA_CALL_DEADLINE_MS).toBe(NVIDIA_REASONING_SEAT_TIMEOUT_MS + 2000);
+    expect(QUANT_NVIDIA_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(QUANT_NVIDIA_CALL_DEADLINE_MS);
+    expect(MARKET_NVIDIA_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(MARKET_NVIDIA_CALL_DEADLINE_MS);
+    const reserves = RUN_CRITIC_STAGE_RESERVE_MS + RUN_AGGREGATION_RESERVE_MS;
+    expect(ANALYST_WINDOW_MS).toBe(DEFAULT_RUN_DEADLINE_MS - reserves);
+    expect(ANALYST_WINDOW_MS).toBeGreaterThanOrEqual(MARKET_NVIDIA_SEAT_DEADLINE_MS);
+    expect(QUANT_NVIDIA_CALL_DEADLINE_MS + reserves).toBeLessThanOrEqual(ANALYST_WINDOW_MS);
+    expect(MARKET_NVIDIA_SEAT_DEADLINE_MS + reserves).toBeLessThanOrEqual(DEFAULT_RUN_DEADLINE_MS);
+  });
+
+  it('keeps two parallel NVIDIA proposer seats alive past the 240s request timeout in the run window', async () => {
     vi.useFakeTimers();
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       vi.setSystemTime(0);
-      expect(DEFAULT_RUN_DEADLINE_MS).toBe(480000);
+      expect(DEFAULT_RUN_DEADLINE_MS).toBe(500000);
       const analystWindowMs = DEFAULT_RUN_DEADLINE_MS - RUN_CRITIC_STAGE_RESERVE_MS - RUN_AGGREGATION_RESERVE_MS;
-      expect(analystWindowMs).toBe(360000);
+      expect(analystWindowMs).toBe(380000);
       expect(analystWindowMs).toBeGreaterThanOrEqual(MARKET_NVIDIA_SEAT_DEADLINE_MS);
       const registry = new ToolRegistry([]);
       const seen: Record<string, number | undefined> = {};
@@ -572,8 +592,8 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
         modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
         run: vi.fn(async (_p: string, _c: any, cfg: any) => {
           seen.a2 = cfg?.timeoutMs;
-          await new Promise((resolve) => setTimeout(resolve, 149_000));
-          return 'a2 finished after 149s';
+          await new Promise((resolve) => setTimeout(resolve, 239_000));
+          return 'a2 finished after 239s';
         })
       };
       const a1Agent: any = {
@@ -583,19 +603,19 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
         modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b',
         run: vi.fn(async (_p: string, _c: any, cfg: any) => {
           seen.a1 = cfg?.timeoutMs;
-          await new Promise((resolve) => setTimeout(resolve, 101_000));
-          return 'a1 finished after 101s';
+          await new Promise((resolve) => setTimeout(resolve, 239_000));
+          return 'a1 finished after 239s';
         })
       };
       const runConfig = { responseMimeType: 'application/json', bypassCache: true, runDeadlineAt: DEFAULT_RUN_DEADLINE_MS };
       const a2Pending = runSeatWithTools({ agent: a2Agent, seat: 'a2', prompt: 'Propose market picks', registry, runConfig });
       const a1Pending = runSeatWithTools({ agent: a1Agent, seat: 'a1', prompt: 'Propose quant picks', registry, runConfig });
-      await vi.advanceTimersByTimeAsync(150_000);
-      expect(seen.a2).toBe(150000);
-      expect(seen.a1).toBe(100000);
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(seen.a2).toBe(240000);
+      expect(seen.a1).toBe(240000);
       const [a2Res, a1Res] = await Promise.all([a2Pending, a1Pending]);
-      expect(a2Res.report).toContain('a2 finished after 149s');
-      expect(a1Res.report).toContain('a1 finished after 101s');
+      expect(a2Res.report).toContain('a2 finished after 239s');
+      expect(a1Res.report).toContain('a1 finished after 239s');
     } finally {
       warnSpy.mockRestore();
       vi.useRealTimers();

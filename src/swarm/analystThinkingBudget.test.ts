@@ -330,9 +330,9 @@ describe('Analyst thinking budget and failover fixes', () => {
       await vi.advanceTimersByTimeAsync(99_000);
       const res = await pending;
       expect(JSON.stringify(res.report)).toContain('nvidia-fallback-after-98s');
-      expect(getSeatCallDeadlineMs('nvidia', 'a1', 'Quant Proposer')).toBe(102_000);
+      expect(getSeatCallDeadlineMs('nvidia', 'a1', 'Quant Proposer')).toBe(242_000);
       expect(seen.find((c) => c.provider === 'gemini')?.timeoutMs).toBe(120_000);
-      expect(seen.find((c) => c.provider === 'nvidia')?.timeoutMs).toBe(100_000);
+      expect(seen.find((c) => c.provider === 'nvidia')?.timeoutMs).toBe(240_000);
     } finally {
       warnSpy.mockRestore();
       vi.useRealTimers();
@@ -381,7 +381,7 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(geminiCalls[0]?.maxTokens).toBeGreaterThanOrEqual(12_000);
   });
 
-  it('keeps the 102s NVIDIA call deadline and 100s request timeout when a1 primary is NVIDIA', async () => {
+  it('keeps the 242s NVIDIA call deadline and 240s request timeout when a1 primary is NVIDIA', async () => {
     const seen: Array<{ provider: string; timeoutMs?: number }> = [];
     ProviderRegistry.register({
       providerName: 'nvidia',
@@ -409,10 +409,10 @@ describe('Analyst thinking budget and failover fixes', () => {
       runConfig: { responseMimeType: 'application/json', bypassCache: true }
     });
     expect(JSON.stringify(res.report)).toContain('nvidia-primary-ok');
-    expect(seen[0]?.timeoutMs).toBe(100_000);
+    expect(seen[0]?.timeoutMs).toBe(240_000);
   });
 
-  it('gives a2 Market Proposer on its NVIDIA super-vl primary the 152s call deadline, 150s request timeout, and at least 12000 output tokens', async () => {
+  it('gives a2 Market Proposer on its NVIDIA super-vl primary the 242s call deadline, 240s request timeout, and at least 12000 output tokens', async () => {
     const seen: Array<{ provider: string; model?: string; timeoutMs?: number; maxTokens?: number }> = [];
     ProviderRegistry.register({
       providerName: 'nvidia',
@@ -440,9 +440,9 @@ describe('Analyst thinking budget and failover fixes', () => {
       runConfig: { responseMimeType: 'application/json', bypassCache: true, maxTokens: 3_000 }
     });
     expect(JSON.stringify(res.report)).toContain('a2-nvidia-primary-ok');
-    expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(152_000);
+    expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(242_000);
     expect(seen[0]?.model).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
-    expect(seen[0]?.timeoutMs).toBe(150_000);
+    expect(seen[0]?.timeoutMs).toBe(240_000);
     expect(seen[0]?.maxTokens).toBeGreaterThanOrEqual(12_000);
   });
 });

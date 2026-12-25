@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS, NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS } from './nvidia.ts';
+import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS, NVIDIA_REASONING_SEAT_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS, NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS } from './nvidia.ts';
 import { ProviderRegistry } from './registry.ts';
 
 describe('NvidiaAdapter', () => {
@@ -447,7 +447,7 @@ describe('NvidiaAdapter', () => {
         }
     });
 
-    it('gives quant a1 the 100s timeout and one retry on a Super fallback target', async () => {
+    it('gives quant a1 the 240s timeout and one retry on a Super fallback target', async () => {
         const adapter = new NvidiaAdapter();
         const capturedTimeouts: number[] = [];
         const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -481,7 +481,9 @@ describe('NvidiaAdapter', () => {
             });
             expect(result).toBe('{"seat":"a1"}');
             expect(attempts).toBe(2);
-            expect(capturedTimeouts).toEqual([100_000, 100_000]);
+            expect(capturedTimeouts).toEqual([NVIDIA_REASONING_SEAT_TIMEOUT_MS, NVIDIA_REASONING_SEAT_TIMEOUT_MS]);
+            expect(QUANT_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(240_000);
+            expect(MARKET_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(240_000);
         } finally {
             timeoutSpy.mockRestore();
         }
@@ -518,7 +520,7 @@ describe('NvidiaAdapter', () => {
         expect(result).toBe('{"reasoning_output":"valid"}');
     });
 
-    it('gives a2 Market Proposer on super-vl the 150s timeout, one retry, 12000+ output tokens, and thinking ON', async () => {
+    it('gives a2 Market Proposer on super-vl the 240s timeout, one retry, 12000+ output tokens, and thinking ON', async () => {
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
         const capturedTimeouts: number[] = [];
@@ -550,7 +552,7 @@ describe('NvidiaAdapter', () => {
             expect(capturedBodies[0].reasoning_effort).toBe('low');
             expect(capturedBodies[0].max_tokens).toBeGreaterThanOrEqual(12000);
             expect(capturedTimeouts).toEqual([MARKET_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS]);
-            expect(MARKET_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(150_000);
+            expect(MARKET_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(240_000);
         } finally {
             timeoutSpy.mockRestore();
         }
@@ -653,5 +655,35 @@ describe('NvidiaAdapter', () => {
 
         expect(capturedBody.max_tokens).toBe(6944);
         expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
+    });
+
+    it('logs [seat-budget] when the request timeout is below the measured 240s need', async () => {
+        const adapter = new NvidiaAdapter();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        let attempts = 0;
+        globalThis.fetch = vi.fn().mockImplementation(async () => {
+            attempts++;
+            const err = new Error('Request timed out');
+            err.name = 'TimeoutError';
+            throw err;
+        });
+        try {
+            await expect(adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+                prompt: 'Short prompt',
+                systemInstruction: 'Sys',
+                role: 'Quant Proposer',
+                agentId: 'a1'
+            })).rejects.toThrow(/\[TIMEOUT\]/);
+            expect(attempts).toBe(1);
+            const lines = warnSpy.mock.calls.map((args) => args.join(' '));
+            const budgetLines = lines.filter((line) => line.includes('[seat-budget]'));
+            expect(budgetLines).toEqual([
+                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15`
+            ]);
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

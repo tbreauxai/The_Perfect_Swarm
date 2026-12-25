@@ -93,14 +93,23 @@ export interface SeatRuntimeBudget {
 }
 
 export const ANALYST_CALL_DEADLINE_MS = 45_000;
-/** NVIDIA quant a1 per-target call deadline; 2s cleanup reserve leaves a 100s request timeout. */
-export const QUANT_NVIDIA_CALL_DEADLINE_MS = 102_000;
-/** NVIDIA quant a1 seat deadline; fits two full 102s attempts for the timeout retry. */
-export const QUANT_NVIDIA_SEAT_DEADLINE_MS = 210_000;
-/** NVIDIA a2 Market Proposer per-target call deadline; 2s cleanup reserve leaves a 150s request timeout. */
-export const MARKET_NVIDIA_CALL_DEADLINE_MS = 152_000;
-/** NVIDIA a2 Market Proposer seat deadline; fits two full 152s attempts for the timeout retry. */
-export const MARKET_NVIDIA_SEAT_DEADLINE_MS = 310_000;
+/**
+ * Measured NVIDIA reasoning-seat need: nemotron-3.5-super-vl-120b-a12b answered the real
+ * 15k-char slate prompt in 159.2s (10,145 completion tokens, 8,873 reasoning tokens). The old
+ * 100s/150s timeouts could not finish a full board, so both a1 and a2 get 240s.
+ */
+export const NVIDIA_REASONING_SEAT_TIMEOUT_MS = 240_000;
+/** 2s cleanup reserve before the request timeout. */
+export const NVIDIA_REASONING_SEAT_CLEANUP_MS = 2_000;
+/** NVIDIA a1/a2 per-target call deadline; 2s cleanup reserve leaves a 240s request timeout. */
+export const NVIDIA_REASONING_SEAT_CALL_DEADLINE_MS =
+  NVIDIA_REASONING_SEAT_TIMEOUT_MS + NVIDIA_REASONING_SEAT_CLEANUP_MS;
+/** NVIDIA a1/a2 seat deadline; fits one full 242s attempt. A timeout retry is skipped by the run-budget guard. */
+export const NVIDIA_REASONING_SEAT_DEADLINE_MS = 260_000;
+export const QUANT_NVIDIA_CALL_DEADLINE_MS = NVIDIA_REASONING_SEAT_CALL_DEADLINE_MS;
+export const QUANT_NVIDIA_SEAT_DEADLINE_MS = NVIDIA_REASONING_SEAT_DEADLINE_MS;
+export const MARKET_NVIDIA_CALL_DEADLINE_MS = NVIDIA_REASONING_SEAT_CALL_DEADLINE_MS;
+export const MARKET_NVIDIA_SEAT_DEADLINE_MS = NVIDIA_REASONING_SEAT_DEADLINE_MS;
 /** Minimum output token budget for NVIDIA super-vl proposer seats with thinking on. */
 export const NVIDIA_SUPER_VL_PROPOSER_MIN_MAX_TOKENS = 12_000;
 /** Minimum output token budget for Gemini 3.8 Flash proposer seats with thinking on. */
@@ -217,8 +226,8 @@ export const GROQ_REQUEST_POLICY: GroqProviderRequestPolicy = Object.freeze({
 
 export const NVIDIA_REQUEST_POLICY: NvidiaProviderRequestPolicy = Object.freeze({
   ...DEFAULT_REQUEST_POLICY,
-  quantTimeoutMs: 100_000,
-  marketTimeoutMs: 150_000,
+  quantTimeoutMs: NVIDIA_REASONING_SEAT_TIMEOUT_MS,
+  marketTimeoutMs: NVIDIA_REASONING_SEAT_TIMEOUT_MS,
   ultraTimeoutMs: 75_000,
   ultraMinTimeoutMs: 60_000,
   ultraMaxTimeoutMs: 90_000,
