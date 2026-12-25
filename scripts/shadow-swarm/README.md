@@ -67,8 +67,11 @@ API keys found inside the snapshot are stripped.
 - `JUDGMENT_SCHEMA_V2` — optional; when `1`/`true`, the live `scorecardV2()` path is used (default off, v1 `edge`)
 - `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` — optional; used read-only by `compare` (and auto-compare after `pick`) to look up the actual same-day swarm bet/recommendation. Missing keys record `skipped_lookup_error` in `comparison.json`; the shadow pick is still locked.
 
-No Qdrant or deployed swarm API credentials are needed or read. Supabase is only read for the
-post-lock comparison.
+No deployed swarm API credentials are needed or read. Supabase is read for the post-lock
+comparison and, when configured, for calibration restore. Qdrant (`QDRANT_URL` + `QDRANT_API_KEY`)
+is optional; when set, `run`/`pick` restore learning outcomes for calibration and `grade` persists
+settled shadow outcomes to the `swarm_learning` collection. Without Qdrant, settled outcomes stay
+in memory only and do not survive to the next run.
 
 ## Seats and models
 
@@ -656,6 +659,16 @@ existing grading code). Contract:
   `scripts/shadow-swarm/clvParity.test.ts` holds a pinned reference copy plus parity tests. If
   DuelOdds changes its odds or CLV math, update `gradingMath.ts` and the reference copy in
   `clvParity.test.ts` together, then re-run `npx vitest run scripts/shadow-swarm/clvParity.test.ts`.
+
+A settled locked grade (`win`/`loss`/`push`) also writes one outcome record to the shared learning
+store (`SwarmKnowledgeRepository.recordOutcome` -> Qdrant collection `swarm_learning`, point kind
+`outcome`, `appId` = `SHADOW_CALIBRATION_APP_ID` or `duelodds`, `workflowId` = `shadow-swarm:<pickId>`)
+with `feedbackProcessed: true`, `outcome`/`probabilityOutcome`, optional `predictedProbability` from
+the pick's `winProbability` (0..1), and `metrics.accuracyScore` (1/0/0.5). Pending and no-play
+grades are not recorded; re-grading updates the same deterministic record id. The next `run`/`pick`
+restores that outcome through `restoreLearningState()` -> `queryOutcomes({ appId })` ->
+`hydrateFromOutcomeRecords`, so shadow results feed probability calibration and the feedback
+learning input (`calibrateFromKnowledgeRepository`) without changing any live threshold.
 
 Output is `<date-dir>/grade.json` by default (`--out` overrides the file). It records each leg's
 result, basis (`explicit`/`event_score`/`pending`), reason, odds/line, closing odds and CLV, plus

@@ -19,8 +19,12 @@ import { runShadowSwarm } from './run.ts';
 import { enforceManagerContract } from './contracts.ts';
 import {
   fitCalibration,
+  hydrateFromOutcomeRecords,
+  observationsForApp,
   PROBABILITY_CALIBRATION_VERSION,
 } from '../../src/swarm/feedback/probabilityCalibration.ts';
+import { QdrantLearningStore } from '../../src/swarm/learning-persistence.ts';
+import { SwarmKnowledgeRepository } from '../../src/swarm/feedback/knowledgeRepository.ts';
 import {
   assertPickNotLocked,
   buildLockedPick,
@@ -1351,6 +1355,75 @@ describe('grading', () => {
     expect(second.grade.firstGradedAt).toBe('2026-12-18T00:05:00.000Z');
     expect(JSON.parse(await readFile(first.gradePath, 'utf8')).parlayResult).toBe('win');
     expect(await readFile(pickPath, 'utf8')).toBe(pickBefore);
+  });
+
+  it('writes a settled shadow grade to the learning outcome store and feeds calibration observations', async () => {
+    const dir = await makeTempDir();
+    const runsDir = path.join(dir, 'shadow-runs');
+    const appId = 'shadow-grade-app';
+    const pick = {
+      ...fixturePick(),
+      winProbability: 0.71,
+      winProbabilitySource: 'manager.winProbability',
+    };
+    const pickPath = await writePickFixture(runsDir, pick);
+    const outcomesPath = await writeTempFile(dir, 'outcomes-win.json', JSON.stringify(COMPLETED_OUTCOMES));
+    const points = new Map<string, { id: string; payload: Record<string, any> }>();
+    const fakeQdrant = {
+      getCollections: async () => ({ collections: [{ name: 'swarm_learning' }] }),
+      createCollection: async () => {},
+      createPayloadIndex: async () => {},
+      upsert: async (_collection: string, body: { points: Array<{ id: string; payload: Record<string, any> }> }) => {
+        for (const point of body.points) {
+          points.set(String(point.id), { id: String(point.id), payload: point.payload });
+        }
+      },
+      scroll: async () => ({ points: [], next_page_offset: null }),
+      retrieve: async () => [],
+      delete: async () => {},
+    };
+    const store = new QdrantLearningStore({ client: fakeQdrant as any, debounceMs: 0 });
+    const repository = new SwarmKnowledgeRepository();
+    const graded = await gradeDailyPick({
+      pickPath,
+      outcomesPath,
+      now: new Date('2026-12-18T03:00:00.000Z'),
+      feedback: { appId, repository, learningStore: store },
+    });
+    expect(graded.grade.parlayResult).toBe('win');
+    const workflowId = `shadow-swarm:${pick.pickId}`;
+    expect(graded.outcomeRecord).toMatchObject({
+      appId,
+      workflowId,
+      source: 'shadow-swarm',
+      outcome: 'win',
+      probabilityOutcome: 'win',
+      predictedProbability: 0.71,
+      feedbackProcessed: true,
+      metrics: { accuracyScore: 1 },
+    });
+    const stored = repository.queryOutcomes({ appId });
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.id).toBe(`shadow-outcome:${appId}:${pick.pickId}`);
+    const persisted = [...points.values()].map((point) => point.payload);
+    expect(persisted).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'outcome',
+          appId,
+          workflowId,
+          data: expect.objectContaining({ outcome: 'win', predictedProbability: 0.71 }),
+        }),
+      ])
+    );
+    hydrateFromOutcomeRecords(appId, stored as any);
+    const observation = observationsForApp(appId).find((row) => row.workflowId === workflowId);
+    expect(observation).toMatchObject({
+      appId,
+      workflowId,
+      predictedProbability: 0.71,
+      outcome: 1,
+    });
   });
 
   it('grades win/loss/push/pending from explicit leg results and event scores', () => {
