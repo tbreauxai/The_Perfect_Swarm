@@ -57,12 +57,14 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
     expect(getSeatCallDeadlineMs('groq', 'a1', 'Quant Proposer')).toBe(45000);
     expect(getSeatCallDeadlineMs('nvidia', 'a1', 'Quant Proposer')).toBe(102000);
     expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(152000);
+    expect(getSeatCallDeadlineMs('gemini', 'a1', 'Quant Proposer')).toBe(122000);
+    expect(getSeatCallDeadlineMs('gemini', 'a2', 'Market Proposer')).toBe(122000);
     expect(getSeatCallDeadlineMs('cloudflare', 'a1', 'Quant Proposer')).toBe(45000);
     expect(getSeatCallDeadlineMs('groq', 'critic', 'Risk Critic')).toBe(150000);
     expect(getSeatCallDeadlineMs('groq', 'manager', 'Manager Node')).toBe(75000);
   });
 
-  it('passes NVIDIA a1 a 100s and a2 a 150s request timeout and keeps other analyst seats at 43s', async () => {
+  it('passes NVIDIA a1 a 100s and a2 a 150s request timeout, Gemini a1 a 120s timeout, and keeps other analyst seats at 43s', async () => {
     const registry = new ToolRegistry([createMockTool('get_market_movement')]);
     const runCase = async (provider: string, seat: string, role: string, fallbacks: any[] = []) => {
       let seenTimeoutMs: number | undefined;
@@ -81,7 +83,8 @@ describe('Seat Tool Loop (PS2 Role-Scoped 2-Round Execution)', () => {
 
     expect(await runCase('nvidia', 'a1', 'Quant Proposer')).toBe(100000);
     expect(await runCase('nvidia', 'a2', 'Market Proposer')).toBe(150000);
-    expect(await runCase('gemini', 'a1', 'Quant Proposer', [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b' }])).toBe(100000);
+    expect(await runCase('gemini', 'a1', 'Quant Proposer')).toBe(120000);
+    expect(await runCase('gemini', 'a1', 'Quant Proposer', [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b' }])).toBe(120000);
     expect(await runCase('groq', 'a1', 'Quant Proposer')).toBe(43000);
     expect(await runCase('cloudflare', 'a1', 'Quant Proposer')).toBe(43000);
   });

@@ -1,7 +1,7 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { NVIDIA_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat } from '../capabilityRegistry.ts';
+import { NVIDIA_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
 
 export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
 export const MARKET_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.marketTimeoutMs;
@@ -12,6 +12,8 @@ export const NVIDIA_ULTRA_MAX_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraMaxTimeout
 export const NVIDIA_CRITIC_MAX_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.criticMaxTimeoutMs;
 // Analysts keep thinking ON on Nemotron fallbacks; the deadline fits a thinking reply.
 export const NVIDIA_SUPER_FALLBACK_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.superFallbackTimeoutMs;
+// a1's lightning fallback cannot answer a reasoning prompt in the 100s x2 budget, so it gets one 60s attempt.
+export const NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS = 60_000;
 
 export function isNvidiaSuperModel(modelName?: string): boolean {
     return /nemotron-3\.5-super|super-vl/i.test(String(modelName || ''));
@@ -67,7 +69,13 @@ export class NvidiaAdapter implements ProviderAdapter {
         // not only by the seat's primary provider.
         const isProposer = isNvidiaLongThinkingProposerSeat('nvidia', options.agentId, options.role);
         const isMarketProposer = isNvidiaMarketProposerSeat('nvidia', options.agentId, options.role);
-        const proposerTimeoutMs = isMarketProposer ? MARKET_NVIDIA_TIMEOUT_MS : QUANT_NVIDIA_TIMEOUT_MS;
+        // a1's NVIDIA lightning fallback is a short single attempt instead of two 100s attempts.
+        const isQuantLightningFallback =
+            isNvidiaQuantSeat('nvidia', options.agentId, options.role) &&
+            /lightning/i.test(String(options.modelName || ''));
+        const proposerTimeoutMs = isQuantLightningFallback
+            ? NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS
+            : (isMarketProposer ? MARKET_NVIDIA_TIMEOUT_MS : QUANT_NVIDIA_TIMEOUT_MS);
         const isBillingPreflight = options.role === BILLING_PREFLIGHT_ROLE;
         const requestedTimeout =
             options.timeoutMs ||
@@ -109,6 +117,11 @@ export class NvidiaAdapter implements ProviderAdapter {
             : 0;
         const flooredMaxTokens = Math.max(requestedMaxTokens, proposerTokenFloor);
         const maxTokens = Math.max(1, Math.min(flooredMaxTokens, modelProfile.realMaxOutputTokens));
+        if (isQuantLightningFallback && !isBillingPreflight) {
+            console.warn(
+                `[NVIDIA] a1 lightning fallback shortened to a single attempt at ${timeoutMs}ms (no timeout retry; 100s x2 could not answer a reasoning prompt).`
+            );
+        }
 
         const buildExtraBody = () => {
             if (!isReasoning) return undefined;
@@ -139,7 +152,7 @@ export class NvidiaAdapter implements ProviderAdapter {
             // bounded retry on a Super fallback too. A stalled healthy model gets one bounded
             // retry with the same timeout instead of an immediate failover.
             // MAX_TOKENS/EMPTY_COMPLETION fail over, never retry.
-            retryOnTimeout: !isBillingPreflight && (!isSuperFallbackSeat || isProposer),
+            retryOnTimeout: !isBillingPreflight && !isQuantLightningFallback && (!isSuperFallbackSeat || isProposer),
             format429Error: (_status, errorText) => `[RATE_LIMIT_429] NVIDIA rate limit: ${errorText}`,
             format500Error: (status, errorText) => `[SERVER_ERROR_${status}] NVIDIA: ${errorText}`
         });

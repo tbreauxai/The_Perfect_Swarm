@@ -9,6 +9,8 @@ import {
   OFFLINE_CALL_DEADLINE_MS,
   OFFLINE_SEAT_DEADLINE_MS,
   PROVIDER_CALL_DEADLINES,
+  GEMINI_PROPOSER_CALL_DEADLINE_MS,
+  GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS,
   MARKET_NVIDIA_CALL_DEADLINE_MS,
   MARKET_NVIDIA_SEAT_DEADLINE_MS,
   QUANT_NVIDIA_CALL_DEADLINE_MS,
@@ -28,6 +30,8 @@ import {
   getProviderDailyResetName,
   getProviderMaxOutputTokens,
   getProviderRequestPolicy,
+  getProposerOutputTokenFloor,
+  isGeminiProposerSeat,
   getSeatRuntimeBudget,
   hasKnownCapabilityProfile,
   nextProviderDailyReset,
@@ -252,7 +256,7 @@ describe('Capability registry parity (cut 1)', () => {
       expect(GEMINI_REQUEST_POLICY).toEqual({
         defaultTimeoutMs: 30_000,
         toolLoopCallDeadlineMs: 20_000,
-        proposerTimeoutCapMs: 45_000,
+        proposerTimeoutCapMs: 120_000,
         probeMinOutputTokens: 256,
       });
       expect(GROQ_REQUEST_POLICY).toEqual({
@@ -287,6 +291,17 @@ describe('Capability registry parity (cut 1)', () => {
       expect(MARKET_NVIDIA_CALL_DEADLINE_MS).toBe(NVIDIA_REQUEST_POLICY.marketTimeoutMs + 2_000);
       expect(MARKET_NVIDIA_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(MARKET_NVIDIA_CALL_DEADLINE_MS * 2);
       expect(MARKET_NVIDIA_SEAT_DEADLINE_MS).toBeLessThanOrEqual(MARKET_NVIDIA_CALL_DEADLINE_MS * 2 + 10_000);
+    });
+
+    it('gives Gemini 3.8 Flash proposer seats a 120s call deadline, 12k output floor, and single-attempt timeout', () => {
+      expect(GEMINI_PROPOSER_CALL_DEADLINE_MS).toBe(122_000);
+      expect(GEMINI_REQUEST_POLICY.proposerTimeoutCapMs).toBeGreaterThanOrEqual(120_000);
+      expect(isGeminiProposerSeat('gemini', 'a1', 'Quant Proposer')).toBe(true);
+      expect(isGeminiProposerSeat('gemini', 'critic', 'Risk Critic')).toBe(false);
+      expect(GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS).toBe(12_000);
+      expect(getProposerOutputTokenFloor('gemini', 'gemini-3.8-flash', 'a1', 'Quant Proposer')).toBe(12_000);
+      expect(getProposerOutputTokenFloor('gemini', 'gemini-3.5-flash-lite', 'a1', 'Quant Proposer')).toBe(0);
+      expect(getProposerOutputTokenFloor('gemini', 'gemini-3.8-flash', 'critic', 'Risk Critic')).toBe(0);
     });
 
     it('pins global, provider-call, offline, and run-reserve deadlines', () => {

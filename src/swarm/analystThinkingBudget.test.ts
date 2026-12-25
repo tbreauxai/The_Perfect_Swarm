@@ -133,7 +133,7 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(calls.filter((c) => c.provider === 'gemini')).toHaveLength(1);
     expect(calls.filter((c) => c.provider === 'groq')).toHaveLength(1);
     expect(calls[0]?.maxTokens).toBe(65_536);
-    expect(calls[0]?.timeoutMs).toBe(ANALYST_CALL_DEADLINE_MS);
+    expect(calls[0]?.timeoutMs).toBe(120_000);
     expect(calls[1]?.maxTokens).toBe(65_536);
     expect(context.events.some((e: any) => e.action === 'Seat Model Skipped for Run' && e.output?.reason === 'max_tokens')).toBe(true);
     expect(getSeatModelFailure(context, 'a1', 'gemini', 'gemini-4-helium')).toBe('max_tokens');
@@ -331,12 +331,54 @@ describe('Analyst thinking budget and failover fixes', () => {
       const res = await pending;
       expect(JSON.stringify(res.report)).toContain('nvidia-fallback-after-98s');
       expect(getSeatCallDeadlineMs('nvidia', 'a1', 'Quant Proposer')).toBe(102_000);
-      expect(seen.find((c) => c.provider === 'gemini')?.timeoutMs).toBe(43_000);
+      expect(seen.find((c) => c.provider === 'gemini')?.timeoutMs).toBe(120_000);
       expect(seen.find((c) => c.provider === 'nvidia')?.timeoutMs).toBe(100_000);
     } finally {
       warnSpy.mockRestore();
       vi.useRealTimers();
     }
+  });
+
+  it('gives a1 Gemini 3.8 Flash one 120s request attempt with at least 12000 output tokens, then fails over', async () => {
+    const geminiCalls: Array<{ timeoutMs?: number; maxTokens?: number }> = [];
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(opts: any) {
+        geminiCalls.push({ timeoutMs: opts.timeoutMs, maxTokens: opts.config?.maxTokens });
+        const err: any = new Error('[TIMEOUT] Gemini request timed out after 120000ms.');
+        err.reason = 'timeout';
+        err.timeoutAbort = true;
+        throw err;
+      }
+    } as any);
+    ProviderRegistry.register({
+      providerName: 'groq',
+      async call() {
+        return jsonOk('groq-after-gemini-timeout');
+      }
+    } as any);
+    const a1 = new Agent(
+      'Quant Proposer',
+      'gemini-3.8-flash',
+      'gemini',
+      'gem-key',
+      undefined,
+      [{ provider: 'groq', modelName: 'openai/gpt-oss-120b', apiKey: 'groq-key' }],
+      lbStub,
+      'a1'
+    );
+    a1.preserveFallbackOrder = true;
+    const res = await runSeatWithTools({
+      agent: a1,
+      seat: 'a1',
+      prompt: 'Propose quant picks',
+      registry: new ToolRegistry([]),
+      runConfig: { responseMimeType: 'application/json', bypassCache: true, maxTokens: 64 }
+    });
+    expect(JSON.stringify(res.report)).toContain('groq-after-gemini-timeout');
+    expect(geminiCalls).toHaveLength(1);
+    expect(geminiCalls[0]?.timeoutMs).toBeGreaterThanOrEqual(120_000);
+    expect(geminiCalls[0]?.maxTokens).toBeGreaterThanOrEqual(12_000);
   });
 
   it('keeps the 102s NVIDIA call deadline and 100s request timeout when a1 primary is NVIDIA', async () => {

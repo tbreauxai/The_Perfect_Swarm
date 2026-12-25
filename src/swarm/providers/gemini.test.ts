@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { GeminiAdapter } from './gemini.ts';
+import { GeminiAdapter, buildGeminiRequestConfig } from './gemini.ts';
 
 describe('GeminiAdapter', () => {
     beforeEach(() => {
@@ -131,6 +131,46 @@ describe('GeminiAdapter', () => {
             apiKey: 'fake-key',
             aiClient: mockClient
         })).rejects.toThrow(/\[RATE_LIMIT_429\] Gemini quota\/rate limit exceeded/);
+    });
+
+    it('lifts a low caller maxOutputTokens to at least 12000 for a Gemini 3.8 Flash proposer seat and clamps to the model max', () => {
+        const low = buildGeminiRequestConfig('gemini-3.8-flash', {
+            modelName: 'gemini-3.8-flash',
+            prompt: 'Propose quant picks',
+            apiKey: 'fake-key',
+            role: 'Quant Proposer',
+            agentId: 'a1',
+            config: { maxTokens: 64 }
+        });
+        expect(low.maxOutputTokens).toBeGreaterThanOrEqual(12000);
+        expect(low.maxOutputTokens).toBeLessThanOrEqual(65536);
+
+        const huge = buildGeminiRequestConfig('gemini-3.8-flash', {
+            modelName: 'gemini-3.8-flash',
+            prompt: 'Propose quant picks',
+            apiKey: 'fake-key',
+            role: 'Quant Proposer',
+            agentId: 'a1',
+            config: { maxTokens: 200_000 }
+        });
+        expect(huge.maxOutputTokens).toBe(65536);
+    });
+
+    it('gives a Gemini 3.8 Flash proposer seat one 120s attempt with at least 12000 output tokens (no timeout retry pair)', async () => {
+        const generateContentMock = vi.fn().mockRejectedValue(new Error('[TIMEOUT] Gemini request timed out after 120000ms.'));
+        const adapter = new GeminiAdapter();
+        await expect(adapter.call({
+            modelName: 'gemini-3.8-flash',
+            prompt: 'Propose quant picks',
+            role: 'Quant Proposer',
+            agentId: 'a1',
+            apiKey: 'fake-key',
+            aiClient: { models: { generateContent: generateContentMock } } as any,
+            timeoutMs: 120_000,
+            config: { maxTokens: 64, responseMimeType: 'application/json' }
+        })).rejects.toThrow(/\[TIMEOUT\]/);
+        expect(generateContentMock).toHaveBeenCalledTimes(1);
+        expect(generateContentMock.mock.calls[0]?.[0].config.maxOutputTokens).toBeGreaterThanOrEqual(12_000);
     });
 
     it('L42: retries a timeout once and succeeds if the second attempt completes', async () => {

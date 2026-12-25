@@ -1429,7 +1429,9 @@ export class Agent {
                                             ? loopTargetTimeoutMs
                                             : seatTimeoutBudgetMs ?? (isSlowNvidiaTarget
                                                 ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), slowNvidiaMaxMs)
-                                                : (isProposerGeminiTarget ? Math.min(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS) : timeoutMs)));
+                                                : (isProposerGeminiTarget
+                                                    ? (explicitCallTimeout ? timeoutMs : Math.max(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS))
+                                                    : timeoutMs)));
                                     const effectiveCallConfig = (() => {
                                         if (currentTarget.provider === 'groq' && isGroqGptOss120b(targetModel) && isManagerSeatRole(this.role, this.id)) {
                                             const cappedEffort = resolveGroqGptOss120bReasoningEffort({

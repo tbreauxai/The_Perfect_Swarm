@@ -6,7 +6,7 @@ import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
-import { GEMINI_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile } from '../capabilityRegistry.ts';
+import { GEMINI_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, isGeminiProposerSeat } from '../capabilityRegistry.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 
 export function isGemini3Or4Model(modelName: string): boolean {
@@ -74,7 +74,14 @@ export function buildGeminiRequestConfig(
     const reservedMaxOutputTokens = !isProbeRole
         ? applyReasoningOutputReserve('gemini', effectiveModelName, baseMaxOutputTokens)
         : baseMaxOutputTokens;
-    reqConfig.maxOutputTokens = Math.max(1, Math.min(reservedMaxOutputTokens, modelProfile.realMaxOutputTokens));
+    // Gemini 3.8 Flash spends output tokens on hidden thinking. Measured 2026-12-25:
+    // maxOutputTokens=64 returned MAX_TOKENS with empty content after 64.5s; a proposer
+    // seat needs at least 12k output tokens to finish thinking and still write JSON.
+    const proposerTokenFloor = !isProbeRole
+        ? getProposerOutputTokenFloor('gemini', effectiveModelName, options.agentId, options.role)
+        : 0;
+    const flooredMaxOutputTokens = Math.max(reservedMaxOutputTokens, proposerTokenFloor);
+    reqConfig.maxOutputTokens = Math.max(1, Math.min(flooredMaxOutputTokens, modelProfile.realMaxOutputTokens));
     if (options.systemInstruction) {
         reqConfig.systemInstruction = options.systemInstruction;
     }
@@ -187,10 +194,15 @@ export class GeminiAdapter implements ProviderAdapter {
 
         const isJson = reqConfig.responseMimeType === 'application/json';
         const timeoutMs = options.timeoutMs || options.config?.timeoutMs || GEMINI_REQUEST_POLICY.defaultTimeoutMs; // 30s default: fail fast on free-tier stalls instead of hanging for 2 minutes
+        // Proposer seats try Gemini once, then fail over. A 43s timeout retry pair wasted
+        // 86s on a1 gemini-3.8-flash (measured 2026-12-25: a 1.2k-char, 12k-output call needs
+        // about 46s; the old 43s timeout cut it off before it could answer).
+        const isProposerSeat = isGeminiProposerSeat(this.providerName, options.agentId, options.role);
         const policy = resolveCallPolicy({
             provider: this.providerName,
             role: options.role,
-            noRetry: Boolean(options.config?.noRetry)
+            noRetry: Boolean(options.config?.noRetry),
+            ...(isProposerSeat ? { timeoutRetry: false } : {})
         });
 
         const executeGeneration = async (cfg: any): Promise<any> => {
