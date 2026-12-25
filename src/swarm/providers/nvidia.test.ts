@@ -350,7 +350,59 @@ describe('NvidiaAdapter', () => {
         }
     });
 
-    it('keeps quant a1 on non-Ultra NVIDIA at a single 15s attempt (no timeout retry)', async () => {
+    it('retries quant a1 NVIDIA timeout once with the same call deadline and logs prompt size', async () => {
+        const adapter = new NvidiaAdapter();
+        const capturedTimeouts: number[] = [];
+        const timeoutAttempts: any[] = [];
+        const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+        const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(((ms: number) => {
+            capturedTimeouts.push(ms);
+            return originalTimeout(ms);
+        }) as any);
+        let attempts = 0;
+        globalThis.fetch = vi.fn().mockImplementation(async () => {
+            attempts++;
+            if (attempts === 1) {
+                const err = new Error('The operation was aborted due to timeout');
+                err.name = 'TimeoutError';
+                throw err;
+            }
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({ choices: [{ message: { content: '{"seat":"a1"}' } }] })
+            } as any;
+        });
+
+        try {
+            const result = await adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+                prompt: 'Quant prompt',
+                systemInstruction: 'System prompt',
+                role: 'Quant Proposer',
+                timeoutMs: 43000,
+                onTimeoutAttempt: (attempt) => timeoutAttempts.push(attempt)
+            });
+            expect(result).toBe('{"seat":"a1"}');
+            expect(attempts).toBe(2);
+            expect(capturedTimeouts).toEqual([43000, 43000]);
+            expect(timeoutAttempts).toHaveLength(1);
+            expect(timeoutAttempts[0]).toMatchObject({
+                provider: 'nvidia',
+                model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+                errorType: 'timeout',
+                elapsedMs: expect.any(Number),
+                promptChars: 'System prompt\nQuant prompt'.length,
+                estimatedPromptTokens: Math.ceil('System prompt\nQuant prompt'.length / 4)
+            });
+        } finally {
+            timeoutSpy.mockRestore();
+        }
+    });
+
+    it('stops quant a1 NVIDIA timeout retries after one bounded retry', async () => {
         const adapter = new NvidiaAdapter();
         const capturedTimeouts: number[] = [];
         const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -361,7 +413,7 @@ describe('NvidiaAdapter', () => {
         let attempts = 0;
         globalThis.fetch = vi.fn().mockImplementation(async () => {
             attempts++;
-            const err = new Error('Request timed out');
+            const err = new Error('The operation was aborted due to timeout');
             err.name = 'TimeoutError';
             throw err;
         });
@@ -369,13 +421,14 @@ describe('NvidiaAdapter', () => {
         try {
             await expect(adapter.call({
                 apiKey: 'nvapi-test-key',
-                modelName: 'nvidia/llama-3.3-nemotron-super-49b-v1.5',
+                modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b',
                 prompt: 'Quant prompt',
                 role: 'Quant Proposer',
-                timeoutMs: 60000
+                timeoutMs: 43000
             })).rejects.toThrow(/\[TIMEOUT\]/);
-            expect(attempts).toBe(1);
-            expect(capturedTimeouts).toEqual([QUANT_NVIDIA_TIMEOUT_MS]);
+            expect(attempts).toBe(2);
+            expect(capturedTimeouts).toEqual([43000, 43000]);
+            expect(capturedTimeouts[0]).toBeLessThanOrEqual(QUANT_NVIDIA_TIMEOUT_MS);
         } finally {
             timeoutSpy.mockRestore();
         }

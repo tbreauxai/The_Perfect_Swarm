@@ -1247,7 +1247,8 @@ export class Agent {
             // Two attempts max: fail fast on free-tier stalls. Fatal (4xx) errors
             // never recover by retrying; transient (429/5xx/timeout) errors either
             // fail over immediately (when a backup exists) or get one quick retry.
-            // S3.2: a1/Quant on NVIDIA uses a single-attempt 30s timeout so stalls fail over immediately.
+            // NVIDIA adapter gives quant a1 one bounded timeout retry with the same call deadline;
+            // Agent transport timeouts fail over to the next provider after adapter retries.
             // L42: Gemini gets one bounded retry on timeout when a non-Gemini backup exists.
             // config.noRetry (startup benchmark): one attempt per target, so a 429 is never retried.
             const maxRetries = resolveSeatAttemptBudget({
@@ -1261,6 +1262,11 @@ export class Agent {
             for (let attempt = 1; attempt <= maxRetries; attempt++) {
                 throwIfAborted(runSignal);
                 const attemptStartTime = Date.now();
+                const attemptPromptText = targetSystemInstruction
+                    ? `${targetSystemInstruction}\n${targetPrompt}`
+                    : targetPrompt;
+                const attemptPromptChars = attemptPromptText.length;
+                const attemptEstimatedPromptTokens = estimateTokens(attemptPromptText);
                 let attemptCacheFingerprint = '';
                 let attemptEffectiveMaxTokens = 0;
                 let attemptTokenUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
@@ -1502,6 +1508,8 @@ export class Agent {
                                                         earlierProviderOrModelAnswer: timeoutEarlierAnswer,
                                                         inFlightSeatCalls: seatCallTracker.inFlightCount(),
                                                         inFlightProviderCalls: seatCallTracker.inFlightCount(timeoutProvider),
+                                                        promptChars: timeout.promptChars ?? attemptPromptChars,
+                                                        estimatedPromptTokens: timeout.estimatedPromptTokens ?? attemptEstimatedPromptTokens,
                                                         ...(extractAttemptTokenFields(timeout) || {})
                                                     },
                                                     durationMs: timeoutElapsedMs
@@ -1745,6 +1753,8 @@ export class Agent {
                             outcome: 'success',
                             elapsedMs: Math.max(0, Date.now() - attemptStartTime),
                             failover: isFallback,
+                            promptChars: attemptPromptChars,
+                            estimatedPromptTokens: attemptEstimatedPromptTokens,
                             ...(attemptTokenFields || {})
                         },
                         durationMs: Math.max(0, Date.now() - attemptStartTime)
@@ -1789,6 +1799,8 @@ export class Agent {
                                 earlierProviderOrModelAnswer: abortEarlierAnswer,
                                 inFlightSeatCalls: attemptInFlightSeatCalls ?? seatCallTracker.inFlightCount(),
                                 inFlightProviderCalls: attemptInFlightProviderCalls ?? seatCallTracker.inFlightCount(String(currentTarget.provider)),
+                                promptChars: attemptPromptChars,
+                                estimatedPromptTokens: attemptEstimatedPromptTokens,
                                 ...(extractAttemptTokenFields(err, attemptTokenUsage) || {})
                             },
                             durationMs: abortDurationMs
@@ -1829,7 +1841,13 @@ export class Agent {
                     if (attemptCacheFingerprint && (err?.parseFailed || errMsg.includes('SCHEMA_VALIDATION_FAILED'))) {
                         globalPayloadCache.invalidate(attemptCacheFingerprint);
                     }
-                    console.warn(`[${this.role}][${currentTarget.provider}] Attempt ${attempt}/${maxRetries} failed:`, errMsg);
+                    const attemptElapsedForLog = Math.max(0, Date.now() - attemptStartTime);
+                    const attemptErrorTypeForLog = classifyAttemptErrorType(err, errMsg, failure.status);
+                    const attemptTokensForLog = extractAttemptTokenFields(err, attemptTokenUsage);
+                    const tokenLog = attemptTokensForLog
+                        ? ` tokens=${attemptTokensForLog.promptTokens ?? '?'}/${attemptTokensForLog.completionTokens ?? '?'}`
+                        : '';
+                    console.warn(`[${this.role}][${currentTarget.provider}] Attempt ${attempt}/${maxRetries} failed elapsedMs=${attemptElapsedForLog} errorType=${attemptErrorTypeForLog} promptChars=${attemptPromptChars} estimatedPromptTokens=${attemptEstimatedPromptTokens}${tokenLog}:`, errMsg);
 
                     const isMaxTokensFailure = failure.maxTokens;
                     const isReasoningExhaustedFailure = failure.reasoningExhausted;
@@ -2012,6 +2030,8 @@ export class Agent {
                             earlierProviderOrModelAnswer,
                             inFlightSeatCalls: attemptInFlightAtFailure,
                             inFlightProviderCalls: attemptInFlightProviderCalls ?? seatCallTracker.inFlightCount(String(currentTarget.provider)),
+                            promptChars: attemptPromptChars,
+                            estimatedPromptTokens: attemptEstimatedPromptTokens,
                             ...(extractAttemptTokenFields(err, attemptTokenUsage) || {})
                         },
                         durationMs: attemptDurationMs
@@ -2044,7 +2064,7 @@ export class Agent {
                     // Timeouts never open a 10-minute model cooldown. Retry/failover handles them;
                     // cooldowns stay scoped to rate-limit/overload/billing failures.
                     if (isTimeout) {
-                        console.warn(`[${this.role}][${currentTarget.provider}] ${targetModel} timed out after ${attemptDurationMs}ms; failing over without model cooldown`);
+                        console.warn(`[${this.role}][${currentTarget.provider}] ${targetModel} timed out after ${attemptDurationMs}ms; failing over without model cooldown (errorType=timeout promptChars=${attemptPromptChars} estimatedPromptTokens=${attemptEstimatedPromptTokens})`);
                     }
 
                     if (failure.billingOrAuth && !(currentTarget.provider === 'gemini' && /free_tier/i.test(errMsg) && /\blimit\s*:\s*0\b/i.test(errMsg))) {

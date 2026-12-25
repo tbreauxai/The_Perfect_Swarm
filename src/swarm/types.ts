@@ -224,6 +224,10 @@ export interface AdapterTimeoutAttemptDiagnostic {
     httpStatus: number | null;
     errorMessage?: string;
     errorBody?: string;
+    /** Character count of system instruction + user prompt sent for this attempt. */
+    promptChars?: number;
+    /** Prompt token estimate for this attempt, used when the timed-out call returns no usage. */
+    estimatedPromptTokens?: number;
     promptTokens?: number;
     completionTokens?: number;
     totalTokens?: number;

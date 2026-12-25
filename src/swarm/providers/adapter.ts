@@ -118,6 +118,11 @@ export function reportAdapterTimeoutAttempt(
     const httpStatus = timeoutStatusOf(params.status) ?? extractTimeoutStatus(err);
     const errorMessage = redactTimeoutText(err?.message ?? (typeof err === 'string' ? err : undefined), 400);
     const errorBody = redactTimeoutText(params.body, 240) ?? extractTimeoutBody(err);
+    const fullPrompt = options.systemInstruction
+        ? `${options.systemInstruction}\n${options.prompt || ''}`
+        : String(options.prompt || '');
+    const promptChars = fullPrompt.length;
+    const estimatedPromptTokens = estimateTokens(fullPrompt);
     const tokenSource = params.tokenUsage ?? err?.tokenUsage ?? err?.usage ?? err?.usageMetadata;
     const promptTokens = timeoutTokenNumber(
         tokenSource?.promptTokens ?? tokenSource?.prompt_tokens ?? tokenSource?.promptTokenCount ?? err?.promptTokens
@@ -137,6 +142,8 @@ export function reportAdapterTimeoutAttempt(
         httpStatus,
         ...(errorMessage ? { errorMessage } : {}),
         ...(errorBody ? { errorBody } : {}),
+        ...(promptChars > 0 ? { promptChars } : {}),
+        ...(estimatedPromptTokens > 0 ? { estimatedPromptTokens } : {}),
         ...(promptTokens !== undefined ? { promptTokens } : {}),
         ...(completionTokens !== undefined ? { completionTokens } : {}),
         ...(totalTokens !== undefined ? { totalTokens } : {})

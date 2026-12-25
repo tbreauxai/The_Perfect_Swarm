@@ -308,6 +308,8 @@ describe('seat attempt diagnostics', () => {
                 inFlightProviderCalls: 1
             });
             expect(timeoutEvent?.output?.elapsedMs).toBeGreaterThanOrEqual(15);
+            expect(timeoutEvent?.output?.promptChars).toBe('Audit game 2'.length);
+            expect(timeoutEvent?.output?.estimatedPromptTokens).toBe(Math.ceil('Audit game 2'.length / 4));
             expect(timeoutEvent?.output?.earlierProviderOrModelAnswer?.answerSnippet).toContain('pass');
             expect(timeoutEvent?.output?.earlierProviderOrModelAnswer?.answerSnippet?.length).toBeLessThanOrEqual(160);
             expect(timeoutEvent?.output?.earlierProviderOrModelAnswer?.answerSnippet?.endsWith('...')).toBe(true);
@@ -321,6 +323,8 @@ describe('seat attempt diagnostics', () => {
                 outcome: 'error',
                 errorType: 'timeout',
                 httpStatus: null,
+                promptChars: 'Audit game 2'.length,
+                estimatedPromptTokens: Math.ceil('Audit game 2'.length / 4),
                 inFlightSeatCalls: 2,
                 inFlightProviderCalls: 1,
                 earlierProviderOrModelAnswer: {
@@ -388,6 +392,8 @@ describe('seat attempt diagnostics', () => {
                 httpStatus: 504,
                 errorMessage: expect.stringContaining('timed out'),
                 errorBody: expect.stringContaining('upstream timeout detail'),
+                promptChars: 'test'.length,
+                estimatedPromptTokens: Math.ceil('test'.length / 4),
                 promptTokens: 120,
                 completionTokens: 0,
                 totalTokens: 120
