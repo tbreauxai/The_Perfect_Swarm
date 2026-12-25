@@ -4,6 +4,7 @@ import {
   isScorecardMode,
   scorecardAnalystMaxTokens,
   renderScorecardInstruction,
+  renderCompactScorecardInstruction,
   validateScorecard,
   buildScorecardResponseSchema,
   runScorecardSeat,
@@ -49,6 +50,15 @@ function fakeAgent(replies: Array<unknown | Error>) {
     } as any,
   };
 }
+
+describe("renderCompactScorecardInstruction", () => {
+  it("gives a real key_risk instruction instead of the 120c placeholder", () => {
+    const out = renderCompactScorecardInstruction("a1", true);
+    expect(out).not.toContain('"120c"');
+    expect(out).toContain('key_risk: one concrete risk for the slate, max 120 chars');
+    expect(out).toContain('"key_risk":"one main risk, max 120 chars"');
+  });
+});
 
 describe("R2-S1 AnalystScorecard schema", () => {
   it("accepts a valid scorecard and a no_play scorecard", () => {

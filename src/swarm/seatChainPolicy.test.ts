@@ -17,6 +17,7 @@ import {
   MORNING_GROQ_JUDGE_MODEL,
   MORNING_NVIDIA_MODEL,
   MORNING_POOL_PROVIDERS,
+  PER_GAME_ANALYST_FALLBACKS,
   PER_GAME_ANALYST_MODEL,
   PER_GAME_ANALYST_PROVIDER,
   PER_GAME_CRITIC_FALLBACK_MODEL,
@@ -64,10 +65,12 @@ describe('seatChainPolicy data snapshots', () => {
     expect(MORNING_POOL_PROVIDERS).toEqual(['cloudflare', 'nvidia', 'openrouter', 'cohere', 'gemini', 'groq']);
     expect(MORNING_GROQ_JUDGE_MODEL).toBe('openai/gpt-oss-120b');
     expect(MORNING_NVIDIA_MODEL).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
-    expect(PER_GAME_ANALYST_PROVIDER).toBe('gemini');
-    expect(PER_GAME_ANALYST_MODEL).toBe('gemini-3.5-flash-lite');
-    expect(PER_GAME_CRITIC_PROVIDER).toBe('nvidia');
-    expect(PER_GAME_CRITIC_MODEL).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
+    expect(PER_GAME_ANALYST_PROVIDER).toBe('nvidia');
+    expect(PER_GAME_ANALYST_MODEL).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
+    expect(PER_GAME_ANALYST_FALLBACKS.length).toBeGreaterThan(0);
+    expect(PER_GAME_ANALYST_FALLBACKS.some((fb) => fb.provider !== 'nvidia')).toBe(true);
+    expect(PER_GAME_CRITIC_PROVIDER).toBe('gemini');
+    expect(PER_GAME_CRITIC_MODEL).toBe('gemini-3.5-flash-lite');
     expect(PER_GAME_CRITIC_FALLBACK_MODEL).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
     expect(VERIFIER_SEAT_CANDIDATES.map((entry) => `${entry.provider}:${entry.model}`)).toEqual([
       'gemini:gemini-3.5-flash-lite',

@@ -5,6 +5,7 @@ import { buildCompactRunDiagnostics, buildSeatFallbackSummary, buildTimeoutSumma
 import { RunSeatCallTracker } from '../engine/seatCallTracker.ts';
 import type { Provider, ProviderCredential, SeatCallTracker } from '../types.ts';
 import {
+  PER_GAME_ANALYST_FALLBACKS,
   PER_GAME_ANALYST_MODEL,
   PER_GAME_ANALYST_PROVIDER,
   PER_GAME_CRITIC_FALLBACKS,
@@ -13,6 +14,7 @@ import {
   PER_GAME_CRITIC_PROVIDER
 } from '../seatChainPolicy.ts';
 export {
+  PER_GAME_ANALYST_FALLBACKS,
   PER_GAME_ANALYST_MODEL,
   PER_GAME_ANALYST_PROVIDER,
   PER_GAME_CRITIC_FALLBACKS,
@@ -33,6 +35,7 @@ import {
 } from './judgePrompt.ts';
 import {
   fetchPregameLearningContext,
+  querySupabase,
   recordFailedGameJudgment,
   upsertGameJudgment,
   upsertGameJudgmentV2,
@@ -40,6 +43,7 @@ import {
   type SupabaseConfig
 } from './supabase.ts';
 import { buildMorningRecord } from './morningRecord.ts';
+import { adaptContextEnvelope, type ValidatedEventContextRow } from './gameContext.ts';
 import type {
   MorningNotRetriedGame,
   MorningSkippedGame,
@@ -64,6 +68,7 @@ export interface PerGameContextRow {
   eventId: string;
   game: SlateGame;
   pregameContext: PregameLearningContext;
+  contextSnapshot?: ValidatedEventContextRow | null;
   dossier: string;
 }
 
@@ -101,8 +106,92 @@ function emptyPregameContext(): PregameLearningContext {
   return { lineMovement: null, teamHistory: null, pickCorrectness: null, formattedBlock: '' };
 }
 
+function formatSnapshotInjury(item: any): string {
+  if (typeof item === 'string') return item.trim();
+  if (!item || typeof item !== 'object') return '';
+  const name = String(item.player_name ?? item.name ?? item.player ?? '').trim();
+  if (!name) return '';
+  const status = String(item.status ?? '').trim();
+  const reason = String(item.reason ?? item.note ?? '').trim();
+  const detail = status ? ` (${status}${reason ? `: ${reason}` : ''})` : reason ? ` (${reason})` : '';
+  return `${name}${detail}`;
+}
+
+/** Renders the game_context_current snapshot for one game dossier. */
+export function formatPerGameContextSnapshot(snapshot: ValidatedEventContextRow | null | undefined): string {
+  if (!snapshot?.sections) return '';
+  const sections = snapshot.sections as any;
+  const gameSec = sections.game ?? {};
+  const homeId = String(gameSec.home_team_id ?? '').trim();
+  const awayId = String(gameSec.away_team_id ?? '').trim();
+  const homeName = String(gameSec.home_team ?? '').trim().toLowerCase();
+  const awayName = String(gameSec.away_team ?? '').trim().toLowerCase();
+  const homeInjuries: string[] = [];
+  const awayInjuries: string[] = [];
+  for (const item of Array.isArray(sections.injuries) ? sections.injuries : []) {
+    const text = formatSnapshotInjury(item);
+    if (!text) continue;
+    const teamId = String(item?.team_id ?? '').trim();
+    const teamName = String(item?.team_name ?? item?.team ?? '').trim().toLowerCase();
+    if (
+      (homeId && teamId === homeId) ||
+      (homeName && teamName && (teamName === homeName || teamName.includes(homeName) || homeName.includes(teamName)))
+    ) {
+      homeInjuries.push(text);
+    } else if (
+      (awayId && teamId === awayId) ||
+      (awayName && teamName && (teamName === awayName || teamName.includes(awayName) || awayName.includes(teamName)))
+    ) {
+      awayInjuries.push(text);
+    }
+  }
+  const ratings = sections.ratings && typeof sections.ratings === 'object' ? sections.ratings : null;
+  const ratingHome = ratings ? (ratings.home ?? ratings.homeRating ?? ratings.home_rating ?? null) : null;
+  const ratingAway = ratings ? (ratings.away ?? ratings.awayRating ?? ratings.away_rating ?? null) : null;
+  const formItems = Array.isArray(sections.form) ? sections.form : [];
+  const formSummary = (teamId: string, teamName: string): string => {
+    const rows = formItems.filter((f: any) =>
+      (teamId && String(f?.team_id ?? '') === teamId) ||
+      (teamName && String(f?.team_name ?? '').trim().toLowerCase() === teamName)
+    );
+    if (rows.length === 0) return 'N/A';
+    let wins = 0;
+    let losses = 0;
+    let marginSum = 0;
+    let marginCount = 0;
+    for (const r of rows) {
+      const result = String(r?.result ?? '').toUpperCase();
+      if (result === 'W') wins += 1;
+      else if (result === 'L') losses += 1;
+      const margin = Number(r?.margin);
+      if (Number.isFinite(margin)) {
+        marginSum += margin;
+        marginCount += 1;
+      }
+    }
+    const avg = marginCount > 0 ? (marginSum / marginCount).toFixed(2) : 'N/A';
+    return `${wins}-${losses} (avgMargin ${avg})`;
+  };
+  const weather = sections.weather && typeof sections.weather === 'object' ? sections.weather : null;
+  const oddsRows = Array.isArray(sections.odds) ? sections.odds : [];
+  const odds = oddsRows.find((o: any) => String(o?.book ?? '').toLowerCase() === 'fanduel') ?? (oddsRows.length > 0 ? oddsRows[oddsRows.length - 1] : null);
+  const lines = [
+    `CONTEXT SNAPSHOT (game_context_current): status=${snapshot.status}${snapshot.observed_at ? ` observed_at=${snapshot.observed_at}` : ''}`,
+    `CONTEXT INJURIES: home[${homeInjuries.join('; ') || 'none listed'}] away[${awayInjuries.join('; ') || 'none listed'}]`,
+    `CONTEXT RATINGS: home=${ratingHome ?? 'N/A'} away=${ratingAway ?? 'N/A'}`,
+    `CONTEXT FORM: home ${formSummary(homeId, homeName)}; away ${formSummary(awayId, awayName)}`,
+    `CONTEXT WEATHER: ${weather ? `${weather.condition ?? 'N/A'}, tempC=${weather.temp_c ?? 'N/A'}, windKph=${weather.wind_kph ?? 'N/A'}, precipProb=${weather.precip_prob ?? 'N/A'}, dome=${weather.dome_closed ?? 'N/A'}` : 'N/A'}`,
+    `CONTEXT ODDS: ${odds ? `book=${odds.book ?? 'N/A'}, spread_home=${odds.spread_home ?? 'N/A'}, spread_away=${odds.spread_away ?? 'N/A'}, total=${odds.total ?? 'N/A'}, ml_home=${odds.ml_home ?? 'N/A'}, ml_away=${odds.ml_away ?? 'N/A'}` : 'N/A'}`
+  ];
+  return lines.join('\n');
+}
+
 /** Formats only one game's dossier row. Never includes any other game from the slate. */
-export function buildPerGameDossier(game: SlateGame, pregame: PregameLearningContext): string {
+export function buildPerGameDossier(
+  game: SlateGame,
+  pregame: PregameLearningContext,
+  contextSnapshot?: ValidatedEventContextRow | null
+): string {
   const weather = game.weatherSnapshot?.displayValue
     ? `${game.weatherSnapshot.temperature ?? ''}F ${game.weatherSnapshot.displayValue}`
     : 'Indoor/Dome/N/A';
@@ -119,6 +208,7 @@ export function buildPerGameDossier(game: SlateGame, pregame: PregameLearningCon
         `away_ml=${o.awayMoneyLine ?? 'null'}`
       ].join(', ')
     : 'none posted';
+  const contextBlock = formatPerGameContextSnapshot(contextSnapshot);
   const lines = [
     `[PER-GAME DOSSIER event=${game.eventId}]`,
     `MATCHUP: ${game.awayTeam} @ ${game.homeTeam}`,
@@ -128,9 +218,84 @@ export function buildPerGameDossier(game: SlateGame, pregame: PregameLearningCon
     `COMMENCE: ${game.commenceTime}`,
     `WEATHER: ${weather}`,
     `MORNING ODDS: ${odds}`,
+    ...(contextBlock ? [contextBlock] : []),
     pregame.formattedBlock?.trim() || 'SUPABASE HISTORY: none available'
   ];
   return lines.join('\n');
+}
+
+/** Maps one game_context_current row to the snapshot shape used by the dossier and morning record. */
+export function buildContextSnapshotFromRow(rawRow: any): ValidatedEventContextRow | null {
+  if (!rawRow || typeof rawRow !== 'object') return null;
+  if (!rawRow.sections || typeof rawRow.sections !== 'object') return null;
+  const adapted = adaptContextEnvelope(rawRow);
+  if (!adapted || !adapted.sections || typeof adapted.sections !== 'object') return null;
+  const adaptedSections = adapted.sections as Record<string, any>;
+  const rawSections = rawRow.sections as Record<string, any>;
+  const ratings = adaptedSections.ratings ?? rawSections.ratings;
+  const sections: any = {
+    game: adaptedSections.game ?? null,
+    venue: adaptedSections.venue ?? null,
+    form: Array.isArray(adaptedSections.form) ? adaptedSections.form : [],
+    h2h: Array.isArray(adaptedSections.h2h) ? adaptedSections.h2h : [],
+    injuries: Array.isArray(adaptedSections.injuries) ? adaptedSections.injuries : [],
+    weather: adaptedSections.weather ?? null,
+    odds: Array.isArray(adaptedSections.odds) ? adaptedSections.odds : [],
+    ...(ratings !== undefined ? { ratings } : {})
+  };
+  const rawStatus = String(rawRow.status ?? '').toLowerCase();
+  const status: ValidatedEventContextRow['status'] =
+    rawStatus === 'ready' ? 'ready' : rawStatus === 'unavailable' || rawStatus === 'empty' ? 'unavailable' : 'partial';
+  return {
+    event_id: String(rawRow.event_id ?? ''),
+    game_date: String(rawRow.game_date ?? ''),
+    sport: String(rawRow.sport ?? ''),
+    status,
+    unavailable_reason: status === 'unavailable' ? ('sections_incomplete' as any) : null,
+    snapshot_id: typeof rawRow.snapshot_id === 'string' ? rawRow.snapshot_id : null,
+    content_hash: typeof rawRow.content_hash === 'string' ? rawRow.content_hash : null,
+    version: rawRow.version != null ? String(rawRow.version) : null,
+    schema_ver: 1,
+    created_at: typeof rawRow.created_at === 'string' ? rawRow.created_at : null,
+    observed_at: typeof rawRow.observed_at === 'string' ? rawRow.observed_at : null,
+    decision_as_of: typeof rawRow.decision_as_of === 'string' ? rawRow.decision_as_of : null,
+    sections,
+    source_status: (adapted.source_status as any) ?? null,
+    integrity_source: 'none',
+    freshness_violations: [],
+    available_sections: []
+  };
+}
+
+/** Reads game_context_current for the slate once. Missing table or read failure never blocks judging. */
+export async function fetchGameContextSnapshots(params: {
+  games: SlateGame[];
+  cfg: SupabaseConfig | null;
+  fetchFn: typeof fetch;
+  signal?: AbortSignal;
+}): Promise<Map<string, ValidatedEventContextRow>> {
+  const out = new Map<string, ValidatedEventContextRow>();
+  if (!params.cfg || params.games.length === 0) return out;
+  const ids = Array.from(new Set(params.games.map((g) => g.eventId).filter(Boolean)));
+  if (ids.length === 0) return out;
+  try {
+    const rows = await querySupabase(
+      params.cfg,
+      `game_context_current?event_id=in.(${ids.map((id) => encodeURIComponent(id)).join(',')})&select=*`,
+      { method: 'GET', headers: { Prefer: 'return=representation' } },
+      params.fetchFn,
+      params.signal
+    );
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const eventId = String(row?.event_id ?? '').trim();
+      if (!eventId) continue;
+      const snapshot = buildContextSnapshotFromRow(row);
+      if (snapshot) out.set(eventId, snapshot);
+    }
+  } catch (err: any) {
+    console.warn(`[Morning Per-Game Beta] game_context_current read failed: ${err?.message || err}`);
+  }
+  return out;
 }
 
 /**
@@ -144,6 +309,12 @@ export async function buildPerGameSlateContext(params: {
   v2: boolean;
   signal?: AbortSignal;
 }): Promise<Map<string, PerGameContextRow>> {
+  const snapshotsByEvent = await fetchGameContextSnapshots({
+    games: params.games,
+    cfg: params.cfg,
+    fetchFn: params.fetchFn,
+    signal: params.signal
+  });
   const entries = await Promise.all(
     params.games.map(async (game) => {
       let pregame = emptyPregameContext();
@@ -160,11 +331,13 @@ export async function buildPerGameSlateContext(params: {
           console.warn(`[Morning Per-Game Beta] context read failed event=${game.eventId}: ${err?.message || err}`);
         }
       }
+      const contextSnapshot = snapshotsByEvent.get(game.eventId) ?? null;
       return [game.eventId, {
         eventId: game.eventId,
         game,
         pregameContext: pregame,
-        dossier: buildPerGameDossier(game, pregame)
+        contextSnapshot,
+        dossier: buildPerGameDossier(game, pregame, contextSnapshot)
       }] as const;
     })
   );
@@ -272,26 +445,34 @@ function lastFailedSeat(context: SwarmContext, fallbackProvider: string, fallbac
   return { provider: fallbackProvider, model: fallbackModel };
 }
 
+function providerApiKey(provider: string, env: Record<string, string | undefined>): string {
+  const p = String(provider || '').trim().toLowerCase();
+  if (p === 'gemini') return String(env.GEMINI_API_KEY || '').trim();
+  if (p === 'nvidia') return String(env.NVIDIA_API_KEY || '').trim();
+  if (p === 'groq') return String(env.GROQ_API_KEY || '').trim();
+  if (p === 'openrouter') return String(env.OPENROUTER_API_KEY || '').trim();
+  if (p === 'cohere') return String(env.COHERE_API_KEY || '').trim();
+  if (p === 'cloudflare') {
+    return String(env.CLOUDFLARE_API_TOKEN || env.CLOUDFLARE_WORKERS_AI_TOKEN || '').trim();
+  }
+  return '';
+}
+
 async function defaultRunSeat(request: PerGameSeatRequest): Promise<PerGameSeatResult> {
-  const target = request.seat === 'analyst'
-    ? { provider: PER_GAME_ANALYST_PROVIDER, model: PER_GAME_ANALYST_MODEL }
-    : { provider: PER_GAME_CRITIC_PROVIDER, model: PER_GAME_CRITIC_MODEL };
-  const apiKey = target.provider === 'gemini'
-    ? String(request.env.GEMINI_API_KEY || '').trim()
-    : String(request.env.NVIDIA_API_KEY || '').trim();
+  const target = { provider: request.provider, model: request.model };
+  const apiKey = providerApiKey(target.provider, request.env);
   if (!apiKey) {
-    const err: any = new Error(`provider_cap_blocked: missing ${target.provider === 'gemini' ? 'GEMINI_API_KEY' : 'NVIDIA_API_KEY'} for ${request.seat}`);
+    const err: any = new Error(`provider_cap_blocked: missing API key for ${target.provider} (${target.model}) on ${request.seat}`);
     err.providerUsed = providerLabel(target.provider, target.model);
     err.blockedProvider = target.provider;
     throw err;
   }
 
   const fallbacks: ProviderCredential[] = [];
-  if (request.seat === 'critic') {
-    for (const fb of request.fallbackModels) {
-      const fbKey = String(request.env.NVIDIA_API_KEY || '').trim();
-      if (fbKey) fallbacks.push({ provider: fb.provider, modelName: fb.model, apiKey: fbKey });
-    }
+  for (const fb of request.fallbackModels) {
+    if (fb.provider === target.provider && fb.model === target.model) continue;
+    const fbKey = providerApiKey(fb.provider, request.env);
+    if (fbKey) fallbacks.push({ provider: fb.provider, modelName: fb.model, apiKey: fbKey });
   }
   const agent = new Agent(
     request.role,
@@ -435,7 +616,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
     seat: 'analyst' | 'critic',
     role: string,
     report?: PerGameBetaSeatReport,
-    configuredCriticModel?: string
+    configuredModel?: string
   ) => {
     const events = Array.isArray(context.events) ? context.events : [];
     if (events.some((e) => e.action === 'Seat Attempt')) {
@@ -443,7 +624,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
       return;
     }
     if (!report) return;
-    const fallback = seat === 'critic' && Boolean(configuredCriticModel) && report.model !== configuredCriticModel;
+    const fallback = Boolean(configuredModel) && report.model !== configuredModel;
     seatAttempts.push({
       seat,
       role,
@@ -546,6 +727,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
     let analystReport: PerGameBetaSeatReport | undefined;
     let criticReport: PerGameBetaSeatReport | undefined;
     let criticAgreed: boolean | null = null;
+    let criticReason: string | null = null;
     let lastProviderAnswered: string | null = null;
     let failureStage: PerGameBetaGameReport['stage'] | undefined;
     let failureReason = '';
@@ -561,7 +743,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
         role: PER_GAME_ANALYST_ROLE,
         provider: PER_GAME_ANALYST_PROVIDER,
         model: PER_GAME_ANALYST_MODEL,
-        fallbackModels: [],
+        fallbackModels: PER_GAME_ANALYST_FALLBACKS.map((fb) => ({ provider: fb.provider, model: fb.modelName })),
         prompt: analystPrompt,
         systemInstruction: ANALYST_SYSTEM,
         env,
@@ -588,7 +770,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
       failureError = err;
       lastProviderAnswered = lastProviderAnswered ?? failureProvider;
     }
-    collectSeatAttempts(analystContext, 'analyst', PER_GAME_ANALYST_ROLE, analystReport);
+    collectSeatAttempts(analystContext, 'analyst', PER_GAME_ANALYST_ROLE, analystReport, PER_GAME_ANALYST_MODEL);
 
     let judgment: any = null;
     if (!failureStage) {
@@ -652,11 +834,13 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
         };
         const verdict = parseCriticVerdict(critic.raw);
         criticAgreed = verdict.agreed;
+        criticReason = verdict.reason;
       } catch (err: any) {
-        failureStage = 'critic';
-        failureReason = String(err?.message || err || 'critic failed');
-        failureProvider = String(err?.providerUsed || providerLabel(PER_GAME_CRITIC_PROVIDER, PER_GAME_CRITIC_MODEL));
-        failureError = err;
+        // The critic is advisory: a timeout or error never discards the valid analyst judgment.
+        const msg = String(err?.message || err || 'critic failed');
+        criticAgreed = null;
+        criticReason = `critic_unavailable: ${msg}`.slice(0, 500);
+        console.warn(`[Morning Per-Game Beta] critic unavailable event=${game.eventId}; keeping analyst judgment: ${msg}`);
       }
       collectSeatAttempts(criticContext, 'critic', PER_GAME_CRITIC_ROLE, criticReport, PER_GAME_CRITIC_MODEL);
     }
@@ -749,6 +933,7 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
       analyst: analystReport,
       critic: criticReport,
       critic_agreed: criticAgreed,
+      critic_reason: criticReason,
       tokens,
       duration_ms: durationMs
     };
@@ -781,7 +966,9 @@ export async function runMorningPerGameBeta(params: RunPerGameBetaParams): Promi
     snapshot.morning_record = buildMorningRecord({
       game,
       judgment,
-      pregame: row.pregameContext
+      pregame: row.pregameContext,
+      contextSnapshot: row.contextSnapshot ?? null,
+      critic: { agreed: criticAgreed, reason: criticReason }
     });
 
     try {

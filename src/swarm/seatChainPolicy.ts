@@ -110,13 +110,17 @@ export const ROLE_FALLBACK_PROVIDER_PRIORITY: Record<SeatRoleKind, readonly stri
   analyst: ['gemini', 'nvidia', 'cloudflare', 'openrouter', 'cohere', 'groq'],
 };
 
-export const PER_GAME_ANALYST_PROVIDER: Provider = 'gemini';
-export const PER_GAME_ANALYST_MODEL = 'gemini-3.5-flash-lite';
-export const PER_GAME_CRITIC_PROVIDER: Provider = 'nvidia';
-export const PER_GAME_CRITIC_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+export const PER_GAME_ANALYST_PROVIDER: Provider = 'nvidia';
+export const PER_GAME_ANALYST_MODEL = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+export const PER_GAME_ANALYST_FALLBACKS: ReadonlyArray<{ provider: Provider; modelName: string }> = [
+  { provider: 'gemini' as Provider, modelName: 'gemini-3.5-flash-lite' },
+  { provider: 'nvidia' as Provider, modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
+];
+export const PER_GAME_CRITIC_PROVIDER: Provider = 'gemini';
+export const PER_GAME_CRITIC_MODEL = 'gemini-3.5-flash-lite';
 export const PER_GAME_CRITIC_FALLBACK_MODEL = 'nvidia/nemotron-3.5-lightning-30b-a3b';
 export const PER_GAME_CRITIC_FALLBACKS: ReadonlyArray<{ provider: Provider; modelName: string }> = [
-  { provider: PER_GAME_CRITIC_PROVIDER, modelName: PER_GAME_CRITIC_FALLBACK_MODEL },
+  { provider: 'nvidia' as Provider, modelName: PER_GAME_CRITIC_FALLBACK_MODEL },
 ];
 
 export const ANALYST_JSON_BACKUP_CANDIDATES: ReadonlyArray<{
