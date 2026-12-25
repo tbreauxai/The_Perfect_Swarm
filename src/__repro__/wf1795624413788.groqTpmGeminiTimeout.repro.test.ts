@@ -57,8 +57,12 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
   });
 
   describe('S1: Eliminate 50-60s Groq TPM Sleeps', () => {
-    it('fast-skip: when Groq requires 45,000ms wait and Cloudflare/Cohere has 0ms wait, Manager failover skips Groq in < 50ms', async () => {
+    it('fast-skip: when Groq requires 45,000ms wait and Cloudflare/Cohere has 0ms wait, Manager failover skips Groq without waiting', async () => {
       expect(FAILOVER_MAX_TPM_WAIT_MS).toBe(5_000);
+      // Date.now is mocked so the elapsed value is exact and repeatable, not a
+      // wall-clock race: the old <50ms bound failed under full-suite load even
+      // though the skip decision was correct. The sleep spy below also fails the
+      // test if the 45,000ms wait is ever taken.
 
       // Mock Groq's bucket wait to 45,000ms and Cloudflare/Cohere to 0ms
       const waitSpy = vi
@@ -102,8 +106,13 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
 
       // Even if Groq is placed ahead of Cloudflare/Mistral in an agent's fallback list,
       // the 5,000ms fast-skip gate MUST skip Groq immediately without sleeping.
+      let fakeNow = 0;
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
       const origSleep = (globalProviderLimiter as any).sleep;
-      (globalProviderLimiter as any).sleep = async () => {};
+      const sleepSpy = vi.fn(async (ms: number) => {
+        fakeNow += ms;
+      });
+      (globalProviderLimiter as any).sleep = sleepSpy;
       try {
         const agent = new Agent(
           'Manager Node',
@@ -120,27 +129,30 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
         agent.preserveFallbackOrder = true;
 
         const ctx = new SwarmContext();
-        const t0 = Date.now();
         const result = await agent.run('Compile final JSON analysis.', ctx, {
           responseMimeType: 'application/json',
           bypassCache: true,
         });
-        const elapsedMs = Date.now() - t0;
 
-        expect(elapsedMs).toBeLessThan(50);
+        expect(fakeNow).toBe(0);
+        expect(sleepSpy).not.toHaveBeenCalled();
         expect(result.summary).toBe('Completed on Cloudflare');
         expect(calledProviders).not.toContain('groq');
         expect(calledProviders).toContain('cloudflare');
 
         const skipEvent = ctx.events.find(
-          (e) =>
-            e.action === 'Provider Skipped' &&
-            e.output?.provider === 'groq' &&
-            String(e.output?.reason || '').includes('skipped_tpm_wait: 45000ms'),
+          (e) => e.action === 'Provider Skipped' && e.output?.provider === 'groq',
         );
         expect(skipEvent).toBeDefined();
+        expect(skipEvent?.output).toMatchObject({
+          provider: 'groq',
+          reason: 'skipped_tpm_wait: 45000ms',
+          skipped_tpm_wait: 45000,
+          toProvider: 'cloudflare',
+        });
       } finally {
         (globalProviderLimiter as any).sleep = origSleep;
+        nowSpy.mockRestore();
         waitSpy.mockRestore();
       }
     });

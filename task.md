@@ -874,3 +874,12 @@ Base: `main` `1e493ba065159cb4e378f9b36190bdf20f5bf4cf` (PR #447 merged). Live p
 - [x] Codesmith: `cloudflare.ts` adds `normalizeCloudflareModelId` and sends the normalized model; `seatChainPolicy.ts` uses `@cf/openai/gpt-oss-120b` and normalizes Cloudflare IDs; `agentResolution.ts` normalizes Cloudflare IDs; `limiter.ts` classifies Cloudflare 3036/4006 daily free-allocation 429 as `daily_cap`; `capabilityRegistry.ts` removes the bogus 10,000 RPD cap and sets 300 RPM.
 - [x] QA: targeted 6 files / 62 tests pass (including new Cloudflare model-ID, quota-classification, and capability regressions); `npm run lint` exit 0; `npm run build` exit 0.
 - [ ] Not done: direct Cloudflare raw 402 call, NVIDIA live completion timing, merge, deploy, env/flag change, odds pull.
+
+---
+
+## **[Deterministic wf1795624413788 Skip Test | 2026-12-25 | `fix/wf1795624413788-deterministic-skip`]**
+Base: `main` `4ebcc06eb6c4065b677346d8755eeaf53a19afd0` (PR #448 merged). Fixes the load-sensitive `<50ms` timeout in `src/__repro__/wf1795624413788.groqTpmGeminiTimeout.repro.test.ts`.
+- [x] Architect: `fast-skip` test asserted wall-clock elapsed `<50ms`; the skip decision and reason were already correct. Plan: mock `Date.now`, spy on limiter `sleep` and advance fake time only if it is called, assert the exact skip decision and reason.
+- [x] Codesmith: test mocks the clock with a note, asserts `fakeNow === 0`, `sleepSpy` not called, Cloudflare completes, and `Provider Skipped` output matches `reason: 'skipped_tpm_wait: 45000ms'`, `skipped_tpm_wait: 45000`, `toProvider: 'cloudflare'`.
+- [x] QA: wf file 8/8 pass; standalone unrelated files that timed out in full runs (`marketFullSlate.test.ts`, `seatModelFit.test.ts`) 35/35 pass. Full unit 3 runs: 3215 pass / 1 fail (L40b 5s test timeout), 3215 pass / 1 fail (L40b 5s timeout + 1 worker teardown error), 3214 pass / 2 fail (L40b + seatModelFit 5s test timeouts). wf file passed all 3 runs; unrelated 5s timeouts occurred under shared-VM load (load avg 3.2, 4 CPUs). `npm run lint` exit 0; `npm run build` exit 0.
+- [ ] Not done: merge, deploy, env/flag change, odds pull.
