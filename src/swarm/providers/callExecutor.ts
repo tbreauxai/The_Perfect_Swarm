@@ -17,6 +17,7 @@ export type CallFailureKind =
   | 'bad_output'
   | 'max_tokens'
   | 'empty_completion'
+  | 'reasoning_exhausted'
   | 'billing_auth'
   | 'fatal'
   | 'fit'
@@ -37,6 +38,7 @@ export interface CallFailure {
   badOutput: boolean;
   maxTokens: boolean;
   emptyCompletion: boolean;
+  reasoningExhausted: boolean;
   parseFailure: boolean;
   truncatedJson: boolean;
   billingOrAuth: boolean;
@@ -130,7 +132,12 @@ export function classifyCallFailure(error: unknown, context: CallFailureContext 
     /\[MAX_TOKENS\]/i.test(message) ||
     /^MAX_TOKENS$/i.test(String(err?.finishReason || ''))
   );
-  const emptyCompletion = /EMPTY_COMPLETION/i.test(message);
+  const reasoningExhausted = Boolean(
+    err?.reason === 'reasoning_exhausted' ||
+    err?.emptyAtLength === true ||
+    /\[EMPTY_REASONING\]/i.test(message)
+  );
+  const emptyCompletion = !reasoningExhausted && /EMPTY_COMPLETION/i.test(message);
   const parseFailure = Boolean(err?.parseFailed) || /\[PARSE_FAILED:(?:unparsed_json|max_tokens)\]/i.test(message);
   const truncatedJson = !emptyCompletion && parseFailure && (
     Boolean(err?.truncatedJson) ||
@@ -185,6 +192,7 @@ export function classifyCallFailure(error: unknown, context: CallFailureContext 
   let kind: CallFailureKind = 'unknown';
   if (aborted) kind = 'abort';
   else if (timeout) kind = 'timeout';
+  else if (reasoningExhausted) kind = 'reasoning_exhausted';
   else if (emptyCompletion) kind = 'empty_completion';
   else if (maxTokens) kind = 'max_tokens';
   else if (fit) kind = 'fit';
@@ -211,6 +219,7 @@ export function classifyCallFailure(error: unknown, context: CallFailureContext 
     badOutput,
     maxTokens,
     emptyCompletion,
+    reasoningExhausted,
     parseFailure,
     truncatedJson,
     billingOrAuth,
@@ -278,7 +287,7 @@ function chooseRetry(
   random: () => number
 ): CallRetryDecision | null {
   if (failure.abort || attempt >= policy.maxAttempts) return null;
-  if (failure.badOutput || failure.maxTokens || failure.emptyCompletion || failure.fit || failure.limiterSkip) return null;
+  if (failure.badOutput || failure.maxTokens || failure.emptyCompletion || failure.reasoningExhausted || failure.fit || failure.limiterSkip) return null;
   if (failure.aliasEligible && policy.aliasFallbackModel) {
     return { kind: 'alias', delayMs: 0 };
   }

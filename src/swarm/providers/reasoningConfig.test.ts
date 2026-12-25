@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GroqAdapter } from "./groq.ts";
 import { CohereAdapter } from "./cohere.ts";
 import { OpenRouterAdapter } from "./openrouter.ts";
+import { buildGeminiRequestConfig } from "./gemini.ts";
+import { applyReasoningOutputReserve } from "../capabilityRegistry.ts";
 
 describe("provider reasoning configuration", () => {
   afterEach(() => {
@@ -70,11 +72,12 @@ describe("provider reasoning configuration", () => {
           role: "Risk Critic",
           config: { responseMimeType: "application/json", maxTokens: 800 },
         }),
-      ).rejects.toThrow(/\[EMPTY_COMPLETION\]/);
+      ).rejects.toThrow(/\[EMPTY_REASONING\]/);
 
       expect(bodies).toHaveLength(1);
       expect(bodies[0]).not.toHaveProperty("reasoning");
-      expect(bodies[0]?.max_tokens).toBe(800);
+      // 800 visible-answer cap + 4096 hidden-reasoning reserve for nemotron-3.5-lightning.
+      expect(bodies[0]?.max_tokens).toBe(4896);
     } finally {
       warn.mockRestore();
     }
@@ -157,8 +160,27 @@ describe("provider reasoning configuration", () => {
           reasoning: { enabled: false, exclude: true },
         },
       }),
-    ).rejects.toThrow(/\[EMPTY_COMPLETION\].*finish_reason=length/);
+    ).rejects.toThrow(/\[EMPTY_REASONING\].*finish_reason=length/);
     expect(calls).toBe(1);
+  });
+
+  it("adds hidden-reasoning reserve to tight 800-token caps for reasoning models", () => {
+    expect(applyReasoningOutputReserve("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b", 800)).toBe(4896);
+    expect(applyReasoningOutputReserve("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b", 800)).toBe(6944);
+    expect(applyReasoningOutputReserve("openrouter", "nvidia/nemotron-3.5-lightning:free", 800)).toBe(4896);
+    expect(applyReasoningOutputReserve("gemini", "gemini-4-helium", 800)).toBe(6944);
+    expect(applyReasoningOutputReserve("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b", 800, { reasoningDisabled: true })).toBe(800);
+    expect(applyReasoningOutputReserve("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b", 4096)).toBe(10240);
+
+    const gemini = buildGeminiRequestConfig("gemini-4-helium", {
+      modelName: "gemini-4-helium",
+      prompt: "Review legs",
+      apiKey: "k",
+      role: "Risk Critic",
+      agentId: "critic",
+      config: { maxTokens: 800, maxTokensCap: 800 },
+    });
+    expect(gemini.maxOutputTokens).toBe(6944);
   });
 
   it("does not add the OpenRouter reasoning field to Groq or Cohere requests", async () => {

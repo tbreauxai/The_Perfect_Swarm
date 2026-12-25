@@ -6,11 +6,11 @@ import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
-import { GEMINI_REQUEST_POLICY, getModelOutputProfile } from '../capabilityRegistry.ts';
+import { GEMINI_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile } from '../capabilityRegistry.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 
 export function isGemini3Or4Model(modelName: string): boolean {
-    const norm = String(modelName || '').replace(/^models\//i, '').trim().toLowerCase();
+    const norm = String(modelName || '').replace(/^models\//i, '').replace(/^gemini\//i, '').trim().toLowerCase();
     return /^gemini-(?:3(?:\.\d+)?|4)(?:[-.]|$)/i.test(norm);
 }
 
@@ -69,10 +69,15 @@ export function buildGeminiRequestConfig(
     const baseMaxOutputTokens = isProbeRole
         ? Math.max(options.config?.maxTokens || GEMINI_REQUEST_POLICY.probeMinOutputTokens, GEMINI_REQUEST_POLICY.probeMinOutputTokens)
         : (options.config?.maxTokens || GEMINI_REQUEST_POLICY.defaultMaxOutputTokens);
+    // Scorecard calls carry a tight maxTokensCap (default 800 visible tokens). Add the
+    // model's hidden-reasoning reserve so thinking does not consume the whole answer budget.
+    const reservedMaxOutputTokens = !isProbeRole && (options.config?.maxTokensCap || baseMaxOutputTokens <= 1024)
+        ? applyReasoningOutputReserve('gemini', effectiveModelName, baseMaxOutputTokens)
+        : baseMaxOutputTokens;
     const requestedMaxOutputTokens =
         !isProbeRole && isGemini3Or4Model(effectiveModelName)
-            ? Math.max(baseMaxOutputTokens, GEMINI_REQUEST_POLICY.gemini3Or4MinOutputTokens)
-            : baseMaxOutputTokens;
+            ? Math.max(reservedMaxOutputTokens, GEMINI_REQUEST_POLICY.gemini3Or4MinOutputTokens)
+            : reservedMaxOutputTokens;
     reqConfig.maxOutputTokens = Math.max(1, Math.min(requestedMaxOutputTokens, modelProfile.realMaxOutputTokens));
     if (options.systemInstruction) {
         reqConfig.systemInstruction = options.systemInstruction;
@@ -378,7 +383,16 @@ export class GeminiAdapter implements ProviderAdapter {
                     strippedRaw.startsWith('{') ||
                     strippedRaw.startsWith('[') ||
                     /quant|market|proposer|manager|critic|verifier|analyst/i.test(options.role || '');
-                if (!sanitized.trim() || (needsCompleteJson && !rawIsCompleteJson)) {
+                if (!sanitized.trim()) {
+                    const reasoningErr: any = new Error(
+                        `[EMPTY_REASONING] Gemini output had zero visible content at ${finishReason} (maxOutputTokens=${reqConfig.maxOutputTokens})`
+                    );
+                    reasoningErr.reason = 'reasoning_exhausted';
+                    reasoningErr.finishReason = finishReason;
+                    reasoningErr.emptyAtLength = true;
+                    throw reasoningErr;
+                }
+                if (needsCompleteJson && !rawIsCompleteJson) {
                     const rawSnippet = (sanitized || strippedRaw || '[MAX_TOKENS]').replace(/\s+/g, ' ').slice(0, 120);
                     const truncErr: any = new Error(`[PARSE_FAILED:max_tokens] Gemini output truncated at ${finishReason} (maxOutputTokens=${reqConfig.maxOutputTokens}): ${rawSnippet}`);
                     truncErr.parseFailed = true;

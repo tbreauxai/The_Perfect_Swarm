@@ -14,7 +14,7 @@ import { fetchOnDemandSupabaseContext, upsertGameJudgmentV2 } from './supabase.t
 import type { SlateGame } from './types.ts';
 import type { JudgmentV2 } from './judgment.ts';
 import type { GameContextStoreReadResult, ValidatedEventContextRow } from './gameContext.ts';
-import { registerAnalyzeRoutes } from '../server/routes/analyze.ts';
+import { mergeAfternoonMorningBaseData, registerAnalyzeRoutes } from '../server/routes/analyze.ts';
 import { getGameContextTool } from '../tools/gameContextTool.ts';
 
 const game: SlateGame = {
@@ -621,6 +621,19 @@ describe('afternoon route integration with flag', () => {
       promptCharsBefore: metrics.promptCharsBefore,
       promptCharsAfter: metrics.promptCharsAfter
     });
+  });
+
+  it('replaces the formatted game-context block instead of keeping both copies', () => {
+    const stub = '{"schema":"slim-v1","date":"2025-11-06"}';
+    const formattedBlock = '[FULL GAME CONTEXT BLOCK] ' + 'x'.repeat(4000);
+    const morningPrompt = '[MORNING BASE] compact morning lines';
+    const merged = mergeAfternoonMorningBaseData(`${stub}\n\n${formattedBlock}`, formattedBlock, morningPrompt);
+    expect(merged.data).not.toContain(formattedBlock);
+    expect(merged.data).toContain(stub);
+    expect(merged.data).toContain(morningPrompt);
+    expect(merged.promptCharsBefore).toBe(stub.length + formattedBlock.length);
+    expect(merged.promptCharsAfter).toBe(stub.length + morningPrompt.length);
+    expect(merged.promptCharsAfter).toBeLessThan(merged.promptCharsBefore);
   });
 
   it('keeps the old afternoon path unchanged when the flag is off', async () => {

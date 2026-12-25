@@ -929,3 +929,23 @@ export function boundExplicitOutputCap(provider: string | undefined, model: stri
   const finite = Number.isFinite(requested) && requested > 0 ? Math.floor(requested) : profile.practicalMaxOutputTokens;
   return Math.max(1, Math.min(finite, profile.realMaxOutputTokens, profile.practicalMaxOutputTokens));
 }
+
+/**
+ * Adds the model's hidden-reasoning reserve on top of the caller's visible answer
+ * budget. A reasoning model can otherwise spend every completion token on hidden
+ * thinking and return finish_reason=length with zero visible content.
+ * Non-reasoning models keep the requested cap unchanged.
+ */
+export function applyReasoningOutputReserve(
+  provider: string | undefined,
+  model: string | undefined,
+  requestedMaxTokens: number,
+  options: { reasoningDisabled?: boolean } = {}
+): number {
+  const finite = Number.isFinite(requestedMaxTokens) && requestedMaxTokens > 0 ? Math.floor(requestedMaxTokens) : 0;
+  if (finite <= 0) return requestedMaxTokens;
+  const profile = getModelOutputProfile(provider, model);
+  if (options.reasoningDisabled || profile.reasoningReserveTokens <= 0) return finite;
+  const withReserve = finite + profile.reasoningReserveTokens;
+  return Math.max(1, Math.min(withReserve, profile.realMaxOutputTokens, profile.practicalMaxOutputTokens));
+}

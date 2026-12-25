@@ -153,6 +153,28 @@ function finalizeAnalyzeResult(
 
 type AfternoonMorningBaseMetrics = NonNullable<SwarmWorkflowParams['afternoonMorningBase']>;
 
+export function mergeAfternoonMorningBaseData(
+    data: string | undefined,
+    formattedBlock: string | undefined,
+    morningPrompt: string
+): { data: string; promptCharsBefore: number; promptCharsAfter: number } {
+    const rawData = String(data ?? '');
+    const block = String(formattedBlock ?? '');
+    // `data` normally carries the stub plus the full formatted game-context block. The morning
+    // base replaces that block, so strip it before appending to avoid keeping both copies.
+    const legacyData = (block && rawData.includes(block)
+        ? rawData.replace(block, '')
+        : rawData
+    ).trimEnd();
+    const promptCharsBefore = legacyData.length + block.length;
+    const promptCharsAfter = legacyData.length + morningPrompt.length;
+    return {
+        data: legacyData ? `${legacyData}\n\n${morningPrompt}` : morningPrompt,
+        promptCharsBefore,
+        promptCharsAfter
+    };
+}
+
 /**
  * AFTERNOON_MORNING_BASE: replaces the full context feed in the prompt with the compact
  * morning-record list (one line per priced game + delta blocks for moved games only).
@@ -190,13 +212,12 @@ async function applyAfternoonMorningBase(opts: {
             morningRecords,
             asOf: storeRead.asOf
         });
-        const before = opts.data.length + (storeRead.formattedBlock?.length ?? 0);
-        const after = opts.data.length + built.prompt.length;
+        const merged = mergeAfternoonMorningBaseData(opts.data, storeRead.formattedBlock, built.prompt);
         return {
-            data: `${opts.data}\n\n${built.prompt}`,
+            data: merged.data,
             metrics: {
-                promptCharsBefore: before,
-                promptCharsAfter: after,
+                promptCharsBefore: merged.promptCharsBefore,
+                promptCharsAfter: merged.promptCharsAfter,
                 slateGames: storeRead.results.length,
                 gamesIncluded: built.gamesIncluded,
                 movedGames: built.movedGames
