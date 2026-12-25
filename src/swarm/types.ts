@@ -283,6 +283,8 @@ export interface ProviderCallOptions {
     timeoutMs?: number;
     role?: string;
     agentId?: string;
+    /** Run id attached for budget/retry diagnostics. */
+    runId?: string;
     signal?: AbortSignal;
     onHeaders?: (headers: any) => void;
     onRequest?: (capture: ProviderRequestCapture) => void;

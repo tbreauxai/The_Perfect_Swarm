@@ -1524,6 +1524,7 @@ export class Agent {
                                             timeoutMs: targetTimeoutMs,
                                             role: this.role,
                                             agentId: this.id ?? (config as any)?.seatName,
+                                            ...((context as any)?.id ? { runId: String((context as any).id) } : {}),
                                             signal: runSignal,
                                             onRequest: providerRequestHook,
                                             onTokenUsage: (usage) => {

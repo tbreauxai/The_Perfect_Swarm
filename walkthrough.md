@@ -1310,3 +1310,28 @@ https://github.com/tbreauxai/The_Perfect_Swarm/pull/417 (open, not merged). Comm
 - **Manager pass check:** a Manager pass with `picks=[]`, `wageringPass=true`, `pass=true` and a critic veto is only normalized (`status=no_play`, `criticApproved=false`, maybe title/reason/scorecards) and stays a pass with empty picks. The old `canRestore` path could turn an explicit Manager pass into a wager when the critic approved a row; `src/swarm/tools/criticAudit.ts` now blocks restore when the Manager explicitly passed. Regression added.
 - **Tests:** `providerBillingEligibility.test.ts` (cached preflight skip and Gemini 429 park + NVIDIA fallback), `callExecutor.test.ts` (no Gemini 429 retry), `limiter.test.ts`, `__repro__/wf1795652004895.repro.test.ts`, `__repro__/wf1795448851648.consolidated.repro.test.ts`, `criticAudit.survivingLeg.test.ts`, `scorecardSurvivor.integration.test.ts`, `memoryBudgetCallers.test.ts`. Changed-path and adjacent suites 138 tests pass; `npx tsc --noEmit` exit 0; `npm run lint` exit 0.
 - **Scope:** no deploy, env, flag, model, roster or thinking change.
+
+---
+
+# Retry Run-Budget Guard (`fix/retry-run-budget`)
+
+Base: `main` `9445e0f7` (#469). PR only; no deploy, env, flag, model, roster, thinking, or merge change.
+
+## Root cause
+
+Run `wf-1798235668452` (2026-12-25 21:54 UTC): a1 returned in 10.4s; a2 NVIDIA timed out at 150001ms, and the adapter immediately started its one 150s retry at the run's 300s deadline. The caller cut the run at 300s before the retry, critic, or manager could run. Zero picks.
+
+## Changes
+
+- `src/swarm/providers/callExecutor.ts`: added `TIMEOUT_RETRY_RESERVE_MS = RUN_CRITIC_STAGE_RESERVE_MS + RUN_AGGREGATION_RESERVE_MS` (60s + 60s = 120s) and `resolveTimeoutRetryBudget`. Before any `timeout` retry, `executeProviderCall` compares `remainingMs = run deadline - now` with `neededMs = retry timeout + 120000`. When it does not fit, it throws the timeout error with `timeoutRetrySkippedForBudget=true` and logs once: `[retry-budget] seat=<seat> retry skipped remainingMs=<ms> neededMs=<ms> runId=<runId>`. No `onRetry` warning or second attempt. The timeout error then follows the normal Agent failover/stop path.
+- `src/swarm/providers/baseOpenAi.ts`, `src/swarm/providers/gemini.ts`: pass the actual per-attempt retry timeout (`config.timeoutMs` / `timeoutMs`) into `executeProviderCall`, so every provider timeout retry gets the guard (including NVIDIA a1/a2, Gemini, and other OpenAI-compatible providers).
+- `src/swarm/agent.ts`, `src/swarm/types.ts`: attach the run id (`context.id`) to adapter call options for the budget log.
+- `src/swarm/engine/clusterPipeline.ts`: when the proposer stage produces no report at all, skip the critic stage with a `No Analyst Output — Critic Skipped` event. This stops a zero-output run from spending tail budget on a critic that only counts as analyst output later, so the workflow reaches the existing `All analysts failed; no analyst output to compile` error quickly.
+- `src/swarm/providers/callExecutor.test.ts`: budget math; a2 NVIDIA timeout retry skipped with one log line containing `seat=a2`, `retry skipped`, `remainingMs`, `neededMs=270000`, `runId`; retry still runs when the budget fits.
+- `src/swarm/engine/retryRunBudget.test.ts`: a2 NVIDIA timeout retry skipped on a 200s remaining budget while a1's output reaches both critic and manager; both analysts failing with skipped retries rejects with `All analysts failed` in under 5s and does not call critic or manager.
+
+## Checks
+
+- `npx vitest run src/swarm/providers/callExecutor.test.ts src/swarm/providers/nvidia.test.ts src/swarm/providers/gemini.test.ts src/swarm/failover-timeout.test.ts src/swarm/engine/retryRunBudget.test.ts src/swarm/engine/partialResult.test.ts src/swarm/engine/waveBudgetPacing.test.ts src/swarm/engine/seatScopeCriticFailover.test.ts src/swarm/engine/seatToolLoop.test.ts src/swarm/capabilityRegistry.test.ts`: 10 files / 118 tests passed.
+- `npx tsc --noEmit`: exit 0.
+- `npm run lint`: exit 0.

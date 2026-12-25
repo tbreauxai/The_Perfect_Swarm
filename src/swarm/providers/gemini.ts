@@ -419,6 +419,7 @@ export class GeminiAdapter implements ProviderAdapter {
         return executeProviderCall({
             options,
             policy,
+            retryTimeoutMs: timeoutMs,
             initialDirective: { removeFormat: false },
             attempt: (directive) => runAttempt(directive),
             advanceDirective: (directive, retryKind) => {

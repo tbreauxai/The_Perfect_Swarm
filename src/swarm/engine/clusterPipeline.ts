@@ -775,6 +775,8 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                     }
                 });
 
+                const hasAnyProposerReport = proposerEntries.some(({ idx }) => (allAnalystReports[idx]?.length || 0) > 0);
+
                 // Build proposed picks audit context from Stage 1 proposer outputs
                 const auditProposerReports: any[] = [];
                 const pickSummaryLines: string[] = [];
@@ -855,7 +857,19 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                     allAnalystReports,
                     isMorningJudgeRun: (settings as any)?.responseSchema === 'morning_judge'
                 });
-                if (guardedZeroPickSkipCritic) {
+                if (!hasAnyProposerReport) {
+                    context.addEvent({
+                        agentRole: 'System Orchestrator',
+                        action: 'No Analyst Output — Critic Skipped',
+                        modelName: 'Local/DeterministicGuard',
+                        prompt: 'No analyst produced output; skipping the critic stage so the run ends with the all-analysts-failed error.',
+                        output: {
+                            analystSeats: proposerEntries.map(({ analyst }) => (analyst as any).id || analyst.role),
+                            criticCalled: false
+                        },
+                        durationMs: 0
+                    });
+                } else if (guardedZeroPickSkipCritic) {
                     context.addEvent({
                         agentRole: 'System Orchestrator',
                         action: 'Zero-Pick Short-Circuit — Critic Skipped',
