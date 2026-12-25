@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { GroqAdapter, capGroqPrompt, computeGroqMaxTokens } from './groq.ts';
+import { GroqAdapter, computeGroqMaxTokens } from './groq.ts';
+import { capGroqPrompt } from '../promptFitPolicy.ts';
 
 describe('GroqAdapter Token Budget & Payload Sizing', () => {
     const originalFetch = globalThis.fetch;

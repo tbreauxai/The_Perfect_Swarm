@@ -1,12 +1,16 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { z } from 'zod';
-import { Agent, criticPromptFitsProvider, resolveCriticPromptLimitInfo } from '../agent.ts';
+import { Agent } from '../agent.ts';
+import {
+  criticPromptFitsProvider,
+  resolveCriticPromptLimitInfo,
+  buildManagerSystemForTarget
+} from '../promptFitPolicy.ts';
 import { SwarmContext } from '../context.ts';
 import { ProviderRegistry } from '../providers/registry.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import { ManagerResponseSchema } from '../schemas.ts';
 import { CriticScorecardSchema } from '../types.ts';
-import { buildManagerSystemForTarget } from './managerPageDispatch.ts';
 import { buildScorecardResponseSchema } from './scorecard.ts';
 
 describe('manager guard, schema limits, and truncated JSON retry regressions', () => {

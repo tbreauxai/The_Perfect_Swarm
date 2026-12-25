@@ -56,7 +56,7 @@ export interface CheckResult {
 
 const ROW_ID_RE = /^R\d+$/;
 // Prompt/dossier contract bounds mirrored from app constants in
-// src/swarm/context/promptBudget.ts, src/swarm/providers/limiter.ts, and
+// src/swarm/promptFitPolicy.ts, src/swarm/providers/limiter.ts, and
 // src/swarm/providers/groq.ts. Checks assert these bounds and structural
 // invariants, not baseline prompt/dossier snapshots, so retrieved lesson-text
 // size changes do not cause false failures.
@@ -154,7 +154,7 @@ const checkL42: CheckDefinition = {
     /^src\/swarm\/engine\/partialResult\.ts$/,
     /^src\/swarm\/engine\/scorecard\.ts$/,
     /^src\/swarm\/engine\/index\.ts$/,
-    /^src\/swarm\/context\/promptBudget\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
   ],
   run(input) {
     const summary = input.main;
@@ -348,9 +348,9 @@ const checkL41: CheckDefinition = {
   paths: [
     /^src\/swarm\/engine\/analystExecution\.ts$/,
     /^src\/swarm\/engine\/unifiedDossier\.ts$/,
-    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
     /^src\/swarm\/engine\/constants\.ts$/,
-    /^src\/swarm\/context\/promptBudget\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
   ],
   run(input) {
     const summary = input.single;
@@ -426,9 +426,9 @@ const checkL27d: CheckDefinition = {
   paths: [
     /^src\/swarm\/engine\/analystExecution\.ts$/,
     /^src\/swarm\/engine\/unifiedDossier\.ts$/,
-    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
     /^src\/swarm\/engine\/constants\.ts$/,
-    /^src\/swarm\/context\/promptBudget\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
   ],
   run(input) {
     const summary = input.main;
@@ -474,9 +474,9 @@ const checkL40b: CheckDefinition = {
   paths: [
     /^src\/swarm\/engine\/analystExecution\.ts$/,
     /^src\/swarm\/engine\/unifiedDossier\.ts$/,
-    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
     /^src\/swarm\/engine\/constants\.ts$/,
-    /^src\/swarm\/context\/promptBudget\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
   ],
   run(input) {
     const summary = input.main;
@@ -539,9 +539,9 @@ const checkL27c: CheckDefinition = {
   paths: [
     /^src\/swarm\/engine\/analystExecution\.ts$/,
     /^src\/swarm\/engine\/unifiedDossier\.ts$/,
-    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
     /^src\/swarm\/engine\/constants\.ts$/,
-    /^src\/swarm\/context\/promptBudget\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
   ],
   run(input) {
     const summary = input.main;
@@ -719,9 +719,9 @@ const checkL40: CheckDefinition = {
   paths: [
     /^src\/swarm\/engine\/analystExecution\.ts$/,
     /^src\/swarm\/engine\/unifiedDossier\.ts$/,
-    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
     /^src\/swarm\/engine\/constants\.ts$/,
-    /^src\/swarm\/context\/promptBudget\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
   ],
   run(input) {
     const summary = input.main;
@@ -920,7 +920,7 @@ const checkL78: CheckDefinition = {
     /^src\/swarm\/engine\/index\.ts$/,
     /^src\/swarm\/engine\/scorecardManager\.ts$/,
     /^src\/swarm\/engine\/blackboard\.ts$/,
-    /^src\/swarm\/engine\/fullSlatePaging\.ts$/,
+    /^src\/swarm\/promptFitPolicy\.ts$/,
     /^src\/swarm\/types\.ts$/,
   ],
   run(input) {

@@ -5,7 +5,7 @@ import {
   type UnifiedGameDossierEntry,
 } from '../swarm/engine/unifiedDossier.ts';
 import { getMatchupFundamentalsTool, normalizeSportTeamAbbr } from '../swarm/tools/dueloddsRpcTools.ts';
-import { seatBudget } from '../swarm/context/promptBudget.ts';
+import { seatBudget } from '../swarm/promptFitPolicy.ts';
 
 function makeEntry(
   eventId: string,

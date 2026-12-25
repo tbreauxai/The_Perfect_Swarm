@@ -24,15 +24,15 @@ import { extractRowOptions } from "../tools/marketRowBinding.ts";
 import { partitionTaskAndContract, formatUserTaskSection } from "./analystExecution.ts";
 import { renderPromptConsensusBlock } from "./consensusPipeline.ts";
 import { MANAGER_SYSTEM_INSTRUCTION, NO_ROUNDED_PPG_RULE } from "./constants.ts";
-import { buildManagerSystemForTarget, planManagerFullBoardPages, type ManagerPageComposeInput } from "./managerPageDispatch.ts";
-import { MAX_SLATE_EVENTS } from "../contract/wireContract.ts";
-import { TokenEstimator } from "../compression/tokenEstimator.ts";
 import {
+  planManagerFullBoardPages,
   pageBoardText,
-  planFullBoardPages,
   resolveManagerBoardLimits,
-} from "./fullBoardContext.ts";
-import { buildFullBoardEntries } from "./fullSlatePaging.ts";
+  buildFullBoardEntries,
+  promptFitsBounds,
+  type ManagerPageComposeInput
+} from "../promptFitPolicy.ts";
+import { MAX_SLATE_EVENTS } from "../contract/wireContract.ts";
 
 function managerSystemForBudget(managerAgent: Agent, settings?: SwarmEngineSettings, activeVariant?: AgentVariantConfig): string {
   const base = (settings as any)?.managerInstruction
@@ -273,12 +273,15 @@ export async function executeScorecardSynthesis(p: {
   const singleManagerPrompt = renderScorecardManagerPrompt(blackboard);
   const managerLimits = resolveManagerBoardLimits(managerAgent);
   const managerSystemBudget = managerSystemForBudget(managerAgent, settings, p.activeVariant);
-  const singleManagerTokens = TokenEstimator.estimatePayloadTokens(
-    `${managerSystemBudget}\n${singleManagerPrompt}`
-  );
-  const singleManagerFits =
-    managerSystemBudget.length + singleManagerPrompt.length + 2 <= managerLimits.maxPromptChars &&
-    (managerLimits.maxInputTokens === undefined || singleManagerTokens <= managerLimits.maxInputTokens);
+  const singleManagerFits = promptFitsBounds({
+    systemInstruction: managerSystemBudget,
+    prompt: singleManagerPrompt,
+    bounds: {
+      maxPromptChars: managerLimits.maxPromptChars,
+      ...(managerLimits.maxInputTokens !== undefined ? { maxInputTokens: managerLimits.maxInputTokens } : {}),
+    },
+    reservedChars: 2,
+  });
   const boardHeaders = (blackboard.boardHeaders?.length
     ? blackboard.boardHeaders
     : parseGameHeaders(blackboard.board || blackboard.brief)

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { seatBudget, assertPromptFits } from './promptBudget.ts';
+import { seatBudget, assertPromptFits } from '../promptFitPolicy.ts';
 
 describe('Prompt Budget & Bounds (PS2 Groq 6k TPM Safe)', () => {
   it('returns groq budget of 5600 chars', () => {

@@ -4,7 +4,7 @@ import { ToolRegistry } from '../tools/index.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { createAnalystExecutor } from './analystExecution.ts';
 import { formatUnifiedPerGameDossier, type UnifiedGameDossierEntry, type UnifiedSlateDossier } from './unifiedDossier.ts';
-import { seatBudget } from '../context/promptBudget.ts';
+import { seatBudget } from '../promptFitPolicy.ts';
 import { PROVIDER_LIMITS } from '../providers/limiter.ts';
 import { synthesizeDomainPersonas } from './personaSynthesizer.ts';
 

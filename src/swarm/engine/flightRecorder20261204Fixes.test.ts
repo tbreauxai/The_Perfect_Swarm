@@ -4,7 +4,7 @@ import {
   extractCompactCallerScorecards,
   fitChunkToProvider,
   CALLER_SCORECARD_DIRECTIVE,
-} from './analystExecution.ts';
+} from '../promptFitPolicy.ts';
 import {
   evaluateQualitativePillars,
   formatUnifiedPerGameDossier,

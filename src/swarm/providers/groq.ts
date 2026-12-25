@@ -3,6 +3,7 @@ import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { LimiterSkipError } from './limiter.ts';
 import { GROQ_REQUEST_POLICY, getModelCapabilities } from '../capabilityRegistry.ts';
+import { capGroqPrompt, groqPromptCharCap, pruneInputHistory } from '../promptFitPolicy.ts';
 
 const GROQ_CAPABILITIES = getModelCapabilities('groq', 'openai/gpt-oss-120b');
 
@@ -20,21 +21,9 @@ export const GROQ_CHAT_MAX_TOKENS = GROQ_CAPABILITIES.chatMaxOutputTokens ?? 2_0
 export const GROQ_CHAT_TPM_BUDGET = GROQ_CAPABILITIES.chatTpmBudget ?? 7_000;
 export const GROQ_CHAT_MIN_TOKENS = GROQ_CAPABILITIES.minOutputTokens ?? 800;
 
-export function groqPromptCharCap(mode?: unknown): number {
-    return mode === 'chat' ? GROQ_CHAT_PROMPT_CHARS : GROQ_MORNING_PROMPT_CHARS;
-}
-
 /** Chat mode: min(2000, 7000 - ceil(promptChars/4)). promptChars = system instruction + capped prompt. */
 export function computeGroqChatMaxTokens(promptChars: number): number {
     return Math.min(GROQ_CHAT_MAX_TOKENS, GROQ_CHAT_TPM_BUDGET - Math.ceil(Math.max(0, promptChars) / 4));
-}
-
-export function pruneInputHistory(text: string): string {
-    if (!text) return text;
-    return text
-        .replace(/(?:Historical Baselines|Historical Context|History|Conversation History|Historical Notes|Prior Observations|Recent News|Old News):\s*[\s\S]*?(?=(?:\n\n[A-Z]|\n\n###?|Data Chunk|Metadata|$))/gi, '')
-        .replace(/(?:###?\s*(?:Historical Baselines|Historical Context|History|Conversation History|Historical Notes|Prior Rounds|Recent News|Old News)[\s\S]*?)(?=(?:###?|\n\n[A-Z]|Data Chunk|Metadata|$))/gi, '')
-        .trim();
 }
 
 /**
@@ -70,20 +59,6 @@ export function computeGroqScorecardMaxTokens(
     }
 
     return Math.min(Math.floor(cap), remainder);
-}
-
-export function capGroqPrompt(prompt: string, maxChars: number = GROQ_MORNING_PROMPT_CHARS): string {
-    if (!prompt || prompt.length <= maxChars) return prompt;
-
-    // 1. Cut alternate markets, old news, and non-essential commentary first
-    let pruned = prompt
-        .replace(/(?:###?\s*(?:Alternate Markets|Other Markets|Props|Historical Notes|Recent News|Old News)[\s\S]*?)(?=(?:###?|\n\n[A-Z]|$))/gi, '')
-        .replace(/(?:Alternate Markets|Other Lines|Recent News|Old News):\s*[\s\S]*?(?=(?:\n\n|$))/gi, '');
-
-    if (pruned.length <= maxChars) return pruned;
-
-    // 2. If still over maxChars, truncate cleanly to maxChars
-    return pruned.slice(0, maxChars);
 }
 
 export function computeGroqMaxTokens(options: ProviderCallOptions, estimatedPromptTokens: number): number {

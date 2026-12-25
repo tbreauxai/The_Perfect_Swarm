@@ -1,3 +1,56 @@
+# Cut 4 Implementation: Prompt Fit and Paging
+
+Branch: `plan/cut-4-prompt-fit-paging` (PR #439, from merged main `20d132b261b86478b5299111b6a49e6a689e9a72`). Approved: zero intentional behavior changes. Scope is `src/swarm/promptFitPolicy.ts`, call sites, scripts, and tests named in the plan. No merge, deploy, flag, env, migration, or odds pull.
+
+## **[Stage 1 | Persona: Architect]** (cut 4 implementation)
+- [x] Plan approved; implemented in same branch and PR #439.
+- [x] Added `src/swarm/promptFitPolicy.ts`; deleted five old fit/paging modules (`context/promptBudget.ts`, `engine/promptTrimmer.ts`, `engine/seatFit.ts`, `engine/fullSlatePaging.ts`, `engine/fullBoardContext.ts`); kept `engine/managerPageDispatch.ts` as dispatch owner.
+- [x] Rewired production call sites, scripts, tests, and live-verify path rules.
+
+## **[Stage 2 | Persona: Codesmith]** (cut 4 implementation)
+- [x] Implemented policy APIs and manager/critic/analyst/lifecycle/Groq call-site rewires with zero behavior change. Kept excluded items out: token-aware `assertPromptFits`, scorecard `+2` reserve removal, model in `fitChunkToProvider`, and 1M cap above 32k.
+- [x] Added direct policy tests (`src/swarm/promptFitPolicy.test.ts`), updated moved-import tests, and built the 10-scenario parity dump harness (removed before commit).
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 4 implementation)
+- [x] Changed-path tests first: new `promptFitPolicy.test.ts` 15/15; moved suites (`promptBudget`, `promptTrimmer`, `criticPromptBudget`, `dynamicChunkSizing`, `l87FullSlatePaging`, `marketFullSlate`, `fullBoardAllSeats`, `scorecardCritic`, `scorecardManager.proposedPicks`, `managerFallback`, `managerGuardAndSchemaRegression`, `flightRecorder` 20261204/20261205, `seatChainPolicy`, `agent.criticFailover`, `leanContext`, `dossierCoverageGaps`, `proposerHeaderBudget`, `seatToolLoop`) pass; Groq provider tests 19/19; shadow suite 7/8 files 125 tests pass, `dailyLoop` 1 failure is identical on clean `20d132b2`; changed repro tests 8/8 files 44 tests pass; `live-verify/checks.test.ts` 24/24 pass.
+- [x] Parity dump against `20d132b2`: 10 scenario groups, 523 cases; base and new canonical JSON SHA-256 `7344f7782604cb96ddeb1f164678aa7f78164709795c367f1dd789e40ae985dc`; `cmp` 0, 0 diffs; saved `/tmp/cut4_parity_base.json` and `/tmp/cut4_parity_new.json`; temporary harness and base worktree removed.
+- [x] `npm run lint` exit 0; `npm run build` exit 0; `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0; `node scripts/generate-architecture-map.mjs` exit 0.
+- [x] Full unit: 399 files, 387 passed / 12 failed files; 3,173 passed / 18 failed / 6 skipped tests. All 17 failures reproduced on clean `20d132b2` focused run; the extra `wf1795652004895` S2.3 elapsed check passes standalone (load-sensitive under parallel full run). No changed-path regression.
+
+## **[Stage 4 | Persona: Scribe]** (cut 4 implementation)
+- [x] Updated `walkthrough.md` and `task.md`; regenerated architecture map and updated live-verify path rules, shadow README, and provider reference.
+
+## **[Stage 5 | Persona: Git Master]** (cut 4 implementation)
+- [x] Fetched `origin/main` at `20d132b2`; morning per-game PR is not merged into `origin/main` (`fix/per-game-margin-sign` local commits only), so no rebase was needed and no shared files were changed by both branches.
+- [x] Commit, push, update PR #439; no merge or deploy.
+
+---
+
+# Cut 3 Merged Live Check + Cut 4 Plan: Prompt Fit and Paging
+
+Branch: `plan/cut-4-prompt-fit-paging` from merged main `20d132b261b86478b5299111b6a49e6a689e9a72` (PR #438). Planning only: no code, flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 3 merged live check)
+- [x] Render serves `20d132b2`: commit time 2026-12-24T23:35:04Z; root `last-modified` 23:35:30 GMT with `x-render-origin-server: Render`; root HTML SHA-256 `7c75d4b0c41ad984ff38d04dabb836c1768ef96d8bea2a96cd5741d44351dc36` matches local build from `20d132b2`; `/api/health` -> 200 `{"status":"ok","edge":true,"profiles":"ready"}`; `/api/ready` -> 200 `{"status":"ready","profiles":"ready","cortex":"ready"}`.
+- [x] Protected GETs all 200 with token not printed: `/api/swarm/config` 265 bytes and `/api/swarm/capabilities` 18,656 bytes exact byte matches to prior live values; six `/api/swarm/models?provider=...` exact matches: gemini 12 fresh, groq 4 fresh, openrouter 3 fresh, cohere 1 stale, cloudflare 3 fresh, nvidia 17 fresh.
+- [x] Minimal free-model, no-odds analyze probe run once: HTTP 200 in 6.04s at 2026-12-24T23:38:36Z–23:38:42Z, workflowId `wf-1798155516726`, `x-swarm-contract: 1`, status complete, partial=false, degraded=[], model_substitutions=[], tools_called=[], picks=[], `ui_title`: `Error Smoke Check Dashboard`. Attempts 1 each, failovers 0 (a1 Groq `openai/gpt-oss-20b` 505ms/141 completion tokens; manager Gemini `gemini-3.5-flash-lite` 2,108ms/347 completion tokens); no timeout; debug GET 200.
+- [x] Probe analyzed without odds pull or game/judgment write (analyze path writes no `game_judgments`; `tools_called: []`, `picks: []`); a `swarm_run_debug` row may persist if `SWARM_RUN_DEBUG_PERSIST=1` (debug endpoint returned 200). Direct DB verification unavailable: Supabase MCP Unauthorized, Postgres MCP DNS failure, and connected Supabase account exposes only personal project `uthqgfryvdyccvhosfpu`, not `uatbvreevshidjossbky`. No flag, env, migration, deploy, or merge changed.
+
+## **[Stage 1 | Persona: Architect]** (cut 4 plan, planning only)
+- [x] Researched prompt fit and paging owners on `20d132b2`; wrote cut 4 plan in `implementation_plan.md`: `src/swarm/promptFitPolicy.ts` API, exact moved/deleted files and call sites, preserved behavior, zero intentional behavior changes for approval, tests, 10-scenario parity dump against `20d132b2`, and rollback.
+- [x] No implementation changes; plan docs only (`implementation_plan.md`, `task.md`, `walkthrough.md`).
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 4 plan)
+- [x] Verify plan doc diff is docs-only and clean (`git diff --check`); no code tests needed for docs-only.
+
+## **[Stage 4 | Persona: Scribe]** (cut 4 plan)
+- [x] Update `walkthrough.md` with cut 3 live check results and cut 4 plan.
+
+## **[Stage 5 | Persona: Git Master]** (cut 4 plan)
+- [x] Commit and push plan branch; open new PR; no merge or deploy.
+
+---
+
 # Cut 2 Merged Live Check + Cut 3 Plan: Seat Chain Policy
 
 Branch: `plan/cut-3-seat-chain-policy` from merged main `118c18d075337b2fe18962b36ab3dacf938d6107`; implementation in PR #438. No flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.

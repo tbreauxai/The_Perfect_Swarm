@@ -2,12 +2,12 @@ import { describe, expect, it } from 'vitest';
 import { SwarmContext } from '../context.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import { parseGameHeaders } from '../context/gameHeaders.ts';
-import { seatBudget } from '../context/promptBudget.ts';
+import { seatBudget } from '../promptFitPolicy.ts';
 import { createAnalystExecutor } from './analystExecution.ts';
 import {
   FULL_SLATE_PAGE_MAX_CALLS,
   planFullSlatePages
-} from './fullSlatePaging.ts';
+} from '../promptFitPolicy.ts';
 import {
   formatUnifiedPerGameDossier,
   type UnifiedGameDossierEntry,

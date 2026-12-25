@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { executeSwarmWorkflow } from './index.ts';
 import { ProviderRegistry } from '../providers/registry.ts';
-import { seatBudget } from '../context/promptBudget.ts';
+import { seatBudget } from '../promptFitPolicy.ts';
 
 describe('Lean Context & Prompt Bounds Contract (PS2)', () => {
   const recordedPrompts: { role: string; prompt: string }[] = [];

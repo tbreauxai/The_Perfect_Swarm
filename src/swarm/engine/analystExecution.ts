@@ -1,13 +1,30 @@
 import { processAndRecordToolCalls } from './toolExecutionHelper.ts';
 import {
     Agent,
+    isQuantOpenRouterReasoningEnabled,
+    redactErrorSnippet
+} from '../agent.ts';
+import {
+    seatBudget,
+    CALLER_SCORECARD_DIRECTIVE,
+    extractCompactCallerScorecards,
+    trimAtCleanBoundary,
     fitCriticPayloadToProvider,
     fitCriticPromptToProvider,
     getCriticPromptLimitInfo,
-    isQuantOpenRouterReasoningEnabled,
-    redactErrorSnippet,
-    resolveCriticPromptLimitInfo
-} from '../agent.ts';
+    resolveCriticPromptLimitInfo,
+    FULL_SLATE_PAGE_MAX_CALLS,
+    buildFullBoardEntries,
+    countDistinctRowIds,
+    formatTightFullSlateDossier,
+    mergeClassicSeatPages,
+    mergeScorecardSeatPages,
+    planFullSlatePages,
+    mergeClassicCriticPages,
+    mergeCriticScorecardPages,
+    selectCriticPagePlan,
+    type FullSlatePagePlan
+} from '../promptFitPolicy.ts';
 import type { SwarmContext } from '../context.ts';
 import type { ProviderCredential, SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig } from '../experiment.ts';
@@ -52,17 +69,6 @@ import {
 import { recordDegraded } from './partialResult.ts';
 import { AnalystScorecardSchema, CriticScorecardSchema } from '../types.ts';
 import { runScorecardSeat, renderScorecardInstruction, renderCompactScorecardInstruction, renderTightSingleGameScorecardInstruction, renderCriticScorecardInstruction, renderCompactCriticScorecardInstruction, scorecardAnalystMaxTokens, scorecardToAnalystReport, validateScorecard } from './scorecard.ts';
-import {
-    FULL_SLATE_PAGE_MAX_CALLS,
-    buildFullBoardEntries,
-    countDistinctRowIds,
-    formatTightFullSlateDossier,
-    mergeClassicSeatPages,
-    mergeScorecardSeatPages,
-    planFullSlatePages,
-    type FullSlatePagePlan
-} from './fullSlatePaging.ts';
-import { mergeClassicCriticPages, mergeCriticScorecardPages } from './fullBoardContext.ts';
 import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
 import { parseGameHeaders, renderHeaders, type GameHeader } from '../context/gameHeaders.ts';
 import { filterHeadersByEventIds, resolveSelectedGameIds } from '../context/selectedGames.ts';
@@ -78,7 +84,6 @@ import {
 } from './unifiedDossier.ts';
 import { GameQueryCache } from '../cache/gameQueryCache.ts';
 import { executeToolWithCacheAndTimeout } from './triageExecutor.ts';
-import { seatBudget } from '../context/promptBudget.ts';
 import {
     createRunMemoryBudget,
     createSeatMemoryBudget,
@@ -244,114 +249,6 @@ export interface AnalystExecutorConfig {
     }) => void;
 }
 
-/**
- * Dynamic Provider-Aware Chunk Sizing:
- * Calculates max input token limit and target chunk threshold
- * targetChunkTokens = Math.min(providerMaxInputTokens * 0.75, 6000).
- */
-export function getProviderChunkLimits(provider: string, model?: string): { maxInputTokens: number; targetChunkTokens: number } {
-    const maxInputTokens = getModelCapabilities(provider, model).maxInputTokens;
-    const targetChunkTokens = Math.min(Math.floor(maxInputTokens * 0.75), 6000);
-    return { maxInputTokens, targetChunkTokens };
-}
-
-export const CALLER_SCORECARD_DIRECTIVE =
-    'SCORECARD PRIORITY: Prioritize [VERIFIED ANCHOR] rows and NEVER select any team/pick listed under [BLOCKED TRAP - DO NOT BET] or [QUARANTINED <55% ARCHETYPE - BLOCKED].';
-
-const CALLER_SCORECARD_SECTIONS: Array<{ headerRe: RegExp; headerLabel: string; lineRe: RegExp }> = [
-    {
-        headerRe: /^===\s*PRE-SWARM CONFLUENCE\s*&\s*TRAP SCORECARD\s*===/i,
-        headerLabel: '=== PRE-SWARM CONFLUENCE & TRAP SCORECARD ===',
-        lineRe: /\[(?:VERIFIED ANCHOR|BLOCKED TRAP\s*-\s*DO NOT BET)\]/i
-    },
-    {
-        headerRe: /^===\s*EMPIRICAL ARCHETYPE SCORECARD\s*===/i,
-        headerLabel: '=== EMPIRICAL ARCHETYPE SCORECARD ===',
-        lineRe: /\[(?:PROVEN\s*>=?\s*75%\s*ARCHETYPE|QUARANTINED\s*<\s*55%\s*ARCHETYPE\s*-\s*BLOCKED)\]/i
-    },
-    {
-        headerRe: /^===\s*LEDGER LOSS GUARDRAILS\s*&\s*COLD SPOTS\s*===/i,
-        headerLabel: '=== LEDGER LOSS GUARDRAILS & COLD SPOTS ===',
-        lineRe: /\[(?:PARLAY\s+)?COLD SPOT\]/i
-    }
-];
-
-/**
- * Extracts compact caller-supplied scorecard sections from raw payload.data so
- * pre-swarm anchors, blocked traps, quarantined archetypes, and cold spots
- * survive compact slate slicing within provider token budgets.
- */
-export function extractCompactCallerScorecards(rawText: string, maxChars?: number): string {
-    if (!rawText || typeof rawText !== 'string') return '';
-    const lines = rawText.split(/\r?\n/);
-    const collectedByPriority: string[][] = CALLER_SCORECARD_SECTIONS.map((): string[] => []);
-    let currentIdx = -1;
-
-    for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line) continue;
-        if (/^===\s*.+?===\s*$/.test(line)) {
-            currentIdx = CALLER_SCORECARD_SECTIONS.findIndex(s => s.headerRe.test(line));
-            continue;
-        }
-        if (currentIdx >= 0) {
-            const section = CALLER_SCORECARD_SECTIONS[currentIdx];
-            const sectionLines = collectedByPriority[currentIdx];
-            if (section && sectionLines && section.lineRe.test(line)) {
-                sectionLines.push(line);
-            }
-        }
-    }
-
-    const orderedSections: string[] = [];
-    for (let i = 0; i < CALLER_SCORECARD_SECTIONS.length; i++) {
-        const section = CALLER_SCORECARD_SECTIONS[i];
-        const sectionLines = collectedByPriority[i];
-        if (section && sectionLines && sectionLines.length > 0) {
-            orderedSections.push(`${section.headerLabel}\n${sectionLines.join('\n')}`);
-        }
-    }
-
-    const combined = orderedSections.join('\n\n').trim();
-    if (!combined) return '';
-    if (typeof maxChars === 'number' && maxChars > 0 && combined.length > maxChars) {
-        return trimAtCleanBoundary(combined, maxChars);
-    }
-    return combined;
-}
-
-/**
- * Trim or fit a data chunk to the provider's dynamic per-call input budget.
- * Guarantees that chunks never overflow the target model's input token budget.
- */
-export function fitChunkToProvider(chunk: string, provider: string, total: number, idx: number, overheadChars = 0): string {
-    const p = provider?.toLowerCase() || '';
-    const header = total > 1 ? `Chunk ${idx + 1}/${total}\n` : '';
-    const { maxInputTokens, targetChunkTokens } = getProviderChunkLimits(p);
-
-    const overheadTokens = TokenEstimator.estimatePayloadTokens(overheadChars ? 'x'.repeat(overheadChars) : '');
-    const availableTokens = Math.max(250, Math.min(targetChunkTokens, maxInputTokens - overheadTokens));
-
-    const estTokens = TokenEstimator.estimatePayloadTokens(chunk);
-    if (estTokens <= availableTokens) return header + chunk;
-
-    const scorecards = extractCompactCallerScorecards(chunk);
-    const maxScorecardTokens = Math.max(80, Math.floor(availableTokens * 0.25));
-    const cappedScorecards = scorecards
-        ? TokenEstimator.truncateToTokens(scorecards, maxScorecardTokens)
-        : '';
-    const scorecardTokens = cappedScorecards ? TokenEstimator.estimatePayloadTokens(cappedScorecards) + 4 : 0;
-    const bodyBudgetTokens = Math.max(120, availableTokens - scorecardTokens);
-
-    const trimmed = TokenEstimator.truncateToTokens(chunk, bodyBudgetTokens);
-    const lastBreak = Math.max(trimmed.lastIndexOf('\n'), trimmed.lastIndexOf('|'));
-    const cut = lastBreak > trimmed.length * 0.6 ? trimmed.slice(0, lastBreak) : trimmed;
-    if (cappedScorecards && !cut.includes('=== PRE-SWARM CONFLUENCE')) {
-        return `${header}${cut}\n\n${cappedScorecards}\n[trimmed to fit ${p}]`;
-    }
-    return `${header}${cut}\n[trimmed to fit ${p}]`;
-}
-
 export interface ProposedPicksAuditContext {
     summaryText: string;
     targetGameIds: string[];
@@ -493,30 +390,6 @@ export function rankGameIdsBySupabaseEdge(gameIds: string[], contextText: string
         if (scoreB !== scoreA) return scoreB - scoreA;
         return gameIds.indexOf(a) - gameIds.indexOf(b);
     });
-}
-
-function trimAtCleanBoundary(text: string, maxChars: number): string {
-    if (!text || maxChars <= 0) return '';
-    const trimmed = text.trim();
-    if (trimmed.length <= maxChars) return trimmed;
-    const minCut = Math.floor(maxChars * 0.35);
-    const candidates = [
-        trimmed.lastIndexOf('\n\n', maxChars),
-        trimmed.lastIndexOf('\n', maxChars),
-        trimmed.lastIndexOf(' | ', maxChars),
-        trimmed.lastIndexOf('; ', maxChars),
-        trimmed.lastIndexOf('. ', maxChars)
-    ];
-    for (const idx of candidates) {
-        if (idx >= minCut) {
-            return trimmed.slice(0, idx).trimEnd();
-        }
-    }
-    const spaceIdx = trimmed.lastIndexOf(' ', maxChars);
-    if (spaceIdx >= minCut) {
-        return trimmed.slice(0, spaceIdx).trimEnd();
-    }
-    return trimmed.slice(0, maxChars).trimEnd();
 }
 
 /**
@@ -2146,26 +2019,22 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     return planned.pages;
                 };
                 let selectedCriticTarget: CriticPageTarget | undefined;
-                for (let ti = 0; ti < criticPageTargets.length && !pagedSlatePlans; ti++) {
-                    const target = criticPageTargets[ti]!;
-                    const candidates = criticCandidatesForTarget(target);
-                    let found = false;
-                    for (const relaxTotalTokens of [false, true]) {
-                        for (const candidateSystem of candidates) {
-                            const pages = attemptCriticPlan(candidateSystem, target, relaxTotalTokens);
-                            if (!pages) continue;
-                            pagedSlatePlans = pages;
-                            pagedSystemInstruction = candidateSystem;
-                            pagedFirstPageSystemInstruction = candidateSystem;
-                            selectedCriticTarget = target;
-                            criticForcedTargetChain = criticAllTargetCredentials.length > 0
-                                ? criticAllTargetCredentials
-                                : criticPageTargets.slice(ti).map(t => t.credential);
-                            found = true;
-                            break;
-                        }
-                        if (found) break;
-                    }
+                const selectedCriticPlan = selectCriticPagePlan({
+                    candidates: criticPageTargets.map((target, index) => ({ target, index })),
+                    systemCandidates: ({ target }) => criticCandidatesForTarget(target),
+                    relaxFlags: [false, true],
+                    attempt: ({ target }, candidateSystem, relaxTotalTokens) =>
+                        attemptCriticPlan(candidateSystem, target, relaxTotalTokens)
+                });
+                if (selectedCriticPlan) {
+                    const { target, index } = selectedCriticPlan.candidate;
+                    pagedSlatePlans = selectedCriticPlan.plan;
+                    pagedSystemInstruction = selectedCriticPlan.systemInstruction;
+                    pagedFirstPageSystemInstruction = selectedCriticPlan.systemInstruction;
+                    selectedCriticTarget = target;
+                    criticForcedTargetChain = criticAllTargetCredentials.length > 0
+                        ? criticAllTargetCredentials
+                        : criticPageTargets.slice(index).map(t => t.credential);
                 }
                 if (!pagedSlatePlans || !selectedCriticTarget) {
                     throw new Error('Full-board critic paging required but no valid page plan fit provider budget; refusing truncated critic prompt.');
