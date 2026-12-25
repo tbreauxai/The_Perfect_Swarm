@@ -534,7 +534,7 @@ describe('NvidiaAdapter', () => {
         expect(result).toBe('{"reasoning_output":"valid"}');
     });
 
-    it('L42: Nemotron 3.5 Super analyst fallback keeps thinking ON with the raised thinking cap/deadline', async () => {
+    it('gives a2 Market Proposer on super-vl the 100s timeout and one retry with thinking ON', async () => {
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
         const capturedTimeouts: number[] = [];
@@ -559,15 +559,14 @@ describe('NvidiaAdapter', () => {
                 prompt: 'Propose market picks',
                 role: 'Market Proposer',
                 agentId: 'a2',
-                config: { responseMimeType: 'application/json', maxTokens: 4096 },
-                timeoutMs: 28000
+                config: { responseMimeType: 'application/json', maxTokens: 4096 }
             })).rejects.toThrow(/\[TIMEOUT\]/);
-            expect(attempts).toBe(1);
+            expect(attempts).toBe(2);
             expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
             expect(capturedBodies[0].reasoning_effort).toBe('low');
             expect(capturedBodies[0].max_tokens).toBe(10240);
-            expect(capturedTimeouts[0]).toBeLessThanOrEqual(NVIDIA_SUPER_FALLBACK_TIMEOUT_MS);
-            expect(capturedTimeouts[0]).toBeGreaterThan(18000);
+            expect(capturedTimeouts).toEqual([QUANT_NVIDIA_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS]);
+            expect(QUANT_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(100_000);
         } finally {
             timeoutSpy.mockRestore();
         }
