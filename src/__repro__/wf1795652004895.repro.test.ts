@@ -82,7 +82,7 @@ describe('wf-1795652004895: Per-Pick Grounding Isolation, Gemini 4/3.8 Hygiene &
     expect(badSignalAudit.flags).toContain('model_signal_misread');
   });
 
-  it('S2.1 & S2.2: gemini-4-hydrogen sends thinkingLevel LOW (clamping minimal->low), strips thinking_budget/temperature, uses medium on a1 3.5-flash-lite failover, and uses the 45,000ms proposer timeout cap', async () => {
+  it('S2.1 & S2.2: gemini-4-hydrogen sends thinkingLevel LOW (clamping minimal->low), strips thinking_budget/temperature, uses medium on a1 3.5-flash-lite failover, and uses the 120,000ms proposer timeout floor', async () => {
     const cfgDefault = buildGeminiRequestConfig('gemini-4-hydrogen', {
       modelName: 'gemini-4-hydrogen',
       prompt: 'hi',
@@ -162,7 +162,7 @@ describe('wf-1795652004895: Per-Pick Grounding Isolation, Gemini 4/3.8 Hygiene &
       quantAgent.id = 'a1';
       await quantAgent.run('Analyze slate', new SwarmContext(), { bypassCache: true });
 
-      expect(capturedCalls[0]).toMatchObject({ modelName: 'gemini-4-hydrogen', timeoutMs: 45000 });
+      expect(capturedCalls[0]).toMatchObject({ modelName: 'gemini-4-hydrogen', timeoutMs: 120000 });
       expect(capturedCalls[1]).toMatchObject({ modelName: 'gemini-3.5-flash-lite', thinkingLevel: 'medium' });
 
       const mgrAgent = new Agent('Manager Node', 'gemini-3.5-flash-lite', 'gemini', 'k');

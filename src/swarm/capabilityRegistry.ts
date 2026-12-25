@@ -103,6 +103,16 @@ export const MARKET_NVIDIA_CALL_DEADLINE_MS = 152_000;
 export const MARKET_NVIDIA_SEAT_DEADLINE_MS = 310_000;
 /** Minimum output token budget for NVIDIA super-vl proposer seats with thinking on. */
 export const NVIDIA_SUPER_VL_PROPOSER_MIN_MAX_TOKENS = 12_000;
+/** Minimum output token budget for Gemini 3.8 Flash proposer seats with thinking on. */
+export const GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS = 12_000;
+/**
+ * Gemini proposer per-target call deadline; 2s cleanup reserve leaves a 120s request timeout.
+ * Measured against the Gemini API on 2026-12-25 (gemini-3.8-flash, the a1 model): a 1.2k-char
+ * prompt with maxOutputTokens=12000 answered in 45.8s (718 prompt, 277 thought, 107 output tokens);
+ * a tiny 8-token prompt with maxOutputTokens=64 returned MAX_TOKENS with empty content after 64.5s.
+ * The old 43s client timeout is below what 3.8 Flash needs even for a small prompt.
+ */
+export const GEMINI_PROPOSER_CALL_DEADLINE_MS = 122_000;
 export const ANALYST_SEAT_DEADLINE_MS = 150_000;
 export const CRITIC_CALL_DEADLINE_MS = 150_000;
 export const CRITIC_SEAT_DEADLINE_MS = 330_000;
@@ -196,7 +206,7 @@ export const DEFAULT_REQUEST_POLICY: BaseProviderRequestPolicy = Object.freeze({
 export const GEMINI_REQUEST_POLICY: GeminiProviderRequestPolicy = Object.freeze({
   ...DEFAULT_REQUEST_POLICY,
   toolLoopCallDeadlineMs: 20_000,
-  proposerTimeoutCapMs: 45_000,
+  proposerTimeoutCapMs: 120_000,
   probeMinOutputTokens: 256,
 });
 
@@ -683,11 +693,28 @@ export function isNvidiaLongThinkingProposerSeat(provider: string, seat?: string
   return isNvidiaQuantSeat(provider, seat, role) || isNvidiaMarketProposerSeat(provider, seat, role);
 }
 
-/** Caller output token floor for NVIDIA super-vl proposer seats; 12k lets thinking finish and still write JSON. */
+/** True when the seat is a Gemini quant or market proposer seat (a1 / a2). */
+export function isGeminiProposerSeat(provider: string, seat?: string, role?: string): boolean {
+  const providerKey = String(provider || '').trim().toLowerCase();
+  if (providerKey !== 'gemini') return false;
+  const seatText = String(seat || '');
+  const roleText = String(role || '');
+  return /\b(?:a1|a2)\b/i.test(seatText) || /\b(?:quant|market)\b/i.test(seatText) || /\b(?:quant|market)\b/i.test(roleText);
+}
+
+/**
+ * Caller output token floor for proposer seats with hidden thinking: 12k lets thinking
+ * finish and still write JSON. Applies to NVIDIA super-vl and Gemini 3.8 Flash.
+ */
 export function getProposerOutputTokenFloor(provider: string, model: string | undefined, seat?: string, role?: string): number {
   const providerKey = String(provider || '').trim().toLowerCase();
+  const modelText = String(model || '');
+  if (providerKey === 'gemini') {
+    if (!/gemini-3\.8-flash/i.test(modelText)) return 0;
+    return isGeminiProposerSeat(providerKey, seat, role) ? GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS : 0;
+  }
   if (providerKey !== 'nvidia') return 0;
-  if (!/super-vl|nemotron-3\.5-super/i.test(String(model || ''))) return 0;
+  if (!/super-vl|nemotron-3\.5-super/i.test(modelText)) return 0;
   return isNvidiaLongThinkingProposerSeat(providerKey, seat, role) ? NVIDIA_SUPER_VL_PROPOSER_MIN_MAX_TOKENS : 0;
 }
 

@@ -39,11 +39,18 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
     vi.restoreAllMocks();
   });
 
-  it('retries a Gemini timeout once through the real adapter and executor with a bounded 45s budget', async () => {
+  it('gives an a1 Gemini proposer timeout one 120s attempt through the real adapter and executor, then fails over', async () => {
     let groqCalls = 0;
-    const generateContent = vi.fn()
-      .mockRejectedValueOnce(Object.assign(new Error('[TIMEOUT] Gemini request timed out after 20000ms.'), { name: 'TimeoutError' }))
-      .mockResolvedValueOnce({ text: jsonOk('gemini-retry-ok') });
+    let realCalls = 0;
+    let realMaxOutputTokens = 0;
+    const generateContent = vi.fn().mockImplementation(async (params: any) => {
+      if (params?.config?.maxOutputTokens <= 256) {
+        return { text: 'ok' };
+      }
+      realCalls += 1;
+      realMaxOutputTokens = params?.config?.maxOutputTokens;
+      throw Object.assign(new Error('[TIMEOUT] Gemini request timed out after 20000ms.'), { name: 'TimeoutError' });
+    });
     const aiClient = { models: { generateContent } };
     const timeoutSpy = vi.spyOn(globalThis, 'setTimeout');
 
@@ -73,11 +80,11 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
       bypassCache: true,
     });
 
-    expect(generateContent).toHaveBeenCalledTimes(2);
-    expect(generateContent.mock.calls.every((call: any[]) => call[0]?.model === 'gemini-4-hydrogen')).toBe(true);
-    expect(timeoutSpy.mock.calls.some((call: any[]) => call[1] === 45000)).toBe(true);
-    expect(groqCalls).toBe(0);
-    expect(result.summary).toBe('gemini-retry-ok');
+    expect(realCalls).toBe(1);
+    expect(realMaxOutputTokens).toBeGreaterThanOrEqual(12000);
+    expect(timeoutSpy.mock.calls.some((call: any[]) => call[1] === 120000)).toBe(true);
+    expect(groqCalls).toBe(1);
+    expect(result.summary).toBe('groq-ok');
   });
 
   it('skips a Gemini sibling after an adapter-retried timeout and fails over past an empty NVIDIA Super fallback with the quant 100s timeout', async () => {

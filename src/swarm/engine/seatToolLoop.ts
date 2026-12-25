@@ -39,7 +39,9 @@ import {
   QUANT_NVIDIA_SEAT_DEADLINE_MS,
   MARKET_NVIDIA_CALL_DEADLINE_MS,
   MARKET_NVIDIA_SEAT_DEADLINE_MS,
+  GEMINI_PROPOSER_CALL_DEADLINE_MS,
   isNvidiaMarketProposerSeat,
+  isGeminiProposerSeat,
   CRITIC_CALL_DEADLINE_MS as SEAT_CRITIC_CALL_DEADLINE_MS,
   CRITIC_SEAT_DEADLINE_MS as SEAT_CRITIC_DEADLINE_MS,
   MANAGER_CALL_DEADLINE_MS as SEAT_MANAGER_CALL_DEADLINE_MS,
@@ -136,6 +138,9 @@ export function getSeatCallDeadlineMs(provider: string, seat?: string, role?: st
   }
   if (isManagerSeatName(seat, role)) {
     return Math.max(base, MANAGER_CALL_DEADLINE_MS);
+  }
+  if (isGeminiProposerSeat(provider, seat, role)) {
+    return Math.max(base, GEMINI_PROPOSER_CALL_DEADLINE_MS);
   }
   if (isNvidiaMarketProposerSeat(provider, seat, role)) {
     return Math.max(base, MARKET_NVIDIA_CALL_DEADLINE_MS);
