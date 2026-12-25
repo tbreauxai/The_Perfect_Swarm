@@ -3,7 +3,7 @@ Base: `main` `e2d35ee2`. Fixes scoped no-legs skip being relabeled `NO PLAY — 
 - [x] Architect: seat scope skip for `no_proposed_legs` flows into critic integrity guard, which marks critic required/unavailable even though critic never ran.
 - [x] Codesmith: track `seatScopeSkippedNoLegs`; set explicit `NO PLAY — No Proposed Legs` title/reason; exclude no-legs skip from `criticRequired`/`criticUnavailable`; keep critic-unavailable wording for real critic failures.
 - [x] QA: added engine regression for no proposed legs (critic and manager not called, no critic-unavailable wording); changed-path 3 files / 36 tests pass; `npm run lint` exit 0; `npm run build` exit 0.
-- [x] Git Master: pending commit/push/PR; no merge, deploy, flag/env change, or odds pull.
+- [x] Git Master: commit `5430cba`, pushed `fix/no-legs-no-play-label`, opened PR **#444** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/444); no merge, deploy, flag/env change, or odds pull.
 
 ---
 
