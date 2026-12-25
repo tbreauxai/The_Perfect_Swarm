@@ -198,11 +198,12 @@ export function renderCompactScorecardInstruction(seat: string, v2: boolean = sc
         ? 'No edge field (code computes it). '
         : 'edge percent; ';
     return `\n\nOUTPUT FORMAT (scorecard mode):
-{"seat":"${seat}","picks":[{"row":"R1","win_probability":0.62}],"parlay":{"rows":["R1"],"targetFit":"in"}${edgeField},"key_risk":"120c","confidence":0.62,"status":"ok"}
+{"seat":"${seat}","picks":[{"row":"R1","win_probability":0.62}],"parlay":{"rows":["R1"],"targetFit":"in"}${edgeField},"key_risk":"one main risk, max 120 chars","confidence":0.62,"status":"ok"}
 Rules
 Rows R1..Rn; max 8
 Parlay opt targetFit in/near/none
 ${edgeRule}
+key_risk: one concrete risk for the slate, max 120 chars
 Confidence 0..1
 win_probability 0..1
 Status ok/no_play; no_play: []

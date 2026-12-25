@@ -47,6 +47,7 @@ function buildRecord(overrides: Record<string, any> = {}, now = new Date('2025-1
     judgment: (overrides.judgment ?? judgmentV2) as JudgmentV2,
     pregame: overrides.pregame,
     contextSnapshot: overrides.contextSnapshot,
+    critic: overrides.critic,
     now
   });
 }
@@ -104,6 +105,16 @@ describe('morning fixed-schema record', () => {
       weather: { condition: 'clear', tempC: 12, windKph: 14, precipProb: 0.05, domeClosed: false, source: 'game_snapshot' },
       publicMoney: { source: 'unavailable', homePercent: null, awayPercent: null }
     });
+  });
+
+  it('shows critic dissent in the afternoon morning line', () => {
+    const record = buildRecord({ critic: { agreed: false, reason: 'line moved against home' } });
+    expect(record.critic_agreed).toBe(false);
+    expect(record.critic_reason).toBe('line moved against home');
+    const built = buildAfternoonPrompt({
+      games: [{ eventId: 'nfl-1', homeTeam: 'Kansas City Chiefs', awayTeam: 'Buffalo Bills', morningRecord: record }]
+    });
+    expect(built.prompt).toContain('critic: DISSENT (line moved against home)');
   });
 
   it('updates the record when a judgment is re-run', () => {

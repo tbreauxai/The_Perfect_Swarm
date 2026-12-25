@@ -135,7 +135,7 @@ describe("R3-S1 morning dedupe", () => {
 
       const second = await post();
       expect(second.status).toBe(202);
-      expect(await second.json()).toEqual({ status: "already_running" });
+      expect(await second.json()).toEqual({ status: "already_running", accepted: false });
       // The rejected call started no slate fetches of its own.
       expect(fetchMock.mock.calls.length).toBe(espnCallsWhileRunning);
 

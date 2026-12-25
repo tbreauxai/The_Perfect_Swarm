@@ -45,10 +45,10 @@ describe("async /api/swarm/morning", () => {
         const { workflowId } = await res.json();
         expect(workflowId).toMatch(new RegExp(`^morning-${T0.getTime()}-[0-9a-f]{8}$`));
 
-        // Second call while running: unchanged single-flight reply.
+        // Second call while running: single-flight reply that is clearly not an accepted run.
         const second = await app.fetch(post("respond-async"));
         expect(second.status).toBe(202);
-        expect(await second.json()).toEqual({ status: "already_running" });
+        expect(await second.json()).toEqual({ status: "already_running", accepted: false });
 
         await vi.waitFor(() => expect(slateMock).toHaveBeenCalledTimes(1));
         finish();
@@ -69,6 +69,34 @@ describe("async /api/swarm/morning", () => {
         expect(body).toEqual({ status: "error", error: "supabase down" });
         expect(tryAcquireMorningLock()).toBe(true);
         releaseMorningLock();
+    });
+
+    it("accepts retryEventIds as a resume alias in async and sync requests", async () => {
+        slateMock.mockResolvedValue({ judged: 0, resume: true });
+        const app = makeApp();
+        const asyncRes = await app.fetch(new Request("http://localhost/api/swarm/morning", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Prefer: "respond-async" },
+            body: JSON.stringify({ date: "2026-11-01", perGameBeta: true, retryEventIds: ["nfl-401"] })
+        }));
+        expect(asyncRes.status).toBe(202);
+        await vi.waitFor(() => expect(slateMock).toHaveBeenCalledTimes(1));
+        expect(slateMock.mock.calls[0]?.[0]).toMatchObject({
+            dateInput: "2026-11-01",
+            perGameBeta: true,
+            resume: true,
+            eventIds: ["nfl-401"]
+        });
+        await globalAsyncJobs.drain();
+
+        slateMock.mockClear();
+        const syncRes = await app.fetch(new Request("http://localhost/api/swarm/morning", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ date: "2026-11-01", retryEventIds: ["nfl-401"] })
+        }));
+        expect(syncRes.status).toBe(200);
+        expect(slateMock.mock.calls[0]?.[0]).toMatchObject({ resume: true, eventIds: ["nfl-401"] });
     });
 
     it("without Prefer stays sync 200", async () => {

@@ -211,7 +211,14 @@ function formatMorningLine(game: AfternoonSlateGame, delta: AfternoonGameDelta |
     ? 'PASS'
     : `${record.verdict.side.toUpperCase()}${record.verdict.likelyWinner ? ` (${record.verdict.likelyWinner})` : ''}`;
   const moved = delta && delta.reasons.length > 0;
-  return `GAME ${record.eventId} | ${teams} | start=${start} | morning: ${verdictLabel} conf=${fmtPercent(record.confidence)} | ${formatKeyNumbers(record)} | moved=${moved ? 'true' : 'false'}`;
+  const criticNote = record.critic_agreed === false
+    ? ` | critic: DISSENT${record.critic_reason ? ` (${record.critic_reason})` : ''}`
+    : record.critic_agreed === true
+      ? ' | critic: agreed'
+      : record.critic_reason
+        ? ` | critic: unavailable (${record.critic_reason})`
+        : '';
+  return `GAME ${record.eventId} | ${teams} | start=${start} | morning: ${verdictLabel} conf=${fmtPercent(record.confidence)} | ${formatKeyNumbers(record)} | moved=${moved ? 'true' : 'false'}${criticNote}`;
 }
 
 export function buildAfternoonPrompt(input: {

@@ -85,6 +85,10 @@ export interface MorningRecord {
   verdict: MorningRecordVerdict;
   confidence: number;
   reasons: string[];
+  /** Advisory critic verdict. false means dissent; null means critic did not answer. */
+  critic_agreed: boolean | null;
+  /** Short critic reason or the critic-unavailable note. */
+  critic_reason: string | null;
   keyNumbers: MorningRecordKeyNumbers;
   recordedAt: string;
 }
@@ -94,6 +98,7 @@ export interface BuildMorningRecordInput {
   judgment: MorningJudgeOutput | JudgmentV2;
   pregame?: PregameLearningContext | null;
   contextSnapshot?: ValidatedEventContextRow | null;
+  critic?: { agreed: boolean | null; reason: string | null } | null;
   now?: Date;
 }
 
@@ -366,6 +371,8 @@ export function buildMorningRecord(input: BuildMorningRecordInput): MorningRecor
     },
     confidence,
     reasons,
+    critic_agreed: input.critic?.agreed ?? null,
+    critic_reason: input.critic?.reason ?? null,
     keyNumbers: {
       fanDuelPrice: {
         book,
