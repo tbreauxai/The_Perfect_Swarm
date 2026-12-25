@@ -1,9 +1,10 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { NVIDIA_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, isNvidiaLongThinkingProposerSeat } from '../capabilityRegistry.ts';
+import { NVIDIA_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat } from '../capabilityRegistry.ts';
 
 export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
+export const MARKET_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.marketTimeoutMs;
 export const NVIDIA_ULTRA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraTimeoutMs;
 export const NVIDIA_ULTRA_MIN_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraMinTimeoutMs;
 export const NVIDIA_ULTRA_MAX_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraMaxTimeoutMs;
@@ -64,20 +65,22 @@ export class NvidiaAdapter implements ProviderAdapter {
         const isSlowModel = isUltraModel || (isSuperModel && !isSuperFallbackSeat);
         // Quant a1 and Market a2 proposer seats are matched by seat id or role,
         // not only by the seat's primary provider.
-        const isQuant = isNvidiaLongThinkingProposerSeat('nvidia', options.agentId, options.role);
+        const isProposer = isNvidiaLongThinkingProposerSeat('nvidia', options.agentId, options.role);
+        const isMarketProposer = isNvidiaMarketProposerSeat('nvidia', options.agentId, options.role);
+        const proposerTimeoutMs = isMarketProposer ? MARKET_NVIDIA_TIMEOUT_MS : QUANT_NVIDIA_TIMEOUT_MS;
         const isBillingPreflight = options.role === BILLING_PREFLIGHT_ROLE;
         const requestedTimeout =
             options.timeoutMs ||
             options.config?.timeoutMs ||
-            (isQuant
-                ? QUANT_NVIDIA_TIMEOUT_MS
+            (isProposer
+                ? proposerTimeoutMs
                 : (isSlowModel
                     ? NVIDIA_ULTRA_TIMEOUT_MS
                     : (isSuperFallbackSeat
                         ? NVIDIA_SUPER_FALLBACK_TIMEOUT_MS
                         : NVIDIA_REQUEST_POLICY.defaultNonSlowTimeoutMs)));
         // Slow models (Ultra/550b, Manager/Critic Nemotron 3.5 Super) get 60-90s (default 75s).
-        // Quant a1 and Market a2 on any NVIDIA target use the 102s call deadline (100s request after reserve),
+        // Quant a1 gets a 102s call deadline (100s request) and Market a2 gets 152s (150s request),
         // including a Super fallback; other Super analyst fallbacks stay capped at 45s.
         // Billing preflight always gets the small bounded probe timeout, never the slow-model budget.
         const slowModelMaxTimeoutMs = isNvidiaCriticSeat(options.role, options.agentId)
@@ -85,8 +88,8 @@ export class NvidiaAdapter implements ProviderAdapter {
             : NVIDIA_ULTRA_MAX_TIMEOUT_MS;
         const timeoutMs = isBillingPreflight
             ? Math.min(requestedTimeout, BILLING_PREFLIGHT_TIMEOUT_MS)
-            : (isQuant
-                ? Math.min(requestedTimeout, QUANT_NVIDIA_TIMEOUT_MS)
+            : (isProposer
+                ? Math.min(requestedTimeout, proposerTimeoutMs)
                 : (isSlowModel
                     ? Math.min(Math.max(requestedTimeout, NVIDIA_ULTRA_MIN_TIMEOUT_MS), slowModelMaxTimeoutMs)
                     : (isSuperFallbackSeat
@@ -99,7 +102,13 @@ export class NvidiaAdapter implements ProviderAdapter {
         const requestedMaxTokens = !isBillingPreflight
             ? applyReasoningOutputReserve('nvidia', options.modelName, baseRequestedMaxTokens)
             : baseRequestedMaxTokens;
-        const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens));
+        // NVIDIA super-vl proposer seats need at least 12k output tokens to finish
+        // hidden thinking and still write a JSON answer.
+        const proposerTokenFloor = !isBillingPreflight
+            ? getProposerOutputTokenFloor('nvidia', options.modelName, options.agentId, options.role)
+            : 0;
+        const flooredMaxTokens = Math.max(requestedMaxTokens, proposerTokenFloor);
+        const maxTokens = Math.max(1, Math.min(flooredMaxTokens, modelProfile.realMaxOutputTokens));
 
         const buildExtraBody = () => {
             if (!isReasoning) return undefined;
@@ -130,7 +139,7 @@ export class NvidiaAdapter implements ProviderAdapter {
             // bounded retry on a Super fallback too. A stalled healthy model gets one bounded
             // retry with the same timeout instead of an immediate failover.
             // MAX_TOKENS/EMPTY_COMPLETION fail over, never retry.
-            retryOnTimeout: !isBillingPreflight && (!isSuperFallbackSeat || isQuant),
+            retryOnTimeout: !isBillingPreflight && (!isSuperFallbackSeat || isProposer),
             format429Error: (_status, errorText) => `[RATE_LIMIT_429] NVIDIA rate limit: ${errorText}`,
             format500Error: (status, errorText) => `[SERVER_ERROR_${status}] NVIDIA: ${errorText}`
         });

@@ -9,6 +9,8 @@ import {
   OFFLINE_CALL_DEADLINE_MS,
   OFFLINE_SEAT_DEADLINE_MS,
   PROVIDER_CALL_DEADLINES,
+  MARKET_NVIDIA_CALL_DEADLINE_MS,
+  MARKET_NVIDIA_SEAT_DEADLINE_MS,
   QUANT_NVIDIA_CALL_DEADLINE_MS,
   QUANT_NVIDIA_SEAT_DEADLINE_MS,
   RUN_AGGREGATION_RESERVE_MS,
@@ -261,6 +263,7 @@ describe('Capability registry parity (cut 1)', () => {
         defaultTimeoutMs: 30_000,
         toolLoopCallDeadlineMs: 30_000,
         quantTimeoutMs: 100_000,
+        marketTimeoutMs: 150_000,
         ultraTimeoutMs: 75_000,
         ultraMinTimeoutMs: 60_000,
         ultraMaxTimeoutMs: 90_000,
@@ -280,6 +283,10 @@ describe('Capability registry parity (cut 1)', () => {
       expect(QUANT_NVIDIA_CALL_DEADLINE_MS).toBe(NVIDIA_REQUEST_POLICY.quantTimeoutMs + 2_000);
       expect(QUANT_NVIDIA_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(QUANT_NVIDIA_CALL_DEADLINE_MS * 2);
       expect(QUANT_NVIDIA_SEAT_DEADLINE_MS).toBeLessThanOrEqual(QUANT_NVIDIA_CALL_DEADLINE_MS * 2 + 10_000);
+      expect(NVIDIA_REQUEST_POLICY.marketTimeoutMs).toBeGreaterThanOrEqual(150_000);
+      expect(MARKET_NVIDIA_CALL_DEADLINE_MS).toBe(NVIDIA_REQUEST_POLICY.marketTimeoutMs + 2_000);
+      expect(MARKET_NVIDIA_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(MARKET_NVIDIA_CALL_DEADLINE_MS * 2);
+      expect(MARKET_NVIDIA_SEAT_DEADLINE_MS).toBeLessThanOrEqual(MARKET_NVIDIA_CALL_DEADLINE_MS * 2 + 10_000);
     });
 
     it('pins global, provider-call, offline, and run-reserve deadlines', () => {

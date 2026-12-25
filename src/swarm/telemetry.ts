@@ -347,16 +347,20 @@ export function createTelemetryMiddleware(collector: TelemetryMetricsCollector =
 /**
  * Extracts token usage from various provider response formats
  */
-export function extractTokenUsage(response: any, provider: string): { promptTokens: number; completionTokens: number } | null {
+export function extractTokenUsage(response: any, provider: string): { promptTokens: number; completionTokens: number; reasoningTokens?: number } | null {
     if (!response) return null;
 
     try {
+        const reasoningNumber = (raw: unknown): number | undefined =>
+            typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : undefined;
         switch (provider.toLowerCase()) {
             case 'gemini':
                 if (response.usageMetadata) {
+                    const reasoningTokens = reasoningNumber(response.usageMetadata.thoughtsTokenCount);
                     return {
                         promptTokens: response.usageMetadata.promptTokenCount || 0,
-                        completionTokens: response.usageMetadata.candidatesTokenCount || 0
+                        completionTokens: response.usageMetadata.candidatesTokenCount || 0,
+                        ...(reasoningTokens !== undefined ? { reasoningTokens } : {})
                     };
                 }
                 break;
@@ -368,9 +372,13 @@ export function extractTokenUsage(response: any, provider: string): { promptToke
             case 'nvidia':
             case 'cloudflare':
                 if (response.usage) {
+                    const reasoningTokens = reasoningNumber(
+                        response.usage.completion_tokens_details?.reasoning_tokens ?? response.usage.reasoning_tokens
+                    );
                     return {
                         promptTokens: response.usage.prompt_tokens || 0,
-                        completionTokens: response.usage.completion_tokens || 0
+                        completionTokens: response.usage.completion_tokens || 0,
+                        ...(reasoningTokens !== undefined ? { reasoningTokens } : {})
                     };
                 }
                 break;

@@ -97,6 +97,12 @@ export const ANALYST_CALL_DEADLINE_MS = 45_000;
 export const QUANT_NVIDIA_CALL_DEADLINE_MS = 102_000;
 /** NVIDIA quant a1 seat deadline; fits two full 102s attempts for the timeout retry. */
 export const QUANT_NVIDIA_SEAT_DEADLINE_MS = 210_000;
+/** NVIDIA a2 Market Proposer per-target call deadline; 2s cleanup reserve leaves a 150s request timeout. */
+export const MARKET_NVIDIA_CALL_DEADLINE_MS = 152_000;
+/** NVIDIA a2 Market Proposer seat deadline; fits two full 152s attempts for the timeout retry. */
+export const MARKET_NVIDIA_SEAT_DEADLINE_MS = 310_000;
+/** Minimum output token budget for NVIDIA super-vl proposer seats with thinking on. */
+export const NVIDIA_SUPER_VL_PROPOSER_MIN_MAX_TOKENS = 12_000;
 export const ANALYST_SEAT_DEADLINE_MS = 150_000;
 export const CRITIC_CALL_DEADLINE_MS = 150_000;
 export const CRITIC_SEAT_DEADLINE_MS = 330_000;
@@ -167,6 +173,7 @@ export type GroqProviderRequestPolicy = BaseProviderRequestPolicy;
 
 export interface NvidiaProviderRequestPolicy extends BaseProviderRequestPolicy {
   quantTimeoutMs: number;
+  marketTimeoutMs: number;
   ultraTimeoutMs: number;
   ultraMinTimeoutMs: number;
   ultraMaxTimeoutMs: number;
@@ -201,6 +208,7 @@ export const GROQ_REQUEST_POLICY: GroqProviderRequestPolicy = Object.freeze({
 export const NVIDIA_REQUEST_POLICY: NvidiaProviderRequestPolicy = Object.freeze({
   ...DEFAULT_REQUEST_POLICY,
   quantTimeoutMs: 100_000,
+  marketTimeoutMs: 150_000,
   ultraTimeoutMs: 75_000,
   ultraMinTimeoutMs: 60_000,
   ultraMaxTimeoutMs: 90_000,
@@ -670,9 +678,17 @@ export function isNvidiaMarketProposerSeat(provider: string, seat?: string, role
   return /\ba2\b/i.test(seatText) || /\bmarket\b/i.test(seatText) || /\bmarket\b/i.test(roleText);
 }
 
-/** True when an NVIDIA proposer seat (a1 Quant, a2 Market) needs the 100s request timeout and 102s call deadline. */
+/** True when an NVIDIA proposer seat (a1 Quant, a2 Market) keeps thinking on with a long call deadline. */
 export function isNvidiaLongThinkingProposerSeat(provider: string, seat?: string, role?: string): boolean {
   return isNvidiaQuantSeat(provider, seat, role) || isNvidiaMarketProposerSeat(provider, seat, role);
+}
+
+/** Caller output token floor for NVIDIA super-vl proposer seats; 12k lets thinking finish and still write JSON. */
+export function getProposerOutputTokenFloor(provider: string, model: string | undefined, seat?: string, role?: string): number {
+  const providerKey = String(provider || '').trim().toLowerCase();
+  if (providerKey !== 'nvidia') return 0;
+  if (!/super-vl|nemotron-3\.5-super/i.test(String(model || ''))) return 0;
+  return isNvidiaLongThinkingProposerSeat(providerKey, seat, role) ? NVIDIA_SUPER_VL_PROPOSER_MIN_MAX_TOKENS : 0;
 }
 
 export function getProviderRequestPolicy(provider?: string): ProviderRequestPolicy {

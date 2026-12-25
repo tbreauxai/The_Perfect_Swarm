@@ -37,6 +37,9 @@ import {
   ANALYST_SEAT_DEADLINE_MS as SEAT_ANALYST_DEADLINE_MS,
   QUANT_NVIDIA_CALL_DEADLINE_MS,
   QUANT_NVIDIA_SEAT_DEADLINE_MS,
+  MARKET_NVIDIA_CALL_DEADLINE_MS,
+  MARKET_NVIDIA_SEAT_DEADLINE_MS,
+  isNvidiaMarketProposerSeat,
   CRITIC_CALL_DEADLINE_MS as SEAT_CRITIC_CALL_DEADLINE_MS,
   CRITIC_SEAT_DEADLINE_MS as SEAT_CRITIC_DEADLINE_MS,
   MANAGER_CALL_DEADLINE_MS as SEAT_MANAGER_CALL_DEADLINE_MS,
@@ -134,7 +137,10 @@ export function getSeatCallDeadlineMs(provider: string, seat?: string, role?: st
   if (isManagerSeatName(seat, role)) {
     return Math.max(base, MANAGER_CALL_DEADLINE_MS);
   }
-  if (isNvidiaLongThinkingProposerSeat(provider, seat, role)) {
+  if (isNvidiaMarketProposerSeat(provider, seat, role)) {
+    return Math.max(base, MARKET_NVIDIA_CALL_DEADLINE_MS);
+  }
+  if (isNvidiaQuantSeat(provider, seat, role)) {
     return Math.max(base, QUANT_NVIDIA_CALL_DEADLINE_MS);
   }
   if (
@@ -324,7 +330,9 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
         String(agent.provider || ''),
         ...(Array.isArray(fallbackList) ? fallbackList : []).map((t: any) => String(t?.provider || ''))
       ];
-  const hasNvidiaQuantTarget = targetProviders.some((provider) => isNvidiaLongThinkingProposerSeat(provider, seat, agent.role));
+  const hasNvidiaQuantTarget = targetProviders.some((provider) => isNvidiaQuantSeat(provider, seat, agent.role));
+  const hasNvidiaMarketTarget = targetProviders.some((provider) => isNvidiaMarketProposerSeat(provider, seat, agent.role));
+  const hasNvidiaProposerTarget = hasNvidiaQuantTarget || hasNvidiaMarketTarget;
   const offlineSeat = isOfflineSeatRun(agent.role, params.runConfig);
   const baseSeatDeadlineMs = offlineSeat
     ? Math.max(SEAT_DEADLINE_MS, OFFLINE_SEAT_DEADLINE_MS)
@@ -332,8 +340,12 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       ? Math.max(CRITIC_SEAT_DEADLINE_MS, CRITIC_CALL_DEADLINE_MS * Math.max(2, targetCount) + 15000)
       : isManagerSeatName(seat, agent.role)
         ? MANAGER_SEAT_DEADLINE_MS
-        : hasNvidiaQuantTarget
-          ? Math.max(ANALYST_SEAT_DEADLINE_MS, QUANT_NVIDIA_SEAT_DEADLINE_MS)
+        : hasNvidiaProposerTarget
+          ? Math.max(
+              ANALYST_SEAT_DEADLINE_MS,
+              hasNvidiaMarketTarget ? MARKET_NVIDIA_SEAT_DEADLINE_MS : 0,
+              hasNvidiaQuantTarget ? QUANT_NVIDIA_SEAT_DEADLINE_MS : 0
+            )
           : ANALYST_SEAT_DEADLINE_MS;
 
   const seatStartAt = Date.now();
@@ -398,7 +410,7 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
       primaryDeadlineMs
     );
     // NVIDIA a1/a2 proposer seats retry one timeout, so the seat call window fits two attempts.
-    const attemptSlots = hasNvidiaQuantTarget
+    const attemptSlots = hasNvidiaProposerTarget
       ? Math.max(targetCount, 2)
       : targetCount;
     const callTimeoutMs = perTargetDeadlineMs >= 5000 && attemptSlots > 1

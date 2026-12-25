@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS } from './nvidia.ts';
+import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS } from './nvidia.ts';
 import { ProviderRegistry } from './registry.ts';
 
 describe('NvidiaAdapter', () => {
@@ -534,7 +534,7 @@ describe('NvidiaAdapter', () => {
         expect(result).toBe('{"reasoning_output":"valid"}');
     });
 
-    it('gives a2 Market Proposer on super-vl the 100s timeout and one retry with thinking ON', async () => {
+    it('gives a2 Market Proposer on super-vl the 150s timeout, one retry, 12000+ output tokens, and thinking ON', async () => {
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
         const capturedTimeouts: number[] = [];
@@ -564,12 +564,40 @@ describe('NvidiaAdapter', () => {
             expect(attempts).toBe(2);
             expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
             expect(capturedBodies[0].reasoning_effort).toBe('low');
-            expect(capturedBodies[0].max_tokens).toBe(10240);
-            expect(capturedTimeouts).toEqual([QUANT_NVIDIA_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS]);
-            expect(QUANT_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(100_000);
+            expect(capturedBodies[0].max_tokens).toBeGreaterThanOrEqual(12000);
+            expect(capturedTimeouts).toEqual([MARKET_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS]);
+            expect(MARKET_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(150_000);
         } finally {
             timeoutSpy.mockRestore();
         }
+    });
+
+    it('lifts a low caller max_tokens to at least 12000 for an a2 Nvidia super-vl proposer seat', async () => {
+        const adapter = new NvidiaAdapter();
+        let capturedBody: any = null;
+        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
+            capturedBody = JSON.parse(opts.body);
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({
+                    choices: [{ message: { content: '{"seat":"a2","picks":[]}' }, finish_reason: 'stop' }]
+                })
+            } as any;
+        });
+
+        await adapter.call({
+            apiKey: 'nvapi-test-key',
+            modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+            prompt: 'Propose market picks',
+            role: 'Market Proposer',
+            agentId: 'a2',
+            config: { responseMimeType: 'application/json', maxTokens: 1200 }
+        });
+
+        expect(capturedBody.max_tokens).toBeGreaterThanOrEqual(12000);
+        expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
     });
 
     it('L42: Nemotron 3.5 Super reasoning-length empty completion fails once with thinking ON (no same-model retry)', async () => {

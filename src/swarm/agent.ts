@@ -73,11 +73,14 @@ import { throwIfAborted, isAbortError } from './utils/abort.ts';
 import {
   boundExplicitOutputCap,
   getModelCapabilities,
+  getProposerOutputTokenFloor,
   getProviderMaxOutputTokens,
   getSeatRuntimeBudget,
   GEMINI_REQUEST_POLICY,
   QUANT_NVIDIA_CALL_DEADLINE_MS,
+  MARKET_NVIDIA_CALL_DEADLINE_MS,
   isNvidiaQuantSeat,
+  isNvidiaMarketProposerSeat,
   isNvidiaLongThinkingProposerSeat
 } from './capabilityRegistry.ts';
 import { classifyCallFailure } from './providers/callExecutor.ts';
@@ -177,22 +180,25 @@ function classifyAttemptErrorType(err: any, message: string, status: number | nu
 
 function extractAttemptTokenFields(
     err: any,
-    captured?: { promptTokens?: number; completionTokens?: number; totalTokens?: number }
-): { promptTokens?: number; completionTokens?: number; totalTokens?: number } | undefined {
-    const source = captured || err?.tokenUsage || err?.usage || err?.usageMetadata;
-    const promptRaw = source?.promptTokens ?? source?.prompt_tokens ?? source?.promptTokenCount ?? err?.promptTokens;
-    const completionRaw = source?.completionTokens ?? source?.completion_tokens ?? source?.candidatesTokenCount ?? err?.completionTokens;
-    const totalRaw = source?.totalTokens ?? source?.total_tokens ?? err?.totalTokens;
+    captured?: { promptTokens?: number; completionTokens?: number; reasoningTokens?: number; totalTokens?: number }
+): { promptTokens?: number; completionTokens?: number; reasoningTokens?: number; totalTokens?: number } | undefined {
+    const source = captured || err?.tokenUsage || err?.usage || err?.usageMetadata || err;
+    const promptRaw = captured?.promptTokens ?? err?.tokenUsage?.promptTokens ?? err?.usage?.prompt_tokens ?? err?.usageMetadata?.promptTokenCount ?? err?.promptTokens ?? err?.prompt_tokens;
+    const completionRaw = captured?.completionTokens ?? err?.tokenUsage?.completionTokens ?? err?.usage?.completion_tokens ?? err?.usageMetadata?.candidatesTokenCount ?? err?.completionTokens ?? err?.completion_tokens;
+    const reasoningRaw = captured?.reasoningTokens ?? err?.reasoningTokens ?? err?.reasoning_tokens ?? err?.usage?.completion_tokens_details?.reasoning_tokens ?? err?.usageMetadata?.thoughtsTokenCount;
+    const totalRaw = captured?.totalTokens ?? source?.totalTokens ?? err?.total_tokens;
     const promptTokens = typeof promptRaw === 'number' && Number.isFinite(promptRaw) ? Math.max(0, Math.round(promptRaw)) : undefined;
     const completionTokens = typeof completionRaw === 'number' && Number.isFinite(completionRaw) ? Math.max(0, Math.round(completionRaw)) : undefined;
+    const reasoningTokens = typeof reasoningRaw === 'number' && Number.isFinite(reasoningRaw) ? Math.max(0, Math.round(reasoningRaw)) : undefined;
     const computedTotal = promptTokens !== undefined || completionTokens !== undefined
         ? (promptTokens ?? 0) + (completionTokens ?? 0)
         : undefined;
     const totalTokens = typeof totalRaw === 'number' && Number.isFinite(totalRaw) ? Math.max(0, Math.round(totalRaw)) : computedTotal;
-    if (promptTokens === undefined && completionTokens === undefined && totalTokens === undefined) return undefined;
+    if (promptTokens === undefined && completionTokens === undefined && reasoningTokens === undefined && totalTokens === undefined) return undefined;
     return {
         ...(promptTokens !== undefined ? { promptTokens } : {}),
         ...(completionTokens !== undefined ? { completionTokens } : {}),
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
         ...(totalTokens !== undefined ? { totalTokens } : {})
     };
 }
@@ -1274,7 +1280,7 @@ export class Agent {
                 const attemptEstimatedPromptTokens = estimateTokens(attemptPromptText);
                 let attemptCacheFingerprint = '';
                 let attemptEffectiveMaxTokens = 0;
-                let attemptTokenUsage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
+                let attemptTokenUsage: { promptTokens: number; completionTokens: number; reasoningTokens?: number; totalTokens: number } | undefined;
                 let attemptInFlightSeatCalls: number | undefined;
                 let attemptInFlightProviderCalls: number | undefined;
                 let attemptProviderElapsedMs: number | undefined;
@@ -1282,9 +1288,19 @@ export class Agent {
                     const adapter = ProviderRegistry.get(currentTarget.provider);
                     
                     const explicitTokens = config?.maxTokens ?? this.maxTokens;
-                    const effectiveMaxTokens = typeof explicitTokens === 'number' && Number.isFinite(explicitTokens) && explicitTokens > 0
+                    const baseEffectiveMaxTokens = typeof explicitTokens === 'number' && Number.isFinite(explicitTokens) && explicitTokens > 0
                         ? boundExplicitOutputCap(String(currentTarget.provider), targetModel, explicitTokens)
                         : getProviderMaxOutputTokens(String(currentTarget.provider), targetModel);
+                    const proposerTokenFloor = getProposerOutputTokenFloor(
+                        String(currentTarget.provider),
+                        currentTarget.modelName || this.modelName,
+                        seatHint,
+                        this.role
+                    );
+                    const effectiveMaxTokens = Math.max(
+                        baseEffectiveMaxTokens,
+                        Math.min(proposerTokenFloor, getProviderMaxOutputTokens(String(currentTarget.provider), currentTarget.modelName || this.modelName))
+                    );
                     attemptEffectiveMaxTokens = effectiveMaxTokens;
                     const effectiveConfig: AgentRunConfig = {
                         ...config,
@@ -1394,12 +1410,15 @@ export class Agent {
                                         (this.id === 'a1' || this.id === 'a2' || /\b(?:quant|market)\s*proposer\b|\bquant\b|\bmarket\s*analyst\b/i.test(this.role || ''));
                                     const slowNvidiaMaxMs = isCriticRole ? NVIDIA_CRITIC_MAX_TIMEOUT_MS : NVIDIA_ULTRA_MAX_TIMEOUT_MS;
                                     // The a1/a2 NVIDIA deadline follows the provider called on this attempt,
-                                    // so a Gemini-primary a1 seat gets 100s on its NVIDIA fallback.
+                                    // so a Gemini-primary a1 seat keeps its own budget on Gemini and gets 100s/150s on NVIDIA.
                                     // An explicit timeout from a direct caller (not the seat loop) stays authoritative.
                                     const isLongThinkingNvidiaTarget = isNvidiaLongThinkingProposerSeat(String(currentTarget.provider), seatHint, this.role);
+                                    const isMarketNvidiaTarget = isNvidiaMarketProposerSeat(String(currentTarget.provider), seatHint, this.role);
                                     const fromSeatLoop = Boolean((config as any)?.seatName);
                                     const explicitCallTimeout = !fromSeatLoop && (seatTimeoutBudgetMs !== undefined || config?.timeoutMs !== undefined);
-                                    const quantNvidiaRequestTimeoutMs = QUANT_NVIDIA_CALL_DEADLINE_MS - 2_000;
+                                    const quantNvidiaRequestTimeoutMs = isMarketNvidiaTarget
+                                        ? MARKET_NVIDIA_CALL_DEADLINE_MS - 2_000
+                                        : QUANT_NVIDIA_CALL_DEADLINE_MS - 2_000;
                                     const seatTargetTimeoutsMs = (config as any)?.seatTargetTimeoutsMs as Record<string, number> | undefined;
                                     const loopTargetTimeoutMs = fromSeatLoop
                                         ? seatTargetTimeoutsMs?.[String(currentTarget.provider || '').trim().toLowerCase()]
@@ -1534,6 +1553,8 @@ export class Agent {
                                                     },
                                                     durationMs: timeoutElapsedMs
                                                 };
+                                                const timeoutTokens = extractAttemptTokenFields(timeout);
+                                                console.warn(`[${this.role}][${timeoutProvider}] Attempt ${attempt} inside ${timeoutProvider}/${timeoutModel} failed elapsedMs=${timeoutElapsedMs} errorType=timeout promptChars=${timeout.promptChars ?? attemptPromptChars} completionTokens=${timeoutTokens?.completionTokens ?? '?'} reasoningTokens=${timeoutTokens?.reasoningTokens ?? '?'}`);
                                                 context.addEvent(timeoutAttemptEvent);
                                                 SwarmTracer.getInstance().logEvent(timeoutAttemptEvent);
                                             }
@@ -1760,6 +1781,8 @@ export class Agent {
                         });
                     }
                     const attemptTokenFields = extractAttemptTokenFields(null, attemptTokenUsage);
+                    const attemptElapsedMs = Math.max(0, Date.now() - attemptStartTime);
+                    console.info(`[${this.role}][${currentTarget.provider}] Attempt ${attempt}/${maxRetries} served elapsedMs=${attemptElapsedMs} errorType=none completionTokens=${attemptTokenFields?.completionTokens ?? '?'} reasoningTokens=${attemptTokenFields?.reasoningTokens ?? '?'}`);
                     const attemptEvent = {
                         agentRole: eventRole,
                         action: 'Seat Attempt',
@@ -1771,13 +1794,13 @@ export class Agent {
                             model: targetModel,
                             attempt,
                             outcome: 'success',
-                            elapsedMs: Math.max(0, Date.now() - attemptStartTime),
+                            elapsedMs: attemptElapsedMs,
                             failover: isFallback,
                             promptChars: attemptPromptChars,
                             estimatedPromptTokens: attemptEstimatedPromptTokens,
                             ...(attemptTokenFields || {})
                         },
-                        durationMs: Math.max(0, Date.now() - attemptStartTime)
+                        durationMs: attemptElapsedMs
                     };
                     context.addEvent(attemptEvent);
                     SwarmTracer.getInstance().logEvent(attemptEvent);
@@ -1865,8 +1888,8 @@ export class Agent {
                     const attemptErrorTypeForLog = classifyAttemptErrorType(err, errMsg, failure.status);
                     const attemptTokensForLog = extractAttemptTokenFields(err, attemptTokenUsage);
                     const tokenLog = attemptTokensForLog
-                        ? ` tokens=${attemptTokensForLog.promptTokens ?? '?'}/${attemptTokensForLog.completionTokens ?? '?'}`
-                        : '';
+                        ? ` tokens=${attemptTokensForLog.promptTokens ?? '?'}/${attemptTokensForLog.completionTokens ?? '?'} completionTokens=${attemptTokensForLog.completionTokens ?? '?'} reasoningTokens=${attemptTokensForLog.reasoningTokens ?? '?'}`
+                        : ' completionTokens=? reasoningTokens=?';
                     console.warn(`[${this.role}][${currentTarget.provider}] Attempt ${attempt}/${maxRetries} failed elapsedMs=${attemptElapsedForLog} errorType=${attemptErrorTypeForLog} promptChars=${attemptPromptChars} estimatedPromptTokens=${attemptEstimatedPromptTokens}${tokenLog}:`, errMsg);
 
                     const isMaxTokensFailure = failure.maxTokens;

@@ -107,7 +107,7 @@ export function reportAdapterTimeoutAttempt(
         error?: unknown;
         status?: number | null;
         body?: string;
-        tokenUsage?: { promptTokens?: number; completionTokens?: number; totalTokens?: number };
+        tokenUsage?: { promptTokens?: number; completionTokens?: number; reasoningTokens?: number; totalTokens?: number };
     }
 ): boolean {
     const err: any = params.error;
@@ -130,6 +130,9 @@ export function reportAdapterTimeoutAttempt(
     const completionTokens = timeoutTokenNumber(
         tokenSource?.completionTokens ?? tokenSource?.completion_tokens ?? tokenSource?.candidatesTokenCount ?? err?.completionTokens
     );
+    const reasoningTokens = timeoutTokenNumber(
+        tokenSource?.reasoningTokens ?? tokenSource?.reasoning_tokens ?? tokenSource?.completion_tokens_details?.reasoning_tokens ?? err?.reasoningTokens
+    );
     const totalTokens = timeoutTokenNumber(tokenSource?.totalTokens ?? tokenSource?.total_tokens ?? err?.totalTokens)
         ?? (promptTokens !== undefined || completionTokens !== undefined
             ? (promptTokens ?? 0) + (completionTokens ?? 0)
@@ -146,6 +149,7 @@ export function reportAdapterTimeoutAttempt(
         ...(estimatedPromptTokens > 0 ? { estimatedPromptTokens } : {}),
         ...(promptTokens !== undefined ? { promptTokens } : {}),
         ...(completionTokens !== undefined ? { completionTokens } : {}),
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
         ...(totalTokens !== undefined ? { totalTokens } : {})
     };
     const callback = options.onTimeoutAttempt;
@@ -375,6 +379,7 @@ export function parseStandardResponse(
         options.onTokenUsage?.({
             promptTokens: tokens.promptTokens,
             completionTokens: tokens.completionTokens,
+            ...(tokens.reasoningTokens !== undefined ? { reasoningTokens: tokens.reasoningTokens } : {}),
             totalTokens: tokens.promptTokens + tokens.completionTokens
         });
     } else {

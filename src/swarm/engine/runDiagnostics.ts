@@ -39,6 +39,7 @@ export interface SeatAttemptDiagnostic {
     estimatedPromptTokens?: number;
     promptTokens?: number;
     completionTokens?: number;
+    reasoningTokens?: number;
     totalTokens?: number;
     /** HTTP status returned by the provider for a failed attempt. */
     httpStatus?: number | null;
@@ -282,6 +283,7 @@ export function buildCompactRunDiagnostics(params: {
             const estimatedPromptTokens = numberField('estimatedPromptTokens');
             const promptTokens = numberField('promptTokens');
             const completionTokens = numberField('completionTokens');
+            const reasoningTokens = numberField('reasoningTokens');
             const totalTokens = numberField('totalTokens');
             const reason = typeof (out as any).reason === 'string' && (out as any).reason.trim()
                 ? (out as any).reason.trim()
@@ -354,6 +356,7 @@ export function buildCompactRunDiagnostics(params: {
                 ...(estimatedPromptTokens !== undefined ? { estimatedPromptTokens } : {}),
                 ...(promptTokens !== undefined ? { promptTokens } : {}),
                 ...(completionTokens !== undefined ? { completionTokens } : {}),
+                ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
                 ...(totalTokens !== undefined ? { totalTokens } : {}),
                 ...(hasOwn('httpStatus') ? { httpStatus } : {}),
                 ...(errorMessage ? { errorMessage } : {}),
