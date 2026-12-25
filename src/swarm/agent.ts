@@ -43,7 +43,7 @@ import {
     isGeminiProjectWideFailure,
     LimiterSkipError
 } from './providers/limiter.ts';
-import { preflightProviderBillingEligibility } from './providers/billingEligibility.ts';
+import { startProviderBillingPreflightEligibility } from './providers/billingEligibility.ts';
 import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, NVIDIA_CRITIC_MAX_TIMEOUT_MS, isNvidiaSuperModel } from './providers/nvidia.ts';
 import { parseRetryAfterMs } from './utils/httpTimeouts.ts';
 import { isModelDead, DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
@@ -1084,9 +1084,10 @@ export class Agent {
             }
 
             // Billing-eligibility guard: probe the provider once per run with a small real call.
-            // HTTP 402/code 2314 is a hard run-scoped billing_failure (zero retries, blocks the
-            // roster for this run). Timeouts/5xx/429 are preflight_unavailable and never block.
-            const billingGate = await preflightProviderBillingEligibility({
+            // The probe runs in the background so a seat never waits on it. HTTP 402/code 2314
+            // is a hard run-scoped billing_failure (zero retries, blocks the roster for this
+            // run, including late probe results). Timeouts/5xx/429 never block.
+            const billingGate = startProviderBillingPreflightEligibility({
                 provider: String(currentTarget.provider),
                 model: preCheck.targetModel,
                 apiKey: currentTarget.apiKey,

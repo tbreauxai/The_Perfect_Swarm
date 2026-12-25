@@ -14,6 +14,7 @@ export type BillingPreflightDecision =
     | 'billing_failure'
     | 'auth_failure'
     | 'preflight_unavailable'
+    | 'preflight_pending'
     | 'exempt';
 
 export interface BillingEligibilityResult {
@@ -32,8 +33,13 @@ export interface BillingEligibilityResult {
 const BILLING_CODE_2314_RE =
     /"code"\s*:\s*"?2314"?|\\?"code\\?"\s*:\s*\\?"?2314\\?"?|\bcode[\s:=]+2314\b|billing_no_api_budget_configured|you need a subscription to access this api/i;
 
+interface PreflightCacheEntry {
+    promise: Promise<BillingEligibilityResult>;
+    settled?: BillingEligibilityResult;
+}
+
 /** Per-run preflight cache: one result per provider per run, shared by all seats. */
-const runPreflightCache = new WeakMap<object, Map<string, Promise<BillingEligibilityResult>>>();
+const runPreflightCache = new WeakMap<object, Map<string, PreflightCacheEntry>>();
 /** Fallback scope for direct helper calls that do not supply a run object. */
 const fallbackRunScope: object = {};
 
@@ -303,41 +309,120 @@ export async function preflightProviderBillingEligibility(input: {
     }
     const existing = cache.get(provider);
     if (existing) {
-        const cachedResult = await existing;
-        const reason = cachedResult.reason;
-        return buildResult(
-            provider,
-            {
-                ...cachedResult,
-                reason,
-                ...(cachedResult.billingFailure
-                    ? { ok: false, billingFailure: true, decision: 'billing_failure' }
-                    : cachedResult.decision === 'auth_failure'
-                        ? { ok: false, billingFailure: false, decision: 'auth_failure' }
-                        : cachedResult.unavailable
-                            ? { ok: true, unavailable: true, decision: 'preflight_unavailable' }
-                            : cachedResult.exempt
-                                ? { ok: true, decision: 'exempt' }
-                                : { ok: true, decision: 'eligible' }),
-            },
-            startedAt,
-            true,
-        );
+        const cachedResult = await existing.promise;
+        return toCachedResult(provider, cachedResult, startedAt);
     }
 
-    const pending = runPreflightOnce({
+    const entry = createPreflightEntry(input);
+    cache.set(provider, entry);
+    const result = await entry.promise;
+    // Cache all outcomes for the run. A hard billing failure also clears the
+    // provider from the roster through globalProviderLimiter.
+    return result;
+}
+
+function toCachedResult(
+    provider: string,
+    cachedResult: BillingEligibilityResult,
+    startedAt: number,
+): BillingEligibilityResult {
+    return buildResult(
         provider,
+        {
+            ...cachedResult,
+            reason: cachedResult.reason,
+            ...(cachedResult.billingFailure
+                ? { ok: false, billingFailure: true, decision: 'billing_failure' }
+                : cachedResult.decision === 'auth_failure'
+                    ? { ok: false, billingFailure: false, decision: 'auth_failure' }
+                    : cachedResult.unavailable
+                        ? { ok: true, unavailable: true, decision: 'preflight_unavailable' }
+                        : cachedResult.exempt
+                            ? { ok: true, decision: 'exempt' }
+                            : { ok: true, decision: 'eligible' }),
+        },
+        startedAt,
+        true,
+    );
+}
+
+function createPreflightEntry(input: {
+    provider: string;
+    model: string;
+    apiKey: string;
+    aiClient?: GoogleGenAI;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+}): PreflightCacheEntry {
+    const entry = {} as PreflightCacheEntry;
+    entry.promise = runPreflightOnce({
+        provider: input.provider,
         model: input.model,
         apiKey: input.apiKey,
         aiClient: input.aiClient,
         signal: input.signal,
         timeoutMs: input.timeoutMs ?? BILLING_PREFLIGHT_TIMEOUT_MS,
+    }).then((result) => {
+        entry.settled = result;
+        return result;
     });
-    cache.set(provider, pending);
-    const result = await pending;
-    // Cache all outcomes for the run. A hard billing failure also clears the
-    // provider from the roster through globalProviderLimiter.
-    return result;
+    return entry;
+}
+
+/**
+ * Non-blocking preflight starter for seat calls.
+ *
+ * Starts the provider probe in the background (once per provider per run) and
+ * returns at once. A settled billing/auth failure still returns ok=false; a
+ * probe in flight returns preflight_pending and the seat call proceeds. A late
+ * 402/2314 still marks the provider ineligible for the rest of the run.
+ */
+export function startProviderBillingPreflightEligibility(input: {
+    provider: string;
+    model: string;
+    apiKey: string;
+    aiClient?: GoogleGenAI;
+    signal?: AbortSignal;
+    runScope?: object;
+    timeoutMs?: number;
+}): BillingEligibilityResult {
+    const provider = String(input.provider || '').trim().toLowerCase();
+    const startedAt = Date.now();
+    if (!(PROVIDER_ROSTER as readonly string[]).includes(provider)) {
+        return buildResult(provider, { decision: 'exempt', exempt: true, status: 200 }, startedAt);
+    }
+
+    const runScope = input.runScope ?? fallbackRunScope;
+    globalProviderLimiter.beginBillingRunScope(runScope);
+
+    let cache = runPreflightCache.get(runScope);
+    if (!cache) {
+        cache = new Map();
+        runPreflightCache.set(runScope, cache);
+    }
+    const existing = cache.get(provider);
+    if (existing) {
+        if (existing.settled) {
+            return toCachedResult(provider, existing.settled, startedAt);
+        }
+        return buildResult(provider, { decision: 'preflight_pending', status: null }, startedAt);
+    }
+
+    const entry = createPreflightEntry({ ...input, provider });
+    cache.set(provider, entry);
+    return buildResult(provider, { decision: 'preflight_pending', status: null }, startedAt);
+}
+
+/** Waits for the run's background probe for a provider (tests and callers that need the settled result). */
+export async function waitForProviderBillingPreflightEligibility(
+    runScope: object,
+    provider: string,
+): Promise<BillingEligibilityResult | null> {
+    const normalized = String(provider || '').trim().toLowerCase();
+    const entry = runPreflightCache.get(runScope)?.get(normalized);
+    if (!entry) return null;
+    if (entry.settled) return entry.settled;
+    return await entry.promise;
 }
 
 /** Clears the per-run preflight cache (tests). */

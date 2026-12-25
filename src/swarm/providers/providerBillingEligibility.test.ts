@@ -17,7 +17,11 @@ import {
     globalProviderLimiter,
     isBillingOrAuthError,
 } from './limiter.ts';
-import { preflightProviderBillingEligibility } from './billingEligibility.ts';
+import {
+    preflightProviderBillingEligibility,
+    startProviderBillingPreflightEligibility,
+    waitForProviderBillingPreflightEligibility,
+} from './billingEligibility.ts';
 
 const BILLING_2314_BODY = JSON.stringify({
     object: 'error',
@@ -125,21 +129,26 @@ describe('provider billing-eligibility guard', () => {
                 'nvidia-key',
             );
             agent.id = 'manager';
-            const runPromise = agent.run('Synthesize picks', context, {
+            // The seat call finishes without advancing timers: it does not wait on the probe.
+            const result: any = await agent.run('Synthesize picks', context, {
                 responseMimeType: 'application/json',
                 bypassCache: true,
             });
-            await vi.advanceTimersByTimeAsync(6500);
-            const result: any = await runPromise;
 
             expect(result.summary).toBe('Timed-out preflight did not block the run.');
             expect(preflightCalls).toBe(1);
             expect(seatCalls).toBe(1);
+
+            await vi.advanceTimersByTimeAsync(6500);
+            const probe = await waitForProviderBillingPreflightEligibility(context, 'nvidia');
+            expect(probe?.decision).toBe('preflight_unavailable');
+            expect(probe?.unavailable).toBe(true);
             expect(globalProviderLimiter.getSkipReason('nvidia')).toBeNull();
+            expect(globalProviderLimiter.getBillingEligibility('nvidia')).toBe('pending');
             const preflightEvent = context.events.find((e: any) => e.action === 'Provider Billing Preflight');
             expect(preflightEvent?.output).toMatchObject({
                 provider: 'nvidia',
-                decision: 'preflight_unavailable',
+                decision: 'preflight_pending',
             });
         } finally {
             vi.useRealTimers();
@@ -254,7 +263,7 @@ describe('provider billing-eligibility guard', () => {
         expect(preflightCount).toBe(1);
     });
 
-    it('a provider returning 402/code 2314 on preflight never reaches a seat and is blocked for the run', async () => {
+    it('a provider returning 402/code 2314 on preflight is blocked for the rest of the run', async () => {
         let cohereBodies: any[] = [];
         let groqBodies: any[] = [];
         const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: any, init?: any) => {
@@ -296,17 +305,17 @@ describe('provider billing-eligibility guard', () => {
         });
 
         expect(result.summary).toBe('Backup succeeded cleanly.');
-        // Cohere only received the tiny preflight call, never the seat prompt.
-        expect(cohereBodies).toHaveLength(1);
+        // The probe call is first; the seat call may proceed concurrently (non-blocking)
+        // and hits the 402 error path, or is skipped if the probe settled first.
+        expect(cohereBodies.length).toBeGreaterThanOrEqual(1);
+        expect(cohereBodies.length).toBeLessThanOrEqual(2);
         expect(cohereBodies[0].messages).toEqual([
             { role: 'user', content: 'Reply with the single word ok.' },
         ]);
-        expect(JSON.stringify(cohereBodies)).not.toContain('Synthesize picks');
-        // Groq received its preflight plus the real seat call.
-        expect(groqBodies.length).toBe(2);
-        expect(groqBodies[0].messages[0].content).toBe('Reply with the single word ok.');
-        expect(groqBodies[1].messages[0].content).toBe('Synthesize picks');
 
+        const probe = await waitForProviderBillingPreflightEligibility(context, 'cohere');
+        expect(probe?.decision).toBe('billing_failure');
+        expect(probe?.billingFailure).toBe(true);
         expect(globalProviderLimiter.getSkipReason('cohere', 'command-a-03-2025')).toContain(BILLING_FAILURE_REASON);
         expect(globalProviderLimiter.getBillingEligibility('cohere')).toBe('ineligible');
         expect(globalProviderLimiter.isAvailable('cohere', 'command-other-model')).toBe(false);
@@ -330,12 +339,166 @@ describe('provider billing-eligibility guard', () => {
         expect(cohereBodies).toHaveLength(cohereCallsBefore);
         // Groq eligibility was cached from the first preflight; only the seat call is new.
         expect(groqBodies.length).toBe(groqCallsBefore + 1);
-        expect(fetchSpy).toHaveBeenCalledTimes(4);
+        expect(fetchSpy).toHaveBeenCalledTimes(cohereBodies.length + groqBodies.length);
 
         const diag = buildCompactRunDiagnostics({ events: context.events, totalMs: 50 });
         const billingSkip = diag.failovers.find((f) => f.reason === BILLING_FAILURE_REASON);
         expect(billingSkip).toBeDefined();
         expect(billingSkip?.from.startsWith('cohere/')).toBe(true);
         expect(billingSkip?.durationMs).toBe(0);
+    });
+
+    it('a seat does not wait on a slow or hung probe and proceeds with its real call', async () => {
+        const probeControl: { resolve?: (result: { ok: boolean; status: number }) => void } = {};
+        let preflightCalls = 0;
+        let seatCalls = 0;
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            preflightBilling() {
+                preflightCalls += 1;
+                return new Promise((resolve) => {
+                    probeControl.resolve = resolve;
+                });
+            },
+            async call() {
+                seatCalls += 1;
+                return JSON.stringify({
+                    insights: ['Seat ran without waiting.'],
+                    anomalies: [],
+                    summary: 'Seat ran without waiting on the probe.',
+                    picks: [],
+                });
+            },
+        });
+        const context = new SwarmContext();
+        const agent = new Agent(
+            'Manager Node',
+            'nvidia/nemotron-3.5-lightning-30b-a3b',
+            'nvidia',
+            'nvidia-key',
+        );
+        agent.id = 'manager';
+        let timerId: any;
+        const result: any = await Promise.race([
+            agent.run('Synthesize picks', context, { responseMimeType: 'application/json', bypassCache: true }),
+            new Promise((_, reject) => {
+                timerId = setTimeout(() => reject(new Error('seat waited on probe')), 1000);
+            }),
+        ]);
+        clearTimeout(timerId);
+
+        expect(result.summary).toBe('Seat ran without waiting on the probe.');
+        expect(seatCalls).toBe(1);
+        expect(preflightCalls).toBe(1);
+        expect(globalProviderLimiter.getBillingEligibility('nvidia')).toBe('pending');
+
+        probeControl.resolve?.({ ok: true, status: 200 });
+        const probe = await waitForProviderBillingPreflightEligibility(context, 'nvidia');
+        expect(probe?.decision).toBe('eligible');
+        expect(globalProviderLimiter.getBillingEligibility('nvidia')).toBe('eligible');
+    });
+
+    it('a 402 probe blocks the provider for the rest of the run', async () => {
+        let preflightCalls = 0;
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            async preflightBilling() {
+                preflightCalls += 1;
+                return {
+                    ok: false,
+                    status: 402,
+                    message: BILLING_2314_BODY,
+                };
+            },
+            async call() {
+                return '{}';
+            },
+        });
+        const context = new SwarmContext();
+        const input = {
+            provider: 'nvidia',
+            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            apiKey: 'nvidia-key',
+            runScope: context,
+        };
+        const first = startProviderBillingPreflightEligibility(input);
+        expect(first.ok).toBe(true);
+        expect(first.decision).toBe('preflight_pending');
+
+        const settled = await waitForProviderBillingPreflightEligibility(context, 'nvidia');
+        expect(settled?.decision).toBe('billing_failure');
+        expect(settled?.billingFailure).toBe(true);
+        expect(globalProviderLimiter.getBillingEligibility('nvidia')).toBe('ineligible');
+
+        const second = startProviderBillingPreflightEligibility(input);
+        expect(second.ok).toBe(false);
+        expect(second.billingFailure).toBe(true);
+        expect(second.decision).toBe('billing_failure');
+        expect(preflightCalls).toBe(1);
+    });
+
+    it('a timed-out probe lets the call proceed and never blocks', async () => {
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            async preflightBilling() {
+                return await new Promise(() => {});
+            },
+            async call() {
+                return '{}';
+            },
+        });
+        const context = new SwarmContext();
+        const pending = startProviderBillingPreflightEligibility({
+            provider: 'nvidia',
+            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            apiKey: 'nvidia-key',
+            runScope: context,
+            timeoutMs: 10,
+        });
+        expect(pending.ok).toBe(true);
+        expect(pending.decision).toBe('preflight_pending');
+
+        const settled = await waitForProviderBillingPreflightEligibility(context, 'nvidia');
+        expect(settled?.decision).toBe('preflight_unavailable');
+        expect(settled?.unavailable).toBe(true);
+        expect(globalProviderLimiter.getSkipReason('nvidia')).toBeNull();
+        expect(globalProviderLimiter.getBillingEligibility('nvidia')).toBe('pending');
+    });
+
+    it('background probe runs at most once per provider per run', async () => {
+        const probeControl: { release?: () => void } = {};
+        let preflightCalls = 0;
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            preflightBilling() {
+                preflightCalls += 1;
+                return new Promise((resolve) => {
+                    probeControl.release = () => resolve({ ok: true, status: 200 });
+                });
+            },
+            async call() {
+                return '{}';
+            },
+        });
+        const context = new SwarmContext();
+        const input = {
+            provider: 'nvidia',
+            model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            apiKey: 'nvidia-key',
+            runScope: context,
+        };
+        expect(startProviderBillingPreflightEligibility(input).decision).toBe('preflight_pending');
+        expect(startProviderBillingPreflightEligibility(input).decision).toBe('preflight_pending');
+        expect(startProviderBillingPreflightEligibility(input).decision).toBe('preflight_pending');
+        expect(preflightCalls).toBe(1);
+
+        probeControl.release?.();
+        await waitForProviderBillingPreflightEligibility(context, 'nvidia');
+        expect(preflightCalls).toBe(1);
+
+        const cached = startProviderBillingPreflightEligibility(input);
+        expect(cached.decision).toBe('eligible');
+        expect(cached.cached).toBe(true);
+        expect(preflightCalls).toBe(1);
     });
 });
