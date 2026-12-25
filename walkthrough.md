@@ -4,10 +4,10 @@
 - 485 tests pass; live check on `e2de9ef` is clean; morning per-game seats still pick the strong analyst with fallbacks and the advisory Gemini critic after the merge; cut 4 is done.
 
 ## Cut 5 plan (planning only; `plan/cut-5-gate-fixes`)
-- Plan: `implementation_plan.md` top section `Complexity Cut 5 — Gate Fixes Implementation Plan`, base merged main `e2de9efdcba2f3c23c078dc9183b1a1d5e1ad5b1`.
+- Plan: `implementation_plan.md` top section `Complexity Cut 5 — Gate Fixes Implementation Plan`; cut 4 accepted on `e2de9efdcba2f3c23c078dc9183b1a1d5e1ad5b1`. Main advanced during planning to `dce07e617ffe953f462a09254662dd899bea83e2` (#441 seat-scope key numbers, reasoning reserve, afternoon base merge); branch merged `dce07e6` and refreshed gate line references. Gate logic is unchanged; parity remains against `e2de9ef` with #441 isolated (full engine matrix direct parent `dce07e6`).
 - Ordered open gate items: (1) `runLimits.isFullBoardPagedRun` raw scorecard gate (live: large auto-scorecard boards miss the 480s deadline; intentional budget change, approval needed); (2) `/api/swarm/backtest` forced boolean (offline backtests disagree with #433 routes; intentional mode-resolution change, approval needed); (3) remaining `AFTERNOON_SEAT_SCOPE` duplicate/inert gate cleanup (no behavior change; single helper in `seatScope.ts` used by cluster and engine; no approval).
 - Dropped/closed: audit #1 and route forced-boolean gates fixed by #433; `maxOutTokens`/`getSeatTimeoutBudget` removed cut 1; `params.anomalyDetection`/`params.workflow` HTTP auto-enable needs a contract change (dropped); retired GitHub active enumerations elsewhere; classic-run seat-scope expansion dropped.
-- Tests: `runLimits`, `backtest`, `scorecardMode.server`, `seatScope`, `seatScopeCriticFailover`, `scorecard`, then full lint/build/runtime suites. Parity harness against `e2de9ef` expects 0 diffs except approved Gate 1/2 rows. Rollback: one commit per gate. Plan PR is docs-only; no implementation, flags, env, migrations, deploy, merge, odds pull, or row writes.
+- Tests: `runLimits`, `backtest`, `scorecardMode.server`, `seatScope`, `seatScopeCriticFailover`, `scorecard`, then full lint/build/runtime suites. Parity harness against `e2de9ef` expects 0 diffs except approved Gate 1/2 rows (Gate 3 full output against `dce07e6` direct parent to isolate #441). Rollback: one commit per gate. Plan PR is docs-only; no implementation, flags, env, migrations, deploy, merge, odds pull, or row writes.
 
 ---
 

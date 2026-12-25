@@ -1,6 +1,6 @@
 # Cut 4 Accepted + Cut 5 Plan: Gate Fixes
 
-Branch: `plan/cut-5-gate-fixes` from merged main `e2de9efdcba2f3c23c078dc9183b1a1d5e1ad5b1` (cut 4 PR #439 + morning per-game PR #440). Planning only: no code, flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.
+Branch: `plan/cut-5-gate-fixes` from merged main; cut 4 accepted on `e2de9efdcba2f3c23c078dc9183b1a1d5e1ad5b1`. Main advanced during planning to `dce07e617ffe953f462a09254662dd899bea83e2` (#441 seat-scope key numbers, reasoning reserve, afternoon base merge); branch merged `dce07e6` and refreshed gate line references. Planning only: no code, flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.
 
 ## **[Stage 3 | Persona: QA Engineer]** (cut 4 accepted)
 - [x] Cut 4 accepted on `e2de9ef`: 485 tests pass; live check clean; morning per-game seats still pick the strong analyst with fallbacks and the advisory Gemini critic after the merge.
@@ -17,7 +17,7 @@ Branch: `plan/cut-5-gate-fixes` from merged main `e2de9efdcba2f3c23c078dc9183b1a
 - [x] Updated `walkthrough.md` with cut 5 plan summary and cut 4 acceptance evidence.
 
 ## **[Stage 5 | Persona: Git Master]** (cut 5 plan)
-- [x] Commit and push plan branch; open new PR against `main`; no merge or deploy.
+- [x] Commit plan branch (6edfed7), open PR #442 against `main`, merge newer main `dce07e6` (#441), refresh gate line references, and push update; no merge or deploy.
 
 ---
 
