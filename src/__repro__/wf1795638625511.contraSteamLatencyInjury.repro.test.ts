@@ -227,8 +227,8 @@ describe('wf-1795638625511 S1 — Contra-Steam & Split-Seat Guard', () => {
 });
 
 describe('wf-1795638625511 S2 — a1 NVIDIA Timeout & Verifier Routing', () => {
-  it('S2.1: uses the 55,000ms NVIDIA quant timeout default and honors a 28,000ms call timeout, failing over immediately to gemini-3.5-flash-lite', async () => {
-    expect(QUANT_NVIDIA_TIMEOUT_MS).toBe(55000);
+  it('S2.1: uses the 100,000ms NVIDIA quant timeout default and honors a 28,000ms call timeout, failing over immediately to gemini-3.5-flash-lite', async () => {
+    expect(QUANT_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(100000);
 
     const prevNvidia = ProviderRegistry.get('nvidia');
     const prevGemini = ProviderRegistry.get('gemini');

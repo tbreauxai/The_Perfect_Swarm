@@ -71,7 +71,8 @@ export function isAllowedFreeTierGeminiModel(id: string): boolean {
     return /^(?:gemini-3\.[1-9]-flash(?:-lite)?|gemma-4-\d+b(?:-a\d+b)?-it)$/i.test(norm);
 }
 
-export const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000; // short TTL for cached catalogue reads; refresh runs in the background
+export const CATALOG_CACHE_TTL_MS = 5 * 60 * 1000; // cached catalogue read freshness window; never triggers probes
+export const CATALOG_PROBE_MIN_INTERVAL_MS = 12 * 60 * 60 * 1000; // live model probes run at most twice per 24h
 export type CatalogProbeStatus = 'unchecked' | 'fresh' | 'stale';
 
 export interface ProviderCatalogSnapshot {
@@ -396,10 +397,33 @@ export async function refreshProviderCatalogIfStale(
     }
     await loadCatalogState(store);
     const lastRefreshAt = catalogLastRefreshAt ?? catalogState.lastProbeAt;
-    if (typeof lastRefreshAt === 'number' && now - lastRefreshAt < CATALOG_CACHE_TTL_MS) {
+    const lastProbeAt = catalogState.lastProbeAt;
+    const lastActivityAt = typeof lastRefreshAt === 'number' && typeof lastProbeAt === 'number'
+        ? Math.max(lastRefreshAt, lastProbeAt)
+        : (lastRefreshAt ?? lastProbeAt);
+    if (typeof lastActivityAt === 'number' && now - lastActivityAt < CATALOG_PROBE_MIN_INTERVAL_MS) {
         return false;
     }
-    await probeAllProviders(env, store, { daily: false, now });
+    await probeAllProviders(env, store, { daily: true, now });
+    return true;
+}
+
+/**
+ * Daily scheduled probe with the same 12h floor, so the startup catch-up,
+ * background refresh and daily timer together run at most twice per 24h.
+ */
+export async function probeProviderCatalogScheduled(
+    env: Record<string, any> = {},
+    store: QdrantLearningStore = getDefaultLearningStore(),
+    now: number = Date.now()
+): Promise<boolean> {
+    if (probeAllPromise) return false;
+    await loadCatalogState(store);
+    const lastProbeAt = catalogState.lastProbeAt;
+    if (typeof lastProbeAt === 'number' && now - lastProbeAt < CATALOG_PROBE_MIN_INTERVAL_MS) {
+        return false;
+    }
+    await probeAllProviders(env, store, { daily: true, now });
     return true;
 }
 

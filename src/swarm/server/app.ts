@@ -7,9 +7,9 @@ import { initBenchmarker } from '../benchmark.ts';
 import type { SwarmServerOptions, SwarmServerApp } from './types.ts';
 import { restoreLearningState } from './learningState.ts';
 import {
-    CATALOG_CACHE_TTL_MS,
     ensureCatalogProbeFresh,
     probeAllProviders,
+    probeProviderCatalogScheduled,
     refreshProviderCatalogIfStale
 } from './modelsProvider.ts';
 import { createAppAuthMiddleware } from './appAuth.ts';
@@ -105,21 +105,13 @@ export function createSwarmServer(options: SwarmServerOptions = {}): SwarmServer
         console.warn('[catalog] startup catch-up failed:', err?.message || err)
     );
 
-    // Keep the in-memory provider catalogue warm on a short TTL. Request handlers
-    // read the cached snapshot and never trigger provider probes.
+    // Request handlers read the cached snapshot and never trigger provider probes.
+    // Live probes are limited to the startup catch-up and the daily timer (max two per 24h).
     refreshProviderCatalogIfStale(serverEnv).catch((err) =>
         console.warn('[catalog] background refresh failed:', err?.message || err)
     );
 
     if (typeof setInterval !== 'undefined') {
-        const catalogRefreshTimer = setInterval(() => {
-            const env = typeof process !== 'undefined' ? (process.env as Record<string, any>) : {};
-            refreshProviderCatalogIfStale(env).catch((err) =>
-                console.warn('[catalog] background refresh failed:', err?.message || err)
-            );
-        }, CATALOG_CACHE_TTL_MS);
-        (catalogRefreshTimer as any).unref?.();
-
         // The free Render instance may sleep through 3 AM; probe once per Chicago date when awake.
         let lastProbeDateKey = '';
         const dailyProbeTimer = setInterval(() => {
@@ -127,7 +119,7 @@ export function createSwarmServer(options: SwarmServerOptions = {}): SwarmServer
             if (!dateKey) return;
             lastProbeDateKey = dateKey;
             const env = typeof process !== 'undefined' ? process.env : {};
-            probeAllProviders(env as Record<string, any>).catch((err) =>
+            probeProviderCatalogScheduled(env as Record<string, any>).catch((err) =>
                 console.warn('[catalog] scheduled probe failed:', err?.message || err)
             );
         }, 15 * 60 * 1000);
