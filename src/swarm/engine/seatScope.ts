@@ -162,7 +162,9 @@ function renderDossier(dossier: LegDossier | undefined): string[] {
         const text = clampText(value, max);
         if (text) lines.push(`- ${label}: ${text}`);
     };
-    add('Key numbers', dossier.keyNumbers, 200);
+    const keyNumbers = clampText(dossier.keyNumbers, 200);
+    if (/^Market:\s*/i.test(keyNumbers)) add('Market', keyNumbers.replace(/^Market:\s*/i, ''), 200);
+    else add('Key numbers', keyNumbers, 200);
     add('Form', dossier.form, 180);
     add('Injuries', dossier.injuries, 180);
     add('Ratings', dossier.ratings, 140);
@@ -178,7 +180,7 @@ function renderDossier(dossier: LegDossier | undefined): string[] {
 function describeScopedOversizedPart(prompt: string): { part: string; chars: number } {
     const markers: Array<{ part: string; re: RegExp }> = [
         { part: 'proposed legs', re: /PROPOSED LEGS - REVIEW ONLY THESE LEGS|PROPOSED LEGS AND CRITIC RISKS/i },
-        { part: 'key-numbers block', re: /Game key numbers:|Key numbers:/i },
+        { part: 'key-numbers block', re: /Game key numbers:|Key numbers:|(?:^|\n)- Market:/i },
         { part: 'critic risks', re: /Critic risks:/i },
         { part: 'manager brief', re: /Manager brief from the prior round:/i }
     ];
@@ -944,16 +946,80 @@ function extractHealthAndOuts(injuries: string): string | undefined {
 }
 
 function marketSegments(market: string): string[] {
-    return String(market || '').split(/[|\n]/).map((s) => s.trim()).filter(Boolean);
+    const cleaned = String(market || '')
+        .replace(/\[MARKET MOVEMENT:[^\]]*\]/gi, ' ')
+        .replace(/\[[^\]]*\]/g, ' ');
+    return cleaned
+        .split(/[|\n]/)
+        .map((s) => s.replace(/[[\]]/g, ' ').replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+}
+
+function fitMarketLine(line: string, max = 190): string {
+    if (line.length <= max) return line;
+    const deltaMatch = line.match(/ \(move [^)]+\)$/);
+    const suffix = deltaMatch?.[0] || '';
+    const core = suffix ? line.slice(0, -suffix.length) : line;
+    const pair = core.match(/^(Market: open )(.*?)( -> current )(.*)$/);
+    if (pair) {
+        const available = Math.max(24, max - pair[1]!.length - pair[3]!.length - suffix.length);
+        const openBudget = Math.max(12, Math.floor(available * 0.45));
+        const currentBudget = Math.max(12, available - openBudget);
+        return `${pair[1]}${clampText(pair[2], openBudget)}${pair[3]}${clampText(pair[4], currentBudget)}${suffix}`;
+    }
+    return clampText(line, max);
 }
 
 function extractMarketKeyNumbers(market: string, rows?: string): string | undefined {
-    const segs = marketSegments(market).filter((s) => /^(?:Open|Current|Spread|Line|Total|Delta)\b/i.test(s) || /(?:open|current)\s*:/i.test(s));
-    if (segs.length > 0) return clampText(segs.slice(0, 2).join(' | '), 190);
+    const segs = marketSegments(market);
+    let open = '';
+    let current = '';
+    let delta = '';
+    let divergence = '';
+    const otherLabelled: string[] = [];
+    for (const seg of segs) {
+        const pair = seg.match(/^(?:(?:Spread|Total|Line|ML|Moneyline)\s*:\s*)?Open(?:\s*:\s*|\s+)(.+?)\s*->\s*(?:Current|Latest)(?:\s*:\s*|\s+)(.+)$/i);
+        if (pair) {
+            if (!open) open = pair[1]!.trim();
+            if (!current) current = pair[2]!.trim();
+            continue;
+        }
+        const labelled = seg.match(/^(Open|Current|Latest|Delta|Divergence|Spread|Total|Line|ML|Moneyline)(?:\s*:\s*|\s+)(.+)$/i);
+        if (!labelled) continue;
+        const label = labelled[1]!.trim().toLowerCase();
+        const value = labelled[2]!.trim();
+        if (label === 'open') {
+            if (!open) open = value;
+        } else if (label === 'current' || label === 'latest') {
+            if (!current) current = value;
+        } else if (label === 'delta') {
+            if (!delta) delta = value;
+        } else if (label === 'divergence') {
+            if (!divergence) divergence = value;
+        } else {
+            otherLabelled.push(`${labelled[1]!.trim()}: ${value}`);
+        }
+    }
+    const meaningfulDivergence = divergence && !/^(?:none|n\/a|na|unknown|unavailable|-)$/i.test(divergence)
+        ? divergence
+        : '';
+    if (open || current) {
+        let line = `Market: open ${open || '-'} -> current ${current || '-'}`;
+        if (delta) line += ` (move ${delta})`;
+        if (meaningfulDivergence) {
+            const withDivergence = `${line} | Divergence: ${meaningfulDivergence}`;
+            if (withDivergence.length <= 190) line = withDivergence;
+        }
+        return fitMarketLine(line);
+    }
+    const fallbackParts = [...otherLabelled];
+    if (delta) fallbackParts.push(`Delta: ${delta}`);
+    if (meaningfulDivergence) fallbackParts.push(`Divergence: ${meaningfulDivergence}`);
+    if (fallbackParts.length > 0) return clampText(`Market: ${fallbackParts.join(' | ')}`, 190);
     const rowText = String(rows || '').trim();
     if (rowText) return clampText(rowText, 190);
-    const text = String(market || '').trim();
-    return text && !/^Unavailable$/i.test(text) ? clampText(text, 160) : undefined;
+    const text = marketSegments(market).join(' | ');
+    return text && !/^Unavailable$/i.test(text) ? clampText(`Market: ${text}`, 190) : undefined;
 }
 
 function extractMarketLineMove(market: string): string | undefined {

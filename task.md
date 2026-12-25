@@ -1,3 +1,12 @@
+## **[Scoped Market Key-Numbers Fix | 2026-12-25 | `fix/seat-scope-market-key-numbers`]**
+Base: `main` `bc9a2df9`. Fixes scoped prompt key-numbers line leaking `spread]` and dropping Delta (`- Key numbers: spread] | Open: ... -> Current: ...`).
+- [x] Architect: `extractMarketKeyNumbers` split the raw summary on pipes/newlines and sliced the first two matching segments, which leaked the header fragment and dropped Delta/Divergence.
+- [x] Codesmith: strip `[MARKET MOVEMENT: ...]` tags, parse labelled Open/Current/Latest/Delta/Divergence segments, and render a clean `- Market: open X -> current Y (move Z)` line; keep Delta and include meaningful Divergence when it fits the existing 190-char key-numbers budget, preserving provider prompt cap and lesson trimming order.
+- [x] QA: added regression with the real NFL summary (`away Houston Texans -5.5` -> `-6.5`, `Delta: -1`), asserting no `]`/`spread]` fragment and that open, current, delta appear; also checks meaningful Divergence is kept. Changed-path tests 3 files / 31 tests pass (`seatScope`, `criticPromptBudget`, `seatScopeCriticFailover`); `npm run lint` exit 0; `npm run build` exit 0.
+- [x] Git Master: commit `3bae21f`, pushed `fix/seat-scope-market-key-numbers`, opened PR **#446** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/446); no merge, deploy, flag/env change, or odds pull.
+
+---
+
 ## **[No-Legs No-Play Label Fix | 2026-12-25 | `fix/no-legs-no-play-label`]**
 Base: `main` `e2d35ee2`. Fixes scoped no-legs skip being relabeled `NO PLAY — Risk Critic Unavailable`.
 - [x] Architect: seat scope skip for `no_proposed_legs` flows into critic integrity guard, which marks critic required/unavailable even though critic never ran.
