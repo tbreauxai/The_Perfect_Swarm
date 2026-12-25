@@ -48,6 +48,7 @@ import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import { getModelCapabilities } from '../capabilityRegistry.ts';
 import { isScorecardMode } from './scorecard.ts';
+import { isAfternoonSeatScopeActive } from './seatScope.ts';
 import { evaluateEarlyExit } from './earlyExit.ts';
 import { isGuardedZeroPickShortCircuit } from './guardedZeroPickShortCircuit.ts';
 import type { DossierDataGap, UnifiedSlateDossier } from './unifiedDossier.ts';
@@ -727,8 +728,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             const isCriticSeat = (a: Agent) => /critic|\brisk\b/i.test(a.role) || /critic|\brisk\b/i.test((a as any).id || '');
             // Only defer the critic when the engine will really run the scoped pass.
             // The scoped pass needs the scorecard blackboard, which is built only in scorecard mode.
-            const seatScopeSkipCritic =
-                Boolean((params as any).afternoonSeatScope) && isScorecardMode(params, settings);
+            const seatScopeSkipCritic = isAfternoonSeatScopeActive(params, isScorecardMode(params, settings));
             const proposerEntries = analysts.map((analyst, idx) => ({ analyst, idx })).filter(e => !isCriticSeat(e.analyst));
             const criticEntries = seatScopeSkipCritic
                 ? []

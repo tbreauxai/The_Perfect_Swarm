@@ -199,10 +199,12 @@ import { buildAfternoonDrilldownMetrics } from '../morning/afternoonBase.ts';
 import {
     buildSeatScopeEventContext,
     collectProposedLegs,
+    isAfternoonSeatScopeActive,
     parseJsonObjectFromText,
     priceFromSnapshotData,
     runSeatScopedSynthesis
 } from './seatScope.ts';
+import { seatBudget } from '../promptFitPolicy.ts';
 import { renderCriticPrompt } from './scorecardCritic.ts';
 import { renderScorecardManagerPrompt } from './scorecardManager.ts';
 export { buildCompactRunDiagnostics, buildSeatModelSummary, type CompactRunDiagnostics };
@@ -267,6 +269,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
     const unsubscribe = onEvent ? context.subscribe(onEvent) : undefined;
     // R2: opt-in scorecard + blackboard flow (request or settings); never for morning_judge.
     const scorecardMode = isScorecardMode(params, settings);
+    const afternoonSeatScopeActive = isAfternoonSeatScopeActive(params, scorecardMode);
 
     try {
         // A client disconnect or run deadline stops the run before any provider call.
@@ -901,6 +904,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
             const stageSpecialistPicks: any[] = [];
             const stageSeatScorecards: any[] = [];
             let seatScopeCriticSuccess = false;
+            let seatScopeSkippedNoLegs = false;
 
             // R2-S3: blackboard = { brief, scorecards, degraded, citedRows } (scorecardMode only).
             const blackboard = scorecardMode
@@ -1480,12 +1484,26 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 output: { verdictV1: true, analystSeats: ["a1", "a2"], picks: 0, criticCalled: false, managerCalled: false },
                                 durationMs: 0
                             });
-                        } else if (blackboard && scorecardMode && params.afternoonSeatScope) {
+                        } else if (blackboard && afternoonSeatScopeActive) {
                             // AFTERNOON_SEAT_SCOPE: analysts already saw the full board in the cluster.
                             // Critic sees only proposed legs; manager sees proposals + risks + scope + constraints.
                             const isCriticAgent = (a: any) => /critic|\brisk\b/i.test(String(a?.role || '')) || /critic|\brisk\b/i.test(String(a?.id || ''));
                             const proposerAgents = analysts.filter((a) => !isCriticAgent(a));
                             const criticAgent = dedicatedCriticAgent || analysts.find((a) => isCriticAgent(a)) || null;
+                            const scopedPromptCap = (agent: any): number | undefined => {
+                                if (!agent) return undefined;
+                                const targets: Array<{ provider?: string; modelName?: string }> = [
+                                    { provider: agent.provider, modelName: agent.modelName }
+                                ];
+                                const fallbacks = typeof agent.getFallbacks === 'function'
+                                    ? agent.getFallbacks()
+                                    : (Array.isArray(agent.fallbacks) ? agent.fallbacks : []);
+                                if (Array.isArray(fallbacks)) targets.push(...fallbacks);
+                                const caps = targets
+                                    .map(t => seatBudget(t.provider, t.modelName).maxPromptChars)
+                                    .filter((n): n is number => typeof n === 'number' && n > 0);
+                                return caps.length > 0 ? Math.min(...caps) : undefined;
+                            };
                             const seatScopeEventContext = buildSeatScopeEventContext(
                                 (unifiedSlateDossier as any)?.entries || []
                             );
@@ -1509,6 +1527,8 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             const managerBaselinePrompt = renderScorecardManagerPrompt(blackboard as any);
                             let seatScopeMetrics: any;
                             if (!criticAgent || round1Legs.length === 0) {
+                                const skipReason = !criticAgent ? 'no_critic_agent' : 'no_proposed_legs';
+                                seatScopeSkippedNoLegs = skipReason === 'no_proposed_legs';
                                 seatScopeMetrics = {
                                     criticPromptCharsBefore: criticBaselinePrompt.length,
                                     criticPromptCharsAfter: 0,
@@ -1518,13 +1538,20 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     callsWithSecondRound: 8,
                                     secondRoundUsed: false,
                                     callLog: [],
-                                    skipped: !criticAgent ? 'no_critic_agent' : 'no_proposed_legs'
+                                    skipped: skipReason
                                 };
+                                const skipText = seatScopeSkippedNoLegs
+                                    ? 'NO PLAY: no leg was proposed, so the Risk Critic was not called.'
+                                    : 'Seat scope skipped: no critic seat configured.';
                                 finalAnalysis = {
-                                    ui_title: 'No play',
+                                    ui_title: seatScopeSkippedNoLegs ? 'NO PLAY — No Proposed Legs' : 'No play',
                                     picks: [],
                                     legs: [],
-                                    reason: !criticAgent ? 'Seat scope skipped: no critic seat configured.' : 'No proposed legs to review.',
+                                    reason: skipText,
+                                    summary: skipText,
+                                    analysis: skipText,
+                                    pass: true,
+                                    status: 'no_play',
                                     wageringPass: true,
                                     seat_scope_metrics: seatScopeMetrics
                                 };
@@ -1553,6 +1580,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                         latestPriceForRow: (row: string) => priceFromSnapshotData(data || '', row),
                                         baselineCriticPromptChars: criticBaselinePrompt.length,
                                         baselineManagerPromptChars: managerBaselinePrompt.length,
+                                        historicalContext: rawHistoricalContext || historicalContext,
+                                        criticPromptMaxChars: scopedPromptCap(criticAgent),
+                                        managerPromptMaxChars: scopedPromptCap(managerAgent),
                                         runAnalystRound2: async (gapPrompt: string) => {
                                             const gapLegs: any[] = [];
                                             for (const analyst of proposerAgents) {
@@ -1606,11 +1636,15 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     finalAnalysis = result.finalAnalysis;
                                     finalAnalysis.seat_scope_metrics = seatScopeMetrics;
                                     seatScopeCriticSuccess = result.criticRisks !== null;
+                                    const criticLessons = seatScopeMetrics.criticLessons;
+                                    const criticLessonNote = criticLessons
+                                        ? `; critic ran with ${criticLessons.keptLessons} of ${criticLessons.totalLessons} lessons${criticLessons.droppedLessons > 0 ? ` (dropped: ${criticLessons.droppedLessonIds.join(', ') || criticLessons.droppedLessons})` : ''}`
+                                        : '';
                                     context.addEvent({
                                         agentRole: 'System Orchestrator',
                                         action: 'Seat Scope Synthesis',
                                         modelName: 'Local/SeatScope',
-                                        prompt: `Seat scope: critic prompt ${seatScopeMetrics.criticPromptCharsBefore} -> ${seatScopeMetrics.criticPromptCharsAfter} chars; manager prompt ${seatScopeMetrics.managerPromptCharsBefore} -> ${seatScopeMetrics.managerPromptCharsAfter} chars; second round: ${seatScopeMetrics.secondRoundUsed ? 'yes' : 'no'}`,
+                                        prompt: `Seat scope: critic prompt ${seatScopeMetrics.criticPromptCharsBefore} -> ${seatScopeMetrics.criticPromptCharsAfter} chars; manager prompt ${seatScopeMetrics.managerPromptCharsBefore} -> ${seatScopeMetrics.managerPromptCharsAfter} chars; second round: ${seatScopeMetrics.secondRoundUsed ? 'yes' : 'no'}${criticLessonNote}`,
                                         output: seatScopeMetrics,
                                         durationMs: 0
                                     });
@@ -1880,7 +1914,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             ? { notes: scCritic.key_risk.trim() }
                             : (scCritic.unstructured && scCritic.text ? { notes: String(scCritic.text).trim() } : {}))
                     });
-                } else if (deepAnalysisRequested && !guardedZeroPickShortCircuit && !(params.afternoonSeatScope && seatScopeCriticSuccess)) {
+                } else if (deepAnalysisRequested && !guardedZeroPickShortCircuit && !seatScopeSkippedNoLegs && !(afternoonSeatScopeActive && seatScopeCriticSuccess)) {
                     // L87: a critic seat can run inside the analyst cluster and land in blackboard.scorecards
                     // without setting blackboard.critic (e.g. both proposer seats failed). Treat that parsed
                     // critic scorecard as a healthy critic instead of an audit failure.
@@ -2271,6 +2305,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         r && typeof r === 'object' && !(isCriticSeatLabel(r.seat) || isCriticSeatLabel(r.role))
                     );
                     const criticRequired =
+                        !seatScopeSkippedNoLegs &&
                         !clusterResult.earlyExitTriggered &&
                         !guardedZeroPickShortCircuit &&
                         ((scorecardMode && deepAnalysisRequested) ||
@@ -2280,11 +2315,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             Boolean(scCriticFinal) ||
                             degradedCriticLabels.length > 0);
                     const criticUnavailable =
-                        stage2CriticAuditFailed ||
-                        scCriticUnavailable ||
-                        workflowLifecycleResult?.criticAuditFailed === true ||
-                        (!seatScopeCriticSuccess && degradedCriticLabels.length > 0) ||
-                        (criticRequired && !criticParsed);
+                        !seatScopeSkippedNoLegs &&
+                        (stage2CriticAuditFailed ||
+                            scCriticUnavailable ||
+                            workflowLifecycleResult?.criticAuditFailed === true ||
+                            (!seatScopeCriticSuccess && degradedCriticLabels.length > 0) ||
+                            (criticRequired && !criticParsed));
                     const criticSeatOk =
                         criticParsed &&
                         !scCriticUnavailable &&

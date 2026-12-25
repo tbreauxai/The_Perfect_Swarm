@@ -1,6 +1,6 @@
 # Remove Invented Completion-Token Caps
 
-Branch `freebuff/remove-invented-token-caps` from main `dce07e617ffe953f462a09254662dd899bea83e2`. One PR; no merge, deploy, flag, env, migration, or odds pull.
+Branch `freebuff/remove-invented-token-caps` from main `bc9a2df979529b5f95755c5732209d9411f74a21` (rebased over PRs #442–#444; original base `dce07e6`). One PR; no merge, deploy, flag, env, migration, or odds pull.
 
 ## Audit table (main lines)
 
@@ -30,13 +30,50 @@ Branch `freebuff/remove-invented-token-caps` from main `dce07e617ffe953f462a0925
 - Default seat completion budget is the provider real model maximum (`getProviderMaxOutputTokens`): Gemini 65,536; NVIDIA Super 131,072; NVIDIA/OpenRouter/Cloudflare/Cohere command-a-plus/Groq gpt-oss 65,536; Cohere command-a 8,192; Cloudflare gpt-oss 32,768; Groq qwen 16,384. Explicit caps are bounded only by real max; reasoning reserve is added only when an explicit cap still binds (clamped to real max; no-op at provider max).
 - Groq keeps the 7,000 TPM remainder: no invented 2,000/1,500 cap, no <800 skip; sends any >=1 remainder, prunes input history when a scorecard cap exceeds the remainder.
 - Removed all invented constants/functions listed above. Real limits kept: Groq prompt chars, Gemini 1,048,576 window, input caps, paging, timeouts, probes.
-- Lesson trimming replaces seat failure in `analystExecution` and `promptFitPolicy`; dropped blocks recorded in run debug and event.
+- Lesson trimming uses main's `fitLessonSectionToBudget` (lesson-first order, `Retrieved N of M` header) as the base in `analystExecution` and `promptFitPolicy`; zero-lesson overflow trims low-priority blocks and dropped blocks are recorded in run debug and events. No duplicate helper.
 - Regression tests: new `src/swarm/providers/inventedTokenCaps.test.ts` (5 tests), prompt trim tests in `promptFitPolicy.test.ts`, no-cap capture in `offlineReflection.test.ts`; updated changed-path tests and two repro tests that pinned the removed Groq 1,500 and OpenRouter 1,800 caps.
 
 ## Checks
 - Changed-path tests: 21 files passed; new regression file 5/5.
 - `npm run lint` exit 0; `npm run build` exit 0; architecture map regenerated; `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0.
-- Full unit: 390 passed / 10 failed files; 3,194 passed / 11 failed / 6 skipped tests. All 10 failed files reproduce on clean `dce07e6` in focused runs (`dailyLoop` manager-leg, `seatIndependence` 2 timeouts, `failover-timeout` L44, and 7 stale `__repro__` timeout/floor/fallback expectations). No changed-path regression.
+- Pre-rebase full unit: 390 passed / 10 failed files; 3,194 passed / 11 failed / 6 skipped tests. All 10 failed files reproduce on clean `dce07e6` in focused runs.
+- Post-rebase (`bc9a2df9`): changed-path 21 files / 240 tests pass; `npm run lint` exit 0; `npm run build` exit 0; architecture map regenerated; `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0. Main lesson-trim suites (`lessonWholeText`, `seatScope`) pass with the merged code.
+
+---
+
+# Cut 5 Gate 3 Implementation (Afternoon Seat Scope Gate Helper)
+
+Branch: `plan/cut-5-gate-fixes` (PR #442, base `dce07e6` merged main with #441). Gate 3 only; Gate 1 and Gate 2 untouched pending Tyler approval.
+
+## Gate 3 changes
+- `src/swarm/engine/seatScope.ts`: added `isAfternoonSeatScopeActive(params, scorecardMode)` returning `Boolean(params?.afternoonSeatScope) && scorecardMode`.
+- `src/swarm/engine/clusterPipeline.ts`: `seatScopeSkipCritic` uses the helper with `isScorecardMode(params, settings)`; route env checks unchanged.
+- `src/swarm/engine/index.ts`: computed `afternoonSeatScopeActive` after `scorecardMode`; scoped synthesis branch and deep-analysis guard use it. No prompt, seat order, budget, contract, event, or debug change.
+- Tests: `seatScope.test.ts` helper truth table; `seatScopeCriticFailover.test.ts` settings-derived scoped-pass regression with `scorecardMode` omitted.
+
+## Gate 3 verification
+- Changed-path tests first: 6 files / 73 tests passed (`seatScope.test.ts`, `seatScopeCriticFailover.test.ts`, `scorecardMode.server.test.ts`, `scorecard.test.ts`, `runLimits.test.ts`, `backtest.test.ts`).
+- `npm run lint` exit 0; `npm run build` exit 0; `npm run test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0; architecture map generated with no diff.
+- Parity dump against `e2de9ef` with #441 isolated:
+  - Gate truth table: 648 cases (flag off/unset/on x explicit scorecard unset/true/false x settings scorecard unset/true/false x 3 tasks x workflow unset/anomaly x responseSchema unset/morning_judge x anomalyDetection unset/true): base old effective gate and new helper identical SHA-256 `521b00734cd72c3ac51d6b19d50a60d72c138d8a51a6b40620a71f97078fb1d9`; 59 active; 0 old-formula mismatches.
+  - Engine gate projection vs `e2de9ef`: 48 scenarios (flag off/on x explicit scorecard unset/true/false x settings scorecard unset/true x classic/anomaly task x responseSchema unset/morning_judge), local mock providers only: identical SHA-256 `474bcd1363720e0bdbd426222a21fc42b7bbb2356cc8797dde0c39e851197ea2`; 0 diffs; 0 errors.
+  - Full engine outputs vs direct parent `dce07e6` (#441 isolated): 48 scenarios; provider call order and prompt hashes, event role/action/model sequence, and normalized finalAnalysis (dynamic ids/timing counters excluded) identical SHA-256 `93ccff28679f20b27c9dd32ebb17aec163e4ea756316ae82e8a39e1db9e57da7`; 0 diffs. `git diff e2de9ef..dce07e6` has no gate-condition changes.
+  - Temporary harness and extracted base trees removed before commit.
+- Gate 1 and Gate 2 untouched: no diff in `runLimits.ts`, `routes/analyze.ts`, `streaming.ts`, or their tests.
+- Rollback: revert this Gate 3 commit; no flags, env, migrations, deploy, odds pull, or persistent writes.
+
+---
+
+# Cut 4 Accepted + Cut 5 Plan (Gate Fixes)
+
+## Cut 4 accepted on merged main `e2de9ef`
+- 485 tests pass; live check on `e2de9ef` is clean; morning per-game seats still pick the strong analyst with fallbacks and the advisory Gemini critic after the merge; cut 4 is done.
+
+## Cut 5 plan (planning only; `plan/cut-5-gate-fixes`)
+- Plan: `implementation_plan.md` top section `Complexity Cut 5 — Gate Fixes Implementation Plan`; cut 4 accepted on `e2de9efdcba2f3c23c078dc9183b1a1d5e1ad5b1`. Main advanced during planning to `dce07e617ffe953f462a09254662dd899bea83e2` (#441 seat-scope key numbers, reasoning reserve, afternoon base merge); branch merged `dce07e6` and refreshed gate line references. Gate logic is unchanged; parity remains against `e2de9ef` with #441 isolated (full engine matrix direct parent `dce07e6`).
+- Ordered open gate items: (1) `runLimits.isFullBoardPagedRun` raw scorecard gate (live: large auto-scorecard boards miss the 480s deadline; intentional budget change, approval needed); (2) `/api/swarm/backtest` forced boolean (offline backtests disagree with #433 routes; intentional mode-resolution change, approval needed); (3) remaining `AFTERNOON_SEAT_SCOPE` duplicate/inert gate cleanup (no behavior change; single helper in `seatScope.ts` used by cluster and engine; no approval).
+- Dropped/closed: audit #1 and route forced-boolean gates fixed by #433; `maxOutTokens`/`getSeatTimeoutBudget` removed cut 1; `params.anomalyDetection`/`params.workflow` HTTP auto-enable needs a contract change (dropped); retired GitHub active enumerations elsewhere; classic-run seat-scope expansion dropped.
+- Tests: `runLimits`, `backtest`, `scorecardMode.server`, `seatScope`, `seatScopeCriticFailover`, `scorecard`, then full lint/build/runtime suites. Parity harness against `e2de9ef` expects 0 diffs except approved Gate 1/2 rows (Gate 3 full output against `dce07e6` direct parent to isolate #441). Rollback: one commit per gate. Plan PR is docs-only; no implementation, flags, env, migrations, deploy, merge, odds pull, or row writes.
 
 ---
 

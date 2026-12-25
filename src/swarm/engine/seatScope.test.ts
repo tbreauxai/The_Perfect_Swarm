@@ -6,6 +6,7 @@ import {
     buildManagerPrompt,
     buildSeatScopeEventContext,
     collectProposedLegs,
+    isAfternoonSeatScopeActive,
     isAfternoonSeatScopeEnabled,
     parseCriticRisks,
     parseManagerDecision,
@@ -93,6 +94,16 @@ describe('AFTERNOON_SEAT_SCOPE flag', () => {
         expect(seatScopeSelected).toBe(false);
         // The flag gate is the only switch: with it off the old scorecard path stays in place.
         expect(isAfternoonSeatScopeEnabled({})).toBe(false);
+    });
+});
+
+describe('effective AFTERNOON_SEAT_SCOPE gate', () => {
+    it('requires both the request flag and resolved scorecard mode', () => {
+        expect(isAfternoonSeatScopeActive(undefined, true)).toBe(false);
+        expect(isAfternoonSeatScopeActive({}, true)).toBe(false);
+        expect(isAfternoonSeatScopeActive({ afternoonSeatScope: false }, true)).toBe(false);
+        expect(isAfternoonSeatScopeActive({ afternoonSeatScope: true }, false)).toBe(false);
+        expect(isAfternoonSeatScopeActive({ afternoonSeatScope: true }, true)).toBe(true);
     });
 });
 
@@ -313,6 +324,57 @@ describe('second analysis round', () => {
         expect(result.metrics.secondRoundUsed).toBe(false);
         expect(result.metrics.callsWithoutSecondRound).toBe(4);
         expect(result.metrics.callsWithSecondRound).toBe(8);
+    });
+});
+
+describe('scoped prompts trim lessons to fit provider budget', () => {
+    const longLessons = 'Retrieved 40 relevant historical baselines from memory:\n' +
+        Array.from({ length: 40 }, (_, i) => `[Baseline ${i + 1}]: Lesson ${i + 1} ${'detail '.repeat(85)}`).join('\n');
+
+    it('fits a scoped critic prompt with a long lesson block under 5,600 chars, keeps top lessons, and runs the critic', async () => {
+        const criticPrompts: string[] = [];
+        const managerPrompts: string[] = [];
+        const result = await runSeatScopedSynthesis({
+            targetLegs: 3,
+            constraints: ['Same-game legs not allowed.'],
+            round1Legs: LEGS,
+            historicalContext: longLessons,
+            criticPromptMaxChars: 5600,
+            managerPromptMaxChars: 5600,
+            runSeat: async (args) => {
+                expect(args.systemInstruction.length + args.prompt.length).toBeLessThanOrEqual(5600);
+                if (args.seat === 'critic') {
+                    criticPrompts.push(args.prompt);
+                    return criticRisksJson;
+                }
+                managerPrompts.push(args.prompt);
+                return managerRun(['L1', 'L2', 'L3'])();
+            }
+        });
+        expect(criticPrompts).toHaveLength(1);
+        expect(managerPrompts.length).toBeGreaterThan(0);
+        const prompt = criticPrompts[0]!;
+        expect(prompt).toContain('Lessons:');
+        expect(prompt).toContain('[Baseline 1]:');
+        expect(prompt).not.toContain('[Baseline 40]:');
+        expect(prompt).toContain('PROPOSED LEGS - REVIEW ONLY THESE LEGS');
+        expect(prompt).toContain('LEG L1');
+        expect(prompt).toContain('Key numbers: spread -2.5, total 221.5');
+        const metric = result.metrics.criticLessons!;
+        expect(metric.totalLessons).toBe(40);
+        expect(metric.keptLessons).toBeGreaterThan(0);
+        expect(metric.keptLessons).toBeLessThan(40);
+        expect(metric.droppedLessons).toBe(40 - metric.keptLessons);
+        expect(metric.droppedLessonIds).toContain('Baseline 40');
+        expect(metric.trimmed).toBe(true);
+    });
+
+    it('refuses a scoped critic prompt that cannot fit even with zero lessons and names the oversized part', () => {
+        expect(() => buildCriticPrompt({
+            legs: LEGS,
+            lessons: longLessons,
+            maxPromptChars: 500
+        })).toThrow(/even with zero lessons; oversized part:/);
     });
 });
 

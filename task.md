@@ -1,6 +1,6 @@
 # Remove Invented Completion-Token Caps
 
-Branch: `freebuff/remove-invented-token-caps` from main `dce07e617ffe953f462a09254662dd899bea83e2`. No merge, deploy, flag, env, migration, or odds pull.
+Branch: `freebuff/remove-invented-token-caps` from main `bc9a2df979529b5f95755c5732209d9411f74a21` (rebased over PRs #442–#444; original base `dce07e6`). No merge, deploy, flag, env, migration, or odds pull.
 
 ## **[Stage 1 | Persona: Architect]**
 - [x] Audited every completion-token cap, prompt/input guard, page limit, and timeout in the swarm path against `docs/FREE_PROVIDER_REFERENCE.md`; audit table in `walkthrough.md`.
@@ -14,9 +14,89 @@ Branch: `freebuff/remove-invented-token-caps` from main `dce07e617ffe953f462a092
 ## **[Stage 3 | Persona: QA Engineer]**
 - [x] Added `src/swarm/providers/inventedTokenCaps.test.ts` covering removed 800/2000 constants, provider real-max defaults across all adapters, reasoning reserve only on binding caps, Groq remainder/no-skip/1,500-clamp removal, and a reasoning model needing >800 visible tokens; added promptFitPolicy lesson/low-priority drop coverage and offlineReflection no-cap assertion.
 - [x] Changed-path tests 21/21 files pass; `npm run lint`, `npm run build`, `node scripts/generate-architecture-map.mjs`, `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0. Full unit results recorded in `walkthrough.md`.
+- [x] Post-rebase onto `bc9a2df9`: changed-path 21 files / 240 tests pass; `npm run lint`, `npm run build`, architecture map, `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0.
+
+## **[Stage 4 | Persona: Scribe]** (rebase)
+- [x] Rebased onto `bc9a2df9`; kept main's `fitLessonSectionToBudget` lesson-first order and `Retrieved N of M` header as the base, kept low-priority trim fallback with drop records, kept provider real-max defaults and Groq TPM remainder; no invented cap restored and no duplicate lesson helper.
 
 ## **[Stage 5 | Persona: Git Master]**
 - [x] Commit, push branch, open one PR against `main`; no merge or deploy.
+- [x] Rebased onto `bc9a2df9`, re-ran checks, force-pushed PR #445; no merge or deploy.
+
+---
+
+## **[No-Legs No-Play Label Fix | 2026-12-25 | `fix/no-legs-no-play-label`]**
+Base: `main` `e2d35ee2`. Fixes scoped no-legs skip being relabeled `NO PLAY — Risk Critic Unavailable`.
+- [x] Architect: seat scope skip for `no_proposed_legs` flows into critic integrity guard, which marks critic required/unavailable even though critic never ran.
+- [x] Codesmith: track `seatScopeSkippedNoLegs`; set explicit `NO PLAY — No Proposed Legs` title/reason; exclude no-legs skip from `criticRequired`/`criticUnavailable`; keep critic-unavailable wording for real critic failures.
+- [x] QA: added engine regression for no proposed legs (critic and manager not called, no critic-unavailable wording); changed-path 3 files / 36 tests pass; `npm run lint` exit 0; `npm run build` exit 0.
+- [x] Git Master: commit `5430cba`, pushed `fix/no-legs-no-play-label`, opened PR **#444** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/444); no merge, deploy, flag/env change, or odds pull.
+
+---
+
+# Cut 4 Accepted + Cut 5 Plan: Gate Fixes
+
+Branch: `plan/cut-5-gate-fixes` from merged main; cut 4 accepted on `e2de9efdcba2f3c23c078dc9183b1a1d5e1ad5b1`. Main advanced during planning to `dce07e617ffe953f462a09254662dd899bea83e2` (#441 seat-scope key numbers, reasoning reserve, afternoon base merge); branch merged `dce07e6` and refreshed gate line references. No flags, env, migrations, deploy, merge, odds pull, or game/judgment row writes.
+
+## **[Stage 1 | Persona: Architect]** (cut 5 Gate 3 implementation)
+- [x] Gate 3 approved and scoped: one `isAfternoonSeatScopeActive` helper, wired in cluster and engine; Gate 1 and Gate 2 held untouched pending Tyler approval.
+- [x] Confirmed no behavior change allowed: keep parity against `e2de9ef` with #441 isolated.
+
+## **[Stage 2 | Persona: Codesmith]** (cut 5 Gate 3 implementation)
+- [x] Added `isAfternoonSeatScopeActive(params, scorecardMode)` in `src/swarm/engine/seatScope.ts`.
+- [x] Wired helper in `clusterPipeline.ts` and `engine/index.ts`; route env checks unchanged; Gate 1 and Gate 2 untouched.
+- [x] Added helper truth-table regression and settings-derived scoped-pass regression.
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 5 Gate 3 implementation)
+- [x] Changed-path tests first: 6 files / 73 tests passed; `npm run lint` exit 0; `npm run build` exit 0; `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0; architecture map generated with no diff.
+- [x] Parity dump against `e2de9ef` with #441 isolated: 648 truth-table cases identical SHA-256 `521b0073...` (0 mismatches); 48 engine scenarios gate projection vs `e2de9ef` identical SHA-256 `474bcd13...` (0 diffs); full engine outputs vs `dce07e6` parent identical normalized SHA-256 `93ccff28...` (0 diffs); harness removed.
+- [x] Confirmed Gate 1 and Gate 2 untouched (no diff in `runLimits.ts`, `routes/analyze.ts`, `streaming.ts`, or their tests).
+
+## **[Stage 4 | Persona: Scribe]** (cut 5 Gate 3 implementation)
+- [x] Updated `walkthrough.md` and `task.md` with Gate 3 implementation, tests, and parity.
+
+## **[Stage 5 | Persona: Git Master]** (cut 5 Gate 3 implementation)
+- [x] Commit and push Gate 3 on `plan/cut-5-gate-fixes`; update PR #442; no merge or deploy.
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 4 accepted)
+- [x] Cut 4 accepted on `e2de9ef`: 485 tests pass; live check clean; morning per-game seats still pick the strong analyst with fallbacks and the advisory Gemini critic after the merge.
+
+## **[Stage 1 | Persona: Architect]** (cut 5 plan, planning only)
+- [x] Read audit Section 3 and cut-plan history; identified open gate items: `isFullBoardPagedRun` raw scorecard gate, `/api/swarm/backtest` forced boolean, remaining `AFTERNOON_SEAT_SCOPE` dead/duplicate branches; marked dropped items (`anomalyDetection`/`workflow` HTTP params, retired GitHub enumeration, classic seat-scope expansion).
+- [x] Wrote cut 5 plan in `implementation_plan.md`: exact file/function/current behavior/problem, live-impact order, smallest fixes, approval flags for Gate 1 (budget) and Gate 2 (backtest mode), tests, parity plan vs `e2de9ef`, rollback.
+- [x] No implementation changes; plan docs only (`implementation_plan.md`, `task.md`, `walkthrough.md`).
+
+## **[Stage 3 | Persona: QA Engineer]** (cut 5 plan)
+- [x] Verified plan doc diff is docs-only and clean (`git diff --check` exit 0; 3 docs files); no code tests needed for docs-only.
+
+## **[Stage 4 | Persona: Scribe]** (cut 5 plan)
+- [x] Updated `walkthrough.md` with cut 5 plan summary and cut 4 acceptance evidence.
+
+## **[Stage 5 | Persona: Git Master]** (cut 5 plan)
+- [x] Commit plan branch (6edfed7), open PR #442 against `main`, merge newer main `dce07e6` (#441), refresh gate line references, and push update; no merge or deploy.
+
+---
+
+## **[Lesson-Budget Trimming for Seat-Scoped and Analyst Prompts | 2026-12-25 | `fix/seat-scope-lesson-trim`]**
+Base: `main` `69066e9757` (rebased onto PR #442). Fixes full lesson text pushing scoped critic/manager and analyst prompts past provider caps (`Seat a1 prompt exceeds provider char budget (5600) with full lesson text; refusing to truncate lessons.`).
+- [x] Rebase: kept PR #442 cut 5 gate 3 plan/checklists and re-applied lesson-trim notes on top; no gate 3 changes dropped.
+- [x] Architect: `promptFitPolicy.ts` gains ranked `fitLessonSectionToBudget`: keeps leading `[Baseline N]` or generic lesson units that fit, drops tail, updates baseline header to `Retrieved N of M`, returns kept/dropped ids and chars.
+- [x] Codesmith: analystExecution fits lessons after non-lesson blocks (task, slate rows, proposed legs, key numbers, dossier untouched); paged lessons use ranked fit; hard refusal only when zero-lesson prompt is over cap and names the oversized part. seatScope appends fitted lessons to scoped critic/manager prompts and records `criticLessons`/`managerLessons` metrics; index passes historical context and provider caps and logs `critic ran with N of M lessons`.
+- [x] QA: `seatScope.test.ts` scoped critic long lesson block fits 5,600 cap, keeps Baseline 1, drops Baseline 40, critic call runs, manager prompt fits, hard-refusal names oversized part; `lessonWholeText.test.ts` long analyst lesson block fits Groq 5,600 and keeps top baseline. Post-rebase focused 6 files / 53 tests pass; `npm run lint` exit 0; `npm run build` exit 0; `npm run test:portable` exit 0.
+- [x] Git Master: rebased `fix/seat-scope-lesson-trim` onto `69066e9757` (#442), resolved `task.md` conflict keeping #442 plan/checklists plus lesson-trim notes, force-pushed updated PR **#443** against `main` (https://github.com/tbreauxai/The_Perfect_Swarm/pull/443); not merged; no deploy, flag/env change, or odds pull.
+
+---
+
+# PR #441 Verification (main `dce07e61`)
+
+Read-only verification; no merge, deploy, flag, env, odds pull, or code edits.
+
+## **[Stage 3 | Persona: QA Engineer]**
+- [x] Render serves `dce07e61`: merge commit `2026-12-25T00:52:15Z`; root `last-modified` `2026-12-25T00:52:34Z` with `x-render-origin-server: Render`; root HTML SHA-256 `7c75d4b0...` matches local build; client bundle `index-7ooX1QWJ.js` SHA-256 `7bde9ea1...` matches local dist byte for byte; `/api/health` 200, `/api/ready` 200.
+- [ ] Protected Render GETs (`/api/swarm/config`, `/api/swarm/capabilities`, `/api/swarm/models?provider=...`) and the live free-model analyze probe: blocked by 401 because no `SWARM_APP_TOKEN`/project secret is available in this workspace.
+- [x] Local fixture prompts (event `nfl-401873140`, R2 ML HOU -310): critic prompt 1,059 chars, manager prompt 1,257 chars; both contain form/net margin, health balance + OUT counts, line/steam, weather, data gaps; no other game/board content; system+prompt well under 5,600 seat limit.
+- [x] Reasoning reserve: OpenRouter lightning 800 cap sent as 4,896 max_tokens; empty `finish_reason=length` threw `[EMPTY_REASONING]` reason `reasoning_exhausted`, provider call attempted once, parking `{parkNow:true, reason:'reasoning_exhausted'}`, transition `park_model`. Focused suites 6 files / 80 tests pass.
+- [ ] Open issue: `Key numbers` includes `spread]` fragment from `[MARKET MOVEMENT: ... | spread]` header; cosmetic.
 
 ---
 

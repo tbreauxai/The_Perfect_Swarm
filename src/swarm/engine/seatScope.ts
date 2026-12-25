@@ -5,6 +5,7 @@
 
 import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
 import { formatDossierGapLine, getDossierEntryGaps } from './unifiedDossier.ts';
+import { fitLessonSectionToBudget, type LessonFitStats } from '../promptFitPolicy.ts';
 
 export const AFTERNOON_SEAT_SCOPE_FLAG = 'AFTERNOON_SEAT_SCOPE';
 
@@ -13,6 +14,14 @@ export function isAfternoonSeatScopeEnabled(
 ): boolean {
     const raw = String(env?.[AFTERNOON_SEAT_SCOPE_FLAG] ?? '').trim().toLowerCase();
     return raw === '1' || raw === 'true';
+}
+
+/** Effective seat-scope gate: request intent plus resolved scorecard mode. */
+export function isAfternoonSeatScopeActive(
+    params: { afternoonSeatScope?: boolean } | undefined,
+    scorecardMode: boolean
+): boolean {
+    return Boolean(params?.afternoonSeatScope) && scorecardMode;
 }
 
 export type RiskSeverity = 'low' | 'medium' | 'high';
@@ -166,8 +175,77 @@ function renderDossier(dossier: LegDossier | undefined): string[] {
     return lines;
 }
 
+function describeScopedOversizedPart(prompt: string): { part: string; chars: number } {
+    const markers: Array<{ part: string; re: RegExp }> = [
+        { part: 'proposed legs', re: /PROPOSED LEGS - REVIEW ONLY THESE LEGS|PROPOSED LEGS AND CRITIC RISKS/i },
+        { part: 'key-numbers block', re: /Game key numbers:|Key numbers:/i },
+        { part: 'critic risks', re: /Critic risks:/i },
+        { part: 'manager brief', re: /Manager brief from the prior round:/i }
+    ];
+    const found: Array<{ part: string; start: number }> = [];
+    for (const marker of markers) {
+        const match = prompt.match(marker.re);
+        if (match && typeof match.index === 'number') found.push({ part: marker.part, start: match.index });
+    }
+    if (found.length === 0) return { part: 'proposed legs', chars: prompt.length };
+    found.sort((a, b) => a.start - b.start);
+    let largest = { part: found[0]!.part, chars: 0 };
+    for (let i = 0; i < found.length; i++) {
+        const start = found[i]!.start;
+        const end = i + 1 < found.length ? found[i + 1]!.start : prompt.length;
+        const chars = Math.max(0, end - start);
+        if (chars > largest.chars) largest = { part: found[i]!.part, chars };
+    }
+    return largest.chars > 0 ? largest : { part: found[0]!.part, chars: prompt.length };
+}
+
+interface ScopedPromptLessonResult {
+    prompt: string;
+    fit: LessonFitStats | null;
+}
+
+function appendFittedScopedLessons(basePrompt: string, input: {
+    lessons?: string;
+    maxPromptChars?: number;
+    systemInstructionChars?: number;
+    seat: 'critic' | 'manager';
+}): ScopedPromptLessonResult {
+    const raw = String(input.lessons || '').trim();
+    const systemChars = input.systemInstructionChars || 0;
+    const finiteCap = typeof input.maxPromptChars === 'number' && input.maxPromptChars > 0
+        ? input.maxPromptChars
+        : Number.POSITIVE_INFINITY;
+    if (Number.isFinite(finiteCap) && systemChars + basePrompt.length > finiteCap) {
+        const oversized = describeScopedOversizedPart(basePrompt);
+        throw new Error(
+            `Scoped ${input.seat} prompt exceeds provider char budget (${finiteCap}) even with zero lessons; oversized part: ${oversized.part} (${oversized.chars} chars).`
+        );
+    }
+    if (!raw) return { prompt: basePrompt, fit: null };
+    const available = Number.isFinite(finiteCap)
+        ? Math.max(0, finiteCap - systemChars - basePrompt.length)
+        : Number.MAX_SAFE_INTEGER;
+    const fit = fitLessonSectionToBudget(raw, available);
+    const stats: LessonFitStats = {
+        totalLessons: fit.totalLessons,
+        keptLessons: fit.keptLessons,
+        droppedLessons: fit.droppedLessons,
+        droppedLessonIds: fit.droppedLessonIds,
+        originalChars: fit.originalChars,
+        sentChars: fit.sentChars,
+        trimmed: fit.trimmed
+    };
+    return { prompt: `${basePrompt}${fit.section}`, fit: stats };
+}
+
 /** Critic prompt: only the proposed legs, each with dossier, price, and the analyst's stated reason. */
-export function buildCriticPrompt(input: { legs: ProposedLeg[]; round?: number }): string {
+export function buildCriticPrompt(input: {
+    legs: ProposedLeg[];
+    round?: number;
+    lessons?: string;
+    maxPromptChars?: number;
+    systemInstructionChars?: number;
+}): string {
     const lines: string[] = [
         'PROPOSED LEGS - REVIEW ONLY THESE LEGS',
         `Round: ${input.round ?? 1} | Proposed legs: ${input.legs.length}`,
@@ -187,7 +265,12 @@ export function buildCriticPrompt(input: { legs: ProposedLeg[]; round?: number }
         );
     }
     lines.push('Return risks only. Do not pass, fail, approve, or veto any leg. Use the supplied game key numbers; never claim data is missing when it is present.');
-    return lines.join('\n');
+    return appendFittedScopedLessons(lines.join('\n'), {
+        lessons: input.lessons,
+        maxPromptChars: input.maxPromptChars,
+        systemInstructionChars: input.systemInstructionChars,
+        seat: 'critic'
+    }).prompt;
 }
 
 /** Manager prompt: proposed legs with reasons + critic risks + scope + constraints. Never the full board. */
@@ -199,6 +282,9 @@ export function buildManagerPrompt(input: {
     acceptedLegs?: ProposedLeg[];
     managerBrief?: string;
     round?: number;
+    lessons?: string;
+    maxPromptChars?: number;
+    systemInstructionChars?: number;
 }): string {
     const accepted = input.acceptedLegs || [];
     const acceptedIds = new Set(accepted.map((l) => l.legId));
@@ -234,7 +320,12 @@ export function buildManagerPrompt(input: {
         lines.push('Manager brief from the prior round:', clampText(input.managerBrief, 1400), '');
     }
     lines.push('Decide every leg and the parlay. Use the supplied game key numbers; decline only for true Data gaps. If you keep a high-risk leg, state why you accept the risk.');
-    return lines.join('\n');
+    return appendFittedScopedLessons(lines.join('\n'), {
+        lessons: input.lessons,
+        maxPromptChars: input.maxPromptChars,
+        systemInstructionChars: input.systemInstructionChars,
+        seat: 'manager'
+    }).prompt;
 }
 
 /** Parse critic output into risks only. Veto/pass/fail fields are ignored and never returned. */
@@ -563,6 +654,8 @@ export interface SeatScopeMetrics {
     callsWithSecondRound: number;
     secondRoundUsed: boolean;
     callLog: string[];
+    criticLessons?: LessonFitStats;
+    managerLessons?: LessonFitStats;
 }
 
 export interface SeatScopeSynthesisResult {
@@ -597,16 +690,30 @@ export async function runSeatScopedSynthesis(input: {
     /** Sizes of the old full-board prompts, for before/after reporting. */
     baselineCriticPromptChars?: number;
     baselineManagerPromptChars?: number;
+    /** Lesson text carried by scoped prompts; trimmed by rank to fit provider caps. */
+    historicalContext?: string;
+    criticPromptMaxChars?: number;
+    managerPromptMaxChars?: number;
 }): Promise<SeatScopeSynthesisResult> {
     const callLog: string[] = [];
     let criticPromptCharsAfter = 0;
     let managerPromptCharsAfter = 0;
+    let criticLessonsMetric: LessonFitStats | undefined;
+    let managerLessonsMetric: LessonFitStats | undefined;
     const callSeat: SeatScopeRunSeat = async (args) => {
         callLog.push(`${args.seat}:${args.round}`);
         return input.runSeat(args);
     };
 
-    const criticPrompt1 = buildCriticPrompt({ legs: input.round1Legs, round: 1 });
+    const criticBasePrompt1 = buildCriticPrompt({ legs: input.round1Legs, round: 1 });
+    const criticBuilt1 = appendFittedScopedLessons(criticBasePrompt1, {
+        lessons: input.historicalContext,
+        maxPromptChars: input.criticPromptMaxChars,
+        systemInstructionChars: SEAT_SCOPE_CRITIC_SYSTEM_INSTRUCTION.length,
+        seat: 'critic'
+    });
+    const criticPrompt1 = criticBuilt1.prompt;
+    if (criticBuilt1.fit) criticLessonsMetric = criticBuilt1.fit;
     criticPromptCharsAfter = Math.max(criticPromptCharsAfter, criticPrompt1.length);
     const criticRaw1 = await callSeat({
         seat: 'critic',
@@ -616,13 +723,21 @@ export async function runSeatScopedSynthesis(input: {
     });
     const criticRisks1 = parseCriticRisks(criticRaw1, input.round1Legs, input.criticAgentId || 'critic');
 
-    const managerPrompt1 = buildManagerPrompt({
+    const managerBasePrompt1 = buildManagerPrompt({
         legs: input.round1Legs,
         critic: criticRisks1,
         targetLegs: input.targetLegs,
         constraints: input.constraints,
         round: 1
     });
+    const managerBuilt1 = appendFittedScopedLessons(managerBasePrompt1, {
+        lessons: input.historicalContext,
+        maxPromptChars: input.managerPromptMaxChars,
+        systemInstructionChars: SEAT_SCOPE_MANAGER_SYSTEM_INSTRUCTION.length,
+        seat: 'manager'
+    });
+    const managerPrompt1 = managerBuilt1.prompt;
+    if (managerBuilt1.fit) managerLessonsMetric = managerBuilt1.fit;
     managerPromptCharsAfter = Math.max(managerPromptCharsAfter, managerPrompt1.length);
     const managerRaw1 = await callSeat({
         seat: 'manager',
@@ -664,7 +779,15 @@ export async function runSeatScopedSynthesis(input: {
             .filter((l) => l && l.row && !existingRows.has(String(l.row).toUpperCase()))
             .map((l, idx) => ({ ...l, legId: `R2-L${idx + 1}`, round: 2 }));
         if (gapLegs.length > 0) {
-            const criticPrompt2 = buildCriticPrompt({ legs: gapLegs, round: 2 });
+            const criticBasePrompt2 = buildCriticPrompt({ legs: gapLegs, round: 2 });
+            const criticBuilt2 = appendFittedScopedLessons(criticBasePrompt2, {
+                lessons: input.historicalContext,
+                maxPromptChars: input.criticPromptMaxChars,
+                systemInstructionChars: SEAT_SCOPE_CRITIC_SYSTEM_INSTRUCTION.length,
+                seat: 'critic'
+            });
+            const criticPrompt2 = criticBuilt2.prompt;
+            if (criticBuilt2.fit) criticLessonsMetric = criticBuilt2.fit;
             criticPromptCharsAfter = Math.max(criticPromptCharsAfter, criticPrompt2.length);
             const criticRaw2 = await callSeat({
                 seat: 'critic',
@@ -678,7 +801,7 @@ export async function runSeatScopedSynthesis(input: {
                 legs: [...criticRisks1.legs, ...gapRisks.legs]
             };
             allLegs = [...allLegs, ...gapLegs];
-            const managerPrompt2 = buildManagerPrompt({
+            const managerBasePrompt2 = buildManagerPrompt({
                 legs: [...acceptedLegs, ...gapLegs],
                 critic: criticRisks,
                 targetLegs: input.targetLegs,
@@ -687,6 +810,14 @@ export async function runSeatScopedSynthesis(input: {
                 managerBrief: decision.managerBrief,
                 round: 2
             });
+            const managerBuilt2 = appendFittedScopedLessons(managerBasePrompt2, {
+                lessons: input.historicalContext,
+                maxPromptChars: input.managerPromptMaxChars,
+                systemInstructionChars: SEAT_SCOPE_MANAGER_SYSTEM_INSTRUCTION.length,
+                seat: 'manager'
+            });
+            const managerPrompt2 = managerBuilt2.prompt;
+            if (managerBuilt2.fit) managerLessonsMetric = managerBuilt2.fit;
             managerPromptCharsAfter = Math.max(managerPromptCharsAfter, managerPrompt2.length);
             const managerRaw2 = await callSeat({
                 seat: 'manager',
@@ -765,7 +896,9 @@ export async function runSeatScopedSynthesis(input: {
         callsWithoutSecondRound: 4,
         callsWithSecondRound: 8,
         secondRoundUsed,
-        callLog
+        callLog,
+        ...(criticLessonsMetric ? { criticLessons: criticLessonsMetric } : {}),
+        ...(managerLessonsMetric ? { managerLessons: managerLessonsMetric } : {})
     };
     return { finalAnalysis, decision, criticRisks, priceRecheck, metrics };
 }

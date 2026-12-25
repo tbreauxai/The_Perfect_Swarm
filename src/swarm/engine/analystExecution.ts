@@ -9,6 +9,9 @@ import {
     CALLER_SCORECARD_DIRECTIVE,
     extractCompactCallerScorecards,
     trimAtCleanBoundary,
+    LESSONS_SECTION_PREFIX,
+    fitLessonSectionToBudget,
+    type FittedLessonSection,
     fitCriticPayloadToProvider,
     fitCriticPromptToProvider,
     getCriticPromptLimitInfo,
@@ -529,6 +532,34 @@ function buildTightSingleGameSystemCandidates(
     const personaBase = personaDirectiveBlock ? `${base}\n\n${personaDirectiveBlock}` : base;
     const withFeedback = seatFeedbackNote ? `${personaBase}\n\n${seatFeedbackNote}` : '';
     return [withFeedback, personaBase].filter((value, index, all) => Boolean(value) && all.indexOf(value) === index);
+}
+
+function describeOversizedPromptPart(prompt: string): { part: string; chars: number } {
+    const markers: Array<{ part: string; re: RegExp }> = [
+        { part: 'task', re: /<user_task>|\bTask:/i },
+        { part: 'output contract', re: /Output & Slate Contract:|OUTPUT FORMAT/i },
+        { part: 'slate rows/board', re: /Game Slate:|Full Slate Part/i },
+        { part: 'proposed legs', re: /Proposed Picks|PROPOSED LEGS/i },
+        { part: 'key-numbers block', re: /Key numbers|Key numbers:|Game key numbers:/i },
+        { part: 'dossier', re: /Unified Matchup Dossier|Curated Matchup Dossier|Game dossier/i },
+        { part: 'known gaps', re: /Known gaps/i },
+        { part: 'lessons', re: /\n\nLessons:\n/ }
+    ];
+    const found: Array<{ part: string; start: number }> = [];
+    for (const marker of markers) {
+        const match = prompt.match(marker.re);
+        if (match && typeof match.index === 'number') found.push({ part: marker.part, start: match.index });
+    }
+    if (found.length === 0) return { part: 'prompt body', chars: prompt.length };
+    found.sort((a, b) => a.start - b.start);
+    let largest = { part: found[0]!.part, chars: 0 };
+    for (let i = 0; i < found.length; i++) {
+        const start = found[i]!.start;
+        const end = i + 1 < found.length ? found[i + 1]!.start : prompt.length;
+        const chars = Math.max(0, end - start);
+        if (chars > largest.chars) largest = { part: found[i]!.part, chars };
+    }
+    return largest.chars > 0 ? largest : { part: found[0]!.part, chars: prompt.length };
 }
 
 export function createAnalystExecutor(config: AnalystExecutorConfig) {
@@ -1136,9 +1167,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             // L41: the single-game scorecard contract is appended after the prompt; reserve it
             // before sizing the dossier so the final prompt is not trimmed after the dossier.
             let singleGameScorecardReserve = !isCritic && scorecardMode ? scorecardInstruction.length + 2 : 0;
-            const lessonsSection = !isCritic && historicalContext.trim()
-                ? `\n\nLessons:\n${historicalContext.trim()}`
-                : '';
+            const rawLessonContext = !isCritic && historicalContext.trim() ? historicalContext.trim() : '';
+            // Lessons are fitted after all non-lesson blocks are assembled so task, slate rows,
+            // proposed legs, key numbers, and dossier are never trimmed to make room for lessons.
+            let lessonsFit: FittedLessonSection = fitLessonSectionToBudget(rawLessonContext, 0);
+            let lessonsSection = '';
             const remainingBudget = () =>
                 Math.max(0, criticBudget.maxPromptChars - baseInstruction.length - schemaReserve - seatPrompt.length - finalReserve - criticScorecardReserve - (parsedHeaders.length === 1 ? singleGameScorecardReserve : 0) - lessonsSection.length);
 
@@ -1586,6 +1619,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 parsedHeaders.length > 1 &&
                 !isUniversalDataset;
             let existingSingleCoversAllGames = true;
+            const pagedLessonsBlock = historicalContext ? historicalContext.trim() : '';
+            let pagedLessonsFit = fitLessonSectionToBudget(rawLessonContext, Number.MAX_SAFE_INTEGER);
+            let pagedLessonsUsed = pagedLessonsBlock;
             if (pagingEligible) {
                 const providerCaps = getModelCapabilities(analyst.provider, analyst.modelName);
                 const providerMaxInputTokens = providerCaps.seatInputTokens;
@@ -1598,9 +1634,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                           maxChars: 400
                       }).compactBlock
                     : '';
-                const pagedLessonsBlock = historicalContext
-                    ? historicalContext.trim()
-                    : '';
+
                 const pagedQuantSeat = isQuantSeatName(seat) || /quant/i.test(analyst.role);
                 const pagedRoleEmphasisLine = isBettingSeat && !isMorningJudgeRun
                     ? ((pagedQuantSeat
@@ -1628,8 +1662,9 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     const available = criticBudget.maxPromptChars - candidateSystem.length - toolSchemaReserve - pagedScorecardInstruction.length;
                     if (available <= 0) return '';
                     const cap = Math.floor(available * 0.12);
-                    if (pagedLessonsBlock.length <= cap) return pagedLessonsBlock;
-                    return trimAtCleanBoundary(pagedLessonsBlock, cap);
+                    const fit = fitLessonSectionToBudget(pagedLessonsBlock, cap + LESSONS_SECTION_PREFIX.length);
+                    pagedLessonsFit = fit;
+                    return fit.text;
                 };
 
                 const commonPlanInput = {
@@ -1744,6 +1779,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             pagedSlatePlans = pages;
                             pagedSystemInstruction = candidate.systemInstruction;
                             pagedFirstPageSystemInstruction = firstPageSystem || candidate.systemInstruction;
+                            pagedLessonsUsed = lessonsText;
                             break;
                         }
                     }
@@ -2107,6 +2143,30 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             if (fullSlatePagingRequired && !pagedSlatePlans) {
                 throw new Error('Full-slate paging required but no valid page plan fit provider budget; refusing truncated single-prompt fallback.');
             }
+            if (!isCritic && rawLessonContext && pagedSlatePlans) {
+                const fitForEvent = pagedLessonsUsed !== pagedLessonsBlock
+                    ? pagedLessonsFit
+                    : fitLessonSectionToBudget(rawLessonContext, Number.MAX_SAFE_INTEGER);
+                context.addEvent({
+                    agentRole: analyst.role,
+                    action: 'Lessons Fit for Provider Budget',
+                    modelName: `${criticEffectiveProvider}/${(analyst as any).modelName || 'default'}`,
+                    prompt: `Seat ${seat} ran with ${fitForEvent.keptLessons} of ${fitForEvent.totalLessons} lessons${fitForEvent.droppedLessons > 0 ? ` (dropped: ${fitForEvent.droppedLessonIds.join(', ') || fitForEvent.droppedLessons})` : ''}`,
+                    output: {
+                        seat,
+                        provider: criticEffectiveProvider,
+                        maxPromptChars: criticBudget.maxPromptChars,
+                        totalLessons: fitForEvent.totalLessons,
+                        keptLessons: fitForEvent.keptLessons,
+                        droppedLessons: fitForEvent.droppedLessons,
+                        droppedLessonIds: fitForEvent.droppedLessonIds,
+                        originalChars: fitForEvent.originalChars,
+                        sentChars: fitForEvent.sentChars,
+                        trimmed: fitForEvent.trimmed
+                    },
+                    durationMs: 0
+                });
+            }
             // L39: final hard fit before sending the critic prompt. Fits both the configured
             // char cap and input-token cap of the first usable critic chain target.
             if (isCritic && !scorecardMode && criticPromptLimit) {
@@ -2424,53 +2484,79 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             analyst.setSystemInstruction(singleSystemInstruction);
                             singlePromptRoom = criticBudget.maxPromptChars - singleSystemInstruction.length - scorecardInstruction.length - singleFixedReserve;
                         }
-                        if (singlePrompt.length > Math.max(0, singlePromptRoom) && lessonsSection) {
-                            // Real provider limit hit: trim lessons first, then low-priority blocks.
-                            const room = Math.max(0, singlePromptRoom);
-                            const head = singlePrompt.slice(0, singlePrompt.length - lessonsSection.length);
-                            const droppedBlocks: string[] = [];
-                            if (head.length > room) {
-                                // No room left for lessons after the required head; drop lessons,
-                                // then trim the remaining low-priority blocks to fit.
-                                singlePrompt = trimAtCleanBoundary(head, room);
-                                droppedBlocks.push('lessons', 'low_priority_blocks');
-                            } else {
-                                const lessonRoom = room - head.length;
-                                singlePrompt = lessonRoom > 0
-                                    ? `${head}${trimAtCleanBoundary(lessonsSection, lessonRoom)}`
-                                    : head;
-                                droppedBlocks.push('lessons');
+                        const singlePromptBudget = Math.max(0, singlePromptRoom);
+                        const droppedBlocks: string[] = [];
+                        if (!isCritic && rawLessonContext) {
+                            const hasLessonSuffix = Boolean(lessonsSection) && singlePrompt.endsWith(lessonsSection);
+                            let nonLessonPrompt = hasLessonSuffix
+                                ? singlePrompt.slice(0, singlePrompt.length - lessonsSection.length)
+                                : singlePrompt;
+                            if (nonLessonPrompt.length > singlePromptBudget) {
+                                const oversized = describeOversizedPromptPart(nonLessonPrompt);
+                                // Real provider limit hit: trim low-priority blocks instead of failing the seat.
+                                nonLessonPrompt = trimAtCleanBoundary(nonLessonPrompt, singlePromptBudget);
+                                droppedBlocks.push('low_priority_blocks');
                             }
-                            for (const block of droppedBlocks) {
-                                recordRunDebugDrop((context as any)?.id, seat, block);
+                            const roomForLessons = Math.max(0, singlePromptBudget - nonLessonPrompt.length);
+                            lessonsFit = fitLessonSectionToBudget(rawLessonContext, roomForLessons);
+                            lessonsSection = lessonsFit.section;
+                            singlePrompt = `${nonLessonPrompt}${lessonsSection}`;
+                            seatPrompt = singlePrompt;
+                            if (lessonsFit.trimmed) {
+                                droppedBlocks.push('lessons');
                             }
                             context.addEvent({
                                 agentRole: analyst.role,
-                                action: 'Prompt Trimmed for Provider Budget',
-                                modelName: `${analyst.provider} / ${analyst.modelName || 'default'}`,
-                                prompt: `Seat '${seat}' prompt exceeded provider limit ${criticBudget.maxPromptChars} chars; trimmed ${droppedBlocks.join(', ')} instead of failing the seat.`,
+                                action: 'Lessons Fit for Provider Budget',
+                                modelName: `${criticEffectiveProvider}/${(analyst as any).modelName || 'default'}`,
+                                prompt: `${seat === 'critic' ? 'critic' : `Seat ${seat}`} ran with ${lessonsFit.keptLessons} of ${lessonsFit.totalLessons} lessons${lessonsFit.droppedLessons > 0 ? ` (dropped: ${lessonsFit.droppedLessonIds.join(', ') || lessonsFit.droppedLessons})` : ''}`,
                                 output: {
                                     seat,
-                                    providerLimitChars: criticBudget.maxPromptChars,
-                                    promptChars: singlePrompt.length + scorecardInstruction.length,
-                                    droppedBlocks,
+                                    provider: criticEffectiveProvider,
+                                    maxPromptChars: criticBudget.maxPromptChars,
+                                    totalLessons: lessonsFit.totalLessons,
+                                    keptLessons: lessonsFit.keptLessons,
+                                    droppedLessons: lessonsFit.droppedLessons,
+                                    droppedLessonIds: lessonsFit.droppedLessonIds,
+                                    originalChars: lessonsFit.originalChars,
+                                    sentChars: lessonsFit.sentChars,
+                                    trimmed: lessonsFit.trimmed
                                 },
-                                durationMs: 0,
+                                durationMs: 0
                             });
-                        } else if (singlePrompt.length > Math.max(0, singlePromptRoom)) {
-                            const droppedBlocks = ['low_priority_blocks'];
-                            singlePrompt = singlePromptRoom > 0 ? trimAtCleanBoundary(singlePrompt, singlePromptRoom) : '';
+                            if (droppedBlocks.length > 0) {
+                                context.addEvent({
+                                    agentRole: analyst.role,
+                                    action: 'Prompt Trimmed for Provider Budget',
+                                    modelName: `${criticEffectiveProvider}/${(analyst as any).modelName || 'default'}`,
+                                    prompt: `Seat '${seat}' prompt exceeded provider limit ${criticBudget.maxPromptChars} chars; trimmed ${droppedBlocks.join(', ')} instead of failing the seat.`,
+                                    output: {
+                                        seat,
+                                        providerLimitChars: criticBudget.maxPromptChars,
+                                        promptChars: singlePrompt.length + scorecardInstruction.length,
+                                        droppedBlocks,
+                                    },
+                                    durationMs: 0,
+                                });
+                                for (const block of droppedBlocks) {
+                                    recordRunDebugDrop((context as any)?.id, seat, block);
+                                }
+                            }
+                        } else if (!isCritic && singlePrompt.length > singlePromptBudget) {
+                            const oversized = describeOversizedPromptPart(singlePrompt);
+                            // Zero-lesson overflow trims low-priority blocks instead of failing the seat.
+                            singlePrompt = trimAtCleanBoundary(singlePrompt, singlePromptBudget);
                             recordRunDebugDrop((context as any)?.id, seat, 'low_priority_blocks');
                             context.addEvent({
                                 agentRole: analyst.role,
                                 action: 'Prompt Trimmed for Provider Budget',
                                 modelName: `${analyst.provider} / ${analyst.modelName || 'default'}`,
-                                prompt: `Seat '${seat}' prompt exceeded provider limit ${criticBudget.maxPromptChars} chars; trimmed low-priority blocks instead of failing the seat.`,
+                                prompt: `Seat '${seat}' prompt exceeded provider limit ${criticBudget.maxPromptChars} chars; trimmed low-priority blocks instead of failing the seat (oversized part: ${oversized.part}, ${oversized.chars} chars).`,
                                 output: {
                                     seat,
                                     providerLimitChars: criticBudget.maxPromptChars,
                                     promptChars: singlePrompt.length + scorecardInstruction.length,
-                                    droppedBlocks,
+                                    droppedBlocks: ['low_priority_blocks'],
                                 },
                                 durationMs: 0,
                             });
@@ -2501,6 +2587,38 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     scorecardReport = scorecardToAnalystReport(seatResult, analyst.role);
                     rawOutput = scorecardReport;
                 } else {
+                    if (!isCritic && rawLessonContext) {
+                        const classicReserve = 180;
+                        const nonLessonBudget = Math.max(0, criticBudget.maxPromptChars - baseInstruction.length - classicReserve);
+                        if (seatPrompt.length > nonLessonBudget) {
+                            const oversized = describeOversizedPromptPart(seatPrompt);
+                            throw new Error(
+                                `Seat ${seat} prompt exceeds provider char budget (${criticBudget.maxPromptChars}) even with zero lessons; oversized part: ${oversized.part} (${oversized.chars} chars).`
+                            );
+                        }
+                        lessonsFit = fitLessonSectionToBudget(rawLessonContext, nonLessonBudget - seatPrompt.length);
+                        lessonsSection = lessonsFit.section;
+                        seatPrompt = `${seatPrompt}${lessonsSection}`;
+                        context.addEvent({
+                            agentRole: analyst.role,
+                            action: 'Lessons Fit for Provider Budget',
+                            modelName: `${criticEffectiveProvider}/${(analyst as any).modelName || 'default'}`,
+                            prompt: `Seat ${seat} ran with ${lessonsFit.keptLessons} of ${lessonsFit.totalLessons} lessons${lessonsFit.droppedLessons > 0 ? ` (dropped: ${lessonsFit.droppedLessonIds.join(', ') || lessonsFit.droppedLessons})` : ''}`,
+                            output: {
+                                seat,
+                                provider: criticEffectiveProvider,
+                                maxPromptChars: criticBudget.maxPromptChars,
+                                totalLessons: lessonsFit.totalLessons,
+                                keptLessons: lessonsFit.keptLessons,
+                                droppedLessons: lessonsFit.droppedLessons,
+                                droppedLessonIds: lessonsFit.droppedLessonIds,
+                                originalChars: lessonsFit.originalChars,
+                                sentChars: lessonsFit.sentChars,
+                                trimmed: lessonsFit.trimmed
+                            },
+                            durationMs: 0
+                        });
+                    }
                     const stage1ProposedLegs = isCritic
                         ? extractProposedPickSummaries(
                               proposedAuditContext?.proposerReports || (proposedAuditContext?.proposedPicks ? [{ picks: proposedAuditContext.proposedPicks }] : []),
