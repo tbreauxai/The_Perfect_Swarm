@@ -138,7 +138,7 @@ export function buildGeminiRequestConfig(
             resolvedLevel = isGemini4Model(effectiveModelName) ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
         } else if (typeof requestedLevelRaw === 'string' && requestedLevelRaw.trim()) {
             const normLevel = requestedLevelRaw.trim().toLowerCase();
-            resolvedLevel = VALID_THINKING_LEVELS[normLevel];
+            resolvedLevel = VALID_THINKING_LEVELS[normLevel] ?? (normLevel.toUpperCase() as ThinkingLevel);
             // MINIMAL is not supported on Gemini 4 (returns 400); clamp to LOW
             if (resolvedLevel === ThinkingLevel.MINIMAL && isGemini4Model(effectiveModelName)) {
                 resolvedLevel = ThinkingLevel.LOW;

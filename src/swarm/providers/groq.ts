@@ -91,21 +91,17 @@ export function resolveGroqGptOss120bReasoningEffort(options: {
     role?: string;
     agentId?: string;
     config?: Record<string, any>;
-}): 'low' | 'medium' | 'high' {
+}): string {
     const explicitEffort = String(
         options.config?.reasoning_effort ||
         options.config?.reasoningEffort ||
         options.config?.reasoning?.effort ||
+        (options.config as any)?.thinkingLevel ||
+        (options.config as any)?.thinking_level ||
         ''
-    ).toLowerCase().trim();
-    if (isManagerSeatRole(options.role, options.agentId)) {
-        // Manager / GodView Compiler on Groq gpt-oss-120b: cap unset or "high" at "low"
-        // so compilation stays fast (~2-5s instead of ~55s); preserve explicit "medium" if requested.
-        return explicitEffort === 'medium' ? 'medium' : 'low';
-    }
-    return (explicitEffort === 'low' || explicitEffort === 'medium' || explicitEffort === 'high')
-        ? explicitEffort
-        : 'low';
+    ).trim();
+    if (explicitEffort) return explicitEffort;
+    return 'low';
 }
 
 export class GroqAdapter implements ProviderAdapter {

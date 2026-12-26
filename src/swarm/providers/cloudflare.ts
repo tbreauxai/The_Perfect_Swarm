@@ -54,8 +54,18 @@ export class CloudflareAdapter implements ProviderAdapter {
             : baseMaxTokens;
         const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens, seatMaxTokens));
         // Cloudflare gpt-oss keeps reasoning on; reasoning tokens count inside max_tokens.
+        const configuredEffort =
+            options.config?.reasoning_effort ??
+            (options.config as any)?.reasoningEffort ??
+            (options.config as any)?.reasoning?.effort ??
+            (options.config as any)?.thinkingLevel ??
+            (options.config as any)?.thinking_level;
+        const reasoningEffort =
+            typeof configuredEffort === 'string' && configuredEffort.trim()
+                ? configuredEffort.trim()
+                : 'low';
         const extraBody = /gpt-oss/i.test(modelName)
-            ? { reasoning_effort: 'low' }
+            ? { reasoning_effort: reasoningEffort }
             : undefined;
 
         return executeOpenAiCompatibleChat(options, {

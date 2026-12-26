@@ -47,7 +47,7 @@ import { startProviderBillingPreflightEligibility } from './providers/billingEli
 import { NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, NVIDIA_CRITIC_MAX_TIMEOUT_MS, isNvidiaSuperModel } from './providers/nvidia.ts';
 import { parseRetryAfterMs } from './utils/httpTimeouts.ts';
 import { isModelDead, DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
-import { isGroqGptOss120b, isManagerSeatRole, resolveGroqGptOss120bReasoningEffort } from './providers/groq.ts';
+import { isManagerSeatRole } from './providers/groq.ts';
 import {
     analystTargetsCollide,
     classifySeatRole,
@@ -1458,40 +1458,7 @@ export class Agent {
                                                 : (isProposerGeminiTarget
                                                     ? (explicitCallTimeout ? timeoutMs : Math.max(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS))
                                                     : timeoutMs)));
-                                    const effectiveCallConfig = (() => {
-                                        if (currentTarget.provider === 'groq' && isGroqGptOss120b(targetModel) && isManagerSeatRole(this.role, this.id)) {
-                                            const cappedEffort = resolveGroqGptOss120bReasoningEffort({
-                                                role: this.role,
-                                                agentId: this.id,
-                                                config: effectiveRuntimeConfig as Record<string, any> | undefined
-                                            });
-                                            return {
-                                                ...effectiveRuntimeConfig,
-                                                reasoning_effort: cappedEffort,
-                                                ...(effectiveRuntimeConfig?.reasoning
-                                                    ? { reasoning: { ...effectiveRuntimeConfig.reasoning, effort: cappedEffort } }
-                                                    : {})
-                                            };
-                                        }
-                                        if (currentTarget.provider !== 'gemini') return effectiveRuntimeConfig;
-                                        const hasExplicitLevel = Boolean(
-                                            (effectiveRuntimeConfig as any)?.thinkingLevel ||
-                                            (effectiveRuntimeConfig as any)?.thinking_level ||
-                                            (effectiveRuntimeConfig as any)?.thinkingConfig?.thinkingLevel ||
-                                            (effectiveRuntimeConfig as any)?.thinkingConfig?.thinking_level
-                                        );
-                                        if (hasExplicitLevel) return effectiveRuntimeConfig;
-                                        if (isQuantRole && String(targetModel || '').toLowerCase().includes('gemini-3.5-flash-lite')) {
-                                            return { ...effectiveRuntimeConfig, thinkingLevel: 'medium' };
-                                        }
-                                        if (isProposerGeminiTarget && /gemini-(?:3\.8-flash|4-hydrogen|4-helium)/i.test(String(targetModel || ''))) {
-                                            return { ...effectiveRuntimeConfig, thinkingLevel: 'low' };
-                                        }
-                                        if (roleNorm.includes('manager') || isCriticRole || roleNorm.includes('verifier')) {
-                                            return { ...effectiveRuntimeConfig, thinkingLevel: 'low' };
-                                        }
-                                        return effectiveRuntimeConfig;
-                                    })();
+                                    const effectiveCallConfig = effectiveRuntimeConfig;
                                     const providerRequestHook = effectiveConfig?.onProviderRequest || config?.onProviderRequest;
                                     if (providerRequestHook) {
                                         const plannedResponseFormat = (effectiveCallConfig as any).responseFormat ??
