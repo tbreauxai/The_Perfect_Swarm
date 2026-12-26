@@ -2,7 +2,7 @@ import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, ty
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { DEFAULT_REQUEST_POLICY, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
-import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
 export class OpenRouterAdapter implements ProviderAdapter {
     readonly providerName = 'openrouter';
@@ -29,7 +29,7 @@ export class OpenRouterAdapter implements ProviderAdapter {
 
         const reasoning = options.config?.reasoning;
         // No default reasoning override: OpenRouter keeps its provider default when unconfigured.
-        // resolveThinkingLevel uses the medium reserve for token accounting.
+        // resolveSeatThinkingLevel uses the medium reserve for token accounting.
         const reasoningDisabled = Boolean(reasoning && typeof reasoning === 'object' && (reasoning as any).enabled === false);
         const modelProfile = getModelOutputProfile('openrouter', effectiveModel);
         const practicalMax = getPracticalMaxOutputTokens('openrouter', effectiveModel, options.role, options.agentId);
@@ -46,7 +46,12 @@ export class OpenRouterAdapter implements ProviderAdapter {
             const appliedWire = (options.config as any)?.__seatOutputCapApplied === true;
             const seatCap = getSeatOutputCap('openrouter', effectiveModel, options.role, options.agentId, {
                 visibleAnswerCap: options.config?.maxTokens,
-                thinkingLevel: resolveThinkingLevel(options.config ?? {})
+                thinkingLevel: resolveSeatThinkingLevel(options.config ?? {}, {
+                    provider: this.providerName,
+                    model: effectiveModel,
+                    seat: options.agentId,
+                    role: options.role
+                })
             });
             const proposedTokens = appliedWire
                 ? Math.max(1, Math.floor(Number(options.config?.maxTokens) || 0))

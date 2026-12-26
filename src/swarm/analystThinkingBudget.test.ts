@@ -443,6 +443,6 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(362_000);
     expect(seen[0]?.model).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
     expect(seen[0]?.timeoutMs).toBe(360_000);
-    expect(seen[0]?.maxTokens).toBe(15_800);
+    expect(seen[0]?.maxTokens).toBe(25_016);
   });
 });

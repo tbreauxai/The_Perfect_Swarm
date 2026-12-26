@@ -596,7 +596,7 @@ describe('NvidiaAdapter', () => {
             config: { responseMimeType: 'application/json' }
         });
 
-        expect(capturedBodies[0].max_tokens).toBe(13_600);
+        expect(capturedBodies[0].max_tokens).toBe(22_816);
         expect(capturedBodies[0].max_tokens).not.toBe(131_072);
         expect(capturedBodies[1].max_tokens).toBe(9_504);
         expect(capturedBodies[1].max_tokens).not.toBe(65_536);
@@ -631,8 +631,8 @@ describe('NvidiaAdapter', () => {
             })).rejects.toThrow(/\[TIMEOUT\]/);
             expect(attempts).toBe(2);
             expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
-            expect(capturedBodies[0].reasoning_effort).toBe('medium');
-            expect(capturedBodies[0].max_tokens).toBe(16_896);
+            expect(capturedBodies[0].reasoning_effort).toBe('high');
+            expect(capturedBodies[0].max_tokens).toBe(26_112);
             expect(capturedTimeouts).toEqual([MARKET_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS]);
             expect(MARKET_NVIDIA_TIMEOUT_MS).toBe(360_000);
         } finally {
@@ -664,7 +664,7 @@ describe('NvidiaAdapter', () => {
             config: { responseMimeType: 'application/json', maxTokens: 1200 }
         });
 
-        expect(capturedBody.max_tokens).toBe(14_000);
+        expect(capturedBody.max_tokens).toBe(23_216);
         expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
     });
 
@@ -769,7 +769,7 @@ describe('NvidiaAdapter', () => {
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[seat-shape]'));
             expect(shapeLines).toEqual([
-                `[seat-shape] seat=a2 provider=nvidia model=nvidia/nemotron-3.5-super-vl-120b-a12b thinkingLevel=medium visibleCap=12000 wireCap=24800 promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=24800 stream=false finishReason=stop completionTokens=9100 thoughtsTokenCount=0`
+                `[seat-shape] seat=a2 provider=nvidia model=nvidia/nemotron-3.5-super-vl-120b-a12b thinkingLevel=high visibleCap=12000 wireCap=34016 promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=34016 stream=false finishReason=stop completionTokens=9100 thoughtsTokenCount=0`
             ]);
         } finally {
             warnSpy.mockRestore();
@@ -807,7 +807,7 @@ describe('NvidiaAdapter', () => {
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[seat-shape]'));
             expect(shapeLines).toHaveLength(1);
-            expect(shapeLines[0]).toContain('maxTokens=28800');
+            expect(shapeLines[0]).toContain('maxTokens=38016');
             expect(shapeLines[0]).toContain('finishReason=length');
             expect(shapeLines[0]).toContain('completionTokens=16000');
             expect(shapeLines[0]).toContain('thoughtsTokenCount=16000');
@@ -841,7 +841,7 @@ describe('NvidiaAdapter', () => {
         });
 
         expect(capturedBodies).toHaveLength(1);
-        expect(capturedBodies[0].reasoning_effort).toBe('medium');
+        expect(capturedBodies[0].reasoning_effort).toBe('high');
         expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
         expect(capturedBodies[0].chat_template_kwargs.low_effort).toBeUndefined();
         expect(capturedBodies[0].reasoning_budget).toBeUndefined();
@@ -948,7 +948,7 @@ describe('NvidiaAdapter', () => {
             })).rejects.toThrow(/\[EMPTY_REASONING\]/);
 
             expect(capturedBodies).toHaveLength(1);
-            expect(capturedBodies[0].reasoning_effort).toBe('medium');
+            expect(capturedBodies[0].reasoning_effort).toBe('high');
             expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
             const thinkingLines = warnSpy.mock.calls
                 .map((args) => args.join(' '))

@@ -2,7 +2,7 @@ import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPrefl
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, getModelOutputProfile, getSeatOutputTokenCap, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
-import { getPracticalMaxOutputTokens, getSeatOutputCap, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 import { getSignalDeadlineAt } from '../utils/abort.ts';
 
 export { NVIDIA_REASONING_SEAT_TIMEOUT_MS };
@@ -59,6 +59,12 @@ export class NvidiaAdapter implements ProviderAdapter {
 
         const messages = buildStandardMessages(options);
         const isJson = options.config?.responseMimeType === 'application/json';
+        const seatThinkingLevel = resolveSeatThinkingLevel(options.config ?? {}, {
+            provider: this.providerName,
+            model: options.modelName,
+            seat: options.agentId,
+            role: options.role
+        });
         const isReasoning =
             isKnownReasoningModel(options.modelName) ||
             /nemotron|deepseek-r1|qwq/i.test(options.modelName || '');
@@ -129,7 +135,7 @@ export class NvidiaAdapter implements ProviderAdapter {
             const appliedWire = (options.config as any)?.__seatOutputCapApplied === true;
             const seatCap = getSeatOutputCap('nvidia', options.modelName, options.role, options.agentId, {
                 visibleAnswerCap: options.config?.maxTokens,
-                thinkingLevel: resolveThinkingLevel(options.config ?? {})
+                thinkingLevel: seatThinkingLevel
             });
             const proposedTokens = appliedWire
                 ? Math.max(1, Math.floor(Number(options.config?.maxTokens) || 0))
@@ -147,7 +153,7 @@ export class NvidiaAdapter implements ProviderAdapter {
         if (!isBillingPreflight && (isQuantLightningFallback || timeoutMs < NVIDIA_REASONING_SEAT_TIMEOUT_MS)) {
             const promptChars = String(options.systemInstruction || '').length + String(options.prompt || '').length;
             console.warn(
-                `[seat-budget] seat=${options.agentId || options.role || 'unknown'} timeoutMs=${timeoutMs} windowMs=${timeoutMs} promptChars=${promptChars} thinkingLevel=${resolveThinkingLevel(options.config ?? {})} visibleCap=${resolveVisibleAnswerCap(options.config as any) ?? 0} wireCap=${maxTokens}`
+                `[seat-budget] seat=${options.agentId || options.role || 'unknown'} timeoutMs=${timeoutMs} windowMs=${timeoutMs} promptChars=${promptChars} thinkingLevel=${seatThinkingLevel} visibleCap=${resolveVisibleAnswerCap(options.config as any) ?? 0} wireCap=${maxTokens}`
             );
         }
 
@@ -156,7 +162,7 @@ export class NvidiaAdapter implements ProviderAdapter {
             if (isBillingPreflight) {
                 return { chat_template_kwargs: { enable_thinking: false } };
             }
-            const reasoningEffort = resolveThinkingLevel(options.config ?? {});
+            const reasoningEffort = seatThinkingLevel;
             // Keep thinking enabled on every seat, including NVIDIA fallbacks and JSON calls.
             return {
                 reasoning_effort: reasoningEffort,

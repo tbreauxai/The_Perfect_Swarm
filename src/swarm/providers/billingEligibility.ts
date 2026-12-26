@@ -28,6 +28,8 @@ export interface BillingEligibilityResult {
     decision: BillingPreflightDecision;
     errorCode: string | null;
     elapsedMs: number;
+    /** True when this preflight result blocks/skips the provider for the rest of the run. */
+    blocking?: boolean;
 }
 
 const BILLING_CODE_2314_RE =
@@ -77,14 +79,36 @@ function logPreflight(
     elapsedMs: number,
     decision: BillingPreflightDecision,
     cached: boolean,
+    blocked: boolean,
 ): void {
     const blocking =
+        blocked ||
         decision === 'billing_failure' ||
-        decision === 'auth_failure' ||
-        (cached && provider === 'gemini' && decision === 'preflight_unavailable');
+        decision === 'auth_failure';
     console.info(
         `[BillingPreflight] provider=${provider} status=${status ?? 'none'} code=${errorCode ?? 'none'} elapsedMs=${elapsedMs} decision=${decision}${cached ? ' cached=true' : ''} blocking=${blocking ? 'true' : 'false'}`,
     );
+}
+
+/**
+ * A Gemini preflight timeout/unavailable result must not let the seat burn the
+ * 120s first-chunk timeout. Park Gemini for the run at once and report blocking=true
+ * so the in-flight call aborts and the seat fails over to its next provider.
+ */
+function blockGeminiOnPreflightUnavailable(
+    provider: string,
+    status: number | null,
+    message: string,
+): { blocking: boolean; reason: string } | null {
+    if (provider !== 'gemini') return null;
+    const quotaEvidence =
+        status === 429 ||
+        /\b429\b|RESOURCE_EXHAUSTED|quota|daily|per[-_ ]?day|rate[_ -]?limit|free[-_ ]tier/i.test(message || '');
+    const reason = quotaEvidence
+        ? `rate_limited (provider=gemini) - route cooled for run after preflight ${status ?? 'quota'} error`
+        : 'preflight_unavailable (provider=gemini) - skipped for run by BillingPreflight';
+    globalProviderLimiter.markProviderUnavailableForRun(provider, reason);
+    return { blocking: true, reason };
 }
 
 function buildResult(
@@ -94,6 +118,7 @@ function buildResult(
     cached = false,
 ): BillingEligibilityResult {
     const elapsedMs = Math.max(0, Date.now() - startedAt);
+    const blocking = partial.blocking ?? (partial.decision === 'billing_failure' || partial.decision === 'auth_failure');
     const result: BillingEligibilityResult = {
         ok: true,
         status: 200,
@@ -103,8 +128,9 @@ function buildResult(
         elapsedMs,
         ...(cached ? { cached: true } : {}),
         ...partial,
+        blocking,
     };
-    logPreflight(provider, result.status, result.errorCode, result.elapsedMs, result.decision, Boolean(result.cached));
+    logPreflight(provider, result.status, result.errorCode, result.elapsedMs, result.decision, Boolean(result.cached), blocking);
     return result;
 }
 
@@ -172,14 +198,16 @@ async function runPreflightOnce(input: {
         if (denial === 'auth') {
             return recordAuthFailure(provider, input.model, message, status, startedAt, errorCode);
         }
+        const geminiBlock = blockGeminiOnPreflightUnavailable(provider, status, message);
         return buildResult(
             provider,
             {
                 decision: 'preflight_unavailable',
                 unavailable: true,
                 status,
-                errorCode: extractBillingErrorCode(message),
-                reason: `preflight_unavailable (provider=${provider}, status=${status ?? 'unknown'}) - preflight unavailable, run continues`,
+                errorCode,
+                reason: geminiBlock?.reason ?? `preflight_unavailable (provider=${provider}, status=${status ?? 'unknown'}) - preflight unavailable, run continues`,
+                ...(geminiBlock ? { blocking: true } : {}),
             },
             startedAt,
         );
@@ -209,6 +237,7 @@ function classifyException(
     }
     const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError' || /\[TIMEOUT\]|timed out|timeout/i.test(message);
     const kind = isTimeout ? 'timeout' : (status ? `HTTP ${status}` : 'error');
+    const geminiBlock = blockGeminiOnPreflightUnavailable(provider, status, message);
     return buildResult(
         provider,
         {
@@ -216,7 +245,8 @@ function classifyException(
             unavailable: true,
             status,
             errorCode,
-            reason: `preflight_unavailable (provider=${provider}) - ${kind}; run continues`,
+            reason: geminiBlock?.reason ?? `preflight_unavailable (provider=${provider}) - ${kind}; run continues`,
+            ...(geminiBlock ? { blocking: true } : {}),
         },
         startedAt,
     );

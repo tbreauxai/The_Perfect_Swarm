@@ -878,7 +878,7 @@ export class ProviderLimiter {
       status: "ineligible",
       reason: reason || `billing_preflight_failed (provider=${p}) - route cooled for run`,
     });
-    this.abortProviderCalls(p);
+    this.abortProviderCalls(p, reason);
   }
 
   /** Signal for in-flight calls to this provider. Aborted when the provider parks for the run. */
@@ -892,11 +892,11 @@ export class ProviderLimiter {
     return controller.signal;
   }
 
-  private abortProviderCalls(provider: string): void {
+  private abortProviderCalls(provider: string, reason?: string): void {
     const p = String(provider || '').trim().toLowerCase();
     const controller = this.parkControllers.get(p);
     if (controller) {
-      if (!controller.signal.aborted) controller.abort(`${RATE_LIMIT_REASON}: provider parked for run`);
+      if (!controller.signal.aborted) controller.abort(reason || `${RATE_LIMIT_REASON}: provider parked for run`);
       this.parkControllers.delete(p);
     }
   }
@@ -908,7 +908,7 @@ export class ProviderLimiter {
     const s = this.state(p);
     s.runCooldownReason = reason || `${RATE_LIMIT_REASON} (provider=${p}) - route cooled for run`;
     s.consecutiveFailures = 0;
-    this.abortProviderCalls(p);
+    this.abortProviderCalls(p, s.runCooldownReason);
   }
 
   recordSuccess(provider: string, model?: string): void {
@@ -1464,6 +1464,10 @@ export class ProviderLimiter {
         if (isBadOutputError(err)) {
           // Bad model output does not hurt provider health and must not be retried here.
           this.recordSuccess(provider, model);
+          throw err;
+        }
+        if (err instanceof LimiterSkipError || err?.name === 'LimiterSkipError') {
+          // A parked/skipped seat call is not a new provider failure; keep the park reason.
           throw err;
         }
         this.recordFailure(provider, model, msg, true, estTokens);

@@ -19,6 +19,7 @@ import {
 import {
   getPracticalMaxOutputTokens,
   getSeatOutputCap,
+  resolveSeatThinkingLevel,
   resolveThinkingLevel,
 } from './seatOutputBudget.ts';
 
@@ -209,7 +210,7 @@ describe('Stage 1 thinking output budget', () => {
       role: 'Risk Critic',
       agentId: 'critic',
     } as any);
-    expect(bodies[0].max_tokens).toBe(9_504);
+    expect(bodies[0].max_tokens).toBe(12_800);
     expect(bodies[0].max_tokens).not.toBe(8_192);
 
     bodies.length = 0;
@@ -356,9 +357,41 @@ describe('Stage 1 thinking output budget', () => {
     expect(shapeLines[0]).toContain('wireCap=9504');
   });
 
-  it('unconfigured seats keep medium thinking across NVIDIA, Gemini, OpenRouter, Cloudflare, and Groq', async () => {
+  it('gives manager and JSON seats enough visible answer room above the largest observed manager output', async () => {
+    const manager = getSeatOutputCap('gemini', 'gemini-3.5-flash-lite', 'Manager Node', 'manager', {});
+    expect(manager.seatClass).toBe('manager');
+    expect(manager.thinkingTokens).toBe(4_096);
+    expect(manager.answerTokens).toBe(4_096);
+    expect(manager.answerTokens).toBeGreaterThan(837);
+    expect(manager.marginTokens).toBe(512);
+    expect(manager.cap).toBe(8_704);
+
+    const critic = getSeatOutputCap('gemini', 'gemini-3.5-flash-lite', 'Risk Critic', 'critic', {});
+    expect(critic.answerTokens).toBe(4_096);
+    expect(critic.answerTokens).toBeGreaterThan(837);
+    expect(critic.marginTokens).toBe(512);
+    expect(critic.cap).toBe(8_704);
+  });
+
+  it('unconfigured a2 NVIDIA super-vl resolves high with a 22,816 wire cap while other seats stay medium', async () => {
     expect(resolveThinkingLevel({})).toBe('medium');
+    const a2Context = {
+      provider: 'nvidia',
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      seat: 'a2',
+      role: 'Market Proposer',
+    };
+    expect(resolveSeatThinkingLevel({}, a2Context)).toBe('high');
+    expect(resolveSeatThinkingLevel({}, {
+      provider: 'nvidia',
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      seat: 'a1',
+      role: 'Quant Proposer',
+    })).toBe('medium');
     expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Market Proposer', 'a2', {
+      visibleAnswerCap: 800,
+    })).toMatchObject({ thinkingLevel: 'high', thinkingTokens: 21_504, answerTokens: 800, marginTokens: 512, cap: 22_816 });
+    expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Quant Proposer', 'a1', {
       visibleAnswerCap: 800,
     })).toMatchObject({ thinkingLevel: 'medium', thinkingTokens: 12_288, cap: 13_600 });
     expect(getSeatOutputCap('gemini', 'gemini-3.8-flash', 'Quant Proposer', 'a1', {
@@ -425,7 +458,8 @@ describe('Stage 1 thinking output budget', () => {
     });
 
     const [nvidiaBody, openRouterBody, cloudflareBody, groqBody] = bodies;
-    expect(nvidiaBody.reasoning_effort).toBe('medium');
+    expect(nvidiaBody.reasoning_effort).toBe('high');
+    expect(nvidiaBody.max_tokens).toBe(22_816);
     expect(nvidiaBody.chat_template_kwargs).toEqual({ enable_thinking: true });
     expect(gemini.thinkingConfig?.thinkingLevel).toBe('MEDIUM');
     expect(openRouterBody.reasoning_effort).not.toBe('low');
@@ -473,5 +507,49 @@ describe('Stage 1 thinking output budget', () => {
     expect(bodies.at(-1).max_tokens).toBe(13_600);
     expect(bodies.at(-1).reasoning_effort).toBe('medium');
     expect(bodies.at(-1).chat_template_kwargs?.enable_thinking).toBe(true);
+  });
+
+  it('manager on Gemini flash-lite sends the 4,096-token visible cap and 8,704 wire cap in the stream config and [seat-shape] log', async () => {
+    const configs: any[] = [];
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const aiClient = {
+      models: {
+        generateContentStream: vi.fn(async (params: any) => {
+          configs.push(params.config);
+          return (async function* () {
+            yield { text: jsonOk, candidates: [{ content: { parts: [{ text: jsonOk }] }, finishReason: 'STOP' }] };
+          })();
+        })
+      }
+    };
+    const agent = new Agent(
+      'Manager Node',
+      'gemini-3.5-flash-lite',
+      'gemini',
+      'gem-key',
+      aiClient as any,
+      [],
+      lbStub,
+      'manager'
+    );
+    agent.preserveFallbackOrder = true;
+    await agent.run('Synthesize picks', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+      noRetry: true,
+    }).catch(() => {});
+    const jsonConfigs = configs.filter((cfg) => cfg.responseMimeType === 'application/json');
+    expect(jsonConfigs.length).toBeGreaterThanOrEqual(1);
+    expect(jsonConfigs.at(-1).maxOutputTokens).toBe(8_704);
+    const shapeLines = warnSpy.mock.calls
+      .map((args) => args.join(' '))
+      .filter((line) => line.includes('[seat-shape]') && line.includes('seat=manager'));
+    expect(shapeLines.length).toBeGreaterThanOrEqual(1);
+    expect(shapeLines[0]).toContain('provider=gemini');
+    expect(shapeLines[0]).toContain('model=gemini-3.5-flash-lite');
+    expect(shapeLines[0]).toContain('thinkingLevel=medium');
+    expect(shapeLines[0]).toContain('visibleCap=4096');
+    expect(shapeLines[0]).toContain('wireCap=8704');
+    expect(shapeLines[0]).toContain('maxTokens=8704');
   });
 });

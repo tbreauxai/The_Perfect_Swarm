@@ -656,4 +656,104 @@ describe('provider billing-eligibility guard', () => {
         expect(line).toContain('blocking=false');
         infoSpy.mockRestore();
     });
+
+    it('parks Gemini on a stalled preflight and aborts the in-flight seat into the fallback immediately', async () => {
+        let geminiCalls = 0;
+        let geminiAborted = false;
+        let nvidiaCalls = 0;
+        const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        ProviderRegistry.register({
+            providerName: 'gemini',
+            async preflightBilling() {
+                await new Promise((resolve) => setTimeout(resolve, 20));
+                return { ok: false, status: 400, message: 'Gemini billing preflight returned HTTP 400' };
+            },
+            async call(opts: any) {
+                geminiCalls += 1;
+                return await new Promise((_, reject) => {
+                    const abort = () => {
+                        geminiAborted = true;
+                        reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+                    };
+                    if (opts.signal?.aborted) abort();
+                    else opts.signal?.addEventListener('abort', abort, { once: true });
+                });
+            },
+        });
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            async preflightBilling() {
+                return { ok: true, status: 200 };
+            },
+            async call() {
+                nvidiaCalls += 1;
+                return JSON.stringify({ insights: ['Recovered on NVIDIA'], anomalies: [], summary: 'NVIDIA fallback served.', picks: [] });
+            },
+        });
+
+        const context = new SwarmContext();
+        (context as any).id = 'wf-gemini-preflight-abort';
+        const agent = new Agent(
+            'Quant Proposer',
+            'gemini-3.8-flash',
+            'gemini',
+            'gemini-key',
+            undefined,
+            [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'nvidia-key' }],
+        );
+        agent.id = 'a1';
+        const startedAt = Date.now();
+        const result: any = await agent.run('Propose picks', context, {
+            responseMimeType: 'application/json',
+            bypassCache: true,
+            timeoutMs: 120_000,
+        });
+        const elapsedMs = Date.now() - startedAt;
+
+        expect(result.summary).toBe('NVIDIA fallback served.');
+        expect(elapsedMs).toBeLessThan(1_000);
+        expect(geminiCalls).toBe(1);
+        expect(geminiAborted).toBe(true);
+        expect(nvidiaCalls).toBe(1);
+        expect(globalProviderLimiter.getSkipReason('gemini')).toContain('preflight_unavailable');
+        const preflightLine = infoSpy.mock.calls
+            .map((args) => args.join(' '))
+            .find((line) => line.includes('provider=gemini') && line.includes('decision=preflight_unavailable'));
+        expect(preflightLine).toBeDefined();
+        expect(preflightLine).toContain('blocking=true');
+        infoSpy.mockRestore();
+        warnSpy.mockRestore();
+    });
+
+    it('parks Gemini on a 429 preflight quota response and logs blocking=true', async () => {
+        const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+        ProviderRegistry.register({
+            providerName: 'gemini',
+            async preflightBilling() {
+                const err: any = new Error('[RATE_LIMIT_429] Gemini quota/rate limit exceeded: RESOURCE_EXHAUSTED: quota exceeded');
+                err.status = 429;
+                throw err;
+            },
+            async call() {
+                return '{}';
+            },
+        });
+        const scope = {};
+        const gate = await preflightProviderBillingEligibility({
+            provider: 'gemini',
+            model: 'gemini-3.8-flash',
+            apiKey: 'gemini-key',
+            runScope: scope,
+        });
+        expect(gate.decision).toBe('preflight_unavailable');
+        expect(gate.blocking).toBe(true);
+        expect(globalProviderLimiter.getSkipReason('gemini', 'gemini-3.8-flash')).toContain('rate_limited');
+        const line = infoSpy.mock.calls
+            .map((args) => args.join(' '))
+            .find((entry) => entry.includes('provider=gemini'));
+        expect(line).toContain('decision=preflight_unavailable');
+        expect(line).toContain('blocking=true');
+        infoSpy.mockRestore();
+    });
 });
