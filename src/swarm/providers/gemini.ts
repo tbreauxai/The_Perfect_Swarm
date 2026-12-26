@@ -211,7 +211,7 @@ export class GeminiAdapter implements ProviderAdapter {
         const requestedToolCount = Array.isArray(requestedTools) ? requestedTools.length : 0;
         const requestedToolSchemaChars = requestedToolCount > 0 ? JSON.stringify(requestedTools).length : 0;
         const estimatedPromptTokens = estimateTokens(`${options.systemInstruction || ''}\n${options.prompt || ''}`);
-        const logSeatShape = (cfg: any, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0): void => {
+        const logSeatShape = (cfg: any, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0, completionTokens = 0): void => {
             if (options.role === BILLING_PREFLIGHT_ROLE) return;
             console.warn(formatSeatShapeLog({
                 seat: seatId,
@@ -222,6 +222,7 @@ export class GeminiAdapter implements ProviderAdapter {
                 maxTokens: Number(cfg?.maxOutputTokens) || 0,
                 stream: false,
                 finishReason,
+                completionTokens,
                 thoughtsTokenCount
             }));
         };
@@ -379,11 +380,13 @@ export class GeminiAdapter implements ProviderAdapter {
                     : '');
             const finishReason = String(response?.candidates?.[0]?.finishReason ?? response?.finishReason ?? '');
             const thoughtsTokenCount = Number(response?.usageMetadata?.thoughtsTokenCount) || 0;
+            const completionTokenCount = Number(response?.usageMetadata?.candidatesTokenCount) || 0;
             logSeatShape(
                 activeConfig,
                 Number(response.usageMetadata?.promptTokenCount) || estimatedPromptTokens,
                 finishReason || 'unknown',
-                thoughtsTokenCount
+                thoughtsTokenCount,
+                completionTokenCount
             );
             const isMaxTokens = /MAX_TOKENS/i.test(finishReason);
 

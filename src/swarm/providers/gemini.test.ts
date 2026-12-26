@@ -315,7 +315,7 @@ describe('GeminiAdapter', () => {
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[seat-shape]'));
             expect(shapeLines.at(-1)).toContain('promptTokens=100');
-            expect(shapeLines.at(-1)).toContain('finishReason=STOP thoughtsTokenCount=8873');
+            expect(shapeLines.at(-1)).toContain('finishReason=STOP completionTokens=200 thoughtsTokenCount=8873');
 
             const maxGenerate = vi.fn().mockResolvedValue({
                 text: '',
@@ -332,7 +332,7 @@ describe('GeminiAdapter', () => {
             shapeLines = warnSpy.mock.calls
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[seat-shape]'));
-            expect(shapeLines.at(-1)).toContain('finishReason=MAX_TOKENS thoughtsTokenCount=12000');
+            expect(shapeLines.at(-1)).toContain('finishReason=MAX_TOKENS completionTokens=0 thoughtsTokenCount=12000');
         } finally {
             warnSpy.mockRestore();
         }

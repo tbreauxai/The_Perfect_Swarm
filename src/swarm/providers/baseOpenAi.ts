@@ -139,7 +139,7 @@ export async function executeOpenAiCompatibleChat(
     const toolSchemaChars = resolvedTools.length > 0 ? JSON.stringify(resolvedTools).length : 0;
     const estimatedPromptTokens = estimateTokens(`${options.systemInstruction || ''}\n${options.prompt || ''}`);
     const streamRequested = Boolean((config.extraBody as any)?.stream);
-    const logSeatShape = (model: string, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0): void => {
+    const logSeatShape = (model: string, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0, completionTokens = 0): void => {
         if (options.role === BILLING_PREFLIGHT_ROLE) return;
         console.warn(formatSeatShapeLog({
             seat: seatId,
@@ -150,6 +150,7 @@ export async function executeOpenAiCompatibleChat(
             maxTokens: config.maxTokens,
             stream: streamRequested,
             finishReason,
+            completionTokens,
             thoughtsTokenCount
         }));
     };
@@ -333,12 +334,14 @@ export async function executeOpenAiCompatibleChat(
 
         const data = await response.json();
         const durationMs = Date.now() - overallStartTime;
-        const providerPromptTokens = extractTokenUsage(data, config.providerName)?.promptTokens;
+        const providerUsage = extractTokenUsage(data, config.providerName);
+        const providerPromptTokens = providerUsage?.promptTokens;
+        const providerCompletionTokens = Number(providerUsage?.completionTokens) || 0;
         const finishReason = String(data?.choices?.[0]?.finish_reason ?? 'unknown');
         const thoughtsTokenCount = Number(
             data?.usage?.completion_tokens_details?.reasoning_tokens ?? data?.usage?.reasoning_tokens ?? 0
         ) || 0;
-        logSeatShape(directive.model, providerPromptTokens ?? estimatedPromptTokens, finishReason, thoughtsTokenCount);
+        logSeatShape(directive.model, providerPromptTokens ?? estimatedPromptTokens, finishReason, thoughtsTokenCount, providerCompletionTokens);
         return parseStandardResponse(data, config.providerName, options, config.isJson, directive.model, durationMs);
     };
 

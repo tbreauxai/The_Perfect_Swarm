@@ -308,7 +308,7 @@ describe('Capability registry parity (cut 1)', () => {
       expect(isGeminiProposerSeat('gemini', 'a1', 'Quant Proposer')).toBe(true);
       expect(isGeminiProposerSeat('gemini', 'critic', 'Risk Critic')).toBe(false);
       expect(GEMINI_SEAT_MAX_OUTPUT_TOKENS).toBe(12_000);
-      expect(NVIDIA_SEAT_MAX_OUTPUT_TOKENS).toBe(12_000);
+      expect(NVIDIA_SEAT_MAX_OUTPUT_TOKENS).toBe(16_000);
       expect(DEFAULT_SEAT_MAX_OUTPUT_TOKENS).toBe(12_000);
       expect(GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS).toBe(GEMINI_SEAT_MAX_OUTPUT_TOKENS);
       expect(getSeatOutputTokenCap('gemini', 'gemini-3.8-flash', 'a1', 'Quant Proposer')).toBe(GEMINI_SEAT_MAX_OUTPUT_TOKENS);
@@ -318,7 +318,18 @@ describe('Capability registry parity (cut 1)', () => {
       expect(getProposerOutputTokenFloor('gemini', 'gemini-3.8-flash', 'critic', 'Risk Critic')).toBe(0);
     });
 
-    it('pins global, provider-call, offline, and run-reserve deadlines', () => {
+    it('pins the NVIDIA seat cap at 16000 while the Gemini and default seat caps stay 12000', () => {
+    expect(NVIDIA_SEAT_MAX_OUTPUT_TOKENS).toBe(16_000);
+    expect(GEMINI_SEAT_MAX_OUTPUT_TOKENS).toBe(12_000);
+    expect(DEFAULT_SEAT_MAX_OUTPUT_TOKENS).toBe(12_000);
+    expect(getSeatOutputTokenCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'a2', 'Market Proposer')).toBe(16_000);
+    expect(getSeatOutputTokenCap('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'a1', 'Quant Proposer')).toBe(16_000);
+    expect(getSeatOutputTokenCap('gemini', 'gemini-3.8-flash', 'a1', 'Quant Proposer')).toBe(12_000);
+    expect(getSeatOutputTokenCap('groq', 'openai/gpt-oss-20b', 'a2', 'Market Proposer')).toBe(12_000);
+    expect(getSeatOutputTokenCap('openrouter', 'nvidia/nemotron-3.5-lightning:free', 'a2', 'Market Proposer')).toBe(12_000);
+  });
+
+  it('pins global, provider-call, offline, and run-reserve deadlines', () => {
       expect(DEFAULT_PROVIDER_CALL_TIMEOUT_MS).toBe(25_000);
       expect(PROVIDER_CALL_DEADLINES).toEqual({ groq: 20_000, gemini: 20_000, nvidia: 30_000, others: 30_000 });
       expect(getProviderCallDeadlineMs('groq')).toBe(20_000);
