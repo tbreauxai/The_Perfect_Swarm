@@ -118,6 +118,39 @@ export const GEMINI_SEAT_MAX_OUTPUT_TOKENS = 12_000;
 export const DEFAULT_SEAT_MAX_OUTPUT_TOKENS = 12_000;
 /** Existing cap checks alias the NVIDIA seat cap. */
 export const NVIDIA_SUPER_VL_PROPOSER_MIN_MAX_TOKENS = NVIDIA_SEAT_MAX_OUTPUT_TOKENS;
+/** Floor of output tokens kept free for visible content: a quarter of the NVIDIA seat cap. */
+export const NVIDIA_THINKING_CONTENT_FLOOR_TOKENS = Math.floor(NVIDIA_SEAT_MAX_OUTPUT_TOKENS / 4);
+/** Fixed small thinking budget for the last bounded retry. */
+export const NVIDIA_THINKING_RETRY_FLOOR_TOKENS = 1_024;
+/** Minimum timeout a reduced-thinking retry needs to fit inside the seat deadline. */
+export const NVIDIA_THINKING_RETRY_MIN_TIMEOUT_MS = 60_000;
+
+/**
+ * True when the hosted NVIDIA API documents a numeric `reasoning_budget` for this model.
+ * Super-VL documents only `reasoning_effort` (none/low/high); NVIDIA warns that a numeric
+ * thinking budget on Super-VL can still end with empty content.
+ */
+export function supportsNvidiaReasoningBudget(model?: string): boolean {
+  const m = String(model || '').toLowerCase();
+  if (/super-vl|nemotron-3\.5-super/.test(m)) return false;
+  return /nemotron-3(?:\.5)?-(?:ultra|lightning|nano-omni)|nemotron-3-super-120b/.test(m);
+}
+
+/**
+ * Thinking budget in tokens for one NVIDIA attempt. The full budget leaves a content
+ * floor free (a quarter of the cap), so thinking cannot eat the whole output budget.
+ * Retry step 0 is the full budget, 1 is half, and 2+ is the fixed small floor.
+ */
+export function getNvidiaThinkingBudget(maxTokens: number, retryStep: number = 0): number {
+  const cap = Number.isFinite(maxTokens) && maxTokens > 0
+    ? Math.floor(maxTokens)
+    : NVIDIA_SEAT_MAX_OUTPUT_TOKENS;
+  const contentFloor = Math.max(1, Math.floor(cap / 4));
+  const full = Math.max(0, cap - contentFloor);
+  if (retryStep <= 0) return full;
+  if (retryStep === 1) return Math.floor(full / 2);
+  return Math.min(NVIDIA_THINKING_RETRY_FLOOR_TOKENS, full);
+}
 /** Existing cap checks alias the Gemini seat cap. */
 export const GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS = GEMINI_SEAT_MAX_OUTPUT_TOKENS;
 /**
