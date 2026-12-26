@@ -56,6 +56,8 @@ import { guardAnalystResponse, isDataRequest } from '../parser.ts';
 import { extractLargestValidJson } from '../providers/adapter.ts';
 import { SwarmTracer } from '../profiler.ts';
 import {
+    ANALYST_PROPOSER_SCORECARD_SYSTEM_INSTRUCTION,
+    ANALYST_PROPOSER_SYSTEM_INSTRUCTION,
     ANALYST_SYSTEM_INSTRUCTION,
     COMPACT_ANALYST_SYSTEM_INSTRUCTION,
     COMPACT_PAGED_SCORECARD_SYSTEM_INSTRUCTION,
@@ -798,13 +800,21 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             (criticMaxInputTokens !== undefined && criticMaxInputTokens <= 2000) ||
             Boolean(criticPromptLimit?.tight)
         );
+        const hasDossierBackedProposerInput = !isCritic && !isRedTeam && !isMorningJudgeRun &&
+            Boolean(config.unifiedDossier &&
+                config.unifiedDossier.entries.length > 0 &&
+                config.unifiedDossier.sections.length > 0);
         const defaultInstruction = isCritic
             ? (isMorningJudgeRun
                 ? MORNING_CRITIC_VERDICT_SYSTEM_INSTRUCTION
                 : (scorecardMode
                     ? CRITIC_SCORECARD_SYSTEM_INSTRUCTION
                     : (isTightCriticBudget ? COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION : CRITIC_VERDICT_SYSTEM_INSTRUCTION)))
-            : (isRedTeam ? RED_TEAM_ANALYST_SYSTEM_INSTRUCTION : ANALYST_SYSTEM_INSTRUCTION);
+            : (isRedTeam
+                ? RED_TEAM_ANALYST_SYSTEM_INSTRUCTION
+                : (hasDossierBackedProposerInput
+                    ? (scorecardMode ? ANALYST_PROPOSER_SCORECARD_SYSTEM_INSTRUCTION : ANALYST_PROPOSER_SYSTEM_INSTRUCTION)
+                    : ANALYST_SYSTEM_INSTRUCTION));
         const customSeatPrompt = !isCritic
             ? (settings?.systemPrompts?.[(analyst as any).id || analyst.role] || settings?.systemPrompts?.[analyst.role])
             : undefined;
