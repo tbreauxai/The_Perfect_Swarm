@@ -80,7 +80,7 @@ export function parseArgs(argv: readonly string[]): CliOptions {
     mode: 'full',
     base: 'origin/main',
     baseUrl: DEFAULT_BASE_URL,
-    timeoutMs: 300000,
+    timeoutMs: 540000,
     help: false,
   };
   let mode: 'quick' | 'full' | undefined;
@@ -328,7 +328,7 @@ Options:
   --base <ref>          git base ref for quick mode (default: origin/main)
   --out <dir>           output directory (default: .live-verify/<timestamp>)
   --url <base>          proxy/swarm base URL (default: ${DEFAULT_BASE_URL})
-  --timeout-ms <ms>     per-fixture SSE request timeout (default: 300000)
+  --timeout-ms <ms>     per-fixture SSE request timeout (default: 540000)
   --help                show this help
 
 Environment:

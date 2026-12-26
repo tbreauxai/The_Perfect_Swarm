@@ -151,7 +151,7 @@ export async function executeOpenAiCompatibleChat(
     const logStreamPath = (model: string, path: 'stream' | 'unary' | 'unary_fallback', reason?: string): void => {
         console.warn(`[stream-path] provider=${config.providerName} model=${model} path=${path}${reason ? ` reason=${reason}` : ''}`);
     };
-    const logSeatShape = (model: string, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0, completionTokens = 0, streamed = false): void => {
+    const logSeatShape = (model: string, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount: number | null | undefined = 0, completionTokens: number | null | undefined = 0, streamed = false): void => {
         if (options.role === BILLING_PREFLIGHT_ROLE) return;
         const wireCap = Number(config.maxTokens) || 0;
         console.warn(formatSeatShapeLog({
@@ -240,6 +240,7 @@ export async function executeOpenAiCompatibleChat(
         let usage: any;
         let stopReason: 'json_complete' | 'visible_cap' | null = null;
         const toolCalls = new Map<number, any>();
+        const STREAM_USAGE_GRACE_MS = 750;
 
         const processEvent = (block: string): boolean => {
             const dataLines = block
@@ -262,8 +263,9 @@ export async function executeOpenAiCompatibleChat(
             }
             if (chunk?.usage) usage = { ...(usage || {}), ...chunk.usage };
             const choice = chunk?.choices?.[0];
+            if (choice?.finish_reason) finishReason = String(choice.finish_reason);
             if (!choice) return false;
-            if (choice.finish_reason) finishReason = String(choice.finish_reason);
+            if (stopReason) return false;
             const delta = choice.delta || choice.message || {};
             // Thinking deltas are separated from visible content and never counted
             // toward the visible answer cap. They still reset the idle timer above.
@@ -281,7 +283,7 @@ export async function executeOpenAiCompatibleChat(
                 }
                 if (isVisibleJsonComplete(content)) {
                     stopReason = 'json_complete';
-                    return true;
+                    return false;
                 }
             }
             if (Array.isArray(delta.tool_calls)) {
@@ -314,9 +316,36 @@ export async function executeOpenAiCompatibleChat(
         };
 
         let reachedDone = false;
+        let usageGracePromise: Promise<'grace'> | undefined;
+        let usageGraceTimer: ReturnType<typeof setTimeout> | undefined;
+        const startUsageGrace = (): Promise<'grace'> => {
+            if (!usageGracePromise) {
+                usageGracePromise = new Promise<'grace'>((resolve) => {
+                    usageGraceTimer = setTimeout(() => resolve('grace'), STREAM_USAGE_GRACE_MS);
+                });
+            }
+            return usageGracePromise;
+        };
         try {
             while (!reachedDone) {
-                const { value, done } = await watchdog.race<{ value: any; done: boolean }>(reader.read());
+                let value: any;
+                let done: boolean;
+                if (stopReason === 'json_complete' && !usage) {
+                    const raced = await Promise.race([
+                        watchdog.race<{ value: any; done: boolean }>(reader.read()).then((result) => ({ kind: 'read' as const, ...result })),
+                        startUsageGrace().then(() => ({ kind: 'grace' as const, value: undefined, done: true }))
+                    ]);
+                    if (raced.kind === 'grace') {
+                        reachedDone = true;
+                        break;
+                    }
+                    value = raced.value;
+                    done = raced.done;
+                } else {
+                    const result = await watchdog.race<{ value: any; done: boolean }>(reader.read());
+                    value = result.value;
+                    done = result.done;
+                }
                 if (done) {
                     reachedDone = true;
                     processBuffer(true);
@@ -330,6 +359,10 @@ export async function executeOpenAiCompatibleChat(
                         break;
                     }
                 }
+                if (stopReason === 'json_complete' && usage) {
+                    reachedDone = true;
+                    break;
+                }
             }
             if (stopReason) {
                 try {
@@ -339,6 +372,7 @@ export async function executeOpenAiCompatibleChat(
                 }
             }
         } finally {
+            if (usageGraceTimer) clearTimeout(usageGraceTimer);
             watchdog.dispose();
             try {
                 reader.releaseLock?.();
@@ -578,13 +612,20 @@ export async function executeOpenAiCompatibleChat(
         else if (streamPath === 'unary_fallback') logStreamPath(directive.model, streamPath, 'stream_unsupported');
         const durationMs = Date.now() - overallStartTime;
         const providerUsage = extractTokenUsage(data, config.providerName);
+        const streamedUsageUnavailable = attemptUsedStream && !providerUsage;
+        if (streamedUsageUnavailable) {
+            console.warn(
+                `[stream-usage] seat=${seatId} provider=${config.providerName} model=${directive.model} stream=true usage=unavailable`
+            );
+        }
         const providerPromptTokens = providerUsage?.promptTokens;
-        const providerCompletionTokens = Number(providerUsage?.completionTokens) || 0;
+        const providerCompletionTokens = streamedUsageUnavailable ? null : (Number(providerUsage?.completionTokens) || 0);
         const finishReason = String(data?.choices?.[0]?.finish_reason ?? 'unknown');
-        const thoughtsTokenCount = Number(
-            data?.usage?.completion_tokens_details?.reasoning_tokens ?? data?.usage?.reasoning_tokens ?? 0
-        ) || Math.ceil(progress.thinkingChars / 4);
-        if (thoughtsTokenCount > 0 && durationMs > 0) {
+        const thoughtsTokenCount = streamedUsageUnavailable
+            ? null
+            : (Number(data?.usage?.completion_tokens_details?.reasoning_tokens ?? data?.usage?.reasoning_tokens ?? 0) ||
+                Math.ceil(progress.thinkingChars / 4));
+        if (thoughtsTokenCount !== null && thoughtsTokenCount > 0 && durationMs > 0) {
             recordObservedThinkingRate(config.providerName, directive.model, thoughtsTokenCount, durationMs);
         }
         logSeatShape(directive.model, providerPromptTokens ?? estimatedPromptTokens, finishReason, thoughtsTokenCount, providerCompletionTokens, attemptUsedStream);
