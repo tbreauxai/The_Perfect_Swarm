@@ -69,7 +69,7 @@ import { parseJsonSafe, parseJsonSafeWithStatus, parseStrictJsonObject, guardMan
 import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './engine/constants.ts';
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
-import { throwIfAborted, isAbortError } from './utils/abort.ts';
+import { throwIfAborted, isAbortError, combineSignals } from './utils/abort.ts';
 import {
   boundExplicitOutputCap,
   getModelCapabilities,
@@ -1522,8 +1522,27 @@ export class Agent {
                                         provider: String(currentTarget.provider),
                                         model: targetModel
                                     });
+                                    // A provider 429/quota/auth park by any sibling seat aborts this
+                                    // in-flight call at once instead of waiting for its call timeout.
+                                    const providerParkSignal = globalProviderLimiter.getProviderParkSignal(String(currentTarget.provider));
+                                    const parkAbortController = new AbortController();
+                                    const attemptSignal = combineSignals(runSignal, parkAbortController.signal) ?? runSignal;
+                                    let parkListener: (() => void) | undefined;
+                                    const parkPromise = new Promise<never>((_, reject) => {
+                                        const rejectParked = () => {
+                                            const why = String((providerParkSignal as any)?.reason?.message || providerParkSignal?.reason || 'provider parked for run');
+                                            if (!parkAbortController.signal.aborted) parkAbortController.abort();
+                                            reject(new LimiterSkipError(String(currentTarget.provider), targetModel, why));
+                                        };
+                                        if (providerParkSignal.aborted) {
+                                            rejectParked();
+                                            return;
+                                        }
+                                        parkListener = rejectParked;
+                                        providerParkSignal.addEventListener('abort', rejectParked, { once: true });
+                                    });
                                     try {
-                                        const out = await adapter.call({
+                                        const out = await Promise.race([parkPromise, adapter.call({
                                             modelName: targetModel,
                                             prompt: targetPrompt,
                                             systemInstruction: targetSystemInstruction,
@@ -1534,7 +1553,7 @@ export class Agent {
                                             role: this.role,
                                             agentId: this.id ?? (config as any)?.seatName,
                                             ...((context as any)?.id ? { runId: String((context as any).id) } : {}),
-                                            signal: runSignal,
+                                            signal: attemptSignal,
                                             onRequest: providerRequestHook,
                                             onTokenUsage: (usage) => {
                                                 attemptTokenUsage = usage;
@@ -1587,12 +1606,13 @@ export class Agent {
                                                 context.addEvent(timeoutAttemptEvent);
                                                 SwarmTracer.getInstance().logEvent(timeoutAttemptEvent);
                                             }
-                                        });
+                                        })]);
                                         if (capturedHeaders) {
                                             globalTokenBudgetManager.applyProviderHeaders(currentTarget.provider, capturedHeaders, targetModel);
                                         }
                                         return out;
                                     } finally {
+                                        if (parkListener) providerParkSignal.removeEventListener('abort', parkListener);
                                         attemptProviderElapsedMs = Math.max(0, Date.now() - callStartedAt);
                                         attemptInFlightSeatCalls = seatCallTracker.inFlightCount();
                                         attemptInFlightProviderCalls = seatCallTracker.inFlightCount(String(currentTarget.provider));

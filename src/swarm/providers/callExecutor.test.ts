@@ -72,6 +72,7 @@ describe('callExecutor policy and failure classification', () => {
 
     const groq = resolveCallPolicy({ provider: 'groq' });
     expect(groq.timeoutRetry).toBe(false);
+    expect(groq.retry429).toBe(false);
     expect(groq.transientBackoffKind).toBe('fixed');
     expect(groq.transientBackoffMs).toBe(1000);
 
@@ -258,54 +259,28 @@ describe('executeProviderCall single retry owner', () => {
     expect(groqSleep).toHaveBeenCalledWith(1000);
   });
 
-  it('retries a short 429 for non-Gemini providers only with retry-after within 8000ms and no billing/zero-limit signal', async () => {
-    const shortAttempt = vi.fn().mockRejectedValue(Object.assign(
-      new Error('[RATE_LIMIT_429] slow down'),
-      { status: 429, retryAfterMs: 1500 }
-    ));
-    const shortSleep = vi.fn(async () => {});
-    await expect(executeProviderCall({
-      policy: resolveCallPolicy({ provider: 'groq' }),
-      initialDirective: null,
-      attempt: shortAttempt,
-      sleep: shortSleep,
-      random: () => 0
-    })).rejects.toThrow(/RATE_LIMIT_429/);
-    expect(shortAttempt).toHaveBeenCalledTimes(2);
-    expect(shortSleep).toHaveBeenCalledWith(1700);
-
-    const edgeAttempt = vi.fn().mockRejectedValue(Object.assign(
-      new Error('[RATE_LIMIT_429] slow down'),
-      { status: 429, retryAfterMs: 1500 }
-    ));
-    const edgeSleep = vi.fn(async () => {});
-    await expect(executeProviderCall({
-      policy: resolveCallPolicy({ provider: 'groq' }),
-      initialDirective: null,
-      attempt: edgeAttempt,
-      sleep: edgeSleep,
-      random: () => 1
-    })).rejects.toThrow(/RATE_LIMIT_429/);
-    expect(edgeSleep).toHaveBeenCalledWith(2300);
-
-    for (const error of [
-      Object.assign(new Error('[RATE_LIMIT_429] slow down'), { status: 429, retryAfterMs: 9000 }),
-      Object.assign(new Error('[RATE_LIMIT_429] slow down'), { status: 429 }),
-      Object.assign(new Error('[RATE_LIMIT_429] slow down'), { status: 429, retryAfterMs: 0 }),
-      Object.assign(new Error('free_tier limit: 0'), { status: 429, retryAfterMs: 1000 }),
-      Object.assign(new Error('quota: limit: 0'), { status: 429, retryAfterMs: 1000 })
-    ]) {
-      const attempt = vi.fn().mockRejectedValue(error);
-      const sleep = vi.fn(async () => {});
-      await expect(executeProviderCall({
-        policy: resolveCallPolicy({ provider: 'groq' }),
-        initialDirective: null,
-        attempt,
-        sleep,
-        random: () => 0
-      })).rejects.toBe(error);
-      expect(attempt).toHaveBeenCalledTimes(1);
-      expect(sleep).not.toHaveBeenCalled();
+  it('never retries a 429 or quota error with backoff for any provider, even with a short retry-after', async () => {
+    for (const provider of ['groq', 'openrouter', 'cohere', 'cloudflare', 'nvidia', 'gemini']) {
+      for (const error of [
+        Object.assign(new Error('[RATE_LIMIT_429] slow down'), { status: 429, retryAfterMs: 1500 }),
+        Object.assign(new Error('[RATE_LIMIT_429] slow down'), { status: 429, retryAfterMs: 9000 }),
+        Object.assign(new Error('[RATE_LIMIT_429] slow down'), { status: 429 }),
+        Object.assign(new Error('[RATE_LIMIT_429] slow down'), { status: 429, retryAfterMs: 0 }),
+        Object.assign(new Error('free_tier limit: 0'), { status: 429, retryAfterMs: 1000 }),
+        Object.assign(new Error('quota: limit: 0'), { status: 429, retryAfterMs: 1000 })
+      ]) {
+        const attempt = vi.fn().mockRejectedValue(error);
+        const sleep = vi.fn(async () => {});
+        await expect(executeProviderCall({
+          policy: resolveCallPolicy({ provider }),
+          initialDirective: null,
+          attempt,
+          sleep,
+          random: () => 0
+        })).rejects.toBe(error);
+        expect(attempt).toHaveBeenCalledTimes(1);
+        expect(sleep).not.toHaveBeenCalled();
+      }
     }
   });
 
