@@ -2,7 +2,7 @@ import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPrefl
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, getModelOutputProfile, getProposerOutputTokenFloor, getSeatOutputTokenCap, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
-import { getPracticalMaxOutputTokens, getSeatOutputCap, resolveThinkingLevel } from '../seatOutputBudget.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
 export { NVIDIA_REASONING_SEAT_TIMEOUT_MS };
 export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
@@ -174,6 +174,7 @@ export class NvidiaAdapter implements ProviderAdapter {
                 modelName: options.modelName,
                 messages,
                 maxTokens,
+                visibleAnswerCap: resolveVisibleAnswerCap(options.config as any),
                 temperature: 0.2,
                 isJson,
                 timeoutMs,

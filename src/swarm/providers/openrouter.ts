@@ -2,7 +2,7 @@ import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, ty
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { DEFAULT_REQUEST_POLICY, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
-import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveThinkingLevel } from '../seatOutputBudget.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
 export class OpenRouterAdapter implements ProviderAdapter {
     readonly providerName = 'openrouter';
@@ -62,6 +62,7 @@ export class OpenRouterAdapter implements ProviderAdapter {
             // Thinking stays ON. A MAX_TOKENS or EMPTY_COMPLETION reply fails over to the
             // next provider in the seat chain; it is never retried with reasoning disabled.
             maxTokens,
+            visibleAnswerCap: resolveVisibleAnswerCap(options.config as any),
             isJson,
             timeoutMs,
             extraBody: reasoning !== undefined ? { reasoning } : undefined,

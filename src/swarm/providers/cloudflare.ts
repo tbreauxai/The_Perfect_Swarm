@@ -2,7 +2,7 @@ import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, ty
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { DEFAULT_REQUEST_POLICY, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
-import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveThinkingLevel } from '../seatOutputBudget.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
 /**
  * Workers AI model IDs always start with `@cf/`. A bare `author/model` ID on
@@ -89,6 +89,7 @@ export class CloudflareAdapter implements ProviderAdapter {
             effectiveModel: modelName,
             messages,
             maxTokens,
+            visibleAnswerCap: resolveVisibleAnswerCap(options.config as any),
             isJson,
             timeoutMs,
             ...(extraBody ? { extraBody } : {}),
