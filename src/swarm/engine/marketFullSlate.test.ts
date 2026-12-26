@@ -7,6 +7,7 @@ import { formatUnifiedPerGameDossier, type UnifiedGameDossierEntry, type Unified
 import { seatBudget } from '../promptFitPolicy.ts';
 import { PROVIDER_LIMITS } from '../providers/limiter.ts';
 import { synthesizeDomainPersonas } from './personaSynthesizer.ts';
+import { ANALYST_PROMPT_TOKEN_BUDGET } from './constants.ts';
 
 const SPORTS = [
   ...Array.from({ length: 8 }, () => 'basketball_nba'),
@@ -1311,5 +1312,52 @@ describe('L27 Market Proposer full-slate delivery on tight providers', () => {
     expect(visibility[0].dossierFullSectionsIncluded).toBe(1);
     expect(visibility[0].dossierTruncated).toBe(false);
     expect(visibility[0].rIdCount).toBe(7);
+  });
+
+  it('keeps the dossier-backed 6-game analyst prompt under ANALYST_PROMPT_TOKEN_BUDGET without unused role rules', async () => {
+    const full = buildLiveShapeFixture();
+    const eventIds = full.events.slice(0, 6);
+    const fixture: LiveShapeFixture = {
+      ...full,
+      board: full.board.split('\n').slice(0, 6).join('\n'),
+      events: eventIds,
+      rows: full.rows.slice(0, 42),
+      dossier: {
+        ...full.dossier,
+        active_event_ids: eventIds,
+        sections: full.dossier.sections.filter(section => eventIds.includes(section.event_id)),
+        entries: full.dossier.entries.slice(0, 6),
+        coveredEventIds: eventIds
+      }
+    };
+    const task = [
+      'Analyze today\'s full slate and build the best parlay',
+      'Operational Mode: PREGAME SLATE CHAT',
+      'Risk Profile: BALANCED',
+      'INJURY & PARLAY CALIBRATION: Confirmed OUTs are priced in. Pick a 2- to 3-leg parlay when valid; do not force a play.',
+      'PICK OUTPUT CONTRACT: Output strict JSON with analysis, picks, and scorecards citing R#. Each slate row has an id (R1..Rn). Cite rows by id in scorecards and picks.'
+    ].join('\n');
+    const { calls } = await runBettingSeatWithCalls(fixture, {
+      task,
+      seat: 'a2',
+      role: 'Market Proposer',
+      provider: 'nvidia',
+      modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      scorecardMode: true
+    });
+    expect(calls).toHaveLength(1);
+    const call = calls[0]!;
+    const promptTokens = TokenEstimator.estimatePayloadTokens(`${call.system}\n${call.prompt}`);
+    expect(promptTokens).toBeLessThanOrEqual(ANALYST_PROMPT_TOKEN_BUDGET);
+    expect(call.system).not.toContain('CRITIC AUDIT:');
+    expect(call.system).not.toContain('PULL BEFORE PASS:');
+    expect(call.system).not.toContain('VETO STICKS:');
+    expect(call.system).not.toContain('Output strictly valid JSON');
+    expect(call.system).toContain('PARLAY & INJURY:');
+    expect(call.system).toContain('Build 2-3 leg parlay');
+    expect(call.prompt).toContain('Game Slate:');
+    expect(call.prompt).toContain('Unified Matchup Dossier');
+    expect(call.prompt).toContain('Steam:');
+    expect(call.prompt).toContain('OUTPUT FORMAT (scorecard mode');
   });
 });

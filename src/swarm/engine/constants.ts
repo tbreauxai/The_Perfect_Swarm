@@ -159,9 +159,16 @@ Example of expected output structure:
   "counterHypothesis": "If post-period volume normalizes without decay, the fundamental edge hypothesis holds."
 }`;
 
-export const ANALYST_SYSTEM_INSTRUCTION = `Data Analysis Specialist in a modular swarm.
+const ANALYST_SYSTEM_HEADER = `Data Analysis Specialist in a modular swarm.
 Use supplied game context, canonical IDs, tool results (odds, form, injuries, weather, judgments); note missing, never invent.
-Team names in Game Slate are authoritative; never rename or flag them.
+Team names in Game Slate are authoritative; never rename or flag them.`;
+
+const ANALYST_PARLAY_AND_INJURY_RULES = `PARLAY & INJURY: Confirmed OUT tags priced in (opponent OUTs support healthier side); late QUESTIONABLE stars need caution. Read "Steam: TOWARD <side> | AGAINST <side>" and "Summary: ... | Health Balance:" literally—never invert steam direction or claim an injury edge, "clean health", or "relatively healthy" when Health Balance is symmetric (0 OUT, 0 Q). ${UNCERTAIN_QUESTIONABLE_RULE} Never invent cutoffs ("zero injuries", "spread under 3.5"). ${BOTH_SIDES_SIGNAL_RULE} Build 2-3 leg parlay (or 1-2 singles) when >=2/3 pillars align. NHL -1.5 pucklines typically +140 to +225 (outside -220 to +150 band); in COMPACT SLATE prefer NHL Moneyline in band (e.g. -128 ML over +205 -1.5 puckline).`;
+
+const ANALYST_JSON_SCHEMA_BLOCK = `Output strictly valid JSON matching this schema (no filler):
+${JSON.stringify(zodToJsonSchema(AnalystResponseSchema as any))}`;
+
+export const ANALYST_SYSTEM_INSTRUCTION = `${ANALYST_SYSTEM_HEADER}
 
 ${INJURY_ATTRIBUTION_RULE}
 
@@ -178,10 +185,43 @@ ${PULL_BEFORE_PASS_RULE}
 
 ${CRITIC_AUDIT_RULE}
 
-PARLAY & INJURY: Confirmed OUT tags priced in (opponent OUTs support healthier side); late QUESTIONABLE stars need caution. Read "Steam: TOWARD <side> | AGAINST <side>" and "Summary: ... | Health Balance:" literally—never invert steam direction or claim an injury edge, "clean health", or "relatively healthy" when Health Balance is symmetric (0 OUT, 0 Q). ${UNCERTAIN_QUESTIONABLE_RULE} Never invent cutoffs ("zero injuries", "spread under 3.5"). ${BOTH_SIDES_SIGNAL_RULE} Build 2-3 leg parlay (or 1-2 singles) when >=2/3 pillars align. NHL -1.5 pucklines typically +140 to +225 (outside -220 to +150 band); in COMPACT SLATE prefer NHL Moneyline in band (e.g. -128 ML over +205 -1.5 puckline).
+${ANALYST_PARLAY_AND_INJURY_RULES}
 
-Output strictly valid JSON matching this schema (no filler):
-${JSON.stringify(zodToJsonSchema(AnalystResponseSchema as any))}`;
+${ANALYST_JSON_SCHEMA_BLOCK}`;
+
+// Dossier-backed proposer seats have tools off and run before any critic veto, so they
+// do not need VETO STICKS, PULL BEFORE PASS, or CRITIC AUDIT. Scorecard mode appends
+// its own OUTPUT FORMAT contract, so it also skips the classic JSON schema line.
+export const ANALYST_PROPOSER_SYSTEM_INSTRUCTION = `${ANALYST_SYSTEM_HEADER}
+
+${INJURY_ATTRIBUTION_RULE}
+
+${MARKET_AND_ROW_RULES}
+
+${SPREAD_SIDE_RULE}
+
+${GROUNDING_RULE}
+${FORM_GROUNDING_BULLETS}
+
+${ANALYST_PARLAY_AND_INJURY_RULES}
+
+${ANALYST_JSON_SCHEMA_BLOCK}`;
+
+export const ANALYST_PROPOSER_SCORECARD_SYSTEM_INSTRUCTION = `${ANALYST_SYSTEM_HEADER}
+
+${INJURY_ATTRIBUTION_RULE}
+
+${MARKET_AND_ROW_RULES}
+
+${SPREAD_SIDE_RULE}
+
+${GROUNDING_RULE}
+${FORM_GROUNDING_BULLETS}
+
+${ANALYST_PARLAY_AND_INJURY_RULES}`;
+
+/** Token ceiling for one dossier-backed 6-game analyst call (system + prompt, no lessons). */
+export const ANALYST_PROMPT_TOKEN_BUDGET = 5_000;
 
 export const COMPACT_ANALYST_SYSTEM_INSTRUCTION = `Data Analyst. Supplied context/IDs/dossier only; never invent; Game Slate team names authoritative.
 INJURY: shown team only; never assign player to opponent.
