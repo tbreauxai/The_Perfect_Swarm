@@ -16,8 +16,8 @@ import {
 /** Visible-answer room used when the caller does not pass a maxTokens cap. */
 export const DEFAULT_VISIBLE_ANSWER_TOKENS = 800;
 
-/** Full-thinking default when no seat config names a level. */
-export const DEFAULT_THINKING_LEVEL = 'high';
+/** Medium-thinking default when no seat config names a level. */
+export const DEFAULT_THINKING_LEVEL = 'medium';
 
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 

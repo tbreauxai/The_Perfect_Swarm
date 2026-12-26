@@ -156,16 +156,7 @@ export class NvidiaAdapter implements ProviderAdapter {
             if (isBillingPreflight) {
                 return { chat_template_kwargs: { enable_thinking: false } };
             }
-            const configuredEffort =
-                options.config?.reasoning_effort ??
-                (options.config as any)?.reasoningEffort ??
-                (options.config as any)?.reasoning?.effort ??
-                (options.config as any)?.thinkingLevel ??
-                (options.config as any)?.thinking_level;
-            const reasoningEffort =
-                typeof configuredEffort === 'string' && configuredEffort.trim()
-                    ? configuredEffort.trim()
-                    : 'high';
+            const reasoningEffort = resolveThinkingLevel(options.config ?? {});
             // Keep thinking enabled on every seat, including NVIDIA fallbacks and JSON calls.
             return {
                 reasoning_effort: reasoningEffort,

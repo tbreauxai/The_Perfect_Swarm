@@ -1,7 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
+import { DEFAULT_THINKING_LEVEL, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 import { LimiterSkipError } from './limiter.ts';
 import { applyReasoningOutputReserve, getModelCapabilities, getModelOutputProfile } from '../capabilityRegistry.ts';
 import { capGroqPrompt, groqPromptCharCap, pruneInputHistory } from '../promptFitPolicy.ts';
@@ -102,7 +102,7 @@ export function resolveGroqGptOss120bReasoningEffort(options: {
         ''
     ).trim();
     if (explicitEffort) return explicitEffort;
-    return 'high';
+    return DEFAULT_THINKING_LEVEL;
 }
 
 export class GroqAdapter implements ProviderAdapter {
