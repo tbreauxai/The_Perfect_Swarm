@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { enforceCriticIntegrityOnFinalAnalysis, reconcileFinalVerdictAndPicks, warnManagerReconcileMismatch } from './criticAudit.ts';
+import { buildManagerReconcileRewriteReason, enforceCriticIntegrityOnFinalAnalysis, isCriticUnavailablePass, reconcileFinalVerdictAndPicks, warnManagerReconcileMismatch } from './criticAudit.ts';
 
 function passReport() {
   return {
@@ -386,6 +386,93 @@ describe('Manager-vs-critic-veto contradiction', () => {
 
 describe('Manager mismatch warn line', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it('keeps a critic_unavailable pass unchanged with no warn line', () => {
+    const report: any = {
+      ui_title: 'NO PLAY — Risk Critic Unavailable',
+      summary: 'NO PLAY: Risk Critic unavailable — every provider in the chain failed.',
+      analysis: 'NO PLAY: Risk Critic unavailable — every provider in the chain failed.',
+      reason: 'NO PLAY: Risk Critic unavailable — every provider in the chain failed. all providers failed',
+      picks: [],
+      wageringPass: true,
+      pass: true,
+      status: 'no_play',
+      criticApproved: false,
+      criticStatus: 'unavailable',
+      criticUnavailable: true,
+      finalOutcome: 'critic_unavailable',
+      verdict_v1: { outcome: 'critic_unavailable', picks: [], wageringPass: true, criticApproved: false }
+    };
+    const original = JSON.parse(JSON.stringify(report));
+    const options = {
+      criticPass1Approved: false,
+      criticVerdictApproved: false,
+      criticAuditFailed: true,
+      verificationSuccess: false,
+      verificationApproved: false,
+      deterministicVetoes: [{ rowId: 'R20', teamAliases: [], reason: 'injury risk' }],
+      vetoedLegs: [{ rowId: 'R20', teamAliases: [], reason: 'injury risk' }],
+      proposedPicks: proposals,
+      rowMap
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const line = warnManagerReconcileMismatch(report, options, { runId: 'wf-1', gameId: 'nba-401909099' });
+    const out: any = reconcileFinalVerdictAndPicks(report, options);
+
+    expect(isCriticUnavailablePass(report)).toBe(true);
+    expect(line).toBeNull();
+    expect(warn).not.toHaveBeenCalled();
+    expect(out).toBe(report);
+    expect(out).toEqual(original);
+    expect(out.repairCause).toBeUndefined();
+    expect(out.reason).toBe(original.reason);
+    expect(out.picks).toEqual([]);
+  });
+
+  it('rewrites a real disagreement and carries a reason code plus forcing state', () => {
+    const report: any = {
+      ui_title: '2-Leg Parlay',
+      summary: '2-leg parlay: R20 + R10.',
+      analysis: '2-leg parlay: R20 + R10.',
+      picks: [{ row: 'R20' }, { row: 'R10' }],
+      wageringPass: false,
+      pass: false,
+      criticApproved: true,
+      scorecards: [{ seat: 'Risk Critic', verdict: 'approve', criticApproved: true, wageringPass: false }]
+    };
+    const options = {
+      criticPass1Approved: false,
+      criticVerdictApproved: false,
+      verificationSuccess: true,
+      verificationApproved: false,
+      vetoedLegs: [{ rowId: 'R20', teamAliases: [], reason: 'injury risk' }],
+      proposedPicks: proposals,
+      rowMap
+    };
+    const warnings: string[] = [];
+    vi.spyOn(console, 'warn').mockImplementation((...args: any[]) => {
+      warnings.push(args.map(String).join(' '));
+    });
+
+    const line = warnManagerReconcileMismatch(report, options, { runId: 'wf-1798234999999', gameId: 'nba-401909099' });
+    const feedbackReason = buildManagerReconcileRewriteReason(report, options);
+    const out: any = reconcileFinalVerdictAndPicks(report, options);
+
+    expect(out.picks).toEqual([]);
+    expect(out.wageringPass).toBe(true);
+    expect(out.pass).toBe(true);
+    expect(out.criticApproved).toBe(false);
+    expect(line).toContain('reasonCode=verification_rejected');
+    expect(line).toContain('reasonState=');
+    expect(line).toContain('managerPicks=2');
+    expect(line).toContain('vetoedLegs=1');
+    expect(feedbackReason).toContain('reasonCode=verification_rejected');
+    expect(feedbackReason).toContain('state=');
+    expect(feedbackReason).toContain('verificationApproved=false');
+    expect(feedbackReason).toContain('criticVerdictApproved=false');
+    expect(warnings).toHaveLength(1);
+  });
 
   it('logs original and expected values with the run id before the rewrite', () => {
     const report: any = {

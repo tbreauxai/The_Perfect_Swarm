@@ -113,6 +113,10 @@ describe("critic integrity engine integration", () => {
       "ci-manager-mock": async () => JSON.stringify(managerOutput),
     });
 
+    const warnings: string[] = [];
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation((...args: any[]) => {
+      warnings.push(args.map(String).join(" "));
+    });
     const result: any = await executeSwarmWorkflow({
       task: "Build a 2-leg parlay from the board",
       data: DATA,
@@ -122,7 +126,10 @@ describe("critic integrity engine integration", () => {
       scorecardMode: true,
       settings: baseSettings({}, true),
     } as any);
+    warnSpy.mockRestore();
 
+    expect(warnings.some((line) => line.startsWith("[ManagerReconcile] critic_unavailable pass kept runId="))).toBe(true);
+    expect(warnings.some((line) => line.includes("[SeatFeedback] seat=manager") && line.includes("source=engine_reconcile_final"))).toBe(false);
     expect(result.status).toBe("partial");
     expect(result.partial).toBe(true);
     expect(result.degraded).toContain("critic");

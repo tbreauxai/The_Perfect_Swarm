@@ -42,6 +42,7 @@ import { CRITIC_EVIDENCE_RULE } from '../tools/criticEvidence.ts';
 import { getCriticEmptyHealthRule, MORNING_VERIFICATION_CRITIC_SYSTEM_INSTRUCTION } from './constants.ts';
 import {
     CRITIC_AUDIT_RULE,
+    buildManagerReconcileRewriteReason,
     enforceCriticAuditOnFinalAnalysis,
     extractCriticScorecardApprovedRowIds,
     extractSpecialistPicksFromSources,
@@ -1498,7 +1499,7 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             initialPicksSnapshot.length > finalAnalysis.picks.length &&
             finalAnalysis.picks.length > 0 &&
             !survivingOverlapVeto;
-        reconcileFinalVerdictAndPicks(finalAnalysis, {
+        const managerReconcileOptions = {
             criticPass1Approved: p.criticVerdictApproved,
             criticVerdictApproved: p.criticVerdictApproved,
             deterministicVetoes: repairedCleanPass ? [] : finalDetVetoes,
@@ -1523,11 +1524,13 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             rowMap: reconcileRowMap,
             ...(typeof p.lossTwins === 'number' ? { lossTwins: p.lossTwins } : {}),
             ...(typeof p.winTwins === 'number' ? { winTwins: p.winTwins } : {})
-        });
+        };
+        const managerReconcileRewriteReason = buildManagerReconcileRewriteReason(finalAnalysis, managerReconcileOptions);
+        reconcileFinalVerdictAndPicks(finalAnalysis, managerReconcileOptions);
         if (finalAnalysis.picks.length === 0 && finalAnalysis.wageringPass === true) {
             stripContradictoryWagerProseOnPass(finalAnalysis);
         }
-        await recordManagerChange('verifier_reconcile_final', 'manager verdict, picks, odds, or prose did not match verification, veto, or critic state', 'reconciled manager verdict and picks and cleaned unsupported proposal odds', beforeVerifierReconcile, snapshotSeatOutput(finalAnalysis));
+        await recordManagerChange('verifier_reconcile_final', managerReconcileRewriteReason, 'reconciled manager verdict and picks and cleaned unsupported proposal odds', beforeVerifierReconcile, snapshotSeatOutput(finalAnalysis));
     }
 
     recordRunDebugSeat((context as any)?.id, 'manager', {

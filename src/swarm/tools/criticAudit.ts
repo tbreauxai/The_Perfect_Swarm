@@ -1195,10 +1195,114 @@ export function syncVerdictV1WithFinalAnalysis<T extends Record<string, any>>(
   return finalAnalysis;
 }
 
+/**
+ * A Manager pass that already reports critic_unavailable is the honest fail-closed
+ * outcome. Reconcile must keep it as-is instead of rewriting its reason/scorecards.
+ */
+export function isCriticUnavailablePass(finalAnalysis: any): boolean {
+  if (!finalAnalysis || typeof finalAnalysis !== 'object' || Array.isArray(finalAnalysis)) return false;
+  const picks = Array.isArray(finalAnalysis.picks) ? finalAnalysis.picks : [];
+  if (picks.length > 0) return false;
+  if (finalAnalysis.pass !== true && finalAnalysis.wageringPass !== true) return false;
+  const explicit = String(
+    finalAnalysis.verdict ??
+      finalAnalysis.verdict_v1?.outcome ??
+      finalAnalysis.verdictV1?.outcome ??
+      finalAnalysis.finalOutcome ??
+      ''
+  ).trim().toLowerCase();
+  if (explicit === 'critic_unavailable') return true;
+  const reason = String(finalAnalysis.reason ?? '').trim().toLowerCase();
+  if (reason === 'critic_unavailable') return true;
+  const statusUnavailable =
+    finalAnalysis.criticUnavailable === true ||
+    String(finalAnalysis.criticStatus ?? '').trim().toLowerCase() === 'unavailable';
+  return statusUnavailable && /critic/.test(reason) && /unavailable/.test(reason);
+}
+
+export interface ManagerReconcileReason {
+  /** Short reason code for the forced rewrite. */
+  code: string;
+  /** Compact forcing state that explains the rewrite. */
+  state: string;
+}
+
+/**
+ * Classify a non critic_unavailable Manager rewrite by the state that forces it.
+ * The returned code and state are written to the warning log and seat feedback.
+ */
+export function explainManagerReconcileReason(
+  finalAnalysis: any,
+  options?: ReconcileFinalVerdictOptions
+): ManagerReconcileReason {
+  const manager = finalAnalysis && typeof finalAnalysis === 'object' ? (finalAnalysis as Record<string, any>) : {};
+  const bool = (value: unknown) => (typeof value === 'boolean' ? String(value) : 'undefined');
+  const pickCount = Array.isArray(manager.picks) ? manager.picks.length : 0;
+  const detVetoCount = Array.isArray(options?.deterministicVetoes) ? options!.deterministicVetoes!.length : 0;
+  const vetoLegCount = Array.isArray(options?.vetoedLegs) ? options!.vetoedLegs!.length : 0;
+  const vetoTextCount = Array.isArray(options?.vetoTexts) ? options!.vetoTexts!.length : 0;
+  const approvedRowCount =
+    (Array.isArray(options?.approvedRowIds) ? options!.approvedRowIds!.length : 0) +
+    (Array.isArray(options?.approvedRows) ? options!.approvedRows!.length : 0);
+  const criticUnavailableSignal =
+    options?.criticUnavailable === true ||
+    options?.criticAuditFailed === true ||
+    manager.criticUnavailable === true ||
+    String(options?.criticStatus ?? manager.criticStatus ?? '').trim().toLowerCase() === 'unavailable';
+  const verificationFailedSignal =
+    options?.verificationSuccess === false ||
+    options?.verificationApproved === false ||
+    manager.verified === false ||
+    manager.verification?.success === false;
+  const criticVetoSignal =
+    options?.criticBlanketVeto === true ||
+    options?.hadFullVeto === true ||
+    options?.criticVerdictApproved === false ||
+    options?.criticPass1Approved === false ||
+    detVetoCount > 0 ||
+    vetoLegCount > 0 ||
+    vetoTextCount > 0;
+  let code = 'reconcile_state_mismatch';
+  if (criticUnavailableSignal) code = 'critic_unavailable_fail_closed';
+  else if (verificationFailedSignal) code = 'verification_rejected';
+  else if (criticVetoSignal) code = 'critic_veto_removed_picks';
+  else if (approvedRowCount > 0 || options?.criticScorecard) code = 'critic_allowlist_enforced';
+  else if (pickCount > 0) code = 'picks_not_critic_approved';
+  else if (manager.pass !== true || manager.wageringPass !== true) code = 'pass_state_mismatch';
+  const state = [
+    `managerPass=${bool(manager.pass)}`,
+    `managerWageringPass=${bool(manager.wageringPass)}`,
+    `managerPicks=${pickCount}`,
+    `managerCriticApproved=${bool(manager.criticApproved)}`,
+    `verificationSuccess=${bool(options?.verificationSuccess)}`,
+    `verificationApproved=${bool(options?.verificationApproved)}`,
+    `criticPass1Approved=${bool(options?.criticPass1Approved)}`,
+    `criticVerdictApproved=${bool(options?.criticVerdictApproved)}`,
+    `criticUnavailable=${bool(criticUnavailableSignal)}`,
+    `criticBlanketVeto=${bool(options?.criticBlanketVeto === true)}`,
+    `criticAuditFailed=${bool(options?.criticAuditFailed === true)}`,
+    `deterministicVetoes=${detVetoCount}`,
+    `vetoedLegs=${vetoLegCount}`,
+    `vetoTexts=${vetoTextCount}`,
+    `approvedRowIds=${approvedRowCount}`
+  ].join(' ');
+  return { code, state };
+}
+
+/** Feedback reason text for a Manager reconcile rewrite: reason code plus forcing state. */
+export function buildManagerReconcileRewriteReason(
+  finalAnalysis: any,
+  options?: ReconcileFinalVerdictOptions
+): string {
+  const reason = explainManagerReconcileReason(finalAnalysis, options);
+  return `reasonCode=${reason.code} state=${reason.state}; manager final verdict and picks did not match verification, veto, or critic state`;
+}
+
 export function reconcileFinalVerdictAndPicks<T extends Record<string, any>>(
   finalAnalysis: T,
   options?: ReconcileFinalVerdictOptions
 ): T {
+  if (isCriticUnavailablePass(finalAnalysis)) return finalAnalysis;
   const pickRowFingerprint = (analysis: any): string => {
     const picks = Array.isArray(analysis?.picks) ? analysis.picks : [];
     return picks
@@ -1327,7 +1431,10 @@ export function warnManagerReconcileMismatch<T extends Record<string, any>>(
   if (JSON.stringify(expected) === JSON.stringify(finalAnalysis)) return null;
   const manager = finalAnalysis as Record<string, any>;
   const exp = expected as Record<string, any>;
+  const reason = explainManagerReconcileReason(finalAnalysis, options);
   const line = [
+    `reasonCode=${reason.code}`,
+    `reasonState=${reason.state}`,
     '[ManagerReconcile] WARN manager disagreement before rewrite',
     `runId=${meta.runId || 'unknown'}`,
     `game=${meta.gameId || 'unknown'}`,
