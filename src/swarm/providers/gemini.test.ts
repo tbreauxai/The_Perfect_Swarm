@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { GeminiAdapter, buildGeminiRequestConfig } from './gemini.ts';
+import { Agent } from '../agent.ts';
+import { SwarmContext } from '../context.ts';
+import { ProviderRegistry } from './registry.ts';
+import { NvidiaAdapter } from './nvidia.ts';
+import { globalProviderLimiter } from './limiter.ts';
 
 describe('GeminiAdapter', () => {
     beforeEach(() => {
@@ -212,5 +217,108 @@ describe('GeminiAdapter', () => {
         expect(String(caught?.message || '')).toContain('[TIMEOUT]');
         expect(caught?.retryAttempted).toBe(true);
         expect(caught?.reason).toBe('timeout');
+    });
+
+    it('429 quota error with responseMimeType text parks Gemini without a format-downgrade retry and fails over', async () => {
+        globalProviderLimiter.reset();
+        vi.restoreAllMocks();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const generateContent = vi.fn().mockRejectedValue(Object.assign(
+            new Error('RESOURCE_EXHAUSTED: quota exceeded for responseMimeType application/json'),
+            { status: 429 }
+        ));
+        const mockClient: any = { models: { generateContent } };
+        const realGemini = new GeminiAdapter();
+        let nvidiaCalls = 0;
+        ProviderRegistry.register({
+            providerName: 'gemini',
+            async preflightBilling() { return { ok: true, status: 200 }; },
+            call: (opts) => realGemini.call({ ...opts, aiClient: mockClient })
+        });
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            async preflightBilling() { return { ok: true, status: 200 }; },
+            async call() {
+                nvidiaCalls += 1;
+                return JSON.stringify({ insights: ['Recovered on NVIDIA'], anomalies: [], summary: 'NVIDIA fallback served.', picks: [] });
+            }
+        });
+        try {
+            const context = new SwarmContext();
+            const agent = new Agent(
+                'Quant Proposer',
+                'gemini-3.8-flash',
+                'gemini',
+                'gemini-key',
+                undefined,
+                [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'nvidia-key' }]
+            );
+            agent.id = 'a1';
+            const result: any = await agent.run('Propose picks', context, {
+                responseMimeType: 'application/json',
+                bypassCache: true
+            });
+
+            expect(result.summary).toBe('NVIDIA fallback served.');
+            expect(generateContent).toHaveBeenCalledTimes(1);
+            expect(nvidiaCalls).toBe(1);
+            expect(globalProviderLimiter.getSkipReason('gemini', 'gemini-3.8-flash')).toContain('rate_limited');
+            const warnLines = warnSpy.mock.calls.map((args) => args.join(' '));
+            expect(warnLines.some((line) =>
+                line.includes('[seat-park]') &&
+                line.includes('provider=gemini') &&
+                line.includes('scope=run') &&
+                line.includes('reason=rate_limited')
+            )).toBe(true);
+        } finally {
+            warnSpy.mockRestore();
+            ProviderRegistry.register(new GeminiAdapter());
+            ProviderRegistry.register(new NvidiaAdapter());
+            globalProviderLimiter.reset();
+        }
+    });
+
+    it('logs finishReason and thoughtsTokenCount for success and MAX_TOKENS attempts', async () => {
+        vi.restoreAllMocks();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const okGenerate = vi.fn().mockResolvedValue({
+                text: '{"ok":true}',
+                candidates: [{ finishReason: 'STOP' }],
+                usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 200, thoughtsTokenCount: 8873 }
+            });
+            const adapter = new GeminiAdapter();
+            await adapter.call({
+                modelName: 'gemini-3.8-flash',
+                prompt: 'Propose picks',
+                apiKey: 'fake-key',
+                aiClient: { models: { generateContent: okGenerate } } as any,
+                config: { responseMimeType: 'application/json' }
+            });
+            let shapeLines = warnSpy.mock.calls
+                .map((args) => args.join(' '))
+                .filter((line) => line.includes('[seat-shape]'));
+            expect(shapeLines.at(-1)).toContain('promptTokens=100');
+            expect(shapeLines.at(-1)).toContain('finishReason=STOP thoughtsTokenCount=8873');
+
+            const maxGenerate = vi.fn().mockResolvedValue({
+                text: '',
+                candidates: [{ finishReason: 'MAX_TOKENS' }],
+                usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 0, thoughtsTokenCount: 12000 }
+            });
+            await expect(adapter.call({
+                modelName: 'gemini-3.8-flash',
+                prompt: 'Propose picks',
+                apiKey: 'fake-key',
+                aiClient: { models: { generateContent: maxGenerate } } as any,
+                config: { responseMimeType: 'application/json' }
+            })).rejects.toThrow(/\[EMPTY_REASONING\]/);
+            shapeLines = warnSpy.mock.calls
+                .map((args) => args.join(' '))
+                .filter((line) => line.includes('[seat-shape]'));
+            expect(shapeLines.at(-1)).toContain('finishReason=MAX_TOKENS thoughtsTokenCount=12000');
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

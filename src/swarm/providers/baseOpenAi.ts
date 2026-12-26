@@ -139,7 +139,7 @@ export async function executeOpenAiCompatibleChat(
     const toolSchemaChars = resolvedTools.length > 0 ? JSON.stringify(resolvedTools).length : 0;
     const estimatedPromptTokens = estimateTokens(`${options.systemInstruction || ''}\n${options.prompt || ''}`);
     const streamRequested = Boolean((config.extraBody as any)?.stream);
-    const logSeatShape = (model: string, promptTokens: number): void => {
+    const logSeatShape = (model: string, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0): void => {
         if (options.role === BILLING_PREFLIGHT_ROLE) return;
         console.warn(formatSeatShapeLog({
             seat: seatId,
@@ -148,7 +148,9 @@ export async function executeOpenAiCompatibleChat(
             tools: resolvedTools.length,
             toolSchemaChars,
             maxTokens: config.maxTokens,
-            stream: streamRequested
+            stream: streamRequested,
+            finishReason,
+            thoughtsTokenCount
         }));
     };
 
@@ -240,27 +242,33 @@ export async function executeOpenAiCompatibleChat(
         }
         if (options.onHeaders && response?.headers) options.onHeaders(response.headers);
 
+        const isQuotaOrRateLimitText = (text: string): boolean =>
+            /(?:^|[^0-9])429(?:[^0-9]|$)|RESOURCE_EXHAUSTED|quota[\s_-]*(?:exceeded|exhausted|limit|rate)|rate[\s_-]*limit|too many requests/i.test(text);
+
         if (!response.ok && response.status === 400 && activeJson) {
             const peekError = await response.clone().text().catch(() => '');
-            const salvaged = trySalvageToolUseFailed(peekError);
-            if (salvaged !== null) {
-                return salvaged;
-            }
-            const isFormatRejection = !peekError.includes('tool_use_failed') && (
-                !peekError ||
-                peekError.toLowerCase().includes('response_format') ||
-                peekError.toLowerCase().includes('format') ||
-                peekError.toLowerCase().includes('schema') ||
-                peekError.toLowerCase().includes('json')
-            );
-            if (isFormatRejection) {
-                const message = config.formatGenericError
-                    ? config.formatGenericError(400, peekError, providerLabel)
-                    : `${providerLabel} API Error (400): ${peekError}`;
-                const formatError: any = makeHttpError(message, 400);
-                formatError.formatRejection = true;
-                formatError.formatErrorText = peekError;
-                throw formatError;
+            // Quota/rate-limit signals are never format rejections.
+            if (!isQuotaOrRateLimitText(peekError)) {
+                const salvaged = trySalvageToolUseFailed(peekError);
+                if (salvaged !== null) {
+                    return salvaged;
+                }
+                const isFormatRejection = !peekError.includes('tool_use_failed') && (
+                    !peekError ||
+                    peekError.toLowerCase().includes('response_format') ||
+                    peekError.toLowerCase().includes('format') ||
+                    peekError.toLowerCase().includes('schema') ||
+                    peekError.toLowerCase().includes('json')
+                );
+                if (isFormatRejection) {
+                    const message = config.formatGenericError
+                        ? config.formatGenericError(400, peekError, providerLabel)
+                        : `${providerLabel} API Error (400): ${peekError}`;
+                    const formatError: any = makeHttpError(message, 400);
+                    formatError.formatRejection = true;
+                    formatError.formatErrorText = peekError;
+                    throw formatError;
+                }
             }
         }
 
@@ -282,6 +290,13 @@ export async function executeOpenAiCompatibleChat(
                 }
             }
             const retryAfter = response.headers?.get ? response.headers.get('retry-after') : null;
+
+            if (response.status === 400 && isQuotaOrRateLimitText(errorText)) {
+                const err = config.format429Error
+                    ? makeHttpError(config.format429Error(429, errorText, retryAfter, providerLabel), 429)
+                    : makeHttpError(`[RATE_LIMIT_429] ${providerLabel} quota error: ${errorText}`, 429);
+                throw err;
+            }
 
             if (response.status === 429) {
                 const billingCheck = isBillingOrAuthError({ status: 429, message: errorText });
@@ -319,7 +334,11 @@ export async function executeOpenAiCompatibleChat(
         const data = await response.json();
         const durationMs = Date.now() - overallStartTime;
         const providerPromptTokens = extractTokenUsage(data, config.providerName)?.promptTokens;
-        logSeatShape(directive.model, providerPromptTokens ?? estimatedPromptTokens);
+        const finishReason = String(data?.choices?.[0]?.finish_reason ?? 'unknown');
+        const thoughtsTokenCount = Number(
+            data?.usage?.completion_tokens_details?.reasoning_tokens ?? data?.usage?.reasoning_tokens ?? 0
+        ) || 0;
+        logSeatShape(directive.model, providerPromptTokens ?? estimatedPromptTokens, finishReason, thoughtsTokenCount);
         return parseStandardResponse(data, config.providerName, options, config.isJson, directive.model, durationMs);
     };
 

@@ -174,9 +174,12 @@ export function formatSeatShapeLog(input: {
     toolSchemaChars: number;
     maxTokens: number;
     stream: boolean;
+    finishReason?: string;
+    thoughtsTokenCount?: number;
 }): string {
     const num = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0);
-    return `[seat-shape] seat=${input.seat || 'unknown'} model=${input.model || 'unknown'} promptTokens=${num(input.promptTokens)} tools=${num(input.tools)} toolSchemaChars=${num(input.toolSchemaChars)} maxTokens=${num(input.maxTokens)} stream=${input.stream ? 'true' : 'false'}`;
+    const finishReason = String(input.finishReason || 'unknown').trim().replace(/\s+/g, '_') || 'unknown';
+    return `[seat-shape] seat=${input.seat || 'unknown'} model=${input.model || 'unknown'} promptTokens=${num(input.promptTokens)} tools=${num(input.tools)} toolSchemaChars=${num(input.toolSchemaChars)} maxTokens=${num(input.maxTokens)} stream=${input.stream ? 'true' : 'false'} finishReason=${finishReason} thoughtsTokenCount=${num(input.thoughtsTokenCount ?? 0)}`;
 }
 
 export function buildStandardMessages(options: ProviderCallOptions): any[] {
