@@ -1,7 +1,8 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, getSeatOutputTokenCap, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
+import { getSignalDeadlineAt } from '../utils/abort.ts';
+import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, NVIDIA_REASONING_SEAT_CLEANUP_MS, NVIDIA_REASONING_SEAT_DEADLINE_MS, NVIDIA_THINKING_RETRY_MIN_TIMEOUT_MS, applyReasoningOutputReserve, getModelOutputProfile, getNvidiaThinkingBudget, getProposerOutputTokenFloor, getSeatOutputTokenCap, getSeatRuntimeBudget, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat, supportsNvidiaReasoningBudget } from '../capabilityRegistry.ts';
 
 export { NVIDIA_REASONING_SEAT_TIMEOUT_MS };
 export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
@@ -130,10 +131,41 @@ export class NvidiaAdapter implements ProviderAdapter {
             );
         }
 
-        const buildExtraBody = () => {
+        const reasoningBudgetModel = isReasoning && !isBillingPreflight && supportsNvidiaReasoningBudget(options.modelName);
+        const thinkingRetrySteps = reasoningBudgetModel ? 2 : 1;
+        const buildExtraBody = (retryStep: number) => {
             if (!isReasoning) return undefined;
             if (isBillingPreflight) {
                 return { chat_template_kwargs: { enable_thinking: false } };
+            }
+            if (isSuperModel) {
+                // Hosted Super-VL documents only reasoning_effort (none/low/high). Its request
+                // template gives chat_template_kwargs precedence over reasoning_effort, so send
+                // the documented low translation instead of a bare enable_thinking flag that
+                // would leave the model on full reasoning. A retry turns thinking off.
+                if (retryStep >= 1) {
+                    return {
+                        reasoning_effort: 'none',
+                        chat_template_kwargs: { enable_thinking: false }
+                    };
+                }
+                return {
+                    reasoning_effort: 'low',
+                    chat_template_kwargs: { enable_thinking: true, low_effort: true }
+                };
+            }
+            if (reasoningBudgetModel) {
+                return {
+                    reasoning_budget: getNvidiaThinkingBudget(maxTokens, retryStep),
+                    reasoning_effort: 'low',
+                    ...(isJson ? { chat_template_kwargs: { enable_thinking: true } } : {})
+                };
+            }
+            if (retryStep >= 1) {
+                return {
+                    reasoning_effort: 'none',
+                    chat_template_kwargs: { enable_thinking: false }
+                };
             }
             // Keep thinking enabled on every seat, including NVIDIA fallbacks and JSON calls.
             return {
@@ -142,26 +174,84 @@ export class NvidiaAdapter implements ProviderAdapter {
             };
         };
 
-        return executeOpenAiCompatibleChat(options, {
-            providerName: this.providerName,
-            providerLabel: 'NVIDIA',
-            endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
-            apiKey: key,
-            modelName: options.modelName,
-            messages,
-            maxTokens,
-            temperature: 0.2,
-            isJson,
-            timeoutMs,
-            extraBody: buildExtraBody(),
-            // Retry a timeout once for quant/non-quant NVIDIA calls and slow models; keep the Super
-            // analyst fallback and billing preflight single-attempt, except quant a1 keeps its
-            // bounded retry on a Super fallback too. A stalled healthy model gets one bounded
-            // retry with the same timeout instead of an immediate failover.
-            // MAX_TOKENS/EMPTY_COMPLETION fail over, never retry.
-            retryOnTimeout: !isBillingPreflight && !isQuantLightningFallback && (!isSuperFallbackSeat || isProposer),
-            format429Error: (_status, errorText) => `[RATE_LIMIT_429] NVIDIA rate limit: ${errorText}`,
-            format500Error: (status, errorText) => `[SERVER_ERROR_${status}] NVIDIA: ${errorText}`
-        });
+        // Honor the seat deadline when a reduced-thinking retry follows an empty-reasoning stop.
+        const callStartedAt = Date.now();
+        const seatDeadlineMs = isProposer
+            ? NVIDIA_REASONING_SEAT_DEADLINE_MS
+            : getSeatRuntimeBudget(options.role, options.agentId).seatDeadlineMs;
+        const signalDeadlineAt = getSignalDeadlineAt(options.signal);
+        const seatDeadlineAt = signalDeadlineAt !== undefined
+            ? Math.min(callStartedAt + seatDeadlineMs, signalDeadlineAt)
+            : callStartedAt + seatDeadlineMs;
+        const seatLabel = options.agentId || options.role || 'unknown';
+        const maxAttempts = isReasoning && !isBillingPreflight ? thinkingRetrySteps + 1 : 1;
+        let lastError: unknown;
+
+        for (let retryStep = 0; retryStep < maxAttempts; retryStep++) {
+            let attemptTimeoutMs = timeoutMs;
+            let retryReason = retryStep === 0
+                ? 'initial'
+                : (reasoningBudgetModel
+                    ? (retryStep === 1 ? 'empty_reasoning_retry_half' : 'empty_reasoning_retry_floor')
+                    : 'empty_reasoning_retry_thinking_off');
+            if (retryStep > 0) {
+                const remainingMs = seatDeadlineAt - Date.now();
+                const usableRetryMs = remainingMs - NVIDIA_REASONING_SEAT_CLEANUP_MS;
+                if (options.signal?.aborted || usableRetryMs < NVIDIA_THINKING_RETRY_MIN_TIMEOUT_MS) {
+                    console.warn(
+                        `[nvidia-thinking] seat=${seatLabel} model=${options.modelName || 'unknown'} attempt=${retryStep + 1} reason=empty_reasoning_retry_skipped_no_deadline_room remainingMs=${Math.max(0, Math.round(remainingMs))} minRetryMs=${NVIDIA_THINKING_RETRY_MIN_TIMEOUT_MS}`
+                    );
+                    throw lastError;
+                }
+                attemptTimeoutMs = Math.min(timeoutMs, Math.max(1000, Math.floor(usableRetryMs)));
+            }
+            const extraBody = buildExtraBody(retryStep);
+            const numericBudget = (extraBody as any)?.reasoning_budget;
+            const effort = (extraBody as any)?.reasoning_effort;
+            const usedBudget = numericBudget !== undefined
+                ? numericBudget
+                : (retryStep >= 1 ? 0 : getNvidiaThinkingBudget(maxTokens, retryStep));
+            if (!isBillingPreflight) {
+                const control = numericBudget !== undefined
+                    ? `control=reasoning_budget reasoningBudget=${numericBudget}`
+                    : (effort !== undefined
+                        ? `control=reasoning_effort reasoningEffort=${effort} reasoningBudget=${usedBudget}`
+                        : 'control=none');
+                console.warn(
+                    `[nvidia-thinking] seat=${seatLabel} model=${options.modelName || 'unknown'} attempt=${retryStep + 1} ${control} maxTokens=${maxTokens} timeoutMs=${attemptTimeoutMs} reason=${retryReason}`
+                );
+            }
+            try {
+                return await executeOpenAiCompatibleChat(options, {
+                    providerName: this.providerName,
+                    providerLabel: 'NVIDIA',
+                    endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+                    apiKey: key,
+                    modelName: options.modelName,
+                    messages,
+                    maxTokens,
+                    temperature: 0.2,
+                    isJson,
+                    timeoutMs: attemptTimeoutMs,
+                    extraBody,
+                    // Retry a timeout once on the first attempt for quant/non-quant NVIDIA calls and slow
+                    // models; keep the Super analyst fallback and billing preflight single-attempt, except
+                    // quant a1 keeps its bounded retry on a Super fallback too. A stalled healthy model gets
+                    // one bounded retry with the same timeout instead of an immediate failover.
+                    // MAX_TOKENS/EMPTY_COMPLETION fail over. An empty-reasoning stop retries below
+                    // with a reduced thinking budget before failover, only when it fits the seat deadline.
+                    retryOnTimeout: retryStep === 0 && !isBillingPreflight && !isQuantLightningFallback && (!isSuperFallbackSeat || isProposer),
+                    format429Error: (_status, errorText) => `[RATE_LIMIT_429] NVIDIA rate limit: ${errorText}`,
+                    format500Error: (status, errorText) => `[SERVER_ERROR_${status}] NVIDIA: ${errorText}`
+                });
+            } catch (err: any) {
+                lastError = err;
+                const reasoningExhausted = err?.reason === 'reasoning_exhausted' || /\[EMPTY_REASONING\]/i.test(String(err?.message || ''));
+                if (!reasoningExhausted || !isReasoning || isBillingPreflight || retryStep >= thinkingRetrySteps) {
+                    throw err;
+                }
+            }
+        }
+        throw lastError;
     }
 }
