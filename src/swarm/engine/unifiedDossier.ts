@@ -919,8 +919,11 @@ async function runWithConcurrencyLimit<T, R>(
   return results;
 }
 
-/** Covers one 15s RPC attempt plus one longer 30s 57014 retry; seat deadlines stay separate. */
-export const HOP1_TOOL_EXECUTION_TIMEOUT_MS = HOP1_RPC_TIMEOUT_MS + HOP1_RPC_RETRY_TIMEOUT_MS;
+/** Extra room over the RPC attempt timers so the tool timer never wins the race. */
+export const HOP1_TOOL_BUDGET_SLACK_MS = 5_000;
+/** Covers one 15s RPC attempt plus one longer 30s 57014 retry plus slack; seat deadlines stay separate. */
+export const HOP1_TOOL_EXECUTION_TIMEOUT_MS =
+  HOP1_RPC_TIMEOUT_MS + HOP1_RPC_RETRY_TIMEOUT_MS + HOP1_TOOL_BUDGET_SLACK_MS;
 export const HOP1_MAX_CONCURRENCY = 6;
 const HOP1_HARD_MAX_CONCURRENCY = 8;
 

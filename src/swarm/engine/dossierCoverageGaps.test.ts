@@ -454,6 +454,7 @@ describe('L28 dossier-backed coverage accounting and gap surfacing', () => {
 describe('Hop-1 RPC statement-timeout gap reason', () => {
   it('retries 57014 once, then marks fundamentals unavailable with the reason in the dossier section', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const fetchFn = vi.fn(async (url: string) => {
       if (String(url).includes('get_matchup_fundamentals_v1')) {
         return new Response(
@@ -473,7 +474,7 @@ describe('Hop-1 RPC statement-timeout gap reason', () => {
       getMatchupFundamentalsTool,
       tool('get_injury_and_roster_delta', async () => ({
         success: true,
-        summary: '[INJURY & ROSTER DELTA: nfl-401873078]\nSummary: Home (0 OUT, 0 Q) vs Away (0 OUT, 0 Q) | Health Balance: symmetric'
+        summary: '[INJURY & ROSTER DELTA: nfl-401873078]\nSummary: Home (2 OUT, 0 Q) vs Away (0 OUT, 0 Q) | Health Balance: home_worse'
       })),
       tool('get_market_movement', async () => ({
         success: true,
@@ -501,6 +502,10 @@ describe('Hop-1 RPC statement-timeout gap reason', () => {
     expect(entry.fundamentalsUnavailableReason).toContain('57014');
     expect(entry.fundamentalsUnavailableReason).toContain('statement timeout');
     expect(entry.dataGaps).toContain('fundamentals');
+    // Fail soft: injuries and market data that did arrive stay on the same game.
+    expect(entry.injuries).toContain('OUT');
+    expect(entry.market).toContain('Spread:');
+    expect(entry.dataGaps).not.toContain('market');
 
     const formatted = formatUnifiedPerGameDossier(dossier.entries, undefined, { preserveOrder: true });
     expect(formatted.text).toContain('Fundamentals: Unavailable');
@@ -510,7 +515,15 @@ describe('Hop-1 RPC statement-timeout gap reason', () => {
     expect(rpcLines).toHaveLength(2);
     expect(rpcLines[0]).toContain('attempt=1');
     expect(rpcLines[1]).toContain('attempt=2');
+
+    const warnings = warn.mock.calls.flat().map(String).filter((line) => line.includes('[RPC] fail-soft'));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('fn=get_matchup_fundamentals_v1');
+    expect(warnings[0]).toContain('game_id=nfl-401873078');
+    expect(warnings[0]).toMatch(/elapsedMs=\d+/);
+    expect(warnings[0]).toContain('reason=');
     log.mockRestore();
+    warn.mockRestore();
   });
 });
 
