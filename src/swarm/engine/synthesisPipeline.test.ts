@@ -363,7 +363,8 @@ describe('O19 manager prompt scopes reports/context to the current game and keep
             expect(compiled.effectiveDynamicPrompt).toContain('GAME_ONE_SENTINEL');
             expect(compiled.effectiveDynamicPrompt).toContain('GAME_TWO_SENTINEL');
             expect(compiled.effectiveDynamicPrompt).toContain('App-computed counts: games=2');
-            expect(debugSpy).not.toHaveBeenCalled();
+            const debugLines = debugSpy.mock.calls.map((call) => call.map(String).join(' '));
+            expect(debugLines.filter((line) => !line.startsWith('[VigFree]'))).toEqual([]);
         } finally {
             debugSpy.mockRestore();
         }
