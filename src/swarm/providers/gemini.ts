@@ -239,28 +239,38 @@ export class GeminiAdapter implements ProviderAdapter {
             });
             let timeoutId: any;
             let removeAbortListener: (() => void) | undefined;
+            const requestAbort = new AbortController();
+            const signal = options.signal;
+            const onAbort = () => {
+                if (!requestAbort.signal.aborted) requestAbort.abort();
+            };
             const timeoutPromise = new Promise<never>((_, reject) => {
                 timeoutId = setTimeout(() => {
+                    // Abort the HTTP request itself so a timed-out call frees its socket and cannot return late.
+                    if (!requestAbort.signal.aborted) requestAbort.abort('timeout');
                     reject(new Error(`[TIMEOUT] Gemini request timed out after ${timeoutMs}ms.`));
                 }, timeoutMs);
             });
             const abortPromise = new Promise<never>((_, reject) => {
-                const signal = options.signal;
                 if (!signal) return;
-                const onAbort = () => reject(createAbortError('Run aborted'));
+                const abortNow = () => reject(createAbortError('Run aborted'));
                 if (signal.aborted) {
-                    onAbort();
+                    abortNow();
                     return;
                 }
-                signal.addEventListener('abort', onAbort, { once: true });
-                removeAbortListener = () => signal.removeEventListener('abort', onAbort);
+                signal.addEventListener('abort', abortNow, { once: true });
+                removeAbortListener = () => signal.removeEventListener('abort', abortNow);
             });
+            if (signal) {
+                if (signal.aborted) onAbort();
+                else signal.addEventListener('abort', onAbort, { once: true });
+            }
             try {
                 return await Promise.race([
                     client.models.generateContent({
                         model: effectiveModelName,
                         contents: options.prompt,
-                        config: cfg
+                        config: { ...cfg, abortSignal: requestAbort.signal }
                     }),
                     timeoutPromise,
                     abortPromise
@@ -268,6 +278,7 @@ export class GeminiAdapter implements ProviderAdapter {
             } finally {
                 clearTimeout(timeoutId);
                 removeAbortListener?.();
+                if (signal) signal.removeEventListener('abort', onAbort);
             }
         };
 
@@ -333,7 +344,9 @@ export class GeminiAdapter implements ProviderAdapter {
                     throw wrapped;
                 }
 
-                const isFormatRejection = isJson && !directive.removeFormat && (
+                const isNonFormatHttpStatus =
+                    errStatus === 401 || errStatus === 402 || errStatus === 403 || errStatus === 404 || errStatus === 429;
+                const isFormatRejection = isJson && !directive.removeFormat && !isNonFormatHttpStatus && (
                     error?.formatRejection === true ||
                     errStatus === 400 ||
                     errStr.includes('400') ||

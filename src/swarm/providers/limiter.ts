@@ -279,7 +279,7 @@ export function isBillingOrAuthError(errOrMsg: unknown): BillingOrAuthErrorInfo 
     };
   }
 
-  if (/\b(?:invalid[_\s]+api[_\s]*key|api[_\s]*key[_\s]+(?:invalid|expired|revoked)|permission_denied|unauthenticated)\b/i.test(msg)) {
+  if (/\b(?:invalid[_\s]+api[_\s]*key|api[_\s]*key[_\s]+(?:invalid|not[_\s]+valid|expired|revoked)|permission_denied|unauthenticated)\b/i.test(msg)) {
     return {
       match: true,
       status,
@@ -418,7 +418,7 @@ export function assessProviderCapacityFailure(
     kind === "daily_cap";
   const rateOrQuotaText =
     kind === "rate_limit" ||
-    /\b429\b|rate_limit_429|rate[\s_-]*limit|too many requests|resource[_ ]exhausted|insufficient[_ ]quota|quota[\s_-]*(?:exceeded|exhausted)/i.test(msg);
+    /\b429\b|rate_limit_429|rate[\s_-]*limit|too many requests|resource[_ ]exhausted|insufficient[_ ]quota|\bquota\b|quota[\s_-]*(?:exceeded|exhausted)/i.test(msg);
   const capacity =
     dailyText ||
     status === 429 ||
@@ -612,6 +612,8 @@ export class ProviderLimiter {
   private billingEligibility = new Map<string, { status: "eligible" | "ineligible"; reason: string }>();
   /** Run/context object that owns the current billing-eligibility state. */
   private billingRunScope: object | null = null;
+  /** Abort controllers for in-flight calls per provider; aborted when the provider parks for the run. */
+  private parkControllers = new Map<string, AbortController>();
 
   private readonly limits: Record<string, ProviderLimitConfig>;
   private readonly hasCustomLimits: boolean;
@@ -848,6 +850,9 @@ export class ProviderLimiter {
     if (this.billingRunScope === scope) return;
     this.billingRunScope = scope;
     this.billingEligibility.clear();
+    // Do not abort controllers from another scope: separate contexts can run in
+    // parallel (e.g. per-game morning seats). New calls get fresh controllers.
+    this.parkControllers.clear();
     for (const s of this.states.values()) {
       if (s.runCooldownReason) {
         s.runCooldownReason = "";
@@ -873,15 +878,37 @@ export class ProviderLimiter {
       status: "ineligible",
       reason: reason || `billing_preflight_failed (provider=${p}) - route cooled for run`,
     });
+    this.abortProviderCalls(p);
   }
 
-  /** Marks a provider unavailable for the rest of the current run (e.g. Gemini 429 or preflight skip). */
+  /** Signal for in-flight calls to this provider. Aborted when the provider parks for the run. */
+  getProviderParkSignal(provider: string): AbortSignal {
+    const p = String(provider || '').trim().toLowerCase();
+    let controller = this.parkControllers.get(p);
+    if (!controller) {
+      controller = new AbortController();
+      this.parkControllers.set(p, controller);
+    }
+    return controller.signal;
+  }
+
+  private abortProviderCalls(provider: string): void {
+    const p = String(provider || '').trim().toLowerCase();
+    const controller = this.parkControllers.get(p);
+    if (controller) {
+      if (!controller.signal.aborted) controller.abort(`${RATE_LIMIT_REASON}: provider parked for run`);
+      this.parkControllers.delete(p);
+    }
+  }
+
+  /** Marks a provider unavailable for the rest of the current run (e.g. 429/quota or preflight skip). */
   markProviderUnavailableForRun(provider: string, reason: string): void {
     const p = String(provider || "").trim().toLowerCase();
     if (!p || !this.isManaged(p)) return;
     const s = this.state(p);
     s.runCooldownReason = reason || `${RATE_LIMIT_REASON} (provider=${p}) - route cooled for run`;
     s.consecutiveFailures = 0;
+    this.abortProviderCalls(p);
   }
 
   recordSuccess(provider: string, model?: string): void {
@@ -929,32 +956,39 @@ export class ProviderLimiter {
     const t = this.now();
     const msg = String(message || "");
     const st = this.stats(p);
-    // Any Gemini 429 (including a per-model quota error) parks Gemini for the
-    // rest of this run: no second Gemini attempt in the same run.
-    const gemini429Signal =
-      p === "gemini" &&
-      (extractProviderErrorStatus(msg) === 429 ||
-        /RATE_LIMIT_429|RESOURCE_EXHAUSTED|\b429\b|quota\/?rate limit|rate[_ ]?limit exceeded|quota[_ ]?exceeded/i.test(msg));
-    if (gemini429Signal) {
+    // Any 429/quota/rate-limit failure parks the whole provider for the rest of
+    // the run at once, before billing handling so a 429 quota signal is rate_limited.
+    const earlyBilling = isBillingOrAuthError(msg);
+    const earlyCapacity = assessProviderCapacityFailure(p, msg);
+    // Billing/auth errors keep their named billing_failure/auth_failure park; a
+    // plain 429/quota (and Gemini free-tier limit: 0) parks as rate_limited.
+    if (earlyCapacity.capacity && (!earlyBilling.match || (p === "gemini" && isFreeTierZeroLimitError(msg)))) {
+      const parkReason = earlyCapacity.kind === "daily_cap" ? DAILY_CAP_REASON : RATE_LIMIT_REASON;
       this.markProviderUnavailableForRun(
-        "gemini",
-        `${RATE_LIMIT_REASON} (provider=gemini) - route cooled for run after HTTP 429`
+        p,
+        `${parkReason} (provider=${p}) - route cooled for run after HTTP 429`
       );
-      console.warn(`[seat-park] provider=gemini model=${m || 'default'} scope=run reason=${RATE_LIMIT_REASON} status=429`);
+      console.warn(`[seat-park] provider=${p} model=${m || 'default'} scope=run reason=${parkReason} status=429`);
+      st.capHits += 1;
+      if (earlyCapacity.kind === "daily_cap") st.dailyCapHits += 1;
+      else st.rateLimitHits += 1;
+      st.lastFailureReason = parkReason;
+      return;
     }
     // Timeouts never open a model cooldown: failover/retry owns them. Cooldowns stay
     // scoped to rate-limit, overload/5xx, auth/billing, daily cap, and dead-model failures below.
     const billing = isBillingOrAuthError(msg);
     if (billing.match) {
-      if (p === "gemini" && isFreeTierZeroLimitError(msg) && m) {
-        const until = nextProviderDailyReset(p, t);
-        this.modelCooldowns.set(`${p}::${m}`, {
-          until,
-          reason: `${DAILY_CAP_REASON} (provider=${p}, model=${m}, free_tier limit: 0)`,
-        });
+      if (p === "gemini" && isFreeTierZeroLimitError(msg)) {
+        // A free-tier limit: 0 quota error parks Gemini for the run at once.
+        this.markProviderUnavailableForRun(
+          p,
+          `${RATE_LIMIT_REASON} (provider=${p}) - route cooled for run after quota limit: 0`
+        );
+        console.warn(`[seat-park] provider=${p} model=${m || 'default'} scope=run reason=${RATE_LIMIT_REASON} status=429`);
         st.capHits += 1;
-        st.dailyCapHits += 1;
-        st.lastFailureReason = DAILY_CAP_REASON;
+        st.rateLimitHits += 1;
+        st.lastFailureReason = RATE_LIMIT_REASON;
         return;
       }
       // Auth/billing failures cool the route for the run; never a timed 30-minute retry.
@@ -964,6 +998,7 @@ export class ProviderLimiter {
         const s = this.state(p);
         s.runCooldownReason = coolReason;
         s.consecutiveFailures = 0;
+        this.abortProviderCalls(p);
       } else if (m) {
         this.modelCooldowns.set(`${p}::${m}`, {
           until: Number.POSITIVE_INFINITY,
@@ -978,24 +1013,20 @@ export class ProviderLimiter {
     if (!this.isManaged(p)) return;
     const s = this.state(p);
     const kind = classifyProviderError(p, msg);
-    if (kind === "daily_cap") {
-      const resetAt = nextProviderDailyReset(p, t);
-      const boundary = getProviderDailyResetName(p);
-      const geminiModelDaily = p === "gemini" && Boolean(m) && !isGeminiProjectWideFailure(msg);
-      if (geminiModelDaily) {
-        this.modelCooldowns.set(`${p}::${m}`, {
-          until: resetAt,
-          reason: `${DAILY_CAP_REASON} (provider=${p}, model=${m}, reset=${boundary})`,
-        });
-      } else if (resetAt > s.openUntil) {
-        s.openUntil = resetAt;
-        s.openReason = `${DAILY_CAP_REASON} (provider=${p}, reset=${boundary})`;
-      }
-      // Daily caps never count toward the 5-minute breaker.
-      s.consecutiveFailures = 0;
+    const capacity = assessProviderCapacityFailure(p, msg);
+    // Any 429/quota/rate-limit failure parks the whole provider for the rest of
+    // the run at once: no same-provider retry, backoff, or timeout wait.
+    if (capacity.capacity) {
+      const parkReason = capacity.kind === "daily_cap" ? DAILY_CAP_REASON : RATE_LIMIT_REASON;
+      this.markProviderUnavailableForRun(
+        p,
+        `${parkReason} (provider=${p}) - route cooled for run after HTTP 429`
+      );
+      console.warn(`[seat-park] provider=${p} model=${m || 'default'} scope=run reason=${parkReason} status=429`);
       st.capHits += 1;
-      st.dailyCapHits += 1;
-      st.lastFailureReason = DAILY_CAP_REASON;
+      if (capacity.kind === "daily_cap") st.dailyCapHits += 1;
+      else st.rateLimitHits += 1;
+      st.lastFailureReason = parkReason;
       return;
     }
     if (kind === "model_dead") {
@@ -1004,7 +1035,7 @@ export class ProviderLimiter {
       return;
     }
     if (p === "gemini" && isGeminiProjectWideFailure(msg)) {
-      // Project-wide bad request (401/403/429 handled above): fast-abort siblings for 60s.
+      // Project-wide bad request: fast-abort siblings for 60s.
       const until = t + MODEL_COOLDOWN_MS;
       if (until > s.openUntil) {
         s.openUntil = until;
@@ -1012,33 +1043,6 @@ export class ProviderLimiter {
       }
       s.consecutiveFailures = 0;
       st.lastFailureReason = "bad_request_fast_abort";
-      return;
-    }
-    if (kind === "rate_limit") {
-      if (!gemini429Signal) {
-        console.warn(`[seat-park] provider=${p} model=${m || 'default'} scope=${m ? 'model' : 'provider'} reason=${RATE_LIMIT_REASON} cooldownMs=${RATE_LIMIT_COOLDOWN_MS} status=429`);
-      }
-      // Short rate limit: model cooldown for 60s, named rate_limited; never until day reset.
-      if (m) {
-        const key = `${p}::${m}`;
-        const existing = this.modelCooldowns.get(key);
-        const until = Math.max(existing?.until ?? 0, t + RATE_LIMIT_COOLDOWN_MS);
-        this.modelCooldowns.set(key, {
-          until,
-          reason: `${RATE_LIMIT_REASON} (provider=${p}, model=${m})`,
-        });
-      }
-      st.capHits += 1;
-      st.rateLimitHits += 1;
-      st.lastFailureReason = RATE_LIMIT_REASON;
-      if (isFinalAttempt) {
-        s.consecutiveFailures += 1;
-        if (s.consecutiveFailures >= BREAKER_FAILURE_THRESHOLD) {
-          s.openUntil = t + BREAKER_OPEN_MS;
-          s.openReason = `${s.consecutiveFailures} consecutive 429 rate limit errors (retries exhausted)`;
-          s.consecutiveFailures = 0;
-        }
-      }
       return;
     }
     if (kind === "server_error" || kind === "rate_or_server") {
@@ -1489,6 +1493,7 @@ export class ProviderLimiter {
     this.capHitKeys.clear();
     this.billingEligibility.clear();
     this.billingRunScope = null;
+    this.parkControllers.clear();
   }
 }
 

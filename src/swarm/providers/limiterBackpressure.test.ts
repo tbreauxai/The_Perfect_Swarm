@@ -95,29 +95,18 @@ describe("Module 2: Resilient Token Backpressure & Circuit Breaker Isolation", (
     // Verified: all 10 chunks completed without any premature failover or LimiterSkipError
   });
 
-  it("AC-03: 429 Retry-After Handling - pauses for Retry-After duration + jitter, successfully retries, and avoids opening circuit", async () => {
+  it("AC-03: 429 Retry-After is never slept on and never retried in the same run", async () => {
     const originalFetch = globalThis.fetch;
     let callCount = 0;
-    const retryAfterSeconds = 3;
 
-    // Mock fetch that returns 429 with Retry-After: 3 on attempt 1, and 200 OK on attempt 2
     globalThis.fetch = async () => {
       callCount++;
-      if (callCount === 1) {
-        return new Response(JSON.stringify({ error: { message: "Rate limit exceeded" } }), {
-          status: 429,
-          headers: {
-            "content-type": "application/json",
-            "retry-after": String(retryAfterSeconds)
-          }
-        });
-      }
-      return new Response(JSON.stringify({
-        choices: [{ message: { content: "recovered-after-429" } }],
-        usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 }
-      }), {
-        status: 200,
-        headers: { "content-type": "application/json" }
+      return new Response(JSON.stringify({ error: { message: "Rate limit exceeded" } }), {
+        status: 429,
+        headers: {
+          "content-type": "application/json",
+          "retry-after": "3"
+        }
       });
     };
 
@@ -129,7 +118,7 @@ describe("Module 2: Resilient Token Backpressure & Circuit Breaker Isolation", (
       };
 
       const start = Date.now();
-      const output = await executeOpenAiCompatibleChat(options, {
+      await expect(executeOpenAiCompatibleChat(options, {
         providerName: "groq",
         providerLabel: "Groq",
         endpoint: "https://api.groq.com/openai/v1/chat/completions",
@@ -139,13 +128,9 @@ describe("Module 2: Resilient Token Backpressure & Circuit Breaker Isolation", (
         maxTokens: 500,
         isJson: false,
         timeoutMs: 10000
-      });
-
-      expect(output).toBe("recovered-after-429");
-      expect(callCount).toBe(2);
-      // Ensure at least retryAfterSeconds * 1000ms was paused
-      const elapsed = Date.now() - start;
-      expect(elapsed).toBeGreaterThanOrEqual(3000);
+      })).rejects.toThrow(/RATE_LIMIT_429/);
+      expect(callCount).toBe(1);
+      expect(Date.now() - start).toBeLessThan(2000);
     } finally {
       globalThis.fetch = originalFetch;
     }
@@ -193,18 +178,15 @@ describe("Module 2: Resilient Token Backpressure & Circuit Breaker Isolation", (
     expect(gptOssWait).toBeGreaterThan(llamaWait);
   });
 
-  it("transient 429 errors with successful retry do not trip circuit breaker", async () => {
+  it("a 429 parks the provider for the run; a new run scope clears it", async () => {
     const limiter = new ProviderLimiter({
       groq: { concurrency: 1, minSpacingMs: 0, tokensPerMinute: 7000 }
     });
-
-    // Simulated 3 transient 429s where caller retried and succeeded (recordSuccess)
-    for (let i = 0; i < 3; i++) {
-      limiter.recordFailure("groq", "test-model", "[RATE_LIMIT_429] 429 too many requests", false);
-      limiter.recordSuccess("groq");
-    }
-
-    // Circuit breaker MUST remain closed and available
+    limiter.beginBillingRunScope({});
+    limiter.recordFailure("groq", "test-model", "[RATE_LIMIT_429] 429 too many requests", false);
+    expect(limiter.isAvailable("groq")).toBe(false);
+    expect(limiter.getSkipReason("groq", "other-model")).toContain("rate_limited");
+    limiter.beginBillingRunScope({});
     expect(limiter.isAvailable("groq")).toBe(true);
   });
 });

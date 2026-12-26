@@ -135,8 +135,9 @@ export function resolveCallPolicy(input: ResolveCallPolicyInput): CallPolicy {
     maxAttempts,
     timeoutRetry,
     formatDowngrade: !singleAttempt && input.formatDowngrade !== false,
-    // A Gemini 429 is a run-level park signal, never a same-provider retry.
-    retry429: !singleAttempt && provider !== 'gemini' && input.retry429 !== false,
+    // Any 429/quota is a run-level park signal for the provider, never a
+    // same-provider backoff retry inside the same run.
+    retry429: false,
     retry429MaxWaitMs: RETRY_429_MAX_WAIT_MS,
     transientRetry: !singleAttempt && input.transientRetry !== false,
     transientBackoffMs: RETRY_503_BACKOFF_MS,
@@ -341,21 +342,8 @@ function chooseRetry(
   if (failure.timeout && policy.timeoutRetry) {
     return { kind: 'timeout', delayMs: 0 };
   }
-  const canRetry429 = Boolean(
-    policy.retry429 &&
-    !failure.billingOrAuth &&
-    !failure.maxTokens &&
-    !failure.emptyCompletion &&
-    (failure.status === 429 || failure.rateLimit429 || failure.kind === 'rate_limit') &&
-    typeof failure.retryAfterMs === 'number' &&
-    failure.retryAfterMs > 0 &&
-    failure.retryAfterMs <= policy.retry429MaxWaitMs
-  );
-  if (canRetry429) {
-    const jitterRange = Math.max(0, policy.retry429JitterMaxMs - policy.retry429JitterMinMs);
-    const clampedRandom = Math.min(0.999999999, Math.max(0, random()));
-    const jitter = policy.retry429JitterMinMs + Math.floor(clampedRandom * (jitterRange + 1));
-    return { kind: 'rate_limit', delayMs: (failure.retryAfterMs as number) + jitter };
+  if (failure.rateLimit || failure.rateLimit429 || failure.status === 429) {
+    return null;
   }
   if (failure.transient && policy.transientRetry) {
     const delayMs = policy.transientBackoffKind === 'gemini_jitter'

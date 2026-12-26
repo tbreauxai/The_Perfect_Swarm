@@ -268,11 +268,13 @@ describe('GeminiAdapter', () => {
                 [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'nvidia-key' }]
             );
             agent.id = 'a1';
+            const startedAt = Date.now();
             const result: any = await agent.run('Propose picks', context, {
                 responseMimeType: 'application/json',
                 bypassCache: true
             });
 
+            expect(Date.now() - startedAt).toBeLessThan(2000);
             expect(result.summary).toBe('NVIDIA fallback served.');
             expect(generateContent).toHaveBeenCalledTimes(1);
             expect(nvidiaCalls).toBe(1);
@@ -333,6 +335,129 @@ describe('GeminiAdapter', () => {
             expect(shapeLines.at(-1)).toContain('finishReason=MAX_TOKENS thoughtsTokenCount=12000');
         } finally {
             warnSpy.mockRestore();
+        }
+    });
+
+    it('aborts an in-flight Gemini call and fails over at once when another 429 parks Gemini', async () => {
+        globalProviderLimiter.reset();
+        vi.restoreAllMocks();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const generateContent = vi.fn().mockImplementation((params: any) => {
+            return new Promise((_, reject) => {
+                const signal = params?.config?.abortSignal as AbortSignal | undefined;
+                if (!signal) return;
+                const onAbort = () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+                if (signal.aborted) onAbort();
+                else signal.addEventListener('abort', onAbort, { once: true });
+            });
+        });
+        const mockClient: any = { models: { generateContent } };
+        const realGemini = new GeminiAdapter();
+        let nvidiaCalls = 0;
+        ProviderRegistry.register({
+            providerName: 'gemini',
+            async preflightBilling() { return { ok: true, status: 200 }; },
+            call: (opts) => realGemini.call({ ...opts, aiClient: mockClient })
+        });
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            async preflightBilling() { return { ok: true, status: 200 }; },
+            async call() {
+                nvidiaCalls += 1;
+                return JSON.stringify({ insights: ['Recovered on NVIDIA'], anomalies: [], summary: 'NVIDIA fallback served.', picks: [] });
+            }
+        });
+        try {
+            const context = new SwarmContext();
+            const agent = new Agent(
+                'Quant Proposer',
+                'gemini-3.8-flash',
+                'gemini',
+                'gemini-key',
+                undefined,
+                [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'nvidia-key' }]
+            );
+            agent.id = 'a1';
+            const startedAt = Date.now();
+            // The call timeout is the 88s offline Gemini deadline; the park must abort it far sooner.
+            const runPromise = agent.run('Propose picks', context, {
+                responseMimeType: 'application/json',
+                bypassCache: true,
+                timeoutMs: 88_000
+            });
+            await vi.waitFor(() => expect(generateContent).toHaveBeenCalledTimes(1));
+            const parkedAt = Date.now();
+            globalProviderLimiter.markProviderUnavailableForRun(
+                'gemini',
+                'rate_limited (provider=gemini) - route cooled for run after HTTP 429'
+            );
+            const result: any = await runPromise;
+            expect(Date.now() - parkedAt).toBeLessThan(2000);
+            expect(Date.now() - startedAt).toBeLessThan(2000);
+            expect(result.summary).toBe('NVIDIA fallback served.');
+            expect(generateContent).toHaveBeenCalledTimes(1);
+            expect(nvidiaCalls).toBe(1);
+        } finally {
+            warnSpy.mockRestore();
+            ProviderRegistry.register(new GeminiAdapter());
+            ProviderRegistry.register(new NvidiaAdapter());
+            globalProviderLimiter.reset();
+        }
+    });
+
+    it.each([
+        [401, 'API key not valid. Please pass a valid API key.', 'auth_failure'],
+        [402, 'Payment Required: billing not enabled for this project', 'billing_failure'],
+        [404, 'NOT_FOUND: models/gemini-3.8-flash is not found for API version v1beta', 'model marked dead'],
+        [400, 'RESOURCE_EXHAUSTED: quota exceeded for this project', 'rate_limited']
+    ])('Gemini HTTP %i parks at once and fails over in under 2 seconds', async (status, message, expectedReason) => {
+        globalProviderLimiter.reset();
+        vi.restoreAllMocks();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const generateContent = vi.fn().mockRejectedValue(Object.assign(new Error(message), { status }));
+        const mockClient: any = { models: { generateContent } };
+        const realGemini = new GeminiAdapter();
+        let nvidiaCalls = 0;
+        ProviderRegistry.register({
+            providerName: 'gemini',
+            async preflightBilling() { return { ok: true, status: 200 }; },
+            call: (opts) => realGemini.call({ ...opts, aiClient: mockClient })
+        });
+        ProviderRegistry.register({
+            providerName: 'nvidia',
+            async preflightBilling() { return { ok: true, status: 200 }; },
+            async call() {
+                nvidiaCalls += 1;
+                return JSON.stringify({ insights: ['Recovered on NVIDIA'], anomalies: [], summary: 'NVIDIA fallback served.', picks: [] });
+            }
+        });
+        try {
+            const context = new SwarmContext();
+            const agent = new Agent(
+                'Quant Proposer',
+                'gemini-3.8-flash',
+                'gemini',
+                'gemini-key',
+                undefined,
+                [{ provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b', apiKey: 'nvidia-key' }]
+            );
+            agent.id = 'a1';
+            const startedAt = Date.now();
+            const result: any = await agent.run('Propose picks', context, {
+                responseMimeType: 'application/json',
+                bypassCache: true,
+                timeoutMs: 88_000
+            });
+            expect(Date.now() - startedAt).toBeLessThan(2000);
+            expect(result.summary).toBe('NVIDIA fallback served.');
+            expect(generateContent).toHaveBeenCalledTimes(1);
+            expect(nvidiaCalls).toBe(1);
+            expect(globalProviderLimiter.getSkipReason('gemini', 'gemini-3.8-flash')).toContain(expectedReason);
+        } finally {
+            warnSpy.mockRestore();
+            ProviderRegistry.register(new GeminiAdapter());
+            ProviderRegistry.register(new NvidiaAdapter());
+            globalProviderLimiter.reset();
         }
     });
 });

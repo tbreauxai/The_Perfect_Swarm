@@ -243,7 +243,7 @@ export async function executeOpenAiCompatibleChat(
         if (options.onHeaders && response?.headers) options.onHeaders(response.headers);
 
         const isQuotaOrRateLimitText = (text: string): boolean =>
-            /(?:^|[^0-9])429(?:[^0-9]|$)|RESOURCE_EXHAUSTED|quota[\s_-]*(?:exceeded|exhausted|limit|rate)|rate[\s_-]*limit|too many requests/i.test(text);
+            /(?:^|[^0-9])429(?:[^0-9]|$)|RESOURCE_EXHAUSTED|insufficient[\s_-]*quota|quota[\s_-]*(?:exceeded|exhausted|limit|rate)|rate[\s_-]*limit|too many requests/i.test(text);
 
         if (!response.ok && response.status === 400 && activeJson) {
             const peekError = await response.clone().text().catch(() => '');

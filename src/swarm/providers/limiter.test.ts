@@ -71,10 +71,11 @@ describe("ProviderLimiter (PS2)", () => {
     expect(maxActive).toBe(1);
   });
 
-  it("openrouter: free-models-per-day 429 opens the circuit until 00:00 UTC", async () => {
+  it("openrouter: free-models-per-day 429 parks the provider for the run at once", async () => {
     const start = Date.UTC(2026, 9, 16, 18, 30, 0);
     const clock = makeClock(start);
     const limiter = new ProviderLimiter(undefined, clock.now, clock.sleep);
+    limiter.beginBillingRunScope({});
 
     await expect(
       limiter.run(
@@ -96,11 +97,8 @@ describe("ProviderLimiter (PS2)", () => {
       ),
     ).rejects.toBeInstanceOf(LimiterSkipError);
 
-    const midnight = nextUtcMidnight(start);
-    expect(midnight).toBe(Date.UTC(2026, 9, 17, 0, 0, 0));
-    clock.advance(midnight - start - 1);
-    expect(limiter.isAvailable("openrouter")).toBe(false);
-    clock.advance(2);
+    // A new run scope clears the run-scoped park.
+    limiter.beginBillingRunScope({});
     expect(limiter.isAvailable("openrouter")).toBe(true);
   });
 
@@ -125,38 +123,64 @@ describe("ProviderLimiter (PS2)", () => {
     expect(limiter.isAvailable("gemini", "gone-model")).toBe(true);
   });
 
-  it("3 consecutive 429/5xx open the provider for 5 minutes; a success resets the count", async () => {
+  it("a 429 on any model parks the whole provider for the run at once", async () => {
     const clock = makeClock(Date.UTC(2026, 9, 16, 12, 0, 0));
     const limiter = new ProviderLimiter(undefined, clock.now, clock.sleep);
+    limiter.beginBillingRunScope({});
     const fail429 = async () => {
       throw new Error("[RATE_LIMIT_429] NVIDIA API rate limit exceeded");
     };
 
-    // Short 429s cool each model for 60s; distinct models still trip the provider breaker.
     await expect(
       limiter.run({ provider: "nvidia", model: "m1", estTokens: 1 }, fail429),
     ).rejects.toThrow();
+    expect(limiter.getSkipReason("nvidia", "m1")).toContain("rate_limited");
+    expect(limiter.getSkipReason("nvidia", "m2")).toContain("rate_limited");
     await expect(
-      limiter.run({ provider: "nvidia", model: "m2", estTokens: 1 }, fail429),
-    ).rejects.toThrow();
-    await limiter.run(
-      { provider: "nvidia", model: "m3", estTokens: 1 },
-      async () => "ok",
-    ); // resets the count
-    await expect(
-      limiter.run({ provider: "nvidia", model: "m4", estTokens: 1 }, fail429),
-    ).rejects.toThrow();
-    await expect(
-      limiter.run({ provider: "nvidia", model: "m5", estTokens: 1 }, fail429),
-    ).rejects.toThrow();
-    expect(limiter.isAvailable("nvidia")).toBe(true);
-    await expect(
-      limiter.run({ provider: "nvidia", model: "m6", estTokens: 1 }, fail429),
-    ).rejects.toThrow();
-    expect(limiter.isAvailable("nvidia")).toBe(false);
+      limiter.run({ provider: "nvidia", model: "m2", estTokens: 1 }, async () => "never"),
+    ).rejects.toBeInstanceOf(LimiterSkipError);
 
-    clock.advance(BREAKER_OPEN_MS + 1);
-    expect(limiter.isAvailable("nvidia")).toBe(true);
+    // A new run scope clears the park.
+    limiter.beginBillingRunScope({});
+    expect(limiter.isAvailable("nvidia", "m2")).toBe(true);
+  });
+
+  it("aborts in-flight calls to a provider when it parks for the run", async () => {
+    const limiter = new ProviderLimiter();
+    limiter.beginBillingRunScope({});
+    const signal = limiter.getProviderParkSignal("gemini");
+    expect(signal.aborted).toBe(false);
+    limiter.markProviderUnavailableForRun("gemini", "rate_limited (provider=gemini) - route cooled for run");
+    expect(signal.aborted).toBe(true);
+  });
+
+  it.each([
+    ["groq", 401, "Groq API Error (401): invalid api key"],
+    ["openrouter", 402, "OpenRouter API Error (402): payment required"],
+    ["cohere", 404, "Cohere API Error (404): model not found"],
+    ["cloudflare", 429, "[RATE_LIMIT_429] Cloudflare Workers AI rate limit: quota exceeded"],
+    ["nvidia", 429, "[RATE_LIMIT_429] NVIDIA rate limit: insufficient quota"],
+    ["gemini", 429, "[RATE_LIMIT_429] Gemini quota/rate limit exceeded: RESOURCE_EXHAUSTED"],
+  ])("%s: status %i parks at once without waiting", async (provider, status, message) => {
+    const limiter = new ProviderLimiter();
+    limiter.beginBillingRunScope({});
+    const startedAt = Date.now();
+    await expect(
+      limiter.run({ provider, model: "m", estTokens: 1 }, async () => {
+        throw Object.assign(new Error(message), { status });
+      }),
+    ).rejects.toThrow();
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+    expect(limiter.isAvailable(provider, "m")).toBe(false);
+    // Immediate second call is skipped in 0ms, never sent.
+    let called = false;
+    await expect(
+      limiter.run({ provider, model: "m", estTokens: 1 }, async () => {
+        called = true;
+        return "never";
+      }),
+    ).rejects.toBeInstanceOf(LimiterSkipError);
+    expect(called).toBe(false);
   });
 
   it("executes transient 503 once and never retries in the limiter (retry moved to executor)", async () => {

@@ -141,7 +141,7 @@ describe("provider quota accounting and dead routes", () => {
     expect(entry?.dailyCapHits).toBe(1);
     expect(entry?.lastFailureReason).toBe(DAILY_CAP_REASON);
     expect(limiter.isAvailable("cloudflare", "@cf/openai/gpt-oss-120b")).toBe(false);
-    clock.advance(nextProviderDailyReset("cloudflare", start) - clock.now() + 1);
+    limiter.beginBillingRunScope({});
     expect(limiter.isAvailable("cloudflare", "@cf/openai/gpt-oss-120b")).toBe(true);
   });
 
@@ -167,13 +167,11 @@ describe("provider quota accounting and dead routes", () => {
     expect(skip).not.toContain("circuit open");
     const entry = limiter.getProviderReport().providers.find((p) => p.provider === "openrouter");
     expect(entry?.dailyCapHits).toBe(1);
-    expect(entry?.cooldowns.some((c) => c.kind === DAILY_CAP_REASON && c.reason === DAILY_CAP_REASON)).toBe(true);
+    expect(entry?.cooldowns.some((c) => c.kind === DAILY_CAP_REASON && c.reason === DAILY_CAP_REASON && c.runScoped)).toBe(true);
 
     const resetAt = nextProviderDailyReset("openrouter", start);
-    clock.advance(BREAKER_OPEN_MS + 1);
-    expect(limiter.isAvailable("openrouter")).toBe(false);
     expect(resetAt - start).toBeGreaterThan(BREAKER_OPEN_MS);
-    clock.advance(resetAt - clock.now() + 1);
+    limiter.beginBillingRunScope({});
     expect(limiter.isAvailable("openrouter")).toBe(true);
   });
 
@@ -207,9 +205,9 @@ describe("provider quota accounting and dead routes", () => {
     expect(skip).toContain(RATE_LIMIT_REASON);
     expect(skip).not.toContain(DAILY_CAP_REASON);
     const entry = limiter.getProviderReport().providers.find((p) => p.provider === "groq");
-    expect(entry?.cooldowns.some((c) => c.kind === RATE_LIMIT_REASON && c.scope === "model")).toBe(true);
+    expect(entry?.cooldowns.some((c) => c.kind === RATE_LIMIT_REASON && c.scope === "provider" && c.runScoped)).toBe(true);
 
-    clock.advance(RATE_LIMIT_COOLDOWN_MS + 1);
+    limiter.beginBillingRunScope({});
     expect(limiter.isAvailable("groq", model)).toBe(true);
   });
 
