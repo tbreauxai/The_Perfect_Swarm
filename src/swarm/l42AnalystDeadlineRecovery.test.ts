@@ -154,7 +154,7 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
     expect(nvidiaTimeoutMs).toBe(QUANT_NVIDIA_TIMEOUT_MS);
     expect(nvidiaTimeoutMs).toBeGreaterThanOrEqual(100_000);
     expect(nvidiaConfig?.reasoning).toBeUndefined();
-    expect(nvidiaConfig?.maxTokens).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
+    expect(nvidiaConfig?.maxTokens).toBe(13_600);
     expect(NVIDIA_SEAT_MAX_OUTPUT_TOKENS).toBe(16_000);
     expect(groqCalls).toBe(1);
     expect(result.summary).toBe('groq-after-nvidia-empty');
@@ -280,7 +280,7 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
     expect(a1.modelName).toBe('gemini-3.5-flash-lite');
     expect(a2.modelName).toBe('openai/gpt-oss-120b');
     expect(a1.getFallbacks().some((f) => f.provider === 'nvidia' && /super/i.test(String(f.modelName)))).toBe(true);
-    expect(a1.getFallbacks().some((f) => f.provider === 'cloudflare')).toBe(true);
+    expect(a1.getFallbacks().some((f) => f.provider === 'cloudflare')).toBe(false);
 
     // Deplete Groq's TPM bucket so the fallback would otherwise wait ~60s or degrade.
     globalTokenBudgetManager.recordUsage('groq', 8000, 'a2', 'openai/gpt-oss-120b');

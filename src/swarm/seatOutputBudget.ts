@@ -112,17 +112,23 @@ export interface SeatThinkingContext {
 
 /**
  * Per-seat default thinking level. a2 Market Proposer on NVIDIA super-vl needs
- * high thinking (21,504 reserve, 22,816 wire cap at 800 visible); all other
+ * high thinking (21,504 reserve, 22,816 wire cap at 800 visible); a1 Quant
+ * Proposer on the NVIDIA lightning fallback also needs high thinking
+ * (14,336 reserve on its 4,096 base, 15,648 wire cap at 800 visible). All other
  * unconfigured seats stay at medium. An explicit configured level always wins.
  */
 export function resolveSeatThinkingLevel(input?: unknown, context: SeatThinkingContext = {}): ThinkingLevel {
   const explicit = readConfiguredThinkingLevel(input);
   if (explicit) return explicit;
   const provider = String(context.provider || '').trim().toLowerCase();
-  const model = String(context.model || '').trim().toLowerCase().replace(/^nvidia\//, '');
+  const model = String(context.model || '').trim().toLowerCase().replace(/^(?:nvidia|openrouter)\//, '');
+  const seat = String(context.seat || '').trim().toLowerCase();
+  const role = String(context.role || '').trim().toLowerCase();
+  const isQuantSeat = /\ba1\b/.test(seat) || /\bquant\b/.test(seat) || /\bquant\b/.test(role);
+  if ((provider === 'nvidia' || provider === 'openrouter') && /lightning/.test(model) && isQuantSeat) {
+    return 'high';
+  }
   if (provider === 'nvidia' && /super-vl|nemotron-3\.5-super/.test(model)) {
-    const seat = String(context.seat || '').trim().toLowerCase();
-    const role = String(context.role || '').trim().toLowerCase();
     if (/\ba2\b/.test(seat) || /\bmarket\b/.test(seat) || /\bmarket\b/.test(role)) {
       return 'high';
     }
@@ -202,10 +208,14 @@ export function getSeatOutputCap(
   const thinkingTokens = Math.ceil(baseReserve * multiplier);
   const marginTokens = baseReserve > 0 ? (SEAT_OUTPUT_MARGIN_TOKENS[seatClass] ?? 512) : 0;
   const rawVisible = Number(options.visibleAnswerCap);
+  const jsonFallbackVisible =
+    seatClass === 'analyst' && (rawProvider === 'groq' || rawProvider === 'openrouter');
   const answerTokens =
     Number.isFinite(rawVisible) && rawVisible > 0
       ? Math.floor(rawVisible)
-      : (SEAT_CLASS_VISIBLE_ANSWER_TOKENS[seatClass] ?? DEFAULT_VISIBLE_ANSWER_TOKENS);
+      : (jsonFallbackVisible
+          ? JSON_SEAT_VISIBLE_ANSWER_TOKENS
+          : (SEAT_CLASS_VISIBLE_ANSWER_TOKENS[seatClass] ?? DEFAULT_VISIBLE_ANSWER_TOKENS));
   const bounded = Math.min(
     profile.realMaxOutputTokens,
     practicalMaxOutputTokens,

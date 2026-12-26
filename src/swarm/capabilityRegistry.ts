@@ -603,7 +603,7 @@ const PROVIDER_CAPABILITY_REGISTRATIONS: Record<string, ProviderCapabilityRegist
         profile: { realMaxOutputTokens: 131_072, reasoningReserveTokens: 6_144 },
       },
       {
-        test: /nemotron|openrouter\/free|gpt-oss|deepseek|qwq|reason/,
+        test: /nemotron|openrouter\/free|^free$|gpt-oss|deepseek|qwq|reason/,
         profile: { realMaxOutputTokens: 65_536, reasoningReserveTokens: 4_096 },
       },
       {

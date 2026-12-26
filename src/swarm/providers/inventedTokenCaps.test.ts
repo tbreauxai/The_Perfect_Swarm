@@ -209,7 +209,8 @@ describe("invented completion-token caps are removed", () => {
     expect(result.summary).toBe("visible-after-reasoning");
     expect(bodies.length).toBeGreaterThanOrEqual(1);
     const auditBody = bodies[bodies.length - 1]!;
-    expect(auditBody.max_tokens).toBe(9_504);
+    // a1 OpenRouter lightning defaults to high: 4,096 visible + 14,336 reserve + 512 margin.
+    expect(auditBody.max_tokens).toBe(18_944);
     expect(auditBody.max_tokens).toBeGreaterThan(800);
 
     // An explicit 800 cap still gets the reasoning reserve so hidden thinking cannot eat it.
