@@ -1338,7 +1338,10 @@ export class Agent {
                     const effectiveConfig: AgentRunConfig = {
                         ...config,
                         maxTokens: effectiveMaxTokens,
-                        ...({ __seatOutputCapApplied: true } as any)
+                        ...({
+                            __seatOutputCapApplied: true,
+                            ...(visibleAnswerCap !== undefined ? { __visibleAnswerCap: visibleAnswerCap } : {})
+                        } as any)
                     };
                     // Dispatch-only provider override never goes to provider adapters.
                     delete (effectiveConfig as any).forceTarget;
@@ -1473,7 +1476,9 @@ export class Agent {
                                         : loopTargetTimeoutMs !== undefined && !explicitCallTimeout
                                             ? Math.max(pageBudgetMs, loopTargetTimeoutMs, thinkingFloorMs)
                                             : explicitDirectTimeout
-                                                ? timeoutMs
+                                                ? (isSlowNvidiaTarget
+                                                    ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), slowNvidiaMaxMs)
+                                                    : timeoutMs)
                                                 : isSlowNvidiaTarget
                                                     ? Math.min(Math.max(pageBudgetMs, slowNvidiaFloorMs), slowNvidiaMaxMs)
                                                     : isProposerGeminiTarget

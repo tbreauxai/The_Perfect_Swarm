@@ -117,6 +117,17 @@ export function getPracticalMaxOutputTokens(
   return Math.max(1, Math.min(profile.realMaxOutputTokens, seatCap));
 }
 
+/** Reads the caller visible-answer cap without using the Stage 1 wire cap. */
+export function resolveVisibleAnswerCap(config?: Record<string, any>): number | undefined {
+  const cfg = config || {};
+  const marked = Number(cfg.__visibleAnswerCap);
+  if (Number.isFinite(marked) && marked > 0) return Math.floor(marked);
+  if (cfg.__seatOutputCapApplied === true) return undefined;
+  const raw = Number(cfg.maxTokensCap ?? cfg.maxTokens);
+  if (Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+  return undefined;
+}
+
 export function getSeatOutputCap(
   provider?: string,
   model?: string,

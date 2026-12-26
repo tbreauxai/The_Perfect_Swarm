@@ -1,6 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
+import { resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 import { LimiterSkipError } from './limiter.ts';
 import { applyReasoningOutputReserve, getModelCapabilities, getModelOutputProfile } from '../capabilityRegistry.ts';
 import { capGroqPrompt, groqPromptCharCap, pruneInputHistory } from '../promptFitPolicy.ts';
@@ -198,6 +199,7 @@ export class GroqAdapter implements ProviderAdapter {
             modelName: options.modelName,
             messages,
             maxTokens,
+            visibleAnswerCap: resolveVisibleAnswerCap(options.config as any),
             isJson,
             timeoutMs,
             ...(extraBody ? { extraBody } : {})

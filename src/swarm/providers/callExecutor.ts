@@ -339,7 +339,7 @@ function chooseRetry(
   if (failure.formatRejection && policy.formatDowngrade && failure.status !== 429 && !failure.rateLimit && !failure.rateLimit429) {
     return { kind: 'format', delayMs: 0 };
   }
-  if (failure.timeout && policy.timeoutRetry) {
+  if (failure.timeout && policy.timeoutRetry && !(failure.error as any)?.streamNoRetryTimeout) {
     return { kind: 'timeout', delayMs: 0 };
   }
   if (failure.rateLimit || failure.rateLimit429 || failure.status === 429) {

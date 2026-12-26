@@ -7,7 +7,8 @@ import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
 import { GEMINI_REQUEST_POLICY, getModelOutputProfile, getProposerOutputTokenFloor, isGeminiProposerSeat } from '../capabilityRegistry.ts';
-import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveThinkingLevel } from '../seatOutputBudget.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
+import { StreamWatchdog, isVisibleJsonComplete, visibleAnswerCapExceeded } from './streaming.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 
 export function isGemini3Or4Model(modelName: string): boolean {
@@ -45,6 +46,8 @@ export function buildGeminiRequestConfig(
     const reqConfig: Record<string, any> = { ...(options.config || {}) };
     delete reqConfig.maxTokens;
     delete reqConfig.maxTokensCap;
+    delete reqConfig.__seatOutputCapApplied;
+    delete reqConfig.__visibleAnswerCap;
     delete reqConfig.groqMode;
     delete reqConfig.timeoutMs;
     delete reqConfig.reasoning;
@@ -221,7 +224,10 @@ export class GeminiAdapter implements ProviderAdapter {
         const requestedToolCount = Array.isArray(requestedTools) ? requestedTools.length : 0;
         const requestedToolSchemaChars = requestedToolCount > 0 ? JSON.stringify(requestedTools).length : 0;
         const estimatedPromptTokens = estimateTokens(`${options.systemInstruction || ''}\n${options.prompt || ''}`);
-        const logSeatShape = (cfg: any, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0, completionTokens = 0): void => {
+        const logStreamPath = (path: 'stream' | 'unary', reason?: string): void => {
+            console.warn(`[stream-path] provider=${this.providerName} model=${effectiveModelName} path=${path}${reason ? ` reason=${reason}` : ''}`);
+        };
+        const logSeatShape = (cfg: any, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0, completionTokens = 0, streamed = false): void => {
             if (options.role === BILLING_PREFLIGHT_ROLE) return;
             console.warn(formatSeatShapeLog({
                 seat: seatId,
@@ -230,14 +236,25 @@ export class GeminiAdapter implements ProviderAdapter {
                 tools: requestedToolCount,
                 toolSchemaChars: requestedToolSchemaChars,
                 maxTokens: Number(cfg?.maxOutputTokens) || 0,
-                stream: false,
+                stream: streamed,
                 finishReason,
                 completionTokens,
                 thoughtsTokenCount
             }));
         };
 
-        const executeGeneration = async (cfg: any): Promise<any> => {
+        const isGeminiStreamUnsupported = (error: any): boolean => {
+            const msg = String(error?.message || error || '');
+            const rawStatus = Number(error?.status ?? error?.statusCode ?? error?.code ?? error?.response?.status);
+            const msgStatus = Number(msg.match(/\b(4\d\d)\b/)?.[1]);
+            const status = Number.isFinite(rawStatus) && rawStatus > 0
+                ? rawStatus
+                : (Number.isFinite(msgStatus) && msgStatus > 0 ? msgStatus : undefined);
+            if (status !== undefined && !(status >= 400 && status < 500 && status !== 429)) return false;
+            return /(?:stream(?:ing)?\b[^\n]{0,80}(?:not\s+supported|unsupported|not\s+available|not\s+allowed|unknown)|(?:unsupported|does\s+not\s+support|not\s+support)[^\n]{0,80}\bstream(?:ing)?\b)/i.test(msg);
+        };
+
+        const executeUnaryGeneration = async (cfg: any): Promise<any> => {
             throwIfAborted(options.signal);
             (options.onRequest || options.config?.onProviderRequest)?.({
                 source: 'provider',
@@ -293,6 +310,139 @@ export class GeminiAdapter implements ProviderAdapter {
             }
         };
 
+        const executeStreamingGeneration = async (cfg: any): Promise<any> => {
+            throwIfAborted(options.signal);
+            (options.onRequest || options.config?.onProviderRequest)?.({
+                source: 'provider',
+                provider: this.providerName,
+                model: effectiveModelName,
+                maxTokens: cfg.maxOutputTokens,
+                systemPrompt: cfg.systemInstruction,
+                userPrompt: options.prompt,
+                body: { model: effectiveModelName, contents: options.prompt, config: cfg },
+            });
+            const requestAbort = new AbortController();
+            const signal = options.signal;
+            const onAbort = () => {
+                if (!requestAbort.signal.aborted) requestAbort.abort();
+            };
+            let removeAbortListener: (() => void) | undefined;
+            const abortPromise = new Promise<never>((_, reject) => {
+                if (!signal) return;
+                const abortNow = () => reject(createAbortError('Run aborted'));
+                if (signal.aborted) {
+                    abortNow();
+                    return;
+                }
+                signal.addEventListener('abort', abortNow, { once: true });
+                removeAbortListener = () => signal.removeEventListener('abort', abortNow);
+            });
+            if (signal) {
+                if (signal.aborted) onAbort();
+                else signal.addEventListener('abort', onAbort, { once: true });
+            }
+            const watchdog = new StreamWatchdog({
+                providerLabel: 'Gemini',
+                hardTimeoutMs: timeoutMs,
+                onTimeout: () => {
+                    try {
+                        if (!requestAbort.signal.aborted) requestAbort.abort('stream_timeout');
+                    } catch {
+                        // Ignore abort hook failures.
+                    }
+                }
+            });
+            let iterator: any;
+            let visibleText = '';
+            let finishReason = '';
+            let usageMetadata: any;
+            let stopReason: 'json_complete' | 'visible_cap' | null = null;
+            const visibleAnswerCap = resolveVisibleAnswerCap(options.config as any);
+            try {
+                const streamPromise = client.models.generateContentStream({
+                    model: effectiveModelName,
+                    contents: options.prompt,
+                    config: { ...cfg, abortSignal: requestAbort.signal }
+                });
+                iterator = await Promise.race([watchdog.race(Promise.resolve(streamPromise)), abortPromise]);
+                while (!stopReason) {
+                    const next: any = await Promise.race([watchdog.race<any>(iterator.next()), abortPromise]);
+                    if (next.done) break;
+                    const chunk = next.value;
+                    watchdog.touch();
+                    if (chunk?.usageMetadata) {
+                        usageMetadata = { ...(usageMetadata || {}), ...chunk.usageMetadata };
+                    }
+                    const chunkFinish = chunk?.candidates?.[0]?.finishReason ?? chunk?.finishReason;
+                    if (chunkFinish) finishReason = String(chunkFinish);
+                    const parts = chunk?.candidates?.[0]?.content?.parts;
+                    if (Array.isArray(parts)) {
+                        for (const part of parts) {
+                            if (part?.thought === true) continue;
+                            if (typeof part?.text !== 'string' || !part.text.length) continue;
+                            visibleText += part.text;
+                            if (visibleAnswerCapExceeded(visibleText, visibleAnswerCap)) {
+                                stopReason = 'visible_cap';
+                                break;
+                            }
+                            if (isVisibleJsonComplete(visibleText)) {
+                                stopReason = 'json_complete';
+                                break;
+                            }
+                        }
+                    } else if (typeof chunk?.text === 'string' && chunk.text.length) {
+                        visibleText += chunk.text;
+                        if (visibleAnswerCapExceeded(visibleText, visibleAnswerCap)) {
+                            stopReason = 'visible_cap';
+                        } else if (isVisibleJsonComplete(visibleText)) {
+                            stopReason = 'json_complete';
+                        }
+                    }
+                    if (stopReason) break;
+                }
+                if (stopReason) {
+                    try {
+                        await iterator?.return?.();
+                    } catch {
+                        // Close failures must not change the early-stop result.
+                    }
+                }
+            } finally {
+                watchdog.dispose();
+                removeAbortListener?.();
+                if (signal) signal.removeEventListener('abort', onAbort);
+            }
+            const resolvedFinish = finishReason || (stopReason === 'visible_cap' ? 'MAX_TOKENS' : 'STOP');
+            return {
+                text: visibleText,
+                candidates: [{
+                    content: { parts: visibleText ? [{ text: visibleText }] : [] },
+                    finishReason: resolvedFinish
+                }],
+                ...(usageMetadata ? { usageMetadata } : {})
+            };
+        };
+
+        const executeGeneration = async (cfg: any): Promise<{ response: any; streamed: boolean }> => {
+            const streamMethod = (client.models as any)?.generateContentStream;
+            if (typeof streamMethod === 'function') {
+                try {
+                    const response = await executeStreamingGeneration(cfg);
+                    logStreamPath('stream');
+                    return { response, streamed: true };
+                } catch (error: any) {
+                    if (isGeminiStreamUnsupported(error)) {
+                        console.warn(`[stream-fallback] Gemini ${effectiveModelName} rejected streaming; retrying once unary.`);
+                        logStreamPath('unary', 'stream_unsupported');
+                        return { response: await executeUnaryGeneration(cfg), streamed: false };
+                    }
+                    throw error;
+                }
+            }
+            logStreamPath('unary', 'no_stream_method');
+            return { response: await executeUnaryGeneration(cfg), streamed: false };
+        };
+
         const runAttempt = async (directive: { removeFormat: boolean }): Promise<string> => {
             const activeConfig = { ...reqConfig };
             if (directive.removeFormat) {
@@ -301,11 +451,14 @@ export class GeminiAdapter implements ProviderAdapter {
             }
             const generationStartedAt = Date.now();
             let response: any;
+            let attemptUsedStream = typeof (client.models as any)?.generateContentStream === 'function';
             try {
-                response = await executeGeneration(activeConfig);
+                const generated = await executeGeneration(activeConfig);
+                response = generated.response;
+                attemptUsedStream = generated.streamed;
             } catch (error: any) {
                 if (options.signal?.aborted) throw createAbortError('Run aborted');
-                logSeatShape(activeConfig, estimatedPromptTokens);
+                logSeatShape(activeConfig, estimatedPromptTokens, 'unknown', 0, 0, attemptUsedStream);
                 const errStr = String(error?.message || error || '');
                 const errStatus = typeof error?.status === 'number' ? error.status : undefined;
                 const billingInfo = isBillingOrAuthError(error);
@@ -396,7 +549,8 @@ export class GeminiAdapter implements ProviderAdapter {
                 Number(response.usageMetadata?.promptTokenCount) || estimatedPromptTokens,
                 finishReason || 'unknown',
                 thoughtsTokenCount,
-                completionTokenCount
+                completionTokenCount,
+                attemptUsedStream
             );
             const isMaxTokens = /MAX_TOKENS/i.test(finishReason);
 
