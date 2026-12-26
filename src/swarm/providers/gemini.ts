@@ -26,6 +26,8 @@ export function isGemini36PlusOr4Model(modelName: string): boolean {
     return /^gemini-(?:3\.(?:[6-9]|\d{2,})|4)(?:[-.]|$)/i.test(norm);
 }
 
+export const GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS = 120_000;
+
 const VALID_THINKING_LEVELS: Record<string, ThinkingLevel> = {
     minimal: ThinkingLevel.MINIMAL,
     low: ThinkingLevel.LOW,
@@ -143,7 +145,9 @@ export function buildGeminiRequestConfig(
 
         let resolvedLevel: ThinkingLevel | undefined;
         if (isBillingPreflightRole) {
-            resolvedLevel = isGemini4Model(effectiveModelName) ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
+            // Gemini 3.8 Flash rejects MINIMAL with HTTP 400, which turned the tiny billing
+            // probe into preflight_unavailable. LOW is supported on every Gemini 3.x/4.x model.
+            resolvedLevel = ThinkingLevel.LOW;
         } else if (typeof requestedLevelRaw === 'string' && requestedLevelRaw.trim()) {
             const normLevel = requestedLevelRaw.trim().toLowerCase();
             resolvedLevel = VALID_THINKING_LEVELS[normLevel] ?? (normLevel.toUpperCase() as ThinkingLevel);
@@ -345,6 +349,7 @@ export class GeminiAdapter implements ProviderAdapter {
             const watchdog = new StreamWatchdog({
                 providerLabel: 'Gemini',
                 hardTimeoutMs: timeoutMs,
+                firstChunkTimeoutMs: Math.min(GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS, timeoutMs),
                 onTimeout: () => {
                     try {
                         if (!requestAbort.signal.aborted) requestAbort.abort('stream_timeout');

@@ -9,16 +9,17 @@ import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS } from '../capa
 
 export const RUN_LIMIT_RETRY_AFTER_SECONDS = 5;
 /**
- * 380s analyst window holds one full 260s NVIDIA reasoning-seat attempt plus the 120s tail
- * reserves (critic stage and aggregation). A second attempt cannot fit, so the retry-budget
- * guard skips it inside DEFAULT_RUN_DEADLINE_MS.
+ * 500s analyst window holds one full 380s NVIDIA reasoning-seat deadline plus the 120s tail
+ * reserves (critic stage and aggregation). A second full-thinking attempt cannot fit
+ * (needs 456s at the measured 64 tok/s), so the retry-budget guard skips it inside
+ * DEFAULT_RUN_DEADLINE_MS.
  */
-export const ANALYST_WINDOW_MS = 380000;
+export const ANALYST_WINDOW_MS = 500000;
 export const DEFAULT_RUN_DEADLINE_MS =
     ANALYST_WINDOW_MS + RUN_CRITIC_STAGE_RESERVE_MS + RUN_AGGREGATION_RESERVE_MS;
 /** Offline morning/grading seats can run 3 x 210s; async pollers wait up to 720s. */
 export const OFFLINE_RUN_DEADLINE_MS = 750000;
-/** Full-board scorecard runs need 560s: 380s analyst window plus 60s extra for the paged manager pass. */
+/** Full-board scorecard runs need 680s: 620s default plus 60s extra for the paged manager pass. */
 export const FULL_BOARD_RUN_DEADLINE_MS = DEFAULT_RUN_DEADLINE_MS + 60_000;
 /** Games per manager page in the full-board planner. */
 export const FULL_BOARD_MANAGER_MAX_GAMES_PER_PAGE = 7;
@@ -45,8 +46,8 @@ export function isFullBoardPagedRun(
 ): boolean {
     const count = Array.isArray(params?.eventIds) ? params.eventIds.length : 0;
     // Use the same resolved scorecard gate as the engine so inferred scorecard
-    // runs get the 480s full-board budget. Explicit false and morning_judge runs
-    // resolve to classic and stay at the 240s default.
+    // runs get the 680s full-board budget. Explicit false and morning_judge runs
+    // resolve to classic and stay at the 620s default.
     const scorecard = isScorecardMode(params, params?.settings as any);
     return scorecard && count > FULL_BOARD_MANAGER_MAX_GAMES_PER_PAGE;
 }

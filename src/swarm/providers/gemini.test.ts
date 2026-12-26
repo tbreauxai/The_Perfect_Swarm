@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { GeminiAdapter, buildGeminiRequestConfig } from './gemini.ts';
+import { GeminiAdapter, GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS, buildGeminiRequestConfig } from './gemini.ts';
 import { Agent } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
 import { ProviderRegistry } from './registry.ts';
@@ -457,6 +457,81 @@ describe('GeminiAdapter', () => {
             ProviderRegistry.register(new GeminiAdapter());
             ProviderRegistry.register(new NvidiaAdapter());
             globalProviderLimiter.reset();
+        }
+    });
+
+    it('uses LOW thinking for the Gemini 3.8 Flash billing preflight probe', () => {
+        const cfg = buildGeminiRequestConfig('gemini-3.8-flash', {
+            modelName: 'gemini-3.8-flash',
+            prompt: 'Reply with the single word ok.',
+            apiKey: 'fake-key',
+            role: 'billing-preflight',
+            config: { maxTokens: 8, responseMimeType: 'text/plain', reasoning_effort: 'low' }
+        } as any);
+        expect(cfg.maxOutputTokens).toBe(256);
+        expect(cfg.thinkingConfig?.thinkingLevel).toBe('LOW');
+    });
+
+    it('waits past the old 20s first-chunk timeout for Gemini high thinking', async () => {
+        expect(GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS).toBe(120_000);
+        vi.useFakeTimers();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const json = '{"summary":"late first chunk ok","picks":[]}';
+            const aiClient = {
+                models: {
+                    generateContentStream: vi.fn(async () => (async function* () {
+                        await new Promise((resolve) => setTimeout(resolve, 60_000));
+                        yield { text: json, candidates: [{ content: { parts: [{ text: json }] }, finishReason: 'STOP' }] };
+                    })())
+                }
+            };
+            const resultPromise = new GeminiAdapter().call({
+                modelName: 'gemini-3.8-flash',
+                prompt: 'Propose quant picks',
+                role: 'Quant Proposer',
+                agentId: 'a1',
+                apiKey: 'fake-key',
+                aiClient: aiClient as any,
+                timeoutMs: 120_000,
+                config: { responseMimeType: 'application/json', thinkingLevel: 'high', bypassCache: true }
+            });
+            const expectation = expect(resultPromise).resolves.toContain('late first chunk ok');
+            await vi.advanceTimersByTimeAsync(60_000);
+            await expectation;
+        } finally {
+            warnSpy.mockRestore();
+            vi.useRealTimers();
+        }
+    });
+
+    it('bounds the Gemini first-chunk timeout by a shorter seat window', async () => {
+        vi.useFakeTimers();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            const aiClient = {
+                models: {
+                    generateContentStream: vi.fn(async () => (async function* () {
+                        await new Promise(() => {});
+                    })())
+                }
+            };
+            const resultPromise = new GeminiAdapter().call({
+                modelName: 'gemini-3.8-flash',
+                prompt: 'Propose quant picks',
+                role: 'Quant Proposer',
+                agentId: 'a1',
+                apiKey: 'fake-key',
+                aiClient: aiClient as any,
+                timeoutMs: 30_000,
+                config: { responseMimeType: 'application/json', thinkingLevel: 'high', bypassCache: true }
+            });
+            const expectation = expect(resultPromise).rejects.toThrow(/first chunk timed out after 30000ms/i);
+            await vi.advanceTimersByTimeAsync(30_000);
+            await expectation;
+        } finally {
+            warnSpy.mockRestore();
+            vi.useRealTimers();
         }
     });
 });

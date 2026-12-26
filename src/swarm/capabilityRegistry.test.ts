@@ -272,8 +272,8 @@ describe('Capability registry parity (cut 1)', () => {
       expect(NVIDIA_REQUEST_POLICY).toEqual({
         defaultTimeoutMs: 30_000,
         toolLoopCallDeadlineMs: 30_000,
-        quantTimeoutMs: 240_000,
-        marketTimeoutMs: 240_000,
+        quantTimeoutMs: 360_000,
+        marketTimeoutMs: 360_000,
         ultraTimeoutMs: 75_000,
         ultraMinTimeoutMs: 60_000,
         ultraMaxTimeoutMs: 90_000,
@@ -288,14 +288,19 @@ describe('Capability registry parity (cut 1)', () => {
       expect(getProviderRequestPolicy('unknown')).toBe(DEFAULT_REQUEST_POLICY);
     });
 
-    it('raises the NVIDIA reasoning-seat timeout, call deadline, and seat deadline to fit one full attempt', () => {
-      expect(NVIDIA_REASONING_SEAT_TIMEOUT_MS).toBe(240_000);
-      expect(NVIDIA_REQUEST_POLICY.quantTimeoutMs).toBeGreaterThanOrEqual(240_000);
-      expect(NVIDIA_REQUEST_POLICY.marketTimeoutMs).toBeGreaterThanOrEqual(240_000);
+    it('raises the NVIDIA reasoning-seat timeout, call deadline, and seat deadline to fit one full high-thinking attempt', () => {
+      expect(NVIDIA_REASONING_SEAT_TIMEOUT_MS).toBe(360_000);
+      expect(NVIDIA_REASONING_SEAT_TIMEOUT_MS).toBeGreaterThanOrEqual(336_000);
+      expect(NVIDIA_REQUEST_POLICY.quantTimeoutMs).toBe(360_000);
+      expect(NVIDIA_REQUEST_POLICY.marketTimeoutMs).toBe(360_000);
+      expect(QUANT_NVIDIA_CALL_DEADLINE_MS).toBe(362_000);
+      expect(MARKET_NVIDIA_CALL_DEADLINE_MS).toBe(362_000);
       expect(QUANT_NVIDIA_CALL_DEADLINE_MS).toBe(NVIDIA_REQUEST_POLICY.quantTimeoutMs + 2_000);
       expect(MARKET_NVIDIA_CALL_DEADLINE_MS).toBe(NVIDIA_REQUEST_POLICY.marketTimeoutMs + 2_000);
-      expect(QUANT_NVIDIA_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(QUANT_NVIDIA_CALL_DEADLINE_MS);
-      expect(MARKET_NVIDIA_SEAT_DEADLINE_MS).toBeGreaterThanOrEqual(MARKET_NVIDIA_CALL_DEADLINE_MS);
+      expect(QUANT_NVIDIA_SEAT_DEADLINE_MS).toBe(380_000);
+      expect(MARKET_NVIDIA_SEAT_DEADLINE_MS).toBe(380_000);
+      expect(ANALYST_WINDOW_MS).toBe(500_000);
+      expect(DEFAULT_RUN_DEADLINE_MS).toBe(620_000);
       const reserves = RUN_CRITIC_STAGE_RESERVE_MS + RUN_AGGREGATION_RESERVE_MS;
       expect(ANALYST_WINDOW_MS).toBe(DEFAULT_RUN_DEADLINE_MS - reserves);
       expect(ANALYST_WINDOW_MS).toBeGreaterThanOrEqual(MARKET_NVIDIA_SEAT_DEADLINE_MS);

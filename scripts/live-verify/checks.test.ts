@@ -326,13 +326,13 @@ describe('live-verify check specs', () => {
     }
   });
 
-  it('L42 fails on timeout/deadline signals or over 240s', () => {
+  it('L42 fails on timeout/deadline signals or over 360s', () => {
     expect(allPassFor('L42', { main: mainSummary({ signals: baseSignals({ hasRunTimeout: true }) }) })).toBe(false);
     expect(
       allPassFor('L42', {
         main: mainSummary({
-          elapsedMs: 240001,
-          diagnostics: { totalMs: 240001, hop1ToolsMs: 1, seatTimings: [], failovers: [] },
+          elapsedMs: 360001,
+          diagnostics: { totalMs: 360001, hop1ToolsMs: 1, seatTimings: [], failovers: [] },
         }),
       })
     ).toBe(false);

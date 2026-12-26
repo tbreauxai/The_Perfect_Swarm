@@ -186,9 +186,10 @@ describe('run abort', () => {
         expect(fetchSpy).not.toHaveBeenCalled();
     });
 
-    it('keeps the 500s default (380s analyst window) for ordinary synchronous runs', () => {
-        expect(ANALYST_WINDOW_MS).toBe(380000);
-        expect(DEFAULT_RUN_DEADLINE_MS).toBe(500000);
+    it('keeps the 620s default (500s analyst window) for ordinary synchronous runs', () => {
+        expect(ANALYST_WINDOW_MS).toBe(500000);
+        expect(DEFAULT_RUN_DEADLINE_MS).toBe(620000);
+        expect(FULL_BOARD_RUN_DEADLINE_MS).toBe(680000);
         expect(readRunDeadlineMs({})).toBe(DEFAULT_RUN_DEADLINE_MS);
         expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '300000' })).toBe(300000);
     });
@@ -213,7 +214,7 @@ describe('run abort', () => {
         expect(isFullBoardPagedRun(undefined)).toBe(false);
     });
 
-    it('gives full-board scorecard runs at least 560s for the paged manager pass', () => {
+    it('gives full-board scorecard runs at least 680s for the paged manager pass', () => {
         expect(readRunDeadlineMs({}, { fullBoard: true })).toBe(FULL_BOARD_RUN_DEADLINE_MS);
         expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '240000' }, { fullBoard: true })).toBe(
             FULL_BOARD_RUN_DEADLINE_MS
@@ -221,7 +222,7 @@ describe('run abort', () => {
         expect(readRunDeadlineMs({ SWARM_RUN_DEADLINE_MS: '900000' }, { fullBoard: true })).toBe(900000);
     });
 
-    it('Gate 1 deadline: inferred scorecard on a full board gets 480s', () => {
+    it('Gate 1 deadline: inferred scorecard on a full board gets 680s', () => {
         const anomalyTask = { eventIds: events(8), task: 'Routine batch anomaly detection health check' };
         expect(isFullBoardPagedRun(anomalyTask)).toBe(true);
         expect(readRunDeadlineMs({}, { fullBoard: isFullBoardPagedRun(anomalyTask) })).toBe(
@@ -235,7 +236,7 @@ describe('run abort', () => {
         );
     });
 
-    it('Gate 1 deadline: explicit scorecard false gets the default 420s even when settings say true', () => {
+    it('Gate 1 deadline: explicit scorecard false gets the default 620s even when settings say true', () => {
         const params = { eventIds: events(8), scorecardMode: false, settings: { scorecardMode: true } };
         expect(isFullBoardPagedRun(params)).toBe(false);
         expect(readRunDeadlineMs({}, { fullBoard: isFullBoardPagedRun(params) })).toBe(DEFAULT_RUN_DEADLINE_MS);
@@ -250,7 +251,7 @@ describe('run abort', () => {
         expect(readRunDeadlineMs({}, { fullBoard: isFullBoardPagedRun(params) })).toBe(DEFAULT_RUN_DEADLINE_MS);
     });
 
-    it('Gate 1 deadline: explicit scorecard true keeps 480s', () => {
+    it('Gate 1 deadline: explicit scorecard true keeps 680s', () => {
         const byParam = { eventIds: events(8), scorecardMode: true };
         expect(isFullBoardPagedRun(byParam)).toBe(true);
         expect(readRunDeadlineMs({}, { fullBoard: isFullBoardPagedRun(byParam) })).toBe(
@@ -264,7 +265,7 @@ describe('run abort', () => {
         );
     });
 
-    it('does not fire the full-board deadline before 480s', () => {
+    it('does not fire the full-board deadline before 680s', () => {
         vi.useFakeTimers();
         try {
             vi.setSystemTime(1_000_000);

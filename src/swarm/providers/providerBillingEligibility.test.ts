@@ -627,4 +627,33 @@ describe('provider billing-eligibility guard', () => {
         expect(geminiCalls).toBe(1);
         expect(nvidiaCalls).toBe(2);
     });
+
+    it('logs a Cloudflare preflight_unavailable as non-blocking without parking Cloudflare', async () => {
+        const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+        ProviderRegistry.register({
+            providerName: 'cloudflare',
+            async preflightBilling() {
+                return { ok: false, status: 503, message: 'Cloudflare upstream unavailable' };
+            },
+            async call() {
+                return '{}';
+            },
+        });
+        const context = new SwarmContext();
+        const result = await preflightProviderBillingEligibility({
+            provider: 'cloudflare',
+            model: '@cf/openai/gpt-oss-120b',
+            apiKey: 'cf-key',
+            runScope: context,
+        });
+        expect(result.decision).toBe('preflight_unavailable');
+        expect(result.ok).toBe(true);
+        expect(globalProviderLimiter.getSkipReason('cloudflare')).toBeNull();
+        const line = infoSpy.mock.calls
+            .map((args) => args.join(' '))
+            .find((entry) => entry.includes('provider=cloudflare'));
+        expect(line).toContain('decision=preflight_unavailable');
+        expect(line).toContain('blocking=false');
+        infoSpy.mockRestore();
+    });
 });
