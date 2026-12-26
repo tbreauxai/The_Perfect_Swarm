@@ -1,4 +1,5 @@
 import { FIXTURE_EXPECTATIONS, type FixtureKind } from './fixtures.ts';
+import { NVIDIA_REASONING_SEAT_TIMEOUT_MS } from '../../src/swarm/capabilityRegistry.ts';
 import type { LiveRunSummary, SeatVisibilitySummary } from './sse.ts';
 import type { LearningMorningProbeSummary } from './serviceProbes.ts';
 
@@ -142,9 +143,11 @@ function isSideMismatchReason(reason: unknown): boolean {
   return SIDE_MISMATCH_VETO_REASON_RE.test(String(reason ?? ''));
 }
 
+const L42_MAX_SEAT_MS = NVIDIA_REASONING_SEAT_TIMEOUT_MS;
+
 const checkL42: CheckDefinition = {
   id: 'L42',
-  title: 'Analyst deadlines: no timeout/deadline/all-failed, within 240s',
+  title: 'Analyst deadlines: no timeout/deadline/all-failed, within 360s',
   fixtures: ['main'],
   paths: [
     /^src\/swarm\/agent\.ts$/,
@@ -170,18 +173,18 @@ const checkL42: CheckDefinition = {
         assertion('main: no run_deadline_exceeded', !summary.signals.hasRunDeadlineExceeded),
         assertion('main: no All analysts failed', !summary.signals.hasAllAnalystsFailed),
         assertion(
-          'main: elapsed <= 240000ms',
-          summary.elapsedMs <= 240000,
+          `main: elapsed <= ${L42_MAX_SEAT_MS}ms`,
+          summary.elapsedMs <= L42_MAX_SEAT_MS,
           `elapsedMs=${summary.elapsedMs}`
         ),
         assertion(
-          'main: diagnostics.totalMs present and <= 240000ms',
-          summary.diagnostics.totalMs !== null && summary.diagnostics.totalMs <= 240000,
+          `main: diagnostics.totalMs present and <= ${L42_MAX_SEAT_MS}ms`,
+          summary.diagnostics.totalMs !== null && summary.diagnostics.totalMs <= L42_MAX_SEAT_MS,
           `totalMs=${summary.diagnostics.totalMs ?? 'null'}`
         ),
         assertion(
-          'main: seat timings <= 240000ms',
-          summary.diagnostics.seatTimings.every((item) => item.durationMs <= 240000),
+          `main: seat timings <= ${L42_MAX_SEAT_MS}ms`,
+          summary.diagnostics.seatTimings.every((item) => item.durationMs <= L42_MAX_SEAT_MS),
           `maxSeatMs=${maxSeatMs}`
         )
       );

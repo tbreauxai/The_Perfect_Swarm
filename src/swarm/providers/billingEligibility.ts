@@ -78,8 +78,12 @@ function logPreflight(
     decision: BillingPreflightDecision,
     cached: boolean,
 ): void {
+    const blocking =
+        decision === 'billing_failure' ||
+        decision === 'auth_failure' ||
+        (cached && provider === 'gemini' && decision === 'preflight_unavailable');
     console.info(
-        `[BillingPreflight] provider=${provider} status=${status ?? 'none'} code=${errorCode ?? 'none'} elapsedMs=${elapsedMs} decision=${decision}${cached ? ' cached=true' : ''}`,
+        `[BillingPreflight] provider=${provider} status=${status ?? 'none'} code=${errorCode ?? 'none'} elapsedMs=${elapsedMs} decision=${decision}${cached ? ' cached=true' : ''} blocking=${blocking ? 'true' : 'false'}`,
     );
 }
 

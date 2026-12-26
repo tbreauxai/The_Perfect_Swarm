@@ -351,7 +351,7 @@ describe('NvidiaAdapter', () => {
         }
     });
 
-    it('gives the a1 lightning fallback one full 240s attempt, logs it, and does not retry', async () => {
+    it('gives the a1 lightning fallback one full 360s attempt, logs it, and does not retry', async () => {
         const adapter = new NvidiaAdapter();
         const capturedTimeouts: number[] = [];
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -378,16 +378,16 @@ describe('NvidiaAdapter', () => {
             })).rejects.toThrow(/\[TIMEOUT\]/);
             expect(attempts).toBe(1);
             expect(NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS).toBe(NVIDIA_REASONING_SEAT_TIMEOUT_MS);
-            expect(NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS).toBe(240_000);
+            expect(NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS).toBe(360_000);
             expect(capturedTimeouts).toEqual([NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS]);
-            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('a1 lightning fallback uses a single attempt with the 240000ms seat window'));
+            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`a1 lightning fallback uses a single attempt with the ${NVIDIA_REASONING_SEAT_TIMEOUT_MS}ms seat window`));
         } finally {
             warnSpy.mockRestore();
             timeoutSpy.mockRestore();
         }
     });
 
-    it('gives the a1 lightning fallback the full 240s seat window even when called with 100s', async () => {
+    it('gives the a1 lightning fallback the full 360s seat window even when called with 100s', async () => {
         const adapter = new NvidiaAdapter();
         const capturedTimeouts: number[] = [];
         const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -490,7 +490,7 @@ describe('NvidiaAdapter', () => {
         }
     });
 
-    it('gives quant a1 the 240s timeout and one retry on a Super fallback target', async () => {
+    it('gives quant a1 the 360s timeout and one retry on a Super fallback target', async () => {
         const adapter = new NvidiaAdapter();
         const capturedTimeouts: number[] = [];
         const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -525,8 +525,8 @@ describe('NvidiaAdapter', () => {
             expect(result).toBe('{"seat":"a1"}');
             expect(attempts).toBe(2);
             expect(capturedTimeouts).toEqual([NVIDIA_REASONING_SEAT_TIMEOUT_MS, NVIDIA_REASONING_SEAT_TIMEOUT_MS]);
-            expect(QUANT_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(240_000);
-            expect(MARKET_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(240_000);
+            expect(QUANT_NVIDIA_TIMEOUT_MS).toBe(360_000);
+            expect(MARKET_NVIDIA_TIMEOUT_MS).toBe(360_000);
         } finally {
             timeoutSpy.mockRestore();
         }
@@ -602,7 +602,7 @@ describe('NvidiaAdapter', () => {
         expect(capturedBodies[1].max_tokens).not.toBe(65_536);
     });
 
-    it('gives a2 Market Proposer on super-vl the 240s timeout, one retry, computed reserve+answer output tokens, and thinking ON', async () => {
+    it('gives a2 Market Proposer on super-vl the 360s timeout, one retry, computed reserve+answer output tokens, and thinking ON', async () => {
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
         const capturedTimeouts: number[] = [];
@@ -634,7 +634,7 @@ describe('NvidiaAdapter', () => {
             expect(capturedBodies[0].reasoning_effort).toBe('high');
             expect(capturedBodies[0].max_tokens).toBe(26_112);
             expect(capturedTimeouts).toEqual([MARKET_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS]);
-            expect(MARKET_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(240_000);
+            expect(MARKET_NVIDIA_TIMEOUT_MS).toBe(360_000);
         } finally {
             timeoutSpy.mockRestore();
         }

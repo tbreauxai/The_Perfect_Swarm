@@ -94,18 +94,18 @@ export interface SeatRuntimeBudget {
 
 export const ANALYST_CALL_DEADLINE_MS = 45_000;
 /**
- * Measured NVIDIA reasoning-seat need: nemotron-3.5-super-vl-120b-a12b answered the real
- * 15k-char slate prompt in 159.2s (10,145 completion tokens, 8,873 reasoning tokens). The old
- * 100s/150s timeouts could not finish a full board, so both a1 and a2 get 240s.
+ * Measured NVIDIA reasoning-seat need at high thinking: 21,504 hidden thinking tokens at
+ * 64 tok/s = 336s for one full attempt. The old 240s timeout cut off that attempt at 240s,
+ * so the request timeout is 360s (24s headroom above the 336s estimate).
  */
-export const NVIDIA_REASONING_SEAT_TIMEOUT_MS = 240_000;
+export const NVIDIA_REASONING_SEAT_TIMEOUT_MS = 360_000;
 /** 2s cleanup reserve before the request timeout. */
 export const NVIDIA_REASONING_SEAT_CLEANUP_MS = 2_000;
-/** NVIDIA a1/a2 per-target call deadline; 2s cleanup reserve leaves a 240s request timeout. */
+/** NVIDIA a1/a2 per-target call deadline; 2s cleanup reserve leaves a 360s request timeout. */
 export const NVIDIA_REASONING_SEAT_CALL_DEADLINE_MS =
   NVIDIA_REASONING_SEAT_TIMEOUT_MS + NVIDIA_REASONING_SEAT_CLEANUP_MS;
-/** NVIDIA a1/a2 seat deadline; fits one full 242s attempt. A timeout retry is skipped by the run-budget guard. */
-export const NVIDIA_REASONING_SEAT_DEADLINE_MS = 260_000;
+/** NVIDIA a1/a2 seat deadline: 360s request + 2s cleanup + 18s seat overhead = 380s. */
+export const NVIDIA_REASONING_SEAT_DEADLINE_MS = 380_000;
 export const QUANT_NVIDIA_CALL_DEADLINE_MS = NVIDIA_REASONING_SEAT_CALL_DEADLINE_MS;
 export const QUANT_NVIDIA_SEAT_DEADLINE_MS = NVIDIA_REASONING_SEAT_DEADLINE_MS;
 export const MARKET_NVIDIA_CALL_DEADLINE_MS = NVIDIA_REASONING_SEAT_CALL_DEADLINE_MS;
@@ -126,6 +126,7 @@ export const GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS = GEMINI_SEAT_MAX_OUTPUT_TO
  * prompt with maxOutputTokens=12000 answered in 45.8s (718 prompt, 277 thought, 107 output tokens);
  * a tiny 8-token prompt with maxOutputTokens=64 returned MAX_TOKENS with empty content after 64.5s.
  * The old 43s client timeout is below what 3.8 Flash needs even for a small prompt.
+ * The stream first-chunk timeout is 120s, bounded by this request timeout.
  */
 export const GEMINI_PROPOSER_CALL_DEADLINE_MS = 122_000;
 export const ANALYST_SEAT_DEADLINE_MS = 150_000;
