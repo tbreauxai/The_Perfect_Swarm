@@ -1,6 +1,6 @@
 import { cleanToken, buildStandardMessages, parseStandardResponse, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import { sanitizeOpenAiTools } from './baseOpenAi.ts';
-import { DEFAULT_REQUEST_POLICY, getModelOutputProfile } from '../capabilityRegistry.ts';
+import { DEFAULT_REQUEST_POLICY, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
 
 /** GitHub Models was retired on 2026-07-30 (inference API, catalog and BYOK removed for everyone). */
 export let GITHUB_MODELS_RETIRED = true;
@@ -36,7 +36,7 @@ export class GitHubAdapter implements ProviderAdapter {
             model: options.modelName,
             messages,
             temperature: options.config?.temperature || 0.7,
-            max_tokens: options.config?.maxTokens || getModelOutputProfile('github', options.modelName).realMaxOutputTokens
+            max_tokens: Math.max(1, Math.min(options.config?.maxTokens || getSeatOutputTokenCap('github', options.modelName, options.agentId, options.role), getSeatOutputTokenCap('github', options.modelName, options.agentId, options.role), getModelOutputProfile('github', options.modelName).realMaxOutputTokens))
         };
         if (isJson && !resolvedTools.length) {
             bodyParams.response_format = { type: 'json_object' };

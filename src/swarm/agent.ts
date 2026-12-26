@@ -75,6 +75,7 @@ import {
   getModelCapabilities,
   getProposerOutputTokenFloor,
   getProviderMaxOutputTokens,
+  getSeatOutputTokenCap,
   getSeatRuntimeBudget,
   GEMINI_REQUEST_POLICY,
   QUANT_NVIDIA_CALL_DEADLINE_MS,
@@ -1305,9 +1306,17 @@ export class Agent {
                     const adapter = ProviderRegistry.get(currentTarget.provider);
                     
                     const explicitTokens = config?.maxTokens ?? this.maxTokens;
-                    const baseEffectiveMaxTokens = typeof explicitTokens === 'number' && Number.isFinite(explicitTokens) && explicitTokens > 0
+                    const providerMaxTokens = getProviderMaxOutputTokens(String(currentTarget.provider), targetModel);
+                    const seatMaxTokens = getSeatOutputTokenCap(
+                        String(currentTarget.provider),
+                        targetModel,
+                        seatHint,
+                        this.role
+                    );
+                    const requestedBaseTokens = typeof explicitTokens === 'number' && Number.isFinite(explicitTokens) && explicitTokens > 0
                         ? boundExplicitOutputCap(String(currentTarget.provider), targetModel, explicitTokens)
-                        : getProviderMaxOutputTokens(String(currentTarget.provider), targetModel);
+                        : providerMaxTokens;
+                    const baseEffectiveMaxTokens = Math.min(requestedBaseTokens, seatMaxTokens, providerMaxTokens);
                     const proposerTokenFloor = getProposerOutputTokenFloor(
                         String(currentTarget.provider),
                         currentTarget.modelName || this.modelName,
@@ -1316,7 +1325,7 @@ export class Agent {
                     );
                     const effectiveMaxTokens = Math.max(
                         baseEffectiveMaxTokens,
-                        Math.min(proposerTokenFloor, getProviderMaxOutputTokens(String(currentTarget.provider), currentTarget.modelName || this.modelName))
+                        Math.min(proposerTokenFloor, seatMaxTokens, providerMaxTokens)
                     );
                     attemptEffectiveMaxTokens = effectiveMaxTokens;
                     const effectiveConfig: AgentRunConfig = {

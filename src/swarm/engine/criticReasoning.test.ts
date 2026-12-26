@@ -4,6 +4,7 @@ import { SwarmContext } from "../context.ts";
 import { ProviderRegistry } from "../providers/registry.ts";
 import { ToolRegistry } from "../tools/index.ts";
 import { createAnalystExecutor } from "./analystExecution.ts";
+import { DEFAULT_SEAT_MAX_OUTPUT_TOKENS } from "../capabilityRegistry.ts";
 
 const lbStub: any = {
   calculateScore: () => 0,
@@ -131,7 +132,7 @@ describe("early Risk Critic reasoning configuration", () => {
     await makeExecutor(true)(critic, SLATE, 0);
 
     expect(adapterOptions?.config?.reasoning).toEqual({ enabled: false, exclude: true });
-    expect(adapterOptions?.config?.maxTokens).toBe(16_384);
+    expect(adapterOptions?.config?.maxTokens).toBe(DEFAULT_SEAT_MAX_OUTPUT_TOKENS);
     expect(adapterOptions?.config?.maxTokensCap).toBeUndefined();
     expect(fallbackCalls).toBe(0);
   });

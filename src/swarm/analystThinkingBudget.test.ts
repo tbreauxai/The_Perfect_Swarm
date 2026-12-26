@@ -132,9 +132,9 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(result.summary).toBe('groq-after-max-tokens');
     expect(calls.filter((c) => c.provider === 'gemini')).toHaveLength(1);
     expect(calls.filter((c) => c.provider === 'groq')).toHaveLength(1);
-    expect(calls[0]?.maxTokens).toBe(65_536);
+    expect(calls[0]?.maxTokens).toBe(12_000);
     expect(calls[0]?.timeoutMs).toBe(120_000);
-    expect(calls[1]?.maxTokens).toBe(65_536);
+    expect(calls[1]?.maxTokens).toBe(12_000);
     expect(context.events.some((e: any) => e.action === 'Seat Model Skipped for Run' && e.output?.reason === 'max_tokens')).toBe(true);
     expect(getSeatModelFailure(context, 'a1', 'gemini', 'gemini-4-helium')).toBe('max_tokens');
   });

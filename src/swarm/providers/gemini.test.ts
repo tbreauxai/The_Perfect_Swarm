@@ -5,6 +5,7 @@ import { SwarmContext } from '../context.ts';
 import { ProviderRegistry } from './registry.ts';
 import { NvidiaAdapter } from './nvidia.ts';
 import { globalProviderLimiter } from './limiter.ts';
+import { GEMINI_SEAT_MAX_OUTPUT_TOKENS } from '../capabilityRegistry.ts';
 
 describe('GeminiAdapter', () => {
     beforeEach(() => {
@@ -158,7 +159,20 @@ describe('GeminiAdapter', () => {
             agentId: 'a1',
             config: { maxTokens: 200_000 }
         });
-        expect(huge.maxOutputTokens).toBe(65536);
+        expect(huge.maxOutputTokens).toBe(GEMINI_SEAT_MAX_OUTPUT_TOKENS);
+    });
+
+    it('GEMINI_SEAT_MAX_OUTPUT_TOKENS is sent as maxOutputTokens for a Gemini seat, not the provider maximum', () => {
+        const cfg = buildGeminiRequestConfig('gemini-3.8-flash', {
+            modelName: 'gemini-3.8-flash',
+            prompt: 'Propose quant picks',
+            apiKey: 'fake-key',
+            role: 'Quant Proposer',
+            agentId: 'a1',
+            config: { maxTokens: 64, responseMimeType: 'application/json' }
+        });
+        expect(cfg.maxOutputTokens).toBe(GEMINI_SEAT_MAX_OUTPUT_TOKENS);
+        expect(cfg.maxOutputTokens).not.toBe(65_536);
     });
 
     it('gives a Gemini 3.8 Flash proposer seat one 120s attempt with at least 12000 output tokens (no timeout retry pair)', async () => {

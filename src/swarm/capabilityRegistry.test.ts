@@ -12,6 +12,9 @@ import {
   PROVIDER_CALL_DEADLINES,
   GEMINI_PROPOSER_CALL_DEADLINE_MS,
   GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS,
+  GEMINI_SEAT_MAX_OUTPUT_TOKENS,
+  NVIDIA_SEAT_MAX_OUTPUT_TOKENS,
+  DEFAULT_SEAT_MAX_OUTPUT_TOKENS,
   MARKET_NVIDIA_CALL_DEADLINE_MS,
   NVIDIA_REASONING_SEAT_TIMEOUT_MS,
   MARKET_NVIDIA_SEAT_DEADLINE_MS,
@@ -33,6 +36,7 @@ import {
   getProviderMaxOutputTokens,
   getProviderRequestPolicy,
   getProposerOutputTokenFloor,
+  getSeatOutputTokenCap,
   isGeminiProposerSeat,
   getSeatRuntimeBudget,
   hasKnownCapabilityProfile,
@@ -303,8 +307,13 @@ describe('Capability registry parity (cut 1)', () => {
       expect(GEMINI_REQUEST_POLICY.proposerTimeoutCapMs).toBeGreaterThanOrEqual(120_000);
       expect(isGeminiProposerSeat('gemini', 'a1', 'Quant Proposer')).toBe(true);
       expect(isGeminiProposerSeat('gemini', 'critic', 'Risk Critic')).toBe(false);
-      expect(GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS).toBe(12_000);
-      expect(getProposerOutputTokenFloor('gemini', 'gemini-3.8-flash', 'a1', 'Quant Proposer')).toBe(12_000);
+      expect(GEMINI_SEAT_MAX_OUTPUT_TOKENS).toBe(12_000);
+      expect(NVIDIA_SEAT_MAX_OUTPUT_TOKENS).toBe(12_000);
+      expect(DEFAULT_SEAT_MAX_OUTPUT_TOKENS).toBe(12_000);
+      expect(GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS).toBe(GEMINI_SEAT_MAX_OUTPUT_TOKENS);
+      expect(getSeatOutputTokenCap('gemini', 'gemini-3.8-flash', 'a1', 'Quant Proposer')).toBe(GEMINI_SEAT_MAX_OUTPUT_TOKENS);
+      expect(getSeatOutputTokenCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'a2', 'Market Proposer')).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
+      expect(getProposerOutputTokenFloor('gemini', 'gemini-3.8-flash', 'a1', 'Quant Proposer')).toBe(GEMINI_SEAT_MAX_OUTPUT_TOKENS);
       expect(getProposerOutputTokenFloor('gemini', 'gemini-3.5-flash-lite', 'a1', 'Quant Proposer')).toBe(0);
       expect(getProposerOutputTokenFloor('gemini', 'gemini-3.8-flash', 'critic', 'Risk Critic')).toBe(0);
     });

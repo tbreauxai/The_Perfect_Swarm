@@ -1,7 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { DEFAULT_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile } from '../capabilityRegistry.ts';
+import { DEFAULT_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
 
 export class OpenRouterAdapter implements ProviderAdapter {
     readonly providerName = 'openrouter';
@@ -29,11 +29,12 @@ export class OpenRouterAdapter implements ProviderAdapter {
         const reasoning = options.config?.reasoning;
         const reasoningDisabled = Boolean(reasoning && typeof reasoning === 'object' && (reasoning as any).enabled === false);
         const modelProfile = getModelOutputProfile('openrouter', effectiveModel);
-        const baseMaxTokens = options.config?.maxTokens || modelProfile.realMaxOutputTokens;
+        const seatMaxTokens = getSeatOutputTokenCap('openrouter', effectiveModel, options.agentId, options.role);
+        const baseMaxTokens = Math.min(options.config?.maxTokens || seatMaxTokens, seatMaxTokens);
         const requestedMaxTokens = options.role !== 'billing-preflight'
             ? applyReasoningOutputReserve('openrouter', effectiveModel, baseMaxTokens, { reasoningDisabled })
             : baseMaxTokens;
-        const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens));
+        const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens, seatMaxTokens));
         return executeOpenAiCompatibleChat(options, {
             providerName: this.providerName,
             providerLabel: 'OpenRouter',

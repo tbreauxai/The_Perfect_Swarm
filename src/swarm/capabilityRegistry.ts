@@ -110,10 +110,16 @@ export const QUANT_NVIDIA_CALL_DEADLINE_MS = NVIDIA_REASONING_SEAT_CALL_DEADLINE
 export const QUANT_NVIDIA_SEAT_DEADLINE_MS = NVIDIA_REASONING_SEAT_DEADLINE_MS;
 export const MARKET_NVIDIA_CALL_DEADLINE_MS = NVIDIA_REASONING_SEAT_CALL_DEADLINE_MS;
 export const MARKET_NVIDIA_SEAT_DEADLINE_MS = NVIDIA_REASONING_SEAT_DEADLINE_MS;
-/** Minimum output token budget for NVIDIA super-vl proposer seats with thinking on. */
-export const NVIDIA_SUPER_VL_PROPOSER_MIN_MAX_TOKENS = 12_000;
-/** Minimum output token budget for Gemini 3.8 Flash proposer seats with thinking on. */
-export const GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS = 12_000;
+/** Per-seat output cap (max_tokens) for NVIDIA reasoning seats with thinking on. */
+export const NVIDIA_SEAT_MAX_OUTPUT_TOKENS = 12_000;
+/** Per-seat output cap (max_tokens) for Gemini proposer seats with thinking on. */
+export const GEMINI_SEAT_MAX_OUTPUT_TOKENS = 12_000;
+/** Default per-seat output cap (max_tokens); seat calls never send the provider maximum. */
+export const DEFAULT_SEAT_MAX_OUTPUT_TOKENS = 12_000;
+/** Existing cap checks alias the NVIDIA seat cap. */
+export const NVIDIA_SUPER_VL_PROPOSER_MIN_MAX_TOKENS = NVIDIA_SEAT_MAX_OUTPUT_TOKENS;
+/** Existing cap checks alias the Gemini seat cap. */
+export const GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS = GEMINI_SEAT_MAX_OUTPUT_TOKENS;
 /**
  * Gemini proposer per-target call deadline; 2s cleanup reserve leaves a 120s request timeout.
  * Measured against the Gemini API on 2026-12-25 (gemini-3.8-flash, the a1 model): a 1.2k-char
@@ -725,6 +731,22 @@ export function getProposerOutputTokenFloor(provider: string, model: string | un
   if (providerKey !== 'nvidia') return 0;
   if (!/super-vl|nemotron-3\.5-super/i.test(modelText)) return 0;
   return isNvidiaLongThinkingProposerSeat(providerKey, seat, role) ? NVIDIA_SUPER_VL_PROPOSER_MIN_MAX_TOKENS : 0;
+}
+
+/**
+ * Output token cap for a seat call. Request builders cap every max_tokens
+ * request to this value and never fall back to the provider maximum.
+ */
+export function getSeatOutputTokenCap(
+  provider?: string,
+  _model?: string,
+  _seat?: string,
+  _role?: string
+): number {
+  const providerKey = String(provider || '').trim().toLowerCase();
+  if (providerKey === 'nvidia') return NVIDIA_SEAT_MAX_OUTPUT_TOKENS;
+  if (providerKey === 'gemini') return GEMINI_SEAT_MAX_OUTPUT_TOKENS;
+  return DEFAULT_SEAT_MAX_OUTPUT_TOKENS;
 }
 
 export function getProviderRequestPolicy(provider?: string): ProviderRequestPolicy {
