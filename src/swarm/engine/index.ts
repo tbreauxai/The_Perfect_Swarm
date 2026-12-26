@@ -1651,11 +1651,15 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     const criticLessonNote = criticLessons
                                         ? `; critic ran with ${criticLessons.keptLessons} of ${criticLessons.totalLessons} lessons${criticLessons.droppedLessons > 0 ? ` (dropped: ${criticLessons.droppedLessonIds.join(', ') || criticLessons.droppedLessons})` : ''}`
                                         : '';
+                                    const criticCoreFit = seatScopeMetrics.criticCoreFit;
+                                    const criticCoreNote = criticCoreFit && criticCoreFit.tier !== 'full'
+                                        ? `; critic core trimmed (${criticCoreFit.tier}): ${criticCoreFit.originalChars} -> ${criticCoreFit.fittedChars} chars (capped: ${criticCoreFit.cappedFields.join(', ')})`
+                                        : '';
                                     context.addEvent({
                                         agentRole: 'System Orchestrator',
                                         action: 'Seat Scope Synthesis',
                                         modelName: 'Local/SeatScope',
-                                        prompt: `Seat scope: critic prompt ${seatScopeMetrics.criticPromptCharsBefore} -> ${seatScopeMetrics.criticPromptCharsAfter} chars; manager prompt ${seatScopeMetrics.managerPromptCharsBefore} -> ${seatScopeMetrics.managerPromptCharsAfter} chars; second round: ${seatScopeMetrics.secondRoundUsed ? 'yes' : 'no'}${criticLessonNote}`,
+                                        prompt: `Seat scope: critic prompt ${seatScopeMetrics.criticPromptCharsBefore} -> ${seatScopeMetrics.criticPromptCharsAfter} chars; manager prompt ${seatScopeMetrics.managerPromptCharsBefore} -> ${seatScopeMetrics.managerPromptCharsAfter} chars; second round: ${seatScopeMetrics.secondRoundUsed ? 'yes' : 'no'}${criticCoreNote}${criticLessonNote}`,
                                         output: seatScopeMetrics,
                                         durationMs: 0
                                     });
@@ -1669,7 +1673,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 managerAgent,
                                 analysts,
                                 dedicatedCriticAgent,
-                                runCritic: deepAnalysisRequested,
+                                runCritic: deepAnalysisRequested && stage1HadProposedPicks,
                                 context,
                                 activeVariant,
                                 bypassCache,

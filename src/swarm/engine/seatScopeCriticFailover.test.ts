@@ -224,7 +224,7 @@ describe("afternoon seat scope critic failover", () => {
         if (String(o?.prompt || "").includes("OUTPUT FORMAT (scorecard mode")) {
           return JSON.stringify(scorecard("a1", "R3"));
         }
-        return JSON.stringify({ insights: ["value on R3"], anomalies: [], summary: "R3 lean" });
+        return JSON.stringify({ insights: ["value on R3"], anomalies: [], summary: "R3 lean", picks: [{ row: "R3", side: "Team3 ML" }] });
       },
     } as any);
     ProviderRegistry.register({
@@ -233,7 +233,7 @@ describe("afternoon seat scope critic failover", () => {
         if (String(o?.prompt || "").includes("OUTPUT FORMAT (scorecard mode")) {
           return JSON.stringify(scorecard("a2", "R7"));
         }
-        return JSON.stringify({ insights: ["value on R7"], anomalies: [], summary: "R7 lean" });
+        return JSON.stringify({ insights: ["value on R7"], anomalies: [], summary: "R7 lean", picks: [{ row: "R7", side: "Team7 ML" }] });
       },
     } as any);
     ProviderRegistry.register({
