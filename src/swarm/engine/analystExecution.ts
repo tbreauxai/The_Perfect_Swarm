@@ -265,6 +265,10 @@ export interface ProposedPicksAuditContext {
     proposedPicks?: any[];
     /** AG10: unsatisfied evidence-plan items the system did not pull; critic must not veto solely for them. */
     knownGaps?: string[];
+    /** Event ids with no proposed pick from any proposer seat. */
+    noPickEventIds?: string[];
+    /** Per-proposer seat status lines, including failed/empty seats. */
+    proposerStatus?: string[];
 }
 
 export const USER_TASK_GUARDRAIL =
@@ -1930,7 +1934,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         ? ''
                         : (criticHasAnyProposed
                             ? `Audit all ${criticProposedLegCount || 'proposed'} proposed leg(s) in this board part against dossier/tool evidence ("No picks to evaluate" is invalid when this part has proposed picks). Any "veto" MUST cite R# row ID(s) + exact tool field; never veto for Steam: neutral (0 pts) or Divergence: single_book. Emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}.`
-                            : 'Review this board part and confirm pass/no-picks when no proposed picks exist; emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}, adding no picks. Only set "pass":false for fatal injury or cited rule violation with R# row ID + tool field.');
+                            : 'Review this board part and confirm pass/no-picks when no proposed picks exist; emit only verdict JSON {"criticApproved":true,"wageringPass":true,"pass":true,"verdict":string,"flags":string[]}, adding no picks. A blanket no_play veto with zero picks to audit is invalid. Only set "pass":false for fatal injury or cited rule violation with R# row ID + tool field.');
                 criticPagedFinalInstruction = criticFinalInstruction;
                 const criticPreAuditMatch = seatPrompt.match(/\n\n\[Deterministic Pre-Check Flags\]: [^\n]*/);
                 const criticPreAuditSection = criticPreAuditMatch?.[0] || '';
@@ -1970,6 +1974,13 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         if (rowMatches.some(r => pageRows.has(r.toUpperCase()))) return true;
                         return Array.from(eventSet).some(id => line.includes(id));
                     });
+                    const noPickIdsInPage = (Array.isArray(proposedAuditContext?.noPickEventIds) ? proposedAuditContext!.noPickEventIds! : [])
+                        .filter((id: string) => eventSet.has(id));
+                    const proposerStatusLines = (Array.isArray(proposedAuditContext?.proposerStatus) ? proposedAuditContext!.proposerStatus! : [])
+                        .filter((line: string) => /NO OUTPUT|returned 0 picks|failed/i.test(line));
+                    const noPickLine = noPickIdsInPage.length > 0
+                        ? `- Games with no proposed picks in this part: ${noPickIdsInPage.join(', ')}`
+                        : '';
                     const hasPickContent = matchingPicks.length > 0 || targetIntersects || lines.some(l => !/^Total Proposed Picks/i.test(l));
                     if (hasPickContent) {
                         if (!lines.some(l => !/^Total Proposed Picks/i.test(l))) {
@@ -1981,13 +1992,19 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 );
                             }
                         }
+                        if (noPickLine && !lines.some(l => l.startsWith('- Games with no proposed picks'))) lines.push(noPickLine);
+                        for (const statusLine of proposerStatusLines) {
+                            if (!lines.some(l => l === statusLine || l.includes(statusLine.replace(/^-\s*/, '')))) lines.push(statusLine);
+                        }
                         const text = `\n\nProposed Picks (audit these legs):\n${trimAtCleanBoundary(lines.join('\n'), 900)}`;
-                        const result = { text, hasPicks: true };
+                        const result = { text, hasPicks: matchingPicks.length > 0 || targetIntersects };
                         criticPageSummaryCache.set(pageIndex, result);
                         return result;
                     }
+                    const noPickStatus = proposerStatusLines.length > 0 ? `\n${proposerStatusLines.join('\n')}` : '';
+                    const noPickGames = noPickLine ? `\n${noPickLine}` : '';
                     const result = {
-                        text: '\n\nProposed Picks (audit these legs):\nNo proposed picks in this board part. Confirm pass/no-picks for this part and return an approving verdict, adding no picks.',
+                        text: `\n\nProposed Picks (audit these legs):\nNo proposed picks in this board part. Confirm pass/no-picks for this part and return an approving verdict, adding no picks. A blanket veto with zero picks to audit is invalid.${noPickGames}${noPickStatus}`,
                         hasPicks: false
                     };
                     criticPageSummaryCache.set(pageIndex, result);
@@ -2480,7 +2497,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             const pageFinalInstruction = isCritic
                                 ? (criticPageHasProposedPicks[page.index]
                                     ? criticPagedFinalInstruction
-                                    : 'Review this board part and confirm pass/no-picks when no proposed picks exist in it; emit only verdict JSON {"criticApproved":boolean,"wageringPass":boolean,"pass":boolean,"verdict":string,"flags":string[]}, adding no picks.')
+                                    : 'Review this board part and confirm pass/no-picks when no proposed picks exist in it; emit only verdict JSON {"criticApproved":true,"wageringPass":true,"pass":true,"verdict":string,"flags":string[]}, adding no picks. A blanket no_play veto with zero picks to audit is invalid.')
                                 : 'Hop-1 matchup fundamentals, injuries, and market movement are already supplied above. Do not say tools have not been called; provide your specialist picks and analysis for this slate part in JSON format.';
                             const pageBaseRunConfig: any = {
                                 ...analystRunConfig,

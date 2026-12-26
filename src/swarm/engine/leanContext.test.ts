@@ -21,7 +21,8 @@ describe('Lean Context & Prompt Bounds Contract (PS2)', () => {
         return JSON.stringify({
           insights: ['Key matchup advantage on away side'],
           anomalies: [],
-          summary: 'Analysis completed with solid edge'
+          summary: 'Analysis completed with solid edge',
+          picks: [{ row: 'R1', side: 'AwayTeam1 +3.5', market: 'spread', price: '-110', reason: 'Away side edge' }]
         });
       }
     } as any);

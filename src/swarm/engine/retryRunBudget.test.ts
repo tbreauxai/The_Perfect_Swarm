@@ -17,7 +17,8 @@ const okReport = (tag: string) => JSON.stringify({
     anomalies: [],
     summary: `${tag} summary`,
     ui_title: `${tag} title`,
-    components: []
+    components: [],
+    picks: [{ row: 'R1', side: 'Home -2.5', market: 'spread', price: '-110', reason: `${tag} backing` }]
 });
 
 const MANAGER_OK = {

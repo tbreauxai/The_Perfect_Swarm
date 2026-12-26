@@ -6,6 +6,7 @@
 import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
 import { formatDossierGapLine, getDossierEntryGaps } from './unifiedDossier.ts';
 import { fitLessonSectionToBudget, type LessonFitStats } from '../promptFitPolicy.ts';
+import { computeCodeEdgeMetrics } from './scorecard.ts';
 
 export const AFTERNOON_SEAT_SCOPE_FLAG = 'AFTERNOON_SEAT_SCOPE';
 
@@ -51,6 +52,21 @@ export interface ProposedLeg {
     reason: string;
     round?: number;
     dossier?: LegDossier;
+    /** Proposer-estimated win probability (0..1). */
+    winProbability?: number;
+    /** Code-computed edge percent (win probability minus fair implied probability). */
+    codeEdge?: number;
+    /** Code-computed expected value percent. */
+    codeEv?: number;
+    /** Code-computed Kelly fraction. */
+    codeKelly?: number;
+}
+
+export interface ScopedCoreFit {
+    tier: 'full' | 'compact' | 'tight' | 'minimal';
+    originalChars: number;
+    fittedChars: number;
+    cappedFields: string[];
 }
 
 export interface LegRisk {
@@ -240,6 +256,156 @@ function appendFittedScopedLessons(basePrompt: string, input: {
     return { prompt: `${basePrompt}${fit.section}`, fit: stats };
 }
 
+type CriticPromptTier = ScopedCoreFit['tier'];
+
+function normalizeProbabilityValue(value: unknown): number | undefined {
+    if (typeof value === 'string') {
+        const trimmed = value.trim();
+        if (!trimmed) return undefined;
+        const percent = trimmed.endsWith('%');
+        const n = Number(trimmed.replace(/%$/, ''));
+        if (!Number.isFinite(n)) return undefined;
+        const prob = percent || n > 1 ? n / 100 : n;
+        return prob >= 0 && prob <= 1 ? prob : undefined;
+    }
+    const n = Number(value);
+    if (!Number.isFinite(n)) return undefined;
+    const prob = n > 1 && n <= 100 ? n / 100 : n;
+    return prob >= 0 && prob <= 1 ? prob : undefined;
+}
+
+function numericMetric(...values: unknown[]): number | undefined {
+    for (const value of values) {
+        if (value === undefined || value === null || value === '') continue;
+        const n = Number(value);
+        if (Number.isFinite(n)) return n;
+    }
+    return undefined;
+}
+
+function parsePriceOdds(value: unknown): { americanOdds?: number; decimalOdds?: number } {
+    if (value === undefined || value === null || value === '') return {};
+    const raw = String(value).trim();
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return {};
+    if (Math.abs(n) >= 100) return { americanOdds: n };
+    if (n > 1 && n < 20) return { decimalOdds: n };
+    return {};
+}
+
+function resolveLegCodeMetrics(leg: ProposedLeg): {
+    winProbability?: number;
+    codeEdge?: number;
+    codeEv?: number;
+    codeKelly?: number;
+} {
+    const winProbability = normalizeProbabilityValue(leg.winProbability);
+    let codeEdge = numericMetric(leg.codeEdge);
+    let codeEv = numericMetric(leg.codeEv);
+    let codeKelly = numericMetric(leg.codeKelly);
+    if (winProbability !== undefined && (codeEdge === undefined || codeEv === undefined || codeKelly === undefined)) {
+        const odds = parsePriceOdds(leg.price);
+        const computed = computeCodeEdgeMetrics({
+            winProbability,
+            ...(odds.americanOdds !== undefined ? { americanOdds: odds.americanOdds } : {}),
+            ...(odds.decimalOdds !== undefined ? { decimalOdds: odds.decimalOdds } : {})
+        });
+        if (computed) {
+            if (codeEdge === undefined) codeEdge = computed.edgePct;
+            if (codeEv === undefined) codeEv = computed.evPct;
+            if (codeKelly === undefined) codeKelly = computed.kellyFraction;
+        }
+    }
+    return { winProbability, codeEdge, codeEv, codeKelly };
+}
+
+function inferMarketLabel(selection: string | undefined, market: string | undefined): string {
+    const explicit = String(market || '').trim();
+    if (explicit) return explicit;
+    const text = String(selection || '');
+    if (/\b(?:over|under)\b/i.test(text) || /\b[ou]\s*\d+(?:\.\d+)?/i.test(text)) return 'total';
+    if (/\b(?:ml|moneyline)\b/i.test(text)) return 'moneyline';
+    if (/[+-]\d+(?:\.\d+)?/.test(text)) return 'spread';
+    return 'not provided';
+}
+
+function renderCriticMetricsLine(leg: ProposedLeg): string {
+    const m = resolveLegCodeMetrics(leg);
+    const win = m.winProbability !== undefined ? `${(m.winProbability * 100).toFixed(1)}%` : 'n/a';
+    const edge = m.codeEdge !== undefined ? `${m.codeEdge.toFixed(1)}%` : 'n/a';
+    const ev = m.codeEv !== undefined ? `${m.codeEv.toFixed(1)}%` : 'n/a';
+    const kelly = m.codeKelly !== undefined ? m.codeKelly.toFixed(3) : 'n/a';
+    return `Win probability: ${win} | Code edge: ${edge} | EV: ${ev} | Kelly: ${kelly}`;
+}
+
+const CRITIC_TIER_CAPS: Record<Exclude<CriticPromptTier, 'full'>, {
+    game: number; selection: number; key: number; lineMove: number; reason: number; gaps: number;
+    role: boolean; dataGaps: boolean;
+}> = {
+    compact: { game: 120, selection: 140, key: 160, lineMove: 100, reason: 120, gaps: 80, role: true, dataGaps: true },
+    tight: { game: 90, selection: 100, key: 120, lineMove: 80, reason: 50, gaps: 60, role: false, dataGaps: false },
+    minimal: { game: 70, selection: 80, key: 100, lineMove: 60, reason: 0, gaps: 0, role: false, dataGaps: false }
+};
+
+function renderCriticPromptTier(legs: ProposedLeg[], round: number, tier: CriticPromptTier): string {
+    if (tier === 'full') {
+        const lines: string[] = [
+            'PROPOSED LEGS - REVIEW ONLY THESE LEGS',
+            `Round: ${round} | Proposed legs: ${legs.length}`,
+            ''
+        ];
+        for (const leg of legs) {
+            lines.push(
+                `LEG ${leg.legId} | Row ${leg.row}`,
+                `Game: ${clampText(leg.game || 'unknown game', 180)}${leg.eventId ? ` | event_id=${leg.eventId}` : ''}`,
+                `Selection: ${clampText(leg.selection || leg.market || leg.row, 220)}`,
+                `Price: ${clampText(leg.price ?? 'not provided', 60)}`,
+                `Proposed by: ${clampText(leg.analystSeat, 60)}${leg.analystRole ? ` (${clampText(leg.analystRole, 80)})` : ''}`,
+                `Analyst stated reason: ${clampText(leg.reason || 'not provided', 420)}`,
+                'Game dossier:',
+                ...renderDossier(leg.dossier),
+                ''
+            );
+        }
+        lines.push('Return risks only. Do not pass, fail, approve, or veto any leg. Use the supplied game key numbers; never claim data is missing when it is present.');
+        return lines.join('\n');
+    }
+    const caps = CRITIC_TIER_CAPS[tier];
+    const lines: string[] = [
+        'PROPOSED LEGS - REVIEW ONLY THESE LEGS',
+        `Round: ${round} | Proposed legs: ${legs.length}`,
+        ''
+    ];
+    for (const leg of legs) {
+        const selection = clampText(leg.selection || leg.market || leg.row, caps.selection);
+        const market = inferMarketLabel(selection, leg.market);
+        const price = clampText(leg.price ?? 'not provided', 40);
+        const keyNumbers = clampText(leg.dossier?.keyNumbers || 'not provided', caps.key);
+        const lineMove = clampText(leg.dossier?.lineMove || 'not provided', caps.lineMove);
+        lines.push(
+            `LEG ${leg.legId} | Row ${leg.row}`,
+            `Game: ${clampText(leg.game || 'unknown game', caps.game)}${leg.eventId ? ` | event_id=${leg.eventId}` : ''}`,
+            `Market: ${market} | Selection: ${selection} | Price: ${price}`,
+            renderCriticMetricsLine(leg),
+            `Key numbers: ${keyNumbers}`,
+            `Line move: ${lineMove}`
+        );
+        const dataGaps = clampText(leg.dossier?.dataGaps || '', caps.gaps);
+        if (caps.dataGaps && dataGaps && !/^none reported$/i.test(dataGaps)) {
+            lines.push(`Data gaps: ${dataGaps}`);
+        }
+        if (caps.role) {
+            lines.push(`Proposed by: ${clampText(leg.analystSeat, 40)}${leg.analystRole ? ` (${clampText(leg.analystRole, 60)})` : ''}`);
+        }
+        if (caps.reason > 0) {
+            lines.push(`Reason: ${clampText(leg.reason || 'not provided', caps.reason)}`);
+        }
+        lines.push('');
+    }
+    lines.push('Return risks only. Use supplied key numbers and line move; never claim data is missing when present.');
+    return lines.join('\n');
+}
+
 /** Critic prompt: only the proposed legs, each with dossier, price, and the analyst's stated reason. */
 export function buildCriticPrompt(input: {
     legs: ProposedLeg[];
@@ -247,32 +413,45 @@ export function buildCriticPrompt(input: {
     lessons?: string;
     maxPromptChars?: number;
     systemInstructionChars?: number;
+    onCoreFit?: (fit: ScopedCoreFit) => void;
+    onLessonFit?: (fit: LessonFitStats | null) => void;
 }): string {
-    const lines: string[] = [
-        'PROPOSED LEGS - REVIEW ONLY THESE LEGS',
-        `Round: ${input.round ?? 1} | Proposed legs: ${input.legs.length}`,
-        ''
-    ];
-    for (const leg of input.legs) {
-        lines.push(
-            `LEG ${leg.legId} | Row ${leg.row}`,
-            `Game: ${clampText(leg.game || 'unknown game', 180)}${leg.eventId ? ` | event_id=${leg.eventId}` : ''}`,
-            `Selection: ${clampText(leg.selection || leg.market || leg.row, 220)}`,
-            `Price: ${clampText(leg.price ?? 'not provided', 60)}`,
-            `Proposed by: ${clampText(leg.analystSeat, 60)}${leg.analystRole ? ` (${clampText(leg.analystRole, 80)})` : ''}`,
-            `Analyst stated reason: ${clampText(leg.reason || 'not provided', 420)}`,
-            'Game dossier:',
-            ...renderDossier(leg.dossier),
-            ''
-        );
+    const round = input.round ?? 1;
+    const systemChars = input.systemInstructionChars || 0;
+    const finiteCap = typeof input.maxPromptChars === 'number' && input.maxPromptChars > 0
+        ? input.maxPromptChars
+        : Number.POSITIVE_INFINITY;
+    const fullBase = renderCriticPromptTier(input.legs, round, 'full');
+    let basePrompt = fullBase;
+    let coreFit: ScopedCoreFit = {
+        tier: 'full',
+        originalChars: fullBase.length,
+        fittedChars: fullBase.length,
+        cappedFields: []
+    };
+    if (Number.isFinite(finiteCap) && systemChars + fullBase.length > finiteCap) {
+        const tiers: Array<Exclude<CriticPromptTier, 'full'>> = ['compact', 'tight', 'minimal'];
+        for (const tier of tiers) {
+            const candidate = renderCriticPromptTier(input.legs, round, tier);
+            basePrompt = candidate;
+            coreFit = {
+                tier,
+                originalChars: fullBase.length,
+                fittedChars: candidate.length,
+                cappedFields: ['game', 'selection', 'keyNumbers', 'lineMove', ...(tier !== 'minimal' ? ['reason'] : []), ...(tier === 'compact' ? ['dataGaps'] : [])]
+            };
+            if (systemChars + candidate.length <= finiteCap) break;
+        }
     }
-    lines.push('Return risks only. Do not pass, fail, approve, or veto any leg. Use the supplied game key numbers; never claim data is missing when it is present.');
-    return appendFittedScopedLessons(lines.join('\n'), {
+    input.onCoreFit?.(coreFit);
+    const fitted = appendFittedScopedLessons(basePrompt, {
         lessons: input.lessons,
         maxPromptChars: input.maxPromptChars,
         systemInstructionChars: input.systemInstructionChars,
         seat: 'critic'
-    }).prompt;
+    });
+    input.onLessonFit?.(fitted.fit);
+    return fitted.prompt;
 }
 
 /** Manager prompt: proposed legs with reasons + critic risks + scope + constraints. Never the full board. */
@@ -658,6 +837,7 @@ export interface SeatScopeMetrics {
     callLog: string[];
     criticLessons?: LessonFitStats;
     managerLessons?: LessonFitStats;
+    criticCoreFit?: ScopedCoreFit;
 }
 
 export interface SeatScopeSynthesisResult {
@@ -702,20 +882,21 @@ export async function runSeatScopedSynthesis(input: {
     let managerPromptCharsAfter = 0;
     let criticLessonsMetric: LessonFitStats | undefined;
     let managerLessonsMetric: LessonFitStats | undefined;
+    let criticCoreFitMetric: ScopedCoreFit | undefined;
     const callSeat: SeatScopeRunSeat = async (args) => {
         callLog.push(`${args.seat}:${args.round}`);
         return input.runSeat(args);
     };
 
-    const criticBasePrompt1 = buildCriticPrompt({ legs: input.round1Legs, round: 1 });
-    const criticBuilt1 = appendFittedScopedLessons(criticBasePrompt1, {
+    const criticPrompt1 = buildCriticPrompt({
+        legs: input.round1Legs,
+        round: 1,
         lessons: input.historicalContext,
         maxPromptChars: input.criticPromptMaxChars,
         systemInstructionChars: SEAT_SCOPE_CRITIC_SYSTEM_INSTRUCTION.length,
-        seat: 'critic'
+        onCoreFit: (fit) => { if (!criticCoreFitMetric || fit.tier !== 'full') criticCoreFitMetric = fit; },
+        onLessonFit: (fit) => { if (fit) criticLessonsMetric = fit; }
     });
-    const criticPrompt1 = criticBuilt1.prompt;
-    if (criticBuilt1.fit) criticLessonsMetric = criticBuilt1.fit;
     criticPromptCharsAfter = Math.max(criticPromptCharsAfter, criticPrompt1.length);
     const criticRaw1 = await callSeat({
         seat: 'critic',
@@ -781,15 +962,15 @@ export async function runSeatScopedSynthesis(input: {
             .filter((l) => l && l.row && !existingRows.has(String(l.row).toUpperCase()))
             .map((l, idx) => ({ ...l, legId: `R2-L${idx + 1}`, round: 2 }));
         if (gapLegs.length > 0) {
-            const criticBasePrompt2 = buildCriticPrompt({ legs: gapLegs, round: 2 });
-            const criticBuilt2 = appendFittedScopedLessons(criticBasePrompt2, {
+            const criticPrompt2 = buildCriticPrompt({
+                legs: gapLegs,
+                round: 2,
                 lessons: input.historicalContext,
                 maxPromptChars: input.criticPromptMaxChars,
                 systemInstructionChars: SEAT_SCOPE_CRITIC_SYSTEM_INSTRUCTION.length,
-                seat: 'critic'
+                onCoreFit: (fit) => { if (!criticCoreFitMetric || fit.tier !== 'full') criticCoreFitMetric = fit; },
+                onLessonFit: (fit) => { if (fit) criticLessonsMetric = fit; }
             });
-            const criticPrompt2 = criticBuilt2.prompt;
-            if (criticBuilt2.fit) criticLessonsMetric = criticBuilt2.fit;
             criticPromptCharsAfter = Math.max(criticPromptCharsAfter, criticPrompt2.length);
             const criticRaw2 = await callSeat({
                 seat: 'critic',
@@ -900,7 +1081,8 @@ export async function runSeatScopedSynthesis(input: {
         secondRoundUsed,
         callLog,
         ...(criticLessonsMetric ? { criticLessons: criticLessonsMetric } : {}),
-        ...(managerLessonsMetric ? { managerLessons: managerLessonsMetric } : {})
+        ...(managerLessonsMetric ? { managerLessons: managerLessonsMetric } : {}),
+        ...(criticCoreFitMetric ? { criticCoreFit: criticCoreFitMetric } : {})
     };
     return { finalAnalysis, decision, criticRisks, priceRecheck, metrics };
 }
@@ -1129,6 +1311,32 @@ export function buildLegDossierFromData(data: string, input: { eventId?: string;
     };
 }
 
+function derivePickMetricsFields(pk: any, price: string | number | undefined, line: string): Pick<ProposedLeg, 'winProbability' | 'codeEdge' | 'codeEv' | 'codeKelly'> {
+    const winProbability = normalizeProbabilityValue(pk?.win_probability ?? pk?.winProbability ?? pk?.true_win_probability ?? pk?.trueWinProbability);
+    let codeEdge = numericMetric(pk?.codeEdge, pk?.code_edge, pk?.edge);
+    let codeEv = numericMetric(pk?.codeEv, pk?.code_ev, pk?.ev);
+    let codeKelly = numericMetric(pk?.codeKelly, pk?.code_kelly, pk?.kelly);
+    if (winProbability !== undefined && (codeEdge === undefined || codeEv === undefined || codeKelly === undefined)) {
+        const odds = parsePriceOdds(price ?? pk?.americanOdds ?? pk?.american_odds ?? pk?.decimalOdds ?? pk?.decimal_odds ?? extractPriceFromLine(line));
+        const computed = computeCodeEdgeMetrics({
+            winProbability,
+            ...(odds.americanOdds !== undefined ? { americanOdds: odds.americanOdds } : {}),
+            ...(odds.decimalOdds !== undefined ? { decimalOdds: odds.decimalOdds } : {})
+        });
+        if (computed) {
+            if (codeEdge === undefined) codeEdge = computed.edgePct;
+            if (codeEv === undefined) codeEv = computed.evPct;
+            if (codeKelly === undefined) codeKelly = computed.kellyFraction;
+        }
+    }
+    return {
+        ...(winProbability !== undefined ? { winProbability } : {}),
+        ...(codeEdge !== undefined ? { codeEdge } : {}),
+        ...(codeEv !== undefined ? { codeEv } : {}),
+        ...(codeKelly !== undefined ? { codeKelly } : {})
+    };
+}
+
 /** Extract proposed legs from scorecards/cited rows without needing the full board. */
 export function collectProposedLegs(input: {
     scorecards: any[];
@@ -1162,19 +1370,21 @@ export function collectProposedLegs(input: {
             const eventId = String(pk?.event_id ?? pk?.eventId ?? gameInfo.eventId ?? extractEventIdFromLine(line, input.data) ?? '').trim() || undefined;
             const price = pk?.price ?? extractPriceFromLine(line);
             const dossier = dossierFor(eventId, gameInfo.game, row);
+            const selection = String(pk?.selection || line || row).trim();
             legs.push({
                 legId: `L${legs.length + 1}`,
                 row,
                 eventId,
                 game: gameInfo.game || extractGameFromLine(line),
-                market: String(pk?.market || '').trim() || undefined,
-                selection: String(pk?.selection || line || row).trim(),
+                market: String(pk?.market || '').trim() || inferMarketLabel(selection, undefined),
+                selection,
                 price,
                 analystSeat: seat,
                 analystRole: role || undefined,
                 reason: reason || 'No reason stated by analyst.',
                 round: 1,
-                dossier
+                dossier,
+                ...derivePickMetricsFields(pk, price, line)
             });
         }
         // Parlay rows also represent proposed legs, even when not repeated in picks.

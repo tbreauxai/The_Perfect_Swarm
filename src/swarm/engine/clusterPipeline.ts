@@ -5,7 +5,7 @@ import type { SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig } from '../experiment.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import { dedupePicksByDistinctEventId } from '../tools/claimGrounding.ts';
-import { parseGameHeaders, renderHeaders } from '../context/gameHeaders.ts';
+import { parseGameHeaders, renderHeaders, type GameHeader } from '../context/gameHeaders.ts';
 import { filterHeadersByEventIds, resolveSelectedGameIds } from '../context/selectedGames.ts';
 import {
     globalHierarchicalMessageBus,
@@ -173,6 +173,153 @@ export function partitionChunkForProvider(chunk: string, provider: string): stri
         parts.push(current);
     }
     return parts.length > 0 ? parts : [chunk];
+}
+
+interface ClusterCriticContextInput {
+    proposerEntries: Array<{ analyst: Agent; idx: number }>;
+    allAnalystReports: any[][];
+    headers: GameHeader[];
+    boardText: string;
+    eventIds?: unknown;
+    evidencePlansByGame?: Record<string, { unsatisfiedItems: Array<{ id: string; requiredTool: string }> }>;
+}
+
+function buildClusterCriticAuditContext(input: ClusterCriticContextInput): {
+    auditContext: {
+        summaryText: string;
+        targetGameIds: string[];
+        proposerReports: any[];
+        proposedPicks: any[];
+        noPickEventIds: string[];
+        proposerStatus: string[];
+        knownGaps?: string[];
+    };
+    hasAnyProposerReport: boolean;
+} {
+    const { proposerEntries, allAnalystReports, headers, boardText } = input;
+    const auditProposerReports: any[] = [];
+    const pickSummaryLines: string[] = [];
+    const otherSummaryLines: string[] = [];
+    const proposerStatus: string[] = [];
+    const collectedProposedPicks: any[] = [];
+    let hasAnyProposerReport = false;
+
+    const rowToEvent = new Map<string, string>();
+    for (const header of headers) {
+        for (const option of header.options || []) {
+            const row = String((option as any).id || '').trim().toUpperCase();
+            if (row && header.eventId) rowToEvent.set(row, String(header.eventId));
+        }
+    }
+    const allEventIds = Array.from(new Set(headers.map(h => String(h.eventId || '').trim()).filter(Boolean)));
+
+    for (const { analyst, idx } of proposerEntries) {
+        const reports = (allAnalystReports[idx] || []).filter((rep: any) => rep !== null && rep !== undefined);
+        if (reports.length === 0) {
+            proposerStatus.push(`- [${analyst.role}] NO OUTPUT — failed to return picks`);
+            continue;
+        }
+        let seatPickCount = 0;
+        for (const rep of reports) {
+            if (rep && typeof rep === 'object' && rep._placeholder !== true) hasAnyProposerReport = true;
+            if (rep && typeof rep === 'object' && rep._placeholder !== true) auditProposerReports.push(rep);
+            let rawPicks: any[] = Array.isArray(rep?.picks) ? rep.picks : [];
+            if (rawPicks.length === 0 && rep?.scorecard) {
+                if (Array.isArray(rep.scorecard.picks)) rawPicks = rep.scorecard.picks;
+                else if (rep.scorecard.pick) rawPicks = [rep.scorecard.pick];
+            }
+            if (rawPicks.length === 0 && Array.isArray(rep?.scorecards)) {
+                rawPicks = rep.scorecards.flatMap((sc: any) => {
+                    if (!sc || typeof sc !== 'object') return [];
+                    if (Array.isArray(sc.picks)) return sc.picks;
+                    return sc.pick ? [sc.pick] : [];
+                });
+            }
+            const picks = rawPicks.length > 0
+                ? dedupePicksByDistinctEventId(rawPicks, headers, boardText)
+                : [];
+            if (Array.isArray(rep?.picks) && picks.length !== rep.picks.length) {
+                rep.picks = picks;
+            }
+            if (picks.length > 0) {
+                seatPickCount += picks.length;
+                for (const pk of picks) collectedProposedPicks.push(pk);
+                const pickDescs = picks.map((pk: any) => {
+                    const evId = pk.event_id || pk.eventId || pk.game_id || '';
+                    const pkReason = pk.reason ?? pk.note;
+                    const reasonStr = typeof pkReason === 'string' && pkReason.trim()
+                        ? `— ${pkReason.trim().slice(0, 140)}`
+                        : (Array.isArray(pk.reasons) && pk.reasons.length > 0 ? `— ${String(pk.reasons[0]).trim().slice(0, 140)}` : '');
+                    return [pk.row, pk.game || pk.match || evId, pk.side || pk.pick || pk.selection || pk.team, pk.market, pk.confidence ? `(conf ${pk.confidence})` : '', reasonStr]
+                        .filter(Boolean)
+                        .join(' ');
+                }).filter(Boolean);
+                pickSummaryLines.push(`- [${analyst.role}] Proposed ${picks.length} leg(s): ${pickDescs.join(' | ')}`);
+            } else if (rep?.scorecard && rep.scorecard.pick) {
+                const sc = rep.scorecard;
+                seatPickCount += 1;
+                collectedProposedPicks.push({
+                    row: sc.row,
+                    event_id: sc.event_id,
+                    pick: sc.pick,
+                    reason: sc.summary || sc.reason
+                });
+                const desc = `${sc.row || ''} ${sc.pick} (${sc.verdict || 'lean'})`.trim();
+                pickSummaryLines.push(`- [${analyst.role}] Scorecard pick: ${desc}`);
+            } else {
+                const text = String(rep?.analysis || rep?.summary || (Array.isArray(rep?.insights) ? rep.insights.join('; ') : '')).slice(0, 220);
+                otherSummaryLines.push(`- [${analyst.role}]: ${text || 'No picks proposed'}`);
+            }
+        }
+        if (seatPickCount === 0) {
+            proposerStatus.push(`- [${analyst.role}] returned 0 picks`);
+        }
+    }
+
+    const pickedEventIds = new Set<string>();
+    for (const pk of collectedProposedPicks) {
+        const explicit = String(pk?.event_id || pk?.eventId || pk?.game_id || '').trim();
+        if (explicit) pickedEventIds.add(explicit);
+        const row = String(pk?.row || '').trim().toUpperCase();
+        const mapped = row ? rowToEvent.get(row) : undefined;
+        if (mapped) pickedEventIds.add(mapped);
+    }
+    const noPickEventIds = allEventIds.filter(id => !pickedEventIds.has(id));
+    if (noPickEventIds.length > 0 && hasAnyProposerReport) {
+        proposerStatus.push(`- Games with no proposed picks: ${noPickEventIds.join(', ')}`);
+    }
+
+    const orderedSummaryLines = [
+        ...(collectedProposedPicks.length > 0
+            ? [`Total Proposed Picks To Audit: ${collectedProposedPicks.length} ("No picks to evaluate" is INVALID)`]
+            : []),
+        ...proposerStatus,
+        ...pickSummaryLines,
+        ...otherSummaryLines
+    ];
+
+    const targetGameIds = collectedProposedPicks.length > 0
+        ? resolveSelectedGameIds(collectedProposedPicks, headers)
+        : resolveSelectedGameIds(auditProposerReports, headers);
+    const knownGapGameIds = targetGameIds.length > 0
+        ? targetGameIds
+        : Object.keys(input.evidencePlansByGame || {});
+    const knownGaps = knownGapGameIds.flatMap((gameId) => {
+        const plan = input.evidencePlansByGame?.[gameId];
+        return plan?.unsatisfiedItems.map(
+            (item) => `${gameId}: ${item.id} [${item.requiredTool}]`
+        ) ?? [];
+    });
+    const auditContext = {
+        summaryText: orderedSummaryLines.join('\n').slice(0, 1200),
+        targetGameIds,
+        proposerReports: auditProposerReports,
+        proposedPicks: collectedProposedPicks,
+        noPickEventIds,
+        proposerStatus,
+        ...(knownGaps.length > 0 ? { knownGaps: knownGaps.slice(0, 12) } : {})
+    };
+    return { auditContext, hasAnyProposerReport };
 }
 
 export async function runClusterPipeline(p: ClusterPipelineParams): Promise<ClusterPipelineResult> {
@@ -399,6 +546,26 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             }
         });
 
+        const isCriticSeat = (a: Agent) => /critic|\brisk\b/i.test(a.role) || /critic|\brisk\b/i.test((a as any).id || '');
+        const seatScopeSkipCritic = isAfternoonSeatScopeActive(params, isScorecardMode(params, settings));
+        const allEntries = analysts.map((analyst, idx) => ({ analyst, idx }));
+        const proposerEntries = allEntries.filter(e => !isCriticSeat(e.analyst));
+        const criticAnalystEntries = allEntries.filter(e => isCriticSeat(e.analyst));
+        const criticEntries = seatScopeSkipCritic ? [] : criticAnalystEntries;
+        const deferCriticFromInitial = proposerEntries.length > 0 && (criticAnalystEntries.length > 0 || seatScopeSkipCritic);
+        const initialEntries = deferCriticFromInitial ? proposerEntries : allEntries;
+        const initialAnalysts = initialEntries.map(e => e.analyst);
+        if (deferCriticFromInitial && criticAnalystEntries.length > 0) {
+            const criticRoles = new Set<string>();
+            for (const { analyst } of criticAnalystEntries) {
+                if (analyst.role) criticRoles.add(analyst.role);
+                if ((analyst as any).id) criticRoles.add((analyst as any).id);
+            }
+            routingPlan.assignments = routingPlan.assignments.filter(asn =>
+                !criticRoles.has(asn.agentRole) && !criticRoles.has(asn.agentId) && !isCriticSeat({ role: asn.agentRole, id: asn.agentId } as Agent)
+            );
+        }
+
         const useScheduling = settings?.schedulingSettings?.enabled === true;
         const useSpeculativeParallel = !useScheduling && settings?.speculativeParallel !== false && params.speculativeParallel !== false;
 
@@ -444,7 +611,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             if (chunks.length > 1) {
                 schedTasks = routingPlan.assignments.flatMap((assignment, taskIdx) => {
                     const chunk = chunks[assignment.chunkIndex] || chunks[0] || '';
-                    const assignedAnalyst = analysts.find(a => a.role === assignment.agentRole) || analysts[taskIdx % analysts.length];
+                    const assignedAnalyst = analysts.find(a => a.role === assignment.agentRole) || initialAnalysts[taskIdx % Math.max(1, initialAnalysts.length)];
                     if (!assignedAnalyst) return [];
                     const estTokens = assignment.estimatedTokens || Math.max(10, TokenEstimator.estimatePayloadTokens(chunk));
                     return [{
@@ -461,7 +628,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
             } else {
                 const singleChunk = chunks[0] ?? '';
                 const estTokens = Math.max(10, TokenEstimator.estimatePayloadTokens(singleChunk));
-                schedTasks = analysts.map((analyst, i) => {
+                schedTasks = initialEntries.map(({ analyst }, i) => {
                     return {
                         id: `analyst-task-${i}`,
                         priority: 'normal' as TaskPriority,
@@ -484,7 +651,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                 if (item.success && item.result) {
                     const resData = item.result;
                     const chunkIdx = (resData as any)._chunkIndex ?? 0;
-                    const assignedAnalyst = analysts.find(a => a.role === item.workerId) || analysts.find(a => a.role === (resData as any).role) || analysts[chunkIdx % analysts.length];
+                    const assignedAnalyst = analysts.find(a => a.role === item.workerId) || analysts.find(a => a.role === (resData as any).role) || initialAnalysts[chunkIdx % Math.max(1, initialAnalysts.length)];
                     if (!assignedAnalyst) continue;
                     const analystIdx = analysts.indexOf(assignedAnalyst);
                     const seatReports = allAnalystReports[analystIdx];
@@ -519,7 +686,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
 
                 const specTasks: SpeculativeTask[] = routingPlan.assignments.flatMap((assignment, taskIdx) => {
                     const chunk = chunks[assignment.chunkIndex] || chunks[0] || '';
-                    const assignedAnalyst = analysts.find(a => a.role === assignment.agentRole) || analysts[taskIdx % analysts.length];
+                    const assignedAnalyst = analysts.find(a => a.role === assignment.agentRole) || initialAnalysts[taskIdx % Math.max(1, initialAnalysts.length)];
                     if (!assignedAnalyst) return [];
                     const node = depGraph.getNode(`chunk-${assignment.chunkIndex}`);
                     return [{
@@ -548,7 +715,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                     if (!assignedAnalyst) {
                         const chunkIdx = (resData as any)._chunkIndex ?? 0;
                         const assignment = routingPlan.assignments.find(asn => asn.chunkIndex === chunkIdx);
-                        assignedAnalyst = analysts.find(a => a.role === assignment?.agentRole) || analysts[chunkIdx % analysts.length];
+                        assignedAnalyst = analysts.find(a => a.role === assignment?.agentRole) || initialAnalysts[chunkIdx % Math.max(1, initialAnalysts.length)];
                     }
                     if (!assignedAnalyst) continue;
                     const analystIdx = analysts.indexOf(assignedAnalyst);
@@ -595,7 +762,7 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
 
                 const chunkTasks = routingPlan.assignments.flatMap((assignment, taskIdx) => {
                     const chunk = chunks[assignment.chunkIndex] || chunks[0] || '';
-                    const assignedAnalyst = analysts.find(a => a.role === assignment.agentRole) || analysts[taskIdx % analysts.length];
+                    const assignedAnalyst = analysts.find(a => a.role === assignment.agentRole) || initialAnalysts[taskIdx % Math.max(1, initialAnalysts.length)];
                     if (!assignedAnalyst) return [];
                     const analystIdx = analysts.indexOf(assignedAnalyst);
                     return [{ chunk, i: assignment.chunkIndex, assignedAnalyst, analystIdx }];
@@ -775,80 +942,15 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                     }
                 });
 
-                const hasAnyProposerReport = proposerEntries.some(({ idx }) => (allAnalystReports[idx]?.length || 0) > 0);
-
-                // Build proposed picks audit context from Stage 1 proposer outputs
-                const auditProposerReports: any[] = [];
-                const pickSummaryLines: string[] = [];
-                const otherSummaryLines: string[] = [];
-                const collectedProposedPicks: any[] = [];
-
-                for (const { analyst, idx } of proposerEntries) {
-                    const rep = allAnalystReports[idx]?.[0];
-                    if (!rep) continue;
-                    auditProposerReports.push(rep);
-                    const rawPicks = Array.isArray(rep.picks) ? rep.picks : [];
-                    const picks = rawPicks.length > 0
-                        ? dedupePicksByDistinctEventId(rawPicks, parsedChunkHeaders, rawChunk || headersPayload)
-                        : [];
-                    if (picks.length !== rawPicks.length) {
-                        rep.picks = picks;
-                    }
-                    if (picks.length > 0) {
-                        for (const pk of picks) collectedProposedPicks.push(pk);
-                        const pickDescs = picks.map((pk: any) => {
-                            const evId = pk.event_id || pk.eventId || pk.game_id || '';
-                            const reasonStr = typeof pk.reason === 'string' && pk.reason.trim()
-                                ? `— ${pk.reason.trim().slice(0, 140)}`
-                                : (Array.isArray(pk.reasons) && pk.reasons.length > 0 ? `— ${String(pk.reasons[0]).trim().slice(0, 140)}` : '');
-                            return [pk.row, pk.game || pk.match || evId, pk.side || pk.pick || pk.selection || pk.team, pk.market, pk.confidence ? `(conf ${pk.confidence})` : '', reasonStr]
-                                .filter(Boolean)
-                                .join(' ');
-                        }).filter(Boolean);
-                        pickSummaryLines.push(`- [${analyst.role}] Proposed ${picks.length} leg(s): ${pickDescs.join(' | ')}`);
-                    } else if (rep.scorecard && rep.scorecard.pick) {
-                        const sc = rep.scorecard;
-                        collectedProposedPicks.push({
-                            row: sc.row,
-                            event_id: sc.event_id,
-                            pick: sc.pick,
-                            reason: sc.summary || sc.reason
-                        });
-                        const desc = `${sc.row || ''} ${sc.pick} (${sc.verdict || 'lean'})`.trim();
-                        pickSummaryLines.push(`- [${analyst.role}] Scorecard pick: ${desc}`);
-                    } else {
-                        const text = String(rep.analysis || rep.summary || (Array.isArray(rep.insights) ? rep.insights.join('; ') : '')).slice(0, 220);
-                        otherSummaryLines.push(`- [${analyst.role}]: ${text || 'No picks proposed'}`);
-                    }
-                }
-
-                const orderedSummaryLines = [
-                    ...(collectedProposedPicks.length > 0
-                        ? [`Total Proposed Picks To Audit: ${collectedProposedPicks.length} ("No picks to evaluate" is INVALID)`]
-                        : []),
-                    ...pickSummaryLines,
-                    ...otherSummaryLines
-                ];
-
-                const targetGameIds = collectedProposedPicks.length > 0
-                    ? resolveSelectedGameIds(collectedProposedPicks, parsedChunkHeaders)
-                    : resolveSelectedGameIds(auditProposerReports, parsedChunkHeaders);
-                const knownGapGameIds = targetGameIds.length > 0
-                    ? targetGameIds
-                    : Object.keys(p.evidencePlansByGame || {});
-                const knownGaps = knownGapGameIds.flatMap((gameId) => {
-                    const plan = p.evidencePlansByGame?.[gameId];
-                    return plan?.unsatisfiedItems.map(
-                        (item) => `${gameId}: ${item.id} [${item.requiredTool}]`
-                    ) ?? [];
+                const { auditContext: proposedAuditContext, hasAnyProposerReport } = buildClusterCriticAuditContext({
+                    proposerEntries,
+                    allAnalystReports,
+                    headers: parsedChunkHeaders,
+                    boardText: rawChunk || headersPayload,
+                    eventIds: (params as any)?.eventIds,
+                    evidencePlansByGame: p.evidencePlansByGame
                 });
-                const proposedAuditContext = {
-                    summaryText: orderedSummaryLines.join('\n').slice(0, 1200),
-                    targetGameIds,
-                    proposerReports: auditProposerReports,
-                    proposedPicks: collectedProposedPicks,
-                    ...(knownGaps.length > 0 ? { knownGaps: knownGaps.slice(0, 12) } : {})
-                };
+                const collectedProposedPicks = proposedAuditContext.proposedPicks;
 
                 // L91: skip the stage-1 critic when both proposer seats returned zero picks
                 // through the same guarded verdict_v1 short-circuit used by the engine.
@@ -885,6 +987,20 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                         modelName: 'Local/DeterministicGuard',
                         prompt: 'AFTERNOON_SEAT_SCOPE is on: proposers got the full board; the critic runs later with only the proposed legs.',
                         output: { seatScope: true, criticCalledInCluster: false },
+                        durationMs: 0
+                    });
+                } else if (collectedProposedPicks.length === 0 && (settings as any)?.responseSchema !== 'morning_judge') {
+                    context.addEvent({
+                        agentRole: 'System Orchestrator',
+                        action: 'No Proposed Picks — Critic Skipped',
+                        modelName: 'Local/DeterministicGuard',
+                        prompt: 'Proposers returned no picks to audit; skipping the critic stage so an empty pick list cannot produce a blanket veto.',
+                        output: {
+                            analystSeats: proposerEntries.map(({ analyst }) => (analyst as any).id || analyst.role),
+                            picks: 0,
+                            noPickEventIds: proposedAuditContext.noPickEventIds,
+                            criticCalled: false
+                        },
                         durationMs: 0
                     });
                 } else {
@@ -924,6 +1040,91 @@ export async function runClusterPipeline(p: ClusterPipelineParams): Promise<Clus
                 }
             }
         }
+
+    // Deferred critic stage for adaptive scheduling and multi-chunk strategies:
+    // critical seats never run in parallel with proposers; they get the full pick list once.
+    const handledBySingleChunkStage = !useScheduling && chunks.length === 1;
+    if (!handledBySingleChunkStage && deferCriticFromInitial) {
+        const boardText = chunks.join('\n') || task;
+        const headersForCritic = parseGameHeaders(boardText, (params as any)?.eventIds);
+        const { auditContext: postStageAuditContext, hasAnyProposerReport } = buildClusterCriticAuditContext({
+            proposerEntries,
+            allAnalystReports,
+            headers: headersForCritic,
+            boardText,
+            eventIds: (params as any)?.eventIds,
+            evidencePlansByGame: p.evidencePlansByGame
+        });
+        const collectedProposedPicks = postStageAuditContext.proposedPicks;
+        const guardedZeroPickSkipCritic = isGuardedZeroPickShortCircuit({
+            analysts,
+            allAnalystReports,
+            isMorningJudgeRun: (settings as any)?.responseSchema === 'morning_judge'
+        });
+        if (!hasAnyProposerReport) {
+            context.addEvent({
+                agentRole: 'System Orchestrator',
+                action: 'No Analyst Output — Critic Skipped',
+                modelName: 'Local/DeterministicGuard',
+                prompt: 'No analyst produced output; skipping the critic stage so the run ends with the all-analysts-failed error.',
+                output: {
+                    analystSeats: proposerEntries.map(({ analyst }) => (analyst as any).id || analyst.role),
+                    criticCalled: false
+                },
+                durationMs: 0
+            });
+        } else if (guardedZeroPickSkipCritic) {
+            context.addEvent({
+                agentRole: 'System Orchestrator',
+                action: 'Zero-Pick Short-Circuit — Critic Skipped',
+                modelName: 'Local/DeterministicGuard',
+                prompt: 'Both analyst seats (a1, a2) returned zero picks; verdict_v1 guarded short-circuit skipped Critic.',
+                output: { verdictV1: true, analystSeats: ['a1', 'a2'], picks: 0, criticCalled: false },
+                durationMs: 0
+            });
+        } else if (seatScopeSkipCritic) {
+            context.addEvent({
+                agentRole: 'System Orchestrator',
+                action: 'Seat Scope — Critic Deferred to Scoped Pass',
+                modelName: 'Local/DeterministicGuard',
+                prompt: 'AFTERNOON_SEAT_SCOPE is on: proposers got the full board; the critic runs later with only the proposed legs.',
+                output: { seatScope: true, criticCalledInCluster: false },
+                durationMs: 0
+            });
+        } else if (collectedProposedPicks.length === 0 && (settings as any)?.responseSchema !== 'morning_judge') {
+            context.addEvent({
+                agentRole: 'System Orchestrator',
+                action: 'No Proposed Picks — Critic Skipped',
+                modelName: 'Local/DeterministicGuard',
+                prompt: 'Proposers returned no picks to audit; skipping the critic stage so an empty pick list cannot produce a blanket veto.',
+                output: {
+                    analystSeats: proposerEntries.map(({ analyst }) => (analyst as any).id || analyst.role),
+                    picks: 0,
+                    noPickEventIds: postStageAuditContext.noPickEventIds,
+                    criticCalled: false
+                },
+                durationMs: 0
+            });
+        } else if (criticEntries.length > 0) {
+            const usePool = optimizationEnabled && (optSettings?.workerPoolConcurrency ?? 4) > 1;
+            const criticBoardText = chunks.length === 1 ? (chunks[0] || task) : boardText;
+            const criticReports = usePool
+                ? await globalPredictionWorkerPool.submitBatch(
+                    criticEntries.map(({ analyst }) => () => executeAnalyst(analyst, criticBoardText, 0, postStageAuditContext)),
+                    analystPoolOptions()
+                )
+                : await Promise.all(
+                    criticEntries.map(({ analyst }) => executeAnalyst(analyst, criticBoardText, 0, postStageAuditContext))
+                );
+            criticEntries.forEach(({ idx }, cIdx) => {
+                const rep = criticReports[cIdx];
+                const seatReports = allAnalystReports[idx];
+                if (seatReports && rep !== null && rep !== undefined) {
+                    seatReports.push(rep);
+                }
+            });
+        }
+    }
     }
 
     if (specialistTree) {

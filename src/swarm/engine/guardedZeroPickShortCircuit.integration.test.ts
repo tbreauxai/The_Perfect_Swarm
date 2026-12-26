@@ -264,19 +264,25 @@ describe("L91 guarded zero-pick short-circuit", () => {
     expect(result.finalAnalysis.verdict_v1.wageringPass).toBe(false);
   });
 
-  it("keeps current behavior when verdict_v1 is off even if both analysts return zero picks", async () => {
+  it("skips the critic when both analysts return zero picks even when verdict_v1 is off", async () => {
     vi.stubEnv("SWARM_VERDICT_V1", "");
 
     const result: any = await runWorkflow("verdict-off");
 
     expect(calls.a1).toBeGreaterThanOrEqual(1);
     expect(calls.a2).toBeGreaterThanOrEqual(1);
-    expect(calls.critic).toBeGreaterThanOrEqual(1);
+    expect(calls.critic).toBe(0);
     expect(calls.manager).toBeGreaterThanOrEqual(1);
     expect(result.finalAnalysis.picks).toEqual([]);
     expect(result.finalAnalysis.wageringPass).toBe(true);
     expect(result.finalAnalysis.pass).toBe(true);
     expect(result.finalAnalysis.verdict_v1).toBeUndefined();
+    expect(result.finalAnalysis.criticBlanketVeto).not.toBe(true);
+    expect(
+      (result.events || []).some(
+        (e: any) => /blanket critic veto/i.test(String(e.action || ''))
+      )
+    ).toBe(false);
     expect(
       (result.events || []).some(
         (e: any) => e.action === "Zero-Pick Short-Circuit — Critic and Manager Skipped"
