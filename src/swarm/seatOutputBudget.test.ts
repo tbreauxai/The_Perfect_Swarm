@@ -509,6 +509,76 @@ describe('Stage 1 thinking output budget', () => {
     expect(bodies.at(-1).chat_template_kwargs?.enable_thinking).toBe(true);
   });
 
+  it('defaults the a1 NVIDIA lightning fallback to high (14,336 reserve, 15,648 wire cap)', async () => {
+    const a1Lightning = {
+      provider: 'nvidia',
+      model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+      seat: 'a1',
+      role: 'Quant Proposer',
+    };
+    expect(resolveSeatThinkingLevel({}, a1Lightning)).toBe('high');
+    expect(resolveSeatThinkingLevel({}, {
+      provider: 'nvidia',
+      model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+      seat: 'critic',
+      role: 'Risk Critic',
+    })).toBe('medium');
+    expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'Quant Proposer', 'a1', {
+      visibleAnswerCap: 800,
+    })).toMatchObject({
+      thinkingLevel: 'high',
+      thinkingTokens: 14_336,
+      answerTokens: 800,
+      marginTokens: 512,
+      cap: 15_648,
+    });
+
+    const bodies: any[] = [];
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: any) => {
+        bodies.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({
+          choices: [{ message: { content: jsonOk }, finish_reason: 'stop' }],
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      })
+    );
+    await new NvidiaAdapter().call({
+      apiKey: 'nvapi-test',
+      modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+      prompt: 'Propose quant picks',
+      role: 'Quant Proposer',
+      agentId: 'a1',
+      config: { responseMimeType: 'application/json' },
+    });
+    expect(bodies[0].reasoning_effort).toBe('high');
+    expect(bodies[0].max_tokens).toBe(15_648);
+    const shapeLine = warnSpy.mock.calls
+      .map((args) => args.join(' '))
+      .find((line) => line.includes('[seat-shape]'));
+    expect(shapeLine).toContain('seat=a1 provider=nvidia model=nvidia/nemotron-3.5-lightning-30b-a3b thinkingLevel=high visibleCap=0 wireCap=15648');
+  });
+
+  it('gives a1 Groq and OpenRouter fallbacks the 4,096 JSON visible cap', () => {
+    expect(getSeatOutputCap('groq', 'openai/gpt-oss-120b', 'Quant Proposer', 'a1', {})).toMatchObject({
+      seatClass: 'analyst',
+      thinkingLevel: 'medium',
+      thinkingTokens: 2_048,
+      answerTokens: 4_096,
+      marginTokens: 512,
+      cap: 6_656,
+    });
+    expect(getSeatOutputCap('openrouter', 'openrouter/free', 'Quant Proposer', 'a1', {})).toMatchObject({
+      seatClass: 'analyst',
+      thinkingLevel: 'medium',
+      thinkingTokens: 8_192,
+      answerTokens: 4_096,
+      marginTokens: 512,
+      cap: 12_800,
+    });
+  });
+
   it('manager on Gemini flash-lite sends the 4,096-token visible cap and 8,704 wire cap in the stream config and [seat-shape] log', async () => {
     const configs: any[] = [];
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

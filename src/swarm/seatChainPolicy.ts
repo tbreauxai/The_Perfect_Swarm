@@ -906,33 +906,43 @@ export function resolveSeatTargets(input: ResolveSeatTargetsInput): ResolveSeatT
     // Alternate the NVIDIA model order for market/odd seats; Cloudflare stays behind NVIDIA.
     const preferSuperFirst = isMarketSeat || (!isQuantSeat && analystSeatIndex % 2 === 1);
     const preferred: ProviderCredential[] = [];
-    const existingFor = (provider: string) =>
-      orderedFallbacks.find((f) => String(f.provider).toLowerCase() === provider) || null;
-    const cloudflareCandidate =
-      makeServerSafetyCredential('cloudflare', '@cf/openai/gpt-oss-120b', settings, defaultAi) || existingFor('cloudflare');
     const nvidiaLightningCandidate = makeServerSafetyCredential('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b', settings, defaultAi);
     const nvidiaSuperCandidate =
       makeServerSafetyCredential('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', settings, defaultAi) ||
       orderedFallbacks.find((f) => String(f.provider).toLowerCase() === 'nvidia') ||
       null;
-    if (preferSuperFirst) {
-      if (nvidiaSuperCandidate) preferred.push(nvidiaSuperCandidate);
-      if (nvidiaLightningCandidate) preferred.push(nvidiaLightningCandidate);
-      if (cloudflareCandidate) preferred.push(cloudflareCandidate);
-    } else {
-      if (nvidiaLightningCandidate) preferred.push(nvidiaLightningCandidate);
-      if (
-        nvidiaSuperCandidate &&
-        !preferred.some((f) => `${f.provider}::${f.modelName}` === `${nvidiaSuperCandidate.provider}::${nvidiaSuperCandidate.modelName}`)
-      ) {
-        preferred.push(nvidiaSuperCandidate);
-      }
-      if (cloudflareCandidate) preferred.push(cloudflareCandidate);
+    // Real second-provider JSON fallbacks after the first NVIDIA target. Groq gpt-oss-120b
+    // returns JSON quickly; OpenRouter free is the next provider. Cloudflare is left out of
+    // the automatic analyst chain because its gpt-oss reply returned completionTokens=1.
+    const jsonProviderFallbacks: ProviderCredential[] = [
+      makeServerSafetyCredential('groq', 'openai/gpt-oss-120b', settings, defaultAi),
+      makeServerSafetyCredential('openrouter', 'openrouter/free', settings, defaultAi),
+    ].filter((f): f is ProviderCredential => Boolean(f));
+    const primaryNvidiaCandidate = preferSuperFirst ? nvidiaSuperCandidate : nvidiaLightningCandidate;
+    const laterNvidiaCandidate = preferSuperFirst ? nvidiaLightningCandidate : nvidiaSuperCandidate;
+    if (primaryNvidiaCandidate) preferred.push(primaryNvidiaCandidate);
+    preferred.push(...jsonProviderFallbacks);
+    if (
+      laterNvidiaCandidate &&
+      !preferred.some((f) => `${f.provider}::${f.modelName}` === `${laterNvidiaCandidate.provider}::${laterNvidiaCandidate.modelName}`)
+    ) {
+      preferred.push(laterNvidiaCandidate);
     }
     const preferredNonPrimary = preferred.filter(
       (f) => String(f.provider).toLowerCase() !== primaryProvider,
     );
-    diversifiedFallbacks = appendUniqueFallbacks([], [...preferredNonPrimary, ...orderedFallbacks]);
+    const remainingOrdered = orderedFallbacks.filter((f) => {
+      if (String(f.provider).toLowerCase() === 'cloudflare') return false;
+      if (
+        isQuantSeat &&
+        String(f.provider).toLowerCase() === 'nvidia' &&
+        /super-vl|nemotron-3\.5-super/i.test(String(f.modelName || ''))
+      ) {
+        return false;
+      }
+      return true;
+    });
+    diversifiedFallbacks = appendUniqueFallbacks([], [...preferredNonPrimary, ...remainingOrdered]);
   }
 
   return {

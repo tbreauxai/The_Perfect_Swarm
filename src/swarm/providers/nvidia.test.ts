@@ -598,8 +598,9 @@ describe('NvidiaAdapter', () => {
 
         expect(capturedBodies[0].max_tokens).toBe(22_816);
         expect(capturedBodies[0].max_tokens).not.toBe(131_072);
-        expect(capturedBodies[1].max_tokens).toBe(9_504);
+        expect(capturedBodies[1].max_tokens).toBe(15_648);
         expect(capturedBodies[1].max_tokens).not.toBe(65_536);
+        expect(capturedBodies[1].reasoning_effort).toBe('high');
     });
 
     it('gives a2 Market Proposer on super-vl the 360s timeout, one retry, computed reserve+answer output tokens, and thinking ON', async () => {
@@ -982,7 +983,7 @@ describe('NvidiaAdapter', () => {
             const lines = warnSpy.mock.calls.map((args) => args.join(' '));
             const budgetLines = lines.filter((line) => line.includes('[seat-budget]'));
             expect(budgetLines).toEqual([
-                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} windowMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15 thinkingLevel=medium visibleCap=0 wireCap=9504`
+                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} windowMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15 thinkingLevel=high visibleCap=0 wireCap=15648`
             ]);
         } finally {
             warnSpy.mockRestore();

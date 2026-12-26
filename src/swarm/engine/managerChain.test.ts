@@ -220,7 +220,7 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     ).toEqual(["groq:openai/gpt-oss-20b"]);
   });
 
-  it("L43: chat analyst pool adds server-keyed NVIDIA Super + Cloudflare safety fallbacks without changing seat models", () => {
+  it("L43: chat analyst pool adds server-keyed NVIDIA Super safety fallback while automatic chains omit Cloudflare", () => {
     const agents = [
       { id: "manager", role: "Manager Node", provider: "gemini", model: "gemini-3.5-flash-lite" },
       { id: "a1", role: "Quant Proposer", provider: "gemini", model: "gemini-3.5-flash-lite" },
@@ -247,11 +247,11 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     for (const seat of [a1, a2]) {
       const chain = ids(seat.getFallbacks());
       expect(chain).toContain("nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b");
-      expect(chain).toContain("cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+      expect(chain.some((key) => key.startsWith("cloudflare:"))).toBe(false);
     }
   });
 
-  it("L43b: default a1 runs non-Gemini safety fallbacks before automatic Gemini siblings", () => {
+  it("L43b: default a1 runs non-Gemini safety fallbacks before automatic Gemini siblings and omits Cloudflare", () => {
     const agents = [
       { id: "manager", role: "Manager Node", provider: "gemini", model: "gemini-3.5-flash-lite" },
       { id: "a1", role: "Quant Proposer", provider: "gemini", model: "gemini-3.5-flash-lite" },
@@ -264,21 +264,18 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
 
     const chain = ids(a1.getFallbacks());
     const nvidiaIdx = chain.indexOf("nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b");
-    const cloudflareIdx = chain.indexOf("cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast");
     const hydrogenIdx = chain.indexOf("gemini:gemini-4-hydrogen");
     const flash38Idx = chain.indexOf("gemini:gemini-3.8-flash");
     expect(nvidiaIdx).toBeGreaterThanOrEqual(0);
-    expect(cloudflareIdx).toBeGreaterThanOrEqual(0);
+    expect(chain.some((key) => key.startsWith("cloudflare:"))).toBe(false);
     expect(hydrogenIdx).toBeGreaterThanOrEqual(0);
     expect(flash38Idx).toBeGreaterThanOrEqual(0);
     expect(nvidiaIdx).toBeLessThan(hydrogenIdx);
     expect(nvidiaIdx).toBeLessThan(flash38Idx);
-    expect(cloudflareIdx).toBeLessThan(hydrogenIdx);
-    expect(cloudflareIdx).toBeLessThan(flash38Idx);
-    const groqIdx = chain.findIndex((key) => key.startsWith("groq:"));
-    if (groqIdx >= 0) {
-      expect(groqIdx).toBeLessThan(hydrogenIdx);
-      expect(groqIdx).toBeLessThan(flash38Idx);
+    const jsonFallbackIdx = chain.findIndex((key) => key.startsWith("groq:") || key.startsWith("openrouter:"));
+    if (jsonFallbackIdx >= 0) {
+      expect(jsonFallbackIdx).toBeLessThan(hydrogenIdx);
+      expect(jsonFallbackIdx).toBeLessThan(flash38Idx);
     }
   });
 

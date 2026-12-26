@@ -134,7 +134,7 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(calls.filter((c) => c.provider === 'groq')).toHaveLength(1);
     expect(calls[0]?.maxTokens).toBe(13_600);
     expect(calls[0]?.timeoutMs).toBe(120_000);
-    expect(calls[1]?.maxTokens).toBe(3_360);
+    expect(calls[1]?.maxTokens).toBe(6_656);
     expect(context.events.some((e: any) => e.action === 'Seat Model Skipped for Run' && e.output?.reason === 'max_tokens')).toBe(true);
     expect(getSeatModelFailure(context, 'a1', 'gemini', 'gemini-4-helium')).toBe('max_tokens');
   });
@@ -196,22 +196,22 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(isSeatModelFailed(context, 'a2', 'gemini', 'gemini-4-helium')).toBe(false);
   });
 
-  it('gives a1 and a2 fallback chains with NVIDIA before Cloudflare', () => {
+  it('gives a1 and a2 chains with a second JSON-capable provider after NVIDIA and no Cloudflare', () => {
     vi.stubEnv('GEMINI_API_KEY', 'gem-key');
     vi.stubEnv('GROQ_API_KEY', 'gsk_test');
     vi.stubEnv('NVIDIA_API_KEY', 'nvapi-test');
     vi.stubEnv('CLOUDFLARE_API_TOKEN', 'cf-token');
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'cf-acct');
     vi.stubEnv('COHERE_API_KEY', 'cohere-key');
-    vi.stubEnv('OPENROUTER_API_KEY', '');
+    vi.stubEnv('OPENROUTER_API_KEY', 'sk-or-v1-test');
     globalProviderLimiter.reset();
 
     const resolved = resolveSwarmAgents(
       {
         agents: [
           { id: 'manager', role: 'Manager Node', provider: 'ps-ok-mock', model: 'mock-manager', apiKey: 'k' },
-          { id: 'a1', role: 'Quant Proposer', provider: 'gemini', model: 'gemini-4-helium' },
-          { id: 'a2', role: 'Market Proposer', provider: 'gemini', model: 'gemini-4-helium' },
+          { id: 'a1', role: 'Quant Proposer', provider: 'gemini', model: 'gemini-3.8-flash' },
+          { id: 'a2', role: 'Market Proposer', provider: 'gemini', model: 'gemini-3.8-flash' },
         ],
       } as any,
       undefined
@@ -224,15 +224,22 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(a1Chain.length).toBeGreaterThan(1);
     expect(a2Chain.length).toBeGreaterThan(1);
     expect(a1Chain).not.toEqual(a2Chain);
-    expect(a1Chain[0]?.startsWith('nvidia:')).toBe(true);
-    expect(a2Chain[0]?.startsWith('nvidia:')).toBe(true);
-    expect(a2Chain.some((entry) => entry === 'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b')).toBe(true);
-    expect(a1Chain.some((entry) => entry === 'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b' || entry === 'nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b')).toBe(true);
+    expect(a1Chain[0]).toBe('nvidia:nvidia/nemotron-3.5-lightning-30b-a3b');
+    expect(a2Chain[0]).toBe('nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b');
+    // Groq and OpenRouter free come right after the first NVIDIA target in both seats.
+    expect(a1Chain.slice(1, 3)).toEqual(['groq:openai/gpt-oss-120b', 'openrouter:openrouter/free']);
+    expect(a2Chain.slice(1, 3)).toEqual(['groq:openai/gpt-oss-120b', 'openrouter:openrouter/free']);
     for (const chain of [a1Chain, a2Chain]) {
-      const nvidiaIdx = chain.findIndex((entry) => entry.startsWith('nvidia:'));
-      const cloudflareIdx = chain.findIndex((entry) => entry.startsWith('cloudflare:'));
-      expect(nvidiaIdx).toBeGreaterThanOrEqual(0);
-      expect(cloudflareIdx).toBeGreaterThan(nvidiaIdx);
+      expect(chain.some((entry) => entry.startsWith('cloudflare:'))).toBe(false);
+      expect(chain.some((entry) => entry === 'groq:openai/gpt-oss-120b')).toBe(true);
+      expect(chain.some((entry) => entry === 'openrouter:openrouter/free')).toBe(true);
+      // At least two distinct non-Gemini providers that can return JSON in the fallback sequence.
+      const jsonProviders = new Set(
+        chain
+          .filter((entry) => !entry.startsWith('gemini:'))
+          .map((entry) => entry.split(':')[0])
+      );
+      expect(jsonProviders.size).toBeGreaterThanOrEqual(2);
     }
   });
 

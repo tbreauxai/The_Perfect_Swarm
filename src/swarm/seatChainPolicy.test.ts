@@ -463,6 +463,7 @@ describe('resolveAgentTargets and recovery target order', () => {
       role: 'Quant Proposer',
       seatKind: 'analyst',
       primary: { provider: 'gemini', modelName: 'gemini-4-hydrogen', apiKey: 'gem-key' },
+      rawConfigFallbacks: [{ provider: 'cloudflare', modelName: 'openai/gpt-oss-120b' }],
       rawAgents: [
         { id: 'a1', role: 'Quant Proposer', provider: 'gemini', model: 'gemini-4-hydrogen' },
         { id: 'a2', role: 'Market Proposer', provider: 'cloudflare', model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' }
