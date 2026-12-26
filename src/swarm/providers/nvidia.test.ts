@@ -522,6 +522,7 @@ describe('NvidiaAdapter', () => {
     });
 
     it('NVIDIA_SEAT_MAX_OUTPUT_TOKENS keeps a2 Nvidia reasoning seat at the seat cap, not the provider maximum', async () => {
+        expect(NVIDIA_SEAT_MAX_OUTPUT_TOKENS).toBe(16_000);
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
         globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
@@ -726,8 +727,48 @@ describe('NvidiaAdapter', () => {
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[seat-shape]'));
             expect(shapeLines).toEqual([
-                `[seat-shape] seat=a2 model=nvidia/nemotron-3.5-super-vl-120b-a12b promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=${NVIDIA_SEAT_MAX_OUTPUT_TOKENS} stream=false finishReason=stop thoughtsTokenCount=0`
+                `[seat-shape] seat=a2 model=nvidia/nemotron-3.5-super-vl-120b-a12b promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=${NVIDIA_SEAT_MAX_OUTPUT_TOKENS} stream=false finishReason=stop completionTokens=9100 thoughtsTokenCount=0`
             ]);
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
+    it('logs cap, completion tokens, and reasoning tokens in one [seat-shape] line on reasoning_exhausted', async () => {
+        const adapter = new NvidiaAdapter();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        globalThis.fetch = vi.fn().mockImplementation(async () => ({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+                choices: [{ message: { content: '' }, finish_reason: 'length' }],
+                usage: {
+                    prompt_tokens: 5734,
+                    completion_tokens: 16000,
+                    total_tokens: 21734,
+                    completion_tokens_details: { reasoning_tokens: 16000 }
+                }
+            })
+        }) as any);
+        try {
+            await expect(adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+                prompt: 'Full-board page',
+                role: 'Market Proposer',
+                agentId: 'a2',
+                timeoutMs: NVIDIA_REASONING_SEAT_TIMEOUT_MS,
+                config: { responseMimeType: 'application/json', maxTokens: 16000 }
+            })).rejects.toThrow(/\[EMPTY_REASONING\]/);
+            const shapeLines = warnSpy.mock.calls
+                .map((args) => args.join(' '))
+                .filter((line) => line.includes('[seat-shape]'));
+            expect(shapeLines).toHaveLength(1);
+            expect(shapeLines[0]).toContain('maxTokens=16000');
+            expect(shapeLines[0]).toContain('finishReason=length');
+            expect(shapeLines[0]).toContain('completionTokens=16000');
+            expect(shapeLines[0]).toContain('thoughtsTokenCount=16000');
         } finally {
             warnSpy.mockRestore();
         }

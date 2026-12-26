@@ -111,7 +111,7 @@ export const QUANT_NVIDIA_SEAT_DEADLINE_MS = NVIDIA_REASONING_SEAT_DEADLINE_MS;
 export const MARKET_NVIDIA_CALL_DEADLINE_MS = NVIDIA_REASONING_SEAT_CALL_DEADLINE_MS;
 export const MARKET_NVIDIA_SEAT_DEADLINE_MS = NVIDIA_REASONING_SEAT_DEADLINE_MS;
 /** Per-seat output cap (max_tokens) for NVIDIA reasoning seats with thinking on. */
-export const NVIDIA_SEAT_MAX_OUTPUT_TOKENS = 12_000;
+export const NVIDIA_SEAT_MAX_OUTPUT_TOKENS = 16_000;
 /** Per-seat output cap (max_tokens) for Gemini proposer seats with thinking on. */
 export const GEMINI_SEAT_MAX_OUTPUT_TOKENS = 12_000;
 /** Default per-seat output cap (max_tokens); seat calls never send the provider maximum. */
