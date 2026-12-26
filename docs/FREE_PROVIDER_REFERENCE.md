@@ -5,7 +5,7 @@
 ## How to use this
 - **Gemini:** analyst/manager/critic; keep `quotaId` read and retry or fail over on 429/503.
 - **NVIDIA Build:** analyst/manager/critic fallback; disable thinking and cap 18s/2,048 tokens on Super analyst fallback.
-- **Groq:** cheap parsing or one small critic seat; keep prompt ≤5,600 chars/1,500 input tokens. The adapter defaults unconfigured seats to `reasoning_effort: "high"` and keeps `include_reasoning: false`; lower it only when a seat explicitly configures that.
+- **Groq:** cheap parsing or one small critic seat; keep prompt ≤5,600 chars/1,500 input tokens. The adapter defaults unconfigured seats to `reasoning_effort: "medium"` and keeps `include_reasoning: false`; change it only when a seat explicitly configures that.
 - **OpenRouter:** one critic or manager backup seat; keep within 50 free RPD account-wide and use Super VL for strict schema.
 - **Mistral:** no free seat; do not re-enable without paid API or self-host.
 - **Cohere:** backup/evaluation seat; send the `json_schema` wrapper, not the documented `json_object` schema shape.
@@ -40,7 +40,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 ### Capabilities
 - **JSON / schema:** JSON MIME mode and schema structured output.
 - **Tools / streaming / vision:** Supported; vision depends on model.
-- **Reasoning:** 3.x and 4.x have thinking levels. The repo defaults unconfigured seats to `HIGH` and clamps explicit Gemini 4 `MINIMAL` to `LOW`; 3.5 Flash-Lite defaults minimal upstream; 3.8 Flash has low/medium/high (default medium upstream); 4 Hydrogen has low/medium/high/xhigh (default high); Helium minimal–xhigh. Hidden thinking tokens count against output/paid cost.
+- **Reasoning:** 3.x and 4.x have thinking levels. The repo defaults unconfigured seats to `MEDIUM` and clamps explicit Gemini 4 `MINIMAL` to `LOW`; 3.5 Flash-Lite defaults minimal upstream; 3.8 Flash has low/medium/high (default medium upstream); 4 Hydrogen has low/medium/high/xhigh (default high upstream); Helium minimal–xhigh. Hidden thinking tokens count against output/paid cost.
 - **Seed / temperature:** Temperature/top-P generally not supported on 3.6+/4.x models; seed support is model-dependent. **Uncertain.**
 - **Response norms:** Free-tier 429 and 503 common under multi-seat load; normal successful calls seconds, but slow first calls can hit repo timeouts. Repo adapter uses 30s default timeout, retries a timeout once.
 
@@ -147,7 +147,7 @@ As of **2026-12-23**. Scope: free or potentially free providers the swarm uses o
 ### Known issues and fixes
 | Error / symptom | Why | Exact fix |
 |---|---|---|
-| `gpt-oss-120b` JSON parse failure, truncated/empty JSON, `[PARSE_FAILED:max_tokens]` | Reasoning tokens consume `max_completion_tokens`; default/medium reasoning can spend the whole budget before any JSON; 1,500 cap is tight | Keep the full-thinking default unless a seat explicitly configures a lower `reasoning_effort`; set `include_reasoning: false`; keep output schema small; ensure `max_completion_tokens` includes reasoning plus visible JSON (repo cap 1,500); use strict JSON schema; do not request streaming or tools with strict schema; reject empty/quoted JSON and fail over. |
+| `gpt-oss-120b` JSON parse failure, truncated/empty JSON, `[PARSE_FAILED:max_tokens]` | Reasoning tokens consume `max_completion_tokens`; default/medium reasoning can spend the whole budget before any JSON; 1,500 cap is tight | Keep the medium-thinking default unless a seat explicitly configures another `reasoning_effort`; set `include_reasoning: false`; keep output schema small; ensure `max_completion_tokens` includes reasoning plus visible JSON (repo cap 1,500); use strict JSON schema; do not request streaming or tools with strict schema; reject empty/quoted JSON and fail over. |
 | `prompt_exceeds_provider_limit` on critic | Repo critic cap is 5,600 chars / 1,500 input tokens due 8k TPM; full critic prompt is far larger | Page/compact critic prompt; swap to `COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION`; split 37-game board into 6 pages; do not send full 48k-char critic prompt. |
 | 429 `rate_limit_reached_error` / TPM waits | 8,000 TPM per model, 100 RPD; long prompts eat TPM | Honor `retry-after`; cap Groq budget at 7,000 TPM; skip Groq promptly when TPM budget is 0 (repo L43 `skipped_tpm_wait`); fail over to NVIDIA/Cloudflare/Gemini. |
 | RPD 100/100 in logs | Repo old counter allowed 1,000; official free RPD is 100 | Change Groq cap to 10 RPM / 100 RPD per model; track per-model buckets so 120b/20b/qwen do not share one RPD count. |

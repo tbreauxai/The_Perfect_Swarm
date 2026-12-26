@@ -64,7 +64,7 @@ describe('Stage 1 thinking output budget', () => {
     }
   });
 
-  it('analyst maxTokens 800 at high sends reserve + answer + margin, and xhigh sends more', async () => {
+  it('analyst maxTokens 800 at medium sends reserve + answer + margin, and xhigh sends more', async () => {
     const calls: Array<{ maxTokens?: number }> = [];
     ProviderRegistry.register({
       providerName: 'nvidia',
@@ -88,16 +88,16 @@ describe('Stage 1 thinking output budget', () => {
       responseMimeType: 'application/json',
       bypassCache: true,
       maxTokens: 800,
-      thinkingLevel: 'high',
+      thinkingLevel: 'medium',
     }).catch(() => {});
-    const high = calls[0]?.maxTokens;
-    const highCap = getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Quant Proposer', 'a1', {
+    const medium = calls[0]?.maxTokens;
+    const mediumCap = getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Quant Proposer', 'a1', {
       visibleAnswerCap: 800,
-      thinkingLevel: 'high',
+      thinkingLevel: 'medium',
     });
-    expect(highCap.thinkingTokens).toBe(21_504);
-    expect(high).toBeGreaterThanOrEqual(highCap.thinkingTokens + 800);
-    expect(high).toBe(22_816);
+    expect(mediumCap.thinkingTokens).toBe(12_288);
+    expect(medium).toBeGreaterThanOrEqual(mediumCap.thinkingTokens + 800);
+    expect(medium).toBe(13_600);
 
     calls.length = 0;
     await agent.run('Propose quant picks', new SwarmContext(), {
@@ -107,18 +107,18 @@ describe('Stage 1 thinking output budget', () => {
       thinkingLevel: 'xhigh',
     }).catch(() => {});
     const xhigh = calls[0]?.maxTokens;
-    expect(xhigh).toBeGreaterThan(high!);
+    expect(xhigh).toBeGreaterThan(medium!);
     expect(xhigh).toBe(32_032);
   });
 
-  it('critic 2000 and manager 3584 keep their visible answer room at high and xhigh', async () => {
+  it('critic 2000 and manager 3584 keep their visible answer room at medium and xhigh', async () => {
     const geminiCritic = getSeatOutputCap('gemini', 'gemini-4-helium', 'Risk Critic', 'critic', {
       visibleAnswerCap: 2_000,
-      thinkingLevel: 'high',
+      thinkingLevel: 'medium',
     });
-    expect(geminiCritic.thinkingTokens).toBe(21_504);
+    expect(geminiCritic.thinkingTokens).toBe(12_288);
     expect(geminiCritic.cap - geminiCritic.thinkingTokens).toBeGreaterThanOrEqual(2_000);
-    expect(geminiCritic.cap).toBe(24_016);
+    expect(geminiCritic.cap).toBe(14_800);
     expect(
       getSeatOutputCap('gemini', 'gemini-4-helium', 'Risk Critic', 'critic', {
         visibleAnswerCap: 2_000,
@@ -149,10 +149,10 @@ describe('Stage 1 thinking output budget', () => {
       responseMimeType: 'application/json',
       bypassCache: true,
       maxTokens: 3_584,
-      thinkingLevel: 'high',
+      thinkingLevel: 'medium',
     }).catch(() => {});
-    expect(calls[0]?.maxTokens).toBe(25_600);
-    expect(calls[0]!.maxTokens! - 21_504).toBeGreaterThanOrEqual(3_584);
+    expect(calls[0]?.maxTokens).toBe(16_384);
+    expect(calls[0]!.maxTokens! - 12_288).toBeGreaterThanOrEqual(3_584);
 
     calls.length = 0;
     await manager.run('Synthesize', new SwarmContext(), {
@@ -209,7 +209,7 @@ describe('Stage 1 thinking output budget', () => {
       role: 'Risk Critic',
       agentId: 'critic',
     } as any);
-    expect(bodies[0].max_tokens).toBe(15_648);
+    expect(bodies[0].max_tokens).toBe(9_504);
     expect(bodies[0].max_tokens).not.toBe(8_192);
 
     bodies.length = 0;
@@ -219,9 +219,9 @@ describe('Stage 1 thinking output budget', () => {
       apiKey: 'sk-or-v1-test',
       role: 'Risk Critic',
       agentId: 'critic',
-      config: { maxTokens: 800, thinkingLevel: 'high' },
+      config: { maxTokens: 800, thinkingLevel: 'medium' },
     } as any);
-    expect(bodies[0].max_tokens).toBe(15_648);
+    expect(bodies[0].max_tokens).toBe(9_504);
   });
 
   it('keeps billing-preflight and catalog-probe output caps small', async () => {
@@ -269,7 +269,7 @@ describe('Stage 1 thinking output budget', () => {
     expect(openRouterBodies[0].max_tokens).toBe(8);
   });
 
-  it('analyst high sends the computed wire cap in the actual NVIDIA request body and [seat-shape] log', async () => {
+  it('analyst medium sends the computed wire cap in the actual NVIDIA request body and [seat-shape] log', async () => {
     const bodies: any[] = [];
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.stubGlobal(
@@ -297,23 +297,23 @@ describe('Stage 1 thinking output budget', () => {
       responseMimeType: 'application/json',
       bypassCache: true,
       noRetry: true,
-      thinkingLevel: 'high',
+      thinkingLevel: 'medium',
     }).catch(() => {});
     expect(bodies.length).toBeGreaterThanOrEqual(1);
-    expect(bodies.at(-1).max_tokens).toBe(22_816);
+    expect(bodies.at(-1).max_tokens).toBe(13_600);
     const shapeLines = warnSpy.mock.calls
       .map((args) => args.join(' '))
       .filter((line) => line.includes('[seat-shape]'));
     expect(shapeLines.length).toBeGreaterThanOrEqual(1);
     expect(shapeLines[0]).toContain('provider=nvidia');
     expect(shapeLines[0]).toContain('model=nvidia/nemotron-3.5-super-vl-120b-a12b');
-    expect(shapeLines[0]).toContain('thinkingLevel=high');
+    expect(shapeLines[0]).toContain('thinkingLevel=medium');
     expect(shapeLines[0]).toContain('visibleCap=800');
-    expect(shapeLines[0]).toContain('wireCap=22816');
-    expect(shapeLines[0]).toContain('maxTokens=22816');
+    expect(shapeLines[0]).toContain('wireCap=13600');
+    expect(shapeLines[0]).toContain('maxTokens=13600');
   });
 
-  it('analyst high sends the computed wire cap in the actual Gemini streaming request config', async () => {
+  it('analyst medium sends the computed wire cap in the actual Gemini streaming request config', async () => {
     const configs: any[] = [];
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const aiClient = {
@@ -341,37 +341,37 @@ describe('Stage 1 thinking output budget', () => {
       responseMimeType: 'application/json',
       bypassCache: true,
       noRetry: true,
-      thinkingLevel: 'high',
+      thinkingLevel: 'medium',
     }).catch(() => {});
     expect(configs.length).toBeGreaterThanOrEqual(1);
-    expect(configs.at(-1).maxOutputTokens).toBe(15_648);
+    expect(configs.at(-1).maxOutputTokens).toBe(9_504);
     const shapeLines = warnSpy.mock.calls
       .map((args) => args.join(' '))
       .filter((line) => line.includes('[seat-shape]'));
     expect(shapeLines.length).toBeGreaterThanOrEqual(1);
     expect(shapeLines[0]).toContain('provider=gemini');
     expect(shapeLines[0]).toContain('model=gemini-3.8-flash');
-    expect(shapeLines[0]).toContain('thinkingLevel=high');
+    expect(shapeLines[0]).toContain('thinkingLevel=medium');
     expect(shapeLines[0]).toContain('visibleCap=800');
-    expect(shapeLines[0]).toContain('wireCap=15648');
+    expect(shapeLines[0]).toContain('wireCap=9504');
   });
 
-  it('unconfigured seats keep full high thinking across NVIDIA, Gemini, OpenRouter, Cloudflare, and Groq', async () => {
-    expect(resolveThinkingLevel({})).toBe('high');
+  it('unconfigured seats keep medium thinking across NVIDIA, Gemini, OpenRouter, Cloudflare, and Groq', async () => {
+    expect(resolveThinkingLevel({})).toBe('medium');
     expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Market Proposer', 'a2', {
       visibleAnswerCap: 800,
-    })).toMatchObject({ thinkingLevel: 'high', thinkingTokens: 21_504, cap: 22_816 });
+    })).toMatchObject({ thinkingLevel: 'medium', thinkingTokens: 12_288, cap: 13_600 });
     expect(getSeatOutputCap('gemini', 'gemini-3.8-flash', 'Quant Proposer', 'a1', {
       visibleAnswerCap: 800,
-    })).toMatchObject({ thinkingLevel: 'high', thinkingTokens: 14_336, cap: 15_648 });
+    })).toMatchObject({ thinkingLevel: 'medium', thinkingTokens: 8_192, cap: 9_504 });
     expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Market Proposer', 'a2', {
       visibleAnswerCap: 800,
-      thinkingLevel: 'high',
-    }).cap).toBe(22_816);
+      thinkingLevel: 'medium',
+    }).cap).toBe(13_600);
     expect(getSeatOutputCap('gemini', 'gemini-3.8-flash', 'Quant Proposer', 'a1', {
       visibleAnswerCap: 800,
-      thinkingLevel: 'high',
-    }).cap).toBe(15_648);
+      thinkingLevel: 'medium',
+    }).cap).toBe(9_504);
 
     const bodies: any[] = [];
     vi.stubGlobal(
@@ -425,13 +425,13 @@ describe('Stage 1 thinking output budget', () => {
     });
 
     const [nvidiaBody, openRouterBody, cloudflareBody, groqBody] = bodies;
-    expect(nvidiaBody.reasoning_effort).toBe('high');
+    expect(nvidiaBody.reasoning_effort).toBe('medium');
     expect(nvidiaBody.chat_template_kwargs).toEqual({ enable_thinking: true });
-    expect(gemini.thinkingConfig?.thinkingLevel).toBe('HIGH');
+    expect(gemini.thinkingConfig?.thinkingLevel).toBe('MEDIUM');
     expect(openRouterBody.reasoning_effort).not.toBe('low');
     expect(openRouterBody.reasoning?.effort).not.toBe('low');
-    expect(cloudflareBody.reasoning_effort).toBe('high');
-    expect(groqBody.reasoning_effort).toBe('high');
+    expect(cloudflareBody.reasoning_effort).toBe('medium');
+    expect(groqBody.reasoning_effort).toBe('medium');
   });
 
   it('carries agent-profile thinking level into the request body without changing it', async () => {
@@ -457,8 +457,8 @@ describe('Stage 1 thinking output budget', () => {
           role: 'Market Proposer',
           provider: 'nvidia',
           model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
-          thinkingLevel: 'high',
-          reasoning_effort: 'high',
+          thinkingLevel: 'medium',
+          reasoning_effort: 'medium',
           maxTokens: 800
         } as any
       ]
@@ -470,8 +470,8 @@ describe('Stage 1 thinking output budget', () => {
       bypassCache: true,
       noRetry: true
     }).catch(() => {});
-    expect(bodies.at(-1).max_tokens).toBe(22_816);
-    expect(bodies.at(-1).reasoning_effort).toBe('high');
+    expect(bodies.at(-1).max_tokens).toBe(13_600);
+    expect(bodies.at(-1).reasoning_effort).toBe('medium');
     expect(bodies.at(-1).chat_template_kwargs?.enable_thinking).toBe(true);
   });
 });

@@ -39,7 +39,7 @@ const VALID_THINKING_LEVELS: Record<string, ThinkingLevel> = {
  * Builds a clean `@google/genai` GenerateContentConfig for the target Gemini model.
  * For Gemini 3.x and Gemini 4.x models, strips deprecated Gemini 2.5 parameters
  * (`thinking_budget` / `thinkingBudget`, unsupported sampling fields) and sets
- * `thinkingConfig.thinkingLevel = ThinkingLevel.HIGH` when no level is configured.
+ * `thinkingConfig.thinkingLevel = ThinkingLevel.MEDIUM` when no level is configured.
  */
 export function buildGeminiRequestConfig(
     effectiveModelName: string,
@@ -156,8 +156,8 @@ export function buildGeminiRequestConfig(
                 resolvedLevel = ThinkingLevel.LOW;
             }
         } else {
-            // Keep full thinking when the seat config does not name a level.
-            resolvedLevel = ThinkingLevel.HIGH;
+            // Default to medium thinking when the seat config does not name a level.
+            resolvedLevel = ThinkingLevel.MEDIUM;
         }
 
         if (resolvedLevel) {
