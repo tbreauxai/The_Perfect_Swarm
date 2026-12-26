@@ -83,6 +83,7 @@ describe('Capability registry parity (cut 1)', () => {
         criticInputTokens: 7_000,
         seatInputTokens: 7_000,
         maxPromptChars: 5_600,
+        criticPromptChars: 6_400,
         maxToolResultChars: 2_000,
         maxToolCalls: 6,
         tokensPerMinute: 7_000,
@@ -327,6 +328,13 @@ describe('Capability registry parity (cut 1)', () => {
     expect(getSeatOutputTokenCap('gemini', 'gemini-3.8-flash', 'a1', 'Quant Proposer')).toBe(12_000);
     expect(getSeatOutputTokenCap('groq', 'openai/gpt-oss-20b', 'a2', 'Market Proposer')).toBe(12_000);
     expect(getSeatOutputTokenCap('openrouter', 'nvidia/nemotron-3.5-lightning:free', 'a2', 'Market Proposer')).toBe(12_000);
+    // #481 fit re-check: 12k thinking tokens measured 122-177s (0.01017-0.01475 s/token).
+    // Critic 10k = 101.7-147.5s <= 150s deadline; manager 5k = 50.8-73.8s <= 75s deadline.
+    expect(getSeatOutputTokenCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'critic', 'Risk Critic')).toBe(10_000);
+    expect(getSeatOutputTokenCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'manager', 'Manager Node')).toBe(5_000);
+    const nvidiaSecondsPerToken = [122 / 12_000, 177 / 12_000] as const;
+    expect(10_000 * nvidiaSecondsPerToken[1]).toBeLessThanOrEqual(150);
+    expect(5_000 * nvidiaSecondsPerToken[1]).toBeLessThanOrEqual(75);
   });
 
   it('pins global, provider-call, offline, and run-reserve deadlines', () => {

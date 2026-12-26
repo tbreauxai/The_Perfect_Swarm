@@ -24,6 +24,8 @@ export interface ModelCapabilities {
   seatInputTokens: number;
   /** Effective per-call total prompt character cap (system + prompt + schemas). */
   maxPromptChars: number;
+  /** Critic-only compact prompt cap; defaults to maxPromptChars when unset. */
+  criticPromptChars?: number;
   maxToolResultChars: number;
   maxToolCalls: number;
   /** True when the model accepts tool definitions. */
@@ -112,6 +114,16 @@ export const MARKET_NVIDIA_CALL_DEADLINE_MS = NVIDIA_REASONING_SEAT_CALL_DEADLIN
 export const MARKET_NVIDIA_SEAT_DEADLINE_MS = NVIDIA_REASONING_SEAT_DEADLINE_MS;
 /** Per-seat output cap (max_tokens) for NVIDIA reasoning seats with thinking on. */
 export const NVIDIA_SEAT_MAX_OUTPUT_TOKENS = 16_000;
+/**
+ * NVIDIA critic cap: (#481) measured 12k thinking tokens at 122-177s = 0.01017-0.01475 s/token.
+ * 10,000 tokens finishes in 101.7-147.5s, inside CRITIC_CALL_DEADLINE_MS (150s).
+ */
+export const NVIDIA_CRITIC_SEAT_MAX_OUTPUT_TOKENS = 10_000;
+/**
+ * NVIDIA manager cap: same measured rate gives 50.8-73.8s for 5,000 tokens,
+ * inside MANAGER_CALL_DEADLINE_MS (75s). 16,000 tokens took 162.7-236.0s and could not fit.
+ */
+export const NVIDIA_MANAGER_SEAT_MAX_OUTPUT_TOKENS = 5_000;
 /** Per-seat output cap (max_tokens) for Gemini proposer seats with thinking on. */
 export const GEMINI_SEAT_MAX_OUTPUT_TOKENS = 12_000;
 /** Default per-seat output cap (max_tokens); seat calls never send the provider maximum. */
@@ -321,6 +333,9 @@ const GROQ_DEFAULTS: CapabilityOverrides = {
   criticInputTokens: 7_000,
   seatInputTokens: 7_000,
   maxPromptChars: 5_600,
+  // Live compact critic prompts total 5,866-5,904 chars (system + prompt); keep the
+  // analyst maxPromptChars at 5,600 and give critic compaction its own 6,400-char cap.
+  criticPromptChars: 6_400,
   maxToolResultChars: 2_000,
   maxToolCalls: 6,
   tools: true,
@@ -740,11 +755,16 @@ export function getProposerOutputTokenFloor(provider: string, model: string | un
 export function getSeatOutputTokenCap(
   provider?: string,
   _model?: string,
-  _seat?: string,
-  _role?: string
+  seat?: string,
+  role?: string
 ): number {
   const providerKey = String(provider || '').trim().toLowerCase();
-  if (providerKey === 'nvidia') return NVIDIA_SEAT_MAX_OUTPUT_TOKENS;
+  if (providerKey === 'nvidia') {
+    const seatClass = classifySeatOutputClass(role, seat);
+    if (seatClass === 'manager') return NVIDIA_MANAGER_SEAT_MAX_OUTPUT_TOKENS;
+    if (seatClass === 'critic') return NVIDIA_CRITIC_SEAT_MAX_OUTPUT_TOKENS;
+    return NVIDIA_SEAT_MAX_OUTPUT_TOKENS;
+  }
   if (providerKey === 'gemini') return GEMINI_SEAT_MAX_OUTPUT_TOKENS;
   return DEFAULT_SEAT_MAX_OUTPUT_TOKENS;
 }

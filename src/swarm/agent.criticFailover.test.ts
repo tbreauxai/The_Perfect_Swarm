@@ -10,7 +10,7 @@ import { OpenRouterAdapter } from './providers/openrouter.ts';
 import { CohereAdapter } from './providers/cohere.ts';
 import { globalProviderLimiter, PROMPT_EXCEEDS_LIMIT_REASON, PROVIDER_LIMITS } from './providers/limiter.ts';
 import { globalTokenBudgetManager } from './loadBalancer.ts';
-import { seatBudget } from './promptFitPolicy.ts';
+import { getCriticPromptLimitInfo } from './promptFitPolicy.ts';
 import { TokenEstimator } from './compression/tokenEstimator.ts';
 import {
   COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION,
@@ -84,7 +84,7 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
     expect(groqCalls).toBe(1);
     expect(cloudflareCalls).toBe(0);
     expect(result.criticApproved).toBe(true);
-    expect(groqPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
+    expect(groqPrompt.length).toBeLessThanOrEqual(getCriticPromptLimitInfo('groq').maxPromptChars);
     expect(
       context.events.some(
         (e) =>
@@ -117,7 +117,7 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
     });
 
     expect(result.criticApproved).toBe(true);
-    expect(capturedPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
+    expect(capturedPrompt.length).toBeLessThanOrEqual(getCriticPromptLimitInfo('groq').maxPromptChars);
     expect(capturedPrompt).toContain('critic prompt compacted');
     expect(capturedPrompt).toContain('HEAD-MARKER');
     expect(capturedPrompt).toContain('TAIL-MARKER');
@@ -161,7 +161,7 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
 
     expect(result.criticApproved).toBe(true);
     expect(cloudflarePrompt.length).toBe(heavyPrompt.length);
-    expect(groqPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
+    expect(groqPrompt.length).toBeLessThanOrEqual(getCriticPromptLimitInfo('groq').maxPromptChars);
     expect(groqPrompt).toContain('critic prompt compacted');
   });
 
@@ -212,7 +212,7 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
     expect(cloudflareCalls).toBe(0);
     expect(capturedSystem).toBe(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
     expect(capturedSystem.length + capturedPrompt.length).toBeLessThanOrEqual(
-      seatBudget('groq').maxPromptChars
+      getCriticPromptLimitInfo('groq').maxPromptChars
     );
     expect(
       TokenEstimator.estimatePayloadTokens(`${capturedSystem}\n${capturedPrompt}`)
@@ -278,7 +278,7 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
     expect(cloudflareSystem).toBe(CRITIC_VERDICT_SYSTEM_INSTRUCTION);
     expect(cloudflarePrompt).toBe(heavyPrompt);
     expect(groqSystem).toBe(COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION);
-    expect(groqSystem.length + groqPrompt.length).toBeLessThanOrEqual(seatBudget('groq').maxPromptChars);
+    expect(groqSystem.length + groqPrompt.length).toBeLessThanOrEqual(getCriticPromptLimitInfo('groq').maxPromptChars);
     expect(TokenEstimator.estimatePayloadTokens(`${groqSystem}\n${groqPrompt}`)).toBeLessThanOrEqual(
       PROVIDER_LIMITS.groq!.maxInputTokens!
     );
@@ -534,7 +534,7 @@ describe('Agent critic prompt-aware failover and NVIDIA Ultra timeout', () => {
       'critic'
     );
     agent.preserveFallbackOrder = true;
-    const longEnumeratedSystem = 'CRITIC VERDICT OUTPUT FORMAT\n' + 'rule '.repeat(1200);
+    const longEnumeratedSystem = 'CRITIC VERDICT OUTPUT FORMAT\n' + 'rule '.repeat(1500);
     agent.setSystemInstruction(longEnumeratedSystem);
     const prompt = 'Critic task: audit R1. Return one verdict per enumerated row. Game Slate:\nR1 SPR Home -3.5';
     const context = new SwarmContext();

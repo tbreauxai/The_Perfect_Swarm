@@ -85,6 +85,18 @@ describe('promptFitPolicy budgets and single prompt fit', () => {
     expect(pruneInputHistory(`Task: analyze\nHistorical Baselines: ${'old '.repeat(30)}\nMetadata: {}`)).not.toContain('Historical Baselines');
   });
 
+  it('cuts an over-18,000 analyst prompt at a clean line boundary with a visible marker', () => {
+    const lines = Array.from({ length: 400 }, (_, i) => `Line ${i}: ${'x'.repeat(40)}`).join('\n');
+    const under = lines.slice(0, 18_000);
+    expect(capGroqPrompt(under, 18_000)).toBe(under);
+    expect(lines.length).toBeGreaterThan(18_000);
+    const capped = capGroqPrompt(lines, 18_000);
+    expect(capped.length).toBeLessThanOrEqual(18_000);
+    expect(capped).toContain('…[prompt capped at 18000 chars]…');
+    const body = capped.slice(0, capped.indexOf('\n…[prompt capped'));
+    for (const line of body.split('\n')) expect(lines).toContain(line);
+  });
+
   it('keeps fitManagerPromptToProviderCeiling tokens under manager cap', () => {
     const hugePrompt = [
       'Task:\nCompile 3-leg parlay.',
