@@ -131,6 +131,7 @@ export class GroqAdapter implements ProviderAdapter {
         const maxTokensCap = Number.isFinite(rawCap) && rawCap > 0 ? Math.floor(rawCap) : 0;
         const rawRequested = Number(options.config?.maxTokens);
         const requestedMaxTokens = Number.isFinite(rawRequested) && rawRequested > 0 ? Math.floor(rawRequested) : 0;
+        const appliedWireCap = (options.config as any)?.__seatOutputCapApplied === true;
         let maxTokens: number;
         if (mode === 'chat') {
             maxTokens = computeGroqChatMaxTokens(totalPromptLength, options.modelName);
@@ -144,10 +145,14 @@ export class GroqAdapter implements ProviderAdapter {
                 }
             }
             if (maxTokensCap) {
-                const reservedCap = applyReasoningOutputReserve('groq', options.modelName, maxTokensCap);
+                const reservedCap = appliedWireCap
+                    ? maxTokensCap
+                    : applyReasoningOutputReserve('groq', options.modelName, maxTokensCap);
                 maxTokens = computeGroqScorecardMaxTokens(reservedCap, totalPromptLength, promptText, options.modelName);
             } else if (requestedMaxTokens) {
-                const reserved = applyReasoningOutputReserve('groq', options.modelName, requestedMaxTokens);
+                const reserved = appliedWireCap
+                    ? requestedMaxTokens
+                    : applyReasoningOutputReserve('groq', options.modelName, requestedMaxTokens);
                 maxTokens = Math.min(maxTokens, reserved);
             }
             if (maxTokens < 1) {
@@ -156,8 +161,13 @@ export class GroqAdapter implements ProviderAdapter {
         } else {
             maxTokens = computeGroqMaxTokens({ ...options, prompt: promptText }, estimatedPromptTokens);
             if (maxTokensCap) {
-                const reservedCap = applyReasoningOutputReserve('groq', options.modelName, maxTokensCap);
+                const reservedCap = appliedWireCap
+                    ? maxTokensCap
+                    : applyReasoningOutputReserve('groq', options.modelName, maxTokensCap);
                 maxTokens = Math.min(maxTokens, reservedCap);
+            }
+            if (requestedMaxTokens && appliedWireCap) {
+                maxTokens = Math.min(maxTokens, requestedMaxTokens);
             }
             if (maxTokens < 1) {
                 throw new LimiterSkipError('groq', options.modelName, 'TPM remainder is exhausted; skipping Groq');

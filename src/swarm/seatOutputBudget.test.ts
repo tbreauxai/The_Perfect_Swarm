@@ -1,0 +1,270 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { Agent } from './agent.ts';
+import { SwarmContext } from './context.ts';
+import { ProviderRegistry } from './providers/registry.ts';
+import { GeminiAdapter, buildGeminiRequestConfig } from './providers/gemini.ts';
+import { NvidiaAdapter } from './providers/nvidia.ts';
+import { GroqAdapter } from './providers/groq.ts';
+import { CloudflareAdapter } from './providers/cloudflare.ts';
+import { OpenRouterAdapter } from './providers/openrouter.ts';
+import { CohereAdapter } from './providers/cohere.ts';
+import { globalProviderLimiter } from './providers/limiter.ts';
+import { globalTokenBudgetManager } from './loadBalancer.ts';
+import {
+  ANALYST_CALL_DEADLINE_MS,
+  CRITIC_CALL_DEADLINE_MS,
+  MANAGER_CALL_DEADLINE_MS,
+  getModelOutputProfile,
+} from './capabilityRegistry.ts';
+import {
+  getPracticalMaxOutputTokens,
+  getSeatOutputCap,
+} from './seatOutputBudget.ts';
+
+const lbStub: any = {
+  calculateScore: () => 0,
+  executeWithTelemetry: (_p: any, fn: () => Promise<any>) => fn(),
+};
+
+const jsonOk = JSON.stringify({ summary: 'ok', insights: [], anomalies: [], picks: [] });
+
+describe('Stage 1 thinking output budget', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    globalProviderLimiter.reset();
+    globalTokenBudgetManager.reset();
+    vi.spyOn(globalProviderLimiter, 'run').mockImplementation(async (_req: any, fn: () => Promise<any>) => fn());
+  });
+
+  afterEach(() => {
+    ProviderRegistry.register(new GeminiAdapter());
+    ProviderRegistry.register(new NvidiaAdapter());
+    ProviderRegistry.register(new GroqAdapter());
+    ProviderRegistry.register(new CloudflareAdapter());
+    ProviderRegistry.register(new OpenRouterAdapter());
+    ProviderRegistry.register(new CohereAdapter());
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('raises practical caps to real model capacity for the 1M families without changing real max', () => {
+    for (const [provider, model] of [
+      ['gemini', 'gemini-3.6-flash'],
+      ['gemini', 'gemini-3.8-flash'],
+      ['gemini', 'gemini-4-helium'],
+      ['nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b'],
+      ['nvidia', 'nvidia/nemotron-3-ultra-550b-a55b'],
+      ['nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'],
+      ['openrouter', 'nvidia/nemotron-3.5-lightning:free'],
+    ] as const) {
+      const real = getModelOutputProfile(provider, model).realMaxOutputTokens;
+      expect(real).toBeGreaterThan(16_000);
+      expect(getPracticalMaxOutputTokens(provider, model, 'Risk Critic', 'critic')).toBe(real);
+    }
+  });
+
+  it('analyst maxTokens 800 at high sends reserve + answer + margin, and xhigh sends more', async () => {
+    const calls: Array<{ maxTokens?: number }> = [];
+    ProviderRegistry.register({
+      providerName: 'nvidia',
+      async call(opts: any) {
+        calls.push({ maxTokens: opts.config?.maxTokens });
+        return jsonOk;
+      },
+    } as any);
+    const agent = new Agent(
+      'Quant Proposer',
+      'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      'nvidia',
+      'nv-key',
+      undefined,
+      [],
+      lbStub,
+      'a1'
+    );
+    agent.preserveFallbackOrder = true;
+    await agent.run('Propose quant picks', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+      maxTokens: 800,
+      thinkingLevel: 'high',
+    }).catch(() => {});
+    const high = calls[0]?.maxTokens;
+    const highCap = getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Quant Proposer', 'a1', {
+      visibleAnswerCap: 800,
+      thinkingLevel: 'high',
+    });
+    expect(highCap.thinkingTokens).toBe(21_504);
+    expect(high).toBeGreaterThanOrEqual(highCap.thinkingTokens + 800);
+    expect(high).toBe(22_816);
+
+    calls.length = 0;
+    await agent.run('Propose quant picks', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+      maxTokens: 800,
+      thinkingLevel: 'xhigh',
+    }).catch(() => {});
+    const xhigh = calls[0]?.maxTokens;
+    expect(xhigh).toBeGreaterThan(high!);
+    expect(xhigh).toBe(32_032);
+  });
+
+  it('critic 2000 and manager 3584 keep their visible answer room at high and xhigh', async () => {
+    const geminiCritic = getSeatOutputCap('gemini', 'gemini-4-helium', 'Risk Critic', 'critic', {
+      visibleAnswerCap: 2_000,
+      thinkingLevel: 'high',
+    });
+    expect(geminiCritic.thinkingTokens).toBe(21_504);
+    expect(geminiCritic.cap - geminiCritic.thinkingTokens).toBeGreaterThanOrEqual(2_000);
+    expect(geminiCritic.cap).toBe(24_016);
+    expect(
+      getSeatOutputCap('gemini', 'gemini-4-helium', 'Risk Critic', 'critic', {
+        visibleAnswerCap: 2_000,
+        thinkingLevel: 'xhigh',
+      }).cap
+    ).toBe(33_232);
+
+    const calls: Array<{ maxTokens?: number }> = [];
+    ProviderRegistry.register({
+      providerName: 'gemini',
+      async call(opts: any) {
+        calls.push({ maxTokens: opts.config?.maxTokens });
+        return jsonOk;
+      },
+    } as any);
+    const manager = new Agent(
+      'Manager Node',
+      'gemini-4-helium',
+      'gemini',
+      'gem-key',
+      undefined,
+      [],
+      lbStub,
+      'manager'
+    );
+    manager.preserveFallbackOrder = true;
+    await manager.run('Synthesize', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+      maxTokens: 3_584,
+      thinkingLevel: 'high',
+    }).catch(() => {});
+    expect(calls[0]?.maxTokens).toBe(25_600);
+    expect(calls[0]!.maxTokens! - 21_504).toBeGreaterThanOrEqual(3_584);
+
+    calls.length = 0;
+    await manager.run('Synthesize', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+      maxTokens: 3_584,
+      thinkingLevel: 'xhigh',
+    }).catch(() => {});
+    expect(calls[0]?.maxTokens).toBe(34_816);
+  });
+
+  it('timeout floor never drops below each role seat deadline but keeps provider ceilings', async () => {
+    const runRole = async (role: string, id: string, model: string, pageBudgetMs = 18_000) => {
+      const calls: Array<{ timeoutMs?: number }> = [];
+      ProviderRegistry.register({
+        providerName: 'gemini',
+        async call(opts: any) {
+          calls.push({ timeoutMs: opts.timeoutMs });
+          return jsonOk;
+        },
+      } as any);
+      const agent = new Agent(role, model, 'gemini', 'gem-key', undefined, [], lbStub, id);
+      agent.preserveFallbackOrder = true;
+      await agent.run('Analyze', new SwarmContext(), {
+        responseMimeType: 'application/json',
+        bypassCache: true,
+        seatTimeoutBudgetMs: pageBudgetMs,
+      }).catch(() => {});
+      return calls[0]?.timeoutMs;
+    };
+
+    expect(await runRole('Quant Proposer', 'a1', 'gemini-4-helium')).toBeGreaterThanOrEqual(ANALYST_CALL_DEADLINE_MS);
+    expect(await runRole('Risk Critic', 'critic', 'gemini-4-helium')).toBeGreaterThanOrEqual(CRITIC_CALL_DEADLINE_MS);
+    expect(await runRole('Manager Node', 'manager', 'gemini-4-helium')).toBeGreaterThanOrEqual(MANAGER_CALL_DEADLINE_MS);
+    // Gemini proposer keeps its 120s request ceiling even with a larger page budget.
+    expect(await runRole('Quant Proposer', 'a1', 'gemini-4-helium', 300_000)).toBeLessThanOrEqual(120_000);
+  });
+
+  it('OpenRouter uses the seat cap instead of the fixed 8192 default', async () => {
+    const bodies: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: any) => {
+        bodies.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }), {
+          status: 200,
+        });
+      })
+    );
+    await new OpenRouterAdapter().call({
+      modelName: 'nvidia/nemotron-3.5-lightning:free',
+      prompt: 'Audit',
+      apiKey: 'sk-or-v1-test',
+      role: 'Risk Critic',
+      agentId: 'critic',
+    } as any);
+    expect(bodies[0].max_tokens).toBe(12_000);
+    expect(bodies[0].max_tokens).not.toBe(8_192);
+
+    bodies.length = 0;
+    await new OpenRouterAdapter().call({
+      modelName: 'nvidia/nemotron-3.5-lightning:free',
+      prompt: 'Audit',
+      apiKey: 'sk-or-v1-test',
+      role: 'Risk Critic',
+      agentId: 'critic',
+      config: { maxTokens: 800, thinkingLevel: 'high' },
+    } as any);
+    expect(bodies[0].max_tokens).toBe(15_648);
+  });
+
+  it('keeps billing-preflight and catalog-probe output caps small', async () => {
+    const geminiResult = buildGeminiRequestConfig('gemini-4-helium', {
+      modelName: 'gemini-4-helium',
+      prompt: 'probe',
+      apiKey: 'k',
+      role: 'catalog-probe',
+      config: { maxTokens: 8 },
+    });
+    expect(geminiResult.maxOutputTokens).toBe(256);
+
+    const nvidiaBodies: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: any) => {
+        nvidiaBodies.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 });
+      })
+    );
+    await new NvidiaAdapter().call({
+      modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      prompt: 'probe',
+      apiKey: 'nv-key',
+      role: 'billing-preflight',
+      config: { maxTokens: 8 },
+    } as any);
+    expect(nvidiaBodies[0].max_tokens).toBe(8);
+
+    const openRouterBodies: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: any) => {
+        openRouterBodies.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 });
+      })
+    );
+    await new OpenRouterAdapter().call({
+      modelName: 'nvidia/nemotron-3.5-lightning:free',
+      prompt: 'probe',
+      apiKey: 'sk-or-v1-test',
+      role: 'billing-preflight',
+      config: { maxTokens: 8 },
+    } as any);
+    expect(openRouterBodies[0].max_tokens).toBe(8);
+  });
+});

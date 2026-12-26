@@ -63,7 +63,7 @@ describe("invented completion-token caps are removed", () => {
       apiKey: "k",
       config: { maxTokens: 800 },
     } as any);
-    expect(geminiCapped.maxOutputTokens).toBe(6_944);
+    expect(geminiCapped.maxOutputTokens).toBe(7_456);
 
     const geminiLiteCapped = buildGeminiRequestConfig("gemini-3.5-flash-lite", {
       modelName: "gemini-3.5-flash-lite",
@@ -71,8 +71,8 @@ describe("invented completion-token caps are removed", () => {
       apiKey: "k",
       config: { maxTokens: 800 },
     } as any);
-    // 800 + 2048 reasoning reserve, with the invented 4096 floor removed.
-    expect(geminiLiteCapped.maxOutputTokens).toBe(2_848);
+    // 800 visible answer + 2048 low reasoning reserve + 512 JSON margin.
+    expect(geminiLiteCapped.maxOutputTokens).toBe(3_360);
   });
 
   it("Omits low adapter defaults for OpenRouter, NVIDIA, Cloudflare, Cohere, and Groq", async () => {
@@ -222,6 +222,6 @@ describe("invented completion-token caps are removed", () => {
       role: "Risk Critic",
       config: { responseMimeType: "application/json", maxTokens: 800 },
     });
-    expect(bodies[0]?.max_tokens).toBe(4_896);
+    expect(bodies[0]?.max_tokens).toBe(5_408);
   });
 });

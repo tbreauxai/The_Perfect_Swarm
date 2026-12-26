@@ -159,7 +159,7 @@ describe('GeminiAdapter', () => {
             agentId: 'a1',
             config: { maxTokens: 200_000 }
         });
-        expect(huge.maxOutputTokens).toBe(GEMINI_SEAT_MAX_OUTPUT_TOKENS);
+        expect(huge.maxOutputTokens).toBe(65_536);
     });
 
     it('GEMINI_SEAT_MAX_OUTPUT_TOKENS is sent as maxOutputTokens for a Gemini seat, not the provider maximum', () => {
