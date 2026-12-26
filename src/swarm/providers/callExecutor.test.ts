@@ -578,36 +578,57 @@ describe('adapter retry integration', () => {
     expect(failingBodies.map((b) => b.model)).toEqual(['nvidia/nemotron-3.5-lightning:free', 'openrouter/free']);
   });
 
-  it('computes timeout retry budget against critic and manager reserves', () => {
+  it('computes timeout retry budget from the observed thinking rate and remaining seat window', () => {
     const controller = new AbortController();
     const now = 1_000_000;
-    Object.defineProperty(controller.signal, 'deadlineAt', { value: now + 200_000, configurable: true });
-
-    const skipped = resolveTimeoutRetryBudget({
+    const base = {
       signal: controller.signal,
-      retryTimeoutMs: 152_000,
-      now,
+      retryTimeoutMs: 240_000,
+      observedThinkingTokensPerSecond: 64,
+      thinkingTokensToFinish: 6_144,
       seat: 'a2',
-      runId: 'wf-budget'
-    });
+      runId: 'wf-budget',
+      now
+    };
+    // 6,144 thinking tokens at 64 tok/s = 96s retry + 120s tail reserve = 216s.
+    Object.defineProperty(controller.signal, 'deadlineAt', { value: now + 215_999, configurable: true });
+    const skipped = resolveTimeoutRetryBudget(base);
     expect(TIMEOUT_RETRY_RESERVE_MS).toBe(120_000);
     expect(skipped).toMatchObject({
       allowed: false,
-      remainingMs: 200_000,
-      neededMs: 272_000,
+      remainingMs: 215_999,
+      estimatedAttemptMs: 96_000,
+      neededMs: 216_000,
       reserveMs: 120_000,
+      observedThinkingTokensPerSecond: 64,
+      thinkingTokensToFinish: 6_144,
       seat: 'a2',
       runId: 'wf-budget'
     });
 
-    Object.defineProperty(controller.signal, 'deadlineAt', { value: now + 272_000, configurable: true });
+    Object.defineProperty(controller.signal, 'deadlineAt', { value: now + 250_589, configurable: true });
+    expect(resolveTimeoutRetryBudget(base)).toMatchObject({
+      allowed: true,
+      remainingMs: 250_589,
+      neededMs: 216_000
+    });
+
+    // A retry that does not fit the seat's own remaining window is refused.
+    expect(resolveTimeoutRetryBudget({ ...base, seatRemainingMs: 180_000 })?.allowed).toBe(false);
+    expect(resolveTimeoutRetryBudget({ ...base, seatRemainingMs: 220_000 })?.allowed).toBe(true);
+
+    // Observed attempt tokens/elapsed derive the same real rate without an explicit rate.
+    Object.defineProperty(controller.signal, 'deadlineAt', { value: now + 250_589, configurable: true });
     expect(resolveTimeoutRetryBudget({
       signal: controller.signal,
-      retryTimeoutMs: 152_000,
+      retryTimeoutMs: 240_000,
       now,
       seat: 'a2',
-      runId: 'wf-budget'
-    })?.allowed).toBe(true);
+      runId: 'wf-budget',
+      observedThinkingTokens: 6_400,
+      observedAttemptMs: 100_000,
+      thinkingTokensToFinish: 6_400
+    })).toMatchObject({ allowed: true, estimatedAttemptMs: 100_000, neededMs: 220_000 });
   });
 
   it('skips the a2 NVIDIA timeout retry when the remaining run budget cannot hold it plus reserves', async () => {
@@ -646,7 +667,9 @@ describe('adapter retry integration', () => {
       expect(skipLine).toContain('seat=a2');
       expect(skipLine).toContain('retry skipped');
       expect(skipLine).toContain('remainingMs=');
-      expect(skipLine).toContain('neededMs=270000');
+      expect(skipLine).toContain('neededMs=216000');
+      expect(skipLine).toContain('estimatedAttemptMs=96000');
+      expect(skipLine).toContain('thinkingRate=64');
       expect(skipLine).toContain('runId=wf-budget-a2');
     } finally {
       warnSpy.mockRestore();

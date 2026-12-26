@@ -6,8 +6,8 @@ import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
-import { GEMINI_REQUEST_POLICY, getModelOutputProfile, getProposerOutputTokenFloor, isGeminiProposerSeat } from '../capabilityRegistry.ts';
-import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
+import { GEMINI_REQUEST_POLICY, getModelOutputProfile, isGeminiProposerSeat } from '../capabilityRegistry.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, recordObservedThinkingRate, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 import { StreamWatchdog, isVisibleJsonComplete, visibleAnswerCapExceeded } from './streaming.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 
@@ -86,14 +86,9 @@ export function buildGeminiRequestConfig(
         const proposedTokens = appliedWire
             ? Math.max(1, Math.floor(Number(options.config?.maxTokens) || 0))
             : seatCap.cap;
-        const proposerTokenFloor = getProposerOutputTokenFloor('gemini', effectiveModelName, options.agentId, options.role);
-        const flooredMaxOutputTokens = Math.max(
-            proposedTokens,
-            Math.min(proposerTokenFloor, modelProfile.realMaxOutputTokens, practicalMax)
-        );
         reqConfig.maxOutputTokens = Math.max(
             1,
-            Math.min(flooredMaxOutputTokens, modelProfile.realMaxOutputTokens, practicalMax)
+            Math.min(proposedTokens, modelProfile.realMaxOutputTokens, practicalMax)
         );
     }
     if (options.systemInstruction) {
@@ -229,13 +224,18 @@ export class GeminiAdapter implements ProviderAdapter {
         };
         const logSeatShape = (cfg: any, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0, completionTokens = 0, streamed = false): void => {
             if (options.role === BILLING_PREFLIGHT_ROLE) return;
+            const wireCap = Number(cfg?.maxOutputTokens) || 0;
             console.warn(formatSeatShapeLog({
                 seat: seatId,
+                provider: this.providerName,
                 model: effectiveModelName,
+                thinkingLevel: resolveThinkingLevel(options.config ?? {}),
+                visibleCap: resolveVisibleAnswerCap(options.config as any) ?? 0,
+                wireCap,
                 promptTokens,
                 tools: requestedToolCount,
                 toolSchemaChars: requestedToolSchemaChars,
-                maxTokens: Number(cfg?.maxOutputTokens) || 0,
+                maxTokens: wireCap,
                 stream: streamed,
                 finishReason,
                 completionTokens,
@@ -310,6 +310,7 @@ export class GeminiAdapter implements ProviderAdapter {
             }
         };
 
+        const progress = { thinkingChars: 0 };
         const executeStreamingGeneration = async (cfg: any): Promise<any> => {
             throwIfAborted(options.signal);
             (options.onRequest || options.config?.onProviderRequest)?.({
@@ -378,7 +379,10 @@ export class GeminiAdapter implements ProviderAdapter {
                     const parts = chunk?.candidates?.[0]?.content?.parts;
                     if (Array.isArray(parts)) {
                         for (const part of parts) {
-                            if (part?.thought === true) continue;
+                            if (part?.thought === true) {
+                                if (typeof part?.text === 'string') progress.thinkingChars += part.text.length;
+                                continue;
+                            }
                             if (typeof part?.text !== 'string' || !part.text.length) continue;
                             visibleText += part.text;
                             if (visibleAnswerCapExceeded(visibleText, visibleAnswerCap)) {
@@ -444,6 +448,7 @@ export class GeminiAdapter implements ProviderAdapter {
         };
 
         const runAttempt = async (directive: { removeFormat: boolean }): Promise<string> => {
+            progress.thinkingChars = 0;
             const activeConfig = { ...reqConfig };
             if (directive.removeFormat) {
                 delete activeConfig.responseMimeType;
@@ -458,6 +463,10 @@ export class GeminiAdapter implements ProviderAdapter {
                 attemptUsedStream = generated.streamed;
             } catch (error: any) {
                 if (options.signal?.aborted) throw createAbortError('Run aborted');
+                if (error && typeof error === 'object' && progress.thinkingChars > 0) {
+                    error.observedThinkingTokens = Math.max(1, Math.ceil(progress.thinkingChars / 4));
+                    error.observedAttemptMs = Math.max(1, Date.now() - generationStartedAt);
+                }
                 logSeatShape(activeConfig, estimatedPromptTokens, 'unknown', 0, 0, attemptUsedStream);
                 const errStr = String(error?.message || error || '');
                 const errStatus = typeof error?.status === 'number' ? error.status : undefined;
@@ -536,6 +545,10 @@ export class GeminiAdapter implements ProviderAdapter {
 
             const durationMs = Date.now() - startTime;
             globalTelemetryCollector.recordModelLatency(durationMs);
+            const observedThoughtTokens = Number(response?.usageMetadata?.thoughtsTokenCount) || Math.ceil(progress.thinkingChars / 4);
+            if (observedThoughtTokens > 0 && durationMs > 0) {
+                recordObservedThinkingRate(this.providerName, effectiveModelName, observedThoughtTokens, durationMs);
+            }
             const rawText = typeof response?.text === 'string'
                 ? response.text
                 : (Array.isArray(response?.candidates?.[0]?.content?.parts)

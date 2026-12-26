@@ -132,9 +132,9 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(result.summary).toBe('groq-after-max-tokens');
     expect(calls.filter((c) => c.provider === 'gemini')).toHaveLength(1);
     expect(calls.filter((c) => c.provider === 'groq')).toHaveLength(1);
-    expect(calls[0]?.maxTokens).toBe(12_000);
+    expect(calls[0]?.maxTokens).toBe(7_456);
     expect(calls[0]?.timeoutMs).toBe(120_000);
-    expect(calls[1]?.maxTokens).toBe(12_000);
+    expect(calls[1]?.maxTokens).toBe(2_336);
     expect(context.events.some((e: any) => e.action === 'Seat Model Skipped for Run' && e.output?.reason === 'max_tokens')).toBe(true);
     expect(getSeatModelFailure(context, 'a1', 'gemini', 'gemini-4-helium')).toBe('max_tokens');
   });
@@ -378,7 +378,7 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(JSON.stringify(res.report)).toContain('groq-after-gemini-timeout');
     expect(geminiCalls).toHaveLength(1);
     expect(geminiCalls[0]?.timeoutMs).toBeGreaterThanOrEqual(120_000);
-    expect(geminiCalls[0]?.maxTokens).toBeGreaterThanOrEqual(12_000);
+    expect(geminiCalls[0]?.maxTokens).toBe(4_672);
   });
 
   it('keeps the 242s NVIDIA call deadline and 240s request timeout when a1 primary is NVIDIA', async () => {
@@ -443,6 +443,6 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(getSeatCallDeadlineMs('nvidia', 'a2', 'Market Proposer')).toBe(242_000);
     expect(seen[0]?.model).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
     expect(seen[0]?.timeoutMs).toBe(240_000);
-    expect(seen[0]?.maxTokens).toBeGreaterThanOrEqual(12_000);
+    expect(seen[0]?.maxTokens).toBe(9_656);
   });
 });

@@ -521,7 +521,7 @@ describe('NvidiaAdapter', () => {
         expect(result).toBe('{"reasoning_output":"valid"}');
     });
 
-    it('NVIDIA_SEAT_MAX_OUTPUT_TOKENS keeps a2 Nvidia reasoning seat at the seat cap, not the provider maximum', async () => {
+    it('computed wire cap keeps a2 Nvidia reasoning seat below the provider maximum', async () => {
         expect(NVIDIA_SEAT_MAX_OUTPUT_TOKENS).toBe(16_000);
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
@@ -554,13 +554,13 @@ describe('NvidiaAdapter', () => {
             config: { responseMimeType: 'application/json' }
         });
 
-        expect(capturedBodies[0].max_tokens).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
+        expect(capturedBodies[0].max_tokens).toBe(7_456);
         expect(capturedBodies[0].max_tokens).not.toBe(131_072);
-        expect(capturedBodies[1].max_tokens).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
+        expect(capturedBodies[1].max_tokens).toBe(5_408);
         expect(capturedBodies[1].max_tokens).not.toBe(65_536);
     });
 
-    it('gives a2 Market Proposer on super-vl the 240s timeout, one retry, 12000+ output tokens, and thinking ON', async () => {
+    it('gives a2 Market Proposer on super-vl the 240s timeout, one retry, computed reserve+answer output tokens, and thinking ON', async () => {
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
         const capturedTimeouts: number[] = [];
@@ -590,7 +590,7 @@ describe('NvidiaAdapter', () => {
             expect(attempts).toBe(2);
             expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
             expect(capturedBodies[0].reasoning_effort).toBe('low');
-            expect(capturedBodies[0].max_tokens).toBeGreaterThanOrEqual(12000);
+            expect(capturedBodies[0].max_tokens).toBe(10_752);
             expect(capturedTimeouts).toEqual([MARKET_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS]);
             expect(MARKET_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(240_000);
         } finally {
@@ -598,7 +598,7 @@ describe('NvidiaAdapter', () => {
         }
     });
 
-    it('lifts a low caller max_tokens to at least 12000 for an a2 Nvidia super-vl proposer seat', async () => {
+    it('adds the reserve and margin to a low caller max_tokens for an a2 Nvidia super-vl proposer seat', async () => {
         const adapter = new NvidiaAdapter();
         let capturedBody: any = null;
         globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
@@ -622,7 +622,7 @@ describe('NvidiaAdapter', () => {
             config: { responseMimeType: 'application/json', maxTokens: 1200 }
         });
 
-        expect(capturedBody.max_tokens).toBeGreaterThanOrEqual(12000);
+        expect(capturedBody.max_tokens).toBe(7_856);
         expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
     });
 
@@ -727,7 +727,7 @@ describe('NvidiaAdapter', () => {
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[seat-shape]'));
             expect(shapeLines).toEqual([
-                `[seat-shape] seat=a2 model=nvidia/nemotron-3.5-super-vl-120b-a12b promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=18656 stream=false finishReason=stop completionTokens=9100 thoughtsTokenCount=0`
+                `[seat-shape] seat=a2 provider=nvidia model=nvidia/nemotron-3.5-super-vl-120b-a12b thinkingLevel=low visibleCap=12000 wireCap=18656 promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=18656 stream=false finishReason=stop completionTokens=9100 thoughtsTokenCount=0`
             ]);
         } finally {
             warnSpy.mockRestore();
@@ -940,7 +940,7 @@ describe('NvidiaAdapter', () => {
             const lines = warnSpy.mock.calls.map((args) => args.join(' '));
             const budgetLines = lines.filter((line) => line.includes('[seat-budget]'));
             expect(budgetLines).toEqual([
-                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15`
+                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15 thinkingLevel=low visibleCap=0 wireCap=5408`
             ]);
         } finally {
             warnSpy.mockRestore();

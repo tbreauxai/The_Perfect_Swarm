@@ -72,7 +72,6 @@ import { isBlockedBuiltinTool } from './tools/registry.ts';
 import { throwIfAborted, isAbortError, combineSignals } from './utils/abort.ts';
 import {
   getModelCapabilities,
-  getProposerOutputTokenFloor,
   getSeatRuntimeBudget,
   GEMINI_REQUEST_POLICY,
   QUANT_NVIDIA_CALL_DEADLINE_MS,
@@ -426,6 +425,7 @@ export class Agent {
     public disableFallback = false;
     public peerPrimaryModels?: string[];
     public peerPrimaryTargets?: AnalystPeerTarget[];
+    public defaultRunConfig?: Partial<AgentRunConfig>;
 
     constructor(
         role: string,
@@ -481,6 +481,9 @@ export class Agent {
     }
 
     async run(prompt: string, context: SwarmContext, config?: AgentRunConfig): Promise<any> {
+        if (this.defaultRunConfig) {
+            config = { ...this.defaultRunConfig, ...(config || {}) } as AgentRunConfig;
+        }
         const startTime = Date.now();
         const runSignal = config?.signal || ((context as any)?.abortSignal as AbortSignal | undefined);
         throwIfAborted(runSignal);
@@ -1315,21 +1318,10 @@ export class Agent {
                         this.id || seatHint,
                         { visibleAnswerCap, thinkingLevel }
                     );
-                    const proposerTokenFloor = getProposerOutputTokenFloor(
-                        String(currentTarget.provider),
-                        currentTarget.modelName || this.modelName,
-                        seatHint,
-                        this.role
-                    );
-                    const boundedProposerFloor = Math.min(
-                        proposerTokenFloor,
-                        seatOutputCap.realMaxOutputTokens,
-                        seatOutputCap.practicalMaxOutputTokens
-                    );
                     const effectiveMaxTokens = Math.max(
                         1,
                         Math.min(
-                            Math.max(seatOutputCap.cap, boundedProposerFloor),
+                            seatOutputCap.cap,
                             seatOutputCap.realMaxOutputTokens,
                             seatOutputCap.practicalMaxOutputTokens
                         )
@@ -1340,7 +1332,9 @@ export class Agent {
                         maxTokens: effectiveMaxTokens,
                         ...({
                             __seatOutputCapApplied: true,
-                            ...(visibleAnswerCap !== undefined ? { __visibleAnswerCap: visibleAnswerCap } : {})
+                            __visibleAnswerCap: visibleAnswerCap ?? seatOutputCap.answerTokens,
+                            __seatThinkingReserveTokens: seatOutputCap.thinkingTokens,
+                            __seatThinkingLevel: thinkingLevel
                         } as any)
                     };
                     // Dispatch-only provider override never goes to provider adapters.

@@ -5,7 +5,6 @@ import { SwarmContext } from '../context.ts';
 import { ProviderRegistry } from './registry.ts';
 import { NvidiaAdapter } from './nvidia.ts';
 import { globalProviderLimiter } from './limiter.ts';
-import { GEMINI_SEAT_MAX_OUTPUT_TOKENS } from '../capabilityRegistry.ts';
 
 describe('GeminiAdapter', () => {
     beforeEach(() => {
@@ -139,7 +138,7 @@ describe('GeminiAdapter', () => {
         })).rejects.toThrow(/\[RATE_LIMIT_429\] Gemini quota\/rate limit exceeded/);
     });
 
-    it('lifts a low caller maxOutputTokens to at least 12000 for a Gemini 3.8 Flash proposer seat and clamps to the model max', () => {
+    it('adds the reserve and margin to a low caller maxOutputTokens for a Gemini 3.8 Flash proposer seat and clamps to the model max', () => {
         const low = buildGeminiRequestConfig('gemini-3.8-flash', {
             modelName: 'gemini-3.8-flash',
             prompt: 'Propose quant picks',
@@ -148,7 +147,7 @@ describe('GeminiAdapter', () => {
             agentId: 'a1',
             config: { maxTokens: 64 }
         });
-        expect(low.maxOutputTokens).toBeGreaterThanOrEqual(12000);
+        expect(low.maxOutputTokens).toBe(4_672);
         expect(low.maxOutputTokens).toBeLessThanOrEqual(65536);
 
         const huge = buildGeminiRequestConfig('gemini-3.8-flash', {
@@ -162,7 +161,7 @@ describe('GeminiAdapter', () => {
         expect(huge.maxOutputTokens).toBe(65_536);
     });
 
-    it('GEMINI_SEAT_MAX_OUTPUT_TOKENS is sent as maxOutputTokens for a Gemini seat, not the provider maximum', () => {
+    it('computed wire cap is sent as maxOutputTokens for a Gemini seat, not the provider maximum', () => {
         const cfg = buildGeminiRequestConfig('gemini-3.8-flash', {
             modelName: 'gemini-3.8-flash',
             prompt: 'Propose quant picks',
@@ -171,11 +170,11 @@ describe('GeminiAdapter', () => {
             agentId: 'a1',
             config: { maxTokens: 64, responseMimeType: 'application/json' }
         });
-        expect(cfg.maxOutputTokens).toBe(GEMINI_SEAT_MAX_OUTPUT_TOKENS);
+        expect(cfg.maxOutputTokens).toBe(4_672);
         expect(cfg.maxOutputTokens).not.toBe(65_536);
     });
 
-    it('gives a Gemini 3.8 Flash proposer seat one 120s attempt with at least 12000 output tokens (no timeout retry pair)', async () => {
+    it('gives a Gemini 3.8 Flash proposer seat one 120s attempt with the computed output cap (no timeout retry pair)', async () => {
         const generateContentMock = vi.fn().mockRejectedValue(new Error('[TIMEOUT] Gemini request timed out after 120000ms.'));
         const adapter = new GeminiAdapter();
         await expect(adapter.call({
@@ -189,7 +188,7 @@ describe('GeminiAdapter', () => {
             config: { maxTokens: 64, responseMimeType: 'application/json' }
         })).rejects.toThrow(/\[TIMEOUT\]/);
         expect(generateContentMock).toHaveBeenCalledTimes(1);
-        expect(generateContentMock.mock.calls[0]?.[0].config.maxOutputTokens).toBeGreaterThanOrEqual(12_000);
+        expect(generateContentMock.mock.calls[0]?.[0].config.maxOutputTokens).toBe(4_672);
     });
 
     it('L42: retries a timeout once and succeeds if the second attempt completes', async () => {

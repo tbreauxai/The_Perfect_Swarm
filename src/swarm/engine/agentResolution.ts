@@ -20,6 +20,19 @@ import {
 } from '../seatChainPolicy.ts';
 
 const safeEnv = typeof process !== "undefined" ? process.env : {} as Record<string, string | undefined>;
+
+/** Carry configured thinking level/effort from the agent profile into Agent.run without changing it. */
+function applyAgentThinkingDefaults(agent: Agent, config?: AgentConfig): void {
+    if (!config) return;
+    const cfg = config as Record<string, any>;
+    const defaults: Record<string, any> = {};
+    for (const key of ['thinkingLevel', 'thinking_level', 'thinkingConfig', 'reasoning_effort', 'reasoningEffort', 'reasoning']) {
+        if (cfg[key] !== undefined) defaults[key] = cfg[key];
+    }
+    if (Object.keys(defaults).length > 0) {
+        agent.defaultRunConfig = defaults;
+    }
+}
 export interface ExperimentResolutionResult {
     activeExperiment?: AgentExperiment;
     activeVariant?: AgentVariantConfig;
@@ -394,6 +407,7 @@ export function resolveSwarmAgents(
     managerAgent.preserveFallbackOrder = true;
     managerAgent.id = managerConfig.id || managerConfig.role || 'manager';
     managerAgent.maxTokens = managerConfig.maxTokens;
+    applyAgentThinkingDefaults(managerAgent, managerConfig);
     managerAgent.disableFallback = !!settings?.disableFallback;
 
     const analysts: Agent[] = [];
@@ -415,6 +429,7 @@ export function resolveSwarmAgents(
         }
         analyst.id = ac.id || ac.role;
         analyst.maxTokens = ac.maxTokens;
+        applyAgentThinkingDefaults(analyst, ac);
         analyst.disableFallback = !!(settings?.disableFallback || (ac as any).disableFallback || (ac as any).strictProvider);
         if (desc.preserveFallbackOrder) {
             analyst.preserveFallbackOrder = true;
@@ -427,6 +442,7 @@ export function resolveSwarmAgents(
         dedicatedCriticAgent = new Agent(criticSeat.role, criticSeat.modelName, criticSeat.provider, criticSeat.apiKey, criticSeat.aiClient, criticSeat.fallbacks);
         dedicatedCriticAgent.id = criticSeat.config?.id || criticSeat.role || 'critic';
         dedicatedCriticAgent.maxTokens = criticSeat.config?.maxTokens;
+        applyAgentThinkingDefaults(dedicatedCriticAgent, criticSeat.config);
         dedicatedCriticAgent.disableFallback = !!(criticSeat.config as any)?.strictProvider;
         dedicatedCriticAgent.preserveFallbackOrder = true;
     }

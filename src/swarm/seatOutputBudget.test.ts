@@ -208,7 +208,7 @@ describe('Stage 1 thinking output budget', () => {
       role: 'Risk Critic',
       agentId: 'critic',
     } as any);
-    expect(bodies[0].max_tokens).toBe(12_000);
+    expect(bodies[0].max_tokens).toBe(5_408);
     expect(bodies[0].max_tokens).not.toBe(8_192);
 
     bodies.length = 0;
@@ -266,5 +266,133 @@ describe('Stage 1 thinking output budget', () => {
       config: { maxTokens: 8 },
     } as any);
     expect(openRouterBodies[0].max_tokens).toBe(8);
+  });
+
+  it('analyst high sends the computed wire cap in the actual NVIDIA request body and [seat-shape] log', async () => {
+    const bodies: any[] = [];
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: any) => {
+        bodies.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({
+          choices: [{ message: { content: jsonOk }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 3299, completion_tokens: 1200 }
+        }), { status: 200, headers: { 'content-type': 'application/json' } });
+      })
+    );
+    const agent = new Agent(
+      'Market Proposer',
+      'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      'nvidia',
+      'nv-key',
+      undefined,
+      [],
+      lbStub,
+      'a2'
+    );
+    agent.preserveFallbackOrder = true;
+    await agent.run('Propose market picks', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+      noRetry: true,
+      thinkingLevel: 'high',
+    }).catch(() => {});
+    expect(bodies.length).toBeGreaterThanOrEqual(1);
+    expect(bodies.at(-1).max_tokens).toBe(22_816);
+    const shapeLines = warnSpy.mock.calls
+      .map((args) => args.join(' '))
+      .filter((line) => line.includes('[seat-shape]'));
+    expect(shapeLines.length).toBeGreaterThanOrEqual(1);
+    expect(shapeLines[0]).toContain('provider=nvidia');
+    expect(shapeLines[0]).toContain('model=nvidia/nemotron-3.5-super-vl-120b-a12b');
+    expect(shapeLines[0]).toContain('thinkingLevel=high');
+    expect(shapeLines[0]).toContain('visibleCap=800');
+    expect(shapeLines[0]).toContain('wireCap=22816');
+    expect(shapeLines[0]).toContain('maxTokens=22816');
+  });
+
+  it('analyst high sends the computed wire cap in the actual Gemini streaming request config', async () => {
+    const configs: any[] = [];
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const aiClient = {
+      models: {
+        generateContentStream: vi.fn(async (params: any) => {
+          configs.push(params.config);
+          return (async function* () {
+            yield { text: jsonOk, candidates: [{ content: { parts: [{ text: jsonOk }] }, finishReason: 'STOP' }] };
+          })();
+        })
+      }
+    };
+    const agent = new Agent(
+      'Quant Proposer',
+      'gemini-3.8-flash',
+      'gemini',
+      'gem-key',
+      aiClient as any,
+      [],
+      lbStub,
+      'a1'
+    );
+    agent.preserveFallbackOrder = true;
+    await agent.run('Propose quant picks', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+      noRetry: true,
+      thinkingLevel: 'high',
+    }).catch(() => {});
+    expect(configs.length).toBeGreaterThanOrEqual(1);
+    expect(configs.at(-1).maxOutputTokens).toBe(15_648);
+    const shapeLines = warnSpy.mock.calls
+      .map((args) => args.join(' '))
+      .filter((line) => line.includes('[seat-shape]'));
+    expect(shapeLines.length).toBeGreaterThanOrEqual(1);
+    expect(shapeLines[0]).toContain('provider=gemini');
+    expect(shapeLines[0]).toContain('model=gemini-3.8-flash');
+    expect(shapeLines[0]).toContain('thinkingLevel=high');
+    expect(shapeLines[0]).toContain('visibleCap=800');
+    expect(shapeLines[0]).toContain('wireCap=15648');
+  });
+
+  it('carries agent-profile thinking level into the request body without changing it', async () => {
+    const bodies: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: any) => {
+        bodies.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ choices: [{ message: { content: jsonOk }, finish_reason: 'stop' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      })
+    );
+    const { resolveSwarmAgents } = await import('./engine/agentResolution.ts');
+    const resolved = resolveSwarmAgents({
+      nvidiaApiKey: 'nv-key',
+      disableFallback: true,
+      agents: [
+        { id: 'manager', role: 'Manager Node', provider: 'simulated', model: 'mock' },
+        {
+          id: 'a2',
+          role: 'Market Proposer',
+          provider: 'nvidia',
+          model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+          thinkingLevel: 'high',
+          reasoning_effort: 'high',
+          maxTokens: 800
+        } as any
+      ]
+    } as any, undefined);
+    const a2 = resolved.analysts.find((a) => a.id === 'a2')!;
+    expect(a2).toBeDefined();
+    await a2.run('Propose market picks', new SwarmContext(), {
+      responseMimeType: 'application/json',
+      bypassCache: true,
+      noRetry: true
+    }).catch(() => {});
+    expect(bodies.at(-1).max_tokens).toBe(22_816);
+    expect(bodies.at(-1).reasoning_effort).toBe('high');
+    expect(bodies.at(-1).chat_template_kwargs?.enable_thinking).toBe(true);
   });
 });

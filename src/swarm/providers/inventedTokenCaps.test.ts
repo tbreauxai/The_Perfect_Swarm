@@ -10,7 +10,6 @@ import { CloudflareAdapter } from "./cloudflare.ts";
 import { CohereAdapter } from "./cohere.ts";
 import { GroqAdapter } from "./groq.ts";
 import { buildGeminiRequestConfig } from "./gemini.ts";
-import { DEFAULT_SEAT_MAX_OUTPUT_TOKENS, GEMINI_SEAT_MAX_OUTPUT_TOKENS, NVIDIA_SEAT_MAX_OUTPUT_TOKENS } from "../capabilityRegistry.ts";
 import * as scorecardModule from "../engine/scorecard.ts";
 import * as scorecardCriticModule from "../engine/scorecardCritic.ts";
 
@@ -55,7 +54,7 @@ describe("invented completion-token caps are removed", () => {
       prompt: "Audit",
       apiKey: "k",
     } as any);
-    expect(gemini.maxOutputTokens).toBe(GEMINI_SEAT_MAX_OUTPUT_TOKENS);
+    expect(gemini.maxOutputTokens).toBe(7_456);
 
     const geminiCapped = buildGeminiRequestConfig("gemini-4-helium", {
       modelName: "gemini-4-helium",
@@ -123,12 +122,12 @@ describe("invented completion-token caps are removed", () => {
       config: { groqMode: "chat" },
     });
 
-    expect(bodies[0]?.max_tokens).toBe(DEFAULT_SEAT_MAX_OUTPUT_TOKENS);
-    expect(bodies[1]?.max_tokens).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
-    expect(bodies[2]?.max_tokens).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
-    expect(bodies[3]?.max_tokens).toBe(DEFAULT_SEAT_MAX_OUTPUT_TOKENS);
+    expect(bodies[0]?.max_tokens).toBe(5_408);
+    expect(bodies[1]?.max_tokens).toBe(7_456);
+    expect(bodies[2]?.max_tokens).toBe(800);
+    expect(bodies[3]?.max_tokens).toBe(7_456);
     expect(bodies[4]?.max_tokens).toBe(8_192);
-    expect(bodies[5]?.max_tokens).toBe(DEFAULT_SEAT_MAX_OUTPUT_TOKENS);
+    expect(bodies[5]?.max_tokens).toBe(12_000);
     // Groq: 7,000 TPM - ceil(4,000 / 4) = 6,000, not the old 2,000 chat cap or 1,500 gpt-oss cap.
     expect(bodies[6]?.max_tokens).toBe(6_000);
     expect(bodies[6]?.max_completion_tokens).toBe(6_000);
@@ -210,7 +209,7 @@ describe("invented completion-token caps are removed", () => {
     expect(result.summary).toBe("visible-after-reasoning");
     expect(bodies.length).toBeGreaterThanOrEqual(1);
     const auditBody = bodies[bodies.length - 1]!;
-    expect(auditBody.max_tokens).toBe(DEFAULT_SEAT_MAX_OUTPUT_TOKENS);
+    expect(auditBody.max_tokens).toBe(5_408);
     expect(auditBody.max_tokens).toBeGreaterThan(800);
 
     // An explicit 800 cap still gets the reasoning reserve so hidden thinking cannot eat it.

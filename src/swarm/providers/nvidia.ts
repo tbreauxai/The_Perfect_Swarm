@@ -1,7 +1,7 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, getModelOutputProfile, getProposerOutputTokenFloor, getSeatOutputTokenCap, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
+import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, getModelOutputProfile, getSeatOutputTokenCap, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
 import { getPracticalMaxOutputTokens, getSeatOutputCap, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
 export { NVIDIA_REASONING_SEAT_TIMEOUT_MS };
@@ -121,14 +121,9 @@ export class NvidiaAdapter implements ProviderAdapter {
             const proposedTokens = appliedWire
                 ? Math.max(1, Math.floor(Number(options.config?.maxTokens) || 0))
                 : seatCap.cap;
-            const proposerTokenFloor = getProposerOutputTokenFloor('nvidia', options.modelName, options.agentId, options.role);
-            const flooredMaxTokens = Math.max(
-                proposedTokens,
-                Math.min(proposerTokenFloor, modelProfile.realMaxOutputTokens, practicalMax)
-            );
             maxTokens = Math.max(
                 1,
-                Math.min(flooredMaxTokens, modelProfile.realMaxOutputTokens, practicalMax)
+                Math.min(proposedTokens, modelProfile.realMaxOutputTokens, practicalMax)
             );
         }
         if (isQuantLightningFallback && !isBillingPreflight) {
@@ -139,7 +134,7 @@ export class NvidiaAdapter implements ProviderAdapter {
         if (!isBillingPreflight && timeoutMs < NVIDIA_REASONING_SEAT_TIMEOUT_MS) {
             const promptChars = String(options.systemInstruction || '').length + String(options.prompt || '').length;
             console.warn(
-                `[seat-budget] seat=${options.agentId || options.role || 'unknown'} timeoutMs=${timeoutMs} promptChars=${promptChars}`
+                `[seat-budget] seat=${options.agentId || options.role || 'unknown'} timeoutMs=${timeoutMs} promptChars=${promptChars} thinkingLevel=${resolveThinkingLevel(options.config ?? {})} visibleCap=${resolveVisibleAnswerCap(options.config as any) ?? 0} wireCap=${maxTokens}`
             );
         }
 
