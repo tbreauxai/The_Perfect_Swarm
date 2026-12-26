@@ -532,8 +532,7 @@ export class AnalysisLifecycle {
             const proposalRunConfig = {
                 responseMimeType: 'application/json',
                 bypassCache: attempt > 1,
-                groqMode: 'chat',
-                reasoning_effort: 'low'
+                groqMode: 'chat'
             };
             const parseProposalReply = (raw: any): any =>
                 raw && typeof raw === 'object' && !Array.isArray(raw)

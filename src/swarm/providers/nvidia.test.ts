@@ -588,7 +588,7 @@ describe('NvidiaAdapter', () => {
                 config: { responseMimeType: 'application/json', maxTokens: 4096 }
             })).rejects.toThrow(/\[TIMEOUT\]/);
             expect(attempts).toBe(2);
-            expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true, low_effort: true });
+            expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
             expect(capturedBodies[0].reasoning_effort).toBe('low');
             expect(capturedBodies[0].max_tokens).toBeGreaterThanOrEqual(12000);
             expect(capturedTimeouts).toEqual([MARKET_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS]);
@@ -623,10 +623,10 @@ describe('NvidiaAdapter', () => {
         });
 
         expect(capturedBody.max_tokens).toBeGreaterThanOrEqual(12000);
-        expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true, low_effort: true });
+        expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
     });
 
-    it('L42: Nemotron 3.5 Super reasoning-length empty completion retries once with thinking off, then succeeds', async () => {
+    it('L42: Nemotron 3.5 Super reasoning-length empty completion fails once with thinking ON (no same-model retry)', async () => {
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
         globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
@@ -655,21 +655,18 @@ describe('NvidiaAdapter', () => {
             } as any;
         });
 
-        const result = await adapter.call({
+        await expect(adapter.call({
             apiKey: 'nvapi-test-key',
             modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
             prompt: 'Compile final slate',
             role: 'Manager Node',
             config: { responseMimeType: 'application/json', maxTokens: 4096 },
             timeoutMs: 15000
-        });
+        })).rejects.toThrow(/\[EMPTY_REASONING\]/);
 
-        expect(result).toBe('{"summary":"ok","picks":[]}');
-        expect(capturedBodies).toHaveLength(2);
-        expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true, low_effort: true });
+        expect(capturedBodies).toHaveLength(1);
+        expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
         expect(capturedBodies[0].reasoning_effort).toBe('low');
-        expect(capturedBodies[1].chat_template_kwargs).toEqual({ enable_thinking: false });
-        expect(capturedBodies[1].reasoning_effort).toBe('none');
     });
 
     it('adds hidden-reasoning room to a tight scorecard cap instead of capping 800 total', async () => {
@@ -697,7 +694,7 @@ describe('NvidiaAdapter', () => {
         });
 
         expect(capturedBody.max_tokens).toBe(6944);
-        expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true, low_effort: true });
+        expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
     });
 
     it('logs one [seat-shape] line per attempt with provider prompt tokens and tool schema size', async () => {
@@ -767,20 +764,17 @@ describe('NvidiaAdapter', () => {
             const shapeLines = warnSpy.mock.calls
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[seat-shape]'));
-            // Initial attempt plus the one bounded reduced-thinking retry.
-            expect(shapeLines).toHaveLength(2);
-            for (const line of shapeLines) {
-                expect(line).toContain('maxTokens=16000');
-                expect(line).toContain('finishReason=length');
-                expect(line).toContain('completionTokens=16000');
-                expect(line).toContain('thoughtsTokenCount=16000');
-            }
+            expect(shapeLines).toHaveLength(1);
+            expect(shapeLines[0]).toContain('maxTokens=16000');
+            expect(shapeLines[0]).toContain('finishReason=length');
+            expect(shapeLines[0]).toContain('completionTokens=16000');
+            expect(shapeLines[0]).toContain('thoughtsTokenCount=16000');
         } finally {
             warnSpy.mockRestore();
         }
     });
 
-    it('sends the documented thinking-budget control and keeps a content floor in the request body', async () => {
+    it('sends the pre-#484 Super-VL thinking-on body without low_effort or a retry flag', async () => {
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
         globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
@@ -790,7 +784,7 @@ describe('NvidiaAdapter', () => {
                 status: 200,
                 headers: new Headers(),
                 json: async () => ({
-                    choices: [{ message: { content: '{"seat":"ok"}' }, finish_reason: 'stop' }]
+                    choices: [{ message: { content: '{"picks":["A"]}' }, finish_reason: 'stop' }]
                 })
             } as any;
         });
@@ -803,172 +797,94 @@ describe('NvidiaAdapter', () => {
             agentId: 'a2',
             config: { responseMimeType: 'application/json' }
         });
-        await adapter.call({
-            apiKey: 'nvapi-test-key',
-            modelName: 'nvidia/nemotron-3-ultra-550b-a55b',
-            prompt: 'Audit this slate',
-            role: 'Risk Critic',
-            agentId: 'critic',
-            config: { responseMimeType: 'application/json' }
-        });
 
-        // Super-VL documents only reasoning_effort (none/low/high); its request template gives
-        // chat_template_kwargs precedence, so the low translation is sent explicitly.
-        expect(capturedBodies[0].max_tokens).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
+        expect(capturedBodies).toHaveLength(1);
         expect(capturedBodies[0].reasoning_effort).toBe('low');
-        expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true, low_effort: true });
+        expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
+        expect(capturedBodies[0].chat_template_kwargs.low_effort).toBeUndefined();
         expect(capturedBodies[0].reasoning_budget).toBeUndefined();
-
-        // Ultra documents numeric reasoning_budget; a quarter of the 16k cap stays free for content.
-        expect(capturedBodies[1].max_tokens).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
-        expect(capturedBodies[1].reasoning_budget).toBe(12_000);
-        expect(capturedBodies[1].reasoning_effort).toBe('low');
     });
 
-    it('retries Super-VL once with thinking off when reasoning eats the whole budget and content is empty', async () => {
+    it('removes numeric reasoning_budget from Ultra, Lightning, Nano Omni and Nemotron 3 Super bodies', async () => {
         const adapter = new NvidiaAdapter();
-        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const models = [
+            'nvidia/nemotron-3-ultra-550b-a55b',
+            'nvidia/nemotron-3.5-lightning-30b-a3b',
+            'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+            'nvidia/nemotron-3-super-120b'
+        ];
         const capturedBodies: any[] = [];
         globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
             capturedBodies.push(JSON.parse(opts.body));
-            if (capturedBodies.length === 1) {
-                return {
-                    ok: true,
-                    status: 200,
-                    headers: new Headers(),
-                    json: async () => ({
-                        choices: [{ message: { content: '' }, finish_reason: 'length' }],
-                        usage: { completion_tokens: 16000, completion_tokens_details: { reasoning_tokens: 16000 } }
-                    })
-                } as any;
-            }
             return {
                 ok: true,
                 status: 200,
                 headers: new Headers(),
                 json: async () => ({
-                    choices: [{ message: { content: '{"summary":"ok","picks":[]}' }, finish_reason: 'stop' }]
+                    choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }]
                 })
             } as any;
         });
-        try {
-            const result = await adapter.call({
+
+        for (const modelName of models) {
+            await adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName,
+                prompt: 'Audit this slate',
+                role: 'Risk Critic',
+                agentId: 'critic',
+                config: { responseMimeType: 'application/json' }
+            });
+        }
+
+        expect(capturedBodies).toHaveLength(models.length);
+        for (const body of capturedBodies) {
+            expect(body.reasoning_budget).toBeUndefined();
+            expect(body.reasoning_effort).toBe('low');
+            expect(body.chat_template_kwargs).toEqual({ enable_thinking: true });
+        }
+    });
+
+    it('passes configured high and xhigh reasoning effort to NVIDIA unchanged', async () => {
+        const adapter = new NvidiaAdapter();
+        const capturedBodies: any[] = [];
+        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
+            capturedBodies.push(JSON.parse(opts.body));
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({
+                    choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }]
+                })
+            } as any;
+        });
+
+        for (const effort of ['high', 'xhigh']) {
+            await adapter.call({
                 apiKey: 'nvapi-test-key',
                 modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
                 prompt: 'Propose market picks',
                 role: 'Market Proposer',
                 agentId: 'a2',
-                config: { responseMimeType: 'application/json' }
+                config: { responseMimeType: 'application/json', reasoning_effort: effort } as any
             });
+        }
 
-            expect(result).toBe('{"summary":"ok","picks":[]}');
-            expect(capturedBodies).toHaveLength(2);
-            expect(capturedBodies[0].reasoning_effort).toBe('low');
-            expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true, low_effort: true });
-            expect(capturedBodies[1].reasoning_effort).toBe('none');
-            expect(capturedBodies[1].chat_template_kwargs).toEqual({ enable_thinking: false });
-            expect(capturedBodies[1].max_tokens).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
-
-            const thinkingLines = warnSpy.mock.calls
-                .map((args) => args.join(' '))
-                .filter((line) => line.includes('[nvidia-thinking]'));
-            expect(thinkingLines[0]).toContain('attempt=1');
-            expect(thinkingLines[0]).toContain('reasoningEffort=low');
-            expect(thinkingLines[0]).toContain('reasoningBudget=12000');
-            expect(thinkingLines[0]).toContain('reason=initial');
-            expect(thinkingLines[1]).toContain('attempt=2');
-            expect(thinkingLines[1]).toContain('reasoningEffort=none');
-            expect(thinkingLines[1]).toContain('reasoningBudget=0');
-            expect(thinkingLines[1]).toContain('reason=empty_reasoning_retry_thinking_off');
-        } finally {
-            warnSpy.mockRestore();
+        expect(capturedBodies[0].reasoning_effort).toBe('high');
+        expect(capturedBodies[1].reasoning_effort).toBe('xhigh');
+        for (const body of capturedBodies) {
+            expect(body.chat_template_kwargs).toEqual({ enable_thinking: true });
+            expect(body.reasoning_budget).toBeUndefined();
         }
     });
 
-    it('retries a numeric-budget NVIDIA seat at half budget, then a fixed small floor, before succeeding', async () => {
-        const adapter = new NvidiaAdapter();
-        const capturedBodies: any[] = [];
-        const budgets: number[] = [];
-        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
-            const body = JSON.parse(opts.body);
-            capturedBodies.push(body);
-            budgets.push(body.reasoning_budget);
-            if (capturedBodies.length < 3) {
-                return {
-                    ok: true,
-                    status: 200,
-                    headers: new Headers(),
-                    json: async () => ({
-                        choices: [{ message: { content: '' }, finish_reason: 'length' }],
-                        usage: { completion_tokens: 16000, completion_tokens_details: { reasoning_tokens: 16000 } }
-                    })
-                } as any;
-            }
-            return {
-                ok: true,
-                status: 200,
-                headers: new Headers(),
-                json: async () => ({
-                    choices: [{ message: { content: '{"criticApproved":true}' }, finish_reason: 'stop' }]
-                })
-            } as any;
-        });
-
-        const result = await adapter.call({
-            apiKey: 'nvapi-test-key',
-            modelName: 'nvidia/nemotron-3-ultra-550b-a55b',
-            prompt: 'Audit this slate',
-            role: 'Risk Critic',
-            agentId: 'critic',
-            config: { responseMimeType: 'application/json' }
-        });
-
-        expect(result).toBe('{"criticApproved":true}');
-        expect(capturedBodies).toHaveLength(3);
-        expect(budgets).toEqual([12_000, 6_000, 1_024]);
-        expect(capturedBodies.every((body) => body.max_tokens === NVIDIA_SEAT_MAX_OUTPUT_TOKENS)).toBe(true);
-    });
-
-    it('leaves a healthy Super-VL reply untouched with a single request', async () => {
-        const adapter = new NvidiaAdapter();
-        const capturedBodies: any[] = [];
-        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
-            capturedBodies.push(JSON.parse(opts.body));
-            return {
-                ok: true,
-                status: 200,
-                headers: new Headers(),
-                json: async () => ({
-                    choices: [{ message: { content: '{"picks":["A"]}' }, finish_reason: 'stop' }],
-                    usage: { completion_tokens: 2100, completion_tokens_details: { reasoning_tokens: 1024 } }
-                })
-            } as any;
-        });
-
-        const result = await adapter.call({
-            apiKey: 'nvapi-test-key',
-            modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
-            prompt: 'Propose market picks',
-            role: 'Market Proposer',
-            agentId: 'a2',
-            config: { responseMimeType: 'application/json' }
-        });
-
-        expect(result).toBe('{"picks":["A"]}');
-        expect(capturedBodies).toHaveLength(1);
-        expect(capturedBodies[0].max_tokens).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
-        expect(capturedBodies[0].reasoning_effort).toBe('low');
-        expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true, low_effort: true });
-    });
-
-    it('skips the reduced-thinking retry and fails over when it cannot fit the seat deadline', async () => {
-        vi.useFakeTimers();
+    it('logs [EMPTY_REASONING] and fails over without reducing thinking or retrying', async () => {
         const adapter = new NvidiaAdapter();
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
         const capturedBodies: any[] = [];
         globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
             capturedBodies.push(JSON.parse(opts.body));
-            await new Promise((resolve) => setTimeout(resolve, 210_000));
             return {
                 ok: true,
                 status: 200,
@@ -980,27 +896,24 @@ describe('NvidiaAdapter', () => {
             } as any;
         });
         try {
-            const call = adapter.call({
+            await expect(adapter.call({
                 apiKey: 'nvapi-test-key',
                 modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
                 prompt: 'Propose market picks',
                 role: 'Market Proposer',
                 agentId: 'a2',
-                timeoutMs: NVIDIA_REASONING_SEAT_TIMEOUT_MS,
                 config: { responseMimeType: 'application/json' }
-            });
-            const expectation = expect(call).rejects.toThrow(/\[EMPTY_REASONING\]/);
-            await vi.advanceTimersByTimeAsync(210_000);
-            await expectation;
+            })).rejects.toThrow(/\[EMPTY_REASONING\]/);
 
             expect(capturedBodies).toHaveLength(1);
+            expect(capturedBodies[0].reasoning_effort).toBe('low');
+            expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
             const thinkingLines = warnSpy.mock.calls
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[nvidia-thinking]'));
-            expect(thinkingLines.some((line) => line.includes('reason=empty_reasoning_retry_skipped_no_deadline_room'))).toBe(true);
+            expect(thinkingLines.some((line) => line.includes('reason=empty_reasoning_failover'))).toBe(true);
         } finally {
             warnSpy.mockRestore();
-            vi.useRealTimers();
         }
     });
 
