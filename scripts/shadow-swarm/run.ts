@@ -69,12 +69,14 @@ import { mergeScorecardSeatPages } from '../../src/swarm/promptFitPolicy.ts';
 import { mergeManagerResponses } from '../../src/swarm/promptFitPolicy.ts';
 import {
   buildSnapshotBoardFreshness,
+  engineLegFromPlacedLine,
   filterScorecardForFreshness,
   runFreshnessSummary,
   runSteamSummary,
   seatFreshnessStats,
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
+import { evaluateEngineVetoRows } from './engineVeto.ts';
 import { getSeatFitBounds, seatContentFits, type FitSeatContentResult, type SeatFitPage, type SeatFitRecord } from '../../src/swarm/promptFitPolicy.ts';
 import { getModelCapabilities } from '../../src/swarm/capabilityRegistry.ts';
 
@@ -3008,11 +3010,21 @@ export async function runShadowSwarm(
         referenceTimeMs: boardFreshness.referenceTimeMs,
         slateDate: options.slateDate,
       });
+      const engineVetoByRow = evaluateEngineVetoRows({
+        legs: citedRows.map((row) => {
+          const rowEntry = rowMap.get(row);
+          return engineLegFromPlacedLine(row, rowEntry?.eventId, rowEntry?.text || '');
+        }),
+        rowMath: snapshot.rowMath ?? null,
+        snapshotData: snapshot.data,
+        now: runReferenceNow,
+      });
       const criticTaskEntries = buildCriticRowTask({
         citedRows,
         rowMap,
         citedLines: blackboard.citedRows,
         lineChecks: criticLineChecks,
+        engineVetoByRow,
         analysts: analystInput,
       });
       const rawCriticPrompt = buildCriticSeatPrompt(

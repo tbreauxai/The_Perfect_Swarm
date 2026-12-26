@@ -4,6 +4,7 @@ import type { SeatFitRecord } from '../../src/swarm/promptFitPolicy.ts';
 import type { RowLineMovement } from '../../src/swarm/tools/marketRowBinding.ts';
 import type { ProviderLimiterReport } from '../../src/swarm/providers/limiter.ts';
 import type { ProbabilityCalibrationResult } from '../../src/swarm/feedback/probabilityCalibration.ts';
+import type { EngineVetoLegResult } from './engineVeto.ts';
 
 export type ShadowSeatFit = SeatFitRecord;
 
@@ -86,6 +87,7 @@ export interface ShadowCriticRowTaskEntry {
   analystReasons: Array<{ seat: string; reason: string }>;
   lineCheck?: ShadowCriticLineCheck;
   lineMovement?: RowLineMovement;
+  engineVeto?: EngineVetoLegResult;
 }
 
 export interface ShadowSeatFreshnessStats {
@@ -155,7 +157,9 @@ export interface ShadowCriticLineGuardAdjustment {
     | 'relabeled_stale_line'
     | 'vetoed_stale_line'
     | 'vetoed_steam_against_leg'
-    | 'relabeled_steam_against_leg';
+    | 'relabeled_steam_against_leg'
+    | 'vetoed_engine_veto'
+    | 'relabeled_engine_veto';
   basis: string;
   note: string;
 }

@@ -1,4 +1,5 @@
 import { parseGameHeaders } from '../../src/swarm/context/gameHeaders.ts';
+import type { ShadowRowMathDocument } from './engineVeto.ts';
 
 export interface ShadowAgentConfig {
   id: string;
@@ -26,6 +27,8 @@ export interface ShadowSnapshot {
   agents: ShadowAgentConfig[];
   /** Sanitized settings for resolveSwarmAgents (no API keys from the snapshot). */
   settings: Record<string, any>;
+  /** Frozen row math exported with the snapshot (used by the shared engine veto rules). */
+  rowMath?: ShadowRowMathDocument | null;
 }
 
 export class ShadowSnapshotError extends Error {
@@ -228,6 +231,19 @@ function sanitizeSystemPrompts(raw: unknown): Record<string, string> | undefined
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+function parseRowMath(raw: unknown): ShadowRowMathDocument | null {
+  let value = raw;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!isRecord(value) || !isRecord(value.rows)) return null;
+  return value as ShadowRowMathDocument;
+}
+
 /**
  * Accepts either:
  * - an exported DuelOdds shadow snapshot ({ snapshot_id/metadata, request_body }), or
@@ -307,6 +323,12 @@ export function adaptShadowSnapshot(input: unknown): ShadowSnapshot {
   const parsedHeaders = parseGameHeaders(data, undefined);
   const eventIds = eventIdsRaw.length > 0 ? eventIdsRaw : parsedHeaders.map((header) => header.eventId).filter(Boolean);
 
+  const rawRowMath =
+    input.row_math ??
+    input.rowMath ??
+    (isRecord(body) ? (body.row_math ?? body.rowMath) : undefined);
+  const rowMath = parseRowMath(rawRowMath);
+
   const userPrompt = nonEmptyString(body.userPrompt) || nonEmptyString(body.userQuestion) || undefined;
   const snapshot: ShadowSnapshot = {
     snapshotId: findSnapshotId(input, body),
@@ -333,6 +355,7 @@ export function adaptShadowSnapshot(input: unknown): ShadowSnapshot {
       : {}),
     agents,
     settings,
+    ...(rowMath ? { rowMath } : {}),
   };
 
   return snapshot;

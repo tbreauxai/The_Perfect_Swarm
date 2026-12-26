@@ -9,21 +9,27 @@ import type { RowLineMovement } from '../../src/swarm/tools/marketRowBinding.ts'
 import type { ShadowSnapshot } from './adapter.ts';
 import { parseSnapshotUnifiedDossier } from './snapshotDossier.ts';
 import {
-  buildMovementRuleText,
   buildRowLineMovement,
   SHADOW_OPENING_LINE_MISSING,
   SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE,
   SHADOW_STEAM_MOVE_THRESHOLD_POINTS,
   SHADOW_STEAM_WINDOW_MINUTES,
 } from './lineMovement.ts';
+import {
+  buildEngineVetoRuleText,
+  ENGINE_LINE_STALE_MINUTES,
+  evaluateEngineVetoRows,
+  type EngineVetoLegInput,
+  type EngineVetoLegResult,
+} from './engineVeto.ts';
 import type {
   ShadowRunFreshnessSummary,
   ShadowSeatFreshnessStats,
   ShadowSteamSummary,
 } from './types.ts';
 
-/** Single freshness threshold shared by proposer, Critic, and lock gates. */
-export const SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES = 180;
+/** Single freshness threshold shared by proposer, Critic, and lock gates; reuses the engine stale-line constant. */
+export const SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES = ENGINE_LINE_STALE_MINUTES;
 
 export const SHADOW_LINE_FRESHNESS_AGE_UNAVAILABLE = 'age_unavailable' as const;
 export const SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE = 'stale_line_age_unavailable' as const;
@@ -49,6 +55,8 @@ export interface ShadowBoardFreshness {
   newestLineAgeMinutes: number | null;
   oldestEligibleLineAgeMinutes: number | null;
   newestEligibleLineAgeMinutes: number | null;
+  /** Per-row engine veto result computed from frozen row math and snapshot signals. */
+  engineVetoByRow?: Map<string, EngineVetoLegResult>;
 }
 
 function clean(value: unknown): string {
@@ -285,6 +293,32 @@ export function buildBoardFreshness(params: {
   };
 }
 
+export function engineLegFromPlacedLine(
+  rowId: string,
+  eventId: string | null | undefined,
+  placedLine: string
+): EngineVetoLegInput {
+  const text = clean(placedLine);
+  const oddsMatch = text.match(/\(([+-]?\d{2,4})\)/g);
+  const rawOdds = oddsMatch?.[oddsMatch.length - 1]?.match(/[+-]?\d{2,4}/)?.[0];
+  const oddsAmerican = rawOdds ? Number(rawOdds) : null;
+  const rest = text.replace(/\s*\([+-]?\d{2,4}\)\s*/g, ' ').trim();
+  let market: string | null = null;
+  let selection: string | null = rest || null;
+  const marketMatch = rest.match(/^(SPR|SPREAD|ML|MONEYLINE|H2H|TOT|TOTAL|O\/U)\s+(.*)$/i);
+  if (marketMatch) {
+    market = marketMatch[1]!.toUpperCase();
+    selection = marketMatch[2]!.trim() || null;
+  }
+  return {
+    rowId,
+    eventId: eventId || null,
+    market,
+    selection,
+    oddsAmerican: oddsAmerican !== null && Number.isFinite(oddsAmerican) ? oddsAmerican : null,
+  };
+}
+
 export function buildSnapshotBoardFreshness(
   snapshot: ShadowSnapshot,
   options: {
@@ -297,7 +331,7 @@ export function buildSnapshotBoardFreshness(
   const headers = parseGameHeaders(snapshot.data, undefined);
   const entries = parseSnapshotUnifiedDossier(snapshot.data);
   const rowMap = options.rowMap || extractRowOptions([snapshot.data], headers);
-  return buildBoardFreshness({
+  const board = buildBoardFreshness({
     headers,
     entries,
     rowMap,
@@ -305,6 +339,24 @@ export function buildSnapshotBoardFreshness(
     now: options.now,
     slateDate: options.slateDate,
   });
+  const referenceMs =
+    board.referenceTimeMs !== null && Number.isFinite(board.referenceTimeMs)
+      ? board.referenceTimeMs
+      : Date.now();
+  const legs = board.rowIds.map((rowId) =>
+    engineLegFromPlacedLine(
+      rowId,
+      board.eventIdByRow.get(rowId),
+      board.rows.get(rowId)?.placedLine || ''
+    )
+  );
+  const engineVetoByRow = evaluateEngineVetoRows({
+    legs,
+    rowMath: snapshot.rowMath ?? null,
+    snapshotData: snapshot.data,
+    now: new Date(referenceMs),
+  });
+  return { ...board, engineVetoByRow };
 }
 
 export function buildFreshnessRuleText(): string {
@@ -375,12 +427,27 @@ export function formatBoardFreshnessPrompt(
       `${age} ${f.ageStatus}${rejection}${f.stale ? ' STALE_DO_NOT_PROPOSE' : ''} rows: ${rows}`
     );
   });
+  let engineSummary = '';
+  if (boardFreshness.engineVetoByRow) {
+    const failures: string[] = [];
+    const skipped = new Set<string>();
+    for (const rowId of ids) {
+      const result = boardFreshness.engineVetoByRow.get(rowId);
+      if (!result) continue;
+      if (result.failure) failures.push(`${rowId} ${result.failure}`);
+      for (const check of result.skippedChecks) skipped.add(check);
+    }
+    const failuresText = failures.length > 0 ? failures.join('; ') : 'none';
+    engineSummary =
+      `\nEngine veto: failures=${failuresText.length <= 100 ? failuresText : `${failuresText.slice(0, 97)}...`}; ` +
+      `skipped=${skipped.size > 0 ? Array.from(skipped).join(',') : 'none'}.`;
+  }
   return (
     `\n\nRow Freshness (threshold ${boardFreshness.thresholdMinutes}m; ` +
     `skip stale rows or sourceDate != slate date; age_unavailable = no age; ${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE} = line rejected; current=row label; ` +
     `[om]=opening_missing,current=row label,delta=missing,direction=unknown,steam=false; ` +
     `present rows show opening,current,delta,direction,steam):\n` +
-    `${lines.join('\n')}\n${buildMovementRuleText()}`
+    `${lines.join('\n')}${engineSummary}\n${buildEngineVetoRuleText()}`
   );
 }
 

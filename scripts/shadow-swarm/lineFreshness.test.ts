@@ -149,7 +149,7 @@ describe('shadow line freshness contract', () => {
     expect(prompt).toContain('Row Freshness');
     expect(prompt).toContain('R1:0m');
     expect(prompt).toContain('sourceDate=2026-12-19');
-    expect(prompt).toContain('threshold 180m');
+    expect(prompt).toContain(`threshold ${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES}m`);
     expect(prompt).toContain('skip stale rows or sourceDate != slate date');
 
     const scorecard = {
@@ -207,12 +207,11 @@ describe('shadow line freshness contract', () => {
 
   it('uses one shared threshold for proposer skip and Critic stale-line agreement', () => {
     expect(CRITIC_THRESHOLD).toBe(SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES);
-    expect(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain(
-      `${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES} minutes`
-    );
+    expect(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('engineVeto');
+    expect(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('stale_leg_line');
     const atThreshold = buildRowLineFreshness({
       placedLine: 'SPR Home A -2.5(-110)',
-      market: 'SPR Home A -2.5(-110) | as of 2026-12-19T14:00:00.000Z',
+      market: 'SPR Home A -2.5(-110) | as of 2026-12-19T11:00:00.000Z',
       header: { eventId: 'nba-1', commence: '2026-12-19T19:00:00.000Z' } as any,
       referenceTimeMs: Date.parse('2026-12-19T17:00:00.000Z'),
     });
@@ -344,15 +343,15 @@ describe('shadow line freshness contract', () => {
   });
 
   it('defaults the freshness reference to now when no reference time is passed', () => {
-    const nowMs = Date.parse('2026-12-19T23:00:00.000Z');
+    const nowMs = Date.parse('2026-12-19T23:01:00.000Z');
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(nowMs);
     try {
       const snapshot = adaptShadowSnapshot(makeRequest(makeFreshnessData()));
       const board = buildSnapshotBoardFreshness(snapshot);
       expect(board.referenceTimeMs).toBe(nowMs);
-      expect(board.referenceTime).toBe('2026-12-19T23:00:00.000Z');
+      expect(board.referenceTime).toBe('2026-12-19T23:01:00.000Z');
       for (const freshness of board.rows.values()) {
-        expect(freshness.ageMinutes).toBe(360);
+        expect(freshness.ageMinutes).toBe(361);
         expect(freshness.ageStatus).toBe('stale_age');
         expect(freshness.stale).toBe(true);
       }
@@ -361,7 +360,7 @@ describe('shadow line freshness contract', () => {
         market: 'SPR Home A -2.5(-110) / Away A +2.5(-110) | as of 2026-12-19T17:00:00.000Z',
         header: { eventId: 'nba-1', commence: '2026-12-19T19:00:00.000Z' } as any,
       });
-      expect(direct.ageMinutes).toBe(360);
+      expect(direct.ageMinutes).toBe(361);
       expect(direct.ageStatus).toBe('stale_age');
       expect(direct.stale).toBe(true);
     } finally {
@@ -471,7 +470,9 @@ describe('shadow line freshness contract', () => {
 
   it('rejects a board whose newest line is 6 hours old at lock even when the report reference is newer', () => {
     const lockNow = new Date('2026-12-19T23:00:00.000Z');
-    const staleAsOf = new Date(lockNow.getTime() - 6 * 60 * 60 * 1000).toISOString();
+    const staleAsOf = new Date(
+      lockNow.getTime() - (SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES + 1) * 60 * 1000
+    ).toISOString();
     const snapshot = adaptShadowSnapshot(
       makeRequest(makeFreshnessData().replaceAll('2026-12-19T17:00:00.000Z', staleAsOf))
     );
@@ -501,7 +502,7 @@ describe('shadow line freshness contract', () => {
     expect(pick.status).toBe('no_play');
     expect(pick.legs).toEqual([]);
     expect(pick.noPlayReason).toContain('stale_leg_line');
-    expect(pick.noPlayReason).toContain('age=360m');
+    expect(pick.noPlayReason).toContain(`age=${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES + 1}m`);
     expect(pick.noPlayReason).toContain('stale_age');
   });
 

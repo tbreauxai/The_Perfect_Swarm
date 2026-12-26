@@ -358,7 +358,7 @@ describe('shadow opening/current line movement and steam contract', () => {
     });
 
     const staleOpeningMarket = market(
-      'Open: SPR Home A -2.5(-110) / Away A +2.5(-110) (as of 2026-12-19T12:00:00.000Z) -> Current: SPR Home A -4.5(-110) / Away A +4.5(-110)'
+      'Open: SPR Home A -2.5(-110) / Away A +2.5(-110) (as of 2026-12-19T10:00:00.000Z) -> Current: SPR Home A -4.5(-110) / Away A +4.5(-110)'
     );
     const stale = movementFor({
       label: 'SPR Away A +4.5(-110)',
@@ -367,13 +367,13 @@ describe('shadow opening/current line movement and steam contract', () => {
       header: HEADER,
     }).movement;
     expect(stale.opening.status).toBe('present');
-    expect(stale.opening.asOf).toBe('2026-12-19T12:00:00.000Z');
+    expect(stale.opening.asOf).toBe('2026-12-19T10:00:00.000Z');
     expect(stale.delta).toBe(2);
     expect(stale.steam).toBe(false);
     expect(stale.steamStatus).toBe('window_unavailable');
     expect(stale.steamUnavailableReason).toBe(SHADOW_STEAM_UNAVAILABLE_STALE_OPENING_TIME);
     expect(stale.steamReason).toContain(SHADOW_STEAM_UNAVAILABLE_STALE_OPENING_TIME);
-    expect(stale.windowMinutes).toBe(300);
+    expect(stale.windowMinutes).toBe(420);
     expect(stale.windowBasis).toBe('open_to_current_asof');
     expect(stale.withinSteamWindow).toBe(false);
     const staleBoard = buildSnapshotBoardFreshness(
@@ -468,12 +468,10 @@ describe('shadow opening/current line movement and steam contract', () => {
 
     const snapshot = makePromptSnapshot(aboveThresholdMarket, `+${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS + 0.5}(-110)`, `-${2.5 + SHADOW_STEAM_MOVE_THRESHOLD_POINTS + 0.5}(-110)`);
     const proposer = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, buildSnapshotBoardFreshness(snapshot, { now: new Date(AS_OF) }));
-    expect(proposer.prompt).toContain(`> ${SHADOW_STEAM_MOVE_THRESHOLD_POINTS} points`);
-    expect(proposer.prompt).toContain(`> ${SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE} ML`);
-    expect(proposer.prompt).toContain(`within ${SHADOW_STEAM_WINDOW_MINUTES} minutes`);
-    expect(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain(`> ${SHADOW_STEAM_MOVE_THRESHOLD_POINTS} points`);
-    expect(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain(`> ${SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE} American odds`);
-    expect(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain(`within ${SHADOW_STEAM_WINDOW_MINUTES} minutes`);
+    expect(proposer.prompt).toContain('Engine veto precomputed');
+    expect(proposer.prompt).toContain('engineVeto');
+    expect(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('engineVeto');
+    expect(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('contra_steam_leg');
     expect(SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION).toContain('steam_against_leg');
   });
 });
