@@ -70,6 +70,23 @@ export interface SeatOutputCapOptions {
   reasoningDisabled?: boolean;
 }
 
+/** Time-derived wire-cap floors for shared-counter streaming seats. */
+export const SUPER_VL_TIME_DERIVED_WIRE_CAP = 24_576;
+export const GEMINI_38_FLASH_TIME_DERIVED_WIRE_CAP = 16_384;
+
+export function getTimeDerivedWireCapFloor(provider?: string, model?: string): number {
+  const p = String(provider || '').trim().toLowerCase();
+  let m = String(model || '').trim().toLowerCase();
+  if (p && m.startsWith(`${p}/`)) m = m.slice(p.length + 1);
+  if ((p === 'nvidia' || p === 'openrouter') && /super-vl|nemotron-3\.5-super/.test(m)) {
+    return SUPER_VL_TIME_DERIVED_WIRE_CAP;
+  }
+  if (p === 'gemini' && /gemini-3\.8-flash/.test(m)) {
+    return GEMINI_38_FLASH_TIME_DERIVED_WIRE_CAP;
+  }
+  return 0;
+}
+
 export function isOutputProbeRole(role?: string): boolean {
   const r = String(role || '').trim().toLowerCase();
   return r === 'billing-preflight' || r === 'catalog-probe';
@@ -216,10 +233,13 @@ export function getSeatOutputCap(
       : (jsonFallbackVisible
           ? JSON_SEAT_VISIBLE_ANSWER_TOKENS
           : (SEAT_CLASS_VISIBLE_ANSWER_TOKENS[seatClass] ?? DEFAULT_VISIBLE_ANSWER_TOKENS));
+  const timeDerivedFloor = baseReserve > 0 && !isOutputProbeRole(role)
+    ? getTimeDerivedWireCapFloor(rawProvider, normModel)
+    : 0;
   const bounded = Math.min(
     profile.realMaxOutputTokens,
     practicalMaxOutputTokens,
-    thinkingTokens + answerTokens + marginTokens
+    Math.max(thinkingTokens + answerTokens + marginTokens, timeDerivedFloor)
   );
   return {
     seatClass,
@@ -233,14 +253,49 @@ export function getSeatOutputCap(
   };
 }
 
-const observedThinkingRates = new Map<string, number>();
-const DEFAULT_OBSERVED_THINKING_TOKENS_PER_SECOND = 64;
+export const DEFAULT_OBSERVED_THINKING_TOKENS_PER_SECOND = 64;
+export const THINKING_RATE_SEEDS = {
+  superVl: 64,
+  gemini38Flash: 105,
+  lightning30b: 135,
+  flashLite: 175,
+  groq: 350,
+  openrouter: 55,
+} as const;
+export const THINKING_RATE_EWMA_ALPHA = 0.3;
 
-function thinkingRateKey(provider?: string, model?: string): string {
-  return `${String(provider || '').trim().toLowerCase()}::${String(model || '').trim().toLowerCase()}`;
+interface ThinkingRateState {
+  value: number;
+  samples: number;
 }
 
-/** Records a measured thinking-token rate from a real streamed attempt. */
+const observedThinkingRates = new Map<string, ThinkingRateState>();
+
+function normalizeModelForRate(provider?: string, model?: string): string {
+  const p = String(provider || '').trim().toLowerCase();
+  let m = String(model || '').trim().toLowerCase();
+  if (p && m.startsWith(`${p}/`)) m = m.slice(p.length + 1);
+  return m;
+}
+
+function thinkingRateKey(provider?: string, model?: string): string {
+  return `${String(provider || '').trim().toLowerCase()}::${normalizeModelForRate(provider, model)}`;
+}
+
+/** Seed EWMA thinking rate for one (provider, model) pair. */
+export function getSeedThinkingTokensPerSecond(provider?: string, model?: string): number {
+  const p = String(provider || '').trim().toLowerCase();
+  const m = normalizeModelForRate(provider, model);
+  if (/super-vl|nemotron-3\.5-super/.test(m)) return THINKING_RATE_SEEDS.superVl;
+  if (p === 'gemini' && /gemini-3\.8-flash/.test(m)) return THINKING_RATE_SEEDS.gemini38Flash;
+  if (/lightning-30b|lightning/.test(m)) return THINKING_RATE_SEEDS.lightning30b;
+  if (p === 'gemini' && /flash-lite/.test(m)) return THINKING_RATE_SEEDS.flashLite;
+  if (p === 'groq') return THINKING_RATE_SEEDS.groq;
+  if (p === 'openrouter') return THINKING_RATE_SEEDS.openrouter;
+  return DEFAULT_OBSERVED_THINKING_TOKENS_PER_SECOND;
+}
+
+/** Records a measured thinking-token rate and updates the per-model EWMA. */
 export function recordObservedThinkingRate(
   provider: string | undefined,
   model: string | undefined,
@@ -251,12 +306,25 @@ export function recordObservedThinkingRate(
   if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return;
   const rate = thinkingTokens / (elapsedMs / 1000);
   if (!Number.isFinite(rate) || rate <= 0) return;
-  observedThinkingRates.set(thinkingRateKey(provider, model), rate);
+  const key = thinkingRateKey(provider, model);
+  const previous = observedThinkingRates.get(key);
+  if (!previous) {
+    // Use the first real measurement directly; the seed is only the pre-measurement prior.
+    observedThinkingRates.set(key, { value: rate, samples: 1 });
+    return;
+  }
+  const value = previous.value * (1 - THINKING_RATE_EWMA_ALPHA) + rate * THINKING_RATE_EWMA_ALPHA;
+  observedThinkingRates.set(key, { value, samples: previous.samples + 1 });
 }
 
-/** Real observed thinking rate when available; measured seat default otherwise. */
+/** Measured EWMA thinking rate, or the seeded default before the first measurement. */
 export function getObservedThinkingTokensPerSecond(provider?: string, model?: string): number {
   const exact = observedThinkingRates.get(thinkingRateKey(provider, model));
-  if (exact && Number.isFinite(exact) && exact > 0) return exact;
-  return DEFAULT_OBSERVED_THINKING_TOKENS_PER_SECOND;
+  if (exact && Number.isFinite(exact.value) && exact.value > 0) return exact.value;
+  return getSeedThinkingTokensPerSecond(provider, model);
+}
+
+/** Test helper: clear observed rates so seeded values apply again. */
+export function resetObservedThinkingRates(): void {
+  observedThinkingRates.clear();
 }

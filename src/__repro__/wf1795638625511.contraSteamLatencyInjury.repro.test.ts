@@ -341,7 +341,7 @@ describe('wf-1795638625511 S2 — a1 NVIDIA Timeout & Verifier Routing', () => {
       settings: testSettings
     });
     expect(verifierAfter503.provider).toBe('cloudflare');
-    expect(verifierAfter503.modelName).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+    expect(verifierAfter503.modelName).toBe('@cf/openai/gpt-oss-120b');
     expect(verifierAfter503.getFallbacks().some(f => String(f.modelName || '').includes('gemini-3.1-flash-lite'))).toBe(false);
   });
 });

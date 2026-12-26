@@ -183,7 +183,7 @@ describe('GeminiAdapter', () => {
             agentId: 'a1',
             config: { maxTokens: 64 }
         });
-        expect(low.maxOutputTokens).toBe(8_768);
+        expect(low.maxOutputTokens).toBe(16_384);
         expect(low.maxOutputTokens).toBeLessThanOrEqual(65536);
 
         const huge = buildGeminiRequestConfig('gemini-3.8-flash', {
@@ -206,7 +206,7 @@ describe('GeminiAdapter', () => {
             agentId: 'a1',
             config: { maxTokens: 64, responseMimeType: 'application/json' }
         });
-        expect(cfg.maxOutputTokens).toBe(8_768);
+        expect(cfg.maxOutputTokens).toBe(16_384);
         expect(cfg.maxOutputTokens).not.toBe(65_536);
     });
 
@@ -224,7 +224,7 @@ describe('GeminiAdapter', () => {
             config: { maxTokens: 64, responseMimeType: 'application/json' }
         })).rejects.toThrow(/\[TIMEOUT\]/);
         expect(generateContentMock).toHaveBeenCalledTimes(1);
-        expect(generateContentMock.mock.calls[0]?.[0].config.maxOutputTokens).toBe(8_768);
+        expect(generateContentMock.mock.calls[0]?.[0].config.maxOutputTokens).toBe(16_384);
     });
 
     it('L42: retries a timeout once and succeeds if the second attempt completes', async () => {

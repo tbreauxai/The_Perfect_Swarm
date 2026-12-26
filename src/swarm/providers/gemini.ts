@@ -627,6 +627,16 @@ export class GeminiAdapter implements ProviderAdapter {
                     thinkingTokPerSec
                 }
             );
+            options.onCallMeta?.({
+                finishReason: finishReason || 'unknown',
+                ...(streamMetrics?.ttftMs !== null && streamMetrics?.ttftMs !== undefined ? { ttftMs: streamMetrics.ttftMs } : {}),
+                ...(streamMetrics?.firstVisibleMs !== null && streamMetrics?.firstVisibleMs !== undefined ? { firstVisibleMs: streamMetrics.firstVisibleMs } : {}),
+                thinkingTokens: shapeThinkingTokens,
+                completionTokens: completionTokenCount,
+                visibleTokens: estimateTokens(rawText),
+                stopTrigger: response?.__stopTrigger ?? (attemptUsedStream ? 'unknown' : 'unary'),
+                elapsedMs: Math.max(1, streamMetrics?.elapsedMs ?? durationMs)
+            });
             const isMaxTokens = /MAX_TOKENS/i.test(finishReason);
 
             // Record token usage

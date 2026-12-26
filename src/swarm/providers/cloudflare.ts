@@ -71,9 +71,9 @@ export class CloudflareAdapter implements ProviderAdapter {
                 : seatCap.cap;
             maxTokens = Math.max(1, Math.min(proposedTokens, modelProfile.realMaxOutputTokens, practicalMax));
         }
-        // Cloudflare gpt-oss keeps reasoning on; reasoning tokens count inside max_tokens.
+        // Cloudflare gpt-oss and qwen3.8-27b keep reasoning on; reasoning tokens count inside max_tokens.
         const reasoningEffort = seatThinkingLevel;
-        const extraBody = /gpt-oss/i.test(modelName)
+        const extraBody = /gpt-oss|qwen3\.8-27b/i.test(modelName)
             ? { reasoning_effort: reasoningEffort }
             : undefined;
 

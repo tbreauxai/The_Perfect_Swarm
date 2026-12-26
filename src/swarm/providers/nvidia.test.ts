@@ -596,7 +596,7 @@ describe('NvidiaAdapter', () => {
             config: { responseMimeType: 'application/json' }
         });
 
-        expect(capturedBodies[0].max_tokens).toBe(22_816);
+        expect(capturedBodies[0].max_tokens).toBe(24_576);
         expect(capturedBodies[0].max_tokens).not.toBe(131_072);
         expect(capturedBodies[1].max_tokens).toBe(15_648);
         expect(capturedBodies[1].max_tokens).not.toBe(65_536);
@@ -665,7 +665,7 @@ describe('NvidiaAdapter', () => {
             config: { responseMimeType: 'application/json', maxTokens: 1200 }
         });
 
-        expect(capturedBody.max_tokens).toBe(23_216);
+        expect(capturedBody.max_tokens).toBe(24_576);
         expect(capturedBody.chat_template_kwargs).toBeUndefined();
     });
 
@@ -736,7 +736,7 @@ describe('NvidiaAdapter', () => {
             config: { responseMimeType: 'application/json', maxTokens: 800, maxTokensCap: 800 }
         });
 
-        expect(capturedBody.max_tokens).toBe(13_600);
+        expect(capturedBody.max_tokens).toBe(24_576);
         expect(capturedBody.chat_template_kwargs).toBeUndefined();
     });
 

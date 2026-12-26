@@ -311,12 +311,13 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       vi.stubEnv('NVIDIA_API_KEY', 'nv-key');
 
       expect(MANAGER_CHAIN.map((e) => `${e.provider}:${e.model}`)).toEqual([
-        'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+        'gemini:gemini-3.5-flash-lite',
+        'openrouter:nvidia/nemotron-3.5-super-vl:free',
+        'cloudflare:@cf/openai/gpt-oss-120b',
+        'cloudflare:@cf/qwen/qwen3.8-27b',
         'groq:openai/gpt-oss-120b',
         'groq:openai/gpt-oss-20b',
         'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
-        'gemini:gemini-3.5-flash-lite',
-        'cohere:command-a-03-2025',
         'groq:qwen/qwen3.8-27b',
       ]);
 
@@ -334,7 +335,8 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       // Built chain (buildManagerChain / mergeFallbacks) spreads consecutive single-slot groq hops (dde4c48).
       const fbIds = managerAgent.getFallbacks().map((f) => `${f.provider}:${f.modelName}`);
       expect(fbIds).toEqual([
-        'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+        'cloudflare:@cf/openai/gpt-oss-120b',
+        'cloudflare:@cf/qwen/qwen3.8-27b',
         'groq:openai/gpt-oss-120b',
         'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
         'groq:openai/gpt-oss-20b',

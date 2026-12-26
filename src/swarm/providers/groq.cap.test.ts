@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { GroqAdapter, computeGroqScorecardMaxTokens } from "./groq.ts";
-import { globalProviderLimiter } from "./limiter.ts";
+import { LimiterSkipError, globalProviderLimiter } from "./limiter.ts";
 
 describe("Groq cap path: min(cap, real max, 7000 - ceil(promptChars/4)); real TPM limit only", () => {
   const originalFetch = globalThis.fetch;
@@ -55,21 +55,20 @@ describe("Groq cap path: min(cap, real max, 7000 - ceil(promptChars/4)); real TP
     expect(bodies[0].max_tokens).toBe(4024);
   });
 
-  it("chat, the real TPM remainder wins when it is below the cap (cap 1500, 24,000 chars => 1000)", async () => {
-    await call({ groqMode: "chat", maxTokensCap: 1500 }, 18_000, 6_000);
-    expect(bodies[0].max_tokens).toBe(1000);
+  it("chat skips with LimiterSkipError when the TPM remainder is below the 1,624 minimum (cap 1500, 24,000 chars => 1000)", async () => {
+    await expect(call({ groqMode: "chat", maxTokensCap: 1500 }, 18_000, 6_000)).rejects.toBeInstanceOf(LimiterSkipError);
+    expect(bodies).toHaveLength(0);
   });
 
-  it("chat, remainder under 800 (25,000 chars => 750) still sends with the real TPM remainder", async () => {
-    await call({ groqMode: "chat" }, 18_000, 7_000);
-    expect(bodies).toHaveLength(1);
-    expect(bodies[0].max_tokens).toBe(750);
+  it("chat skips with LimiterSkipError when the remainder is under 1,624 (25,000 chars => 750)", async () => {
+    await expect(call({ groqMode: "chat" }, 18_000, 7_000)).rejects.toBeInstanceOf(LimiterSkipError);
+    expect(bodies).toHaveLength(0);
   });
 
-  it("chat without a cap uses the real model max and the 7,000 TPM remainder", async () => {
+  it("chat without a cap uses the 4,608 output cap", async () => {
     await call({ groqMode: "chat" });
-    expect(bodies[0].max_tokens).toBe(6000);
-    expect(bodies[0].max_completion_tokens).toBe(6000);
+    expect(bodies[0].max_tokens).toBe(4_608);
+    expect(bodies[0].max_completion_tokens).toBe(4_608);
   });
 
   it("uses a unary request when strictJsonSchema is true", async () => {

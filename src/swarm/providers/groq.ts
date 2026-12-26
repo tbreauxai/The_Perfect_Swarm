@@ -1,7 +1,7 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { DEFAULT_THINKING_LEVEL, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
+import { DEFAULT_THINKING_LEVEL, isOutputProbeRole, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 import { LimiterSkipError } from './limiter.ts';
 import { applyReasoningOutputReserve, getModelCapabilities, getModelOutputProfile } from '../capabilityRegistry.ts';
 import { capGroqPrompt, groqPromptCharCap, pruneInputHistory } from '../promptFitPolicy.ts';
@@ -19,12 +19,16 @@ export type GroqMode = 'chat' | 'morning';
 export const GROQ_CHAT_PROMPT_CHARS = GROQ_CAPABILITIES.chatPromptChars ?? 18_000;
 export const GROQ_MORNING_PROMPT_CHARS = GROQ_CAPABILITIES.morningPromptChars ?? 6_000;
 export const GROQ_CHAT_TPM_BUDGET = GROQ_CAPABILITIES.chatTpmBudget ?? 7_000;
+/** Groq per-call output ceiling from the plan: min(4,608, 7,000 - T_prompt). */
+export const GROQ_OUTPUT_CAP_TOKENS = 4_608;
+/** Below this many viable output tokens a Groq call is skipped with LimiterSkipError. */
+export const GROQ_MIN_VIABLE_OUTPUT_TOKENS = 1_624;
 
-/** Chat mode: min(real model max, 7000 - ceil(promptChars/4)). promptChars = system instruction + capped prompt. */
+/** Chat mode: min(real model max, 4608, 7000 - ceil(promptChars/4)). promptChars = system instruction + capped prompt. */
 export function computeGroqChatMaxTokens(promptChars: number, modelName?: string): number {
     const realMax = getModelOutputProfile('groq', modelName || 'openai/gpt-oss-120b').realMaxOutputTokens;
     const remainder = GROQ_CHAT_TPM_BUDGET - Math.ceil(Math.max(0, promptChars) / 4);
-    return Math.max(0, Math.min(realMax, remainder));
+    return Math.max(0, Math.min(realMax, GROQ_OUTPUT_CAP_TOKENS, remainder));
 }
 
 /**
@@ -60,7 +64,7 @@ export function computeGroqScorecardMaxTokens(
     }
 
     const realMax = getModelOutputProfile('groq', modelName || 'openai/gpt-oss-120b').realMaxOutputTokens;
-    return Math.max(0, Math.min(Math.floor(cap), realMax, remainder));
+    return Math.max(0, Math.min(Math.floor(cap), realMax, GROQ_OUTPUT_CAP_TOKENS, remainder));
 }
 
 export function computeGroqMaxTokens(options: ProviderCallOptions, estimatedPromptTokens: number): number {
@@ -70,7 +74,7 @@ export function computeGroqMaxTokens(options: ProviderCallOptions, estimatedProm
     const desired = requested && Number.isFinite(requested) && requested > 0
         ? applyReasoningOutputReserve('groq', options.modelName, requested)
         : realMax;
-    return Math.max(0, Math.min(desired, realMax, remainder));
+    return Math.max(0, Math.min(desired, realMax, GROQ_OUTPUT_CAP_TOKENS, remainder));
 }
 
 export function isGroqGptOss120b(modelName?: string): boolean {
@@ -165,6 +169,13 @@ export class GroqAdapter implements ProviderAdapter {
             if (maxTokens < 1) {
                 throw new LimiterSkipError('groq', options.modelName, 'chat TPM remainder is exhausted; skipping Groq');
             }
+            if (!isOutputProbeRole(options.role) && maxTokens < GROQ_MIN_VIABLE_OUTPUT_TOKENS) {
+                throw new LimiterSkipError(
+                    'groq',
+                    options.modelName,
+                    `chat TPM remainder leaves ${maxTokens} tokens (<${GROQ_MIN_VIABLE_OUTPUT_TOKENS} minimum viable); skipping Groq`
+                );
+            }
         } else {
             maxTokens = computeGroqMaxTokens({ ...options, prompt: promptText }, estimatedPromptTokens);
             if (maxTokensCap) {
@@ -178,6 +189,13 @@ export class GroqAdapter implements ProviderAdapter {
             }
             if (maxTokens < 1) {
                 throw new LimiterSkipError('groq', options.modelName, 'TPM remainder is exhausted; skipping Groq');
+            }
+            if (!isOutputProbeRole(options.role) && maxTokens < GROQ_MIN_VIABLE_OUTPUT_TOKENS) {
+                throw new LimiterSkipError(
+                    'groq',
+                    options.modelName,
+                    `TPM remainder leaves ${maxTokens} tokens (<${GROQ_MIN_VIABLE_OUTPUT_TOKENS} minimum viable); skipping Groq`
+                );
             }
         }
 

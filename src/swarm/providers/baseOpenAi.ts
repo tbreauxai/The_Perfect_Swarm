@@ -761,6 +761,16 @@ export async function executeOpenAiCompatibleChat(
                 thinkingTokPerSec
             }
         );
+        options.onCallMeta?.({
+            finishReason,
+            ...(shapeMetrics?.ttftMs !== null && shapeMetrics?.ttftMs !== undefined ? { ttftMs: shapeMetrics.ttftMs } : {}),
+            ...(shapeMetrics?.firstVisibleMs !== null && shapeMetrics?.firstVisibleMs !== undefined ? { firstVisibleMs: shapeMetrics.firstVisibleMs } : {}),
+            ...(visibleTokens !== null && visibleTokens !== undefined ? { visibleTokens } : {}),
+            ...(thoughtsTokenCount !== null && thoughtsTokenCount !== undefined ? { thinkingTokens: thoughtsTokenCount } : {}),
+            ...(providerCompletionTokens !== null && providerCompletionTokens !== undefined ? { completionTokens: providerCompletionTokens } : {}),
+            stopTrigger: streamMeta?.stopTrigger ?? (attemptUsedStream ? 'unknown' : 'unary'),
+            elapsedMs: durationMs
+        });
         return parseStandardResponse(data, config.providerName, options, config.isJson, directive.model, durationMs);
     };
 

@@ -31,14 +31,15 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
     globalProviderLimiter.reset();
   });
 
-  it("MANAGER_CHAIN follows S2 non-Google-first order (cloudflare -> groq -> nvidia -> gemini, no github)", () => {
+  it("MANAGER_CHAIN is role-specific: Gemini flash-lite primary, OpenRouter super-vl fallback 1, reasoning Cloudflare next", () => {
     expect(MANAGER_CHAIN.map((e) => `${e.provider}:${e.model}`)).toEqual([
-      "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "gemini:gemini-3.5-flash-lite",
+      "openrouter:nvidia/nemotron-3.5-super-vl:free",
+      "cloudflare:@cf/openai/gpt-oss-120b",
+      "cloudflare:@cf/qwen/qwen3.8-27b",
       "groq:openai/gpt-oss-120b",
       "groq:openai/gpt-oss-20b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
-      "gemini:gemini-3.5-flash-lite",
-      "cohere:command-a-03-2025",
       "groq:qwen/qwen3.8-27b",
     ]);
     expect(MANAGER_CHAIN.some((e) => String(e.provider) === "github")).toBe(
@@ -64,12 +65,12 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
 
   it("spreads single-slot groq entries across available providers and only uses entries with a server key", () => {
     expect(ids(buildManagerChain())).toEqual([
-      "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "gemini:gemini-3.5-flash-lite",
+      "cloudflare:@cf/openai/gpt-oss-120b",
+      "cloudflare:@cf/qwen/qwen3.8-27b",
       "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "groq:openai/gpt-oss-20b",
-      "gemini:gemini-3.5-flash-lite",
-      "cohere:command-a-03-2025",
       "groq:qwen/qwen3.8-27b",
     ]);
     vi.stubEnv("GEMINI_API_KEY", "");
@@ -78,7 +79,6 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "groq",
       "nvidia",
       "groq",
-      "cohere",
       "groq",
     ]);
   });
@@ -90,11 +90,11 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "Gemini API Error (404): NOT_FOUND model",
     );
     expect(ids(buildManagerChain())).toEqual([
-      "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "cloudflare:@cf/openai/gpt-oss-120b",
+      "cloudflare:@cf/qwen/qwen3.8-27b",
       "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "groq:openai/gpt-oss-20b",
-      "cohere:command-a-03-2025",
       "groq:qwen/qwen3.8-27b",
     ]);
     globalProviderLimiter.recordFailure(
@@ -103,11 +103,11 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       "Groq API Error (404): model not found",
     );
     expect(ids(buildManagerChain())).toEqual([
-      "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "cloudflare:@cf/openai/gpt-oss-120b",
+      "cloudflare:@cf/qwen/qwen3.8-27b",
       "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "groq:openai/gpt-oss-20b",
-      "cohere:command-a-03-2025",
     ]);
   });
 
@@ -117,19 +117,19 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       model: "qwen/qwen3.8-27b",
     });
     expect(ids(chain)).toEqual([
-      "cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "gemini:gemini-3.5-flash-lite",
+      "cloudflare:@cf/openai/gpt-oss-120b",
+      "cloudflare:@cf/qwen/qwen3.8-27b",
       "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "groq:openai/gpt-oss-20b",
-      "gemini:gemini-3.5-flash-lite",
-      "cohere:command-a-03-2025",
     ]);
     const noGroq = buildManagerChain(undefined, { provider: "groq" });
     expect(noGroq.map((c) => c.provider)).toEqual([
+      "gemini",
+      "cloudflare",
       "cloudflare",
       "nvidia",
-      "gemini",
-      "cohere",
     ]);
   });
 
@@ -232,7 +232,8 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
       agents as any,
     );
     expect(ids(pool)).toContain("nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b");
-    expect(ids(pool)).toContain("cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast");
+    expect(ids(pool)).toContain("cloudflare:@cf/openai/gpt-oss-120b");
+    expect(ids(pool)).toContain("cloudflare:@cf/qwen/qwen3.8-27b");
     expect(ids(pool)).toContain("gemini:gemini-3.5-flash-lite");
     expect(ids(pool)).toContain("groq:openai/gpt-oss-120b");
     expect(ids(pool)).not.toContain("github");
@@ -353,7 +354,7 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
   it("skips cooled-down and billing-blocked candidates in mergeFallbacks and buildManagerChain without stacking consecutive groq hops", () => {
     globalProviderLimiter.recordFailure(
       "cloudflare",
-      "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+      "@cf/openai/gpt-oss-120b",
       "Cloudflare API Error (403): Forbidden",
     );
     globalProviderLimiter.openModelCooldown(
@@ -365,11 +366,10 @@ describe("MANAGER_CHAIN + analyst pool (PS3)", () => {
 
     const chain = buildManagerChain();
     expect(ids(chain)).toEqual([
+      "gemini:gemini-3.5-flash-lite",
       "groq:openai/gpt-oss-120b",
       "nvidia:nvidia/nemotron-3.5-lightning-30b-a3b",
       "groq:openai/gpt-oss-20b",
-      "gemini:gemini-3.5-flash-lite",
-      "cohere:command-a-03-2025",
     ]);
 
     const merged = mergeFallbacks(

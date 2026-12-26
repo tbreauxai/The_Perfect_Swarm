@@ -69,7 +69,7 @@ import { parseJsonSafe, parseJsonSafeWithStatus, parseStrictJsonObject, guardMan
 import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './engine/constants.ts';
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
-import { throwIfAborted, isAbortError, combineSignals } from './utils/abort.ts';
+import { throwIfAborted, isAbortError, combineSignals, getSignalDeadlineAt } from './utils/abort.ts';
 import {
   getModelCapabilities,
   getSeatRuntimeBudget,
@@ -80,7 +80,7 @@ import {
   isNvidiaMarketProposerSeat,
   isNvidiaLongThinkingProposerSeat
 } from './capabilityRegistry.ts';
-import { getSeatOutputCap, resolveSeatThinkingLevel } from './seatOutputBudget.ts';
+import { getObservedThinkingTokensPerSecond, getSeatOutputCap, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from './seatOutputBudget.ts';
 import { classifyCallFailure } from './providers/callExecutor.ts';
 
 export { DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
@@ -1306,6 +1306,7 @@ export class Agent {
                 let attemptInFlightSeatCalls: number | undefined;
                 let attemptInFlightProviderCalls: number | undefined;
                 let attemptProviderElapsedMs: number | undefined;
+                let callMeta: { finishReason?: string; ttftMs?: number; visibleTokens?: number; thinkingTokens?: number; completionTokens?: number; stopTrigger?: string; elapsedMs?: number } | undefined;
                 try {
                     const adapter = ProviderRegistry.get(currentTarget.provider);
                     
@@ -1561,6 +1562,10 @@ export class Agent {
                                             agentId: this.id ?? (config as any)?.seatName,
                                             ...((context as any)?.id ? { runId: String((context as any).id) } : {}),
                                             signal: attemptSignal,
+                                            hasFallbackTarget: targetIdx < targetChain.length - 1,
+                                            onCallMeta: (meta) => {
+                                                callMeta = meta;
+                                            },
                                             onRequest: providerRequestHook,
                                             onTokenUsage: (usage) => {
                                                 attemptTokenUsage = usage;
@@ -1771,7 +1776,11 @@ export class Agent {
                                     context.addEvent(valErrorEvent);
                                     SwarmTracer.getInstance().logEvent(valErrorEvent);
 
-                                    throw new Error(`SCHEMA_VALIDATION_FAILED: ${errors}`);
+                                    const schemaErr: any = new Error(`SCHEMA_VALIDATION_FAILED: ${errors}`);
+                                    schemaErr.finishReason = callMeta?.finishReason ?? 'stop';
+                                    if (callMeta?.ttftMs !== undefined) schemaErr.ttftMs = callMeta.ttftMs;
+                                    if (callMeta?.visibleTokens !== undefined) schemaErr.visibleTokens = callMeta.visibleTokens;
+                                    throw schemaErr;
                                 } else {
                                     parsedOutput = parsed.data;
                                 }
@@ -1981,6 +1990,34 @@ export class Agent {
                         });
                     }
 
+                    const retrySeatCap = getSeatOutputCap(
+                        String(currentTarget.provider),
+                        targetModel,
+                        this.role,
+                        this.id || seatHint,
+                        {
+                            visibleAnswerCap: resolveVisibleAnswerCap(config as Record<string, any> | undefined),
+                            thinkingLevel: resolveSeatThinkingLevel(config ?? {}, {
+                                provider: String(currentTarget.provider),
+                                model: targetModel,
+                                seat: this.id || seatHint,
+                                role: this.role
+                            })
+                        }
+                    );
+                    const retryObservedRate = getObservedThinkingTokensPerSecond(String(currentTarget.provider), targetModel);
+                    const retryDeadlineAt = getSignalDeadlineAt(runSignal);
+                    const remainingWindowMs = retryDeadlineAt !== undefined
+                        ? Math.max(0, Math.floor(retryDeadlineAt - Date.now()))
+                        : undefined;
+                    const retryGateBase = {
+                        finishReason: String(callMeta?.finishReason ?? err?.finishReason ?? 'stop'),
+                        ...(remainingWindowMs !== undefined ? { remainingWindowMs } : {}),
+                        ttftMs: Math.max(0, Math.floor(Number(callMeta?.ttftMs ?? err?.ttftMs ?? 0) || 0)),
+                        neededMs: Math.ceil((retrySeatCap.thinkingTokens / Math.max(1, retryObservedRate)) * 1000),
+                        answerMs: Math.ceil((retrySeatCap.answerTokens / Math.max(1, retryObservedRate)) * 1000),
+                        providerRequestsPerDay: getModelCapabilities(String(currentTarget.provider), targetModel).requestsPerDay
+                    };
                     const validationBase = {
                         failure,
                         attempt,
@@ -1988,7 +2025,8 @@ export class Agent {
                         hasNextProvider: targetIdx < targetChain.length - 1,
                         disableFallback: effectiveDisableFallback,
                         noRetry: Boolean(config?.noRetry),
-                        provider: String(currentTarget.provider)
+                        provider: String(currentTarget.provider),
+                        ...retryGateBase
                     };
                     // Auto-correction for schema failures (retry same provider once)
                     const schemaRetryDecision = !isSeatModelCapFailure && errMsg.includes('SCHEMA_VALIDATION_FAILED')

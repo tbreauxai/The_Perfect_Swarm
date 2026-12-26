@@ -127,8 +127,8 @@ describe('wf-1795799478600: Manager Groq primary routing + Proposer Row Lock + R
       expect(managerAgent.modelName).toBe('openai/gpt-oss-120b');
       // Only a1 and a2 should be analysts (manager / GodView Compiler excluded even without id check)
       expect(analysts).toHaveLength(2);
-      // Fallback chain still starts with Cloudflare as backup if Groq actually fails
-      expect(managerAgent.getFallbacks()[0]?.provider).toBe('cloudflare');
+      // Role-specific manager chain: Gemini flash-lite is the first backup when Groq is primary
+      expect(managerAgent.getFallbacks()[0]?.provider).toBe('gemini');
 
       // Simulate prior window consumption in TokenBudgetManager causing ~25ms wait or Limiter >5s wait on primary groq target
       // Use fake timers so wait completes instantaneously in the unit test while preserving > 5,000ms wait check

@@ -173,7 +173,7 @@ export function resolveSwarmAgents(
             id: 'manager',
             role: 'Manager Node',
             provider: defaultProvider,
-            model: ''
+            model: defaultProvider === 'gemini' ? 'gemini-3.5-flash-lite' : ''
         };
     }
     const normalizeModelForProvider = (provider: string, rawModel?: string): string => {

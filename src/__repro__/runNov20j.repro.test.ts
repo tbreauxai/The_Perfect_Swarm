@@ -43,12 +43,13 @@ describe('runNov20j repros (wf-1795237523010)', () => {
   it('U: MANAGER_CHAIN uses Nov 2026 Gemini free-tier siblings and puts high-TPM providers ahead of Groq', () => {
     const models = MANAGER_CHAIN.map(e => `${e.provider}:${e.model}`);
     expect(models).toEqual([
-      'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      'gemini:gemini-3.5-flash-lite',
+      'openrouter:nvidia/nemotron-3.5-super-vl:free',
+      'cloudflare:@cf/openai/gpt-oss-120b',
+      'cloudflare:@cf/qwen/qwen3.8-27b',
       'groq:openai/gpt-oss-120b',
       'groq:openai/gpt-oss-20b',
       'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
-      'gemini:gemini-3.5-flash-lite',
-      'cohere:command-a-03-2025',
       'groq:qwen/qwen3.8-27b'
     ]);
     expect(models.some(m => m.includes('gemini-2.5'))).toBe(false);

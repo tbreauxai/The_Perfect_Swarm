@@ -1,7 +1,7 @@
 import { isBillingOrAuthError, isBadOutputError, isFreeTierZeroLimitError, assessProviderCapacityFailure, extractProviderErrorStatus, is503, isTransientGeminiRetryable, computeGemini503JitterMs, RETRY_503_BACKOFF_MS } from './limiter.ts';
 import type { ProviderCallOptions } from './adapter.ts';
 import { createAbortError, getSignalDeadlineAt, throwIfAborted } from '../utils/abort.ts';
-import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS } from '../capabilityRegistry.ts';
+import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS, getModelCapabilities } from '../capabilityRegistry.ts';
 import { getObservedThinkingTokensPerSecond, getSeatOutputCap, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
 /** Tail budget kept for the critic stage and manager/aggregation before any timeout retry. */
@@ -88,6 +88,77 @@ export function resolveTimeoutRetryBudget(input: TimeoutRetryBudgetInput): Timeo
     ...(seatRemainingMs !== undefined ? { seatRemainingMs } : {}),
     seat: String(input.seat || 'unknown'),
     runId: String(input.runId || 'unknown')
+  };
+}
+
+export const SAME_MODEL_RETRY_GATE_MULTIPLIER = 1.25;
+export const LOW_RPD_FALLBACK_THRESHOLD = 50;
+
+export interface SameModelRetryGateInput {
+  signal?: AbortSignal;
+  now?: number;
+  ttftMs?: number;
+  neededMs?: number;
+  answerMs?: number;
+  thinkingTokens?: number;
+  answerTokens?: number;
+  observedThinkingTokensPerSecond?: number;
+  seatRemainingMs?: number;
+}
+
+export interface SameModelRetryGateDecision {
+  allowed: boolean;
+  remainingMs: number;
+  ttftMs: number;
+  neededMs: number;
+  answerMs: number;
+  requiredMs: number;
+}
+
+/** True when a provider/model daily request cap is <= 50 RPD. */
+export function isLowRpdProviderModel(provider?: string, model?: string): boolean {
+  const caps = getModelCapabilities(provider, model);
+  return typeof caps.requestsPerDay === 'number' && caps.requestsPerDay > 0 && caps.requestsPerDay <= LOW_RPD_FALLBACK_THRESHOLD;
+}
+
+/**
+ * Stage B same-model retry gate: remaining window must hold
+ * ttft + 1.25 * needed + answer. A schema slip or transient 502/503 may retry
+ * at most once, and only when this gate passes.
+ */
+export function resolveSameModelRetryGate(input: SameModelRetryGateInput): SameModelRetryGateDecision {
+  const now = input.now ?? Date.now();
+  const deadlineAt = getSignalDeadlineAt(input.signal);
+  const runRemainingMs = deadlineAt !== undefined ? Math.max(0, Math.floor(deadlineAt - now)) : Number.POSITIVE_INFINITY;
+  const seatRemainingRaw = Number(input.seatRemainingMs);
+  const seatRemainingMs = Number.isFinite(seatRemainingRaw) && seatRemainingRaw >= 0
+    ? Math.floor(seatRemainingRaw)
+    : undefined;
+  const remainingMs = seatRemainingMs !== undefined ? Math.min(runRemainingMs, seatRemainingMs) : runRemainingMs;
+  const rateRaw = Number(input.observedThinkingTokensPerSecond);
+  const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 64;
+  const thoughtRaw = Number(input.thinkingTokens);
+  const thinkingTokens = Number.isFinite(thoughtRaw) && thoughtRaw > 0 ? Math.floor(thoughtRaw) : 0;
+  const answerTokensRaw = Number(input.answerTokens);
+  const answerTokens = Number.isFinite(answerTokensRaw) && answerTokensRaw > 0 ? Math.floor(answerTokensRaw) : 0;
+  const neededRaw = Number(input.neededMs);
+  const neededMs = Number.isFinite(neededRaw) && neededRaw >= 0
+    ? Math.floor(neededRaw)
+    : Math.ceil((thinkingTokens / rate) * 1000);
+  const answerRaw = Number(input.answerMs);
+  const answerMs = Number.isFinite(answerRaw) && answerRaw >= 0
+    ? Math.floor(answerRaw)
+    : Math.ceil((answerTokens / rate) * 1000);
+  const ttftRaw = Number(input.ttftMs);
+  const ttftMs = Number.isFinite(ttftRaw) && ttftRaw >= 0 ? Math.floor(ttftRaw) : 0;
+  const requiredMs = Math.ceil(ttftMs + SAME_MODEL_RETRY_GATE_MULTIPLIER * neededMs + answerMs);
+  return {
+    allowed: remainingMs >= requiredMs,
+    remainingMs,
+    ttftMs,
+    neededMs,
+    answerMs,
+    requiredMs
   };
 }
 
@@ -265,9 +336,11 @@ export function classifyCallFailure(error: unknown, context: CallFailureContext 
   );
   const capacity = Boolean(capacityAssessment.capacity && !billingOrAuth && !formatRejection);
 
+  // Stage B: transient same-model retries are limited to HTTP 502/503 (or an
+  // untagged overloaded signal). Gemini 500 is no longer retried on the same model.
   const transientSignal = Boolean(
     !badOutput && !timeout && !formatRejection && !billingOrAuth && !aliasEligible && !fit && !limiterSkip && !promptSize &&
-    (status === 503 || (provider === 'gemini' ? (status === 500 || isTransientGeminiRetryable(message)) : is503(message)))
+    (status === 502 || status === 503 || (status === null && is503(message)))
   );
   const transient = transientSignal;
 
@@ -380,10 +453,16 @@ function chooseRetry(
   failure: CallFailure,
   policy: CallPolicy,
   attempt: number,
-  random: () => number
+  random: () => number,
+  guards?: { lowRpdWithFallback?: boolean; transientAllowed?: boolean }
 ): CallRetryDecision | null {
   if (failure.abort || attempt >= policy.maxAttempts) return null;
+  // Stage B: zero same-model retry for exhausted/length-zero/timeout/429/401-403
+  // classes and for a <=50 RPD provider when a fallback target exists.
   if (failure.badOutput || failure.maxTokens || failure.emptyCompletion || failure.reasoningExhausted || failure.fit || failure.limiterSkip) return null;
+  if (failure.rateLimit || failure.rateLimit429 || failure.status === 429) return null;
+  if (failure.status === 401 || failure.status === 402 || failure.status === 403) return null;
+  if (guards?.lowRpdWithFallback) return null;
   if (failure.aliasEligible && policy.aliasFallbackModel) {
     return { kind: 'alias', delayMs: 0 };
   }
@@ -394,13 +473,12 @@ function chooseRetry(
   if (failure.formatRejection && formatAllowed && failure.status !== 429 && !failure.rateLimit && !failure.rateLimit429) {
     return { kind: 'format', delayMs: 0 };
   }
+  const streamTimeoutKind = String((failure.error as any)?.streamTimeoutKind || '');
+  if (streamTimeoutKind === 'first_chunk' || streamTimeoutKind === 'chunk_idle') return null;
   if (failure.timeout && policy.timeoutRetry && !(failure.error as any)?.streamNoRetryTimeout) {
     return { kind: 'timeout', delayMs: 0 };
   }
-  if (failure.rateLimit || failure.rateLimit429 || failure.status === 429) {
-    return null;
-  }
-  if (failure.transient && policy.transientRetry) {
+  if (failure.transient && policy.transientRetry && guards?.transientAllowed !== false) {
     const delayMs = policy.transientBackoffKind === 'gemini_jitter'
       ? computeGemini503JitterMs(() => Math.min(0.999999999, Math.max(0, random())))
       : policy.transientBackoffMs;
@@ -419,6 +497,7 @@ export async function executeProviderCall<T, D = any>(args: ExecuteProviderCallA
 
   for (let attemptNumber = 1; attemptNumber <= Math.max(1, policy.maxAttempts); attemptNumber++) {
     throwIfAborted(signal);
+    const attemptStartedAt = Date.now();
     try {
       return await attempt(directive, attemptNumber);
     } catch (error: any) {
@@ -430,7 +509,58 @@ export async function executeProviderCall<T, D = any>(args: ExecuteProviderCallA
       lastError = error;
       if (failure.abort) throw error;
 
-      const retry = chooseRetry(failure, policy, attemptNumber, random);
+      const options = args.options;
+      const config = (options?.config || {}) as Record<string, any>;
+      const lowRpdWithFallback = Boolean(options?.hasFallbackTarget) && isLowRpdProviderModel(policy.provider, options?.modelName);
+      let transientAllowed = true;
+      if (failure.transient) {
+        const seatCap = getSeatOutputCap(
+          policy.provider,
+          options?.modelName,
+          options?.role,
+          options?.agentId,
+          {
+            visibleAnswerCap: resolveVisibleAnswerCap(config),
+            thinkingLevel: resolveSeatThinkingLevel(config, {
+              provider: policy.provider,
+              model: options?.modelName,
+              seat: options?.agentId,
+              role: options?.role
+            })
+          }
+        );
+        const observedRate = getObservedThinkingTokensPerSecond(policy.provider, options?.modelName);
+        const expectedThinkingTokens = Number(config.__seatThinkingReserveTokens);
+        const thinkingTokens = Number.isFinite(expectedThinkingTokens) && expectedThinkingTokens > 0
+          ? expectedThinkingTokens
+          : seatCap.thinkingTokens;
+        const ttftCandidate = Number(error?.ttftMs ?? error?.timeToFirstTokenMs);
+        const ttftMs = Number.isFinite(ttftCandidate) && ttftCandidate >= 0
+          ? ttftCandidate
+          : Math.max(0, Date.now() - attemptStartedAt);
+        const gate = resolveSameModelRetryGate({
+          signal,
+          now: Date.now(),
+          ttftMs,
+          thinkingTokens,
+          answerTokens: seatCap.answerTokens,
+          observedThinkingTokensPerSecond: observedRate,
+          seatRemainingMs: Number(error?.seatRemainingMs) || undefined
+        });
+        if (!gate.allowed) {
+          transientAllowed = false;
+          console.warn(
+            `[retry-gate] seat=${String(config.seatName || options?.agentId || options?.role || 'unknown')} provider=${policy.provider} model=${options?.modelName || 'unknown'} retry skipped reason=window requiredMs=${gate.requiredMs} remainingMs=${gate.remainingMs} ttftMs=${gate.ttftMs} neededMs=${gate.neededMs} answerMs=${gate.answerMs} runId=${String(options?.runId || 'unknown')}`
+          );
+        }
+      }
+      if (lowRpdWithFallback) {
+        console.warn(
+          `[retry-gate] seat=${String(config.seatName || options?.agentId || options?.role || 'unknown')} provider=${policy.provider} model=${options?.modelName || 'unknown'} retry skipped reason=low_rpd_with_fallback runId=${String(options?.runId || 'unknown')}`
+        );
+      }
+
+      const retry = chooseRetry(failure, policy, attemptNumber, random, { lowRpdWithFallback, transientAllowed });
       if (retry?.kind === 'timeout') {
         const options = args.options;
         const config = (options?.config || {}) as Record<string, any>;

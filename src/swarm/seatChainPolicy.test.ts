@@ -58,12 +58,13 @@ const failureFor = (error: unknown, provider = 'gemini') => classifyCallFailure(
 describe('seatChainPolicy data snapshots', () => {
   it('keeps manager, morning, per-game, verifier, JSON recovery, and attempt-budget data exact', () => {
     expect(MANAGER_CHAIN.map((entry) => `${entry.provider}:${entry.model}`)).toEqual([
-      'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      'gemini:gemini-3.5-flash-lite',
+      'openrouter:nvidia/nemotron-3.5-super-vl:free',
+      'cloudflare:@cf/openai/gpt-oss-120b',
+      'cloudflare:@cf/qwen/qwen3.8-27b',
       'groq:openai/gpt-oss-120b',
       'groq:openai/gpt-oss-20b',
       'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
-      'gemini:gemini-3.5-flash-lite',
-      'cohere:command-a-03-2025',
       'groq:qwen/qwen3.8-27b'
     ]);
     expect(MORNING_POOL_PROVIDERS).toEqual(['cloudflare', 'nvidia', 'openrouter', 'cohere', 'gemini', 'groq']);
@@ -78,7 +79,7 @@ describe('seatChainPolicy data snapshots', () => {
     expect(PER_GAME_CRITIC_FALLBACK_MODEL).toBe('nvidia/nemotron-3.5-lightning-30b-a3b');
     expect(VERIFIER_SEAT_CANDIDATES.map((entry) => `${entry.provider}:${entry.model}`)).toEqual([
       'gemini:gemini-3.5-flash-lite',
-      'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      'cloudflare:@cf/openai/gpt-oss-120b',
       'groq:openai/gpt-oss-20b',
       'groq:llama-3.3-70b-versatile'
     ]);
@@ -86,7 +87,7 @@ describe('seatChainPolicy data snapshots', () => {
     expect(ANALYST_JSON_BACKUP_CANDIDATES.map((entry) => `${entry.provider}:${entry.modelName}`)).toEqual([
       'gemini:gemini-4-hydrogen',
       'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b',
-      'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      'cloudflare:@cf/qwen/qwen3.8-27b',
       'groq:qwen/qwen3.8-27b',
       'groq:openai/gpt-oss-20b',
       'gemini:gemini-3.5-flash-lite'
@@ -165,12 +166,20 @@ describe('seatChainPolicy data snapshots', () => {
 describe('decideCallTransition', () => {
   it('retries same-target validation failures only and respects noRetry', () => {
     const schemaFailure = failureFor(new Error('SCHEMA_VALIDATION_FAILED: missing field'));
+    const schemaGate = {
+      finishReason: 'stop',
+      remainingWindowMs: 400_000,
+      ttftMs: 5_000,
+      neededMs: 100_000,
+      answerMs: 20_000
+    };
     expect(decideCallTransition({
       failure: schemaFailure,
       attempt: 1,
       maxAttempts: 2,
       hasNextProvider: true,
-      validationRetryKind: 'schema'
+      validationRetryKind: 'schema',
+      ...schemaGate
     })).toMatchObject({ action: 'retry', reason: 'validation_retry', retryDelayMs: 0 });
 
     expect(decideCallTransition({
@@ -179,7 +188,8 @@ describe('decideCallTransition', () => {
       maxAttempts: 2,
       hasNextProvider: true,
       validationRetryKind: 'schema',
-      noRetry: true
+      noRetry: true,
+      ...schemaGate
     })).toMatchObject({ action: 'failover', reason: 'failover' });
 
     expect(decideCallTransition({

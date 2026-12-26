@@ -123,17 +123,17 @@ describe("invented completion-token caps are removed", () => {
     });
 
     expect(bodies[0]?.max_tokens).toBe(9_504);
-    expect(bodies[1]?.max_tokens).toBe(13_600);
+    expect(bodies[1]?.max_tokens).toBe(24_576);
     expect(bodies[2]?.max_tokens).toBe(800);
     expect(bodies[3]?.max_tokens).toBe(13_600);
     expect(bodies[4]?.max_tokens).toBe(8_192);
     expect(bodies[5]?.max_tokens).toBe(12_000);
-    // Groq: 7,000 TPM - ceil(4,000 / 4) = 6,000, not the old 2,000 chat cap or 1,500 gpt-oss cap.
-    expect(bodies[6]?.max_tokens).toBe(6_000);
-    expect(bodies[6]?.max_completion_tokens).toBe(6_000);
+    // Groq: min(4,608, 7,000 - ceil(4,000 / 4)) = 4,608, not the old 2,000 chat cap or 1,500 gpt-oss cap.
+    expect(bodies[6]?.max_tokens).toBe(4_608);
+    expect(bodies[6]?.max_completion_tokens).toBe(4_608);
   });
 
-  it("sends a Groq prompt with a TPM remainder under 800 instead of skipping the seat", async () => {
+  it("skips a Groq prompt with a TPM remainder under 1,624 with LimiterSkipError", async () => {
     const bodies: Record<string, any>[] = [];
     vi.stubGlobal(
       "fetch",
@@ -143,17 +143,16 @@ describe("invented completion-token caps are removed", () => {
       }),
     );
 
-    await new GroqAdapter().call({
+    await expect(new GroqAdapter().call({
       modelName: "openai/gpt-oss-120b",
       prompt: "x".repeat(18_000),
       systemInstruction: "S".repeat(7_000),
       apiKey: "gsk-test",
       role: "Data Analyst",
       config: { groqMode: "chat" },
-    });
+    })).rejects.toThrow(/LIMITER_SKIP/);
 
-    expect(bodies).toHaveLength(1);
-    expect(bodies[0]?.max_tokens).toBe(750);
+    expect(bodies).toHaveLength(0);
   });
 
   it("lets a reasoning model that needs more than 800 tokens return visible text", async () => {

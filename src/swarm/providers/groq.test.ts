@@ -49,7 +49,7 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
                 apiKey: 'test-key',
                 role: 'Market Proposer'
             };
-            expect(computeGroqMaxTokens(analystOptions, 500)).toBe(6500);
+            expect(computeGroqMaxTokens(analystOptions, 500)).toBe(4608);
 
             const criticOptions = {
                 modelName: 'openai/gpt-oss-120b',
@@ -57,7 +57,7 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
                 apiKey: 'test-key',
                 role: 'Risk Critic'
             };
-            expect(computeGroqMaxTokens(criticOptions, 500)).toBe(6500);
+            expect(computeGroqMaxTokens(criticOptions, 500)).toBe(4608);
 
             const managerOptions = {
                 modelName: 'openai/gpt-oss-120b',
@@ -65,7 +65,7 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
                 apiKey: 'test-key',
                 role: 'GodView Compiler'
             };
-            expect(computeGroqMaxTokens(managerOptions, 500)).toBe(6500);
+            expect(computeGroqMaxTokens(managerOptions, 500)).toBe(4608);
         });
 
         it('bounds output by the real 7,000 TPM remainder with no low legacy clamp', () => {
@@ -89,7 +89,7 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
                 role: 'Market Proposer'
             };
             const clamped = computeGroqMaxTokens(options, 2000);
-            expect(clamped).toBe(5000);
+            expect(clamped).toBe(4608);
             expect(2000 + clamped).toBeLessThanOrEqual(7000);
             expect(clamped).not.toBe(8192);
         });
@@ -119,7 +119,7 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
             });
 
             expect(capturedBody).not.toBeNull();
-            expect(capturedBody.max_tokens).toBe(6995);
+            expect(capturedBody.max_tokens).toBe(4608);
             expect(capturedBody.max_tokens).not.toBe(8192);
         });
 
@@ -146,7 +146,7 @@ describe('GroqAdapter Token Budget & Payload Sizing', () => {
             });
 
             expect(capturedBody).not.toBeNull();
-            expect(capturedBody.max_tokens).toBe(6995);
+            expect(capturedBody.max_tokens).toBe(4608);
         });
 
         it('caps prompt in messages array to 6,000 characters', async () => {
