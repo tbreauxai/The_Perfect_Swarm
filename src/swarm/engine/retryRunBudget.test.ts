@@ -160,10 +160,10 @@ describe('retry run-budget guard integration', () => {
         expect(skipLine).toBeDefined();
         expect(skipLine).toContain('seat=a2');
         expect(skipLine).toContain('remainingMs=');
-        expect(skipLine).toContain('neededMs=312000');
-        expect(skipLine).toContain('estimatedAttemptMs=192000');
+        expect(skipLine).toContain('neededMs=456000');
+        expect(skipLine).toContain('estimatedAttemptMs=336000');
         expect(skipLine).toContain('thinkingRate=64');
-        expect(skipLine).toContain('thinkingTokens=12288');
+        expect(skipLine).toContain('thinkingTokens=21504');
         expect(skipLine).toMatch(/runId=wf-/);
 
         expect(JSON.stringify(result)).toContain(A1_MARKER);

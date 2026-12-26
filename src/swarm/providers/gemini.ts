@@ -7,7 +7,7 @@ import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
 import { GEMINI_REQUEST_POLICY, getModelOutputProfile, isGeminiProposerSeat } from '../capabilityRegistry.ts';
-import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, recordObservedThinkingRate, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, recordObservedThinkingRate, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 import { StreamWatchdog, isVisibleJsonComplete, visibleAnswerCapExceeded } from './streaming.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 
@@ -83,7 +83,12 @@ export function buildGeminiRequestConfig(
         const appliedWire = (options.config as any)?.__seatOutputCapApplied === true;
         const seatCap = getSeatOutputCap('gemini', effectiveModelName, options.role, options.agentId, {
             visibleAnswerCap: options.config?.maxTokens,
-            thinkingLevel: resolveThinkingLevel(options.config ?? {})
+            thinkingLevel: resolveSeatThinkingLevel(options.config ?? {}, {
+                provider: 'gemini',
+                model: effectiveModelName,
+                seat: options.agentId,
+                role: options.role
+            })
         });
         const proposedTokens = appliedWire
             ? Math.max(1, Math.floor(Number(options.config?.maxTokens) || 0))
@@ -233,7 +238,12 @@ export class GeminiAdapter implements ProviderAdapter {
                 seat: seatId,
                 provider: this.providerName,
                 model: effectiveModelName,
-                thinkingLevel: resolveThinkingLevel(options.config ?? {}),
+                thinkingLevel: resolveSeatThinkingLevel(options.config ?? {}, {
+                    provider: this.providerName,
+                    model: effectiveModelName,
+                    seat: options.agentId,
+                    role: options.role
+                }),
                 visibleCap: resolveVisibleAnswerCap(options.config as any) ?? 0,
                 wireCap,
                 promptTokens,

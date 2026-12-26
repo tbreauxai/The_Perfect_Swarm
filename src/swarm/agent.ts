@@ -80,7 +80,7 @@ import {
   isNvidiaMarketProposerSeat,
   isNvidiaLongThinkingProposerSeat
 } from './capabilityRegistry.ts';
-import { getSeatOutputCap, resolveThinkingLevel } from './seatOutputBudget.ts';
+import { getSeatOutputCap, resolveSeatThinkingLevel } from './seatOutputBudget.ts';
 import { classifyCallFailure } from './providers/callExecutor.ts';
 
 export { DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
@@ -1007,6 +1007,9 @@ export class Agent {
                     if (skipReason.startsWith('skipped_tpm_wait:')) {
                         console.warn(`[${this.role}][${currentTarget.provider}/${preCheck.targetModel}] ${skipReason}`);
                     }
+                    if (String(currentTarget.provider).toLowerCase() === 'gemini' && skipReason.includes('preflight_unavailable')) {
+                        console.warn(`[BillingPreflight] Skipped gemini for runId=${(context as any)?.id || 'unknown'}: preflight decision=preflight_unavailable; moving to fallback chain`);
+                    }
                     const authBillingSkipMatch = skipReason.match(/\b(auth_failure|billing_failure)\b/);
                     const namedSkipReason = authBillingSkipMatch
                         ? authBillingSkipMatch[1]
@@ -1310,7 +1313,12 @@ export class Agent {
                     const visibleAnswerCap = typeof explicitTokens === 'number' && Number.isFinite(explicitTokens) && explicitTokens > 0
                         ? Math.floor(explicitTokens)
                         : undefined;
-                    const thinkingLevel = resolveThinkingLevel(config ?? {});
+                    const thinkingLevel = resolveSeatThinkingLevel(config ?? {}, {
+                        provider: String(currentTarget.provider),
+                        model: targetModel,
+                        seat: this.id || seatHint,
+                        role: this.role
+                    });
                     const seatOutputCap = getSeatOutputCap(
                         String(currentTarget.provider),
                         targetModel,

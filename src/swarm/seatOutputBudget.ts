@@ -13,11 +13,24 @@ import {
   type SeatOutputClass,
 } from './capabilityRegistry.ts';
 
-/** Visible-answer room used when the caller does not pass a maxTokens cap. */
+/** Visible-answer room for analyst proposer seats when the caller does not pass a cap. */
 export const DEFAULT_VISIBLE_ANSWER_TOKENS = 800;
+
+/** Visible-answer room for JSON-emitting manager/critic/utility seats (largest observed manager output: 837 tokens). */
+export const JSON_SEAT_VISIBLE_ANSWER_TOKENS = 4096;
 
 /** Medium-thinking default when no seat config names a level. */
 export const DEFAULT_THINKING_LEVEL = 'medium';
+
+/** Per-seat-class visible answer defaults; analyst proposers keep 800 so a2 high is 22,816. */
+const SEAT_CLASS_VISIBLE_ANSWER_TOKENS: Record<SeatOutputClass, number> = {
+  analyst: DEFAULT_VISIBLE_ANSWER_TOKENS,
+  critic: JSON_SEAT_VISIBLE_ANSWER_TOKENS,
+  manager: JSON_SEAT_VISIBLE_ANSWER_TOKENS,
+  grader: JSON_SEAT_VISIBLE_ANSWER_TOKENS,
+  prompt_generator: JSON_SEAT_VISIBLE_ANSWER_TOKENS,
+  default: DEFAULT_VISIBLE_ANSWER_TOKENS,
+};
 
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
@@ -71,11 +84,8 @@ export function normalizeThinkingLevel(value?: unknown): ThinkingLevel | undefin
   return undefined;
 }
 
-/** Resolves the configured thinking level from a level string or call config. */
-export function resolveThinkingLevel(input?: unknown): ThinkingLevel {
-  if (typeof input === 'string') {
-    return normalizeThinkingLevel(input) ?? DEFAULT_THINKING_LEVEL;
-  }
+function readConfiguredThinkingLevel(input?: unknown): ThinkingLevel | undefined {
+  if (typeof input === 'string') return normalizeThinkingLevel(input);
   const cfg = (input && typeof input === 'object' ? input : {}) as Record<string, any>;
   const raw =
     cfg.thinkingLevel ??
@@ -85,7 +95,39 @@ export function resolveThinkingLevel(input?: unknown): ThinkingLevel {
     cfg.reasoning_effort ??
     cfg.reasoningEffort ??
     cfg.reasoning?.effort;
-  return normalizeThinkingLevel(raw) ?? DEFAULT_THINKING_LEVEL;
+  return normalizeThinkingLevel(raw);
+}
+
+/** Resolves the configured thinking level from a level string or call config. */
+export function resolveThinkingLevel(input?: unknown): ThinkingLevel {
+  return readConfiguredThinkingLevel(input) ?? DEFAULT_THINKING_LEVEL;
+}
+
+export interface SeatThinkingContext {
+  provider?: string;
+  model?: string;
+  seat?: string;
+  role?: string;
+}
+
+/**
+ * Per-seat default thinking level. a2 Market Proposer on NVIDIA super-vl needs
+ * high thinking (21,504 reserve, 22,816 wire cap at 800 visible); all other
+ * unconfigured seats stay at medium. An explicit configured level always wins.
+ */
+export function resolveSeatThinkingLevel(input?: unknown, context: SeatThinkingContext = {}): ThinkingLevel {
+  const explicit = readConfiguredThinkingLevel(input);
+  if (explicit) return explicit;
+  const provider = String(context.provider || '').trim().toLowerCase();
+  const model = String(context.model || '').trim().toLowerCase().replace(/^nvidia\//, '');
+  if (provider === 'nvidia' && /super-vl|nemotron-3\.5-super/.test(model)) {
+    const seat = String(context.seat || '').trim().toLowerCase();
+    const role = String(context.role || '').trim().toLowerCase();
+    if (/\ba2\b/.test(seat) || /\bmarket\b/.test(seat) || /\bmarket\b/.test(role)) {
+      return 'high';
+    }
+  }
+  return DEFAULT_THINKING_LEVEL;
 }
 
 function isRaisedOutputCapFamily(provider: string, model: string): boolean {
@@ -152,7 +194,9 @@ export function getSeatOutputCap(
   const seatClass = classifySeatOutputClass(role, id);
   const profile = getModelOutputProfile(provider, model);
   const practicalMaxOutputTokens = getPracticalMaxOutputTokens(provider, model, role, id);
-  const thinkingLevel = normalizeThinkingLevel(options.thinkingLevel) ?? DEFAULT_THINKING_LEVEL;
+  const thinkingLevel =
+    normalizeThinkingLevel(options.thinkingLevel) ??
+    resolveSeatThinkingLevel(undefined, { provider: rawProvider, model: normModel, seat: id, role });
   const multiplier = THINKING_RESERVE_MULTIPLIERS[thinkingLevel];
   const baseReserve = options.reasoningDisabled ? 0 : profile.reasoningReserveTokens;
   const thinkingTokens = Math.ceil(baseReserve * multiplier);
@@ -161,7 +205,7 @@ export function getSeatOutputCap(
   const answerTokens =
     Number.isFinite(rawVisible) && rawVisible > 0
       ? Math.floor(rawVisible)
-      : DEFAULT_VISIBLE_ANSWER_TOKENS;
+      : (SEAT_CLASS_VISIBLE_ANSWER_TOKENS[seatClass] ?? DEFAULT_VISIBLE_ANSWER_TOKENS);
   const bounded = Math.min(
     profile.realMaxOutputTokens,
     practicalMaxOutputTokens,

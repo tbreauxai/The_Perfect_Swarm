@@ -6,7 +6,7 @@ import { isBillingOrAuthError } from './limiter.ts';
 import { combineAbortSignals, combineSignals, createAbortError, throwIfAborted } from '../utils/abort.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 import { StreamWatchdog, isVisibleJsonComplete, visibleAnswerCapExceeded } from './streaming.ts';
-import { recordObservedThinkingRate, resolveThinkingLevel } from '../seatOutputBudget.ts';
+import { recordObservedThinkingRate, resolveSeatThinkingLevel } from '../seatOutputBudget.ts';
 
 function makeHttpError(message: string, status: number): Error & { status: number } {
     const err = new Error(message) as Error & { status: number };
@@ -158,7 +158,12 @@ export async function executeOpenAiCompatibleChat(
             seat: seatId,
             provider: config.providerName,
             model,
-            thinkingLevel: resolveThinkingLevel(options.config ?? {}),
+            thinkingLevel: resolveSeatThinkingLevel(options.config ?? {}, {
+                provider: config.providerName,
+                model,
+                seat: seatId,
+                role: options.role
+            }),
             visibleCap: config.visibleAnswerCap ?? 0,
             wireCap,
             promptTokens,

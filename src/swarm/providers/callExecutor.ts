@@ -2,7 +2,7 @@ import { isBillingOrAuthError, isBadOutputError, isFreeTierZeroLimitError, asses
 import type { ProviderCallOptions } from './adapter.ts';
 import { createAbortError, getSignalDeadlineAt, throwIfAborted } from '../utils/abort.ts';
 import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS } from '../capabilityRegistry.ts';
-import { getObservedThinkingTokensPerSecond, getSeatOutputCap, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
+import { getObservedThinkingTokensPerSecond, getSeatOutputCap, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
 /** Tail budget kept for the critic stage and manager/aggregation before any timeout retry. */
 export const TIMEOUT_RETRY_RESERVE_MS = RUN_CRITIC_STAGE_RESERVE_MS + RUN_AGGREGATION_RESERVE_MS;
@@ -435,7 +435,12 @@ export async function executeProviderCall<T, D = any>(args: ExecuteProviderCallA
           options?.agentId,
           {
             visibleAnswerCap: resolveVisibleAnswerCap(config),
-            thinkingLevel: resolveThinkingLevel(config)
+            thinkingLevel: resolveSeatThinkingLevel(config, {
+              provider: policy.provider,
+              model: options?.modelName,
+              seat: options?.agentId,
+              role: options?.role
+            })
           }
         );
         const expectedThinkingTokens = Number(config.__seatThinkingReserveTokens);
