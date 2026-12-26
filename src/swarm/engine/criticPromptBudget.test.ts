@@ -291,7 +291,7 @@ describe('L39 critic prompt budget and provider fit', () => {
             fallbacks: [{ provider: 'groq', modelName: 'openai/gpt-oss-120b' }],
         });
         expect(limits.provider).toBe('groq');
-        expect(limits.maxPromptChars).toBe(5600);
+        expect(limits.maxPromptChars).toBe(6400);
         expect(limits.maxInputTokens).toBe(7000);
         expect(limits.tight).toBe(true);
         expect(getCriticPromptLimitInfo('openrouter').maxPromptChars).toBe(22000);
@@ -309,7 +309,7 @@ describe('L39 critic prompt budget and provider fit', () => {
             ],
         });
         expect(candidates.map((c) => c.provider)).toEqual(['groq', 'gemini']);
-        expect(candidates[0]!.maxPromptChars).toBe(5600);
+        expect(candidates[0]!.maxPromptChars).toBe(6400);
         expect(candidates[1]!.maxPromptChars).toBe(28000);
     });
 

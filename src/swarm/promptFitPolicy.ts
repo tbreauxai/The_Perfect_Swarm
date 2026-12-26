@@ -1027,7 +1027,7 @@ export function getSeatFitBounds(
   }
   if (kind === 'critic') {
     return {
-      maxPromptChars: caps.maxPromptChars,
+      maxPromptChars: caps.criticPromptChars ?? caps.maxPromptChars,
       maxInputTokens: caps.criticInputTokens ?? caps.maxInputTokens,
     };
   }
@@ -5139,7 +5139,19 @@ export function capGroqPrompt(prompt: string, maxChars: number = GROQ_FIT_MORNIN
 
   if (pruned.length <= maxChars) return pruned;
 
-  // 2. If still over maxChars, truncate cleanly to maxChars
+  // 2. Still over maxChars: cut at a line break (or word break) and mark the cut so the
+  //    tail is never a silent mid-word/mid-token slice. Fall back to a hard cap only when
+  //    the prompt has no usable boundary before the limit.
+  const marker = `\n…[prompt capped at ${maxChars} chars]…`;
+  if (maxChars > marker.length + 40) {
+    const room = maxChars - marker.length;
+    const head = pruned.slice(0, room);
+    const minUsefulCut = Math.floor(room * 0.6);
+    const lineCut = head.lastIndexOf('\n');
+    const wordCut = head.lastIndexOf(' ');
+    const cut = lineCut >= minUsefulCut ? lineCut : wordCut >= minUsefulCut ? wordCut : -1;
+    if (cut > 0) return `${pruned.slice(0, cut).trimEnd()}${marker}`;
+  }
   return pruned.slice(0, maxChars);
 }
 

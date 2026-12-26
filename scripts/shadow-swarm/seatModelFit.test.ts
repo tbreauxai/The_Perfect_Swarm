@@ -818,8 +818,10 @@ describe('seat model capability fit', () => {
   it('drops a lesson that cannot fit from lessonsApplied and records it as omitted', async () => {
     vi.stubEnv('GEMINI_API_KEY', '');
     vi.stubEnv('OPENROUTER_API_KEY', '');
+    vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
     const hugeDoc = parseLessonsMarkdown(
-      ['## Observations', `- [2026-12-20] [OBS-HUGE] ${'x'.repeat(7000)}`].join('\n'),
+      ['## Observations', `- [2026-12-20] [OBS-HUGE] ${'x'.repeat(25_000)}`].join('\n'),
     );
     const groqOnlyAgents = SIGNALS.map((agent) => ({
       ...agent,
@@ -1016,6 +1018,8 @@ describe('seat model capability fit', () => {
   it('trims a huge lesson block first and records the drop instead of failing a2', async () => {
     vi.stubEnv('GEMINI_API_KEY', '');
     vi.stubEnv('OPENROUTER_API_KEY', '');
+    vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
     const hugeDoc = parseLessonsMarkdown(
       [
         '## Observations',
@@ -1397,7 +1401,7 @@ describe('seat model capability fit', () => {
     expect(groqFailure.reason).toContain('provider_unfit_for_model:groq/openai/gpt-oss-20b');
     expect(groqFailure.reason).toMatch(/block=\S+ size=\d+ chars/);
     expect(groqFailure.reason).toMatch(/trimmed=\S+/);
-    expect(groqFailure.reason).toContain('provider_limit=5600 chars');
+    expect(groqFailure.reason).toContain('provider_limit=6400 chars');
 
     // No trimming: the backup received the primary fit's exact pages and characters.
     const cohereCriticCallsCaptured = cohereCaptured.filter((call) => /critic|risk/i.test(call.role));
@@ -1518,7 +1522,7 @@ describe('seat model capability fit', () => {
     expect(critic.error).toContain('keyed providers that can take the seat content unchanged: none');
     expect(critic.providerFailures![0]!.reason).toContain('trimmed=critic_prompt_compaction');
     expect(critic.providerFailures![0]!.reason).toContain('provider_limit=22000 chars');
-    expect(critic.providerFailures!.find((failure) => failure.provider === 'groq')!.reason).toContain('provider_limit=5600 chars');
+    expect(critic.providerFailures!.find((failure) => failure.provider === 'groq')!.reason).toContain('provider_limit=6400 chars');
     const namedError = report.errors.find(
       (entry) => entry.seat === 'critic' && entry.errorCode === 'all_providers_exhausted',
     );
@@ -1861,7 +1865,7 @@ describe('seat model capability fit', () => {
       'keyed providers that can take the seat content unchanged: cohere/command-a-03-2025 (provider_limit=28000 chars)',
     );
     expect(hint).toContain(
-      'keyed providers that cannot: openrouter/nvidia/nemotron-3.5-lightning:free (provider_limit=22000 chars), groq/openai/gpt-oss-20b (provider_limit=5600 chars)',
+      'keyed providers that cannot: openrouter/nvidia/nemotron-3.5-lightning:free (provider_limit=22000 chars), groq/openai/gpt-oss-20b (provider_limit=6400 chars)',
     );
   });
 

@@ -52,13 +52,31 @@ export function normalizeInsightType(val: unknown): 'success' | 'warning' | 'inf
 }
 
 /**
+ * Manager pick/scorecard records: bounded keys and scalar/string-list values so a
+ * maximum-length manager response fits the seat output cap while remaining compact in
+ * MANAGER_SYSTEM_INSTRUCTION (which embeds ManagerResponseSchema JSON).
+ */
+const ManagerRecordValueSchema = z.union([
+  z.string().max(500),
+  z.number(),
+  z.boolean(),
+  z.null(),
+  z.array(z.string().max(240)).max(8)
+]);
+const ManagerPickSchema = z.record(z.string().max(80), ManagerRecordValueSchema);
+const ManagerScorecardSchema = z.record(
+  z.string().max(80),
+  z.union([z.string().max(800), z.number(), z.boolean(), z.null(), z.array(z.string().max(240)).max(8)])
+);
+
+/**
  * Generative UI synthesis schema for Manager Node dashboards.
  */
 export const ManagerResponseSchema = z.object({
   ui_title: z.string().max(120).describe("Dashboard Title (max 120 chars)"),
   summary: z.string().max(1600).optional().describe("Executive synthesis, 4-8 dense sentences (max 1600 chars): the bottom-line call, where analysts disagreed and whose view won with the deciding evidence, key numbers cited, and what would change the call. No generic filler."),
   analysis: z.string().max(4000).optional().describe("Detailed analytical synthesis aligned with summary and picks (max 4000 chars)"),
-  picks: z.array(z.union([z.record(z.string(), z.any()), z.string()])).max(8).optional().describe("Top-level recommended wager picks (max 8): [{ row, side, confidence, reasons, reason, reasonSource }]. NEVER put picks only in components/DataTable—top-level 'picks' MUST contain every recommended wager; leave [] ONLY when intentionally passing with wageringPass: true."),
+  picks: z.array(z.union([ManagerPickSchema, z.string().max(120)])).max(8).optional().describe("Top-level recommended wager picks (max 8): [{ row, side, confidence, reasons, reason, reasonSource }]. NEVER put picks only in components/DataTable—top-level 'picks' MUST contain every recommended wager; leave [] ONLY when intentionally passing with wageringPass: true."),
   wageringPass: z.boolean().optional().describe("Set false whenever picks is non-empty; set true ONLY when intentionally passing with picks: []"),
   winProbability: z
     .preprocess((value) => (value === undefined ? null : value), z.union([z.number(), z.string(), z.null()]))
@@ -67,7 +85,7 @@ export const ManagerResponseSchema = z.object({
   pass: z.boolean().optional(),
   status: z.string().max(40).optional(),
   reason: z.string().max(500).optional(),
-  scorecards: z.array(z.record(z.string(), z.any())).max(30).optional().describe("Per-seat scorecards with flat { seat, verdict, notes } fields (max 30)"),
+  scorecards: z.array(ManagerScorecardSchema).max(30).optional().describe("Per-seat scorecards with flat { seat, verdict, notes } fields (max 30)"),
   metadata: z.record(z.string(), z.any()).optional().describe("Contextual synthesis metadata including reasoningTraces"),
   components: z.array(
     z.discriminatedUnion("type", [

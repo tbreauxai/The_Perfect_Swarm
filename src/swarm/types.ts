@@ -321,14 +321,14 @@ import { SCORECARD_ROW_ID } from './contract/wireContract.ts';
 export { SCORECARD_ROW_ID };
 export const ScorecardRowIdSchema = z.string().regex(SCORECARD_ROW_ID, 'row must be a table row id like R12');
 export const AnalystScorecardSchema = z.object({
-    seat: z.string().min(1),
+    seat: z.string().min(1).max(80),
     picks: z.array(z.object({
         row: ScorecardRowIdSchema,
         note: z.string().max(60).optional(),
         win_probability: z.number().min(0).max(1).optional()
     })).max(8),
     parlay: z.object({
-        rows: z.array(ScorecardRowIdSchema),
+        rows: z.array(ScorecardRowIdSchema).max(30),
         targetFit: z.enum(['in', 'near', 'none'])
     }).optional(),
     edge: z.number().finite(),

@@ -12,6 +12,7 @@ import { globalProviderLimiter } from '../providers/limiter.ts';
 import { ManagerResponseSchema } from '../schemas.ts';
 import { CriticScorecardSchema } from '../types.ts';
 import { buildScorecardResponseSchema } from './scorecard.ts';
+import { TokenEstimator } from '../compression/tokenEstimator.ts';
 
 describe('manager guard, schema limits, and truncated JSON retry regressions', () => {
   beforeEach(() => {
@@ -39,11 +40,25 @@ describe('manager guard, schema limits, and truncated JSON retry regressions', (
 
   it('raises the Groq critic guard above real critic prompt totals (~1,800-2,500 tokens)', () => {
     const limits = resolveCriticPromptLimitInfo({ provider: 'groq', modelName: 'openai/gpt-oss-120b' });
-    expect(limits.maxPromptChars).toBe(5_600);
+    expect(limits.maxPromptChars).toBe(6_400);
     expect(limits.maxInputTokens).toBe(7_000);
-    // ~1,700 tokens, under the 5,600 char cap: rejected by the old 1,500-token guard, accepted now.
+    // ~1,700 tokens, under the critic char cap: rejected by the old 1,500-token guard, accepted now.
     const realSizedCriticPrompt = 'ab '.repeat(1_700);
     expect(criticPromptFitsProvider('groq', realSizedCriticPrompt)).toBe(true);
+    // Explicit 2,500-token prompt at the top of the measured 1,800-2,500 range still fits.
+    const topOfRange = 'a '.repeat(2_500).trim();
+    expect(TokenEstimator.estimatePayloadTokens(topOfRange)).toBe(2_500);
+    expect(criticPromptFitsProvider('groq', topOfRange)).toBe(true);
+  });
+
+  it('fits measured live 5,866-5,904-char compact critic prompts under the 6,400 critic cap', () => {
+    for (const promptChars of [5_151, 5_189]) {
+      const system = 's'.repeat(715);
+      const prompt = 'p'.repeat(promptChars);
+      expect(system.length + prompt.length).toBe(promptChars === 5_151 ? 5_866 : 5_904);
+      expect(criticPromptFitsProvider('groq', prompt, system)).toBe(true);
+    }
+    expect(criticPromptFitsProvider('groq', 'p'.repeat(5_686), 's'.repeat(715))).toBe(false);
   });
 
   it('sets max lengths/items on manager and Groq critic scorecard output schemas', () => {
@@ -56,6 +71,52 @@ describe('manager guard, schema limits, and truncated JSON retry regressions', (
       components: []
     });
     expect(overlongTitle.success).toBe(false);
+    const maxManagerResponse = {
+      ui_title: 't'.repeat(120),
+      summary: 's'.repeat(1600),
+      analysis: 'a'.repeat(4000),
+      picks: Array.from({ length: 8 }, () => ({
+        row: 'r'.repeat(80),
+        side: 's'.repeat(120),
+        event_id: 'e'.repeat(120),
+        eventId: 'i'.repeat(120),
+        market: 'm'.repeat(80),
+        confidence: '1'.repeat(20),
+        win_probability: 0.5,
+        reasons: Array.from({ length: 8 }, () => 'x'.repeat(240)),
+        reason: 'y'.repeat(500),
+        reasonSource: 'z'.repeat(120),
+        note: 'n'.repeat(120)
+      })),
+      wageringPass: false,
+      winProbability: 0.5,
+      status: 'o'.repeat(40),
+      reason: 'r'.repeat(500),
+      scorecards: Array.from({ length: 30 }, () => ({
+        seat: 's'.repeat(80),
+        verdict: 'v'.repeat(80),
+        notes: 'n'.repeat(800),
+        scorecard: 'c'.repeat(800),
+        key_risk: 'k'.repeat(400)
+      })),
+      components: [],
+    };
+    expect(ManagerResponseSchema.safeParse(maxManagerResponse).success).toBe(true);
+    expect(ManagerResponseSchema.safeParse({ ...maxManagerResponse, picks: [{ row: 'R1', side: 's'.repeat(501) }] }).success).toBe(false);
+    expect(ManagerResponseSchema.safeParse({ ...maxManagerResponse, scorecards: [{ notes: 'n'.repeat(801) }] }).success).toBe(false);
+    const maxCriticCard = {
+      seat: 'c'.repeat(80),
+      picks: Array.from({ length: 8 }, () => ({ row: 'R1', note: 'n'.repeat(60), win_probability: 0.5 })),
+      parlay: { rows: Array.from({ length: 30 }, () => 'R1'), targetFit: 'in' },
+      edge: 1,
+      key_risk: 'k'.repeat(120),
+      confidence: 0.5,
+      status: 'ok',
+      row_risks: Array.from({ length: 30 }, () => ({ row: 'R1', key_risk: 'r'.repeat(120) })),
+    };
+    expect(CriticScorecardSchema.safeParse(maxCriticCard).success).toBe(true);
+    expect(CriticScorecardSchema.safeParse({ ...maxCriticCard, seat: 'c'.repeat(81) }).success).toBe(false);
+    expect(CriticScorecardSchema.safeParse({ ...maxCriticCard, parlay: { rows: Array.from({ length: 31 }, () => 'R1'), targetFit: 'in' } }).success).toBe(false);
     const tooManyPicks = ManagerResponseSchema.safeParse({
       ui_title: 'ok',
       winProbability: null,
