@@ -29,9 +29,11 @@ import {
   pageBoardText,
   resolveManagerBoardLimits,
   buildFullBoardEntries,
+  formatFullBoardCompactText,
   promptFitsBounds,
   type ManagerPageComposeInput
 } from "../promptFitPolicy.ts";
+import { buildCriticLegScope } from "./criticLegScope.ts";
 import { MAX_SLATE_EVENTS } from "../contract/wireContract.ts";
 
 function managerSystemForBudget(managerAgent: Agent, settings?: SwarmEngineSettings, activeVariant?: AgentVariantConfig): string {
@@ -234,6 +236,115 @@ export function collectScorecardProposedPicks(scorecards: any[], rowMap?: Map<st
 }
 
 /**
+ * Stage C leg scoping: restrict the Manager board, scorecards, critic card and cited rows
+ * to games with a1/a2 proposed R# rows (top-4 pass-audit games on double no_play).
+ */
+export function scopeManagerBlackboardToProposedGames(blackboard: Blackboard): {
+  blackboard: Blackboard;
+  scoped: boolean;
+  scopedGameCount: number;
+  boardGameCount: number;
+  scopedEventIds: string[];
+  proposedRows: string[];
+} {
+  const allBoardHeaders = (blackboard.boardHeaders?.length
+    ? blackboard.boardHeaders
+    : parseGameHeaders(blackboard.board || blackboard.brief)
+  ).slice(0, MAX_SLATE_EVENTS);
+  const allBoardEntries = blackboard.boardEntries?.length
+    ? blackboard.boardEntries
+    : buildFullBoardEntries(allBoardHeaders, []);
+  const managerLegScope = buildCriticLegScope(blackboard, allBoardHeaders, allBoardEntries, {
+    useTopPassAuditFallback: true,
+  });
+  const scopedEventIds = new Set<string>();
+  for (const leg of managerLegScope.legs) {
+    if (leg.eventId) scopedEventIds.add(leg.eventId);
+  }
+  for (const row of managerLegScope.rowIds) {
+    for (const header of allBoardHeaders) {
+      if ((header.options || []).some((opt) => String(opt.id || '').toUpperCase() === row)) {
+        scopedEventIds.add(header.eventId);
+        break;
+      }
+    }
+  }
+  if (scopedEventIds.size === 0) {
+    return {
+      blackboard,
+      scoped: false,
+      scopedGameCount: allBoardHeaders.length,
+      boardGameCount: allBoardHeaders.length,
+      scopedEventIds: [],
+      proposedRows: managerLegScope.rowIds,
+    };
+  }
+  const scopedHeaders = allBoardHeaders.filter((header) => scopedEventIds.has(header.eventId));
+  const scopedEntries = allBoardEntries.filter((entry) => scopedEventIds.has(entry.eventId));
+  const allowedRows = new Set<string>();
+  for (const header of scopedHeaders) {
+    for (const opt of header.options || []) {
+      const row = String(opt.id || '').toUpperCase();
+      if (row) allowedRows.add(row);
+    }
+  }
+  for (const entry of scopedEntries) {
+    for (const match of String(entry.rows || '').matchAll(/\bR\d+\b/gi)) {
+      allowedRows.add(match[0].toUpperCase());
+    }
+  }
+  const scopedScorecards = blackboard.scorecards.map((sc) => {
+    if ((sc as any).unstructured) return sc;
+    const card = sc as any;
+    const picks = (Array.isArray(card.picks) ? card.picks : []).filter((pick: any) =>
+      allowedRows.has(String(pick?.row || pick?.rowId || pick?.id || pick || '').trim().toUpperCase())
+    );
+    const parlayRows = (Array.isArray(card.parlay?.rows) ? card.parlay.rows : [])
+      .map((r: any) => String(typeof r === 'string' ? r : r?.row || r?.rowId || '').trim().toUpperCase())
+      .filter((row: string) => allowedRows.has(row));
+    if (picks.length === 0 && parlayRows.length === 0 && String(card.status || '').toLowerCase() !== 'no_play') {
+      return null;
+    }
+    return {
+      ...card,
+      picks,
+      ...(card.parlay && parlayRows.length > 0
+        ? { parlay: { ...card.parlay, rows: parlayRows } }
+        : { parlay: undefined }),
+    };
+  }).filter(Boolean) as Blackboard["scorecards"];
+  const scopedCritic = blackboard.critic && !(blackboard.critic as any).unstructured
+    ? {
+        ...(blackboard.critic as any),
+        picks: (Array.isArray((blackboard.critic as any).picks) ? (blackboard.critic as any).picks : [])
+          .filter((pick: any) => allowedRows.has(String(pick?.row || pick?.rowId || pick?.id || pick || '').trim().toUpperCase())),
+        row_risks: (Array.isArray((blackboard.critic as any).row_risks) ? (blackboard.critic as any).row_risks : [])
+          .filter((risk: any) => allowedRows.has(String(risk?.row || '').trim().toUpperCase())),
+      }
+    : blackboard.critic;
+  const scopedBlackboard: Blackboard = {
+    ...blackboard,
+    board: formatFullBoardCompactText(scopedHeaders, scopedEntries),
+    boardHeaders: scopedHeaders,
+    boardEntries: scopedEntries,
+    scorecards: scopedScorecards,
+    critic: scopedCritic,
+    coveredEventIds: (blackboard.coveredEventIds || []).filter((id) => scopedEventIds.has(id)),
+    citedRows: blackboard.citedRows.filter((row) =>
+      allowedRows.has(String(row.row || '').trim().toUpperCase())
+    ),
+  };
+  return {
+    blackboard: scopedBlackboard,
+    scoped: true,
+    scopedGameCount: scopedHeaders.length,
+    boardGameCount: allBoardHeaders.length,
+    scopedEventIds: Array.from(scopedEventIds),
+    proposedRows: managerLegScope.rowIds,
+  };
+}
+
+/**
  * R2-S4 + R2-S5: optional critic scorecard, then the manager on the compact prompt.
  * Throws only when the whole manager chain fails, so the PS1 partial fallback in index.ts still applies.
  */
@@ -273,7 +384,24 @@ export async function executeScorecardSynthesis(p: {
       if (entry) blackboard.critic = entry;
     }
   }
-  const singleManagerPrompt = renderScorecardManagerPrompt(blackboard);
+  const managerScope = scopeManagerBlackboardToProposedGames(blackboard);
+  const managerBlackboard = managerScope.blackboard;
+  if (managerScope.scoped) {
+    context.addEvent({
+      agentRole: "Scorecard Blackboard",
+      action: "Manager Prompt Scoped to Proposed Games",
+      modelName: "Local/Blackboard",
+      prompt: `Manager scoped to ${managerScope.scopedGameCount} of ${managerScope.boardGameCount} game(s); rows: ${managerScope.proposedRows.join(', ') || 'top-4 pass-audit'}.`,
+      output: {
+        scopedGames: managerScope.scopedGameCount,
+        boardGames: managerScope.boardGameCount,
+        scopedEventIds: managerScope.scopedEventIds,
+        proposedRows: managerScope.proposedRows,
+      },
+      durationMs: 0,
+    });
+  }
+  const singleManagerPrompt = renderScorecardManagerPrompt(managerBlackboard);
   const managerLimits = resolveManagerBoardLimits(managerAgent);
   const managerSystemBudget = managerSystemForBudget(managerAgent, settings, p.activeVariant);
   const singleManagerFits = promptFitsBounds({
@@ -285,16 +413,11 @@ export async function executeScorecardSynthesis(p: {
     },
     reservedChars: 2,
   });
-  const boardHeaders = (blackboard.boardHeaders?.length
-    ? blackboard.boardHeaders
-    : parseGameHeaders(blackboard.board || blackboard.brief)
-  ).slice(0, MAX_SLATE_EVENTS);
-  const boardEntries = blackboard.boardEntries?.length
-    ? blackboard.boardEntries
-    : buildFullBoardEntries(boardHeaders, []);
+  const boardHeaders = managerBlackboard.boardHeaders || [];
+  const boardEntries = managerBlackboard.boardEntries || [];
   let managerPromptPages: string[] | undefined;
   let managerPageSpecs: Array<{ index: number; total: number; eventIds: string[]; headersText: string; dossierText: string; frameText?: string }> | undefined;
-  const managerSharedFrame = renderScorecardManagerSharedFrame(blackboard);
+  const managerSharedFrame = renderScorecardManagerSharedFrame(managerBlackboard);
   if (!singleManagerFits && boardHeaders.length > 0) {
     const planned = planManagerFullBoardPages({
       target: { provider: String(managerAgent.provider || ''), modelName: String(managerAgent.modelName || '') },
@@ -362,7 +485,7 @@ export async function executeScorecardSynthesis(p: {
     agentRole: "Scorecard Blackboard",
     action: "Manager Prompt Compiled (scorecard mode)",
     modelName: "Local/Blackboard",
-    prompt: `Manager prompt: ${managerPrompt.length} chars, ${blackboard.scorecards.length} scorecard(s), ${blackboard.citedRows.length} cited row(s), critic: ${blackboard.critic ? "yes" : "no"}${managerPromptPages ? `, full-board parts: ${managerPromptPages.length}` : ""}`,
+    prompt: `Manager prompt: ${managerPrompt.length} chars, ${managerBlackboard.scorecards.length} scorecard(s), ${managerBlackboard.citedRows.length} cited row(s), critic: ${managerBlackboard.critic ? "yes" : "no"}${managerPromptPages ? `, full-board parts: ${managerPromptPages.length}` : ""}`,
     durationMs: 0,
   });
   const criticHeaders = parseGameHeaders(blackboard.board || blackboard.brief);
@@ -427,7 +550,7 @@ export async function executeScorecardSynthesis(p: {
     settings,
     blackboard.coveredEventIds,
     {
-      ...(blackboard.board ? { rawBoard: blackboard.board } : {}),
+      ...(managerBlackboard.board ? { rawBoard: managerBlackboard.board } : {}),
       ...(managerPromptPages && managerPromptPages.length > 1 ? { promptPages: managerPromptPages } : {}),
       ...(managerPageSpecs && managerPageSpecs.length > 1 ? {
         pageSpecs: managerPageSpecs,

@@ -17,6 +17,8 @@ import {
     getCriticPromptLimitInfo,
     resolveCriticPromptLimitInfo,
     FULL_SLATE_PAGE_MAX_CALLS,
+    MAX_REASONING_GAMES_PER_CALL,
+    MAX_REASONING_GAMES_HARD_CAP,
     buildFullBoardEntries,
     countDistinctRowIds,
     formatTightFullSlateDossier,
@@ -73,14 +75,16 @@ import {
 } from './constants.ts';
 import { recordDegraded } from './partialResult.ts';
 import { AnalystScorecardSchema, CriticScorecardSchema } from '../types.ts';
-import { runScorecardSeat, renderScorecardInstruction, renderCompactScorecardInstruction, renderTightSingleGameScorecardInstruction, renderCriticScorecardInstruction, renderCompactCriticScorecardInstruction, scorecardAnalystMaxTokens, scorecardToAnalystReport, validateScorecard } from './scorecard.ts';
+import { runScorecardSeat, renderScorecardInstruction, renderCompactScorecardInstruction, renderTightSingleGameScorecardInstruction, renderCriticScorecardInstruction, renderCompactCriticScorecardInstruction, scorecardAnalystMaxTokens, scorecardToAnalystReport, scorecardV2, validateScorecard } from './scorecard.ts';
 import { MAX_SLATE_EVENTS } from '../contract/wireContract.ts';
 import { parseGameHeaders, renderHeaders, type GameHeader } from '../context/gameHeaders.ts';
 import { filterHeadersByEventIds, resolveSelectedGameIds } from '../context/selectedGames.ts';
 import { runSeatWithTools, getRoleToolNames, isQuantSeatName, isMarketSeatName, type ToolEvidenceItem } from './seatToolLoop.ts';
 import {
+    buildMarketMetricsByRow,
     buildScopedUnifiedDossier,
     formatUnifiedPerGameDossier,
+    partitionSlatePreGate,
     selectTopPassAuditEventIds,
     summarizeDossierCoverage,
     type DossierDataGap,
@@ -868,7 +872,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         );
         // Non-null exactly when hasUnifiedDossier is true: keeps the flag's meaning while giving
         // the dossier-backed reads below a narrowed value instead of an assertion.
-        const dossier = hasUnifiedDossier ? unifiedDossier : undefined;
+        let dossier = hasUnifiedDossier ? unifiedDossier : undefined;
 
         const { userTask: cappedTask, contractBlock } = partitionTaskAndContract(task, config.userPrompt);
         const fullRawSource = (chunks && chunks.length > 0 ? chunks.join('\n') : '') || chunk || (config as any)?.rawBoard;
@@ -924,11 +928,46 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
         const criticTargetIds = hasAuditContext
             ? (auditTargetIds.length > 0 ? auditTargetIds : passAuditTargetIds)
             : [];
-        const parsedHeaders = hasAuditContext
+        let parsedHeaders = hasAuditContext
             ? (criticTargetIds.length > 0
                 ? filterHeadersByEventIds(mergedHeadersForRowCheck, criticTargetIds)
                 : [])
             : activeScopedHeaders;
+        let preGateFooter = '';
+        let preGateAllDisqualified = false;
+        let preGateExcludedEventIds: string[] = [];
+        if (!hasAuditContext) {
+            const blockedTrapText = typeof config.callerScorecards === 'string'
+                ? config.callerScorecards
+                : JSON.stringify(config.callerScorecards || '');
+            const preGate = partitionSlatePreGate(parsedHeaders, dossier?.entries, { blockedTrapText });
+            parsedHeaders = preGate.playableHeaders;
+            preGateExcludedEventIds = preGate.excludedEventIds;
+            preGateFooter = preGate.footer;
+            preGateAllDisqualified = parsedHeaders.length === 0 && preGate.disqualified.length > 0;
+            if (dossier && preGate.excludedEventIds.length > 0) {
+                const excluded = new Set(preGate.excludedEventIds);
+                dossier = {
+                    ...dossier,
+                    entries: dossier.entries.filter((entry) => !excluded.has(entry.eventId)),
+                };
+            }
+            if (preGate.disqualified.length > 0) {
+                context.addEvent({
+                    agentRole: analyst.role,
+                    action: 'Pre-Gate Disqualified Games',
+                    modelName: 'Local/PreGate',
+                    prompt: preGateFooter,
+                    output: {
+                        seat,
+                        disqualified: preGate.disqualified,
+                        excludedEventIds: preGate.excludedEventIds,
+                        playableGames: parsedHeaders.length,
+                    },
+                    durationMs: 0,
+                });
+            }
+        }
 
         const isBettingSeat = !isCritic && (
             isQuantSeatName(seat) ||
@@ -1056,6 +1095,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 return view ? `\n\n${view}` : '';
             })()
             : '';
+        const preGateFooterSection = preGateFooter ? `\n\n${preGateFooter}` : '';
         const slateSection = isMorningJudgeRun
             ? (renderedHeadersText ? `\n\nGame Slate:\n${renderedHeadersText}` : '') + blackboardPromptSection
             : (hasAuditContext && parsedHeaders.length === 0)
@@ -1063,7 +1103,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 : isUniversalDataset
                     ? `\n\nDataset Context (Universal Normalized Frame):\n${universalBodyText}`
                     : `\n\nGame Slate:\n${renderedHeadersText}`;
-        const analystPrompt = `${formatUserTaskSection(effectiveTaskText)}${contractPrompt}${roleEmphasisLine}${slateSection}${chunkLabel}`;
+        const analystPrompt = `${formatUserTaskSection(effectiveTaskText)}${contractPrompt}${roleEmphasisLine}${slateSection}${preGateFooterSection}${chunkLabel}`;
 
         let effectiveAnalystPrompt = analystPrompt;
         if (settings?.compressionSettings?.enabled) {
@@ -1101,10 +1141,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 responseMimeType: "application/json",
                 bypassCache,
                 groqMode: (settings as any)?.responseSchema === 'morning_judge' ? 'morning' : 'chat',
-                ...activeVariant?.parameters,
-                // Early Risk Critic uses strict JSON. Reasoning models can spend the whole
-                // completion budget on hidden thinking; keep reasoning OFF like stage-2.
-                ...(isCritic ? { reasoning: { enabled: false, exclude: true } } : {})
+                ...activeVariant?.parameters
             };
 
             const rawGameIds = parsedHeaders.map(h => h.eventId).filter(Boolean);
@@ -1665,6 +1702,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         text += `\n\nUnified Matchup Dossier:\n${page.dossierText}`;
                     }
                     if (lessonsText) text += `\n\nLessons:\n${lessonsText}`;
+                    if (preGateFooter) text += `\n\n${preGateFooter}`;
                     return text;
                 };
                 const pagedLessonsForBudget = (candidateSystem: string): string => {
@@ -1679,13 +1717,15 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
 
                 const commonPlanInput = {
                     headers: parsedHeaders,
-                    entries: dossier.entries,
+                    entries: dossier!.entries,
                     maxPromptChars: criticBudget.maxPromptChars,
                     dossierCharReserve: pagedWrapperCharReserve,
                     ...(typeof providerMaxInputTokens === 'number' && providerMaxInputTokens > 0 ? { maxInputTokens: providerMaxInputTokens } : {}),
                     ...(typeof providerTpm === 'number' && providerTpm > 0 ? { maxTotalInputTokens: Math.max(1500, providerTpm - 400) } : {}),
                     toolSchemaChars: toolSchemaReserve,
                     headerOptionsLimit: 0,
+                    maxGamesPerPage: MAX_REASONING_GAMES_HARD_CAP,
+                    preserveFullFields: true,
                     blockedTrapText: hasCallerScorecards ? rawScorecardsSource : undefined
                 };
                 // Keep the existing single-prompt path when it already delivered every game and the full
@@ -1716,9 +1756,11 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     seatDossierFullSectionsIncluded >= parsedHeaders.length &&
                     coversAllRows &&
                     singlePromptChars <= criticBudget.maxPromptChars &&
-                    withinSingleTokenBudget;
+                    withinSingleTokenBudget &&
+                    parsedHeaders.length <= MAX_REASONING_GAMES_HARD_CAP;
                 const defaultInstructionEligible = !hasExplicitSeatOverride && !isRedTeam;
-                if (!existingSingleCoversAllGames) {
+                const reasoningShardingRequired = parsedHeaders.length > MAX_REASONING_GAMES_HARD_CAP;
+                if (!existingSingleCoversAllGames || reasoningShardingRequired) {
                     const compactCandidates = buildCompactAnalystSystemCandidates(scorecardMode, seatFeedbackNote);
                     // L59: keep persona + guardrails in the seat's first page system. Repeating them on
                     // every compact page pushes Groq over the 6,600-token total and forces a 4th call.
@@ -1742,13 +1784,15 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                             ...(relaxTotalTokens ? { maxTotalInputTokens: undefined } : {}),
                             systemInstruction: candidateSystem,
                             ...(firstPageSystemInstruction ? { firstPageSystemInstruction } : {}),
-                            maxPages: FULL_SLATE_PAGE_MAX_CALLS,
+                            maxPages: Math.max(FULL_SLATE_PAGE_MAX_CALLS, Math.ceil(parsedHeaders.length / Math.max(1, MAX_REASONING_GAMES_PER_CALL))),
+                            maxGamesPerPage: MAX_REASONING_GAMES_HARD_CAP,
                             reservedSuffix: pagedScorecardInstruction,
                             composePrompt: buildComposePagePrompt(lessonsText)
                         });
                         if (!planned || planned.pages.length === 0) return null;
                         const plannedIds = planned.pages.flatMap(p => p.eventIds);
                         if (plannedIds.length !== parsedHeaders.length) return null;
+                        if (planned.pages.some((p) => p.eventIds.length > MAX_REASONING_GAMES_HARD_CAP)) return null;
                         return planned.pages;
                     };
                     for (const candidate of candidateInstructions) {
@@ -2207,6 +2251,26 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 }
             }
             type SeatFailoverTarget = { provider: string; modelName?: string; apiKey?: string; aiClient?: any };
+            // Stage C parallel shards: each page needs its own system instruction without racing
+            // shared Agent state. Real Agent instances get a prototype clone; test/mock objects
+            // (plain objects) get a wrapper that sets the page system right before calling run.
+            const pageAgentFor = (pageSystem: string): any => {
+                const proto = Object.getPrototypeOf(analyst);
+                if (proto === Object.prototype || proto === null) {
+                    const clone: any = { ...(analyst as any) };
+                    clone.getSystemInstruction = () => pageSystem;
+                    clone.setSystemInstruction = () => {};
+                    clone.run = (prompt: any, ...rest: any[]) => {
+                        (analyst as any).setSystemInstruction?.(pageSystem);
+                        return (analyst as any).run(prompt, ...rest);
+                    };
+                    return clone;
+                }
+                const clone: any = Object.create(proto);
+                Object.assign(clone, analyst);
+                clone.systemInstruction = pageSystem;
+                return clone;
+            };
             const callSeatPageWithFailover = async <T extends object,>(params: {
                 kind: 'scorecard' | 'classic';
                 pageNumber: number;
@@ -2306,16 +2370,39 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 throw exhausted;
             };
             try {
-                if (pagedSlatePlans) {
+                const scorecardMarketByRow = buildMarketMetricsByRow(parsedHeaders, dossier?.entries);
+                if (preGateAllDisqualified) {
+                    const noPlayCard = {
+                        seat,
+                        picks: [],
+                        status: 'no_play',
+                        key_risk: preGateFooter || 'All games disqualified by pre-gate',
+                        confidence: 0,
+                        row_risks: [],
+                    };
+                    scorecardReport = scorecardToAnalystReport(
+                        {
+                            seat,
+                            scorecard: noPlayCard as any,
+                            repaired: false,
+                            coveredEventIds: [],
+                            toolEvidence: preGateFooter,
+                        },
+                        analyst.role,
+                        undefined,
+                        scorecardV2(),
+                        { marketByRow: scorecardMarketByRow }
+                    );
+                    rawOutput = scorecardReport;
+                } else if (pagedSlatePlans) {
                     const scorecardMaxTokens = scorecardAnalystMaxTokens(settings);
                     const pagedSuffix = pagedScorecardInstruction;
                     if (scorecardMode) {
-                        const pageResults: any[] = [];
-                        for (const page of pagedSlatePlans) {
+                        const pageResults: any[] = await Promise.all(pagedSlatePlans.map(async (page) => {
                             const pageSystem = page.index === 0 && pagedFirstPageSystemInstruction
                                 ? pagedFirstPageSystemInstruction
                                 : pagedSystemInstruction;
-                            analyst.setSystemInstruction(pageSystem);
+                            const pageAgent = pageAgentFor(pageSystem);
                             const pageGameIds = isCritic
                                 ? page.eventIds.filter(id => auditTargetIds.includes(id))
                                 : page.eventIds;
@@ -2326,7 +2413,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 ...(isCritic && criticForcedTargetChain ? { forceTargetChain: criticForcedTargetChain } : {})
                             };
                             const runScorecardPage = (pageRunConfig: any) => runScorecardSeat({
-                                agent: analyst,
+                                agent: pageAgent,
                                 seat,
                                 prompt: page.prompt + pagedSuffix,
                                 context,
@@ -2356,8 +2443,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                         return runScorecardPage(pageRunConfig);
                                     }
                                 });
-                            pageResults.push({ ...pageResult, coveredEventIds: page.coveredEventIds });
-                        }
+                            return { ...pageResult, coveredEventIds: page.coveredEventIds };
+                        }));
                         const criticPaged = isCritic;
                         const merged = criticPaged
                             ? mergeCriticScorecardPages({
@@ -2373,15 +2460,20 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                   eventIdsByPage: pagedSlatePlans.map(p => p.eventIds),
                                   coveredEventIdsByPage: pagedSlatePlans.map(p => p.coveredEventIds)
                               });
-                        scorecardReport = scorecardToAnalystReport(merged, analyst.role);
+                        scorecardReport = scorecardToAnalystReport(
+                            merged,
+                            analyst.role,
+                            undefined,
+                            scorecardV2(),
+                            { marketByRow: scorecardMarketByRow }
+                        );
                         rawOutput = scorecardReport;
                     } else {
-                        const pageResults: any[] = [];
-                        for (const page of pagedSlatePlans) {
+                        const pageResults: any[] = await Promise.all(pagedSlatePlans.map(async (page) => {
                             const pageSystem = page.index === 0 && pagedFirstPageSystemInstruction
                                 ? pagedFirstPageSystemInstruction
                                 : pagedSystemInstruction;
-                            analyst.setSystemInstruction(pageSystem);
+                            const pageAgent = pageAgentFor(pageSystem);
                             const pageGameIds = isCritic
                                 ? page.eventIds.filter(id => auditTargetIds.includes(id))
                                 : page.eventIds;
@@ -2396,7 +2488,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                 ...(isCritic && criticForcedTargetChain ? { forceTargetChain: criticForcedTargetChain } : {})
                             };
                             const runClassicPage = (pageRunConfig: any) => runSeatWithTools({
-                                agent: analyst,
+                                agent: pageAgent,
                                 seat,
                                 prompt: page.prompt,
                                 systemInstruction: pageSystem,
@@ -2424,8 +2516,8 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                         return runClassicPage(pageRunConfig);
                                     }
                                 });
-                            pageResults.push(pageResult);
-                        }
+                            return pageResult;
+                        }));
                         const merged = isCritic
                             ? mergeClassicCriticPages({
                                   results: pageResults,
@@ -2594,7 +2686,13 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         workflowId: (context as any).id || (config as any).workflowId,
                         domain: (settings as any)?.domain
                     });
-                    scorecardReport = scorecardToAnalystReport(seatResult, analyst.role);
+                    scorecardReport = scorecardToAnalystReport(
+                        seatResult,
+                        analyst.role,
+                        undefined,
+                        scorecardV2(),
+                        { marketByRow: scorecardMarketByRow }
+                    );
                     rawOutput = scorecardReport;
                 } else {
                     if (!isCritic && rawLessonContext) {

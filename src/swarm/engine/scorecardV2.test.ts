@@ -71,9 +71,18 @@ describe("S7 flag on", () => {
   });
 });
 
-describe("S7 flag off (default): unchanged", () => {
-  it("instructions, validation and headline keep the LLM edge; no code edge", () => {
+describe("Stage C default v2", () => {
+  it("v2 is the default when JUDGMENT_SCHEMA_V2 is unset", () => {
     vi.stubEnv("JUDGMENT_SCHEMA_V2", "");
+    expect(scorecardV2()).toBe(true);
+    expect(renderScorecardInstruction("a1")).not.toContain('"edge":');
+    expect(validateScorecard(JSON.stringify(card), "a1").scorecard).not.toHaveProperty("edge");
+  });
+});
+
+describe("S7 flag off (explicit v1 rollback)", () => {
+  it("instructions, validation and headline keep the LLM edge; no code edge", () => {
+    vi.stubEnv("JUDGMENT_SCHEMA_V2", "0");
     expect(renderScorecardInstruction("a1")).toContain('"edge":3.5');
     expect(renderCriticPrompt(bb)).toContain('"edge":1.5');
     const v = validateScorecard(JSON.stringify(card), "a1");

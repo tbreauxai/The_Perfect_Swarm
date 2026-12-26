@@ -72,6 +72,66 @@ export function isMalformedManagerSynthesisOutput(input: unknown): boolean {
     return !isUsableManagerOutput(input);
 }
 
+/** Deterministically builds Manager UI components when the model returns data fields only. */
+export function hydrateManagerComponents(raw: any): ManagerResponse['components'] {
+    const components: ManagerResponse['components'] = [];
+    const picks = Array.isArray(raw?.picks) ? raw.picks : [];
+    if (picks.length > 0) {
+        const insights = picks.slice(0, 8).map((p: any) => {
+            const row = p?.row ? `[${p.row}] ` : '';
+            const side = p?.side || p?.pickName || p?.pick || p?.selection || '';
+            const reason = p?.reason || (Array.isArray(p?.reasons) ? p.reasons[0] : '') || '';
+            return {
+                type: 'success' as const,
+                message: `${row}${side}${reason ? ` — ${reason}` : ''}`.trim().slice(0, 400) || 'Pick',
+            };
+        });
+        components.push({
+            id: 'manager-picks',
+            type: 'InsightList',
+            props: { title: 'Recommended Picks', insights },
+        });
+    }
+    const summary = typeof raw?.summary === 'string'
+        ? raw.summary.trim()
+        : (typeof raw?.analysis === 'string' ? raw.analysis.trim() : '');
+    if (summary) {
+        components.push({
+            id: 'manager-summary',
+            type: 'InsightList',
+            props: {
+                title: 'Synthesis',
+                insights: [{ type: 'info' as const, message: summary.slice(0, 400) }],
+            },
+        });
+    }
+    const scorecards = Array.isArray(raw?.scorecards) ? raw.scorecards : [];
+    if (scorecards.length > 0) {
+        components.push({
+            id: 'manager-scorecards',
+            type: 'InsightList',
+            props: {
+                title: 'Seat Scorecards',
+                insights: scorecards.slice(0, 8).map((sc: any) => ({
+                    type: 'info' as const,
+                    message: `${String(sc?.seat || 'seat')}: ${String(sc?.verdict || 'review')}${sc?.notes ? ` — ${String(sc.notes)}` : ''}`.slice(0, 400),
+                })),
+            },
+        });
+    }
+    if (components.length === 0) {
+        components.push({
+            id: 'default-insight-list',
+            type: 'InsightList',
+            props: {
+                title: 'Synthesis Findings',
+                insights: [{ type: 'info' as const, message: summary || raw?.ui_title || 'Swarm analysis completed successfully.' }],
+            },
+        });
+    }
+    return components;
+}
+
 /**
  * Domain guard for ManagerResponseSchema: guaranteed valid Generative UI schema.
  */
@@ -145,6 +205,9 @@ export function guardManagerResponse(input: unknown, defaultTitle: string = 'Exe
             })()
             : undefined);
 
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && (raw.components === undefined || raw.components === null || (Array.isArray(raw.components) && raw.components.length === 0))) {
+        raw.components = hydrateManagerComponents(raw);
+    }
     const parsed = ManagerResponseSchema.safeParse(raw);
 
     if (parsed.success) {

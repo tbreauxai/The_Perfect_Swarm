@@ -7,7 +7,7 @@
 import type { Blackboard, BlackboardScorecard, CitedRow } from './blackboard.ts';
 import type { GameHeader } from '../context/gameHeaders.ts';
 import type { UnifiedGameDossierEntry } from './unifiedDossier.ts';
-import { formatDossierGapLine, getDossierEntryGaps } from './unifiedDossier.ts';
+import { formatDossierGapLine, getDossierEntryGaps, selectTopPassAuditEventIds } from './unifiedDossier.ts';
 
 export const AFTERNOON_CRITIC_LEG_SCOPE_FLAG = 'AFTERNOON_CRITIC_LEG_SCOPE';
 
@@ -79,6 +79,15 @@ function rowFromValue(value: unknown): string {
     return match ? match[0].toUpperCase() : String(raw ?? '').trim().toUpperCase();
 }
 
+/** True for structured proposer scorecards (any non-critic analyst seat). */
+export function isProposerScorecard(scorecard: any): boolean {
+    if (!scorecard || scorecard.unstructured) return false;
+    const seat = String(scorecard.seat || scorecard.id || '').trim();
+    const role = String(scorecard.role || '').trim();
+    if (/critic|\brisk\b/i.test(seat) || /critic|\brisk\b/i.test(role)) return false;
+    return true;
+}
+
 /** Only structured analyst scorecards propose legs; filter picks/parlay rows to proposed rows. */
 export function filterScorecardsToProposedRows(
     scorecards: BlackboardScorecard[],
@@ -108,15 +117,23 @@ export function filterScorecardsToProposedRows(
 }
 
 /** Build the scoped critic input: only proposed legs, their dossiers, prices, and analyst reasons. */
+export interface CriticLegScopeOptions {
+    /** Pass-audit event ids to scope to when both proposers emitted no picks (double no_play). */
+    passAuditEventIds?: string[];
+    /** When true and no proposer rows exist, select the top-4 pass-audit games automatically. */
+    useTopPassAuditFallback?: boolean;
+}
+
 export function buildCriticLegScope(
     bb: Blackboard,
     headers?: GameHeader[],
-    entries?: UnifiedGameDossierEntry[]
+    entries?: UnifiedGameDossierEntry[],
+    options?: CriticLegScopeOptions,
 ): CriticLegScopeData {
-    const scorecards = Array.isArray(bb.scorecards) ? bb.scorecards : [];
+    const allScorecards = Array.isArray(bb.scorecards) ? bb.scorecards : [];
+    const scorecards = allScorecards.filter(isProposerScorecard);
     const rows = new Set<string>();
     for (const sc of scorecards) {
-        if (!sc || (sc as any).unstructured) continue;
         const card = sc as any;
         for (const pick of Array.isArray(card.picks) ? card.picks : []) {
             const row = rowFromValue(pick);
@@ -127,10 +144,32 @@ export function buildCriticLegScope(
             if (/^R\d+$/.test(row)) rows.add(row);
         }
     }
-    const rowIds = Array.from(rows).sort((a, b) => rowNumber(a) - rowNumber(b));
-
     const scopeHeaders = headers ?? bb.boardHeaders ?? [];
     const scopeEntries = entries ?? bb.boardEntries ?? [];
+    if (rows.size === 0) {
+        const passAuditIds = (options?.passAuditEventIds && options.passAuditEventIds.length > 0
+            ? options.passAuditEventIds
+            : (options?.useTopPassAuditFallback
+                ? selectTopPassAuditEventIds(scopeEntries, scopeHeaders, 4)
+                : []));
+        const passSet = new Set(passAuditIds.map((id) => String(id || '').trim()).filter(Boolean));
+        if (passSet.size > 0) {
+            for (const header of scopeHeaders) {
+                if (!passSet.has(header.eventId)) continue;
+                for (const option of header.options || []) {
+                    const row = String(option.id || '').trim().toUpperCase();
+                    if (/^R\d+$/.test(row)) rows.add(row);
+                }
+            }
+            for (const entry of scopeEntries) {
+                if (!passSet.has(entry.eventId)) continue;
+                for (const match of String(entry.rows || '').matchAll(/\bR\d+\b/gi)) {
+                    rows.add(match[0].toUpperCase());
+                }
+            }
+        }
+    }
+    const rowIds = Array.from(rows).sort((a, b) => rowNumber(a) - rowNumber(b));
     const headerByRow = new Map<string, { header: GameHeader; optionText: string }>();
     for (const header of scopeHeaders) {
         for (const option of header.options || []) {
@@ -173,7 +212,6 @@ export function buildCriticLegScope(
         const analystReasons: CriticLegAnalystReason[] = [];
         const seenReasons = new Set<string>();
         for (const sc of scorecards) {
-            if (!sc || (sc as any).unstructured) continue;
             const card = sc as any;
             const seat = String(card.seat || 'analyst');
             const role = String(card.role || '').trim() || undefined;

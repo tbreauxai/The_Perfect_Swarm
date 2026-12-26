@@ -13,6 +13,7 @@ import {
   formatDossierGapLine,
   formatUnifiedPerGameDossier,
   getDossierEntryGaps,
+  getVigFreeMarketProbabilitiesByRow,
   summarizeDossierCoverage,
   type DossierDataGap,
   type UnifiedGameDossierEntry
@@ -1668,6 +1669,10 @@ export function fitSeatContent(input: FitSeatContentInput): FitSeatContentResult
 
 export const FULL_SLATE_PAGE_MAX_CALLS = Math.ceil(MAX_SLATE_EVENTS / 7);
 
+/** Stage C: target games per reasoning call and the hard shard ceiling. */
+export const MAX_REASONING_GAMES_PER_CALL = 8;
+export const MAX_REASONING_GAMES_HARD_CAP = 10;
+
 export interface FullSlatePagePlan {
   index: number;
   total: number;
@@ -1756,6 +1761,7 @@ function compactRowsText(value: unknown): string {
  * every seat's paged prompt so prices and lines never disappear behind a page split.
  */
 export function rowsWithBoardPrices(header: GameHeader, fallbackRows?: string): string {
+  const fairByRow = getVigFreeMarketProbabilitiesByRow(header);
   const opts = (header?.options || [])
     .map(opt => {
       const id = String(opt?.id || '').trim();
@@ -1763,7 +1769,11 @@ export function rowsWithBoardPrices(header: GameHeader, fallbackRows?: string): 
       if (!id && !text) return '';
       if (!id) return text;
       if (!text || text.toUpperCase() === id.toUpperCase()) return id;
-      return new RegExp(`^${id}(?:\\b|\\s|[:|])`, 'i').test(text) ? text : `${id} ${text}`;
+      const rowText = new RegExp(`^${id}(?:\\b|\\s|[:|])`, 'i').test(text) ? text : `${id} ${text}`;
+      const fair = fairByRow.get(id.toUpperCase());
+      return fair !== undefined && !/\bmkt\s*=/i.test(rowText)
+        ? `${rowText} mkt=${fair.toFixed(1)}%`
+        : rowText;
     })
     .filter(Boolean);
   if (opts.length === 0) return String(fallbackRows || '').trim();

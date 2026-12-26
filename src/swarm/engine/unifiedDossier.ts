@@ -88,14 +88,99 @@ export interface UnifiedGameDossierEntry {
   netMarginGap: number;
 }
 
+/** Extracts the last valid American odds price from a row or option text. */
+export function extractAmericanOddsFromText(text: unknown): number | undefined {
+  const raw = String(text ?? '');
+  const matches = [...raw.matchAll(/(?:^|[^\d.])([+-]\d{3,4})(?![\d.])/g)]
+    .map((m) => Number(m[1]))
+    .filter((n) => Number.isFinite(n) && Math.abs(n) >= 100);
+  return matches.length > 0 ? matches[matches.length - 1] : undefined;
+}
+
+interface RowMarketSeed {
+  id: string;
+  text: string;
+  odds?: number;
+  groupKey: string;
+}
+
+function rowMarketGroupKey(text: string): string {
+  const withoutOdds = String(text || '').replace(/[+-]\d{3,4}/g, ' ');
+  if (/\b(?:over|under|o\/u|total)\b/i.test(withoutOdds)) {
+    const line = withoutOdds.match(/\d+(?:\.\d+)?/)?.[0];
+    return `total:${line || 'x'}`;
+  }
+  if (/\b(?:ml|moneyline)\b/i.test(withoutOdds)) return 'ml';
+  const spread = withoutOdds.match(/[+-]\d+(?:\.\d+)?/)?.[0];
+  if (spread) return `spread:${Math.abs(Number(spread))}`;
+  return 'ml';
+}
+
+function computeVigFreePctByRowId(options: Array<{ id?: string; text: string }>): Map<string, number> {
+  const seeds: RowMarketSeed[] = [];
+  for (const opt of options) {
+    const id = String(opt?.id || '').trim().toUpperCase();
+    const text = String(opt?.text || '').trim();
+    if (!id || !text) continue;
+    const odds = extractAmericanOddsFromText(text);
+    seeds.push({ id, text, ...(odds !== undefined ? { odds } : {}), groupKey: rowMarketGroupKey(text) });
+  }
+  const groups = new Map<string, RowMarketSeed[]>();
+  for (const seed of seeds) {
+    if (seed.odds === undefined) continue;
+    const list = groups.get(seed.groupKey) || [];
+    list.push(seed);
+    groups.set(seed.groupKey, list);
+  }
+  const fairById = new Map<string, number>();
+  for (const group of groups.values()) {
+    const implied = group.map((seed) => (americanOddsToImpliedPct(seed.odds as number) ?? 0) / 100);
+    const overround = implied.reduce((sum, p) => sum + p, 0);
+    group.forEach((seed, index) => {
+      const p = implied[index] || 0;
+      const fair = overround > 0 && group.length >= 2 ? (p / overround) * 100 : p * 100;
+      if (fair > 0 && fair < 100) fairById.set(seed.id, fair);
+    });
+  }
+  return fairById;
+}
+
+/** Vig-free market probability (%) for every priced row option in a game header. */
+export function getVigFreeMarketProbabilitiesByRow(header: GameHeader): Map<string, number> {
+  return computeVigFreePctByRowId((header?.options || []).map((opt) => ({ id: opt.id, text: opt.text })));
+}
+
+/** Appends vig-free `mkt=XX.X%` to each priced R# row in a pipe-delimited row string. */
+export function annotateRowsWithVigFreeMarketProbability(rowsText: unknown): string {
+  const raw = String(rowsText ?? '').trim();
+  if (!raw) return '';
+  const segments = raw.split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean);
+  if (segments.length === 0) return raw;
+  const parsed = segments.map((segment) => {
+    const match = segment.match(/^(R\d+)\s*[:|\s-]\s*(.*)$/i);
+    const id = match?.[1]?.toUpperCase() || '';
+    const text = match?.[2] || segment;
+    return { segment, id, text };
+  });
+  const fair = computeVigFreePctByRowId(parsed.map((p) => ({ id: p.id, text: p.text })));
+  return parsed.map((p) => {
+    if (!p.id || /\bmkt\s*=/i.test(p.segment)) return p.segment;
+    const pct = fair.get(p.id);
+    if (pct === undefined) return p.segment;
+    return `${p.segment} mkt=${pct.toFixed(1)}%`;
+  }).join(' | ');
+}
+
 /**
- * Formats compact R# row mappings (excluding volatile American odds prices)
- * for inline display directly beneath each game's unified dossier header.
+ * Formats compact R# row mappings for inline display directly beneath each game's
+ * unified dossier header. Odds prices are omitted; each priced row carries its
+ * vig-free market probability as `mkt=XX.X%`.
  */
 export function formatCompactDossierRows(header: GameHeader): string {
   if (!header || !Array.isArray(header.options) || header.options.length === 0) {
     return '';
   }
+  const fairByRow = computeVigFreePctByRowId(header.options.map((opt) => ({ id: opt.id, text: opt.text })));
   return header.options
     .map((opt) => {
       const id = String(opt?.id || '').trim().toUpperCase();
@@ -105,10 +190,166 @@ export function formatCompactDossierRows(header: GameHeader): string {
         .replace(/\s*\(\s*[+-]\d{3,4}\s*\)\s*/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
-      return cleanedText ? `${id}:${cleanedText}` : '';
+      if (!cleanedText) return '';
+      const fair = fairByRow.get(id);
+      return fair !== undefined ? `${id}:${cleanedText} mkt=${fair.toFixed(1)}%` : `${id}:${cleanedText}`;
     })
     .filter(Boolean)
     .join(' | ');
+}
+
+export interface UnifiedRowMarketMetric {
+  fairProbability?: number;
+  impliedProbability?: number;
+  americanOdds?: number;
+  decimalOdds?: number;
+}
+
+/** Row-id market metrics (vig-free fair probability, implied probability, odds) for code edge math. */
+export function buildMarketMetricsByRow(
+  headers: GameHeader[],
+  entries?: UnifiedGameDossierEntry[] | null,
+): Map<string, UnifiedRowMarketMetric> {
+  const out = new Map<string, UnifiedRowMarketMetric>();
+  const entryRowsByEvent = new Map<string, Map<string, string>>();
+  for (const entry of entries || []) {
+    if (!entry?.eventId) continue;
+    const rowsById = new Map<string, string>();
+    for (const segment of String(entry.rows || '').split(/\s*\|\s*/)) {
+      const match = segment.match(/^(R\d+)\b/i);
+      if (match) rowsById.set(match[1]!.toUpperCase(), segment);
+    }
+    entryRowsByEvent.set(entry.eventId, rowsById);
+  }
+  for (const header of headers || []) {
+    const fairByRow = computeVigFreePctByRowId((header.options || []).map((opt) => ({ id: opt.id, text: opt.text })));
+    const entryRows = entryRowsByEvent.get(header.eventId);
+    for (const opt of header.options || []) {
+      const rowId = String(opt?.id || '').trim().toUpperCase();
+      if (!rowId) continue;
+      const entryRowText = entryRows?.get(rowId) || '';
+      const sourceText = `${String(opt.text || '')} ${entryRowText}`;
+      const odds = extractAmericanOddsFromText(sourceText);
+      const mktMatch = sourceText.match(/\bmkt\s*=\s*(\d+(?:\.\d+)?)%/i);
+      const fairPct = fairByRow.get(rowId) ?? (mktMatch ? Number(mktMatch[1]) : undefined);
+      const impliedPct = odds !== undefined ? americanOddsToImpliedPct(odds) : undefined;
+      const decimalOdds = odds !== undefined
+        ? (odds < 0 ? 1 + 100 / -odds : 1 + odds / 100)
+        : (fairPct !== undefined && fairPct > 0 ? 100 / fairPct : undefined);
+      if (fairPct === undefined && impliedPct === undefined && odds === undefined) continue;
+      out.set(rowId, {
+        ...(fairPct !== undefined ? { fairProbability: fairPct / 100 } : {}),
+        ...(impliedPct !== undefined ? { impliedProbability: impliedPct / 100 } : {}),
+        ...(odds !== undefined ? { americanOdds: odds } : {}),
+        ...(decimalOdds !== undefined ? { decimalOdds } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+export type PreGateDisqualificationReason =
+  | 'no_priced_rows'
+  | 'stale_only_lines'
+  | 'all_rows_blocked_or_taxed';
+
+export interface PreGateDisqualifiedGame {
+  eventId: string;
+  matchup: string;
+  reason: PreGateDisqualificationReason;
+}
+
+export interface SlatePreGateResult {
+  playableHeaders: GameHeader[];
+  disqualified: PreGateDisqualifiedGame[];
+  excludedEventIds: string[];
+  footer: string;
+}
+
+const BLOCKED_OR_QUARANTINED_ROW_RE = /\[?(?:BLOCKED TRAP[^\]]*|DO NOT BET|QUARANTINED[^\]]*|QUARANTINED_ARCHETYPE|BLOCKED_ROW)\]?/i;
+const STALE_ROW_RE = /\b(?:stale(?:[_-]?only|[_-]?line)?|line[_-]?stale)\b/i;
+
+function normalizePreGateRows(header: GameHeader, entry?: UnifiedGameDossierEntry | null): string[] {
+  const entryRows = String(entry?.rows || '').split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean);
+  const entryById = new Map<string, string>();
+  for (const seg of entryRows) {
+    const m = seg.match(/^(R\d+)\b/i);
+    if (m) entryById.set(m[1]!.toUpperCase(), seg);
+  }
+  const options = header.options || [];
+  if (options.length > 0) {
+    return options.map((opt) => {
+      const id = String(opt?.id || '').trim().toUpperCase();
+      const entrySeg = id ? entryById.get(id) || '' : '';
+      return `${id}: ${String(opt?.text || '').trim()} ${entrySeg}`.trim();
+    }).filter(Boolean);
+  }
+  return entryRows;
+}
+
+/** Deterministically classifies one game as playable or disqualified for model calls. */
+export function evaluateGamePreGate(
+  header: GameHeader,
+  entry?: UnifiedGameDossierEntry | null,
+  options?: { blockedTrapText?: string },
+): PreGateDisqualificationReason | null {
+  const rows = normalizePreGateRows(header, entry);
+  const pricedRows = rows.filter((row) =>
+    extractAmericanOddsFromText(row) !== undefined || /\bprice\s*=\s*(?:value|fair|taxed)\b/i.test(row)
+  );
+  if (rows.length === 0 || pricedRows.length === 0) return 'no_priced_rows';
+  const source = [header.away, header.home, header.eventId, entry?.rows, entry?.market, entry?.fundamentals]
+    .filter(Boolean)
+    .join('\n');
+  const marketStaleOnly = /\bstale[-_ ]?only\b|\bno fresh lines?\b/i.test(source) &&
+    !/\bfresh line\b/i.test(source);
+  if (marketStaleOnly || pricedRows.every((row) => STALE_ROW_RE.test(row))) {
+    return 'stale_only_lines';
+  }
+  const trapText = String(options?.blockedTrapText || '');
+  const matchupNames = [header.eventId, header.away, header.home]
+    .map((v) => String(v || '').trim())
+    .filter((v) => v.length >= 3);
+  const gameBlockedByCaller = Boolean(trapText) &&
+    /\[BLOCKED TRAP\s*-\s*DO NOT BET\]|\bQUARANTINED\b|\bDO NOT BET\b/i.test(trapText) &&
+    matchupNames.some((name) => trapText.toLowerCase().includes(name.toLowerCase()));
+  const rowBlocked = (row: string): boolean =>
+    gameBlockedByCaller || BLOCKED_OR_QUARANTINED_ROW_RE.test(row);
+  if (rows.every((row) => /\bprice\s*=\s*taxed\b/i.test(row) || rowBlocked(row))) {
+    return 'all_rows_blocked_or_taxed';
+  }
+  return null;
+}
+
+/** Splits a slate into playable games and a one-line read-only pre-gate footer. */
+export function partitionSlatePreGate(
+  headers: GameHeader[],
+  entries?: UnifiedGameDossierEntry[] | null,
+  options?: { blockedTrapText?: string },
+): SlatePreGateResult {
+  const entryById = new Map<string, UnifiedGameDossierEntry>();
+  for (const entry of entries || []) {
+    if (entry?.eventId && !entryById.has(entry.eventId)) entryById.set(entry.eventId, entry);
+  }
+  const playableHeaders: GameHeader[] = [];
+  const disqualified: PreGateDisqualifiedGame[] = [];
+  for (const header of headers || []) {
+    const reason = evaluateGamePreGate(header, entryById.get(header.eventId), options);
+    if (!reason) {
+      playableHeaders.push(header);
+      continue;
+    }
+    disqualified.push({
+      eventId: header.eventId,
+      matchup: `${header.away || 'Away'} @ ${header.home || 'Home'}`,
+      reason,
+    });
+  }
+  const excludedEventIds = disqualified.map((d) => d.eventId);
+  const footer = disqualified.length > 0
+    ? `Pre-gate footer (read-only): ${disqualified.length} disqualified game(s) not analyzed: ${disqualified.map((d) => `${d.eventId} (${d.reason})`).join(', ')}.`
+    : '';
+  return { playableHeaders, disqualified, excludedEventIds, footer };
 }
 
 export interface UnifiedSlateDossier {
@@ -1466,7 +1707,7 @@ function formatSingleGameEntry(
 
   const lines = [`=== GAME DOSSIER: ${entry.eventId} ===`];
   if (!entryOpts?.omitRows && entry.rows && entry.rows.trim()) {
-    lines.push(`Rows: ${entry.rows.trim()}`);
+    lines.push(`Rows: ${annotateRowsWithVigFreeMarketProbability(entry.rows.trim())}`);
   }
   if (entry.venue && entry.venue.trim()) {
     lines.push(`Venue: ${entry.venue.trim()}`);

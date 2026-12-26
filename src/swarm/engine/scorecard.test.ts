@@ -52,11 +52,12 @@ function fakeAgent(replies: Array<unknown | Error>) {
 }
 
 describe("renderCompactScorecardInstruction", () => {
-  it("gives a real key_risk instruction instead of the 120c placeholder", () => {
+  it("Stage C v2 compact proposer contract omits char counts and asks only for row/win_probability/note", () => {
     const out = renderCompactScorecardInstruction("a1", true);
     expect(out).not.toContain('"120c"');
-    expect(out).toContain('key_risk: one concrete risk for the slate, max 120 chars');
-    expect(out).toContain('"key_risk":"one main risk, max 120 chars"');
+    expect(out).not.toMatch(/max \d+ chars/);
+    expect(out).toContain('{"seat":"a1","picks":[{"row":"R1","win_probability":0.62,"note":"one brief phrase"}]}');
+    expect(out).toContain('One-pass triage');
   });
 });
 
@@ -333,6 +334,8 @@ describe("R2-S2 validation and repair", () => {
     const report = scorecardToAnalystReport(
       { seat: "a1", scorecard: VALID as any, repaired: false },
       "Test Analyst",
+      undefined,
+      false,
     );
     expect(report.insights).toEqual(["steam toward the home side"]);
     expect(report.anomalies).toEqual([]);

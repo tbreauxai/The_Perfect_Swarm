@@ -450,8 +450,8 @@ describe('afternoon critic leg scope end to end', () => {
             },
         } as any);
 
-    it('with the flag on: critic sees only proposed legs; manager keeps the full board and risks', async () => {
-        const result: any = await runWorkflow(true);
+    it('Stage C default: critic and manager both scope to proposed games; proposers see the full board', async () => {
+        const result: any = await runWorkflow(false);
         const criticPrompt = calls.critic!.prompts[0]!;
         const managerPrompt = calls.manager!.prompts[0]!;
 
@@ -464,21 +464,23 @@ describe('afternoon critic leg scope end to end', () => {
         expect(criticPrompt).not.toContain('Full Board (all games');
 
         expect(result.blackboard.critic.row_risks.map((r: any) => r.row)).toEqual(['R1', 'R4']);
-        expect(managerPrompt).toContain('KC Chiefs');
-        expect(managerPrompt).toContain('R7');
+        expect(managerPrompt).not.toContain('KC Chiefs');
+        expect(managerPrompt).not.toContain('R7');
         expect(managerPrompt).toContain('BOS injury risk');
         expect(managerPrompt).toContain('MIA pace risk');
         expect(calls.a1!.prompts[0]).toContain('KC Chiefs');
         expect(calls.a2!.prompts[0]).toContain('KC Chiefs');
     });
 
-    it('with the flag off: critic keeps the old full-board prompt', async () => {
-        const result: any = await runWorkflow(false);
+    it('afternoon flag on: Stage C still scopes critic and manager to proposed games', async () => {
+        const result: any = await runWorkflow(true);
         const criticPrompt = calls.critic!.prompts[0]!;
-        expect(criticPrompt).toContain('Full Board (all games; rows, prices, lines, form, injuries, and market movement):');
-        expect(criticPrompt).toContain('KC Chiefs');
-        expect(criticPrompt).toContain('R7');
-        expect(criticPrompt).toContain('R6');
+        const managerPrompt = calls.manager!.prompts[0]!;
+        expect(criticPrompt).toContain('LEG L1 | Row R1 | Game: BOS Celtics @ LAL Lakers');
+        expect(criticPrompt).not.toContain('KC Chiefs');
+        expect(criticPrompt).not.toContain('R7');
+        expect(managerPrompt).not.toContain('KC Chiefs');
+        expect(managerPrompt).not.toContain('R7');
         expect(result.blackboard.critic.row_risks.map((r: any) => r.row)).toEqual(['R1', 'R4']);
     });
 });

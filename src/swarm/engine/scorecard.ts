@@ -71,9 +71,112 @@ export function scorecardAnalystMaxTokens(settings?: SwarmEngineSettings): numbe
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
 }
 
-/** JUDGMENT_SCHEMA_V2 for the engine (read at call time; default off). */
+/**
+ * No-LLM-edge scorecard v2 is the default for proposers/critics. An explicit
+ * JUDGMENT_SCHEMA_V2=0/false/off keeps the legacy v1 edge field for rollback.
+ */
 export function scorecardV2(env: Record<string, string | undefined> | undefined = typeof process !== 'undefined' ? process.env : {}): boolean {
-    return isJudgmentSchemaV2(env);
+    const raw = String(env?.JUDGMENT_SCHEMA_V2 ?? '').trim().toLowerCase();
+    if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') return false;
+    return raw === '' ? true : isJudgmentSchemaV2(env);
+}
+
+export interface CodeEdgeMetrics {
+    winProbability: number;
+    fairProbability: number;
+    edgePct: number;
+    decimalOdds: number;
+    evPct: number;
+    kellyFraction: number;
+}
+
+/** Code-computed edge, EV and Kelly fraction from a proposer win probability and market price. */
+export function computeCodeEdgeMetrics(input: {
+    winProbability: number;
+    fairProbability?: number;
+    impliedProbability?: number;
+    americanOdds?: number;
+    decimalOdds?: number;
+}): CodeEdgeMetrics | null {
+    const win = Number(input.winProbability);
+    if (!Number.isFinite(win) || win < 0 || win > 1) return null;
+    let fair = Number(input.fairProbability);
+    if (!Number.isFinite(fair) || fair <= 0) fair = Number(input.impliedProbability);
+    if (!Number.isFinite(fair) || fair <= 0) {
+        const odds = Number(input.americanOdds);
+        if (Number.isFinite(odds) && Math.abs(odds) >= 100) {
+            fair = odds < 0 ? (-odds) / (-odds + 100) : 100 / (odds + 100);
+        }
+    }
+    let decimal = Number(input.decimalOdds);
+    if (!Number.isFinite(decimal) || decimal <= 1) {
+        const odds = Number(input.americanOdds);
+        if (Number.isFinite(odds) && Math.abs(odds) >= 100) {
+            decimal = odds < 0 ? 1 + 100 / -odds : 1 + odds / 100;
+        } else if (Number.isFinite(fair) && fair > 0) {
+            decimal = 1 / fair;
+        }
+    }
+    if (!Number.isFinite(fair) || fair <= 0 || fair > 1) return null;
+    if (!Number.isFinite(decimal) || decimal <= 1) decimal = 1 / fair;
+    const edgePct = Math.round((win - fair) * 1000) / 10;
+    const ev = win * decimal - 1;
+    const evPct = Math.round(ev * 1000) / 10;
+    const b = decimal - 1;
+    const kellyFraction = b > 0 ? Math.max(0, Math.min(1, ev / b)) : 0;
+    return {
+        winProbability: win,
+        fairProbability: fair,
+        edgePct,
+        decimalOdds: decimal,
+        evPct,
+        kellyFraction,
+    };
+}
+
+export interface CandidateLegCombo {
+    rows: string[];
+    winProbability: number;
+    decimalOdds: number;
+    evPct: number;
+    edgePct: number;
+}
+
+/** Builds up to `limit` candidate 3-leg combos from proposer picks with win_probability. */
+export function computeCandidateThreeLegCombos(
+    picks: Array<{ row?: string; win_probability?: number; eventId?: string; event_id?: string; americanOdds?: number; decimalOdds?: number }>,
+    limit: number = 5,
+): CandidateLegCombo[] {
+    const usable = (Array.isArray(picks) ? picks : [])
+        .filter((p) => Boolean(p && p.row && typeof p.win_probability === 'number' && Number.isFinite(p.win_probability) && p.win_probability > 0 && p.win_probability < 1))
+        .slice(0, 12);
+    const combos: CandidateLegCombo[] = [];
+    for (let i = 0; i < usable.length && combos.length < limit; i++) {
+        for (let j = i + 1; j < usable.length && combos.length < limit; j++) {
+            for (let k = j + 1; k < usable.length && combos.length < limit; k++) {
+                const legs = [usable[i]!, usable[j]!, usable[k]!];
+                const eventKeys = legs.map((l) => String(l.eventId || l.event_id || '').trim()).filter(Boolean);
+                if (eventKeys.length === 3 && new Set(eventKeys).size < 3) continue;
+                const winProbability = legs.reduce((prod, l) => prod * (l.win_probability as number), 1);
+                const decimalOdds = legs.reduce((prod, l) => {
+                    const dec = Number(l.decimalOdds);
+                    if (Number.isFinite(dec) && dec > 1) return prod * dec;
+                    const odds = Number(l.americanOdds);
+                    if (Number.isFinite(odds) && Math.abs(odds) >= 100) return prod * (odds < 0 ? 1 + 100 / -odds : 1 + odds / 100);
+                    return prod * (1 / (l.win_probability as number));
+                }, 1);
+                const evPct = Math.round((winProbability * decimalOdds - 1) * 1000) / 10;
+                combos.push({
+                    rows: legs.map((l) => String(l.row).toUpperCase()),
+                    winProbability: Math.round(winProbability * 10000) / 10000,
+                    decimalOdds: Math.round(decimalOdds * 10000) / 10000,
+                    evPct,
+                    edgePct: evPct,
+                });
+            }
+        }
+    }
+    return combos.sort((a, b) => b.evPct - a.evPct).slice(0, Math.max(0, limit));
 }
 
 /**
@@ -125,7 +228,9 @@ export function buildScorecardResponseSchema(
         win_probability: { type: 'number' },
         status: { type: 'string', enum: ['ok', 'no_play'] }
     };
-    const required = ['seat', 'picks', 'key_risk', 'confidence', 'status'];
+    const required = effectiveV2 && !isCritic
+        ? ['seat', 'picks']
+        : ['seat', 'picks', 'key_risk', 'confidence', 'status'];
     if (!effectiveV2) {
         properties.edge = { type: 'number' };
         required.push('edge');
@@ -151,7 +256,7 @@ export function buildScorecardResponseSchema(
 /** L85: repair retry prompt states the nested parlay shape explicitly. */
 export function buildScorecardRepairPrompt(prompt: string, error?: string): string {
     const reason = error || 'schema validation failed';
-    return `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${reason}). Reply again with the corrected scorecard JSON only. Return one complete JSON object that ends with a closing brace; obey every field max length and array max size. If "parlay" is present, include "rows" (an array of row ids like ["R12","R40"]) and "targetFit" ("in", "near", or "none").]`;
+    return `${prompt}\n\n[SYSTEM: Your previous reply was not a valid scorecard (${reason}). Reply again with the corrected scorecard JSON only. Return one complete JSON object that ends with a closing brace; obey field limits and array max size. If "parlay" is present, include "rows" (an array of row ids like ["R12","R40"]) and "targetFit" ("in", "near", or "none").]`;
 }
 
 /**
@@ -170,19 +275,20 @@ export function codeEdgeForPick(row: Record<string, any> | null | undefined, sid
 export function renderScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
     if (v2) return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
 Reply with ONE JSON object and nothing else:
-{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars","win_probability":0.62}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"key_risk":"max 120 chars","confidence":0.62,"status":"ok"}
+{"seat":"${seat}","picks":[{"row":"R12","win_probability":0.62,"note":"one brief phrase"}]}
 Rules:
+- One-pass triage: read the supplied dossier once, pick the best rows, and answer once; do not re-scan or overthink.
 - Cite rows ONLY by the row ids from the tables above (R1..Rn). At most 8 picks.
-- "parlay" is optional. targetFit is one of "in", "near", "none".
-- No edge field (code computes it). "confidence" is a number from 0 to 1.
+- Each pick emits only row, win_probability, and note. Do not emit edge, EV, or Kelly; code computes them plus candidate 3-leg combos.
 - "win_probability" is the estimated win probability (0 to 1) for each pick's row side; it is not confidence.
-- "status" is "ok" or "no_play" (use "no_play" with "picks": [] when nothing qualifies).
+- Use "status":"no_play" with "picks": [] only when nothing qualifies.
 - Record both sides' form, injuries, and line movement; match pick to same-game signal; counter-reason if against.
 JSON only.`;
     return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
 Reply with ONE JSON object and nothing else:
-{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars","win_probability":0.62}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"edge":3.5,"key_risk":"max 120 chars","confidence":0.62,"status":"ok"}
+{"seat":"${seat}","picks":[{"row":"R12","note":"one brief phrase","win_probability":0.62}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"edge":3.5,"key_risk":"one concrete risk","confidence":0.62,"status":"ok"}
 Rules:
+- One-pass triage: read the supplied dossier once, pick the best rows, and answer once.
 - Cite rows ONLY by the row ids from the tables above (R1..Rn). At most 8 picks.
 - "parlay" is optional. targetFit is one of "in", "near", "none".
 - "edge" is a number in percent. "confidence" is a number from 0 to 1.
@@ -194,18 +300,15 @@ JSON only.`;
 
 /** L27: shorter output contract for full-slate split pages on a tight provider. Same schema and rules. */
 export function renderCompactScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
-    const edgeField = v2 ? '' : ',"edge":3.5';
     const edgeRule = v2
-        ? 'No edge field (code computes it). '
+        ? 'Picks emit only row, win_probability, note; code computes edge/EV/Kelly.'
         : 'edge percent; ';
     return `\n\nOUTPUT FORMAT (scorecard mode):
-{"seat":"${seat}","picks":[{"row":"R1","win_probability":0.62}],"parlay":{"rows":["R1"],"targetFit":"in"}${edgeField},"key_risk":"one main risk, max 120 chars","confidence":0.62,"status":"ok"}
+{"seat":"${seat}","picks":[{"row":"R1","win_probability":0.62,"note":"one brief phrase"}]${v2 ? '' : `,"edge":3.5`}}
 Rules
+One-pass triage: read once, pick best rows, answer once
 Rows R1..Rn; max 8
-Parlay opt targetFit in/near/none
 ${edgeRule}
-key_risk: one concrete risk for the slate, max 120 chars
-Confidence 0..1
 win_probability 0..1
 Status ok/no_play; no_play: []
 JSON only`;
@@ -214,17 +317,17 @@ JSON only`;
 /** L60: terse single-game scorecard contract without a literal JSON snippet, keeping the full payload under tight input caps. */
 export function renderTightSingleGameScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
     const edgeField = v2 ? '' : 'edge number percent; ';
-    return `\n\nOUTPUT FORMAT (scorecard mode):\nReply ONE JSON object only: seat ${seat}; picks array ({row, note, win_probability}) max 8, note max 60 chars, win_probability 0..1 per pick, rows R1..Rn only; parlay optional ({rows, targetFit}) targetFit in/near/none; ${edgeField}key_risk max 120 chars; confidence 0..1; status ok or no_play (no_play uses picks []).\nJSON only`;
+    return `\n\nOUTPUT FORMAT (scorecard mode):\nReply ONE JSON object only: seat ${seat}; picks array ({row, note, win_probability}) max 8, one-pass triage, win_probability 0..1 per pick, rows R1..Rn only; ${edgeField}status ok or no_play (no_play uses picks []).\nJSON only`;
 }
 
 /** L39c: critic scorecard output contract. Adds row_risks required by CriticScorecardSchema. */
 export function renderCriticScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
     if (v2) return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
 Reply with ONE JSON object and nothing else:
-{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars","win_probability":0.62}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"key_risk":"max 120 chars","confidence":0.62,"status":"ok","row_risks":[{"row":"R12","key_risk":"max 120 chars"}]}
+{"seat":"${seat}","picks":[{"row":"R12","note":"one brief phrase","win_probability":0.62}],"key_risk":"one concrete risk","confidence":0.62,"status":"ok","row_risks":[{"row":"R12","key_risk":"one concrete risk"}]}
 Rules:
+- One-pass triage: audit the proposed legs once and answer once.
 - Cite rows ONLY by the row ids from the tables above (R1..Rn). At most 8 picks.
-- "parlay" is optional. targetFit is one of "in", "near", "none".
 - No edge field (code computes it). "confidence" is a number from 0 to 1.
 - "win_probability" is the estimated win probability (0 to 1) for each pick's row side; it is not confidence.
 - Include row_risks: one key_risk per cited row, max 30.
@@ -233,10 +336,10 @@ Rules:
 JSON only.`;
     return `\n\nOUTPUT FORMAT (scorecard mode, this overrides any other output format above):
 Reply with ONE JSON object and nothing else:
-{"seat":"${seat}","picks":[{"row":"R12","note":"max 60 chars","win_probability":0.62}],"parlay":{"rows":["R12","R40"],"targetFit":"in"},"edge":3.5,"key_risk":"max 120 chars","confidence":0.62,"status":"ok","row_risks":[{"row":"R12","key_risk":"max 120 chars"}]}
+{"seat":"${seat}","picks":[{"row":"R12","note":"one brief phrase","win_probability":0.62}],"edge":3.5,"key_risk":"one concrete risk","confidence":0.62,"status":"ok","row_risks":[{"row":"R12","key_risk":"one concrete risk"}]}
 Rules:
+- One-pass triage: audit the proposed legs once and answer once.
 - Cite rows ONLY by the row ids from the tables above (R1..Rn). At most 8 picks.
-- "parlay" is optional. targetFit is one of "in", "near", "none".
 - "edge" is a number in percent. "confidence" is a number from 0 to 1.
 - "win_probability" is the estimated win probability (0 to 1) for each pick's row side; it is not confidence.
 - Include row_risks: one key_risk per cited row, max 30.
@@ -248,13 +351,13 @@ JSON only.`;
 /** L39c: compact critic scorecard contract for full-slate paged/tight critic prompts. */
 export function renderCompactCriticScorecardInstruction(seat: string, v2: boolean = scorecardV2()): string {
     const edgeField = v2 ? '' : ',"edge":3.5';
-    const edgeRule = v2 ? 'No edge field (code computes it). ' : 'edge percent; ';
+    const edgeRule = v2 ? 'No edge field (code computes it).' : 'edge percent; ';
     return `\n\nOUTPUT FORMAT (scorecard mode):
-{"seat":"${seat}","picks":[{"row":"R1","note":"max 60 chars"}],"parlay":{"rows":["R1"],"targetFit":"in"}${edgeField},"key_risk":"max 120 chars","confidence":0.62,"status":"ok","row_risks":[{"row":"R1","key_risk":"max 120 chars"}]}
+{"seat":"${seat}","picks":[{"row":"R1","note":"one brief phrase"}],"key_risk":"one concrete risk","confidence":0.62,"status":"ok","row_risks":[{"row":"R1","key_risk":"one concrete risk"}]}
 Rules
+One-pass triage: audit once and answer once
 Cite table rows only (R1..Rn)
 Max 8 picks
-Parlay optional targetFit in/near/none
 ${edgeRule}
 Include row_risks (one key_risk per cited row, max 30)
 Confidence 0..1
@@ -312,6 +415,9 @@ export function validateScorecard<T = AnalystScorecard>(
         parsed = strict.data;
     } else {
         parsed = parseJsonSafe<any>(raw, null);
+    }
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsed = JSON.parse(JSON.stringify(parsed));
     }
     if (!isScorecardLike(parsed)) {
         // L79: never synthesize picks from R# mentions in prose. Picks must come
@@ -415,6 +521,17 @@ export function validateScorecard<T = AnalystScorecard>(
                     ? r.key_risk.trim().slice(0, 120)
                     : fallbackRisk
             }));
+        }
+    }
+    if (v2) {
+        const picks = Array.isArray(parsed.picks) ? parsed.picks : [];
+        if (parsed.status === undefined) parsed.status = picks.length > 0 ? 'ok' : 'no_play';
+        if (typeof parsed.key_risk !== 'string' || !parsed.key_risk.trim()) parsed.key_risk = 'Not specified';
+        if (typeof parsed.confidence !== 'number' || !Number.isFinite(parsed.confidence)) {
+            const probs = picks
+                .map((p: any) => Number(p?.win_probability))
+                .filter((n: number) => Number.isFinite(n));
+            parsed.confidence = probs.length > 0 ? Math.max(...probs) : 0.5;
         }
     }
     const result = schema.safeParse({ ...parsed, seat });
@@ -682,15 +799,54 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
  * Wraps a scorecard result in the analyst report shape the rest of the engine already reads
  * (insights / anomalies / summary), so consensus, the PS1 partial fallback and the hierarchy bus keep working.
  */
+export interface ScorecardMarketRowMetric {
+    fairProbability?: number;
+    impliedProbability?: number;
+    americanOdds?: number;
+    decimalOdds?: number;
+}
+
+export interface ScorecardReportOptions {
+    marketByRow?: Map<string, ScorecardMarketRowMetric>;
+}
+
 export function scorecardToAnalystReport(
     result: ScorecardSeatResult<AnalystScorecard>,
     role: string,
     /** S7 flag on: codeEdgeForPick(...) for the seat's pick; null/undefined = no code edge shown. */
     codeEdge?: number | null,
-    v2: boolean = scorecardV2()
+    v2: boolean = scorecardV2(),
+    options?: ScorecardReportOptions,
 ): any {
     if (result.scorecard) {
         const sc = result.scorecard;
+        const marketByRow = options?.marketByRow;
+        const firstPick = sc.picks?.[0];
+        const firstMarket = firstPick && marketByRow ? marketByRow.get(String(firstPick.row || '').toUpperCase()) : undefined;
+        let resolvedCodeEdge = codeEdge;
+        const codeMetrics = v2 && firstPick && typeof firstPick.win_probability === 'number' && firstMarket
+            ? computeCodeEdgeMetrics({
+                  winProbability: firstPick.win_probability,
+                  ...(typeof firstMarket.fairProbability === 'number' ? { fairProbability: firstMarket.fairProbability } : {}),
+                  ...(typeof firstMarket.impliedProbability === 'number' ? { impliedProbability: firstMarket.impliedProbability } : {}),
+                  ...(typeof firstMarket.americanOdds === 'number' ? { americanOdds: firstMarket.americanOdds } : {}),
+                  ...(typeof firstMarket.decimalOdds === 'number' ? { decimalOdds: firstMarket.decimalOdds } : {}),
+              })
+            : null;
+        if (v2 && (resolvedCodeEdge === undefined || resolvedCodeEdge === null) && codeMetrics) {
+            resolvedCodeEdge = codeMetrics.edgePct;
+        }
+        const candidateCombos = v2
+            ? computeCandidateThreeLegCombos(sc.picks.map((p) => {
+                  const market = marketByRow?.get(String(p.row || '').toUpperCase());
+                  return {
+                      row: p.row,
+                      win_probability: p.win_probability,
+                      ...(market?.americanOdds !== undefined ? { americanOdds: market.americanOdds } : {}),
+                      ...(market?.decimalOdds !== undefined ? { decimalOdds: market.decimalOdds } : {}),
+                  };
+              }))
+            : [];
         const modelProse = typeof result.unstructured === 'string' ? result.unstructured : '';
         const citedRowsInProse = new Set(
             (modelProse.match(/\bR\d+\b/gi) || []).map(row => row.toUpperCase())
@@ -724,7 +880,7 @@ export function scorecardToAnalystReport(
         const headline = sc.status === 'no_play'
             ? 'No play'
             : v2
-                ? (typeof codeEdge === 'number' && Number.isFinite(codeEdge) ? `Code edge ${codeEdge}%` : 'Play')
+                ? (typeof resolvedCodeEdge === 'number' && Number.isFinite(resolvedCodeEdge) ? `Code edge ${resolvedCodeEdge}%` : 'Play')
                 : `Edge ${sc.edge}%`;
         const summary = modelProse
             ? `${headline} | ${modelProse}`
@@ -739,6 +895,9 @@ export function scorecardToAnalystReport(
             scorecardRepaired: result.repaired,
             coveredEventIds: result.coveredEventIds || [],
             toolEvidence: result.toolEvidence || '',
+            ...(typeof resolvedCodeEdge === 'number' && Number.isFinite(resolvedCodeEdge) ? { codeEdge: resolvedCodeEdge } : {}),
+            ...(codeMetrics ? { codeMetrics } : {}),
+            ...(v2 ? { candidateCombos } : {}),
             ...(result.unstructured ? { unstructured: result.unstructured } : {})
         };
     }
