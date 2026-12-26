@@ -1,7 +1,7 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
+import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, getSeatOutputTokenCap, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
 
 export { NVIDIA_REASONING_SEAT_TIMEOUT_MS };
 export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
@@ -105,19 +105,19 @@ export class NvidiaAdapter implements ProviderAdapter {
                         ? Math.min(requestedTimeout, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS)
                         : requestedTimeout)));
         const modelProfile = getModelOutputProfile('nvidia', options.modelName);
-        const baseRequestedMaxTokens = options.config?.maxTokens || modelProfile.realMaxOutputTokens;
+        const seatMaxTokens = getSeatOutputTokenCap('nvidia', options.modelName, options.agentId, options.role);
+        const baseRequestedMaxTokens = Math.min(options.config?.maxTokens || seatMaxTokens, seatMaxTokens);
         // Thinking stays ON for every seat. The reasoning reserve only lifts a caller
-        // cap below the provider's real maximum; at the max the clamp is unchanged.
+        // cap below the provider's real maximum; the seat cap clamps the result.
         const requestedMaxTokens = !isBillingPreflight
             ? applyReasoningOutputReserve('nvidia', options.modelName, baseRequestedMaxTokens)
             : baseRequestedMaxTokens;
-        // NVIDIA super-vl proposer seats need at least 12k output tokens to finish
-        // hidden thinking and still write a JSON answer.
+        // NVIDIA reasoning seats need the seat cap for hidden thinking plus the JSON answer.
         const proposerTokenFloor = !isBillingPreflight
             ? getProposerOutputTokenFloor('nvidia', options.modelName, options.agentId, options.role)
             : 0;
         const flooredMaxTokens = Math.max(requestedMaxTokens, proposerTokenFloor);
-        const maxTokens = Math.max(1, Math.min(flooredMaxTokens, modelProfile.realMaxOutputTokens));
+        const maxTokens = Math.max(1, Math.min(flooredMaxTokens, modelProfile.realMaxOutputTokens, seatMaxTokens));
         if (isQuantLightningFallback && !isBillingPreflight) {
             console.warn(
                 `[NVIDIA] a1 lightning fallback shortened to a single attempt at ${timeoutMs}ms (no timeout retry; 100s x2 could not answer a reasoning prompt).`

@@ -153,7 +153,7 @@ describe('L42: Gemini timeout/failover and reasoning-burning NVIDIA fallback rec
     expect(nvidiaTimeoutMs).toBe(QUANT_NVIDIA_TIMEOUT_MS);
     expect(nvidiaTimeoutMs).toBeGreaterThanOrEqual(100_000);
     expect(nvidiaConfig?.reasoning).toBeUndefined();
-    expect(nvidiaConfig?.maxTokens).toBe(131_072);
+    expect(nvidiaConfig?.maxTokens).toBe(12_000);
     expect(groqCalls).toBe(1);
     expect(result.summary).toBe('groq-after-nvidia-empty');
   });

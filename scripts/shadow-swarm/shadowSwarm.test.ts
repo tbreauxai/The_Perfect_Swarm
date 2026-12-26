@@ -26,6 +26,7 @@ import {
 } from './adapter.ts';
 import { resolveSwarmAgents } from '../../src/swarm/engine/agentResolution.ts';
 import { buildLockedPick } from './daily.ts';
+import { DEFAULT_SEAT_MAX_OUTPUT_TOKENS } from '../../src/swarm/capabilityRegistry.ts';
 import { runShadowSwarm, writeShadowReport } from './run.ts';
 
 const SECRET = 'SNAPSHOT_SECRET_SHOULD_NOT_LEAK';
@@ -493,7 +494,7 @@ describe('shadow swarm run', () => {
     expect(a1Call.systemInstruction).toContain(ANALYST_SYSTEM_INSTRUCTION.split('\n')[0]!);
     expect(a1Call.config.responseMimeType).toBe('application/json');
     expect(a1Call.config.groqMode).toBe('chat');
-    expect(a1Call.config.maxTokens).toBe(16_384);
+    expect(a1Call.config.maxTokens).toBe(DEFAULT_SEAT_MAX_OUTPUT_TOKENS);
     expect(a1Call.config.maxTokensCap).toBeUndefined();
 
     expect(a2Call.prompt).toContain('"seat":"a2"');
@@ -520,7 +521,7 @@ describe('shadow swarm run', () => {
       'risk',
     ]);
     expect(criticCall.prompt).not.toContain('CRITICAL INJURIES & SCRATCHES');
-    expect(criticCall.config.maxTokens).toBe(16_384);
+    expect(criticCall.config.maxTokens).toBe(DEFAULT_SEAT_MAX_OUTPUT_TOKENS);
     expect(criticCall.config.maxTokensCap).toBeUndefined();
     expect(criticCall.config.reasoning).toEqual({ enabled: false, exclude: true });
 

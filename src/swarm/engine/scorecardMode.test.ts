@@ -12,6 +12,7 @@ import {
   SCORECARD_CONSENSUS_PROMPT_MAX_CHARS,
 } from "./scorecardManager.ts";
 import { renderCriticPrompt } from "./scorecardCritic.ts";
+import { DEFAULT_SEAT_MAX_OUTPUT_TOKENS } from "../capabilityRegistry.ts";
 
 const SENTINEL = "SENTINEL-ROW-ZZZ";
 const HEADER = "id|event|pick|mkt|line|odds|fairP|modelP|ev";
@@ -165,7 +166,7 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
 
     const goodPrompt = calls.good?.prompts[0];
     expect(goodPrompt?.trimEnd().endsWith("JSON only.")).toBe(true);
-    expect(calls.good?.configs[0].maxTokens).toBe(16_384);
+    expect(calls.good?.configs[0].maxTokens).toBe(DEFAULT_SEAT_MAX_OUTPUT_TOKENS);
     expect(calls.good?.configs[0].maxTokensCap).toBeUndefined();
 
     const bb = result.blackboard;

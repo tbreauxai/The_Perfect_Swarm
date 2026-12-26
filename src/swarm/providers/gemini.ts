@@ -6,7 +6,7 @@ import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
-import { GEMINI_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, isGeminiProposerSeat } from '../capabilityRegistry.ts';
+import { GEMINI_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, getSeatOutputTokenCap, isGeminiProposerSeat } from '../capabilityRegistry.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 
 export function isGemini3Or4Model(modelName: string): boolean {
@@ -66,22 +66,23 @@ export function buildGeminiRequestConfig(
     const isBillingPreflightRole = options.role === 'billing-preflight';
     const isProbeRole = options.role === 'catalog-probe' || isBillingPreflightRole;
     const modelProfile = getModelOutputProfile('gemini', effectiveModelName);
+    const seatMaxOutputTokens = getSeatOutputTokenCap('gemini', effectiveModelName, options.agentId, options.role);
     const baseMaxOutputTokens = isProbeRole
         ? Math.max(options.config?.maxTokens || GEMINI_REQUEST_POLICY.probeMinOutputTokens, GEMINI_REQUEST_POLICY.probeMinOutputTokens)
-        : (options.config?.maxTokens || modelProfile.realMaxOutputTokens);
-    // The reasoning reserve only changes a caller cap that binds below the real model
-    // maximum; at the provider max the clamp keeps the full provider budget.
+        : Math.min(options.config?.maxTokens || seatMaxOutputTokens, seatMaxOutputTokens);
+    // The reasoning reserve only changes a caller cap that binds below the seat cap;
+    // the final clamp keeps the request at or below the seat cap.
     const reservedMaxOutputTokens = !isProbeRole
         ? applyReasoningOutputReserve('gemini', effectiveModelName, baseMaxOutputTokens)
         : baseMaxOutputTokens;
     // Gemini 3.8 Flash spends output tokens on hidden thinking. Measured 2026-12-25:
     // maxOutputTokens=64 returned MAX_TOKENS with empty content after 64.5s; a proposer
-    // seat needs at least 12k output tokens to finish thinking and still write JSON.
+    // seat needs the 12k seat cap to finish thinking and still write JSON.
     const proposerTokenFloor = !isProbeRole
         ? getProposerOutputTokenFloor('gemini', effectiveModelName, options.agentId, options.role)
         : 0;
     const flooredMaxOutputTokens = Math.max(reservedMaxOutputTokens, proposerTokenFloor);
-    reqConfig.maxOutputTokens = Math.max(1, Math.min(flooredMaxOutputTokens, modelProfile.realMaxOutputTokens));
+    reqConfig.maxOutputTokens = Math.max(1, Math.min(flooredMaxOutputTokens, modelProfile.realMaxOutputTokens, seatMaxOutputTokens));
     if (options.systemInstruction) {
         reqConfig.systemInstruction = options.systemInstruction;
     }

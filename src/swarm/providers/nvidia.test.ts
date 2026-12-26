@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS, NVIDIA_REASONING_SEAT_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS, NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS } from './nvidia.ts';
 import { ProviderRegistry } from './registry.ts';
+import { NVIDIA_SEAT_MAX_OUTPUT_TOKENS } from '../capabilityRegistry.ts';
 
 describe('NvidiaAdapter', () => {
     const originalFetch = globalThis.fetch;
@@ -520,6 +521,44 @@ describe('NvidiaAdapter', () => {
         expect(result).toBe('{"reasoning_output":"valid"}');
     });
 
+    it('NVIDIA_SEAT_MAX_OUTPUT_TOKENS keeps a2 Nvidia reasoning seat at the seat cap, not the provider maximum', async () => {
+        const adapter = new NvidiaAdapter();
+        const capturedBodies: any[] = [];
+        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
+            capturedBodies.push(JSON.parse(opts.body));
+            return {
+                ok: true,
+                status: 200,
+                headers: new Headers(),
+                json: async () => ({
+                    choices: [{ message: { content: '{"seat":"a2","picks":[]}' }, finish_reason: 'stop' }]
+                })
+            } as any;
+        });
+
+        await adapter.call({
+            apiKey: 'nvapi-test-key',
+            modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+            prompt: 'Propose market picks',
+            role: 'Market Proposer',
+            agentId: 'a2',
+            config: { responseMimeType: 'application/json' }
+        });
+        await adapter.call({
+            apiKey: 'nvapi-test-key',
+            modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            prompt: 'Propose quant picks',
+            role: 'Quant Proposer',
+            agentId: 'a1',
+            config: { responseMimeType: 'application/json' }
+        });
+
+        expect(capturedBodies[0].max_tokens).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
+        expect(capturedBodies[0].max_tokens).not.toBe(131_072);
+        expect(capturedBodies[1].max_tokens).toBe(NVIDIA_SEAT_MAX_OUTPUT_TOKENS);
+        expect(capturedBodies[1].max_tokens).not.toBe(65_536);
+    });
+
     it('gives a2 Market Proposer on super-vl the 240s timeout, one retry, 12000+ output tokens, and thinking ON', async () => {
         const adapter = new NvidiaAdapter();
         const capturedBodies: any[] = [];
@@ -687,7 +726,7 @@ describe('NvidiaAdapter', () => {
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[seat-shape]'));
             expect(shapeLines).toEqual([
-                `[seat-shape] seat=a2 model=nvidia/nemotron-3.5-super-vl-120b-a12b promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=18144 stream=false finishReason=stop thoughtsTokenCount=0`
+                `[seat-shape] seat=a2 model=nvidia/nemotron-3.5-super-vl-120b-a12b promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=${NVIDIA_SEAT_MAX_OUTPUT_TOKENS} stream=false finishReason=stop thoughtsTokenCount=0`
             ]);
         } finally {
             warnSpy.mockRestore();

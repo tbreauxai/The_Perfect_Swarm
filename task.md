@@ -1022,3 +1022,12 @@ Base: `main` `fda5c557` (#470). Live run `wf-1798235668452` (21:54 UTC): both `g
 - [x] QA: regressions for 57014 retry once with longer timeout and success, persistent 57014 exactly two attempts + failure, persistent gap `Unavailable` with `57014`/statement-timeout reason in dossier text, and timeout constants (`>=15000`, retry longer). Changed-path tests 4 files / 51 tests pass; related formatter suites 3 files / 46 tests pass; `npx tsc --noEmit` exit 0; `npm run lint` exit 0.
 - [x] Scribe: updated `task.md` and `walkthrough.md`; reported no live DuelOdds RPC timing available from this workspace (no env), live Render window shows both RPC 500s within ~3s before the old 4s tool cutoff.
 - [ ] Not done: live RPC timing run, merge, deploy, env/flag/model/roster/thinking change, Supabase migration, DuelOdds repo change.
+
+---
+
+## **[Seat max_tokens Caps | 2026-12-26 | `fix/seat-max-tokens-caps`]**
+Base: `main` `1a40f0a2` (#477). Live run `wf-1798246033018`: Nvidia a1/a2 seats sent provider maximum max_tokens (65536/131072), so thinking had no ceiling and a2 hit 240s.
+- [x] Architect: `NVIDIA_SUPER_VL_PROPOSER_MIN_MAX_TOKENS` / `GEMINI_38_FLASH_PROPOSER_MIN_MAX_TOKENS` were floors, not caps. Request builders defaulted missing config to provider maximum and only raised low caps to 12k.
+- [x] Codesmith: `capabilityRegistry.ts` defines `NVIDIA_SEAT_MAX_OUTPUT_TOKENS`, `GEMINI_SEAT_MAX_OUTPUT_TOKENS`, `DEFAULT_SEAT_MAX_OUTPUT_TOKENS`, and `getSeatOutputTokenCap`; existing cap names alias the new constants. `agent.ts` and all provider adapters clamp max_tokens/maxOutputTokens to the seat cap, never provider maximum.
+- [x] QA: new constant-named regressions in `nvidia.test.ts` and `gemini.test.ts`; updated stale provider-max expectations. Build, tsc, lint, and full unit (402 files / 3296 passed / 6 skipped) green.
+- [ ] Not done: live run, merge, deploy, model/roster/env/flag/timeout change.

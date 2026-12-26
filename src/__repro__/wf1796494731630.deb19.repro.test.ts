@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Agent } from '../swarm/agent.ts';
 import { ProviderRegistry } from '../swarm/providers/registry.ts';
-import { getProviderMaxOutputTokens } from '../swarm/capabilityRegistry.ts';
+import { DEFAULT_SEAT_MAX_OUTPUT_TOKENS } from '../swarm/capabilityRegistry.ts';
 
 describe('wf-1796494731630 (deb19): Quant openrouter/free reasoning cap & peer-safe failover', () => {
   const originalFlag = process.env.SWARM_QUANT_OPENROUTER_REASONING;
@@ -74,7 +74,7 @@ describe('wf-1796494731630 (deb19): Quant openrouter/free reasoning cap & peer-s
     expect(attemptedTargets[1]).toEqual({ provider: 'groq', model: 'qwen/qwen3.8-27b' });
   });
 
-  it('Flag-off: Quant on openrouter/free uses the provider real max instead of an invented 1800 maxTokens cap', async () => {
+  it('Flag-off: Quant on openrouter/free uses the seat cap instead of the provider max or an invented 1800 maxTokens cap', async () => {
     delete process.env.SWARM_QUANT_OPENROUTER_REASONING;
 
     const capturedMaxTokens: number[] = [];
@@ -90,7 +90,7 @@ describe('wf-1796494731630 (deb19): Quant openrouter/free reasoning cap & peer-s
     await quant.run('Analyze slate flag-off', { addEvent: () => {} } as any, { bypassCache: true });
 
     expect(capturedMaxTokens.length).toBeGreaterThan(0);
-    expect(capturedMaxTokens[0]).toBe(getProviderMaxOutputTokens('openrouter', 'openrouter/free'));
+    expect(capturedMaxTokens[0]).toBe(DEFAULT_SEAT_MAX_OUTPUT_TOKENS);
     expect(capturedMaxTokens[0]).toBeGreaterThan(1800);
   });
 });
