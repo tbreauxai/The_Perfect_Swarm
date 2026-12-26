@@ -147,6 +147,35 @@ function logRpcAttempt(fields: {
   console.log(parts.join(' '));
 }
 
+/** Reads the game id carried by every Hop-1 tool RPC parameter. */
+function rpcGameId(params: Record<string, unknown>): string {
+  const raw = params?.p_game_id ?? params?.game_id;
+  const text = typeof raw === 'string' || typeof raw === 'number' ? String(raw).trim() : '';
+  return text || 'unknown';
+}
+
+/** Warns once per failed RPC so a timeout never disappears into the per-attempt log. */
+function logRpcFailSoft(fields: {
+  rpcName: string;
+  gameId: string;
+  elapsedMs: number;
+  attempts: number;
+  status?: number;
+  reason?: string;
+}): void {
+  const parts = [
+    '[RPC]',
+    'fail-soft',
+    `fn=${fields.rpcName}`,
+    `game_id=${fields.gameId}`,
+    `elapsedMs=${fields.elapsedMs}`,
+    `attempts=${fields.attempts}`,
+    `status=${fields.status ?? 'unknown'}`
+  ];
+  if (fields.reason) parts.push(`reason=${fields.reason}`);
+  console.warn(parts.join(' '));
+}
+
 async function callSupabaseRpcOnce<T>(
   rpcName: string,
   params: Record<string, unknown>,
@@ -269,16 +298,29 @@ export async function callSupabaseRpc<T = any>(
 
   const timeoutMs = options.timeoutMs ?? HOP1_RPC_TIMEOUT_MS;
   const retryTimeoutMs = Math.max(options.retryTimeoutMs ?? HOP1_RPC_RETRY_TIMEOUT_MS, timeoutMs);
+  const startedAt = Date.now();
+  const gameId = rpcGameId(params);
 
   const first = await callSupabaseRpcOnce<T>(rpcName, params, cfg, fetchFn, 1, timeoutMs);
   if (first.result.ok || !first.statementTimeout) {
-    return withAttempts(first.result, 1);
+    const result = withAttempts(first.result, 1);
+    if (!result.ok) {
+      logRpcFailSoft({
+        rpcName,
+        gameId,
+        elapsedMs: Date.now() - startedAt,
+        attempts: 1,
+        status: result.status,
+        reason: result.reason || result.error
+      });
+    }
+    return result;
   }
 
   const second = await callSupabaseRpcOnce<T>(rpcName, params, cfg, fetchFn, 2, retryTimeoutMs);
   const attempts = 2;
   if (second.result.ok) return withAttempts(second.result, attempts);
-  return {
+  const failure: SupabaseRpcCallResult<T> = {
     ok: false,
     error: second.result.error,
     status: second.result.status,
@@ -287,6 +329,15 @@ export async function callSupabaseRpc<T = any>(
     attempts,
     message: `${second.result.message} (after ${attempts} attempts including one 57014 statement-timeout retry)`
   };
+  logRpcFailSoft({
+    rpcName,
+    gameId,
+    elapsedMs: Date.now() - startedAt,
+    attempts,
+    status: failure.status,
+    reason: failure.reason || failure.error
+  });
+  return failure;
 }
 
 /** Copies a result and tags it with the attempt count, keeping the union shape exact. */

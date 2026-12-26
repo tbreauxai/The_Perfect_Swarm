@@ -207,6 +207,36 @@ describe('callSupabaseRpc failure report', () => {
     expect(rpcLines[1]).toContain('status=200');
   });
 
+  it('logs a fail-soft warning with RPC name, game id and elapsed ms when an RPC times out', async () => {
+    const fetchFn = vi.fn((_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('aborted');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      })
+    ) as any;
+
+    const res = await callSupabaseRpc(
+      'get_matchup_fundamentals_v1',
+      { p_game_id: 'nfl-401873078' },
+      { fetchFn, env: ENV, timeoutMs: 15 }
+    );
+
+    expect(res.ok).toBe(false);
+    if (res.ok) throw new Error('expected timeout');
+    expect(res.error).toBe('rpc_timeout');
+    expect(res.attempts).toBe(1);
+
+    const warnings = warn.mock.calls.flat().map(String).filter((line: string) => line.includes('[RPC] fail-soft'));
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('fn=get_matchup_fundamentals_v1');
+    expect(warnings[0]).toContain('game_id=nfl-401873078');
+    expect(warnings[0]).toMatch(/elapsedMs=\d+/);
+    expect(warnings[0]).toContain('attempts=1');
+  });
+
   it('retries a persistent 57014 statement timeout exactly once, then reports failure', async () => {
     const fetchFn = vi.fn(async () =>
       new Response(

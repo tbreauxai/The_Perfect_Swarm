@@ -3,6 +3,7 @@ import {
   evaluateQualitativePillars,
   fetchTwoHopSlateDossier,
   formatUnifiedPerGameDossier,
+  HOP1_TOOL_BUDGET_SLACK_MS,
   HOP1_TOOL_EXECUTION_TIMEOUT_MS,
   weatherTotalVote,
 } from './unifiedDossier.ts';
@@ -99,12 +100,16 @@ describe('total-side dossier pillars (P7)', () => {
 });
 
 describe('Hop-1 RPC timeout budgets', () => {
-  it('keeps the Hop-1 tool timeout at least 15000ms and the 57014 retry budget longer', () => {
+  it('fits one RPC attempt plus its longer 57014 retry inside the Hop-1 tool budget with slack', () => {
     expect(HOP1_TOOL_EXECUTION_TIMEOUT_MS).toBeGreaterThanOrEqual(15000);
     expect(HOP1_RPC_TIMEOUT_MS).toBeGreaterThanOrEqual(15000);
     expect(HOP1_RPC_RETRY_TIMEOUT_MS).toBeGreaterThan(HOP1_RPC_TIMEOUT_MS);
-    expect(HOP1_TOOL_EXECUTION_TIMEOUT_MS).toBeGreaterThanOrEqual(
+    expect(HOP1_TOOL_BUDGET_SLACK_MS).toBeGreaterThan(0);
+    expect(HOP1_TOOL_EXECUTION_TIMEOUT_MS).toBeGreaterThan(
       HOP1_RPC_TIMEOUT_MS + HOP1_RPC_RETRY_TIMEOUT_MS
+    );
+    expect(HOP1_TOOL_EXECUTION_TIMEOUT_MS).toBe(
+      HOP1_RPC_TIMEOUT_MS + HOP1_RPC_RETRY_TIMEOUT_MS + HOP1_TOOL_BUDGET_SLACK_MS
     );
   });
 });
