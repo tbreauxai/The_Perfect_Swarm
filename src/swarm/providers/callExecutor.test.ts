@@ -130,8 +130,11 @@ describe('callExecutor policy and failure classification', () => {
     expect(classifyCallFailure({ status: 503, message: '[SERVER_ERROR_503] unavailable' }, { provider: 'groq' })).toMatchObject({
       kind: 'transient', transient: true, status: 503
     });
+    expect(classifyCallFailure({ status: 502, message: '[SERVER_ERROR_502] bad gateway' }, { provider: 'gemini' })).toMatchObject({
+      kind: 'transient', transient: true, status: 502
+    });
     expect(classifyCallFailure({ status: 500, message: 'Internal error' }, { provider: 'gemini' })).toMatchObject({
-      kind: 'transient', transient: true, status: 500
+      kind: 'unknown', transient: false, status: 500
     });
     expect(classifyCallFailure({ status: 500, message: 'Internal error' }, { provider: 'groq' })).toMatchObject({
       kind: 'unknown', transient: false, status: 500

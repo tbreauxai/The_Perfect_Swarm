@@ -98,7 +98,7 @@ describe('Stage 1 thinking output budget', () => {
     });
     expect(mediumCap.thinkingTokens).toBe(12_288);
     expect(medium).toBeGreaterThanOrEqual(mediumCap.thinkingTokens + 800);
-    expect(medium).toBe(13_600);
+    expect(medium).toBe(24_576);
 
     calls.length = 0;
     await agent.run('Propose quant picks', new SwarmContext(), {
@@ -301,7 +301,7 @@ describe('Stage 1 thinking output budget', () => {
       thinkingLevel: 'medium',
     }).catch(() => {});
     expect(bodies.length).toBeGreaterThanOrEqual(1);
-    expect(bodies.at(-1).max_tokens).toBe(13_600);
+    expect(bodies.at(-1).max_tokens).toBe(24_576);
     const shapeLines = warnSpy.mock.calls
       .map((args) => args.join(' '))
       .filter((line) => line.includes('[seat-shape]'));
@@ -310,8 +310,8 @@ describe('Stage 1 thinking output budget', () => {
     expect(shapeLines[0]).toContain('model=nvidia/nemotron-3.5-super-vl-120b-a12b');
     expect(shapeLines[0]).toContain('thinkingLevel=medium');
     expect(shapeLines[0]).toContain('visibleCap=800');
-    expect(shapeLines[0]).toContain('wireCap=13600');
-    expect(shapeLines[0]).toContain('maxTokens=13600');
+    expect(shapeLines[0]).toContain('wireCap=24576');
+    expect(shapeLines[0]).toContain('maxTokens=24576');
   });
 
   it('analyst medium sends the computed wire cap in the actual Gemini streaming request config', async () => {
@@ -345,7 +345,7 @@ describe('Stage 1 thinking output budget', () => {
       thinkingLevel: 'medium',
     }).catch(() => {});
     expect(configs.length).toBeGreaterThanOrEqual(1);
-    expect(configs.at(-1).maxOutputTokens).toBe(9_504);
+    expect(configs.at(-1).maxOutputTokens).toBe(16_384);
     const shapeLines = warnSpy.mock.calls
       .map((args) => args.join(' '))
       .filter((line) => line.includes('[seat-shape]'));
@@ -354,7 +354,7 @@ describe('Stage 1 thinking output budget', () => {
     expect(shapeLines[0]).toContain('model=gemini-3.8-flash');
     expect(shapeLines[0]).toContain('thinkingLevel=medium');
     expect(shapeLines[0]).toContain('visibleCap=800');
-    expect(shapeLines[0]).toContain('wireCap=9504');
+    expect(shapeLines[0]).toContain('wireCap=16384');
   });
 
   it('gives manager and JSON seats enough visible answer room above the largest observed manager output', async () => {
@@ -390,21 +390,21 @@ describe('Stage 1 thinking output budget', () => {
     })).toBe('medium');
     expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Market Proposer', 'a2', {
       visibleAnswerCap: 800,
-    })).toMatchObject({ thinkingLevel: 'high', thinkingTokens: 21_504, answerTokens: 800, marginTokens: 512, cap: 22_816 });
+    })).toMatchObject({ thinkingLevel: 'high', thinkingTokens: 21_504, answerTokens: 800, marginTokens: 512, cap: 24_576 });
     expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Quant Proposer', 'a1', {
       visibleAnswerCap: 800,
-    })).toMatchObject({ thinkingLevel: 'medium', thinkingTokens: 12_288, cap: 13_600 });
+    })).toMatchObject({ thinkingLevel: 'medium', thinkingTokens: 12_288, cap: 24_576 });
     expect(getSeatOutputCap('gemini', 'gemini-3.8-flash', 'Quant Proposer', 'a1', {
       visibleAnswerCap: 800,
-    })).toMatchObject({ thinkingLevel: 'medium', thinkingTokens: 8_192, cap: 9_504 });
+    })).toMatchObject({ thinkingLevel: 'medium', thinkingTokens: 8_192, cap: 16_384 });
     expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Market Proposer', 'a2', {
       visibleAnswerCap: 800,
       thinkingLevel: 'medium',
-    }).cap).toBe(13_600);
+    }).cap).toBe(24_576);
     expect(getSeatOutputCap('gemini', 'gemini-3.8-flash', 'Quant Proposer', 'a1', {
       visibleAnswerCap: 800,
       thinkingLevel: 'medium',
-    }).cap).toBe(9_504);
+    }).cap).toBe(16_384);
 
     const bodies: any[] = [];
     vi.stubGlobal(
@@ -459,7 +459,7 @@ describe('Stage 1 thinking output budget', () => {
 
     const [nvidiaBody, openRouterBody, cloudflareBody, groqBody] = bodies;
     expect(nvidiaBody.reasoning_effort).toBe('high');
-    expect(nvidiaBody.max_tokens).toBe(22_816);
+    expect(nvidiaBody.max_tokens).toBe(24_576);
     expect(nvidiaBody.chat_template_kwargs).toBeUndefined();
     expect(gemini.thinkingConfig?.thinkingLevel).toBe('MEDIUM');
     expect(openRouterBody.reasoning_effort).not.toBe('low');
@@ -504,7 +504,7 @@ describe('Stage 1 thinking output budget', () => {
       bypassCache: true,
       noRetry: true
     }).catch(() => {});
-    expect(bodies.at(-1).max_tokens).toBe(13_600);
+    expect(bodies.at(-1).max_tokens).toBe(24_576);
     expect(bodies.at(-1).reasoning_effort).toBe('medium');
     expect(bodies.at(-1).chat_template_kwargs).toBeUndefined();
   });

@@ -1031,3 +1031,13 @@ Base: `main` `1a40f0a2` (#477). Live run `wf-1798246033018`: Nvidia a1/a2 seats 
 - [x] Codesmith: `capabilityRegistry.ts` defines `NVIDIA_SEAT_MAX_OUTPUT_TOKENS`, `GEMINI_SEAT_MAX_OUTPUT_TOKENS`, `DEFAULT_SEAT_MAX_OUTPUT_TOKENS`, and `getSeatOutputTokenCap`; existing cap names alias the new constants. `agent.ts` and all provider adapters clamp max_tokens/maxOutputTokens to the seat cap, never provider maximum.
 - [x] QA: new constant-named regressions in `nvidia.test.ts` and `gemini.test.ts`; updated stale provider-max expectations. Build, tsc, lint, and full unit (402 files / 3296 passed / 6 skipped) green.
 - [ ] Not done: live run, merge, deploy, model/roster/env/flag/timeout change.
+
+---
+
+## **[Stage B Budget Retries Chains | 2026-12-26 | `fix/stage-b-budget-retries`]**
+Base: `origin/main` `b5c189ff` (#496). Plan: `plans/tps-strong-model-plan-2026-12-26.md` §2 budgets/retry gate/failover.
+- [x] Architect: seeded EWMA thinking rates per provider/model; time-derived wire cap floors (super-vl 24,576; gemini-3.8-flash 16,384); Groq TPM cap min(4,608, 7,000 - T_prompt) with LimiterSkipError below 1,624; zero same-model retry exceptions; at most 1 schema/transient retry only when window >= ttft + 1.25*needed + answer and low-RPD fallback gate; role-specific manager/analyst/critic chains with reasoning Cloudflare models.
+- [x] Codesmith: implement the Stage B budget, retry, and chain changes; keep thinking on and >= medium everywhere; no reduced-thinking retries; free models only.
+- [x] QA: added `src/swarm/stageBBudgetsRetriesChains.test.ts` and updated stale cap/chain fixtures (`groq.test.ts`, `inventedTokenCaps.test.ts`, `l42AnalystDeadlineRecovery.test.ts`, `analystThinkingBudget.test.ts`, manager-chain repro fixtures, and `wf1796494731630` openrouter/free cap). Changed-path 21 files / 227 tests pass; full unit run before the final `wf1796494731630` expectation update: 3,385 passed / 16 failed / 6 skipped (remaining 15 are the known inherited low-thinking, chat_template_kwargs, timeout, and shadow-fixture stale expectations; `wf1796494731630` now passes in the focused run). `npx tsc --noEmit` and `npm run build` pass.
+- [x] Scribe: update task.md, open PR, report PR number, commit, expected live log lines.
+- [ ] Not done: live provider run (no keys in workspace), merge, deploy, env/flag/model/roster change.

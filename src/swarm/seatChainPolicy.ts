@@ -35,21 +35,39 @@ export const MANAGER_CHAIN: ReadonlyArray<{
   provider: Provider;
   model: string;
 }> = [
-  { provider: 'cloudflare' as Provider, model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
+  { provider: 'gemini' as Provider, model: 'gemini-3.5-flash-lite' },
+  { provider: 'openrouter' as Provider, model: 'nvidia/nemotron-3.5-super-vl:free' },
+  { provider: 'cloudflare' as Provider, model: '@cf/openai/gpt-oss-120b' },
+  { provider: 'cloudflare' as Provider, model: '@cf/qwen/qwen3.8-27b' },
   { provider: 'groq' as Provider, model: 'openai/gpt-oss-120b' },
   { provider: 'groq' as Provider, model: 'openai/gpt-oss-20b' },
   { provider: 'nvidia' as Provider, model: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
-  { provider: 'gemini' as Provider, model: 'gemini-3.5-flash-lite' },
-  { provider: 'cohere' as Provider, model: 'command-a-03-2025' },
   { provider: 'groq' as Provider, model: 'qwen/qwen3.8-27b' },
 ];
 
+/** Critic-specific chain: reasoning Cloudflare first, then NVIDIA/Gemini/OpenRouter/Groq. */
+export const CRITIC_CHAIN: ReadonlyArray<{
+  provider: Provider;
+  model: string;
+}> = [
+  { provider: 'cloudflare' as Provider, model: '@cf/openai/gpt-oss-120b' },
+  { provider: 'cloudflare' as Provider, model: '@cf/qwen/qwen3.8-27b' },
+  { provider: 'nvidia' as Provider, model: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
+  { provider: 'gemini' as Provider, model: 'gemini-3.5-flash-lite' },
+  { provider: 'openrouter' as Provider, model: 'nvidia/nemotron-3.5-super-vl:free' },
+  { provider: 'groq' as Provider, model: 'openai/gpt-oss-120b' },
+  { provider: 'groq' as Provider, model: 'openai/gpt-oss-20b' },
+  { provider: 'groq' as Provider, model: 'qwen/qwen3.8-27b' },
+];
+
+/** Analyst safety fallbacks: NVIDIA Super first, then reasoning Cloudflare models. */
 export const DEFAULT_ANALYST_SAFETY_FALLBACKS: ReadonlyArray<{
   provider: Provider;
   model: string;
 }> = [
   { provider: 'nvidia' as Provider, model: 'nvidia/nemotron-3.5-super-vl-120b-a12b' },
-  { provider: 'cloudflare' as Provider, model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
+  { provider: 'cloudflare' as Provider, model: '@cf/openai/gpt-oss-120b' },
+  { provider: 'cloudflare' as Provider, model: '@cf/qwen/qwen3.8-27b' },
 ];
 
 export const MORNING_POOL_PROVIDERS: Provider[] = [
@@ -131,7 +149,7 @@ export const ANALYST_JSON_BACKUP_CANDIDATES: ReadonlyArray<{
 }> = [
   { provider: 'gemini', modelName: 'gemini-4-hydrogen', quantA1Only: true },
   { provider: 'nvidia', modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
-  { provider: 'cloudflare', modelName: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
+  { provider: 'cloudflare', modelName: '@cf/qwen/qwen3.8-27b' },
   { provider: 'groq', modelName: 'qwen/qwen3.8-27b' },
   { provider: 'groq', modelName: 'openai/gpt-oss-20b' },
   { provider: 'gemini', modelName: 'gemini-3.5-flash-lite' },
@@ -139,7 +157,7 @@ export const ANALYST_JSON_BACKUP_CANDIDATES: ReadonlyArray<{
 
 export const VERIFIER_SEAT_CANDIDATES: ReadonlyArray<{ provider: Provider; model: string }> = [
   { provider: 'gemini', model: 'gemini-3.5-flash-lite' },
-  { provider: 'cloudflare', model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast' },
+  { provider: 'cloudflare', model: '@cf/openai/gpt-oss-120b' },
   { provider: 'groq', model: 'openai/gpt-oss-20b' },
   { provider: 'groq', model: 'llama-3.3-70b-versatile' },
 ];
@@ -174,12 +192,13 @@ function isGroqGptOss120bModel(model?: string): boolean {
   return /^(?:groq\/)?openai\/gpt-oss-120b$/i.test(String(model || '').trim());
 }
 
-export function buildManagerChain(
+function buildRoleChain(
+  chain: ReadonlyArray<{ provider: Provider; model: string }>,
   defaultAi?: GoogleGenAI,
   exclude?: { provider: string; model?: string },
 ): ProviderCredential[] {
   const out: ProviderCredential[] = [];
-  for (const entry of MANAGER_CHAIN) {
+  for (const entry of chain) {
     if (
       exclude &&
       entry.provider === exclude.provider &&
@@ -202,6 +221,20 @@ export function buildManagerChain(
     });
   }
   return spreadContendedFallbacks(out);
+}
+
+export function buildManagerChain(
+  defaultAi?: GoogleGenAI,
+  exclude?: { provider: string; model?: string },
+): ProviderCredential[] {
+  return buildRoleChain(MANAGER_CHAIN, defaultAi, exclude);
+}
+
+export function buildCriticChain(
+  defaultAi?: GoogleGenAI,
+  exclude?: { provider: string; model?: string },
+): ProviderCredential[] {
+  return buildRoleChain(CRITIC_CHAIN, defaultAi, exclude);
 }
 
 function spreadContendedFallbacks(list: ProviderCredential[]): ProviderCredential[] {
@@ -261,9 +294,16 @@ export function buildAnalystPool(
     if (seat) {
       model = (seat.model || DEFAULT_PROVIDER_MODELS[p] || '').trim();
     } else if (!options.seatModelsOnly && includeSafetyFallbacks && hasRealSeat) {
-      const safety = DEFAULT_ANALYST_SAFETY_FALLBACKS.find((s) => s.provider === p);
-      if (!safety) continue;
-      model = safety.model;
+      const safetyEntries = DEFAULT_ANALYST_SAFETY_FALLBACKS.filter((s) => s.provider === p);
+      if (safetyEntries.length === 0) continue;
+      for (const safety of safetyEntries) {
+        if (!safety.model) continue;
+        if (!globalProviderLimiter.isAvailable(p, safety.model)) continue;
+        const { key: safetyKey, client: safetyClient } = resolveProvider(p, settings, defaultAi);
+        if (!safetyKey) continue;
+        pool.push({ provider: p, apiKey: safetyKey, modelName: safety.model, aiClient: safetyClient });
+      }
+      continue;
     } else {
       continue;
     }
@@ -834,7 +874,7 @@ export function resolveSeatTargets(input: ResolveSeatTargetsInput): ResolveSeatT
     const rosterFallback = rosterGroq120bFallbackFor(rawAgents, availableFallbacks, settings, defaultAi);
     const merged = mergeFallbacks(
       explicitFallbacks,
-      buildManagerChain(defaultAi, { provider: primary.provider, model: primary.modelName }),
+      buildCriticChain(defaultAi, { provider: primary.provider, model: primary.modelName }),
       availableFallbacks,
     ).filter((f) => f.provider !== primary.provider && !isHydrogenModel(f.modelName));
     const cFallbacks = preferRosterGroqCriticFallback(merged, String(primary.provider || ''), rosterFallback);
@@ -1602,6 +1642,12 @@ export interface DecideCallTransitionInput {
   provider?: string;
   hasNonGeminiFallback?: boolean;
   projectWideGeminiFailure?: boolean;
+  finishReason?: string;
+  remainingWindowMs?: number;
+  ttftMs?: number;
+  neededMs?: number;
+  answerMs?: number;
+  providerRequestsPerDay?: number;
 }
 
 export interface CallTransitionDecision {
@@ -1655,8 +1701,25 @@ export function decideCallTransition(input: DecideCallTransitionInput): CallTran
   };
 
   if (failure.abort) return { ...base, action: 'stop', reason: 'abort' };
+  const lowRpdProvider = typeof input.providerRequestsPerDay === 'number' &&
+    input.providerRequestsPerDay > 0 && input.providerRequestsPerDay <= 50;
+  const lowRpdWithFallback = lowRpdProvider && hasNextProvider && backupReady;
   if (input.validationRetryKind && !input.noRetry && input.attempt < maxAttempts) {
-    return { ...base, action: 'retry', reason: 'validation_retry' };
+    const validationKind = input.validationRetryKind;
+    const finishReason = String(input.finishReason || '').trim().toLowerCase();
+    const windowValues = [input.remainingWindowMs, input.ttftMs, input.neededMs, input.answerMs].map(Number);
+    const hasWindowGate = windowValues.every((v) => Number.isFinite(v));
+    const requiredWindowMs = hasWindowGate
+      ? Math.ceil(Math.max(0, windowValues[1]!) + 1.25 * Math.max(0, windowValues[2]!) + Math.max(0, windowValues[3]!))
+      : Number.POSITIVE_INFINITY;
+    const windowAllows = hasWindowGate && windowValues[0]! >= requiredWindowMs;
+    const schemaSlipAllowed = validationKind === 'schema' && finishReason === 'stop' && windowAllows;
+    // Zero same-model retry on a <=50 RPD provider when a fallback exists. A
+    // schema slip is only retried once (attempt 1) and only under the window gate.
+    const truncatedAllowed = validationKind === 'truncated_json' && !lowRpdWithFallback;
+    if (!lowRpdWithFallback && ((validationKind === 'schema' && schemaSlipAllowed) || truncatedAllowed)) {
+      return { ...base, action: 'retry', reason: 'validation_retry' };
+    }
   }
   if (parkModel) {
     if (hasNextProvider && !(input.disableFallback && !transientRateLimitOrSkip)) {

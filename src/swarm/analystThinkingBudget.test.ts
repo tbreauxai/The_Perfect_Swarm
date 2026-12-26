@@ -385,7 +385,7 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(JSON.stringify(res.report)).toContain('groq-after-gemini-timeout');
     expect(geminiCalls).toHaveLength(1);
     expect(geminiCalls[0]?.timeoutMs).toBeGreaterThanOrEqual(120_000);
-    expect(geminiCalls[0]?.maxTokens).toBe(8_768);
+    expect(geminiCalls[0]?.maxTokens).toBe(16_384);
   });
 
   it('keeps the 362s NVIDIA call deadline and 360s request timeout when a1 primary is NVIDIA', async () => {

@@ -161,7 +161,8 @@ describe('L88 router and provider defaults', () => {
         const managerChain = buildManagerChain();
         expect(managerChain.length).toBeGreaterThan(0);
         const chainIds = managerChain.map((entry) => `${entry.provider}:${entry.modelName}`);
-        expect(chainIds).toContain('cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+        expect(chainIds).toContain('cloudflare:@cf/openai/gpt-oss-120b');
+        expect(chainIds).toContain('cloudflare:@cf/qwen/qwen3.8-27b');
         expect(chainIds).toContain('nvidia:nvidia/nemotron-3.5-lightning-30b-a3b');
         expect(chainIds).toContain('gemini:gemini-3.5-flash-lite');
         for (const entry of managerChain) {
@@ -187,8 +188,9 @@ describe('L88 router and provider defaults', () => {
                 expectNonStaleModel(String(fallback.modelName));
             }
             expect(fallbacks.some((fallback) => fallback.provider === 'nvidia')).toBe(true);
-            expect(fallbacks.some((fallback) => fallback.provider === 'cloudflare')).toBe(true);
         }
+        // Role-specific chains: manager/critic paths keep reasoning Cloudflare, automatic analyst chains omit it.
+        expect(resolved.managerAgent.getFallbacks().some((fallback) => fallback.provider === 'cloudflare')).toBe(true);
 
         const routed = ModelRouter.createRoutedAgent({
             complexity: 'simple',

@@ -157,11 +157,13 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
       }
     });
 
-    it('MANAGER_CHAIN keeps Cloudflare ahead of Groq and places Cohere as the last-resort free provider', () => {
+    it('MANAGER_CHAIN is role-specific: Gemini primary, OpenRouter fallback 1, reasoning Cloudflare ahead of Groq', () => {
       const providers = MANAGER_CHAIN.map((e) => e.provider);
+      expect(providers[0]).toBe('gemini');
+      expect(providers[1]).toBe('openrouter');
       expect(providers.indexOf('cloudflare')).toBeLessThan(providers.indexOf('groq'));
-      expect(providers.indexOf('cohere')).toBeGreaterThan(providers.indexOf('gemini'));
       expect(providers).not.toContain('mistral');
+      expect(providers).not.toContain('cohere');
       expect(providers.indexOf('groq')).toBeLessThan(providers.indexOf('nvidia'));
     });
 
@@ -245,7 +247,7 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
         context: ctx,
       });
       expect(decoupledCf.provider).toBe('cloudflare');
-      expect(decoupledCf.modelName).toBe('@cf/meta/llama-3.3-70b-instruct-fp8-fast');
+      expect(decoupledCf.modelName).toBe('@cf/openai/gpt-oss-120b');
 
       // Without Gemini or Cloudflare, routes Verification to separate Groq model (openai/gpt-oss-20b)
       vi.stubEnv('CLOUDFLARE_API_TOKEN', '');
@@ -285,7 +287,7 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
       });
 
       expect(capturedBody).not.toBeNull();
-      expect(capturedBody.reasoning_effort).toBe('low');
+      expect(capturedBody.reasoning_effort).toBe('medium');
       expect(capturedBody.max_completion_tokens).toBe(4024);
       expect(capturedBody.max_completion_tokens).toBeGreaterThan(1500);
       expect(capturedBody.max_tokens).toBe(4024);
@@ -319,7 +321,7 @@ describe('todo.md Spec (wf-1795624413788 & run_timeout): S1–S3', () => {
         expect(cfg.thinkingBudget).toBeUndefined();
         expect(cfg.thinkingConfig?.thinking_budget).toBeUndefined();
         expect(cfg.thinkingConfig?.thinkingBudget).toBeUndefined();
-        expect(cfg.thinkingConfig?.thinkingLevel).toBe('LOW');
+        expect(cfg.thinkingConfig?.thinkingLevel).toBe('MEDIUM');
         expect(cfg.top_p).toBeUndefined();
         expect(cfg.top_k).toBeUndefined();
         expect(cfg.candidate_count).toBeUndefined();

@@ -106,8 +106,9 @@ describe('wf-1795734233660: Deterministic Verifier, Zero-Retry Timeouts, Non-Goo
     expect(criticRunSpy).not.toHaveBeenCalled();
   });
 
-  it('S2: timeout on NVIDIA aborts with zero retries (1 call), does not place a timeout cooldown, and fails over; MANAGER_CHAIN is non-Google-first without gemini-4-hydrogen', async () => {
-    expect(MANAGER_CHAIN[0]?.provider).not.toBe('gemini');
+  it('S2: timeout on NVIDIA aborts with zero retries (1 call), does not place a timeout cooldown, and fails over; MANAGER_CHAIN is role-specific without gemini-4-hydrogen', async () => {
+    expect(MANAGER_CHAIN[0]).toMatchObject({ provider: 'gemini', model: 'gemini-3.5-flash-lite' });
+    expect(MANAGER_CHAIN[1]).toMatchObject({ provider: 'openrouter', model: 'nvidia/nemotron-3.5-super-vl:free' });
     expect(MANAGER_CHAIN.some((c) => /gemini-4-hydrogen/i.test(c.model))).toBe(false);
     expect(MANAGER_CHAIN.some((c) => c.provider === 'gemini' && c.model === 'gemini-3.5-flash-lite')).toBe(true);
     expect(MANAGER_CHAIN[MANAGER_CHAIN.length - 1]?.provider).not.toBe('gemini');
@@ -118,7 +119,7 @@ describe('wf-1795734233660: Deterministic Verifier, Zero-Retry Timeouts, Non-Goo
     vi.stubEnv('GEMINI_API_KEY', 'gem-tok');
     const chain = buildManagerChain();
     expect(chain.length).toBeGreaterThanOrEqual(2);
-    expect(chain[0]?.provider).toBe('cloudflare');
+    expect(chain[0]?.provider).toBe('gemini');
     expect(chain.some((c) => /gemini-4-hydrogen/i.test(c.modelName || ''))).toBe(false);
 
     const primaryAgent = new Agent('Manager Node', 'nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia', 'nv-key', undefined, [

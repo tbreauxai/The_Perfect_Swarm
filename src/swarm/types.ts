@@ -298,6 +298,21 @@ export interface ProviderCallOptions {
     onTokenUsage?: (usage: { promptTokens: number; completionTokens: number; reasoningTokens?: number; totalTokens: number }) => void;
     /** Reports one timed-out provider attempt at the adapter boundary, including internal retries. */
     onTimeoutAttempt?: (attempt: AdapterTimeoutAttemptDiagnostic) => void;
+    /** True when the seat chain has another target after this one. */
+    hasFallbackTarget?: boolean;
+    /** Reports response-shape metadata used by the Stage B retry gate. */
+    onCallMeta?: (meta: ProviderCallMeta) => void;
+}
+
+export interface ProviderCallMeta {
+    finishReason?: string;
+    ttftMs?: number;
+    firstVisibleMs?: number;
+    visibleTokens?: number;
+    thinkingTokens?: number;
+    completionTokens?: number;
+    stopTrigger?: string;
+    elapsedMs?: number;
 }
 
 export interface ProviderBillingPreflightResult {

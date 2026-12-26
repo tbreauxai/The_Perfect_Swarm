@@ -56,17 +56,16 @@ describe("Groq mode budget (PS2)", () => {
     expect(computeGroqChatMaxTokens(24_000)).toBe(1000); // 7000 - 6000
   });
 
-  it("chat: a prompt that leaves under 800 max_tokens still sends with the real TPM remainder", async () => {
-    await new GroqAdapter().call({
+  it("chat: a prompt that leaves under 1,624 max_tokens skips with LimiterSkipError", async () => {
+    await expect(new GroqAdapter().call({
       modelName: "openai/gpt-oss-120b",
       prompt: "x".repeat(18_000),
-      systemInstruction: "S".repeat(7_000), // 25,000 chars -> 6,250 tokens -> 750 < 800
+      systemInstruction: "S".repeat(7_000), // 25,000 chars -> 6,250 tokens -> 750 < 1,624
       apiKey: "gsk-test",
       role: "Data Analyst",
       config: { groqMode: "chat" },
-    });
-    expect(globalThis.fetch).toHaveBeenCalled();
-    expect(bodies[0].max_tokens).toBe(750);
+    })).rejects.toBeInstanceOf(LimiterSkipError);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("chat: Agent.run stops with a named fit result instead of switching provider when Groq content is oversized", async () => {
@@ -120,7 +119,7 @@ describe("Groq mode budget (PS2)", () => {
     for (const body of bodies) {
       const userMsg = body.messages.find((m: any) => m.role === "user");
       expect(userMsg.content.length).toBe(6000);
-      expect(body.max_tokens).toBe(5500); // 7000 - ceil(6000/4)
+      expect(body.max_tokens).toBe(4608); // min(4608, 7000 - ceil(6000/4))
       expect(body.max_tokens).toBe(
         computeGroqMaxTokens(managerOpts as any, 1500),
       );
@@ -133,6 +132,6 @@ describe("Groq mode budget (PS2)", () => {
       role: "Market Proposer",
       config: { groqMode: "morning" },
     });
-    expect(bodies[2].max_tokens).toBe(6995);
+    expect(bodies[2].max_tokens).toBe(4608);
   });
 });

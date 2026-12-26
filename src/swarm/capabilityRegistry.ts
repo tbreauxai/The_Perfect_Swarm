@@ -662,6 +662,11 @@ const PROVIDER_CAPABILITY_REGISTRATIONS: Record<string, ProviderCapabilityRegist
         profile: { realMaxOutputTokens: 32_768, reasoningReserveTokens: 4_096 },
       },
       {
+        // Cloudflare Qwen 3.8 27B is a reasoning model; keep medium thinking room.
+        test: /qwen3\.8-27b/,
+        profile: { realMaxOutputTokens: 16_384, reasoningReserveTokens: 4_096 },
+      },
+      {
         test: /.*/,
         profile: { realMaxOutputTokens: 16_384, reasoningReserveTokens: 0 },
       },
