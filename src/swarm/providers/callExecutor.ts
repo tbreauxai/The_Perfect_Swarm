@@ -196,21 +196,22 @@ export function classifyCallFailure(error: unknown, context: CallFailureContext 
   const billingInfo = isBillingOrAuthError(error);
   const billingOrAuth = Boolean(billingInfo.match);
   const zeroLimit = isFreeTierZeroLimitError(message);
-  const formatRejection = Boolean(
-    !badOutput && (
-      err?.formatRejection === true ||
-      (status === 400 && (Boolean(context.isJson) || /response_format|responsemimetype|json_schema|responseformat/i.test(message)) &&
-        /response_format|responsemimetype|json_schema|responseformat|unsupported parameter|invalid_argument.*(?:format|schema)|(?:format|schema).*(?:reject|unsupported|not supported)/i.test(message))
-    )
-  );
   const aliasEligible = Boolean(status === 404 && /nvidia/i.test(message) && (!provider || provider === 'openrouter'));
 
   const capacityAssessment = badOutput
     ? { capacity: false, status, kind: 'other' as const, reason: null }
     : assessProviderCapacityFailure(provider, error);
-  const rateLimit429 = Boolean(!badOutput && !timeout && !fit && !limiterSkip && (status === 429 || /RATE_LIMIT_429|\b429\b|RESOURCE_EXHAUSTED|quota exceeded/i.test(message)));
-  const capacity = Boolean(capacityAssessment.capacity && !billingOrAuth && !formatRejection);
+  const rateLimit429 = Boolean(!badOutput && !timeout && !fit && !limiterSkip && (status === 429 || /RATE_LIMIT_429|\b429\b|RESOURCE_EXHAUSTED|quota/i.test(message)));
   const rateLimit = Boolean(rateLimit429 || capacityAssessment.kind === 'rate_limit');
+  // A 429 or quota/rate-limit error is never a response-format rejection.
+  const formatRejection = Boolean(
+    !badOutput && !rateLimit && status !== 429 && (
+      err?.formatRejection === true ||
+      (status === 400 && (Boolean(context.isJson) || /response_format|responsemimetype|json_schema|responseformat/i.test(message)) &&
+        /response_format|responsemimetype|json_schema|responseformat|unsupported parameter|invalid_argument.*(?:format|schema)|(?:format|schema).*(?:reject|unsupported|not supported)/i.test(message))
+    )
+  );
+  const capacity = Boolean(capacityAssessment.capacity && !billingOrAuth && !formatRejection);
 
   const transientSignal = Boolean(
     !badOutput && !timeout && !formatRejection && !billingOrAuth && !aliasEligible && !fit && !limiterSkip && !promptSize &&
@@ -238,10 +239,10 @@ export function classifyCallFailure(error: unknown, context: CallFailureContext 
   else if (maxTokens) kind = 'max_tokens';
   else if (fit) kind = 'fit';
   else if (limiterSkip) kind = 'limiter_skip';
-  else if (formatRejection) kind = 'format_rejection';
-  else if (aliasEligible) kind = 'alias_eligible';
   else if (billingOrAuth) kind = 'billing_auth';
   else if (rateLimit) kind = 'rate_limit';
+  else if (aliasEligible) kind = 'alias_eligible';
+  else if (formatRejection) kind = 'format_rejection';
   else if (transient) kind = 'transient';
   else if (badOutput) kind = 'bad_output';
   else if (fatal) kind = 'fatal';
@@ -334,7 +335,7 @@ function chooseRetry(
   if (failure.aliasEligible && policy.aliasFallbackModel) {
     return { kind: 'alias', delayMs: 0 };
   }
-  if (failure.formatRejection && policy.formatDowngrade) {
+  if (failure.formatRejection && policy.formatDowngrade && failure.status !== 429 && !failure.rateLimit && !failure.rateLimit429) {
     return { kind: 'format', delayMs: 0 };
   }
   if (failure.timeout && policy.timeoutRetry) {

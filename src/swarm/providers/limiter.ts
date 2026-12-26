@@ -940,6 +940,7 @@ export class ProviderLimiter {
         "gemini",
         `${RATE_LIMIT_REASON} (provider=gemini) - route cooled for run after HTTP 429`
       );
+      console.warn(`[seat-park] provider=gemini model=${m || 'default'} scope=run reason=${RATE_LIMIT_REASON} status=429`);
     }
     // Timeouts never open a model cooldown: failover/retry owns them. Cooldowns stay
     // scoped to rate-limit, overload/5xx, auth/billing, daily cap, and dead-model failures below.
@@ -1014,6 +1015,9 @@ export class ProviderLimiter {
       return;
     }
     if (kind === "rate_limit") {
+      if (!gemini429Signal) {
+        console.warn(`[seat-park] provider=${p} model=${m || 'default'} scope=${m ? 'model' : 'provider'} reason=${RATE_LIMIT_REASON} cooldownMs=${RATE_LIMIT_COOLDOWN_MS} status=429`);
+      }
       // Short rate limit: model cooldown for 60s, named rate_limited; never until day reset.
       if (m) {
         const key = `${p}::${m}`;

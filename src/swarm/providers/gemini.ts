@@ -210,7 +210,7 @@ export class GeminiAdapter implements ProviderAdapter {
         const requestedToolCount = Array.isArray(requestedTools) ? requestedTools.length : 0;
         const requestedToolSchemaChars = requestedToolCount > 0 ? JSON.stringify(requestedTools).length : 0;
         const estimatedPromptTokens = estimateTokens(`${options.systemInstruction || ''}\n${options.prompt || ''}`);
-        const logSeatShape = (cfg: any, promptTokens: number): void => {
+        const logSeatShape = (cfg: any, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0): void => {
             if (options.role === BILLING_PREFLIGHT_ROLE) return;
             console.warn(formatSeatShapeLog({
                 seat: seatId,
@@ -219,7 +219,9 @@ export class GeminiAdapter implements ProviderAdapter {
                 tools: requestedToolCount,
                 toolSchemaChars: requestedToolSchemaChars,
                 maxTokens: Number(cfg?.maxOutputTokens) || 0,
-                stream: false
+                stream: false,
+                finishReason,
+                thoughtsTokenCount
             }));
         };
 
@@ -286,23 +288,6 @@ export class GeminiAdapter implements ProviderAdapter {
                 const billingInfo = isBillingOrAuthError(error);
                 const isBillingOrZeroLimit = billingInfo.match || isFreeTierZeroLimitError(errStr);
 
-                const isFormatRejection = isJson && !directive.removeFormat && (
-                    error?.formatRejection === true ||
-                    errStatus === 400 ||
-                    errStr.includes('400') ||
-                    errStr.includes('INVALID_ARGUMENT') ||
-                    errStr.toLowerCase().includes('responsemimetype') ||
-                    errStr.toLowerCase().includes('format') ||
-                    errStr.toLowerCase().includes('schema') ||
-                    errStr.toLowerCase().includes('json')
-                );
-                if (isFormatRejection) {
-                    const wrapped: any = error instanceof Error ? error : new Error(errStr);
-                    wrapped.formatRejection = true;
-                    if (wrapped.status === undefined && errStatus !== undefined) wrapped.status = errStatus;
-                    throw wrapped;
-                }
-
                 const isTimeoutFailure =
                     error?.name === 'TimeoutError' ||
                     error?.timeoutAbort === true ||
@@ -332,18 +317,35 @@ export class GeminiAdapter implements ProviderAdapter {
                     }
                     throw error;
                 }
-                if (
+                // Check 429/quota before format rejection: a quota error is never a
+                // responseMimeType downgrade retry; it must go to parking and failover.
+                const isRateOrQuotaFailure =
                     errStatus === 429 ||
-                    errStr.includes('429') ||
-                    errStr.includes('RESOURCE_EXHAUSTED') ||
-                    errStr.includes('quota')
-                ) {
+                    /(?:^|[^0-9])429(?:[^0-9]|$)|RESOURCE_EXHAUSTED|quota/i.test(errStr);
+                if (isRateOrQuotaFailure) {
                     const retryMs = isBillingOrZeroLimit ? 0 : parseRetryAfterMs(error, 0, 100, 30000);
                     const wrapped: any = errStr.startsWith('[RATE_LIMIT_429]')
                         ? (error instanceof Error ? error : new Error(errStr))
                         : new Error(`[RATE_LIMIT_429] Gemini quota/rate limit exceeded: ${errStr}`);
                     wrapped.status = 429;
                     if (!isBillingOrZeroLimit && retryMs > 0) wrapped.retryAfterMs = retryMs;
+                    throw wrapped;
+                }
+
+                const isFormatRejection = isJson && !directive.removeFormat && (
+                    error?.formatRejection === true ||
+                    errStatus === 400 ||
+                    errStr.includes('400') ||
+                    errStr.includes('INVALID_ARGUMENT') ||
+                    errStr.toLowerCase().includes('responsemimetype') ||
+                    errStr.toLowerCase().includes('format') ||
+                    errStr.toLowerCase().includes('schema') ||
+                    errStr.toLowerCase().includes('json')
+                );
+                if (isFormatRejection) {
+                    const wrapped: any = error instanceof Error ? error : new Error(errStr);
+                    wrapped.formatRejection = true;
+                    if (wrapped.status === undefined && errStatus !== undefined) wrapped.status = errStatus;
                     throw wrapped;
                 }
                 if (errStatus && !(error instanceof Error)) {
@@ -356,14 +358,19 @@ export class GeminiAdapter implements ProviderAdapter {
 
             const durationMs = Date.now() - startTime;
             globalTelemetryCollector.recordModelLatency(durationMs);
-            logSeatShape(activeConfig, Number(response.usageMetadata?.promptTokenCount) || estimatedPromptTokens);
-
             const rawText = typeof response?.text === 'string'
                 ? response.text
                 : (Array.isArray(response?.candidates?.[0]?.content?.parts)
                     ? response.candidates[0].content.parts.map((p: any) => (typeof p?.text === 'string' ? p.text : '')).join('')
                     : '');
             const finishReason = String(response?.candidates?.[0]?.finishReason ?? response?.finishReason ?? '');
+            const thoughtsTokenCount = Number(response?.usageMetadata?.thoughtsTokenCount) || 0;
+            logSeatShape(
+                activeConfig,
+                Number(response.usageMetadata?.promptTokenCount) || estimatedPromptTokens,
+                finishReason || 'unknown',
+                thoughtsTokenCount
+            );
             const isMaxTokens = /MAX_TOKENS/i.test(finishReason);
 
             // Record token usage
