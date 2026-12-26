@@ -85,15 +85,15 @@ ${renderScorecardLines(scorecardsForPrompt)}
 Cited rows (analyst shortlist; the full board above is authoritative):
 ${renderCitedRows({ citedRows: citedRowsForPrompt, ...(headerForPrompt ? { header: headerForPrompt } : {}) })}
 
-Audit the analysts' picks against these rows and the full board above. Give your own scorecard plus one key_risk (max 120 chars) per cited row. Prefer "status":"ok" and cite the clean playable legs; use "status":"no_play" with "picks":[] only when no cited leg is playable (never a blanket no_play when a cited leg is clean). Compare every pick with the same-game signal: the side the line moved toward and the healthier team; record both sides' form, injuries, and line movement in the pick note and row key_risk. Reject a pick against the line move or injury report unless that reasoning states a concrete counter-reason; never approve a bare exception.
+Audit the analysts' picks against these rows and the scoped board above. One-pass triage: audit these legs once and answer once. Give your own scorecard plus one key_risk per cited row. Prefer "status":"ok" and cite the clean playable legs; use "status":"no_play" with "picks":[] only when no cited leg is playable (never a blanket no_play when a cited leg is clean). Compare every pick with the same-game signal: the side the line moved toward and the healthier team; record both sides' form, injuries, and line movement in the pick note and row key_risk. Reject a pick against the line move or injury report unless that reasoning states a concrete counter-reason; never approve a bare exception.
 
 OUTPUT FORMAT (this overrides any other output format):
 Reply with ONE JSON object and nothing else:
 ${v2
-  ? `{"seat":"${CRITIC_SEAT}","picks":[{"row":"R12","note":"max 60 chars"}],"key_risk":"max 120 chars","confidence":0.55,"status":"ok","row_risks":[{"row":"R12","key_risk":"max 120 chars"}]}
-Rules: rows ONLY from Cited rows, at most 8 picks, at most 30 row_risks, no "edge" (code computes it), "confidence" 0 to 1, "status" is "ok" or "no_play".`
-  : `{"seat":"${CRITIC_SEAT}","picks":[{"row":"R12","note":"max 60 chars"}],"edge":1.5,"key_risk":"max 120 chars","confidence":0.55,"status":"ok","row_risks":[{"row":"R12","key_risk":"max 120 chars"}]}
-Rules: rows ONLY from Cited rows, at most 8 picks, at most 30 row_risks, "edge" in percent, "confidence" 0 to 1, "status" is "ok" or "no_play".`}
+  ? `{"seat":"${CRITIC_SEAT}","picks":[{"row":"R12","note":"one brief phrase"}],"key_risk":"one concrete risk","confidence":0.55,"status":"ok","row_risks":[{"row":"R12","key_risk":"one concrete risk"}]}
+Rules: one-pass triage; rows ONLY from Cited rows, at most 8 picks, at most 30 row_risks, no "edge" (code computes it), "confidence" 0 to 1, "status" is "ok" or "no_play".`
+  : `{"seat":"${CRITIC_SEAT}","picks":[{"row":"R12","note":"one brief phrase"}],"edge":1.5,"key_risk":"one concrete risk","confidence":0.55,"status":"ok","row_risks":[{"row":"R12","key_risk":"one concrete risk"}]}
+Rules: one-pass triage; rows ONLY from Cited rows, at most 8 picks, at most 30 row_risks, "edge" in percent, "confidence" 0 to 1, "status" is "ok" or "no_play".`}
 JSON only.`;
 }
 
@@ -173,9 +173,11 @@ export async function runScorecardCritic(p: {
   }
   const criticLimitCandidates = resolveCriticBoardLimitCandidates(critic);
   let criticLimits = criticLimitCandidates[0]!;
-  const legScope = p.criticPromptScope === 'proposed_legs'
-    ? buildCriticLegScope(criticPromptBlackboard, fullBoardHeaders, fullBoardEntries)
-    : null;
+  const legScope = p.criticPromptScope === 'full_board'
+    ? null
+    : buildCriticLegScope(criticPromptBlackboard, fullBoardHeaders, fullBoardEntries, {
+        useTopPassAuditFallback: true,
+      });
   const singlePrompt = renderCriticPrompt(criticPromptBlackboard, v2, legScope ? { legScope } : undefined);
   if (legScope) {
     const baselineChars = renderCriticPrompt(criticPromptBlackboard, v2).length;

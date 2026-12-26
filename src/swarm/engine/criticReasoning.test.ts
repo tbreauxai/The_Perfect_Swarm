@@ -30,7 +30,7 @@ function makeExecutor(scorecardMode: boolean) {
 }
 
 describe("early Risk Critic reasoning configuration", () => {
-  it("disables reasoning in scorecard mode with no invented 800-token scorecard cap", async () => {
+  it("keeps critic reasoning on in scorecard mode with no invented 800-token scorecard cap", async () => {
     const configs: any[] = [];
     const critic: any = {
       id: "critic",
@@ -54,12 +54,13 @@ describe("early Risk Critic reasoning configuration", () => {
     await makeExecutor(true)(critic, SLATE, 0);
 
     expect(configs.length).toBeGreaterThan(0);
-    expect(configs[0].reasoning).toEqual({ enabled: false, exclude: true });
+    expect(configs[0].reasoning?.enabled).not.toBe(false);
+    expect(configs[0].reasoning).not.toEqual({ enabled: false, exclude: true });
     expect(configs[0].maxTokens).toBeUndefined();
     expect(configs[0].maxTokensCap).toBeUndefined();
   });
 
-  it("disables reasoning in classic early-critic mode too", async () => {
+  it("keeps critic reasoning on in classic early-critic mode too", async () => {
     const configs: any[] = [];
     const critic: any = {
       id: "critic",
@@ -82,10 +83,11 @@ describe("early Risk Critic reasoning configuration", () => {
     await makeExecutor(false)(critic, SLATE, 0);
 
     expect(configs.length).toBeGreaterThan(0);
-    expect(configs[0].reasoning).toEqual({ enabled: false, exclude: true });
+    expect(configs[0].reasoning?.enabled).not.toBe(false);
+    expect(configs[0].reasoning).not.toEqual({ enabled: false, exclude: true });
   });
 
-  it("sends reasoning disabled for the early critic and does not fall back when the primary succeeds", async () => {
+  it("keeps reasoning on for the early critic and does not fall back when the primary succeeds", async () => {
     let adapterOptions: any = null;
     let fallbackCalls = 0;
     ProviderRegistry.register({
@@ -131,8 +133,8 @@ describe("early Risk Critic reasoning configuration", () => {
 
     await makeExecutor(true)(critic, SLATE, 0);
 
-    expect(adapterOptions?.config?.reasoning).toEqual({ enabled: false, exclude: true });
-    expect(adapterOptions?.config?.maxTokens).toBe(DEFAULT_SEAT_MAX_OUTPUT_TOKENS);
+    expect(adapterOptions?.config?.reasoning?.enabled).not.toBe(false);
+    expect(adapterOptions?.config?.reasoning).not.toEqual({ enabled: false, exclude: true });
     expect(adapterOptions?.config?.maxTokensCap).toBeUndefined();
     expect(fallbackCalls).toBe(0);
   });

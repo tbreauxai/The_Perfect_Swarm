@@ -1041,3 +1041,13 @@ Base: `origin/main` `b5c189ff` (#496). Plan: `plans/tps-strong-model-plan-2026-1
 - [x] QA: added `src/swarm/stageBBudgetsRetriesChains.test.ts` and updated stale cap/chain fixtures (`groq.test.ts`, `inventedTokenCaps.test.ts`, `l42AnalystDeadlineRecovery.test.ts`, `analystThinkingBudget.test.ts`, manager-chain repro fixtures, and `wf1796494731630` openrouter/free cap). Changed-path 21 files / 227 tests pass; full unit run before the final `wf1796494731630` expectation update: 3,385 passed / 16 failed / 6 skipped (remaining 15 are the known inherited low-thinking, chat_template_kwargs, timeout, and shadow-fixture stale expectations; `wf1796494731630` now passes in the focused run). `npx tsc --noEmit` and `npm run build` pass.
 - [x] Scribe: update task.md, open PR, report PR number, commit, expected live log lines.
 - [ ] Not done: live provider run (no keys in workspace), merge, deploy, env/flag/model/roster change.
+
+---
+
+## **[Stage C Prompts Sharding Leg Scoping | 2026-12-26 | `fix/stage-c-prompts-sharding-scoping`]**
+Base: `origin/main` `905bab8a` (#497). Plan: Carbon's plan §2 prompts/sharding/leg scoping + §3 tests.
+- [x] Architect: mapped pre-gate, sharding, vig-free market probability, v2 no-LLM-edge default, critic/manager leg scope, manager component hydration, prompt cleanup.
+- [x] Codesmith: deterministic pre-gate in `unifiedDossier.ts` + `analystExecution.ts` (filtered headers/entries, one-line read-only footer, zero-call no_play when all disqualified); vig-free `mkt=XX.X%` per row in `unifiedDossier.ts` and `promptFitPolicy.ts`; `MAX_REASONING_GAMES_PER_CALL = 8` / hard cap 10 and parallel shards via existing `planFullSlatePages` + `mergeScorecardSeatPages`; default v2 scorecard with code edge/EV/Kelly/3-leg combos; critic/manager scoped to proposed games or top-4 pass-audit games; deterministic manager component hydration in `guardManagerResponse`; critic reasoning override removed; char-count prompt instructions removed; one-pass triage added.
+- [x] QA: new `src/swarm/engine/stageCPromptsShardingScoping.test.ts` (10 tests) covers 20-game shards, critic/manager scope, double no_play fallback, vig-free mkt, pre-gate disqualified games/model-call exclusion, proposer no-edge code edge, manager hydration, critic thinking >= medium, prompt cleanup. Changed-path + related suites: 25 files / 284 tests pass; `npx tsc --noEmit` exit 0; `npm run lint` exit 0; `npm run build` exit 0; architecture map regenerated (no diff).
+- [x] Scribe: update task.md, commit, push branch, open PR; report PR number and plan notes.
+- [ ] Not done: live provider run, merge, deploy, Render env changes, paid providers, Qdrant writes, migration.

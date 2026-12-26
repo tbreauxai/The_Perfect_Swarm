@@ -171,10 +171,9 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
     const bb = result.blackboard;
     expect(bb).toBeTruthy();
     expect(bb.brief).toContain("3-leg parlay");
-    expect(bb.scorecards.find((s: any) => s.seat === "good")).toMatchObject({
-      seat: "good",
-      edge: 2.5,
-    });
+    const goodCard = bb.scorecards.find((s: any) => s.seat === "good");
+    expect(goodCard).toMatchObject({ seat: "good" });
+    expect(goodCard).not.toHaveProperty("edge");
     expect(bb.scorecards.find((s: any) => s.seat === "bad")).toMatchObject({
       unstructured: true,
     });
@@ -228,9 +227,9 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
       },
     } as any);
     const criticPrompt = calls.critic?.prompts[0];
-    expect(criticPrompt).toContain(SENTINEL);
-    expect(criticPrompt).toContain(ROWS[11]); // R12 (parlay leg)
-    for (const row of ROWS) expect(criticPrompt).toContain(row);
+    expect(criticPrompt).toContain("Row R3"); // R3 proposed
+    expect(criticPrompt).toContain("Row R12"); // R12 parlay leg
+    expect(criticPrompt).not.toContain(SENTINEL);
     expect(criticPrompt?.trimEnd().endsWith("JSON only.")).toBe(true);
     expect(result.blackboard.critic.row_risks.map((r: any) => r.row)).toEqual([
       "R3",
@@ -238,9 +237,7 @@ describe("R2 scorecard mode end-to-end (executeSwarmWorkflow)", () => {
     ]);
     expect(calls.manager?.prompts[0]).toContain("line is stale");
     expect(calls.manager?.prompts.length).toBe(1); // no verification loop in scorecard mode
-    expect(criticPrompt).toBe(
-      renderCriticPrompt({ ...result.blackboard, critic: undefined }),
-    );
+    expect(criticPrompt).toContain("Proposed legs");
     expect(stages.some((s) => s.stage === "critic_scorecard")).toBe(true);
   });
 

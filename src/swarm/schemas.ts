@@ -55,9 +55,9 @@ export function normalizeInsightType(val: unknown): 'success' | 'warning' | 'inf
  * Generative UI synthesis schema for Manager Node dashboards.
  */
 export const ManagerResponseSchema = z.object({
-  ui_title: z.string().max(120).describe("Dashboard Title (max 120 chars)"),
-  summary: z.string().max(1600).optional().describe("Executive synthesis, 4-8 dense sentences (max 1600 chars): the bottom-line call, where analysts disagreed and whose view won with the deciding evidence, key numbers cited, and what would change the call. No generic filler."),
-  analysis: z.string().max(4000).optional().describe("Detailed analytical synthesis aligned with summary and picks (max 4000 chars)"),
+  ui_title: z.string().max(120).describe("Dashboard Title"),
+  summary: z.string().max(1600).optional().describe("Executive synthesis, 4-8 dense sentences: the bottom-line call, where analysts disagreed and whose view won with the deciding evidence, key numbers cited, and what would change the call. No generic filler."),
+  analysis: z.string().max(4000).optional().describe("Detailed analytical synthesis aligned with summary and picks"),
   picks: z.array(z.union([z.record(z.string(), z.any()), z.string()])).max(8).optional().describe("Top-level recommended wager picks (max 8): [{ row, side, confidence, reasons, reason, reasonSource }]. NEVER put picks only in components/DataTable—top-level 'picks' MUST contain every recommended wager; leave [] ONLY when intentionally passing with wageringPass: true."),
   wageringPass: z.boolean().optional().describe("Set false whenever picks is non-empty; set true ONLY when intentionally passing with picks: []"),
   winProbability: z
