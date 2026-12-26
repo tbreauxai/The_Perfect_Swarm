@@ -165,7 +165,7 @@ export class NvidiaAdapter implements ProviderAdapter {
             const reasoningEffort =
                 typeof configuredEffort === 'string' && configuredEffort.trim()
                     ? configuredEffort.trim()
-                    : 'low';
+                    : 'high';
             // Keep thinking enabled on every seat, including NVIDIA fallbacks and JSON calls.
             return {
                 reasoning_effort: reasoningEffort,

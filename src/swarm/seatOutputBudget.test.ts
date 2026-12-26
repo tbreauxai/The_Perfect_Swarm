@@ -19,6 +19,7 @@ import {
 import {
   getPracticalMaxOutputTokens,
   getSeatOutputCap,
+  resolveThinkingLevel,
 } from './seatOutputBudget.ts';
 
 const lbStub: any = {
@@ -208,7 +209,7 @@ describe('Stage 1 thinking output budget', () => {
       role: 'Risk Critic',
       agentId: 'critic',
     } as any);
-    expect(bodies[0].max_tokens).toBe(5_408);
+    expect(bodies[0].max_tokens).toBe(15_648);
     expect(bodies[0].max_tokens).not.toBe(8_192);
 
     bodies.length = 0;
@@ -353,6 +354,84 @@ describe('Stage 1 thinking output budget', () => {
     expect(shapeLines[0]).toContain('thinkingLevel=high');
     expect(shapeLines[0]).toContain('visibleCap=800');
     expect(shapeLines[0]).toContain('wireCap=15648');
+  });
+
+  it('unconfigured seats keep full high thinking across NVIDIA, Gemini, OpenRouter, Cloudflare, and Groq', async () => {
+    expect(resolveThinkingLevel({})).toBe('high');
+    expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Market Proposer', 'a2', {
+      visibleAnswerCap: 800,
+    })).toMatchObject({ thinkingLevel: 'high', thinkingTokens: 21_504, cap: 22_816 });
+    expect(getSeatOutputCap('gemini', 'gemini-3.8-flash', 'Quant Proposer', 'a1', {
+      visibleAnswerCap: 800,
+    })).toMatchObject({ thinkingLevel: 'high', thinkingTokens: 14_336, cap: 15_648 });
+    expect(getSeatOutputCap('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', 'Market Proposer', 'a2', {
+      visibleAnswerCap: 800,
+      thinkingLevel: 'high',
+    }).cap).toBe(22_816);
+    expect(getSeatOutputCap('gemini', 'gemini-3.8-flash', 'Quant Proposer', 'a1', {
+      visibleAnswerCap: 800,
+      thinkingLevel: 'high',
+    }).cap).toBe(15_648);
+
+    const bodies: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: any) => {
+        bodies.push(JSON.parse(init.body));
+        return new Response(JSON.stringify({ choices: [{ message: { content: jsonOk }, finish_reason: 'stop' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      })
+    );
+
+    await new NvidiaAdapter().call({
+      apiKey: 'nvapi-test',
+      modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      prompt: 'Audit',
+      role: 'Market Proposer',
+      agentId: 'a2',
+      config: { responseMimeType: 'application/json' },
+    });
+    const gemini = buildGeminiRequestConfig('gemini-3.8-flash', {
+      modelName: 'gemini-3.8-flash',
+      prompt: 'Audit',
+      apiKey: 'gem-key',
+      role: 'Quant Proposer',
+      agentId: 'a1',
+      config: { responseMimeType: 'application/json' },
+    });
+    await new OpenRouterAdapter().call({
+      apiKey: 'sk-or-v1-test',
+      modelName: 'nvidia/nemotron-3.5-lightning:free',
+      prompt: 'Audit',
+      role: 'Risk Critic',
+      agentId: 'critic',
+    } as any);
+    await new CloudflareAdapter().call({
+      apiKey: 'account:token',
+      modelName: '@cf/openai/gpt-oss-120b',
+      prompt: 'Audit',
+      role: 'Risk Critic',
+      agentId: 'critic',
+    });
+    await new GroqAdapter().call({
+      apiKey: 'gsk-test',
+      modelName: 'openai/gpt-oss-120b',
+      prompt: 'Audit',
+      role: 'Risk Critic',
+      agentId: 'critic',
+      config: { groqMode: 'chat', maxTokens: 800 },
+    });
+
+    const [nvidiaBody, openRouterBody, cloudflareBody, groqBody] = bodies;
+    expect(nvidiaBody.reasoning_effort).toBe('high');
+    expect(nvidiaBody.chat_template_kwargs).toEqual({ enable_thinking: true });
+    expect(gemini.thinkingConfig?.thinkingLevel).toBe('HIGH');
+    expect(openRouterBody.reasoning_effort).not.toBe('low');
+    expect(openRouterBody.reasoning?.effort).not.toBe('low');
+    expect(cloudflareBody.reasoning_effort).toBe('high');
+    expect(groqBody.reasoning_effort).toBe('high');
   });
 
   it('carries agent-profile thinking level into the request body without changing it', async () => {

@@ -102,7 +102,7 @@ export function resolveGroqGptOss120bReasoningEffort(options: {
         ''
     ).trim();
     if (explicitEffort) return explicitEffort;
-    return 'low';
+    return 'high';
 }
 
 export class GroqAdapter implements ProviderAdapter {

@@ -186,7 +186,7 @@ export function formatSeatShapeLog(input: {
     const tokenValue = (value: number | null | undefined) => (value === null || value === undefined ? 'unknown' : num(value));
     const finishReason = String(input.finishReason || 'unknown').trim().replace(/\s+/g, '_') || 'unknown';
     const wireCap = num(input.wireCap ?? input.maxTokens);
-    return `[seat-shape] seat=${input.seat || 'unknown'} provider=${input.provider || 'unknown'} model=${input.model || 'unknown'} thinkingLevel=${input.thinkingLevel || 'low'} visibleCap=${num(input.visibleCap ?? 0)} wireCap=${wireCap} promptTokens=${num(input.promptTokens)} tools=${num(input.tools)} toolSchemaChars=${num(input.toolSchemaChars)} maxTokens=${wireCap} stream=${input.stream ? 'true' : 'false'} finishReason=${finishReason} completionTokens=${tokenValue(input.completionTokens)} thoughtsTokenCount=${tokenValue(input.thoughtsTokenCount)}`;
+    return `[seat-shape] seat=${input.seat || 'unknown'} provider=${input.provider || 'unknown'} model=${input.model || 'unknown'} thinkingLevel=${input.thinkingLevel || 'high'} visibleCap=${num(input.visibleCap ?? 0)} wireCap=${wireCap} promptTokens=${num(input.promptTokens)} tools=${num(input.tools)} toolSchemaChars=${num(input.toolSchemaChars)} maxTokens=${wireCap} stream=${input.stream ? 'true' : 'false'} finishReason=${finishReason} completionTokens=${tokenValue(input.completionTokens)} thoughtsTokenCount=${tokenValue(input.thoughtsTokenCount)}`;
 }
 
 export function buildStandardMessages(options: ProviderCallOptions): any[] {

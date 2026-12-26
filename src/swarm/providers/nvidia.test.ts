@@ -297,7 +297,7 @@ describe('NvidiaAdapter', () => {
                 timeoutMs: 15000
             });
             expect(capturedBody.response_format).toEqual({ type: 'json_object' });
-            expect(capturedBody.reasoning_effort).toBe('low');
+            expect(capturedBody.reasoning_effort).toBe('high');
             expect(capturedBody.chat_template_kwargs?.enable_thinking).toBe(true);
             expect(capturedTimeouts[0]).toBeGreaterThanOrEqual(NVIDIA_ULTRA_MIN_TIMEOUT_MS);
             expect(capturedTimeouts[0]).toBeLessThanOrEqual(NVIDIA_ULTRA_MAX_TIMEOUT_MS);
@@ -339,7 +339,7 @@ describe('NvidiaAdapter', () => {
                 config: { responseMimeType: 'application/json' },
                 timeoutMs: 15000
             });
-            expect(capturedBody.reasoning_effort).toBe('low');
+            expect(capturedBody.reasoning_effort).toBe('high');
             expect(capturedBody.chat_template_kwargs?.enable_thinking).toBe(true);
             expect(capturedTimeouts[0]).toBeGreaterThanOrEqual(NVIDIA_ULTRA_MIN_TIMEOUT_MS);
             expect(capturedTimeouts[0]).toBeLessThanOrEqual(NVIDIA_ULTRA_MAX_TIMEOUT_MS);
@@ -557,7 +557,7 @@ describe('NvidiaAdapter', () => {
 
         expect(capturedBody).not.toBeNull();
         expect(capturedBody.response_format).toEqual({ type: 'json_object' });
-        expect(capturedBody.reasoning_effort).toBe('low');
+        expect(capturedBody.reasoning_effort).toBe('high');
         expect(capturedBody.reasoning_effort).not.toBe('none');
         expect(capturedBody.chat_template_kwargs?.enable_thinking).toBe(true);
         expect(result).toBe('{"reasoning_output":"valid"}');
@@ -596,9 +596,9 @@ describe('NvidiaAdapter', () => {
             config: { responseMimeType: 'application/json' }
         });
 
-        expect(capturedBodies[0].max_tokens).toBe(7_456);
+        expect(capturedBodies[0].max_tokens).toBe(22_816);
         expect(capturedBodies[0].max_tokens).not.toBe(131_072);
-        expect(capturedBodies[1].max_tokens).toBe(5_408);
+        expect(capturedBodies[1].max_tokens).toBe(15_648);
         expect(capturedBodies[1].max_tokens).not.toBe(65_536);
     });
 
@@ -631,8 +631,8 @@ describe('NvidiaAdapter', () => {
             })).rejects.toThrow(/\[TIMEOUT\]/);
             expect(attempts).toBe(2);
             expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
-            expect(capturedBodies[0].reasoning_effort).toBe('low');
-            expect(capturedBodies[0].max_tokens).toBe(10_752);
+            expect(capturedBodies[0].reasoning_effort).toBe('high');
+            expect(capturedBodies[0].max_tokens).toBe(26_112);
             expect(capturedTimeouts).toEqual([MARKET_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS]);
             expect(MARKET_NVIDIA_TIMEOUT_MS).toBeGreaterThanOrEqual(240_000);
         } finally {
@@ -664,7 +664,7 @@ describe('NvidiaAdapter', () => {
             config: { responseMimeType: 'application/json', maxTokens: 1200 }
         });
 
-        expect(capturedBody.max_tokens).toBe(7_856);
+        expect(capturedBody.max_tokens).toBe(23_216);
         expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
     });
 
@@ -708,7 +708,7 @@ describe('NvidiaAdapter', () => {
 
         expect(capturedBodies).toHaveLength(1);
         expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
-        expect(capturedBodies[0].reasoning_effort).toBe('low');
+        expect(capturedBodies[0].reasoning_effort).toBe('high');
     });
 
     it('adds hidden-reasoning room to a tight scorecard cap instead of capping 800 total', async () => {
@@ -735,7 +735,7 @@ describe('NvidiaAdapter', () => {
             config: { responseMimeType: 'application/json', maxTokens: 800, maxTokensCap: 800 }
         });
 
-        expect(capturedBody.max_tokens).toBe(7456);
+        expect(capturedBody.max_tokens).toBe(22_816);
         expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
     });
 
@@ -769,7 +769,7 @@ describe('NvidiaAdapter', () => {
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[seat-shape]'));
             expect(shapeLines).toEqual([
-                `[seat-shape] seat=a2 provider=nvidia model=nvidia/nemotron-3.5-super-vl-120b-a12b thinkingLevel=low visibleCap=12000 wireCap=18656 promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=18656 stream=false finishReason=stop completionTokens=9100 thoughtsTokenCount=0`
+                `[seat-shape] seat=a2 provider=nvidia model=nvidia/nemotron-3.5-super-vl-120b-a12b thinkingLevel=high visibleCap=12000 wireCap=34016 promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=34016 stream=false finishReason=stop completionTokens=9100 thoughtsTokenCount=0`
             ]);
         } finally {
             warnSpy.mockRestore();
@@ -807,7 +807,7 @@ describe('NvidiaAdapter', () => {
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[seat-shape]'));
             expect(shapeLines).toHaveLength(1);
-            expect(shapeLines[0]).toContain('maxTokens=22656');
+            expect(shapeLines[0]).toContain('maxTokens=38016');
             expect(shapeLines[0]).toContain('finishReason=length');
             expect(shapeLines[0]).toContain('completionTokens=16000');
             expect(shapeLines[0]).toContain('thoughtsTokenCount=16000');
@@ -841,7 +841,7 @@ describe('NvidiaAdapter', () => {
         });
 
         expect(capturedBodies).toHaveLength(1);
-        expect(capturedBodies[0].reasoning_effort).toBe('low');
+        expect(capturedBodies[0].reasoning_effort).toBe('high');
         expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
         expect(capturedBodies[0].chat_template_kwargs.low_effort).toBeUndefined();
         expect(capturedBodies[0].reasoning_budget).toBeUndefined();
@@ -882,7 +882,7 @@ describe('NvidiaAdapter', () => {
         expect(capturedBodies).toHaveLength(models.length);
         for (const body of capturedBodies) {
             expect(body.reasoning_budget).toBeUndefined();
-            expect(body.reasoning_effort).toBe('low');
+            expect(body.reasoning_effort).toBe('high');
             expect(body.chat_template_kwargs).toEqual({ enable_thinking: true });
         }
     });
@@ -948,7 +948,7 @@ describe('NvidiaAdapter', () => {
             })).rejects.toThrow(/\[EMPTY_REASONING\]/);
 
             expect(capturedBodies).toHaveLength(1);
-            expect(capturedBodies[0].reasoning_effort).toBe('low');
+            expect(capturedBodies[0].reasoning_effort).toBe('high');
             expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
             const thinkingLines = warnSpy.mock.calls
                 .map((args) => args.join(' '))
@@ -982,7 +982,7 @@ describe('NvidiaAdapter', () => {
             const lines = warnSpy.mock.calls.map((args) => args.join(' '));
             const budgetLines = lines.filter((line) => line.includes('[seat-budget]'));
             expect(budgetLines).toEqual([
-                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} windowMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15 thinkingLevel=low visibleCap=0 wireCap=5408`
+                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} windowMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15 thinkingLevel=high visibleCap=0 wireCap=15648`
             ]);
         } finally {
             warnSpy.mockRestore();

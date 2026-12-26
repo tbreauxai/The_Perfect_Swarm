@@ -667,8 +667,8 @@ describe('adapter retry integration', () => {
       expect(skipLine).toContain('seat=a2');
       expect(skipLine).toContain('retry skipped');
       expect(skipLine).toContain('remainingMs=');
-      expect(skipLine).toContain('neededMs=216000');
-      expect(skipLine).toContain('estimatedAttemptMs=96000');
+      expect(skipLine).toContain('neededMs=456000');
+      expect(skipLine).toContain('estimatedAttemptMs=336000');
       expect(skipLine).toContain('thinkingRate=64');
       expect(skipLine).toContain('runId=wf-budget-a2');
     } finally {
@@ -690,7 +690,7 @@ describe('adapter retry integration', () => {
     }) as any;
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const controller = new AbortController();
-    Object.defineProperty(controller.signal, 'deadlineAt', { value: Date.now() + 400_000, configurable: true });
+    Object.defineProperty(controller.signal, 'deadlineAt', { value: Date.now() + 500_000, configurable: true });
     try {
       const result = await adapter.call(makeOptions({
         modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',

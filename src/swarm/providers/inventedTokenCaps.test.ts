@@ -54,7 +54,7 @@ describe("invented completion-token caps are removed", () => {
       prompt: "Audit",
       apiKey: "k",
     } as any);
-    expect(gemini.maxOutputTokens).toBe(7_456);
+    expect(gemini.maxOutputTokens).toBe(22_816);
 
     const geminiCapped = buildGeminiRequestConfig("gemini-4-helium", {
       modelName: "gemini-4-helium",
@@ -62,7 +62,7 @@ describe("invented completion-token caps are removed", () => {
       apiKey: "k",
       config: { maxTokens: 800 },
     } as any);
-    expect(geminiCapped.maxOutputTokens).toBe(7_456);
+    expect(geminiCapped.maxOutputTokens).toBe(22_816);
 
     const geminiLiteCapped = buildGeminiRequestConfig("gemini-3.5-flash-lite", {
       modelName: "gemini-3.5-flash-lite",
@@ -70,11 +70,11 @@ describe("invented completion-token caps are removed", () => {
       apiKey: "k",
       config: { maxTokens: 800 },
     } as any);
-    // 800 visible answer + 2048 low reasoning reserve + 512 JSON margin.
-    expect(geminiLiteCapped.maxOutputTokens).toBe(3_360);
+    // 800 visible answer + 7168 high reasoning reserve + 512 JSON margin.
+    expect(geminiLiteCapped.maxOutputTokens).toBe(8_480);
   });
 
-  it("Omits low adapter defaults for OpenRouter, NVIDIA, Cloudflare, Cohere, and Groq", async () => {
+  it("keeps high thinking defaults for OpenRouter, NVIDIA, Cloudflare, and Groq", async () => {
     const bodies: Record<string, any>[] = [];
     vi.stubGlobal(
       "fetch",
@@ -122,10 +122,10 @@ describe("invented completion-token caps are removed", () => {
       config: { groqMode: "chat" },
     });
 
-    expect(bodies[0]?.max_tokens).toBe(5_408);
-    expect(bodies[1]?.max_tokens).toBe(7_456);
+    expect(bodies[0]?.max_tokens).toBe(15_648);
+    expect(bodies[1]?.max_tokens).toBe(22_816);
     expect(bodies[2]?.max_tokens).toBe(800);
-    expect(bodies[3]?.max_tokens).toBe(7_456);
+    expect(bodies[3]?.max_tokens).toBe(22_816);
     expect(bodies[4]?.max_tokens).toBe(8_192);
     expect(bodies[5]?.max_tokens).toBe(12_000);
     // Groq: 7,000 TPM - ceil(4,000 / 4) = 6,000, not the old 2,000 chat cap or 1,500 gpt-oss cap.
@@ -209,7 +209,7 @@ describe("invented completion-token caps are removed", () => {
     expect(result.summary).toBe("visible-after-reasoning");
     expect(bodies.length).toBeGreaterThanOrEqual(1);
     const auditBody = bodies[bodies.length - 1]!;
-    expect(auditBody.max_tokens).toBe(5_408);
+    expect(auditBody.max_tokens).toBe(15_648);
     expect(auditBody.max_tokens).toBeGreaterThan(800);
 
     // An explicit 800 cap still gets the reasoning reserve so hidden thinking cannot eat it.
@@ -221,6 +221,6 @@ describe("invented completion-token caps are removed", () => {
       role: "Risk Critic",
       config: { responseMimeType: "application/json", maxTokens: 800 },
     });
-    expect(bodies[0]?.max_tokens).toBe(5_408);
+    expect(bodies[0]?.max_tokens).toBe(15_648);
   });
 });

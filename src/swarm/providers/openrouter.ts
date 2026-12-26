@@ -28,6 +28,8 @@ export class OpenRouterAdapter implements ProviderAdapter {
         const effectiveModel = options.modelName;
 
         const reasoning = options.config?.reasoning;
+        // No default reasoning override: OpenRouter keeps its provider default when unconfigured.
+        // resolveThinkingLevel uses the full-thinking high reserve for token accounting.
         const reasoningDisabled = Boolean(reasoning && typeof reasoning === 'object' && (reasoning as any).enabled === false);
         const modelProfile = getModelOutputProfile('openrouter', effectiveModel);
         const practicalMax = getPracticalMaxOutputTokens('openrouter', effectiveModel, options.role, options.agentId);

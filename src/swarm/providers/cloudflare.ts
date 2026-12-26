@@ -75,7 +75,7 @@ export class CloudflareAdapter implements ProviderAdapter {
         const reasoningEffort =
             typeof configuredEffort === 'string' && configuredEffort.trim()
                 ? configuredEffort.trim()
-                : 'low';
+                : 'high';
         const extraBody = /gpt-oss/i.test(modelName)
             ? { reasoning_effort: reasoningEffort }
             : undefined;
