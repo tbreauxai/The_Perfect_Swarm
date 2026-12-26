@@ -201,7 +201,74 @@ describe('Stage 2 streaming providers', () => {
     expect(hugeStream.getCancelled()).toBe(true);
   });
 
-  it('closes the stream immediately when the visible JSON is balanced and complete', async () => {
+  it('parses usage from the final streamed chunk after the visible JSON completes', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onTokenUsage = vi.fn();
+    const events = [
+      { delayMs: 0, data: sseEvent({ choices: [{ delta: { reasoning_content: 'hidden thought ' } }] }) },
+      { delayMs: 0, data: sseEvent({ choices: [{ delta: { content: '{"ok":true}' } }] }) },
+      { delayMs: 20, data: sseEvent({ choices: [{ delta: {}, finish_reason: 'stop' }] }) },
+      {
+        delayMs: 20,
+        data: sseEvent({
+          choices: [],
+          usage: {
+            prompt_tokens: 100,
+            completion_tokens: 37,
+            total_tokens: 137,
+            completion_tokens_details: { reasoning_tokens: 29 },
+          },
+        }),
+      },
+      { delayMs: 10, data: sseEvent('[DONE]') },
+    ];
+    const { response } = makeDelayedSseResponse(events);
+    vi.stubGlobal('fetch', vi.fn(async () => response));
+    const result = await executeOpenAiCompatibleChat(
+      { ...openAiOptions(), onTokenUsage },
+      openAiConfig()
+    );
+    expect(result).toBe('{"ok":true}');
+    expect(onTokenUsage).toHaveBeenCalledWith({
+      promptTokens: 100,
+      completionTokens: 37,
+      reasoningTokens: 29,
+      totalTokens: 137,
+    });
+    const shapeLine = warn.mock.calls
+      .map((args) => args.join(' '))
+      .filter((line) => line.includes('[seat-shape]'))
+      .at(-1);
+    expect(shapeLine).toContain('stream=true');
+    expect(shapeLine).toContain('finishReason=stop completionTokens=37 thoughtsTokenCount=29');
+  });
+
+  it('logs explicit unavailable usage instead of zeros when a stream sends no usage', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onTokenUsage = vi.fn();
+    const events = [
+      { delayMs: 0, data: sseEvent({ choices: [{ delta: { reasoning_content: 'hidden thought ' } }] }) },
+      { delayMs: 0, data: sseEvent({ choices: [{ delta: { content: '{"ok":true}' } }] }) },
+      { delayMs: 5, data: sseEvent({ choices: [{ delta: {}, finish_reason: 'stop' }] }) },
+      { delayMs: 5, data: sseEvent('[DONE]') },
+    ];
+    const { response } = makeDelayedSseResponse(events);
+    vi.stubGlobal('fetch', vi.fn(async () => response));
+    const result = await executeOpenAiCompatibleChat(
+      { ...openAiOptions(), onTokenUsage },
+      openAiConfig()
+    );
+    expect(result).toBe('{"ok":true}');
+    expect(onTokenUsage).not.toHaveBeenCalled();
+    const lines = warn.mock.calls.map((args) => args.join(' '));
+    expect(lines.some((line) =>
+      line.includes('[stream-usage]') && line.includes('provider=nvidia') && line.includes('usage=unavailable')
+    )).toBe(true);
+    const shapeLine = lines.filter((line) => line.includes('[seat-shape]')).at(-1);
+    expect(shapeLine).toContain('completionTokens=unknown thoughtsTokenCount=unknown');
+  });
+
+  it('closes the stream after the usage grace when the visible JSON is balanced and complete', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     let laterChunkSent = false;
     const stream = new ReadableStream<Uint8Array>({

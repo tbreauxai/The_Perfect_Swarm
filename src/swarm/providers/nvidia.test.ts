@@ -351,7 +351,7 @@ describe('NvidiaAdapter', () => {
         }
     });
 
-    it('shortens the a1 lightning fallback to one 60s attempt, logs it, and does not retry', async () => {
+    it('gives the a1 lightning fallback one full 240s attempt, logs it, and does not retry', async () => {
         const adapter = new NvidiaAdapter();
         const capturedTimeouts: number[] = [];
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -377,16 +377,17 @@ describe('NvidiaAdapter', () => {
                 agentId: 'a1'
             })).rejects.toThrow(/\[TIMEOUT\]/);
             expect(attempts).toBe(1);
-            expect(NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS).toBe(60_000);
+            expect(NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS).toBe(NVIDIA_REASONING_SEAT_TIMEOUT_MS);
+            expect(NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS).toBe(240_000);
             expect(capturedTimeouts).toEqual([NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS]);
-            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('a1 lightning fallback shortened'));
+            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('a1 lightning fallback uses a single attempt with the 240000ms seat window'));
         } finally {
             warnSpy.mockRestore();
             timeoutSpy.mockRestore();
         }
     });
 
-    it('clamps the a1 lightning fallback request timeout to 60s even when the seat passes 100s', async () => {
+    it('gives the a1 lightning fallback the full 240s seat window even when called with 100s', async () => {
         const adapter = new NvidiaAdapter();
         const capturedTimeouts: number[] = [];
         const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -409,13 +410,54 @@ describe('NvidiaAdapter', () => {
                 role: 'Quant Proposer',
                 timeoutMs: 100_000
             });
-            expect(capturedTimeouts).toEqual([NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS]);
+            expect(capturedTimeouts).toEqual([NVIDIA_REASONING_SEAT_TIMEOUT_MS]);
         } finally {
             timeoutSpy.mockRestore();
         }
     });
 
-    it('keeps quant a1 Lightning to one attempt and logs the shortened fallback', async () => {
+    it('bounds the a1 lightning fallback window by the run deadline and logs it in [seat-budget]', async () => {
+        const adapter = new NvidiaAdapter();
+        const capturedTimeouts: number[] = [];
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+        const timeoutSpy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(((ms: number) => {
+            capturedTimeouts.push(ms);
+            return originalTimeout(ms);
+        }) as any);
+        const controller = new AbortController();
+        (controller.signal as any).deadlineAt = 1_120_000;
+        globalThis.fetch = vi.fn().mockImplementation(async () => ({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ choices: [{ message: { content: '{"seat":"a1"}' } }] })
+        }) as any);
+
+        try {
+            await adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+                prompt: 'Quant prompt',
+                role: 'Quant Proposer',
+                agentId: 'a1',
+                timeoutMs: NVIDIA_REASONING_SEAT_TIMEOUT_MS,
+                signal: controller.signal
+            });
+            expect(capturedTimeouts).toEqual([120_000]);
+            const budgetLine = warnSpy.mock.calls
+                .map((args) => args.join(' '))
+                .find((line) => line.includes('[seat-budget]'));
+            expect(budgetLine).toContain('timeoutMs=120000 windowMs=120000');
+        } finally {
+            nowSpy.mockRestore();
+            timeoutSpy.mockRestore();
+            warnSpy.mockRestore();
+        }
+    });
+
+    it('keeps quant a1 Lightning to one attempt and logs the full fallback window', async () => {
         const adapter = new NvidiaAdapter();
         const capturedTimeouts: number[] = [];
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -441,7 +483,7 @@ describe('NvidiaAdapter', () => {
             })).rejects.toThrow(/\[TIMEOUT\]/);
             expect(attempts).toBe(1);
             expect(capturedTimeouts).toEqual([NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS]);
-            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('shortened'));
+            expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('single attempt with the'));
         } finally {
             warnSpy.mockRestore();
             timeoutSpy.mockRestore();
@@ -917,7 +959,7 @@ describe('NvidiaAdapter', () => {
         }
     });
 
-    it('logs [seat-budget] when the request timeout is below the measured 240s need', async () => {
+    it('logs [seat-budget] with the final a1 fallback window', async () => {
         const adapter = new NvidiaAdapter();
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
         let attempts = 0;
@@ -940,7 +982,7 @@ describe('NvidiaAdapter', () => {
             const lines = warnSpy.mock.calls.map((args) => args.join(' '));
             const budgetLines = lines.filter((line) => line.includes('[seat-budget]'));
             expect(budgetLines).toEqual([
-                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15 thinkingLevel=low visibleCap=0 wireCap=5408`
+                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} windowMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15 thinkingLevel=low visibleCap=0 wireCap=5408`
             ]);
         } finally {
             warnSpy.mockRestore();
