@@ -657,6 +657,43 @@ describe('NvidiaAdapter', () => {
         expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
     });
 
+    it('logs one [seat-shape] line per attempt with provider prompt tokens and tool schema size', async () => {
+        const adapter = new NvidiaAdapter();
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const tools = [
+            { type: 'function' as const, function: { name: 'get_matchup', parameters: { type: 'object', properties: { eventId: { type: 'string' } } } } },
+            { type: 'function' as const, function: { name: 'get_market', parameters: { type: 'object', properties: { eventId: { type: 'string' } } } } }
+        ];
+        globalThis.fetch = vi.fn().mockImplementation(async () => ({
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+                choices: [{ message: { content: '{"rows":[]}' }, finish_reason: 'stop' }],
+                usage: { prompt_tokens: 5734, completion_tokens: 9100, total_tokens: 14834 }
+            })
+        }) as any);
+        try {
+            await adapter.call({
+                apiKey: 'nvapi-test-key',
+                modelName: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+                prompt: 'Full-board page',
+                role: 'Market Proposer',
+                agentId: 'a2',
+                timeoutMs: NVIDIA_REASONING_SEAT_TIMEOUT_MS,
+                config: { responseMimeType: 'application/json', maxTokens: 12000, tools }
+            });
+            const shapeLines = warnSpy.mock.calls
+                .map((args) => args.join(' '))
+                .filter((line) => line.includes('[seat-shape]'));
+            expect(shapeLines).toEqual([
+                `[seat-shape] seat=a2 model=nvidia/nemotron-3.5-super-vl-120b-a12b promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=18144 stream=false`
+            ]);
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
     it('logs [seat-budget] when the request timeout is below the measured 240s need', async () => {
         const adapter = new NvidiaAdapter();
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});

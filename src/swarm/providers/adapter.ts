@@ -162,6 +162,23 @@ export function reportAdapterTimeoutAttempt(
     return true;
 }
 
+/**
+ * One-line request-shape log for each seat attempt. Uses provider-returned
+ * prompt tokens when present, or a local estimate when the attempt times out.
+ */
+export function formatSeatShapeLog(input: {
+    seat: string;
+    model: string;
+    promptTokens: number;
+    tools: number;
+    toolSchemaChars: number;
+    maxTokens: number;
+    stream: boolean;
+}): string {
+    const num = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0);
+    return `[seat-shape] seat=${input.seat || 'unknown'} model=${input.model || 'unknown'} promptTokens=${num(input.promptTokens)} tools=${num(input.tools)} toolSchemaChars=${num(input.toolSchemaChars)} maxTokens=${num(input.maxTokens)} stream=${input.stream ? 'true' : 'false'}`;
+}
+
 export function buildStandardMessages(options: ProviderCallOptions): any[] {
     const messages: any[] = [];
     if (options.systemInstruction) {

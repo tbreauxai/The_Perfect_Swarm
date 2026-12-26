@@ -1,5 +1,5 @@
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { buildBillingPreflightCallOptions, cleanToken, reportAdapterTimeoutAttempt, sanitizeModelOutput, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import { BILLING_PREFLIGHT_ROLE, buildBillingPreflightCallOptions, cleanToken, formatSeatShapeLog, reportAdapterTimeoutAttempt, sanitizeModelOutput, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { globalTelemetryCollector, estimateTokens } from '../telemetry.ts';
 import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
@@ -205,6 +205,24 @@ export class GeminiAdapter implements ProviderAdapter {
             ...(isProposerSeat ? { timeoutRetry: false } : {})
         });
 
+        const seatId = options.agentId || options.role || 'unknown';
+        const requestedTools = options.config?.tools;
+        const requestedToolCount = Array.isArray(requestedTools) ? requestedTools.length : 0;
+        const requestedToolSchemaChars = requestedToolCount > 0 ? JSON.stringify(requestedTools).length : 0;
+        const estimatedPromptTokens = estimateTokens(`${options.systemInstruction || ''}\n${options.prompt || ''}`);
+        const logSeatShape = (cfg: any, promptTokens: number): void => {
+            if (options.role === BILLING_PREFLIGHT_ROLE) return;
+            console.warn(formatSeatShapeLog({
+                seat: seatId,
+                model: effectiveModelName,
+                promptTokens,
+                tools: requestedToolCount,
+                toolSchemaChars: requestedToolSchemaChars,
+                maxTokens: Number(cfg?.maxOutputTokens) || 0,
+                stream: false
+            }));
+        };
+
         const executeGeneration = async (cfg: any): Promise<any> => {
             throwIfAborted(options.signal);
             (options.onRequest || options.config?.onProviderRequest)?.({
@@ -262,6 +280,7 @@ export class GeminiAdapter implements ProviderAdapter {
                 response = await executeGeneration(activeConfig);
             } catch (error: any) {
                 if (options.signal?.aborted) throw createAbortError('Run aborted');
+                logSeatShape(activeConfig, estimatedPromptTokens);
                 const errStr = String(error?.message || error || '');
                 const errStatus = typeof error?.status === 'number' ? error.status : undefined;
                 const billingInfo = isBillingOrAuthError(error);
@@ -337,6 +356,7 @@ export class GeminiAdapter implements ProviderAdapter {
 
             const durationMs = Date.now() - startTime;
             globalTelemetryCollector.recordModelLatency(durationMs);
+            logSeatShape(activeConfig, Number(response.usageMetadata?.promptTokenCount) || estimatedPromptTokens);
 
             const rawText = typeof response?.text === 'string'
                 ? response.text
