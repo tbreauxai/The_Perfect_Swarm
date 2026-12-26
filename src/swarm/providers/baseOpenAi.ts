@@ -1,4 +1,5 @@
-import { parseStandardResponse, reportAdapterTimeoutAttempt, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import { BILLING_PREFLIGHT_ROLE, formatSeatShapeLog, parseStandardResponse, reportAdapterTimeoutAttempt, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
+import { estimateTokens, extractTokenUsage } from '../telemetry.ts';
 import { parseRetryAfterHeader, parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { isBlockedBuiltinTool } from '../tools/blockedBuiltin.ts';
 import { isBillingOrAuthError } from './limiter.ts';
@@ -134,6 +135,22 @@ export async function executeOpenAiCompatibleChat(
         return { type: 'json_object' };
     };
     const notifyRequest = options.onRequest || options.config?.onProviderRequest;
+    const seatId = options.agentId || options.role || 'unknown';
+    const toolSchemaChars = resolvedTools.length > 0 ? JSON.stringify(resolvedTools).length : 0;
+    const estimatedPromptTokens = estimateTokens(`${options.systemInstruction || ''}\n${options.prompt || ''}`);
+    const streamRequested = Boolean((config.extraBody as any)?.stream);
+    const logSeatShape = (model: string, promptTokens: number): void => {
+        if (options.role === BILLING_PREFLIGHT_ROLE) return;
+        console.warn(formatSeatShapeLog({
+            seat: seatId,
+            model,
+            promptTokens,
+            tools: resolvedTools.length,
+            toolSchemaChars,
+            maxTokens: config.maxTokens,
+            stream: streamRequested
+        }));
+    };
 
     const makeRequest = async (directive: OpenAiCallDirective): Promise<Response> => {
         throwIfAborted(options.signal);
@@ -210,6 +227,7 @@ export async function executeOpenAiCompatibleChat(
             response = await makeRequest(directive);
         } catch (err: any) {
             if (options.signal?.aborted) throw createAbortError('Run aborted');
+            logSeatShape(directive.model, estimatedPromptTokens);
             if (isTimeoutAbort(err)) {
                 const attemptReported = reportTimeout(err, Date.now() - attemptStartedAt);
                 const timeoutError: any = new Error(formatTimeoutMessage());
@@ -300,6 +318,8 @@ export async function executeOpenAiCompatibleChat(
 
         const data = await response.json();
         const durationMs = Date.now() - overallStartTime;
+        const providerPromptTokens = extractTokenUsage(data, config.providerName)?.promptTokens;
+        logSeatShape(directive.model, providerPromptTokens ?? estimatedPromptTokens);
         return parseStandardResponse(data, config.providerName, options, config.isJson, directive.model, durationMs);
     };
 
