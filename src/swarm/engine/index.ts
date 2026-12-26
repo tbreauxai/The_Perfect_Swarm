@@ -156,7 +156,7 @@ import {
 } from "./partialResult.ts";
 import { pickMatchesVetoedTarget, runDeepAnalysisVerification } from "./verificationPipeline.ts";
 import { runLearningPipeline } from "./learningPipeline.ts";
-import { detectUncitedBlanketCriticVeto, enforceCriticIntegrityOnFinalAnalysis, extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard, isCriticSeatLabel, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass, syncVerdictV1WithFinalAnalysis, warnManagerReconcileMismatch } from "../tools/criticAudit.ts";
+import { buildManagerReconcileRewriteReason, detectUncitedBlanketCriticVeto, enforceCriticIntegrityOnFinalAnalysis, extractCriticScorecardApprovedRowIds, isBlanketCriticScorecard, isCriticSeatLabel, isCriticUnavailablePass, isSwarmVerdictV1Enabled, reconcileFinalVerdictAndPicks, stripContradictoryWagerProseOnPass, syncVerdictV1WithFinalAnalysis, warnManagerReconcileMismatch } from "../tools/criticAudit.ts";
 import { filterCriticScorecardBySideSignals } from "../tools/claimGrounding/sideSignalGuard.ts";
 import { isScorecardMode } from "./scorecard.ts";
 import { buildBlackboard } from "./blackboard.ts";
@@ -2244,26 +2244,33 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                     const reconcileGameId =
                         headersForReconcile?.[0]?.eventId ||
                         (Array.isArray(params.eventIds) ? params.eventIds[0] : undefined);
-                    const beforeIndexReconcile = snapshotSeatOutput(finalAnalysis);
-                    warnManagerReconcileMismatch(finalAnalysis, reconcileOptions, {
-                        runId: (context as any)?.id,
-                        gameId: reconcileGameId
-                    });
-                    reconcileFinalVerdictAndPicks(finalAnalysis, reconcileOptions);
-                    await recordSeatFeedbackOnChange({
-                        cortex: memoryCortex,
-                        context,
-                        appId: targetAppId,
-                        workflowId: (context as any)?.id,
-                        seat: (managerAgent as any).id || managerAgent.role,
-                        role: managerAgent.role,
-                        gameId: reconcileGameId,
-                        domain: (settings as any)?.domain,
-                        kind: 'rewrite',
-                        source: 'engine_reconcile_final',
-                        reason: 'manager final verdict and picks did not match verification, veto, or critic state',
-                        fix: 'reconciled final manager verdict and picks in the engine'
-                    }, beforeIndexReconcile, snapshotSeatOutput(finalAnalysis));
+                    if (isCriticUnavailablePass(finalAnalysis)) {
+                        console.warn(
+                            `[ManagerReconcile] critic_unavailable pass kept runId=${(context as any)?.id || 'unknown'} game=${reconcileGameId || 'unknown'}`
+                        );
+                    } else {
+                        const beforeIndexReconcile = snapshotSeatOutput(finalAnalysis);
+                        const managerReconcileRewriteReason = buildManagerReconcileRewriteReason(finalAnalysis, reconcileOptions);
+                        warnManagerReconcileMismatch(finalAnalysis, reconcileOptions, {
+                            runId: (context as any)?.id,
+                            gameId: reconcileGameId
+                        });
+                        reconcileFinalVerdictAndPicks(finalAnalysis, reconcileOptions);
+                        await recordSeatFeedbackOnChange({
+                            cortex: memoryCortex,
+                            context,
+                            appId: targetAppId,
+                            workflowId: (context as any)?.id,
+                            seat: (managerAgent as any).id || managerAgent.role,
+                            role: managerAgent.role,
+                            gameId: reconcileGameId,
+                            domain: (settings as any)?.domain,
+                            kind: 'rewrite',
+                            source: 'engine_reconcile_final',
+                            reason: managerReconcileRewriteReason,
+                            fix: 'reconciled final manager verdict and picks in the engine'
+                        }, beforeIndexReconcile, snapshotSeatOutput(finalAnalysis));
+                    }
                 } else if (!isMorningPayload && !isBettingReconcileWorkflow && profilingResult.universalFrame && !profilingResult.universalFrame.isCompactSlate && profilingResult.universalFrame.rowCount > 0) {
                     const toolOutputsForAudit = (context.events || [])
                         .filter(ev => ev.action === 'Executed Tool')

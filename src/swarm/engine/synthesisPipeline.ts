@@ -73,6 +73,7 @@ import {
     type ToolCallTraceEntry
 } from '../tools/pullBeforePass.ts';
 import {
+    buildManagerReconcileRewriteReason,
     enforceCriticAuditOnFinalAnalysis,
     extractCriticScorecardApprovedRowIds,
     extractSpecialistPicksFromSources,
@@ -2536,7 +2537,7 @@ export async function executeManagerSynthesis(
                 snapshotSeatOutput(finalResult)
             );
         }
-        reconcileFinalVerdictAndPicks(finalResult, {
+        const managerReconcileOptions = {
             criticPass1Approved: groundingContext?.criticVerdictApproved,
             criticVerdictApproved: groundingContext?.criticVerdictApproved,
             deterministicVetoes: syncDetVetoes,
@@ -2555,7 +2556,9 @@ export async function executeManagerSynthesis(
             slateText: syncBoardSource,
             ...(typeof groundingContext?.lossTwins === 'number' ? { lossTwins: groundingContext.lossTwins } : {}),
             ...(typeof groundingContext?.winTwins === 'number' ? { winTwins: groundingContext.winTwins } : {})
-        });
+        };
+        const managerReconcileRewriteReason = buildManagerReconcileRewriteReason(finalResult, managerReconcileOptions);
+        reconcileFinalVerdictAndPicks(finalResult, managerReconcileOptions);
         syncCompilerProseWithFinalPicks(finalResult, {
             initialPicks: initialPicksSnapshot,
             headers: parseGameHeaders(syncBoardSource),
@@ -2567,29 +2570,14 @@ export async function executeManagerSynthesis(
         });
         sanitizeCompilerProposalOddsAndSummary(finalResult);
         reconcileFinalVerdictAndPicks(finalResult, {
-            criticPass1Approved: groundingContext?.criticVerdictApproved,
-            criticVerdictApproved: groundingContext?.criticVerdictApproved,
-            deterministicVetoes: syncDetVetoes,
+            ...managerReconcileOptions,
             hadDeterministicVetoes: groundingContext?.criticAuditFailed === true || groundingContext?.criticBlanketVeto === true || syncDetVetoes.length > 0 || (initialPicksSnapshot.length > 0 && finalResult.picks.length === 0),
-            hadFullVeto: (initialPicksSnapshot.length > 0 && finalResult.picks.length === 0 && syncDetVetoes.length > 0) || groundingContext?.criticBlanketVeto === true,
-            criticAuditFailed: groundingContext?.criticAuditFailed === true,
-            criticBlanketVeto: groundingContext?.criticBlanketVeto === true,
-            approvedRowIds: approvedRowIds.length > 0 ? approvedRowIds : groundingContext?.approvedRowIds,
-            criticScorecard: groundingContext?.criticScorecard,
-            vetoTexts: groundingContext?.criticVetoes,
-            vetoedLegs: syncVetoedLegs,
-            seatScorecards: groundingContext?.seatScorecards,
-            initialPicks: initialPicksSnapshot,
-            proposedPicks: Array.isArray(groundingContext?.specialistPicks) && groundingContext.specialistPicks.length > 0 ? groundingContext.specialistPicks : undefined,
-            headers: parseGameHeaders(syncBoardSource),
-            slateText: syncBoardSource,
-            ...(typeof groundingContext?.lossTwins === 'number' ? { lossTwins: groundingContext.lossTwins } : {}),
-            ...(typeof groundingContext?.winTwins === 'number' ? { winTwins: groundingContext.winTwins } : {})
+            hadFullVeto: (initialPicksSnapshot.length > 0 && finalResult.picks.length === 0 && syncDetVetoes.length > 0) || groundingContext?.criticBlanketVeto === true
         });
         if (finalResult.picks.length === 0 && finalResult.wageringPass === true) {
             stripContradictoryWagerProseOnPass(finalResult);
         }
-        await recordManagerChange('manager_reconcile_and_odds_cleanup', 'manager verdict, picks, odds, or summary did not match final veto and critic state', 'reconciled manager verdict and picks and cleaned unsupported proposal odds', beforeManagerReconcile, snapshotSeatOutput(finalResult));
+        await recordManagerChange('manager_reconcile_and_odds_cleanup', managerReconcileRewriteReason, 'reconciled manager verdict and picks and cleaned unsupported proposal odds', beforeManagerReconcile, snapshotSeatOutput(finalResult));
     }
 
     if (groundingContext?.agreementLevel) {
