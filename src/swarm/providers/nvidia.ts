@@ -1,7 +1,8 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, getSeatOutputTokenCap, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
+import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, getModelOutputProfile, getProposerOutputTokenFloor, getSeatOutputTokenCap, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, resolveThinkingLevel } from '../seatOutputBudget.ts';
 
 export { NVIDIA_REASONING_SEAT_TIMEOUT_MS };
 export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
@@ -105,19 +106,31 @@ export class NvidiaAdapter implements ProviderAdapter {
                         ? Math.min(requestedTimeout, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS)
                         : requestedTimeout)));
         const modelProfile = getModelOutputProfile('nvidia', options.modelName);
+        const practicalMax = getPracticalMaxOutputTokens('nvidia', options.modelName, options.role, options.agentId);
         const seatMaxTokens = getSeatOutputTokenCap('nvidia', options.modelName, options.agentId, options.role);
-        const baseRequestedMaxTokens = Math.min(options.config?.maxTokens || seatMaxTokens, seatMaxTokens);
-        // Thinking stays ON for every seat. The reasoning reserve only lifts a caller
-        // cap below the provider's real maximum; the seat cap clamps the result.
-        const requestedMaxTokens = !isBillingPreflight
-            ? applyReasoningOutputReserve('nvidia', options.modelName, baseRequestedMaxTokens)
-            : baseRequestedMaxTokens;
-        // NVIDIA reasoning seats need the seat cap for hidden thinking plus the JSON answer.
-        const proposerTokenFloor = !isBillingPreflight
-            ? getProposerOutputTokenFloor('nvidia', options.modelName, options.agentId, options.role)
-            : 0;
-        const flooredMaxTokens = Math.max(requestedMaxTokens, proposerTokenFloor);
-        const maxTokens = Math.max(1, Math.min(flooredMaxTokens, modelProfile.realMaxOutputTokens, seatMaxTokens));
+        let maxTokens: number;
+        if (isBillingPreflight) {
+            const probeTokens = Math.min(options.config?.maxTokens || seatMaxTokens, seatMaxTokens);
+            maxTokens = Math.max(1, Math.min(probeTokens, modelProfile.realMaxOutputTokens));
+        } else {
+            const appliedWire = (options.config as any)?.__seatOutputCapApplied === true;
+            const seatCap = getSeatOutputCap('nvidia', options.modelName, options.role, options.agentId, {
+                visibleAnswerCap: options.config?.maxTokens,
+                thinkingLevel: resolveThinkingLevel(options.config ?? {})
+            });
+            const proposedTokens = appliedWire
+                ? Math.max(1, Math.floor(Number(options.config?.maxTokens) || 0))
+                : seatCap.cap;
+            const proposerTokenFloor = getProposerOutputTokenFloor('nvidia', options.modelName, options.agentId, options.role);
+            const flooredMaxTokens = Math.max(
+                proposedTokens,
+                Math.min(proposerTokenFloor, modelProfile.realMaxOutputTokens, practicalMax)
+            );
+            maxTokens = Math.max(
+                1,
+                Math.min(flooredMaxTokens, modelProfile.realMaxOutputTokens, practicalMax)
+            );
+        }
         if (isQuantLightningFallback && !isBillingPreflight) {
             console.warn(
                 `[NVIDIA] a1 lightning fallback shortened to a single attempt at ${timeoutMs}ms (no timeout retry; 100s x2 could not answer a reasoning prompt).`

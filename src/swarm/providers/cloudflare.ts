@@ -1,7 +1,8 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { DEFAULT_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
+import { DEFAULT_REQUEST_POLICY, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveThinkingLevel } from '../seatOutputBudget.ts';
 
 /**
  * Workers AI model IDs always start with `@cf/`. A bare `author/model` ID on
@@ -47,12 +48,23 @@ export class CloudflareAdapter implements ProviderAdapter {
         const url = `https://api.cloudflare.com/client/v4/accounts/${account}/ai/v1/chat/completions`;
         const modelName = normalizeCloudflareModelId(options.modelName);
         const modelProfile = getModelOutputProfile('cloudflare', modelName);
+        const practicalMax = getPracticalMaxOutputTokens('cloudflare', modelName, options.role, options.agentId);
         const seatMaxTokens = getSeatOutputTokenCap('cloudflare', modelName, options.agentId, options.role);
-        const baseMaxTokens = Math.min(options.config?.maxTokens || seatMaxTokens, seatMaxTokens);
-        const requestedMaxTokens = options.role !== 'billing-preflight'
-            ? applyReasoningOutputReserve('cloudflare', modelName, baseMaxTokens)
-            : baseMaxTokens;
-        const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens, seatMaxTokens));
+        let maxTokens: number;
+        if (isOutputProbeRole(options.role)) {
+            const probeTokens = Math.min(options.config?.maxTokens || seatMaxTokens, seatMaxTokens);
+            maxTokens = Math.max(1, Math.min(probeTokens, modelProfile.realMaxOutputTokens));
+        } else {
+            const appliedWire = (options.config as any)?.__seatOutputCapApplied === true;
+            const seatCap = getSeatOutputCap('cloudflare', modelName, options.role, options.agentId, {
+                visibleAnswerCap: options.config?.maxTokens,
+                thinkingLevel: resolveThinkingLevel(options.config ?? {})
+            });
+            const proposedTokens = appliedWire
+                ? Math.max(1, Math.floor(Number(options.config?.maxTokens) || 0))
+                : seatCap.cap;
+            maxTokens = Math.max(1, Math.min(proposedTokens, modelProfile.realMaxOutputTokens, practicalMax));
+        }
         // Cloudflare gpt-oss keeps reasoning on; reasoning tokens count inside max_tokens.
         const configuredEffort =
             options.config?.reasoning_effort ??

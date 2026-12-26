@@ -76,8 +76,8 @@ describe("provider reasoning configuration", () => {
 
       expect(bodies).toHaveLength(1);
       expect(bodies[0]).not.toHaveProperty("reasoning");
-      // 800 visible-answer cap + 4096 hidden-reasoning reserve for nemotron-3.5-lightning.
-      expect(bodies[0]?.max_tokens).toBe(4896);
+      // 800 visible answer + 4096 low hidden-reasoning reserve + 512 JSON margin.
+      expect(bodies[0]?.max_tokens).toBe(5408);
     } finally {
       warn.mockRestore();
     }
@@ -180,7 +180,7 @@ describe("provider reasoning configuration", () => {
       agentId: "critic",
       config: { maxTokens: 800, maxTokensCap: 800 },
     });
-    expect(gemini.maxOutputTokens).toBe(6944);
+    expect(gemini.maxOutputTokens).toBe(7456);
   });
 
   it("does not add the OpenRouter reasoning field to Groq or Cohere requests", async () => {

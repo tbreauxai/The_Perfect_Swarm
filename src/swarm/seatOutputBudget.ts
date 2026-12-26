@@ -1,0 +1,161 @@
+/**
+ * Per-seat wire output budget for thinking models.
+ *
+ * Caller maxTokens is the visible-answer budget. The wire cap adds the hidden
+ * thinking reserve for the configured thinking level plus a small JSON safety
+ * margin, then bounds the result by the model real/practical maximum.
+ */
+
+import {
+  classifySeatOutputClass,
+  getModelOutputProfile,
+  getSeatOutputTokenCap,
+  type SeatOutputClass,
+} from './capabilityRegistry.ts';
+
+export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
+
+/** Per-level multiplier on the model base reasoning reserve. */
+export const THINKING_RESERVE_MULTIPLIERS: Record<ThinkingLevel, number> = {
+  minimal: 0.5,
+  low: 1.0,
+  medium: 2.0,
+  high: 3.5,
+  xhigh: 5.0,
+};
+
+/** Extra safety margin so a complete JSON object can finish. */
+export const SEAT_OUTPUT_MARGIN_TOKENS: Record<SeatOutputClass, number> = {
+  analyst: 512,
+  critic: 512,
+  manager: 512,
+  grader: 128,
+  prompt_generator: 256,
+  default: 512,
+};
+
+export interface SeatOutputCap {
+  seatClass: SeatOutputClass;
+  thinkingLevel: ThinkingLevel;
+  thinkingTokens: number;
+  answerTokens: number;
+  marginTokens: number;
+  cap: number;
+  realMaxOutputTokens: number;
+  practicalMaxOutputTokens: number;
+}
+
+export interface SeatOutputCapOptions {
+  visibleAnswerCap?: number;
+  thinkingLevel?: ThinkingLevel | string;
+  reasoningDisabled?: boolean;
+}
+
+export function isOutputProbeRole(role?: string): boolean {
+  const r = String(role || '').trim().toLowerCase();
+  return r === 'billing-preflight' || r === 'catalog-probe';
+}
+
+export function normalizeThinkingLevel(value?: unknown): ThinkingLevel | undefined {
+  if (typeof value !== 'string') return undefined;
+  const norm = value.trim().toLowerCase();
+  if (norm === 'minimal' || norm === 'low' || norm === 'medium' || norm === 'high' || norm === 'xhigh') {
+    return norm;
+  }
+  return undefined;
+}
+
+/** Resolves the configured thinking level from a level string or call config. */
+export function resolveThinkingLevel(input?: unknown): ThinkingLevel {
+  if (typeof input === 'string') {
+    return normalizeThinkingLevel(input) ?? 'low';
+  }
+  const cfg = (input && typeof input === 'object' ? input : {}) as Record<string, any>;
+  const raw =
+    cfg.thinkingLevel ??
+    cfg.thinking_level ??
+    cfg.thinkingConfig?.thinkingLevel ??
+    cfg.thinkingConfig?.thinking_level ??
+    cfg.reasoning_effort ??
+    cfg.reasoningEffort ??
+    cfg.reasoning?.effort;
+  return normalizeThinkingLevel(raw) ?? 'low';
+}
+
+function isRaisedOutputCapFamily(provider: string, model: string): boolean {
+  const p = provider.trim().toLowerCase();
+  const m = model.trim().toLowerCase();
+  if (p === 'gemini') {
+    return /^gemini-(?:3\.(?:6|8)|4)(?:[-.]|$)/.test(m);
+  }
+  if (p === 'nvidia') {
+    return /super-vl|nemotron[^/]*super|ultra|550b|lightning/.test(m);
+  }
+  if (p === 'openrouter') {
+    return getModelOutputProfile('openrouter', m).reasoningReserveTokens > 0;
+  }
+  return false;
+}
+
+/** Practical per-call ceiling; raised to real model capacity for the 1M families. */
+export function getPracticalMaxOutputTokens(
+  provider?: string,
+  model?: string,
+  role?: string,
+  id?: string
+): number {
+  const profile = getModelOutputProfile(provider, model);
+  const rawProvider = String(provider || '').trim().toLowerCase();
+  let normModel = String(model || '').trim().toLowerCase();
+  if (rawProvider && normModel.startsWith(`${rawProvider}/`)) {
+    normModel = normModel.slice(rawProvider.length + 1);
+  }
+  if (isRaisedOutputCapFamily(rawProvider, normModel)) {
+    return profile.realMaxOutputTokens;
+  }
+  const seatCap = getSeatOutputTokenCap(provider, model, role, id);
+  return Math.max(1, Math.min(profile.realMaxOutputTokens, seatCap));
+}
+
+export function getSeatOutputCap(
+  provider?: string,
+  model?: string,
+  role?: string,
+  id?: string,
+  options: SeatOutputCapOptions = {}
+): SeatOutputCap {
+  const rawProvider = String(provider || '').trim().toLowerCase();
+  let normModel = String(model || '').trim().toLowerCase();
+  if (rawProvider && normModel.startsWith(`${rawProvider}/`)) {
+    normModel = normModel.slice(rawProvider.length + 1);
+  }
+  const seatClass = classifySeatOutputClass(role, id);
+  const profile = getModelOutputProfile(provider, model);
+  const practicalMaxOutputTokens = getPracticalMaxOutputTokens(provider, model, role, id);
+  const thinkingLevel = normalizeThinkingLevel(options.thinkingLevel) ?? 'low';
+  const multiplier = THINKING_RESERVE_MULTIPLIERS[thinkingLevel];
+  const baseReserve = options.reasoningDisabled ? 0 : profile.reasoningReserveTokens;
+  const thinkingTokens = Math.ceil(baseReserve * multiplier);
+  const marginTokens = baseReserve > 0 ? (SEAT_OUTPUT_MARGIN_TOKENS[seatClass] ?? 512) : 0;
+  const rawVisible = Number(options.visibleAnswerCap);
+  const fallbackSeatCap = getSeatOutputTokenCap(provider, model, role, id);
+  const answerTokens =
+    Number.isFinite(rawVisible) && rawVisible > 0
+      ? Math.floor(rawVisible)
+      : Math.max(1, fallbackSeatCap - thinkingTokens - marginTokens);
+  const bounded = Math.min(
+    profile.realMaxOutputTokens,
+    practicalMaxOutputTokens,
+    thinkingTokens + answerTokens + marginTokens
+  );
+  return {
+    seatClass,
+    thinkingLevel,
+    thinkingTokens,
+    answerTokens,
+    marginTokens,
+    cap: Math.max(1, Math.floor(bounded)),
+    realMaxOutputTokens: profile.realMaxOutputTokens,
+    practicalMaxOutputTokens,
+  };
+}

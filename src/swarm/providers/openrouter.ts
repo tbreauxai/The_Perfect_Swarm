@@ -1,7 +1,8 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { DEFAULT_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
+import { DEFAULT_REQUEST_POLICY, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveThinkingLevel } from '../seatOutputBudget.ts';
 
 export class OpenRouterAdapter implements ProviderAdapter {
     readonly providerName = 'openrouter';
@@ -29,12 +30,27 @@ export class OpenRouterAdapter implements ProviderAdapter {
         const reasoning = options.config?.reasoning;
         const reasoningDisabled = Boolean(reasoning && typeof reasoning === 'object' && (reasoning as any).enabled === false);
         const modelProfile = getModelOutputProfile('openrouter', effectiveModel);
+        const practicalMax = getPracticalMaxOutputTokens('openrouter', effectiveModel, options.role, options.agentId);
         const seatMaxTokens = getSeatOutputTokenCap('openrouter', effectiveModel, options.agentId, options.role);
-        const baseMaxTokens = Math.min(options.config?.maxTokens || seatMaxTokens, seatMaxTokens);
-        const requestedMaxTokens = options.role !== 'billing-preflight'
-            ? applyReasoningOutputReserve('openrouter', effectiveModel, baseMaxTokens, { reasoningDisabled })
-            : baseMaxTokens;
-        const maxTokens = Math.max(1, Math.min(requestedMaxTokens, modelProfile.realMaxOutputTokens, seatMaxTokens));
+        const isProbe = isOutputProbeRole(options.role);
+        let maxTokens: number;
+        if (isProbe) {
+            const probeTokens = Math.min(options.config?.maxTokens || seatMaxTokens, seatMaxTokens);
+            maxTokens = Math.max(1, Math.min(probeTokens, modelProfile.realMaxOutputTokens));
+        } else if (reasoningDisabled) {
+            const requested = Math.min(options.config?.maxTokens || seatMaxTokens, seatMaxTokens);
+            maxTokens = Math.max(1, Math.min(requested, modelProfile.realMaxOutputTokens, practicalMax));
+        } else {
+            const appliedWire = (options.config as any)?.__seatOutputCapApplied === true;
+            const seatCap = getSeatOutputCap('openrouter', effectiveModel, options.role, options.agentId, {
+                visibleAnswerCap: options.config?.maxTokens,
+                thinkingLevel: resolveThinkingLevel(options.config ?? {})
+            });
+            const proposedTokens = appliedWire
+                ? Math.max(1, Math.floor(Number(options.config?.maxTokens) || 0))
+                : seatCap.cap;
+            maxTokens = Math.max(1, Math.min(proposedTokens, modelProfile.realMaxOutputTokens, practicalMax));
+        }
         return executeOpenAiCompatibleChat(options, {
             providerName: this.providerName,
             providerLabel: 'OpenRouter',

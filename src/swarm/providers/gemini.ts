@@ -6,7 +6,8 @@ import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
-import { GEMINI_REQUEST_POLICY, applyReasoningOutputReserve, getModelOutputProfile, getProposerOutputTokenFloor, getSeatOutputTokenCap, isGeminiProposerSeat } from '../capabilityRegistry.ts';
+import { GEMINI_REQUEST_POLICY, getModelOutputProfile, getProposerOutputTokenFloor, isGeminiProposerSeat } from '../capabilityRegistry.ts';
+import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveThinkingLevel } from '../seatOutputBudget.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 
 export function isGemini3Or4Model(modelName: string): boolean {
@@ -64,25 +65,34 @@ export function buildGeminiRequestConfig(
     delete reqConfig.toolRegistry;
 
     const isBillingPreflightRole = options.role === 'billing-preflight';
-    const isProbeRole = options.role === 'catalog-probe' || isBillingPreflightRole;
+    const isProbeRole = isOutputProbeRole(options.role);
     const modelProfile = getModelOutputProfile('gemini', effectiveModelName);
-    const seatMaxOutputTokens = getSeatOutputTokenCap('gemini', effectiveModelName, options.agentId, options.role);
-    const baseMaxOutputTokens = isProbeRole
-        ? Math.max(options.config?.maxTokens || GEMINI_REQUEST_POLICY.probeMinOutputTokens, GEMINI_REQUEST_POLICY.probeMinOutputTokens)
-        : Math.min(options.config?.maxTokens || seatMaxOutputTokens, seatMaxOutputTokens);
-    // The reasoning reserve only changes a caller cap that binds below the seat cap;
-    // the final clamp keeps the request at or below the seat cap.
-    const reservedMaxOutputTokens = !isProbeRole
-        ? applyReasoningOutputReserve('gemini', effectiveModelName, baseMaxOutputTokens)
-        : baseMaxOutputTokens;
-    // Gemini 3.8 Flash spends output tokens on hidden thinking. Measured 2026-12-25:
-    // maxOutputTokens=64 returned MAX_TOKENS with empty content after 64.5s; a proposer
-    // seat needs the 12k seat cap to finish thinking and still write JSON.
-    const proposerTokenFloor = !isProbeRole
-        ? getProposerOutputTokenFloor('gemini', effectiveModelName, options.agentId, options.role)
-        : 0;
-    const flooredMaxOutputTokens = Math.max(reservedMaxOutputTokens, proposerTokenFloor);
-    reqConfig.maxOutputTokens = Math.max(1, Math.min(flooredMaxOutputTokens, modelProfile.realMaxOutputTokens, seatMaxOutputTokens));
+    const practicalMax = getPracticalMaxOutputTokens('gemini', effectiveModelName, options.role, options.agentId);
+    if (isProbeRole) {
+        const probeTokens = Math.max(
+            options.config?.maxTokens || GEMINI_REQUEST_POLICY.probeMinOutputTokens,
+            GEMINI_REQUEST_POLICY.probeMinOutputTokens
+        );
+        reqConfig.maxOutputTokens = Math.max(1, Math.min(probeTokens, modelProfile.realMaxOutputTokens));
+    } else {
+        const appliedWire = (options.config as any)?.__seatOutputCapApplied === true;
+        const seatCap = getSeatOutputCap('gemini', effectiveModelName, options.role, options.agentId, {
+            visibleAnswerCap: options.config?.maxTokens,
+            thinkingLevel: resolveThinkingLevel(options.config ?? {})
+        });
+        const proposedTokens = appliedWire
+            ? Math.max(1, Math.floor(Number(options.config?.maxTokens) || 0))
+            : seatCap.cap;
+        const proposerTokenFloor = getProposerOutputTokenFloor('gemini', effectiveModelName, options.agentId, options.role);
+        const flooredMaxOutputTokens = Math.max(
+            proposedTokens,
+            Math.min(proposerTokenFloor, modelProfile.realMaxOutputTokens, practicalMax)
+        );
+        reqConfig.maxOutputTokens = Math.max(
+            1,
+            Math.min(flooredMaxOutputTokens, modelProfile.realMaxOutputTokens, practicalMax)
+        );
+    }
     if (options.systemInstruction) {
         reqConfig.systemInstruction = options.systemInstruction;
     }

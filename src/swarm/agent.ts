@@ -71,11 +71,8 @@ import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
 import { throwIfAborted, isAbortError, combineSignals } from './utils/abort.ts';
 import {
-  boundExplicitOutputCap,
   getModelCapabilities,
   getProposerOutputTokenFloor,
-  getProviderMaxOutputTokens,
-  getSeatOutputTokenCap,
   getSeatRuntimeBudget,
   GEMINI_REQUEST_POLICY,
   QUANT_NVIDIA_CALL_DEADLINE_MS,
@@ -84,6 +81,7 @@ import {
   isNvidiaMarketProposerSeat,
   isNvidiaLongThinkingProposerSeat
 } from './capabilityRegistry.ts';
+import { getSeatOutputCap, resolveThinkingLevel } from './seatOutputBudget.ts';
 import { classifyCallFailure } from './providers/callExecutor.ts';
 
 export { DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
@@ -1306,31 +1304,41 @@ export class Agent {
                     const adapter = ProviderRegistry.get(currentTarget.provider);
                     
                     const explicitTokens = config?.maxTokens ?? this.maxTokens;
-                    const providerMaxTokens = getProviderMaxOutputTokens(String(currentTarget.provider), targetModel);
-                    const seatMaxTokens = getSeatOutputTokenCap(
+                    const visibleAnswerCap = typeof explicitTokens === 'number' && Number.isFinite(explicitTokens) && explicitTokens > 0
+                        ? Math.floor(explicitTokens)
+                        : undefined;
+                    const thinkingLevel = resolveThinkingLevel(config ?? {});
+                    const seatOutputCap = getSeatOutputCap(
                         String(currentTarget.provider),
                         targetModel,
-                        seatHint,
-                        this.role
+                        this.role,
+                        this.id || seatHint,
+                        { visibleAnswerCap, thinkingLevel }
                     );
-                    const requestedBaseTokens = typeof explicitTokens === 'number' && Number.isFinite(explicitTokens) && explicitTokens > 0
-                        ? boundExplicitOutputCap(String(currentTarget.provider), targetModel, explicitTokens)
-                        : providerMaxTokens;
-                    const baseEffectiveMaxTokens = Math.min(requestedBaseTokens, seatMaxTokens, providerMaxTokens);
                     const proposerTokenFloor = getProposerOutputTokenFloor(
                         String(currentTarget.provider),
                         currentTarget.modelName || this.modelName,
                         seatHint,
                         this.role
                     );
+                    const boundedProposerFloor = Math.min(
+                        proposerTokenFloor,
+                        seatOutputCap.realMaxOutputTokens,
+                        seatOutputCap.practicalMaxOutputTokens
+                    );
                     const effectiveMaxTokens = Math.max(
-                        baseEffectiveMaxTokens,
-                        Math.min(proposerTokenFloor, seatMaxTokens, providerMaxTokens)
+                        1,
+                        Math.min(
+                            Math.max(seatOutputCap.cap, boundedProposerFloor),
+                            seatOutputCap.realMaxOutputTokens,
+                            seatOutputCap.practicalMaxOutputTokens
+                        )
                     );
                     attemptEffectiveMaxTokens = effectiveMaxTokens;
                     const effectiveConfig: AgentRunConfig = {
                         ...config,
-                        maxTokens: effectiveMaxTokens
+                        maxTokens: effectiveMaxTokens,
+                        ...({ __seatOutputCapApplied: true } as any)
                     };
                     // Dispatch-only provider override never goes to provider adapters.
                     delete (effectiveConfig as any).forceTarget;
@@ -1449,15 +1457,28 @@ export class Agent {
                                     const loopTargetTimeoutMs = fromSeatLoop
                                         ? seatTargetTimeoutsMs?.[String(currentTarget.provider || '').trim().toLowerCase()]
                                         : undefined;
+                                    const pageBudgetMs = seatTimeoutBudgetMs ?? 0;
+                                    const thinkingFloorMs = seatRuntime.callDeadlineMs;
+                                    const slowNvidiaFloorMs = Math.min(
+                                        Math.max(thinkingFloorMs, NVIDIA_ULTRA_TIMEOUT_MS),
+                                        slowNvidiaMaxMs
+                                    );
+                                    const geminiProposerFloorMs = Math.min(
+                                        Math.max(thinkingFloorMs, GEMINI_PROPOSER_TIMEOUT_MS),
+                                        GEMINI_PROPOSER_TIMEOUT_MS
+                                    );
+                                    const explicitDirectTimeout = explicitCallTimeout && seatTimeoutBudgetMs === undefined;
                                     const targetTimeoutMs = isLongThinkingNvidiaTarget && !explicitCallTimeout
-                                        ? Math.max(seatTimeoutBudgetMs ?? 0, quantNvidiaRequestTimeoutMs)
-                                        : (loopTargetTimeoutMs !== undefined && !explicitCallTimeout
-                                            ? loopTargetTimeoutMs
-                                            : seatTimeoutBudgetMs ?? (isSlowNvidiaTarget
-                                                ? Math.min(Math.max(timeoutMs, NVIDIA_ULTRA_TIMEOUT_MS), slowNvidiaMaxMs)
-                                                : (isProposerGeminiTarget
-                                                    ? (explicitCallTimeout ? timeoutMs : Math.max(timeoutMs, GEMINI_PROPOSER_TIMEOUT_MS))
-                                                    : timeoutMs)));
+                                        ? Math.max(pageBudgetMs, quantNvidiaRequestTimeoutMs)
+                                        : loopTargetTimeoutMs !== undefined && !explicitCallTimeout
+                                            ? Math.max(pageBudgetMs, loopTargetTimeoutMs, thinkingFloorMs)
+                                            : explicitDirectTimeout
+                                                ? timeoutMs
+                                                : isSlowNvidiaTarget
+                                                    ? Math.min(Math.max(pageBudgetMs, slowNvidiaFloorMs), slowNvidiaMaxMs)
+                                                    : isProposerGeminiTarget
+                                                        ? Math.min(Math.max(pageBudgetMs, geminiProposerFloorMs), GEMINI_PROPOSER_TIMEOUT_MS)
+                                                        : Math.max(pageBudgetMs, thinkingFloorMs);
                                     const effectiveCallConfig = effectiveRuntimeConfig;
                                     const providerRequestHook = effectiveConfig?.onProviderRequest || config?.onProviderRequest;
                                     if (providerRequestHook) {
