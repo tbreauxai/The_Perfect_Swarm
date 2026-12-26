@@ -490,7 +490,8 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
     const isGroqSeat = String(agent.provider || '').toLowerCase() === 'groq';
     const scorecardRunConfig: AgentRunConfig = {
         ...(runConfig || {}),
-        responseJsonSchema: buildScorecardResponseSchema(schema, scorecardV2(), { includeLimits: isGroqSeat })
+        responseJsonSchema: buildScorecardResponseSchema(schema, scorecardV2(), { includeLimits: isGroqSeat }),
+        strictJsonSchema: true
     };
 
     let seatToolRes: any;
@@ -574,7 +575,9 @@ export async function runScorecardSeat<T = AnalystScorecard>(opts: {
     // L39c: a malformed critic scorecard must fail over to a usable critic provider
     // before degrading to Critic Unavailable.
     const isCriticSchema = schema === CriticScorecardSchema || schema === CriticScorecardSchemaV2;
-    if (isCriticSchema || isCriticAgent) {
+    // Any seat with fallbacks may fail over after an invalid scorecard. Critics keep
+    // their existing explicit failover path; analyst seats use it when fallbacks exist.
+    if (isCriticSchema || isCriticAgent || Array.isArray((agent as any).getFallbacks?.() || (agent as any).fallbacks)) {
         const rawFallbacks: any[] =
             typeof (agent as any).getFallbacks === 'function'
                 ? (agent as any).getFallbacks()

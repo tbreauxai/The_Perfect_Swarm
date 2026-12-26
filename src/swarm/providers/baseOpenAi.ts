@@ -5,7 +5,7 @@ import { isBlockedBuiltinTool } from '../tools/blockedBuiltin.ts';
 import { isBillingOrAuthError } from './limiter.ts';
 import { combineAbortSignals, combineSignals, createAbortError, throwIfAborted } from '../utils/abort.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
-import { StreamWatchdog, isVisibleJsonComplete, visibleAnswerCapExceeded } from './streaming.ts';
+import { StreamWatchdog, isVisibleJsonComplete, visibleAnswerCapExceeded, type StreamWatchdogMetrics } from './streaming.ts';
 import { recordObservedThinkingRate, resolveSeatThinkingLevel } from '../seatOutputBudget.ts';
 
 function makeHttpError(message: string, status: number): Error & { status: number } {
@@ -42,6 +42,10 @@ export interface OpenAiCompatibleConfig {
     timeoutMs: number;
     headers?: Record<string, string>;
     extraBody?: Record<string, any>;
+    /** Replacement extra-body keys to try after a provider rejects the first extra body with HTTP 400. */
+    extraBodyOn400Fallback?: Record<string, any>;
+    /** Set false to force a unary request (for example Groq strict JSON schema). */
+    stream?: boolean;
     tools?: any[];
     toolChoice?: any;
     retryOnTimeout?: boolean;
@@ -88,6 +92,8 @@ interface OpenAiCallDirective {
     formatMode: OpenAiFormatMode;
     model: string;
     stream: boolean;
+    stripStreamOptions?: boolean;
+    useExtraBodyFallback?: boolean;
 }
 
 function isStreamUnsupportedText(status: number, text: string): boolean {
@@ -151,7 +157,20 @@ export async function executeOpenAiCompatibleChat(
     const logStreamPath = (model: string, path: 'stream' | 'unary' | 'unary_fallback', reason?: string): void => {
         console.warn(`[stream-path] provider=${config.providerName} model=${model} path=${path}${reason ? ` reason=${reason}` : ''}`);
     };
-    const logSeatShape = (model: string, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount: number | null | undefined = 0, completionTokens: number | null | undefined = 0, streamed = false): void => {
+    const logSeatShape = (
+        model: string,
+        promptTokens: number,
+        finishReason = 'unknown',
+        thoughtsTokenCount: number | null | undefined = 0,
+        completionTokens: number | null | undefined = 0,
+        streamed = false,
+        extras?: {
+            metrics?: StreamWatchdogMetrics | null;
+            stopTrigger?: string | null;
+            visibleTokens?: number | null;
+            thinkingTokPerSec?: number | null;
+        }
+    ): void => {
         if (options.role === BILLING_PREFLIGHT_ROLE) return;
         const wireCap = Number(config.maxTokens) || 0;
         console.warn(formatSeatShapeLog({
@@ -173,13 +192,25 @@ export async function executeOpenAiCompatibleChat(
             stream: streamed,
             finishReason,
             completionTokens,
-            thoughtsTokenCount
+            thoughtsTokenCount,
+            ttftMs: extras?.metrics?.ttftMs ?? null,
+            firstVisibleMs: extras?.metrics?.firstVisibleMs ?? null,
+            thinkingTokens: thoughtsTokenCount,
+            visibleTokens: extras?.visibleTokens ?? null,
+            thinkingTokPerSec: extras?.thinkingTokPerSec ?? null,
+            stopTrigger: extras?.stopTrigger ?? null
         }));
     };
 
     const makeRequest = async (directive: OpenAiCallDirective, extraAbortSignal?: AbortSignal): Promise<Response> => {
         throwIfAborted(options.signal);
         const sanitizedExtraBody = config.extraBody ? { ...config.extraBody } : undefined;
+        if (sanitizedExtraBody && directive.useExtraBodyFallback && config.extraBodyOn400Fallback) {
+            for (const [key, value] of Object.entries(config.extraBodyOn400Fallback)) {
+                if (value === undefined) delete sanitizedExtraBody[key];
+                else sanitizedExtraBody[key] = value;
+            }
+        }
         if (sanitizedExtraBody && 'tool_choice' in sanitizedExtraBody) {
             const extraTc = String(sanitizedExtraBody.tool_choice ?? '').toLowerCase().trim();
             if (resolvedTools.length === 0 || extraTc === 'none') {
@@ -195,6 +226,7 @@ export async function executeOpenAiCompatibleChat(
             ...(responseFormat ? { response_format: responseFormat } : {}),
             ...(sanitizedExtraBody || {}),
             stream: directive.stream,
+            ...(directive.stream && !directive.stripStreamOptions ? { stream_options: { include_usage: true } } : {}),
             ...(resolvedTools.length > 0 ? { tools: resolvedTools, tool_choice: resolvedToolChoice } : {})
         };
         notifyRequest?.({
@@ -269,27 +301,41 @@ export async function executeOpenAiCompatibleChat(
             if (chunk?.usage) usage = { ...(usage || {}), ...chunk.usage };
             const choice = chunk?.choices?.[0];
             if (choice?.finish_reason) finishReason = String(choice.finish_reason);
-            if (!choice) return false;
-            if (stopReason) return false;
-            const delta = choice.delta || choice.message || {};
-            // Thinking deltas are separated from visible content and never counted
-            // toward the visible answer cap. They still reset the idle timer above.
-            if (typeof delta.reasoning_content === 'string' || typeof delta.reasoning === 'string') {
-                // Intentionally not appended to visible content; count it for the observed thinking rate.
-                if (progress) {
-                    progress.thinkingChars += String(delta.reasoning_content || delta.reasoning || '').length;
-                }
-            }
-            if (typeof delta.content === 'string' && delta.content.length > 0) {
-                content += delta.content;
+            else if (typeof chunk?.finish_reason === 'string' && chunk.finish_reason) finishReason = chunk.finish_reason;
+            const appendVisible = (text: string): boolean => {
+                content += text;
+                watchdog.noteVisibleChunk();
                 if (visibleAnswerCapExceeded(content, visibleAnswerCap)) {
                     stopReason = 'visible_cap';
                     return true;
                 }
                 if (isVisibleJsonComplete(content)) {
                     stopReason = 'json_complete';
-                    return false;
                 }
+                return false;
+            };
+            if (!choice) {
+                // Some Cloudflare Workers AI SSE chunks carry text in `response`.
+                if (typeof chunk?.response === 'string' && chunk.response.length > 0) {
+                    if (appendVisible(chunk.response)) return true;
+                }
+                return false;
+            }
+            if (stopReason) return false;
+            const delta = choice.delta || choice.message || {};
+            // Thinking deltas are separated from visible content and never counted
+            // toward the visible answer cap. They still reset the idle timer above.
+            const reasoningDelta = typeof delta.reasoning_content === 'string'
+                ? delta.reasoning_content
+                : (typeof delta.reasoning === 'string' ? delta.reasoning : '');
+            if (reasoningDelta.length > 0) {
+                watchdog.noteThoughtChunk();
+                if (progress) progress.thinkingChars += reasoningDelta.length;
+            }
+            if (typeof delta.content === 'string' && delta.content.length > 0) {
+                if (appendVisible(delta.content)) return true;
+            } else if (typeof chunk?.response === 'string' && chunk.response.length > 0) {
+                if (appendVisible(chunk.response)) return true;
             }
             if (Array.isArray(delta.tool_calls)) {
                 for (const tc of delta.tool_calls) {
@@ -392,10 +438,22 @@ export async function executeOpenAiCompatibleChat(
                 .sort((a, b) => a[0] - b[0])
                 .map(([, tc]) => tc);
         }
-        const resolvedFinish = finishReason || (stopReason === 'visible_cap' ? 'length' : 'stop');
+        const resolvedFinish = finishReason || (
+            stopReason === 'visible_cap' ? 'length' : (stopReason === 'json_complete' ? 'stop' : 'incomplete_stream')
+        );
+        const stopTrigger = stopReason === 'visible_cap'
+            ? 'visible_cap'
+            : stopReason === 'json_complete'
+                ? 'json_complete'
+                : (finishReason ? 'finish_reason' : 'incomplete_stream');
         return {
             choices: [{ message, finish_reason: resolvedFinish }],
-            ...(usage ? { usage } : {})
+            ...(usage ? { usage } : {}),
+            __streamMeta: {
+                stopTrigger,
+                visibleText: content,
+                metrics: watchdog.getMetrics()
+            }
         };
     };
 
@@ -419,6 +477,10 @@ export async function executeOpenAiCompatibleChat(
             ? config.aliasFallbackModel
             : undefined
     });
+    if (config.stream !== false || config.extraBodyOn400Fallback) {
+        policy.shapeRetry = true;
+        if (policy.maxAttempts < 2) policy.maxAttempts = 2;
+    }
 
     const runAttempt = async (directive: OpenAiCallDirective, attemptNumber: number): Promise<string> => {
         const attemptStartedAt = Date.now();
@@ -429,6 +491,20 @@ export async function executeOpenAiCompatibleChat(
             err.observedAttemptMs = Math.max(1, Date.now() - attemptStartedAt);
         };
         const activeJson = directive.useJson;
+        const detect400RetryField = (d: OpenAiCallDirective, text: string): string | null => {
+            const lower = String(text || '').toLowerCase();
+            if (d.stream && !d.stripStreamOptions && /stream_options|include_usage/.test(lower)) {
+                return 'stream_options';
+            }
+            if (config.extraBodyOn400Fallback && !d.useExtraBodyFallback) {
+                const keys = Object.keys(config.extraBodyOn400Fallback);
+                const genericRejection = /unsupported|unknown|unrecognized|not permitted|extra[_ ]?(?:inputs?|fields?|keys?)|invalid[^\n]{0,40}(?:param|argument|field)/i.test(lower);
+                if (keys.some((key) => lower.includes(key.toLowerCase())) || genericRejection) {
+                    return keys.join(',');
+                }
+            }
+            return null;
+        };
         let response: Response;
         let attemptUsedStream = directive.stream;
         let streamAbort: AbortController | undefined;
@@ -456,8 +532,12 @@ export async function executeOpenAiCompatibleChat(
                 return reqDirective.stream && watchdog ? await watchdog.race(reqPromise) : await reqPromise;
             } catch (err: any) {
                 if (options.signal?.aborted) throw createAbortError('Run aborted');
+                const timeoutMetrics = watchdog?.getMetrics();
                 watchdog?.dispose();
-                logSeatShape(reqDirective.model, estimatedPromptTokens, 'unknown', 0, 0, reqDirective.stream);
+                logSeatShape(reqDirective.model, estimatedPromptTokens, 'unknown', 0, 0, reqDirective.stream, {
+                    metrics: timeoutMetrics,
+                    stopTrigger: err?.streamTimeoutKind || 'timeout'
+                });
                 if (isTimeoutAbort(err) || err?.reason === 'timeout' || err?.timeoutAbort === true) {
                     attachThinkingProgress(err);
                     const attemptReported = reportTimeout(err, Date.now() - attemptStartedAt);
@@ -498,6 +578,17 @@ export async function executeOpenAiCompatibleChat(
             const peekError = await response.clone().text().catch(() => '');
             // Quota/rate-limit signals are never format rejections.
             if (!isQuotaOrRateLimitText(peekError)) {
+                const rejectedField = detect400RetryField(directive, peekError);
+                if (rejectedField) {
+                    const retryFieldError: any = makeHttpError(
+                        `${providerLabel} rejected ${rejectedField} (400): ${peekError}`,
+                        400
+                    );
+                    retryFieldError.formatRejection = true;
+                    retryFieldError.retryStripField = rejectedField;
+                    retryFieldError.formatErrorText = peekError;
+                    throw retryFieldError;
+                }
                 const salvaged = trySalvageToolUseFailed(peekError);
                 if (salvaged !== null) {
                     return salvaged;
@@ -534,6 +625,17 @@ export async function executeOpenAiCompatibleChat(
         if (!response.ok) {
             const errorText = await response.text();
             if (response.status === 400) {
+                const rejectedField = detect400RetryField(directive, errorText);
+                if (rejectedField) {
+                    const retryFieldError: any = makeHttpError(
+                        `${providerLabel} rejected ${rejectedField} (400): ${errorText}`,
+                        400
+                    );
+                    retryFieldError.formatRejection = true;
+                    retryFieldError.retryStripField = rejectedField;
+                    retryFieldError.formatErrorText = errorText;
+                    throw retryFieldError;
+                }
                 const salvaged = trySalvageToolUseFailed(errorText);
                 if (salvaged !== null) {
                     return salvaged;
@@ -606,7 +708,10 @@ export async function executeOpenAiCompatibleChat(
             if (options.signal?.aborted) throw createAbortError('Run aborted');
             if (err?.reason === 'timeout' || err?.timeoutAbort === true) {
                 attachThinkingProgress(err);
-                logSeatShape(directive.model, estimatedPromptTokens, 'unknown', 0, 0, attemptUsedStream);
+                logSeatShape(directive.model, estimatedPromptTokens, 'unknown', 0, 0, attemptUsedStream, {
+                    metrics: watchdog?.getMetrics() ?? null,
+                    stopTrigger: err?.streamTimeoutKind || 'timeout'
+                });
                 const attemptReported = reportTimeout(err, Date.now() - attemptStartedAt);
                 if (attemptReported) err.adapterTimeoutReported = true;
                 throw err;
@@ -633,7 +738,29 @@ export async function executeOpenAiCompatibleChat(
         if (thoughtsTokenCount !== null && thoughtsTokenCount > 0 && durationMs > 0) {
             recordObservedThinkingRate(config.providerName, directive.model, thoughtsTokenCount, durationMs);
         }
-        logSeatShape(directive.model, providerPromptTokens ?? estimatedPromptTokens, finishReason, thoughtsTokenCount, providerCompletionTokens, attemptUsedStream);
+        const streamMeta = data?.__streamMeta;
+        const shapeMetrics = streamMeta?.metrics ?? (attemptUsedStream ? watchdog?.getMetrics() : null);
+        const shapeSpanMs = Math.max(1, shapeMetrics?.elapsedMs ?? durationMs);
+        const thinkingTokPerSec = thoughtsTokenCount !== null && thoughtsTokenCount > 0 && shapeSpanMs > 0
+            ? Math.round((thoughtsTokenCount / (shapeSpanMs / 1000)) * 100) / 100
+            : null;
+        const visibleTokens = streamMeta
+            ? estimateTokens(String(streamMeta.visibleText || ''))
+            : (providerCompletionTokens !== null ? Math.max(0, providerCompletionTokens - (thoughtsTokenCount || 0)) : null);
+        logSeatShape(
+            directive.model,
+            providerPromptTokens ?? estimatedPromptTokens,
+            finishReason,
+            thoughtsTokenCount,
+            providerCompletionTokens,
+            attemptUsedStream,
+            {
+                metrics: shapeMetrics,
+                stopTrigger: streamMeta?.stopTrigger ?? (attemptUsedStream ? 'unknown' : 'unary'),
+                visibleTokens,
+                thinkingTokPerSec
+            }
+        );
         return parseStandardResponse(data, config.providerName, options, config.isJson, directive.model, durationMs);
     };
 
@@ -642,7 +769,7 @@ export async function executeOpenAiCompatibleChat(
         useJson: config.isJson,
         formatMode: 'initial',
         model: effectiveModel,
-        stream: true
+        stream: config.stream !== false
     };
 
     return executeProviderCall({
@@ -651,11 +778,18 @@ export async function executeOpenAiCompatibleChat(
         retryTimeoutMs: config.timeoutMs,
         initialDirective,
         attempt: runAttempt,
-        advanceDirective: (directive, retryKind) => {
+        advanceDirective: (directive, retryKind, _policy, error) => {
             if (retryKind === 'alias') {
                 return { ...directive, model: policy.aliasFallbackModel || directive.model };
             }
             if (retryKind === 'format') {
+                const retryField = String((error as any)?.retryStripField || '');
+                if (retryField === 'stream_options') {
+                    return { ...directive, stripStreamOptions: true };
+                }
+                if (retryField && config.extraBodyOn400Fallback) {
+                    return { ...directive, useExtraBodyFallback: true };
+                }
                 const nextFormatMode: OpenAiFormatMode = directive.formatMode === 'initial' && supportsSchemaDowngrade
                     ? 'json_object'
                     : 'none';
@@ -670,7 +804,10 @@ export async function executeOpenAiCompatibleChat(
         onRetry: (info) => {
             if (info.kind === 'format') {
                 const peek = String((info.error as any)?.formatErrorText ?? (info.error as any)?.message ?? '');
-                if (info.directive.formatMode === 'json_object') {
+                const retryField = String((info.error as any)?.retryStripField || '');
+                if (retryField) {
+                    console.warn(`[${providerLabel}] Model '${options.modelName}' rejected ${retryField} (${peek}); retrying with the fallback request shape.`);
+                } else if (info.directive.formatMode === 'json_object') {
                     console.warn(`[${providerLabel}] Model '${options.modelName}' rejected json_schema response_format (${peek}); retrying with json_object.`);
                 } else {
                     console.warn(`[${providerLabel}] Model '${options.modelName}' rejected response_format (${peek}); retrying without format flag.`);

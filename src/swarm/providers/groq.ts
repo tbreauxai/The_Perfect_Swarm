@@ -122,8 +122,6 @@ export class GroqAdapter implements ProviderAdapter {
         // PS2: explicit mode. Chat caps at 18k chars; morning (and callers with no mode) keep the 6k cap.
         const mode: GroqMode = options.config?.groqMode === 'chat' ? 'chat' : 'morning';
         let promptText = capGroqPrompt(options.prompt, groqPromptCharCap(mode));
-        const optionsWithCappedPrompt = { ...options, prompt: promptText };
-        const messages = buildStandardMessages(optionsWithCappedPrompt);
 
         // Estimate prompt tokens (~4 chars per token)
         let totalPromptLength = (options.systemInstruction?.length || 0) + promptText.length;
@@ -149,6 +147,14 @@ export class GroqAdapter implements ProviderAdapter {
                 const reservedCap = appliedWireCap
                     ? maxTokensCap
                     : applyReasoningOutputReserve('groq', options.modelName, maxTokensCap);
+                const remainderBefore = GROQ_CHAT_TPM_BUDGET - Math.ceil(Math.max(0, totalPromptLength) / 4);
+                if (remainderBefore < Math.floor(reservedCap)) {
+                    const pruned = pruneInputHistory(promptText);
+                    if (pruned.length < promptText.length) {
+                        promptText = pruned;
+                        totalPromptLength = (options.systemInstruction?.length || 0) + promptText.length;
+                    }
+                }
                 maxTokens = computeGroqScorecardMaxTokens(reservedCap, totalPromptLength, promptText, options.modelName);
             } else if (requestedMaxTokens) {
                 const reserved = appliedWireCap
@@ -175,7 +181,10 @@ export class GroqAdapter implements ProviderAdapter {
             }
         }
 
+        // Build messages from the final prompt after any pruneInputHistory step.
+        const messages = buildStandardMessages({ ...options, prompt: promptText });
         const isJson = options.config?.responseMimeType === 'application/json';
+        const strictJsonSchema = isJson && options.config?.strictJsonSchema === true;
         const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000;
 
         let extraBody: Record<string, any> | undefined;
@@ -202,6 +211,7 @@ export class GroqAdapter implements ProviderAdapter {
             visibleAnswerCap: resolveVisibleAnswerCap(options.config as any),
             isJson,
             timeoutMs,
+            ...(strictJsonSchema ? { stream: false } : {}),
             ...(extraBody ? { extraBody } : {})
         });
     }

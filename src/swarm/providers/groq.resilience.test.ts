@@ -58,6 +58,9 @@ describe('Adaptive Token Capping & Fallback Chain (groq.ts & agentResolution.ts)
                 expect(capturedBody).toBeDefined();
                 expect(capturedBody.max_tokens).toBeGreaterThan(800);
                 expect(capturedBody.max_tokens).toBeLessThanOrEqual(1824);
+                const sentUserMessage = capturedBody.messages.find((m: any) => m.role === 'user')?.content || '';
+                expect(sentUserMessage).not.toContain('Historical Baselines');
+                expect(sentUserMessage.length).toBeLessThan(prompt.length);
             } finally {
                 globalThis.fetch = originalFetch;
             }

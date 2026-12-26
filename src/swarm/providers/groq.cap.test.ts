@@ -71,4 +71,19 @@ describe("Groq cap path: min(cap, real max, 7000 - ceil(promptChars/4)); real TP
     expect(bodies[0].max_tokens).toBe(6000);
     expect(bodies[0].max_completion_tokens).toBe(6000);
   });
+
+  it("uses a unary request when strictJsonSchema is true", async () => {
+    const schema = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] };
+    await call({
+      groqMode: "chat",
+      responseMimeType: "application/json",
+      strictJsonSchema: true,
+      responseJsonSchema: schema,
+    });
+    expect(bodies[0].stream).toBe(false);
+    expect(bodies[0].response_format).toEqual({
+      type: "json_schema",
+      json_schema: { name: "swarm_response", strict: true, schema },
+    });
+  });
 });

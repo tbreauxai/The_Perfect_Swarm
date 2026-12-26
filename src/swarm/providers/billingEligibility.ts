@@ -328,13 +328,17 @@ export async function preflightProviderBillingEligibility(input: {
 }): Promise<BillingEligibilityResult> {
     const provider = String(input.provider || '').trim().toLowerCase();
     const startedAt = Date.now();
+    const runScope = input.runScope ?? fallbackRunScope;
+    globalProviderLimiter.beginBillingRunScope(runScope);
+    if (isBillingPreflightExemptProvider(provider)) {
+        // Gemini is exempt: a concurrent generateContent probe burns the same free-tier
+        // request bucket and can park the model before the real seat call starts.
+        return buildResult(provider, { decision: 'exempt', exempt: true, status: 200 }, startedAt);
+    }
     if (!(PROVIDER_ROSTER as readonly string[]).includes(provider)) {
         // Simulated and test-only providers are not billable external accounts.
         return buildResult(provider, { decision: 'exempt', exempt: true, status: 200 }, startedAt);
     }
-
-    const runScope = input.runScope ?? fallbackRunScope;
-    globalProviderLimiter.beginBillingRunScope(runScope);
 
     let cache = runPreflightCache.get(runScope);
     if (!cache) {
@@ -411,6 +415,13 @@ function createPreflightEntry(input: {
  * probe in flight returns preflight_pending and the seat call proceeds. A late
  * 402/2314 still marks the provider ineligible for the rest of the run.
  */
+/** Providers that must never run a concurrent generation billing probe. */
+const BILLING_PREFLIGHT_EXEMPT_PROVIDERS = new Set(['gemini']);
+
+function isBillingPreflightExemptProvider(provider: string): boolean {
+    return BILLING_PREFLIGHT_EXEMPT_PROVIDERS.has(String(provider || '').trim().toLowerCase());
+}
+
 export function startProviderBillingPreflightEligibility(input: {
     provider: string;
     model: string;
@@ -422,12 +433,14 @@ export function startProviderBillingPreflightEligibility(input: {
 }): BillingEligibilityResult {
     const provider = String(input.provider || '').trim().toLowerCase();
     const startedAt = Date.now();
+    const runScope = input.runScope ?? fallbackRunScope;
+    globalProviderLimiter.beginBillingRunScope(runScope);
+    if (isBillingPreflightExemptProvider(provider)) {
+        return buildResult(provider, { decision: 'exempt', exempt: true, status: 200 }, startedAt);
+    }
     if (!(PROVIDER_ROSTER as readonly string[]).includes(provider)) {
         return buildResult(provider, { decision: 'exempt', exempt: true, status: 200 }, startedAt);
     }
-
-    const runScope = input.runScope ?? fallbackRunScope;
-    globalProviderLimiter.beginBillingRunScope(runScope);
 
     let cache = runPreflightCache.get(runScope);
     if (!cache) {

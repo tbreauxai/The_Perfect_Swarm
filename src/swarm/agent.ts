@@ -1517,15 +1517,21 @@ export class Agent {
                                         provider: String(currentTarget.provider),
                                         model: targetModel
                                     });
-                                    // A provider 429/quota/auth park by any sibling seat aborts this
-                                    // in-flight call at once instead of waiting for its call timeout.
+                                    // A provider or provider::model park by any sibling seat aborts this
+                                    // in-flight call at once; sibling models on the same provider keep running.
                                     const providerParkSignal = globalProviderLimiter.getProviderParkSignal(String(currentTarget.provider));
+                                    const modelParkSignal = globalProviderLimiter.getModelParkSignal(String(currentTarget.provider), targetModel);
                                     const parkAbortController = new AbortController();
                                     const attemptSignal = combineSignals(runSignal, parkAbortController.signal) ?? runSignal;
-                                    let parkListener: (() => void) | undefined;
+                                    const parkListeners: Array<{ signal: AbortSignal; listener: () => void }> = [];
                                     const parkPromise = new Promise<never>((_, reject) => {
                                         const rejectParked = () => {
                                             const why = String((providerParkSignal as any)?.reason?.message || providerParkSignal?.reason || 'provider parked for run');
+                                            if (!parkAbortController.signal.aborted) parkAbortController.abort();
+                                            reject(new LimiterSkipError(String(currentTarget.provider), targetModel, why));
+                                        };
+                                        const rejectModelParked = () => {
+                                            const why = String((modelParkSignal as any)?.reason?.message || modelParkSignal?.reason || 'model parked for run');
                                             if (!parkAbortController.signal.aborted) parkAbortController.abort();
                                             reject(new LimiterSkipError(String(currentTarget.provider), targetModel, why));
                                         };
@@ -1533,8 +1539,14 @@ export class Agent {
                                             rejectParked();
                                             return;
                                         }
-                                        parkListener = rejectParked;
+                                        if (modelParkSignal.aborted) {
+                                            rejectModelParked();
+                                            return;
+                                        }
+                                        parkListeners.push({ signal: providerParkSignal, listener: rejectParked });
+                                        parkListeners.push({ signal: modelParkSignal, listener: rejectModelParked });
                                         providerParkSignal.addEventListener('abort', rejectParked, { once: true });
+                                        modelParkSignal.addEventListener('abort', rejectModelParked, { once: true });
                                     });
                                     try {
                                         const out = await Promise.race([parkPromise, adapter.call({
@@ -1607,7 +1619,7 @@ export class Agent {
                                         }
                                         return out;
                                     } finally {
-                                        if (parkListener) providerParkSignal.removeEventListener('abort', parkListener);
+                                        for (const { signal, listener } of parkListeners) signal.removeEventListener('abort', listener);
                                         attemptProviderElapsedMs = Math.max(0, Date.now() - callStartedAt);
                                         attemptInFlightSeatCalls = seatCallTracker.inFlightCount();
                                         attemptInFlightProviderCalls = seatCallTracker.inFlightCount(String(currentTarget.provider));
@@ -1697,12 +1709,15 @@ export class Agent {
                                             (!Array.isArray((candidate as any)?.insights) || (candidate as any).insights.length === 0)
                                         )
                                     );
-                                if (
-                                    (!hasParsedKeys || missingProposerFieldsAfterRepair) &&
-                                    isProposerSeat &&
-                                    !hasNativeToolCallInText &&
-                                    (targetIdx < targetChain.length - 1 || attempt < maxRetries)
-                                ) {
+                                const hasAlternateTarget = targetIdx < targetChain.length - 1;
+                                const isTinyUnparsedReply =
+                                    rawTrimmedForTrunc.length > 0 && rawTrimmedForTrunc.length <= 4;
+                                const shouldFailUnparsed =
+                                    (!hasParsedKeys && !hasNativeToolCallInText) &&
+                                    (isProposerSeat || hasAlternateTarget || isTinyUnparsedReply);
+                                const shouldFailRepairedProposer =
+                                    missingProposerFieldsAfterRepair && isProposerSeat && !hasNativeToolCallInText;
+                                if (shouldFailUnparsed || shouldFailRepairedProposer) {
                                     const rawSnippet = redactErrorSnippet(textOutput || 'empty response', 120);
                                     const parseErr: any = new Error(`[PARSE_FAILED:unparsed_json] ${rawSnippet}`);
                                     parseErr.reason = 'unparsed_json';

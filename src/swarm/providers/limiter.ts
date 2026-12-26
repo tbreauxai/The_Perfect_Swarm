@@ -901,6 +901,44 @@ export class ProviderLimiter {
     }
   }
 
+  /** Signal for in-flight calls to one provider::model. Aborted when that model parks for the run. */
+  getModelParkSignal(provider: string, model: string): AbortSignal {
+    const p = String(provider || '').trim().toLowerCase();
+    const m = String(model || '').trim();
+    const key = `${p}::${m}`;
+    let controller = this.parkControllers.get(key);
+    if (!controller) {
+      controller = new AbortController();
+      this.parkControllers.set(key, controller);
+    }
+    return controller.signal;
+  }
+
+  private abortModelCalls(provider: string, model: string, reason?: string): void {
+    const key = `${String(provider || '').trim().toLowerCase()}::${String(model || '').trim()}`;
+    const controller = this.parkControllers.get(key);
+    if (controller) {
+      if (!controller.signal.aborted) controller.abort(reason || `${RATE_LIMIT_REASON}: model parked for run`);
+      this.parkControllers.delete(key);
+    }
+  }
+
+  /** Parks one provider::model for the rest of the run; sibling models stay callable. */
+  markModelUnavailableForRun(provider: string, model: string, reason: string): void {
+    const p = String(provider || '').trim().toLowerCase();
+    const m = String(model || '').trim();
+    if (!p || !m) {
+      this.markProviderUnavailableForRun(p, reason);
+      return;
+    }
+    const parkReason = reason || `${RATE_LIMIT_REASON} (provider=${p}/${m}) - model cooled for run`;
+    this.modelCooldowns.set(`${p}::${m}`, {
+      until: Number.POSITIVE_INFINITY,
+      reason: parkReason,
+    });
+    this.abortModelCalls(p, m, parkReason);
+  }
+
   /** Marks a provider unavailable for the rest of the current run (e.g. 429/quota or preflight skip). */
   markProviderUnavailableForRun(provider: string, reason: string): void {
     const p = String(provider || "").trim().toLowerCase();
@@ -964,11 +1002,20 @@ export class ProviderLimiter {
     // plain 429/quota (and Gemini free-tier limit: 0) parks as rate_limited.
     if (earlyCapacity.capacity && (!earlyBilling.match || (p === "gemini" && isFreeTierZeroLimitError(msg)))) {
       const parkReason = earlyCapacity.kind === "daily_cap" ? DAILY_CAP_REASON : RATE_LIMIT_REASON;
-      this.markProviderUnavailableForRun(
-        p,
-        `${parkReason} (provider=${p}) - route cooled for run after HTTP 429`
-      );
-      console.warn(`[seat-park] provider=${p} model=${m || 'default'} scope=run reason=${parkReason} status=429`);
+      const parkModelOnly = p === "gemini" && Boolean(m) && !isGeminiProjectWideFailure(msg);
+      if (parkModelOnly) {
+        this.markModelUnavailableForRun(
+          p,
+          m,
+          `${parkReason} (provider=${p}, model=${m}) - model cooled for run after HTTP 429`
+        );
+      } else {
+        this.markProviderUnavailableForRun(
+          p,
+          `${parkReason} (provider=${p}) - route cooled for run after HTTP 429`
+        );
+      }
+      console.warn(`[seat-park] provider=${p} model=${m || 'default'} scope=${parkModelOnly ? 'model' : 'run'} reason=${parkReason} status=429`);
       st.capHits += 1;
       if (earlyCapacity.kind === "daily_cap") st.dailyCapHits += 1;
       else st.rateLimitHits += 1;
@@ -980,12 +1027,21 @@ export class ProviderLimiter {
     const billing = isBillingOrAuthError(msg);
     if (billing.match) {
       if (p === "gemini" && isFreeTierZeroLimitError(msg)) {
-        // A free-tier limit: 0 quota error parks Gemini for the run at once.
-        this.markProviderUnavailableForRun(
-          p,
-          `${RATE_LIMIT_REASON} (provider=${p}) - route cooled for run after quota limit: 0`
-        );
-        console.warn(`[seat-park] provider=${p} model=${m || 'default'} scope=run reason=${RATE_LIMIT_REASON} status=429`);
+        // A free-tier limit: 0 quota error parks that Gemini model for the run at once.
+        const parkModelOnly = Boolean(m) && !isGeminiProjectWideFailure(msg);
+        if (parkModelOnly) {
+          this.markModelUnavailableForRun(
+            p,
+            m,
+            `${RATE_LIMIT_REASON} (provider=${p}, model=${m}) - model cooled for run after quota limit: 0`
+          );
+        } else {
+          this.markProviderUnavailableForRun(
+            p,
+            `${RATE_LIMIT_REASON} (provider=${p}) - route cooled for run after quota limit: 0`
+          );
+        }
+        console.warn(`[seat-park] provider=${p} model=${m || 'default'} scope=${parkModelOnly ? 'model' : 'run'} reason=${RATE_LIMIT_REASON} status=429`);
         st.capHits += 1;
         st.rateLimitHits += 1;
         st.lastFailureReason = RATE_LIMIT_REASON;
@@ -1018,11 +1074,20 @@ export class ProviderLimiter {
     // the run at once: no same-provider retry, backoff, or timeout wait.
     if (capacity.capacity) {
       const parkReason = capacity.kind === "daily_cap" ? DAILY_CAP_REASON : RATE_LIMIT_REASON;
-      this.markProviderUnavailableForRun(
-        p,
-        `${parkReason} (provider=${p}) - route cooled for run after HTTP 429`
-      );
-      console.warn(`[seat-park] provider=${p} model=${m || 'default'} scope=run reason=${parkReason} status=429`);
+      const parkModelOnly = p === "gemini" && Boolean(m) && !isGeminiProjectWideFailure(msg);
+      if (parkModelOnly) {
+        this.markModelUnavailableForRun(
+          p,
+          m,
+          `${parkReason} (provider=${p}, model=${m}) - model cooled for run after HTTP 429`
+        );
+      } else {
+        this.markProviderUnavailableForRun(
+          p,
+          `${parkReason} (provider=${p}) - route cooled for run after HTTP 429`
+        );
+      }
+      console.warn(`[seat-park] provider=${p} model=${m || 'default'} scope=${parkModelOnly ? 'model' : 'run'} reason=${parkReason} status=429`);
       st.capHits += 1;
       if (capacity.kind === "daily_cap") st.dailyCapHits += 1;
       else st.rateLimitHits += 1;

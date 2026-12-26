@@ -538,6 +538,49 @@ describe("R2-S2 validation and repair", () => {
     expect(ctxBad.events.some((e) => e.action === "Scorecard Unstructured (seat degraded)")).toBe(true);
   });
 
+  it("rejects a one-token last-target JSON reply with PARSE_FAILED", async () => {
+    ProviderRegistry.register({
+      providerName: "mock-one-token" as any,
+      async call() {
+        return "x";
+      },
+    } as any);
+    const agent = new Agent("Quant Proposer", "mock-model", "mock-one-token" as any, "k", undefined, [], undefined, "a1");
+    await expect(
+      agent.run("P", new SwarmContext(), { responseMimeType: "application/json", bypassCache: true })
+    ).rejects.toThrow(/\[PARSE_FAILED:unparsed_json\]/);
+  });
+
+  it("fails over an invalid analyst scorecard to a fallback provider", async () => {
+    ProviderRegistry.register({
+      providerName: "mock-score-backup" as any,
+      async call() {
+        return JSON.stringify(VALID);
+      },
+    } as any);
+    const responses = ["not a scorecard", "still not a scorecard"];
+    let i = 0;
+    const primary: any = {
+      role: "Test Analyst",
+      provider: "mock-score-primary",
+      modelName: "mock-primary-model",
+      getFallbacks: () => [{ provider: "mock-score-backup", modelName: "mock-backup-model", apiKey: "k" }],
+      async run() {
+        return responses[Math.min(i++, responses.length - 1)];
+      },
+    };
+    const ctx = new SwarmContext();
+    const r = await runScorecardSeat({
+      agent: primary,
+      seat: "a1",
+      prompt: "P",
+      context: ctx,
+      runConfig: {},
+    });
+    expect(r.scorecard?.picks.length).toBe(2);
+    expect(r.repaired).toBe(true);
+  });
+
   it("L79: unstructured prose with R# creates no picks and degrades the seat", async () => {
     const prose = "Do not play R11; R24 is a trap. Strong play on R88: value spread. Edge 2.5%, confidence 0.7. Risk: rain forecast.";
     const f = fakeAgent([prose]);

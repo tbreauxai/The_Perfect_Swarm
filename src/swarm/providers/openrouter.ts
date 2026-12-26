@@ -4,6 +4,8 @@ import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { DEFAULT_REQUEST_POLICY, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
 import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
+export const OPENROUTER_REASONING_TIMEOUT_MS = 120_000;
+
 export class OpenRouterAdapter implements ProviderAdapter {
     readonly providerName = 'openrouter';
 
@@ -24,18 +26,27 @@ export class OpenRouterAdapter implements ProviderAdapter {
 
         const messages = buildStandardMessages(options);
         const isJson = options.config?.responseMimeType === 'application/json';
-        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || DEFAULT_REQUEST_POLICY.defaultTimeoutMs;
         const effectiveModel = options.modelName;
+        const seatThinkingLevel = resolveSeatThinkingLevel(options.config ?? {}, {
+            provider: this.providerName,
+            model: effectiveModel,
+            seat: options.agentId,
+            role: options.role
+        });
 
         const reasoning = options.config?.reasoning;
-        // No default reasoning override: OpenRouter keeps its provider default when unconfigured.
-        // resolveSeatThinkingLevel uses the medium reserve for token accounting.
         const reasoningDisabled = Boolean(reasoning && typeof reasoning === 'object' && (reasoning as any).enabled === false);
         const modelProfile = getModelOutputProfile('openrouter', effectiveModel);
         const practicalMax = getPracticalMaxOutputTokens('openrouter', effectiveModel, options.role, options.agentId);
         const seatMaxTokens = getSeatOutputTokenCap('openrouter', effectiveModel, options.agentId, options.role);
         const isProbe = isOutputProbeRole(options.role);
+        const requestedTimeoutMs = options.timeoutMs || options.config?.timeoutMs || DEFAULT_REQUEST_POLICY.defaultTimeoutMs;
+        // Reasoning calls get at least 120s; probes and explicitly disabled reasoning keep the caller timeout.
+        const timeoutMs = !isProbe && !reasoningDisabled
+            ? Math.max(requestedTimeoutMs, OPENROUTER_REASONING_TIMEOUT_MS)
+            : requestedTimeoutMs;
         let maxTokens: number;
+        let thinkingTokens = 0;
         if (isProbe) {
             const probeTokens = Math.min(options.config?.maxTokens || seatMaxTokens, seatMaxTokens);
             maxTokens = Math.max(1, Math.min(probeTokens, modelProfile.realMaxOutputTokens));
@@ -46,18 +57,21 @@ export class OpenRouterAdapter implements ProviderAdapter {
             const appliedWire = (options.config as any)?.__seatOutputCapApplied === true;
             const seatCap = getSeatOutputCap('openrouter', effectiveModel, options.role, options.agentId, {
                 visibleAnswerCap: options.config?.maxTokens,
-                thinkingLevel: resolveSeatThinkingLevel(options.config ?? {}, {
-                    provider: this.providerName,
-                    model: effectiveModel,
-                    seat: options.agentId,
-                    role: options.role
-                })
+                thinkingLevel: seatThinkingLevel
             });
+            thinkingTokens = seatCap.thinkingTokens;
             const proposedTokens = appliedWire
                 ? Math.max(1, Math.floor(Number(options.config?.maxTokens) || 0))
                 : seatCap.cap;
             maxTokens = Math.max(1, Math.min(proposedTokens, modelProfile.realMaxOutputTokens, practicalMax));
         }
+        const useReasoningBudget = !isProbe && !reasoningDisabled && thinkingTokens > 0;
+        const reasoningBody = reasoning !== undefined
+            ? (useReasoningBudget && typeof reasoning === 'object' && reasoning !== null &&
+                (reasoning as any).max_tokens === undefined && (reasoning as any).effort === undefined
+                ? { ...(reasoning as Record<string, any>), max_tokens: thinkingTokens }
+                : reasoning)
+            : (useReasoningBudget ? { max_tokens: thinkingTokens } : undefined);
         return executeOpenAiCompatibleChat(options, {
             providerName: this.providerName,
             providerLabel: 'OpenRouter',
@@ -72,7 +86,8 @@ export class OpenRouterAdapter implements ProviderAdapter {
             visibleAnswerCap: resolveVisibleAnswerCap(options.config as any),
             isJson,
             timeoutMs,
-            extraBody: reasoning !== undefined ? { reasoning } : undefined,
+            extraBody: reasoningBody !== undefined ? { reasoning: reasoningBody } : undefined,
+            ...(useReasoningBudget ? { extraBodyOn400Fallback: { reasoning: { effort: seatThinkingLevel } } } : {}),
             headers: {
                 'HTTP-Referer': 'http://localhost:3000',
                 'X-Title': 'The Perfect Swarm'

@@ -181,12 +181,21 @@ export function formatSeatShapeLog(input: {
     finishReason?: string;
     completionTokens?: number | null;
     thoughtsTokenCount?: number | null;
+    ttftMs?: number | null;
+    firstVisibleMs?: number | null;
+    thinkingTokens?: number | null;
+    visibleTokens?: number | null;
+    thinkingTokPerSec?: number | null;
+    stopTrigger?: string | null;
 }): string {
     const num = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0);
     const tokenValue = (value: number | null | undefined) => (value === null || value === undefined ? 'unknown' : num(value));
+    const rateValue = (value: number | null | undefined) =>
+        (value === null || value === undefined || !Number.isFinite(value) ? 'unknown' : String(Math.round(value * 100) / 100));
     const finishReason = String(input.finishReason || 'unknown').trim().replace(/\s+/g, '_') || 'unknown';
+    const stopTrigger = String(input.stopTrigger || 'unknown').trim().replace(/\s+/g, '_') || 'unknown';
     const wireCap = num(input.wireCap ?? input.maxTokens);
-    return `[seat-shape] seat=${input.seat || 'unknown'} provider=${input.provider || 'unknown'} model=${input.model || 'unknown'} thinkingLevel=${input.thinkingLevel || 'medium'} visibleCap=${num(input.visibleCap ?? 0)} wireCap=${wireCap} promptTokens=${num(input.promptTokens)} tools=${num(input.tools)} toolSchemaChars=${num(input.toolSchemaChars)} maxTokens=${wireCap} stream=${input.stream ? 'true' : 'false'} finishReason=${finishReason} completionTokens=${tokenValue(input.completionTokens)} thoughtsTokenCount=${tokenValue(input.thoughtsTokenCount)}`;
+    return `[seat-shape] seat=${input.seat || 'unknown'} provider=${input.provider || 'unknown'} model=${input.model || 'unknown'} thinkingLevel=${input.thinkingLevel || 'medium'} visibleCap=${num(input.visibleCap ?? 0)} wireCap=${wireCap} promptTokens=${num(input.promptTokens)} tools=${num(input.tools)} toolSchemaChars=${num(input.toolSchemaChars)} maxTokens=${wireCap} stream=${input.stream ? 'true' : 'false'} finishReason=${finishReason} completionTokens=${tokenValue(input.completionTokens)} thoughtsTokenCount=${tokenValue(input.thoughtsTokenCount)} ttftMs=${tokenValue(input.ttftMs)} firstVisibleMs=${tokenValue(input.firstVisibleMs)} thinkingTokens=${tokenValue(input.thinkingTokens ?? input.thoughtsTokenCount)} visibleTokens=${tokenValue(input.visibleTokens)} thinkingTokPerSec=${rateValue(input.thinkingTokPerSec)} stopTrigger=${stopTrigger}`;
 }
 
 export function buildStandardMessages(options: ProviderCallOptions): any[] {
@@ -425,6 +434,33 @@ export function parseStandardResponse(
     const completionTokens = data?.usage?.completion_tokens ?? 'unknown';
     const reasoningTokens = data?.usage?.completion_tokens_details?.reasoning_tokens ?? 'unknown';
     const sanitizedOutput = sanitizeModelOutput(outputText, isJson);
+    // EOF without a provider finish reason is an incomplete stream. Reject it unless
+    // the visible payload is already a complete, parseable JSON document.
+    if (/incomplete_stream/i.test(String(finishReason))) {
+        let completeJson = false;
+        if (sanitizedOutput.trim()) {
+            try {
+                JSON.parse(sanitizedOutput);
+                completeJson = true;
+            } catch {
+                completeJson = false;
+            }
+        }
+        if (!completeJson) {
+            const rawSnippet = (sanitizedOutput || outputText || '[INCOMPLETE_STREAM]').replace(/\s+/g, ' ').slice(0, 120);
+            const incompleteErr: any = new Error(
+                `[PARSE_FAILED:incomplete_stream] ${providerName}/${modelToRecord} stream ended without a finish_reason completion_tokens=${completionTokens} reasoning_tokens=${reasoningTokens}: ${rawSnippet}`
+            );
+            incompleteErr.parseFailed = true;
+            incompleteErr.truncatedJson = true;
+            incompleteErr.reason = 'incomplete_stream';
+            incompleteErr.finishReason = String(finishReason);
+            incompleteErr.completionTokens = completionTokens;
+            incompleteErr.reasoningTokens = reasoningTokens;
+            incompleteErr.rawSnippet = rawSnippet;
+            throw incompleteErr;
+        }
+    }
     // A reasoning model can spend the whole max_tokens budget on hidden thinking and
     // still return finish_reason=length. That is a distinct failure from a blank reply:
     // the completion ceiling was reached with zero visible content.

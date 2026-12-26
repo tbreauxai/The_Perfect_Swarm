@@ -161,6 +161,8 @@ export interface CallPolicy {
   retry429JitterMinMs: number;
   retry429JitterMaxMs: number;
   aliasFallbackModel?: string;
+  /** Allow one request-shape retry (stream_options / extra-body field) even when noRetry is set. */
+  shapeRetry?: boolean;
 }
 
 export interface ResolveCallPolicyInput {
@@ -340,7 +342,7 @@ export interface ExecuteProviderCallArgs<T, D = any> {
   retryTimeoutMs?: number;
   initialDirective: D;
   attempt: (directive: D, attempt: number) => Promise<T>;
-  advanceDirective?: (directive: D, retryKind: CallRetryKind, policy: CallPolicy) => D;
+  advanceDirective?: (directive: D, retryKind: CallRetryKind, policy: CallPolicy, error?: unknown) => D;
   sleep?: (ms: number) => Promise<void>;
   random?: () => number;
   onRetry?: (info: { kind: CallRetryKind; attempt: number; delayMs: number; error: unknown; directive: D }) => void;
@@ -385,7 +387,11 @@ function chooseRetry(
   if (failure.aliasEligible && policy.aliasFallbackModel) {
     return { kind: 'alias', delayMs: 0 };
   }
-  if (failure.formatRejection && policy.formatDowngrade && failure.status !== 429 && !failure.rateLimit && !failure.rateLimit429) {
+  const shapeRetryField = (failure.error as any)?.retryStripField;
+  const formatAllowed = shapeRetryField
+    ? Boolean(policy.shapeRetry)
+    : Boolean(policy.formatDowngrade);
+  if (failure.formatRejection && formatAllowed && failure.status !== 429 && !failure.rateLimit && !failure.rateLimit429) {
     return { kind: 'format', delayMs: 0 };
   }
   if (failure.timeout && policy.timeoutRetry && !(failure.error as any)?.streamNoRetryTimeout) {
@@ -482,7 +488,7 @@ export async function executeProviderCall<T, D = any>(args: ExecuteProviderCallA
         await sleepWithAbort(retry.delayMs, sleep, signal);
       }
       if (advanceDirective) {
-        directive = advanceDirective(directive, retry.kind, policy);
+        directive = advanceDirective(directive, retry.kind, policy, error);
       }
       args.onRetry?.({ kind: retry.kind, attempt: attemptNumber, delayMs: retry.delayMs, error, directive });
     }

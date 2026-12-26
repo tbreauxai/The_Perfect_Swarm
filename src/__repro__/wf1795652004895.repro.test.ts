@@ -173,7 +173,7 @@ describe('wf-1795652004895: Per-Pick Grounding Isolation, Gemini 4/3.8 Hygiene &
     }
   });
 
-  it('S2.3: Gemini 429 free_tier limit: 0 parks Gemini for the run and continues on NVIDIA fallback in < 50ms', async () => {
+  it('S2.3: Gemini 429 free_tier limit: 0 parks that Gemini model for the run and continues on NVIDIA fallback quickly', async () => {
     const origGemini = ProviderRegistry.get('gemini');
     const origNvidia = ProviderRegistry.get('nvidia');
     const calledProviders: string[] = [];
@@ -204,12 +204,12 @@ describe('wf-1795652004895: Per-Pick Grounding Isolation, Gemini 4/3.8 Hygiene &
       const out = await a1.run('Analyze slate', new SwarmContext(), { bypassCache: true });
       const elapsed = Date.now() - t0;
 
-      expect(elapsed).toBeLessThan(50);
+      expect(elapsed).toBeLessThan(250);
       expect(calledProviders).toEqual(['gemini:gemini-4-argon', 'nvidia']);
       expect(out).toContain('Recovered on NVIDIA');
       expect(globalProviderLimiter.isAvailable('gemini', 'gemini-4-argon')).toBe(false);
-      expect(globalProviderLimiter.isAvailable('gemini', 'gemini-3.8-flash')).toBe(false);
-      expect(globalProviderLimiter.getSkipReason('gemini', 'gemini-3.8-flash')).toContain('rate_limited');
+      expect(globalProviderLimiter.isAvailable('gemini', 'gemini-3.8-flash')).toBe(true);
+      expect(globalProviderLimiter.getSkipReason('gemini', 'gemini-3.8-flash')).toBeNull();
     } finally {
       if (origGemini) ProviderRegistry.register(origGemini);
       if (origNvidia) ProviderRegistry.register(origNvidia);

@@ -128,6 +128,7 @@ export class NvidiaAdapter implements ProviderAdapter {
         const practicalMax = getPracticalMaxOutputTokens('nvidia', options.modelName, options.role, options.agentId);
         const seatMaxTokens = getSeatOutputTokenCap('nvidia', options.modelName, options.agentId, options.role);
         let maxTokens: number;
+        let thinkingTokensForBudget = 0;
         if (isBillingPreflight) {
             const probeTokens = Math.min(options.config?.maxTokens || seatMaxTokens, seatMaxTokens);
             maxTokens = Math.max(1, Math.min(probeTokens, modelProfile.realMaxOutputTokens));
@@ -137,6 +138,7 @@ export class NvidiaAdapter implements ProviderAdapter {
                 visibleAnswerCap: options.config?.maxTokens,
                 thinkingLevel: seatThinkingLevel
             });
+            thinkingTokensForBudget = seatCap.thinkingTokens;
             const proposedTokens = appliedWire
                 ? Math.max(1, Math.floor(Number(options.config?.maxTokens) || 0))
                 : seatCap.cap;
@@ -157,16 +159,19 @@ export class NvidiaAdapter implements ProviderAdapter {
             );
         }
 
+        const isLightning30b = /lightning-30b/i.test(String(options.modelName || ''));
+        const sendLightningReasoningBudget = isLightning30b && !isBillingPreflight && thinkingTokensForBudget > 0;
         const buildExtraBody = () => {
             if (!isReasoning) return undefined;
             if (isBillingPreflight) {
                 return { chat_template_kwargs: { enable_thinking: false } };
             }
-            const reasoningEffort = seatThinkingLevel;
-            // Keep thinking enabled on every seat, including NVIDIA fallbacks and JSON calls.
+            // reasoning_effort controls thinking on every seat. Do not also send
+            // chat_template_kwargs: vLLM lets that override reasoning_effort, which bypasses
+            // the model's medium/high branch and runs full-depth thinking.
             return {
-                reasoning_effort: reasoningEffort,
-                ...(isJson ? { chat_template_kwargs: { enable_thinking: true } } : {})
+                reasoning_effort: seatThinkingLevel,
+                ...(sendLightningReasoningBudget ? { reasoning_budget: thinkingTokensForBudget } : {})
             };
         };
 
@@ -184,6 +189,7 @@ export class NvidiaAdapter implements ProviderAdapter {
                 isJson,
                 timeoutMs,
                 extraBody: buildExtraBody(),
+                ...(sendLightningReasoningBudget ? { extraBodyOn400Fallback: { reasoning_budget: undefined } } : {}),
                 // Retry a timeout once for quant/non-quant NVIDIA calls and slow models; keep the Super
                 // analyst fallback and billing preflight single-attempt, except quant a1 keeps its
                 // bounded retry on a Super fallback too. A stalled healthy model gets one bounded
