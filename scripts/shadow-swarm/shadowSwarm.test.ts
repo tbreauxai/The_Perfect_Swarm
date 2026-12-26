@@ -842,6 +842,7 @@ describe('shadow swarm run', () => {
           { seat: 'a1', reason: 'home form edge' },
           { seat: 'a2', reason: 'market steam edge' },
         ],
+        engineVeto: { failure: null, skippedChecks: ['pFinal', 'edge'] },
         lineCheck: {
           status: 'matched',
           movement: 'none',
@@ -858,6 +859,7 @@ describe('shadow swarm run', () => {
         label: 'TOT O 148.5(-110)',
         analystReason: 'a1: totals value',
         analystReasons: [{ seat: 'a1', reason: 'totals value' }],
+        engineVeto: { failure: null, skippedChecks: ['pFinal', 'edge'] },
         lineCheck: {
           status: 'matched',
           movement: 'none',
@@ -964,7 +966,7 @@ describe('shadow swarm run', () => {
     });
     expect((a1.parsedJson as any).parlay).toBeUndefined();
     expect(a1.freshness).toMatchObject({
-      thresholdMinutes: 180,
+      thresholdMinutes: 360,
       rowsInBoard: 12,
       droppedForFreshness: 6,
       proposalRowsDropped: 1,
@@ -974,13 +976,13 @@ describe('shadow swarm run', () => {
     });
     expect(a1.freshness?.droppedRowIds).toEqual(['R7', 'R8', 'R9', 'R10', 'R11', 'R12']);
     for (const seat of report.seats) {
-      expect(seat.freshness?.thresholdMinutes).toBe(180);
+      expect(seat.freshness?.thresholdMinutes).toBe(360);
       expect(seat.freshness?.droppedForFreshness).toBe(6);
       expect(seat.freshness?.oldestLineAgeMinutes).toBe(1440);
       expect(seat.freshness?.newestLineAgeMinutes).toBe(0);
     }
     expect(report.freshness).toMatchObject({
-      thresholdMinutes: 180,
+      thresholdMinutes: 360,
       rowsInBoard: 12,
       droppedForFreshness: 6,
       oldestLineAgeMinutes: 1440,

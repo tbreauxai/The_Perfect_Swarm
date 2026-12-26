@@ -208,8 +208,9 @@ lock-time clock (or passed `now`) and never reuses the report reference. The rep
 the reference time used (`freshness.referenceTime`). Line timestamps accept `Z` and every ISO-8601
 offset (`+00:00`, `-05:00`, `+0000`, and so on). Missing or unparseable `asOf` yields `age_unavailable`
 with `stale: true` and the named rejection `stale_line_age_unavailable`, never a silent fresh age. One
-constant `SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES = 180` in `scripts/shadow-swarm/lineFreshness.ts` is
-shared by proposers, the Critic gate, and lock/report code.
+constant `SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES` in `scripts/shadow-swarm/lineFreshness.ts` is
+shared by proposers, the Critic gate, and lock/report code. It reuses the engine 6-hour stale-line
+constant `ENGINE_LINE_STALE_MINUTES` (360) from `scripts/shadow-swarm/engineVeto.ts`.
 
 Proposer prompts show the line age on every row and the rule to skip stale rows; the server also drops
 freshness-stale proposal picks and parlay rows before the Critic (an all-stale board is still sent to the
@@ -224,6 +225,22 @@ Critic task. Each seat report entry has `freshness` (threshold, rows in board, `
 dropped row ids, proposal rows dropped, oldest/newest line age for all and eligible rows,
 age-unavailable rows); the report top level also records a freshness summary with `referenceTime`,
 `staleRowIds`, `ageUnavailableRowIds`, and named `staleReasons`.
+
+## Engine veto rules for the pick lock
+
+`scripts/shadow-swarm/engineVeto.ts` mirrors the engine rule set (DuelOdds
+`scripts/shadow-engine-veto.ts`) using the frozen `row_math` exported in the snapshot and the
+snapshot dossier signals. Before a pick locks, the same code checks 6-hour line freshness, sharp
+contra-steam against the picked side (snapshot `Steam: TOWARD/AGAINST` or explicit
+`isSteamMove`/`steamDirection`), the moneyline `pFinal` floor, and the dynamic edge hurdle from
+`enginePolicy.ts` (`baseMinEdgeForMarket`, `computeDynamicEdgeHurdle`, `edgeGate`). Failures return
+the named no-play reason (`stale_leg_line`, `contra_steam_leg`, `p_final_below_min`,
+`edge_below_min`, and the other engine edge reasons). Missing `pFinal` or edge input skips only that
+check and records the same field name as DuelOdds, `skippedChecks: ["pFinal"]` or `["edge"]`, on
+the leg in `pick.json` and comparison output. Proposer and Critic prompts carry the precomputed
+engine result instead of restating thresholds; the Critic guard vetoes rows with an engine veto
+failure. The pick is still locked, including its reasoning and `skippedChecks`, before the actual
+bet lookup and comparison run.
 
 ## Opening/current line movement and steam
 

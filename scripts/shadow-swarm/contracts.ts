@@ -21,6 +21,7 @@ import type {
   ShadowCriticVerdictCounts,
   ShadowCriticVerdictScorecard,
 } from './types.ts';
+import type { EngineVetoLegResult } from './engineVeto.ts';
 
 export interface AnalystOverlap {
   count: number;
@@ -192,6 +193,7 @@ export function buildCriticRowTask(params: {
   rowMap: Map<string, RowOptionEntry>;
   citedLines?: Array<{ row: string; line: string }>;
   lineChecks?: Map<string, ShadowCriticLineCheck>;
+  engineVetoByRow?: Map<string, EngineVetoLegResult>;
   analysts: Array<{ seat: string; scorecard: any }>;
 }): ShadowCriticRowTaskEntry[] {
   const reasonsByRow = new Map<string, Array<{ seat: string; reason: string }>>();
@@ -244,6 +246,7 @@ export function buildCriticRowTask(params: {
         ? analystReasons.map((entry) => `${entry.seat}: ${entry.reason}`).join('; ')
         : 'no analyst reason recorded';
     const lineCheck = params.lineChecks?.get(row);
+    const engineVeto = params.engineVetoByRow?.get(row);
     const lineMovement = rowEntry?.lineMovement;
     const includeLineMovement =
       lineMovement !== undefined &&
@@ -257,6 +260,7 @@ export function buildCriticRowTask(params: {
       analystReasons,
       ...(lineCheck ? { lineCheck } : {}),
       ...(includeLineMovement ? { lineMovement } : {}),
+      ...(engineVeto ? { engineVeto } : {}),
     };
   });
 }
@@ -366,8 +370,11 @@ export function reviseCriticLineMovementVerdicts(params: {
     return { scorecard: card, changed: false, adjustments: [] };
   }
   const checksByRow = new Map<string, ShadowCriticLineCheck>();
+  const engineVetoByRow = new Map<string, EngineVetoLegResult>();
   for (const entry of params.taskEntries || []) {
-    if (entry?.lineCheck) checksByRow.set(String(entry.row || '').toUpperCase(), entry.lineCheck);
+    const key = String(entry.row || '').toUpperCase();
+    if (entry?.lineCheck) checksByRow.set(key, entry.lineCheck);
+    if (entry?.engineVeto) engineVetoByRow.set(key, entry.engineVeto);
   }
   const adjustments: ShadowCriticLineGuardAdjustment[] = [];
   let changed = false;
@@ -375,6 +382,39 @@ export function reviseCriticLineMovementVerdicts(params: {
     const row = String(entry?.row || '').toUpperCase();
     const verdict = String(entry?.verdict || '').toLowerCase() as ShadowCriticVerdict;
     const note = String(entry?.note || '');
+    const engineVeto = engineVetoByRow.get(row);
+    if (engineVeto?.failure) {
+      const rawEngineNote = engineVeto.failure;
+      const engineNote =
+        rawEngineNote.length <= CRITIC_VERDICT_NOTE_MAX_CHARS
+          ? rawEngineNote
+          : `${rawEngineNote.slice(0, CRITIC_VERDICT_NOTE_MAX_CHARS - 3)}...`;
+      if (verdict === 'approve' || verdict === 'risk') {
+        changed = true;
+        adjustments.push({
+          row,
+          from: verdict,
+          to: 'veto',
+          action: 'vetoed_engine_veto',
+          basis: engineVeto.failure,
+          note: engineNote,
+        });
+        return { ...entry, verdict: 'veto', note: engineNote };
+      }
+      if (verdict === 'veto' && !note.includes(engineVeto.failure)) {
+        changed = true;
+        adjustments.push({
+          row,
+          from: verdict,
+          to: verdict,
+          action: 'relabeled_engine_veto',
+          basis: engineVeto.failure,
+          note,
+        });
+        return { ...entry, note: engineNote };
+      }
+      return entry;
+    }
     const check = checksByRow.get(row);
     if (!check) return entry;
     if (check.status === 'steam_against_leg') {

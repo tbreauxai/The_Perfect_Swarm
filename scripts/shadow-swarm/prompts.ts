@@ -18,13 +18,8 @@ import type {
   RowLineMovement,
 } from '../../src/swarm/tools/marketRowBinding.ts';
 import type { ShadowCriticRowTaskEntry } from './types.ts';
-import {
-  buildMovementRuleText,
-  formatMovementFields,
-  SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE,
-  SHADOW_STEAM_MOVE_THRESHOLD_POINTS,
-  SHADOW_STEAM_WINDOW_MINUTES,
-} from './lineMovement.ts';
+import { formatMovementFields } from './lineMovement.ts';
+import { buildEngineVetoRuleText } from './engineVeto.ts';
 import {
   buildManagerTargetLegInstruction,
   MANAGER_WIN_PROBABILITY_INSTRUCTION,
@@ -33,7 +28,6 @@ import {
 import {
   buildSnapshotBoardFreshness,
   formatBoardFreshnessPrompt,
-  SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES,
   SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE,
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
@@ -48,12 +42,10 @@ export const SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION =
   'Judge line movement ONLY between the row placed line (label) and the line check snapshot source; never use outside or live lines not in the prompt. ' +
   'If line check is matched with no movement against the pick, do not cite line movement against the pick. ' +
   'If line check is stale_line_date, stale_line_mismatch, stale_line_missing, or stale_line_age_unavailable, cite that named stale-line reason and never call it line movement; never approve a mismatch, missing source, or unavailable line age. ' +
-  `Use the same freshness threshold as the proposers (${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES} minutes) and the row freshness metadata: ` +
-  `stale_age, stale_date, and stale_market rows must be vetoed with the named stale-line reason; age_unavailable means age cannot be computed and must be vetoed with the named rejection ${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE}. ` +
+  'Freshness, contra-steam, pFinal and edge-hurdle checks are precomputed per row by the shared engine veto module; read engineVeto on each row instead of restating thresholds. ' +
+  'A row with an engineVeto rejection reason (for example stale_leg_line, contra_steam_leg, p_final_below_min, edge_below_min) MUST be vetoed with that named reason, never approved; a skipped check is named and does not fail a row on its own. ' +
+  'A line check marked steam_against_leg is a fresh steam move against the cited side; veto it with that named reason. ' +
   'Compare each row with the same-game signal (fresh line-move side and healthier team); never approve a bare exception. ' +
-  `Steam rule: a row is steam when |delta| > ${SHADOW_STEAM_MOVE_THRESHOLD_POINTS} points ` +
-  `(or > ${SHADOW_STEAM_MOVE_THRESHOLD_MONEYLINE} American odds on moneyline) within ${SHADOW_STEAM_WINDOW_MINUTES} minutes; ` +
-  'opening_missing means no opening line, never zero or current. A leg on the wrong side of a steam move has line check steam_against_leg and MUST be vetoed with that named reason, never approved. ' +
   'Reply with ONE scorecard JSON object matching the CRITIC VERDICT OUTPUT FORMAT in the prompt. ' +
   'Do not emit picks or row_risks. Output strict JSON only.';
 
@@ -325,8 +317,11 @@ export function buildCriticSeatPrompt(
       : '';
     const movement = movementsByRow?.get(String(entry.row || '').toUpperCase());
     const movementText = movement ? ` | movement: ${formatMovementFields(movement)}` : '';
+    const engineVetoText = entry.engineVeto?.failure
+      ? ` | engineVeto: ${entry.engineVeto.failure}`
+      : '';
     return (
-      `${index + 1}. row: ${entry.row} | market: ${entry.market} | side: ${entry.side} | label: ${entry.label} | analyst reason: ${entry.analystReason}${lineCheck}${freshnessText}${movementText}`
+      `${index + 1}. row: ${entry.row} | market: ${entry.market} | side: ${entry.side} | label: ${entry.label} | analyst reason: ${entry.analystReason}${lineCheck}${freshnessText}${movementText}${engineVetoText}`
     );
   });
   const taskBlock = taskLines.length > 0 ? taskLines.join('\n') : '(no cited rows)';
@@ -340,8 +335,8 @@ ${taskBlock}
 
 Audit each enumerated row against the full board and the analyst reasons above. For each row choose one verdict: "approve" (the Manager may use that row), "veto" (reject the row), or "risk" (flag a risk; not approved). Give one short note (1-120 chars) per row with the biggest risk or support. Each veto/risk note must cite a specific defect in that row; general slate-level caution is not a row defect and cannot veto rows individually. A generic label such as "heavy chalk risk" or "bare-exception risk" without the row-specific fact behind it is not a valid veto; real defects (stale line, fresh movement against pick, injury edge, unsupported claim) stay strict.
 Line movement rubric: judge movement ONLY between the row placed line (label) and the line check snapshot source. When line check is matched with movement none or for, the line matches the row source; do not veto or flag it for line movement against the pick. When line check is stale_line_date, stale_line_mismatch, stale_line_missing, or stale_line_age_unavailable, cite that named stale-line reason; never approve a mismatch, missing source, or unavailable line age, and never turn a stale/foreign line into a line-movement veto on every row. Do not compare to current live or outside lines not in this prompt.
-Freshness gate: use the same ${SHADOW_LINE_FRESHNESS_MAX_AGE_MINUTES}-minute threshold as the proposers. A row with freshness stale_age, stale_date, or stale_market (or source date not equal to slate date) is stale and must be vetoed with the named stale-line reason; age_unavailable means the age cannot be computed and must be vetoed with the named rejection ${SHADOW_LINE_FRESHNESS_STALE_AGE_UNAVAILABLE}.
-Opening/current movement and steam: each row carries opening line, current line, each with its own asOf and source, plus delta, direction, current line age, and steam flag. ${buildMovementRuleText()} When line check is steam_against_leg, the row is on the wrong side of a steam move: veto it with the named reason steam_against_leg, never approve silently. If opening=opening_missing, name the opening line missing; never treat it as zero or the current line.
+Engine veto gate: each row carries engineVeto computed by the shared engine rule module (freshness stale line, contra-steam against the picked side, pFinal floor on moneyline, and the dynamic edge hurdle). ${buildEngineVetoRuleText()} When engineVeto is not pass, veto with that named reason and never approve a rejected row. When engineVeto lists skippedChecks, that skipped check does not reject the row; the skipped checks are recorded on the leg under skippedChecks.
+Line movement: each row carries opening line, current line, each with its own asOf and source, plus delta, direction, current line age, and steam flag. When line check is stale_line_date, stale_line_mismatch, stale_line_missing, or stale_line_age_unavailable, veto with that named stale-line reason. When line check is steam_against_leg or engineVeto reports contra_steam_leg, veto with that named reason, never approve silently. If opening=opening_missing, name the opening line missing; never treat it as zero or the current line.
 Compare every row with the same-game signal: the side the fresh line moved toward and the healthier team; never approve a bare exception. Keep vetoes strict for real cited defects.
 
 CRITIC VERDICT OUTPUT FORMAT (this overrides any other output format):

@@ -7,6 +7,7 @@ import {
   type ShadowPickLeg,
 } from './daily.ts';
 import type { ProbabilityCalibrationResult } from '../../src/swarm/feedback/probabilityCalibration.ts';
+import type { EngineVetoSkippedCheck } from './engineVeto.ts';
 
 export type ComparisonStatus =
   | 'compared'
@@ -54,6 +55,7 @@ export interface MatchedLegPair {
   market: string | null;
   line: number | null;
   matchBasis: string;
+  skippedChecks?: EngineVetoSkippedCheck[];
 }
 
 export interface ShadowComparison {
@@ -95,6 +97,7 @@ export interface ShadowComparison {
       line: number | null;
       oddsAmerican: number | null;
       pickReason: string | null;
+      skippedChecks?: EngineVetoSkippedCheck[];
     }>;
     lessonCitations: string[];
   };
@@ -107,6 +110,7 @@ export interface ShadowComparison {
       eventId: string | null;
       market: string | null;
       line: number | null;
+      skippedChecks?: EngineVetoSkippedCheck[];
     }>;
     actualOnly: Array<{
       actualIndex: number;
@@ -747,6 +751,9 @@ export async function runDailyComparison(
       line: leg.line,
       oddsAmerican: leg.oddsAmerican,
       pickReason: leg.pickReason,
+      ...(leg.skippedChecks && leg.skippedChecks.length > 0
+        ? { skippedChecks: leg.skippedChecks }
+        : {}),
     })),
     lessonCitations: pick.lessonCitations.map((citation) => citation.id),
   };
@@ -832,6 +839,9 @@ export async function runDailyComparison(
           market: normalizeMarket(leg.market || actualLeg.market),
           line: leg.line ?? actualLeg.line,
           matchBasis,
+          ...(leg.skippedChecks && leg.skippedChecks.length > 0
+            ? { skippedChecks: leg.skippedChecks }
+            : {}),
         });
       } else {
         shadowOnly.push({
@@ -840,6 +850,9 @@ export async function runDailyComparison(
           eventId: leg.eventId,
           market: normalizeMarket(leg.market),
           line: leg.line,
+          ...(leg.skippedChecks && leg.skippedChecks.length > 0
+            ? { skippedChecks: leg.skippedChecks }
+            : {}),
         });
       }
     }
@@ -861,6 +874,9 @@ export async function runDailyComparison(
         eventId: leg.eventId,
         market: normalizeMarket(leg.market),
         line: leg.line,
+        ...(leg.skippedChecks && leg.skippedChecks.length > 0
+          ? { skippedChecks: leg.skippedChecks }
+          : {}),
       });
     }
   }

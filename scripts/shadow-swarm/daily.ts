@@ -29,6 +29,11 @@ import {
   impliedProbability,
 } from './gradingMath.ts';
 import {
+  applyEngineVetoRules,
+  type EngineVetoLegInput,
+  type EngineVetoSkippedCheck,
+} from './engineVeto.ts';
+import {
   appendPickLogLineToText,
   loadLessonsDocument,
   writeLessonsTextSafely,
@@ -50,6 +55,9 @@ export interface ShadowPickLeg {
   pickReason: string | null;
   lineFreshness?: RowLineFreshness | null;
   lineMovement?: RowLineMovement | null;
+  isSteamMove?: boolean | null;
+  steamDirection?: string | null;
+  skippedChecks?: EngineVetoSkippedCheck[];
 }
 
 export interface ShadowLessonCitation {
@@ -444,17 +452,32 @@ function extractWinProbability(
   };
 }
 
-function extractManagerPicks(manager: any): Array<{ rowId: string; reason: string | null }> {
+function extractManagerPicks(manager: any): Array<{
+  rowId: string;
+  reason: string | null;
+  isSteamMove: boolean | null;
+  steamDirection: string | null;
+}> {
   const picks = Array.isArray(manager?.picks) ? manager.picks : [];
-  const out: Array<{ rowId: string; reason: string | null }> = [];
+  const out: Array<{
+    rowId: string;
+    reason: string | null;
+    isSteamMove: boolean | null;
+    steamDirection: string | null;
+  }> = [];
   for (const pick of picks) {
     if (typeof pick === 'string') {
       const rowMatch = pick.match(/\bR\d+\b/i);
-      out.push({ rowId: rowMatch ? rowMatch[0].toUpperCase() : '', reason: null });
+      out.push({
+        rowId: rowMatch ? rowMatch[0].toUpperCase() : '',
+        reason: null,
+        isSteamMove: null,
+        steamDirection: null,
+      });
       continue;
     }
     if (!pick || typeof pick !== 'object') {
-      out.push({ rowId: '', reason: null });
+      out.push({ rowId: '', reason: null, isSteamMove: null, steamDirection: null });
       continue;
     }
     const rawRow = pick.row ?? pick.rowId ?? pick.row_id;
@@ -469,7 +492,19 @@ function extractManagerPicks(manager: any): Array<{ rowId: string; reason: strin
       return typeof value === 'string' && value.trim() ? [value.trim()] : [];
     });
     if (Array.isArray(pick.reasons)) reasons.push(...pick.reasons.map((v: unknown) => String(v).trim()).filter(Boolean));
-    out.push({ rowId, reason: reasons.length > 0 ? reasons.join(' | ') : null });
+    const rawSteamMove = pick.isSteamMove ?? pick.is_steam_move;
+    const isSteamMove = typeof rawSteamMove === 'boolean' ? rawSteamMove : null;
+    const rawSteamDirection = pick.steamDirection ?? pick.steam_direction;
+    const steamDirection =
+      typeof rawSteamDirection === 'string' && rawSteamDirection.trim()
+        ? rawSteamDirection.trim()
+        : null;
+    out.push({
+      rowId,
+      reason: reasons.length > 0 ? reasons.join(' | ') : null,
+      isSteamMove,
+      steamDirection,
+    });
   }
   return out;
 }
@@ -797,6 +832,7 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     'stale_line_age_unavailable',
   ]);
   const legs: ShadowPickLeg[] = [];
+  const engineLegs: EngineVetoLegInput[] = [];
   const staleLegs: string[] = [];
   for (const pick of managerPicks) {
     const entry = catalog.get(pick.rowId);
@@ -806,6 +842,15 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
         typeof manager.summary === 'string' ? manager.summary.trim() : undefined
       );
     }
+    engineLegs.push({
+      rowId: entry.rowId,
+      eventId: entry.eventId,
+      market: entry.market,
+      selection: entry.selection,
+      oddsAmerican: entry.oddsAmerican,
+      ...(pick.isSteamMove !== null ? { isSteamMove: pick.isSteamMove } : {}),
+      ...(pick.steamDirection ? { steamDirection: pick.steamDirection } : {}),
+    });
     const lineFreshness = entry.lineFreshness || null;
     if (lineFreshness?.stale) {
       const ageText =
@@ -852,6 +897,8 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
       pickReason: pick.reason || `Critic-approved row ${entry.rowId}`,
       lineFreshness,
       lineMovement: entry.lineMovement || null,
+      ...(pick.isSteamMove !== null ? { isSteamMove: pick.isSteamMove } : {}),
+      ...(pick.steamDirection ? { steamDirection: pick.steamDirection } : {}),
     });
   }
   if (staleLegs.length > 0) {
@@ -860,15 +907,31 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
       typeof manager.summary === 'string' ? manager.summary.trim() : undefined
     );
   }
+  const engineVeto = applyEngineVetoRules({
+    legs: engineLegs,
+    rowMath: snapshot.rowMath ?? null,
+    snapshotData: snapshot.data,
+    now: lockNow,
+  });
+  if (engineVeto.failure) {
+    return makeNoPlay(
+      engineVeto.failure,
+      typeof manager.summary === 'string' ? manager.summary.trim() : undefined
+    );
+  }
+  const checkedLegs: ShadowPickLeg[] = legs.map((leg) => {
+    const skipped = engineVeto.skippedChecksByRow[leg.rowId];
+    return skipped && skipped.length > 0 ? { ...leg, skippedChecks: skipped } : leg;
+  });
 
-  const eventIds = legs.map((leg) => leg.eventId);
+  const eventIds = checkedLegs.map((leg) => leg.eventId);
   if (headers.length > 0 && eventIds.some((id) => !id)) {
     return makeNoPlay(
       'one or more picked rows could not be mapped to a snapshot event; refusing to lock an ambiguous parlay',
       typeof manager.summary === 'string' ? manager.summary.trim() : undefined
     );
   }
-  const legIdentities = legs.map((leg) => canonicalLegIdentity(leg));
+  const legIdentities = checkedLegs.map((leg) => canonicalLegIdentity(leg));
   if (new Set(legIdentities).size !== legIdentities.length) {
     return makeNoPlay(
       'duplicate leg detected (same event, market, and selection); a 3-leg parlay needs 3 unique legs',
@@ -888,13 +951,13 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
   const stake = extractStake(manager);
   const { confidence, source: confidenceSource } = extractConfidence(manager, report);
   let parlayDecimalOdds: number | null = null;
-  if (legs.every((leg) => leg.oddsDecimal !== null)) {
+  if (checkedLegs.every((leg) => leg.oddsDecimal !== null)) {
     parlayDecimalOdds = roundTo(
-      legs.reduce((product, leg) => product * (leg.oddsDecimal as number), 1),
+      checkedLegs.reduce((product, leg) => product * (leg.oddsDecimal as number), 1),
       4
     );
   }
-  const reasoning = selectPickReasoning(manager, legs, criticNotesByRow(report));
+  const reasoning = selectPickReasoning(manager, checkedLegs, criticNotesByRow(report));
 
   return {
     ...base,
@@ -906,9 +969,9 @@ export function buildLockedPick(params: BuildLockedPickParams): ShadowLockedPick
     winProbability: statedWinProbability,
     winProbabilitySource: explicitWinProbability?.source ?? null,
     probabilityCalibration,
-    legs,
+    legs: checkedLegs,
     parlay: {
-      legCount: legs.length,
+      legCount: checkedLegs.length,
       decimalOdds: parlayDecimalOdds,
       americanOdds: decimalToAmerican(parlayDecimalOdds),
     },
