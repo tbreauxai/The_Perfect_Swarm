@@ -16,6 +16,9 @@ import {
 /** Visible-answer room used when the caller does not pass a maxTokens cap. */
 export const DEFAULT_VISIBLE_ANSWER_TOKENS = 800;
 
+/** Full-thinking default when no seat config names a level. */
+export const DEFAULT_THINKING_LEVEL = 'high';
+
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
 /** Per-level multiplier on the model base reasoning reserve. */
@@ -71,7 +74,7 @@ export function normalizeThinkingLevel(value?: unknown): ThinkingLevel | undefin
 /** Resolves the configured thinking level from a level string or call config. */
 export function resolveThinkingLevel(input?: unknown): ThinkingLevel {
   if (typeof input === 'string') {
-    return normalizeThinkingLevel(input) ?? 'low';
+    return normalizeThinkingLevel(input) ?? DEFAULT_THINKING_LEVEL;
   }
   const cfg = (input && typeof input === 'object' ? input : {}) as Record<string, any>;
   const raw =
@@ -82,7 +85,7 @@ export function resolveThinkingLevel(input?: unknown): ThinkingLevel {
     cfg.reasoning_effort ??
     cfg.reasoningEffort ??
     cfg.reasoning?.effort;
-  return normalizeThinkingLevel(raw) ?? 'low';
+  return normalizeThinkingLevel(raw) ?? DEFAULT_THINKING_LEVEL;
 }
 
 function isRaisedOutputCapFamily(provider: string, model: string): boolean {
@@ -149,7 +152,7 @@ export function getSeatOutputCap(
   const seatClass = classifySeatOutputClass(role, id);
   const profile = getModelOutputProfile(provider, model);
   const practicalMaxOutputTokens = getPracticalMaxOutputTokens(provider, model, role, id);
-  const thinkingLevel = normalizeThinkingLevel(options.thinkingLevel) ?? 'low';
+  const thinkingLevel = normalizeThinkingLevel(options.thinkingLevel) ?? DEFAULT_THINKING_LEVEL;
   const multiplier = THINKING_RESERVE_MULTIPLIERS[thinkingLevel];
   const baseReserve = options.reasoningDisabled ? 0 : profile.reasoningReserveTokens;
   const thinkingTokens = Math.ceil(baseReserve * multiplier);

@@ -114,20 +114,20 @@ describe("OpenRouter model routing", () => {
     });
     expect(bodies[1].response_format).toEqual({ type: "json_object" });
     expect(bodies[0].model).toBe(ULTRA);
-    expect(bodies[0].max_tokens).toBe(6608);
+    expect(bodies[0].max_tokens).toBe(16848);
     expect(captures.length).toBeGreaterThanOrEqual(2);
     expect(captures[0]).toMatchObject({
       source: "provider",
       provider: "openrouter",
       model: ULTRA,
-      maxTokens: 6608,
+      maxTokens: 16848,
       responseFormat: {
         type: "json_schema",
         json_schema: { name: "swarm_response", strict: true, schema },
       },
     });
     expect(captures[0].body.model).toBe(ULTRA);
-    expect(captures[0].body.max_tokens).toBe(6608);
+    expect(captures[0].body.max_tokens).toBe(16848);
     expect(JSON.stringify(captures[0].body.messages)).toContain("system rules");
     expect(JSON.stringify(captures[0].body.messages)).toContain("hi");
     expect(captures[1].responseFormat).toEqual({ type: "json_object" });
