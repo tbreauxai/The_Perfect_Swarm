@@ -325,6 +325,76 @@ describe('Stage 2 streaming providers', () => {
     expect(lines.some((line) => line.includes('[stream-path]') && line.includes('path=unary_fallback'))).toBe(true);
   });
 
+  it('sends stream_options.include_usage and strips it on a 400 retry', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const bodies: any[] = [];
+    const fetchMock = vi.fn(async (_url: string, init: any) => {
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      if (bodies.length === 1) {
+        return new Response(JSON.stringify({ error: { message: 'Unsupported parameter: stream_options' } }), {
+          status: 400,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      const sse = sseEvent({ choices: [{ delta: { content: '{"ok":true}' }, finish_reason: 'stop' }] }) + sseEvent('[DONE]');
+      return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const result = await executeOpenAiCompatibleChat(openAiOptions(), openAiConfig());
+    expect(result).toBe('{"ok":true}');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0].stream_options).toEqual({ include_usage: true });
+    expect(bodies[1].stream_options).toBeUndefined();
+    expect(bodies[1].response_format).toEqual({ type: 'json_object' });
+  });
+
+  it('rejects a Cloudflare one-token SSE stream with no finish reason as incomplete_stream', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sse = sseEvent({ response: 'x' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+
+    await expect(executeOpenAiCompatibleChat(openAiOptions(), openAiConfig()))
+      .rejects.toThrow(/\[PARSE_FAILED:incomplete_stream\].*x/);
+  });
+
+  it('accepts Cloudflare chunk.response text when a later chunk has a finish reason', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sse = sseEvent({ response: '{"ok":' }) + sseEvent({ response: 'true}', finish_reason: 'stop' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+
+    const result = await executeOpenAiCompatibleChat(openAiOptions(), openAiConfig());
+    expect(result).toBe('{"ok":true}');
+  });
+
+  it('logs expanded [seat-shape] streaming fields', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sse = sseEvent({ choices: [{ delta: { reasoning_content: 'hidden ' } }] })
+      + sseEvent({ choices: [{ delta: { content: '{"ok":true}' }, finish_reason: 'stop' }], usage: { prompt_tokens: 100, completion_tokens: 20, completion_tokens_details: { reasoning_tokens: 12 } } })
+      + sseEvent('[DONE]');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(sse, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+
+    const result = await executeOpenAiCompatibleChat(openAiOptions(), openAiConfig());
+    expect(result).toBe('{"ok":true}');
+    const shape = warn.mock.calls.map((args) => args.join(' ')).filter((line) => line.includes('[seat-shape]')).at(-1) || '';
+    expect(shape).toMatch(/ttftMs=\d+/);
+    expect(shape).toMatch(/firstVisibleMs=\d+/);
+    expect(shape).toContain('thinkingTokens=12');
+    expect(shape).toMatch(/visibleTokens=\d+/);
+    expect(shape).toMatch(/thinkingTokPerSec=\d/);
+    expect(shape).toMatch(/stopTrigger=(json_complete|finish_reason)/);
+  });
+
   it('Gemini streams thought parts separately, reassembles visible JSON, and closes early', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const chunks = [

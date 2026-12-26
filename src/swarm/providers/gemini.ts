@@ -8,7 +8,7 @@ import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
 import { GEMINI_REQUEST_POLICY, getModelOutputProfile, isGeminiProposerSeat } from '../capabilityRegistry.ts';
 import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, recordObservedThinkingRate, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
-import { StreamWatchdog, isVisibleJsonComplete, visibleAnswerCapExceeded } from './streaming.ts';
+import { StreamWatchdog, isVisibleJsonComplete, visibleAnswerCapExceeded, type StreamWatchdogMetrics } from './streaming.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 
 export function isGemini3Or4Model(modelName: string): boolean {
@@ -26,7 +26,7 @@ export function isGemini36PlusOr4Model(modelName: string): boolean {
     return /^gemini-(?:3\.(?:[6-9]|\d{2,})|4)(?:[-.]|$)/i.test(norm);
 }
 
-export const GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS = 120_000;
+export const GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS = 20_000;
 
 const VALID_THINKING_LEVELS: Record<string, ThinkingLevel> = {
     minimal: ThinkingLevel.MINIMAL,
@@ -56,7 +56,6 @@ export function buildGeminiRequestConfig(
     delete reqConfig.reasoning_effort;
     delete reqConfig.reasoningEffort;
     delete reqConfig.zodSchema;
-    delete reqConfig.responseJsonSchema;
     delete reqConfig.strictJsonSchema;
     delete reqConfig.onProviderRequest;
     delete reqConfig.onRequest;
@@ -106,8 +105,11 @@ export function buildGeminiRequestConfig(
     if (toolsPresent) {
         delete reqConfig.responseMimeType;
         delete reqConfig.responseSchema;
+        delete reqConfig.responseJsonSchema;
         delete reqConfig.tools;
         delete reqConfig.toolChoice;
+    } else if (reqConfig.responseMimeType !== 'application/json') {
+        delete reqConfig.responseJsonSchema;
     }
 
     if (isGemini3Or4Model(effectiveModelName)) {
@@ -168,10 +170,11 @@ export function buildGeminiRequestConfig(
         if (resolvedLevel) {
             reqConfig.thinkingConfig = {
                 ...(rawThinkingConfig || {}),
-                thinkingLevel: resolvedLevel
+                thinkingLevel: resolvedLevel,
+                includeThoughts: !isProbeRole
             };
         } else if (rawThinkingConfig && Object.keys(rawThinkingConfig).length > 0) {
-            reqConfig.thinkingConfig = rawThinkingConfig;
+            reqConfig.thinkingConfig = { ...rawThinkingConfig, includeThoughts: !isProbeRole };
         } else {
             delete reqConfig.thinkingConfig;
         }
@@ -231,7 +234,20 @@ export class GeminiAdapter implements ProviderAdapter {
         const logStreamPath = (path: 'stream' | 'unary', reason?: string): void => {
             console.warn(`[stream-path] provider=${this.providerName} model=${effectiveModelName} path=${path}${reason ? ` reason=${reason}` : ''}`);
         };
-        const logSeatShape = (cfg: any, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0, completionTokens = 0, streamed = false): void => {
+        const logSeatShape = (
+            cfg: any,
+            promptTokens: number,
+            finishReason = 'unknown',
+            thoughtsTokenCount = 0,
+            completionTokens = 0,
+            streamed = false,
+            extras?: {
+                metrics?: StreamWatchdogMetrics | null;
+                stopTrigger?: string | null;
+                visibleText?: string;
+                thinkingTokPerSec?: number | null;
+            }
+        ): void => {
             if (options.role === BILLING_PREFLIGHT_ROLE) return;
             const wireCap = Number(cfg?.maxOutputTokens) || 0;
             console.warn(formatSeatShapeLog({
@@ -253,7 +269,13 @@ export class GeminiAdapter implements ProviderAdapter {
                 stream: streamed,
                 finishReason,
                 completionTokens,
-                thoughtsTokenCount
+                thoughtsTokenCount,
+                ttftMs: extras?.metrics?.ttftMs ?? null,
+                firstVisibleMs: extras?.metrics?.firstVisibleMs ?? null,
+                thinkingTokens: thoughtsTokenCount,
+                visibleTokens: extras?.visibleText !== undefined ? estimateTokens(extras.visibleText) : null,
+                thinkingTokPerSec: extras?.thinkingTokPerSec ?? null,
+                stopTrigger: extras?.stopTrigger ?? null
             }));
         };
 
@@ -395,10 +417,12 @@ export class GeminiAdapter implements ProviderAdapter {
                     if (Array.isArray(parts)) {
                         for (const part of parts) {
                             if (part?.thought === true) {
+                                watchdog.noteThoughtChunk();
                                 if (typeof part?.text === 'string') progress.thinkingChars += part.text.length;
                                 continue;
                             }
                             if (typeof part?.text !== 'string' || !part.text.length) continue;
+                            watchdog.noteVisibleChunk();
                             visibleText += part.text;
                             if (visibleAnswerCapExceeded(visibleText, visibleAnswerCap)) {
                                 stopReason = 'visible_cap';
@@ -410,6 +434,7 @@ export class GeminiAdapter implements ProviderAdapter {
                             }
                         }
                     } else if (typeof chunk?.text === 'string' && chunk.text.length) {
+                        watchdog.noteVisibleChunk();
                         visibleText += chunk.text;
                         if (visibleAnswerCapExceeded(visibleText, visibleAnswerCap)) {
                             stopReason = 'visible_cap';
@@ -431,14 +456,24 @@ export class GeminiAdapter implements ProviderAdapter {
                 removeAbortListener?.();
                 if (signal) signal.removeEventListener('abort', onAbort);
             }
-            const resolvedFinish = finishReason || (stopReason === 'visible_cap' ? 'MAX_TOKENS' : 'STOP');
+            const resolvedFinish = finishReason || (
+                stopReason === 'visible_cap' ? 'MAX_TOKENS' : (stopReason === 'json_complete' ? 'STOP' : 'incomplete_stream')
+            );
+            const streamMetrics = watchdog.getMetrics();
+            const stopTrigger = stopReason === 'visible_cap'
+                ? 'visible_cap'
+                : stopReason === 'json_complete'
+                    ? 'json_complete'
+                    : (finishReason ? 'finish_reason' : 'incomplete_stream');
             return {
                 text: visibleText,
                 candidates: [{
                     content: { parts: visibleText ? [{ text: visibleText }] : [] },
                     finishReason: resolvedFinish
                 }],
-                ...(usageMetadata ? { usageMetadata } : {})
+                ...(usageMetadata ? { usageMetadata } : {}),
+                __streamMetrics: streamMetrics,
+                __stopTrigger: stopTrigger
             };
         };
 
@@ -572,13 +607,25 @@ export class GeminiAdapter implements ProviderAdapter {
             const finishReason = String(response?.candidates?.[0]?.finishReason ?? response?.finishReason ?? '');
             const thoughtsTokenCount = Number(response?.usageMetadata?.thoughtsTokenCount) || 0;
             const completionTokenCount = Number(response?.usageMetadata?.candidatesTokenCount) || 0;
+            const streamMetrics: StreamWatchdogMetrics | null = response?.__streamMetrics ?? null;
+            const shapeSpanMs = Math.max(1, streamMetrics?.elapsedMs ?? durationMs);
+            const shapeThinkingTokens = thoughtsTokenCount || observedThoughtTokens;
+            const thinkingTokPerSec = shapeThinkingTokens > 0 && shapeSpanMs > 0
+                ? Math.round((shapeThinkingTokens / (shapeSpanMs / 1000)) * 100) / 100
+                : null;
             logSeatShape(
                 activeConfig,
                 Number(response.usageMetadata?.promptTokenCount) || estimatedPromptTokens,
                 finishReason || 'unknown',
                 thoughtsTokenCount,
                 completionTokenCount,
-                attemptUsedStream
+                attemptUsedStream,
+                {
+                    metrics: streamMetrics,
+                    stopTrigger: response?.__stopTrigger ?? (attemptUsedStream ? 'unknown' : 'unary'),
+                    visibleText: rawText,
+                    thinkingTokPerSec
+                }
             );
             const isMaxTokens = /MAX_TOKENS/i.test(finishReason);
 
@@ -605,6 +652,29 @@ export class GeminiAdapter implements ProviderAdapter {
             }
 
             const sanitized = sanitizeModelOutput(rawText, isJson);
+            if (/incomplete_stream/i.test(finishReason)) {
+                let completeJson = false;
+                if (sanitized.trim()) {
+                    try {
+                        JSON.parse(sanitized);
+                        completeJson = true;
+                    } catch {
+                        completeJson = false;
+                    }
+                }
+                if (!completeJson) {
+                    const rawSnippet = (sanitized || rawText || '[INCOMPLETE_STREAM]').replace(/\s+/g, ' ').slice(0, 120);
+                    const incompleteErr: any = new Error(
+                        `[PARSE_FAILED:incomplete_stream] Gemini output ended without a finish reason (maxOutputTokens=${reqConfig.maxOutputTokens}): ${rawSnippet}`
+                    );
+                    incompleteErr.parseFailed = true;
+                    incompleteErr.truncatedJson = true;
+                    incompleteErr.reason = 'incomplete_stream';
+                    incompleteErr.finishReason = finishReason;
+                    incompleteErr.rawSnippet = rawSnippet;
+                    throw incompleteErr;
+                }
+            }
             if (isMaxTokens && options.role !== 'catalog-probe' && options.role !== 'billing-preflight') {
                 const strippedRaw = rawText
                     .replace(/<think>[\s\S]*?<\/think>/gi, '')

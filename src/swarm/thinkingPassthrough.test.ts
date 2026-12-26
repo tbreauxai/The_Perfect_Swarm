@@ -149,7 +149,7 @@ describe('thinking level pass-through', () => {
       expect(seatBodies.length).toBeGreaterThanOrEqual(1);
       for (const body of seatBodies) {
         expect(body.reasoning_effort).toBe('high');
-        expect(body.chat_template_kwargs).toEqual({ enable_thinking: true });
+        expect(body.chat_template_kwargs).toBeUndefined();
         expect(body.reasoning_budget).toBeUndefined();
       }
       const thinkingLines = warnSpy.mock.calls

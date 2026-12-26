@@ -460,7 +460,7 @@ describe('Stage 1 thinking output budget', () => {
     const [nvidiaBody, openRouterBody, cloudflareBody, groqBody] = bodies;
     expect(nvidiaBody.reasoning_effort).toBe('high');
     expect(nvidiaBody.max_tokens).toBe(22_816);
-    expect(nvidiaBody.chat_template_kwargs).toEqual({ enable_thinking: true });
+    expect(nvidiaBody.chat_template_kwargs).toBeUndefined();
     expect(gemini.thinkingConfig?.thinkingLevel).toBe('MEDIUM');
     expect(openRouterBody.reasoning_effort).not.toBe('low');
     expect(openRouterBody.reasoning?.effort).not.toBe('low');
@@ -506,7 +506,7 @@ describe('Stage 1 thinking output budget', () => {
     }).catch(() => {});
     expect(bodies.at(-1).max_tokens).toBe(13_600);
     expect(bodies.at(-1).reasoning_effort).toBe('medium');
-    expect(bodies.at(-1).chat_template_kwargs?.enable_thinking).toBe(true);
+    expect(bodies.at(-1).chat_template_kwargs).toBeUndefined();
   });
 
   it('defaults the a1 NVIDIA lightning fallback to high (14,336 reserve, 15,648 wire cap)', async () => {

@@ -479,12 +479,13 @@ describe('Consolidated Spec (wf-1795448851648 + Nov 2026 Gemini Catalog): S1–S
       clock.advance(MODEL_COOLDOWN_MS + 1);
       expect(limiter.isAvailable('gemini', 'gemini-3.5-flash-lite')).toBe(true);
 
-      // Any Gemini 429 parks Gemini for the rest of the run, including siblings.
+      // A model-scoped Gemini 429 parks only that model for the rest of the run.
       limiter.recordFailure('gemini', 'gemini-3.5-flash-lite', '[RATE_LIMIT_429] 429 rate limit per-minute');
       clock.advance(1000);
       expect(limiter.isAvailable('gemini', 'gemini-3.5-flash-lite')).toBe(false);
-      expect(limiter.isAvailable('gemini', 'gemini-3.1-flash-lite')).toBe(false);
-      expect(limiter.getSkipReason('gemini', 'gemini-3.1-flash-lite')).toContain('rate_limited');
+      expect(limiter.getSkipReason('gemini', 'gemini-3.5-flash-lite')).toContain('rate_limited');
+      expect(limiter.isAvailable('gemini', 'gemini-3.1-flash-lite')).toBe(true);
+      expect(limiter.getSkipReason('gemini', 'gemini-3.1-flash-lite')).toBeNull();
     });
   });
 

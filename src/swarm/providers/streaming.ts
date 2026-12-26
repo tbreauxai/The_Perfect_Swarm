@@ -5,6 +5,18 @@ export const STREAM_CHUNK_IDLE_TIMEOUT_MS = 15_000;
 
 export type StreamTimeoutKind = 'first_chunk' | 'chunk_idle' | 'hard_ceiling';
 
+export interface StreamWatchdogMetrics {
+  startedAt: number;
+  firstChunkAt: number | null;
+  firstVisibleAt: number | null;
+  lastChunkAt: number | null;
+  thoughtChunks: number;
+  visibleChunks: number;
+  ttftMs: number | null;
+  firstVisibleMs: number | null;
+  elapsedMs: number;
+}
+
 export interface StreamWatchdogOptions {
   providerLabel: string;
   hardTimeoutMs: number;
@@ -48,6 +60,12 @@ export class StreamWatchdog {
   private idleTimer: any;
   private hardTimer: any;
   private firstChunkSeen = false;
+  private readonly startedAt = Date.now();
+  private firstChunkAt: number | null = null;
+  private firstVisibleAt: number | null = null;
+  private lastChunkAt: number | null = null;
+  private thoughtChunks = 0;
+  private visibleChunks = 0;
   private disposed = false;
   private rejectStop!: (err: Error) => void;
   private readonly stopPromise: Promise<never>;
@@ -69,6 +87,9 @@ export class StreamWatchdog {
 
   touch(): void {
     if (this.disposed) return;
+    const now = Date.now();
+    if (this.firstChunkAt === null) this.firstChunkAt = now;
+    this.lastChunkAt = now;
     if (!this.firstChunkSeen) {
       this.firstChunkSeen = true;
       clearTimeout(this.firstTimer);
@@ -76,6 +97,30 @@ export class StreamWatchdog {
     }
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => this.fire('chunk_idle'), this.chunkIdleTimeoutMs);
+  }
+
+  noteThoughtChunk(): void {
+    this.thoughtChunks += 1;
+  }
+
+  noteVisibleChunk(): void {
+    this.visibleChunks += 1;
+    if (this.firstVisibleAt === null) this.firstVisibleAt = Date.now();
+  }
+
+  getMetrics(): StreamWatchdogMetrics {
+    const end = this.lastChunkAt ?? Date.now();
+    return {
+      startedAt: this.startedAt,
+      firstChunkAt: this.firstChunkAt,
+      firstVisibleAt: this.firstVisibleAt,
+      lastChunkAt: this.lastChunkAt,
+      thoughtChunks: this.thoughtChunks,
+      visibleChunks: this.visibleChunks,
+      ttftMs: this.firstChunkAt !== null ? Math.max(0, this.firstChunkAt - this.startedAt) : null,
+      firstVisibleMs: this.firstVisibleAt !== null ? Math.max(0, this.firstVisibleAt - this.startedAt) : null,
+      elapsedMs: Math.max(0, end - this.startedAt),
+    };
   }
 
   race<T>(promise: Promise<T>): Promise<T> {

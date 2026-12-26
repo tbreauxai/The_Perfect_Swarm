@@ -53,12 +53,13 @@ describe('GeminiAdapter', () => {
         expect(generateContentMock.mock.calls[0]?.[0].config.reasoning).toBeUndefined();
     });
 
-    it('L85: does not pass responseJsonSchema to Gemini config', async () => {
+    it('L85: forwards responseJsonSchema in JSON mode without tools', async () => {
         const generateContentMock = vi.fn().mockResolvedValue({
             text: '{"result":"ok"}',
             usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 }
         });
         const adapter = new GeminiAdapter();
+        const schema = { type: 'object', required: ['picks'] };
         await adapter.call({
             modelName: 'gemini-2.5-flash',
             prompt: 'Test prompt',
@@ -66,11 +67,46 @@ describe('GeminiAdapter', () => {
             aiClient: { models: { generateContent: generateContentMock } } as any,
             config: {
                 responseMimeType: 'application/json',
-                responseJsonSchema: { type: 'object', required: ['picks'] }
+                responseJsonSchema: schema
             }
         });
-        expect(generateContentMock.mock.calls[0]?.[0].config.responseJsonSchema).toBeUndefined();
+        expect(generateContentMock.mock.calls[0]?.[0].config.responseJsonSchema).toEqual(schema);
         expect(generateContentMock.mock.calls[0]?.[0].config.responseMimeType).toBe('application/json');
+
+        await adapter.call({
+            modelName: 'gemini-2.5-flash',
+            prompt: 'Test prompt',
+            apiKey: 'fake-key',
+            aiClient: { models: { generateContent: generateContentMock } } as any,
+            config: {
+                responseMimeType: 'application/json',
+                responseJsonSchema: schema,
+                tools: [{ type: 'function', function: { name: 'get_matchup', parameters: { type: 'object', properties: {} } } }]
+            }
+        });
+        expect(generateContentMock.mock.calls[1]?.[0].config.responseJsonSchema).toBeUndefined();
+    });
+
+    it('turns Gemini thoughts on for seat calls and off for probe calls', () => {
+        const seat = buildGeminiRequestConfig('gemini-3.8-flash', {
+            modelName: 'gemini-3.8-flash',
+            prompt: 'Propose picks',
+            apiKey: 'fake-key',
+            role: 'Quant Proposer',
+            agentId: 'a1',
+            config: { maxTokens: 800 }
+        });
+        expect(seat.thinkingConfig?.thinkingLevel).toBe('MEDIUM');
+        expect(seat.thinkingConfig?.includeThoughts).toBe(true);
+
+        const probe = buildGeminiRequestConfig('gemini-3.8-flash', {
+            modelName: 'gemini-3.8-flash',
+            prompt: 'Reply ok',
+            apiKey: 'fake-key',
+            role: 'catalog-probe',
+            config: { maxTokens: 8 }
+        });
+        expect(probe.thinkingConfig?.includeThoughts).toBe(false);
     });
 
     it('retries without responseMimeType if model throws 400/INVALID_ARGUMENT on format', async () => {
@@ -278,11 +314,12 @@ describe('GeminiAdapter', () => {
             expect(generateContent).toHaveBeenCalledTimes(1);
             expect(nvidiaCalls).toBe(1);
             expect(globalProviderLimiter.getSkipReason('gemini', 'gemini-3.8-flash')).toContain('rate_limited');
+            expect(globalProviderLimiter.getSkipReason('gemini', 'gemini-3.5-flash-lite')).toBeNull();
             const warnLines = warnSpy.mock.calls.map((args) => args.join(' '));
             expect(warnLines.some((line) =>
                 line.includes('[seat-park]') &&
                 line.includes('provider=gemini') &&
-                line.includes('scope=run') &&
+                line.includes('scope=model') &&
                 line.includes('reason=rate_limited')
             )).toBe(true);
         } finally {
@@ -472,18 +509,21 @@ describe('GeminiAdapter', () => {
         expect(cfg.thinkingConfig?.thinkingLevel).toBe('LOW');
     });
 
-    it('waits past the old 20s first-chunk timeout for Gemini high thinking', async () => {
-        expect(GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS).toBe(120_000);
+    it('parks a stalled Gemini stream at 20s with a no-retry first-chunk timeout', async () => {
+        expect(GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS).toBe(20_000);
         vi.useFakeTimers();
         const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
         try {
-            const json = '{"summary":"late first chunk ok","picks":[]}';
+            let streamCalls = 0;
             const aiClient = {
                 models: {
-                    generateContentStream: vi.fn(async () => (async function* () {
-                        await new Promise((resolve) => setTimeout(resolve, 60_000));
-                        yield { text: json, candidates: [{ content: { parts: [{ text: json }] }, finishReason: 'STOP' }] };
-                    })())
+                    generateContentStream: vi.fn(async () => {
+                        streamCalls += 1;
+                        return (async function* () {
+                            await new Promise((resolve) => setTimeout(resolve, 60_000));
+                            yield { text: '{"summary":"late"}', candidates: [{ content: { parts: [{ text: '{"summary":"late"}' }] }, finishReason: 'STOP' }] };
+                        })();
+                    })
                 }
             };
             const resultPromise = new GeminiAdapter().call({
@@ -496,9 +536,13 @@ describe('GeminiAdapter', () => {
                 timeoutMs: 120_000,
                 config: { responseMimeType: 'application/json', thinkingLevel: 'high', bypassCache: true }
             });
-            const expectation = expect(resultPromise).resolves.toContain('late first chunk ok');
-            await vi.advanceTimersByTimeAsync(60_000);
+            const expectation = expect(resultPromise).rejects.toMatchObject({
+                streamNoRetryTimeout: true,
+                message: expect.stringMatching(/first chunk timed out after 20000ms/i)
+            });
+            await vi.advanceTimersByTimeAsync(20_000);
             await expectation;
+            expect(streamCalls).toBe(1);
         } finally {
             warnSpy.mockRestore();
             vi.useRealTimers();
@@ -523,11 +567,11 @@ describe('GeminiAdapter', () => {
                 agentId: 'a1',
                 apiKey: 'fake-key',
                 aiClient: aiClient as any,
-                timeoutMs: 30_000,
+                timeoutMs: 12_000,
                 config: { responseMimeType: 'application/json', thinkingLevel: 'high', bypassCache: true }
             });
-            const expectation = expect(resultPromise).rejects.toThrow(/first chunk timed out after 30000ms/i);
-            await vi.advanceTimersByTimeAsync(30_000);
+            const expectation = expect(resultPromise).rejects.toThrow(/first chunk timed out after 12000ms/i);
+            await vi.advanceTimersByTimeAsync(12_000);
             await expectation;
         } finally {
             warnSpy.mockRestore();

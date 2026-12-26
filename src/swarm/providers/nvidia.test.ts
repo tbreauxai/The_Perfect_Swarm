@@ -298,7 +298,7 @@ describe('NvidiaAdapter', () => {
             });
             expect(capturedBody.response_format).toEqual({ type: 'json_object' });
             expect(capturedBody.reasoning_effort).toBe('medium');
-            expect(capturedBody.chat_template_kwargs?.enable_thinking).toBe(true);
+            expect(capturedBody.chat_template_kwargs).toBeUndefined();
             expect(capturedTimeouts[0]).toBeGreaterThanOrEqual(NVIDIA_ULTRA_MIN_TIMEOUT_MS);
             expect(capturedTimeouts[0]).toBeLessThanOrEqual(NVIDIA_ULTRA_MAX_TIMEOUT_MS);
             expect(capturedTimeouts[0]).toBeGreaterThanOrEqual(60000);
@@ -340,7 +340,7 @@ describe('NvidiaAdapter', () => {
                 timeoutMs: 15000
             });
             expect(capturedBody.reasoning_effort).toBe('medium');
-            expect(capturedBody.chat_template_kwargs?.enable_thinking).toBe(true);
+            expect(capturedBody.chat_template_kwargs).toBeUndefined();
             expect(capturedTimeouts[0]).toBeGreaterThanOrEqual(NVIDIA_ULTRA_MIN_TIMEOUT_MS);
             expect(capturedTimeouts[0]).toBeLessThanOrEqual(NVIDIA_ULTRA_MAX_TIMEOUT_MS);
             expect(capturedTimeouts[0]).toBeGreaterThanOrEqual(60000);
@@ -559,7 +559,7 @@ describe('NvidiaAdapter', () => {
         expect(capturedBody.response_format).toEqual({ type: 'json_object' });
         expect(capturedBody.reasoning_effort).toBe('medium');
         expect(capturedBody.reasoning_effort).not.toBe('none');
-        expect(capturedBody.chat_template_kwargs?.enable_thinking).toBe(true);
+        expect(capturedBody.chat_template_kwargs).toBeUndefined();
         expect(result).toBe('{"reasoning_output":"valid"}');
     });
 
@@ -631,7 +631,7 @@ describe('NvidiaAdapter', () => {
                 config: { responseMimeType: 'application/json', maxTokens: 4096 }
             })).rejects.toThrow(/\[TIMEOUT\]/);
             expect(attempts).toBe(2);
-            expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
+            expect(capturedBodies[0].chat_template_kwargs).toBeUndefined();
             expect(capturedBodies[0].reasoning_effort).toBe('high');
             expect(capturedBodies[0].max_tokens).toBe(26_112);
             expect(capturedTimeouts).toEqual([MARKET_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS]);
@@ -666,7 +666,7 @@ describe('NvidiaAdapter', () => {
         });
 
         expect(capturedBody.max_tokens).toBe(23_216);
-        expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
+        expect(capturedBody.chat_template_kwargs).toBeUndefined();
     });
 
     it('L42: Nemotron 3.5 Super reasoning-length empty completion fails once with thinking ON (no same-model retry)', async () => {
@@ -708,7 +708,7 @@ describe('NvidiaAdapter', () => {
         })).rejects.toThrow(/\[EMPTY_REASONING\]/);
 
         expect(capturedBodies).toHaveLength(1);
-        expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
+        expect(capturedBodies[0].chat_template_kwargs).toBeUndefined();
         expect(capturedBodies[0].reasoning_effort).toBe('medium');
     });
 
@@ -737,7 +737,7 @@ describe('NvidiaAdapter', () => {
         });
 
         expect(capturedBody.max_tokens).toBe(13_600);
-        expect(capturedBody.chat_template_kwargs).toEqual({ enable_thinking: true });
+        expect(capturedBody.chat_template_kwargs).toBeUndefined();
     });
 
     it('logs one [seat-shape] line per attempt with provider prompt tokens and tool schema size', async () => {
@@ -770,7 +770,7 @@ describe('NvidiaAdapter', () => {
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[seat-shape]'));
             expect(shapeLines).toEqual([
-                `[seat-shape] seat=a2 provider=nvidia model=nvidia/nemotron-3.5-super-vl-120b-a12b thinkingLevel=high visibleCap=12000 wireCap=34016 promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=34016 stream=false finishReason=stop completionTokens=9100 thoughtsTokenCount=0`
+                `[seat-shape] seat=a2 provider=nvidia model=nvidia/nemotron-3.5-super-vl-120b-a12b thinkingLevel=high visibleCap=12000 wireCap=34016 promptTokens=5734 tools=2 toolSchemaChars=${JSON.stringify(tools).length} maxTokens=34016 stream=false finishReason=stop completionTokens=9100 thoughtsTokenCount=0 ttftMs=unknown firstVisibleMs=unknown thinkingTokens=0 visibleTokens=9100 thinkingTokPerSec=unknown stopTrigger=unary`
             ]);
         } finally {
             warnSpy.mockRestore();
@@ -843,12 +843,11 @@ describe('NvidiaAdapter', () => {
 
         expect(capturedBodies).toHaveLength(1);
         expect(capturedBodies[0].reasoning_effort).toBe('high');
-        expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
-        expect(capturedBodies[0].chat_template_kwargs.low_effort).toBeUndefined();
+        expect(capturedBodies[0].chat_template_kwargs).toBeUndefined();
         expect(capturedBodies[0].reasoning_budget).toBeUndefined();
     });
 
-    it('removes numeric reasoning_budget from Ultra, Lightning, Nano Omni and Nemotron 3 Super bodies', async () => {
+    it('sends reasoning_budget only on Lightning and omits chat_template_kwargs on reasoning models', async () => {
         const adapter = new NvidiaAdapter();
         const models = [
             'nvidia/nemotron-3-ultra-550b-a55b',
@@ -882,10 +881,47 @@ describe('NvidiaAdapter', () => {
 
         expect(capturedBodies).toHaveLength(models.length);
         for (const body of capturedBodies) {
-            expect(body.reasoning_budget).toBeUndefined();
             expect(body.reasoning_effort).toBe('medium');
-            expect(body.chat_template_kwargs).toEqual({ enable_thinking: true });
+            expect(body.chat_template_kwargs).toBeUndefined();
         }
+        expect(capturedBodies[0].reasoning_budget).toBeUndefined();
+        expect(capturedBodies[1].reasoning_budget).toBeGreaterThan(0);
+        expect(capturedBodies[2].reasoning_budget).toBeUndefined();
+        expect(capturedBodies[3].reasoning_budget).toBeUndefined();
+    });
+
+    it('strips reasoning_budget on a Lightning 400 rejection and retries once', async () => {
+        const adapter = new NvidiaAdapter();
+        const capturedBodies: any[] = [];
+        globalThis.fetch = vi.fn().mockImplementation(async (_url: string, opts: any) => {
+            capturedBodies.push(JSON.parse(opts.body));
+            if (capturedBodies.length === 1) {
+                return new Response(JSON.stringify({ error: { message: 'Unrecognized request argument supplied: reasoning_budget' } }), {
+                    status: 400,
+                    headers: { 'content-type': 'application/json' }
+                });
+            }
+            return new Response(JSON.stringify({
+                choices: [{ message: { content: '{"ok":true}' }, finish_reason: 'stop' }]
+            }), { status: 200, headers: { 'content-type': 'application/json' } });
+        });
+
+        const result = await adapter.call({
+            apiKey: 'nvapi-test-key',
+            modelName: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+            prompt: 'Propose quant picks',
+            role: 'Quant Proposer',
+            agentId: 'a1',
+            config: { responseMimeType: 'application/json' }
+        });
+
+        expect(result).toBe('{"ok":true}');
+        expect(capturedBodies).toHaveLength(2);
+        expect(capturedBodies[0].reasoning_budget).toBeGreaterThan(0);
+        expect(capturedBodies[0].reasoning_effort).toBe('high');
+        expect(capturedBodies[1].reasoning_budget).toBeUndefined();
+        expect(capturedBodies[1].reasoning_effort).toBe('high');
+        expect(capturedBodies[1].response_format).toEqual({ type: 'json_object' });
     });
 
     it('passes configured high and xhigh reasoning effort to NVIDIA unchanged', async () => {
@@ -917,7 +953,7 @@ describe('NvidiaAdapter', () => {
         expect(capturedBodies[0].reasoning_effort).toBe('high');
         expect(capturedBodies[1].reasoning_effort).toBe('xhigh');
         for (const body of capturedBodies) {
-            expect(body.chat_template_kwargs).toEqual({ enable_thinking: true });
+            expect(body.chat_template_kwargs).toBeUndefined();
             expect(body.reasoning_budget).toBeUndefined();
         }
     });
@@ -950,7 +986,7 @@ describe('NvidiaAdapter', () => {
 
             expect(capturedBodies).toHaveLength(1);
             expect(capturedBodies[0].reasoning_effort).toBe('high');
-            expect(capturedBodies[0].chat_template_kwargs).toEqual({ enable_thinking: true });
+            expect(capturedBodies[0].chat_template_kwargs).toBeUndefined();
             const thinkingLines = warnSpy.mock.calls
                 .map((args) => args.join(' '))
                 .filter((line) => line.includes('[nvidia-thinking]'));

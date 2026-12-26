@@ -10,7 +10,7 @@ describe("provider reasoning configuration", () => {
     vi.unstubAllGlobals();
   });
 
-  it("adds reasoning to OpenRouter requests only when configured", async () => {
+  it("sends reasoning max_tokens by default and preserves explicit reasoning settings", async () => {
     const bodies: Record<string, unknown>[] = [];
     vi.stubGlobal(
       "fetch",
@@ -38,7 +38,41 @@ describe("provider reasoning configuration", () => {
     });
 
     expect(bodies[0]?.reasoning).toEqual(reasoning);
-    expect(bodies[1]).not.toHaveProperty("reasoning");
+    expect(bodies[1]?.reasoning).toMatchObject({ max_tokens: expect.any(Number) });
+    expect((bodies[1]?.reasoning as any)?.max_tokens).toBeGreaterThan(0);
+  });
+
+  it("falls back to reasoning effort when OpenRouter rejects reasoning.max_tokens", async () => {
+    const bodies: Record<string, any>[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body));
+        bodies.push(body);
+        if (bodies.length === 1) {
+          return new Response(
+            JSON.stringify({ error: { message: "reasoning.max_tokens is not supported for this model" } }),
+            { status: 400, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"ok":true}' } }] }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+
+    const result = await new OpenRouterAdapter().call({
+      modelName: "nvidia/nemotron-3.5-lightning:free",
+      prompt: "test",
+      apiKey: "sk-or-v1-test",
+      role: "Risk Critic",
+    });
+
+    expect(result).toBe('{"ok":true}');
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]?.reasoning).toMatchObject({ max_tokens: expect.any(Number) });
+    expect(bodies[1]?.reasoning).toEqual({ effort: "medium" });
   });
 
   it("does not retry an OpenRouter finish_reason length cap on the same model; Agent moves to the next provider", async () => {
@@ -75,7 +109,7 @@ describe("provider reasoning configuration", () => {
       ).rejects.toThrow(/\[EMPTY_REASONING\]/);
 
       expect(bodies).toHaveLength(1);
-      expect(bodies[0]).not.toHaveProperty("reasoning");
+      expect(bodies[0]?.reasoning).toMatchObject({ max_tokens: expect.any(Number) });
       // 800 visible answer + 8192 medium hidden-reasoning reserve + 512 JSON margin.
       expect(bodies[0]?.max_tokens).toBe(9504);
     } finally {
@@ -122,7 +156,7 @@ describe("provider reasoning configuration", () => {
       ).rejects.toThrow(/\[PARSE_FAILED:max_tokens\]/);
 
       expect(bodies).toHaveLength(1);
-      expect(bodies[0]).not.toHaveProperty("reasoning");
+      expect(bodies[0]?.reasoning).toMatchObject({ max_tokens: expect.any(Number) });
     } finally {
       warn.mockRestore();
     }
