@@ -1061,3 +1061,13 @@ Merged on `main`: Stage A `b5c189ff` (#496), Stage B `905bab8a` (#497), Stage C 
 - [x] QA: facts checked against merged-main code; runtime untouched; `node scripts/generate-architecture-map.mjs` exit 0 (no map diff), `npx tsc --noEmit` exit 0, `npm run lint` exit 0.
 - [x] Scribe/Git Master: updated task.md, committed, pushed branch, opened one PR; branch/PR/check results reported.
 - [x] Not done: deploy, runtime behavior changes, flag/env/migration/Qdrant writes, provider calls.
+
+---
+
+## **[Vig-Free Market Grouping Fix | 2026-12-26 | `fix/vig-free-market-grouping`]**
+Base: `main` `ba471ea` (#499). Live run `wf-1798323790935`, snapshot `d1d021ba-e900-4d25-8483-c8a621468e05`: ML rows R1/R2 (49.9%) and TOT rows R5/R6 (50.1%) shared one 100% pool while SPR rows R3/R4 summed to 100%.
+- [x] Architect: `rowMarketGroupKey()` in `src/swarm/engine/unifiedDossier.ts` did not match `TOT`/`TOTAL`/`O`/`U` labels; `TOT O/U 220.5` fell through to `ml`, and `computeVigFreePctByRowId()` normalized the merged four-row group.
+- [x] Codesmith: group keys now detect `TOT`/`TOTAL`/`O/U`/`OU`/`Over/Under`/`Over`/`Under` and side+line forms as `total:<line>`, spreads as `spread:<line>`, moneylines as `ml`; unknown rows stay singleton `unclassified:<id>`. Groups not exactly 2 rows are skipped, market pct stays unset, and a clear `[VigFree]` log states the reason; non-positive overround also skips. No runtime flag/env/migration/Qdrant/provider change.
+- [x] QA: new `src/swarm/engine/vigFreeMarketGrouping.test.ts` (5 tests): separate 100% sums for ML/SPR/TOT pairs with no TOT/ML shared pool; TOT/TOTAL/O/U/Over/Under/Total Runs label variants; one-sided total left unset + log; three-row total group left unset + log; annotate string keeps ML/TOT pools separate. Guard log uses deduped `console.debug` so unrelated `console.warn`/`console.debug` silence assertions stay intact; `synthesisPipeline.test.ts` now ignores `[VigFree]` diagnostic lines. Focused 4 files / 42 tests pass; `npx tsc --noEmit` exit 0; `npm run lint` exit 0; `test:portable`, `test:simulation`, `test:dist`, `test:cli`, `test:server` all exit 0; full `test:unit` 3,394 passed / 23 failed / 6 skipped (all 21 pre-existing stale Stage B/C failures plus 2 load-sensitive `marketFullSlate` timeouts that also fail on baseline `ba471ea` standalone); architecture map regenerated (no diff).
+- [x] Scribe/Git Master: task.md updated; commit, push branch, open one PR against `main` titled `fix: vig-free market grouping for totals`; no merge, deploy, flag/env change, migration, Qdrant write, or provider call.
+- [ ] Not done: live run, merge, deploy, env/flag/model/roster change.

@@ -104,16 +104,46 @@ interface RowMarketSeed {
   groupKey: string;
 }
 
+const TOTAL_MARKET_LABEL_RE = /\b(?:tot|totals?|o\/u|over\/under|over|under)\b/i;
+const TOTAL_SIDE_LINE_RE = /(?:^|\s)(?:o|u)\s*[+-]?\d+(?:\.\d+)?(?:\s|\(|$)/i;
+const TOTAL_SHORT_LINE_RE = /(?:^|\s)ou\s*[+-]?\d+/i;
+const TOTAL_LINE_VALUE_RE = /\b(?:totals?|tot|o\/u|ou|over\/under|over|under|o|u)\b\s*[:=]?\s*([+-]?\d+(?:\.\d+)?)/i;
+const MONEYLINE_LABEL_RE = /\b(?:ml|moneyline|h2h)\b/i;
+const SPREAD_LABEL_RE = /\b(?:spr|spread|runline|puckline|handicap)\b/i;
+const loggedVigFreeSkipMessages = new Set<string>();
+
+function logVigFreeSkip(message: string): void {
+  if (loggedVigFreeSkipMessages.has(message)) return;
+  loggedVigFreeSkipMessages.add(message);
+  console.debug(message);
+}
+
+/**
+ * Market pool key for vig-free normalization. Totals (TOT/TOTAL/O/U/Over/Under),
+ * spreads (line-scoped), and moneylines must never share a pool. Returns
+ * `unclassified` when the label is unknown; callers keep that row out of groups.
+ */
 function rowMarketGroupKey(text: string): string {
-  const withoutOdds = String(text || '').replace(/[+-]\d{3,4}/g, ' ');
-  if (/\b(?:over|under|o\/u|total)\b/i.test(withoutOdds)) {
-    const line = withoutOdds.match(/\d+(?:\.\d+)?/)?.[0];
-    return `total:${line || 'x'}`;
+  const cleaned = String(text || '')
+    .replace(/\bmkt\s*=\s*\d+(?:\.\d+)?%?/gi, ' ')
+    .replace(/[+-]\d{3,4}/g, ' ');
+  const isTotal = TOTAL_MARKET_LABEL_RE.test(cleaned)
+    || TOTAL_SIDE_LINE_RE.test(cleaned)
+    || TOTAL_SHORT_LINE_RE.test(cleaned);
+  if (isTotal) {
+    const line = cleaned.match(TOTAL_LINE_VALUE_RE)?.[1]
+      ?? cleaned.match(/\d+(?:\.\d+)?/)?.[0];
+    const normalizedLine = line !== undefined ? Math.abs(Number(line)) : undefined;
+    return `total:${normalizedLine !== undefined && Number.isFinite(normalizedLine) ? normalizedLine : 'x'}`;
   }
-  if (/\b(?:ml|moneyline)\b/i.test(withoutOdds)) return 'ml';
-  const spread = withoutOdds.match(/[+-]\d+(?:\.\d+)?/)?.[0];
-  if (spread) return `spread:${Math.abs(Number(spread))}`;
-  return 'ml';
+  if (MONEYLINE_LABEL_RE.test(cleaned)) return 'ml';
+  const signedLine = cleaned.match(/[+-]\d+(?:\.\d+)?/)?.[0];
+  if (SPREAD_LABEL_RE.test(cleaned) || signedLine) {
+    const line = signedLine ?? cleaned.match(/\d+(?:\.\d+)?/)?.[0];
+    const normalizedLine = line !== undefined ? Math.abs(Number(line)) : undefined;
+    return `spread:${normalizedLine !== undefined && Number.isFinite(normalizedLine) ? normalizedLine : 'x'}`;
+  }
+  return 'unclassified';
 }
 
 function computeVigFreePctByRowId(options: Array<{ id?: string; text: string }>): Map<string, number> {
@@ -123,7 +153,9 @@ function computeVigFreePctByRowId(options: Array<{ id?: string; text: string }>)
     const text = String(opt?.text || '').trim();
     if (!id || !text) continue;
     const odds = extractAmericanOddsFromText(text);
-    seeds.push({ id, text, ...(odds !== undefined ? { odds } : {}), groupKey: rowMarketGroupKey(text) });
+    const baseKey = rowMarketGroupKey(text);
+    const groupKey = baseKey === 'unclassified' ? `unclassified:${id}` : baseKey;
+    seeds.push({ id, text, ...(odds !== undefined ? { odds } : {}), groupKey });
   }
   const groups = new Map<string, RowMarketSeed[]>();
   for (const seed of seeds) {
@@ -133,12 +165,23 @@ function computeVigFreePctByRowId(options: Array<{ id?: string; text: string }>)
     groups.set(seed.groupKey, list);
   }
   const fairById = new Map<string, number>();
-  for (const group of groups.values()) {
+  for (const [groupKey, group] of groups) {
+    if (group.length !== 2) {
+      const kind = groupKey.startsWith('unclassified') ? 'unclassified row' : 'market pool';
+      logVigFreeSkip(
+        `[VigFree] Skipping ${kind} ${groupKey}: expected exactly 2 priced rows, got ${group.length} (${group.map((seed) => seed.id).join(', ')}). Market pct left unset.`,
+      );
+      continue;
+    }
     const implied = group.map((seed) => (americanOddsToImpliedPct(seed.odds as number) ?? 0) / 100);
     const overround = implied.reduce((sum, p) => sum + p, 0);
+    if (!(overround > 0)) {
+      logVigFreeSkip(`[VigFree] Skipping market pool ${groupKey}: non-positive implied total for rows ${group.map((seed) => seed.id).join(', ')}. Market pct left unset.`);
+      continue;
+    }
     group.forEach((seed, index) => {
       const p = implied[index] || 0;
-      const fair = overround > 0 && group.length >= 2 ? (p / overround) * 100 : p * 100;
+      const fair = (p / overround) * 100;
       if (fair > 0 && fair < 100) fairById.set(seed.id, fair);
     });
   }
