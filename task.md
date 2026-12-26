@@ -1051,3 +1051,13 @@ Base: `origin/main` `905bab8a` (#497). Plan: Carbon's plan §2 prompts/sharding/
 - [x] QA: new `src/swarm/engine/stageCPromptsShardingScoping.test.ts` (10 tests) covers 20-game shards, critic/manager scope, double no_play fallback, vig-free mkt, pre-gate disqualified games/model-call exclusion, proposer no-edge code edge, manager hydration, critic thinking >= medium, prompt cleanup. Changed-path + related suites: 25 files / 284 tests pass; `npx tsc --noEmit` exit 0; `npm run lint` exit 0; `npm run build` exit 0; architecture map regenerated (no diff).
 - [x] Scribe: update task.md, commit, push branch, open PR; report PR number and plan notes.
 - [ ] Not done: live provider run, merge, deploy, Render env changes, paid providers, Qdrant writes, migration.
+
+---
+
+## **[Stages A-C Merged + Stage D Docs | 2026-12-26 | `fix/stage-d-architecture-invariants`]**
+Merged on `main`: Stage A `b5c189ff` (#496), Stage B `905bab8a` (#497), Stage C `3c0e9f76` (#498). Stage D is complete on `fix/stage-d-architecture-invariants`: two docs (`docs/swarm-architecture-map.md`, `docs/swarm-live-invariants.md`), no runtime/behavior/flag/env/migration/Qdrant/provider changes.
+- [x] Architect: mapped merged main path entry -> dossier/pre-gate -> paging shards -> a1/a2 proposers -> v2 scorecard code math -> leg-scoped critic -> scoped manager + hydration -> verdict/parse -> persistence; collected live invariant proof lines/fields.
+- [x] Codesmith: wrote `docs/swarm-architecture-map.md` and `docs/swarm-live-invariants.md` on one branch from `3c0e9f76`.
+- [x] QA: facts checked against merged-main code; runtime untouched; `node scripts/generate-architecture-map.mjs` exit 0 (no map diff), `npx tsc --noEmit` exit 0, `npm run lint` exit 0.
+- [x] Scribe/Git Master: updated task.md, committed, pushed branch, opened one PR; branch/PR/check results reported.
+- [x] Not done: deploy, runtime behavior changes, flag/env/migration/Qdrant writes, provider calls.
