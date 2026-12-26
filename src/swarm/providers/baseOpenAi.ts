@@ -6,6 +6,7 @@ import { isBillingOrAuthError } from './limiter.ts';
 import { combineAbortSignals, combineSignals, createAbortError, throwIfAborted } from '../utils/abort.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 import { StreamWatchdog, isVisibleJsonComplete, visibleAnswerCapExceeded } from './streaming.ts';
+import { recordObservedThinkingRate, resolveThinkingLevel } from '../seatOutputBudget.ts';
 
 function makeHttpError(message: string, status: number): Error & { status: number } {
     const err = new Error(message) as Error & { status: number };
@@ -152,13 +153,18 @@ export async function executeOpenAiCompatibleChat(
     };
     const logSeatShape = (model: string, promptTokens: number, finishReason = 'unknown', thoughtsTokenCount = 0, completionTokens = 0, streamed = false): void => {
         if (options.role === BILLING_PREFLIGHT_ROLE) return;
+        const wireCap = Number(config.maxTokens) || 0;
         console.warn(formatSeatShapeLog({
             seat: seatId,
+            provider: config.providerName,
             model,
+            thinkingLevel: resolveThinkingLevel(options.config ?? {}),
+            visibleCap: config.visibleAnswerCap ?? 0,
+            wireCap,
             promptTokens,
             tools: resolvedTools.length,
             toolSchemaChars,
-            maxTokens: config.maxTokens,
+            maxTokens: wireCap,
             stream: streamed,
             finishReason,
             completionTokens,
@@ -219,7 +225,8 @@ export async function executeOpenAiCompatibleChat(
     const readSseResponse = async (
         response: Response,
         watchdog: StreamWatchdog,
-        visibleAnswerCap: number | undefined
+        visibleAnswerCap: number | undefined,
+        progress?: { thinkingChars: number }
     ): Promise<any> => {
         const body = response.body;
         if (!body || typeof (body as any).getReader !== 'function') {
@@ -261,7 +268,10 @@ export async function executeOpenAiCompatibleChat(
             // Thinking deltas are separated from visible content and never counted
             // toward the visible answer cap. They still reset the idle timer above.
             if (typeof delta.reasoning_content === 'string' || typeof delta.reasoning === 'string') {
-                // Intentionally not appended to visible content.
+                // Intentionally not appended to visible content; count it for the observed thinking rate.
+                if (progress) {
+                    progress.thinkingChars += String(delta.reasoning_content || delta.reasoning || '').length;
+                }
             }
             if (typeof delta.content === 'string' && delta.content.length > 0) {
                 content += delta.content;
@@ -373,6 +383,12 @@ export async function executeOpenAiCompatibleChat(
 
     const runAttempt = async (directive: OpenAiCallDirective, attemptNumber: number): Promise<string> => {
         const attemptStartedAt = Date.now();
+        const progress = { thinkingChars: 0 };
+        const attachThinkingProgress = (err: any): void => {
+            if (!err || typeof err !== 'object' || progress.thinkingChars <= 0) return;
+            err.observedThinkingTokens = Math.max(1, Math.ceil(progress.thinkingChars / 4));
+            err.observedAttemptMs = Math.max(1, Date.now() - attemptStartedAt);
+        };
         const activeJson = directive.useJson;
         let response: Response;
         let attemptUsedStream = directive.stream;
@@ -404,6 +420,7 @@ export async function executeOpenAiCompatibleChat(
                 watchdog?.dispose();
                 logSeatShape(reqDirective.model, estimatedPromptTokens, 'unknown', 0, 0, reqDirective.stream);
                 if (isTimeoutAbort(err) || err?.reason === 'timeout' || err?.timeoutAbort === true) {
+                    attachThinkingProgress(err);
                     const attemptReported = reportTimeout(err, Date.now() - attemptStartedAt);
                     if (attemptReported) err.adapterTimeoutReported = true;
                     if (err?.streamTimeout) throw err;
@@ -535,7 +552,7 @@ export async function executeOpenAiCompatibleChat(
         );
         try {
             if (isSseResponse) {
-                data = await readSseResponse(response, watchdog!, config.visibleAnswerCap);
+                data = await readSseResponse(response, watchdog!, config.visibleAnswerCap, progress);
             } else {
                 watchdog?.dispose();
                 if (directive.stream && streamPath === 'stream') {
@@ -549,6 +566,7 @@ export async function executeOpenAiCompatibleChat(
             watchdog?.dispose();
             if (options.signal?.aborted) throw createAbortError('Run aborted');
             if (err?.reason === 'timeout' || err?.timeoutAbort === true) {
+                attachThinkingProgress(err);
                 logSeatShape(directive.model, estimatedPromptTokens, 'unknown', 0, 0, attemptUsedStream);
                 const attemptReported = reportTimeout(err, Date.now() - attemptStartedAt);
                 if (attemptReported) err.adapterTimeoutReported = true;
@@ -565,7 +583,10 @@ export async function executeOpenAiCompatibleChat(
         const finishReason = String(data?.choices?.[0]?.finish_reason ?? 'unknown');
         const thoughtsTokenCount = Number(
             data?.usage?.completion_tokens_details?.reasoning_tokens ?? data?.usage?.reasoning_tokens ?? 0
-        ) || 0;
+        ) || Math.ceil(progress.thinkingChars / 4);
+        if (thoughtsTokenCount > 0 && durationMs > 0) {
+            recordObservedThinkingRate(config.providerName, directive.model, thoughtsTokenCount, durationMs);
+        }
         logSeatShape(directive.model, providerPromptTokens ?? estimatedPromptTokens, finishReason, thoughtsTokenCount, providerCompletionTokens, attemptUsedStream);
         return parseStandardResponse(data, config.providerName, options, config.isJson, directive.model, durationMs);
     };

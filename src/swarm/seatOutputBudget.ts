@@ -13,6 +13,9 @@ import {
   type SeatOutputClass,
 } from './capabilityRegistry.ts';
 
+/** Visible-answer room used when the caller does not pass a maxTokens cap. */
+export const DEFAULT_VISIBLE_ANSWER_TOKENS = 800;
+
 export type ThinkingLevel = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 
 /** Per-level multiplier on the model base reasoning reserve. */
@@ -94,6 +97,9 @@ function isRaisedOutputCapFamily(provider: string, model: string): boolean {
   if (p === 'openrouter') {
     return getModelOutputProfile('openrouter', m).reasoningReserveTokens > 0;
   }
+  if (p === 'cloudflare' || p === 'groq') {
+    return getModelOutputProfile(p, m).reasoningReserveTokens > 0;
+  }
   return false;
 }
 
@@ -149,11 +155,10 @@ export function getSeatOutputCap(
   const thinkingTokens = Math.ceil(baseReserve * multiplier);
   const marginTokens = baseReserve > 0 ? (SEAT_OUTPUT_MARGIN_TOKENS[seatClass] ?? 512) : 0;
   const rawVisible = Number(options.visibleAnswerCap);
-  const fallbackSeatCap = getSeatOutputTokenCap(provider, model, role, id);
   const answerTokens =
     Number.isFinite(rawVisible) && rawVisible > 0
       ? Math.floor(rawVisible)
-      : Math.max(1, fallbackSeatCap - thinkingTokens - marginTokens);
+      : DEFAULT_VISIBLE_ANSWER_TOKENS;
   const bounded = Math.min(
     profile.realMaxOutputTokens,
     practicalMaxOutputTokens,
@@ -169,4 +174,32 @@ export function getSeatOutputCap(
     realMaxOutputTokens: profile.realMaxOutputTokens,
     practicalMaxOutputTokens,
   };
+}
+
+const observedThinkingRates = new Map<string, number>();
+const DEFAULT_OBSERVED_THINKING_TOKENS_PER_SECOND = 64;
+
+function thinkingRateKey(provider?: string, model?: string): string {
+  return `${String(provider || '').trim().toLowerCase()}::${String(model || '').trim().toLowerCase()}`;
+}
+
+/** Records a measured thinking-token rate from a real streamed attempt. */
+export function recordObservedThinkingRate(
+  provider: string | undefined,
+  model: string | undefined,
+  thinkingTokens: number,
+  elapsedMs: number
+): void {
+  if (!Number.isFinite(thinkingTokens) || thinkingTokens <= 0) return;
+  if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return;
+  const rate = thinkingTokens / (elapsedMs / 1000);
+  if (!Number.isFinite(rate) || rate <= 0) return;
+  observedThinkingRates.set(thinkingRateKey(provider, model), rate);
+}
+
+/** Real observed thinking rate when available; measured seat default otherwise. */
+export function getObservedThinkingTokensPerSecond(provider?: string, model?: string): number {
+  const exact = observedThinkingRates.get(thinkingRateKey(provider, model));
+  if (exact && Number.isFinite(exact) && exact > 0) return exact;
+  return DEFAULT_OBSERVED_THINKING_TOKENS_PER_SECOND;
 }

@@ -2,6 +2,7 @@ import { isBillingOrAuthError, isBadOutputError, isFreeTierZeroLimitError, asses
 import type { ProviderCallOptions } from './adapter.ts';
 import { createAbortError, getSignalDeadlineAt, throwIfAborted } from '../utils/abort.ts';
 import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS } from '../capabilityRegistry.ts';
+import { getObservedThinkingTokensPerSecond, getSeatOutputCap, resolveThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
 /** Tail budget kept for the critic stage and manager/aggregation before any timeout retry. */
 export const TIMEOUT_RETRY_RESERVE_MS = RUN_CRITIC_STAGE_RESERVE_MS + RUN_AGGREGATION_RESERVE_MS;
@@ -13,30 +14,78 @@ export interface TimeoutRetryBudgetDecision {
   reserveMs: number;
   seat: string;
   runId: string;
+  estimatedAttemptMs: number;
+  observedThinkingTokensPerSecond: number;
+  thinkingTokensToFinish: number;
+  seatRemainingMs?: number;
 }
 
-/**
- * Checks whether one more timeout attempt fits inside the remaining run budget
- * while still leaving the critic and manager/aggregation reserves.
- */
-export function resolveTimeoutRetryBudget(input: {
+export interface TimeoutRetryBudgetInput {
   signal?: AbortSignal;
   retryTimeoutMs?: number;
   now?: number;
   seat?: string;
   runId?: string;
-}): TimeoutRetryBudgetDecision | null {
+  /** Remaining time in the seat's own window, when known. */
+  seatRemainingMs?: number;
+  /** Observed thinking throughput for this provider/model, in tokens per second. */
+  observedThinkingTokensPerSecond?: number;
+  observedThinkingRate?: number;
+  /** Raw first-attempt observations used to compute the real rate. */
+  observedThinkingTokens?: number;
+  observedAttemptMs?: number;
+  /** Hidden thinking tokens still needed to finish the retry attempt. */
+  thinkingTokensToFinish?: number;
+  expectedThinkingTokens?: number;
+  reserveMs?: number;
+}
+
+/**
+ * Checks whether one timeout retry fits in the remaining seat/run window. The
+ * attempt estimate uses the observed thinking rate and the remaining hidden
+ * thinking tokens, not a fixed full-timeout-plus-reserve number.
+ */
+export function resolveTimeoutRetryBudget(input: TimeoutRetryBudgetInput): TimeoutRetryBudgetDecision | null {
   const runDeadlineAt = getSignalDeadlineAt(input.signal);
   const retryTimeoutMs = Number(input.retryTimeoutMs);
   if (runDeadlineAt === undefined || !Number.isFinite(retryTimeoutMs) || retryTimeoutMs <= 0) return null;
   const now = input.now ?? Date.now();
   const remainingMs = Math.max(0, Math.floor(runDeadlineAt - now));
-  const neededMs = Math.ceil(retryTimeoutMs) + TIMEOUT_RETRY_RESERVE_MS;
+  const reserveMs = Number.isFinite(Number(input.reserveMs))
+    ? Math.max(0, Math.floor(Number(input.reserveMs)))
+    : TIMEOUT_RETRY_RESERVE_MS;
+  const seatRemainingRaw = Number(input.seatRemainingMs);
+  const seatRemainingMs = Number.isFinite(seatRemainingRaw) && seatRemainingRaw >= 0
+    ? Math.floor(seatRemainingRaw)
+    : undefined;
+  const observedTokens = Number(input.observedThinkingTokens);
+  const observedAttemptMs = Number(input.observedAttemptMs);
+  const measuredRate = observedTokens > 0 && observedAttemptMs > 0
+    ? observedTokens / (observedAttemptMs / 1000)
+    : 0;
+  const explicitRate = Number(input.observedThinkingTokensPerSecond ?? input.observedThinkingRate);
+  const observedRate = Number.isFinite(explicitRate) && explicitRate > 0
+    ? explicitRate
+    : measuredRate;
+  const observedThinkingTokensPerSecond = observedRate > 0 ? observedRate : getObservedThinkingTokensPerSecond();
+  const expectedRaw = Number(input.thinkingTokensToFinish ?? input.expectedThinkingTokens);
+  const thinkingTokensToFinish = Number.isFinite(expectedRaw) && expectedRaw > 0
+    ? Math.floor(expectedRaw)
+    : 0;
+  const estimatedAttemptMs = thinkingTokensToFinish > 0 && observedThinkingTokensPerSecond > 0
+    ? Math.ceil((thinkingTokensToFinish / observedThinkingTokensPerSecond) * 1000)
+    : Math.ceil(retryTimeoutMs);
+  const neededMs = estimatedAttemptMs + reserveMs;
+  const usableWindowMs = seatRemainingMs !== undefined ? Math.min(remainingMs, seatRemainingMs) : remainingMs;
   return {
-    allowed: remainingMs >= neededMs,
+    allowed: usableWindowMs >= neededMs,
     remainingMs,
     neededMs,
-    reserveMs: TIMEOUT_RETRY_RESERVE_MS,
+    reserveMs,
+    estimatedAttemptMs,
+    observedThinkingTokensPerSecond: Math.round(observedThinkingTokensPerSecond * 100) / 100,
+    thinkingTokensToFinish,
+    ...(seatRemainingMs !== undefined ? { seatRemainingMs } : {}),
     seat: String(input.seat || 'unknown'),
     runId: String(input.runId || 'unknown')
   };
@@ -377,11 +426,32 @@ export async function executeProviderCall<T, D = any>(args: ExecuteProviderCallA
 
       const retry = chooseRetry(failure, policy, attemptNumber, random);
       if (retry?.kind === 'timeout') {
+        const options = args.options;
+        const config = (options?.config || {}) as Record<string, any>;
+        const seatCap = getSeatOutputCap(
+          policy.provider,
+          options?.modelName,
+          options?.role,
+          options?.agentId,
+          {
+            visibleAnswerCap: resolveVisibleAnswerCap(config),
+            thinkingLevel: resolveThinkingLevel(config)
+          }
+        );
+        const expectedThinkingTokens = Number(config.__seatThinkingReserveTokens);
         const budget = resolveTimeoutRetryBudget({
           signal,
           retryTimeoutMs: args.retryTimeoutMs,
-          seat: String((args.options?.config as any)?.seatName || args.options?.agentId || args.options?.role || ''),
-          runId: args.options?.runId
+          now: Date.now(),
+          seat: String(config.seatName || options?.agentId || options?.role || ''),
+          runId: options?.runId,
+          seatRemainingMs: Number((error as any)?.seatRemainingMs) || undefined,
+          observedThinkingTokens: Number((error as any)?.observedThinkingTokens) || undefined,
+          observedAttemptMs: Number((error as any)?.observedAttemptMs) || undefined,
+          thinkingTokensToFinish: Number.isFinite(expectedThinkingTokens) && expectedThinkingTokens > 0
+            ? expectedThinkingTokens
+            : seatCap.thinkingTokens,
+          observedThinkingTokensPerSecond: getObservedThinkingTokensPerSecond(policy.provider, options?.modelName)
         });
         if (budget && !budget.allowed) {
           if (error && typeof error === 'object') {
@@ -389,7 +459,7 @@ export async function executeProviderCall<T, D = any>(args: ExecuteProviderCallA
             (error as any).reason = (error as any).reason || 'timeout';
           }
           console.warn(
-            `[retry-budget] seat=${budget.seat} retry skipped remainingMs=${budget.remainingMs} neededMs=${budget.neededMs} runId=${budget.runId}`
+            `[retry-budget] seat=${budget.seat} retry skipped remainingMs=${budget.remainingMs} seatRemainingMs=${budget.seatRemainingMs ?? 'unknown'} neededMs=${budget.neededMs} estimatedAttemptMs=${budget.estimatedAttemptMs} thinkingRate=${budget.observedThinkingTokensPerSecond} thinkingTokens=${budget.thinkingTokensToFinish} runId=${budget.runId}`
           );
           throw error;
         }

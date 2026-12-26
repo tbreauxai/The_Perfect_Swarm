@@ -168,7 +168,11 @@ export function reportAdapterTimeoutAttempt(
  */
 export function formatSeatShapeLog(input: {
     seat: string;
+    provider?: string;
     model: string;
+    thinkingLevel?: string;
+    visibleCap?: number;
+    wireCap?: number;
     promptTokens: number;
     tools: number;
     toolSchemaChars: number;
@@ -180,7 +184,8 @@ export function formatSeatShapeLog(input: {
 }): string {
     const num = (value: number) => (Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0);
     const finishReason = String(input.finishReason || 'unknown').trim().replace(/\s+/g, '_') || 'unknown';
-    return `[seat-shape] seat=${input.seat || 'unknown'} model=${input.model || 'unknown'} promptTokens=${num(input.promptTokens)} tools=${num(input.tools)} toolSchemaChars=${num(input.toolSchemaChars)} maxTokens=${num(input.maxTokens)} stream=${input.stream ? 'true' : 'false'} finishReason=${finishReason} completionTokens=${num(input.completionTokens ?? 0)} thoughtsTokenCount=${num(input.thoughtsTokenCount ?? 0)}`;
+    const wireCap = num(input.wireCap ?? input.maxTokens);
+    return `[seat-shape] seat=${input.seat || 'unknown'} provider=${input.provider || 'unknown'} model=${input.model || 'unknown'} thinkingLevel=${input.thinkingLevel || 'low'} visibleCap=${num(input.visibleCap ?? 0)} wireCap=${wireCap} promptTokens=${num(input.promptTokens)} tools=${num(input.tools)} toolSchemaChars=${num(input.toolSchemaChars)} maxTokens=${wireCap} stream=${input.stream ? 'true' : 'false'} finishReason=${finishReason} completionTokens=${num(input.completionTokens ?? 0)} thoughtsTokenCount=${num(input.thoughtsTokenCount ?? 0)}`;
 }
 
 export function buildStandardMessages(options: ProviderCallOptions): any[] {

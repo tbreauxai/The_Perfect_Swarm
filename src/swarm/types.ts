@@ -13,6 +13,12 @@ export interface AgentConfig {
     model: string;
     apiKey?: string;
     maxTokens?: number;
+    thinkingLevel?: string;
+    thinking_level?: string;
+    thinkingConfig?: Record<string, any>;
+    reasoning_effort?: string;
+    reasoningEffort?: string;
+    reasoning?: Record<string, any>;
 }
 
 export interface SwarmExperimentSettings {
