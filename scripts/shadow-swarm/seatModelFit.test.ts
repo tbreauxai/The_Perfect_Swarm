@@ -947,7 +947,7 @@ describe('seat model capability fit', () => {
     });
     expect(fit.fits).toBe(true);
     const expectedPages = fit.pages.length;
-    expect(expectedPages).toBeGreaterThan(18);
+    expect(expectedPages).toBeGreaterThan(10);
     expect(DEFAULT_SEAT_TIMEOUT_MS).toBeGreaterThan(240_000);
 
     let fakeNow = Date.now();

@@ -73,6 +73,8 @@ export interface SeatOutputCapOptions {
 /** Time-derived wire-cap floors for shared-counter streaming seats. */
 export const SUPER_VL_TIME_DERIVED_WIRE_CAP = 24_576;
 export const GEMINI_38_FLASH_TIME_DERIVED_WIRE_CAP = 16_384;
+/** Approved 16k wire floor for thinking proposer seats so reasoning cannot starve the JSON answer. */
+export const PROPOSER_THINKING_WIRE_CAP_FLOOR = 16_384;
 
 export function getTimeDerivedWireCapFloor(provider?: string, model?: string): number {
   const p = String(provider || '').trim().toLowerCase();
@@ -233,8 +235,11 @@ export function getSeatOutputCap(
       : (jsonFallbackVisible
           ? JSON_SEAT_VISIBLE_ANSWER_TOKENS
           : (SEAT_CLASS_VISIBLE_ANSWER_TOKENS[seatClass] ?? DEFAULT_VISIBLE_ANSWER_TOKENS));
+  const proposerThinkingFloor = baseReserve > 0 && !isOutputProbeRole(role) && seatClass === 'analyst'
+    ? PROPOSER_THINKING_WIRE_CAP_FLOOR
+    : 0;
   const timeDerivedFloor = baseReserve > 0 && !isOutputProbeRole(role)
-    ? getTimeDerivedWireCapFloor(rawProvider, normModel)
+    ? Math.max(getTimeDerivedWireCapFloor(rawProvider, normModel), proposerThinkingFloor)
     : 0;
   const bounded = Math.min(
     profile.realMaxOutputTokens,

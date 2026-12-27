@@ -598,7 +598,7 @@ describe('NvidiaAdapter', () => {
 
         expect(capturedBodies[0].max_tokens).toBe(24_576);
         expect(capturedBodies[0].max_tokens).not.toBe(131_072);
-        expect(capturedBodies[1].max_tokens).toBe(15_648);
+        expect(capturedBodies[1].max_tokens).toBe(16_384);
         expect(capturedBodies[1].max_tokens).not.toBe(65_536);
         expect(capturedBodies[1].reasoning_effort).toBe('high');
     });
@@ -1019,7 +1019,7 @@ describe('NvidiaAdapter', () => {
             const lines = warnSpy.mock.calls.map((args) => args.join(' '));
             const budgetLines = lines.filter((line) => line.includes('[seat-budget]'));
             expect(budgetLines).toEqual([
-                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} windowMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15 thinkingLevel=high visibleCap=0 wireCap=15648`
+                `[seat-budget] seat=a1 timeoutMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} windowMs=${NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS} promptChars=15 thinkingLevel=high visibleCap=0 wireCap=16384`
             ]);
         } finally {
             warnSpy.mockRestore();

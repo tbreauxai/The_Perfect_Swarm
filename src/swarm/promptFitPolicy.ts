@@ -970,6 +970,10 @@ export interface SeatFitPagingInput {
   maxGamesPerPage?: number;
   headerOptionsLimit?: number;
   dossierCharReserve?: number;
+  /** Reject pages that would shrink compact dossier fields; forces smaller pages instead of dropping data. */
+  preserveFullFields?: boolean;
+  /** Total estimated input tokens across all pages (TPM budget), checked after packing. */
+  maxTotalInputTokens?: number;
   toolSchemaChars?: number;
   /** Blocks already dropped while preparing the paged delivery (recorded in fit). */
   droppedBlocks?: string[];
@@ -1497,6 +1501,10 @@ export function fitSeatContent(input: FitSeatContentInput): FitSeatContentResult
           ...(typeof bounds.maxInputTokens === 'number' && bounds.maxInputTokens > 0
             ? { maxInputTokens: bounds.maxInputTokens }
             : {}),
+          ...(typeof paging.maxTotalInputTokens === 'number' && paging.maxTotalInputTokens > 0
+            ? { maxTotalInputTokens: paging.maxTotalInputTokens }
+            : {}),
+          ...(paging.preserveFullFields ? { preserveFullFields: true } : {}),
           maxPages: paging.maxPages ?? FULL_SLATE_PAGE_MAX_CALLS,
           maxGamesPerPage: paging.maxGamesPerPage ?? 7,
           headerOptionsLimit: paging.headerOptionsLimit ?? 0,
@@ -1616,6 +1624,10 @@ export function fitSeatContent(input: FitSeatContentInput): FitSeatContentResult
             ...(typeof bounds.maxInputTokens === 'number' && bounds.maxInputTokens > 0
               ? { maxInputTokens: bounds.maxInputTokens }
               : {}),
+            ...(typeof paging.maxTotalInputTokens === 'number' && paging.maxTotalInputTokens > 0
+              ? { maxTotalInputTokens: paging.maxTotalInputTokens }
+              : {}),
+            ...(paging.preserveFullFields ? { preserveFullFields: true } : {}),
             maxPages: paging.maxPages ?? FULL_SLATE_PAGE_MAX_CALLS,
             maxGamesPerPage: paging.maxGamesPerPage ?? 7,
             headerOptionsLimit: paging.headerOptionsLimit ?? 0,

@@ -90,7 +90,7 @@ describe('wf-1796494731630 (deb19): Quant openrouter/free reasoning cap & peer-s
     await quant.run('Analyze slate flag-off', { addEvent: () => {} } as any, { bypassCache: true });
 
     expect(capturedMaxTokens.length).toBeGreaterThan(0);
-    expect(capturedMaxTokens[0]).toBe(12_800);
+    expect(capturedMaxTokens[0]).toBe(16_384);
     expect(capturedMaxTokens[0]).toBeGreaterThan(DEFAULT_SEAT_MAX_OUTPUT_TOKENS);
     expect(capturedMaxTokens[0]).toBeGreaterThan(1800);
   });
