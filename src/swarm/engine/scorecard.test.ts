@@ -315,6 +315,32 @@ describe("R2-S2 validation and repair", () => {
     expect(critic.properties.row_risks.items.additionalProperties).toBe(false);
   });
 
+  it("Groq strict schema lists every property in required on every object node", () => {
+    const schemas = [
+      buildScorecardResponseSchema(AnalystScorecardSchema, false, { includeLimits: true }),
+      buildScorecardResponseSchema(AnalystScorecardSchema, true, { includeLimits: true }),
+      buildScorecardResponseSchema(CriticScorecardSchema, false, { includeLimits: true }),
+      buildScorecardResponseSchema(CriticScorecardSchema, true, { includeLimits: true }),
+    ];
+    const walk = (node: any, path: string) => {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        node.forEach((value, index) => walk(value, `${path}[${index}]`));
+        return;
+      }
+      if (node.type === "object") {
+        expect(Array.isArray(node.required), path).toBe(true);
+        expect([...node.required].sort(), path).toEqual(Object.keys(node.properties).sort());
+      }
+      for (const [key, value] of Object.entries(node)) walk(value, path ? `${path}.${key}` : key);
+    };
+    for (const [index, schema] of schemas.entries()) walk(schema, `schema[${index}]`);
+    const analyst = schemas[1]!;
+    expect(analyst.properties.picks.items.required).toEqual(expect.arrayContaining(["row", "note", "win_probability"]));
+    expect(analyst.required).toEqual(expect.arrayContaining(["seat", "picks", "parlay", "win_probability", "status"]));
+    expect(buildScorecardResponseSchema(AnalystScorecardSchema, false).properties.picks.items.required).toEqual(["row"]);
+  });
+
   it("still invalid after the repair -> unstructured (<= 600 chars) and the seat is degraded, never throws", async () => {
     const long = { essay: "x".repeat(2000) };
     const f = fakeAgent([long, long]);

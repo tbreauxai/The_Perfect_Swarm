@@ -205,16 +205,20 @@ export function buildScorecardResponseSchema(
         picks: {
             type: 'array',
             ...arr(8),
-            items: {
-                type: 'object',
-                additionalProperties: false,
-                properties: {
+            items: (() => {
+                const pickProperties = {
                     row: text(12),
                     note: text(60),
                     win_probability: { type: 'number' }
-                },
-                required: ['row']
-            }
+                };
+                return {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: pickProperties,
+                    // Groq/OpenAI strict JSON schema requires every property in required.
+                    required: includeLimits ? Object.keys(pickProperties) : ['row']
+                };
+            })()
         },
         parlay: {
             type: 'object',
@@ -253,7 +257,8 @@ export function buildScorecardResponseSchema(
         };
         required.push('row_risks');
     }
-    return { type: 'object', properties, required, additionalProperties: false };
+    const effectiveRequired = includeLimits ? Object.keys(properties) : required;
+    return { type: 'object', properties, required: effectiveRequired, additionalProperties: false };
 }
 
 /** L85: repair retry prompt states the nested parlay shape explicitly. */
