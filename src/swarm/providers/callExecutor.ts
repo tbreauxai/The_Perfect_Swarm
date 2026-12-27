@@ -487,9 +487,16 @@ function chooseRetry(
   return null;
 }
 
+export interface SeatPageAttemptBudgetLike {
+  limit: number;
+  used: number;
+  failures?: string[];
+}
+
 export async function executeProviderCall<T, D = any>(args: ExecuteProviderCallArgs<T, D>): Promise<T> {
   const { policy, attempt, initialDirective, advanceDirective, random = Math.random, sleep = defaultSleep } = args;
   const signal = args.options?.signal;
+  const pageBudget = ((args.options?.config as any)?.__seatPageAttemptBudget || null) as SeatPageAttemptBudgetLike | null;
   let directive = initialDirective;
   let timeoutRetried = false;
   let lastFailure: CallFailure | null = null;
@@ -561,6 +568,19 @@ export async function executeProviderCall<T, D = any>(args: ExecuteProviderCallA
       }
 
       const retry = chooseRetry(failure, policy, attemptNumber, random, { lowRpdWithFallback, transientAllowed });
+      if (
+        retry &&
+        pageBudget &&
+        Number.isFinite(Number(pageBudget.limit)) &&
+        Number.isFinite(Number(pageBudget.used)) &&
+        pageBudget.used >= pageBudget.limit
+      ) {
+        // No model attempt remains in this seat page budget: surface the provider failure.
+        if (error && typeof error === 'object') {
+          (error as any).seatPageBudgetExhausted = true;
+        }
+        throw error;
+      }
       if (retry?.kind === 'timeout') {
         const options = args.options;
         const config = (options?.config || {}) as Record<string, any>;
@@ -614,6 +634,9 @@ export async function executeProviderCall<T, D = any>(args: ExecuteProviderCallA
       }
 
       if (retry.kind === 'timeout') timeoutRetried = true;
+      if (pageBudget && typeof pageBudget.used === 'number') {
+        pageBudget.used += 1;
+      }
       if (retry.delayMs > 0) {
         await sleepWithAbort(retry.delayMs, sleep, signal);
       }

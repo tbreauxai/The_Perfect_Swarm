@@ -56,14 +56,18 @@ import {
     findNextSeatTarget,
     getSeatChainState,
     getSeatTargetParkReason,
+    getProviderSchemaRejectionReason,
     isFree1MContextModel,
     isManagerLongContextRoutingEnabled,
+    markProviderSchemaRejected,
     parkSeatTarget,
     recordSeatTargetFailure,
     resolveAgentRuntimeChain,
     resolveSeatAttemptBudget,
+    SEAT_PAGE_ATTEMPT_BUDGET,
     selectSeatFailoverTarget
 } from './seatChainPolicy.ts';
+import type { SeatPageAttemptBudgetLike } from './providers/callExecutor.ts';
 import { globalPayloadCache, PayloadCache } from './cache.ts';
 import { parseJsonSafe, parseJsonSafeWithStatus, parseStrictJsonObject, guardManagerResponse, guardAnalystResponse, isUsableManagerOutput } from './parser.ts';
 import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_CRITIC_SCORECARD_SYSTEM_INSTRUCTION, CRITIC_VERDICT_SYSTEM_INSTRUCTION } from './engine/constants.ts';
@@ -487,6 +491,14 @@ export class Agent {
         const startTime = Date.now();
         const runSignal = config?.signal || ((context as any)?.abortSignal as AbortSignal | undefined);
         throwIfAborted(runSignal);
+        const suppliedPageBudget = (config as any)?.__seatPageAttemptBudget as SeatPageAttemptBudgetLike | undefined;
+        const pageAttemptBudget: SeatPageAttemptBudgetLike = suppliedPageBudget &&
+            Number.isFinite(Number(suppliedPageBudget.limit)) &&
+            Number.isFinite(Number(suppliedPageBudget.used))
+            ? suppliedPageBudget
+            : { limit: SEAT_PAGE_ATTEMPT_BUDGET, used: 0, failures: [] };
+        if (!Array.isArray(pageAttemptBudget.failures)) pageAttemptBudget.failures = [];
+        const pageAttemptLimit = Math.max(1, Math.trunc(Number(pageAttemptBudget.limit) || SEAT_PAGE_ATTEMPT_BUDGET));
         const eventRole = config?.agentRoleOverride || this.role;
         const seatCallTracker = config?.seatCallTracker ?? getContextSeatCallTracker(context);
         const promptGameIdMatch = /\[PER-GAME DOSSIER event=([^\]\s]+)\]/.exec(prompt);
@@ -611,6 +623,31 @@ export class Agent {
         let truncatedJsonRetryUsed = false;
         const seatLabel = String(this.id || this.role);
         const seatState = getSeatChainState(context, seatLabel);
+        let pageBudgetReported = false;
+        const pageBudgetFailures = pageAttemptBudget.failures as string[];
+        const reportPageBudgetExhausted = (): string => {
+            const reason = `seat_page_attempt_budget_exhausted: seat ${seatLabel} used ${pageAttemptBudget.used}/${pageAttemptLimit} attempts; failures: ${pageBudgetFailures.length > 0 ? pageBudgetFailures.join(' | ') : 'none'}`;
+            if (!pageBudgetReported) {
+                pageBudgetReported = true;
+                context.addEvent({
+                    agentRole: config?.agentRoleOverride || this.role,
+                    action: 'Seat Page Attempt Budget Exhausted',
+                    modelName: `${lastFailedProvider} / ${lastFailedModel}`,
+                    prompt: `Seat ${seatLabel} stopped after ${pageAttemptBudget.used}/${pageAttemptLimit} attempts for this page.`,
+                    error: reason,
+                    output: {
+                        seat: seatLabel,
+                        attempts: pageAttemptBudget.used,
+                        limit: pageAttemptLimit,
+                        reason,
+                        failures: [...pageBudgetFailures]
+                    },
+                    durationMs: 0
+                });
+                console.warn(`[SeatPageBudget] seat=${seatLabel} attempts=${pageAttemptBudget.used}/${pageAttemptLimit} reason=${reason}`);
+            }
+            return reason;
+        };
         let capacityChainActive = false;
         let nonCapacityFailureSeen = false;
         const capacityFailures: Array<{
@@ -636,12 +673,36 @@ export class Agent {
             console.warn(`[ProviderCapacity] seat=${seatLabel} provider=${failure.provider} model=${failure.model || 'default'} status=${failure.status ?? 'none'} attempt=${failure.attempt} outcome=${outcome} reason=${JSON.stringify(redactErrorSnippet(failure.reason, 180))}`);
         };
 
-        for (let targetIdx = 0; targetIdx < targetChain.length; targetIdx++) {
+        targetLoop: for (let targetIdx = 0; targetIdx < targetChain.length; targetIdx++) {
             throwIfAborted(runSignal);
             const currentTarget = targetChain[targetIdx];
             if (currentTarget === undefined) continue;
             const isFallback = targetIdx > 0;
             const targetModel = resolveTargetModelName(currentTarget, String(this.provider), this.modelName);
+            const schemaRejectedReason = getProviderSchemaRejectionReason(context, String(currentTarget.provider));
+            if (schemaRejectedReason) {
+                lastFailedProvider = String(currentTarget.provider);
+                lastFailedModel = targetModel;
+                lastError = new Error(`${NO_REMAINING_PROVIDER_OUTCOME}: provider ${currentTarget.provider} rejected the request schema earlier in this run (${schemaRejectedReason})`);
+                context.addEvent({
+                    agentRole: eventRole,
+                    action: 'Provider Skipped',
+                    modelName: `${currentTarget.provider}/${targetModel}`,
+                    prompt: `Skipped provider ${currentTarget.provider}: request schema rejected earlier in this run.`,
+                    durationMs: 0,
+                    output: {
+                        provider: String(currentTarget.provider),
+                        model: targetModel,
+                        fromProvider: String(currentTarget.provider),
+                        fromModel: targetModel,
+                        reason: 'schema_rejected_for_run',
+                        failureReason: schemaRejectedReason,
+                        seat: seatLabel,
+                        durationMs: 0
+                    }
+                });
+                continue;
+            }
             // A model the probe proved dead (404) is skipped, even if it is assigned
             // to this seat. The probe never opens the seat circuit; seats read its mark.
             if (isModelDead(String(currentTarget.provider), targetModel)) {
@@ -1294,6 +1355,20 @@ export class Agent {
 
             for (let attempt = 1; attempt <= maxRetries; attempt++) {
                 throwIfAborted(runSignal);
+                if (pageAttemptBudget.used >= pageAttemptLimit) {
+                    const budgetReason = reportPageBudgetExhausted();
+                    if (lastError && typeof lastError === 'object') {
+                        lastError.seatPageAttemptBudgetExhausted = true;
+                        lastError.seatPageAttemptLimit = pageAttemptLimit;
+                        lastError.giveUpReason = budgetReason;
+                        const existingMessage = String(lastError.message || '');
+                        if (!existingMessage.includes('seat_page_attempt_budget_exhausted')) {
+                            lastError.message = `${existingMessage} [${budgetReason}]`;
+                        }
+                    }
+                    break targetLoop;
+                }
+                pageAttemptBudget.used += 1;
                 const attemptStartTime = Date.now();
                 const attemptPromptText = targetSystemInstruction
                     ? `${targetSystemInstruction}\n${targetPrompt}`
@@ -1343,7 +1418,8 @@ export class Agent {
                             __seatOutputCapApplied: true,
                             __visibleAnswerCap: visibleAnswerCap ?? seatOutputCap.answerTokens,
                             __seatThinkingReserveTokens: seatOutputCap.thinkingTokens,
-                            __seatThinkingLevel: thinkingLevel
+                            __seatThinkingLevel: thinkingLevel,
+                            __seatPageAttemptBudget: pageAttemptBudget
                         } as any)
                     };
                     // Dispatch-only provider override never goes to provider adapters.
@@ -1990,6 +2066,34 @@ export class Agent {
                         });
                     }
 
+                    if (failure.formatRejection) {
+                        const rejectedProvider = String(currentTarget.provider);
+                        const rejectionSnippet = redactErrorSnippet(errMsg, 240);
+                        const firstRejection = markProviderSchemaRejected(context, rejectedProvider, rejectionSnippet);
+                        parkSeatTarget(context, seatLabel, rejectedProvider, targetModel, 'schema_rejected');
+                        if (firstRejection) {
+                            console.warn(`[SchemaRejected] seat=${seatLabel} provider=${rejectedProvider} model=${targetModel} fatal for run: ${rejectionSnippet}`);
+                            context.addEvent({
+                                agentRole: eventRole,
+                                action: 'Schema Rejected Provider Parked',
+                                modelName: `${rejectedProvider} / ${targetModel}`,
+                                prompt: `Provider ${rejectedProvider} rejected the request schema; marked fatal for this run and logged once.`,
+                                error: rejectionSnippet,
+                                output: {
+                                    seat: seatLabel,
+                                    provider: rejectedProvider,
+                                    model: targetModel,
+                                    reason: 'schema_rejected',
+                                    fatalForRun: true,
+                                    attempts: pageAttemptBudget.used,
+                                    limit: pageAttemptLimit,
+                                    errorSnippet: rejectionSnippet
+                                },
+                                durationMs: Math.max(0, Date.now() - attemptStartTime)
+                            });
+                        }
+                    }
+
                     const retrySeatCap = getSeatOutputCap(
                         String(currentTarget.provider),
                         targetModel,
@@ -2084,6 +2188,7 @@ export class Agent {
                     const failoverReason = typeof err?.reason === 'string' && err.reason.trim()
                         ? err.reason.trim()
                         : errorSnippet;
+                    pageBudgetFailures.push(`${currentTarget.provider}/${targetModel}:${failoverReason || 'unknown'}`);
                     const authBillingNamedReason = isBadOutputFailure
                         ? null
                         : classifyAuthOrBillingFailure(err);
@@ -2417,6 +2522,25 @@ export class Agent {
             if (!/no_remaining_provider/.test(String((lastError as any).message || ''))) {
                 (lastError as any).message = `${(lastError as any).message || 'provider chain exhausted'} [${NO_REMAINING_PROVIDER_OUTCOME}]`;
             }
+        }
+
+        if (pageAttemptBudget.used >= pageAttemptLimit) {
+            const budgetReason = reportPageBudgetExhausted();
+            if (lastError && typeof lastError === 'object') {
+                (lastError as any).seatPageAttemptBudgetExhausted = true;
+                (lastError as any).seatPageAttemptLimit = pageAttemptLimit;
+                (lastError as any).giveUpReason = budgetReason;
+                const existingMessage = String((lastError as any).message || '');
+                if (!existingMessage.includes('seat_page_attempt_budget_exhausted')) {
+                    (lastError as any).message = `${existingMessage} [${budgetReason}]`;
+                }
+            } else {
+                lastError = new Error(budgetReason);
+            }
+        }
+        if (lastError && typeof lastError === 'object') {
+            (lastError as any).pageAttemptsUsed = pageAttemptBudget.used;
+            (lastError as any).seatPageAttemptLimit = pageAttemptLimit;
         }
 
         if (activeAnalystTargets) activeAnalystTargets.delete(selfSeatKey);

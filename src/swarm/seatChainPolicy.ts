@@ -29,6 +29,9 @@ import type { CallFailure } from './providers/callExecutor.ts';
 export const SEAT_CHAIN_FAILURE_BUDGET = 2;
 export const SEAT_ATTEMPT_BUDGET_DEFAULT = 2;
 export const SEAT_ATTEMPT_BUDGET_SINGLE = 1;
+/** Fixed total model attempts allowed per seat per page (across providers and models). */
+export const SEAT_PAGE_ATTEMPT_BUDGET = 3;
+export const MAX_SEAT_PAGE_ATTEMPTS = SEAT_PAGE_ATTEMPT_BUDGET;
 export const SEAT_SIBLING_SKIP_PROVIDERS: readonly string[] = ['gemini'];
 
 export const MANAGER_CHAIN: ReadonlyArray<{
@@ -943,30 +946,35 @@ export function resolveSeatTargets(input: ResolveSeatTargetsInput): ResolveSeatT
     const analystSeatIndex = input.analystSeatOrdinal ?? 0;
     const isMarketSeat = seatKey === 'a2' || /market/i.test(seatKey) || /market/i.test(input.role || '');
     const isQuantSeat = isQuantA1 || seatKey === 'a1' || /quant/i.test(seatKey) || /quant/i.test(input.role || '');
-    // Alternate the NVIDIA model order for market/odd seats; Cloudflare stays behind NVIDIA.
-    const preferSuperFirst = isMarketSeat || (!isQuantSeat && analystSeatIndex % 2 === 1);
+    // Keep fast JSON providers and NVIDIA lightning ahead of NVIDIA super, whose long
+    // market-proposer replies truncate at max_tokens. Super stays as the last NVIDIA safety
+    // fallback. Market keeps Groq first ahead of lightning; Quant starts with lightning.
     const preferred: ProviderCredential[] = [];
     const nvidiaLightningCandidate = makeServerSafetyCredential('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b', settings, defaultAi);
     const nvidiaSuperCandidate =
       makeServerSafetyCredential('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', settings, defaultAi) ||
       orderedFallbacks.find((f) => String(f.provider).toLowerCase() === 'nvidia') ||
       null;
-    // Real second-provider JSON fallbacks after the first NVIDIA target. Groq gpt-oss-120b
-    // returns JSON quickly; OpenRouter free is the next provider. Cloudflare is left out of
-    // the automatic analyst chain because its gpt-oss reply returned completionTokens=1.
-    const jsonProviderFallbacks: ProviderCredential[] = [
-      makeServerSafetyCredential('groq', 'openai/gpt-oss-120b', settings, defaultAi),
-      makeServerSafetyCredential('openrouter', 'openrouter/free', settings, defaultAi),
-    ].filter((f): f is ProviderCredential => Boolean(f));
-    const primaryNvidiaCandidate = preferSuperFirst ? nvidiaSuperCandidate : nvidiaLightningCandidate;
-    const laterNvidiaCandidate = preferSuperFirst ? nvidiaLightningCandidate : nvidiaSuperCandidate;
-    if (primaryNvidiaCandidate) preferred.push(primaryNvidiaCandidate);
-    preferred.push(...jsonProviderFallbacks);
-    if (
-      laterNvidiaCandidate &&
-      !preferred.some((f) => `${f.provider}::${f.modelName}` === `${laterNvidiaCandidate.provider}::${laterNvidiaCandidate.modelName}`)
-    ) {
-      preferred.push(laterNvidiaCandidate);
+    const groqJsonFallback = makeServerSafetyCredential('groq', 'openai/gpt-oss-120b', settings, defaultAi);
+    const openrouterJsonFallback = makeServerSafetyCredential('openrouter', 'openrouter/free', settings, defaultAi);
+    const pushPreferred = (candidate: ProviderCredential | null | undefined) => {
+      if (
+        candidate &&
+        !preferred.some((f) => `${f.provider}::${f.modelName}` === `${candidate.provider}::${candidate.modelName}`)
+      ) {
+        preferred.push(candidate);
+      }
+    };
+    if (isMarketSeat) {
+      pushPreferred(groqJsonFallback);
+      pushPreferred(nvidiaLightningCandidate);
+      pushPreferred(openrouterJsonFallback);
+      pushPreferred(nvidiaSuperCandidate);
+    } else {
+      pushPreferred(nvidiaLightningCandidate);
+      pushPreferred(groqJsonFallback);
+      pushPreferred(openrouterJsonFallback);
+      pushPreferred(nvidiaSuperCandidate);
     }
     const preferredNonPrimary = preferred.filter(
       (f) => String(f.provider).toLowerCase() !== primaryProvider,
@@ -1478,6 +1486,7 @@ export interface SeatChainRunState {
 }
 
 const seatChainStatesByScope = new WeakMap<object, Map<string, SeatChainRunState>>();
+const schemaRejectedByScope = new WeakMap<object, Map<string, string>>();
 
 function normSeat(value?: string): string {
   return String(value || '').trim().toLowerCase() || 'seat';
@@ -1513,6 +1522,7 @@ export function getSeatChainState(
 export function clearSeatChainState(scope: object | undefined | null): void {
   if (!scope || typeof scope !== 'object') return;
   seatChainStatesByScope.delete(scope);
+  schemaRejectedByScope.delete(scope);
 }
 
 export function recordSeatTargetFailure(
@@ -1564,12 +1574,50 @@ export function isSeatTargetParked(
 
 export function clearSeatTargetParks(scope: object | undefined | null): void {
   if (!scope || typeof scope !== 'object') return;
+  schemaRejectedByScope.delete(scope);
   const bySeat = seatChainStatesByScope.get(scope);
   if (!bySeat) return;
   for (const state of bySeat.values()) {
     state.parked.clear();
     state.failureBudget.reset();
   }
+}
+
+/** Records a request-schema rejection as fatal for that provider for the rest of the run. */
+export function markProviderSchemaRejected(
+  scope: object | undefined | null,
+  provider: string | undefined,
+  reason: string,
+): boolean {
+  if (!scope || typeof scope !== 'object') return false;
+  const key = String(provider || '').trim().toLowerCase();
+  if (!key) return false;
+  let byProvider = schemaRejectedByScope.get(scope);
+  if (!byProvider) {
+    byProvider = new Map();
+    schemaRejectedByScope.set(scope, byProvider);
+  }
+  const normalizedReason = String(reason || 'schema_rejected').slice(0, 240);
+  if (byProvider.has(key)) return false;
+  byProvider.set(key, normalizedReason);
+  return true;
+}
+
+export function getProviderSchemaRejectionReason(
+  scope: object | undefined | null,
+  provider: string | undefined,
+): string | null {
+  if (!scope || typeof scope !== 'object') return null;
+  const key = String(provider || '').trim().toLowerCase();
+  if (!key) return null;
+  return schemaRejectedByScope.get(scope)?.get(key) ?? null;
+}
+
+export function isProviderSchemaRejected(
+  scope: object | undefined | null,
+  provider: string | undefined,
+): boolean {
+  return getProviderSchemaRejectionReason(scope, provider) !== null;
 }
 
 export interface SeatFailureParkingInput {
