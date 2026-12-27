@@ -1547,6 +1547,7 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                 const skipText = seatScopeSkippedNoLegs
                                     ? 'NO PLAY: no leg was proposed, so the Risk Critic was not called.'
                                     : 'Seat scope skipped: no critic seat configured.';
+                                const skipDetail = `Deep verification skipped: ${skipReason} (${skipText})`;
                                 finalAnalysis = {
                                     ui_title: seatScopeSkippedNoLegs ? 'NO PLAY — No Proposed Legs' : 'No play',
                                     picks: [],
@@ -1557,8 +1558,26 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     pass: true,
                                     status: 'no_play',
                                     wageringPass: true,
+                                    verified: false,
+                                    verificationSkipped: true,
+                                    verificationSkipReason: skipReason,
+                                    verification: {
+                                        success: false,
+                                        skipped: true,
+                                        skipReason,
+                                        detail: skipDetail,
+                                        reasons: [skipDetail]
+                                    },
                                     seat_scope_metrics: seatScopeMetrics
                                 };
+                                context.addEvent({
+                                    agentRole: 'Verification Pipeline',
+                                    action: 'Deep Verification Skipped',
+                                    modelName: 'Local/SeatScopeVerifier',
+                                    prompt: skipDetail,
+                                    output: { skipReason, detail: skipDetail, seatScopeSkipped: skipReason },
+                                    durationMs: 0
+                                });
                             } else {
                                 let seatScopeLastSeat: 'critic' | 'manager' | null = null;
                                 const runSeat = async (args: { seat: 'critic' | 'manager'; systemInstruction: string; prompt: string; round: number }) => {
@@ -1647,6 +1666,25 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     finalAnalysis = result.finalAnalysis;
                                     finalAnalysis.seat_scope_metrics = seatScopeMetrics;
                                     seatScopeCriticSuccess = result.criticRisks !== null;
+                                    if (result.criticRisks !== null) {
+                                        const seatScopePicks = Array.isArray(finalAnalysis.picks) ? finalAnalysis.picks : [];
+                                        stage2CriticApproved = seatScopePicks.length > 0;
+                                    }
+                                    if (finalAnalysis.verified === true) {
+                                        context.addEvent({
+                                            agentRole: 'Verification Pipeline',
+                                            action: 'Deep Verification Passed',
+                                            modelName: 'Local/SeatScopeVerifier',
+                                            prompt: String(finalAnalysis.verification?.detail || 'Seat-scoped critic and manager pass verified.'),
+                                            output: {
+                                                verified: true,
+                                                method: finalAnalysis.verification?.method || 'seat_scoped_critic_manager',
+                                                picks: Array.isArray(finalAnalysis.picks) ? finalAnalysis.picks.length : 0,
+                                                detail: finalAnalysis.verification?.detail
+                                            },
+                                            durationMs: 0
+                                        });
+                                    }
                                     const criticLessons = seatScopeMetrics.criticLessons;
                                     const criticLessonNote = criticLessons
                                         ? `; critic ran with ${criticLessons.keptLessons} of ${criticLessons.totalLessons} lessons${criticLessons.droppedLessons > 0 ? ` (dropped: ${criticLessons.droppedLessonIds.join(', ') || criticLessons.droppedLessons})` : ''}`
@@ -1966,6 +2004,36 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                 }
             }
 
+            if (
+                finalAnalysis &&
+                typeof finalAnalysis === 'object' &&
+                !isMorningJudgeRun &&
+                typeof finalAnalysis.verified !== 'boolean'
+            ) {
+                const skipReason = !deepAnalysisRequested
+                    ? 'deep_analysis_disabled'
+                    : (guardedZeroPickShortCircuit ? 'zero_pick_short_circuit' : 'deep_verification_not_run');
+                const skipDetail = `Deep verification skipped: ${skipReason}.`;
+                finalAnalysis.verified = false;
+                finalAnalysis.verificationSkipped = true;
+                finalAnalysis.verificationSkipReason = skipReason;
+                finalAnalysis.verification = {
+                    success: false,
+                    skipped: true,
+                    skipReason,
+                    detail: skipDetail,
+                    reasons: [skipDetail]
+                };
+                context.addEvent({
+                    agentRole: 'Verification Pipeline',
+                    action: 'Deep Verification Skipped',
+                    modelName: 'Local/DeterministicVerifier',
+                    prompt: skipDetail,
+                    output: { skipReason, detail: skipDetail },
+                    durationMs: 0
+                });
+            }
+
             attachInterimDigests(finalAnalysis, clusterResult.latestClusterDigests);
 
             // Step 7: Learning & Telemetry Pipeline
@@ -2170,10 +2238,27 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                         finalPicksArr.some((pk: any) =>
                             targetedLegsForReconcile.some((vl) => pickMatchesVetoedTarget(pk, vl, rowMapForReconcile))
                         );
+                    const verificationSkipped =
+                        finalAnalysis.verificationSkipped === true ||
+                        finalAnalysis.verification?.skipped === true;
+                    const verificationSkipReason = String(
+                        finalAnalysis.verificationSkipReason ?? finalAnalysis.verification?.skipReason ?? ''
+                    ).trim() || undefined;
+                    const verificationFailed =
+                        workflowLifecycleResult?.success === false ||
+                        finalAnalysis.verified === false ||
+                        finalAnalysis.verification?.success === false;
+                    const verificationSucceeded =
+                        !verificationSkipped &&
+                        (
+                            workflowLifecycleResult
+                                ? workflowLifecycleResult.success === true
+                                : (finalAnalysis.verified === true && finalAnalysis.verification?.success !== false)
+                        );
                     const repairedCleanPass =
                         !stage2CriticAuditFailed &&
                         workflowLifecycleResult?.criticAuditFailed !== true &&
-                        workflowLifecycleResult?.success === true &&
+                        verificationSucceeded &&
                         finalAnalysis.verified === true &&
                         finalPicksArr.length > 0 &&
                         !survivingOverlapVeto &&
@@ -2226,13 +2311,19 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             stage2CriticBlanketVeto ||
                             workflowLifecycleResult?.criticAuditFailed === true ||
                             workflowLifecycleResult?.success === false ||
-                            finalAnalysis.verified === false ||
+                            (verificationFailed && !verificationSkipped) ||
                             (!repairedCleanPass && combinedDetVetoes.length > 0),
                         criticAuditFailed: stage2CriticAuditFailed || workflowLifecycleResult?.criticAuditFailed === true,
                         criticBlanketVeto: stage2CriticBlanketVeto,
                         approvedRowIds: stage2CriticApprovedRows.length > 0 ? stage2CriticApprovedRows : undefined,
-                        verificationSuccess: workflowLifecycleResult ? workflowLifecycleResult.success !== false : undefined,
+                        verificationSuccess: verificationSkipped
+                            ? undefined
+                            : (workflowLifecycleResult
+                                ? workflowLifecycleResult.success !== false
+                                : (verificationFailed ? false : verificationSucceeded ? true : undefined)),
                         verificationApproved: repairedCleanPass,
+                        verificationSkipped,
+                        ...(verificationSkipReason ? { verificationSkipReason } : {}),
                         preserveCleanSubsetPicks,
                         vetoTexts: vetoTextsForReconcile,
                         vetoedLegs: vetoLegsForReconcile,
@@ -2253,6 +2344,9 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                             `[ManagerReconcile] critic_unavailable pass kept runId=${(context as any)?.id || 'unknown'} game=${reconcileGameId || 'unknown'}`
                         );
                     } else {
+                        if (repairedCleanPass) {
+                            reconcileFinalVerdictAndPicks(finalAnalysis, reconcileOptions);
+                        }
                         const beforeIndexReconcile = snapshotSeatOutput(finalAnalysis);
                         const managerReconcileRewriteReason = buildManagerReconcileRewriteReason(finalAnalysis, reconcileOptions);
                         warnManagerReconcileMismatch(finalAnalysis, reconcileOptions, {

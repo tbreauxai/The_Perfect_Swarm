@@ -1113,6 +1113,8 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
                             success: true,
                             attempts: lifecycleResult.attempts,
                             rating: lifecycleResult.computedRating,
+                            method: 'deep_verification',
+                            detail: `Deep verification passed after specialist hydration: ${candidate.picks.length} pick(s), attempts=${lifecycleResult.attempts}, rating=${lifecycleResult.computedRating}.`,
                             hydratedFromSpecialists: true
                         };
                         finalAnalysis.criticApproved = true;
@@ -1249,7 +1251,9 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             finalAnalysis.verification = {
                 success: true,
                 attempts: lifecycleResult.attempts,
-                rating: lifecycleResult.computedRating
+                rating: lifecycleResult.computedRating,
+                method: 'deep_verification',
+                detail: `Deep verification passed: lifecycle success, attempts=${lifecycleResult.attempts}, rating=${lifecycleResult.computedRating}.`
             };
             if (isBettingPassBranch) {
                 normalizePassIfAllLegsVetoed(
@@ -1484,7 +1488,14 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             finalAnalysis.picks.some((pk: any) =>
                 allTargetedVetoLegs.some((vl) => pickMatchesVetoedTarget(pk, vl, reconcileRowMap))
             );
+        const verificationSkipped =
+            finalAnalysis.verificationSkipped === true ||
+            finalAnalysis.verification?.skipped === true;
+        const verificationSkipReason = String(
+            finalAnalysis.verificationSkipReason ?? finalAnalysis.verification?.skipReason ?? ''
+        ).trim() || undefined;
         const repairedCleanPass =
+            !verificationSkipped &&
             (lifecycleResult?.success === true || isHydratedPassRecovery) &&
             finalAnalysis.verified === true &&
             finalAnalysis.picks.length > 0 &&
@@ -1513,8 +1524,12 @@ ${FORM_GROUNDING_BULLETS}\n\n${VETO_STICKS_RULE}\n\n${PULL_BEFORE_PASS_RULE}${ge
             criticAuditFailed: lifecycleResult?.criticAuditFailed === true,
             approvedRowIds: criticAllowlist.length > 0 ? criticAllowlist : undefined,
             criticScorecard: p.criticScorecard,
-            verificationSuccess: (lifecycleResult?.success !== false || isHydratedPassRecovery) && finalAnalysis.verified !== false,
+            verificationSuccess: verificationSkipped
+                ? undefined
+                : (lifecycleResult?.success !== false || isHydratedPassRecovery) && finalAnalysis.verified !== false,
             verificationApproved: repairedCleanPass,
+            verificationSkipped,
+            ...(verificationSkipReason ? { verificationSkipReason } : {}),
             preserveCleanSubsetPicks,
             vetoTexts: isHydratedPassRecovery ? nonSchemaVetoTextsForSync : vetoTextsForSync,
             vetoedLegs: vetoLegsForSync,

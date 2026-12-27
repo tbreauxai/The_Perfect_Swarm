@@ -667,6 +667,7 @@ export function resolveFinalCriticApproved(
     criticPass?: boolean;
     verificationSuccess?: boolean;
     verificationApproved?: boolean;
+    verificationSkipped?: boolean;
     hadFullVeto?: boolean;
     hadDeterministicVetoes?: boolean;
     criticUnavailable?: boolean;
@@ -688,11 +689,16 @@ export function resolveFinalCriticApproved(
   ) {
     return false;
   }
+  const verificationSkipped =
+    options?.verificationSkipped === true ||
+    finalAnalysis?.verificationSkipped === true ||
+    finalAnalysis?.verification?.skipped === true;
   if (
     options?.criticAuditFailed === true ||
-    finalAnalysis?.verified === false ||
-    finalAnalysis?.verification?.success === false ||
-    options?.verificationSuccess === false
+    (!verificationSkipped &&
+      (finalAnalysis?.verified === false ||
+        finalAnalysis?.verification?.success === false ||
+        options?.verificationSuccess === false))
   ) {
     return false;
   }
@@ -871,6 +877,8 @@ export interface ReconcileFinalVerdictOptions {
   criticScorecard?: any;
   verificationSuccess?: boolean;
   verificationApproved?: boolean;
+  verificationSkipped?: boolean;
+  verificationSkipReason?: string;
   vetoTexts?: string[];
   vetoedLegs?: VetoedLegTarget[];
   seatScorecards?: any[];
@@ -1249,11 +1257,18 @@ export function explainManagerReconcileReason(
     options?.criticAuditFailed === true ||
     manager.criticUnavailable === true ||
     String(options?.criticStatus ?? manager.criticStatus ?? '').trim().toLowerCase() === 'unavailable';
+  const verificationSkippedSignal =
+    options?.verificationSkipped === true ||
+    manager.verificationSkipped === true ||
+    manager.verification?.skipped === true;
   const verificationFailedSignal =
-    options?.verificationSuccess === false ||
-    options?.verificationApproved === false ||
-    manager.verified === false ||
-    manager.verification?.success === false;
+    !verificationSkippedSignal &&
+    (
+      options?.verificationSuccess === false ||
+      options?.verificationApproved === false ||
+      manager.verified === false ||
+      manager.verification?.success === false
+    );
   const criticVetoSignal =
     options?.criticBlanketVeto === true ||
     options?.hadFullVeto === true ||
@@ -1264,6 +1279,7 @@ export function explainManagerReconcileReason(
     vetoTextCount > 0;
   let code = 'reconcile_state_mismatch';
   if (criticUnavailableSignal) code = 'critic_unavailable_fail_closed';
+  else if (verificationSkippedSignal) code = 'verification_skipped';
   else if (verificationFailedSignal) code = 'verification_rejected';
   else if (criticVetoSignal) code = 'critic_veto_removed_picks';
   else if (approvedRowCount > 0 || options?.criticScorecard) code = 'critic_allowlist_enforced';
@@ -1276,6 +1292,8 @@ export function explainManagerReconcileReason(
     `managerCriticApproved=${bool(manager.criticApproved)}`,
     `verificationSuccess=${bool(options?.verificationSuccess)}`,
     `verificationApproved=${bool(options?.verificationApproved)}`,
+    `verificationSkipped=${bool(verificationSkippedSignal)}`,
+    `verificationSkipReason=${String(options?.verificationSkipReason ?? manager.verificationSkipReason ?? manager.verification?.skipReason ?? '').trim() || 'none'}`,
     `criticPass1Approved=${bool(options?.criticPass1Approved)}`,
     `criticVerdictApproved=${bool(options?.criticVerdictApproved)}`,
     `criticUnavailable=${bool(criticUnavailableSignal)}`,
@@ -1580,11 +1598,16 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
   const deterministicVetoesCount = Array.isArray(options?.deterministicVetoes)
     ? options.deterministicVetoes.length
     : 0;
+  const verificationSkipped =
+    options?.verificationSkipped === true ||
+    rep.verificationSkipped === true ||
+    rep.verification?.skipped === true;
   const hardFailureSignals = Boolean(
     options?.criticAuditFailed === true ||
-      options?.verificationSuccess === false ||
-      rep.verified === false ||
-      rep.verification?.success === false
+      (!verificationSkipped &&
+        (options?.verificationSuccess === false ||
+          rep.verified === false ||
+          rep.verification?.success === false))
   );
   const hadDeterministicVetoesRaw = Boolean(
     options?.hadDeterministicVetoes ||
@@ -1767,8 +1790,9 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     criticStatus: options?.criticStatus,
     criticBlanketVeto: options?.criticBlanketVeto,
     criticVerdictApproved: allowlistRemovedAllPicks ? false : pass1Approved,
-    verificationSuccess: options?.verificationSuccess,
+    verificationSuccess: verificationSkipped ? undefined : options?.verificationSuccess,
     verificationApproved: allowlistRemovedAllPicks ? false : options?.verificationApproved,
+    verificationSkipped,
     hadFullVeto: options?.hadFullVeto,
     hadDeterministicVetoes
   });
@@ -1807,9 +1831,10 @@ function reconcileFinalVerdictAndPicksCore<T extends Record<string, any>>(
     ? survivingProposedPicks.filter((pk) => criticAllowlist.has(proposedRowId(pk)))
     : (!criticUnavailable ? approvedExceptionPool : []);
   const verificationFailed =
-    options?.verificationSuccess === false ||
-    rep.verified === false ||
-    rep.verification?.success === false;
+    !verificationSkipped &&
+    (options?.verificationSuccess === false ||
+      rep.verified === false ||
+      rep.verification?.success === false);
   // Never override an approved pass or a failed verification with a survivor.
   // An explicit Manager pass (picks [], pass/wageringPass true) also stays a pass.
   const managerExplicitPass =
