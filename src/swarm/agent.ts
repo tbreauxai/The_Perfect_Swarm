@@ -2046,7 +2046,11 @@ export class Agent {
                             : isReasoningExhaustedFailure
                               ? 'reasoning_exhausted'
                               : 'empty_completion';
-                        recordSeatTargetFailure(seatState, String(currentTarget.provider), targetModel);
+                        const capFailureRecord = recordSeatTargetFailure(seatState, String(currentTarget.provider), targetModel);
+                        if (err && typeof err === 'object') {
+                            (err as any).seatTargetFailureRecorded = true;
+                            (err as any).seatTargetFailureRecord = capFailureRecord;
+                        }
                         parkSeatTarget(context, seatLabel, String(currentTarget.provider), targetModel, capFailureReason);
                         context.addEvent({
                             agentRole: eventRole,
@@ -2170,6 +2174,10 @@ export class Agent {
                     }
                     if (!isSeatModelCapFailure) {
                         const failureRecord = recordSeatTargetFailure(seatState, String(currentTarget.provider), targetModel);
+                        if (err && typeof err === 'object') {
+                            (err as any).seatTargetFailureRecorded = true;
+                            (err as any).seatTargetFailureRecord = failureRecord;
+                        }
                         const parking = evaluateSeatFailureParking({
                             seatKind: classifySeatRole(this.role, this.id),
                             failure,

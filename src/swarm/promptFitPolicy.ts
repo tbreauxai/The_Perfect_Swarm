@@ -2584,13 +2584,17 @@ export function planFullSlatePages(input: FullSlatePlanInput): FullSlatePlanResu
       cursor += count;
     }
     if (cursor === headers.length) {
-      const trimSteps = [24, 48, 72, 96, 128, 160, 192, 224, 256, 320, 384, 448, 512, 640, 768];
-      for (const trim of trimSteps) {
+      const trimSteps = [24, 48, 96, 160, 256, 384, 512, 768];
+      for (let trimIndex = 0; trimIndex < trimSteps.length; trimIndex++) {
+        const trim = trimSteps[trimIndex]!;
         const trimmed = packAtBudget(charBudget, trim, ranges);
         if (trimmed && trimmed.totalEstimatedTokens <= totalLimit) return buildPlanResult(trimmed);
         // L40b: uneven pages can require a different split even when the first ranges fail the cap.
-        const alt = packAtBudget(charBudget, trim);
-        if (alt && alt.totalEstimatedTokens <= totalLimit) return buildPlanResult(alt);
+        // Re-run the range search only at a few trim depths; it is much more expensive than fixed ranges.
+        if (trimIndex % 2 === 1 || trimIndex === trimSteps.length - 1) {
+          const alt = packAtBudget(charBudget, trim);
+          if (alt && alt.totalEstimatedTokens <= totalLimit) return buildPlanResult(alt);
+        }
       }
     }
     const ratio = Math.min(0.95, Math.max(0.78, (totalLimit / packed.totalEstimatedTokens) * 0.98));

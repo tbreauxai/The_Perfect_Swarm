@@ -365,7 +365,13 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     now: seatStartAt,
     ...(runDeadlineAt !== undefined ? { runDeadlineAt } : {})
   });
-  const seatDeadlineAt = seatStartAt + effectiveSeatDeadlineMs;
+  const wallClockDeadlineRaw = Number((params.runConfig as any)?.seatWallClockDeadlineAt);
+  const seatWallClockDeadlineAt = Number.isFinite(wallClockDeadlineRaw) && wallClockDeadlineRaw > 0
+    ? wallClockDeadlineRaw
+    : undefined;
+  const baseSeatDeadlineAt = seatStartAt + effectiveSeatDeadlineMs;
+  const wallClockBound = seatWallClockDeadlineAt !== undefined && seatWallClockDeadlineAt <= baseSeatDeadlineAt;
+  const seatDeadlineAt = wallClockBound ? seatWallClockDeadlineAt! : baseSeatDeadlineAt;
 
   const logFailure = (startTime: number, err: any) => {
     const durationMs = Date.now() - startTime;
@@ -402,7 +408,10 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     const callStartTime = Date.now();
     const remainingSeatMs = seatDeadlineAt - callStartTime;
     if (remainingSeatMs <= 0) {
-      const err = new Error('seat_deadline_timeout');
+      const err = new Error(wallClockBound
+        ? `seat_wall_clock_budget_exhausted: seat ${seat} wall clock budget reached`
+        : 'seat_deadline_timeout');
+      if (wallClockBound) (err as any).seatWallClockExhausted = true;
       logFailure(callStartTime, err);
       throw err;
     }
@@ -449,8 +458,12 @@ export async function runSeatWithTools(params: RunSeatWithToolsParams): Promise<
     const timeoutPromise = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller.abort();
-        const reason = remainingSeatMs <= callTimeoutMs ? 'seat_timeout' : 'call_timeout';
-        reject(new Error(reason));
+        const reason = remainingSeatMs <= callTimeoutMs
+          ? (wallClockBound ? `seat_wall_clock_budget_exhausted: seat ${seat} wall clock budget reached` : 'seat_timeout')
+          : 'call_timeout';
+        const err = new Error(reason);
+        if (wallClockBound && remainingSeatMs <= callTimeoutMs) (err as any).seatWallClockExhausted = true;
+        reject(err);
       }, callTimeoutMs);
     });
 
