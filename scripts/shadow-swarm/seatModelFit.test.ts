@@ -827,6 +827,8 @@ describe('seat model capability fit', () => {
       model: agent.id === 'a2' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
     }));
     const snapshot = adaptShadowSnapshot(makeRequest(4, groqOnlyAgents));
+    vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
     const report = await runShadowSwarm(snapshot, {
       runId: 'fit-lessons-cannot-fit',
       now: new Date('2026-12-19T17:00:00.000Z'),
@@ -836,7 +838,7 @@ describe('seat model capability fit', () => {
     expect(report.lessons.observationsApplied).toEqual([]);
     expect(report.lessons.observationsOmitted.map((obs) => obs.id)).toEqual(['OBS-HUGE']);
     expect(report.lessons.promptSeats).toEqual([]);
-  });
+  }, 15000);
 
   it('paged proposer prompts carry per-event extra context, public history, pass-2 delta, calibration, portfolio, and gap lines without dropping content', () => {
     const pass2Lines = Array.from({ length: 24 }, (_, i) => `PASS2_LINE_${String(i).padStart(2, '0')}`);
@@ -1044,7 +1046,10 @@ describe('seat model capability fit', () => {
     expect(fit.fit.strategy).toBe('trimmed');
     expect(fit.fit.droppedBlocks).toContain('lessons');
     expect(fit.prompt).not.toContain('OBS-HUGE');
+    expect(fit.fit.pages).toBeGreaterThan(1);
 
+    vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
     const report = await runShadowSwarm(snapshot, {
       timeoutMs: 15000,
       runId: 'fit-trim-lessons',
@@ -1170,6 +1175,7 @@ describe('seat model capability fit', () => {
         : { ...agent }
     );
     const snapshot = adaptShadowSnapshot(makeRequest(37, agents));
+    vi.spyOn(globalProviderLimiter, 'run').mockImplementation(((_req: any, fn: any) => fn()) as any);
     const report = await runShadowSwarm(snapshot, {
       timeoutMs: 30000,
       runId: 'fit-manager-503-unfit-backup',
@@ -1239,6 +1245,7 @@ describe('seat model capability fit', () => {
     vi.stubEnv('COHERE_API_KEY', 'test-cohere');
     const waitSpy = vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
     const capacitySpy = vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    vi.spyOn(globalProviderLimiter, 'run').mockImplementation(((_req: any, fn: any) => fn()) as any);
     const citedRows = Array.from({ length: 18 }, (_, i) => `R${i + 1}`);
     const a1Card = {
       ...A1_CARD,
@@ -1438,6 +1445,7 @@ describe('seat model capability fit', () => {
   it('reports critic all_providers_exhausted with every unfit provider reason and the pick keeps the named reason', async () => {
     const waitSpy = vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
     const capacitySpy = vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
+    vi.spyOn(globalProviderLimiter, 'run').mockImplementation(((_req: any, fn: any) => fn()) as any);
     const citedRows = Array.from({ length: 26 }, (_, i) => `R${i + 1}`);
     const a1Card = {
       ...A1_CARD,
@@ -1542,7 +1550,9 @@ describe('seat model capability fit', () => {
     expect(pick.reasoning).toBe(pick.noPlayReason);
   }, 30000);
 
-  it('a2 trims huge lessons on the primary instead of unfit failing through to a keyed backup', async () => {
+  it('a2 trims huge lessons on the primary, pages the slate, and does not fail through to a keyed backup', async () => {
+    vi.spyOn(globalProviderLimiter, 'budgetWaitMs').mockReturnValue(0);
+    vi.spyOn(globalProviderLimiter, 'exceedsTokenBudgetCapacity').mockReturnValue(false);
     const hugeDoc = parseLessonsMarkdown(
       [
         '## Observations',
@@ -1593,6 +1603,7 @@ describe('seat model capability fit', () => {
     });
     expect(expected.fit.strategy).toBe('trimmed');
     expect(expected.fit.droppedBlocks).toContain('lessons');
+    expect(expected.fit.pages).toBeGreaterThan(1);
 
     const report = await runShadowSwarm(snapshot, {
       timeoutMs: 30000,
@@ -1602,11 +1613,11 @@ describe('seat model capability fit', () => {
       lessons: hugeDoc,
     });
 
-    expect(calls.filter((call) => call.provider === 'groq' && /market/i.test(call.role))).toHaveLength(1);
+    const a2 = report.seats.find((seat) => seat.seat === 'a2')!;
+    expect(calls.filter((call) => call.provider === 'groq' && /market/i.test(call.role))).toHaveLength(a2.fit!.pages);
     expect(backupCaptured).toHaveLength(0);
     expect(report.finalStatus).toBe('ok');
     expect(report.finalManagerResult).not.toBeNull();
-    const a2 = report.seats.find((seat) => seat.seat === 'a2')!;
     expect(a2.status).toBe('ok');
     expect(a2.provider).toBe('groq');
     expect(a2.model).toBe(SIGNALS.find((agent) => agent.id === 'a2')!.model);

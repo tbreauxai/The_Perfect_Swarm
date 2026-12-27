@@ -2567,6 +2567,7 @@ async function executeAnalystSeatWithUnfitFailover(params: {
   snapshot: ShadowSnapshot;
   agents: Partial<Record<ShadowSeatId, Agent>>;
   keyedProviders: KeyedSeatProvider[];
+  refitForProvider?: (provider: string, model: string) => FitSeatContentResult;
 }): Promise<ScorecardSeatOutcome> {
   const {
     agent, seat, order, fitResult, schema, maxTokens, maxTokensCap,
@@ -2629,7 +2630,7 @@ async function executeAnalystSeatWithUnfitFailover(params: {
     const backupAgent = backupAgents[index]!;
     const backupProvider = String(backupAgent.provider || '');
     const backupModel = String(backupAgent.modelName || '');
-    const backupFit = evaluateBackupSeatFit({
+    let backupFit = evaluateBackupSeatFit({
       provider: backupProvider,
       model: backupModel,
       seatKind: 'analyst',
@@ -2639,6 +2640,21 @@ async function executeAnalystSeatWithUnfitFailover(params: {
       primaryFit: fitResult.fit,
       primaryUnfitReason: fitResult.unfitReason,
     });
+    if (!backupFit.fits && params.refitForProvider) {
+      const refit = params.refitForProvider(backupProvider, backupModel);
+      const backupBounds = getSeatFitBounds(backupProvider, backupModel, 'analyst');
+      const refitFits = refit.fits && refit.pages.length > 0 &&
+        refit.pages.every((page) => seatContentFits(page.systemInstruction, page.prompt, backupBounds));
+      if (refitFits) {
+        backupFit = {
+          fits: true,
+          pages: refit.pages,
+          prompt: refit.prompt,
+          systemInstruction: refit.systemInstruction,
+          fit: refit.fit,
+        };
+      }
+    }
     let backupOutcome: ScorecardSeatOutcome;
     if (!backupFit.fits) {
       backupOutcome = unfitSeatReport({
@@ -2873,6 +2889,12 @@ export async function runShadowSwarm(
     // layer fits the same content to each model (none, paged, or trimmed).
     const a1RawPrompt = buildProposerSeatPrompt(snapshot, 'a1', a1.role, undefined, lessonsBlock, boardFreshness);
     const a2RawPrompt = buildProposerSeatPrompt(snapshot, 'a2', a2.role, undefined, lessonsBlock, boardFreshness);
+    const proposerChainProviders = (agent: Agent): Array<{ provider: string; model?: string }> => {
+      const primary = { provider: String(agent.provider || ''), model: String(agent.modelName || '') };
+      const backups = buildSeatFallbackAgents(agent, String(agent.id || '').toLowerCase().includes('quant') ? 'a1' : 'a2')
+        .map((backup) => ({ provider: String(backup.provider || ''), model: String(backup.modelName || '') }));
+      return [primary, ...backups].filter((item) => Boolean(item.provider));
+    };
     const a1Fit = fitProposerSeatContent({
       snapshot,
       seat: 'a1',
@@ -2880,6 +2902,7 @@ export async function runShadowSwarm(
       lessonsBlock,
       provider: String(a1.provider || ''),
       model: String(a1.modelName || ''),
+      providers: proposerChainProviders(a1),
       raw: a1RawPrompt,
       boardFreshness,
     });
@@ -2890,6 +2913,7 @@ export async function runShadowSwarm(
       lessonsBlock,
       provider: String(a2.provider || ''),
       model: String(a2.modelName || ''),
+      providers: proposerChainProviders(a2),
       raw: a2RawPrompt,
       boardFreshness,
     });
@@ -2912,6 +2936,16 @@ export async function runShadowSwarm(
         snapshot,
         agents,
         keyedProviders: keyedSeatProviders,
+        refitForProvider: (provider, model) => fitProposerSeatContent({
+          snapshot,
+          seat: 'a1',
+          role: a1.role,
+          lessonsBlock,
+          provider,
+          model,
+          raw: a1RawPrompt,
+          boardFreshness,
+        }),
       }),
       executeAnalystSeatWithUnfitFailover({
         agent: a2,
@@ -2926,6 +2960,16 @@ export async function runShadowSwarm(
         snapshot,
         agents,
         keyedProviders: keyedSeatProviders,
+        refitForProvider: (provider, model) => fitProposerSeatContent({
+          snapshot,
+          seat: 'a2',
+          role: a2.role,
+          lessonsBlock,
+          provider,
+          model,
+          raw: a2RawPrompt,
+          boardFreshness,
+        }),
       }),
     ]);
     const applyFreshnessFilter = (outcome: ScorecardSeatOutcome, droppedOut: string[]) => {
