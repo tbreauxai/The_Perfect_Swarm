@@ -1669,6 +1669,12 @@ export async function executeSwarmWorkflow(params: SwarmWorkflowParams): Promise
                                     if (result.criticRisks !== null) {
                                         const seatScopePicks = Array.isArray(finalAnalysis.picks) ? finalAnalysis.picks : [];
                                         stage2CriticApproved = seatScopePicks.length > 0;
+                                        for (const leg of Array.isArray(result.criticRisks.legs) ? result.criticRisks.legs : []) {
+                                            const rowId = String((leg as any)?.row ?? '').trim().toUpperCase();
+                                            if (/^R\d+$/.test(rowId) && !stage2CriticApprovedRows.includes(rowId)) {
+                                                stage2CriticApprovedRows.push(rowId);
+                                            }
+                                        }
                                     }
                                     if (finalAnalysis.verified === true) {
                                         context.addEvent({

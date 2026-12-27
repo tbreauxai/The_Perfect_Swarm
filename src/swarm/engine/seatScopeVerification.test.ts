@@ -171,6 +171,7 @@ describe("seat-scoped verification status", () => {
 
     const warnings = workflowWarnings(warnSpy);
     expect(warnings.some((line: string) => line.includes("verification_rejected"))).toBe(false);
+    expect(warnings.some((line: string) => line.includes("picks_not_critic_approved"))).toBe(false);
     expect(warnings.filter((line: string) => line.includes("[ManagerReconcile]"))).toEqual([]);
     expect(
       (result.events || []).some((ev: any) => ev.action === "Deep Verification Passed")
