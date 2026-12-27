@@ -110,6 +110,11 @@ export function buildGeminiRequestConfig(
         delete reqConfig.toolChoice;
     } else if (reqConfig.responseMimeType !== 'application/json') {
         delete reqConfig.responseJsonSchema;
+    } else if (/proposer|analyst/i.test(String(options.role || '')) || /^a[12]$/i.test(String(options.agentId || ''))) {
+        // Gemini constrained decoding can loop inside a JSON number literal on
+        // analyst scorecards (for example win_probability). Keep JSON mode but
+        // omit the response schema for proposer calls; prompt + parser enforce it.
+        delete reqConfig.responseJsonSchema;
     }
 
     if (isGemini3Or4Model(effectiveModelName)) {
