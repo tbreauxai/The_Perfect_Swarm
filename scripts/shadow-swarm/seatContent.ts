@@ -94,6 +94,8 @@ export function fitProposerSeatContent(params: {
   lessonsBlock?: string;
   provider: string;
   model?: string;
+  /** Full provider chain this proposer may try; pages fit its smallest limit. */
+  providers?: Array<{ provider: string; model?: string; modelName?: string }>;
   raw: PromptParts;
   boardFreshness?: ShadowBoardFreshness;
 }): FitSeatContentResult {
@@ -159,10 +161,14 @@ export function fitProposerSeatContent(params: {
     );
   };
 
+  const chainProviders = params.providers && params.providers.length > 0
+    ? params.providers
+    : [{ provider, model }];
   return fitSeatContent({
     provider,
     model,
     kind: 'analyst',
+    providers: chainProviders,
     systemInstruction: raw.systemInstruction,
     prompt: raw.prompt,
     paging: {

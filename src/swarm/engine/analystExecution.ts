@@ -16,6 +16,7 @@ import {
     fitCriticPromptToProvider,
     getCriticPromptLimitInfo,
     resolveCriticPromptLimitInfo,
+    resolveSeatChainFitBounds,
     FULL_SLATE_PAGE_MAX_CALLS,
     MAX_REASONING_GAMES_PER_CALL,
     MAX_REASONING_GAMES_HARD_CAP,
@@ -1750,7 +1751,23 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
             let pagedLessonsUsed = pagedLessonsBlock;
             if (pagingEligible) {
                 const providerCaps = getModelCapabilities(analyst.provider, analyst.modelName);
-                const providerMaxInputTokens = providerCaps.seatInputTokens;
+                // Pages may fail over to any target in the analyst chain; size every page
+                // against the smallest provider char/token limit in that chain.
+                const pagedChainBounds = resolveSeatChainFitBounds([
+                    { provider: String(analyst.provider || ''), model: String((analyst as any).modelName || '') },
+                    ...configuredCriticFallbacks.map((fb: any) => ({
+                        provider: String(fb?.provider || ''),
+                        model: String(fb?.modelName || fb?.model || ''),
+                    })),
+                ], 'analyst');
+                const pagedMaxPromptChars = Math.min(
+                    criticBudget.maxPromptChars,
+                    pagedChainBounds?.maxPromptChars ?? criticBudget.maxPromptChars,
+                );
+                const providerMaxInputTokens = Math.min(
+                    providerCaps.seatInputTokens,
+                    pagedChainBounds?.maxInputTokens ?? providerCaps.seatInputTokens,
+                );
                 const providerTpm = providerCaps.tokensPerMinute;
                 const toolSchemaReserve = 2;
                 const pagedCallerScorecardBlock = hasCallerScorecards
@@ -1786,7 +1803,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 };
                 const pagedLessonsForBudget = (candidateSystem: string): { text: string; fit: FittedLessonSection } => {
                     if (!pagedLessonsBlock) return { text: '', fit: fitLessonSectionToBudget('', 0) };
-                    const available = criticBudget.maxPromptChars - candidateSystem.length - toolSchemaReserve - pagedScorecardInstruction.length;
+                    const available = pagedMaxPromptChars - candidateSystem.length - toolSchemaReserve - pagedScorecardInstruction.length;
                     if (available <= 0) return { text: '', fit: fitLessonSectionToBudget('', 0) };
                     const cap = Math.floor(available * 0.12);
                     const fit = fitLessonSectionToBudget(pagedLessonsBlock, cap + LESSONS_SECTION_PREFIX.length);
@@ -1796,7 +1813,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 const commonPlanInput = {
                     headers: parsedHeaders,
                     entries: dossier!.entries,
-                    maxPromptChars: criticBudget.maxPromptChars,
+                    maxPromptChars: pagedMaxPromptChars,
                     dossierCharReserve: pagedWrapperCharReserve,
                     ...(typeof providerMaxInputTokens === 'number' && providerMaxInputTokens > 0 ? { maxInputTokens: providerMaxInputTokens } : {}),
                     ...(typeof providerTpm === 'number' && providerTpm > 0 ? { maxTotalInputTokens: Math.max(1500, providerTpm - 400) } : {}),
@@ -1833,7 +1850,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                     seatDossierSectionsIncluded >= parsedHeaders.length &&
                     seatDossierFullSectionsIncluded >= parsedHeaders.length &&
                     coversAllRows &&
-                    singlePromptChars <= criticBudget.maxPromptChars &&
+                    singlePromptChars <= pagedMaxPromptChars &&
                     withinSingleTokenBudget &&
                     parsedHeaders.length <= MAX_REASONING_GAMES_HARD_CAP;
                 const defaultInstructionEligible = !hasExplicitSeatOverride && !isRedTeam;

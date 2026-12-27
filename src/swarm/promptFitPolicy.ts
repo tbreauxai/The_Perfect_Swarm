@@ -997,6 +997,10 @@ export interface FitSeatContentInput {
   prompt: string;
   paging?: SeatFitPagingInput;
   trimSteps?: SeatTrimStep[];
+  /** Fit against the smallest provider limit across this seat chain. */
+  providers?: SeatChainProviderRef[];
+  /** Explicit pre-resolved bounds; takes precedence over provider limits. */
+  bounds?: SeatFitBounds;
 }
 
 export interface FitSeatContentResult {
@@ -1035,6 +1039,31 @@ export function getSeatFitBounds(
   return {
     maxPromptChars: caps.maxPromptChars,
     maxInputTokens: caps.seatInputTokens,
+  };
+}
+
+export interface SeatChainProviderRef {
+  provider: string;
+  model?: string;
+  modelName?: string;
+}
+
+/** Smallest char and token limits across every provider a seat page may try. */
+export function resolveSeatChainFitBounds(
+  providers: SeatChainProviderRef[],
+  kind: SeatFitKind,
+): SeatFitBounds | undefined {
+  const list = (providers || [])
+    .filter((item) => item && String(item.provider || '').trim())
+    .map((item) => getSeatFitBounds(item.provider, item.model ?? item.modelName, kind));
+  if (list.length === 0) return undefined;
+  const maxPromptChars = Math.min(...list.map((item) => item.maxPromptChars));
+  const tokenCaps = list
+    .map((item) => item.maxInputTokens)
+    .filter((value): value is number => typeof value === 'number' && value > 0);
+  return {
+    maxPromptChars,
+    ...(tokenCaps.length > 0 ? { maxInputTokens: Math.min(...tokenCaps) } : {}),
   };
 }
 
@@ -1406,7 +1435,11 @@ function fitRequiredBlockPages(params: {
 
 export function fitSeatContent(input: FitSeatContentInput): FitSeatContentResult {
   const capabilities = getModelCapabilities(input.provider, input.model);
-  const bounds = getSeatFitBounds(input.provider, input.model, input.kind);
+  const bounds = input.bounds
+    || (input.providers && input.providers.length > 0
+      ? resolveSeatChainFitBounds(input.providers, input.kind)
+      : undefined)
+    || getSeatFitBounds(input.provider, input.model, input.kind);
   const requestSystemInstruction = input.systemInstruction || '';
   const requestPrompt = input.prompt || '';
   const originalChars = requestSystemInstruction.length + requestPrompt.length;
@@ -1451,64 +1484,61 @@ export function fitSeatContent(input: FitSeatContentInput): FitSeatContentResult
     const repairReserveText = paging.repairReserveText ?? '';
     const reservedSuffix = `${suffix}${repairReserveText}`;
     if (pagingHeaders.length > 0) {
-      const planned = planFullSlatePages({
-        headers: pagingHeaders,
-        entries: paging.entries,
-        systemInstruction: pagedSystem,
-        maxPromptChars: bounds.maxPromptChars,
-        ...(typeof bounds.maxInputTokens === 'number' && bounds.maxInputTokens > 0
-          ? { maxInputTokens: bounds.maxInputTokens }
-          : {}),
-        maxPages: paging.maxPages ?? FULL_SLATE_PAGE_MAX_CALLS,
-        maxGamesPerPage: paging.maxGamesPerPage ?? 7,
-        headerOptionsLimit: paging.headerOptionsLimit ?? 0,
-        toolSchemaChars: paging.toolSchemaChars ?? 2,
-        ...(paging.dossierCharReserve !== undefined ? { dossierCharReserve: paging.dossierCharReserve } : {}),
-        reservedSuffix,
-        composePrompt: paging.composePrompt,
-      });
-      if (planned && planned.pages.length > 0) {
+      // When pages fit chars but exceed the token cap, retry planning with a tighter
+      // char budget so the dossier formatter compacts the dossier instead of failing.
+      const budgetScales = input.kind === 'analyst' ? [1, 0.85, 0.7, 0.55, 0.4, 0.3] : [1];
+      for (const scale of budgetScales) {
+        const scaledPromptChars = Math.max(1, Math.floor(bounds.maxPromptChars * scale));
+        const planned = planFullSlatePages({
+          headers: pagingHeaders,
+          entries: paging.entries,
+          systemInstruction: pagedSystem,
+          maxPromptChars: scaledPromptChars,
+          ...(typeof bounds.maxInputTokens === 'number' && bounds.maxInputTokens > 0
+            ? { maxInputTokens: bounds.maxInputTokens }
+            : {}),
+          maxPages: paging.maxPages ?? FULL_SLATE_PAGE_MAX_CALLS,
+          maxGamesPerPage: paging.maxGamesPerPage ?? 7,
+          headerOptionsLimit: paging.headerOptionsLimit ?? 0,
+          toolSchemaChars: paging.toolSchemaChars ?? 2,
+          ...(paging.dossierCharReserve !== undefined ? { dossierCharReserve: paging.dossierCharReserve } : {}),
+          reservedSuffix,
+          composePrompt: paging.composePrompt,
+        });
+        if (!planned || planned.pages.length === 0) continue;
         const expectedIds = pagingHeaders.map(header => header.eventId);
         const plannedIds = planned.pages.flatMap(page => page.eventIds);
         const coversAll =
           plannedIds.length === expectedIds.length &&
           plannedIds.every((id, index) => id === expectedIds[index]);
-        if (coversAll) {
-          const pages: SeatFitPage[] = planned.pages.map(page => ({
-            index: page.index,
-            total: page.total,
-            eventIds: page.eventIds,
-            systemInstruction: pagedSystem,
-            prompt: `${page.prompt}${suffix}`,
-          }));
-          for (const page of pages) {
-            if (!seatContentFits(page.systemInstruction, page.prompt, bounds)) {
-              pages.length = 0;
-              break;
-            }
-          }
-          if (pages.length > 0) {
-            const droppedBlocks = Array.from(new Set(paging.droppedBlocks || []));
-            const sentChars = pages.reduce(
-              (sum, page) => sum + page.systemInstruction.length + page.prompt.length,
-              0,
-            );
-            return {
-              ...base,
-              fits: true,
-              fit: {
-                strategy: droppedBlocks.length > 0 ? 'paged_trimmed' : 'paged',
-                droppedBlocks,
-                pages: pages.length,
-                originalChars,
-                sentChars,
-              },
-              systemInstruction: pages[0]!.systemInstruction,
-              prompt: pages[0]!.prompt,
-              pages,
-            };
-          }
-        }
+        if (!coversAll) continue;
+        const pages: SeatFitPage[] = planned.pages.map(page => ({
+          index: page.index,
+          total: page.total,
+          eventIds: page.eventIds,
+          systemInstruction: pagedSystem,
+          prompt: `${page.prompt}${suffix}`,
+        }));
+        if (!pages.every(page => seatContentFits(page.systemInstruction, page.prompt, bounds))) continue;
+        const droppedBlocks = Array.from(new Set(paging.droppedBlocks || []));
+        const sentChars = pages.reduce(
+          (sum, page) => sum + page.systemInstruction.length + page.prompt.length,
+          0,
+        );
+        return {
+          ...base,
+          fits: true,
+          fit: {
+            strategy: droppedBlocks.length > 0 ? 'paged_trimmed' : 'paged',
+            droppedBlocks,
+            pages: pages.length,
+            originalChars,
+            sentChars,
+          },
+          systemInstruction: pages[0]!.systemInstruction,
+          prompt: pages[0]!.prompt,
+          pages,
+        };
       }
     }
 
@@ -1562,6 +1592,69 @@ export function fitSeatContent(input: FitSeatContentInput): FitSeatContentResult
           prompt: promptWithoutLessons,
           pages: singlePage(requestSystemInstruction, promptWithoutLessons, pagingHeaders.map(h => h.eventId)),
         };
+      }
+      if (input.kind === 'analyst' && pagingHeaders.length > 0) {
+        // Lessons were dropped, but the slate still exceeds the cap: page the slate
+        // without the required block instead of tail-trimming games or rows away.
+        const composeWithoutRequired = (page: {
+          headersText: string;
+          dossierText: string;
+          eventIds: string[];
+          index: number;
+          total: number;
+        }) => paging.composePrompt(page, {
+          requiredBlockText: '',
+          requiredBlockPage: { index: 0, total: 1 },
+          blockOnly: false,
+        });
+        for (const scale of [1, 0.85, 0.7, 0.55, 0.4, 0.3]) {
+          const planned = planFullSlatePages({
+            headers: pagingHeaders,
+            entries: paging.entries,
+            systemInstruction: pagedSystem,
+            maxPromptChars: Math.max(1, Math.floor(bounds.maxPromptChars * scale)),
+            ...(typeof bounds.maxInputTokens === 'number' && bounds.maxInputTokens > 0
+              ? { maxInputTokens: bounds.maxInputTokens }
+              : {}),
+            maxPages: paging.maxPages ?? FULL_SLATE_PAGE_MAX_CALLS,
+            maxGamesPerPage: paging.maxGamesPerPage ?? 7,
+            headerOptionsLimit: paging.headerOptionsLimit ?? 0,
+            toolSchemaChars: paging.toolSchemaChars ?? 2,
+            ...(paging.dossierCharReserve !== undefined ? { dossierCharReserve: paging.dossierCharReserve } : {}),
+            reservedSuffix,
+            composePrompt: composeWithoutRequired,
+          });
+          if (!planned || planned.pages.length === 0) continue;
+          const expectedIds = pagingHeaders.map(header => header.eventId);
+          const plannedIds = planned.pages.flatMap(page => page.eventIds);
+          if (plannedIds.length !== expectedIds.length || plannedIds.some((id, i) => id !== expectedIds[i])) continue;
+          const pages: SeatFitPage[] = planned.pages.map(page => ({
+            index: page.index,
+            total: page.total,
+            eventIds: page.eventIds,
+            systemInstruction: pagedSystem,
+            prompt: `${page.prompt}${suffix}`,
+          }));
+          if (!pages.every(page => seatContentFits(page.systemInstruction, page.prompt, bounds))) continue;
+          const sentChars = pages.reduce(
+            (sum, page) => sum + page.systemInstruction.length + page.prompt.length,
+            0,
+          );
+          return {
+            ...base,
+            fits: true,
+            fit: {
+              strategy: 'trimmed',
+              droppedBlocks: dropped,
+              pages: pages.length,
+              originalChars,
+              sentChars,
+            },
+            systemInstruction: pages[0]!.systemInstruction,
+            prompt: pages[0]!.prompt,
+            pages,
+          };
+        }
       }
       const fallback = fitByTrim({
         systemInstruction: requestSystemInstruction,
@@ -1640,23 +1733,61 @@ export function fitSeatContent(input: FitSeatContentInput): FitSeatContentResult
     };
   }
 
-  const blockDetail = unfitBlockDetail(requestSystemInstruction, trimmed.prompt, bounds);
-  const trimmedDetail = trimmed.droppedBlocks.length > 0
-    ? `; trimmed=${trimmed.droppedBlocks.join(',')}`
+  // Never hand an over-cap single page to the provider failover chain. If paging and
+  // explicit trimmers could not fit it, apply the existing seat trim rule and record it.
+  let finalPrompt = trimmed.prompt;
+  const finalDropped = [...trimmed.droppedBlocks];
+  if (input.kind === 'analyst' && input.paging && !seatContentFits(requestSystemInstruction, finalPrompt, bounds)) {
+    const promptRoom = Math.max(0, bounds.maxPromptChars - requestSystemInstruction.length);
+    const charTrimmed = trimPromptToLimit(finalPrompt, promptRoom, {
+      scope: 'seat',
+      marker: '\n[context trimmed]',
+    }).prompt;
+    let tokenTrimmed = charTrimmed;
+    if (typeof bounds.maxInputTokens === 'number' && bounds.maxInputTokens > 0) {
+      const sysTokens = TokenEstimator.estimatePayloadTokens(requestSystemInstruction);
+      const remaining = Math.max(1, bounds.maxInputTokens - sysTokens - 1);
+      if (TokenEstimator.estimatePayloadTokens(`${requestSystemInstruction}\n${tokenTrimmed}`) > bounds.maxInputTokens) {
+        tokenTrimmed = TokenEstimator.truncateToTokens(tokenTrimmed, remaining);
+      }
+    }
+    if (seatContentFits(requestSystemInstruction, tokenTrimmed, bounds)) {
+      finalPrompt = tokenTrimmed;
+      if (!finalDropped.includes('low_priority_blocks')) finalDropped.push('low_priority_blocks');
+      return {
+        ...base,
+        fits: true,
+        fit: {
+          strategy: 'trimmed',
+          droppedBlocks: finalDropped,
+          pages: 1,
+          originalChars,
+          sentChars: requestSystemInstruction.length + finalPrompt.length,
+        },
+        systemInstruction: requestSystemInstruction,
+        prompt: finalPrompt,
+        pages: singlePage(requestSystemInstruction, finalPrompt, input.paging?.headers.map(h => h.eventId)),
+      };
+    }
+  }
+
+  const blockDetail = unfitBlockDetail(requestSystemInstruction, finalPrompt, bounds);
+  const trimmedDetail = finalDropped.length > 0
+    ? `; trimmed=${finalDropped.join(',')}`
     : '';
   return {
     ...base,
     fits: false,
     fit: {
       strategy: 'unfit',
-      droppedBlocks: trimmed.droppedBlocks,
+      droppedBlocks: finalDropped,
       pages: 1,
       originalChars,
       sentChars: 0,
     },
     systemInstruction: requestSystemInstruction,
-    prompt: trimmed.prompt,
-    pages: singlePage(requestSystemInstruction, trimmed.prompt, input.paging?.headers.map(h => h.eventId)),
+    prompt: finalPrompt,
+    pages: singlePage(requestSystemInstruction, finalPrompt, input.paging?.headers.map(h => h.eventId)),
     unfitReason:
       `content_unfit_for_model:${capabilities.provider}/${capabilities.model || 'default'} ` +
       `(${blockDetail}${trimmedDetail}; provider_limit=${bounds.maxPromptChars} chars)`,
@@ -2723,14 +2854,12 @@ export function mergeScorecardSeatPages(input: ScorecardPageMergeInput): Scoreca
     if (picks.length >= 8) break;
   }
 
-  const keptRows = new Set(picks.map(p => String(p.row || '').toUpperCase()));
   let parlay: AnalystScorecard['parlay'] | undefined;
   for (const page of confidenceOrder) {
     const candidate = page.scorecard.parlay;
     if (!candidate || !Array.isArray(candidate.rows) || candidate.rows.length === 0) continue;
-    const rows = candidate.rows.filter(row => keptRows.has(String(row || '').toUpperCase()));
+    const rows = candidate.rows.filter(row => Boolean(String(row || '').trim()));
     if (rows.length === 0) continue;
-    if (candidate.rows.length >= 2 && rows.length < 2) continue;
     parlay = { rows, targetFit: candidate.targetFit };
     break;
   }
