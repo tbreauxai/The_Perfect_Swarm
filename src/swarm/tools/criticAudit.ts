@@ -1269,6 +1269,11 @@ export function explainManagerReconcileReason(
       manager.verified === false ||
       manager.verification?.success === false
     );
+  const approvedKeySet = buildCriticApprovedKeySet(manager, options);
+  const picksOutsideApprovedSet =
+    pickCount > 0 &&
+    approvedKeySet.size > 0 &&
+    !allPicksInCriticApprovedSet(manager, options);
   const criticVetoSignal =
     options?.criticBlanketVeto === true ||
     options?.hadFullVeto === true ||
@@ -1282,6 +1287,8 @@ export function explainManagerReconcileReason(
   else if (verificationSkippedSignal) code = 'verification_skipped';
   else if (verificationFailedSignal) code = 'verification_rejected';
   else if (criticVetoSignal) code = 'critic_veto_removed_picks';
+  else if (pickCount === 0) code = 'no_accepted_picks';
+  else if (picksOutsideApprovedSet) code = 'picks_not_critic_approved';
   else if (approvedRowCount > 0 || options?.criticScorecard) code = 'critic_allowlist_enforced';
   else if (pickCount > 0) code = 'picks_not_critic_approved';
   else if (manager.pass !== true || manager.wageringPass !== true) code = 'pass_state_mismatch';
@@ -1448,6 +1455,7 @@ export function warnManagerReconcileMismatch<T extends Record<string, any>>(
   const expected = reconcileFinalVerdictAndPicks(preview, options);
   if (JSON.stringify(expected) === JSON.stringify(finalAnalysis)) return null;
   const manager = finalAnalysis as Record<string, any>;
+  if (isCleanVerifiedApprovedReconcile(manager, expected, options)) return null;
   const exp = expected as Record<string, any>;
   const reason = explainManagerReconcileReason(finalAnalysis, options);
   const line = [
@@ -1499,6 +1507,132 @@ function proposedRowId(pk: any): string {
   }
   const raw = pk?.row ?? pk?.rowId ?? pk?.id;
   return typeof raw === 'string' && /^R\d+$/i.test(raw.trim()) ? raw.trim().toUpperCase() : '';
+}
+
+/**
+ * One normalized key space for accepted picks and critic-approved picks. Row ids,
+ * leg ids, and game/event id plus selection compare with the same case/space
+ * normalization on both sides.
+ */
+function normalizeReconcileKeyText(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  return String(value).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function reconcilePickKeys(pk: any): string[] {
+  const keys = new Set<string>();
+  if (typeof pk === 'string') {
+    const row = pk.match(/\bR\d+\b/i)?.[0]?.toUpperCase();
+    if (row) keys.add(`row:${row}`);
+    const text = normalizeReconcileKeyText(pk);
+    if (text) keys.add(`sel:${text}`);
+    return Array.from(keys);
+  }
+  if (!pk || typeof pk !== 'object') return [];
+  const rawRow = pk.row ?? pk.rowId ?? pk.Row ?? pk.id;
+  const rowMatch = rawRow !== undefined && rawRow !== null ? String(rawRow).match(/\bR\d+\b/i) : null;
+  if (rowMatch?.[0]) keys.add(`row:${rowMatch[0].toUpperCase()}`);
+  const leg = normalizeReconcileKeyText(pk.legId ?? pk.leg_id);
+  if (leg) keys.add(`leg:${leg}`);
+  const event = normalizeReconcileKeyText(pk.eventId ?? pk.event_id ?? pk.gameId ?? pk.game_id);
+  const selection = normalizeReconcileKeyText(pk.selection ?? pk.side ?? pk.pick ?? pk.team ?? pk.pickName);
+  if (event && selection) keys.add(`event:${event}|sel:${selection}`);
+  if (selection && !event) keys.add(`sel:${selection}`);
+  return Array.from(keys);
+}
+
+function buildCriticApprovedKeySet(
+  analysis: any,
+  options?: ReconcileFinalVerdictOptions
+): Set<string> {
+  const approved = new Set<string>();
+  const add = (entry: any) => {
+    for (const key of reconcilePickKeys(entry)) approved.add(key);
+  };
+  for (const list of [
+    options?.approvedRowIds,
+    options?.approvedRows,
+    analysis?.approvedRowIds,
+    analysis?.approvedRows
+  ]) {
+    if (Array.isArray(list)) for (const row of list) add(row);
+  }
+  for (const row of extractCriticScorecardApprovedRowIds(options?.criticScorecard)) add(row);
+  const criticLegs =
+    analysis?.criticRisks && Array.isArray(analysis.criticRisks.legs) ? analysis.criticRisks.legs : [];
+  for (const leg of criticLegs) add(leg);
+  return approved;
+}
+
+function allPicksInCriticApprovedSet(
+  analysis: any,
+  options?: ReconcileFinalVerdictOptions
+): boolean {
+  const picks = Array.isArray(analysis?.picks) ? analysis.picks : [];
+  if (picks.length === 0) return false;
+  const approved = buildCriticApprovedKeySet(analysis, options);
+  if (approved.size === 0) return false;
+  return picks.every((pk: any) => {
+    const keys = reconcilePickKeys(pk);
+    return keys.length > 0 && keys.some((key) => approved.has(key));
+  });
+}
+
+function isCleanVerifiedApprovedReconcile(
+  manager: any,
+  expected: any,
+  options?: ReconcileFinalVerdictOptions
+): boolean {
+  if (!manager || typeof manager !== 'object' || !expected || typeof expected !== 'object') return false;
+  if (
+    options?.verificationSkipped === true ||
+    manager.verificationSkipped === true ||
+    manager.verification?.skipped === true
+  ) {
+    return false;
+  }
+  if (
+    options?.criticAuditFailed === true ||
+    options?.criticUnavailable === true ||
+    options?.criticBlanketVeto === true ||
+    options?.hadFullVeto === true ||
+    options?.criticPass1Approved === false ||
+    options?.criticVerdictApproved === false ||
+    manager.criticApproved === false
+  ) {
+    return false;
+  }
+  const detVetoCount = Array.isArray(options?.deterministicVetoes) ? options!.deterministicVetoes!.length : 0;
+  const vetoLegCount = Array.isArray(options?.vetoedLegs) ? options!.vetoedLegs!.length : 0;
+  const vetoTextCount = Array.isArray(options?.vetoTexts) ? options!.vetoTexts!.length : 0;
+  if (detVetoCount > 0 || vetoLegCount > 0 || vetoTextCount > 0) return false;
+  const verificationClean =
+    options?.verificationSuccess !== false &&
+    manager.verified !== false &&
+    manager.verification?.success !== false &&
+    (options?.verificationSuccess === true ||
+      manager.verified === true ||
+      manager.verification?.success === true);
+  if (!verificationClean) return false;
+  const managerPicks = Array.isArray(manager.picks) ? manager.picks : [];
+  const expectedPicks = Array.isArray(expected.picks) ? expected.picks : [];
+  if (managerPicks.length === 0 || expectedPicks.length !== managerPicks.length) return false;
+  if (manager.wageringPass === true || manager.pass === true) return false;
+  if (!allPicksInCriticApprovedSet(manager, options)) return false;
+  if (!allPicksInCriticApprovedSet(expected, options)) return false;
+  const pickIdentity = (pk: any): string => {
+    const keys = reconcilePickKeys(pk);
+    const rowKey = keys.find((key) => key.startsWith('row:'));
+    if (rowKey) return rowKey;
+    const legKey = keys.find((key) => key.startsWith('leg:'));
+    if (legKey) return legKey;
+    const eventSelKey = keys.find((key) => key.startsWith('event:'));
+    if (eventSelKey) return eventSelKey;
+    return keys.sort().join('|');
+  };
+  const managerIds = managerPicks.map(pickIdentity).sort();
+  const expectedIds = expectedPicks.map(pickIdentity).sort();
+  return managerIds.every((id: string, i: number) => id === expectedIds[i]);
 }
 
 function normalizeMatchText(text: string): string {

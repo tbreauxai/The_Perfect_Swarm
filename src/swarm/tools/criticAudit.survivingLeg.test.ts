@@ -548,6 +548,97 @@ describe('Manager mismatch warn line', () => {
     expect(line).toBeNull();
     expect(warn).not.toHaveBeenCalled();
   });
+
+  it('does not log picks_not_critic_approved for a clean verified pass whose accepted picks match the critic-approved set', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const report: any = {
+      ui_title: '2-Leg Parlay',
+      picks: [
+        { row: 'R20', leg_id: 'L1', event_id: 'evt-sas', selection: 'San Antonio Spurs ML' },
+        { row: 'R10', leg_id: 'L2', event_id: 'evt-tenn', selection: 'Tennessee Volunteers ML' }
+      ],
+      wageringPass: false,
+      pass: false,
+      criticApproved: true,
+      verified: true,
+      verification: { success: true, method: 'seat_scoped_critic_manager' },
+      criticRisks: {
+        legs: [
+          { legId: 'L1', row: 'R20', severity: 'low' },
+          { legId: 'L2', row: 'R10', severity: 'low' }
+        ]
+      }
+    };
+    const options: any = {
+      criticPass1Approved: true,
+      criticVerdictApproved: true,
+      verificationSuccess: true,
+      verificationApproved: true,
+      rowMap
+    };
+
+    const line = warnManagerReconcileMismatch(report, options);
+
+    expect(line).toBeNull();
+    expect(warn.mock.calls.some((args) => args.map(String).join(' ').includes('picks_not_critic_approved'))).toBe(false);
+  });
+
+  it('still logs picks_not_critic_approved once when an accepted pick is outside the critic-approved set', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const report: any = {
+      ui_title: '2-Leg Parlay',
+      picks: [
+        { row: 'R20', leg_id: 'L1', event_id: 'evt-sas', selection: 'San Antonio Spurs ML' },
+        { row: 'R10', leg_id: 'L2', event_id: 'evt-tenn', selection: 'Tennessee Volunteers ML' }
+      ],
+      wageringPass: false,
+      pass: false,
+      criticApproved: true,
+      verified: true,
+      verification: { success: true, method: 'seat_scoped_critic_manager' },
+      criticRisks: { legs: [{ legId: 'L1', row: 'R20', severity: 'low' }] }
+    };
+    const options: any = {
+      criticPass1Approved: true,
+      criticVerdictApproved: true,
+      verificationSuccess: true,
+      verificationApproved: true,
+      approvedRowIds: ['R20'],
+      rowMap
+    };
+
+    const line = warnManagerReconcileMismatch(report, options);
+    const warningLines = warn.mock.calls.map((args) => args.map(String).join(' '));
+
+    expect(String(line)).toContain('reasonCode=picks_not_critic_approved');
+    expect(warningLines.filter((entry) => entry.includes('picks_not_critic_approved'))).toHaveLength(1);
+  });
+
+  it('uses no_accepted_picks instead of a pick mismatch for a verified pass with zero accepted picks', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const report: any = {
+      ui_title: 'No play',
+      picks: [],
+      wageringPass: false,
+      pass: false,
+      criticApproved: true,
+      verified: true,
+      verification: { success: true, method: 'seat_scoped_critic_manager' }
+    };
+    const options: any = {
+      criticPass1Approved: true,
+      criticVerdictApproved: true,
+      verificationSuccess: true,
+      verificationApproved: true
+    };
+
+    const line = warnManagerReconcileMismatch(report, options);
+    const warningLines = warn.mock.calls.map((args) => args.map(String).join(' '));
+
+    expect(String(line)).toContain('reasonCode=no_accepted_picks');
+    expect(String(line)).not.toContain('picks_not_critic_approved');
+    expect(warningLines.filter((entry) => entry.includes('[ManagerReconcile]'))).toHaveLength(1);
+  });
 });
 
 describe('L61 critic scorecard pick allowlist', () => {
