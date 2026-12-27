@@ -105,7 +105,27 @@ export function fitProposerSeatContent(params: {
 }): FitSeatContentResult {
   const { snapshot, seat, role, lessonsBlock, provider, model, raw } = params;
   const headers = parseGameHeaders(snapshot.data, undefined).slice(0, MAX_SLATE_EVENTS);
-  const entries = parseSnapshotUnifiedDossier(snapshot.data);
+  // Live DuelOdds snapshots carry extra GAME DOSSIER metadata (odds freshness,
+  // venue, as-of, data gaps, long Open:* price history) that the live trigger's
+  // compact unified-dossier entries do not pass to paged proposer prompts.
+  // Compact those entries so page packing matches the live trigger budget.
+  const isLiveSnapshotFormat = /(?:^|\n)Odds freshness:/.test(String(snapshot.data || ''));
+  const entries = parseSnapshotUnifiedDossier(snapshot.data).map((entry) => {
+    if (!isLiveSnapshotFormat) return entry;
+    const market = String(entry.market || '');
+    const compactMarket = market
+      .split(/\s*\|\s*/)
+      .filter((segment) => !/^Open(?:\s+(?:ML|SPR|TOT))?:/i.test(segment.trim()))
+      .join(' | ');
+    return {
+      ...entry,
+      ...(compactMarket ? { market: compactMarket } : {}),
+      venue: undefined,
+      asOf: undefined,
+      gapNotes: undefined,
+      dataGaps: undefined,
+    };
+  });
   const { userTask, contractBlock } = partitionTaskAndContract(snapshot.task, snapshot.userPrompt);
   const contractPrompt = contractBlock ? `\n\nOutput & Slate Contract:\n${contractBlock}` : '';
   const isQuant = isQuantSeatName(seat) || /\bquant\b/i.test(role);
@@ -225,8 +245,16 @@ export function fitProposerSeatContent(params: {
   // snapshot context still ships when it pages, then fall back to the compact
   // live-trigger wrapper so a large board cannot collapse to one trimmed page.
   const primary = fitWithCompose(composeFor(!rawLessons));
-  if (acceptable(primary)) return primary;
   const secondary = fitWithCompose(composeFor(Boolean(rawLessons)));
+  if (acceptable(primary)) {
+    if (!isLiveSnapshotFormat) return primary;
+    const accepted = [primary, secondary].filter(acceptable);
+    // Live trigger ranks candidate page plans by fewest pages; context is only
+    // kept when it does not cost extra pages, so raw-snapshot context cannot
+    // split the board into more pages than the live paging path.
+    accepted.sort((a, b) => a.fit.pages - b.fit.pages);
+    return accepted[0]!;
+  }
   if (acceptable(secondary)) return secondary;
   const refused = collapsedToSingleTrimmedPage(primary)
     ? primary

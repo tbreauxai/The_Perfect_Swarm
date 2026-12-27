@@ -371,6 +371,11 @@ describe('Stage 1 thinking output budget', () => {
     expect(critic.answerTokens).toBeGreaterThan(837);
     expect(critic.marginTokens).toBe(512);
     expect(critic.cap).toBe(8_704);
+
+    const analyst = getSeatOutputCap('gemini', 'gemini-3.5-flash-lite', 'Quant Proposer', 'a1', { visibleAnswerCap: 800 });
+    expect(analyst.seatClass).toBe('analyst');
+    expect(analyst.cap).toBe(16_384);
+    expect(getPracticalMaxOutputTokens('gemini', 'gemini-3.5-flash-lite', 'Quant Proposer', 'a1')).toBe(16_384);
   });
 
   it('unconfigured a2 NVIDIA super-vl resolves high with a 22,816 wire cap while other seats stay medium', async () => {

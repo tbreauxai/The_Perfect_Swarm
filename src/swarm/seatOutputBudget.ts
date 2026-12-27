@@ -190,7 +190,14 @@ export function getPracticalMaxOutputTokens(
     return profile.realMaxOutputTokens;
   }
   const seatCap = getSeatOutputTokenCap(provider, model, role, id);
-  return Math.max(1, Math.min(profile.realMaxOutputTokens, seatCap));
+  const bounded = Math.max(1, Math.min(profile.realMaxOutputTokens, seatCap));
+  const proposerFloor =
+    classifySeatOutputClass(role, id) === 'analyst' &&
+    profile.reasoningReserveTokens > 0 &&
+    !isOutputProbeRole(role)
+      ? PROPOSER_THINKING_WIRE_CAP_FLOOR
+      : 0;
+  return Math.max(bounded, Math.min(profile.realMaxOutputTokens, proposerFloor));
 }
 
 /** Reads the caller visible-answer cap without using the Stage 1 wire cap. */
@@ -241,9 +248,10 @@ export function getSeatOutputCap(
   const timeDerivedFloor = baseReserve > 0 && !isOutputProbeRole(role)
     ? Math.max(getTimeDerivedWireCapFloor(rawProvider, normModel), proposerThinkingFloor)
     : 0;
+  const practicalCeiling = Math.max(practicalMaxOutputTokens, proposerThinkingFloor);
   const bounded = Math.min(
     profile.realMaxOutputTokens,
-    practicalMaxOutputTokens,
+    practicalCeiling,
     Math.max(thinkingTokens + answerTokens + marginTokens, timeDerivedFloor)
   );
   return {
