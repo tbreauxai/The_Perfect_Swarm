@@ -187,11 +187,12 @@ describe('shadow pick engine veto rules', () => {
     expect(pick.status).toBe('no_play');
     expect(pick.noPlayReason).toContain('contra_steam_leg: R1');
 
-    // The prompt carries the precomputed engine result instead of threshold prose.
+    // The shortlist drops the vetoed row from the proposer prompt and the prompt keeps the shared engine rule text.
     const board = buildSnapshotBoardFreshness(snapshot, { now: NOW, slateDate: DATE });
     const prompt = buildProposerSeatPrompt(snapshot, 'a1', 'Quant Proposer', undefined, undefined, board).prompt;
     expect(prompt).toContain('Engine veto precomputed');
-    expect(prompt).toContain('contra_steam_leg: R1');
+    expect(prompt).not.toContain('R1 SPR Home One');
+    expect(prompt).not.toContain('contra_steam_leg: R1');
   });
 
   it('rejects low moneyline pFinal and low edge, and applies the dynamic edge hurdle', () => {
