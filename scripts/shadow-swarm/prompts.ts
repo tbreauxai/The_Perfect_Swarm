@@ -32,6 +32,11 @@ import {
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
 import { normalizeInjurySummary } from '../../src/swarm/injuryState.ts';
+import {
+  buildProposerShortlist,
+  filterContextTextToShortlist,
+  type ProposerShortlistResult,
+} from './proposerShortlist.ts';
 
 export const SHADOW_CRITIC_VERDICT_SYSTEM_INSTRUCTION =
   'You are the Swarm Scorecard Critic. You audit analyst scorecards against the full board and the exact cited row list. ' +
@@ -127,15 +132,22 @@ function escapeContextRegex(value: string): string {
  */
 export function buildPagedSnapshotContextMap(
   snapshot: ShadowSnapshot,
+  boardFreshness?: ShadowBoardFreshness,
 ): PagedSnapshotContextMap {
-  const headers = parseGameHeaders(snapshot.data, undefined);
-  const eventIds = Array.from(
-    new Set(
-      [...headers.map((header) => header.eventId), ...(snapshot.eventIds || [])]
-        .map((id) => String(id || '').trim())
-        .filter(Boolean),
-    ),
-  );
+  const shortlist = snapshot.rowMath
+    ? buildProposerShortlist({ snapshot, boardFreshness })
+    : null;
+  const shortlistActive = Boolean(shortlist && !shortlist.bypassed);
+  const headers = shortlistActive ? shortlist!.headers : parseGameHeaders(snapshot.data, undefined);
+  const eventIds = shortlistActive
+    ? [...shortlist!.offeredEventIds]
+    : Array.from(
+        new Set(
+          [...headers.map((header) => header.eventId), ...(snapshot.eventIds || [])]
+            .map((id) => String(id || '').trim())
+            .filter(Boolean),
+        ),
+      );
   const extraByEvent = new Map<string, string[]>();
   const gapsByEvent = new Map<string, string[]>();
   for (const id of eventIds) {
@@ -143,6 +155,7 @@ export function buildPagedSnapshotContextMap(
     gapsByEvent.set(id.toLowerCase(), []);
   }
   if (eventIds.length === 0) return { eventIds, extraByEvent, gapsByEvent };
+  const offeredEventSet = new Set(eventIds.map((id) => id.toLowerCase()));
   const patterns = eventIds
     .map((id) => ({
       id,
@@ -155,7 +168,11 @@ export function buildPagedSnapshotContextMap(
     }
     return null;
   };
-  const extraLines = buildExtraSnapshotContext(snapshot.data).split(/\r?\n/);
+  const rawExtraContext = buildExtraSnapshotContext(snapshot.data);
+  const extraContext = shortlistActive
+    ? filterContextTextToShortlist(rawExtraContext, shortlist!.offeredEventIds, shortlist!.offeredRowIds)
+    : rawExtraContext;
+  const extraLines = extraContext.split(/\r?\n/);
   const units: Array<{ lines: string[] }> = [];
   let section = '';
   let pendingHeader: string | null = null;
@@ -206,7 +223,9 @@ export function buildPagedSnapshotContextMap(
   }
   const snapshotCheck = validateShadowSnapshotContext(snapshot);
   for (const entry of snapshotCheck.dataGaps) {
-    const bucket = gapsByEvent.get(String(entry.eventId || '').toLowerCase());
+    const key = String(entry.eventId || '').toLowerCase();
+    if (shortlistActive && !offeredEventSet.has(key)) continue;
+    const bucket = gapsByEvent.get(key);
     if (!bucket) continue;
     for (const gap of entry.gaps) bucket.push(`[${entry.eventId}] ${gap}`);
   }
@@ -229,20 +248,48 @@ export function pagedSnapshotContextForEvents(
   return { extra: extraLines.join('\n').trim(), gapLines };
 }
 
-export function buildSlateSection(snapshot: ShadowSnapshot): { text: string; gameCount: number } {
-  const headers = parseGameHeaders(snapshot.data, undefined);
+export function buildSlateSection(
+  snapshot: ShadowSnapshot,
+  boardFreshness?: ShadowBoardFreshness,
+): { text: string; gameCount: number; shortlist: ProposerShortlistResult } {
+  const shortlist = buildProposerShortlist({ snapshot, boardFreshness });
+  const headers = shortlist.headers;
   if (headers.length === 0) {
-    return { text: `\n\nGame Slate:\n${snapshot.data.trim()}`, gameCount: 0 };
+    if (shortlist.bypassed) {
+      return { text: `\n\nGame Slate:\n${snapshot.data.trim()}`, gameCount: 0, shortlist };
+    }
+    return {
+      text: `\n\nGame Slate:\n(no gate-eligible rows: ${shortlist.bypassReason || 'no_gate_eligible_rows'})`,
+      gameCount: 0,
+      shortlist,
+    };
   }
   const maxOptions = Math.max(1, ...headers.map((header) => (header.options || []).length));
   const rendered = renderHeaders(headers, Number.MAX_SAFE_INTEGER, maxOptions);
   const { extra, gapLines } = buildSnapshotExtraContextParts(snapshot);
-  const gapBlock = gapLines.length > 0 ? `Snapshot Data Gaps:\n${gapLines.join('\n')}` : '';
-  const contextParts = [extra, gapBlock].filter(Boolean);
+  const allGapLines = shortlist.bypassed ? gapLines : [] as string[];
+  if (!shortlist.bypassed) {
+    const gapParts: string[] = [];
+    for (const line of gapLines) {
+      const match = line.match(/^\[([^\]]+)\]/);
+      if (!match) {
+        gapParts.push(line);
+        continue;
+      }
+      const eventId = match[1]!.trim().toLowerCase();
+      if (shortlist.offeredEventIds.some((id) => id.toLowerCase() === eventId)) gapParts.push(line);
+    }
+    allGapLines.push(...gapParts);
+  }
+  const filteredExtra = shortlist.bypassed
+    ? extra
+    : filterContextTextToShortlist(extra, shortlist.offeredEventIds, shortlist.offeredRowIds);
+  const gapBlock = allGapLines.length > 0 ? `Snapshot Data Gaps:\n${allGapLines.join('\n')}` : '';
+  const contextParts = [filteredExtra, gapBlock].filter(Boolean);
   const contextBlock = contextParts.length > 0
     ? `\n\nSnapshot Context:\n${contextParts.join('\n\n')}`
     : '';
-  return { text: `\n\nGame Slate:\n${rendered}${contextBlock}`, gameCount: headers.length };
+  return { text: `\n\nGame Slate:\n${rendered}${contextBlock}`, gameCount: headers.length, shortlist };
 }
 
 /**
@@ -267,7 +314,8 @@ export function buildProposerSeatPrompt(
 
   const { userTask, contractBlock } = partitionTaskAndContract(snapshot.task, snapshot.userPrompt);
   const contractPrompt = contractBlock ? `\n\nOutput & Slate Contract:\n${contractBlock}` : '';
-  const { text: slateSection, gameCount } = buildSlateSection(snapshot);
+  const freshness = boardFreshness || buildSnapshotBoardFreshness(snapshot);
+  const { text: slateSection, gameCount, shortlist } = buildSlateSection(snapshot, freshness);
   const distinctGameHardRule =
     ` Hard distinct-game rule: NEVER select two legs from the same event_id (or opposing sides of the same matchup).` +
     (gameCount > 0
@@ -280,8 +328,9 @@ export function buildProposerSeatPrompt(
       ? 'Lead with season/L5 form, splits, net margin, and asymmetric roster health; confirm with market steam.'
       : 'Lead with directional steam and line movement value; confirm with form and roster health.') +
     distinctGameHardRule;
-  const freshness = boardFreshness || buildSnapshotBoardFreshness(snapshot);
-  const freshnessSection = formatBoardFreshnessPrompt(freshness);
+  const freshnessSection = shortlist.bypassed
+    ? formatBoardFreshnessPrompt(freshness)
+    : formatBoardFreshnessPrompt(freshness, { rowIds: shortlist.offeredRowIds });
   const lessonsSection = lessonsBlock?.trim() ? `\n\n${lessonsBlock.trim()}` : '';
   const prompt =
     `${formatUserTaskSection(userTask || snapshot.task)}${contractPrompt}${roleEmphasis}${lessonsSection}${slateSection}${freshnessSection}` +
