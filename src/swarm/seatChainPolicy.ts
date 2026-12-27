@@ -1622,7 +1622,8 @@ export function isProviderSchemaRejected(
 
 export interface SeatFailureParkingInput {
   seatKind: SeatRoleKind;
-  failure: Pick<CallFailure, 'maxTokens' | 'emptyCompletion' | 'reasoningExhausted'>;
+  failure: Pick<CallFailure, 'maxTokens' | 'emptyCompletion' | 'reasoningExhausted'> &
+    Partial<Pick<CallFailure, 'timeout' | 'limiterSkip'>>;
   capOrTpm?: boolean;
   failures: number;
   maxFailures?: number;
@@ -1639,6 +1640,12 @@ export function evaluateSeatFailureParking(input: SeatFailureParkingInput): Seat
   if (input.failure.reasoningExhausted) return { parkNow: true, reason: 'reasoning_exhausted' };
   if (input.failure.emptyCompletion) return { parkNow: true, reason: 'empty_completion' };
   if (input.seatKind === 'manager' && input.capOrTpm) return { parkNow: true, reason: 'cap_or_tpm' };
+  // slot_wait_timeout (limiter skip) and call/seat timeouts use the same two-failure park rule.
+  if (input.failure.timeout || input.failure.limiterSkip) {
+    return input.failures >= maxFailures
+      ? { parkNow: true, reason: 'seat_failure_budget' }
+      : { parkNow: false, reason: null };
+  }
   if (input.failures >= maxFailures) return { parkNow: true, reason: 'seat_failure_budget' };
   return { parkNow: false, reason: null };
 }
