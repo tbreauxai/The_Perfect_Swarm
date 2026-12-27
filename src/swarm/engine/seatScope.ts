@@ -347,30 +347,12 @@ const CRITIC_TIER_CAPS: Record<Exclude<CriticPromptTier, 'full'>, {
     minimal: { game: 70, selection: 80, key: 100, lineMove: 60, reason: 0, gaps: 0, role: false, dataGaps: false }
 };
 
-function renderCriticPromptTier(legs: ProposedLeg[], round: number, tier: CriticPromptTier): string {
-    if (tier === 'full') {
-        const lines: string[] = [
-            'PROPOSED LEGS - REVIEW ONLY THESE LEGS',
-            `Round: ${round} | Proposed legs: ${legs.length}`,
-            ''
-        ];
-        for (const leg of legs) {
-            lines.push(
-                `LEG ${leg.legId} | Row ${leg.row}`,
-                `Game: ${clampText(leg.game || 'unknown game', 180)}${leg.eventId ? ` | event_id=${leg.eventId}` : ''}`,
-                `Selection: ${clampText(leg.selection || leg.market || leg.row, 220)}`,
-                `Price: ${clampText(leg.price ?? 'not provided', 60)}`,
-                `Proposed by: ${clampText(leg.analystSeat, 60)}${leg.analystRole ? ` (${clampText(leg.analystRole, 80)})` : ''}`,
-                `Analyst stated reason: ${clampText(leg.reason || 'not provided', 420)}`,
-                'Game dossier:',
-                ...renderDossier(leg.dossier),
-                ''
-            );
-        }
-        lines.push('Return risks only. Do not pass, fail, approve, or veto any leg. Use the supplied game key numbers; never claim data is missing when it is present.');
-        return lines.join('\n');
-    }
-    const caps = CRITIC_TIER_CAPS[tier];
+interface CriticTierCaps {
+    game: number; selection: number; key: number; lineMove: number; reason: number; gaps: number;
+    role: boolean; dataGaps: boolean;
+}
+
+function renderCriticPromptWithCaps(legs: ProposedLeg[], round: number, caps: CriticTierCaps): string {
     const lines: string[] = [
         'PROPOSED LEGS - REVIEW ONLY THESE LEGS',
         `Round: ${round} | Proposed legs: ${legs.length}`,
@@ -404,6 +386,33 @@ function renderCriticPromptTier(legs: ProposedLeg[], round: number, tier: Critic
     }
     lines.push('Return risks only. Use supplied key numbers and line move; never claim data is missing when present.');
     return lines.join('\n');
+}
+
+function renderCriticPromptTier(legs: ProposedLeg[], round: number, tier: CriticPromptTier): string {
+    if (tier === 'full') {
+        const lines: string[] = [
+            'PROPOSED LEGS - REVIEW ONLY THESE LEGS',
+            `Round: ${round} | Proposed legs: ${legs.length}`,
+            ''
+        ];
+        for (const leg of legs) {
+            lines.push(
+                `LEG ${leg.legId} | Row ${leg.row}`,
+                `Game: ${clampText(leg.game || 'unknown game', 180)}${leg.eventId ? ` | event_id=${leg.eventId}` : ''}`,
+                `Selection: ${clampText(leg.selection || leg.market || leg.row, 220)}`,
+                `Price: ${clampText(leg.price ?? 'not provided', 60)}`,
+                `Proposed by: ${clampText(leg.analystSeat, 60)}${leg.analystRole ? ` (${clampText(leg.analystRole, 80)})` : ''}`,
+                `Analyst stated reason: ${clampText(leg.reason || 'not provided', 420)}`,
+                'Game dossier:',
+                ...renderDossier(leg.dossier),
+                ''
+            );
+        }
+        lines.push('Return risks only. Do not pass, fail, approve, or veto any leg. Use the supplied game key numbers; never claim data is missing when it is present.');
+        return lines.join('\n');
+    }
+    const caps = CRITIC_TIER_CAPS[tier];
+    return renderCriticPromptWithCaps(legs, round, caps);
 }
 
 /** Critic prompt: only the proposed legs, each with dossier, price, and the analyst's stated reason. */
@@ -442,6 +451,34 @@ export function buildCriticPrompt(input: {
             };
             if (systemChars + candidate.length <= finiteCap) break;
         }
+        // Many-leg boards (for example 14 proposed legs) can still exceed the smallest
+        // fixed tier. Scale every per-leg field down together until the prompt fits.
+        if (systemChars + basePrompt.length > finiteCap) {
+            for (let step = 20; step >= 0; step--) {
+                const scale = step / 20;
+                const caps: CriticTierCaps = {
+                    game: Math.max(16, Math.floor(70 * scale)),
+                    selection: Math.max(12, Math.floor(80 * scale)),
+                    key: Math.max(20, Math.floor(100 * scale)),
+                    lineMove: Math.max(12, Math.floor(60 * scale)),
+                    reason: 0,
+                    gaps: 0,
+                    role: false,
+                    dataGaps: false
+                };
+                const candidate = renderCriticPromptWithCaps(input.legs, round, caps);
+                if (systemChars + candidate.length <= finiteCap) {
+                    basePrompt = candidate;
+                    coreFit = {
+                        tier: 'minimal',
+                        originalChars: fullBase.length,
+                        fittedChars: candidate.length,
+                        cappedFields: ['game', 'selection', 'keyNumbers', 'lineMove']
+                    };
+                    break;
+                }
+            }
+        }
     }
     input.onCoreFit?.(coreFit);
     const fitted = appendFittedScopedLessons(basePrompt, {
@@ -452,6 +489,67 @@ export function buildCriticPrompt(input: {
     });
     input.onLessonFit?.(fitted.fit);
     return fitted.prompt;
+}
+
+interface ManagerPromptInput {
+    legs: ProposedLeg[];
+    critic: CriticRisksOutput | null;
+    targetLegs: number;
+    constraints: string[];
+    acceptedLegs?: ProposedLeg[];
+    managerBrief?: string;
+    round?: number;
+}
+
+/** Many-leg manager prompt fallback: scales every per-leg field down together until it fits. */
+function renderManagerPromptCompact(input: ManagerPromptInput, bodyBudget: number): string {
+    const accepted = input.acceptedLegs || [];
+    const acceptedIds = new Set(accepted.map((l) => l.legId));
+    const criticByLeg = new Map((input.critic?.legs || []).map((l) => [l.legId, l]));
+    const header = [
+        'PROPOSED LEGS AND CRITIC RISKS - FINAL CALL',
+        `Requested parlay scope: ${input.targetLegs} leg(s)`,
+        `Constraints: ${input.constraints.length > 0 ? input.constraints.map((c) => clampText(c, 180)).join(' | ') : 'none stated'}`,
+        `Round: ${input.round ?? 1}`,
+        ''
+    ];
+    const footer = 'Decide every leg and the parlay. Use the supplied game key numbers; decline only for true Data gaps. If you keep a high-risk leg, state why you accept the risk.';
+    let fallback = '';
+    for (let step = 20; step >= 0; step--) {
+        const scale = step / 20;
+        const gameCap = Math.max(18, Math.floor(110 * scale));
+        const selectionCap = Math.max(14, Math.floor(150 * scale));
+        const reasonCap = Math.max(16, Math.floor(180 * scale));
+        const riskCap = Math.max(24, Math.floor(120 * scale));
+        const whyCap = Math.max(24, Math.floor(140 * scale));
+        const keyCap = Math.max(16, Math.floor(140 * scale));
+        const lines: string[] = [...header];
+        for (const leg of input.legs) {
+            const critic = criticByLeg.get(leg.legId);
+            const riskText = critic
+                ? `${critic.severity.toUpperCase()} risk` + (critic.risks.length > 0
+                    ? `: ${critic.risks.map((r) => `[${r.severity}] ${clampText(r.risk, riskCap)} (why: ${clampText(r.whyLegMayFail, whyCap)})`).join('; ')}`
+                    : ': no specific risks listed')
+                : 'no critic risks supplied';
+            lines.push(
+                `${acceptedIds.has(leg.legId) ? 'ACCEPTED (DONE) ' : ''}LEG ${leg.legId} | Row ${leg.row}`,
+                `Game: ${clampText(leg.game || 'unknown game', gameCap)}${leg.eventId ? ` | event_id=${leg.eventId}` : ''}`,
+                `Selection: ${clampText(leg.selection || leg.market || leg.row, selectionCap)} | Price: ${clampText(leg.price ?? 'not provided', 30)}`,
+                `Critic: ${riskText}`,
+                `Reason: ${clampText(leg.reason || 'not provided', reasonCap)}`,
+                `Key numbers: ${clampText(leg.dossier?.keyNumbers || 'not provided', keyCap)}`,
+                ''
+            );
+        }
+        if (input.managerBrief) {
+            lines.push('Manager brief from the prior round:', clampText(input.managerBrief, Math.max(24, Math.floor(300 * scale))), '');
+        }
+        lines.push(footer);
+        const candidate = lines.join('\n');
+        fallback = candidate;
+        if (candidate.length <= bodyBudget) return candidate;
+    }
+    return fallback;
 }
 
 /** Manager prompt: proposed legs with reasons + critic risks + scope + constraints. Never the full board. */
@@ -501,7 +599,15 @@ export function buildManagerPrompt(input: {
         lines.push('Manager brief from the prior round:', clampText(input.managerBrief, 1400), '');
     }
     lines.push('Decide every leg and the parlay. Use the supplied game key numbers; decline only for true Data gaps. If you keep a high-risk leg, state why you accept the risk.');
-    return appendFittedScopedLessons(lines.join('\n'), {
+    let basePrompt = lines.join('\n');
+    const systemChars = input.systemInstructionChars || 0;
+    const finiteCap = typeof input.maxPromptChars === 'number' && input.maxPromptChars > 0
+        ? input.maxPromptChars
+        : Number.POSITIVE_INFINITY;
+    if (Number.isFinite(finiteCap) && systemChars + basePrompt.length > finiteCap) {
+        basePrompt = renderManagerPromptCompact(input, Math.max(0, finiteCap - systemChars));
+    }
+    return appendFittedScopedLessons(basePrompt, {
         lessons: input.lessons,
         maxPromptChars: input.maxPromptChars,
         systemInstructionChars: input.systemInstructionChars,

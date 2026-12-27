@@ -14,9 +14,12 @@ import { globalProviderLimiter } from '../providers/limiter.ts';
 import { clearRunDebugRecords } from './runDebugRecord.ts';
 import {
   buildCriticPrompt,
+  buildManagerPrompt,
   collectProposedLegs,
   buildSeatScopeEventContext,
   SEAT_SCOPE_CRITIC_SYSTEM_INSTRUCTION,
+  SEAT_SCOPE_MANAGER_SYSTEM_INSTRUCTION,
+  type CriticRisksOutput,
   type ProposedLeg,
 } from './seatScope.ts';
 
@@ -396,5 +399,122 @@ describe('critic ordering and scoped prompt budget', () => {
     if ((lessonFit?.droppedLessons || 0) > 0) {
       expect(lessonFit?.droppedLessonIds?.length).toBeGreaterThan(0);
     }
+  });
+
+  it('fits a 14-leg scoped critic prompt inside the 5,600-char budget instead of throwing', () => {
+    const entries = Array.from({ length: 16 }, (_, k) => {
+      const eventId = `evt-${k + 1}`;
+      const home = `HomeTeam${k + 1}`;
+      const away = `AwayTeam${k + 1}`;
+      const row = `R${k + 1}`;
+      const market = `[MARKET MOVEMENT: ${eventId} | spread]\nOpen: home ${home} -2.5 (-110) -> Current: home ${home} -3.5 (-110) | Delta: -1\nSteam: TOWARD home ${home} (-2.5 -> -3.5, 1.0 pts) | Divergence: none`;
+      return {
+        eventId,
+        matchup: `${away} @ ${home}`,
+        rows: `${row}:SPR ${home} -3.5 (-110)`,
+        market,
+        fundamentals: `Home ${home}: 8-5 net 3.2 L5 3-2 | Away ${away}: 6-7 net -1.4 L5 2-3`,
+        injuries: `Health Balance: home_advantage | OUT count 1 vs 0`,
+        weather: 'dome',
+      } as any;
+    });
+    const { gameByRow, dossierByEvent } = buildSeatScopeEventContext(entries);
+    const pickedRows = ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14'];
+    const makePicks = (rows: string[], prefix: string) => rows.map((row, i) => ({
+      row,
+      line: `SPR HomeTeam${i + 1} -3.5 (-110)`,
+      market: 'spread',
+      price: '-110',
+      win_probability: 0.59 - i * 0.01,
+      reason: `${prefix} reason ${i} ${'context '.repeat(20)}`.slice(0, 420),
+    }));
+    const legs = collectProposedLegs({
+      scorecards: [
+        { seat: 'a1', role: 'Quant Proposer', picks: makePicks(pickedRows.slice(0, 6), 'Long analyst') },
+        { seat: 'a2', role: 'Market Proposer', picks: makePicks(pickedRows.slice(6), 'Market') },
+      ],
+      citedRows: [],
+      data: '',
+      gameByRow,
+      dossierByEvent,
+    });
+    expect(legs).toHaveLength(14);
+    let coreFit: any;
+    const prompt = buildCriticPrompt({
+      legs,
+      round: 1,
+      maxPromptChars: 5600,
+      systemInstructionChars: SEAT_SCOPE_CRITIC_SYSTEM_INSTRUCTION.length,
+      onCoreFit: fit => { coreFit = fit; },
+    });
+    expect(SEAT_SCOPE_CRITIC_SYSTEM_INSTRUCTION.length + prompt.length).toBeLessThanOrEqual(5600);
+    for (const leg of legs as ProposedLeg[]) {
+      expect(prompt).toContain(`Row ${leg.row}`);
+      expect(prompt).toContain(`event_id=${leg.eventId}`);
+    }
+    expect(coreFit?.tier).toBe('minimal');
+    expect(coreFit?.cappedFields).toContain('keyNumbers');
+  });
+
+  it('fits a 14-leg scoped manager prompt with critic risks inside the 5,600-char budget', () => {
+    const entries = Array.from({ length: 16 }, (_, k) => {
+      const eventId = `evt-${k + 1}`;
+      const home = `HomeTeam${k + 1}`;
+      const away = `AwayTeam${k + 1}`;
+      const row = `R${k + 1}`;
+      return {
+        eventId,
+        matchup: `${away} @ ${home}`,
+        rows: `${row}:SPR ${home} -3.5 (-110)`,
+        market: `[MARKET MOVEMENT: ${eventId} | spread]\nOpen: home ${home} -2.5 (-110) -> Current: home ${home} -3.5 (-110) | Delta: -1\nSteam: TOWARD home ${home} (-2.5 -> -3.5, 1.0 pts) | Divergence: none`,
+        fundamentals: `Home ${home}: 8-5 net 3.2 L5 3-2 | Away ${away}: 6-7 net -1.4 L5 2-3`,
+        injuries: `Health Balance: home_advantage | OUT count 1 vs 0`,
+        weather: 'dome',
+      } as any;
+    });
+    const { gameByRow, dossierByEvent } = buildSeatScopeEventContext(entries);
+    const pickedRows = ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8', 'R9', 'R10', 'R11', 'R12', 'R13', 'R14'];
+    const makePicks = (rows: string[], prefix: string) => rows.map((row, i) => ({
+      row,
+      line: `SPR HomeTeam${i + 1} -3.5 (-110)`,
+      market: 'spread',
+      price: '-110',
+      win_probability: 0.59 - i * 0.01,
+      reason: `${prefix} reason ${i} ${'context '.repeat(20)}`.slice(0, 420),
+    }));
+    const legs = collectProposedLegs({
+      scorecards: [
+        { seat: 'a1', role: 'Quant Proposer', picks: makePicks(pickedRows.slice(0, 6), 'Long analyst') },
+        { seat: 'a2', role: 'Market Proposer', picks: makePicks(pickedRows.slice(6), 'Market') },
+      ],
+      citedRows: [],
+      data: '',
+      gameByRow,
+      dossierByEvent,
+    });
+    const critic: CriticRisksOutput = {
+      seat: 'critic',
+      legs: (legs as ProposedLeg[]).map(leg => ({
+        legId: leg.legId,
+        row: leg.row,
+        severity: 'high',
+        risks: [{ risk: `Spread can move against ${leg.row} late`, severity: 'high', whyLegMayFail: 'Late injury news and line movement can flip the cover.' }],
+      })),
+    };
+    const prompt = buildManagerPrompt({
+      legs: legs as ProposedLeg[],
+      critic,
+      targetLegs: 3,
+      constraints: ['Requested parlay scope: 3 legs.', 'Same-game legs not allowed.', 'Parlay allowed.', 'Only use legs from the supplied board rows.'],
+      round: 1,
+      maxPromptChars: 5600,
+      systemInstructionChars: SEAT_SCOPE_MANAGER_SYSTEM_INSTRUCTION.length,
+    });
+    expect(SEAT_SCOPE_MANAGER_SYSTEM_INSTRUCTION.length + prompt.length).toBeLessThanOrEqual(5600);
+    for (const leg of legs as ProposedLeg[]) {
+      expect(prompt).toContain(`Row ${leg.row}`);
+      expect(prompt).toContain(`event_id=${leg.eventId}`);
+    }
+    expect(prompt).toContain('Critic: HIGH risk');
   });
 });
