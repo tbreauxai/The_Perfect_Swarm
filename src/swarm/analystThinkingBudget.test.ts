@@ -225,14 +225,18 @@ describe('Analyst thinking budget and failover fixes', () => {
     expect(a2Chain.length).toBeGreaterThan(1);
     expect(a1Chain).not.toEqual(a2Chain);
     expect(a1Chain[0]).toBe('nvidia:nvidia/nemotron-3.5-lightning-30b-a3b');
-    expect(a2Chain[0]).toBe('nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b');
-    // Groq and OpenRouter free come right after the first NVIDIA target in both seats.
+    // a2 keeps Groq first; NVIDIA super is a last safety fallback behind lightning.
+    expect(a2Chain[0]).toBe('groq:openai/gpt-oss-120b');
+    expect(a2Chain.slice(1, 3)).toEqual(['nvidia:nvidia/nemotron-3.5-lightning-30b-a3b', 'openrouter:openrouter/free']);
     expect(a1Chain.slice(1, 3)).toEqual(['groq:openai/gpt-oss-120b', 'openrouter:openrouter/free']);
-    expect(a2Chain.slice(1, 3)).toEqual(['groq:openai/gpt-oss-120b', 'openrouter:openrouter/free']);
     for (const chain of [a1Chain, a2Chain]) {
       expect(chain.some((entry) => entry.startsWith('cloudflare:'))).toBe(false);
       expect(chain.some((entry) => entry === 'groq:openai/gpt-oss-120b')).toBe(true);
       expect(chain.some((entry) => entry === 'openrouter:openrouter/free')).toBe(true);
+      const lightningIdx = chain.indexOf('nvidia:nvidia/nemotron-3.5-lightning-30b-a3b');
+      const superIdx = chain.indexOf('nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b');
+      expect(lightningIdx).toBeGreaterThanOrEqual(0);
+      if (superIdx >= 0) expect(superIdx).toBeGreaterThan(lightningIdx);
       // At least two distinct non-Gemini providers that can return JSON in the fallback sequence.
       const jsonProviders = new Set(
         chain

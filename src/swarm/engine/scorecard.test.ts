@@ -254,7 +254,6 @@ describe("R2-S2 validation and repair", () => {
     expect(schema.required).toEqual(expect.arrayContaining(["seat", "picks", "key_risk", "confidence", "status"]));
     const serialized = JSON.stringify(schema);
     for (const key of [
-      "additionalProperties",
       "$schema",
       "anyOf",
       "allOf",
@@ -278,6 +277,42 @@ describe("R2-S2 validation and repair", () => {
       for (const value of Object.values(node)) assertEveryObjectHasRequired(value);
     };
     assertEveryObjectHasRequired(schema);
+  });
+
+  it("L93: every object node in the scorecard response schema sets additionalProperties:false", () => {
+    const schemas = [
+      buildScorecardResponseSchema(AnalystScorecardSchema, false),
+      buildScorecardResponseSchema(AnalystScorecardSchema, true),
+      buildScorecardResponseSchema(CriticScorecardSchema, false),
+      buildScorecardResponseSchema(CriticScorecardSchema, true),
+      buildScorecardResponseSchema(AnalystScorecardSchema, false, { includeLimits: true }),
+      buildScorecardResponseSchema(CriticScorecardSchema, false, { includeLimits: true }),
+    ];
+    const objectNodes: Array<{ path: string; node: any }> = [];
+    const walk = (node: any, path: string) => {
+      if (!node || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        node.forEach((value, index) => walk(value, `${path}[${index}]`));
+        return;
+      }
+      if (node.type === "object") objectNodes.push({ path, node });
+      for (const [key, value] of Object.entries(node)) {
+        walk(value, path ? `${path}.${key}` : key);
+      }
+    };
+    for (const [index, schema] of schemas.entries()) {
+      objectNodes.length = 0;
+      walk(schema, `schema[${index}]`);
+      expect(objectNodes.length).toBeGreaterThan(0);
+      for (const { path, node } of objectNodes) {
+        expect(node.additionalProperties, path).toBe(false);
+      }
+    }
+    const analyst = schemas[0]!;
+    expect(analyst.properties.picks.items.additionalProperties).toBe(false);
+    expect(analyst.properties.parlay.additionalProperties).toBe(false);
+    const critic = schemas[2]!;
+    expect(critic.properties.row_risks.items.additionalProperties).toBe(false);
   });
 
   it("still invalid after the repair -> unstructured (<= 600 chars) and the seat is degraded, never throws", async () => {

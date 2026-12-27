@@ -207,6 +207,7 @@ export function buildScorecardResponseSchema(
             ...arr(8),
             items: {
                 type: 'object',
+                additionalProperties: false,
                 properties: {
                     row: text(12),
                     note: text(60),
@@ -217,6 +218,7 @@ export function buildScorecardResponseSchema(
         },
         parlay: {
             type: 'object',
+            additionalProperties: false,
             properties: {
                 rows: { type: 'array', ...arr(8), items: { type: 'string', maxLength: includeLimits ? 12 : undefined } },
                 targetFit: { type: 'string', enum: ['in', 'near', 'none'] }
@@ -241,6 +243,7 @@ export function buildScorecardResponseSchema(
             ...arr(30),
             items: {
                 type: 'object',
+                additionalProperties: false,
                 properties: {
                     row: text(12),
                     key_risk: text(120)
@@ -250,7 +253,7 @@ export function buildScorecardResponseSchema(
         };
         required.push('row_risks');
     }
-    return { type: 'object', properties, required };
+    return { type: 'object', properties, required, additionalProperties: false };
 }
 
 /** L85: repair retry prompt states the nested parlay shape explicitly. */

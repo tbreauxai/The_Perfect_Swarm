@@ -148,12 +148,14 @@ import {
     evaluateSeatFailureParking,
     getSeatChainState,
     isProjectWideSiblingFailure,
+    isProviderSchemaRejected,
     isSeatTargetParked,
     parkSeatTarget,
     recordSeatTargetFailure,
     resolveAgentTargets,
     resolveAnalystJsonRecoveryTargets,
-    selectSeatFailoverTarget
+    selectSeatFailoverTarget,
+    SEAT_PAGE_ATTEMPT_BUDGET
 } from '../seatChainPolicy.ts';
 import { parseCallerScorecardRuleset, type CallerScorecardPayload } from './callerScorecards.ts';
 import type { UniversalDataFrame } from './universalNormalizer.ts';
@@ -2293,7 +2295,7 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 pageNumber: number;
                 totalPages: number;
                 forcedTargetChain?: SeatFailoverTarget[];
-                run: (target: SeatFailoverTarget | undefined) => Promise<T>;
+                run: (target: SeatFailoverTarget | undefined, budget: { limit: number; used: number; failures: string[] }) => Promise<T>;
             }): Promise<T> => {
                 const forcedTarget = (analystRunConfig as any)?.forceTarget as SeatFailoverTarget | undefined;
                 const forcedChain = (analystRunConfig as any)?.forceTargetChain as SeatFailoverTarget[] | undefined;
@@ -2307,9 +2309,16 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                 const targets: Array<SeatFailoverTarget | undefined> = chain.length > 0 ? chain : [undefined];
                 const seatState = getSeatChainState(context, seat);
                 const seatKind = classifySeatRole(analyst.role, seat);
+                const pageBudget = { limit: SEAT_PAGE_ATTEMPT_BUDGET, used: 0, failures: [] as string[] };
+                let targetRuns = 0;
                 let lastError: any;
+                let budgetStopped = false;
                 let i = 0;
                 while (i < targets.length) {
+                    if (targetRuns >= pageBudget.limit || pageBudget.used >= pageBudget.limit) {
+                        budgetStopped = true;
+                        break;
+                    }
                     const target = targets[i];
                     const targetProvider = String(target?.provider || analyst.provider);
                     const targetModel = String(target?.modelName || (analyst as any).modelName || '');
@@ -2317,13 +2326,19 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         i += 1;
                         continue;
                     }
+                    if (target && isProviderSchemaRejected(context, targetProvider)) {
+                        i += 1;
+                        continue;
+                    }
                     const attemptStartedAt = Date.now();
+                    targetRuns += 1;
                     try {
-                        return await params.run(target);
+                        return await params.run(target, pageBudget);
                     } catch (err: any) {
                         lastError = err;
                         const reason = String(err?.message || err || 'seat_provider_failed');
                         const failure = classifyCallFailure(err, { provider: targetProvider });
+                        pageBudget.failures.push(`${targetProvider}/${targetModel || 'default'}:${failure.kind === 'unknown' ? reason.slice(0, 120) : failure.kind}`);
                         const failureRecord = recordSeatTargetFailure(seatState, targetProvider, targetModel);
                         const parking = evaluateSeatFailureParking({
                             seatKind,
@@ -2334,6 +2349,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         });
                         if (parking.parkNow && parking.reason) {
                             parkSeatTarget(context, seat, targetProvider, targetModel, parking.reason);
+                        }
+                        if (targetRuns >= pageBudget.limit || pageBudget.used >= pageBudget.limit) {
+                            budgetStopped = true;
+                            break;
                         }
                         const selection = selectSeatFailoverTarget({
                             chain: targets as ProviderCredential[],
@@ -2377,9 +2396,47 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                         i = nextIndex;
                     }
                 }
+                if (budgetStopped) {
+                    const used = Math.max(targetRuns, pageBudget.used);
+                    const failureSummary = pageBudget.failures.length > 0
+                        ? pageBudget.failures.join(' | ')
+                        : (lastError?.message ? String(lastError.message).slice(0, 200) : 'unknown');
+                    const giveUpReason = `seat_page_attempt_budget_exhausted: seat ${seat} page ${params.pageNumber}/${params.totalPages} used ${used}/${pageBudget.limit} attempts; failures: ${failureSummary}`;
+                    const budgetError = lastError && typeof lastError === 'object' ? lastError : new Error(giveUpReason);
+                    const agentAlreadyReportedBudget = Boolean(budgetError.seatPageAttemptBudgetExhausted);
+                    budgetError.giveUpReason = budgetError.giveUpReason || giveUpReason;
+                    budgetError.pageAttemptsUsed = used;
+                    budgetError.seatPageAttemptLimit = pageBudget.limit;
+                    if (!String(budgetError.message || '').includes('seat_page_attempt_budget_exhausted')) {
+                        budgetError.message = `${budgetError.message || 'seat page failed'} [${giveUpReason}]`;
+                    }
+                    budgetError.seatPageAttemptBudgetExhausted = true;
+                    if (!budgetError.seatPageBudgetEventLogged && !agentAlreadyReportedBudget) {
+                        budgetError.seatPageBudgetEventLogged = true;
+                        context.addEvent({
+                            agentRole: analyst.role,
+                            action: 'Seat Page Attempt Budget Exhausted',
+                            modelName: `${String(targets[Math.max(0, i)]?.provider || analyst.provider)} / ${String((targets[Math.max(0, i)] as any)?.modelName || (analyst as any).modelName || 'default')}`,
+                            prompt: `Seat '${seat}' gave up on page ${params.pageNumber}/${params.totalPages} after ${used}/${pageBudget.limit} attempts.`,
+                            error: giveUpReason,
+                            output: {
+                                seat,
+                                page: params.pageNumber,
+                                pages: params.totalPages,
+                                attempts: used,
+                                limit: pageBudget.limit,
+                                reason: giveUpReason,
+                                failures: [...pageBudget.failures]
+                            },
+                            durationMs: 0
+                        });
+                    }
+                    throw budgetError;
+                }
                 const exhausted = lastError || new Error('seat_provider_chain_exhausted: no_remaining_provider');
                 if (exhausted && typeof exhausted === 'object') {
                     (exhausted as any).outcome = (exhausted as any).outcome || 'no_remaining_provider';
+                    (exhausted as any).giveUpReason = (exhausted as any).giveUpReason || `seat_provider_chain_exhausted: seat ${seat} page ${params.pageNumber}/${params.totalPages} no remaining provider after ${targetRuns}/${pageBudget.limit} attempts: ${String(exhausted.message || '').slice(0, 200)}`;
                     if (!/no_remaining_provider/.test(String((exhausted as any).message || ''))) {
                         (exhausted as any).message = `${(exhausted as any).message || 'seat_provider_chain_exhausted'} [no_remaining_provider]`;
                     }
@@ -2452,10 +2509,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                     kind: 'scorecard',
                                     pageNumber: page.index + 1,
                                     totalPages: pagedSlatePlans.length,
-                                    run: target => {
+                                    run: (target, budget) => {
                                         const pageRunConfig: any = target
-                                            ? { ...pageBaseRunConfig, forceTarget: target }
-                                            : pageBaseRunConfig;
+                                            ? { ...pageBaseRunConfig, forceTarget: target, __seatPageAttemptBudget: budget }
+                                            : { ...pageBaseRunConfig, __seatPageAttemptBudget: budget };
                                         if (target) delete pageRunConfig.forceTargetChain;
                                         return runScorecardPage(pageRunConfig);
                                     }
@@ -2525,10 +2582,10 @@ export function createAnalystExecutor(config: AnalystExecutorConfig) {
                                     kind: 'classic',
                                     pageNumber: page.index + 1,
                                     totalPages: pagedSlatePlans.length,
-                                    run: target => {
+                                    run: (target, budget) => {
                                         const pageRunConfig: any = target
-                                            ? { ...pageBaseRunConfig, forceTarget: target }
-                                            : pageBaseRunConfig;
+                                            ? { ...pageBaseRunConfig, forceTarget: target, __seatPageAttemptBudget: budget }
+                                            : { ...pageBaseRunConfig, __seatPageAttemptBudget: budget };
                                         if (target) delete pageRunConfig.forceTargetChain;
                                         return runClassicPage(pageRunConfig);
                                     }
