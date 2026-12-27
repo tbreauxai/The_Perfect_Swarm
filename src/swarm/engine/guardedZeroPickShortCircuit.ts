@@ -119,7 +119,17 @@ export function buildGuardedZeroPickFinalAnalysis(): Record<string, any> {
     status: "no_play",
     wageringPass: true,
     criticApproved: false,
-    zeroPickShortCircuit: true
+    zeroPickShortCircuit: true,
+    verified: false,
+    verificationSkipped: true,
+    verificationSkipReason: 'zero_pick_short_circuit',
+    verification: {
+      success: false,
+      skipped: true,
+      skipReason: 'zero_pick_short_circuit',
+      detail: 'Deep verification skipped: zero_pick_short_circuit (both analyst seats returned zero picks).',
+      reasons: ['Deep verification skipped: zero_pick_short_circuit.']
+    }
   };
   return syncVerdictV1WithFinalAnalysis(rep);
 }
