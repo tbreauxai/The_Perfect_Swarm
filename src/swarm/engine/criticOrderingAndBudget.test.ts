@@ -15,6 +15,7 @@ import { clearRunDebugRecords } from './runDebugRecord.ts';
 import {
   buildCriticPrompt,
   buildManagerPrompt,
+  runSeatScopedSynthesis,
   collectProposedLegs,
   buildSeatScopeEventContext,
   SEAT_SCOPE_CRITIC_SYSTEM_INSTRUCTION,
@@ -516,5 +517,72 @@ describe('critic ordering and scoped prompt budget', () => {
       expect(prompt).toContain(`event_id=${leg.eventId}`);
     }
     expect(prompt).toContain('Critic: HIGH risk');
+  });
+
+  it('wires the manager prompt budget into seat-scoped synthesis so manager is called with large critic risks', async () => {
+    const legs: ProposedLeg[] = Array.from({ length: 14 }, (_, k) => ({
+      legId: `L${k + 1}`,
+      row: `R${k + 1}`,
+      eventId: `evt-${k + 1}`,
+      game: `AwayTeam${k + 1} @ HomeTeam${k + 1}`,
+      market: 'spread',
+      selection: `SPR HomeTeam${k + 1} -3.5 (-110)`,
+      price: '-110',
+      analystSeat: k < 6 ? 'a1' : 'a2',
+      analystRole: k < 6 ? 'Quant Proposer' : 'Market Proposer',
+      reason: `Long analyst reason ${k} ${'context '.repeat(25)}`.slice(0, 420),
+      dossier: {
+        keyNumbers: `Market: open home HomeTeam${k + 1} -2.5 (-110) -> current home HomeTeam${k + 1} -3.5 (-110) (move -1) | Steam: TOWARD home ${'detail '.repeat(10)}`,
+        form: `Home HomeTeam${k + 1}: 8-5 net 3.2 L5 3-2 | Away AwayTeam${k + 1}: 6-7 net -1.4 L5 2-3`,
+        injuries: 'Health Balance: home_advantage | OUT count 1 vs 0',
+        lineMove: 'Steam: TOWARD home -2.5 -> -3.5 | AGAINST away +2.5 -> +3.5',
+        dataGaps: 'none reported',
+      },
+      winProbability: 0.59,
+    }));
+    const hugeRisk = 'This is a very long critic risk explanation '.repeat(8);
+    const criticResponse = JSON.stringify({
+      seat: 'critic',
+      legs: legs.map(leg => ({
+        legId: leg.legId,
+        row: leg.row,
+        severity: 'high',
+        risks: [
+          { risk: hugeRisk, severity: 'high', whyLegMayFail: hugeRisk },
+          { risk: hugeRisk, severity: 'medium', whyLegMayFail: hugeRisk },
+          { risk: hugeRisk, severity: 'low', whyLegMayFail: hugeRisk },
+        ],
+      })),
+    });
+    const managerResponse = JSON.stringify({
+      seat: 'manager',
+      targetLegs: 3,
+      decisions: legs.map((leg, i) => i < 3
+        ? { legId: leg.legId, row: leg.row, decision: 'accept', reason: 'Best leg.', riskAcceptanceReason: 'Risk is priced in.' }
+        : { legId: leg.legId, row: leg.row, decision: 'decline', reason: 'Not needed for scope.' }),
+      parlay: { legIds: ['L1', 'L2', 'L3'], reason: 'Best three legs.', riskAcceptanceReason: 'High risk is priced in.' },
+      needsSecondRound: false,
+      managerBrief: 'Take the best three.',
+    });
+    let managerCalls = 0;
+    let managerPrompt = '';
+    const result = await runSeatScopedSynthesis({
+      targetLegs: 3,
+      constraints: ['Requested parlay scope: 3 legs.', 'Same-game legs not allowed.', 'Parlay allowed.', 'Only use legs from the supplied board rows.'],
+      round1Legs: legs,
+      criticPromptMaxChars: 5600,
+      managerPromptMaxChars: 5600,
+      runSeat: async (args) => {
+        if (args.seat === 'critic') return criticResponse;
+        managerCalls++;
+        managerPrompt = args.prompt;
+        return managerResponse;
+      },
+      latestPriceForRow: () => '-110',
+    });
+    expect(managerCalls).toBe(1);
+    expect(SEAT_SCOPE_MANAGER_SYSTEM_INSTRUCTION.length + managerPrompt.length).toBeLessThanOrEqual(5600);
+    expect(result.criticRisks?.legs).toHaveLength(14);
+    expect(result.finalAnalysis.picks.map((p: any) => p.leg_id)).toEqual(['L1', 'L2', 'L3']);
   });
 });

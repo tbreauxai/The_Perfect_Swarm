@@ -519,16 +519,18 @@ function renderManagerPromptCompact(input: ManagerPromptInput, bodyBudget: numbe
         const scale = step / 20;
         const gameCap = Math.max(18, Math.floor(110 * scale));
         const selectionCap = Math.max(14, Math.floor(150 * scale));
-        const reasonCap = Math.max(16, Math.floor(180 * scale));
-        const riskCap = Math.max(24, Math.floor(120 * scale));
-        const whyCap = Math.max(24, Math.floor(140 * scale));
-        const keyCap = Math.max(16, Math.floor(140 * scale));
+        const reasonCap = Math.max(12, Math.floor(180 * scale));
+        const riskCap = Math.max(16, Math.floor(120 * scale));
+        const whyCap = Math.max(16, Math.floor(140 * scale));
+        const keyCap = Math.max(12, Math.floor(140 * scale));
+        const riskCount = scale >= 0.5 ? 3 : 1;
         const lines: string[] = [...header];
         for (const leg of input.legs) {
             const critic = criticByLeg.get(leg.legId);
+            const riskItems = (critic?.risks || []).slice(0, riskCount);
             const riskText = critic
-                ? `${critic.severity.toUpperCase()} risk` + (critic.risks.length > 0
-                    ? `: ${critic.risks.map((r) => `[${r.severity}] ${clampText(r.risk, riskCap)} (why: ${clampText(r.whyLegMayFail, whyCap)})`).join('; ')}`
+                ? `${critic.severity.toUpperCase()} risk` + (riskItems.length > 0
+                    ? `: ${riskItems.map((r) => `[${r.severity}] ${clampText(r.risk, riskCap)} (why: ${clampText(r.whyLegMayFail, whyCap)})`).join('; ')}`
                     : ': no specific risks listed')
                 : 'no critic risks supplied';
             lines.push(
@@ -1017,7 +1019,9 @@ export async function runSeatScopedSynthesis(input: {
         critic: criticRisks1,
         targetLegs: input.targetLegs,
         constraints: input.constraints,
-        round: 1
+        round: 1,
+        maxPromptChars: input.managerPromptMaxChars,
+        systemInstructionChars: SEAT_SCOPE_MANAGER_SYSTEM_INSTRUCTION.length
     });
     const managerBuilt1 = appendFittedScopedLessons(managerBasePrompt1, {
         lessons: input.historicalContext,
@@ -1097,7 +1101,9 @@ export async function runSeatScopedSynthesis(input: {
                 constraints: input.constraints,
                 acceptedLegs,
                 managerBrief: decision.managerBrief,
-                round: 2
+                round: 2,
+                maxPromptChars: input.managerPromptMaxChars,
+                systemInstructionChars: SEAT_SCOPE_MANAGER_SYSTEM_INSTRUCTION.length
             });
             const managerBuilt2 = appendFittedScopedLessons(managerBasePrompt2, {
                 lessons: input.historicalContext,
