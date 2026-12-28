@@ -92,7 +92,7 @@ function logPreflight(
 
 /**
  * A Gemini preflight timeout/unavailable result must not let the seat burn the
- * 120s first-chunk timeout. Park Gemini for the run at once and report blocking=true
+ * first-chunk timeout. Park Gemini for the run at once and report blocking=true
  * so the in-flight call aborts and the seat fails over to its next provider.
  */
 function blockGeminiOnPreflightUnavailable(

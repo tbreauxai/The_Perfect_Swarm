@@ -5,7 +5,7 @@
  */
 
 import { isScorecardMode } from '../engine/scorecard.ts';
-import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS } from '../capabilityRegistry.ts';
+import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS } from '../seatRuntime.ts';
 
 export const RUN_LIMIT_RETRY_AFTER_SECONDS = 5;
 /**

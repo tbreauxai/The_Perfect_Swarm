@@ -6,7 +6,7 @@
 import { TokenEstimator } from './compression/tokenEstimator.ts';
 import { renderHeaders, type GameHeader } from './context/gameHeaders.ts';
 import { MAX_SLATE_EVENTS } from './contract/wireContract.ts';
-import { getModelCapabilities, type ModelCapabilities } from './capabilityRegistry.ts';
+import { getModelCapabilities, type ModelCapabilities } from './providers/profiles/registry.ts';
 import {
   compressDossierPillarSummary,
   formatCompactDossierRows,
@@ -5269,8 +5269,8 @@ export function planManagerFullBoardPageSegment(input: {
 // ============================================================================
 
 const GROQ_FIT_CAPABILITIES = getModelCapabilities('groq', 'openai/gpt-oss-120b');
-const GROQ_FIT_CHAT_PROMPT_CHARS = GROQ_FIT_CAPABILITIES.chatPromptChars ?? 18_000;
-const GROQ_FIT_MORNING_PROMPT_CHARS = GROQ_FIT_CAPABILITIES.morningPromptChars ?? 6_000;
+const GROQ_FIT_CHAT_PROMPT_CHARS = GROQ_FIT_CAPABILITIES.chatPromptChars!;
+const GROQ_FIT_MORNING_PROMPT_CHARS = GROQ_FIT_CAPABILITIES.morningPromptChars!;
 
 export function groqPromptCharCap(mode?: unknown): number {
   return mode === 'chat' ? GROQ_FIT_CHAT_PROMPT_CHARS : GROQ_FIT_MORNING_PROMPT_CHARS;

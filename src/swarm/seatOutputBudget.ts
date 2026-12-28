@@ -6,12 +6,13 @@
  * margin, then bounds the result by the model real/practical maximum.
  */
 
+import { classifySeatOutputClass, type SeatOutputClass } from './seatRuntime.ts';
 import {
-  classifySeatOutputClass,
-  getModelOutputProfile,
+  getProfileThinkingRateSeed,
   getSeatOutputTokenCap,
-  type SeatOutputClass,
-} from './capabilityRegistry.ts';
+  getTimeDerivedWireCapFloor,
+  resolveSeatProfile,
+} from './providers/profiles/registry.ts';
 
 /** Visible-answer room for analyst proposer seats when the caller does not pass a cap. */
 export const DEFAULT_VISIBLE_ANSWER_TOKENS = 800;
@@ -70,24 +71,8 @@ export interface SeatOutputCapOptions {
   reasoningDisabled?: boolean;
 }
 
-/** Time-derived wire-cap floors for shared-counter streaming seats. */
-export const SUPER_VL_TIME_DERIVED_WIRE_CAP = 24_576;
-export const GEMINI_38_FLASH_TIME_DERIVED_WIRE_CAP = 16_384;
 /** Approved 16k wire floor for thinking proposer seats so reasoning cannot starve the JSON answer. */
 export const PROPOSER_THINKING_WIRE_CAP_FLOOR = 16_384;
-
-export function getTimeDerivedWireCapFloor(provider?: string, model?: string): number {
-  const p = String(provider || '').trim().toLowerCase();
-  let m = String(model || '').trim().toLowerCase();
-  if (p && m.startsWith(`${p}/`)) m = m.slice(p.length + 1);
-  if ((p === 'nvidia' || p === 'openrouter') && /super-vl|nemotron-3\.5-super/.test(m)) {
-    return SUPER_VL_TIME_DERIVED_WIRE_CAP;
-  }
-  if (p === 'gemini' && /gemini-3\.8-flash/.test(m)) {
-    return GEMINI_38_FLASH_TIME_DERIVED_WIRE_CAP;
-  }
-  return 0;
-}
 
 export function isOutputProbeRole(role?: string): boolean {
   const r = String(role || '').trim().toLowerCase();
@@ -140,37 +125,19 @@ export function resolveSeatThinkingLevel(input?: unknown, context: SeatThinkingC
   const explicit = readConfiguredThinkingLevel(input);
   if (explicit) return explicit;
   const provider = String(context.provider || '').trim().toLowerCase();
-  const model = String(context.model || '').trim().toLowerCase().replace(/^(?:nvidia|openrouter)\//, '');
-  const seat = String(context.seat || '').trim().toLowerCase();
-  const role = String(context.role || '').trim().toLowerCase();
-  const isQuantSeat = /\ba1\b/.test(seat) || /\bquant\b/.test(seat) || /\bquant\b/.test(role);
-  if ((provider === 'nvidia' || provider === 'openrouter') && /lightning/.test(model) && isQuantSeat) {
-    return 'high';
-  }
-  if (provider === 'nvidia' && /super-vl|nemotron-3\.5-super/.test(model)) {
-    if (/\ba2\b/.test(seat) || /\bmarket\b/.test(seat) || /\bmarket\b/.test(role)) {
-      return 'high';
-    }
-  }
-  return DEFAULT_THINKING_LEVEL;
+  if (!provider) return DEFAULT_THINKING_LEVEL;
+  const resolved = resolveSeatProfile(provider, context.model, {
+    seat: context.seat,
+    role: context.role,
+  });
+  return resolved.defaultThinkingLevel ?? DEFAULT_THINKING_LEVEL;
 }
 
-function isRaisedOutputCapFamily(provider: string, model: string): boolean {
-  const p = provider.trim().toLowerCase();
-  const m = model.trim().toLowerCase();
-  if (p === 'gemini') {
-    return /^gemini-(?:3\.(?:6|8)|4)(?:[-.]|$)/.test(m);
+function isRaisedOutputCapFamily(resolved: ReturnType<typeof resolveSeatProfile>): boolean {
+  if (resolved.seatOutput.raisedOutputCapFamilies.some((rule) => rule.test(resolved.model))) {
+    return true;
   }
-  if (p === 'nvidia') {
-    return /super-vl|nemotron[^/]*super|ultra|550b|lightning/.test(m);
-  }
-  if (p === 'openrouter') {
-    return getModelOutputProfile('openrouter', m).reasoningReserveTokens > 0;
-  }
-  if (p === 'cloudflare' || p === 'groq') {
-    return getModelOutputProfile(p, m).reasoningReserveTokens > 0;
-  }
-  return false;
+  return resolved.seatOutput.raiseWhenReasoningReserve && resolved.outputProfile.reasoningReserveTokens > 0;
 }
 
 /** Practical per-call ceiling; raised to real model capacity for the 1M families. */
@@ -180,13 +147,9 @@ export function getPracticalMaxOutputTokens(
   role?: string,
   id?: string
 ): number {
-  const profile = getModelOutputProfile(provider, model);
-  const rawProvider = String(provider || '').trim().toLowerCase();
-  let normModel = String(model || '').trim().toLowerCase();
-  if (rawProvider && normModel.startsWith(`${rawProvider}/`)) {
-    normModel = normModel.slice(rawProvider.length + 1);
-  }
-  if (isRaisedOutputCapFamily(rawProvider, normModel)) {
+  const resolved = resolveSeatProfile(String(provider ?? ''), model, { role, seat: id });
+  const profile = resolved.outputProfile;
+  if (isRaisedOutputCapFamily(resolved)) {
     return profile.realMaxOutputTokens;
   }
   const seatCap = getSeatOutputTokenCap(provider, model, role, id);
@@ -224,7 +187,8 @@ export function getSeatOutputCap(
     normModel = normModel.slice(rawProvider.length + 1);
   }
   const seatClass = classifySeatOutputClass(role, id);
-  const profile = getModelOutputProfile(provider, model);
+  const resolved = resolveSeatProfile(String(provider ?? ''), model, { role, seat: id });
+  const profile = resolved.outputProfile;
   const practicalMaxOutputTokens = getPracticalMaxOutputTokens(provider, model, role, id);
   const thinkingLevel =
     normalizeThinkingLevel(options.thinkingLevel) ??
@@ -235,7 +199,7 @@ export function getSeatOutputCap(
   const marginTokens = baseReserve > 0 ? (SEAT_OUTPUT_MARGIN_TOKENS[seatClass] ?? 512) : 0;
   const rawVisible = Number(options.visibleAnswerCap);
   const jsonFallbackVisible =
-    seatClass === 'analyst' && (rawProvider === 'groq' || rawProvider === 'openrouter');
+    seatClass === 'analyst' && resolved.seatOutput.analystJsonVisibleAnswer;
   const answerTokens =
     Number.isFinite(rawVisible) && rawVisible > 0
       ? Math.floor(rawVisible)
@@ -267,13 +231,14 @@ export function getSeatOutputCap(
 }
 
 export const DEFAULT_OBSERVED_THINKING_TOKENS_PER_SECOND = 64;
+// Test-facing aliases derived from the provider profiles.
 export const THINKING_RATE_SEEDS = {
-  superVl: 64,
-  gemini38Flash: 105,
-  lightning30b: 135,
-  flashLite: 175,
-  groq: 350,
-  openrouter: 55,
+  superVl: getProfileThinkingRateSeed('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b'),
+  gemini38Flash: getProfileThinkingRateSeed('gemini', 'gemini-3.8-flash'),
+  lightning30b: getProfileThinkingRateSeed('nvidia', 'nvidia/nemotron-3.5-lightning-30b-a3b'),
+  flashLite: getProfileThinkingRateSeed('gemini', 'gemini-3.5-flash-lite'),
+  groq: getProfileThinkingRateSeed('groq'),
+  openrouter: getProfileThinkingRateSeed('openrouter'),
 } as const;
 export const THINKING_RATE_EWMA_ALPHA = 0.3;
 
@@ -298,14 +263,8 @@ function thinkingRateKey(provider?: string, model?: string): string {
 /** Seed EWMA thinking rate for one (provider, model) pair. */
 export function getSeedThinkingTokensPerSecond(provider?: string, model?: string): number {
   const p = String(provider || '').trim().toLowerCase();
-  const m = normalizeModelForRate(provider, model);
-  if (/super-vl|nemotron-3\.5-super/.test(m)) return THINKING_RATE_SEEDS.superVl;
-  if (p === 'gemini' && /gemini-3\.8-flash/.test(m)) return THINKING_RATE_SEEDS.gemini38Flash;
-  if (/lightning-30b|lightning/.test(m)) return THINKING_RATE_SEEDS.lightning30b;
-  if (p === 'gemini' && /flash-lite/.test(m)) return THINKING_RATE_SEEDS.flashLite;
-  if (p === 'groq') return THINKING_RATE_SEEDS.groq;
-  if (p === 'openrouter') return THINKING_RATE_SEEDS.openrouter;
-  return DEFAULT_OBSERVED_THINKING_TOKENS_PER_SECOND;
+  if (!p) return DEFAULT_OBSERVED_THINKING_TOKENS_PER_SECOND;
+  return getProfileThinkingRateSeed(p, model, DEFAULT_OBSERVED_THINKING_TOKENS_PER_SECOND);
 }
 
 /** Records a measured thinking-token rate and updates the per-model EWMA. */

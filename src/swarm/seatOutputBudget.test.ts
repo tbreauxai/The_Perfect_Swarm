@@ -14,8 +14,8 @@ import {
   ANALYST_CALL_DEADLINE_MS,
   CRITIC_CALL_DEADLINE_MS,
   MANAGER_CALL_DEADLINE_MS,
-  getModelOutputProfile,
-} from './capabilityRegistry.ts';
+} from './seatRuntime.ts';
+import { getModelOutputProfile } from './providers/profiles/registry.ts';
 import {
   getPracticalMaxOutputTokens,
   getSeatOutputCap,

@@ -1,10 +1,10 @@
 import { buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { DEFAULT_REQUEST_POLICY, getModelOutputProfile, getSeatOutputTokenCap } from '../capabilityRegistry.ts';
+import { getModelOutputProfile, getProviderProfile, getSeatOutputTokenCap, resolveSeatProfile } from './profiles/registry.ts';
 import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 
-export const OPENROUTER_REASONING_TIMEOUT_MS = 120_000;
+export const OPENROUTER_REASONING_TIMEOUT_MS = getProviderProfile('openrouter').requestPolicy.reasoningTimeoutMs!;
 
 export class OpenRouterAdapter implements ProviderAdapter {
     readonly providerName = 'openrouter';
@@ -36,14 +36,18 @@ export class OpenRouterAdapter implements ProviderAdapter {
 
         const reasoning = options.config?.reasoning;
         const reasoningDisabled = Boolean(reasoning && typeof reasoning === 'object' && (reasoning as any).enabled === false);
-        const modelProfile = getModelOutputProfile('openrouter', effectiveModel);
+        const seatProfile = resolveSeatProfile('openrouter', effectiveModel, {
+            role: options.role,
+            seat: options.agentId,
+        });
+        const modelProfile = seatProfile.outputProfile;
         const practicalMax = getPracticalMaxOutputTokens('openrouter', effectiveModel, options.role, options.agentId);
-        const seatMaxTokens = getSeatOutputTokenCap('openrouter', effectiveModel, options.agentId, options.role);
+        const seatMaxTokens = seatProfile.seatOutput.seatCapTokens;
         const isProbe = isOutputProbeRole(options.role);
-        const requestedTimeoutMs = options.timeoutMs || options.config?.timeoutMs || DEFAULT_REQUEST_POLICY.defaultTimeoutMs;
-        // Reasoning calls get at least 120s; probes and explicitly disabled reasoning keep the caller timeout.
+        const requestedTimeoutMs = options.timeoutMs || options.config?.timeoutMs || seatProfile.requestPolicy.defaultTimeoutMs;
+        // Reasoning calls get at least the profile reasoning timeout; probes and explicitly disabled reasoning keep the caller timeout.
         const timeoutMs = !isProbe && !reasoningDisabled
-            ? Math.max(requestedTimeoutMs, OPENROUTER_REASONING_TIMEOUT_MS)
+            ? Math.max(requestedTimeoutMs, seatProfile.requestPolicy.reasoningTimeoutMs!)
             : requestedTimeoutMs;
         let maxTokens: number;
         let thinkingTokens = 0;
@@ -92,7 +96,9 @@ export class OpenRouterAdapter implements ProviderAdapter {
                 'HTTP-Referer': 'http://localhost:3000',
                 'X-Title': 'The Perfect Swarm'
             },
-            ...(effectiveModel !== 'openrouter/free' ? { aliasFallbackModel: 'openrouter/free' } : {}),
+            ...(effectiveModel !== 'openrouter/free' && seatProfile.fallback.aliasFallbackModel
+                ? { aliasFallbackModel: seatProfile.fallback.aliasFallbackModel }
+                : {}),
             format429Error: (_status, errorText, retryAfter) => {
                 const retrySuffix = retryAfter ? ` (retry-after: ${retryAfter}s)` : '';
                 return `[RATE_LIMIT_429] OpenRouter rate limit / credit exhaustion: ${errorText}${retrySuffix}`;

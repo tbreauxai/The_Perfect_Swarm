@@ -1,9 +1,11 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { GroqAdapter, computeGroqScorecardMaxTokens } from './groq.ts';
 import { pruneInputHistory } from '../promptFitPolicy.ts';
 import { Agent } from '../agent.ts';
 import { SwarmContext } from '../context.ts';
 import { ProviderRegistry } from './registry.ts';
+import { simulatedProfile } from './profiles/simulated.ts';
+import { registerTestProviderProfile, clearTestProviderProfiles } from './profiles/registry.ts';
 
 describe('Adaptive Token Capping & Fallback Chain (groq.ts & agentResolution.ts)', () => {
     describe('Groq input history pruning under 7,000 TPM limit', () => {
@@ -69,6 +71,9 @@ describe('Adaptive Token Capping & Fallback Chain (groq.ts & agentResolution.ts)
 
     describe('Fallback preservation on transient rate limits (429) & limiter skips even with disableFallback', () => {
         beforeEach(() => {
+            for (const mockName of ['mock-failing-provider', 'mock-limiter-skip-provider', 'mock-fallback-provider', 'mock-bad-request-provider']) {
+                registerTestProviderProfile(mockName, { ...simulatedProfile, id: mockName as any, testOnly: true });
+            }
             ProviderRegistry.register({
                 providerName: 'mock-failing-provider',
                 async call() {
@@ -93,6 +98,10 @@ describe('Adaptive Token Capping & Fallback Chain (groq.ts & agentResolution.ts)
                     });
                 }
             } as any);
+        });
+
+        afterEach(() => {
+            clearTestProviderProfiles();
         });
 
         it('fails over to backup provider on 429 even when disableFallback is true', async () => {

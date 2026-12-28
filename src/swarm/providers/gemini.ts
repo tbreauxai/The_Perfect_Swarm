@@ -6,7 +6,7 @@ import { parseRetryAfterMs } from '../utils/httpTimeouts.ts';
 import { remapDeprecatedGeminiModel } from '../server/modelsProvider.ts';
 import { isBillingOrAuthError, isFreeTierZeroLimitError } from './limiter.ts';
 import { createAbortError, throwIfAborted } from '../utils/abort.ts';
-import { GEMINI_REQUEST_POLICY, getModelOutputProfile, isGeminiProposerSeat } from '../capabilityRegistry.ts';
+import { getModelOutputProfile, getProviderProfile, isGeminiProposerSeat } from './profiles/registry.ts';
 import { getPracticalMaxOutputTokens, getSeatOutputCap, isOutputProbeRole, recordObservedThinkingRate, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 import { StreamWatchdog, isVisibleJsonComplete, visibleAnswerCapExceeded, type StreamWatchdogMetrics } from './streaming.ts';
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
@@ -26,7 +26,7 @@ export function isGemini36PlusOr4Model(modelName: string): boolean {
     return /^gemini-(?:3\.(?:[6-9]|\d{2,})|4)(?:[-.]|$)/i.test(norm);
 }
 
-export const GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS = 20_000;
+export const GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS = getProviderProfile('gemini').streaming.firstChunkTimeoutMs;
 
 const VALID_THINKING_LEVELS: Record<string, ThinkingLevel> = {
     minimal: ThinkingLevel.MINIMAL,
@@ -74,8 +74,8 @@ export function buildGeminiRequestConfig(
     const practicalMax = getPracticalMaxOutputTokens('gemini', effectiveModelName, options.role, options.agentId);
     if (isProbeRole) {
         const probeTokens = Math.max(
-            options.config?.maxTokens || GEMINI_REQUEST_POLICY.probeMinOutputTokens,
-            GEMINI_REQUEST_POLICY.probeMinOutputTokens
+            options.config?.maxTokens || getProviderProfile('gemini').requestPolicy.probeMinOutputTokens!,
+            getProviderProfile('gemini').requestPolicy.probeMinOutputTokens!
         );
         reqConfig.maxOutputTokens = Math.max(1, Math.min(probeTokens, modelProfile.realMaxOutputTokens));
     } else {
@@ -219,10 +219,9 @@ export class GeminiAdapter implements ProviderAdapter {
         const reqConfig = buildGeminiRequestConfig(effectiveModelName, options);
 
         const isJson = reqConfig.responseMimeType === 'application/json';
-        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || GEMINI_REQUEST_POLICY.defaultTimeoutMs; // 30s default: fail fast on free-tier stalls instead of hanging for 2 minutes
-        // Proposer seats try Gemini once, then fail over. A 43s timeout retry pair wasted
-        // 86s on a1 gemini-3.8-flash (measured 2026-12-25: a 1.2k-char, 12k-output call needs
-        // about 46s; the old 43s timeout cut it off before it could answer).
+        const geminiProfile = getProviderProfile('gemini');
+        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || geminiProfile.requestPolicy.defaultTimeoutMs;
+        // Proposer seats try Gemini once, then fail over (profile retry policy).
         const isProposerSeat = isGeminiProposerSeat(this.providerName, options.agentId, options.role);
         const policy = resolveCallPolicy({
             provider: this.providerName,
@@ -386,7 +385,8 @@ export class GeminiAdapter implements ProviderAdapter {
             const watchdog = new StreamWatchdog({
                 providerLabel: 'Gemini',
                 hardTimeoutMs: timeoutMs,
-                firstChunkTimeoutMs: Math.min(GEMINI_STREAM_FIRST_CHUNK_TIMEOUT_MS, timeoutMs),
+                firstChunkTimeoutMs: Math.min(geminiProfile.streaming.firstChunkTimeoutMs, timeoutMs),
+                chunkIdleTimeoutMs: geminiProfile.streaming.chunkIdleTimeoutMs,
                 onTimeout: () => {
                     try {
                         if (!requestAbort.signal.aborted) requestAbort.abort('stream_timeout');

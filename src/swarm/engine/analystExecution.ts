@@ -36,7 +36,7 @@ import type { ProviderCredential, SwarmEngineSettings } from '../types.ts';
 import type { AgentVariantConfig } from '../experiment.ts';
 import { ToolRegistry } from '../tools/index.ts';
 import { estimateTokens, globalProviderLimiter } from '../providers/limiter.ts';
-import { getModelCapabilities } from '../capabilityRegistry.ts';
+import { getModelCapabilities } from '../providers/profiles/registry.ts';
 import { TokenEstimator } from '../compression/tokenEstimator.ts';
 import { resolveProvider } from './utils.ts';
 import { isModelDead } from '../server/modelsProvider.ts';

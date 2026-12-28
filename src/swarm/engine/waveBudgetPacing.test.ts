@@ -8,7 +8,7 @@ import { ProviderRegistry } from '../providers/registry.ts';
 import { globalSpecialistRouter, globalTokenBudgetManager } from '../loadBalancer.ts';
 import { globalPredictionWorkerPool } from '../optimization.ts';
 import { DEFAULT_RUN_DEADLINE_MS } from '../server/runLimits.ts';
-import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS } from '../capabilityRegistry.ts';
+import { RUN_CRITIC_STAGE_RESERVE_MS, RUN_AGGREGATION_RESERVE_MS } from '../seatRuntime.ts';
 import { resolveAnalystPoolTimeoutMs } from './clusterPipeline.ts';
 
 describe('Module 4: Pre-Flight Wave Budget Pacing', () => {

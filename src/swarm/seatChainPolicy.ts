@@ -12,7 +12,7 @@ import {
   FAILOVER_MAX_TPM_WAIT_MS,
 } from './providers/limiter.ts';
 import { globalTokenBudgetManager } from './loadBalancer/tokenBudgetManager.ts';
-import { getModelCapabilities } from './capabilityRegistry.ts';
+import { getModelCapabilities } from './providers/profiles/registry.ts';
 import {
   DEFAULT_PROVIDER_MODELS,
   isModelDead,

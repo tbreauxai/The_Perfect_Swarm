@@ -1,22 +1,23 @@
 import { BILLING_PREFLIGHT_ROLE, BILLING_PREFLIGHT_TIMEOUT_MS, buildBillingPreflightCallOptions, cleanToken, buildStandardMessages, isKnownReasoningModel, type ProviderAdapter, type ProviderCallOptions } from './adapter.ts';
 import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
-import { NVIDIA_REQUEST_POLICY, NVIDIA_REASONING_SEAT_TIMEOUT_MS, getModelOutputProfile, getSeatOutputTokenCap, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat } from '../capabilityRegistry.ts';
+import { getProviderProfile, getSeatOutputTokenCap, isNvidiaLongThinkingProposerSeat, isNvidiaMarketProposerSeat, isNvidiaQuantSeat, resolveSeatProfile } from './profiles/registry.ts';
 import { getPracticalMaxOutputTokens, getSeatOutputCap, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 import { getSignalDeadlineAt } from '../utils/abort.ts';
 
-export { NVIDIA_REASONING_SEAT_TIMEOUT_MS };
-export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.quantTimeoutMs;
-export const MARKET_NVIDIA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.marketTimeoutMs;
-export const NVIDIA_ULTRA_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraTimeoutMs;
-export const NVIDIA_ULTRA_MIN_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraMinTimeoutMs;
-export const NVIDIA_ULTRA_MAX_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.ultraMaxTimeoutMs;
+const NVIDIA_POLICY = getProviderProfile('nvidia').requestPolicy;
+export const NVIDIA_REASONING_SEAT_TIMEOUT_MS = NVIDIA_POLICY.quantTimeoutMs!;
+export const QUANT_NVIDIA_TIMEOUT_MS = NVIDIA_POLICY.quantTimeoutMs!;
+export const MARKET_NVIDIA_TIMEOUT_MS = NVIDIA_POLICY.marketTimeoutMs!;
+export const NVIDIA_ULTRA_TIMEOUT_MS = NVIDIA_POLICY.ultraTimeoutMs!;
+export const NVIDIA_ULTRA_MIN_TIMEOUT_MS = NVIDIA_POLICY.ultraMinTimeoutMs!;
+export const NVIDIA_ULTRA_MAX_TIMEOUT_MS = NVIDIA_POLICY.ultraMaxTimeoutMs!;
 // Critic calls get 150s per attempt so the 330s critic stage fits a timeout + fallback answer.
-export const NVIDIA_CRITIC_MAX_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.criticMaxTimeoutMs;
+export const NVIDIA_CRITIC_MAX_TIMEOUT_MS = NVIDIA_POLICY.criticMaxTimeoutMs!;
 // Analysts keep thinking ON on Nemotron fallbacks; the deadline fits a thinking reply.
-export const NVIDIA_SUPER_FALLBACK_TIMEOUT_MS = NVIDIA_REQUEST_POLICY.superFallbackTimeoutMs;
+export const NVIDIA_SUPER_FALLBACK_TIMEOUT_MS = NVIDIA_POLICY.superFallbackTimeoutMs!;
 // a1's lightning fallback keeps one attempt, but that attempt gets the full reasoning-seat window.
-export const NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS = NVIDIA_REASONING_SEAT_TIMEOUT_MS;
+export const NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS = NVIDIA_POLICY.quantLightningFallbackTimeoutMs!;
 
 export function isNvidiaSuperModel(modelName?: string): boolean {
     return /nemotron-3\.5-super|super-vl/i.test(String(modelName || ''));
@@ -76,6 +77,12 @@ export class NvidiaAdapter implements ProviderAdapter {
         const isSlowModel = isUltraModel || (isSuperModel && !isSuperFallbackSeat);
         // Quant a1 and Market a2 proposer seats are matched by seat id or role,
         // not only by the seat's primary provider.
+        const seatProfile = resolveSeatProfile('nvidia', options.modelName, {
+            role: options.role,
+            seat: options.agentId,
+        });
+        const policy = seatProfile.requestPolicy;
+        const modelProfile = seatProfile.outputProfile;
         const isProposer = isNvidiaLongThinkingProposerSeat('nvidia', options.agentId, options.role);
         const isMarketProposer = isNvidiaMarketProposerSeat('nvidia', options.agentId, options.role);
         // a1's NVIDIA lightning fallback is a single attempt with the full seat window.
@@ -83,8 +90,8 @@ export class NvidiaAdapter implements ProviderAdapter {
             isNvidiaQuantSeat('nvidia', options.agentId, options.role) &&
             /lightning/i.test(String(options.modelName || ''));
         const proposerTimeoutMs = isQuantLightningFallback
-            ? NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS
-            : (isMarketProposer ? MARKET_NVIDIA_TIMEOUT_MS : QUANT_NVIDIA_TIMEOUT_MS);
+            ? policy.quantLightningFallbackTimeoutMs!
+            : (isMarketProposer ? policy.marketTimeoutMs! : policy.quantTimeoutMs!);
         const isBillingPreflight = options.role === BILLING_PREFLIGHT_ROLE;
         const requestedTimeout =
             options.timeoutMs ||
@@ -92,24 +99,24 @@ export class NvidiaAdapter implements ProviderAdapter {
             (isProposer
                 ? proposerTimeoutMs
                 : (isSlowModel
-                    ? NVIDIA_ULTRA_TIMEOUT_MS
+                    ? policy.ultraTimeoutMs!
                     : (isSuperFallbackSeat
-                        ? NVIDIA_SUPER_FALLBACK_TIMEOUT_MS
-                        : NVIDIA_REQUEST_POLICY.defaultNonSlowTimeoutMs)));
+                        ? policy.superFallbackTimeoutMs!
+                        : policy.defaultNonSlowTimeoutMs!)));
         // Slow models (Ultra/550b, Manager/Critic Nemotron 3.5 Super) get 60-90s (default 75s).
-        // Quant a1 and Market a2 get the 240s reasoning-seat window (bounded by the run deadline),
+        // Quant a1 and Market a2 get the profile reasoning-seat window (bounded by the run deadline),
         // including a Super fallback; other Super analyst fallbacks stay capped at 45s.
         // Billing preflight always gets the small bounded probe timeout, never the slow-model budget.
         const slowModelMaxTimeoutMs = isNvidiaCriticSeat(options.role, options.agentId)
-            ? NVIDIA_CRITIC_MAX_TIMEOUT_MS
-            : NVIDIA_ULTRA_MAX_TIMEOUT_MS;
+            ? policy.criticMaxTimeoutMs!
+            : policy.ultraMaxTimeoutMs!;
         const runDeadlineAt = getSignalDeadlineAt(options.signal);
         const runRemainingMs = runDeadlineAt !== undefined
             ? Math.max(1, Math.floor(runDeadlineAt - Date.now()))
             : undefined;
         const lightningWindowMs = isQuantLightningFallback
             ? Math.min(
-                NVIDIA_REASONING_SEAT_TIMEOUT_MS,
+                policy.quantTimeoutMs!,
                 ...(runRemainingMs !== undefined ? [runRemainingMs] : [])
             )
             : undefined;
@@ -120,11 +127,10 @@ export class NvidiaAdapter implements ProviderAdapter {
                 : (isProposer
                     ? Math.min(requestedTimeout, proposerTimeoutMs)
                     : (isSlowModel
-                    ? Math.min(Math.max(requestedTimeout, NVIDIA_ULTRA_MIN_TIMEOUT_MS), slowModelMaxTimeoutMs)
+                    ? Math.min(Math.max(requestedTimeout, policy.ultraMinTimeoutMs!), slowModelMaxTimeoutMs)
                         : (isSuperFallbackSeat
-                            ? Math.min(requestedTimeout, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS)
+                            ? Math.min(requestedTimeout, policy.superFallbackTimeoutMs!)
                             : requestedTimeout))));
-        const modelProfile = getModelOutputProfile('nvidia', options.modelName);
         const practicalMax = getPracticalMaxOutputTokens('nvidia', options.modelName, options.role, options.agentId);
         const seatMaxTokens = getSeatOutputTokenCap('nvidia', options.modelName, options.agentId, options.role);
         let maxTokens: number;
@@ -152,7 +158,7 @@ export class NvidiaAdapter implements ProviderAdapter {
                 `[NVIDIA] a1 lightning fallback uses a single attempt with the ${timeoutMs}ms seat window (no timeout retry).`
             );
         }
-        if (!isBillingPreflight && (isQuantLightningFallback || timeoutMs < NVIDIA_REASONING_SEAT_TIMEOUT_MS)) {
+        if (!isBillingPreflight && (isQuantLightningFallback || timeoutMs < policy.quantTimeoutMs!)) {
             const promptChars = String(options.systemInstruction || '').length + String(options.prompt || '').length;
             console.warn(
                 `[seat-budget] seat=${options.agentId || options.role || 'unknown'} timeoutMs=${timeoutMs} windowMs=${timeoutMs} promptChars=${promptChars} thinkingLevel=${seatThinkingLevel} visibleCap=${resolveVisibleAnswerCap(options.config as any) ?? 0} wireCap=${maxTokens}`
@@ -190,12 +196,9 @@ export class NvidiaAdapter implements ProviderAdapter {
                 timeoutMs,
                 extraBody: buildExtraBody(),
                 ...(sendLightningReasoningBudget ? { extraBodyOn400Fallback: { reasoning_budget: undefined } } : {}),
-                // Retry a timeout once for quant/non-quant NVIDIA calls and slow models; keep the Super
-                // analyst fallback and billing preflight single-attempt, except quant a1 keeps its
-                // bounded retry on a Super fallback too. A stalled healthy model gets one bounded
-                // retry with the same timeout instead of an immediate failover.
+                // Retry policy comes from the NVIDIA profile role/model patches; billing preflight is single-attempt.
                 // MAX_TOKENS/EMPTY_COMPLETION/EMPTY_REASONING fail over, never retry.
-                retryOnTimeout: !isBillingPreflight && !isQuantLightningFallback && (!isSuperFallbackSeat || isProposer),
+                retryOnTimeout: !isBillingPreflight && seatProfile.retry.timeoutRetry,
                 format429Error: (_status, errorText) => `[RATE_LIMIT_429] NVIDIA rate limit: ${errorText}`,
                 format500Error: (status, errorText) => `[SERVER_ERROR_${status}] NVIDIA: ${errorText}`
             });

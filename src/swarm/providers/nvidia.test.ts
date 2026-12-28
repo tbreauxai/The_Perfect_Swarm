@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { NvidiaAdapter, NVIDIA_ULTRA_TIMEOUT_MS, NVIDIA_ULTRA_MIN_TIMEOUT_MS, NVIDIA_ULTRA_MAX_TIMEOUT_MS, QUANT_NVIDIA_TIMEOUT_MS, MARKET_NVIDIA_TIMEOUT_MS, NVIDIA_REASONING_SEAT_TIMEOUT_MS, NVIDIA_SUPER_FALLBACK_TIMEOUT_MS, NVIDIA_QUANT_LIGHTNING_FALLBACK_TIMEOUT_MS } from './nvidia.ts';
 import { ProviderRegistry } from './registry.ts';
-import { NVIDIA_SEAT_MAX_OUTPUT_TOKENS } from '../capabilityRegistry.ts';
+import { NVIDIA_SEAT_MAX_OUTPUT_TOKENS } from './profiles/registry.ts';
 
 describe('NvidiaAdapter', () => {
     const originalFetch = globalThis.fetch;

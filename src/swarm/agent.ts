@@ -74,23 +74,23 @@ import { COMPACT_CRITIC_VERDICT_SYSTEM_INSTRUCTION, COMPACT_CRITIC_SCORECARD_SYS
 import { ManagerResponseSchema, AnalystResponseSchema } from './schemas.ts';
 import { isBlockedBuiltinTool } from './tools/registry.ts';
 import { throwIfAborted, isAbortError, combineSignals, getSignalDeadlineAt } from './utils/abort.ts';
+import { getSeatRuntimeBudget } from './seatRuntime.ts';
 import {
   getModelCapabilities,
-  getSeatRuntimeBudget,
-  GEMINI_REQUEST_POLICY,
+  getProviderRequestPolicy,
   QUANT_NVIDIA_CALL_DEADLINE_MS,
   MARKET_NVIDIA_CALL_DEADLINE_MS,
   isNvidiaQuantSeat,
   isNvidiaMarketProposerSeat,
   isNvidiaLongThinkingProposerSeat
-} from './capabilityRegistry.ts';
+} from './providers/profiles/registry.ts';
 import { getObservedThinkingTokensPerSecond, getSeatOutputCap, resolveSeatThinkingLevel, resolveVisibleAnswerCap } from './seatOutputBudget.ts';
 import { classifyCallFailure } from './providers/callExecutor.ts';
 
 export { DEFAULT_PROVIDER_MODELS } from './server/modelsProvider.ts';
 
 /** L42: bounded Gemini fallback timeout for proposer seats (was an arbitrary 12s cap). */
-export const GEMINI_PROPOSER_TIMEOUT_MS = GEMINI_REQUEST_POLICY.proposerTimeoutCapMs;
+export const GEMINI_PROPOSER_TIMEOUT_MS = getProviderRequestPolicy('gemini').proposerTimeoutCapMs!;
 
 /**
  * Autonomous Swarm Agent decoupled from specific LLM provider implementations.

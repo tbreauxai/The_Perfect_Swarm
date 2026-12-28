@@ -12,7 +12,7 @@ import { executeSwarmWorkflow } from './engine/index.ts';
 import { resolveSwarmAgents } from './engine/agentResolution.ts';
 import { runSeatWithTools } from './engine/seatToolLoop.ts';
 import { ToolRegistry } from './tools/registry.ts';
-import { NVIDIA_SEAT_MAX_OUTPUT_TOKENS } from './capabilityRegistry.ts';
+import { NVIDIA_SEAT_MAX_OUTPUT_TOKENS } from './providers/profiles/registry.ts';
 
 const lbStub: any = {
   calculateScore: () => 0,

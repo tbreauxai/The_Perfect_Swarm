@@ -27,8 +27,8 @@ import {
   getProviderDailyResetName,
   nextProviderDailyReset,
   providerDayStart,
-  DEFAULT_PROVIDER_CALL_TIMEOUT_MS,
-} from "../capabilityRegistry.ts";
+} from "./profiles/registry.ts";
+import { DEFAULT_PROVIDER_CALL_TIMEOUT_MS } from "../seatRuntime.ts";
 
 // Provider limiter configs come from the model capability profiles.
 export const PROVIDER_LIMITS: Record<string, ProviderLimitConfig> = buildProviderLimits();

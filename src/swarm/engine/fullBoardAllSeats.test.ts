@@ -24,7 +24,7 @@ import {
   MANAGER_PAGE_DEADLINE_RESERVE_MS,
   MANAGER_PAGE_MAX_DEADLINE_MS
 } from './managerPageDispatch.ts';
-import { PROVIDER_CALL_DEADLINES } from './seatToolLoop.ts';
+import { setProviderCallDeadlineForTest, resetProviderCallDeadlinesForTest } from '../providers/profiles/registry.ts';
 import { COMPACT_PAGED_MANAGER_SYSTEM_INSTRUCTION, MANAGER_SYSTEM_INSTRUCTION } from './constants.ts';
 import { globalProviderLimiter } from '../providers/limiter.ts';
 import type {
@@ -1183,8 +1183,7 @@ describe('Full board context reaches every slate-reasoning seat', () => {
       eventIds: fixture.events,
       settings: { appId: 'test-app' } as any
     });
-    const originalGeminiDeadline = PROVIDER_CALL_DEADLINES.gemini ?? 20000;
-    PROVIDER_CALL_DEADLINES.gemini = 200;
+    setProviderCallDeadlineForTest('gemini', 200);
     try {
       const result: any = await executeScorecard(a1, fixture.board, 0);
       // Cut 3 shared seat failure budget: two generic page failures park Gemini for seat a1.
@@ -1201,7 +1200,7 @@ describe('Full board context reaches every slate-reasoning seat', () => {
       expect(failovers.length).toBe(geminiCalls.length);
       expect(failovers.every(e => (e as any).output?.fromProvider === 'gemini' && (e as any).output?.toProvider === 'nvidia' && (e as any).output?.retriedSamePage === true)).toBe(true);
     } finally {
-      PROVIDER_CALL_DEADLINES.gemini = originalGeminiDeadline;
+      resetProviderCallDeadlinesForTest();
     }
   }, 30000);
 

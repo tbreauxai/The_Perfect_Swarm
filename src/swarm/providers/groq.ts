@@ -3,7 +3,7 @@ import type { ProviderBillingPreflightResult } from '../types.ts';
 import { executeOpenAiCompatibleChat } from './baseOpenAi.ts';
 import { DEFAULT_THINKING_LEVEL, isOutputProbeRole, resolveVisibleAnswerCap } from '../seatOutputBudget.ts';
 import { LimiterSkipError } from './limiter.ts';
-import { applyReasoningOutputReserve, getModelCapabilities, getModelOutputProfile } from '../capabilityRegistry.ts';
+import { applyReasoningOutputReserve, getModelCapabilities, getModelOutputProfile, getProviderProfile } from './profiles/registry.ts';
 import { capGroqPrompt, groqPromptCharCap, pruneInputHistory } from '../promptFitPolicy.ts';
 
 const GROQ_CAPABILITIES = getModelCapabilities('groq', 'openai/gpt-oss-120b');
@@ -16,13 +16,13 @@ const GROQ_CAPABILITIES = getModelCapabilities('groq', 'openai/gpt-oss-120b');
  * The 7,000-token TPM remainder is a real provider limit, never an invented low cap.
  */
 export type GroqMode = 'chat' | 'morning';
-export const GROQ_CHAT_PROMPT_CHARS = GROQ_CAPABILITIES.chatPromptChars ?? 18_000;
-export const GROQ_MORNING_PROMPT_CHARS = GROQ_CAPABILITIES.morningPromptChars ?? 6_000;
-export const GROQ_CHAT_TPM_BUDGET = GROQ_CAPABILITIES.chatTpmBudget ?? 7_000;
+export const GROQ_CHAT_PROMPT_CHARS = GROQ_CAPABILITIES.chatPromptChars!;
+export const GROQ_MORNING_PROMPT_CHARS = GROQ_CAPABILITIES.morningPromptChars!;
+export const GROQ_CHAT_TPM_BUDGET = GROQ_CAPABILITIES.chatTpmBudget!;
 /** Groq per-call output ceiling from the plan: min(4,608, 7,000 - T_prompt). */
-export const GROQ_OUTPUT_CAP_TOKENS = 4_608;
+export const GROQ_OUTPUT_CAP_TOKENS = getProviderProfile('groq').seatOutput.outputCapTokens!;
 /** Below this many viable output tokens a Groq call is skipped with LimiterSkipError. */
-export const GROQ_MIN_VIABLE_OUTPUT_TOKENS = 1_624;
+export const GROQ_MIN_VIABLE_OUTPUT_TOKENS = getProviderProfile('groq').seatOutput.minViableOutputTokens!;
 
 /** Chat mode: min(real model max, 4608, 7000 - ceil(promptChars/4)). promptChars = system instruction + capped prompt. */
 export function computeGroqChatMaxTokens(promptChars: number, modelName?: string): number {
@@ -203,7 +203,7 @@ export class GroqAdapter implements ProviderAdapter {
         const messages = buildStandardMessages({ ...options, prompt: promptText });
         const isJson = options.config?.responseMimeType === 'application/json';
         const strictJsonSchema = isJson && options.config?.strictJsonSchema === true;
-        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || 30000;
+        const timeoutMs = options.timeoutMs || options.config?.timeoutMs || getProviderProfile('groq').requestPolicy.defaultTimeoutMs;
 
         let extraBody: Record<string, any> | undefined;
         if (isGroqGptOss120b(options.modelName)) {

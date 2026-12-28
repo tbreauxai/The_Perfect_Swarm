@@ -329,7 +329,7 @@ daily catalog rows/locked legs carry `lineMovement`.
 
 A seat is model agnostic. Seat prompts are built once without provider/model input (the
 proposer prompt builder has no provider argument). One profile per provider/model in
-`src/swarm/capabilityRegistry.ts` holds context size, max input/output tokens, tools, JSON
+`src/swarm/providers/profiles/` holds per-provider context size, max input/output tokens, tools, JSON
 schema support, prompt chars, and manager ceilings. `src/swarm/promptFitPolicy.ts` fits the same
 seat content to the configured model:
 

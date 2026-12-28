@@ -7,6 +7,7 @@ import { combineAbortSignals, combineSignals, createAbortError, throwIfAborted }
 import { executeProviderCall, resolveCallPolicy } from './callExecutor.ts';
 import { StreamWatchdog, isVisibleJsonComplete, visibleAnswerCapExceeded, type StreamWatchdogMetrics } from './streaming.ts';
 import { recordObservedThinkingRate, resolveSeatThinkingLevel } from '../seatOutputBudget.ts';
+import { resolveSeatProfile } from './profiles/registry.ts';
 
 function makeHttpError(message: string, status: number): Error & { status: number } {
     const err = new Error(message) as Error & { status: number };
@@ -468,6 +469,7 @@ export async function executeOpenAiCompatibleChat(
         error
     });
 
+    const providerProfile = resolveSeatProfile(config.providerName, effectiveModel);
     const policy = resolveCallPolicy({
         provider: config.providerName,
         role: options.role,
@@ -514,6 +516,8 @@ export async function executeOpenAiCompatibleChat(
             watchdog = new StreamWatchdog({
                 providerLabel,
                 hardTimeoutMs: config.timeoutMs,
+                firstChunkTimeoutMs: providerProfile.streaming.firstChunkTimeoutMs,
+                chunkIdleTimeoutMs: providerProfile.streaming.chunkIdleTimeoutMs,
                 onTimeout: () => {
                     try {
                         streamAbort?.abort('stream_timeout');

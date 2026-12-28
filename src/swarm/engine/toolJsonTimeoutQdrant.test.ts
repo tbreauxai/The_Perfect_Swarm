@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { executeOpenAiCompatibleChat } from '../providers/baseOpenAi.ts';
 import { GitHubAdapter } from '../providers/github.ts';
 import { GeminiAdapter } from '../providers/gemini.ts';
-import { runSeatWithTools, PROVIDER_CALL_DEADLINES, SEAT_DEADLINE_MS } from './seatToolLoop.ts';
+import { runSeatWithTools, SEAT_DEADLINE_MS } from './seatToolLoop.ts';
+import { setProviderCallDeadlineForTest, resetProviderCallDeadlinesForTest } from '../providers/profiles/registry.ts';
 import { handleSwarmSse } from '../server/streaming.ts';
 import { QdrantStorageAdapter, toValidQdrantId } from '../memory/storage/qdrantStorage.ts';
 import { MemoryCortex } from '../memory/cortex.ts';
@@ -155,9 +156,7 @@ describe('Deadlines & Hanging LLM Call / SSE Run Timeout (Clause b)', () => {
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     // Temporarily reduce groq deadline for testing
-    const origDeadline = PROVIDER_CALL_DEADLINES.groq;
-    if (origDeadline === undefined) throw new Error('expected a groq call deadline');
-    PROVIDER_CALL_DEADLINES.groq = 50;
+    setProviderCallDeadlineForTest('groq', 50);
 
     try {
       await expect(
@@ -177,7 +176,7 @@ describe('Deadlines & Hanging LLM Call / SSE Run Timeout (Clause b)', () => {
       expect(seatLog).toBeDefined();
       expect(String(seatLog?.[0])).toMatch(/failed reason=timeout/);
     } finally {
-      PROVIDER_CALL_DEADLINES.groq = origDeadline;
+      resetProviderCallDeadlinesForTest();
       warnSpy.mockRestore();
     }
   });

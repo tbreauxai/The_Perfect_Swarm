@@ -82,22 +82,8 @@ import {
 } from './lineFreshness.ts';
 import { evaluateEngineVetoRows } from './engineVeto.ts';
 import { getSeatFitBounds, seatContentFits, type FitSeatContentResult, type SeatFitPage, type SeatFitRecord } from '../../src/swarm/promptFitPolicy.ts';
-import { getModelCapabilities } from '../../src/swarm/capabilityRegistry.ts';
+import { getSeatTimeoutBudget } from '../../src/swarm/providers/profiles/registry.ts';
 
-/** Page-aware seat call timeout from capability fields. */
-function getSeatTimeoutBudget(provider?: string, model?: string, pageCount?: number): {
-  baseMs: number;
-  perPageMs: number;
-  pageCount: number;
-  timeoutMs: number;
-} {
-  const caps = getModelCapabilities(provider, model);
-  const rawPages = Number(pageCount);
-  const pages = Number.isFinite(rawPages) && rawPages >= 1 ? Math.ceil(rawPages) : 1;
-  const baseMs = caps.seatTimeoutBaseMs;
-  const perPageMs = caps.seatTimeoutPerPageMs;
-  return { baseMs, perPageMs, pageCount: pages, timeoutMs: Math.max(baseMs, perPageMs * pages) };
-}
 import {
   fitCriticSeatContent,
   fitManagerSeatContent,
