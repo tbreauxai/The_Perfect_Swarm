@@ -246,9 +246,10 @@ bet lookup and comparison run.
 
 `scripts/shadow-swarm/proposerShortlist.ts` gives both proposer seats (`a1` and `a2`) the same
 gate-aware row shortlist before the prompt is built. The 2026-12-27 failure (132 rows / 22 events,
-both seats citing different rows) is fixed by limiting the slate, dossier, freshness block, and
-`Rows:` context lines to the offered rows. No ranking and no threshold change: rows stay in R# order
-and both seats get the same list.
+both seats citing different rows) is fixed by narrowing only the pickable slate shown to both seats
+to rows that pass the gate. Context text, dossier `Rows:` lines, and the freshness block stay on the
+full board, exactly as before. No cap, no ranking, and no threshold change: every gate-passing row is
+offered in R# order and both seats get the same list.
 
 A row is offered only when all of these hold:
 
@@ -262,20 +263,19 @@ A row is offered only when all of these hold:
 - The existing heavy-chalk gate and its `>5%` waiver still decide `price_too_short` through
   `engineVeto`; no new cutoff is added.
 
-At most 16 rows are offered per seat (`PROPOSER_SHORTLIST_MAX_ROWS`). Extra eligible rows are
-dropped in R# order with reason `over_shortlist_cap` and `capApplied: true`. Dropped rows record
+Every gate-passing row is offered; there is no row cap. Dropped rows record
 `{ rowId, reason, detail? }` (`market_not_approved`, `market_mismatch`, `edge_withheld`,
 `ev_missing`, `price_missing`, `label_odds_missing`, `engine_veto`, `skipped_check_not_pFinal`,
-`stale_line`, `row_math_missing`, `over_shortlist_cap`).
+`stale_line`, `row_math_missing`).
 
 When `row_math` is absent, the shortlist is bypassed (`bypassed: true`,
 `bypassReason: 'row_math_missing'`) and the legacy full slate is kept so raw requests and existing
 tests still pass. When `row_math` is present and zero rows qualify, the shortlist is empty with
 `bypassReason: 'no_gate_eligible_rows'`; the full board is never reused. `prompts.ts` uses the
-shortlist for `buildSlateSection`, `buildProposerSeatPrompt`, and `buildPagedSnapshotContextMap`,
-and `filterContextTextToShortlist` keeps only offered events and `Rows:` entries in context and
-dossiers. Critic and Manager still receive the full board. `seatContent.ts` wiring is a follow-up
-after PR #510 merges.
+shortlist to narrow only the pickable slate in `buildSlateSection` and `buildProposerSeatPrompt`.
+Context text, dossier `Rows:` lines, gap lines, the freshness block, and
+`buildPagedSnapshotContextMap` stay on the full board. Critic and Manager still receive the full
+board. `seatContent.ts` wiring is a follow-up after PR #510 merges.
 
 ## Opening/current line movement and steam
 

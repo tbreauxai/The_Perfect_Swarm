@@ -5,6 +5,10 @@
  * (market match, frozen row math, engine veto, freshness) with the existing
  * heavy-chalk rule and its >5% waiver. No threshold is changed here.
  *
+ * Every gate-passing row is offered in R# order with no cap and no ranking.
+ * Context text and dossier `Rows:` lines stay on the full board; only the
+ * pickable slate is narrowed.
+ *
  * Legacy full slate is kept only when snapshot `row_math` is absent. When
  * row_math is present and zero rows qualify, the shortlist is empty and names
  * `no_gate_eligible_rows`; the full board is never reused.
@@ -20,10 +24,8 @@ import {
   type ShadowBoardFreshness,
 } from './lineFreshness.ts';
 
-export const PROPOSER_SHORTLIST_MAX_ROWS = 16;
 export const PROPOSER_SHORTLIST_BYPASS_ROW_MATH_MISSING = 'row_math_missing' as const;
 export const PROPOSER_SHORTLIST_NO_GATE_ELIGIBLE_ROWS = 'no_gate_eligible_rows' as const;
-export const PROPOSER_SHORTLIST_OVER_CAP_REASON = 'over_shortlist_cap' as const;
 
 export type ProposerShortlistBypassReason =
   | typeof PROPOSER_SHORTLIST_BYPASS_ROW_MATH_MISSING
@@ -39,8 +41,7 @@ export type ProposerDropReason =
   | 'engine_veto'
   | 'skipped_check_not_pFinal'
   | 'stale_line'
-  | 'row_math_missing'
-  | typeof PROPOSER_SHORTLIST_OVER_CAP_REASON;
+  | 'row_math_missing';
 
 export interface ProposerShortlistDroppedRow {
   rowId: string;
@@ -64,7 +65,6 @@ export interface ProposerRowClassification {
 export interface BuildProposerShortlistInput {
   snapshot: ShadowSnapshot;
   boardFreshness?: ShadowBoardFreshness;
-  maxRows?: number;
 }
 
 export interface ProposerShortlistResult {
@@ -75,7 +75,6 @@ export interface ProposerShortlistResult {
   dropped: ProposerShortlistDroppedRow[];
   bypassed: boolean;
   bypassReason: ProposerShortlistBypassReason | null;
-  capApplied: boolean;
 }
 
 type ApprovedMarket = 'moneyline' | 'spread' | 'total';
@@ -117,12 +116,6 @@ function clean(value: unknown): string {
 
 function rowNumber(rowId: string): number {
   return Number(rowId.replace(/^R/i, ''));
-}
-
-function sortRowIds(rowIds: Iterable<string>): string[] {
-  return Array.from(new Set(Array.from(rowIds, (id) => id.trim().toUpperCase()).filter((id) => /^R\d+$/.test(id)))).sort(
-    (a, b) => rowNumber(a) - rowNumber(b),
-  );
 }
 
 function normalizeApprovedMarket(raw: unknown): ApprovedMarket | null {
@@ -213,79 +206,6 @@ function collectHeaderRows(headers: GameHeader[]): Array<{ rowId: string; eventI
   return rows.sort((a, b) => rowNumber(a.rowId) - rowNumber(b.rowId));
 }
 
-function filterRowTokens(rowsText: string, offeredRowSet: Set<string>): string[] {
-  return rowsText
-    .split(/\s*[|,]\s*(?=R\d+\s*[:.\s-])/i)
-    .map((item) => item.trim())
-    .filter(Boolean)
-    .filter((item) => {
-      const id = item.match(/^(R\d+)\b/i)?.[1]?.toUpperCase();
-      return id ? offeredRowSet.has(id) : false;
-    });
-}
-
-const EVENT_ID_TOKEN_RE = /^[a-z][a-z0-9_-]*-\d+$/i;
-
-/**
- * Filters dossier/context text to the shortlist: keeps offered GAME DOSSIER
- * sections, drops event-scoped context lines for non-offered events, and keeps
- * only offered row ids on every `Rows:` line.
- */
-export function filterContextTextToShortlist(
-  text: string,
-  offeredEventIds: Iterable<string>,
-  offeredRowIds: Iterable<string>,
-): string {
-  if (!text) return text;
-  const eventSet = new Set(Array.from(offeredEventIds, (id) => String(id || '').trim().toLowerCase()).filter(Boolean));
-  const rowSet = new Set(sortRowIds(offeredRowIds));
-  const out: string[] = [];
-  let skipDossierSection = false;
-  for (const line of text.split(/\r?\n/)) {
-    const headerMatch = line.trim().match(/^===\s*(.+?)\s*===$/);
-    if (headerMatch) {
-      const dossier = headerMatch[1]!.trim().match(/^GAME DOSSIER:\s*(.+)$/i);
-      if (dossier) {
-        const eventId = dossier[1]!.trim().toLowerCase();
-        skipDossierSection = !eventSet.has(eventId);
-        if (skipDossierSection) continue;
-      } else {
-        skipDossierSection = false;
-      }
-      out.push(line);
-      continue;
-    }
-    if (skipDossierSection) continue;
-    const rowsMatch = line.match(/^(\s*)Rows\s*:\s*(.*)$/i);
-    if (rowsMatch) {
-      const kept = filterRowTokens(rowsMatch[2] || '', rowSet);
-      if (kept.length > 0) out.push(`${rowsMatch[1]}Rows: ${kept.join(' | ')}`);
-      continue;
-    }
-    if (eventSet.size > 0) {
-      const tagged = line.trim().match(/^\[([^\]]+)\]\s*/);
-      if (tagged) {
-        const token = tagged[1]!.trim();
-        if (EVENT_ID_TOKEN_RE.test(token) && !eventSet.has(token.toLowerCase())) continue;
-      }
-      if (/^Matchup\s*:/i.test(line.trim())) {
-        const ids = (line.match(/\b[a-z][a-z0-9_-]*-\d+\b/gi) || []).map((id) => id.toLowerCase());
-        if (ids.length > 0 && !ids.some((id) => eventSet.has(id))) continue;
-      }
-    }
-    out.push(line);
-  }
-  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
-}
-
-function filterEntryRows(entry: UnifiedGameDossierEntry, offeredRowSet: Set<string>): UnifiedGameDossierEntry | null {
-  if (typeof entry.rows !== 'string' || !entry.rows.trim()) return { ...entry };
-  const filtered = filterContextTextToShortlist(`Rows: ${entry.rows}`, [entry.eventId], Array.from(offeredRowSet));
-  const rowsLine = filtered.match(/^Rows:\s*(.*)$/m)?.[1]?.trim();
-  if (!rowsLine) return null;
-  return { ...entry, rows: rowsLine };
-}
-
 /** Builds the gate-aware proposer shortlist from the snapshot and board freshness. */
 export function buildProposerShortlist(input: BuildProposerShortlistInput): ProposerShortlistResult {
   const { snapshot } = input;
@@ -320,15 +240,9 @@ export function buildProposerShortlist(input: BuildProposerShortlistInput): Prop
       dropped: [],
       bypassed: true,
       bypassReason: PROPOSER_SHORTLIST_BYPASS_ROW_MATH_MISSING,
-      capApplied: false,
     };
   }
 
-  const requestedMax = Number(input.maxRows);
-  const maxRows =
-    Number.isFinite(requestedMax) && requestedMax > 0
-      ? Math.floor(requestedMax)
-      : PROPOSER_SHORTLIST_MAX_ROWS;
   const freshness = input.boardFreshness ?? buildSnapshotBoardFreshness(snapshot);
   const rowMathRows = snapshot.rowMath?.rows;
   const dropped: ProposerShortlistDroppedRow[] = [];
@@ -365,18 +279,9 @@ export function buildProposerShortlist(input: BuildProposerShortlistInput): Prop
     dropped.push({ rowId: row.rowId, reason, ...(detail ? { detail } : {}) });
   }
 
-  const offeredRows = eligibleRows.slice(0, maxRows);
-  const overflow = eligibleRows.slice(maxRows);
-  for (const row of overflow) {
-    dropped.push({
-      rowId: row.rowId,
-      reason: PROPOSER_SHORTLIST_OVER_CAP_REASON,
-      detail: `cap=${maxRows}`,
-    });
-  }
+  const offeredRows = eligibleRows;
   const offeredRowIds = offeredRows.map((row) => row.rowId);
   const offeredRowSet = new Set(offeredRowIds);
-  const capApplied = overflow.length > 0;
 
   if (offeredRowIds.length === 0) {
     return {
@@ -387,7 +292,6 @@ export function buildProposerShortlist(input: BuildProposerShortlistInput): Prop
       dropped,
       bypassed: false,
       bypassReason: PROPOSER_SHORTLIST_NO_GATE_ELIGIBLE_ROWS,
-      capApplied: false,
     };
   }
 
@@ -400,8 +304,6 @@ export function buildProposerShortlist(input: BuildProposerShortlistInput): Prop
       offeredEventIds.push(row.eventId);
     }
   }
-  const offeredEventSet = new Set(offeredEventIds.map((id) => id.toLowerCase()));
-
   const filteredHeaders: GameHeader[] = headers
     .map((header) => ({
       ...header,
@@ -409,21 +311,13 @@ export function buildProposerShortlist(input: BuildProposerShortlistInput): Prop
     }))
     .filter((header) => header.options.length > 0);
 
-  const filteredEntries: UnifiedGameDossierEntry[] = [];
-  for (const entry of entries) {
-    if (!offeredEventSet.has(String(entry.eventId || '').toLowerCase())) continue;
-    const filtered = filterEntryRows(entry, offeredRowSet);
-    if (filtered) filteredEntries.push(filtered);
-  }
-
   return {
     headers: filteredHeaders,
-    entries: filteredEntries,
+    entries,
     offeredRowIds,
     offeredEventIds,
     dropped,
     bypassed: false,
     bypassReason: null,
-    capApplied,
   };
 }
